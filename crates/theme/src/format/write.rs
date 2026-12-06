@@ -2,13 +2,14 @@
 
 use serde_json::{Map, Number, Value};
 
-use super::{FormatErrors, SCHEMA, SCHEMA_VERSION, ThemeFile};
+use super::{Embedded, ErrorKind, FormatError, FormatErrors, MAX_SHARED_THEME_BYTES, MAX_THEME_BYTES, SCHEMA, SCHEMA_VERSION, ThemeFile};
 use crate::scale::Radius;
 use crate::theme::{AppOverrides, ContrastIntent, EdgeSeed, ModePins, ModeSeeds, Pins, ShapeSeed, ThemeDef, Variants};
 use crate::tokens::{KnobShape, WellShape};
+use crate::{app_icons, icon_pack};
 
 /// Top-level keys in the order a file lists them; other keys follow, sorted.
-const TOP_ORDER: [&str; 14] = [
+const TOP_ORDER: [&str; 16] = [
     "schema",
     "schema_version",
     "id",
@@ -17,24 +18,54 @@ const TOP_ORDER: [&str; 14] = [
     "variants",
     "contrast_intent",
     "icon_pack",
+    "app_icons",
     "seeds",
     "shape",
     "light",
     "dark",
     "high_contrast",
     "apps",
+    "embedded",
 ];
 
 /// The file as pretty-printed JSON ending in a newline. Known values come from `file.theme`;
 /// unknown keys come from the file that was parsed. Keys are sorted below the top level. Fails
-/// with [`ThemeDef::validate`]'s errors, so the text always parses.
+/// with [`ThemeDef::validate`]'s errors, or when the theme part is over [`MAX_THEME_BYTES`] or a file with
+/// embedded sets over [`MAX_SHARED_THEME_BYTES`], so the text always parses: with [`parse`](super::parse) when nothing
+/// is embedded, else with [`parse_shared`](super::parse_shared).
 pub fn write(file: &ThemeFile) -> Result<String, FormatErrors> {
     file.theme.validate()?;
     let mut raw = file.raw.clone();
     update(&mut raw, &file.theme);
-    let mut out = String::new();
-    emit(&Value::Object(raw), 0, Some(&TOP_ORDER), &mut out);
-    out.push('\n');
+    let text = |raw: Map<String, Value>| {
+        let mut out = String::new();
+        emit(&Value::Object(raw), 0, Some(&TOP_ORDER), &mut out);
+        out.push('\n');
+        out
+    };
+    let too_large = |len, limit| FormatErrors(vec![FormatError { path: Vec::new(), kind: ErrorKind::TooLarge { len, limit } }]);
+    let theme_text = text(raw.clone());
+    if theme_text.len() > MAX_THEME_BYTES {
+        return Err(too_large(theme_text.len(), MAX_THEME_BYTES));
+    }
+    let Embedded { icon_pack: pack, app_icons: set } = &file.embedded;
+    if pack.is_none() && set.is_none() {
+        return Ok(theme_text);
+    }
+    let mut embedded = Map::new();
+    if let Some(pack) = pack {
+        embedded.insert("icon_pack".to_owned(), icon_pack::to_value(pack)?);
+        icon_pack::write(pack)?;
+    }
+    if let Some(set) = set {
+        embedded.insert("app_icons".to_owned(), app_icons::to_value(set)?);
+        app_icons::write(set)?;
+    }
+    raw.insert("embedded".to_owned(), Value::Object(embedded));
+    let out = text(raw);
+    if out.len() > MAX_SHARED_THEME_BYTES {
+        return Err(too_large(out.len(), MAX_SHARED_THEME_BYTES));
+    }
     Ok(out)
 }
 
@@ -55,13 +86,11 @@ fn update(raw: &mut Map<String, Value>, t: &ThemeDef) {
         ContrastIntent::Low => "low",
     };
     raw.insert("contrast_intent".to_owned(), intent.into());
-    match &t.icon_pack {
-        None => {
-            raw.remove("icon_pack");
-        }
-        Some(pack) => {
-            raw.insert("icon_pack".to_owned(), pack.as_str().into());
-        }
+    for (key, id) in [("icon_pack", t.icon_pack.as_ref().map(|id| id.as_str())), ("app_icons", t.app_icons.as_ref().map(|id| id.as_str()))] {
+        match id {
+            None => raw.remove(key),
+            Some(id) => raw.insert(key.to_owned(), id.into()),
+        };
     }
 
     with_object(raw, "seeds", |seeds| {

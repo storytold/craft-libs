@@ -136,6 +136,7 @@ pub(crate) fn change_words(change: &Change) -> String {
         Key::Variants => "Variants".to_owned(),
         Key::ContrastIntent => "Contrast intent".to_owned(),
         Key::IconPack => "Icons".to_owned(),
+        Key::AppIcons => "App icons".to_owned(),
         Key::Seed(seed) => format!("{} seed", seed_name(*seed)),
         Key::ModeSeed(mode, seed) => format!("{} {} seed", mode_name(*mode), seed_name(*seed).to_lowercase()),
         Key::Pin(slot, mode, token) => {
@@ -165,6 +166,7 @@ pub(crate) fn value_text(value: Option<&Value>) -> String {
         .to_owned(),
         Value::ContrastIntent(intent) => format!("{intent:?}"),
         Value::IconPack(pack) => pack.to_string(),
+        Value::AppIcons(set) => set.to_string(),
         Value::Color(color) => color.to_hex(),
         Value::Pin(entry) => match (entry.color, entry.reference) {
             (Some(color), _) => color.to_hex(),

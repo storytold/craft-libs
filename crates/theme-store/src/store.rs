@@ -8,8 +8,11 @@ use std::{
 };
 
 use craft_theme::{
-    Appearance, Contrast, ContrastIntent, IconPackId, IdError, Mode, Size, SuiteChoice, TextSize, ThemeDef, ThemeId, ThemePair, Variants, builtins,
-    format::{self, ErrorKind, FormatError, FormatErrors, MAX_THEME_BYTES},
+    AppIconSetId, Appearance, Contrast, ContrastIntent, IconPackId, IdError, Mode, Size, SuiteChoice, TextSize, ThemeDef, ThemeId, ThemePair,
+    Variants,
+    app_icons::{self, AppIconSetDef, MAX_APP_ICONS_BYTES},
+    builtins,
+    format::{self, ErrorKind, FormatError, FormatErrors, MAX_THEME_BYTES, ThemeFile},
     icon_pack::{self, IconPackDef, MAX_PACK_BYTES},
     resolve,
 };
@@ -18,7 +21,7 @@ use serde_json::Map;
 use crate::{
     SuiteDir,
     backend::{Backend, FileKind, FileStamp, LibraryFile, Lock, LockError, Memory, WriteError},
-    copy::{copy_id, replace_top_level_id},
+    copy::{copy_id, edit_top_level, replace_top_level_id},
     selection::{Accepted, MAX_SELECTION_BYTES, SelectionChange, SelectionDoc, SelectionError, merge, parse_selection, render_selection, salvage},
 };
 
@@ -109,7 +112,7 @@ pub enum StoreError {
     },
     /// A library file of this kind has this id already; import it as a copy to keep both.
     IdExists(FileId),
-    /// The suite selection uses this theme, in either mode, or a theme there names this icon pack.
+    /// The suite selection uses this theme, in either mode, or a theme there names this icon pack or app-icon set.
     InUse(FileId),
     /// No library file of this kind has this id.
     NotFound(FileId),
@@ -137,6 +140,8 @@ pub enum FileId {
     Theme(ThemeId),
     /// An icon pack.
     IconPack(IconPackId),
+    /// An app-icon set.
+    AppIcons(AppIconSetId),
 }
 
 impl FileId {
@@ -145,6 +150,7 @@ impl FileId {
         match self {
             FileId::Theme(_) => FileKind::Theme,
             FileId::IconPack(_) => FileKind::IconPack,
+            FileId::AppIcons(_) => FileKind::AppIcons,
         }
     }
 
@@ -153,6 +159,7 @@ impl FileId {
         match self {
             FileId::Theme(id) => id.as_str(),
             FileId::IconPack(id) => id.as_str(),
+            FileId::AppIcons(id) => id.as_str(),
         }
     }
 }
@@ -172,6 +179,12 @@ impl From<ThemeId> for FileId {
 impl From<IconPackId> for FileId {
     fn from(id: IconPackId) -> Self {
         FileId::IconPack(id)
+    }
+}
+
+impl From<AppIconSetId> for FileId {
+    fn from(id: AppIconSetId) -> Self {
+        FileId::AppIcons(id)
     }
 }
 
@@ -298,6 +311,55 @@ pub struct PackLibrary {
     pub problems: Vec<Problem>,
 }
 
+/// A parsed app-icon set file and the bytes it came from.
+#[derive(Clone, Debug)]
+pub struct AppIconsRecord {
+    /// The parsed set.
+    pub set: Arc<AppIconSetDef>,
+    /// The file exactly as stored, unknown keys included.
+    pub bytes: Arc<[u8]>,
+}
+
+impl AppIconsRecord {
+    /// Parses an app-icon set file ([`app_icons::parse`]).
+    pub fn parse(bytes: &[u8]) -> Result<AppIconsRecord, FormatErrors> {
+        let file = app_icons::parse(bytes)?;
+        Ok(AppIconsRecord { set: Arc::new(file.set), bytes: Arc::from(bytes) })
+    }
+}
+
+/// One library app-icon set, as a set picker lists it.
+#[derive(Clone, Debug)]
+pub struct AppIconsEntry {
+    /// The set's id.
+    pub id: AppIconSetId,
+    /// The set's display name.
+    pub name: String,
+    /// The set's own version number.
+    pub version: u32,
+    /// How many apps the set has an icon for.
+    pub apps: usize,
+    /// The set file's stamp when it was read.
+    pub stamp: FileStamp,
+}
+
+impl AppIconsEntry {
+    /// An entry for `record`, read with `stamp`.
+    pub fn new(record: &AppIconsRecord, stamp: FileStamp) -> Self {
+        let set = &record.set;
+        AppIconsEntry { id: set.id.clone(), name: set.name.clone(), version: set.version, apps: set.apps.len(), stamp }
+    }
+}
+
+/// The app-icon sets in the library's `app-icons` folder, by id.
+#[derive(Clone, Debug, Default)]
+pub struct AppIconsLibrary {
+    /// The valid sets.
+    pub entries: Vec<AppIconsEntry>,
+    /// Files that could not be used.
+    pub problems: Vec<Problem>,
+}
+
 /// A kind of library file, so that every kind is imported, saved, deleted, listed and watched by one code path.
 pub(crate) trait LibraryItem: Clone + Sized {
     /// The id, which is also the file name without `.json`.
@@ -318,6 +380,9 @@ pub(crate) trait LibraryItem: Clone + Sized {
     fn is_builtin(id: &Self::Id) -> bool;
     /// Counts one parse of this kind.
     fn count(counts: &mut ParseCounts);
+    /// Whether two files of this kind that its parser accepts hold the same content: the same text once each is
+    /// parsed and written again, so values and unknown keys count, formatting and key order don't.
+    fn same_content(a: &[u8], b: &[u8]) -> bool;
 }
 
 impl LibraryItem for ThemeRecord {
@@ -349,6 +414,9 @@ impl LibraryItem for ThemeRecord {
     fn count(counts: &mut ParseCounts) {
         counts.themes += 1;
     }
+    fn same_content(a: &[u8], b: &[u8]) -> bool {
+        matches!((format::parse(a).and_then(|f| format::write(&f)), format::parse(b).and_then(|f| format::write(&f))), (Ok(a), Ok(b)) if a == b)
+    }
 }
 
 impl LibraryItem for PackRecord {
@@ -379,6 +447,43 @@ impl LibraryItem for PackRecord {
     }
     fn count(counts: &mut ParseCounts) {
         counts.packs += 1;
+    }
+    fn same_content(a: &[u8], b: &[u8]) -> bool {
+        matches!((icon_pack::parse(a).and_then(|f| icon_pack::write(&f)), icon_pack::parse(b).and_then(|f| icon_pack::write(&f))), (Ok(a), Ok(b)) if a == b)
+    }
+}
+
+impl LibraryItem for AppIconsRecord {
+    type Id = AppIconSetId;
+    type Entry = AppIconsEntry;
+    const KIND: FileKind = FileKind::AppIcons;
+    const MAX_BYTES: usize = MAX_APP_ICONS_BYTES;
+    fn parse(bytes: &[u8]) -> Result<Self, FormatErrors> {
+        AppIconsRecord::parse(bytes)
+    }
+    fn id(&self) -> &AppIconSetId {
+        &self.set.id
+    }
+    fn bytes(&self) -> &Arc<[u8]> {
+        &self.bytes
+    }
+    fn entry(&self, stamp: FileStamp) -> AppIconsEntry {
+        AppIconsEntry::new(self, stamp)
+    }
+    fn id_str(id: &AppIconSetId) -> &str {
+        id.as_str()
+    }
+    fn user_id(s: &str) -> Result<AppIconSetId, IdError> {
+        AppIconSetId::parse_user(s)
+    }
+    fn is_builtin(id: &AppIconSetId) -> bool {
+        id.is_builtin()
+    }
+    fn count(counts: &mut ParseCounts) {
+        counts.app_icons += 1;
+    }
+    fn same_content(a: &[u8], b: &[u8]) -> bool {
+        matches!((app_icons::parse(a).and_then(|f| app_icons::write(&f)), app_icons::parse(b).and_then(|f| app_icons::write(&f))), (Ok(a), Ok(b)) if a == b)
     }
 }
 
@@ -451,6 +556,13 @@ pub struct Imported {
     /// The library icon pack the theme names when the library has no such pack: the theme draws the default icons
     /// until the pack is added.
     pub missing_pack: Option<IconPackId>,
+    /// The library app-icon set the theme names when the library has no such set: apps show their shipped icons
+    /// until the set is added.
+    pub missing_app_icons: Option<AppIconSetId>,
+    /// The sets the file carried that were added to the library, with the ids they got: a set whose id was taken by
+    /// other content is added as a copy, and the stored theme names the copy. Sets the library already had are not
+    /// listed.
+    pub installed: Vec<FileId>,
 }
 
 /// A successful import of an icon pack.
@@ -458,6 +570,15 @@ pub struct Imported {
 pub struct ImportedPack {
     /// The stored pack; for a copy, with its new id.
     pub record: PackRecord,
+    /// The selection after the import.
+    pub accepted: Accepted,
+}
+
+/// A successful import of an app-icon set.
+#[derive(Clone, Debug)]
+pub struct ImportedAppIcons {
+    /// The stored set; for a copy, with its new id.
+    pub record: AppIconsRecord,
     /// The selection after the import.
     pub accepted: Accepted,
 }
@@ -483,7 +604,9 @@ pub struct ParseCounts {
     pub themes: u64,
     /// Parses of icon pack files.
     pub packs: u64,
-    /// Library files in another format (the pilot's `craft-theme`), counted in `themes` or `packs` too.
+    /// Parses of app-icon set files.
+    pub app_icons: u64,
+    /// Library files in another format (the pilot's `craft-theme`), counted in `themes`, `packs` or `app_icons` too.
     pub other_schema: u64,
 }
 
@@ -636,13 +759,83 @@ impl Store {
     /// [`StoreError::IdExists`]; with `as_copy` the theme gets the first free `<id>-<n>` instead,
     /// and only its `id` changes. Contrast findings never block an import, and neither does a library icon pack
     /// the theme names that isn't installed: [`Imported::missing_pack`] names it.
+    ///
+    /// A theme file from outside the library may carry the sets it names ([`format::parse_shared`]). Those are added
+    /// first, under one lock and in one library change with the theme: a set whose id is free, or taken by a file with
+    /// the same content, keeps its id; a set whose id is taken by other content is added as `<id>-<n>`. The stored
+    /// theme names the ids the sets got and carries no `embedded` key; nothing else in its bytes changes.
     pub fn import(&mut self, bytes: &[u8], as_copy: bool) -> Result<Imported, StoreError> {
-        let (record, accepted) = self.import_file::<ThemeRecord>(bytes, as_copy)?;
+        let shared = format::parse_shared(bytes).map_err(StoreError::Format)?;
+        let (record, accepted, installed) = if shared.embedded.is_empty() {
+            let (record, accepted) = self.import_file::<ThemeRecord>(bytes, as_copy)?;
+            (record, accepted, Vec::new())
+        } else {
+            self.import_embedded(bytes, &shared, as_copy)?
+        };
         let missing_pack = match &record.theme.icon_pack {
             Some(pack) if !pack.is_builtin() && self.pack_stamp(pack)?.is_none() => Some(pack.clone()),
             _ => None,
         };
-        Ok(Imported { record, accepted, missing_pack })
+        let missing_app_icons = match &record.theme.app_icons {
+            Some(set) if !set.is_builtin() && self.app_icons_stamp(set)?.is_none() => Some(set.clone()),
+            _ => None,
+        };
+        Ok(Imported { record, accepted, missing_pack, missing_app_icons, installed })
+    }
+
+    fn import_embedded(&mut self, bytes: &[u8], shared: &ThemeFile, as_copy: bool) -> Result<(ThemeRecord, Accepted, Vec<FileId>), StoreError> {
+        let _lock = self.lock()?;
+        let base = self.accepted.clone();
+        let disk = self.read_for_write(&base)?;
+        let mut created = Vec::new();
+        let placed = self.place_embedded(bytes, shared, as_copy, &mut created);
+        let result =
+            placed.and_then(|(record, installed)| self.commit(&disk, library_bump(&disk.accepted)).map(|accepted| (record, accepted, installed)));
+        if result.is_err() {
+            for (kind, stem) in created {
+                let _ = self.backend.remove_file(kind, &stem);
+            }
+        }
+        result
+    }
+
+    /// Places the sets `shared` carries, then the theme naming them; every file created is pushed to `created`.
+    fn place_embedded(
+        &mut self,
+        bytes: &[u8],
+        shared: &ThemeFile,
+        as_copy: bool,
+        created: &mut Vec<(FileKind, String)>,
+    ) -> Result<(ThemeRecord, Vec<FileId>), StoreError> {
+        let mut installed = Vec::new();
+        let mut set_ids = Vec::new();
+        if let Some(pack) = &shared.embedded.icon_pack {
+            let text = icon_pack::write(pack).map_err(StoreError::Format)?;
+            let record = self.parse_counted::<PackRecord>(text.as_bytes()).map_err(StoreError::Format)?;
+            let (record, new) = self.place(record, Place::CopyOrReuse)?;
+            if new {
+                created.push((FileKind::IconPack, record.pack.id.as_str().to_owned()));
+                installed.push(FileId::from(record.pack.id.clone()));
+            }
+            set_ids.push(("icon_pack", record.pack.id.as_str().to_owned()));
+        }
+        if let Some(set) = &shared.embedded.app_icons {
+            let text = app_icons::write(set).map_err(StoreError::Format)?;
+            let record = self.parse_counted::<AppIconsRecord>(text.as_bytes()).map_err(StoreError::Format)?;
+            let (record, new) = self.place(record, Place::CopyOrReuse)?;
+            if new {
+                created.push((FileKind::AppIcons, record.set.id.as_str().to_owned()));
+                installed.push(FileId::from(record.set.id.clone()));
+            }
+            set_ids.push(("app_icons", record.set.id.as_str().to_owned()));
+        }
+        let mut edits: Vec<(&str, Option<&str>)> = set_ids.iter().map(|(key, id)| (*key, Some(id.as_str()))).collect();
+        edits.push(("embedded", None));
+        let theme = edit_top_level(bytes, &edits).ok_or_else(|| StoreError::Format(id_error(ErrorKind::Missing)))?;
+        let record = self.parse_counted::<ThemeRecord>(&theme).map_err(StoreError::Format)?;
+        let (record, _) = self.place(record, if as_copy { Place::Copy } else { Place::New })?;
+        created.push((FileKind::Theme, record.theme.id.as_str().to_owned()));
+        Ok((record, installed))
     }
 
     /// Adds an icon pack file to the library's `icons` folder, as [`import`](Self::import) adds a theme.
@@ -651,12 +844,18 @@ impl Store {
         Ok(ImportedPack { record, accepted })
     }
 
+    /// Adds an app-icon set file to the library's `app-icons` folder, as [`import`](Self::import) adds a theme.
+    pub fn import_app_icons(&mut self, bytes: &[u8], as_copy: bool) -> Result<ImportedAppIcons, StoreError> {
+        let (record, accepted) = self.import_file::<AppIconsRecord>(bytes, as_copy)?;
+        Ok(ImportedAppIcons { record, accepted })
+    }
+
     fn import_file<R: LibraryItem>(&mut self, bytes: &[u8], as_copy: bool) -> Result<(R, Accepted), StoreError> {
         let record = self.parse_counted::<R>(bytes).map_err(StoreError::Format)?;
         let _lock = self.lock()?;
         let base = self.accepted.clone();
         let disk = self.read_for_write(&base)?;
-        let record = self.place(record, as_copy)?;
+        let (record, _) = self.place(record, if as_copy { Place::Copy } else { Place::New })?;
         let next = library_bump(&disk.accepted);
         match self.commit(&disk, next) {
             Ok(accepted) => Ok((record, accepted)),
@@ -667,25 +866,45 @@ impl Store {
         }
     }
 
-    fn place<R: LibraryItem>(&mut self, record: R, as_copy: bool) -> Result<R, StoreError> {
+    /// Writes `record` as a new library file under its id or, when `place` allows, a copy's id. Returns the stored
+    /// record and whether a file was created (false when [`Place::CopyOrReuse`] found the content stored).
+    fn place<R: LibraryItem>(&mut self, record: R, place: Place) -> Result<(R, bool), StoreError> {
         let id = record.id().clone();
         match self.backend.create_file(R::KIND, R::id_str(&id), record.bytes()) {
-            Ok(()) => return Ok(record),
+            Ok(()) => return Ok((record, true)),
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
-            Err(_) if !as_copy => return Err(StoreError::IdExists(id.into())),
+            Err(_) if place == Place::New => return Err(StoreError::IdExists(id.into())),
             Err(_) => {}
+        }
+        if let Some(stored) = self.stored_same::<R>(R::id_str(&id), record.bytes(), place)? {
+            return Ok((stored, false));
         }
         for n in 2..=MAX_COPIES {
             let copy = copy_id(R::id_str(&id), n, R::user_id).map_err(|e| StoreError::Format(id_error(ErrorKind::BadId(e))))?;
             let bytes = replace_top_level_id(record.bytes(), R::id_str(&copy)).ok_or_else(|| StoreError::Format(id_error(ErrorKind::Missing)))?;
             let copied = self.parse_counted::<R>(&bytes).map_err(StoreError::Format)?;
             match self.backend.create_file(R::KIND, R::id_str(&copy), &bytes) {
-                Ok(()) => return Ok(copied),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Ok(()) => return Ok((copied, true)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    if let Some(stored) = self.stored_same::<R>(R::id_str(&copy), &bytes, place)? {
+                        return Ok((stored, false));
+                    }
+                }
                 Err(e) => return Err(e.into()),
             }
         }
         Err(StoreError::IdExists(id.into()))
+    }
+
+    /// For [`Place::CopyOrReuse`], the library file `stem` when it holds the same content as `bytes`.
+    fn stored_same<R: LibraryItem>(&mut self, stem: &str, bytes: &[u8], place: Place) -> Result<Option<R>, StoreError> {
+        if place != Place::CopyOrReuse {
+            return Ok(None);
+        }
+        match self.backend.read_file(R::KIND, stem, R::MAX_BYTES)? {
+            Some(stored) if R::same_content(&stored, bytes) => Ok(Some(self.parse_counted::<R>(&stored).map_err(StoreError::Format)?)),
+            _ => Ok(None),
+        }
     }
 
     /// Replaces library theme `id` with `bytes`, keeping them exactly, when its file still has
@@ -699,6 +918,11 @@ impl Store {
     /// Replaces library icon pack `id` with `bytes`, as [`save_theme`](Self::save_theme) replaces a theme.
     pub fn save_icon_pack(&mut self, id: &IconPackId, bytes: &[u8], expected: FileStamp) -> Result<Saved<PackRecord>, StoreError> {
         self.save_file::<PackRecord>(id, bytes, expected)
+    }
+
+    /// Replaces library app-icon set `id` with `bytes`, as [`save_theme`](Self::save_theme) replaces a theme.
+    pub fn save_app_icons(&mut self, id: &AppIconSetId, bytes: &[u8], expected: FileStamp) -> Result<Saved<AppIconsRecord>, StoreError> {
+        self.save_file::<AppIconsRecord>(id, bytes, expected)
     }
 
     fn save_file<R: LibraryItem>(&mut self, id: &R::Id, bytes: &[u8], expected: FileStamp) -> Result<Saved<R>, StoreError> {
@@ -756,6 +980,14 @@ impl Store {
         })
     }
 
+    /// Removes a library app-icon set, as [`delete`](Self::delete) removes a theme. A set that a theme in either slot
+    /// of the suite selection names can't be deleted.
+    pub fn delete_app_icons(&mut self, id: &AppIconSetId) -> Result<Accepted, StoreError> {
+        self.delete_file::<AppIconsRecord>(id, |store, suite| {
+            suite_slots(suite).into_iter().flatten().filter_map(|theme| store.theme(theme)).any(|t| t.app_icons.as_ref() == Some(id))
+        })
+    }
+
     /// `in_use` answers, under the lock, whether the suite selection on disk keeps the file.
     fn delete_file<R: LibraryItem>(&mut self, id: &R::Id, in_use: impl FnOnce(&mut Self, &SuiteChoice) -> bool) -> Result<Accepted, StoreError> {
         if R::is_builtin(id) {
@@ -804,6 +1036,15 @@ impl Store {
         self.export_file::<PackRecord>(id)
     }
 
+    /// An app-icon set file's stored bytes, for sharing or for opening it to edit. No built-in set exists:
+    /// a `craft.` id is [`StoreError::BuiltIn`].
+    pub fn export_app_icons(&self, id: &AppIconSetId) -> Result<Arc<[u8]>, StoreError> {
+        if id.is_builtin() {
+            return Err(StoreError::BuiltIn(id.clone().into()));
+        }
+        self.export_file::<AppIconsRecord>(id)
+    }
+
     fn export_file<R: LibraryItem>(&self, id: &R::Id) -> Result<Arc<[u8]>, StoreError> {
         let bytes = self.backend.read_file(R::KIND, user_stem::<R>(id)?, R::MAX_BYTES)?.ok_or_else(|| StoreError::NotFound(id.clone().into()))?;
         if bytes.len() > R::MAX_BYTES {
@@ -832,6 +1073,11 @@ impl Store {
         self.load_file::<PackRecord>(id)
     }
 
+    /// Reads and parses one library app-icon set.
+    pub fn load_app_icons(&mut self, id: &AppIconSetId) -> Result<AppIconsRecord, StoreError> {
+        self.load_file::<AppIconsRecord>(id)
+    }
+
     pub(crate) fn load_file<R: LibraryItem>(&mut self, id: &R::Id) -> Result<R, StoreError> {
         self.load_stem::<R>(user_stem::<R>(id)?).and_then(|r| r.ok_or_else(|| StoreError::NotFound(id.clone().into())))
     }
@@ -844,6 +1090,11 @@ impl Store {
     /// A library icon pack's stamp; `None` when it doesn't exist.
     pub fn pack_stamp(&self, id: &IconPackId) -> io::Result<Option<FileStamp>> {
         self.file_stamp::<PackRecord>(id)
+    }
+
+    /// A library app-icon set's stamp; `None` when it doesn't exist.
+    pub fn app_icons_stamp(&self, id: &AppIconSetId) -> io::Result<Option<FileStamp>> {
+        self.file_stamp::<AppIconsRecord>(id)
     }
 
     pub(crate) fn file_stamp<R: LibraryItem>(&self, id: &R::Id) -> io::Result<Option<FileStamp>> {
@@ -875,6 +1126,12 @@ impl Store {
     pub fn icon_packs(&mut self) -> PackLibrary {
         let (entries, problems) = self.list_files::<PackRecord>();
         PackLibrary { entries, problems }
+    }
+
+    /// Lists and parses every library app-icon set file, as [`library`](Self::library) does themes.
+    pub fn app_icon_sets(&mut self) -> AppIconsLibrary {
+        let (entries, problems) = self.list_files::<AppIconsRecord>();
+        AppIconsLibrary { entries, problems }
     }
 
     fn list_files<R: LibraryItem>(&mut self) -> (Vec<R::Entry>, Vec<Problem>) {
@@ -1010,6 +1267,17 @@ pub(crate) fn suite_slots(suite: &SuiteChoice) -> [Option<&ThemeId>; 2] {
     [suite.theme_light.as_ref(), suite.theme_dark.as_ref()]
 }
 
+/// Where [`Store::place`] may put a file whose id is taken.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Nowhere: [`StoreError::IdExists`].
+    New,
+    /// Under the first free `<id>-<n>`.
+    Copy,
+    /// Under the first `<id>`, `<id>-<n>` that is free or holds the same content, which is then used as it is.
+    CopyOrReuse,
+}
+
 fn library_bump(disk: &Accepted) -> Accepted {
     Accepted { revision: disk.revision.saturating_add(1), library_revision: disk.library_revision.saturating_add(1), suite: disk.suite.clone() }
 }
@@ -1026,8 +1294,10 @@ impl fmt::Display for StoreError {
                 write!(f, "the {}'s id {id} doesn't match its file name; it should be {id}.json", id.kind().noun())
             }
             StoreError::IdExists(id) => write!(f, "a {} with the id {id} is already installed", id.kind().noun()),
-            StoreError::InUse(FileId::IconPack(id)) => write!(f, "a suite theme uses the icon pack {id}; choose another theme before deleting it"),
-            StoreError::InUse(id) => write!(f, "{id} is a suite theme; choose another theme before deleting it"),
+            StoreError::InUse(FileId::Theme(id)) => write!(f, "{id} is a suite theme; choose another theme before deleting it"),
+            StoreError::InUse(id) => {
+                write!(f, "a suite theme uses the {} {id}; choose another theme before deleting it", id.kind().noun())
+            }
             StoreError::NotFound(id) => write!(f, "there is no {} {id}", id.kind().noun()),
             StoreError::Changed(id) => write!(f, "{id} was changed in another Craft app since it was opened"),
             StoreError::BuiltIn(id) => write!(f, "{id} is a built-in {}; it can't be changed or deleted", id.kind().noun()),

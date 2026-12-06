@@ -794,6 +794,7 @@ fn new_theme(id: ThemeId, name: &str) -> Result<ThemeFile, format::FormatErrors>
         high_contrast: ModePins::default(),
         contrast_intent: Default::default(),
         icon_pack: None,
+        app_icons: None,
         apps: BTreeMap::new(),
     };
     format::to_file(&theme)

@@ -10,7 +10,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use serde_json::{Map, Value};
 
 use crate::IconPackId;
-use crate::format::{ErrorKind, FormatError, FormatErrors, Parser, emit, number, read_object};
+use crate::format::{ErrorKind, FormatError, FormatErrors, Parser, check_header, emit, number, read_object};
 
 /// The `schema` value of an icon pack file.
 pub const SCHEMA: &str = "craft-icon-pack";
@@ -75,7 +75,19 @@ pub fn to_file(pack: &IconPackDef) -> Result<IconPackFile, FormatErrors> {
 /// Parses and validates a pack file. Unknown top-level keys are kept for [`fn@write`]. Every field error is
 /// reported, not only the first.
 pub fn parse(bytes: &[u8]) -> Result<IconPackFile, FormatErrors> {
-    let raw = read_object(bytes, SCHEMA, SCHEMA_VERSION, MAX_PACK_BYTES)?;
+    from_object(read_object(bytes, SCHEMA, SCHEMA_VERSION, MAX_PACK_BYTES)?)
+}
+
+/// A pack file nested inside another file (a theme file's `embedded`): the same checks as [`parse`], the size limit
+/// applied to the text [`fn@write`] gives.
+pub(crate) fn parse_value(raw: Map<String, Value>) -> Result<IconPackFile, FormatErrors> {
+    check_header(&raw, SCHEMA, SCHEMA_VERSION)?;
+    let file = from_object(raw)?;
+    write(&file)?;
+    Ok(file)
+}
+
+fn from_object(raw: Map<String, Value>) -> Result<IconPackFile, FormatErrors> {
     let mut p = Parser::new();
     let id = p.id(&raw, IconPackId::parse_user);
     let name = p.name(&raw);
@@ -153,10 +165,8 @@ impl IconPackDef {
     }
 }
 
-/// The file as pretty-printed JSON ending in a newline. Known values come from `file.pack`; unknown top-level keys
-/// come from the file that was parsed. Fails with [`IconPackDef::validate`]'s errors, or when the text would be over
-/// [`MAX_PACK_BYTES`], so the text always parses.
-pub fn write(file: &IconPackFile) -> Result<String, FormatErrors> {
+/// The file's JSON: known values from `file.pack`, unknown top-level keys from the file that was parsed.
+pub(crate) fn to_value(file: &IconPackFile) -> Result<Value, FormatErrors> {
     let pack = &file.pack;
     pack.validate()?;
     let mut raw = file.raw.clone();
@@ -171,8 +181,16 @@ pub fn write(file: &IconPackFile) -> Result<String, FormatErrors> {
     };
     let icons = pack.icons.iter().map(|(key, svg)| (key.clone(), Value::String(svg.to_string()))).collect();
     raw.insert("icons".to_owned(), Value::Object(icons));
+    Ok(Value::Object(raw))
+}
+
+/// The file as pretty-printed JSON ending in a newline. Known values come from `file.pack`; unknown top-level keys
+/// come from the file that was parsed. Fails with [`IconPackDef::validate`]'s errors, or when the text would be over
+/// [`MAX_PACK_BYTES`], so the text always parses.
+pub fn write(file: &IconPackFile) -> Result<String, FormatErrors> {
+    let value = to_value(file)?;
     let mut out = String::new();
-    emit(&Value::Object(raw), 0, Some(&TOP_ORDER), &mut out);
+    emit(&value, 0, Some(&TOP_ORDER), &mut out);
     out.push('\n');
     if out.len() > MAX_PACK_BYTES {
         return Err(FormatErrors(vec![FormatError { path: Vec::new(), kind: ErrorKind::TooLarge { len: out.len(), limit: MAX_PACK_BYTES } }]));

@@ -66,48 +66,65 @@ fn check_user(s: &str) -> Result<(), IdError> {
     }
 }
 
-/// The id of an icon pack a theme names: the same form as a [`ThemeId`]. `craft.` ids are the built-in sets
-/// (`craft.lucide`, `craft.phosphor`, `craft.carbon`, `craft.tabler`); other ids name packs in the suite library.
-#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, craft_ui_macros::PlainData)]
-pub struct IconPackId(Arc<str>);
+/// An id type for a set a theme names by id (an icon pack, an app-icon set): the same form as a [`ThemeId`], with
+/// `craft.` ids reserved for built-in sets and other ids naming files in the suite library.
+macro_rules! set_id {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, craft_ui_macros::PlainData)]
+        pub struct $name(Arc<str>);
 
-impl IconPackId {
-    /// Checks the form only, as a theme file does: a well-formed id that names no installed pack draws the default
-    /// icons.
-    pub fn parse(s: &str) -> Result<Self, IdError> {
-        check_form(s)?;
-        Ok(IconPackId(Arc::from(s)))
-    }
+        impl $name {
+            /// Checks the form only, as a theme file does: a well-formed id that names no installed set falls back to
+            /// the default drawings.
+            pub fn parse(s: &str) -> Result<Self, IdError> {
+                check_form(s)?;
+                Ok($name(Arc::from(s)))
+            }
 
-    /// [`IconPackId::parse`], refusing the reserved `craft.` prefix and Windows device names: for packs users create
-    /// or import, whose ids become file names.
-    pub fn parse_user(s: &str) -> Result<Self, IdError> {
-        check_user(s)?;
-        Ok(IconPackId(Arc::from(s)))
-    }
+            /// [`parse`](Self::parse), refusing the reserved `craft.` prefix and Windows device names: for sets users
+            /// create or import, whose ids become file names.
+            pub fn parse_user(s: &str) -> Result<Self, IdError> {
+                check_user(s)?;
+                Ok($name(Arc::from(s)))
+            }
 
-    /// The id as text.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
+            /// The id as text.
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
 
-    /// True for the built-in sets' `craft.` ids.
-    pub fn is_builtin(&self) -> bool {
-        self.0.starts_with(RESERVED_PREFIX)
-    }
+            /// True for ids in the reserved `craft.` namespace.
+            pub fn is_builtin(&self) -> bool {
+                self.0.starts_with(RESERVED_PREFIX)
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Debug::fmt(&*self.0, f)
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
 }
 
-impl fmt::Debug for IconPackId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&*self.0, f)
-    }
-}
+set_id!(
+    /// The id of an icon pack a theme names. `craft.` ids are the built-in sets (`craft.lucide`, `craft.phosphor`,
+    /// `craft.carbon`, `craft.tabler`); other ids name packs in the suite library.
+    IconPackId
+);
 
-impl fmt::Display for IconPackId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+set_id!(
+    /// The id of an app-icon set a theme names: app icons keyed by app id, apart from the in-app icon pack. No
+    /// built-in set exists, so a `craft.` id names nothing and every app shows its shipped icon.
+    AppIconSetId
+);
 
 /// An app's stable identity, the key of a theme's per-app overrides: the same form as a
 /// [`ThemeId`], `[a-z0-9][a-z0-9._-]{1,63}`, without the reserved prefix or device-name rules.

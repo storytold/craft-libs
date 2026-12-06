@@ -11,11 +11,11 @@ use std::{
     time::Duration,
 };
 
-use craft_theme::{IconPackId, ThemeDef, ThemeId, ThemePair};
+use craft_theme::{AppIconSetId, IconPackId, ThemeDef, ThemeId, ThemePair};
 
 use crate::{
-    Accepted, FileKind, FileStamp, LibraryFile, PackEntry, PackRecord, Problem, SelectionChange, Store, StoreError, StoreOptions, SuiteDir,
-    ThemeEntry, ThemeRecord,
+    Accepted, AppIconsEntry, AppIconsRecord, FileKind, FileStamp, LibraryFile, PackEntry, PackRecord, Problem, SelectionChange, Store, StoreError,
+    StoreOptions, SuiteDir, ThemeEntry, ThemeRecord,
     store::{LibraryItem, builtin, is_other_schema, suite_slots},
 };
 
@@ -86,6 +86,27 @@ pub enum Op {
     DeletePack(IconPackId),
     /// An icon pack file's bytes ([`Store::export_icon_pack`]); the result is [`OpOutput::Exported`].
     ExportPack(IconPackId),
+    /// Adds an app-icon set file to the library ([`Store::import_app_icons`]); the result is
+    /// [`OpOutput::ImportedAppIcons`].
+    ImportAppIcons {
+        /// The set file's contents.
+        bytes: Arc<[u8]>,
+        /// Give the set a new id when its id is already in the library, instead of failing.
+        as_copy: bool,
+    },
+    /// Replaces a library app-icon set ([`Store::save_app_icons`]); the result is [`OpOutput::Saved`].
+    SaveAppIcons {
+        /// The library set to replace.
+        id: AppIconSetId,
+        /// The new set file's contents.
+        bytes: Arc<[u8]>,
+        /// The file's stamp when the app loaded it, or from its last save.
+        expected: FileStamp,
+    },
+    /// Removes a library app-icon set ([`Store::delete_app_icons`]).
+    DeleteAppIcons(AppIconSetId),
+    /// An app-icon set file's bytes ([`Store::export_app_icons`]); the result is [`OpOutput::Exported`].
+    ExportAppIcons(AppIconSetId),
     /// Re-lists the library now, for a theme picker that opens. Unchanged files are not read.
     /// No result: a new snapshot follows only if something changed.
     Rescan,
@@ -101,12 +122,14 @@ pub enum Op {
 pub enum OpOutput {
     /// The operation had no output.
     Done,
-    /// The theme or pack file's bytes.
+    /// The theme, pack or app-icon set file's bytes.
     Exported(Arc<[u8]>),
     /// The stored id; for an import as copy, the new one.
     Imported(ThemeId),
     /// The stored pack id; for an import as copy, the new one.
     ImportedPack(IconPackId),
+    /// The stored app-icon set id; for an import as copy, the new one.
+    ImportedAppIcons(AppIconSetId),
     /// The saved file's stamp: the `expected` stamp for the next save.
     Saved(FileStamp),
 }
@@ -131,6 +154,11 @@ pub struct Snapshot {
     /// The library icon packs the themes in [`active`](Self::active) and [`app_theme`](Self::app_theme) name, each
     /// once: re-read when a file changes, gone once its file is deleted, so the theme draws the default icons.
     pub active_packs: Vec<PackRecord>,
+    /// The library app-icon sets, by file name.
+    pub app_icon_sets: Arc<[AppIconsEntry]>,
+    /// The library app-icon sets the themes in [`active`](Self::active) and [`app_theme`](Self::app_theme) name, each
+    /// once: re-read when a file changes, gone once its file is deleted, so apps show their shipped icons.
+    pub active_app_icons: Vec<AppIconsRecord>,
     /// Files and folders the store could not use.
     pub problems: Vec<Problem>,
     /// The latest operation results by request id, oldest first, at most [`RESULTS_KEPT`].
@@ -179,6 +207,11 @@ impl Snapshot {
     /// A library icon pack in [`active_packs`](Self::active_packs).
     pub fn active_pack(&self, id: &IconPackId) -> Option<&PackRecord> {
         self.active_packs.iter().find(|r| r.pack.id == *id)
+    }
+
+    /// A library app-icon set in [`active_app_icons`](Self::active_app_icons).
+    pub fn active_app_icon_set(&self, id: &AppIconSetId) -> Option<&AppIconsRecord> {
+        self.active_app_icons.iter().find(|r| r.set.id == *id)
     }
 
     fn loaded(&self, id: &ThemeId) -> Option<&ThemeDef> {
@@ -826,10 +859,13 @@ struct Engine {
     polled: bool,
     themes: Catalog<ThemeRecord>,
     packs: Catalog<PackRecord>,
+    app_icon_sets: Catalog<AppIconsRecord>,
     suite_theme: Followed<ThemeRecord>,
     app_theme: Followed<ThemeRecord>,
     /// The library packs the suite's and the app's themes name.
     active_packs: Followed<PackRecord>,
+    /// The library app-icon sets the suite's and the app's themes name.
+    active_app_icons: Followed<AppIconsRecord>,
     watcher_problem: Option<Problem>,
     results: VecDeque<(u64, Result<OpOutput, StoreError>)>,
     changed: bool,
@@ -846,9 +882,11 @@ impl Engine {
             polled: false,
             themes: Catalog::new(),
             packs: Catalog::new(),
+            app_icon_sets: Catalog::new(),
             suite_theme: Followed::new(true),
             app_theme: Followed::new(false),
             active_packs: Followed::new(false),
+            active_app_icons: Followed::new(false),
             watcher_problem: None,
             results: VecDeque::new(),
             changed: false,
@@ -870,6 +908,8 @@ impl Engine {
         self.suite_theme.preload(&mut self.store);
         self.follow_packs();
         self.active_packs.preload(&mut self.store);
+        self.follow_app_icons();
+        self.active_app_icons.preload(&mut self.store);
         read
     }
 
@@ -878,6 +918,13 @@ impl Engine {
     fn follow_packs(&mut self) -> bool {
         let named: Vec<Option<IconPackId>> = self.suite_theme.records().chain(self.app_theme.records()).map(|r| r.theme.icon_pack.clone()).collect();
         self.active_packs.follow(named.iter().map(Option::as_ref))
+    }
+
+    /// Follows the library app-icon sets the themes in use name, as [`follow_packs`](Self::follow_packs) does packs.
+    fn follow_app_icons(&mut self) -> bool {
+        let named: Vec<Option<AppIconSetId>> =
+            self.suite_theme.records().chain(self.app_theme.records()).map(|r| r.theme.app_icons.clone()).collect();
+        self.active_app_icons.follow(named.iter().map(Option::as_ref))
     }
 
     /// One timer tick: `selection.json` by stamp (by bytes with `verify`), then the library and
@@ -905,6 +952,12 @@ impl Engine {
             Op::SavePack { id, bytes, expected } => self.store.save_icon_pack(&id, &bytes, expected).map(|s| OpOutput::Saved(s.stamp)),
             Op::DeletePack(pack) => self.store.delete_icon_pack(&pack).map(|_| OpOutput::Done),
             Op::ExportPack(pack) => self.store.export_icon_pack(&pack).map(OpOutput::Exported),
+            Op::ImportAppIcons { bytes, as_copy } => {
+                self.store.import_app_icons(&bytes, as_copy).map(|i| OpOutput::ImportedAppIcons(i.record.set.id.clone()))
+            }
+            Op::SaveAppIcons { id, bytes, expected } => self.store.save_app_icons(&id, &bytes, expected).map(|s| OpOutput::Saved(s.stamp)),
+            Op::DeleteAppIcons(set) => self.store.delete_app_icons(&set).map(|_| OpOutput::Done),
+            Op::ExportAppIcons(set) => self.store.export_app_icons(&set).map(OpOutput::Exported),
             Op::Rescan => {
                 self.check_selection(false);
                 self.settle(true);
@@ -976,7 +1029,7 @@ impl Engine {
     }
 
     /// Follows the accepted state: the library when its revision moved (or `rescan`), and the
-    /// files in use. The packs come after the themes, since the themes say which packs are in use.
+    /// files in use. The packs and app-icon sets come after the themes, since the themes say which are in use.
     fn settle(&mut self, rescan: bool) {
         if *self.store.accepted() != self.accepted {
             self.accepted = self.store.accepted().clone();
@@ -990,20 +1043,25 @@ impl Engine {
         self.changed |= self.follow_packs();
         self.changed |= self.packs.settle(&mut self.store, revision, rescan, &mut [&mut self.active_packs]);
         self.changed |= self.active_packs.refresh(&mut self.store);
+        self.changed |= self.follow_app_icons();
+        self.changed |= self.app_icon_sets.settle(&mut self.store, revision, rescan, &mut [&mut self.active_app_icons]);
+        self.changed |= self.active_app_icons.refresh(&mut self.store);
     }
 
     fn snapshot(&self, generation: u64) -> Snapshot {
         let mut problems: Vec<Problem> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         // A broken file in use is also a broken library file; list it once.
-        let all = [&self.watcher_problem, &self.selection_problem, &self.themes.unreadable, &self.packs.unreadable]
+        let all = [&self.watcher_problem, &self.selection_problem, &self.themes.unreadable, &self.packs.unreadable, &self.app_icon_sets.unreadable]
             .into_iter()
             .flatten()
             .chain(self.suite_theme.problems())
             .chain(self.app_theme.problems())
             .chain(self.active_packs.problems())
+            .chain(self.active_app_icons.problems())
             .chain(&self.themes.problems)
-            .chain(&self.packs.problems);
+            .chain(&self.packs.problems)
+            .chain(&self.app_icon_sets.problems);
         for problem in all {
             if seen.insert(problem.to_string()) {
                 problems.push(problem.clone());
@@ -1016,6 +1074,8 @@ impl Engine {
             app_theme: self.app_theme.records().cloned().collect(),
             packs: Arc::clone(&self.packs.index),
             active_packs: self.active_packs.records().cloned().collect(),
+            app_icon_sets: Arc::clone(&self.app_icon_sets.index),
+            active_app_icons: self.active_app_icons.records().cloned().collect(),
             problems,
             results: self.results.iter().cloned().collect(),
             generation,

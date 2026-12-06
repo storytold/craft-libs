@@ -19,8 +19,8 @@ mod write;
 
 #[cfg(test)]
 pub(crate) use parse::CYCLE_SEARCHES;
-pub use parse::parse;
 pub(crate) use parse::{Parser, parse_builtin};
+pub use parse::{parse, parse_shared};
 pub(crate) use write::{emit, number};
 
 /// Reads an app's size overrides: [`AppSizes::parse`](crate::AppSizes::parse).
@@ -35,8 +35,12 @@ pub use write::write;
 pub const SCHEMA: &str = "craft-design-theme";
 /// The theme file format this crate reads and writes.
 pub const SCHEMA_VERSION: u64 = 1;
-/// Larger theme files are refused without being parsed.
+/// Larger theme files are refused without being parsed. A theme file with embedded sets keeps its theme part (the
+/// text without `embedded`) within this limit.
 pub const MAX_THEME_BYTES: usize = 256 * 1024;
+/// The limit for a theme file outside the library, which may carry the icon pack and the app-icon set its theme
+/// names ([`Embedded`]): the theme plus the two files at their own limits.
+pub const MAX_SHARED_THEME_BYTES: usize = MAX_THEME_BYTES + crate::icon_pack::MAX_PACK_BYTES + crate::app_icons::MAX_APP_ICONS_BYTES;
 
 /// The expected form of a length, in [`ErrorKind::BadValue`].
 const LENGTH: &str = "a length: a number of 0 or more, or \"full\"";
@@ -47,6 +51,8 @@ const KNOB: &str = "\"round\" or \"tab\"";
 const WELLS: &str = "\"square\" or \"round\"";
 /// What `icon_pack` takes.
 const ICON_PACK: &str = "an icon pack id: 2 to 64 of a-z, 0-9, '.', '_' or '-', starting with a-z or 0-9";
+/// What `app_icons` takes.
+const APP_ICONS: &str = "an app-icon set id: 2 to 64 of a-z, 0-9, '.', '_' or '-', starting with a-z or 0-9";
 const EDGE: &str = "\"flat\" or {\"bevel\": {\"width\": n}} with n above 0";
 
 /// A file's top-level object: refused without parsing when over `max_bytes`, a leading BOM skipped. Errors here
@@ -67,6 +73,12 @@ pub(crate) fn read_json(bytes: &[u8], max_bytes: usize) -> Result<Map<String, Va
 /// [`read_json`] for a file that names its format: `schema` must be `schema`, and `schema_version` at most `version`.
 pub(crate) fn read_object(bytes: &[u8], schema: &'static str, version: u64, max_bytes: usize) -> Result<Map<String, Value>, FormatErrors> {
     let raw = read_json(bytes, max_bytes)?;
+    check_header(&raw, schema, version)?;
+    Ok(raw)
+}
+
+/// Checks a file object's `schema` and `schema_version`, as [`read_object`] does.
+pub(crate) fn check_header(raw: &Map<String, Value>, schema: &'static str, version: u64) -> Result<(), FormatErrors> {
     let stop = |key: &str, kind| Err(FormatErrors(vec![FormatError { path: vec![key.to_owned()], kind }]));
     match raw.get("schema") {
         Some(Value::String(s)) if s == schema => {}
@@ -75,7 +87,7 @@ pub(crate) fn read_object(bytes: &[u8], schema: &'static str, version: u64, max_
         None => return stop("schema", ErrorKind::Missing),
     }
     match raw.get("schema_version").and_then(Value::as_u64) {
-        Some(v) if v == version => Ok(raw),
+        Some(v) if v == version => Ok(()),
         Some(v) if v > version => stop("schema_version", ErrorKind::TooNew { schema_version: v }),
         _ => stop("schema_version", ErrorKind::BadSchemaVersion),
     }
@@ -86,6 +98,8 @@ pub(crate) fn read_object(bytes: &[u8], schema: &'static str, version: u64, max_
 pub struct ThemeFile {
     /// The theme. [`fn@write`] refuses one that [`ThemeDef::validate`] rejects.
     pub theme: ThemeDef,
+    /// The sets carried with the theme, in a file outside the library. Library files never embed.
+    pub embedded: Embedded,
     #[plain_data(assume = "serde_json values: plain data with no interior mutability")]
     raw: Map<String, Value>,
 }
@@ -94,7 +108,25 @@ pub struct ThemeFile {
 /// when [`ThemeDef::validate`] does.
 pub fn to_file(theme: &ThemeDef) -> Result<ThemeFile, FormatErrors> {
     theme.validate()?;
-    Ok(ThemeFile { theme: theme.clone(), raw: Map::new() })
+    Ok(ThemeFile { theme: theme.clone(), embedded: Embedded::default(), raw: Map::new() })
+}
+
+/// The sets a theme file outside the library carries under `embedded`, so the theme travels as one file: the icon pack
+/// its `icon_pack` names and the app-icon set its `app_icons` names, each a whole file of its kind. Adding the file
+/// to the library installs them.
+#[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
+pub struct Embedded {
+    /// The pack the theme's `icon_pack` names.
+    pub icon_pack: Option<crate::icon_pack::IconPackFile>,
+    /// The set the theme's `app_icons` names.
+    pub app_icons: Option<crate::app_icons::AppIconSetFile>,
+}
+
+impl Embedded {
+    /// Whether no set is embedded.
+    pub fn is_empty(&self) -> bool {
+        self.icon_pack.is_none() && self.app_icons.is_none()
+    }
 }
 
 /// What is wrong at one place in a file.
@@ -177,6 +209,8 @@ pub enum ErrorKind {
         /// What the value must be, such as "at most base.size.control.md".
         rule: &'static str,
     },
+    /// An `embedded` key in a file the library reads: only theme files outside the library carry sets.
+    EmbeddedInLibrary,
     /// A translucent colour on a surface (`surface.*` except `surface.scrim` and `surface.shadow`).
     NotOpaque,
 }
@@ -227,6 +261,7 @@ impl FormatError {
             ErrorKind::OutOfRange { min, max } => format!("outside {min} to {max}"),
             ErrorKind::CrossRule { rule } => format!("must be {rule}"),
             ErrorKind::NotOpaque => "surfaces must be opaque".to_owned(),
+            ErrorKind::EmbeddedInLibrary => "only theme files outside the library carry embedded sets".to_owned(),
         }
     }
 }

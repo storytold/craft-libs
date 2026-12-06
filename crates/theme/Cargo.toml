@@ -9,6 +9,7 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
+base64 = "0.23"
 bitflags = { workspace = true }
 craft-tracked = { workspace = true }
 craft-ui-macros = { workspace = true }

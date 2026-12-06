@@ -3,10 +3,10 @@
 use craft_ui::testing::trial;
 use std::{fs, path::Path, time::Duration};
 
-use craft_theme::{ComponentSet, ContrastChoice, IconPackId, ModeChoice, MotionChoice, Selection, Size, TextSize, ThemeId, ThemePair};
+use craft_theme::{AppIconSetId, ComponentSet, ContrastChoice, IconPackId, ModeChoice, MotionChoice, Selection, Size, TextSize, ThemeId, ThemePair};
 
 use crate::{
-    Accepted, FileStamp, Op, Problem, SelectionChange, SelectionError, Store, StoreError, StoreOptions, SuiteDir, SuiteWatch,
+    Accepted, FileId, FileStamp, Op, Problem, SelectionChange, SelectionError, Store, StoreError, StoreOptions, SuiteDir, SuiteWatch,
     testing::{FailAt, FailingFs, SAMPLE_THEME_JSON},
 };
 
@@ -287,4 +287,99 @@ fn the_watch_follows_the_packs_the_suite_theme_names() {
     assert!(versions(&watch).is_empty());
     watch.request(Op::Rescan);
     assert!(watch.snapshot().packs.is_empty());
+}
+
+fn set_id(s: &str) -> AppIconSetId {
+    AppIconSetId::parse(s).unwrap()
+}
+
+/// An app-icon set file with one app, at `version`.
+fn set_json(id: &str, version: u32) -> String {
+    format!(
+        r#"{{"schema":"craft-app-icons","schema_version":1,"id":"{id}","version":{version},"apps":{{"photocraft":{{"master":{{"svg":"<svg/>"}}}}}}}}"#
+    )
+}
+
+/// App-icon sets go through the same library operations as packs, in their own folder.
+#[trial]
+fn app_icon_sets_are_library_files_of_their_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = open(tmp.path());
+    store.import_app_icons(set_json("aurora", 1).as_bytes(), false).unwrap();
+    assert!(matches!(store.import_app_icons(set_json("aurora", 1).as_bytes(), false), Err(StoreError::IdExists(_))));
+    assert_eq!(store.import_app_icons(set_json("aurora", 1).as_bytes(), true).unwrap().record.set.id, set_id("aurora-2"));
+    let listed: Vec<_> = store.app_icon_sets().entries.into_iter().map(|e| (e.id, e.apps)).collect();
+    assert_eq!(listed, [(set_id("aurora"), 1), (set_id("aurora-2"), 1)]);
+    assert!(tmp.path().join("app-icons").join("aurora.json").exists());
+    assert!(store.icon_packs().entries.is_empty());
+
+    let missing = store.import(theme_json("lost", r#","app_icons":"nowhere""#).as_bytes(), false).unwrap();
+    assert_eq!(missing.missing_app_icons, Some(set_id("nowhere")));
+    store.import(theme_json("one", r#","app_icons":"aurora""#).as_bytes(), false).unwrap();
+    let base = store.accepted().clone();
+    store.update(&base, SelectionChange::theme_dark(id("one"))).unwrap();
+    assert!(matches!(store.delete_app_icons(&set_id("aurora")), Err(StoreError::InUse(_))));
+    store.delete_app_icons(&set_id("aurora-2")).unwrap();
+
+    let stamp = store.app_icons_stamp(&set_id("aurora")).unwrap().unwrap();
+    let mut other = open(tmp.path());
+    let saved = other.save_app_icons(&set_id("aurora"), set_json("aurora", 2).as_bytes(), stamp).unwrap();
+    assert!(matches!(store.save_app_icons(&set_id("aurora"), set_json("aurora", 3).as_bytes(), stamp), Err(StoreError::Changed(_))));
+    assert_eq!(store.load_app_icons(&set_id("aurora")).unwrap().set.version, 2);
+
+    let watch = SuiteWatch::inline(open(tmp.path()), || {});
+    let versions = |watch: &SuiteWatch| watch.snapshot().active_app_icons.iter().map(|r| (r.set.id.clone(), r.set.version)).collect::<Vec<_>>();
+    assert_eq!(versions(&watch), [(set_id("aurora"), 2)]);
+    store.save_app_icons(&set_id("aurora"), set_json("aurora", 3).as_bytes(), saved.stamp).unwrap();
+    watch.poll_once(false);
+    assert_eq!(versions(&watch), [(set_id("aurora"), 3)]);
+    fs::remove_file(tmp.path().join("app-icons").join("aurora.json")).unwrap();
+    watch.poll_once(false);
+    assert!(versions(&watch).is_empty());
+}
+
+/// A theme file from outside the library with `embedded` holding `pack` and `set` (file JSON), naming them.
+fn shared_theme_json(id: &str, pack: &str, set: &str) -> String {
+    let pack_id = serde_json::from_str::<serde_json::Value>(pack).unwrap()["id"].as_str().unwrap().to_owned();
+    let set_id = serde_json::from_str::<serde_json::Value>(set).unwrap()["id"].as_str().unwrap().to_owned();
+    theme_json(id, &format!(r#","icon_pack":"{pack_id}","app_icons":"{set_id}","x_kept":[1, 2],"embedded":{{"icon_pack":{pack},"app_icons":{set}}}"#))
+}
+
+/// Adding a theme file that carries its sets installs them, reuses sets the library already holds with the same
+/// content, copies a set whose id is taken by other content, and stores the theme naming what it got, without
+/// `embedded`.
+#[trial]
+fn adding_a_shared_theme_installs_its_sets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = open(tmp.path());
+    let file = shared_theme_json("shared", &pack_json("rounded", 1), &set_json("aurora", 1));
+
+    let first = store.import(file.as_bytes(), false).unwrap();
+    assert_eq!(first.installed, [FileId::from(pack_id("rounded")), FileId::from(set_id("aurora"))]);
+    assert_eq!((first.missing_pack.as_ref(), first.missing_app_icons.as_ref()), (None, None));
+    let stored = fs::read_to_string(tmp.path().join("library").join("shared.json")).unwrap();
+    assert!(!stored.contains("embedded") && stored.contains(r#""x_kept":[1, 2]"#), "{stored}");
+    assert_eq!(store.load_theme(&id("shared")).unwrap().theme.icon_pack, Some(pack_id("rounded")));
+
+    // Again, as a copy of the theme: the same sets are used, none is copied.
+    let again = store.import(file.as_bytes(), true).unwrap();
+    assert_eq!((again.record.theme.id.as_str(), again.installed.len()), ("shared-2", 0));
+    assert_eq!(store.icon_packs().entries.len(), 1);
+
+    // Other content under the pack's id: the pack is added as a copy and the theme names it.
+    let other = shared_theme_json("other", &pack_json("rounded", 2), &set_json("aurora", 1));
+    let copied = store.import(other.as_bytes(), false).unwrap();
+    assert_eq!(copied.installed, [FileId::from(pack_id("rounded-2"))]);
+    assert_eq!(copied.record.theme.icon_pack, Some(pack_id("rounded-2")));
+    assert_eq!(copied.record.theme.app_icons, Some(set_id("aurora")));
+    assert_eq!(store.load_icon_pack(&pack_id("rounded-2")).unwrap().pack.version, 2);
+    // The same file again finds its copy.
+    let mut store = open(tmp.path());
+    let reused = store.import(other.as_bytes(), true).unwrap();
+    assert_eq!((reused.record.theme.icon_pack, reused.installed.len()), (Some(pack_id("rounded-2")), 0));
+
+    // A theme id that is taken fails the whole import: no set is left behind.
+    let fresh = shared_theme_json("shared", &pack_json("fresh", 1), &set_json("aurora", 1));
+    assert!(matches!(store.import(fresh.as_bytes(), false), Err(StoreError::IdExists(_))));
+    assert!(!tmp.path().join("icons").join("fresh.json").exists());
 }

@@ -1,5 +1,5 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
-//! The Craft suite's theme files, its machine-local library of themes and icon packs, and the
+//! The Craft suite's theme files, its machine-local library of themes, icon packs and app-icon sets, and the
 //! shared suite selection, in the folder `ArtCraft/themes`:
 //!
 //! ```text
@@ -7,6 +7,7 @@
 //! selection.lock                     lock file, never deleted
 //! library/<id>.json                  one user theme per file
 //! icons/<id>.json                    one icon pack per file
+//! app-icons/<id>.json                one app-icon set per file
 //! selection.broken-<unix-ts>.json    a damaged selection, moved aside on the next write
 //! ```
 //!
@@ -51,6 +52,8 @@ pub(crate) mod watch;
 
 pub use backend::{FileKind, FileStamp, LibraryFile};
 pub use client::{SuiteClient, SuiteView};
+/// App-icon set files: [`app_icons::parse`] and [`app_icons::write`].
+pub use craft_theme::app_icons;
 /// Theme files: [`format::parse`], [`format::write`] and their errors, which
 /// [`StoreError::Format`] carries.
 pub use craft_theme::format;
@@ -60,8 +63,8 @@ pub use craft_theme::icon_pack;
 pub use dir::{DirSource, SUITE_DIR_ENV, SuiteDir};
 pub use selection::{Accepted, MAX_SELECTION_BYTES, SELECTION_SCHEMA_VERSION, SelectionChange, SelectionError};
 pub use store::{
-    FileId, Imported, ImportedPack, LOCK_TIMEOUT, Library, PackEntry, PackLibrary, PackRecord, ParseCounts, Problem, Saved, Store, StoreError,
-    StoreOptions, ThemeEntry, ThemeRecord,
+    AppIconsEntry, AppIconsLibrary, AppIconsRecord, FileId, Imported, ImportedAppIcons, ImportedPack, LOCK_TIMEOUT, Library, PackEntry, PackLibrary,
+    PackRecord, ParseCounts, Problem, Saved, Store, StoreError, StoreOptions, ThemeEntry, ThemeRecord,
 };
 pub use watch::{Op, OpOutput, RESULTS_KEPT, STAT_INTERVAL, Snapshot, SuiteWatch, VERIFY_INTERVAL};
 

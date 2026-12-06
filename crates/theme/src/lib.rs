@@ -22,6 +22,7 @@
 //! ```
 #![warn(missing_docs)]
 
+pub mod app_icons;
 mod app_sizes;
 mod builtins;
 pub mod color;
@@ -50,6 +51,8 @@ mod tokens;
 mod values;
 pub mod variant;
 
+#[cfg(test)]
+mod app_icons_tests;
 #[cfg(test)]
 mod app_sizes_tests;
 #[cfg(test)]
@@ -83,7 +86,7 @@ pub use color_model::{
 pub use contrast::{contrast_ratio, ensure_contrast, non_text_contrast_min, relative_luminance, text_contrast_min};
 pub use derive::{Anchoring, ContrastCheck, PassMove, Ramps, over};
 pub use explain::{ColorOrigin, Explained, PairReport, SizeLayer, SizeOrigin, explain, explain_sized};
-pub use id::{APP_DEFAULT, AppId, IconPackId, IdError, RESERVED_PREFIX, SUITE_DEFAULT, ThemeId};
+pub use id::{APP_DEFAULT, AppIconSetId, AppId, IconPackId, IdError, RESERVED_PREFIX, SUITE_DEFAULT, ThemeId};
 pub use identify::{Identify, identifiable_outline, visible_hover};
 pub use parts::{
     BadgeColors, BadgeStyle, BadgeTone, BorderColors, ButtonColors, ButtonVariant, BySize, CheckOffColors, CheckOnColors, CheckSwitchColors,

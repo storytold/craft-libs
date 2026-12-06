@@ -4,26 +4,38 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use super::{EDGE, ErrorKind, FormatError, FormatErrors, ICON_PACK, KNOB, LENGTH, MAX_THEME_BYTES, OFFSET, SCHEMA, SCHEMA_VERSION, ThemeFile, WELLS};
+use super::{
+    APP_ICONS, EDGE, Embedded, ErrorKind, FormatError, FormatErrors, ICON_PACK, KNOB, LENGTH, MAX_SHARED_THEME_BYTES, MAX_THEME_BYTES, OFFSET,
+    SCHEMA, SCHEMA_VERSION, ThemeFile, WELLS,
+};
 use crate::color::Rgba;
 use crate::scale::Radius;
 use crate::theme::{
     AppOverrides, ContrastIntent, EdgeSeed, ModePins, ModeSeeds, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants,
 };
 use crate::tokens::{ColorToken, KnobShape, RadiusSet, Status, WellShape};
-use crate::{AppId, IconPackId, IdError, ThemeId};
+use crate::{AppIconSetId, AppId, IconPackId, IdError, ThemeId, app_icons, icon_pack};
 
 /// Parses and validates a theme file. Unknown keys are allowed anywhere except in colour maps, and
 /// kept for [`write`](super::write). Every field error is reported, not
 /// only the first.
+/// This is the form of a library file: at most [`MAX_THEME_BYTES`], and an `embedded` key is an error.
 pub fn parse(bytes: &[u8]) -> Result<ThemeFile, FormatErrors> {
-    parse_with(bytes, true)
+    parse_with(bytes, true, false)
+}
+
+/// [`parse`] for a theme file outside the library: at most [`MAX_SHARED_THEME_BYTES`], with the sets it carries under
+/// `embedded` read into [`ThemeFile::embedded`]. Each embedded set is checked as a file of its kind, its size against
+/// its own limit, and must have the id the theme names it by; errors inside one carry the `embedded.icon_pack` or
+/// `embedded.app_icons` path.
+pub fn parse_shared(bytes: &[u8]) -> Result<ThemeFile, FormatErrors> {
+    parse_with(bytes, true, true)
 }
 
 /// [`parse`] without the search for reference cycles, for the built-in themes. The built-in tests
 /// run [`parse`] on each of them.
 pub(crate) fn parse_builtin(bytes: &[u8]) -> Result<ThemeFile, FormatErrors> {
-    parse_with(bytes, false)
+    parse_with(bytes, false, false)
 }
 
 #[cfg(test)]
@@ -32,18 +44,28 @@ thread_local! {
     pub(crate) static CYCLE_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn parse_with(bytes: &[u8], find_cycles: bool) -> Result<ThemeFile, FormatErrors> {
-    let raw = super::read_object(bytes, SCHEMA, SCHEMA_VERSION, MAX_THEME_BYTES)?;
+fn parse_with(bytes: &[u8], find_cycles: bool, shared: bool) -> Result<ThemeFile, FormatErrors> {
+    let limit = if shared { MAX_SHARED_THEME_BYTES } else { MAX_THEME_BYTES };
+    let mut raw = super::read_object(bytes, SCHEMA, SCHEMA_VERSION, limit)?;
+    let embedded_raw = raw.remove("embedded");
 
     let mut p = Parser::new();
     let theme = p.theme(&raw);
+    let embedded = match embedded_raw {
+        None | Some(Value::Null) => Embedded::default(),
+        Some(_) if !shared => {
+            p.at("embedded", |p| p.fail(ErrorKind::EmbeddedInLibrary));
+            Embedded::default()
+        }
+        Some(value) => p.at("embedded", |p| p.embedded(value, theme.as_ref())),
+    };
     match theme {
-        Some(theme) if p.errors.is_empty() && !find_cycles => Ok(ThemeFile { theme, raw }),
+        Some(theme) if p.errors.is_empty() && !find_cycles => Ok(ThemeFile { theme, embedded, raw }),
         Some(theme) if p.errors.is_empty() => {
             #[cfg(test)]
             CYCLE_SEARCHES.set(CYCLE_SEARCHES.get() + 1);
             let cycles = theme.reference_errors();
-            if cycles.is_empty() { Ok(ThemeFile { theme, raw }) } else { Err(FormatErrors(cycles)) }
+            if cycles.is_empty() { Ok(ThemeFile { theme, embedded, raw }) } else { Err(FormatErrors(cycles)) }
         }
         _ => Err(FormatErrors(p.errors)),
     }
@@ -162,7 +184,8 @@ impl Parser {
             self.choice(raw, "variants", Variants::Both, &[("both", Variants::Both), ("light", Variants::LightOnly), ("dark", Variants::DarkOnly)]);
         let contrast_intent =
             self.choice(raw, "contrast_intent", ContrastIntent::Standard, &[("standard", ContrastIntent::Standard), ("low", ContrastIntent::Low)]);
-        let icon_pack = self.icon_pack(raw);
+        let icon_pack = self.set_id(raw, "icon_pack", IconPackId::parse, ICON_PACK);
+        let app_icons = self.set_id(raw, "app_icons", AppIconSetId::parse, APP_ICONS);
         let seeds = self.seeds(raw);
         let shape = self.shape(raw);
         let pins = self.mode_pins(raw, variants, true);
@@ -185,6 +208,7 @@ impl Parser {
             high_contrast: high_contrast?,
             contrast_intent,
             icon_pack,
+            app_icons,
             apps: apps?,
         })
     }
@@ -207,17 +231,76 @@ impl Parser {
         }
     }
 
-    /// The pack id under `icon_pack`: `None` when absent or null. Only the form is checked; a pack that is not
-    /// installed draws the default icons.
-    fn icon_pack(&mut self, raw: &Map<String, Value>) -> Option<IconPackId> {
-        self.at("icon_pack", |p| match raw.get("icon_pack") {
+    /// The id of a set under `key` (`icon_pack`, `app_icons`): `None` when absent or null. Only the form is checked;
+    /// a set that is not installed falls back to the default drawings.
+    fn set_id<T>(
+        &mut self,
+        raw: &Map<String, Value>,
+        key: &str,
+        parse: impl FnOnce(&str) -> Result<T, IdError>,
+        expected: &'static str,
+    ) -> Option<T> {
+        self.at(key, |p| match raw.get(key) {
             None | Some(Value::Null) => None,
-            Some(Value::String(s)) => IconPackId::parse(s).map_err(|_| p.fail(ErrorKind::BadValue { expected: ICON_PACK })).ok(),
+            Some(Value::String(s)) => parse(s).map_err(|_| p.fail(ErrorKind::BadValue { expected })).ok(),
             Some(_) => {
                 p.fail(ErrorKind::WrongType { expected: "a string" });
                 None
             }
         })
+    }
+
+    /// The sets under `embedded`, each read by its own format's parser; `theme` is the theme read so far, whose
+    /// references each set's id must match.
+    fn embedded(&mut self, value: Value, theme: Option<&ThemeDef>) -> Embedded {
+        let Value::Object(map) = value else {
+            self.fail(ErrorKind::WrongType { expected: "an object" });
+            return Embedded::default();
+        };
+        let mut out = Embedded::default();
+        for (key, value) in map {
+            self.at(&key, |p| {
+                let Value::Object(set) = value else {
+                    p.fail(ErrorKind::WrongType { expected: "an object" });
+                    return;
+                };
+                match key.as_str() {
+                    "icon_pack" => {
+                        if let Some(file) = p.nested(icon_pack::parse_value(set)) {
+                            if theme.is_some_and(|t| t.icon_pack.as_ref() != Some(&file.pack.id)) {
+                                p.at("id", |p| p.fail(ErrorKind::BadValue { expected: "the id the theme's icon_pack names" }));
+                            }
+                            out.icon_pack = Some(file);
+                        }
+                    }
+                    "app_icons" => {
+                        if let Some(file) = p.nested(app_icons::parse_value(set)) {
+                            if theme.is_some_and(|t| t.app_icons.as_ref() != Some(&file.set.id)) {
+                                p.at("id", |p| p.fail(ErrorKind::BadValue { expected: "the id the theme's app_icons names" }));
+                            }
+                            out.app_icons = Some(file);
+                        }
+                    }
+                    _ => p.fail(ErrorKind::BadValue { expected: "\"icon_pack\" or \"app_icons\"" }),
+                }
+            });
+        }
+        out
+    }
+
+    /// The value of a nested file's parse, its errors moved under the current path.
+    fn nested<T>(&mut self, parsed: Result<T, FormatErrors>) -> Option<T> {
+        match parsed {
+            Ok(v) => Some(v),
+            Err(FormatErrors(errors)) => {
+                for e in errors {
+                    let mut path = self.path.clone();
+                    path.extend(e.path);
+                    self.errors.push(FormatError { path, kind: e.kind });
+                }
+                None
+            }
+        }
     }
 
     fn seeds(&mut self, raw: &Map<String, Value>) -> Option<Seeds> {

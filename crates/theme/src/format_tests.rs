@@ -145,6 +145,49 @@ fn the_icon_pack_is_added_cleared_and_checked() {
     }
 }
 
+/// A theme file outside the library carries the pack and app-icon set it names under `embedded`; they round-trip as
+/// files of their kind, a library file may not carry them, and an embedded set must be the one the theme names.
+#[test]
+fn embedded_sets_travel_in_files_outside_the_library() {
+    let svg = format!("<svg>{}</svg>", "x".repeat(40 * 1024));
+    let icons: serde_json::Map<String, Value> = (0..8).map(|i| (format!("icon{i}"), json!(svg))).collect();
+    let mut v = full();
+    v["icon_pack"] = json!("user.rounded");
+    v["app_icons"] = json!("user.aurora");
+    v["embedded"] = json!({
+        "icon_pack": { "schema": "craft-icon-pack", "schema_version": 1, "id": "user.rounded", "icons": icons },
+        "app_icons": {
+            "schema": "craft-app-icons", "schema_version": 1, "id": "user.aurora", "x_set": 1,
+            "apps": { "photocraft": { "master": { "svg": "<svg/>" } } }
+        }
+    });
+    assert!(bytes(&v).len() > format::MAX_THEME_BYTES, "the file is larger than a library theme may be");
+    let file = format::parse_shared(&bytes(&v)).unwrap();
+    assert_eq!(file.embedded.icon_pack.as_ref().map(|f| f.pack.icons.len()), Some(8));
+    assert_eq!(file.theme.app_icons, Some(crate::AppIconSetId::parse("user.aurora").unwrap()));
+    let text = format::write(&file).unwrap();
+    let again = format::parse_shared(text.as_bytes()).unwrap();
+    assert_eq!((&again.theme, &again.embedded.icon_pack.as_ref().unwrap().pack), (&file.theme, &file.embedded.icon_pack.as_ref().unwrap().pack));
+    assert_eq!(format::write(&again).unwrap(), text, "the text is stable");
+    let written: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(written.pointer("/embedded/app_icons/x_set"), Some(&json!(1)));
+
+    let mut small = v.clone();
+    small["embedded"]["icon_pack"]["icons"] = json!({ "close": "<svg/>" });
+    let refused = format::parse(&bytes(&small)).unwrap_err();
+    assert!(matches!(&refused.0[..], [e] if e.path == ["embedded"] && e.kind == format::ErrorKind::EmbeddedInLibrary), "{refused:?}");
+
+    let mut other = small.clone();
+    other["icon_pack"] = json!("user.other");
+    let e: Vec<String> = format::parse_shared(&bytes(&other)).unwrap_err().0.iter().map(ToString::to_string).collect();
+    assert!(matches!(&e[..], [one] if one.starts_with("embedded.icon_pack.id: ")), "{e:?}");
+
+    let mut bad = small;
+    bad["embedded"]["app_icons"]["apps"]["photocraft"]["master"] = json!({ "png": "" });
+    let e: Vec<String> = format::parse_shared(&bytes(&bad)).unwrap_err().0.iter().map(ToString::to_string).collect();
+    assert!(matches!(&e[..], [one] if one.starts_with("embedded.app_icons.apps.photocraft.master.png: ")), "{e:?}");
+}
+
 /// A theme file with the given light-mode pins.
 fn with_light(pins: Value) -> Value {
     let mut v = full();

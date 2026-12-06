@@ -7,7 +7,7 @@
 
 use crate::color::Rgba;
 use crate::format::FormatErrors;
-use crate::id::{AppId, IconPackId};
+use crate::id::{AppIconSetId, AppId, IconPackId};
 use crate::ramp::Mode;
 use crate::theme::{AppOverrides, ContrastIntent, EdgeSeed, ModePins, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants};
 use crate::tokens::{ColorToken, KnobShape, RadiusSet, StatusKind, WellShape};
@@ -221,7 +221,7 @@ impl ShapeValue {
 
 const NO_SHAPE: ShapeSeed = ShapeSeed { radius: None, radius_offset: None, button_radius: None, edge: None, knob: None, wells: None };
 
-/// A theme's name, variants, contrast intent or icon pack.
+/// A theme's name, variants, contrast intent, icon pack or app-icon set.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Meta {
     /// [`ThemeDef::name`].
@@ -232,6 +232,8 @@ pub enum Meta {
     ContrastIntent(ContrastIntent),
     /// [`ThemeDef::icon_pack`]; `None` takes the suite's pack.
     IconPack(Option<IconPackId>),
+    /// [`ThemeDef::app_icons`]; `None` shows each app's shipped icon.
+    AppIcons(Option<AppIconSetId>),
 }
 
 /// What a pin map holds for one token: a colour, a reference to another token, or both (a
@@ -255,6 +257,8 @@ pub enum Key {
     ContrastIntent,
     /// [`ThemeDef::icon_pack`].
     IconPack,
+    /// [`ThemeDef::app_icons`].
+    AppIcons,
     /// A seed of [`ThemeDef::seeds`].
     Seed(Seed),
     /// A seed one mode replaces.
@@ -282,6 +286,8 @@ pub enum Value {
     ContrastIntent(ContrastIntent),
     /// The icon pack.
     IconPack(IconPackId),
+    /// The app-icon set.
+    AppIcons(AppIconSetId),
     /// A seed colour, for [`Key::Seed`] and [`Key::ModeSeed`].
     Color(Rgba),
     /// A pin.
@@ -394,6 +400,7 @@ impl Edit {
             Edit::SetMeta(Meta::Variants(v)) => (Key::Variants, Some(Value::Variants(*v))),
             Edit::SetMeta(Meta::ContrastIntent(v)) => (Key::ContrastIntent, Some(Value::ContrastIntent(*v))),
             Edit::SetMeta(Meta::IconPack(v)) => (Key::IconPack, v.clone().map(Value::IconPack)),
+            Edit::SetMeta(Meta::AppIcons(v)) => (Key::AppIcons, v.clone().map(Value::AppIcons)),
         }
     }
 }
@@ -488,6 +495,7 @@ pub fn read(theme: &ThemeDef, key: &Key) -> Option<Value> {
         Key::Variants => Some(Value::Variants(theme.variants)),
         Key::ContrastIntent => Some(Value::ContrastIntent(theme.contrast_intent)),
         Key::IconPack => theme.icon_pack.clone().map(Value::IconPack),
+        Key::AppIcons => theme.app_icons.clone().map(Value::AppIcons),
         Key::Seed(seed) => Some(Value::Color(seed.get(&theme.seeds))),
         Key::ModeSeed(mode, seed) => {
             let mut o = *theme.mode_seeds.get(*mode);
@@ -523,6 +531,8 @@ fn write(theme: &mut ThemeDef, key: &Key, value: Option<Value>) {
         (Key::ContrastIntent, Some(Value::ContrastIntent(v))) => theme.contrast_intent = v,
         (Key::IconPack, Some(Value::IconPack(v))) => theme.icon_pack = Some(v),
         (Key::IconPack, None) => theme.icon_pack = None,
+        (Key::AppIcons, Some(Value::AppIcons(v))) => theme.app_icons = Some(v),
+        (Key::AppIcons, None) => theme.app_icons = None,
         (Key::Seed(seed), Some(Value::Color(c))) => seed.set(&mut theme.seeds, c),
         (Key::ModeSeed(mode, seed), value) => {
             let o = match mode {
@@ -643,6 +653,7 @@ fn keys(theme: &ThemeDef, into: &mut Vec<Key>) {
     push(Key::Variants);
     push(Key::ContrastIntent);
     push(Key::IconPack);
+    push(Key::AppIcons);
     for seed in Seed::ALL {
         push(Key::Seed(seed));
     }

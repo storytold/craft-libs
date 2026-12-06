@@ -47,6 +47,8 @@ pub enum FileKind {
     Theme,
     /// Icon pack files, in `icons/`.
     IconPack,
+    /// App-icon set files, in `app-icons/`.
+    AppIcons,
 }
 
 impl FileKind {
@@ -55,6 +57,7 @@ impl FileKind {
         match self {
             FileKind::Theme => "theme",
             FileKind::IconPack => "icon pack",
+            FileKind::AppIcons => "app-icon set",
         }
     }
 
@@ -63,6 +66,7 @@ impl FileKind {
         match self {
             FileKind::Theme => "library",
             FileKind::IconPack => "icons",
+            FileKind::AppIcons => "app-icons",
         }
     }
 }

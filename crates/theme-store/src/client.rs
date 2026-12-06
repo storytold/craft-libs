@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use craft_theme::{IconPackId, SuiteChoice, ThemeDef, ThemeId, ThemePair};
+use craft_theme::{AppIconSetId, IconPackId, SuiteChoice, ThemeDef, ThemeId, ThemePair};
 
 use crate::{Accepted, FileKind, FileStamp, Op, OpOutput, Problem, SelectionChange, Snapshot, StoreError, SuiteWatch, watch::with_library_theme};
 
@@ -71,7 +71,8 @@ struct Pending {
 /// base when the first result arrives, so quick picks never conflict with each other.
 ///
 /// A theme editor saves with [`save_theme`](Self::save_theme), one save at a time, and takes the
-/// answer with [`take_saved`](Self::take_saved); icon packs likewise with [`save_icon_pack`](Self::save_icon_pack),
+/// answer with [`take_saved`](Self::take_saved); icon packs and app-icon sets likewise with
+/// [`save_icon_pack`](Self::save_icon_pack) and [`save_app_icons`](Self::save_app_icons),
 /// beside a theme save.
 pub struct SuiteClient {
     watch: SuiteWatch,
@@ -83,6 +84,7 @@ pub struct SuiteClient {
     failure: Option<(SelectionChange, StoreError)>,
     theme_save: SaveSlot<ThemeId>,
     pack_save: SaveSlot<IconPackId>,
+    app_icons_save: SaveSlot<AppIconSetId>,
     app_theme: Option<ThemePair>,
     /// Open couldn't read `selection.json`: changes wait in the queue for the worker's first
     /// snapshot instead of merging against a state nobody read.
@@ -105,6 +107,7 @@ impl SuiteClient {
             failure: None,
             theme_save: SaveSlot::default(),
             pack_save: SaveSlot::default(),
+            app_icons_save: SaveSlot::default(),
             app_theme,
             hold,
         }
@@ -135,6 +138,7 @@ impl SuiteClient {
         self.settle();
         self.theme_save.settle(&self.snapshot);
         self.pack_save.settle(&self.snapshot);
+        self.app_icons_save.settle(&self.snapshot);
         true
     }
 
@@ -174,6 +178,22 @@ impl SuiteClient {
     /// The answer to the last icon pack save, as [`take_saved`](Self::take_saved) gives a theme save's.
     pub fn take_saved_pack(&mut self) -> Option<(IconPackId, Result<FileStamp, StoreError>)> {
         self.pack_save.saved.take()
+    }
+
+    /// Saves `bytes` over library app-icon set `id` ([`Store::save_app_icons`](crate::Store::save_app_icons)), as
+    /// [`save_theme`](Self::save_theme) saves a theme. It may be in flight with a theme save and a pack save.
+    pub fn save_app_icons(&mut self, id: AppIconSetId, bytes: Arc<[u8]>, expected: FileStamp) -> bool {
+        self.app_icons_save.send(&self.watch, id.clone(), Op::SaveAppIcons { id, bytes, expected })
+    }
+
+    /// True while an app-icon set save is in flight.
+    pub fn is_saving_app_icons(&self) -> bool {
+        self.app_icons_save.saving.is_some()
+    }
+
+    /// The answer to the last app-icon set save, as [`take_saved`](Self::take_saved) gives a theme save's.
+    pub fn take_saved_app_icons(&mut self) -> Option<(AppIconSetId, Result<FileStamp, StoreError>)> {
+        self.app_icons_save.saved.take()
     }
 
     fn settle(&mut self) {
@@ -374,7 +394,7 @@ impl SuiteClient {
         self.watch.is_library_file(path)
     }
 
-    /// For the other operations: import, delete, export (of themes and icon packs), rescan.
+    /// For the other operations: import, delete, export (of themes, icon packs and app-icon sets), rescan.
     pub fn watch(&self) -> &SuiteWatch {
         &self.watch
     }

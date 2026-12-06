@@ -360,6 +360,7 @@ fn build(scheme: Scheme, brightness: Brightness) -> Arc<ThemeDef> {
         high_contrast: Default::default(),
         contrast_intent: ContrastIntent::Low,
         icon_pack: None,
+        app_icons: None,
         apps: Default::default(),
     })
 }

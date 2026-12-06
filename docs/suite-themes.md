@@ -57,13 +57,15 @@ the app's pins (`apps.<id>`), then the theme's high-contrast pins, then the app'
 | `variants` | no | `"both"` (default), `"light"` or `"dark"` |
 | `contrast_intent` | no | `"standard"` (default) or `"low"`: the theme is meant to be soft, and pickers label it "Low contrast" |
 | `icon_pack` | no | the id of the icon pack the theme draws its icons from (same form as `id`); absent or `null` draws the suite's default set (Lucide). `craft.lucide`, `craft.phosphor`, `craft.carbon` and `craft.tabler` are the built-in sets, which fall back to Phosphor for icons they lack; other ids name packs in the suite library. A pack that is not installed draws the default icons; it is not a file error |
+| `app_icons` | no | the id of the app-icon set the theme draws app icons from (same form as `id`), apart from `icon_pack`; absent or `null`, or an app the set lacks, shows the app's shipped icon. No built-in set exists. A set that is not installed is not a file error |
+| `embedded` | no | only in theme files outside the library: the icon pack and app-icon set the theme names, each a whole file of its kind (see "Theme files with embedded sets"). A library file with this key is refused |
 | `seeds` | yes | `neutral`, `accent` and `status.good/warn/bad/info`, all required |
 | `shape` | no | `null`, or `{ "radius": { control, popup, window, panel, button, pill? }, "radius_offset": { control?, popup?, window? }, "edge": "flat" or {"bevel": {"width": 1}}, "knob": "round" or "tab", "wells": "square" or "round" }`; `knob` is the shape of a value track's thumb (default `"round"`; Classic's `"tab"` is an upright tab); `wells` is the shape of a colour well that stands on its own, SwatchPair's (default `"square"`; Adwaita, Breeze and Soft are `"round"`); a radius is a number or `"full"`; `radius` needs the first five keys when present and fixes the radii at every Size; `radius_offset` (numbers, negative allowed, missing keys 0) is added to the control, popup and window radii in force, so the theme keeps its own shape at every Size (Soft: control +1, popup +2, window +2, which makes 7/10/14 at Comfortable and 4/6/8 at Compact); a "full" radius and `panel`, `button` and `pill` are not offset, and a sum below 0 is 0; `pill` (switch, slider, progress and badge shapes, clamped to half the part's height) defaults to `"full"`, and Classic sets it to 0 |
 | `light`, `dark` | no | colour pins: dotted token path to `#RRGGBB`, `#RRGGBBAA` or a reference `"{token.path}"` (see References); surfaces (`surface.*` except `surface.scrim`) must be opaque. A `seeds` key holds that mode's seed overrides: `neutral`, `accent` and `status.good/warn/bad/info`, each optional; a field it names replaces the theme's `seeds` value in that mode and the rest fall through |
 | `high_contrast` | no | `{ "light": {...}, "dark": {...} }`, pins used only in high contrast; no `seeds` key (it is an error there and in `apps`) |
 | `apps` | no | per-app `{ light, dark, high_contrast, shape }`, applied over the theme's values for that app; its `high_contrast` pins apply after the theme's; its `shape` (as the theme's `shape`) replaces the theme's whole for that app, and `null` or no key keeps the theme's |
 
-- JSON, at most 256 KiB. `schema_version` is the format; `version` is the author's revision.
+- JSON, at most 256 KiB (a file outside the library with embedded sets: see "Theme files with embedded sets"). `schema_version` is the format; `version` is the author's revision.
 - Paths are flat dotted strings (`"surface.panel"`), never nested objects.
 - References: a pin value `"{accent.solid}"` takes the final value of that colour token (after derivation and the contrast pass) for the theme, mode, contrast and size being resolved, so it follows the accent when the theme's accent changes. A target the theme pins reads the pinned value, a reference may name another reference, and a derived target reads the value derived from the other references' final values (the theme resolves again with every reference applied until no reference's value changes). References that never settle, such as `"state.selected": "{state.selected_hover}"` where the hover state derives from the selected one, are an error naming the key. It works in `light`, `dark`, `high_contrast` and `apps` maps. A name that is no colour token, and a cycle of references, are errors naming the key and the reference. Only colour pins take references; `seeds` do not.
 - A pin map or `seeds` override for a mode the theme lacks is an error when it is not empty.
@@ -201,6 +203,7 @@ ArtCraft/themes/selection.json                     suite selection and revisions
 ArtCraft/themes/selection.lock                     lock file, never deleted
 ArtCraft/themes/library/<id>.json                  one user theme per file
 ArtCraft/themes/icons/<id>.json                    one icon pack per file
+ArtCraft/themes/app-icons/<id>.json                one app-icon set per file
 ArtCraft/themes/selection.broken-<unix-ts>.json    a damaged selection, moved aside on the next write
 ```
 
@@ -276,14 +279,67 @@ Packs take the same lock and `library_revision` as themes. `import_icon_pack` (w
 counterparts. `delete_icon_pack` refuses a pack that a theme in either suite slot names (`InUse`);
 other themes that name it draw the default icons. Built-in ids are `BuiltIn`.
 
+### App-icon set files
+
+An app-icon set is one JSON file in `app-icons/`, read and written by `craft_theme::app_icons`. It holds each app's
+own icon, keyed by app id, apart from the in-app icon pack:
+
+```json
+{
+  "schema": "craft-app-icons", "schema_version": 1,
+  "id": "user.aurora", "name": "Aurora", "version": 1,
+  "apps": {
+    "photocraft": {
+      "master": { "svg": "<svg ...>...</svg>" },
+      "sizes": { "16": { "png": "iVBORw0KGgo..." }, "32": { "svg": "<svg ...>...</svg>" } }
+    },
+    "pdfcraft": { "master": { "png": "iVBORw0KGgo..." } }
+  }
+}
+```
+
+| Key | Required | Value |
+|---|---|---|
+| `schema`, `schema_version` | yes | `"craft-app-icons"`, `1` |
+| `id` | yes | the set id, which is also the file name; `craft.` ids are refused |
+| `name`, `version` | no | as in pack files |
+| `apps` | yes | app id to its icon: `master` (required) and `sizes` (optional, keys `16`, `24`, `32`) |
+
+A drawing is an object with one of `svg` (full-colour SVG text) or `png` (base64 PNG data).
+
+| Drawing | SVG | PNG |
+|---|---|---|
+| master | at most 256 KiB | square, 1024 to 4096 px, at most 2 MiB |
+| `16`, `24`, `32` | at most 64 KiB | square, 1 to 4 times the size, at most 64 KiB |
+
+A set file is at most 32 MiB; unknown keys at the top level and in each app's entry are kept. Only a PNG's
+header is read when the file is parsed; images and SVG text are checked where the icon is drawn, and a drawing
+that fails shows the app's shipped icon. Errors name the entry (`apps.pdfcraft.master.png`).
+
+App-icon sets have the same store operations as packs: `import_app_icons`, `save_app_icons`, `export_app_icons`,
+`load_app_icons`, `app_icon_sets`, and `delete_app_icons`, which refuses a set that a theme in either suite slot names.
+
+### Theme files with embedded sets
+
+A theme saved outside the library travels as one file: its `embedded` key holds the icon pack and the app-icon set
+the theme names, each as the whole file of its kind. `craft_theme::format::parse_shared` reads such a file (at most
+256 KiB + 4 MiB + 32 MiB, the theme and the two files it can carry); each embedded set keeps its own format's checks
+and limits and must have the id the theme names. `format::parse`, which the library uses, refuses `embedded`.
+
+`Store::import` of such a file adds the sets first, in the same library change as the theme. A set whose id is free,
+or taken by a file with the same content (the same text once parsed and written again), keeps its id; a set whose id
+is taken by other content is added as `<id>-<n>`, and the stored theme names the copy. The stored theme carries no
+`embedded` key and is otherwise byte for byte the file's. `Imported::installed` lists the sets added.
+
 ### Watching
 
 Apps use `SuiteWatch::open(dir, options, wake)`, which owns the store on a worker thread and
 publishes an immutable `Snapshot` (`accepted`, `index`, `active`, `app_theme`, `packs`,
-`active_packs`, `problems`, `results`, `generation`). `active_packs` holds the library icon packs
-the suite's and the app's themes name. The worker checks the stamp of `selection.json` and of the
-themes and packs in use every 500 ms, compares bytes every 10 s, and lists the library's themes and
-packs only when `library_revision` changes or on `Op::Rescan`. Each change publishes a snapshot and
+`active_packs`, `app_icon_sets`, `active_app_icons`, `problems`, `results`, `generation`).
+`active_packs` and `active_app_icons` hold the library icon packs and app-icon sets the suite's and
+the app's themes name. The worker checks the stamp of `selection.json` and of the themes, packs and
+sets in use every 500 ms, compares bytes every 10 s, and lists the library's files only when
+`library_revision` changes or on `Op::Rescan`. Each change publishes a snapshot and
 calls `wake` once.
 
 Each frame the app compares `generation()` (one atomic load) with its cache key and rebuilds its

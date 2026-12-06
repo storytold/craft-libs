@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::color::Rgba;
 use super::ramp::Mode;
 use super::tokens::{ColorToken, ColorTokens, Edge, KnobShape, RadiusSet, Status, WellShape};
-use crate::{AppId, IconPackId, ThemeId};
+use crate::{AppIconSetId, AppId, IconPackId, ThemeId};
 
 /// A theme: seeds to derive from, values that override the derivation, and an optional shape.
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
@@ -34,6 +34,8 @@ pub struct ThemeDef {
     /// The icon pack the theme draws its icons from; `None` draws the suite's default set. Icons the pack lacks fall
     /// back to the default drawings.
     pub icon_pack: Option<IconPackId>,
+    /// The app-icon set the theme draws app icons from; `None`, or an app the set lacks, shows the app's shipped icon.
+    pub app_icons: Option<AppIconSetId>,
     /// Per-app overrides, applied over the theme's own values when resolving for that app.
     pub apps: BTreeMap<AppId, AppOverrides>,
 }

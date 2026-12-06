@@ -101,6 +101,7 @@ fn meta_and_mode_seed_changes_revert() {
     for edit in [
         Edit::SetMeta(Meta::ContrastIntent(ContrastIntent::Low)),
         Edit::SetMeta(Meta::IconPack(Some(IconPackId::parse("craft.tabler").unwrap()))),
+        Edit::SetMeta(Meta::AppIcons(Some(crate::AppIconSetId::parse("user.aurora").unwrap()))),
         Edit::SetModeSeed { mode: Mode::Dark, seed: Seed::Neutral, color: Some(Rgba::rgb(40, 40, 50)) },
     ] {
         draft = apply(&draft, &edit).unwrap();
@@ -173,6 +174,7 @@ fn an_edit_names_the_key_diff_reports_for_it() {
         (&base, Edit::SetMeta(Meta::Variants(Variants::DarkOnly))),
         (&base, Edit::SetMeta(Meta::ContrastIntent(ContrastIntent::Low))),
         (&base, Edit::SetMeta(Meta::IconPack(None))),
+        (&base, Edit::SetMeta(Meta::AppIcons(Some(crate::AppIconSetId::parse("user.aurora").unwrap())))),
         (&base, Edit::SetAppControls { app: app(), controls: crate::ControlDerivation::Distinct }),
         (&base, Edit::SetAppShape { app: app(), value: ShapeValue::Knob(Some(KnobShape::Tab)) }),
     ];
