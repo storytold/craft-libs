@@ -22,7 +22,7 @@ impl BitWriter {
     }
 
     /// Writes the low `n` bits of `value` (`n` ≤ 32).
-    #[inline]
+    #[inline(always)]
     pub(super) fn put(&mut self, value: u32, n: u32) {
         debug_assert!(n <= 32 && (n == 32 || value >> n == 0));
         self.acc |= u64::from(value) << self.n;

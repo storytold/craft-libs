@@ -11,17 +11,23 @@ const MAX_CODE_LENGTH_LENGTH: u8 = 7;
 /// The order the code-length code's own lengths are written in.
 const CODE_LENGTH_ORDER: [usize; 19] = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
-/// A prefix code ready to write symbols with: the bit-reversed code and its length per symbol.
-/// A code of one symbol writes no bits at all, as the decoder reads none.
-pub(super) struct Code {
-    codes: Vec<u16>,
-    lens: Vec<u8>,
-}
+/// A prefix code ready to write symbols with: per symbol the bit-reversed code in the low 16
+/// bits and its length above. A code of one symbol writes no bits at all, as the decoder reads
+/// none.
+pub(super) struct Code(Vec<u32>);
 
 impl Code {
+    /// The code of `symbol` and its length in bits.
+    #[inline(always)]
+    pub(super) fn get(&self, symbol: usize) -> (u32, u32) {
+        let e = self.0[symbol];
+        (e & 0xffff, e >> 16)
+    }
+
     #[inline]
     pub(super) fn put(&self, bw: &mut BitWriter, symbol: usize) {
-        bw.put(u32::from(self.codes[symbol]), u32::from(self.lens[symbol]));
+        let (code, len) = self.get(symbol);
+        bw.put(code, len);
     }
 }
 
@@ -120,12 +126,9 @@ pub(super) fn write_code(bw: &mut BitWriter, counts: &[u32]) -> Code {
         [a, b] if *b < 256 => write_simple(bw, *a, Some(*b)),
         _ => write_lengths(bw, &lens),
     }
-    let mut code = Code { codes: canonical(&lens), lens };
-    if used.len() == 1 {
-        // One symbol: the decoder knows it without reading a bit.
-        code.lens.fill(0);
-    }
-    code
+    // One symbol: the decoder knows it without reading a bit.
+    let single = used.len() == 1;
+    Code(canonical(&lens).iter().zip(&lens).map(|(&c, &l)| if single { 0 } else { u32::from(c) | (u32::from(l) << 16) }).collect())
 }
 
 /// The simple form: one or two symbols below 256, the smaller first (it gets code 0).

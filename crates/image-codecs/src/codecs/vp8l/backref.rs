@@ -20,6 +20,15 @@ const WINDOW: usize = 1 << 14;
 const HASH_BITS: u32 = 14;
 /// Hash-chain candidates tried per position.
 const MAX_CHAIN: usize = 4;
+/// After this many positions in a row without a match, the hash chain is searched (and fed) only
+/// at every [`PROBE_STRIDE`]th position until a match turns up: residuals of photographs rarely
+/// repeat, and the neighbour checks at every position still catch runs and vertical repeats.
+const MISS_LIMIT: usize = 256;
+/// The pixels at the start of a piece that try the hash chain everywhere, and the share of them
+/// (one in this many) its matches must cover for the rest of the piece to use it.
+const TRIAL: usize = 1 << 14;
+const TRIAL_SHARE: usize = 50;
+const PROBE_STRIDE: usize = 8;
 /// A match this long ends the search: a longer one would save little.
 const GOOD_ENOUGH: usize = 64;
 /// Every position of a match up to this long goes into the hash table; of a longer one only
@@ -27,7 +36,7 @@ const GOOD_ENOUGH: usize = 64;
 const INSERT_ALL_MAX: usize = 64;
 const INSERT_TAIL: usize = 16;
 /// The pixels one parallel search covers.
-pub(super) const PIECE: usize = 1 << 20;
+pub(super) const PIECE: usize = 1 << 18;
 const NONE: u32 = u32::MAX;
 
 /// A copy of `len` pixels to position `pos`, from `code` (the distance as written: 1..=120 a
@@ -94,25 +103,70 @@ impl<'a> Matcher<'a> {
     }
 
     /// Matches for positions `start..end`; none reaches past `end`.
+    ///
+    /// The first [`TRIAL`] pixels of the piece decide whether the hash chain is worth searching
+    /// for the rest: when matches only it found cover less than 1/[`TRIAL_SHARE`] of them, the
+    /// rest of the piece uses the neighbour checks alone (noisy content such as photographs).
     fn run(mut self, start: usize, end: usize) -> Vec<BackRef> {
         let mut refs = Vec::new();
         let mut i = start;
+        let mut misses = 0usize;
+        let mut from_chain = 0usize;
+        let mut chain_on = true;
+        let mut decided = false;
+        let trial_end = start + TRIAL;
         while i + MIN_MATCH <= end {
-            let h = self.hash(i);
-            let (len, dist) = self.best(i, h, (end - i).min(MAX_LEN));
-            self.insert_at(i, h);
+            if !decided && i >= trial_end {
+                decided = true;
+                chain_on = from_chain * TRIAL_SHARE >= i - start;
+            }
+            if !chain_on {
+                i = self.next_neighbour_repeat(i, end - MIN_MATCH);
+                if i + MIN_MATCH > end {
+                    break;
+                }
+            }
+            let max = (end - i).min(MAX_LEN);
+            let mut best = self.near(i, max);
+            if chain_on && (misses < MISS_LIMIT || i.is_multiple_of(PROBE_STRIDE)) {
+                let h = self.hash(i);
+                let near = best.0;
+                best = self.chained(i, h, max, best);
+                self.insert_at(i, h);
+                if best.0 > near && best.0 >= MIN_MATCH {
+                    from_chain += best.0;
+                }
+            }
+            let (len, dist) = best;
             if len < MIN_MATCH {
+                misses += 1;
                 i += 1;
                 continue;
             }
+            misses = 0;
             refs.push(BackRef { pos: i as u32, len: len as u32, code: self.code(dist) });
             let skip = if len <= INSERT_ALL_MAX { 1 } else { len - INSERT_TAIL };
-            for p in i + skip..i + len {
-                self.insert(p);
+            if chain_on {
+                for p in i + skip..i + len {
+                    self.insert(p);
+                }
             }
             i += len;
         }
         refs
+    }
+
+    /// The first position from `i` up to `last` whose pixel repeats its left or upper
+    /// neighbour (`last + 1` if none): the only places the neighbour checks can find a match.
+    fn next_neighbour_repeat(&self, mut i: usize, last: usize) -> usize {
+        while i <= last {
+            let p = self.px[i];
+            if (i >= 1 && self.px[i - 1] == p) || (i >= self.w && self.px[i - self.w] == p) {
+                break;
+            }
+            i += 1;
+        }
+        i
     }
 
     fn code(&self, dist: usize) -> u32 {
@@ -147,9 +201,9 @@ impl<'a> Matcher<'a> {
         self.px[from..from + max].iter().zip(&self.px[i..i + max]).take_while(|(a, b)| a == b).count()
     }
 
-    /// The longest match at `i` (length, distance), `h` its hash; the nearer one on a tie. The
-    /// chain is not searched once a match is [`GOOD_ENOUGH`].
-    fn best(&self, i: usize, h: usize, max: usize) -> (usize, usize) {
+    /// The longest match at `i` (length, distance) from the left or upper neighbour; the left
+    /// one on a tie.
+    fn near(&self, i: usize, max: usize) -> (usize, usize) {
         let mut best = (0, 0);
         for d in [1, self.w] {
             if d <= i && best.0 < max && self.px[i - d] == self.px[i] {
@@ -159,6 +213,12 @@ impl<'a> Matcher<'a> {
                 }
             }
         }
+        best
+    }
+
+    /// `best`, or a longer match at `i` from the hash chain of `h`; the nearer one on a tie. The
+    /// chain is not searched once a match is [`GOOD_ENOUGH`].
+    fn chained(&self, i: usize, h: usize, max: usize, mut best: (usize, usize)) -> (usize, usize) {
         let mut cand = self.head[h];
         for _ in 0..MAX_CHAIN {
             if best.0 >= max.min(GOOD_ENOUGH) || cand == NONE || i - cand as usize >= WINDOW {

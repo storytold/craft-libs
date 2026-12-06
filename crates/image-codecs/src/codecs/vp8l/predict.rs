@@ -1,8 +1,8 @@
 //! The subtract-green and predictor transforms (RFC 9649 §4.1, §4.3): pixels become ARGB with
 //! green subtracted from red and blue, then each one becomes its difference from a prediction
 //! made from already-decoded neighbours. The predictor is chosen per tile of
-//! 2^[`TILE_BITS`] × 2^[`TILE_BITS`] pixels as the one of the 14 with the smallest sum of
-//! absolute differences over every [`CHOOSE_ROW_STEP`]th row of the tile.
+//! 2^[`TILE_BITS`] × 2^[`TILE_BITS`] pixels as the one of [`CANDIDATES`] (6 of the 14) with the
+//! smallest sum of absolute differences over [`CHOOSE_ROWS`] of the tile.
 //!
 //! Rows are handled as bytes in memory order (blue, green, red, alpha: a little-endian ARGB
 //! `u32`), so the per-channel arithmetic runs over plain byte slices. Bands of tile rows are
@@ -16,9 +16,12 @@ use crate::options::alloc_zeroed;
 /// Predictor tiles are 32 × 32 pixels.
 pub(super) const TILE_BITS: u32 = 5;
 const TILE: usize = 1 << TILE_BITS;
-const MODES: usize = 14;
-/// The predictor of a tile is chosen from every this many rows of it.
-const CHOOSE_ROW_STEP: usize = 8;
+/// The predictors a tile chooses from, the first on a tie: left, top, their mean, select, and
+/// the full and half gradients. The other eight (the decoder knows all 14) rarely win and would
+/// more than double the cost of choosing.
+const CANDIDATES: [u8; 6] = [1, 2, 7, 11, 12, 13];
+/// The rows of a tile (counted from its top) the choice looks at.
+const CHOOSE_ROWS: [usize; 4] = [0, 8, 16, 24];
 /// What the decoder predicts for the top-left pixel (and mode 0): opaque black.
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 
@@ -54,8 +57,13 @@ fn band(src: Pixels<'_>, w: usize, y0: usize, out: &mut [u32], forced: Option<u8
     let mut pred = vec![0u8; w * 4];
     for (y, out_row) in (y0..y1).zip(out.chunks_exact_mut(w)) {
         band.predict_row(y, &modes, &mut pred);
-        for ((o, c), p) in out_row.iter_mut().zip(band.cur(y).as_chunks::<4>().0).zip(pred.as_chunks::<4>().0) {
-            *o = u32::from_le_bytes([c[0].wrapping_sub(p[0]), c[1].wrapping_sub(p[1]), c[2].wrapping_sub(p[2]), c[3].wrapping_sub(p[3])]);
+        // The residuals as one byte loop over the row (in place of the prediction), then stored
+        // as pixels.
+        for (p, &c) in pred.iter_mut().zip(band.cur(y)) {
+            *p = c.wrapping_sub(*p);
+        }
+        for (o, &r) in out_row.iter_mut().zip(pred.as_chunks::<4>().0) {
+            *o = u32::from_le_bytes(r);
         }
     }
     modes
@@ -89,20 +97,21 @@ impl Band<'_> {
     /// The predictor per tile with the smallest sum of absolute residuals over sampled rows of
     /// the band.
     fn choose(&self, y0: usize, y1: usize) -> Vec<u8> {
+        const N: usize = CANDIDATES.len();
         let tiles = self.w.div_ceil(TILE);
-        let mut cost = vec![0u64; tiles * MODES];
+        let mut cost = vec![0u64; tiles * N];
         let mut pred = vec![0u8; self.w * 4];
-        for y in (y0.max(1)..y1).step_by(CHOOSE_ROW_STEP) {
+        for y in CHOOSE_ROWS.iter().map(|&r| y0 + r).filter(|&y| y >= 1 && y < y1) {
             let (cur, up) = (self.cur(y), self.up(y));
-            for mode in 0..MODES {
-                predict(mode as u8, cur, up, 1, self.w, &mut pred[4..]);
+            for (j, &mode) in CANDIDATES.iter().enumerate() {
+                predict(mode, cur, up, 1, self.w, &mut pred[4..]);
                 for tx in 0..tiles {
                     let (x0, x1) = self.span(tx);
-                    cost[tx * MODES + mode] += sad(&cur[x0 * 4..x1 * 4], &pred[x0 * 4..x1 * 4]);
+                    cost[tx * N + j] += sad(&cur[x0 * 4..x1 * 4], &pred[x0 * 4..x1 * 4]);
                 }
             }
         }
-        cost.as_chunks::<MODES>().0.iter().map(|c| (0..MODES).min_by_key(|&m| c[m]).unwrap_or(0) as u8).collect()
+        cost.as_chunks::<N>().0.iter().map(|c| (0..N).min_by_key(|&j| c[j]).map_or(CANDIDATES[0], |j| CANDIDATES[j])).collect()
     }
 
     /// The decoder's prediction for every pixel of row `y`.
@@ -127,7 +136,11 @@ impl Band<'_> {
 
 /// Sum of the residuals' magnitudes, each byte read as a signed difference.
 fn sad(cur: &[u8], pred: &[u8]) -> u64 {
-    cur.iter().zip(pred).map(|(&c, &p)| u64::from((c.wrapping_sub(p) as i8).unsigned_abs())).sum()
+    // At most one tile row (128 bytes) of magnitudes up to 128 each: a u16 sum cannot overflow
+    // and keeps the loop in narrow vector lanes.
+    debug_assert!(cur.len() <= TILE * 4);
+    let s: u16 = cur.iter().zip(pred).map(|(&c, &p)| u16::from((c.wrapping_sub(p) as i8).unsigned_abs())).sum();
+    u64::from(s)
 }
 
 /// Predictions of `mode` for pixels `x0..x1` (`x0` ≥ 1) of a row below the first, as the decoder
@@ -159,8 +172,9 @@ pub(super) fn predict(mode: u8, cur: &[u8], up: &[u8], x0: usize, x1: usize, out
     }
 }
 
+/// The rounded-down mean, in u8 lanes (the same value as `(a + b) / 2` in a wider type).
 fn avg(a: u8, b: u8) -> u8 {
-    ((u16::from(a) + u16::from(b)) / 2) as u8
+    (a & b) + ((a ^ b) >> 1)
 }
 
 fn map2(out: &mut [u8], a: &[u8], b: &[u8], f: impl Fn(u8, u8) -> u8) {
@@ -182,11 +196,13 @@ fn map4(out: &mut [u8], [a, b, c, d]: [&[u8]; 4], f: impl Fn([u8; 4]) -> u8) {
 }
 
 /// Mode 11: L or T, whichever the gradient estimate L + T - TL is closer to (summed over the
-/// four channels); T on a tie.
+/// four channels); T on a tie. Branch-free per pixel, so the loop can run in vector lanes.
 fn select(out: &mut [u8], l: &[u8], t: &[u8], tl: &[u8]) {
-    let dist = |a: &[u8; 4], b: &[u8; 4]| -> i32 { (0..4).map(|i| (i32::from(a[i]) - i32::from(b[i])).abs()).sum() };
-    for (((o, l), t), tl) in out.as_chunks_mut::<4>().0.iter_mut().zip(l.as_chunks::<4>().0).zip(t.as_chunks::<4>().0).zip(tl.as_chunks::<4>().0) {
+    let dist = |a: [u8; 4], b: [u8; 4]| -> u32 { (0..4).map(|i| u32::from(a[i].abs_diff(b[i]))).sum() };
+    for (((o, &l), &t), &tl) in out.as_chunks_mut::<4>().0.iter_mut().zip(l.as_chunks::<4>().0).zip(t.as_chunks::<4>().0).zip(tl.as_chunks::<4>().0) {
         // |estimate - L| = |T - TL| and |estimate - T| = |L - TL|.
-        *o = if dist(t, tl) < dist(l, tl) { *l } else { *t };
+        let take_l = 0u32.wrapping_sub(u32::from(dist(t, tl) < dist(l, tl)));
+        let (l, t) = (u32::from_le_bytes(l), u32::from_le_bytes(t));
+        *o = ((l & take_l) | (t & !take_l)).to_le_bytes();
     }
 }

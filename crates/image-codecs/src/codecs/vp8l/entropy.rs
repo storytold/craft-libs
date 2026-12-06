@@ -16,9 +16,11 @@ use crate::error::CodecError;
 
 /// Color cache sizes (in bits; 0 is none) tried for the main image.
 pub(super) const CACHE_CANDIDATES: [u32; 3] = [0, 6, 10];
+/// The share of the estimated size a color cache must save to be used.
+const CACHE_MIN_GAIN: f64 = 0.02;
 /// The cache sizes are compared on every [`SAMPLE_EVERY`]th block of this many pixels.
 const SAMPLE_BLOCK: usize = 1 << 16;
-const SAMPLE_EVERY: usize = 8;
+const SAMPLE_EVERY: usize = 16;
 const LITERALS: usize = 256;
 const LENGTH_CODES: usize = 24;
 const DISTANCE_CODES: usize = 40;
@@ -50,7 +52,7 @@ impl Cache {
 
     /// The token for a pixel not covered by a backward reference: its cache index when the cache
     /// holds it, else a literal (which the cache then keeps).
-    #[inline]
+    #[inline(always)]
     fn literal(&mut self, p: u32) -> Token {
         if self.slots.is_empty() {
             return Token::Literal(p);
@@ -74,9 +76,18 @@ impl Cache {
 
     /// The last pixel of `px` per slot, `None` for slots none of them hash to.
     fn lasts(&self, px: &[u32]) -> Vec<Option<u32>> {
+        // From the end back, stopping once every slot has its last pixel.
         let mut last = vec![None; self.slots.len()];
-        for &p in px {
-            last[self.slot(p)] = Some(p);
+        let mut open = last.len();
+        for &p in px.iter().rev() {
+            let k = self.slot(p);
+            if last[k].is_none() {
+                last[k] = Some(p);
+                open -= 1;
+                if open == 0 {
+                    break;
+                }
+            }
         }
         last
     }
@@ -131,6 +142,33 @@ fn tokens(px: &[u32], range: std::ops::Range<usize>, refs: &[BackRef], mut cache
     }
 }
 
+/// One piece written with `codes`, as [`tokens`] would walk it, with `hits` saying which pixels
+/// the color cache of `cache_bits` holds (one bit each from the start of the piece). One loop
+/// with the writer local, so its state stays in registers.
+fn write_piece(px: &[u32], piece: &Piece<'_>, hits: &[u64], cache_bits: u32, codes: &Codes, reserve: u64) -> Result<BitWriter, CodecError> {
+    let mut bw = BitWriter::new();
+    bw.reserve_bits(reserve)?;
+    let shift = 32 - cache_bits;
+    let start = piece.range.start;
+    let literals = |bw: &mut BitWriter, from: usize, to: usize| {
+        for (j, &p) in px[from..to].iter().enumerate() {
+            let at = from + j - start;
+            let hit = hits.get(at / 64).is_some_and(|w| (w >> (at % 64)) & 1 == 1);
+            let t = if hit { Token::Cache((p.wrapping_mul(CACHE_MUL) >> shift) as usize) } else { Token::Literal(p) };
+            codes.put(bw, t);
+        }
+    };
+    let mut i = start;
+    for r in piece.refs {
+        let pos = r.pos as usize;
+        literals(&mut bw, i, pos);
+        codes.put(&mut bw, Token::Copy { len: r.len, code: r.code });
+        i = pos + r.len as usize;
+    }
+    literals(&mut bw, i, piece.range.end);
+    Ok(bw)
+}
+
 /// Symbol counts of the five codes: green (with length and cache symbols), red, blue, alpha,
 /// distance.
 struct Histograms([Vec<u32>; 5]);
@@ -141,28 +179,58 @@ impl Histograms {
         Self([vec![0u32; green], vec![0; 256], vec![0; 256], vec![0; 256], vec![0; DISTANCE_CODES]])
     }
 
-    fn of(px: &[u32], pieces: &[Piece<'_>], starts: Vec<Cache>, cache_bits: u32) -> Self {
-        let parts = par_map_owned(starts, |k, cache| {
-            let mut h = Self::new(cache_bits);
-            tokens(px, pieces[k].range.clone(), pieces[k].refs, cache, |t| h.add(t));
-            h
-        });
+    /// The counts of the whole image, and per piece which of its pixels are cache hits (one bit
+    /// each, from the piece's start), so writing needs no cache of its own.
+    fn of(px: &[u32], pieces: &[Piece<'_>], starts: Vec<Cache>, cache_bits: u32) -> (Self, Vec<Vec<u64>>) {
+        let parts = par_map_owned(starts, |k, cache| Self::count_piece(px, &pieces[k], cache, cache_bits));
         let mut total = Self::new(cache_bits);
-        for part in parts {
+        let mut hits = Vec::with_capacity(parts.len());
+        for (part, piece_hits) in parts {
             for (t, p) in total.0.iter_mut().zip(part.0) {
                 t.iter_mut().zip(p).for_each(|(t, p)| *t += p);
             }
+            hits.push(piece_hits);
         }
-        total
+        (total, hits)
+    }
+
+    /// The counts of one piece starting from `cache`, and its cache hits (see [`Self::of`]). One
+    /// loop with the counts and the cache local.
+    fn count_piece(px: &[u32], piece: &Piece<'_>, mut cache: Cache, cache_bits: u32) -> (Self, Vec<u64>) {
+        let mut h = Self::new(cache_bits);
+        let start = piece.range.start;
+        let mut hits = vec![0u64; if cache_bits > 0 { piece.range.len().div_ceil(64) } else { 0 }];
+        let literals = |h: &mut Self, cache: &mut Cache, hits: &mut [u64], from: usize, to: usize| {
+            for (j, &p) in px[from..to].iter().enumerate() {
+                let t = cache.literal(p);
+                if let Token::Cache(_) = t {
+                    let at = from + j - start;
+                    hits[at / 64] |= 1 << (at % 64);
+                }
+                h.add(t);
+            }
+        };
+        let mut i = start;
+        for r in piece.refs {
+            let pos = r.pos as usize;
+            literals(&mut h, &mut cache, &mut hits, i, pos);
+            h.add(Token::Copy { len: r.len, code: r.code });
+            i = pos + r.len as usize;
+            cache.insert_all(&px[pos..i]);
+        }
+        literals(&mut h, &mut cache, &mut hits, i, piece.range.end);
+        (h, hits)
     }
 
     /// Counts for every [`SAMPLE_EVERY`]th block of [`SAMPLE_BLOCK`] pixels, each coded on its
     /// own from an empty cache: enough to compare cache sizes at a fraction of the cost.
     fn sampled(px: &[u32], pieces: &[Piece<'_>], cache_bits: u32) -> Self {
         let mut h = Self::new(cache_bits);
-        for piece in pieces {
-            for start in piece.range.clone().step_by(SAMPLE_BLOCK * SAMPLE_EVERY) {
-                let end = (start + SAMPLE_BLOCK).min(piece.range.end);
+        // Blocks by position in the image, each cut where it crosses into the next piece.
+        for block in (0..px.len()).step_by(SAMPLE_BLOCK * SAMPLE_EVERY) {
+            let block_end = (block + SAMPLE_BLOCK).min(px.len());
+            for piece in pieces[block / PIECE..].iter().take_while(|p| p.range.start < block_end) {
+                let (start, end) = (block.max(piece.range.start), block_end.min(piece.range.end));
                 let first = piece.refs.partition_point(|r| (r.pos as usize) < start);
                 let inside = piece.refs[first..].partition_point(|r| r.pos as usize + r.len as usize <= end);
                 tokens(px, start..end, &piece.refs[first..first + inside], Cache::new(cache_bits), |t| h.add(t));
@@ -171,7 +239,7 @@ impl Histograms {
         h
     }
 
-    #[inline]
+    #[inline(always)]
     fn add(&mut self, t: Token) {
         let h = &mut self.0;
         match t {
@@ -205,14 +273,18 @@ fn entropy(counts: &[u32]) -> f64 {
 struct Codes([Code; 5]);
 
 impl Codes {
+    #[inline(always)]
     fn put(&self, bw: &mut BitWriter, t: Token) {
         let [green, red, blue, alpha, dist] = &self.0;
         match t {
             Token::Literal(p) => {
-                green.put(bw, ((p >> 8) & 0xff) as usize);
-                red.put(bw, ((p >> 16) & 0xff) as usize);
-                blue.put(bw, (p & 0xff) as usize);
-                alpha.put(bw, (p >> 24) as usize);
+                // Two codes of at most 15 bits per write.
+                let (g, gl) = green.get(((p >> 8) & 0xff) as usize);
+                let (r, rl) = red.get(((p >> 16) & 0xff) as usize);
+                bw.put(g | (r << gl), gl + rl);
+                let (b, bl) = blue.get((p & 0xff) as usize);
+                let (a, al) = alpha.get((p >> 24) as usize);
+                bw.put(b | (a << bl), bl + al);
             }
             Token::Cache(k) => green.put(bw, LITERALS + LENGTH_CODES + k),
             Token::Copy { len, code } => {
@@ -225,6 +297,15 @@ impl Codes {
             }
         }
     }
+}
+
+/// The cache size with the smallest estimated cost, or none unless a cache saves at least
+/// [`CACHE_MIN_GAIN`] of the cost without one: a cache costs a lookup per pixel and a pass over
+/// the image to count, and on photographs it saves little.
+fn choose_cache(costs: &[(u32, f64)]) -> u32 {
+    let none = costs.iter().find(|c| c.0 == 0).map_or(f64::INFINITY, |c| c.1);
+    let best = costs.iter().min_by(|a, b| a.1.total_cmp(&b.1)).copied().unwrap_or((0, none));
+    if best.1 <= none * (1.0 - CACHE_MIN_GAIN) { best.0 } else { 0 }
 }
 
 /// Writes `px` (`w` pixels wide) as an entropy-coded image: the color cache bits, for the main
@@ -240,13 +321,11 @@ pub(super) fn write_image(bw: &mut BitWriter, px: &[u32], w: usize, main: bool, 
     };
     let cache_bits = match candidates {
         [only] => *only,
-        _ => par_map(candidates.len(), |i| (candidates[i], Histograms::sampled(px, &pieces, candidates[i]).cost()))
-            .into_iter()
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map_or(0, |c| c.0),
+        _ => choose_cache(&par_map(candidates.len(), |i| (candidates[i], Histograms::sampled(px, &pieces, candidates[i]).cost()))),
     };
     let starts = cache_starts(px, &pieces, cache_bits);
-    let hist = Histograms::of(px, &pieces, starts.clone(), cache_bits);
+    // Without a cache this walks only the pixels no reference copies.
+    let (hist, hits) = Histograms::of(px, &pieces, starts, cache_bits);
     if cache_bits > 0 {
         bw.put(1, 1);
         bw.put(cache_bits, 4);
@@ -259,12 +338,10 @@ pub(super) fn write_image(bw: &mut BitWriter, px: &[u32], w: usize, main: bool, 
     let codes = Codes(hist.0.each_ref().map(|h| huffman::write_code(bw, h)));
     // The estimate leaves out extra bits; 32 per reference covers a length's and a distance's.
     let bits_per_pixel = hist.cost() / px.len() as f64;
-    let parts = par_map_owned(starts, |k, cache| {
+    let parts = par_map_owned(hits, |k, hits| {
         let piece = &pieces[k];
-        let mut part = BitWriter::new();
-        part.reserve_bits((bits_per_pixel * piece.range.len() as f64) as u64 + 32 * piece.refs.len() as u64 + 64)?;
-        tokens(px, piece.range.clone(), piece.refs, cache, |t| codes.put(&mut part, t));
-        Ok::<_, CodecError>(part)
+        let reserve = (bits_per_pixel * piece.range.len() as f64) as u64 + 32 * piece.refs.len() as u64 + 64;
+        write_piece(px, piece, &hits, cache_bits, &codes, reserve)
     });
     for part in parts {
         bw.append(part?)?;

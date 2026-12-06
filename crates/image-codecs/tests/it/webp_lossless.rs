@@ -94,7 +94,7 @@ fn every_layout_size_and_content_comes_back_exactly() {
     }
 }
 
-/// More than one parallel match-search piece (2^20 pixels): references stop at the piece
+/// Several parallel match-search pieces (2^18 pixels each): references stop at the piece
 /// boundary and the next piece starts with an empty hash table.
 #[test]
 fn a_large_image_comes_back_exactly() {

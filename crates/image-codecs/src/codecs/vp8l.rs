@@ -4,11 +4,13 @@
 //! What it writes, at one fixed effort:
 //!
 //! * the subtract-green transform (not for an alpha plane, which lives in green alone);
-//! * the predictor transform with the best of the 14 predictors per 32 × 32 tile
+//! * the predictor transform with the best of 6 of the 14 predictors per 32 × 32 tile
 //!   ([`predict`]);
 //! * LZ77 backward references from a hash-chain matcher that tries the left and upper
-//!   neighbours first, with the 2-D neighbour distance codes ([`backref`]);
-//! * a color cache whose size is picked from a few candidates by estimated coded size;
+//!   neighbours first and searches the chain less often where nothing repeats, with the 2-D
+//!   neighbour distance codes ([`backref`]);
+//! * a color cache whose size is picked from a few candidates by estimated coded size, used
+//!   only where it saves a noticeable share;
 //! * one group of length-limited canonical Huffman codes for the whole image ([`entropy`],
 //!   [`huffman`]).
 //!
@@ -57,12 +59,26 @@ impl Pixels<'_> {
                 match channels {
                     1 => px.zip(row).for_each(|(o, &g)| *o = [0, g, 0, 255]),
                     2 => px.zip(row.as_chunks::<2>().0).for_each(|(o, &[g, a])| *o = [0, g, 0, a]),
-                    3 => px.zip(row.as_chunks::<3>().0).for_each(|(o, &[r, g, b])| *o = [b.wrapping_sub(g), g, r.wrapping_sub(g), 255]),
-                    _ => px.zip(row.as_chunks::<4>().0).for_each(|(o, &[r, g, b, a])| *o = [b.wrapping_sub(g), g, r.wrapping_sub(g), a]),
+                    3 => px
+                        .zip(row.as_chunks::<3>().0)
+                        .for_each(|(o, &[r, g, b])| *o = subtract_green(u32::from_le_bytes([r, g, b, 255])).to_le_bytes()),
+                    _ => px.zip(row.as_chunks::<4>().0).for_each(|(o, &p)| *o = subtract_green(u32::from_le_bytes(p)).to_le_bytes()),
                 }
             }
         }
     }
+}
+
+/// RGBA bytes read as a little-endian `u32` to blue, green, red, alpha bytes with green
+/// subtracted from red and blue, in whole-word arithmetic so a row converts in vector lanes.
+#[inline]
+fn subtract_green(rgba: u32) -> u32 {
+    // Swap red (byte 0) and blue (byte 2).
+    let bgra = (rgba & 0xff00_ff00) | ((rgba >> 16) & 0xff) | ((rgba & 0xff) << 16);
+    let green = ((rgba >> 8) & 0xff) * 0x0001_0001;
+    // A one above each of bytes 0 and 2 absorbs their borrow, so each wraps on its own.
+    let diff = ((bgra & 0x00ff_00ff) | 0x0100_0100).wrapping_sub(green) & 0x00ff_00ff;
+    diff | (bgra & 0xff00_ff00)
 }
 
 /// Choices the encoder normally makes itself; tests pin them to reach every path.
@@ -247,7 +263,7 @@ mod tests {
     }
 
     /// The bytes must not depend on the number of threads: the match search is cut into pieces
-    /// fixed by the image size (this image needs two), not by the workers.
+    /// fixed by the image size (this image needs several), not by the workers.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn output_does_not_depend_on_the_thread_count() {
