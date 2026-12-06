@@ -1,4 +1,4 @@
-﻿name: WASM checks
+name: WASM checks
 
 # Consolidated wasm32-unknown-unknown checks for crates that promise web compilation but are not
 # already covered by Workspace's WASM job. Running them together shares one target directory and
@@ -49,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
@@ -59,7 +59,7 @@ jobs:
         with:
           toolchain: stable
           targets: wasm32-unknown-unknown
-      - uses: step-security/rust-cache@v2.9.2
+      - uses: step-security/rust-cache@v2.9.3
         with:
           key: wasm-checks-stable
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -78,7 +78,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
@@ -88,7 +88,7 @@ jobs:
         with:
           toolchain: "1.95"
           targets: wasm32-unknown-unknown
-      - uses: step-security/rust-cache@v2.9.2
+      - uses: step-security/rust-cache@v2.9.3
         with:
           key: wasm-checks-msrv
           save-if: ${{ github.ref == 'refs/heads/main' }}
