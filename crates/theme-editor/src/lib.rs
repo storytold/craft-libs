@@ -5,12 +5,14 @@
 
 #![warn(missing_docs)]
 
+pub(crate) mod basics;
 pub(crate) mod browser;
 mod changes;
 mod chip;
 pub(crate) mod detail;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod drafts;
+pub(crate) mod editing;
 pub(crate) mod layer;
 mod listing;
 mod panels;
@@ -22,14 +24,16 @@ pub(crate) mod stories;
 mod subject;
 mod words;
 
+pub use basics::Basics;
 pub use browser::TokenBrowser;
 pub use changes::Changes;
 pub use detail::TokenDetail;
 #[cfg(not(target_arch = "wasm32"))]
 pub use drafts::Drafts;
+pub use editing::{EditLayer, ReadOnly, Refusal};
 pub use layer::{AppLayerEditor, parse_sizes};
 pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList, ThemeOrigin};
-pub use panels::{ThemePanel, ThemePanels};
+pub use panels::{PanelsOutput, ThemePanel, ThemePanels};
 pub use problems::{Problems, ProblemsOutput};
 pub use rows::Row;
 pub use session::{EditRefused, SessionEdit, Sessions, ThemeSession, ThemeSource};

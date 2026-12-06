@@ -1,7 +1,8 @@
 //! The theme under inspection, what the user picked in the panels, and the explanation the panels share.
 
-use crate::session::Sessions;
-use craft_theme::{AppId, AppSizes, Appearance, ColorToken, Explained, ThemeDef, explain_sized};
+use crate::editing::Refusal;
+use crate::session::{EditRefused, SessionEdit, Sessions};
+use craft_theme::{AppId, AppSizes, Appearance, ColorToken, Explained, ThemeDef, ThemeId, explain_sized};
 use craft_ui::contract::{MemoProps, PlainData, Tracked};
 use egui::{Context, Id};
 use std::sync::Arc;
@@ -75,11 +76,46 @@ pub struct ThemeWorkspace {
     pub reveal: Tracked<Option<Pick>>,
     /// The app's size overrides: the sizes the panels explain with.
     pub sizes: Tracked<AppSizes>,
+    /// The last edit a session refused, until a later edit of that session is taken.
+    pub refused: Tracked<Option<Refusal>>,
 }
 
 impl ThemeWorkspace {
     /// A workspace with no session, an empty app layer and nothing picked.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sends `edits`, in order, to the session of `theme`. An edit the result of which is not a valid theme becomes
+    /// [`refused`](Self::refused); a refused update keeps the gesture's last proposal. A later set, revert or commit of
+    /// a proposal clears it. A read-only session takes none of them.
+    pub fn apply(&mut self, theme: &ThemeId, edits: Vec<SessionEdit>) {
+        let Some(session) = self.sessions.get_mut(theme) else { return };
+        for edit in edits {
+            let key = match &edit {
+                SessionEdit::Update { edit, .. } | SessionEdit::Set { edit, .. } => Some(edit.key()),
+                SessionEdit::Revert { change, .. } => Some(change.key.clone()),
+                _ => None,
+            };
+            let clears = match &edit {
+                SessionEdit::Set { .. } | SessionEdit::Revert { .. } | SessionEdit::RevertAll { .. } => true,
+                SessionEdit::Commit { .. } => session.live().is_some(),
+                _ => false,
+            };
+            match session.edit(edit) {
+                Ok(()) => {
+                    if clears && self.refused.is_some() {
+                        *self.refused = None;
+                    }
+                }
+                Err(EditRefused::Invalid(errors)) => {
+                    let refusal = key.map(|key| Refusal { theme: theme.clone(), key, errors });
+                    if *self.refused != refusal {
+                        *self.refused = refusal;
+                    }
+                }
+                Err(_) => return,
+            }
+        }
     }
 }

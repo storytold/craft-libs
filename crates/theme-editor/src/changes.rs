@@ -4,19 +4,20 @@
 use super::words::{change_words, value_color, value_text};
 use craft_theme::edit::{Change, Key, Value, diff};
 use craft_theme::variant::Tone;
-use craft_theme::{ColorToken, Srgba, ThemeDef};
+use craft_theme::{ColorToken, Srgba, ThemeDef, ThemeId};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Swatch;
-use craft_ui::contract::{Gap, MemoProps, Pattern, Props as _, Scroll, Show as _, ShowContainer as _, Tracked, clicked};
+use craft_ui::contract::{Gap, MemoProps, Pattern, Props, Scroll, Show as _, ShowContainer as _, Tracked, clicked};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::form::Field;
 use craft_ui::notices::Notice;
 use craft_ui::style::TypeRole;
 use egui::{Context, Id, Ui};
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use super::editing::{ReadOnly, Refusal};
+use super::editing::{ReadOnly, Refusal, refusal_help};
 use super::session::SessionEdit;
 
 /// The two themes the diff reads: the committed draft and the saved theme, both tracked, so a view or a derived value
@@ -52,36 +53,27 @@ pub(crate) fn changed_tokens(changes: &[Change]) -> HashSet<ColorToken> {
 /// The list of changes: the key in words, the saved and the draft value (a colour as a chip with its hex) and Revert on
 /// each row, and Revert all over them. Reverts come back as session edits. A refused revert shows its first error at the
 /// row of its key.
-#[derive(Pattern)]
+#[derive(Pattern, Props)]
 pub struct Changes<'a> {
     changes: &'a [Change],
+    theme: &'a ThemeId,
+    /// Why the session takes no edits: the buttons show disabled, under the reason.
+    #[prop]
     read_only: Option<ReadOnly>,
+    /// The last refused edit: its first error shows at the row of its key.
+    #[prop]
     refused: Option<&'a Refusal>,
 }
 
 impl<'a> Changes<'a> {
-    /// The panel over `changes`.
-    pub fn new(changes: &'a [Change]) -> Self {
-        Changes { changes, read_only: None, refused: None }
-    }
-
-    /// The session takes no edits: the buttons are off, and `why` shows as a notice.
-    #[must_use]
-    pub fn read_only(mut self, why: Option<ReadOnly>) -> Self {
-        self.read_only = why;
-        self
-    }
-
-    /// The refusal to show at the row of its key.
-    #[must_use]
-    pub fn refused(mut self, refused: Option<&'a Refusal>) -> Self {
-        self.refused = refused;
-        self
+    /// The panel over `changes`, the differences in the session of `theme`.
+    pub fn new(changes: &'a [Change], theme: &'a ThemeId) -> Self {
+        Changes { changes, theme, read_only: None, refused: None }
     }
 
     /// Shows the panel across the room offered, scrolling. The edits the user made in this pass.
     pub fn show(self, ui: &mut Ui) -> Vec<SessionEdit> {
-        let Changes { changes, read_only, refused } = self;
+        let Changes { changes, theme, read_only, refused } = self;
         let mut out = Vec::new();
         let enabled = read_only.is_none();
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| {
@@ -98,30 +90,31 @@ impl<'a> Changes<'a> {
                 out.push(SessionEdit::revert_all("Revert all changes"));
             }
             for (at, change) in changes.iter().enumerate() {
-                change_row(ui, at, change, enabled, refused, &mut out);
+                change_row(ui, at, change, enabled, refused, theme, &mut out);
             }
         });
         out
     }
 }
 
-/// One change: its key in words, `saved -> draft`, Revert, and the refusal of a revert that was not valid.
-fn change_row(ui: &mut Ui, at: usize, change: &Change, enabled: bool, refused: Option<&Refusal>, out: &mut Vec<SessionEdit>) {
+/// One change as a field named by its key in words: `saved to draft`, Revert, and the refusal of a revert that was not
+/// valid as its help line.
+fn change_row(ui: &mut Ui, at: usize, change: &Change, enabled: bool, refused: Option<&Refusal>, theme: &ThemeId, out: &mut Vec<SessionEdit>) {
     let words = change_words(change);
-    Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-        Text::new(words.clone()).show(ui);
+    let mut field = Field::new(words.clone());
+    if let Some(help) = refusal_help(refused, theme, |key| *key == change.key) {
+        field = field.help(help);
+    }
+    field.show(ui, |ui, _| {
         Row::new().wrap(true).show(ui, |ui, _| {
             value(ui, (at, 0), &format!("{words}, saved"), change.saved.as_ref());
             Text::new("to").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             value(ui, (at, 1), &format!("{words}, draft"), change.draft.as_ref());
-            let revert = Button::new(format!("Revert {words}")).painted("Revert").id_salt("revert").enabled(enabled).show(ui);
+            let revert = Button::new(format!("Revert {words}")).painted("Revert").id_salt(at).enabled(enabled).show(ui);
             if clicked(&revert) {
                 out.push(SessionEdit::revert(change.clone(), format!("Revert {words}")));
             }
         });
-        if let Some(first) = refused.filter(|refusal| refusal.key == change.key).and_then(|refusal| refusal.errors.0.first()) {
-            Notice::new(Tone::Bad, first.message()).show(ui);
-        }
     });
 }
 
