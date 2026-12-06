@@ -1350,8 +1350,9 @@ fn a_text_range_links_only_its_characters() {
     assert!(runs.iter().all(|r| r.props.hover.is_none()), "{runs:?}");
 }
 
-/// Actions the model can't hold, a slide link whose location format [MS-PPT] doesn't give, and a
-/// link whose target is missing are left out rather than guessed.
+/// Actions the model can't hold, a slide link whose location format [MS-PPT] doesn't give, a
+/// link whose target is missing, and an action container of an unknown instance are left out
+/// rather than guessed.
 #[test]
 fn unknown_actions_are_left_out() {
     let with = |info: Vec<u8>, spid: u32| {
@@ -1364,9 +1365,11 @@ fn unknown_actions_are_left_out() {
         with(interactive(0, 0x04, 0, 7, 0x07, 0), 2050),
         // A web link to an id the object list doesn't have.
         with(interactive(0, 0x04, 0, 99, 0x08, 0), 2051),
+        // A web link in a container whose instance is neither click nor mouse-over.
+        with(interactive(2, 0x04, 0, 7, 0x08, 0), 2052),
     ];
     let p = file_with_shapes(&shapes, &[(7, "Slide 2")]);
-    assert!(p.slides[0].shapes.len() >= 3);
+    assert!(p.slides[0].shapes.len() >= 4);
     assert!(p.slides[0].shapes.iter().all(|s| s.click.is_none() && s.hover.is_none()));
 }
 

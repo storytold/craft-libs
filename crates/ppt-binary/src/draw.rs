@@ -339,7 +339,13 @@ fn shape<'a>(sp: &Rec<'a>) -> RawShape<'a> {
                     s.placeholder = Some(Placeholder { position: p.u32(0).unwrap_or(0), kind: p.u8(4).unwrap_or(0) });
                 }
                 for info in r.children_of(rt::INTERACTIVE_INFO) {
-                    let slot = if info.instance == crate::link::OVER { &mut s.hover } else { &mut s.click };
+                    // Instance 0 is the click action and 1 the mouse-over one; any other is not a
+                    // shape action, so it is left out rather than taken for a click.
+                    let slot = match info.instance {
+                        crate::link::CLICK => &mut s.click,
+                        crate::link::OVER => &mut s.hover,
+                        _ => continue,
+                    };
                     if slot.is_none() {
                         *slot = crate::link::read(&info);
                     }
