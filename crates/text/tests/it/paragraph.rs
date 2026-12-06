@@ -3,20 +3,155 @@
 
 use craft_behavior::{Mixed, Proposal};
 use craft_text::ui::character::{
-    AsianTypography, LineBreakOptions, ParagraphControls, ParagraphDialog, ParagraphFormat, ParagraphTab, ParagraphValues,
+    AsianTypography, LineBreakOptions, LineSpacing, ParagraphControls, ParagraphDialog, ParagraphFormat, ParagraphPreview, ParagraphTab,
+    ParagraphValues, SpecialIndent,
 };
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::{DialogStack, StackDialog as _};
 use craft_ui::layout_components::Stack;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Rect, Ui, Vec2};
+use egui::{Rect, Shape, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 fn toggled(fixture: &Fixture, label: &str) -> Option<Mixed<bool>> {
     let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
     fixture.tree().toggled_of(target.node)
+}
+
+#[trial]
+fn word_paragraph_groups_fit_side_by_side_and_stack_in_narrow_room() {
+    let format = ParagraphFormat { contextual_spacing: Some(Some(false)), ..ParagraphFormat::default() };
+    let mut dialog = ParagraphDialog::new(format).word(true);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = dialog.show(ui, &DialogStack::default());
+    });
+    let groups = |fixture: &Fixture| {
+        [fixture.by_label("Indentation").expect("indentation group").rect, fixture.by_label("Spacing").expect("spacing group").rect]
+    };
+    fixture.window(Vec2::new(940.0, 720.0)).settle();
+    let [indents, spacing] = groups(&fixture);
+    assert!(indents.right() <= spacing.left() && (indents.top() - spacing.top()).abs() <= 1.0, "{indents:?}, {spacing:?}");
+
+    fixture.window(Vec2::new(370.0, 720.0)).settle();
+    let [indents, spacing] = groups(&fixture);
+    assert!(indents.bottom() <= spacing.top(), "{indents:?}, {spacing:?}");
+}
+
+#[trial]
+fn paragraph_tabs_keep_the_same_footprint_and_field_widths() {
+    let format = ParagraphFormat {
+        breaks: Some(LineBreakOptions::default()),
+        asian: Some(AsianTypography::default()),
+        special: Some(SpecialIndent::FirstLine),
+        line_spacing: Some(LineSpacing::Exactly(24.0)),
+        ..ParagraphFormat::default()
+    };
+    let mut dialog = ParagraphDialog::new(format).word(true);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = dialog.show(ui, &DialogStack::default());
+    });
+    let rect = |fixture: &Fixture, label| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is visible")).rect;
+    for room in [Vec2::new(940.0, 720.0), Vec2::new(470.0, 600.0)] {
+        fixture.window(room).settle();
+        let dialog_key =
+            fixture.tree().keys().into_iter().find(|&key| fixture.tree().role_of(key) == Some(Role::DIALOG)).expect("the dialog is present");
+        let dialog = fixture.target(dialog_key).expect("the dialog has bounds");
+        let corners = [dialog.rect, rect(&fixture, "OK")];
+        let pages = rect(&fixture, "Indents and Spacing").union(rect(&fixture, "Asian Typography"));
+        // In a short window the scroll gutter is outside the page contents.
+        let center = if room.x > 600.0 { dialog.rect.center().x } else { rect(&fixture, "General").center().x };
+        assert!((pages.center().x - center).abs() < 1.0, "the page selectors are centered: {pages:?}, {center}");
+        let width = rect(&fixture, "Before text").width();
+        for label in ["Alignment", "Special", "Line spacing", "Spacing before", "Spacing after"] {
+            assert!((rect(&fixture, label).width() - width).abs() < 1.0, "{label} matches the other controls");
+        }
+        let shapes = fixture.frame_shapes();
+        for value in ["First line", "Exactly"] {
+            assert!(shapes.iter().any(|shape| matches!(shape, Shape::Text(text) if text.galley.text() == value)), "{value} fits in its closed field");
+        }
+        if room.x > 600.0 {
+            let lines: Vec<_> = fixture
+                .frame_clipped_shapes()
+                .into_iter()
+                .filter(|(_, shape)| matches!(shape, Shape::Text(text) if text.galley.text().starts_with("Sample")))
+                .collect();
+            assert_eq!(lines.len(), 5, "the preview shows all three sample paragraphs");
+            for (clip, line) in lines {
+                assert!(clip.expand(0.5).contains_rect(line.visual_bounding_rect()), "the scroll area clips the preview text");
+            }
+        }
+        for (tab, control) in [
+            ("Line and Page Breaks", "Keep with next"),
+            ("Asian Typography", "Apply Asian line-breaking rules (kinsoku)"),
+            ("Indents and Spacing", "Before text"),
+        ] {
+            let target = fixture.by_label(tab).expect("the tab is visible");
+            fixture.click(&target).idle(4);
+            assert!(fixture.by_label(control).is_some(), "{tab} was selected");
+            assert_eq!(
+                [fixture.target(dialog_key).expect("the dialog stays open").rect, rect(&fixture, "OK")],
+                corners,
+                "{tab} keeps the dialog in place"
+            );
+        }
+    }
+}
+
+#[trial]
+fn paragraph_preview_paints_sample_text_inside_its_well() {
+    for line_spacing in [LineSpacing::Exactly(1.0), LineSpacing::Multiple(1.16)] {
+        let format = ParagraphFormat {
+            before_text: Some(19.0),
+            after_text: Some(Some(21.0)),
+            line_spacing: Some(line_spacing),
+            space_after: Some(8.0),
+            ..ParagraphFormat::default()
+        };
+        let mut fixture = Fixture::new(move |ui| {
+            ParagraphPreview::new("Paragraph sample", &format, "Sample Text").show(ui);
+        });
+        fixture.window(Vec2::new(243.0, 240.0)).settle();
+        let well = fixture.by_label("Paragraph sample").expect("preview well").rect;
+        let shapes = fixture.frame_clipped_shapes();
+        let lines: Vec<_> =
+            shapes.iter().filter(|(_, shape)| matches!(shape, Shape::Text(text) if text.galley.text().starts_with("Sample"))).collect();
+        assert_eq!(lines.len(), 5, "all sample lines paint with {line_spacing:?}");
+        for (clip, line) in lines {
+            let Shape::Text(text) = line else { unreachable!() };
+            assert!(text.galley.text().split_whitespace().all(|word| matches!(word, "Sample" | "Text")), "sample words are intact");
+            assert!(clip.intersect(well).expand(0.5).contains_rect(line.visual_bounding_rect()), "the preview cuts a painted line");
+        }
+    }
+}
+
+#[trial]
+fn paragraph_preview_shows_first_line_indent_and_line_spacing() {
+    let format = ParagraphFormat {
+        before_text: Some(19.0),
+        special: Some(SpecialIndent::FirstLine),
+        by: Some(18.0),
+        line_spacing: Some(LineSpacing::Exactly(24.0)),
+        ..ParagraphFormat::default()
+    };
+    let mut fixture = Fixture::new(move |ui| {
+        ParagraphPreview::new("Paragraph sample", &format, "Sample Text").show(ui);
+    });
+    fixture.window(Vec2::new(340.0, 260.0)).settle();
+    let mut positions: Vec<_> = fixture
+        .frame_shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text().starts_with("Sample") => Some(text.pos),
+            _ => None,
+        })
+        .collect();
+    positions.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let [preceding, first, second, third, following] = positions.as_slice() else { panic!("expected three sample paragraphs: {positions:?}") };
+    assert!(first.x > second.x && second.x == third.x, "the first line is indented farther");
+    assert!(second.x > preceding.x && preceding.x == following.x, "the side indent applies to the subject paragraph");
+    assert!((second.y - first.y - 24.0).abs() < 1.0 && (third.y - second.y - 24.0).abs() < 1.0, "the preview shows exact line spacing");
 }
 
 #[trial]
