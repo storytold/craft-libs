@@ -2,6 +2,22 @@ use super::builder::decls;
 use super::import::PAGE_FONT;
 use super::{Align, Fmt, Rgb, model, parse_color};
 
+/// A font-size keyword in points ([CSS Fonts 4] absolute- and relative-size keywords); `None`
+/// when it is not one.
+fn font_size_keyword_pt(v: &str) -> Option<f32> {
+    match v {
+        "xx-small" => Some(7.0),
+        "x-small" => Some(7.5),
+        "small" | "smaller" => Some(10.0),
+        "medium" => Some(12.0),
+        "large" | "larger" => Some(13.5),
+        "x-large" => Some(18.0),
+        "xx-large" => Some(24.0),
+        "xxx-large" => Some(36.0),
+        _ => None,
+    }
+}
+
 /// A CSS length (or font-size keyword) in points; `None` when it is not one.
 pub fn css_len_pt(v: &str) -> Option<f32> {
     let v = v.trim().to_ascii_lowercase();
@@ -21,18 +37,15 @@ pub fn css_len_pt(v: &str) -> Option<f32> {
     } else if let Some(x) = v.strip_suffix('%') {
         num(x).map(|p| p * 0.12)
     } else {
-        match v.as_str() {
-            "xx-small" => Some(7.0),
-            "x-small" => Some(7.5),
-            "small" | "smaller" => Some(10.0),
-            "medium" => Some(12.0),
-            "large" | "larger" => Some(13.5),
-            "x-large" => Some(18.0),
-            "xx-large" => Some(24.0),
-            "xxx-large" => Some(36.0),
-            _ => num(&v).map(|p| p * 0.75),
-        }
+        font_size_keyword_pt(&v).or_else(|| num(&v).map(|p| p * 0.75))
     }
+}
+
+/// A CSS length in points, without the font-size keywords [`css_len_pt`] also accepts:
+/// `letter-spacing` and `vertical-align` allow a length but not a font-size keyword.
+fn css_length_pt(v: &str) -> Option<f32> {
+    let v = v.trim().to_ascii_lowercase();
+    if font_size_keyword_pt(&v).is_some() { None } else { css_len_pt(&v) }
 }
 
 pub(super) fn strip_important(v: &str) -> &str {
@@ -480,6 +493,236 @@ fn is_valid_bg_layer(layer: &BgLayer<'_>) -> bool {
 }
 
 /// Apply CSS `style` declarations to formatting and block properties, updating character and block attributes.
+/// A relative length (`em`, `rem` or `%`) at the font size it resolves against: `em` and `%`
+/// are relative to the element's computed font size ([CSS Values 3]).
+fn relative_len_pt(v: &str, size: Option<f32>) -> Option<f32> {
+    let v = v.trim().to_ascii_lowercase();
+    let num = |s: &str| s.trim().parse::<f32>().ok().filter(|x| x.is_finite());
+    if let Some(x) = v.strip_suffix("rem").or_else(|| v.strip_suffix("em")) {
+        Some(num(x)? * size.unwrap_or(12.0))
+    } else if let Some(x) = v.strip_suffix('%') {
+        Some(num(x)? * size.unwrap_or(12.0) / 100.0)
+    } else {
+        None
+    }
+}
+
+fn is_relative_len(v: &str) -> bool {
+    let v = v.trim();
+    v.ends_with("em") || v.ends_with("rem") || v.ends_with('%')
+}
+
+/// The `background` shorthand ([CSS Backgrounds 3]): every layer must satisfy the grammar, only
+/// the final layer may carry a colour, and the CSS-wide keywords stand alone. `inherit` takes
+/// the parent's colour; a valid shorthand without a colour resets the background to transparent.
+fn apply_background(v: &str, background: &mut Option<Rgb>, parent_bg: Option<Rgb>) {
+    let Some(layers) = parse_bg_layers(v) else {
+        return;
+    };
+
+    // CSS-wide keywords (inherit, initial, unset) must be the sole value of the declaration.
+    if layers.len() == 1 && layers[0].tokens.len() == 1 {
+        let first = layers[0].tokens[0].to_ascii_lowercase();
+        match first.as_str() {
+            "inherit" => {
+                *background = parent_bg;
+                return;
+            }
+            "initial" | "unset" | "none" | "transparent" => {
+                *background = None;
+                return;
+            }
+            _ => {}
+        }
+    } else if layers.iter().any(|l| l.tokens.iter().any(|t| matches!(t.to_ascii_lowercase().as_str(), "inherit" | "initial" | "unset"))) {
+        // Invalid CSS: CSS-wide keywords cannot be combined with other values.
+        return;
+    }
+
+    // In CSS background shorthand:
+    // 1. Each layer may have at most one slash separating position and size.
+    // 2. All layers must satisfy the grammar (e.g. `cover` requires position and slash).
+    // 3. Only the final layer may specify a background color.
+    if !layers.iter().all(is_valid_bg_layer) {
+        return;
+    }
+
+    // Only the final layer can specify background-color. If any earlier layer has a color,
+    // the entire declaration is invalid CSS.
+    let earlier_has_color =
+        layers[..layers.len().saturating_sub(1)].iter().any(|l| l.tokens.iter().any(|t| is_zero_alpha_color(t) || parse_color(t).is_some()));
+    if earlier_has_color {
+        return;
+    }
+
+    // Extract background color from the final layer.
+    let final_layer = &layers[layers.len().saturating_sub(1)];
+    let color_tokens: Vec<_> = final_layer.tokens.iter().copied().filter(|t| is_zero_alpha_color(t) || parse_color(t).is_some()).collect();
+    if color_tokens.len() > 1 {
+        // Invalid CSS: multiple background colors in a single layer.
+        return;
+    }
+    if let Some(&tok) = color_tokens.first() {
+        if is_zero_alpha_color(tok) {
+            *background = None;
+        } else if let Some(c) = parse_color(tok) {
+            *background = Some(c);
+        }
+    } else {
+        // A valid background shorthand without a color (such as background: url(...) or none repeat)
+        // resets background-color to transparent.
+        *background = None;
+    }
+}
+
+/// The element's first `font-family`: a monospaced face selects the code look, a face the
+/// document keeps is stored by name, and a generic family replaces a face the text has.
+fn apply_font_family(v: &str, f: &mut Fmt) {
+    let fam = css_unescape(v.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']));
+    if model::is_mono(&fam) || fam.eq_ignore_ascii_case("monospace") {
+        f.code = true;
+    } else if !fam.is_empty() && !matches!(fam.to_ascii_lowercase().as_str(), "serif" | "sans-serif" | "inherit" | "initial") {
+        f.font = model::kept_font(&fam).or(f.font.take());
+    } else if f.font.is_some() {
+        // A generic family replaces a face the text has (a page's Times New Roman);
+        // text without one keeps the document's font.
+        match fam.to_ascii_lowercase().as_str() {
+            "serif" => f.font = Some(PAGE_FONT.into()),
+            "sans-serif" => f.font = Some("Arial".into()),
+            _ => {}
+        }
+    }
+}
+
+/// What a valid `font-variant` declaration does to small caps.
+enum SmallCaps {
+    /// An inherited value (`inherit` or `unset`): keep what the element inherited.
+    Keep,
+    /// The declaration sets small caps.
+    Set(bool),
+}
+
+/// Split a `font-variant` value into its whitespace-separated tokens, keeping a functional
+/// notation such as `styleset(a, b)` together. `None` when parentheses do not balance.
+fn font_variant_tokens(v: &str) -> Option<Vec<String>> {
+    let mut tokens = Vec::new();
+    let mut token = String::new();
+    let mut depth = 0usize;
+    for c in v.chars() {
+        match c {
+            '(' => {
+                depth += 1;
+                token.push(c);
+            }
+            ')' => {
+                depth = depth.checked_sub(1)?;
+                token.push(c);
+            }
+            c if depth == 0 && c.is_ascii_whitespace() => {
+                if !token.is_empty() {
+                    tokens.push(std::mem::take(&mut token));
+                }
+            }
+            _ => token.push(c),
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    if !token.is_empty() {
+        tokens.push(token);
+    }
+    if tokens.is_empty() { None } else { Some(tokens) }
+}
+
+fn is_caps_keyword(t: &str) -> bool {
+    matches!(t, "small-caps" | "all-small-caps" | "petite-caps" | "all-petite-caps" | "unicase" | "titling-caps")
+}
+
+/// The other `font-variant` sub-properties' keywords ([CSS Fonts 4] §6).
+fn is_other_variant_keyword(t: &str) -> bool {
+    matches!(
+        t,
+        "common-ligatures"
+            | "no-common-ligatures"
+            | "discretionary-ligatures"
+            | "no-discretionary-ligatures"
+            | "historical-ligatures"
+            | "no-historical-ligatures"
+            | "contextual"
+            | "no-contextual"
+            | "lining-nums"
+            | "oldstyle-nums"
+            | "proportional-nums"
+            | "tabular-nums"
+            | "diagonal-fractions"
+            | "stacked-fractions"
+            | "ordinal"
+            | "slashed-zero"
+            | "jis78"
+            | "jis83"
+            | "jis90"
+            | "jis04"
+            | "simplified"
+            | "traditional"
+            | "full-width"
+            | "proportional-width"
+            | "ruby"
+            | "historical-forms"
+            | "sub"
+            | "super"
+            | "text"
+            | "emoji"
+            | "unicode"
+    )
+}
+
+/// A functional alternate such as `stylistic(1)`, `styleset(a, b)` or `character-variant(x)`.
+fn is_variant_function(t: &str) -> bool {
+    const NAMES: [&str; 6] = ["stylistic(", "styleset(", "character-variant(", "swash(", "ornaments(", "annotation("];
+    NAMES.iter().any(|prefix| {
+        t.strip_prefix(prefix).and_then(|args| args.strip_suffix(')')).is_some_and(|args| !args.is_empty() && !args.contains(['(', ')']))
+    })
+}
+
+/// The small-caps effect of a `font-variant` value ([CSS Fonts 3] syntax), or `None` when the
+/// value is invalid CSS and must be ignored.
+fn font_variant_small_caps(v: &str) -> Option<SmallCaps> {
+    let tokens = font_variant_tokens(v)?;
+    if tokens.len() == 1 {
+        match tokens[0].as_str() {
+            "normal" | "none" | "initial" => return Some(SmallCaps::Set(false)),
+            "inherit" | "unset" => return Some(SmallCaps::Keep),
+            _ => {}
+        }
+    } else if tokens.iter().any(|t| matches!(t.as_str(), "normal" | "none" | "initial" | "inherit" | "unset")) {
+        // These stand alone or cannot be combined with a variant keyword.
+        return None;
+    }
+
+    let mut caps_seen = false;
+    let mut small_caps = false;
+    for token in &tokens {
+        if is_caps_keyword(token) {
+            if caps_seen {
+                return None;
+            }
+            caps_seen = true;
+            small_caps = token == "small-caps";
+        } else if !is_other_variant_keyword(token) && !is_variant_function(token) {
+            return None;
+        }
+    }
+    Some(SmallCaps::Set(small_caps))
+}
+
+fn apply_font_variant(v: &str, f: &mut Fmt) {
+    match font_variant_small_caps(v) {
+        Some(SmallCaps::Set(caps)) => f.extra.get_or_insert_with(Default::default).small_caps = Some(caps),
+        Some(SmallCaps::Keep) | None => {}
+    }
+}
+
 pub(super) fn apply_style(
     css: &str,
     f: &mut Fmt,
@@ -489,6 +732,13 @@ pub(super) fn apply_style(
     page_break_after: &mut bool,
     parent_bg: Option<Rgb>,
 ) {
+    // Relative `letter-spacing` and `vertical-align` lengths resolve against the element's
+    // final font size, so their winning declaration is converted after the loop; a numeric
+    // baseline shift composes with the shift the element inherited.
+    let inherited_position = f.extra.as_ref().and_then(|x| x.position);
+    let mut spacing_rel: Option<String> = None;
+    let mut own_shift: Option<f32> = None;
+    let mut own_shift_rel: Option<String> = None;
     for (k, v) in decls(css) {
         let lv = v.to_ascii_lowercase();
         match k.as_str() {
@@ -522,91 +772,42 @@ pub(super) fn apply_style(
                     f.background = Some(c);
                 }
             }
-            "background" => {
-                let Some(layers) = parse_bg_layers(v) else {
-                    continue;
-                };
-
-                // CSS-wide keywords (inherit, initial, unset) must be the sole value of the declaration.
-                if layers.len() == 1 && layers[0].tokens.len() == 1 {
-                    let first = layers[0].tokens[0].to_ascii_lowercase();
-                    match first.as_str() {
-                        "inherit" => {
-                            f.background = parent_bg;
-                            continue;
-                        }
-                        "initial" | "unset" | "none" | "transparent" => {
-                            f.background = None;
-                            continue;
-                        }
-                        _ => {}
-                    }
-                } else if layers.iter().any(|l| l.tokens.iter().any(|t| matches!(t.to_ascii_lowercase().as_str(), "inherit" | "initial" | "unset"))) {
-                    // Invalid CSS: CSS-wide keywords cannot be combined with other values.
-                    continue;
-                }
-
-                // In CSS background shorthand:
-                // 1. Each layer may have at most one slash separating position and size.
-                // 2. All layers must satisfy the grammar (e.g. `cover` requires position and slash).
-                // 3. Only the final layer may specify a background color.
-                if !layers.iter().all(is_valid_bg_layer) {
-                    continue;
-                }
-
-                // Only the final layer can specify background-color. If any earlier layer has a color,
-                // the entire declaration is invalid CSS.
-                let earlier_has_color = layers[..layers.len().saturating_sub(1)]
-                    .iter()
-                    .any(|l| l.tokens.iter().any(|t| is_zero_alpha_color(t) || parse_color(t).is_some()));
-                if earlier_has_color {
-                    continue;
-                }
-
-                // Extract background color from the final layer.
-                let final_layer = &layers[layers.len().saturating_sub(1)];
-                let color_tokens: Vec<_> =
-                    final_layer.tokens.iter().copied().filter(|t| is_zero_alpha_color(t) || parse_color(t).is_some()).collect();
-                if color_tokens.len() > 1 {
-                    // Invalid CSS: multiple background colors in a single layer.
-                    continue;
-                }
-                if let Some(&tok) = color_tokens.first() {
-                    if is_zero_alpha_color(tok) {
-                        f.background = None;
-                    } else if let Some(c) = parse_color(tok) {
-                        f.background = Some(c);
-                    }
-                } else {
-                    // A valid background shorthand without a color (such as background: url(...) or none repeat)
-                    // resets background-color to transparent.
-                    f.background = None;
-                }
-            }
+            "background" => apply_background(v, &mut f.background, parent_bg),
             "font-size" => {
                 if let Some(p) = css_len_pt(v).filter(|p| *p >= 1.0 && *p <= 1638.0) {
                     f.size = Some(p);
                 }
             }
-            "font-family" => {
-                let fam = css_unescape(v.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']));
-                if model::is_mono(&fam) || fam.eq_ignore_ascii_case("monospace") {
-                    f.code = true;
-                } else if !fam.is_empty() && !matches!(fam.to_ascii_lowercase().as_str(), "serif" | "sans-serif" | "inherit" | "initial") {
-                    f.font = model::kept_font(&fam).or(f.font.take());
-                } else if f.font.is_some() {
-                    // A generic family replaces a face the text has (a page's Times New Roman);
-                    // text without one keeps the document's font.
-                    match fam.to_ascii_lowercase().as_str() {
-                        "serif" => f.font = Some(PAGE_FONT.into()),
-                        "sans-serif" => f.font = Some("Arial".into()),
-                        _ => {}
-                    }
+            "letter-spacing" => {
+                // `normal` is zero additional spacing ([CSS Text 3]); it also supersedes an
+                // earlier relative declaration.
+                if lv.trim() == "normal" {
+                    f.extra.get_or_insert_with(Default::default).spacing = Some(0.0);
+                    spacing_rel = None;
+                } else if is_relative_len(&lv) {
+                    spacing_rel = Some(lv.clone());
+                } else if let Some(p) = css_length_pt(v).filter(|p| p.is_finite()) {
+                    f.extra.get_or_insert_with(Default::default).spacing = Some(p.clamp(-1584.0, 1584.0));
+                    spacing_rel = None;
                 }
             }
+            "font-variant" => apply_font_variant(&lv, f),
+            "font-family" => apply_font_family(v, f),
             "vertical-align" => {
                 f.sup = lv == "super";
                 f.sub = lv == "sub";
+                // A keyword selects its reference on the parent baseline, superseding an
+                // earlier numeric shift; a length shifts the box from the parent's baseline.
+                if matches!(lv.trim(), "baseline" | "super" | "sub" | "top" | "bottom" | "text-top" | "text-bottom" | "middle") {
+                    own_shift = None;
+                    own_shift_rel = None;
+                } else if is_relative_len(&lv) {
+                    own_shift_rel = Some(lv.clone());
+                    own_shift = None;
+                } else if let Some(p) = css_length_pt(v).filter(|p| p.is_finite()) {
+                    own_shift = Some(p);
+                    own_shift_rel = None;
+                }
             }
             "text-align" => {
                 *align = match lv.as_str() {
@@ -622,5 +823,13 @@ pub(super) fn apply_style(
             "page-break-after" | "break-after" => *page_break_after = lv == "always" || lv == "page",
             _ => {}
         }
+    }
+    if let Some(p) = own_shift.or_else(|| own_shift_rel.as_deref().and_then(|raw| relative_len_pt(raw, f.size))) {
+        f.extra.get_or_insert_with(Default::default).position = Some((inherited_position.unwrap_or(0.0) + p).clamp(-1584.0, 1584.0));
+    }
+    if let Some(raw) = spacing_rel.as_deref()
+        && let Some(p) = relative_len_pt(raw, f.size)
+    {
+        f.extra.get_or_insert_with(Default::default).spacing = Some(p.clamp(-1584.0, 1584.0));
     }
 }
