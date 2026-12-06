@@ -226,13 +226,23 @@ mod tests {
         }
     }
 
-    /// An image of two match-search pieces with a color cache: the second piece must start
-    /// from the cache the decoder has filled by then, not an empty one.
+    /// A color cache across match-search pieces: the last piece (the last row) must start from
+    /// the cache the decoder has filled by then. Its black pixels predict to residual 0, which
+    /// an empty start cache would code as a hit in slot 0, while the decoder's slot 0 still
+    /// holds an earlier noise pixel.
     #[test]
     fn the_color_cache_carries_across_pieces() {
-        let (w, h) = (1030usize, 1024usize);
-        let src = content(w, h);
-        let payload = encode_tuned(&src, 4, w as u32, h as u32, Tuning { predictor: None, cache_bits: Some(10) }).unwrap();
+        let (w, h) = (1024usize, backref::PIECE / 1024 + 1);
+        let mut s = 0x2545_F491u32;
+        let mut src = Vec::with_capacity(w * h * 4);
+        for i in 0..w * h {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            let black = i / w == h - 1 && i % w >= 1;
+            src.extend_from_slice(&if black { [0, 0, 0, 255] } else { s.to_le_bytes() });
+        }
+        let payload = encode_tuned(&src, 4, w as u32, h as u32, Tuning { predictor: Some(0), cache_bits: Some(10) }).unwrap();
         assert!(decode(&payload) == src);
     }
 
