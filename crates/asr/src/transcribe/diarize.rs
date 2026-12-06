@@ -18,15 +18,15 @@
 //! 4. Speakers are numbered in order of first appearance ("Speaker 1", "Speaker 2"…).
 //!
 //! It works for interviews and dialogue with distinct voices and clean turns; overlapping speech,
-//! very similar voices or music beds confuse it. Labels are editable in the Text panel (rename a
-//! speaker, or assign words to a speaker by hand), which is the fallback when it gets them wrong.
+//! very similar voices or music beds confuse it. An app should let the user rename a speaker or
+//! assign words to a speaker by hand, as the fallback when it gets them wrong.
 
 use crate::transcribe::{Speaker, Transcript};
 use craft_time::Tick;
 
 use crate::transcribe::{SAMPLE_RATE, TICKS_PER_SAMPLE};
 
-/// Tunables (defaults chosen on LibriSpeech test-clean dialogues; see `docs/transcripts.md`).
+/// Tunables (defaults chosen on LibriSpeech test-clean dialogues).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Params {
     pub chunk_gap: Tick,

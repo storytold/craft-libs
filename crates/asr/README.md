@@ -76,8 +76,9 @@ transcript panels and text-based editing. It came from FilmCraft (see
   sample is exactly 15,876,000 ticks.
 - `transcript`: the app-neutral `Transcript` (language, source, speakers, words), `Word` (text,
   start and end, optional speaker, confidence) and `Speaker`. `normalize` sorts words by time,
-  drops empty ones, removes overlaps and keeps speaker indices in range; `check` reports which
-  of those an untrusted transcript breaks.
+  drops empty ones, removes overlaps and keeps speaker indices in range; `check` reports the
+  first word that breaks those rules (one that ends before it starts, overlaps the word before,
+  or names a speaker with no label).
 - `models`: the catalogue of Whisper models a transcriber can use (`whisper-tiny`,
   `whisper-base`, `whisper-small`, all multilingual), each file pinned to a revision with its
   size and SHA-256, and where each lives in a models folder. `ModelInfo::manifest` turns an
@@ -91,7 +92,8 @@ transcript panels and text-based editing. It came from FilmCraft (see
 - `diarize`: speaker labels from clustering per-chunk MFCC statistics. It is classical signal
   processing and needs no model.
 
-`examples/transcribe.rs` (feature `candle`) transcribes a WAV file with an installed model.
+`examples/transcribe.rs` (feature `candle`) transcribes raw mono 16 kHz `f32` files with an
+installed model and reports the word error rate against a `.txt` reference beside each file.
 
 ## Model evidence
 
@@ -127,7 +129,9 @@ and so are damaged manifests, unsafe names, wrong sizes and digests, and hostile
 dimensions. A non-finite *sample* is not an error: conversion sanitizes it (NaN becomes silence,
 an infinity the nearest bound), so one bad sample cannot discard a block.
 Model files are at most 1 GiB each and 64 per model; a transcript keeps at most the configured
-number of segments (100,000 by default).
+number of segments (100,000 by default). A whole-file transcript labels at most 1,024 speakers,
+and speaker clustering keeps a single speaker when a recording splits into more than 256
+chunks (stretches of speech between pauses), because its work grows with the cube of that count.
 
 ## Origin and credits
 
