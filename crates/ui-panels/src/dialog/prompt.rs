@@ -448,6 +448,11 @@ impl<'a> Prompt<'a> {
                 ui,
                 |overrides| {
                     overrides.values.set(super::DialogTitleAlign::Start);
+                    // A message box has no title bar: its title heads it over the rule.
+                    overrides.values.set(super::DialogHeaderLook::Ruled);
+                    // Its answers stand in the platform's order, round-ended: the accent one solid, the others outlined.
+                    overrides.values.set(crate::sections::DialogFooterLook::Platform);
+                    overrides.values.set(crate::sections::DialogButtonLook::Pill);
                 },
                 show,
             )

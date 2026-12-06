@@ -452,6 +452,10 @@ pub enum DialogButtonLook {
     /// VectorCraft's: every button but the accepting and the destructive one is a filled neutral tile with no edge
     /// (`buttons::FILLED`).
     Filled,
+    /// A message box's: the accepting button the solid accent and every other but the destructive one the neutral
+    /// outline, each with fully round ends (`buttons::PILL_ACCEPT`, `buttons::PILL_OUTLINE`). FilmCraft's prompts take
+    /// it under `PromptLook::Message`.
+    Pill,
 }
 
 /// Where a dialog footer stands its row of buttons and how its accepting button looks. An app sets it once at its root
@@ -1009,6 +1013,7 @@ impl FooterBar {
                     for at in order {
                         let button = &buttons[at];
                         let variant = match button.role {
+                            DialogRole::Accept if look == DialogButtonLook::Pill => crate::buttons::PILL_ACCEPT,
                             DialogRole::Accept if footer_look == DialogFooterLook::Platform => Variant::PRIMARY,
                             DialogRole::Destructive => Variant::DANGER,
                             // Production shows Cancel and Don't Save as plain text beside the accented answer.
@@ -1016,6 +1021,7 @@ impl FooterBar {
                             DialogRole::Accept | DialogRole::Cancel | DialogRole::Other | DialogRole::Alternate | DialogRole::Alternative => {
                                 match look {
                                     DialogButtonLook::Filled => crate::buttons::FILLED,
+                                    DialogButtonLook::Pill => crate::buttons::PILL_OUTLINE,
                                     DialogButtonLook::Standard | DialogButtonLook::Quiet => Variant::SECONDARY,
                                 }
                             }

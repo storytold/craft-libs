@@ -235,6 +235,22 @@ pub enum ButtonFrame {
 /// rest.
 pub const FILLED: craft_theme::Variant = craft_theme::Variant::look(craft_theme::Emphasis::Filled, craft_theme::variant::Tone::Neutral);
 
+/// A message box's accepting button (`DialogButtonLook::Pill`): the solid accent with fully round ends.
+pub const PILL_ACCEPT: craft_theme::Variant =
+    craft_theme::Variant::Custom(craft_theme::CustomVariant::new::<button::ButtonStyleKey>("craft_ui.pill-accept", pill_accept_look));
+
+/// A message box's other buttons (`DialogButtonLook::Pill`): the neutral outline with fully round ends.
+pub const PILL_OUTLINE: craft_theme::Variant =
+    craft_theme::Variant::Custom(craft_theme::CustomVariant::new::<button::ButtonStyleKey>("craft_ui.pill-outline", pill_outline_look));
+
+fn pill_accept_look(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
+    craft_theme::VariantLook::of(craft_theme::Emphasis::Solid, craft_theme::variant::Tone::Accent, tokens).radius(craft_theme::RadiusStep::Full)
+}
+
+fn pill_outline_look(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
+    craft_theme::VariantLook::of(craft_theme::Emphasis::Outline, craft_theme::variant::Tone::Neutral, tokens).radius(craft_theme::RadiusStep::Full)
+}
+
 /// The variant a push or split button that asks for none takes in `env` (`Component::default_variant`): the filled one
 /// under [`PushButtonLook::Filled`], outside a ribbon or picture overlay.
 pub(crate) fn push_default(env: &crate::runtime::env::Env) -> Option<craft_theme::Variant> {
