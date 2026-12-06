@@ -11,7 +11,7 @@ use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_host::{AppInfo, Host};
 use craft_settings::Settings;
 use craft_theme::AppSizes;
-use craft_theme_editor::{Held, RootTheme, ThemeLibrary, ThemePanels, parse_sizes};
+use craft_theme_editor::{Held, ThemeLibrary, ThemePanels, parse_sizes};
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Bind, BodyCx, CommandSet as _, Tracked};
 use craft_ui::docking::DockConfig;
@@ -20,7 +20,7 @@ use craft_ui::popover::DropVeil;
 use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::commands::{CommandInput, CommandStates};
 use craft_ui::runtime::drag::OsFile;
-use craft_ui::runtime::env::{RootEnv, WindowKey};
+use craft_ui::runtime::env::WindowKey;
 use craft_ui::runtime::frame::{FrameInput, FrameOutput};
 use craft_ui::runtime::toast::{self, Toast};
 use craft_ui::shell::AppShell;
@@ -131,14 +131,6 @@ impl Gallery {
 /// release or key that ends an edit can.
 fn is_edit(event: &egui::Event) -> bool {
     !matches!(event, egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_) | egui::Event::PointerGone | egui::Event::WindowFocused(_))
-}
-
-/// Shows `show` at the root.
-fn apply(env: &mut RootEnv, show: RootTheme) {
-    match show {
-        RootTheme::Builtin(id) => env.set_theme(id),
-        RootTheme::Library(def) => env.set_library_theme(def),
-    }
 }
 
 /// The app layer a dropped `sizes.json` holds.
@@ -273,10 +265,10 @@ impl ShellApp for Gallery {
     fn logic(&mut self, ctx: &egui::Context) {
         let Viewer { env, themes, theme_list, wanted_theme, .. } = &mut self.viewer;
         let shown = env.theme_id().clone();
-        let held = Held { list: theme_list, sessions: &mut themes.sessions, wanted: wanted_theme, shown: &shown };
+        let held = Held::new(theme_list, &mut themes.sessions, wanted_theme, &shown);
         let synced = self.library.sync(&mut self.suite, held);
         if let Some(show) = synced.show {
-            apply(env, show);
+            show.apply(env);
         }
         if let Some(note) = synced.note {
             self.drop_note = Some(note);
@@ -334,7 +326,7 @@ impl ShellApp for Gallery {
         if let Some(id) = self.viewer.picked_theme.take() {
             let Viewer { env, themes, theme_list, .. } = &mut self.viewer;
             if let Some(show) = self.library.open(&self.suite, &id, theme_list, &mut themes.sessions) {
-                apply(env, show);
+                show.apply(env);
             }
             ui.ctx().request_repaint();
         }

@@ -184,9 +184,10 @@ impl Viewer {
             && let Some(listed) = self.theme_list.get(&id)
         {
             let theme = Arc::clone(&listed.theme);
-            self.themes.sessions.open(match listed.origin {
-                ThemeOrigin::Builtin => ThemeSession::builtin(theme),
-                ThemeOrigin::Library(_) => ThemeSession::read_only(theme),
+            self.themes.sessions.open(if matches!(listed.origin, ThemeOrigin::Builtin) {
+                ThemeSession::builtin(theme)
+            } else {
+                ThemeSession::read_only(theme)
             });
         }
         id

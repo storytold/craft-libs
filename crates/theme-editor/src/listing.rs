@@ -6,13 +6,12 @@ use craft_theme::format;
 use craft_theme::{ThemeDef, ThemeId, builtins};
 use craft_theme_store::{FileStamp, Op, OpOutput, Snapshot, SuiteClient};
 use craft_ui::contract::{Entry, PlainData, Tracked};
-use std::sync::{Arc, LazyLock};
-
-/// The built-in themes as shared definitions, made once.
-static BUILTIN_DEFS: LazyLock<Vec<Arc<ThemeDef>>> = LazyLock::new(|| builtins().iter().cloned().map(Arc::new).collect());
+use craft_ui::runtime::env::RootEnv;
+use std::sync::Arc;
 
 /// Where a listed theme comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PlainData)]
+#[non_exhaustive]
 pub enum ThemeOrigin {
     /// Compiled into the build.
     Builtin,
@@ -22,6 +21,7 @@ pub enum ThemeOrigin {
 
 /// One theme of the list.
 #[derive(Clone, Debug, PlainData)]
+#[non_exhaustive]
 pub struct ListedTheme {
     /// The theme's id.
     pub id: ThemeId,
@@ -42,7 +42,7 @@ pub struct ThemeList {
 impl Default for ThemeList {
     /// The built-ins alone: the list before the library is listed.
     fn default() -> Self {
-        ThemeList { entries: BUILTIN_DEFS.iter().map(builtin).collect() }
+        ThemeList { entries: builtins().iter().map(|theme| builtin(&Arc::new(theme.clone()))).collect() }
     }
 }
 
@@ -51,8 +51,8 @@ fn builtin(theme: &Arc<ThemeDef>) -> ListedTheme {
 }
 
 impl ThemeList {
-    /// The built-ins and the library of `snapshot`. A library theme whose id and stamp `previous` already lists keeps
-    /// its definition, so an unchanged theme keeps its `Arc`.
+    /// The built-ins of `previous` and the library of `snapshot`. A theme whose id and stamp `previous` already lists
+    /// keeps its definition, so an unchanged theme keeps its `Arc`.
     pub fn of(snapshot: &Snapshot, previous: &ThemeList) -> ThemeList {
         let library = snapshot.index.iter().map(|entry| {
             let origin = ThemeOrigin::Library(entry.stamp);
@@ -64,7 +64,8 @@ impl ThemeList {
                 origin,
             }
         });
-        ThemeList { entries: BUILTIN_DEFS.iter().map(builtin).chain(library).collect() }
+        let kept = previous.entries.iter().filter(|listed| listed.origin == ThemeOrigin::Builtin).cloned();
+        ThemeList { entries: kept.chain(library).collect() }
     }
 
     /// Whether `other` lists the same themes with the same definitions.
@@ -111,6 +112,7 @@ struct Opening {
 
 /// The theme the host shows at its root.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum RootTheme {
     /// A built-in theme, by id.
     Builtin(ThemeId),
@@ -118,8 +120,27 @@ pub enum RootTheme {
     Library(Arc<ThemeDef>),
 }
 
+impl RootTheme {
+    /// The id of the theme.
+    pub fn id(&self) -> &ThemeId {
+        match self {
+            RootTheme::Builtin(id) => id,
+            RootTheme::Library(def) => &def.id,
+        }
+    }
+
+    /// Makes this the theme `env` resolves from.
+    pub fn apply(self, env: &mut RootEnv) {
+        match self {
+            RootTheme::Builtin(id) => env.set_theme(id),
+            RootTheme::Library(def) => env.set_library_theme(def),
+        }
+    }
+}
+
 /// What the host must act on after [`ThemeLibrary::sync`] or [`ThemeLibrary::open`].
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct Synced {
     /// The theme to show at the root, when it changed or must be shown again.
     pub show: Option<RootTheme>,
@@ -129,14 +150,18 @@ pub struct Synced {
 
 /// The host's state the library works on.
 pub struct Held<'a> {
-    /// The themes the select offers.
-    pub list: &'a mut Tracked<ThemeList>,
-    /// The open sessions.
-    pub sessions: &'a mut Sessions,
-    /// The saved library theme that waits for the library's first listing.
-    pub wanted: &'a mut Option<ThemeId>,
-    /// The theme the root shows.
-    pub shown: &'a ThemeId,
+    list: &'a mut Tracked<ThemeList>,
+    sessions: &'a mut Sessions,
+    wanted: &'a mut Option<ThemeId>,
+    shown: &'a ThemeId,
+}
+
+impl<'a> Held<'a> {
+    /// The host's state: the themes the select offers, the open sessions, the saved library theme that waits for the
+    /// library's first listing, and the theme the root shows.
+    pub fn new(list: &'a mut Tracked<ThemeList>, sessions: &'a mut Sessions, wanted: &'a mut Option<ThemeId>, shown: &'a ThemeId) -> Self {
+        Held { list, sessions, wanted, shown }
+    }
 }
 
 /// The follow-up of the suite library behind a theme select: the list of themes, opening one for editing, and

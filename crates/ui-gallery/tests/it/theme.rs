@@ -17,7 +17,7 @@ fn a_dropped_sizes_file_reaches_the_window_and_the_explanation_together() {
     let mut settings = store.get().clone();
     settings.workspace = "theme".to_owned();
     store.set(settings);
-    let gallery = RefCell::new(Gallery::new(Catalog::linked(), Persisted::new(store, &report)));
+    let gallery = RefCell::new(Gallery::new(Catalog::linked(), Persisted::new(store, &report), craft_theme_store::SuiteClient::memory()));
     let show = |ui: &mut egui::Ui| gallery.borrow_mut().ui(ui);
     let mut frames = Frames::new();
     frames.screen(egui::vec2(1400.0, 900.0));

@@ -2,7 +2,7 @@
 //! `Op::Rescan`.
 
 use craft_theme::{ThemeId, builtins};
-use craft_theme_editor::{Held, RootTheme, Sessions, ThemeLibrary, ThemeList};
+use craft_theme_editor::{Held, Sessions, ThemeLibrary, ThemeList};
 use craft_theme_store::{Op, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::Tracked;
 use craft_ui::testing::trial;
@@ -47,12 +47,10 @@ impl Host {
 
     /// One pass, applying what the library returns the way a window applies it to its root.
     fn sync(&mut self) -> Option<String> {
-        let held = Held { list: &mut self.list, sessions: &mut self.sessions, wanted: &mut self.wanted, shown: &self.shown };
+        let held = Held::new(&mut self.list, &mut self.sessions, &mut self.wanted, &self.shown);
         let synced = self.library.sync(&mut self.suite, held);
-        match synced.show {
-            Some(RootTheme::Builtin(id)) => self.shown = id,
-            Some(RootTheme::Library(def)) => self.shown = def.id.clone(),
-            None => {}
+        if let Some(show) = synced.show {
+            self.shown = show.id().clone();
         }
         synced.note
     }
