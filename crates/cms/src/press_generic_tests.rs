@@ -283,6 +283,45 @@ fn a_zero_ink_limit_keeps_the_paper_white() {
     assert_eq!(g.to_srgb([0.0; 4], false, true), [1.0; 3]);
 }
 
+/// With a tiny ink budget, source black still separates to the black point and displays as black.
+#[test]
+fn a_tiny_ink_limit_keeps_black_black() {
+    let g = GenericCmyk::new(GenericCmykParams { tac: 0.0001, ..swop_like() }).unwrap();
+    let ink = g.from_srgb([0.0; 3], Intent::RelativeColorimetric, true);
+    assert_eq!(ink, g.black_point_build());
+    let rgb = g.to_srgb(ink, false, true);
+    assert!(rgb.iter().all(|v| *v < 0.01), "{ink:?} shows as {rgb:?}");
+    let g = GenericCmyk::new(GenericCmykParams { tac: 0.00001, ..swop_like() }).unwrap();
+    assert_eq!(g.from_srgb([1.0; 3], Intent::RelativeColorimetric, true), [0.0; 4], "white stays paper");
+}
+
+/// A black curve that never reaches the black point's black is refused, since the separation
+/// could not reproduce the black point.
+#[test]
+fn a_black_curve_below_the_black_point_is_refused() {
+    let mut p = swop_like();
+    for knot in &mut p.bg.curve {
+        knot.1 = 0.0;
+    }
+    p.bg.black_point_k = 1.0;
+    assert!(matches!(GenericCmyk::new(p), Err(CmsError::InvalidArgument(_))));
+    let g = generic();
+    for intent in [Intent::Perceptual, Intent::RelativeColorimetric, Intent::Saturation] {
+        let ink = g.from_srgb([0.0; 3], intent, true);
+        assert_eq!(ink, g.black_point_build(), "{intent:?}");
+    }
+}
+
+/// A small ink limit still leaves a gamut with chroma in the hue of each single ink.
+#[test]
+fn a_small_ink_limit_keeps_a_gamut() {
+    let g = GenericCmyk::new(GenericCmykParams { tac: 0.05, ..swop_like() }).unwrap();
+    for build in [[0.05, 0.0, 0.0, 0.0], [0.0, 0.05, 0.0, 0.0], [0.0, 0.0, 0.05, 0.0]] {
+        let lab = g.to_lab_rel(build);
+        assert!(g.max_chroma(lab.l, lab.hue()) > 0.5 * lab.chroma(), "{build:?}: {lab:?}");
+    }
+}
+
 /// A number that is not finite, or a negative ink limit, is refused with an error.
 #[test]
 fn bad_parameters_are_refused() {

@@ -163,7 +163,8 @@ impl GenericCmyk {
     }
 
     /// The model of `params`. Fails with [`CmsError::InvalidArgument`] when a number in `params`
-    /// is not finite, or the ink limit is negative.
+    /// is not finite, the ink limit is negative, or the black curve never reaches the black point's
+    /// black.
     pub fn new(params: GenericCmykParams) -> Result<Self, CmsError> {
         Self::build(params, None)
     }
@@ -183,6 +184,13 @@ impl GenericCmyk {
         }
         if p.bg.curve.windows(2).any(|w| w[1].0 <= w[0].0) {
             return Err(CmsError::InvalidArgument(format!("press model {:?} has black-curve knots that do not rise", p.name)));
+        }
+        let curve_max = p.bg.curve.iter().map(|&(_, k)| k.clamp(0.0, 1.0)).fold(0.0, f32::max);
+        if curve_max + 1e-6 < p.bg.black_point_k.clamp(0.0, 1.0).min(p.tac.max(0.0)) {
+            return Err(CmsError::InvalidArgument(format!(
+                "press model {:?} has a black curve that never reaches the black point's black {}",
+                p.name, p.bg.black_point_k
+            )));
         }
         if lab_to_xyz(p.paper).iter().any(|v| *v <= 0.0) {
             return Err(CmsError::InvalidArgument(format!("press model {:?} has a paper color with no light", p.name)));
@@ -493,13 +501,19 @@ impl GenericCmyk {
             let mut cmax = vec![0.0f32; GBD_L * GBD_H];
             let mut cusp = vec![(0.0f32, 50.0f32); GBD_H];
             let n = 16;
-            for ki in 0..=5 {
-                let k = ki as f32 / 5.0;
+            // The full-range grid, and below a 100% ink limit a second grid whose steps shrink with
+            // the limit, so the limit itself is sampled.
+            let span = self.params.tac.clamp(0.0, 1.0);
+            let spans: &[f32] = if span < 1.0 { &[1.0, span] } else { &[1.0] };
+            for (s, ki) in spans.iter().flat_map(|&s| (0..=5).map(move |ki| (s, ki))) {
+                let k = s * ki as f32 / 5.0;
                 for ci in 0..=n {
                     for mi in 0..=n {
                         for yi in 0..=n {
-                            let (c, m, y) = (ci as f32 / n as f32, mi as f32 / n as f32, yi as f32 / n as f32);
-                            if c + m + y + k > self.params.tac + 1e-3 {
+                            let step = s / n as f32;
+                            let (c, m, y) = (ci as f32 * step, mi as f32 * step, yi as f32 * step);
+                            // The rounding allowance shrinks with the limit, so no sample goes over it.
+                            if c + m + y + k > self.params.tac + 1e-3 * span {
                                 continue;
                             }
                             let lab = self.to_lab_rel([c, m, y, k]);
@@ -615,6 +629,12 @@ impl GenericCmyk {
 
     /// Convert an absolute Lab to CMYK with `intent`.
     pub fn from_lab(&self, src: Lab, intent: Intent, bpc: bool) -> [f32; 4] {
+        // With black-point compensation, source black separates to the black point's own build, so
+        // it displays as black even when the ink limit is too small for the solve to resolve it.
+        let compensated = intent != Intent::AbsoluteColorimetric && (bpc || matches!(intent, Intent::Perceptual | Intent::Saturation));
+        if compensated && lab_to_xyz(src).iter().all(|v| *v <= 1e-6) {
+            return self.black_point_build();
+        }
         self.separate(self.gamut_map(src, intent, bpc))
     }
 
@@ -626,8 +646,7 @@ impl GenericCmyk {
     /// ΔE2000 between a color and its best (relative colorimetric) reproduction as it displays
     /// (with `bpc`, the press black showing as black).
     pub fn gamut_error(&self, src: Lab, bpc: bool) -> f32 {
-        let target = self.gamut_map(src, Intent::RelativeColorimetric, bpc);
-        let cmyk = self.separate(target);
+        let cmyk = self.from_lab(src, Intent::RelativeColorimetric, bpc);
         xyz_to_lab(self.display_xyz(cmyk, false, bpc)).delta_e2000(src)
     }
 }
