@@ -67,6 +67,7 @@ impl Component for Spots {
                 component: "Spots",
                 node: &node,
                 rect: cx.part(part).rect,
+                clip: Rect::EVERYTHING,
                 enabled: true,
                 focusable: true,
                 clickable: true,

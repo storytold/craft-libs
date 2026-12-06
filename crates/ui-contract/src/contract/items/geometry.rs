@@ -36,15 +36,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
 
     /// The rows' rect `view` less the scroll bar's track while the bar shows.
     pub(super) fn clear_of_bar(&self, view: Rect, thickness: f32, rtl: bool) -> Rect {
-        if !self.shows_bar(view) {
-            return view;
-        }
-        let track = bar_track(view, thickness, rtl);
-        if rtl {
-            Rect::from_min_max(Pos2::new(track.max.x, view.min.y), view.max)
-        } else {
-            Rect::from_min_max(view.min, Pos2::new(track.min.x, view.max.y))
-        }
+        clear_of_bar(view, self.shows_bar(view), thickness, rtl)
     }
 
     /// The rows' offset is in the layout's coordinates: 0 puts the first row at the view's top. The scroll range runs
@@ -183,6 +175,19 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let edges = section.edges.iter().map(|&x| edge(x)).collect();
             craft_behavior::GridSection::new(self.to_screen(layout, view, section.rect, rtl), section.columns.clone(), edges)
         }))
+    }
+}
+
+/// The rows' rect `view` less the scroll bar's track of `thickness` while the bar `shows`.
+pub(super) fn clear_of_bar(view: Rect, shows: bool, thickness: f32, rtl: bool) -> Rect {
+    if !shows {
+        return view;
+    }
+    let track = bar_track(view, thickness, rtl);
+    if rtl {
+        Rect::from_min_max(Pos2::new(track.max.x, view.min.y), view.max)
+    } else {
+        Rect::from_min_max(view.min, Pos2::new(track.min.x, view.max.y))
     }
 }
 

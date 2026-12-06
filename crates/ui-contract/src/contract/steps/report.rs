@@ -216,6 +216,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         // The part of its rect that its collection's view shows, never grown by what it paints outside its rect
         // (`paint_outset`, a graph node's ports), so a node's bounds are its card.
         rect: crate::runtime::egui::areas::out_of_sublayer(ctx, core.response.layer_id, item_share(core, id, core.rect)),
+        clip: crate::runtime::egui::areas::out_of_sublayer(ctx, core.response.layer_id, core.clip),
         label: resolved.label,
         automation_key: resolved.automation_key.filter(|_| !access.key_moved),
         names_nothing: access.value.is_none() && carried.as_deref() == Some(resolved.label),
@@ -273,7 +274,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         }
     }
     if let Some(facts) = text_facts {
-        crate::runtime::access::text::report_text(ctx, id, &facts, access.unit.as_deref(), access.value.as_deref());
+        crate::runtime::access::text::report_text(ctx, (id, core.clip), &facts, access.unit.as_deref(), access.value.as_deref());
     } else if let Some(editor) = &core.editor {
         crate::runtime::access::text::fold_editor(ctx, editor.widget, id);
     }
@@ -412,6 +413,7 @@ fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &SubNode, face: Op
         component: "",
         node: &node,
         rect,
+        clip: crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, core.clip),
         enabled: core.resolved.enabled && node.enabled && face.is_none_or(|face| face.enabled),
         focusable: takes_focus(core.resolved) && node.enabled && declared.is_some_and(|(_, extras)| extras.focusable),
         clickable: core.resolved.enabled
@@ -452,6 +454,7 @@ pub(crate) fn report_inert(core: &CxCore<'_>, facts: &TypeFacts) {
             state: None,
             role,
             rect: core.rect,
+            clip: core.clip,
             label: "",
             automation_key: None,
             names_nothing: false,

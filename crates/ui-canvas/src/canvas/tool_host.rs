@@ -827,7 +827,7 @@ impl<'m> ToolHost<'m> {
         // A disabled host delivers no key, so it holds none from the app.
         state.claims = if disabled { ToolClaims::NONE } else { effective.claims() };
         if let Some(access) = effective.access(&cx) {
-            report_access(&ctx, pass, rect, &access, state.claims.nudges);
+            report_access(&ctx, pass, (rect, ui.clip_rect()), &access, state.claims.nudges);
         }
         if over {
             let wanted = effective.cursor(&cx);
@@ -837,15 +837,7 @@ impl<'m> ToolHost<'m> {
             response.cursor = Some(wanted);
         }
         if let Some(at) = current.map(|pointer| pointer.pos) {
-            let gate = readouts_shown(&ctx);
-            // One box per pass: a hud replaces a readout asked for in the same pass.
-            let (rows, paints) = if requests.hud.is_some() { (requests.hud, true) } else { (requests.readout, gate) };
-            if let Some(rows) = rows {
-                if paints {
-                    crate::contract::ghost::readout(&ctx, &env.view(), at, &rows);
-                }
-                response.readout = Some(ToolReadout { at, rows });
-            }
+            response.readout = show_readout(&ctx, &env, at, requests.hud, requests.readout);
         }
         if requests.repaint {
             frame::request_repaint(&ctx);
@@ -1013,7 +1005,7 @@ const TOOL_ANCHOR: PartKey = PartKey::new("tool anchor");
 /// graphics object over the drawing's bounds (no size at the canvas centre without bounds), and a child object of no
 /// size at each anchor, clamped to the canvas. The object declares Increment and Decrement while the tool claims the
 /// nudges. The ids derive from the canvas id, so they stay the same from pass to pass.
-fn report_access(ctx: &Context, canvas: &ToolPass, rect: Rect, tool: &ToolAccess, nudges: bool) {
+fn report_access(ctx: &Context, canvas: &ToolPass, (rect, clip): (Rect, Rect), tool: &ToolAccess, nudges: bool) {
     let owner = canvas.id;
     let to_screen = |point: kurbo::Point| canvas.space.map(|space| space.view.to_screen(point));
     let bounds = tool.bounds.and_then(|bounds| {
@@ -1032,14 +1024,14 @@ fn report_access(ctx: &Context, canvas: &ToolPass, rect: Rect, tool: &ToolAccess
     if nudges {
         node.steps();
     }
-    access::report_sub(ctx, &sub_decl(owner, &node, bounds.unwrap_or(at_centre), owner));
+    access::report_sub(ctx, &sub_decl(owner, &node, (bounds.unwrap_or(at_centre), clip), owner));
     let parent = access::sub_node_id(owner, tool_part);
     for (index, anchor) in (0u64..).zip(&tool.anchors) {
         let mut node = SubNode::new(PartRef::from((TOOL_ANCHOR, index)), Role::GRAPHICS_OBJECT);
         node.name = Name::Text(anchor.name.clone());
         node.description.clone_from(&anchor.description);
         let place = to_screen(anchor.at).map_or(at_centre, |at| Rect::from_center_size(rect.clamp(at), Vec2::ZERO));
-        access::report_sub(ctx, &sub_decl(owner, &node, place, parent));
+        access::report_sub(ctx, &sub_decl(owner, &node, (place, clip), parent));
     }
 }
 
@@ -1054,13 +1046,29 @@ fn is_tool_step(request: &AccessRequest) -> bool {
     matches!(request.action, AccessAction::Increment | AccessAction::Decrement) && request.target == Some(TOOL_NODE.into())
 }
 
-/// A sub-node of the canvas that is read only: not focusable, not clickable, never the active part.
-fn sub_decl(owner: Id, node: &SubNode, rect: Rect, parent: Id) -> SubDecl<'_> {
+/// The rows of a tool's readout or hud: each a label and its value.
+type ReadoutRows = Vec<(Label, String)>;
+
+/// Paints the box of rows a tool asked for beside the pointer at `at` and returns it: its hud, which replaces a readout
+/// asked for in the same pass (one box per pass) and always paints, else its readout, which paints while readouts show.
+fn show_readout(ctx: &Context, env: &Env, at: Pos2, hud: Option<ReadoutRows>, readout: Option<ReadoutRows>) -> Option<ToolReadout> {
+    let (rows, paints) = if hud.is_some() { (hud, true) } else { (readout, readouts_shown(ctx)) };
+    let rows = rows?;
+    if paints {
+        crate::contract::ghost::readout(ctx, &env.view(), at, &rows);
+    }
+    Some(ToolReadout { at, rows })
+}
+
+/// A sub-node of the canvas that is read only: not focusable, not clickable, never the active part. `clip` is the part
+/// of the screen the canvas shows in.
+fn sub_decl(owner: Id, node: &SubNode, (rect, clip): (Rect, Rect), parent: Id) -> SubDecl<'_> {
     SubDecl {
         owner,
         component: "",
         node,
         rect,
+        clip,
         enabled: true,
         focusable: false,
         clickable: false,

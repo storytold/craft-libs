@@ -108,6 +108,7 @@ pass_state! {
         content_fills: crate::layout::body::ContentFills,
         view_fills: crate::layout::body::ViewFills,
         view_content_fills: crate::layout::body::ViewContentFills,
+        view_children: crate::layout::body::ViewChildren,
         held_widths: crate::layout::body::HeldWidths,
         line_breaks: crate::layout::body::LineBreaks,
         rows_extents: crate::layout::body::RowsExtents,

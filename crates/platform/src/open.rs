@@ -422,12 +422,14 @@ pub fn open_external(target: &str) -> Result<(), String> {
 /// url.dll,FileProtocolHandler`, `xdg-open`), without waiting for it. On wasm the browser
 /// build's `open_external` opens the URL in a new tab instead.
 ///
-/// No shell sees the target: on Windows `cmd` would run the part of a link after a `&`, and on
-/// macOS and Linux a target that starts with `-` would be read as an option, so `--` precedes it.
+/// No shell sees the target: on Windows `cmd` would run the part of a link after a `&`. On macOS
+/// `--` precedes the target, so one that starts with `-` is not read as an option. `xdg-open`
+/// rejects `--` and every other argument starting with `-`, so on Linux and FreeBSD the target is
+/// its only argument and a target that starts with `-` is refused with an error.
 // new: PdfCraft, LightCraft, VectorCraft and FilmCraft each shell out for this (N10.05)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_external(target: &str) -> Result<(), String> {
-    let mut command = open_command(target);
+    let mut command = open_command(std::env::consts::OS, target)?;
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     command.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
@@ -435,7 +437,10 @@ pub fn open_external(target: &str) -> Result<(), String> {
 /// Opens a file with the system's default application without changing its path encoding.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_file(path: &Path) -> Result<(), String> {
-    let mut command = open_command(path.as_os_str());
+    // A relative path that starts with `-` is spelled `./-…`, so xdg-open doesn't refuse it as an option.
+    let dashed = path.is_relative() && path.as_os_str().as_encoded_bytes().starts_with(b"-");
+    let path = if dashed { Path::new(".").join(path) } else { path.to_path_buf() };
+    let mut command = open_command(std::env::consts::OS, path.as_os_str())?;
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     command.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
@@ -526,21 +531,29 @@ fn executable_file(path: &Path) -> bool {
     path.is_file()
 }
 
-/// The command that opens `target`; see [`open_external`].
+/// The command that opens `target` on `platform` (a `std::env::consts::OS` value); see [`open_external`].
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn open_command(target: impl AsRef<std::ffi::OsStr>) -> Command {
+pub(crate) fn open_command(platform: &str, target: impl AsRef<std::ffi::OsStr>) -> Result<Command, String> {
     let target = target.as_ref();
-    if cfg!(target_os = "macos") {
-        let mut c = Command::new("open");
-        c.arg("--").arg(target);
-        c
-    } else if cfg!(windows) {
-        let mut c = Command::new("rundll32");
-        c.arg("url.dll,FileProtocolHandler").arg(target);
-        c
-    } else {
-        let mut c = Command::new("xdg-open");
-        c.arg("--").arg(target);
-        c
+    match platform {
+        "macos" => {
+            let mut c = Command::new("open");
+            c.arg("--").arg(target);
+            Ok(c)
+        }
+        "windows" => {
+            let mut c = Command::new("rundll32");
+            c.arg("url.dll,FileProtocolHandler").arg(target);
+            Ok(c)
+        }
+        _ => {
+            // xdg-open exits with "unexpected option" on any argument starting with '-', `--` included.
+            if target.as_encoded_bytes().starts_with(b"-") {
+                return Err(format!("{} can't be opened because it starts with '-'", target.to_string_lossy()));
+            }
+            let mut c = Command::new("xdg-open");
+            c.arg(target);
+            Ok(c)
+        }
     }
 }

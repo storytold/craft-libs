@@ -373,9 +373,16 @@ fn desktop_bar(bar: &MenuBar, target: Target, quit: Option<&'static str>, option
                 it.english = Some("Preferences…".to_owned());
                 Node::Item(it)
             }
-            Node::Submenu { children, role, platforms, enabled, key, .. } => {
-                Node::Submenu { label: options.text("Preferences"), english: Some("Preferences".to_owned()), children, role, platforms, enabled, key }
-            }
+            Node::Submenu { children, role, platforms, enabled, open_with_disabled_children, key, .. } => Node::Submenu {
+                label: options.text("Preferences"),
+                english: Some("Preferences".to_owned()),
+                children,
+                role,
+                platforms,
+                enabled,
+                open_with_disabled_children,
+                key,
+            },
             other => other,
         };
         ensure_menu(&mut bar, MenuRole::Edit, "Edit", options).children.extend([Node::Separator, s]);
@@ -402,7 +409,7 @@ fn shown_on(bar: &MenuBar, target: Target) -> MenuBar {
         let shown = nodes.iter().filter_map(|n| match n {
             Node::Item(it) if !it.platforms.contains(on) => None,
             Node::Submenu { platforms, .. } if !platforms.contains(on) => None,
-            Node::Submenu { label, english, children, role, platforms, enabled, key } => Some(Node::Submenu {
+            Node::Submenu { label, english, children, role, platforms, enabled, open_with_disabled_children, key } => Some(Node::Submenu {
                 key: key.clone(),
                 label: label.clone(),
                 english: english.clone(),
@@ -410,6 +417,7 @@ fn shown_on(bar: &MenuBar, target: Target) -> MenuBar {
                 role: *role,
                 platforms: *platforms,
                 enabled: *enabled,
+                open_with_disabled_children: *open_with_disabled_children,
             }),
             Node::Standard { .. } if !appkit => None,
             other => Some(other.clone()),
@@ -479,11 +487,20 @@ fn settings_node(node: Node, comma_taken: Option<CommandRef>, options: &LayoutOp
             give(&mut it);
             Node::Item(it)
         }
-        Node::Submenu { mut children, role, platforms, enabled, key, .. } => {
+        Node::Submenu { mut children, role, platforms, enabled, open_with_disabled_children, key, .. } => {
             if let Some(Node::Item(first)) = children.iter_mut().find(|n| matches!(n, Node::Item(i) if i.enabled)) {
                 give(first);
             }
-            Node::Submenu { label: options.text("Settings"), english: Some("Settings".to_owned()), children, role, platforms, enabled, key }
+            Node::Submenu {
+                label: options.text("Settings"),
+                english: Some("Settings".to_owned()),
+                children,
+                role,
+                platforms,
+                enabled,
+                open_with_disabled_children,
+                key,
+            }
         }
         other => other,
     }
@@ -499,12 +516,21 @@ fn appearance_node(bar: &mut MenuBar, options: &LayoutOptions) -> Vec<Node> {
         items.push(it);
     }
     match submenu {
-        Some(Node::Submenu { mut children, role, platforms, enabled, key, .. }) => {
+        Some(Node::Submenu { mut children, role, platforms, enabled, open_with_disabled_children, key, .. }) => {
             if !items.is_empty() {
                 children.push(Node::Separator);
                 children.extend(items);
             }
-            vec![Node::Submenu { label: options.text("Appearance"), english: Some("Appearance".to_owned()), children, role, platforms, enabled, key }]
+            vec![Node::Submenu {
+                label: options.text("Appearance"),
+                english: Some("Appearance".to_owned()),
+                children,
+                role,
+                platforms,
+                enabled,
+                open_with_disabled_children,
+                key,
+            }]
         }
         _ => items,
     }

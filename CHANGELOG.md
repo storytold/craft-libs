@@ -39,6 +39,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `InstallSpec::windowless_root` run eframe's windowless root: it is never shown, every document window is a child,
   and the app ends with its last document window. See `docs/craft-framework.md` 2.2.
 
+### egui pin
+
+- Repinned egui at `079906a4e03f06680c1e971808416a25827c6685`, the head of egui's `next` branch and the current
+  `craft::egui_fork::REV`, which brings storytold/egui#94 and #35. Apps that patch egui set `rev` to that full
+  revision.
+
 ### craft-platform file watching
 
 - `watch::FileWatch` hears of changes from the system instead of polling: with the new

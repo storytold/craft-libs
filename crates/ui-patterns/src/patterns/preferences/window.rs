@@ -180,9 +180,10 @@ struct Session<'h, 'b, H: ?Sized> {
 }
 
 impl<H: PreferencesDraft + ?Sized> Session<'_, '_, H> {
-    /// Shows the page `step` places from the shown one among the listed pages, wrapping at either end; the first
-    /// listed page when none is shown.
+    /// Clears search and moves `step` places from the shown page through all pages, wrapping at either end.
     fn step_page(&mut self, cx: &mut impl StageAccess, step: isize) {
+        self.pages = self.host.pages().into_iter().map(|page| page.id.to_owned()).collect();
+        self.work.search.clear();
         let Some(count) = isize::try_from(self.pages.len()).ok().filter(|count| *count > 0) else { return };
         let at = self.page.as_ref().and_then(|page| self.pages.iter().position(|id| id == page));
         let to = match at.and_then(|at| isize::try_from(at).ok()) {

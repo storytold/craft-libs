@@ -35,6 +35,8 @@ impl CanvasBody for BodyCx<'_> {
             component: "",
             node: &node,
             rect,
+            // The part shows only inside the canvas's body, as its picture does.
+            clip: self.rect,
             enabled: true,
             focusable: false,
             clickable: false,

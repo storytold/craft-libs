@@ -637,6 +637,12 @@ pub(crate) fn slot_records(ctx: &Context) -> usize {
     pass_state::with::<Registry, _>(ctx, |reg| reg.slots.len())
 }
 
+/// How many slot records the registry holds under `id`.
+#[cfg(feature = "testing")]
+pub(crate) fn slot_records_at(ctx: &Context, id: Id) -> usize {
+    pass_state::with::<Registry, _>(ctx, |reg| reg.slots.keys().filter(|(slot_id, _, _)| *slot_id == id).count())
+}
+
 /// How many slot records write-back has written in `ctx` so far.
 #[cfg(feature = "testing")]
 pub(crate) fn records_written(ctx: &Context) -> usize {

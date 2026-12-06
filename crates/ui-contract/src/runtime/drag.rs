@@ -1081,6 +1081,8 @@ fn report_mark_node(ui: &egui::Ui, owner: Id, layer: Layer, mark: DropMark, key:
         component: "",
         node: &node,
         rect,
+        // The mark is drawn over the target wherever the drag is: no clip cuts it.
+        clip: Rect::EVERYTHING,
         enabled: true,
         focusable: false,
         clickable: false,

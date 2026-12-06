@@ -1348,7 +1348,8 @@ impl<'p> Pass<'p> {
         let every_option = row.lists_every_option();
         let default = line.param.default_value().and_then(text_of);
         line.show(ui, |ui| {
-            let mut select = Select::new(line.name.clone(), line.bind(value.clone(), default.clone()), &entries);
+            let mut select =
+                Select::new(line.name.clone(), line.bind(value.clone(), default.clone()), &entries).enter_submits(row.choice_submits_on_enter());
             if let Some(key) = &line.automation_key {
                 select = select.automation_key(key.clone());
             }

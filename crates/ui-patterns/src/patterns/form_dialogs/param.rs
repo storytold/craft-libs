@@ -671,6 +671,8 @@ pub(crate) struct RowOptions {
     searchable: bool,
     /// The row's open list shows every option down to the screen's edge (`Select::lists_every_option`).
     lists_every_option: bool,
+    /// A choice row leaves closed-field Enter to the enclosing form.
+    choice_submits_on_enter: bool,
     /// The indexes of the options a choice row draws a separator before ([`Param::separated_at`]).
     separated_at: Vec<usize>,
     /// The option of a choice row that picks a colour ([`Param::option_picks_color`]).
@@ -1090,6 +1092,15 @@ impl Param {
     #[must_use]
     pub fn lists_every_option(mut self) -> Self {
         self.options.get_or_insert_default().lists_every_option = true;
+        self
+    }
+
+    /// Leaves Enter on a closed `Choice` row to the enclosing form's default action. Off by
+    /// default: Enter opens the list. Space and Alt+Down still open it; Enter in the open popup
+    /// chooses its highlighted entry without submitting the form. Other row kinds are unchanged.
+    #[must_use]
+    pub fn choice_submits_on_enter(mut self, on: bool) -> Self {
+        self.options.get_or_insert_default().choice_submits_on_enter = on;
         self
     }
 
@@ -2015,6 +2026,11 @@ impl RowOptions {
     /// Whether a choice row's open list shows every option.
     pub(crate) fn lists_every_option(&self) -> bool {
         self.lists_every_option
+    }
+
+    /// Whether closed-field Enter belongs to the enclosing form.
+    pub(crate) fn choice_submits_on_enter(&self) -> bool {
+        self.choice_submits_on_enter
     }
 
     /// Whether a choice row's list has a separator before the option at `index`.
