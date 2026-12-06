@@ -529,8 +529,9 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             popup.close(cx);
         } else if released.is_some_and(|pos| !flyout.contains(pos) && !cx.rect.contains(pos)) {
             // The press that opened the flyout, released away from it and from the button, closes it and picks
-            // nothing, as the reference application's flyouts do (photocraft#17831).
-            popup.close(cx);
+            // nothing, as the reference application's flyouts do (photocraft#17831). With the pointer away from the
+            // rail, nothing else runs its view again to show the flyout closed.
+            popup.close_and_refresh(cx);
         }
     }
 
