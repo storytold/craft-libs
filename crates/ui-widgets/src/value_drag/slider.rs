@@ -129,7 +129,10 @@ pub struct Slider<'a> {
     key_policy: Option<ScalarKeyPolicy>,
     /// A SliderField declares the full real row; its child must not register a competing track-only row.
     scalar_delegate: bool,
-    /// The target of the value, from a SliderField's edit target. A change cancels a running drag.
+    /// What the value belongs to, from a SliderField's edit target. When the target changes during a drag, the drag
+    /// ends with `CancelReason::HostChanged` and the rest of the press changes nothing, even when the two values are
+    /// equal.
+    #[prop(vis = "pub(crate)")]
     edit_target: Option<egui::IdSalt>,
     /// Continuous pointer fine/coarse bindings. Keyboard, wheel and accessibility steps are independent.
     #[prop]
@@ -216,13 +219,6 @@ impl<'a> Slider<'a> {
     pub(crate) fn delegated_scalar(mut self, policy: ScalarKeyPolicy) -> Self {
         self.key_policy = Some(policy);
         self.scalar_delegate = true;
-        self
-    }
-
-    /// Names what the value belongs to. When the target changes during a drag, the drag ends with
-    /// `CancelReason::HostChanged` and the rest of the press changes nothing, even when the two values are equal.
-    pub(crate) fn edit_target(mut self, target: Option<egui::IdSalt>) -> Self {
-        self.edit_target = target;
         self
     }
 
