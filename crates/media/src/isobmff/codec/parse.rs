@@ -48,6 +48,8 @@ fn is_video_fourcc(f: &[u8; 4]) -> bool {
             | b"AVdn"
             | b"AVdh"
             | b"mp4v"
+            | b"cvid"
+            | b"CVID"
             | b"encv"
             | b"raw "
             | b"2vuy"
@@ -128,7 +130,8 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
         let n = (name[0] as usize).min(31);
         v.compressor_name = String::from_utf8_lossy(&name[1..1 + n]).into_owned();
         v.depth = c.u16()?;
-        let _ctab = c.i16()?;
+        let ctab = c.i16()?;
+        let color_table = parse_sample_entry_color_table(&mut c, f, ctab);
         let mut codec = None;
         let mut bitrate = None;
         let mut log_seen = false;
@@ -181,6 +184,7 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
                 b"jpeg" | b"mjpa" | b"mjpb" => CodecConfig::Jpeg { fourcc: format },
                 b"AVdn" | b"AVdh" => CodecConfig::Dnx { fourcc: format },
                 b"apv1" => CodecConfig::Apv(ApvConfig::default()),
+                b"cvid" | b"CVID" => CodecConfig::Cinepak { fourcc: format, color_table_id: ctab, color_table },
                 _ => unknown(),
             },
         };
@@ -281,6 +285,26 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
 fn read_once<T>(slot: &mut Option<T>, seen: &mut bool, value: Option<T>) {
     *slot = if *seen { None } else { value };
     *seen = true;
+}
+
+fn parse_sample_entry_color_table(c: &mut Cur<'_>, fourcc: &[u8; 4], ctab: i16) -> Option<Vec<u8>> {
+    (matches!(fourcc, b"cvid" | b"CVID") && ctab == 0).then(|| parse_qt_color_table(c)).flatten()
+}
+
+fn parse_qt_color_table(c: &mut Cur<'_>) -> Option<Vec<u8>> {
+    let mut probe = c.clone();
+    let seed = probe.u32().ok()?;
+    let flags = probe.u16().ok()?;
+    let size = probe.u16().ok()?;
+    let entries = (size as usize).checked_add(1)?;
+    let payload = probe.bytes(entries.checked_mul(8)?).ok()?;
+    *c = probe;
+    let mut table = Vec::with_capacity(8 + payload.len());
+    table.extend_from_slice(&seed.to_be_bytes());
+    table.extend_from_slice(&flags.to_be_bytes());
+    table.extend_from_slice(&size.to_be_bytes());
+    table.extend_from_slice(payload);
+    Some(table)
 }
 
 fn qt_pcm(f: &[u8; 4], a: &AudioParams) -> Result<PcmConfig> {

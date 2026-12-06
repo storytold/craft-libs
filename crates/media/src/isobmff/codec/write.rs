@@ -51,6 +51,7 @@ impl SampleEntry {
                 _ => "Apple ProRes 4444 XQ",
             },
             CodecConfig::Jpeg { .. } => "Photo - JPEG",
+            CodecConfig::Cinepak { .. } => "Cinepak",
             _ => "",
         };
         SampleEntry {
@@ -126,6 +127,15 @@ impl SampleEntry {
     pub fn jpeg(width: u16, height: u16) -> Self {
         let f = FourCc(*b"jpeg");
         Self::video(f, CodecConfig::Jpeg { fourcc: f }, width, height)
+    }
+    /// Cinepak entry (`cvid`).
+    pub fn cinepak(width: u16, height: u16) -> Self {
+        let f = FourCc(*b"cvid");
+        Self::video(f, CodecConfig::Cinepak { fourcc: f, color_table_id: -1, color_table: None }, width, height)
+    }
+    /// The decoded custom QuickTime color table, when this entry provides one.
+    pub fn palette(&self) -> Option<[u8; 768]> {
+        self.codec.palette()
     }
     /// AAC entry (`mp4a` + `esds`) from an AudioSpecificConfig.
     pub fn aac(asc: Vec<u8>, channels: u32, sample_rate: u32) -> Self {
@@ -316,7 +326,14 @@ impl SampleEntry {
         nb[1..1 + n].copy_from_slice(&name[..n]);
         b.bytes(&nb);
         b.u16(v.depth);
-        b.i16(-1);
+        if let CodecConfig::Cinepak { color_table_id, color_table, .. } = &self.codec {
+            b.i16(*color_table_id);
+            if let Some(table) = color_table {
+                b.bytes(table);
+            }
+        } else {
+            b.i16(-1);
+        }
         write_video_codec_config(b, &self.codec);
         // Right after the codec configuration, before `colr` and the other descriptive boxes, where
         // an iPhone recording has it.

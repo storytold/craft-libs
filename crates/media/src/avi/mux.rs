@@ -74,6 +74,7 @@ impl VideoSpec {
                 bit_count: 24,
                 compression: fourcc,
                 size_image: width.saturating_mul(height).saturating_mul(3),
+                colors_used: 0,
                 extra: Vec::new(),
             },
             handler: None,
@@ -100,6 +101,7 @@ impl VideoSpec {
             CodecId::Vp8 => *b"VP80",
             CodecId::Vp9 => *b"VP90",
             CodecId::Av1 => *b"AV01",
+            CodecId::Cinepak => *b"cvid",
             _ => return None,
         };
         let mut v = VideoSpec::new(fourcc, params.width?, params.height?, rate, scale);
@@ -333,7 +335,9 @@ fn hdrl(streams: &[StreamState], main: Option<usize>, max_riffs: u32, first_fram
                 le16(&mut strf, f.bit_count);
                 strf.extend_from_slice(&f.compression);
                 le32(&mut strf, f.size_image);
-                strf.extend_from_slice(&[0; 16]); // pels per metre, colours used and important
+                strf.extend_from_slice(&[0; 8]); // pels per metre
+                le32(&mut strf, f.colors_used);
+                le32(&mut strf, 0); // important colours
                 strf.extend_from_slice(&f.extra);
             }
             StreamSpec::Audio(a) => {
