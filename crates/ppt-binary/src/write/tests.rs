@@ -913,3 +913,40 @@ fn unknown_presets_and_non_solid_lines_are_named() {
         assert!(lost.iter().any(|l| l.contains(want)), "{want}: {lost:?}");
     }
 }
+
+#[test]
+fn gradient_settings_the_format_cannot_hold_are_named() {
+    use craft_pptx::style::{Gradient, GradientFlip, GradientShape, GradientStop};
+    let stops = vec![
+        GradientStop { pos: 0.0, color: ColorRef::rgb(Rgba::rgb(255, 0, 0)) },
+        GradientStop { pos: 1.0, color: ColorRef::rgb(Rgba::rgb(0, 0, 255)) },
+    ];
+    let plain = Gradient {
+        stops,
+        shape: Some(GradientShape::Linear { angle: 90.0, scaled: true }),
+        flip: Some(GradientFlip::None),
+        rotate_with_shape: Some(true),
+        tile: [0.0; 4],
+    };
+    let path = |focus| Some(GradientShape::Path { path: "circle".into(), focus });
+    let cases = [
+        (Gradient { flip: Some(GradientFlip::X), ..plain.clone() }, "gradient flips and tile boxes"),
+        (Gradient { tile: [0.0, 0.0, -1.0, -1.0], ..plain.clone() }, "gradient flips and tile boxes"),
+        (Gradient { rotate_with_shape: Some(false), ..plain.clone() }, "keep their angle when the shape turns"),
+        (Gradient { shape: path([0.0, 0.0, 1.0, 1.0]), ..plain.clone() }, "path gradients centred off the middle"),
+        (Gradient { shape: Some(GradientShape::Linear { angle: 45.0, scaled: true }), ..plain.clone() }, "scaled linear gradient angles"),
+    ];
+    let with = |g: Gradient| {
+        let mut p = deck();
+        let rect = Arc::make_mut(&mut p.slides[0]).shapes.iter_mut().find(|sh| sh.id == ShapeId(1003)).unwrap();
+        rect.fill = Some(Fill::Gradient(g));
+        crate::export_report(&p).unwrap().1
+    };
+    for (g, want) in cases {
+        let lost = with(g);
+        assert!(lost.iter().any(|l| l.contains(want)), "{want}: {lost:?}");
+    }
+    // Scaling a right angle and a centred path change nothing.
+    assert!(with(plain.clone()).is_empty());
+    assert!(with(Gradient { shape: path([0.5; 4]), ..plain }).is_empty());
+}

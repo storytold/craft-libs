@@ -768,6 +768,22 @@ impl<'p> Drawing<'p> {
                 if shades.is_some() && stops.iter().any(|s| (s.color.alpha() - (a0 + (a1 - a0) * s.pos.clamp(0.0, 1.0))).abs() > 0.01) {
                     w.lose("gradient stop opacity between the end stops'");
                 }
+                // What the fill properties have no place for.
+                if g.flip.is_some_and(|f| f != craft_pptx::style::GradientFlip::None) || g.tile.iter().any(|t| t.abs() > 1e-9) {
+                    w.lose("gradient flips and tile boxes (written without them)");
+                }
+                if g.rotate_with_shape == Some(false) {
+                    w.lose("gradients that keep their angle when the shape turns (written turning with it)");
+                }
+                match &g.shape {
+                    Some(GradientShape::Path { focus, .. }) if focus.iter().any(|f| (f - 0.5).abs() > 1e-9) => {
+                        w.lose("path gradients centred off the middle (written centred)");
+                    }
+                    Some(GradientShape::Linear { angle, scaled: true }) if (angle.rem_euclid(90.0) - 45.0).abs() < 45.0 - 1e-6 => {
+                        w.lose("scaled linear gradient angles (written unscaled)");
+                    }
+                    _ => {}
+                }
                 let mut v = vec![];
                 if let Some(stops) = shades {
                     let mut b = [stops.len() as u16, stops.len() as u16, 8].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
