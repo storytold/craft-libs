@@ -536,16 +536,33 @@ fn the_eyedropper_sample_menu_lists_the_sources_in_menu_order_with_lower_case_no
 /// A canvas over a `size` document, Overscroll on, whose view starts at `zoom` around the document's centre and keeps
 /// what the Eyedropper's passes set, as an app copies the host's view back. Returns the fixture, the view and the room.
 fn scrolling_eyedropper(size: craft_behavior::kurbo::Size, zoom: f64) -> (Fixture, Rc<Cell<Option<CanvasView>>>) {
+    let (fixture, (kept, _)) = eyedropper_over(size, zoom, true, None);
+    (fixture, kept)
+}
+
+/// The view a canvas fixture keeps, and the last document point an Eyedropper sampled.
+type Kept = (Rc<Cell<Option<CanvasView>>>, Rc<Cell<Option<[f64; 2]>>>);
+
+/// [`scrolling_eyedropper`] with Overscroll `overscroll`, the view starting around `center` (else the document's
+/// centre), and the last document point the Eyedropper sampled.
+fn eyedropper_over(size: craft_behavior::kurbo::Size, zoom: f64, overscroll: bool, center: Option<Point>) -> (Fixture, Kept) {
     use craft_ui::canvas::{Canvas, NavigationOptions, ToolHost, tool_pass};
     use craft_ui::contract::ShowContainer as _;
-    let tool = Rc::new(RefCell::new(EyedropperTool::new(EyedropperOptions::default(), |_, _, _| Some(Srgba::rgb(1.0, 0.0, 0.0)))));
+    let sampled = Rc::new(Cell::new(None));
+    let at = Rc::clone(&sampled);
+    let sample = move |point: [f64; 2], _, _| {
+        at.set(Some(point));
+        Some(Srgba::rgb(1.0, 0.0, 0.0))
+    };
+    let tool = Rc::new(RefCell::new(EyedropperTool::new(EyedropperOptions::default(), sample)));
     let kept = Rc::new(Cell::new(None::<CanvasView>));
     let held = Rc::clone(&kept);
     let mut navigation = NavigationOptions::default();
-    navigation.overscroll = true;
+    navigation.overscroll = overscroll;
+    let center = center.unwrap_or(Point::new(size.width / 2.0, size.height / 2.0));
     let mut fixture = Fixture::new(move |ui| {
         let room = ui.available_rect_before_wrap();
-        let mut view = held.get().unwrap_or_else(|| CanvasView::new(room, Point::new(size.width / 2.0, size.height / 2.0), zoom));
+        let mut view = held.get().unwrap_or_else(|| CanvasView::new(room, center, zoom));
         view.rect = room;
         let mut reply = None;
         let _ = Canvas::new("Document").document(size).navigation(navigation).view(view).show(ui, |ui, body| {
@@ -557,7 +574,7 @@ fn scrolling_eyedropper(size: craft_behavior::kurbo::Size, zoom: f64) -> (Fixtur
     });
     fixture.room(vec2(800.0, 600.0));
     fixture.settle();
-    (fixture, kept)
+    (fixture, (kept, sampled))
 }
 
 /// The view's centre in screen points from its start: how far the drag scrolled.
@@ -644,4 +661,20 @@ fn an_eyedropper_drag_scrolls_into_the_pasteboard_up_to_the_scroll_bars_limit_al
         fixture.frame(vec![pointer::moved(past + vec2(0.0, 5.0))]);
         assert_eq!(kept.get().unwrap().center, now.center, "{size:?}: at the limit it stays");
     }
+}
+
+#[trial]
+fn with_overscroll_off_an_eyedropper_drag_past_the_edge_samples_through_the_view_the_canvas_keeps() {
+    use craft_ui::testing::pointer;
+    // The view starts at the right end of what the canvas allows with Overscroll off: two moves past the right edge in
+    // one pass must not sample through a view the canvas then clamps back.
+    let (mut fixture, (kept, sampled)) =
+        eyedropper_over(craft_behavior::kurbo::Size::new(4000.0, 3000.0), 1.0, false, Some(Point::new(3900.0, 1500.0)));
+    let start = kept.get().unwrap();
+    fixture.frame(vec![pointer::press(start.rect.center())]);
+    let (far, near) = (Pos2::new(start.rect.right() + 40.0, start.rect.center().y), Pos2::new(start.rect.right() - 400.0, start.rect.center().y));
+    fixture.frame(vec![pointer::moved(far), pointer::moved(near)]);
+    let view = kept.get().unwrap();
+    let under = view.to_doc(near);
+    assert_eq!(sampled.get(), Some([under.x, under.y]), "the pick is the pixel under the pointer in the view on screen");
 }
