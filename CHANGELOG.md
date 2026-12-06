@@ -8,9 +8,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,
   monitor name, frame in physical pixels and ICC profile file: the one Windows Color System associates with the
-  monitor (current user, then system-wide), else the one GDI colour-manages the display with. A failed lookup is
-  reported in `profile_error` instead of falling back to another profile. It runs in the process,
-  so apps no longer need a script host to read the monitor profile (storytold/photocraft#20947).
+  monitor (current user, then system-wide), else the one GDI colour-manages the display with. A failed Windows Color
+  System lookup is reported in `profile_error` instead of falling back to another profile. A display that has no
+  association and no profile from GDI has `profile: None` and no `profile_error`. It runs in the process, so apps no
+  longer need a script host to read the monitor profile (storytold/photocraft#20947).
 
 ### craft-ui-panels: one unsaved-changes dialog
 

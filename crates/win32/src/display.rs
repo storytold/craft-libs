@@ -28,7 +28,8 @@ pub struct Display {
     /// can say so; `None` when Windows reports no profile at all or the lookup failed ([`Display::profile_error`]).
     pub profile: Option<PathBuf>,
     /// Why the monitor's associated profile couldn't be read, when the lookup failed rather than found none. The
-    /// device context's profile is not used then, so a known association is never replaced by another profile.
+    /// device context's profile is not used then, so a known association is never replaced by another profile. A
+    /// display with no association whose device context reports no profile has neither `profile` nor an error.
     pub profile_error: Option<String>,
 }
 
@@ -122,8 +123,11 @@ fn associated_profile(key: &str) -> Result<Option<PathBuf>, String> {
     let device = wide(key);
     let mut per_user = 0i32;
     // SAFETY: `device` is NUL-terminated and outlives the call; `per_user` is a valid place for the BOOL it writes.
-    let asked = unsafe { WcsGetUsePerUserProfiles(device.as_ptr(), CLASS_MONITOR, &mut per_user) } != 0;
-    let scopes: &[u32] = if asked && per_user != 0 { &[WCS_SCOPE_CURRENT_USER, WCS_SCOPE_SYSTEM_WIDE] } else { &[WCS_SCOPE_SYSTEM_WIDE] };
+    if unsafe { WcsGetUsePerUserProfiles(device.as_ptr(), CLASS_MONITOR, &mut per_user) } == 0 {
+        // Without the setting, the system-wide profile may not be the one Windows uses for this user.
+        return Err(format!("WcsGetUsePerUserProfiles failed: {}", std::io::Error::last_os_error()));
+    }
+    let scopes: &[u32] = if per_user != 0 { &[WCS_SCOPE_CURRENT_USER, WCS_SCOPE_SYSTEM_WIDE] } else { &[WCS_SCOPE_SYSTEM_WIDE] };
     // The first scope with an association wins; a failed lookup stops there rather than trying the next scope.
     let mut found = None;
     for &scope in scopes {
