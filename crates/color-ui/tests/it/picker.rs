@@ -1356,3 +1356,58 @@ fn the_compact_pickers_percent_channels_show_the_decimals_they_declare() {
     assert_eq!(compact_field_number([210.0, 66.7, 60.0], "Saturation"), "67");
     assert_eq!(compact_field_number([210.0, 66.7, 60.0], "Hue"), "210", "a degree channel keeps its whole degrees");
 }
+
+/// Regression: a host that stores the colour in its own units (linear light, as a material editor does) and gives it
+/// back as a plain colour gave the picker neither the hue of a grey nor the exact colour it emitted, so the area read
+/// the host as changing the value under its drag and cancelled it: the drag did not edit live and did not set the
+/// colour. From a grey and from a colour, the drag now edits live and the release keeps what it showed.
+#[trial]
+fn a_drag_edits_a_host_that_stores_the_colour_in_linear_light() {
+    use craft_behavior::EditEvent;
+    fn to_linear(v: f32) -> f32 {
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    }
+    fn to_srgb(v: f32) -> f32 {
+        if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.max(0.0).powf(1.0 / 2.4) - 0.055 }
+    }
+    for start in [[0.5, 0.5, 0.5], [0.2, 0.4, 0.6]] {
+        let host = Rc::new(std::cell::Cell::new(start.map(to_linear)));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| {
+            let [r, g, b] = shown.get().map(to_srgb);
+            let events = ColorPopover::new("Fill", Bind::given(PickedColor::rgb(Srgba::rgb(r, g, b)))).show(ui).events;
+            for event in events.iter() {
+                let picked = match event {
+                    EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. } | EditEvent::Set { after: value, .. } => value,
+                    EditEvent::Cancel { before: Some(Mixed::Same(before)), .. } => before,
+                    _ => continue,
+                };
+                shown.set(picked.color.to_rgb_array().map(to_linear));
+            }
+        });
+        fixture.room(vec2(600.0, 700.0));
+        fixture.settle();
+        let well = fixture.by_label("Fill").expect("the well");
+        fixture.click(&well).idle(4);
+        let area = fixture.by_label("Saturation and brightness").expect("the popover's area").rect;
+        let from = area.center();
+        fixture.frame(vec![egui::Event::PointerMoved(from)]);
+        fixture.frame(vec![egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }]);
+        let mut seen = vec![host.get()];
+        for share in [vec2(-0.3, -0.3), vec2(0.0, -0.4), vec2(0.35, 0.2)] {
+            fixture.frame(vec![egui::Event::PointerMoved(from + area.size() * share)]);
+            fixture.frame(Vec::new());
+            seen.push(host.get());
+        }
+        assert!(seen.windows(2).all(|pair| pair[0] != pair[1]), "start {start:?}: each move edits the colour live: {seen:?}");
+        let live = host.get();
+        fixture.release_at(from + area.size() * vec2(0.35, 0.2));
+        fixture.settle();
+        assert_eq!(host.get(), live, "start {start:?}: the release keeps the colour the drag showed");
+    }
+}
