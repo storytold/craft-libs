@@ -892,7 +892,9 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     let tracked = previous.is_some();
     let mut text_press = previous.unwrap_or_default();
     let frame_nr = crate::runtime::egui::pass::frame_nr(&ctx, crate::runtime::egui::pass::current_viewport(&ctx));
-    let owns_press = ctx.read_response(widget).is_some_and(|response| response.is_pointer_button_down_on() || response.clicked());
+    let owns_press = ctx
+        .read_response(widget)
+        .is_some_and(|response| crate::runtime::egui::response::is_pressed(&response) || crate::runtime::egui::response::clicked(&response));
     text_press.released = text_press.released.filter(|(released, _)| *released == frame_nr);
     // Apply each edge in order: a complete fresh click after the old release belongs to the new target.
     // Keep the final released identity through reruns, which have no pointer events.
@@ -1049,6 +1051,11 @@ pub(crate) fn target_changed(core: &mut CxCore<'_>, step: &TextStep) -> bool {
 /// Returns whether the target changed.
 pub(crate) fn refresh_target<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>, step: &TextStep) -> bool {
     let Some(decl) = step.decl.as_ref() else { return false };
+    // A field with an edit target that was hidden last pass kept no record of its target, so a swipe it owned before
+    // it was hidden may belong to another target: momentum that resumes the swipe edits nothing.
+    if decl.part.options.edit_target.is_some() && !crate::runtime::memory::shown_last_pass(&cx.core.ctx, cx.core.id) {
+        cx.block_wheel_run();
+    }
     if !target_changed(cx.core, step) {
         return false;
     }

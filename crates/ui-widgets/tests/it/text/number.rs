@@ -1441,6 +1441,67 @@ fn changing_a_number_fields_edit_target_ignores_the_rest_of_a_running_wheel_gest
     assert_eq!(fresh, ["begin", "commit"], "a fresh wheel gesture edits the new target: {:?}", steps.borrow());
 }
 
+/// A field hidden for a pass that returns with a new edit target ignores momentum that resumes the old swipe.
+#[trial]
+fn a_number_field_returning_with_a_new_edit_target_ignores_the_rest_of_a_running_wheel_gesture() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::moved;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let shown = Rc::new(Cell::new(true));
+    let steps: Rc<RefCell<Vec<(i32, &'static str)>>> = Rc::default();
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let (shown_target, shown_field, seen, shown_id) = (target.clone(), shown.clone(), steps.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if !shown_field.get() {
+            return;
+        }
+        let value = if shown_target.get() == 0 { START } else { 50.0 };
+        let out = NumberField::new("Size", Bind::given(Some(value))).id_salt("size").range(0.0..=100.0).edit_target(shown_target.get()).show(ui);
+        shown_id.set(out.response.id);
+        for event in &out.edit.events {
+            seen.borrow_mut().push((shown_target.get(), step_name(event)));
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the field");
+    fixture.click(&field).settle();
+    fixture.frame(vec![moved(field.rect.center())]);
+    steps.borrow_mut().clear();
+    // A trackpad swipe that ends on the device, then momentum that resumes it within the gesture gap.
+    let swipe = |dy: f32, phase: egui::TouchPhase, source: egui::MouseWheelSource| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, dy),
+        phase,
+        modifiers: Modifiers::NONE,
+        source,
+    };
+    fixture.frame(vec![swipe(40.0, egui::TouchPhase::Start, egui::MouseWheelSource::Trackpad)]);
+    fixture.frame(vec![swipe(40.0, egui::TouchPhase::Move, egui::MouseWheelSource::Trackpad)]);
+    fixture.frame(vec![swipe(0.0, egui::TouchPhase::End, egui::MouseWheelSource::Trackpad)]);
+    assert!(steps.borrow().iter().any(|(target, step)| *target == 0 && *step == "update"), "the swipe edits the old target: {:?}", steps.borrow());
+    shown.set(false);
+    fixture.frame(Vec::new());
+    target.set(1);
+    shown.set(true);
+    // The app gives the returning field focus again without a press, which would end the swipe.
+    let widget = craft_ui::testing::text::widget_id(id.get(), super::kit::TEXT);
+    fixture.ctx().memory_mut(|memory| memory.request_focus(widget));
+    fixture.frame(Vec::new());
+    for _ in 0..3 {
+        fixture.frame(vec![swipe(40.0, egui::TouchPhase::Move, egui::MouseWheelSource::Momentum)]);
+    }
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    let new_target: Vec<&str> = steps.borrow().iter().filter(|(target, _)| *target == 1).map(|(_, step)| *step).collect();
+    assert!(
+        !new_target.iter().any(|step| matches!(*step, "begin" | "update" | "commit" | "set")),
+        "the old wheel gesture edits nothing on the returning field's new target: {:?}",
+        steps.borrow()
+    );
+}
+
 /// A fresh text press can open presets even when it shares a frame with an old target's release.
 #[trial]
 fn changing_a_number_fields_edit_target_allows_a_text_press_after_a_release_in_the_same_frame() {
