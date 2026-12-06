@@ -26,6 +26,12 @@ pub(crate) fn install_links(ctx: &Context, opener: Option<LinkOpener>) {
     crate::runtime::pass_state::with::<InstalledLinks, _>(ctx, |links| links.0 = opener);
 }
 
+/// The link opener `install` was given, if any.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn installed_links(ctx: &Context) -> Option<LinkOpener> {
+    crate::runtime::pass_state::with::<InstalledLinks, _>(ctx, |links| links.0.clone())
+}
+
 /// From the output hook, on a native build with a link opener installed: takes every URL request out of `output` and
 /// hands its URL to the opener, once per request. A request whose scheme is not `http`, `https` or `mailto`
 /// is dropped without being opened. Without an opener, and in the browser, the requests stay in `output` for the
@@ -33,10 +39,10 @@ pub(crate) fn install_links(ctx: &Context, opener: Option<LinkOpener>) {
 pub(crate) fn open_requested(ctx: &Context, output: &mut egui::FullOutput) {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let Some(opener) = crate::runtime::pass_state::with::<InstalledLinks, _>(ctx, |links| links.0.clone()) else { return };
+        let Some(opener) = installed_links(ctx) else { return };
         output.platform_output.commands.retain(|command| {
             let egui::OutputCommand::OpenUrl(open) = command else { return true };
-            if !openable(&open.url) {
+            if !crate::runtime::open::openable(&open.url) {
                 log::warn!("not opening {:?}: only http, https and mailto links open", open.url);
             } else if let Err(error) = opener(&open.url) {
                 log::warn!("could not open {:?}: {error}", open.url);
@@ -46,13 +52,6 @@ pub(crate) fn open_requested(ctx: &Context, output: &mut egui::FullOutput) {
     }
     #[cfg(target_arch = "wasm32")]
     let _ = (ctx, output);
-}
-
-/// Whether `url` has a scheme the link opener opens: `http`, `https` or `mailto`, in any letter case.
-#[cfg(not(target_arch = "wasm32"))]
-fn openable(url: &str) -> bool {
-    let Some((scheme, _)) = url.split_once(':') else { return false };
-    ["http", "https", "mailto"].iter().any(|known| scheme.eq_ignore_ascii_case(known))
 }
 
 fn egui_icon(icon: CursorIcon) -> egui::CursorIcon {
