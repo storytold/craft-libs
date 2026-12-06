@@ -297,6 +297,26 @@ impl State {
         }
     }
 
+    /// Pen `id`'s tool could not be read after a change: until a read succeeds, the shared wheel
+    /// is not read as a wheel, and its last value is forgotten.
+    pub fn forget_tool(&mut self, id: u16) {
+        if !self.devices.get(&id).is_some_and(|d| d.shared_wheel.is_some()) {
+            return;
+        }
+        self.tools.remove(&id);
+        if let Some(slot) = self.last.get_mut(&id).and_then(|l| l.get_mut(AxisKind::Wheel.slot())) {
+            *slot = None;
+        }
+    }
+
+    /// Like [`State::handle_raw`], for an event that was queued before the reader last looked up
+    /// the pen's tool: its shared wheel valuator may belong to the tool before, so it is skipped.
+    pub fn handle_raw_before_tool_read(&mut self, id: u16, valuators: impl IntoIterator<Item = (u16, f64, f64)>) -> Update {
+        let shared = self.devices.get(&id).and_then(|d| d.shared_wheel.as_ref()).map(|a| a.number);
+        let valuators: Vec<(u16, f64, f64)> = valuators.into_iter().filter(|&(n, _, _)| Some(n) != shared).collect();
+        self.handle_raw(id, valuators)
+    }
+
     /// The names of the pens listed, by device id, for an app's log.
     pub fn pen_names(&self) -> Vec<&str> {
         let mut pens: Vec<&Device> = self.devices.values().filter(|d| d.is_pen()).collect();
@@ -634,6 +654,18 @@ mod tests {
         assert_eq!(sample(st.handle(11, [(5, -900.0)])).wheel, Some(0.0));
         st.set_tool(11, 0);
         assert_eq!(sample(st.handle(11, [(5, 0.0)])).wheel, None, "out of proximity");
+        // A tool read that fails after a change forgets the airbrush.
+        st.set_tool(11, 0x10_0902);
+        assert_eq!(sample(st.handle(11, [(5, 899.0)])).wheel, Some(1.0));
+        st.forget_tool(11);
+        assert_eq!(sample(st.handle(11, [(2, 100.0)])).wheel, None, "the airbrush's wheel is forgotten");
+        assert_eq!(sample(st.handle(11, [(5, 0.0)])).wheel, None, "an Art Pen's rotation is not a wheel");
+        // An event queued before the tool was read does not set the new tool's wheel.
+        st.set_tool(11, 0x10_0902);
+        assert_eq!(sample(st.handle_raw_before_tool_read(11, [(5, 899.0, 899.0), (2, 100.0, 100.0)])).wheel, None);
+        assert_eq!(sample(st.handle(11, [(5, -900.0)])).wheel, Some(0.0));
+        assert_eq!(sample(st.handle_raw_before_tool_read(11, [(5, 899.0, 899.0)])).wheel, Some(0.0), "kept from the later event");
+        st.set_tool(11, 0);
         // Only a shared stylus device takes a tool; a listing anew forgets it.
         st.set_tool(10, 0x902);
         assert_eq!(sample(st.handle(10, [(2, 0.0)])).wheel, None);

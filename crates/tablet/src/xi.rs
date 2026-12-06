@@ -139,12 +139,17 @@ impl Rediscovery {
 
     /// Like [`Rediscovery::apply`], for any device list: `install` runs with a successful query's
     /// devices, and a failed query leaves the refresh pending.
-    pub fn apply_with<D, E>(&mut self, now: Instant, result: Result<Vec<D>, E>, install: impl FnOnce(Vec<D>)) {
+    pub fn apply_with<T, E>(&mut self, now: Instant, result: Result<T, E>, install: impl FnOnce(T)) {
         self.last_try = Some(now);
         if let Ok(devices) = result {
             install(devices);
             self.pending = false;
         }
+    }
+
+    /// The query just applied left something unread: query again at the next retry, not at once.
+    pub fn retry(&mut self) {
+        self.pending = true;
     }
 }
 
@@ -242,6 +247,14 @@ mod tests {
         rediscovery.request();
         assert!(!rediscovery.due(start + RETRY_EVERY / 2), "nor on every further device change");
         assert!(rediscovery.due(start + RETRY_EVERY), "but another one later");
+
+        // A query that left something unread is retried later, not on every event
+        let mut partial = Rediscovery::default();
+        partial.request();
+        partial.apply(&mut state, start, Ok::<_, &str>(vec![wacom(10, 2047.0)]));
+        partial.retry();
+        assert!(!partial.due(start + RETRY_EVERY / 2));
+        assert!(partial.due(start + RETRY_EVERY));
 
         // A successful empty reply does remove the pen
         rediscovery.apply(&mut state, start + RETRY_EVERY, Ok::<_, &str>(Vec::new()));

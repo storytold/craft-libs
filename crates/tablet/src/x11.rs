@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use x11rb::connection::Connection;
+use x11rb::connection::{Connection, SequenceNumber};
 use x11rb::protocol::Event;
 use x11rb::protocol::xinput::{self, ConnectionExt as _, DeviceClassData, DeviceType, XIEventMask};
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
@@ -48,55 +48,84 @@ pub(crate) fn spawn(
     // 0 only when the request fails.
     let serial_ids = conn.intern_atom(false, SERIAL_IDS.as_bytes()).ok().and_then(|c| c.reply().ok()).map_or(0, |r| r.atom);
     let mut state = State::default();
-    state.set_devices(query_devices(&conn).map_err(|e| unavailable(format!("XIQueryDevice: {e}")))?);
-    read_tools(&conn, &mut state, serial_ids);
+    let mut kinds = HashMap::new();
+    let (devices, kinds_read) = query_devices(&conn, &mut kinds).map_err(|e| unavailable(format!("XIQueryDevice: {e}")))?;
+    state.set_devices(devices);
+    let mut lookups = HashMap::new();
+    read_tools(&conn, &mut state, &mut lookups, serial_ids);
     std::thread::Builder::new()
         .name(thread_name.into())
         .spawn(move || {
-            run(&conn, &mut state, serial_ids, &mut on_update);
+            let mut reader = Reader { state, kinds, lookups, serial_ids };
+            reader.run(&conn, !kinds_read, &mut on_update);
             on_closed();
         })
         .map(drop)
         .map_err(|e| unavailable(format!("cannot start the tablet thread: {e}")))
 }
 
-/// Ends when the X connection closes.
-fn run(conn: &RustConnection, state: &mut State, serial_ids: u32, on_update: &mut dyn FnMut(Option<Sample>)) {
-    let mut rediscovery = Rediscovery::default();
-    while let Ok(event) = conn.wait_for_event() {
-        if matches!(event, Event::XinputHierarchy(_) | Event::XinputDeviceChanged(_)) {
+struct Reader {
+    state: State,
+    /// The XInput type names of the last `ListInputDevices` that succeeded, by device id.
+    kinds: HashMap<u16, String>,
+    /// The sequence number of the last tool lookup on each pen with a shared wheel. An event with
+    /// a lower sequence number was made before the server answered that lookup.
+    lookups: HashMap<u16, SequenceNumber>,
+    serial_ids: u32,
+}
+
+impl Reader {
+    /// Ends when the X connection closes. `retry_kinds` asks for another device query because the
+    /// first one could not read the devices' XInput types.
+    fn run(&mut self, conn: &RustConnection, retry_kinds: bool, on_update: &mut dyn FnMut(Option<Sample>)) {
+        let mut rediscovery = Rediscovery::default();
+        if retry_kinds {
             rediscovery.request();
         }
-        // A failed query keeps the devices known so far; the next events retry it
-        let now = std::time::Instant::now();
-        if rediscovery.due(now) {
-            let mut listed = false;
-            rediscovery.apply_with(now, query_devices(conn), |devices| {
-                state.set_devices(devices);
-                listed = true;
-            });
-            if listed {
-                read_tools(conn, state, serial_ids);
+        while let Ok((event, sequence)) = conn.wait_for_event_with_sequence() {
+            if matches!(event, Event::XinputHierarchy(_) | Event::XinputDeviceChanged(_)) {
+                rediscovery.request();
             }
-        }
-        if let Event::XinputProperty(e) = &event
-            && serial_ids != 0
-            && e.property == serial_ids
-            && let Some(tool) = current_tool(conn, e.deviceid, serial_ids)
-        {
-            state.set_tool(e.deviceid, tool);
-        }
-        let update = match event {
-            Event::XinputRawMotion(e) | Event::XinputRawButtonPress(e) | Event::XinputRawButtonRelease(e) => {
-                let values: Vec<f64> = e.axisvalues.iter().map(|v| fp3232(v.integral, v.frac)).collect();
-                let raw: Vec<f64> = e.axisvalues_raw.iter().map(|v| fp3232(v.integral, v.frac)).collect();
-                let raw = valuators(&e.valuator_mask, &raw).map(|(_, r)| r).chain(std::iter::repeat(f64::NAN));
-                state.handle_raw(e.sourceid, valuators(&e.valuator_mask, &values).zip(raw).map(|((n, v), r)| (n, v, r)))
+            // A failed query keeps the devices known so far; the next events retry it. When only
+            // the types could not be read, the devices are listed with the types read before and
+            // the types are read again later.
+            let now = std::time::Instant::now();
+            if rediscovery.due(now) {
+                let mut listed = None;
+                rediscovery.apply_with(now, query_devices(conn, &mut self.kinds), |(devices, kinds_read)| {
+                    self.state.set_devices(devices);
+                    listed = Some(kinds_read);
+                });
+                if let Some(kinds_read) = listed {
+                    if !kinds_read {
+                        rediscovery.retry();
+                    }
+                    read_tools(conn, &mut self.state, &mut self.lookups, self.serial_ids);
+                }
             }
-            _ => Update::Keep,
-        };
-        if let Update::Set(sample) = update {
-            on_update(sample);
+            if let Event::XinputProperty(e) = &event
+                && self.serial_ids != 0
+                && e.property == self.serial_ids
+            {
+                look_up_tool(conn, &mut self.state, &mut self.lookups, e.deviceid, self.serial_ids);
+            }
+            let update = match event {
+                Event::XinputRawMotion(e) | Event::XinputRawButtonPress(e) | Event::XinputRawButtonRelease(e) => {
+                    let values: Vec<f64> = e.axisvalues.iter().map(|v| fp3232(v.integral, v.frac)).collect();
+                    let raw: Vec<f64> = e.axisvalues_raw.iter().map(|v| fp3232(v.integral, v.frac)).collect();
+                    let raw = valuators(&e.valuator_mask, &raw).map(|(_, r)| r).chain(std::iter::repeat(f64::NAN));
+                    let valuators = valuators(&e.valuator_mask, &values).zip(raw).map(|((n, v), r)| (n, v, r));
+                    if self.lookups.get(&e.sourceid).is_some_and(|&lookup| sequence < lookup) {
+                        self.state.handle_raw_before_tool_read(e.sourceid, valuators)
+                    } else {
+                        self.state.handle_raw(e.sourceid, valuators)
+                    }
+                }
+                _ => Update::Keep,
+            };
+            if let Update::Set(sample) = update {
+                on_update(sample);
+            }
         }
     }
 }
@@ -105,30 +134,55 @@ fn run(conn: &RustConnection, state: &mut State, serial_ids: u32, on_update: &mu
 const SERIAL_IDS: &str = "Wacom Serial IDs";
 
 /// Looks up the tool in use on each pen whose wheel valuator is shared between tools.
-fn read_tools(conn: &RustConnection, state: &mut State, serial_ids: u32) {
+fn read_tools(conn: &RustConnection, state: &mut State, lookups: &mut HashMap<u16, SequenceNumber>, serial_ids: u32) {
     if serial_ids == 0 {
         return;
     }
-    for id in state.shared_wheel_pens() {
-        if let Some(tool) = current_tool(conn, id, serial_ids) {
-            state.set_tool(id, tool);
-        }
+    let pens = state.shared_wheel_pens();
+    lookups.retain(|id, _| pens.contains(id));
+    for id in pens {
+        look_up_tool(conn, state, lookups, id, serial_ids);
     }
 }
 
-/// The fifth 32-bit value of "Wacom Serial IDs" on device `id`, if it has one.
-fn current_tool(conn: &RustConnection, id: u16, serial_ids: u32) -> Option<u32> {
-    let reply = conn.xinput_xi_get_property(id, false, serial_ids, u32::from(AtomEnum::ANY), 4, 1).ok()?.reply().ok()?;
-    match reply.items {
+/// Reads the tool in use on pen `id` and records the lookup's sequence number. A read that fails
+/// leaves the tool unknown rather than the one before.
+fn look_up_tool(conn: &RustConnection, state: &mut State, lookups: &mut HashMap<u16, SequenceNumber>, id: u16, serial_ids: u32) {
+    let Some((sequence, tool)) = current_tool(conn, id, serial_ids) else {
+        state.forget_tool(id);
+        return;
+    };
+    if state.shared_wheel_pens().contains(&id) {
+        lookups.insert(id, sequence);
+    }
+    match tool {
+        Some(tool) => state.set_tool(id, tool),
+        None => state.forget_tool(id),
+    }
+}
+
+/// The lookup's sequence number and the fifth 32-bit value of "Wacom Serial IDs" on device `id`,
+/// if it has one; `None` when the request could not be sent.
+fn current_tool(conn: &RustConnection, id: u16, serial_ids: u32) -> Option<(SequenceNumber, Option<u32>)> {
+    let cookie = conn.xinput_xi_get_property(id, false, serial_ids, u32::from(AtomEnum::ANY), 4, 1).ok()?;
+    let sequence = cookie.sequence_number();
+    let tool = cookie.reply().ok().and_then(|reply| match reply.items {
         xinput::XIGetPropertyItems::Data32(values) => values.first().copied(),
         _ => None,
-    }
+    });
+    Some((sequence, tool))
 }
 
-/// The slave pointer devices with their names, XInput types and valuators.
-fn query_devices(conn: &RustConnection) -> Result<Vec<Device>, String> {
+/// The slave pointer devices with their names, XInput types and valuators, and whether the types
+/// were read. When `ListInputDevices` fails, each device keeps the type `kinds` last held for its
+/// id; otherwise `kinds` takes the new types.
+fn query_devices(conn: &RustConnection, kinds: &mut HashMap<u16, String>) -> Result<(Vec<Device>, bool), String> {
     let reply = conn.xinput_xi_query_device(ALL_DEVICES).map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?;
-    let kinds = device_kinds(conn);
+    let read = device_kinds(conn);
+    let kinds_read = read.is_some();
+    if let Some(read) = read {
+        *kinds = read;
+    }
     let mut out = Vec::new();
     for info in reply.infos.iter().take(xi::MAX_DEVICES) {
         if info.type_ != DeviceType::SLAVE_POINTER && info.type_ != DeviceType::FLOATING_SLAVE {
@@ -143,14 +197,14 @@ fn query_devices(conn: &RustConnection) -> Result<Vec<Device>, String> {
         let name = String::from_utf8_lossy(&info.name);
         out.push(Device::new(info.deviceid, &name, kinds.get(&info.deviceid).map(String::as_str), valuators.collect::<Vec<_>>()));
     }
-    Ok(out)
+    Ok((out, kinds_read))
 }
 
-/// Each device's XInput type name (`ListInputDevices`), by device id; empty on any error, which
-/// leaves touchpads with a pressure axis read as pens and erasers known by name only.
-fn device_kinds(conn: &RustConnection) -> HashMap<u16, String> {
-    let Ok(reply) = conn.xinput_list_input_devices().map_err(drop).and_then(|c| c.reply().map_err(drop)) else { return HashMap::new() };
-    reply.devices.iter().take(xi::MAX_DEVICES).filter_map(|d| Some((u16::from(d.device_id), atom_name(conn, d.device_type)?))).collect()
+/// Each device's XInput type name (`ListInputDevices`), by device id; `None` when the request
+/// fails. A device with no type is left out, and is then known by its name only.
+fn device_kinds(conn: &RustConnection) -> Option<HashMap<u16, String>> {
+    let reply = conn.xinput_list_input_devices().ok()?.reply().ok()?;
+    Some(reply.devices.iter().take(xi::MAX_DEVICES).filter_map(|d| Some((u16::from(d.device_id), atom_name(conn, d.device_type)?))).collect())
 }
 
 fn atom_name(conn: &RustConnection, atom: u32) -> Option<String> {
