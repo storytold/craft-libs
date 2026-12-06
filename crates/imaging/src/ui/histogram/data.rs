@@ -44,7 +44,6 @@ impl ChannelColor {
     ];
 
     /// The channel's position in [`ALL`](Self::ALL), for arrays indexed by channel; a neutral channel is 0.
-    #[allow(dead_code)] // P3(controls-w1): ct.C39
     pub(crate) const fn index(self) -> usize {
         match self {
             ChannelColor::Channel(DataChannel::Red) => 1,
@@ -61,17 +60,9 @@ impl ChannelColor {
 
     /// The channel's data token: `data.luma` for a neutral channel.
     fn token(self, cx: &StyleCx<'_>) -> Rgba {
-        let data = &cx.tokens.color.data;
         match self {
-            ChannelColor::Channel(DataChannel::Red) => data.red,
-            ChannelColor::Channel(DataChannel::Green) => data.green,
-            ChannelColor::Channel(DataChannel::Blue) => data.blue,
-            ChannelColor::Channel(DataChannel::Cyan) => data.cyan,
-            ChannelColor::Channel(DataChannel::Magenta) => data.magenta,
-            ChannelColor::Channel(DataChannel::Yellow) => data.yellow,
+            ChannelColor::Channel(channel) => channel.token(&cx.tokens.color.data),
             ChannelColor::Accent => cx.tokens.color.accent.solid,
-            // `DataChannel` is non-exhaustive: `Luma`, and any channel it adds, read as the neutral token.
-            ChannelColor::Channel(_) => data.luma, // P3(properties-w2): ct.C39
         }
     }
 

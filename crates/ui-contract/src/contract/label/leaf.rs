@@ -3,20 +3,24 @@
 use super::props::{AfterInk, CaptionInk, FieldLayout, Glyph, GlyphColon, LabelKind, LabelScheme, LinkLabelInk, LinkLabelUnderline};
 use super::step::LabelIn;
 use crate::contract::InBar;
+use crate::contract::Tooltip;
 use crate::contract::{Component, Props};
 use crate::contract::{Cx, MeasureCx, PaintUi, PartsCx, Styled as _};
 use crate::primitives::{IconSpec, PaintShape, Span, StrokeWidth, TextRun, Wrap};
 use crate::runtime::access::{Access, Name};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::words::CommonWords;
-use crate::style::{ComponentStyle, ResetMarkLook, Stateful, StyleColor, StyleCx, SurfaceKind, TextLook, TypeRole};
-use craft_behavior::{Flow, Metrics, PartKey, PressState, Sense};
+use crate::style::{ComponentStyle, Hue, ResetMarkLook, Stateful, StyleColor, StyleCx, SurfaceKind, TextLook, TypeRole};
+use craft_behavior::{Flow, IconId, Metrics, PartKey, PressState, Sense};
 use craft_theme::States;
 use egui::{Rect, Response, Vec2};
 use std::cell::Cell;
 
 /// The part key of the reset dot.
 const DOT: PartKey = PartKey::new("reset");
+
+/// The part key of the info mark.
+const INFO: PartKey = PartKey::new("info");
 
 /// The style of the label leaf: no padding, and the look of the reset dot.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -75,6 +79,10 @@ pub(super) struct LabelLeaf {
     /// The width the dot's slot takes at the end of the label, 0 without one.
     slot: f32,
     pub(super) icon: Option<IconSpec<'static>>,
+    /// The colour the name and the glyph read in, in place of their tone; a disabled control keeps `text.disabled`.
+    pub(super) hue: Option<Hue>,
+    /// What the info mark at the label's start explains; `None` shows no mark. Only a named text label carries one.
+    pub(super) info: Option<Tooltip>,
     /// A glyph shown in place of the name, icon and detail.
     pub(super) glyph: Option<Glyph>,
     /// The detail, resolved in the scope's language.
@@ -116,6 +124,20 @@ impl LabelLeaf {
         if self.trailing.x > 0.0 { gap + self.trailing.x } else { 0.0 }
     }
 
+    /// The width the info mark and the icon take before the name, each `side` wide and followed by `gap`: the mark
+    /// counts in the width the label column reads, so rows with and without one share the control's start edge.
+    fn lead_width(&self, side: f32, gap: f32) -> f32 {
+        let one = side + gap;
+        let mark = if self.info.is_some() { one } else { 0.0 };
+        let icon = if self.icon.is_some() { one } else { 0.0 };
+        mark + icon
+    }
+
+    /// Whether an icon-sized mark (the info mark or the icon) sits on the label's first line.
+    fn has_lead(&self) -> bool {
+        self.info.is_some() || self.icon.is_some()
+    }
+
     fn sample() -> Self {
         LabelLeaf::new(Label::from("Opacity"), 0.0)
     }
@@ -129,6 +151,8 @@ impl LabelLeaf {
             default: None,
             slot,
             icon: None,
+            hue: None,
+            info: None,
             glyph: None,
             detail: None,
             colon: None,
@@ -237,7 +261,7 @@ impl Component for LabelLeaf {
             _ => cx.room,
         };
         let colon = self.colon.as_deref().map_or(0.0, |colon| cx.layout(&TextRun::new(colon).role(cx.style.name.role)).size().x);
-        let icon = if self.icon.is_some() { cx.style.icon + cx.style.gap } else { 0.0 };
+        let icon = self.lead_width(cx.style.icon, cx.style.gap);
         let trailing = self.trailing_width(cx.style.gap);
         // A name wider than the room the icon, colon, content and slot leave wraps there.
         let mut name = name;
@@ -251,8 +275,8 @@ impl Component for LabelLeaf {
         }
         let wrapped = name.y > line.size().y;
         let (mut width, mut height) = (name.x + colon + icon, name.y);
-        let first = line.size().y.max(if self.icon.is_some() { cx.style.icon } else { 0.0 }).max(self.trailing.y);
-        if self.icon.is_some() {
+        let first = line.size().y.max(if self.has_lead() { cx.style.icon } else { 0.0 }).max(self.trailing.y);
+        if self.has_lead() {
             height = height.max(cx.style.icon);
         }
         if let Some(detail) = &self.detail {
@@ -316,6 +340,12 @@ impl Component for LabelLeaf {
             };
             cx.part(DOT, slot).sense(Sense::CLICK).state_layer().tooltip(tip).pointer_only("the Reset command");
         }
+        if let Some(info) = self.info.clone() {
+            // A hover-only part: it shows its tooltip and senses no press, so it needs no stop of its own; the
+            // control's description carries its text to the keyboard.
+            let (mark, _) = cx.flow.take_start(cx.style.icon);
+            cx.part(INFO, mark).tooltip(info);
+        }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -328,19 +358,24 @@ impl Component for LabelLeaf {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let flow = Flow::new(cx.rect, cx.core.env.direction().is_rtl());
         let (slot, mut rest) = flow.take_end(self.slot);
+        // A hue inks the name and the glyph in place of their tone, read against the surface the label sits on; a
+        // disabled control keeps `text.disabled`.
+        let hue = self.hue.filter(|_| cx.resolved.enabled).map(|hue| {
+            ui.with_style(cx.resolved.variant, |scx| scx.hue_ink(hue, craft_theme::Rgba::from(scx.surface(cx.env.surface()).fill)))
+        });
         let draw = ui.draw();
-        let ink = cx.resolve(&cx.style.glyph);
+        let ink = cx.resolve(&cx.style.glyph).or(hue);
         let icon_of = |icon: &IconSpec<'static>| IconSpec { color: ink.or(icon.color), ..icon.clone() };
         // A wrapped name starts on the first line, which the icon and the content share; a one-line label sits at the
         // row's vertical centre.
         let line = draw.layout(&TextRun::new(cx.core.resolved.label).role(cx.style.name.role), f32::INFINITY).size();
         let wrapped = self.after && self.glyph.is_none() && {
             let colon = self.colon.as_deref().map_or(0.0, |colon| draw.layout(&TextRun::new(colon).role(cx.style.name.role), f32::INFINITY).size().x);
-            let icon = if self.icon.is_some() { cx.style.icon + cx.style.gap } else { 0.0 };
+            let icon = self.lead_width(cx.style.icon, cx.style.gap);
             line.x > rest.rect().width() - self.trailing_width(cx.style.gap) - icon - colon
         };
         let line = line.y;
-        let first = line.max(if self.icon.is_some() { cx.style.icon } else { 0.0 }).max(self.trailing.y);
+        let first = line.max(if self.has_lead() { cx.style.icon } else { 0.0 }).max(self.trailing.y);
         let middle = if wrapped { cx.rect.top() + first / 2.0 } else { cx.rect.center().y };
         if self.trailing.x > 0.0 {
             rest = rest.take_end(self.trailing_width(cx.style.gap)).1;
@@ -371,13 +406,19 @@ impl Component for LabelLeaf {
                 }
             }
         } else {
+            if self.info.is_some() {
+                // The mark reads in the detail's quiet ink, which a disabled control dims with the rest.
+                let (cell, after) = rest.take_start(cx.style.icon);
+                draw.icon(centred(cell, cx.style.icon), &IconSpec::svg(IconId::new("info")).color(cx.resolve(&cx.style.detail)));
+                rest = after.take_start(cx.style.gap).1;
+            }
             if let Some(icon) = &self.icon {
                 let (cell, after) = rest.take_start(cx.style.icon);
                 draw.icon(centred(cell, cx.style.icon), &icon_of(icon));
                 rest = after.take_start(cx.style.gap).1;
             }
             // A name wider than its room elides, or wraps after its control; the full text stays the accessible name.
-            let name_ink = cx.resolve(&cx.style.name.color);
+            let name_ink = hue.unwrap_or_else(|| cx.resolve(&cx.style.name.color));
             let colon = self.colon.as_deref().map(|colon| TextRun::new(colon).role(cx.style.name.role).color(name_ink));
             let colon_width = colon.as_ref().map_or(0.0, |run| draw.layout(run, f32::INFINITY).size().x);
             let underline = cx.style.underline.filter(|_| self.link && !wrapped);

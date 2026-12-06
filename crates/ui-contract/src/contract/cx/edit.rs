@@ -105,8 +105,13 @@ fn gesture_phase<V: Value>(core: &CxCore<'_>, events: &[EditEvent<V>]) -> Option
     if let Some(phase @ (GesturePhase::Commit | GesturePhase::Cancel)) = events.last().and_then(EditEvent::phase) {
         return Some(phase);
     }
-    if !core.memory.recall::<Gesture<V>>(gesture_key(core.id)).is_running() {
+    let slot = core.memory.recall::<Gesture<V>>(gesture_key(core.id));
+    if !slot.is_running() {
         return None;
+    }
+    // Until its first change the gesture has announced nothing: it is still beginning.
+    if slot.reported.is_none() {
+        return Some(GesturePhase::Begin);
     }
     let began = events.iter().any(|event| matches!(event, EditEvent::Begin { .. }));
     let updated = events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
@@ -158,12 +163,18 @@ impl<V: Value> ValueCx<'_, '_, V> {
         }
         slot.proposal = Some(v.clone());
         let id = slot.id;
-        let report = slot.reported.as_ref() != Some(&v);
+        // The gesture announces itself with its first proposal that differs from the value it began with, so a
+        // gesture that never changes the value reports nothing; once announced, each new value reports an `Update`.
+        let announced = slot.reported.is_some();
+        let changes = !matches!(&slot.before, Some(Mixed::Same(held)) if *held == v);
+        let announce = !announced && changes;
+        let report = (announced || changes) && slot.reported.as_ref() != Some(&v);
         if report {
             slot.reported = Some(v.clone());
         }
-        if started {
-            self.events.push(EditEvent::begin(id, before, label, doc_key));
+        let began = slot.before.clone().unwrap_or(before);
+        if announce {
+            self.events.push(EditEvent::begin(id, began, label, doc_key));
         }
         if report {
             self.events.push(EditEvent::update(id, v.clone()));
@@ -200,6 +211,8 @@ impl<V: Value> ValueCx<'_, '_, V> {
             }
             EditEvent::Update { value, .. } => {
                 slot.proposal = Some(value.clone());
+                // The child announced its gesture, so the composite's is announced too and its end reports.
+                slot.reported = Some(value.clone());
                 Some(EditEvent::update(slot.id, value))
             }
             EditEvent::Commit { before, after, .. } => {
@@ -251,14 +264,12 @@ impl<V: Value> ValueCx<'_, '_, V> {
             return;
         }
         let before = self.before();
-        let (label, doc_key) = (self.core.label_arc(), self.core.resolved.doc_key);
         let fresh = crate::runtime::edit::next_gesture_id(&self.core.ctx);
         let slot = self.gesture_slot();
+        // The gesture opens here; its `Begin` comes with its first changing proposal (`take_proposal`).
         if !slot.is_running() && !slot.dead {
             slot.id = fresh;
-            slot.before = Some(before.clone());
-            let id = slot.id;
-            self.events.push(EditEvent::begin(id, before, label, doc_key));
+            slot.before = Some(before);
         }
     }
 
@@ -270,12 +281,12 @@ impl<V: Value> ValueCx<'_, '_, V> {
         }
         let ended = slot.ended(false);
         let running = std::mem::replace(slot, ended);
-        let (id, Some(before)) = (running.id, running.before) else { return };
-        match (running.proposal, before) {
-            (Some(after), before) => self.events.push(EditEvent::commit(id, before, after)),
-            (None, Mixed::Same(held)) => self.events.push(EditEvent::commit(id, Mixed::Same(held.clone()), held)),
-            (None, Mixed::Mixed) => self.events.push(EditEvent::cancel(id, CancelReason::Dismissed, Some(Mixed::Mixed))),
+        // A gesture that never changed the value announced no `Begin`, so it ends without an event.
+        if running.reported.is_none() {
+            return;
         }
+        let (id, Some(before), Some(after)) = (running.id, running.before, running.proposal) else { return };
+        self.events.push(EditEvent::commit(id, before, after));
     }
 
     /// [`Edit::cancel`].
@@ -288,7 +299,10 @@ impl<V: Value> ValueCx<'_, '_, V> {
         let ended = slot.ended(dead);
         let running = std::mem::replace(slot, ended);
         let restored = running.before.clone().filter(|_| !reason.document_moved());
-        self.events.push(EditEvent::cancel(running.id, reason, restored.clone()));
+        // A gesture that announced nothing ends without an event; what it showed still goes back.
+        if running.reported.is_some() {
+            self.events.push(EditEvent::cancel(running.id, reason, restored.clone()));
+        }
         if let Some(before) = restored {
             *self.shown = match before {
                 Mixed::Same(value) => Some(Arc::new(value)),

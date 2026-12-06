@@ -101,6 +101,9 @@ pub(crate) struct Placed {
     pub(crate) first: Option<(Id, Vec2)>,
     /// The place of the child the area glides to, when the run reached it.
     pub(crate) reveal: Option<Vec2>,
+    /// The place of every child the run noted, run or not, in the order noted: what names the child holding the view's
+    /// start edge (`BodyCx::child_at_view_start`) and the last child's start (`PastEnd`).
+    pub(crate) starts: Arc<Vec<(Id, Vec2)>>,
     /// When the area is a bar's line, its rules and members in run order (`note_line`).
     pub(crate) line: Vec<LineItem>,
 }
@@ -152,7 +155,28 @@ impl Placed {
         if reveal == Some(id) {
             self.reveal = Some(at);
         }
+        // Shared with the area's record only after the run, so a push never copies the list.
+        Arc::make_mut(&mut self.starts).push((id, at));
     }
+
+    /// The axes the area scrolls along, as it had them when the run began.
+    pub(crate) fn axes(&self) -> (bool, bool) {
+        self.names.2
+    }
+}
+
+/// The id of the `Lazy` child whose key hashes to `key` (`lazy_key`) in the scroll area, or outside one the scope,
+/// `owner`.
+pub(crate) fn lazy_child(owner: Id, key: u64) -> Id {
+    crate::runtime::memory::sub(owner, ("lazy", key))
+}
+
+/// The hash a `Lazy` child's key names it by.
+pub(crate) fn lazy_key(key: impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher as _;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// What a child of a scroll area does this pass.
@@ -1008,7 +1032,7 @@ pub(crate) fn placed(ctx: &Context, owner: Id) -> Placed {
 
 /// How far the offset an anchor gives may differ from the offset shown before the anchor moves it: less than half a
 /// pixel is the rounding of the starts it compares.
-const ANCHOR_SLACK: f32 = 0.5;
+pub(crate) const ANCHOR_SLACK: f32 = 0.5;
 
 /// The anchor rule, after the real run of a scroll area reported `placed`. `moved` is how far the offset moved since
 /// the anchor was named (a move takes the anchor's place in the view with it), `view` the view's size, and `room` how

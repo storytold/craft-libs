@@ -65,6 +65,22 @@ pub enum DataChannel {
     Yellow,
 }
 
+impl DataChannel {
+    /// The channel's colour among the theme's data colours: the one mapping every channel reader (style step, paint,
+    /// imaging's plots) goes through, so a theme's data colours apply everywhere alike.
+    pub fn token(self, data: &craft_theme::DataColors) -> craft_theme::Rgba {
+        match self {
+            DataChannel::Luma => data.luma,
+            DataChannel::Red => data.red,
+            DataChannel::Green => data.green,
+            DataChannel::Blue => data.blue,
+            DataChannel::Cyan => data.cyan,
+            DataChannel::Magenta => data.magenta,
+            DataChannel::Yellow => data.yellow,
+        }
+    }
+}
+
 /// A colour that inks a part in place of its tone: a data colour or a named channel colour.
 #[derive(Clone, Copy, Debug, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]

@@ -108,6 +108,9 @@ fn after_column(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, gap: f32, l
 pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: &Ui, leaf: &mut LabelLeaf, glyph: bool, flow: Flow) -> Placed {
     let rtl = env.direction.is_rtl();
     let gap = label_gap(env);
+    // The hue inks a name or a glyph; the info mark leads a named text label only, and counts in its measure below.
+    leaf.hue = input.side.hue;
+    leaf.info = input.side.info.clone().filter(|_| !glyph && leaf.named);
     let mut natural = leaf.measure_in(kids, craft_behavior::Proposal::Ideal);
     let after_column = after_column(ctx, env, input, gap, natural.x);
     let indent = after_column.filter(|column| *column > 0.0).map_or(0.0, |column| column + gap);

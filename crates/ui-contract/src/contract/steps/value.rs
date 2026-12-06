@@ -135,7 +135,8 @@ fn resolve_value<V: Value>(comp: &mut dyn ValueSource<V>, stage: &mut MemoryStag
         if let Some(reason) = reason {
             // The document moved under the gesture, so there is nothing to restore; nor for a typing run cut short.
             let before = gesture.before.clone().filter(|_| !reason.document_moved() && !typing_cut_short);
-            cancelled = Some(EditEvent::cancel(gesture.id, reason, before));
+            // A gesture that announced no `Begin` ends without an event.
+            cancelled = gesture.reported.is_some().then(|| EditEvent::cancel(gesture.id, reason, before));
             *gesture = gesture.ended(true);
         }
     }

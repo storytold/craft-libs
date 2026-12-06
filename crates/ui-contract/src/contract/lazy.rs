@@ -9,7 +9,6 @@ use crate::runtime::layout_memory;
 use crate::runtime::lazy::{self, Call, Decision, Key, Place};
 #[cfg(feature = "testing")]
 use crate::runtime::measure::{MemoRun, count_memo_run};
-use crate::runtime::memory::sub;
 use crate::runtime::replay;
 use craft_behavior::Axis;
 use egui::{Pos2, Rect, Ui, UiBuilder, Vec2};
@@ -48,10 +47,7 @@ impl Lazy {
     /// The child keyed `key` in its scroll area. `estimate` is how long it is along the axes the area scrolls, an
     /// app's guess from what it knows without running the child; the child's real extent replaces it once it ran.
     pub fn new(key: impl Hash, estimate: f32) -> Lazy {
-        use std::hash::Hasher;
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        key.hash(&mut hasher);
-        Lazy { key: hasher.finish(), estimate, reveal: false, culls: true }
+        Lazy { key: lazy::lazy_key(key), estimate, reveal: false, culls: true }
     }
 
     /// When `reveal` holds, the scroll area glides until the child starts at the view's start (as far as the
@@ -78,10 +74,7 @@ impl Lazy {
     /// The id of the child in `ui`, whose children are placed under `env`: under its scroll area, or under `ui`'s scope
     /// outside every scroll area.
     pub(super) fn id(&self, ui: &Ui, env: &Env) -> egui::Id {
-        match env.view().lazy_view() {
-            Some(view) => sub(view.owner, ("lazy", self.key)),
-            None => sub(ui.scope_id(), ("lazy", self.key)),
-        }
+        lazy::lazy_child(env.view().lazy_view().map_or_else(|| ui.scope_id(), |view| view.owner), self.key)
     }
 
     /// The one runner of a `Lazy` child and a memoized view (`MemoView`), named `name` in the count trials: runs `add`,

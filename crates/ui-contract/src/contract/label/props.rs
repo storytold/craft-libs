@@ -388,16 +388,16 @@ impl SideLabel {
     /// The name (and an inside glyph) reads in `hue`; disabled keeps `text.disabled`.
     #[must_use]
     pub fn hue(mut self, hue: impl Into<Hue>) -> Self {
-        let _ = (&mut self, hue.into());
-        todo!("ct.C4")
+        self.hue = Some(hue.into());
+        self
     }
 
     /// An info mark at the label's start; hover shows `info` under the row. It joins the description, takes no Tab stop
     /// and counts in the label column.
     #[must_use]
     pub fn info(mut self, info: impl Into<Tooltip>) -> Self {
-        let _ = (&mut self, info.into());
-        todo!("ct.C5")
+        self.info = Some(info.into());
+        self
     }
 
     /// How the label is shown.

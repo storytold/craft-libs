@@ -319,8 +319,11 @@ impl<'a> StyleCx<'a> {
     /// The ink of a glyph or label in `hue` on the surface `on`, pushed to the contrast the text needs: the one path for
     /// every hue consumer.
     pub fn hue_ink(&self, hue: super::look::Hue, on: Rgba) -> StyleColor {
-        let _ = (&hue, &on);
-        todo!("ct.C3")
+        let color = match hue {
+            super::look::Hue::Data(color) => color,
+            super::look::Hue::Channel(channel) => DataColor::new(crate::style::rgba_color(channel.token(&self.tokens.color.data))),
+        };
+        self.ink_of(color, on)
     }
 
     /// The ink of a glyph or label in the data colour `color` on the surface `on`, pushed to the contrast the text

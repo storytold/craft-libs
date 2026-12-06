@@ -39,17 +39,21 @@ struct Item<T> {
 }
 
 impl<T> Entry<T> {
-    /// The entry's word reads in `hue` in every chooser.
+    /// The entry's word reads in `hue` in every chooser. A heading or separator has none.
     #[must_use]
     pub fn hue(mut self, hue: impl Into<Hue>) -> Self {
-        let _ = (&mut self, hue.into());
-        todo!("ct.C9")
+        if let Row::Item(item) = &mut self.row {
+            item.hue = Some(hue.into());
+        }
+        self
     }
 
-    /// The hue the entry's word reads in, for the widgets that show the entry.
+    /// The hue the entry's word reads in, for the widgets that show the entry. A heading or separator has none.
     pub fn hue_of(&self) -> Option<Hue> {
-        let _ = self;
-        todo!("ct.C9")
+        match &self.row {
+            Row::Item(item) => item.hue,
+            Row::Heading(_) | Row::Separator => None,
+        }
     }
 
     /// An entry reporting `value` when picked, shown as `label`: enabled and unchecked, without an icon.

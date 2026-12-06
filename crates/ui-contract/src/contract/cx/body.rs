@@ -35,6 +35,9 @@ pub struct BodyCx<'a> {
     owner: Option<BodyOwner<'a>>,
     /// The base id `Remember` reads memory under, when it is not `id` (`read_memory_of`).
     memory_base: Option<Id>,
+    /// The container whose body this is: the owner of the scroll area its reads of the scroll position and the child
+    /// starts name. Not `env.lazy`, which names the enclosing area outside the body's own scroll region.
+    pub(crate) container: Id,
 }
 
 impl<'a> BodyCx<'a> {
@@ -48,6 +51,7 @@ impl<'a> BodyCx<'a> {
         open: &'a mut bool,
         gate: Option<&'a mut bool>,
         shared: Option<RegionShare<'a>>,
+        container: Id,
     ) -> Self {
         memory.claim(id);
         let (gate_mixed, field_message, owner) =
@@ -68,6 +72,7 @@ impl<'a> BodyCx<'a> {
             field_message,
             owner,
             memory_base: None,
+            container,
         }
     }
 
@@ -167,6 +172,12 @@ impl<'a> BodyCx<'a> {
     /// step 15 applies a change. Under a gate that is off the body is disabled.
     pub fn gate(&mut self) -> Option<&mut bool> {
         self.gate.as_deref_mut()
+    }
+
+    /// The open state and the gate's shown copy at once, for a title row that binds both ([`open`](Self::open),
+    /// [`gate`](Self::gate)).
+    pub fn open_and_gate(&mut self) -> (&mut bool, Option<&mut bool>) {
+        (&mut *self.open, self.gate.as_deref_mut())
     }
 
     /// Whether the gate's value is mixed: `gate` then reads off, and a title row's check box shows the mixed face.
