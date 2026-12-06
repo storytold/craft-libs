@@ -4,7 +4,9 @@ use super::CELL;
 use crate::buttons::Button;
 use crate::contract::ShowContainer as _;
 use crate::contract::{Bind, BodyCx, Show as _, Validity};
-use crate::docking::{ColumnBar, ColumnCards, DockGripMarks, DockSizes, GroupAt, IconGroupSeparator, IconicColumn, IconicColumnOutput, IconicMode, PanelSpec};
+use crate::docking::{
+    ColumnBar, ColumnCards, DockGripMarks, DockSizes, GroupAt, IconGroupSeparator, IconicColumn, IconicColumnOutput, IconicMode, PanelSpec,
+};
 use crate::runtime::commands::{CommandState, CommandStates};
 use crate::runtime::env::{Env, Message, with_env};
 use crate::sections::Panel;

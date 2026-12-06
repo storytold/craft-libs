@@ -4,15 +4,11 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use super::{
-    EDGE, ErrorKind, FormatError, FormatErrors, ICON_PACK, KNOB, LENGTH, MAX_THEME_BYTES, OFFSET, SCHEMA, SCHEMA_VERSION,
-    ThemeFile, WELLS,
-};
+use super::{EDGE, ErrorKind, FormatError, FormatErrors, ICON_PACK, KNOB, LENGTH, MAX_THEME_BYTES, OFFSET, SCHEMA, SCHEMA_VERSION, ThemeFile, WELLS};
 use crate::color::Rgba;
 use crate::scale::Radius;
 use crate::theme::{
-    AppOverrides, ContrastIntent, EdgeSeed, ModePins, ModeSeeds, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed,
-    ThemeDef, Variants,
+    AppOverrides, ContrastIntent, EdgeSeed, ModePins, ModeSeeds, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants,
 };
 use crate::tokens::{ColorToken, KnobShape, RadiusSet, Status, WellShape};
 use crate::{AppId, IconPackId, ThemeId};

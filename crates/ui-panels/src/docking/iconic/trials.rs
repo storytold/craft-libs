@@ -829,7 +829,10 @@ pub(crate) fn assert_grip_ticks(ticks: &[Rect], ink: egui::Color32, strip: Rect,
     let first = ticks[0];
     assert!(first.height() > first.width(), "{what}: the ticks stand upright: {ticks:?}");
     for tick in ticks {
-        assert!(equals_token(tick.width(), first.width()) && equals_token(tick.height(), first.height()), "{what}: the marks are one size: {ticks:?}");
+        assert!(
+            equals_token(tick.width(), first.width()) && equals_token(tick.height(), first.height()),
+            "{what}: the marks are one size: {ticks:?}"
+        );
     }
     let gap = ticks[1].min.x - ticks[0].max.x;
     assert!(gap > 0.0 && ticks.windows(2).all(|w| equals_token(w[1].min.x - w[0].max.x, gap)), "{what}: evenly apart: {ticks:?}");
@@ -860,7 +863,8 @@ fn a_groups_grip_is_a_row_of_upright_ticks_in_the_grip_ink() {
         });
     fixture.room(SCREEN).settle();
     let id = fixture.root_id().expect("the column shows");
-    let (panel, grip, tight) = StyleCx::with_root(fixture.ctx(), |cx| (cx.tokens.color.surface.panel, cx.tokens.color.line.grip, cx.tokens.space.gap.tight));
+    let (panel, grip, tight) =
+        StyleCx::with_root(fixture.ctx(), |cx| (cx.tokens.color.surface.panel, cx.tokens.color.line.grip, cx.tokens.space.gap.tight));
     for group in [0, 1] {
         let strip = fixture.part_rect(id, GRIP.at(group)).expect("each group has its grip");
         let shapes = fixture.frame_shapes();
@@ -913,7 +917,10 @@ fn hidden_grip_marks_paint_nothing_and_the_strip_still_drags() {
     let (mut hidden, strip) = build(DockGripMarks::Hidden);
     let shapes = hidden.frame_shapes();
     assert!(grip_ticks(&shapes, strip).is_none(), "Hidden paints no marks");
-    assert!(strip.height() > 0.0 && strip.height() <= shown_strip.height() + EPS, "the strip stays, no taller than with marks: {strip:?} against {shown_strip:?}");
+    assert!(
+        strip.height() > 0.0 && strip.height() <= shown_strip.height() + EPS,
+        "the strip stays, no taller than with marks: {strip:?} against {shown_strip:?}"
+    );
     hidden.drag_hold_at(strip.center(), Vec2::new(RAIL * 2.0, 0.0));
     let unit = drag::active::<GroupDrag<u8>>(hidden.ctx()).map(|drag| drag.unit.clone());
     assert_eq!(unit, Some(DragUnit::Group(1)), "a drag on the hidden grip's strip moves its group");

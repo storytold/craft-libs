@@ -9,9 +9,7 @@ use crate::color::Rgba;
 use crate::format::FormatErrors;
 use crate::id::{AppId, IconPackId};
 use crate::ramp::Mode;
-use crate::theme::{
-    AppOverrides, ContrastIntent, EdgeSeed, ModePins, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants,
-};
+use crate::theme::{AppOverrides, ContrastIntent, EdgeSeed, ModePins, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants};
 use crate::tokens::{ColorToken, KnobShape, RadiusSet, WellShape};
 
 /// One of the six seed colours.
@@ -158,14 +156,8 @@ pub enum ShapeField {
 }
 
 impl ShapeField {
-    const ALL: [ShapeField; 6] = [
-        ShapeField::Radius,
-        ShapeField::RadiusOffset,
-        ShapeField::ButtonRadius,
-        ShapeField::Edge,
-        ShapeField::Knob,
-        ShapeField::Wells,
-    ];
+    const ALL: [ShapeField; 6] =
+        [ShapeField::Radius, ShapeField::RadiusOffset, ShapeField::ButtonRadius, ShapeField::Edge, ShapeField::Knob, ShapeField::Wells];
 
     fn get(self, s: &ShapeSeed) -> ShapeValue {
         match self {
@@ -203,8 +195,7 @@ impl ShapeValue {
     }
 }
 
-const NO_SHAPE: ShapeSeed =
-    ShapeSeed { radius: None, radius_offset: None, button_radius: None, edge: None, knob: None, wells: None };
+const NO_SHAPE: ShapeSeed = ShapeSeed { radius: None, radius_offset: None, button_radius: None, edge: None, knob: None, wells: None };
 
 /// A theme's name, variants, contrast intent or icon pack.
 #[derive(Clone, Debug, PartialEq)]
