@@ -163,6 +163,9 @@ fn the_previous_and_next_buttons_step_one_match() {
         seen.set(matches.current());
     });
     fixture.frame(Vec::new()).settle();
+    // One pass a frame, as a host frame whose layout settles has (#9167): a command the click fires after the bar's
+    // first take has no second pass to reach the bar in.
+    fixture.ctx().options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
     let button = |fixture: &Fixture, name: &str| {
         fixture.by_role(Role::BUTTON).into_iter().find(|button| fixture.tree().name_of(button.node) == Some(name)).expect("the button shows")
     };
