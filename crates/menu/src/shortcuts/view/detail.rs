@@ -233,6 +233,7 @@ pub(super) fn new_shortcut(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut
     };
     let value = if shown.is_empty() { words.none.as_str().to_owned() } else { shown.clone() };
     let name = words.new_shortcut_chord.fill(&[("chord", &value)]);
+    Text::new(title).show(ui);
     let shown_row = Row::new()
         .show(ui, |ui, _| {
             let out = ChordRecorder::new(name.clone(), recording, shown.clone()).id_salt("new").show(ui);

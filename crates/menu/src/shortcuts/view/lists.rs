@@ -24,8 +24,10 @@ use crate::shortcuts::state::{DialogState, Env};
 const LISTS_SHARE: f32 = 0.5;
 /// The detail column's share of the width beside the lists.
 const DETAIL_SHARE: f32 = 0.5;
-/// The most Categories rows shown before the list scrolls.
+/// The fewest Categories rows shown before the list scrolls, in a dialog with little room.
 const CATEGORY_ROWS: u16 = 6;
+/// The share of the room under the Categories caption that list may take; the Commands list and its caption keep the rest.
+const CATEGORY_SHARE: f32 = 0.6;
 const PANES: [ColumnWidth; 2] = [ColumnWidth::fill(LISTS_SHARE), ColumnWidth::fill(DETAIL_SHARE)];
 
 /// One frame of the command-lists body: a search field, the Categories list beside the Commands
@@ -59,13 +61,16 @@ fn search(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
 fn categories(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     Text::new(words.categories.clone()).show(ui);
+    // lean: rows are counted at the control height; the cap follows the room, so a taller dialog shows more categories.
+    let row = craft_ui::style::StyleCx::with_root(ui.ctx(), |style| style.control().height);
+    let rows = ((ui.available_height() * CATEGORY_SHARE / row.max(1.0)).floor() as u16).max(CATEGORY_ROWS);
     let labels: Vec<String> = state.areas.iter().map(|area| area.label.clone()).collect();
     let at = state.areas.iter().position(|area| area.id == state.area);
     let mut selection = Selection::new(at.into_iter().collect(), at, at);
     let out = List::<usize>::new(words.categories.clone())
         .id_salt("categories")
-        // A short list, so the Commands list under it keeps room in a dialog of ordinary height.
-        .max_rows(CATEGORY_ROWS)
+        // Bounded by the room, so the Commands list under it keeps its share and this list scrolls past it.
+        .max_rows(rows)
         .select(SelectMode::Single)
         .selection(Bind::bound(&mut selection))
         .show_items(ui, &Titles(&labels), &mut |key, _| ListRow::new(labels[*key].clone()));
