@@ -127,6 +127,9 @@ fn decode_with_icc_cap(
             (false, true) => EnumColourEncoding::srgb_linear(intent),
         });
     }
+    if !convert && !image_params.is_indexed && !request_embedded_icc(&mut image) {
+        return None;
+    }
     let render = image.render_frame(0).ok()?;
     let mut stream = render.stream();
     if stream.channels() as usize != channels {
@@ -182,6 +185,16 @@ fn decode_with_icc_cap(
         data: Cow::Owned(data),
         image_data: Some(ImageData { alpha, color_space: Some(color_space), bits_per_component: 8, width, height }),
     })
+}
+
+/// Native output: the samples in the colour space the file itself declares. An image with an embedded ICC profile that
+/// jxl-oxide cannot express as an enum encoding (an XYB image with a lookup-table profile) would otherwise come out in
+/// sRGB, so the profile is requested by name. `false` when it cannot be requested: the samples could not be kept.
+fn request_embedded_icc(image: &mut JxlImage) -> bool {
+    match image.original_icc().map(<[u8]>::to_vec) {
+        Some(icc) => image.request_icc(&icc).is_ok(),
+        None => true,
+    }
 }
 
 /// A float sample in 0..=1 as 8 bits.
@@ -444,6 +457,31 @@ mod tests {
         // The fixture is tagged sRGB, so its samples are the same either way; the flag only skips the request.
         assert_eq!(decode_with(LOSSLESS, &params(0, 0), usize::MAX, 1 << 28, true).unwrap().data.as_ref(), expected().as_slice());
         assert_eq!(decode_with(GREY, &params(0, 0), usize::MAX, 1 << 28, true).unwrap().data.as_ref(), grey_expected().as_slice());
+    }
+
+    /// libjxl's lossless 8 x 8 grey image of all 128, its colour encoding rewritten from the sRGB transfer function to
+    /// linear light (one 4-bit field of the header).
+    const LINEAR_GREY: &[u8] = include_bytes!("jxl_linear_grey.jxl");
+
+    #[test]
+    fn linear_grey_is_given_the_srgb_curve_for_a_device_space_and_kept_for_a_mask_or_a_space_of_its_own() {
+        // Sample 128 in linear light is 188 in sRGB.
+        let shown = decode_with(LINEAR_GREY, &params(0, 0), usize::MAX, 1 << 28, false).unwrap();
+        assert!(shown.data.iter().all(|&v| v == 188) && shown.data.len() == 64, "{:?}", shown.data);
+        // Native samples (a soft mask's opacities, a colour key's values) are the 128 the file holds.
+        let native = decode_with(LINEAR_GREY, &params(0, 0), usize::MAX, 1 << 28, true).unwrap();
+        assert!(native.data.iter().all(|&v| v == 128) && native.data.len() == 64, "{:?}", native.data);
+    }
+
+    #[test]
+    fn native_output_asks_for_the_embedded_profile_and_has_nothing_to_ask_for_without_one() {
+        let mut with = JxlImage::builder().read(std::io::Cursor::new(ICC_LUT)).unwrap();
+        with.set_cms(Moxcms);
+        let icc = with.original_icc().unwrap().to_vec();
+        assert!(request_embedded_icc(&mut with));
+        assert_eq!(with.rendered_icc(), icc);
+        let mut without = JxlImage::builder().read(std::io::Cursor::new(GREY)).unwrap();
+        assert!(without.original_icc().is_none() && request_embedded_icc(&mut without));
     }
 
     /// A 1 x 1 canvas holding a 4096 x 4096 frame: libjxl's lossless file of an all-zero grey image with the
