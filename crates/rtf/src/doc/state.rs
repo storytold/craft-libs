@@ -308,6 +308,8 @@ pub(super) struct PageGeom {
     pub(super) bottom: Option<i32>,
     pub(super) header: Option<i32>,
     pub(super) footer: Option<i32>,
+    /// The extra margin for binding (`\gutter`, `\guttersxn`), twips.
+    pub(super) gutter: Option<i32>,
     pub(super) landscape: bool,
 }
 
@@ -338,6 +340,9 @@ impl PageGeom {
             if let Some(v) = pt(v, 0.0, 720.0) {
                 *f = v;
             }
+        }
+        if let Some(g) = pt(self.gutter, 0.0, 720.0) {
+            s.gutter = g;
         }
         // Margins that leave no room for text fall back to Word's.
         let d = craft_wordmodel::SectionProps::default();
@@ -379,6 +384,7 @@ impl SecFmt {
             bottom: p.bottom.or(doc.bottom),
             header: p.header.or(doc.header),
             footer: p.footer.or(doc.footer),
+            gutter: p.gutter.or(doc.gutter),
             // A section that gives its own page size or orientation has its own orientation;
             // the document's `\landscape` only applies to sections that give neither.
             landscape: if p.w.is_some() || p.h.is_some() || p.landscape { p.landscape } else { doc.landscape },

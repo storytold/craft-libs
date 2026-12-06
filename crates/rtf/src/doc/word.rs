@@ -283,6 +283,7 @@ impl Reader {
             "margr" => self.page.right = Some(pv),
             "margt" => self.page.top = Some(pv),
             "margb" => self.page.bottom = Some(pv),
+            "gutter" => self.page.gutter = Some(pv),
             "landscape" => self.page.landscape = on,
             _ if self.section_word(w, p) => {}
             "cellx" => {
