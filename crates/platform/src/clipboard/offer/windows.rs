@@ -3,10 +3,13 @@
 //! arboard writes first and empties the clipboard; the formats it doesn't hold are added after
 //! it without emptying, each with `clipboard-win`, SVG markup among them, and the owner marker last.
 
+use std::num::{NonZeroU32, NonZeroUsize};
+
 use clipboard_win::{Clipboard, EnumFormats, formats as cf, raw};
 
-use super::{Plan, Primary, arboard_write, read_padded, wrap_cf_html};
-use crate::clipboard::types::{ClipboardError, HTML, MATHML, PNG, RTF, SVG, TEXT, URI_LIST};
+use super::{Plan, Primary, arboard_write, read_padded, read_stable, wrap_cf_html};
+use crate::clipboard::dib::{Copied, Decoded, opaque_bmp, png_image, read_dibs, read_result};
+use crate::clipboard::types::{ClipboardError, ClipboardImage, HTML, MATHML, PNG, RTF, SVG, TEXT, URI_LIST};
 
 /// The registered format the owner marker goes under.
 const OWNER_FORMAT: &str = "Craft Clipboard Owner";
@@ -63,9 +66,16 @@ fn add(name: &str, bytes: &[u8]) -> bool {
 }
 
 pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Result<usize, ClipboardError> {
+    // The bitmap over white is made before arboard publishes, so the clipboard is reopened as soon
+    // as arboard closes it. Only a write whose primary part is the picture adds it.
+    let opaque = match plan.primary() {
+        Some(Primary::Picture) => plan.picture.as_ref().and_then(|picture| opaque_bmp(&picture.pixels)),
+        _ => None,
+    };
     let (index, primary) = arboard_write(handle, plan)?;
     // Until the marker is on the clipboard, `owns` can't tell and the caller compares content.
     state.unmarked = true;
+    let written = raw::seq_num();
     let _open = match open() {
         Ok(open) => open,
         Err(error) => {
@@ -73,6 +83,11 @@ pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &P
             return Ok(index);
         }
     };
+    // Another app wrote between arboard's write and this one: its contents get none of ours.
+    if raw::seq_num() != written {
+        log::warn!("clipboard: changed by another app before the other formats were added");
+        return Ok(index);
+    }
     match primary {
         Primary::Rich => {
             if let Some(rtf) = &plan.rtf {
@@ -89,8 +104,17 @@ pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &P
             }
         }
         Primary::Picture => {
-            if let Some(png) = plan.picture.as_ref().and_then(|picture| picture.png) {
-                add(PNG_FORMAT, png);
+            if let Some(picture) = &plan.picture {
+                if let Some(png) = picture.png {
+                    add(PNG_FORMAT, png);
+                }
+                // The bitmap over white as `CF_DIB` (the BMP without its 14-byte file header), for apps
+                // that read arboard's `CF_DIBV5` alpha as black.
+                if let Some(dib) = opaque.as_deref().and_then(|bmp| bmp.get(14..))
+                    && let Err(error) = raw::set_without_clear(cf::CF_DIB, dib)
+                {
+                    log::warn!("clipboard: CF_DIB: {error}");
+                }
             }
             if let Some(html) = &plan.html {
                 add(HTML_FORMAT, &wrap_cf_html(&html.text));
@@ -122,6 +146,79 @@ pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64) -> Result<Opti
         _ => return Ok(None),
     };
     read_padded(mime, limit, |padded| read_registered(name, padded))
+}
+
+/// Reads PNG, then `CF_DIBV5` and `CF_DIB`, with at most `limit` bytes of RGBA pixels.
+/// Makes up to three attempts when the clipboard sequence changes, and is `Busy` when it changed
+/// during all three.
+pub(super) fn read_image(_state: &mut State, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+    read_stable(|| {
+        let sequence = raw::seq_num();
+        let mut changed = false;
+        let read = read_image_once(limit, sequence, &mut changed);
+        (read, changed || raw::seq_num() != sequence)
+    })
+}
+
+fn read_image_once(limit: u64, sequence: Option<NonZeroU32>, changed: &mut bool) -> Result<Option<ClipboardImage>, ClipboardError> {
+    let mut too_large = false;
+    let mut present = false;
+    if let Some(format) = register(PNG_FORMAT) {
+        // Encoded PNGs can use 16 bits per channel and include headers and padding.
+        let clipboard = open()?;
+        let png = copy_bitmap(format, limit.saturating_mul(3).saturating_add(65_536));
+        drop(clipboard);
+        match png {
+            Copied::Bytes(png) => {
+                present = true;
+                match png_image(&png, limit) {
+                    Decoded::Image(image) => return Ok(Some(image)),
+                    Decoded::TooLarge => too_large = true,
+                    Decoded::Unreadable => {}
+                }
+            }
+            Copied::TooLarge => too_large = true,
+            Copied::Unreadable => present = true,
+            Copied::Missing => {}
+        }
+    }
+    let mut busy = None;
+    let read = read_dibs(limit, |format, limit| {
+        let _open = match open() {
+            Ok(open) => open,
+            Err(error) => {
+                busy = Some(error);
+                return Copied::Missing;
+            }
+        };
+        if *changed || raw::seq_num() != sequence {
+            *changed = true;
+            return Copied::Missing;
+        }
+        // Allow headers, color tables, masks, and allocation padding beside the pixels.
+        let dib = copy_bitmap(format, limit.saturating_add(65_536));
+        present |= !matches!(&dib, Copied::Missing);
+        dib
+    });
+    read_result(read, too_large, present, busy, limit)
+}
+
+/// Copies a bitmap block while the clipboard is open, up to `limit` bytes.
+fn copy_bitmap(format: u32, limit: u64) -> Copied {
+    if !raw::is_format_avail(format) {
+        return Copied::Missing;
+    }
+    match raw::size(format).map(NonZeroUsize::get) {
+        None => Copied::Unreadable,
+        Some(size) if size as u64 > limit => Copied::TooLarge,
+        Some(_) => {
+            let mut bytes = Vec::new();
+            match raw::get_vec(format, &mut bytes) {
+                Ok(_) => Copied::Bytes(bytes),
+                Err(_) => Copied::Unreadable,
+            }
+        }
+    }
 }
 
 /// The bytes of the registered format `name`, at most `limit` of them.

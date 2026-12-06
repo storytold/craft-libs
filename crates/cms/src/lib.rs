@@ -14,6 +14,7 @@
 //!   destination profile.
 //! * [`Lut3d`] samples a display transform into a 3D texture for the GPU canvas.
 //! * [`GpuMatrixShaper`] preserves near-black precision for separable RGB display transforms.
+//! * [`proof`] soft-proofs colors on CMYK and RGB devices and simulates color vision deficiencies.
 //!
 //! Implemented from the public ICC.1:2010 (v4.3) and ICC.1:2001-04 (v2) specifications,
 //! CIE 15, and Adobe's published black point compensation paper.
@@ -37,6 +38,7 @@ pub mod palette;
 pub mod pipeline;
 pub mod press_generic;
 pub mod profile;
+pub mod proof;
 pub mod sony_lut;
 pub mod spi1d;
 pub mod synth;
@@ -55,7 +57,7 @@ pub use math::Mat3;
 pub use named::{NamedColor, NamedColors};
 pub use normalize::normalize_for_embedding;
 pub use profile::{ColorSpace, Pcs, Profile, ProfileClass};
-pub use transform::{SampleKind, Transform, TransformOptions, black_point, cached};
+pub use transform::{SampleKind, Transform, TransformOptions, black_point, cached, cached_exact};
 pub use write::profile_id;
 
 /// ICC rendering intent.

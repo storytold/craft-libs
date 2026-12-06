@@ -149,6 +149,299 @@ fn fitting_horizontal_or_overlay_scroll_runs_no_duplicate_measure_sweep() {
     }
 }
 
+/// An outer body laid out by `layout` holding a block and a middle body (sized `middle`), which holds a block and an
+/// inner body, which holds a fixed block and a block `leaf` wide. Counts the runs of the outer body's content and
+/// returns every block's rect in the real run, in order.
+fn nested_fixture(layout: &BodyLayout, middle: Sizing, leaf: f32, outer_runs: &Cell<u32>) -> impl Fn(&mut Ui) -> Vec<Rect> {
+    let layout = layout.clone();
+    move |ui: &mut Ui| {
+        let rects = std::cell::RefCell::new(Vec::new());
+        let block = |ui: &mut Ui, size: Vec2| {
+            let rect = Block::new(size).show(ui).rect;
+            if !ui.is_sizing_pass() {
+                rects.borrow_mut().push(rect);
+            }
+        };
+        let at = Rect::from_min_size(ui.cursor().min, Vec2::new(400.0, 300.0));
+        let props = ContainerProps::new().sizing(Sizing::Fill).layout(layout.clone());
+        let _ = Slab::new(props).id_salt("outer").show_at(ui, at, |ui, _| {
+            outer_runs.set(outer_runs.get() + 1);
+            block(ui, Vec2::new(60.0, 20.0));
+            Slab::new(ContainerProps::new().sizing(middle)).id_salt("middle").show(ui, |ui, _| {
+                block(ui, Vec2::new(50.0, 30.0));
+                Slab::new(ContainerProps::new()).id_salt("inner").show(ui, |ui, _| {
+                    block(ui, Vec2::new(80.0, 20.0));
+                    block(ui, Vec2::new(leaf, 20.0));
+                });
+            });
+            block(ui, Vec2::new(70.0, 25.0));
+        });
+        rects.into_inner()
+    }
+}
+
+/// The outer layouts and middle sizings the trial covers, and whether the outer body keeps its measurement while the
+/// inner body changes. A middle body that fills the outer stack takes its share whatever its content takes, so the
+/// outer body's transcript does not hold it. A spread row and a grid measure their children in a wider room than the
+/// real run offers them, and a run of the inner body in its own room does not show what it takes in the wider one. In
+/// those cases a change inside drops the outer body's transcript as before.
+fn nested_layouts() -> Vec<(&'static str, BodyLayout, Sizing, bool)> {
+    vec![
+        ("stack", BodyLayout::stack(), Sizing::Content, true),
+        ("stack sharing", BodyLayout::stack(), Sizing::Fill, false),
+        ("row shrinking", BodyLayout::row(), Sizing::FillWidth, true),
+        ("row spread", BodyLayout::row().align(RowAlign::SpaceBetween), Sizing::Content, false),
+        ("grid", BodyLayout::grid(&COLUMNS), Sizing::Content, false),
+    ]
+}
+
+/// The blocks' rects once `leaf` has settled, measured by a context that never saw another width.
+fn fresh_rects(layout: &BodyLayout, middle: Sizing, leaf: f32) -> Vec<Rect> {
+    let runs = Cell::new(0);
+    let show = nested_fixture(layout, middle, leaf, &runs);
+    let mut frames = Frames::new();
+    let last = std::cell::RefCell::new(Vec::new());
+    frames.idle(4, |ui| *last.borrow_mut() = show(ui));
+    last.into_inner()
+}
+
+/// A nested body whose content changes and still takes the size it took leaves the bodies around it their kept
+/// measurements after the frame of the change: in the next frame, and while the content changes every frame, each
+/// frame runs one pass and the outer body's content runs only in its real run. Whatever the change, every block lands
+/// where a fresh measurement places it, in shrinking, sharing, spread and grid bodies, with the change two bodies deep.
+#[trial]
+fn a_nested_change_that_keeps_its_size_leaves_the_outer_bodies_their_kept_measurements() {
+    let mut failures = Vec::new();
+    for (name, layout, middle, keeps) in nested_layouts() {
+        // 40 to 60 keeps the inner body 80 wide; 140 widens it, and every body around it measures again.
+        for (from, to, kept) in [(40.0, 60.0, true), (40.0, 140.0, false), (140.0, 40.0, false)] {
+            let runs = Cell::new(0);
+            let leaf = Cell::new(from);
+            let last = std::cell::RefCell::new(Vec::new());
+            let show = |ui: &mut Ui| {
+                *last.borrow_mut() = nested_fixture(&layout, middle, leaf.get(), &runs)(ui);
+            };
+            let mut frames = Frames::new();
+            frames.idle(4, show);
+            leaf.set(to);
+            let case = format!("{name}, {from} to {to}");
+            frames.frame(vec![], show);
+            // A leaf that changes in every frame after the change and keeps the inner body's size, then a frame where it
+            // stays.
+            let steps = if kept { vec![50.0, 70.0, 45.0, to, to] } else { vec![to] };
+            for (step, width) in steps.into_iter().enumerate() {
+                leaf.set(width);
+                runs.set(0);
+                let passes = frames.frame(vec![], show);
+                if kept && keeps && (runs.get() != 1 || passes != 1) {
+                    failures.push(format!("{case}: the outer content ran {} times in {passes} passes in frame {step} after", runs.get()));
+                }
+                let fresh = fresh_rects(&layout, middle, width);
+                if *last.borrow() != fresh {
+                    failures.push(format!(
+                        "{case}: in frame {step} after, the blocks land at {:?}, a fresh measurement places them at {fresh:?}",
+                        last.borrow()
+                    ));
+                }
+            }
+            frames.idle(3, show);
+            let fresh = fresh_rects(&layout, middle, to);
+            if *last.borrow() != fresh {
+                failures.push(format!("{case}: the blocks land at {:?}, a fresh measurement places them at {fresh:?}", last.borrow()));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A body in a row too narrow for its children, holding a nested body whose widest block is `leaf` wide, beside a
+/// wide body. Returns every block's rect in the real run.
+fn shrinking_row(leaf: f32) -> impl Fn(&mut Ui) -> Vec<Rect> {
+    move |ui: &mut Ui| {
+        let rects = std::cell::RefCell::new(Vec::new());
+        let block = |ui: &mut Ui, size: Vec2| {
+            let rect = Block::new(size).show(ui).rect;
+            if !ui.is_sizing_pass() {
+                rects.borrow_mut().push(rect);
+            }
+        };
+        let at = Rect::from_min_size(ui.cursor().min, Vec2::new(300.0, 200.0));
+        let props = ContainerProps::new().sizing(Sizing::Fill).layout(BodyLayout::row());
+        let _ = Slab::new(props).id_salt("row").show_at(ui, at, |ui, _| {
+            Slab::new(ContainerProps::new().layout(BodyLayout::row().wrap(true))).id_salt("left").show(ui, |ui, _| {
+                Slab::new(ContainerProps::new()).id_salt("inner").show(ui, |ui, _| {
+                    block(ui, Vec2::new(80.0, 20.0));
+                    block(ui, Vec2::new(leaf, 20.0));
+                });
+                block(ui, Vec2::new(90.0, 20.0));
+            });
+            Slab::new(ContainerProps::new().layout(BodyLayout::row().wrap(true))).id_salt("right").show(ui, |ui, _| {
+                for _ in 0..3 {
+                    block(ui, Vec2::new(70.0, 20.0));
+                }
+            });
+        });
+        rects.into_inner()
+    }
+}
+
+/// A nested body in a row that shrinks its children, whose ideal width changes while the bodies around it serve their
+/// kept measurements with it as a hole, growing and then shrinking, leaves every block where a fresh measurement places
+/// it in that frame.
+#[trial]
+fn a_hole_whose_ideal_width_changes_in_a_shrinking_row_places_every_block_in_its_frame() {
+    let mut failures = Vec::new();
+    for width in [150.0, 240.0] {
+        let leaf = Cell::new(40.0);
+        let last = std::cell::RefCell::new(Vec::new());
+        let show = |ui: &mut Ui| *last.borrow_mut() = shrinking_row(leaf.get())(ui);
+        let mut frames = Frames::new();
+        frames.idle(4, show);
+        // The last step shrinks the nested body back in one frame.
+        for step in [60.0, width, 40.0] {
+            leaf.set(step);
+            frames.frame(vec![], show);
+            let mut fresh_frames = Frames::new();
+            let fresh = std::cell::RefCell::new(Vec::new());
+            fresh_frames.idle(4, |ui| *fresh.borrow_mut() = shrinking_row(step)(ui));
+            if *last.borrow() != *fresh.borrow() {
+                failures.push(format!("to {step}: the blocks land at {:?}, a fresh measurement places them at {:?}", last.borrow(), fresh.borrow()));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A nested body that changes size while the bodies around it serve their kept measurements with it as a hole shows
+/// its new size in that frame: every block lands where a fresh measurement places it, with no frame of stale
+/// placement, growing and shrinking, in each layout.
+#[trial]
+fn a_hole_that_changes_size_places_every_block_in_its_frame() {
+    let mut failures = Vec::new();
+    for (name, layout, middle, _) in nested_layouts() {
+        for width in [140.0, 300.0] {
+            let runs = Cell::new(0);
+            let leaf = Cell::new(40.0);
+            let last = std::cell::RefCell::new(Vec::new());
+            let show = |ui: &mut Ui| {
+                *last.borrow_mut() = nested_fixture(&layout, middle, leaf.get(), &runs)(ui);
+            };
+            let mut frames = Frames::new();
+            frames.idle(4, show);
+            // A size-preserving change leaves the inner body a hole that still changes in the next frame.
+            for step in [60.0, width] {
+                leaf.set(step);
+                frames.frame(vec![], show);
+            }
+            let fresh = fresh_rects(&layout, middle, width);
+            if *last.borrow() != fresh {
+                failures.push(format!("{name}, to {width}: the blocks land at {:?}, a fresh measurement places them at {fresh:?}", last.borrow()));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A leaf `width` wide that takes no more than the room it is offered, and no width as its least.
+#[derive(Component)]
+struct Clamped {
+    #[common]
+    common: Common,
+    width: f32,
+}
+
+impl Component for Clamped {
+    const ROLE: Role = Role::None;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: ClampedStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        if cx.proposal == craft_behavior::Proposal::Min {
+            return Vec2::new(0.0, 20.0);
+        }
+        Vec2::new(cx.room.map_or(self.width, |room| room.min(self.width)), 20.0)
+    }
+
+    fn update(&mut self, _: &mut Cx<'_, Self>) {}
+
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// A stack holding a row whose filling leaf gives a nested body its ideal width; the nested body holds a fixed block
+/// and a [`Clamped`] leaf `leaf` wide. Returns every leaf's rect in the real run.
+fn clamped_row(leaf: f32) -> impl Fn(&mut Ui) -> Vec<Rect> {
+    move |ui: &mut Ui| {
+        let rects = RefCell::new(Vec::new());
+        let keep = |ui: &Ui, rect: Rect| {
+            if !ui.is_sizing_pass() {
+                rects.borrow_mut().push(rect);
+            }
+        };
+        let at = Rect::from_min_size(ui.cursor().min, Vec2::new(300.0, 200.0));
+        let _ = Slab::new(ContainerProps::new().sizing(Sizing::Fill)).id_salt("outer").show_at(ui, at, |ui, _| {
+            Slab::new(ContainerProps::new().sizing(Sizing::FillWidth).layout(BodyLayout::row())).id_salt("row").show(ui, |ui, _| {
+                Slab::new(ContainerProps::new()).id_salt("inner").show(ui, |ui, _| {
+                    let rect = Block::new(Vec2::new(80.0, 20.0)).show(ui).rect;
+                    keep(ui, rect);
+                    let rect = Clamped { common: Common::new(), width: leaf }.id_salt("clamped").show(ui).rect;
+                    keep(ui, rect);
+                });
+                let rect = Clamped { common: Common::new(), width: 0.0 }.sizing(Sizing::FillWidth).id_salt("filler").show(ui).rect;
+                keep(ui, rect);
+            });
+        });
+        rects.into_inner()
+    }
+}
+
+/// A nested body that the row around it places at its ideal width, whose content changes without changing its size
+/// and then grows past that width in the next frame, while the bodies around it serve their kept measurements with it
+/// as a hole: its run in the placed width takes all of it, and the frame still places every leaf where a fresh
+/// measurement does, in the next frame and after the nested body settled. The frame after a change that keeps the size
+/// runs one pass.
+#[trial]
+fn a_hole_that_takes_all_of_a_narrower_room_places_every_leaf_where_a_fresh_measurement_does() {
+    let mut failures = Vec::new();
+    for settle in [0, 3] {
+        let leaf = Cell::new(40.0);
+        let last = RefCell::new(Vec::new());
+        let show = |ui: &mut Ui| *last.borrow_mut() = clamped_row(leaf.get())(ui);
+        let mut frames = Frames::new();
+        frames.idle(4, show);
+        leaf.set(60.0);
+        frames.frame(vec![], show);
+        let passes = frames.frame(vec![], show);
+        if passes != 1 {
+            failures.push(format!("settled {settle}: the frame after a change that keeps the size ran {passes} passes"));
+        }
+        for step in [70.0, 120.0] {
+            // The nested body keeps 70 for `settle` frames before it grows.
+            if step > 80.0 {
+                frames.idle(settle, show);
+            }
+            leaf.set(step);
+            frames.frame(vec![], show);
+            let mut fresh_frames = Frames::new();
+            let fresh = RefCell::new(Vec::new());
+            fresh_frames.idle(4, |ui| *fresh.borrow_mut() = clamped_row(step)(ui));
+            if *last.borrow() != *fresh.borrow() {
+                failures.push(format!(
+                    "settled {settle}, to {step}: the leaves land at {:?}, a fresh measurement places them at {:?}",
+                    last.borrow(),
+                    fresh.borrow()
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 /// The leaves of [`nested_scene`], one record each.
 const SCENE_LEAVES: usize = 11;
 
