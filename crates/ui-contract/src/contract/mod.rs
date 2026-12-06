@@ -460,6 +460,12 @@ pub trait Component: Meta + Sized {
         Vec2::ZERO
     }
 
+    /// Whether the component takes no space and skips painting, accessibility and interaction, including at an explicit rect.
+    /// Collection items ignore this method, regardless of `Collection::MEMBERS`.
+    fn inert(&self) -> bool {
+        false
+    }
+
     /// The axis along which the component takes all the room the flow offers when that is more than it measured,
     /// as a container with `Sizing::Fill` does: the width when its caller set `Sizing::FillWidth` (a search field
     /// before a count) or `Sizing::Fill` (which takes the height as well). A component that fills by what it is

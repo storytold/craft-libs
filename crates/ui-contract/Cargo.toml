@@ -114,6 +114,8 @@ craft-fonts-build = { workspace = true }
 craft-host = { workspace = true }
 craft-i18n = { workspace = true }
 craft-keymap = { workspace = true, features = ["egui"] }
+# A time limit on the trial that a hinter hang would stall (`tests/it/fonts/document.rs`).
+craft-testkit = { workspace = true }
 craft-theme = { workspace = true }
 craft-ui-test-kit = { workspace = true, features = ["suite"] }
 craft-window = { workspace = true }
@@ -122,6 +124,9 @@ egui = { workspace = true }
 epaint_default_fonts = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 proc-macro2 = "1"
 syn = { version = "2", features = ["full"] }
+# A test face without hinting instructions (`tests/it/fonts/document.rs`).
+kurbo = { workspace = true }
+write-fonts = "0.54"
 
 [[test]]
 name = "it"
