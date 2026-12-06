@@ -829,7 +829,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
             }
             if let Some(filters) = filters.as_mut() {
                 let open = properties.then_some(&mut properties_open);
-                filter_area(ui, filters, chips, (sets, scripts), open, (&mut hide_classes, &family), &words);
+                filter_area(ui, filters, chips, (sets, scripts), open, (&mut hide_classes, &banner_family), &words);
             }
             let previews = chips && !plain && previews_shown(preview_size);
             if previews {

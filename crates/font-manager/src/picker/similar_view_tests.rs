@@ -8,7 +8,7 @@ use std::sync::Arc;
 use craft_font_catalog::{Limits, Os, Source};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::testing::{Fixture, Room, trial};
-use egui::{Event, Key, Modifiers};
+use egui::{Key, Modifiers};
 
 use super::{Catalog, FontFilters, FontPicker, FontPickerSettings};
 use crate::FontEnv;
@@ -59,15 +59,16 @@ fn disabled(fixture: &Fixture, label: &str) -> bool {
     fixture.tree().is_disabled_key(target.node)
 }
 
-/// The reference of a Similar toggle turned on with `Hack` hovered: the hovered row, not the field's family.
+/// The reference of a Similar toggle turned on with the lead on `Hack`: the row the list rests on, not the field's
+/// family.
 #[trial]
-fn the_similar_toggle_takes_the_hovered_row_as_its_reference() {
+fn the_similar_toggle_takes_the_row_the_lead_rests_on() {
     let (mut fixture, filters) = rig(FontFilters::default());
-    let hack = fixture.by_label("Hack").expect("the Hack row");
-    fixture.frame(vec![Event::PointerMoved(hack.center())]).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Hack").is_some(), "the list is open on its rows");
     let toggle = fixture.by_label("Show similar fonts").expect("the Similar toggle");
     fixture.click(&toggle).settle();
-    assert_eq!(similar_of(&filters).as_deref(), Some("Hack"), "the hovered row names the reference");
+    assert_eq!(similar_of(&filters).as_deref(), Some("Hack"), "the row under the lead names the reference");
 }
 
 /// With no row hovered, the Similar toggle takes the field's family: today's reference, kept.
@@ -86,12 +87,11 @@ fn the_similar_view_labels_the_reference_family() {
     assert!(painted(&fixture, "Similar to Inter..."), "the label names the reference family");
 }
 
-/// The reference the label names is the one the toggle took: the hovered row.
+/// The reference the label names is the one the toggle took: the row under the lead.
 #[trial]
-fn the_label_names_the_hovered_row_the_toggle_took() {
+fn the_label_names_the_row_the_toggle_took() {
     let (mut fixture, _) = rig(FontFilters::default());
-    let hack = fixture.by_label("Hack").expect("the Hack row");
-    fixture.frame(vec![Event::PointerMoved(hack.center())]).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     let toggle = fixture.by_label("Show similar fonts").expect("the Similar toggle");
     fixture.click(&toggle).settle();
     assert!(painted(&fixture, "Similar to Hack..."), "the label follows the reference");
