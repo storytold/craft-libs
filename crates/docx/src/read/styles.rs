@@ -100,15 +100,12 @@ impl Reader<'_> {
             }
         }
         let normal = at.get("Normal").map(|&i| kept[i].1);
-        if normal.is_some_and(style_is_default) {
+        let paragraph_default = |s: &El| s.attr("w:type").unwrap_or("paragraph") == "paragraph" && style_is_default(s);
+        // A character or table style with that id flagged its own kind's default isn't one.
+        if normal.is_some_and(paragraph_default) {
             return;
         }
-        let Some(id) = kept
-            .iter()
-            .find(|(_, s)| s.attr("w:type").unwrap_or("paragraph") == "paragraph" && style_is_default(s))
-            .map(|(id, _)| *id)
-            .filter(|id| *id != "Normal")
-        else {
+        let Some(id) = kept.iter().find(|&&(_, s)| paragraph_default(s)).map(|(id, _)| *id).filter(|id| *id != "Normal") else {
             return;
         };
         if normal.is_some() {

@@ -104,6 +104,17 @@ fn a_style_with_the_id_normal_flagged_the_default_stays_normal() {
     assert!(d.styles.get("Normal0").is_none());
 }
 
+/// A character style with the id `Normal`, flagged the default character style, is no paragraph
+/// default: the paragraph default still becomes `Normal`, and the character style takes a free id.
+#[test]
+fn a_character_style_with_the_id_normal_flagged_the_default_is_moved_aside() {
+    let character = r#"<w:style w:type="character" w:default="1" w:styleId="Normal"><w:name w:val="Default Paragraph Font"/></w:style>"#;
+    let d = craft_docx::read(&docx(&format!("{NORMALE}{character}"))).unwrap();
+    assert_eq!(d.styles.get("Normal").unwrap().name, "Normal");
+    assert_eq!(d.styles.resolve_char(Some("Normal"), &CharProps::default()).font, "Courier New");
+    assert_eq!(d.styles.get("Normal0").unwrap().name, "Default Paragraph Font");
+}
+
 /// The styles are taken as the reader keeps them: a style defined again is its last definition,
 /// and one with no id isn't kept, so neither takes `Normal` from the style with that id.
 #[test]
