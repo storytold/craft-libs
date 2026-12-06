@@ -59,12 +59,15 @@ pub struct XmpMetadata {
 impl XmpMetadata {
     /// Validates that an XMP start timecode carries a supported, usable rate.
     pub fn validate(&self) -> Result<(), DispatchError> {
+        if let Some(raw) = self.start_timecode_rate {
+            let rate = Rational64::new(raw.num, raw.den)?;
+            rate.validate_positive("startTimecodeRate")?;
+        }
         let Some(value) = self.start_timecode.as_deref() else {
             return Ok(());
         };
         let raw = self.start_timecode_rate.ok_or_else(|| DispatchError::InvalidJobSpec("startTimecode requires startTimecodeRate".into()))?;
         let rate = Rational64::new(raw.num, raw.den)?;
-        rate.validate_positive("startTimecodeRate")?;
         MediaTimecode::parse_smpte(value, rate)?;
         if self.start_timecode_format().is_none() {
             return Err(DispatchError::InvalidJobSpec(format!("startTimecodeRate {}/{} is not supported by XMP timeFormat", raw.num, raw.den)));

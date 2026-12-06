@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::DispatchError;
-use crate::audio::{AudioChannelMapping, ChannelLayout};
+use crate::audio::{AudioChannelMapping, ChannelLayout, MAX_INPUT_CHANNELS};
 use crate::metadata::XmpMetadata;
 use crate::timecode::Rational64;
 
@@ -1535,13 +1535,50 @@ pub struct CraftJobSpec {
 const SUPPORTED_SCHEMA_MAJOR: &str = "1";
 
 impl SourceDescriptor {
-    /// Checks the frame rates and timebases the source carries.
+    /// Checks that the source can identify usable media and carries valid timing and dimensions.
     pub fn validate(&self) -> Result<(), DispatchError> {
         match self {
-            Self::Pipe { frame_rate, .. } => frame_rate.validate_positive("frameRate"),
-            Self::File { timebase: Some(timebase), .. } => timebase.validate_positive("timebase"),
-            _ => Ok(()),
+            Self::File { path, timebase, .. } => {
+                if path.as_os_str().is_empty() {
+                    return Err(DispatchError::InvalidJobSpec("source file path cannot be empty".into()));
+                }
+                if let Some(timebase) = timebase {
+                    timebase.validate_positive("timebase")?;
+                }
+            }
+            Self::StitchedClips { clips } => {
+                if clips.is_empty() {
+                    return Err(DispatchError::InvalidJobSpec("stitched source must contain a clip".into()));
+                }
+                if clips.iter().any(|clip| clip.path.as_os_str().is_empty()) {
+                    return Err(DispatchError::InvalidJobSpec("stitched clip path cannot be empty".into()));
+                }
+            }
+            Self::Pipe { endpoint, width, height, frame_rate, sample_rate, channels } => {
+                if endpoint.trim().is_empty() {
+                    return Err(DispatchError::InvalidJobSpec("pipe endpoint cannot be empty".into()));
+                }
+                if *width == 0 || *height == 0 {
+                    return Err(DispatchError::InvalidJobSpec("pipe dimensions must be non-zero".into()));
+                }
+                if *sample_rate == 0 || *channels == 0 || *channels > MAX_INPUT_CHANNELS as u32 {
+                    return Err(DispatchError::InvalidJobSpec(format!(
+                        "pipe audio must have a non-zero sample rate and 1..={} channels",
+                        MAX_INPUT_CHANNELS
+                    )));
+                }
+                frame_rate.validate_positive("frameRate")?;
+            }
+            Self::ProjectReference { project_path, composition_id, .. } => {
+                if project_path.as_os_str().is_empty() {
+                    return Err(DispatchError::InvalidJobSpec("projectPath cannot be empty".into()));
+                }
+                if composition_id.trim().is_empty() {
+                    return Err(DispatchError::InvalidJobSpec("compositionId cannot be empty".into()));
+                }
+            }
         }
+        Ok(())
     }
 }
 
@@ -1573,11 +1610,30 @@ impl CraftJobSpec {
             if target.output_path.as_os_str().is_empty() {
                 return Err(DispatchError::InvalidJobSpec(format!("target `{}` has empty outputPath", target.target_id)));
             }
+            if target.custom_width == Some(0) || target.custom_height == Some(0) {
+                return Err(DispatchError::InvalidJobSpec(format!("target `{}` has a zero custom dimension", target.target_id)));
+            }
             if target.image_quality.is_some_and(|q| !(1..=100).contains(&q)) {
                 return Err(DispatchError::InvalidJobSpec(format!("target `{}` has imageQuality outside 1..=100", target.target_id)));
             }
+            if let PixelAspectRatioConform::Custom(numerator, denominator) = target.transform.par_conform
+                && (numerator == 0 || denominator == 0)
+            {
+                return Err(DispatchError::InvalidJobSpec(format!("target `{}` has a zero custom pixel aspect ratio term", target.target_id)));
+            }
             if let Some(rate) = target.custom_frame_rate {
                 rate.validate_positive("customFrameRate")?;
+            }
+            if let Some(audio) = &target.audio {
+                if audio.sample_rate == Some(0) {
+                    return Err(DispatchError::InvalidJobSpec(format!("target `{}` has a zero audio sampleRate", target.target_id)));
+                }
+                if audio.bit_depth.is_some_and(|depth| !matches!(depth, 16 | 24 | 32)) {
+                    return Err(DispatchError::InvalidJobSpec(format!("target `{}` has an audio bitDepth outside 16, 24, or 32", target.target_id)));
+                }
+            }
+            if let Some(mapping) = &target.audio_mapping {
+                mapping.validate()?;
             }
             if let Some(metadata) = &target.metadata {
                 metadata.validate()?;
@@ -1606,9 +1662,9 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        ClientInfo, ContainerType, CraftJobSpec, CropConfig, JobPriority, NameOverlayConfig, OutputTarget, OverlayAnchor, Rational64,
-        SdrConformConfig, SourceDescriptor, SourceSelection, StartPolicy, TimecodeOverlayConfig, VideoLimiterClipLevel, VideoLimiterConfig,
-        WatermarkOverlayConfig,
+        AudioChannelMapping, AudioEncodeSettings, ClientInfo, ContainerType, CraftJobSpec, CropConfig, JobPriority, NameOverlayConfig, OutputTarget,
+        OverlayAnchor, PixelAspectRatioConform, Rational64, SdrConformConfig, SourceDescriptor, SourceSelection, StartPolicy, TimecodeOverlayConfig,
+        VideoLimiterClipLevel, VideoLimiterConfig, WatermarkOverlayConfig,
     };
 
     #[test]
@@ -1802,6 +1858,49 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn validation_rejects_unusable_source_target_and_audio_values() {
+        let file = r#"{"type":"file","path":"/a.mov"}"#;
+        for source in [
+            r#"{"type":"file","path":""}"#,
+            r#"{"type":"stitchedClips","clips":[]}"#,
+            r#"{"type":"stitchedClips","clips":[{"path":""}]}"#,
+            r#"{"type":"pipe","endpoint":" ","width":1,"height":1,"frameRate":{"num":25,"den":1},"sampleRate":48000,"channels":2}"#,
+            r#"{"type":"pipe","endpoint":"e","width":0,"height":1,"frameRate":{"num":25,"den":1},"sampleRate":48000,"channels":2}"#,
+            r#"{"type":"pipe","endpoint":"e","width":1,"height":1,"frameRate":{"num":25,"den":1},"sampleRate":0,"channels":2}"#,
+            r#"{"type":"projectReference","projectPath":"","compositionId":"main"}"#,
+        ] {
+            assert!(CraftJobSpec::from_json(&minimal_spec(source, "", "1.0.0")).is_err(), "{source}");
+        }
+        for extra in [
+            r#","customWidth":0"#,
+            r#","customHeight":0"#,
+            r#","audio":{"sampleRate":0}"#,
+            r#","audio":{"bitDepth":20}"#,
+            r#","metadata":{"startTimecodeRate":{"num":0,"den":1}}"#,
+        ] {
+            assert!(CraftJobSpec::from_json(&minimal_spec(file, extra, "1.0.0")).is_err(), "{extra}");
+        }
+
+        let mut spec = CraftJobSpec {
+            version: "1.0.0".into(),
+            job_id: "job".into(),
+            client_info: ClientInfo { app_name: "a".into(), app_version: "1".into(), pid: 1, user_notes: None },
+            priority: JobPriority::Normal,
+            start_policy: StartPolicy::AutoStart,
+            source: SourceDescriptor::File { path: "/a.mov".into(), start_tick: None, duration_ticks: None, timebase: None },
+            targets: vec![OutputTarget { target_id: "t".into(), output_path: "/out.mov".into(), ..Default::default() }],
+        };
+        spec.targets[0].transform.par_conform = PixelAspectRatioConform::Custom(0, 1);
+        assert!(spec.validate().is_err());
+        spec.targets[0].transform.par_conform = PixelAspectRatioConform::Source;
+        spec.targets[0].audio = Some(AudioEncodeSettings { sample_rate: Some(48_000), bit_depth: Some(24), ..Default::default() });
+        let mut mapping = AudioChannelMapping::new_pass_through(2).unwrap();
+        mapping.matrix[0][0] = 5.0;
+        spec.targets[0].audio_mapping = Some(mapping);
+        assert!(spec.validate().is_err());
     }
 
     #[test]
