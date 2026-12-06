@@ -255,7 +255,7 @@ Grouped by gallery level, then shape, then name.
 | `CanvasPanel` | Pattern | `craft_ui_shell::shell::canvas_shell` | The canvas panel of a dock: the document tab strip flush against the document, then the document area, over the canvas surround |
 | `OpeningCard` | Pattern | `craft_ui_shell::shell::opening` | A centred card: "Opening {name}…" elided on one line with the full text on hover, the muted message, a progress bar (indeterminate without a fraction), the percentage at the start and Cancel at the end of the last row |
 | `RecentList` | Pattern | `craft_ui_shell::shell::recent_list` | The recent files as rows, with the commands of a recent file and its context menu |
-| `ScreenModeButton` | Pattern | `craft_ui_shell::shell::screen_mode_button` | A flyout button over the screen modes of the shell's set, with `mode` marked: a click, Enter or Space cycles; a hold, a drag away or a right click lists the modes without cycling |
+| `ScreenModeButton` | Pattern | `craft_ui_shell::shell::screen_mode_button` | A flyout button over the screen modes of the shell's set, with `mode` marked: a click, Enter or Space cycles; a pointer Shift+click cycles backwards |
 | `StartScreen` | Pattern | `craft_ui_shell::shell::start` | The start screen, shown in a shell's body when no document is open |
 | `ViewportWindow` | Pattern | `craft_ui_shell::shell::viewport_window` | A window of the app with a body the app fills |
 
