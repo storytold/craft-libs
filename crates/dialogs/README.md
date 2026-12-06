@@ -15,7 +15,11 @@ Browse button).
 `craft_dialogs::save` is File › Save and Save As with their guards, on the file service's pickers and
 craft-platform's `FileWatch`. It has no egui dependency: `SaveFlow::start` takes a `SaveDocument`
 and a `SaveTarget` (`InPlace`, `As`, `Copy`) and answers a `SaveStep` the app acts on: `Picking`,
-`AskChangedOnDisk`, `Write`, `Cancelled` or `Busy` (one save runs at a time per flow). `Write`
+`AskChangedOnDisk`, `Write`, `Cancelled` or `Busy` (one save runs at a time per flow). `Picking`
+also covers the comparison of the document's own file with its disk copy; `take_pick` (or
+`wait_check`) gives the next step once the comparison ends; the comparison's thread calls the
+watcher's `Wake`, so an app that only asks at Save time passes a real `Wake` to `FileWatch::new`
+(not `Wake::none`) or the save waits for the next input event. `Write`
 carries the index of the file type picked in the panel (`file_type`, `None` for the document's own
 file). The app serializes and writes, then reports with `written` (which records the new file
 version unless the target is a copy) or `failed`.
@@ -23,7 +27,10 @@ version unless the target is a copy) or `failed`.
 - A document without a file, Save As, and an email attachment's temporary copy (`is_mail_temp_copy`)
   open the save picker in the document's folder (`save_dialog_folder`, or `SaveDocument::directory`
   when the app sets one) with the document's name and the extension suggested.
-- A save onto an existing file that changed on disk since it was opened or last saved asks first.
+- A save onto the document's own file checks its stamp against the one recorded when it was
+  opened or last saved. When the stamp changed, the save asks first unless the file's bytes match
+  `SaveDocument::saved` or, when the app passes no bytes, the digest taken when the version was
+  recorded; without either, it asks. An unchanged stamp saves without reading the file.
   The app answers with `replace`, `save_elsewhere` (the picker again, keeping both files) or
   `cancel`. The check also runs when a picked path is the document's own file, for every target.
 - Messages are `PlatformText` constants (`SAVE_FAILED`, `SAVE_IN_PROGRESS`, `SAVED`).
