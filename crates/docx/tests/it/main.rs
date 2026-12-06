@@ -26,6 +26,7 @@ mod kashida;
 mod kept_omml_check;
 mod latin_theme_slots;
 mod legacy_forms;
+mod level_override_counting;
 mod ligatures;
 mod line_numbering;
 mod locked_canvas;

@@ -372,10 +372,12 @@ impl Reader<'_> {
                 let Some(raw_level) = o.attr("w:ilvl") else { continue };
                 let Some(lvl) = numbering_level_index(Some(raw_level)) else { continue };
                 let lvl = lvl as u8;
+                // Only a `w:startOverride` restarts the level, and then at the start of the level
+                // this list defines, if it does. A `w:lvl` alone goes on counting with the abstract
+                // list, from its start (measured in Word for Windows, wordcraft#7381).
                 if let Some(s) = o.child_val("w:startOverride").and_then(u32_of) {
-                    start_overrides.push((lvl, s));
-                } else if let Some(s) = o.child("w:lvl").and_then(|l| l.child_val("w:start")).and_then(u32_of) {
-                    start_overrides.push((lvl, s));
+                    let own = o.child("w:lvl").and_then(|l| l.child_val("w:start")).and_then(u32_of);
+                    start_overrides.push((lvl, own.unwrap_or(s)));
                 }
                 // A whole level definition replaces the abstract list's for this list.
                 if let Some(l) = o.child("w:lvl") {

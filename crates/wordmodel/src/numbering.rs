@@ -362,6 +362,10 @@ impl Counters {
         // A "none" level (Word's numFmt none) still counts and restarts the levels below it; only
         // its number reads as nothing, so its literal text ("RESPONSE:") shows (#4985).
         let def = level_def(lv)?.clone();
+        // A level counts from its abstract list's start: one this list defines itself counts on
+        // with the abstract list, its own start used only by a start override (measured in Word
+        // for Windows, wordcraft#7381).
+        let start_of = |k: usize| abs.levels.get(k).or_else(|| level_def(k)).map_or(1, |l| l.start);
         let st = self.state.entry(abs.id).or_insert([0; 9]);
         let fl = self.flags.entry(abs.id).or_default();
         // Only this level's override, not the num's others: the counters are shared by every
@@ -392,11 +396,11 @@ impl Counters {
                 }
                 std::collections::hash_map::Entry::Occupied(_) => None,
             };
-            *v = start.or(f.first).unwrap_or_else(|| level_def(k).map_or(1, |l| l.start));
+            *v = start.or(f.first).unwrap_or_else(|| start_of(k));
             *f = LevelFlags { started: true, first: None };
         }
         if let (Some(v), Some(f)) = (st.get_mut(lv), fl.get_mut(lv)) {
-            *v = if f.started { v.saturating_add(1) } else { f.first.unwrap_or(def.start) };
+            *v = if f.started { v.saturating_add(1) } else { f.first.unwrap_or_else(|| start_of(lv)) };
             *f = LevelFlags { started: true, first: None };
         }
         // Deeper levels restart, unless they never restart or only restart after a level above
@@ -600,7 +604,9 @@ mod tests {
         let id = n.add_list(ListKind::Numbered);
         let huge = Level { format: NumFormat::UpperRoman, text: "%1".repeat(30_000), start: u32::MAX, ..Level::default() };
         if let Some(num) = n.nums.iter_mut().find(|x| x.id == id) {
+            // The level's own start counts with a start override (as Word's lvlOverride reads).
             num.level_overrides = vec![(0, huge)];
+            num.start_overrides = vec![(0, u32::MAX)];
         }
         let mut c = Counters::default();
         let label = c.next_label(&n, id, 0).unwrap().0;
