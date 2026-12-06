@@ -191,8 +191,9 @@ fn effect_code(effect: &str, option: &str) -> (u8, u8) {
     (1..=27u8).flat_map(|ty| (0..=27u8).map(move |dir| (ty, dir))).find(|&(ty, dir)| self::effect(ty, dir) == (effect, option)).unwrap_or((0, 0))
 }
 
-/// The `AnimationInfoAtom` bodies for a slide's animations: the first entrance effect of each
-/// shape in the main sequence, in their order, as its nearest PowerPoint 97 build.
+/// The `AnimationInfoAtom` bodies for a slide's animations: for each shape in the main sequence
+/// whose first effect is an entrance, in their order, that effect's nearest PowerPoint 97 build.
+/// A build hides its shape until it plays, so a shape shown first (then spun, say) gets none.
 pub(crate) fn atoms(anims: &[Animation]) -> Vec<(ShapeId, [u8; ATOM_LEN])> {
     let mut out: Vec<(ShapeId, [u8; ATOM_LEN])> = vec![];
     let mut seen = std::collections::HashSet::new();

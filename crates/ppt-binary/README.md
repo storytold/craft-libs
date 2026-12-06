@@ -40,7 +40,8 @@ assert!(craft_ppt_binary::import(b"not a .ppt", &craft_pptx::Plain).is_err());
   embedded WAV or AIFF, lengths other than the three speeds', waits before advancing past a day,
   animation sounds that aren't embedded WAV or AIFF, animations of shapes the file leaves out or of
   parts of a shape other than its text (such as a chart's), animations of paragraphs the text no
-  longer has, turned or flipped tables (written upright), table styles, table rows and columns under
+  longer has, animations triggered by shapes the file leaves out, animations past a slide's 10,000
+  time nodes, turned or flipped tables (written upright), table styles, table rows and columns under
   half a point (widened to just over half a point), table cells past the cell limit, charts, audio
   and video, ink, links and click actions, freeform geometry (written as its box), preset shapes
   with no PowerPoint 97 shape type (written as rectangles, named), adjustments of presets other than
@@ -61,12 +62,13 @@ assert!(craft_ppt_binary::import(b"not a .ppt", &craft_pptx::Plain).is_err());
   layout's background and colour map, comments, and text with its formatting and numbering written
   out; the document's header and footer settings, notes pages and the notes master (its places,
   scaled to the page, and its body's look and text style), hidden slides, transitions with their
-  sounds, animations (the PowerPoint 2002 timeline with the effects' sounds, with each shape's first
-  entrance also written as its nearest PowerPoint 97 build for older readers), the first slide
-  number, slide show settings and custom shows. A deck of more than 4,094 slides, masters and notes
-  pages together, counting the notes master when there are notes, or a file past 2 GB, is refused
-  (`WriteError::TooLarge`). `writable_transition(kind, option)` and `writable_preset(name)` tell an
-  app beforehand whether a transition or a preset shape will be kept.
+  sounds, animations (the PowerPoint 2002 timeline with the effects' sounds, with each shape whose
+  first effect is an entrance also given its nearest PowerPoint 97 build for older readers), the
+  first slide number, slide show settings and custom shows. A deck of more than 4,094 slides,
+  masters and notes pages together, counting the notes master when there are notes, or a file past 2
+  GB, is refused (`WriteError::TooLarge`). `writable_transition(kind, option)` and
+  `writable_preset(name)` tell an app beforehand whether a transition or a preset shape will be
+  kept.
 - Damaged files read as far as they can: a broken edit chain falls back to a scan of the edits,
   and unknown or damaged records are skipped. Sizes, counts, nesting and picture decoding are
   bounded, and a presentation's text makes at most 65,536 paragraphs and runs in all (text past

@@ -177,3 +177,20 @@ fn effect_sounds_survive_writing_and_reading() {
     );
     assert_eq!(q.media(back[0].sound.unwrap()).unwrap().data, p.media(chime).unwrap().data);
 }
+
+/// A linked effect sound isn't written as an embedded one, which the slide couldn't resolve.
+#[test]
+fn a_linked_effect_sound_is_left_out() {
+    let mut p = deck();
+    let song = p.add_media("song.wav", "audio/wav", vec![]).unwrap();
+    p.media.iter_mut().find(|m| m.id == song).unwrap().link = Some("file:///song.wav".into());
+    let mut s = (*p.slides[0]).clone();
+    s.transition = None;
+    let shape = s.shapes[0].id;
+    s.animations = vec![Animation { shape, effect: "fade".into(), duration_ms: 500, sound: Some(song), ..Default::default() }];
+    p.slides = vec![Arc::new(s)];
+    let bytes = craft_pptx::export(&p, &Plain).unwrap();
+    let q = craft_pptx::import(&bytes, &Plain).unwrap();
+    assert_eq!(q.slides[0].animations.len(), 1);
+    assert_eq!(q.slides[0].animations[0].sound, None);
+}

@@ -433,6 +433,7 @@ impl<'p> Drawing<'p> {
                     head.push(fopt(props));
                 }
                 head.push(anchor(&x, in_group));
+                head.extend(self.build(sh.id, spid).map(|b| container(rt::CLIENT_DATA, 0, &[b])));
                 let mut parts = vec![container(rt::SP_CONTAINER, 0, &head)];
                 let fill = match &sh.fill {
                     Some(Fill::Group) => self.group_fill.clone(),
@@ -481,6 +482,13 @@ impl<'p> Drawing<'p> {
                     .map_or(self.body_slots, |i| i as i32 + 1)
             }
         }
+    }
+
+    /// The shape's PowerPoint 97 build as an `AnimationInfoContainer`, kept for the slide's hash.
+    fn build(&mut self, id: ShapeId, spid: u32) -> Option<Vec<u8>> {
+        let b = *self.builds.get(&id)?;
+        self.built.push((spid, b));
+        Some(container(rt::ANIMATION_INFO, 0, &[atom_ver(1, rt::ANIMATION_INFO_ATOM, 0, &b)]))
     }
 
     /// A table: a group marked as one, holding a rectangle per cell and the border lines, with
@@ -539,6 +547,7 @@ impl<'p> Drawing<'p> {
         ];
         head.push(fopt_as(rt::TERTIARY_FOPT, tertiary));
         head.push(anchor(&flat, in_group));
+        head.extend(self.build(sh.id, spid).map(|b| container(rt::CLIENT_DATA, 0, &[b])));
         let mut parts = vec![container(rt::SP_CONTAINER, 0, &head)];
         for c in &shapes {
             let cx = c.xfrm?;
@@ -697,10 +706,7 @@ impl<'p> Drawing<'p> {
         let mut kids = vec![fsp(shape_type, spid, flags), fopt(props), anchor(x, in_group)];
         // The client data's records, and the text box.
         let mut client = vec![];
-        if let Some(b) = self.builds.get(&sh.id) {
-            client.push(container(rt::ANIMATION_INFO, 0, &[atom_ver(1, rt::ANIMATION_INFO_ATOM, 0, b)]));
-            self.built.push((spid, *b));
-        }
+        client.extend(self.build(sh.id, spid));
         let mut textbox = None;
         let mut slot = i32::MAX;
         if let Some(ph) = ph {

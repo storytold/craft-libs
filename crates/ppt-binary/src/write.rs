@@ -45,7 +45,7 @@ pub fn writable_preset(name: &str) -> bool {
 /// every class that names it, as its PowerPoint 2002 timeline.
 pub fn writable_animation(effect: &str) -> bool {
     let shape = craft_pptx::Shape { id: ShapeId(2), ..Default::default() };
-    let slide = timeline::Slide { paragraphs: &|_, _, _| Some((0, 1)), scheme: &|_| Some([0; 3]) };
+    let slide = timeline::Slide { paragraphs: &|_, _, _| Some((0, 1)), color: &|_| [0; 3] };
     let mut infos = craft_pptx::anim::ANIMATIONS.iter().filter(|a| a.0 == effect).peekable();
     infos.peek().is_some()
         && infos.all(|info| {
@@ -429,7 +429,14 @@ impl Writer<'_> {
         }
         let page_scheme = scheme.clone();
         let mut d = Drawing::new(self, Page { scheme, master: m, layout, owner: PageKind::Slide });
-        d.builds = crate::anim97::atoms(&s.animations).into_iter().collect();
+        // No build for an effect on a paragraph the text no longer has, which the timeline drops.
+        let paragraph_kept = |a: &&craft_pptx::Animation| {
+            a.paragraph.is_none_or(|i| {
+                craft_pptx::find_shape(&s.shapes, a.shape).and_then(|sh| sh.text.as_ref()).is_some_and(|t| (i as usize) < t.paragraphs.len())
+            })
+        };
+        let buildable: Vec<craft_pptx::Animation> = s.animations.iter().filter(paragraph_kept).cloned().collect();
+        d.builds = crate::anim97::atoms(&buildable).into_iter().collect();
         for sh in &s.shapes {
             d.shape(self, sh);
         }
@@ -485,9 +492,14 @@ impl Writer<'_> {
         if s.animations.iter().any(|a| !spids.contains_key(&a.shape)) {
             self.lose("animations of shapes the file leaves out");
         }
+        // An effect whose trigger isn't written would play on a click: it is left out.
+        let anims: Vec<craft_pptx::Animation> = s.animations.iter().filter(|a| a.trigger.is_none_or(|t| spids.contains_key(&t))).cloned().collect();
+        if anims.len() < s.animations.len() {
+            self.lose("animations triggered by shapes the file leaves out");
+        }
         // Each effect sound's id in the document's collection.
         let mut sounds: HashMap<craft_pptx::MediaId, u32> = HashMap::new();
-        for m in s.animations.iter().filter_map(|a| a.sound) {
+        for m in anims.iter().filter_map(|a| a.sound) {
             if sounds.contains_key(&m) {
                 continue;
             }
@@ -501,23 +513,19 @@ impl Writer<'_> {
         let by_spid: HashMap<u32, ShapeId> = spids.iter().map(|(id, spid)| (*spid, *id)).collect();
         let paragraphs = |spid: u32, st: usize, en: usize| {
             let text = craft_pptx::find_shape(&s.shapes, *by_spid.get(&spid)?)?.text.as_ref()?;
-            // UTF-16 units, a paragraph end and a line break counting one.
-            let len = |p: &craft_pptx::Paragraph| -> usize {
-                p.runs
-                    .iter()
-                    .map(|r| if matches!(r.kind, craft_pptx::text::RunKind::Break) { 1 } else { r.text.encode_utf16().count() })
-                    .sum::<usize>()
-                    + 1
-            };
+            // The characters the text writer writes, a paragraph end counting one.
+            let len = |p: &craft_pptx::Paragraph| -> usize { p.runs.iter().map(crate::text::run_len).sum::<usize>() + 1 };
             let start: usize = text.paragraphs.get(..st)?.iter().map(len).sum();
             let end: usize = text.paragraphs.get(..=en)?.iter().map(len).sum();
             Some((i32::try_from(start).ok()?, i32::try_from(end).ok()?))
         };
-        let colour = |name: &str| SchemeSlot::from_xml(name).map(|slot| scheme.get(slot)).map(|c| [c.r, c.g, c.b]);
-        let slide = timeline::Slide { paragraphs: &paragraphs, scheme: &colour };
-        let records =
-            craft_pptx::anim::timing_markup(&s.animations, &s.shapes, &|id| spids.get(&id).copied(), &|m| sounds.get(&m).map(u32::to_string))
-                .and_then(|m| timeline::records(&m, &slide));
+        let colour = |c: &craft_pptx::style::ColorRef| {
+            let c = c.resolve(scheme, None);
+            [c.r, c.g, c.b]
+        };
+        let slide = timeline::Slide { paragraphs: &paragraphs, color: &colour };
+        let records = craft_pptx::anim::timing_markup(&anims, &s.shapes, &|id| spids.get(&id).copied(), &|m| sounds.get(&m).map(u32::to_string))
+            .and_then(|m| timeline::records(&m, &slide));
         let Some(t) = records else {
             self.lose("animations");
             return vec![];
@@ -527,6 +535,9 @@ impl Writer<'_> {
         }
         if t.untargeted {
             self.lose("animations of parts of a shape other than its text");
+        }
+        if t.truncated {
+            self.lose("animations past a slide's 10,000 time nodes");
         }
         let mut out = vec![atom(HASH_CODE, 0, &crate::anim97::hash(built).to_le_bytes()), t.tree];
         out.extend(t.builds);

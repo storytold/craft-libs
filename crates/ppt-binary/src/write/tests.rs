@@ -1320,14 +1320,14 @@ fn anim(shape: u32, class: craft_pptx::AnimClass, effect: &str, option: &str, st
 }
 
 /// A slide's animations as (shape name, class, effect, option, start, delay, duration, trigger
-/// name, paragraph, text build), for comparing across files whose shape ids differ.
-fn anim_summary(s: &Slide) -> Vec<String> {
+/// name, paragraph, text build, colour), for comparing across files whose shape ids differ.
+fn anim_summary(s: &Slide, scheme: &craft_pptx::ColorScheme) -> Vec<String> {
     let name = |id: ShapeId| craft_pptx::find_shape(&s.shapes, id).map(|sh| sh.name.clone()).unwrap_or_default();
     s.animations
         .iter()
         .map(|a| {
             format!(
-                "{} {:?} {} {} {:?} {} {} {:?} {:?} {:?}",
+                "{} {:?} {} {} {:?} {} {} {:?} {:?} {:?} {:?}",
                 name(a.shape),
                 a.class,
                 a.effect,
@@ -1337,7 +1337,8 @@ fn anim_summary(s: &Slide) -> Vec<String> {
                 a.duration_ms,
                 a.trigger.map(name),
                 a.paragraph,
-                a.text_build
+                a.text_build,
+                a.color.as_ref().map(|c| c.resolve(scheme, None))
             )
         })
         .collect()
@@ -1369,7 +1370,12 @@ fn animations_are_written_as_a_timeline_that_reads_back() {
     let back = read(&bytes);
     // What a .pptx round trip keeps, the .ppt one keeps too.
     let via_pptx = craft_pptx::import(&craft_pptx::export(&p, &AppDefaults).unwrap(), &AppDefaults).unwrap();
-    assert_eq!(anim_summary(&back.slides[0]), anim_summary(&via_pptx.slides[0]));
+    let scheme = p.masters[0].scheme();
+    let summary = anim_summary(&back.slides[0], &scheme);
+    assert_eq!(summary, anim_summary(&via_pptx.slides[0], &scheme));
+    // The colour change keeps its colour, not only the same one both ways.
+    let red = back.slides[0].animations.iter().find(|a| a.effect == "fontColor").and_then(|a| a.color.as_ref()).map(|c| c.resolve(&scheme, None));
+    assert_eq!(red.map(|c| (c.r, c.g, c.b)), Some((200, 20, 20)));
 }
 
 /// The PowerPoint 97 builds written beside the timeline: each shape's first entrance, in order,
@@ -1472,6 +1478,142 @@ fn animations_of_paragraphs_edited_away_are_named() {
     assert!(lost.iter().any(|l| l.contains("paragraphs the text no longer has")), "{lost:?}");
     assert!(!lost.iter().any(|l| l.contains("parts of a shape")), "{lost:?}");
     assert!(read(&bytes).slides[0].animations.iter().any(|a| a.effect == "fly"), "the rest is kept");
+}
+
+/// A group's and a table's first entrance get their PowerPoint 97 builds too, counted in the hash.
+#[test]
+fn groups_and_tables_get_their_powerpoint_97_builds() {
+    use craft_pptx::{AnimClass as C, AnimStart as St};
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    let mut t = shape(1050, [100.0, 400.0, 200.0, 60.0]);
+    t.kind = ShapeKind::Table(table());
+    s.shapes.push(t);
+    s.animations = vec![anim(1005, C::Entrance, "fade", "", St::OnClick), anim(1050, C::Entrance, "fade", "", St::OnClick)];
+    let stream = records(&crate::export(&p).unwrap());
+    let (mut spid, mut builds, mut hashes) = (0, vec![], vec![]);
+    each_record(&stream, &mut |r| match r.kind {
+        0xF00A => spid = r.u32(0).unwrap_or(0),
+        0x0FF1 => builds.push((spid, <[u8; crate::anim97::ATOM_LEN]>::try_from(r.data).unwrap())),
+        0x138B => each_record(r.data, &mut |t| hashes.extend((t.kind == 0x2B00).then(|| t.u32(0).unwrap()))),
+        _ => {}
+    });
+    assert_eq!(builds.len(), 2, "the group and the table have builds");
+    assert_eq!(hashes, [crate::anim97::hash(&builds)]);
+}
+
+/// An effect on a paragraph after a slide number field, whose shown text is longer than the one
+/// character the file holds, reads back on that paragraph.
+#[test]
+fn paragraph_ranges_count_a_field_as_one_character() {
+    use craft_pptx::text::RunKind;
+    use craft_pptx::{AnimClass as C, AnimStart as St};
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    let tb = s.shapes.iter_mut().find(|sh| sh.id == ShapeId(1002)).unwrap();
+    let number = Run { kind: RunKind::Field { field: "slidenum".into() }, ..Run::new("123456") };
+    tb.text.as_mut().unwrap().paragraphs = vec![
+        Paragraph { runs: vec![number], ..Default::default() },
+        Paragraph::new("A"),
+        Paragraph::new("B"),
+        Paragraph::new("C"),
+        Paragraph::new("D"),
+    ];
+    s.animations = vec![craft_pptx::Animation { paragraph: Some(1), ..anim(1002, C::Entrance, "fade", "", St::OnClick) }];
+    let back = read(&crate::export(&p).unwrap());
+    assert_eq!(back.slides[0].animations.iter().map(|a| a.paragraph).collect::<Vec<_>>(), [Some(1)]);
+}
+
+/// The only effect aiming at a paragraph edited away gets no PowerPoint 97 build either, which
+/// would otherwise animate the text that is left once the timeline is found empty.
+#[test]
+fn an_effect_on_a_paragraph_edited_away_gets_no_build() {
+    use craft_pptx::{AnimClass as C, AnimStart as St};
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    let paragraphs = find(s, |sh| sh.id == ShapeId(1002)).text.as_ref().unwrap().paragraphs.len() as u32;
+    s.animations = vec![craft_pptx::Animation { paragraph: Some(paragraphs + 3), ..anim(1002, C::Entrance, "fade", "", St::OnClick) }];
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.iter().any(|l| l.contains("paragraphs the text no longer has")), "{lost:?}");
+    assert_eq!(read(&bytes).slides[0].animations, []);
+}
+
+/// An effect triggered by a shape the file leaves out is left out and named, not played on a click.
+#[test]
+fn effects_triggered_by_shapes_left_out_are_named() {
+    use craft_pptx::{AnimClass as C, AnimStart as St};
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    let triggered = craft_pptx::Animation { trigger: Some(ShapeId(9999)), ..anim(1003, C::Entrance, "fade", "", St::OnClick) };
+    s.animations = vec![anim(1001, C::Entrance, "fly", "l", St::OnClick), triggered];
+    let (bytes, lost) = crate::export_report(&p).unwrap();
+    assert!(lost.iter().any(|l| l.contains("triggered by shapes the file leaves out")), "{lost:?}");
+    let back = read(&bytes);
+    assert_eq!(back.slides[0].animations.iter().map(|a| a.effect.as_str()).collect::<Vec<_>>(), ["fly"]);
+}
+
+/// A fill colour change to a tinted scheme colour is written as the colour it shows.
+#[test]
+fn effect_colours_are_written_with_their_transforms() {
+    use craft_drawingml::color::ColorTransform;
+    use craft_pptx::{AnimClass as C, AnimStart as St, SchemeSlot};
+    let mut p = deck();
+    let scheme = p.masters[0].scheme();
+    let tinted = ColorRef::scheme(SchemeSlot::Dk1).with(ColorTransform::LumMod(50_000)).with(ColorTransform::LumOff(50_000));
+    let want = tinted.resolve(&scheme, None);
+    let s = Arc::make_mut(&mut p.slides[0]);
+    s.animations = vec![craft_pptx::Animation { color: Some(tinted), ..anim(1003, C::Emphasis, "fillColor", "", St::OnClick) }];
+    let back = read(&crate::export(&p).unwrap());
+    let got = back.slides[0].animations[0].color.as_ref().expect("a colour").resolve(&scheme, None);
+    assert_eq!((got.r, got.g, got.b), (want.r, want.g, want.b));
+    assert_ne!((want.r, want.g, want.b), {
+        let d = scheme.get(SchemeSlot::Dk1);
+        (d.r, d.g, d.b)
+    });
+}
+
+/// `p:timing` markup holding one click whose effects each fade in shape 2, `n` times, the last
+/// on paragraph `last_paragraph` when given.
+fn fades(n: usize, last_paragraph: Option<u32>) -> String {
+    let effect = |i: usize| {
+        let range = last_paragraph.filter(|_| i + 1 == n).map(|p| format!(r#"<p:txEl><p:pRg st="{p}" end="{p}"/></p:txEl>"#)).unwrap_or_default();
+        format!(
+            r#"<p:par><p:cTn id="{}" presetID="10" presetClass="entr" nodeType="clickEffect"><p:childTnLst><p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn id="{}" dur="500"/><p:tgtEl><p:spTgt spid="2">{range}</p:spTgt></p:tgtEl></p:cBhvr></p:animEffect></p:childTnLst></p:cTn></p:par>"#,
+            2 * i + 10,
+            2 * i + 11
+        )
+    };
+    let effects: String = (0..n).map(effect).collect();
+    format!(
+        r#"<p:timing xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:tnLst><p:par><p:cTn id="1" nodeType="tmRoot"><p:childTnLst><p:par><p:cTn id="2"><p:childTnLst>{effects}</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"#
+    )
+}
+
+/// A timeline past the node limit says so; one within it doesn't.
+#[test]
+fn a_timeline_cut_at_the_node_limit_says_so() {
+    let slide = super::timeline::Slide { paragraphs: &|_, _, _| Some((0, 1)), color: &|_| [0; 3] };
+    assert!(!super::timeline::records(&fades(10, None), &slide).unwrap().truncated);
+    assert!(super::timeline::records(&fades(6_000, None), &slide).unwrap().truncated);
+}
+
+/// An effect whose paragraph is gone is left out whole: no behaviour without its target.
+#[test]
+fn an_effect_without_its_target_is_left_out_whole() {
+    let slide = super::timeline::Slide { paragraphs: &|_, st, _| (st < 2).then_some((0, 1)), color: &|_| [0; 3] };
+    let count = |markup: &str| {
+        let t = super::timeline::records(markup, &slide).unwrap();
+        let (mut effects, mut behaviours, mut targets) = (0, 0, 0);
+        each_record(&t.tree, &mut |r| match r.kind {
+            0xF12D => effects += 1,
+            0xF12A => behaviours += 1,
+            0xF13C => targets += 1,
+            _ => {}
+        });
+        (t.unparagraphed, effects, behaviours, targets)
+    };
+    assert_eq!(count(&fades(2, Some(1))), (false, 2, 2, 2));
+    assert_eq!(count(&fades(2, Some(5))), (true, 1, 1, 1));
 }
 
 #[test]

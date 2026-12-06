@@ -848,10 +848,12 @@ fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide, comment_rel: Option<&str>) -> 
         timing::transition(&mut w, x, o, t);
     }
     if !s.animations.is_empty() {
-        // Each effect sound's relationship, made before the timing names it.
+        // Each effect sound's relationship, made before the timing names it; an effect sound is
+        // embedded (`r:embed`), so a linked one plays silently.
         let mut sounds = std::collections::HashMap::new();
         for m in s.animations.iter().filter_map(|a| a.sound) {
             if let std::collections::hash_map::Entry::Vacant(e) = sounds.entry(m)
+                && x.media(m).is_some_and(|i| !i.data.is_empty())
                 && let Some(r) = x.media_rel(o, m, "audio")
             {
                 e.insert((r, x.media(m).map(|i| i.name.clone()).unwrap_or_default()));

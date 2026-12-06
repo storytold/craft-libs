@@ -36,8 +36,8 @@ const MAX_DEPTH: usize = 64;
 pub(crate) struct Slide<'a> {
     /// The UTF-16 character range of paragraphs `st..=en` of the shape with id `spid`.
     pub paragraphs: &'a dyn Fn(u32, usize, usize) -> Option<(i32, i32)>,
-    /// A scheme colour's RGB, by its DrawingML name.
-    pub scheme: &'a dyn Fn(&str) -> Option<[u8; 3]>,
+    /// A colour's RGB on the slide, its scheme and transforms applied.
+    pub color: &'a dyn Fn(&craft_pptx::style::ColorRef) -> [u8; 3],
 }
 
 /// The records for one slide's `p:timing` markup.
@@ -48,6 +48,8 @@ pub(crate) struct Timeline {
     pub untargeted: bool,
     /// Whether a behaviour lost a paragraph its shape's text no longer has.
     pub unparagraphed: bool,
+    /// Whether time nodes past the limits were left out.
+    pub truncated: bool,
 }
 
 /// The `ExtTimeNodeContainer` and `BuildListContainer` for `p:timing` markup, `None` when it
@@ -55,13 +57,19 @@ pub(crate) struct Timeline {
 pub(crate) fn records(markup: &str, slide: &Slide) -> Option<Timeline> {
     let timing = craft_xml::parse(markup.as_bytes()).ok()?;
     let root = timing.child(Local("tnLst"))?.elements().next()?;
-    let mut w = Records { slide, nodes: 0, untargeted: Default::default(), unparagraphed: Default::default() };
+    let mut w = Records { slide, nodes: 0, untargeted: Default::default(), unparagraphed: Default::default(), truncated: false };
     let tree = w.node(root, 0)?;
     let builds = timing.child(Local("bldLst")).map(|l| {
         let kids: Vec<Vec<u8>> = l.children(Local("bldP")).map(para_build).collect();
         container(BUILD_LIST, 0, &kids)
     });
-    Some(Timeline { tree, builds: builds.filter(|b| b.len() > 8), untargeted: w.untargeted.get(), unparagraphed: w.unparagraphed.get() })
+    Some(Timeline {
+        tree,
+        builds: builds.filter(|b| b.len() > 8),
+        untargeted: w.untargeted.get(),
+        unparagraphed: w.unparagraphed.get(),
+        truncated: w.truncated,
+    })
 }
 
 /// A `p:bldP` as a `ParaBuildContainer`.
@@ -119,13 +127,17 @@ struct Records<'s, 'a> {
     untargeted: std::cell::Cell<bool>,
     /// Set when a paragraph target was left out because the text has no such paragraph.
     unparagraphed: std::cell::Cell<bool>,
+    /// Set when a node past the limits was left out.
+    truncated: bool,
 }
 
 impl Records<'_, '_> {
     /// A time node element (`p:par`, `p:seq`, a behaviour, `p:audio` / `p:video`) as an
-    /// `ExtTimeNodeContainer`; `None` past the limits or when it has no `p:cTn`.
+    /// `ExtTimeNodeContainer`; `None` past the limits, when it has no `p:cTn`, for a behaviour
+    /// whose target the records can't name, and for an effect all of whose behaviours are left out.
     fn node(&mut self, el: &El, depth: usize) -> Option<Vec<u8>> {
         if depth > MAX_DEPTH || self.nodes >= MAX_NODES {
+            self.truncated = true;
             return None;
         }
         let name = el.local();
@@ -150,7 +162,7 @@ impl Records<'_, '_> {
             kids.push(container(TIME_PROPERTY_LIST, 0, &props));
         }
         if let Some(b) = behaviour {
-            kids.extend(self.behaviour(el, b));
+            kids.push(self.behaviour(el, b)?);
         }
         if ty == 4 {
             kids.extend(el.child(Local("cMediaNode")).and_then(|m| m.child(Local("tgtEl"))).and_then(|t| self.target(t)));
@@ -180,8 +192,16 @@ impl Records<'_, '_> {
         for s in ctn.child(Local("subTnLst")).into_iter().flat_map(El::elements) {
             kids.extend(self.sub_effect(s));
         }
+        let (mut had, mut wrote) = (0, 0);
         for c in ctn.child(Local("childTnLst")).into_iter().flat_map(El::elements) {
-            kids.extend(self.node(c, depth + 1));
+            had += 1;
+            if let Some(k) = self.node(c, depth + 1) {
+                wrote += 1;
+                kids.push(k);
+            }
+        }
+        if ctn.has_attr("presetClass") && had > 0 && wrote == 0 {
+            return None;
         }
         Some(container(EXT_TIME_NODE, 1, &kids))
     }
@@ -407,12 +427,13 @@ impl Records<'_, '_> {
             }
             _ => return None,
         };
-        kids.push(self.common(b, props));
+        kids.push(self.common(b, props)?);
         Some(container(kind, 0, &kids))
     }
 
-    /// A `p:cBhvr` as a `TimeBehaviorContainer`, with the behaviour's own `props`.
-    fn common(&self, b: &El, mut props: Vec<Vec<u8>>) -> Vec<u8> {
+    /// A `p:cBhvr` as a `TimeBehaviorContainer`, with the behaviour's own `props`; `None` when its
+    /// target can't be named.
+    fn common(&self, b: &El, mut props: Vec<Vec<u8>>) -> Option<Vec<u8>> {
         let names: Vec<Vec<u8>> = b
             .child(Local("attrNameLst"))
             .into_iter()
@@ -435,21 +456,13 @@ impl Records<'_, '_> {
         if !props.is_empty() {
             kids.push(container(TIME_PROPERTY_LIST, 0, &props));
         }
-        kids.extend(b.child(Local("tgtEl")).and_then(|t| self.target(t)));
-        container(TIME_BEHAVIOR_CONTAINER, 0, &kids)
+        kids.push(self.target(b.child(Local("tgtEl"))?)?);
+        Some(container(TIME_BEHAVIOR_CONTAINER, 0, &kids))
     }
 
-    /// A colour element's child as a `TimeAnimateColor`: RGB, the scheme's colour resolved.
+    /// A colour element's child as a `TimeAnimateColor`: RGB, its scheme and transforms applied.
     fn color(&self, c: &El) -> Option<[u32; 4]> {
-        let c = c.elements().next()?;
-        let [r, g, b] = match c.local() {
-            "srgbClr" => {
-                let v = u32::from_str_radix(c.attr("val")?, 16).ok()?;
-                [(v >> 16) as u8, (v >> 8) as u8, v as u8]
-            }
-            "schemeClr" => (self.slide.scheme)(c.attr("val")?)?,
-            _ => return None,
-        };
+        let [r, g, b] = (self.slide.color)(&craft_drawingml::read::color_el(c.elements().next()?)?);
         Some([0, u32::from(r), u32::from(g), u32::from(b)])
     }
 
