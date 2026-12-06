@@ -1,7 +1,7 @@
 //! Reading synthetic drawings of every version the reader takes, plain and compressed, and
 //! hostile files.
 
-use craft_cdr::model::{Blend, Cap, Color, Flags, Geometry, Join, LayerKind, Matrix, Object, Segment};
+use craft_cdr::model::{Align, Blend, Cap, Color, Flags, Geometry, Join, LayerKind, LeftOut, Matrix, Object, Segment, Text};
 use craft_cdr::synth::{self, V, chunk, list};
 use craft_cdr::{Error, Limits, Warning, preview, read};
 use proptest::prelude::*;
@@ -13,6 +13,7 @@ fn shapes(objects: &[Object]) -> Vec<&craft_cdr::model::Shape> {
         match o {
             Object::Shape(s) => out.push(&**s),
             Object::Image(_) => {}
+            Object::Text(_) => {}
             Object::Group { objects: kids, .. } => stack.extend(kids.iter().rev()),
             Object::Clip { container, objects } => {
                 out.push(&**container);
@@ -188,6 +189,7 @@ fn version_3_object_types_count_from_0() {
     assert!(matches!(s[0].geometry, Geometry::Rect { .. }) && matches!(s[1].geometry, Geometry::Ellipse { .. }));
     assert!(matches!(&s[2].geometry, Geometry::Path(p) if p.subpaths.len() == 1));
     assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
+    assert_eq!(d.left_out, LeftOut { text: 1, bitmaps: 1, ..LeftOut::default() });
 }
 
 #[test]
@@ -390,11 +392,18 @@ fn version_1_arcs_and_text_are_left_out_with_a_warning() {
     let whole = synth::wl_object(WlShape::Ellipse { w: 40.0, h: 40.0, angles: (900, 900) }, unit, None, None);
     let mut other = synth::wl_object(WlShape::Text, unit, None, None);
     other[60] = 9;
-    for (records, kept) in [(vec![arc], 0), (vec![whole], 1), (vec![synth::wl_object(WlShape::Text, unit, None, None)], 0), (vec![other], 0)] {
+    let (none, text, other_kind) = (LeftOut::default(), LeftOut { text: 1, ..LeftOut::default() }, LeftOut { other: 1, ..LeftOut::default() });
+    for (records, kept, left_out) in [
+        (vec![arc], 0, other_kind),
+        (vec![whole], 1, none),
+        (vec![synth::wl_object(WlShape::Text, unit, None, None)], 0, text),
+        (vec![other], 0, other_kind),
+    ] {
         let d = read(&synth::wl_file(b'e', (612.0, 792.0), &records), Limits::default()).unwrap();
         assert_eq!(wl_objects(&d).len(), kept);
         assert_eq!(d.warnings.contains(&Warning::UnsupportedObjects), kept == 0);
         assert!(!d.warnings.contains(&Warning::Damaged));
+        assert_eq!(d.left_out, left_out, "{kept}");
     }
 }
 
@@ -435,6 +444,11 @@ fn hostile_version_1_files_stop_within_their_bytes_and_limits() {
     ragged.push(vec![0; 5]);
     let d = read(&synth::wl_file(b'e', (612.0, 792.0), &ragged), Limits::default()).unwrap();
     assert_eq!((wl_objects(&d).len(), d.warnings.clone()), (1, vec![Warning::Damaged]));
+    // A drawn record cut off before its type byte is damage, not an object of another type.
+    let cut = rect()[..40].to_vec();
+    let d = read(&synth::wl_file(b'e', (612.0, 792.0), &[rect(), cut]), Limits::default()).unwrap();
+    assert_eq!((wl_objects(&d).len(), d.warnings.clone()), (1, vec![Warning::Damaged]));
+    assert_eq!(d.left_out, LeftOut::default());
 }
 
 #[test]
@@ -1198,7 +1212,10 @@ fn graphic_style_drawing(version: u16, table: synth::Node) -> Vec<u8> {
 /// argument wins over the style's.
 #[test]
 fn objects_without_their_own_fill_or_outline_take_their_styles() {
-    let styles = [synth::Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200 }, synth::Style { id: 0x11, parent: 0x10, fill: 0, outline: 0 }];
+    let styles = [
+        synth::Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200, indent: None },
+        synth::Style { id: 0x11, parent: 0x10, fill: 0, outline: 0, indent: None },
+    ];
     for version in [700, 800, 801, 900, 1000, 1100, 1200, 1300, 1400, 1500] {
         for text in [false, true] {
             let table = synth::stlt(V(version), &[(0x100, 1)], &[(0x200, 2)], &styles, text);
@@ -1220,7 +1237,10 @@ fn objects_without_their_own_fill_or_outline_take_their_styles() {
 /// version that chunk names.
 #[test]
 fn a_style_table_before_the_version_chunk_reads_by_that_version() {
-    let styles = [synth::Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200 }, synth::Style { id: 0x11, parent: 0x10, fill: 0, outline: 0 }];
+    let styles = [
+        synth::Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200, indent: None },
+        synth::Style { id: 0x11, parent: 0x10, fill: 0, outline: 0, indent: None },
+    ];
     let table = synth::stlt(V(1000), &[(0x100, 1)], &[(0x200, 2)], &styles, true);
     let mut file = graphic_style_drawing(1000, chunk(b"junk", vec![]));
     // The drawing's chunks, the table put first, ahead of `vrsn`.
@@ -1240,7 +1260,10 @@ fn a_style_table_before_the_version_chunk_reads_by_that_version() {
 /// the object is drawn with what it holds itself.
 #[test]
 fn a_style_table_that_does_not_parse_is_damage_when_an_object_needs_it() {
-    let styles = [synth::Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200 }, synth::Style { id: 0x11, parent: 0x10, fill: 0, outline: 0 }];
+    let styles = [
+        synth::Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200, indent: None },
+        synth::Style { id: 0x11, parent: 0x10, fill: 0, outline: 0, indent: None },
+    ];
     let mut body = synth::stlt_body(V(1000), &[(0x100, 1)], &[(0x200, 2)], &styles, true);
     body.push(0);
     let table = chunk(b"LIST", [b"stlt".to_vec(), body].concat());
@@ -1342,12 +1365,220 @@ fn a_missing_or_repeating_clipped_group_keeps_the_container() {
     let d = read(&clip_drawing(1100, vec![(0x77, vec![clip_rect(v, 10.0, &[], [0.0, 0.0])])], vec![missing]), Limits::default()).unwrap();
     assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]));
     assert_eq!(d.warnings, vec![Warning::Damaged]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
     let inner = clip_rect(v, 10.0, &[synth::container(0x77)], [0.0, 0.0]);
     let outer = clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]);
     let d = read(&clip_drawing(1100, vec![(0x77, vec![inner])], vec![outer]), Limits::default()).unwrap();
     let [Object::Clip { objects: clipped, .. }] = d.pages[0].layers[0].objects.as_slice() else { panic!("{:?}", d.pages[0].layers[0].objects) };
     assert!(matches!(clipped.as_slice(), [Object::Shape(_)]), "{clipped:?}");
     assert_eq!(d.warnings, vec![Warning::TooDeep]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
+}
+
+/// A container whose clipped group's objects were all left out reads as a plain shape and is
+/// counted, beside the objects by kind; one whose group holds no objects, or keeps one object it
+/// reads, is not counted. The text (type 4) here has no `txsm` chunk, so the text reader leaves it
+/// out.
+#[test]
+fn a_container_that_lost_what_it_clips_is_counted() {
+    let v = V(1100);
+    let raw = |kind: u32| synth::object(v, kind, &[(30, vec![0; 8])], None);
+    let container = |id: u32| clip_rect(v, 40.0, &[synth::container(id)], [0.0, 0.0]);
+    let groups = vec![
+        (1, vec![raw(4), raw(0x30)]),
+        (2, vec![list(b"grp ", vec![])]),
+        (3, vec![raw(4), clip_rect(v, 10.0, &[], [0.0, 0.0])]),
+        // An object whose record is missing is damage, and is left out too.
+        (4, vec![list(b"obj ", vec![])]),
+    ];
+    let d = read(&clip_drawing(1100, groups, vec![container(1), container(2), container(3), container(4)]), Limits::default()).unwrap();
+    let objects = &d.pages[0].layers[0].objects;
+    assert!(matches!(objects.as_slice(), [Object::Shape(_), Object::Shape(_), Object::Clip { .. }, Object::Shape(_)]), "{objects:?}");
+    assert_eq!(d.left_out, LeftOut { text: 2, other: 1, emptied_clips: 2, ..LeftOut::default() });
+}
+
+/// A container whose clipped group holds only text the reader leaves out, however it fails (no
+/// `txsm` chunk, a chunk cut short, a paragraph text without its frame, text past the limit), reads
+/// as a plain shape and is counted, with the text; readable text keeps its container.
+#[test]
+fn a_container_clipping_only_unreadable_text_is_counted() {
+    use synth::{TxPara, TxText};
+    let v = V(1100);
+    let args = [(200, 0x30u32.to_le_bytes().to_vec())];
+    let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x30, "four")] };
+    let no_chunk = synth::object(v, 4, &args, None);
+    let mut body = synth::txsm(v, &t);
+    body.pop();
+    let cut = match synth::object(v, 4, &args, None) {
+        synth::Node::List(form, mut kids) => {
+            kids.push(chunk(b"txsm", body));
+            synth::Node::List(form, kids)
+        }
+        other => other,
+    };
+    let frameless = synth::text_object(v, 6, &args, None, &TxText { artistic: false, ..t.clone() });
+    let readable = synth::text_object(v, 4, &args, None, &t);
+    let limit = Limits { text: 5, ..Limits::default() };
+    let cases = [
+        ("no txsm chunk", Limits::default(), no_chunk),
+        ("a chunk cut short", Limits::default(), cut),
+        ("no frame", Limits::default(), frameless),
+        ("past the text limit", limit, readable.clone()),
+    ];
+    let file = |member: synth::Node| {
+        let container = clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]);
+        text_drawing_with(1100, vec![synth::clpt(vec![(0x77, vec![member])])], vec![container])
+    };
+    for (what, limits, member) in cases {
+        let d = read(&file(member), limits).unwrap();
+        assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]), "{what}: {:?}", d.pages[0].layers[0].objects);
+        assert_eq!(d.left_out, LeftOut { text: 1, emptied_clips: 1, ..LeftOut::default() }, "{what}");
+    }
+    let d = read(&file(readable), Limits::default()).unwrap();
+    assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Clip { .. }]));
+    assert_eq!(d.left_out, LeftOut::default());
+}
+
+/// The objects of a clipped group cut off at the clipped chunk limit count with its container
+/// only, not by kind.
+#[test]
+fn a_group_cut_off_at_the_limit_counts_with_its_container() {
+    let v = V(1100);
+    let mut contents = vec![synth::object(v, 4, &[(30, vec![0; 8])], None)];
+    contents.extend((0..50).map(|_| list(b"grp ", vec![])));
+    let file = clip_drawing(1100, vec![(0x77, contents)], vec![clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0])]);
+    let d = read(&file, Limits::default()).unwrap();
+    assert_eq!(d.left_out, LeftOut { text: 1, emptied_clips: 1, ..LeftOut::default() });
+    let d = read(&file, Limits { clipped_chunks: 30, ..Limits::default() }).unwrap();
+    assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]));
+    // The walk passed the text before it stopped among the empty groups.
+    assert_eq!(d.warnings, vec![Warning::UnsupportedObjects, Warning::TooDeep]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
+}
+
+/// A container whose clipped group, or what that group holds, is past the depth limit reads as a
+/// plain shape and is counted with the limit warning.
+#[test]
+fn a_group_cut_off_at_the_depth_limit_counts_with_its_container() {
+    let v = V(1100);
+    let nested = list(b"grp ", vec![list(b"grp ", vec![list(b"grp ", vec![clip_rect(v, 10.0, &[], [0.0, 0.0])])])]);
+    let file = clip_drawing(1100, vec![(0x77, vec![nested])], vec![clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0])]);
+    let d = read(&file, Limits::default()).unwrap();
+    assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Clip { .. }]));
+    assert_eq!(d.left_out, LeftOut::default());
+    let mut cut = 0;
+    for depth in 1..16 {
+        let Ok(d) = read(&file, Limits { depth, ..Limits::default() }) else { continue };
+        let Some(objects) = d.pages.first().and_then(|p| p.layers.first()).map(|l| &l.objects) else { continue };
+        if let [Object::Shape(_)] = objects.as_slice() {
+            cut += 1;
+            assert!(d.warnings.contains(&Warning::TooDeep), "{depth}: {:?}", d.warnings);
+            assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() }, "{depth}");
+        }
+    }
+    assert!(cut >= 2, "{cut}");
+    // A guideline is not artwork: a container whose clipped group holds only a guideline is not
+    // counted at any depth limit, and the guideline is read at some of them.
+    let mut guide = vec![0; 12];
+    guide.extend(90_000_000i32.to_le_bytes());
+    guide.extend([v.coord(36.0), v.coord(0.0)].concat());
+    let only_guide = vec![synth::object(v, 0x16, &[(16000, guide)], None)];
+    let file = clip_drawing(1100, vec![(0x77, only_guide)], vec![clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0])]);
+    let mut read_guides = 0;
+    for depth in 1..16 {
+        let Ok(d) = read(&file, Limits { depth, ..Limits::default() }) else { continue };
+        assert_eq!(d.left_out, LeftOut::default(), "{depth}");
+        if d.pages.first().and_then(|p| p.layers.first()).is_some_and(|l| !l.guides.is_empty()) {
+            read_guides += 1;
+        }
+    }
+    assert!(read_guides >= 2, "{read_guides}");
+}
+
+/// A guideline is not artwork: a container whose clipped group holds only a guideline is not
+/// counted when the guideline is past the object limit, as it is not when the guideline is read.
+#[test]
+fn a_guideline_past_the_object_limit_does_not_empty_a_container() {
+    let v = V(1100);
+    let mut guide = vec![0; 12];
+    guide.extend(90_000_000i32.to_le_bytes());
+    guide.extend([v.coord(36.0), v.coord(0.0)].concat());
+    let contents = vec![synth::object(v, 0x16, &[(16000, guide)], None)];
+    let file = clip_drawing(1100, vec![(0x77, contents)], vec![clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0])]);
+    for limits in [Limits::default(), Limits { objects: 1, ..Limits::default() }] {
+        let d = read(&file, limits).unwrap();
+        assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]));
+        assert_eq!(d.left_out, LeftOut::default(), "{limits:?}");
+    }
+}
+
+/// A container whose argument 8005 is too short to name a group is damage, and has lost what it
+/// clips as one whose group is missing has.
+#[test]
+fn a_container_whose_group_argument_is_too_short_is_counted() {
+    let v = V(1100);
+    let container = clip_rect(v, 40.0, &[(8005, vec![1, 2])], [0.0, 0.0]);
+    let d = read(&clip_drawing(1100, vec![(0x77, vec![clip_rect(v, 10.0, &[], [0.0, 0.0])])], vec![container]), Limits::default()).unwrap();
+    assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]));
+    assert_eq!(d.warnings, vec![Warning::Damaged]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
+}
+
+/// A drawn object of a clipped group that the object limit leaves out is an object not mapped: a
+/// container that clips only it is counted.
+#[test]
+fn an_object_past_the_object_limit_in_a_clipped_group_counts_its_container() {
+    let v = V(1100);
+    let file =
+        clip_drawing(1100, vec![(0x77, vec![clip_rect(v, 10.0, &[], [0.0, 0.0])])], vec![clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0])]);
+    // The container is the first object, the rectangle in its group the second.
+    let d = read(&file, Limits { objects: 2, ..Limits::default() }).unwrap();
+    assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Clip { .. }]));
+    assert_eq!(d.left_out, LeftOut::default());
+    let d = read(&file, Limits { objects: 1, ..Limits::default() }).unwrap();
+    assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]));
+    assert_eq!(d.warnings, vec![Warning::TooDeep]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
+}
+
+/// A linked group inside a clipped group is an object left out and not mapped: a container that
+/// clips only it is counted, with the group by kind; one that also clips a shape keeps it.
+#[test]
+fn a_linked_group_in_a_clipped_group_counts_its_container() {
+    let v = V(1100);
+    let linked = || list(b"lnkg", vec![clip_rect(v, 10.0, &[], [0.0, 0.0])]);
+    let container = || clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]);
+    let d = read(&clip_drawing(1100, vec![(0x77, vec![linked()])], vec![container()]), Limits::default()).unwrap();
+    assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]));
+    assert_eq!(d.left_out, LeftOut { linked_groups: 1, emptied_clips: 1, ..LeftOut::default() });
+    let both = vec![linked(), clip_rect(v, 10.0, &[], [0.0, 0.0])];
+    let d = read(&clip_drawing(1100, vec![(0x77, both)], vec![container()]), Limits::default()).unwrap();
+    assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Clip { .. }]));
+    assert_eq!(d.left_out, LeftOut { linked_groups: 1, ..LeftOut::default() });
+}
+
+/// A list inside a clipped group that is neither a group nor an object, and that the depth limit
+/// cuts, leaves out what it holds: a container that clips only it is counted.
+#[test]
+fn a_cut_list_in_a_clipped_group_counts_its_container() {
+    let v = V(1100);
+    let other = |kids| list(b"misc", kids);
+    let nested = other(vec![other(vec![other(vec![clip_rect(v, 10.0, &[], [0.0, 0.0])])])]);
+    let file = clip_drawing(1100, vec![(0x77, vec![nested])], vec![clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0])]);
+    let d = read(&file, Limits::default()).unwrap();
+    assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Clip { .. }]));
+    assert_eq!(d.left_out, LeftOut::default());
+    let mut cut = 0;
+    for depth in 1..16 {
+        let Ok(d) = read(&file, Limits { depth, ..Limits::default() }) else { continue };
+        let Some(objects) = d.pages.first().and_then(|p| p.layers.first()).map(|l| &l.objects) else { continue };
+        if let [Object::Shape(_)] = objects.as_slice() {
+            cut += 1;
+            assert!(d.warnings.contains(&Warning::TooDeep), "{depth}: {:?}", d.warnings);
+            assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() }, "{depth}");
+        }
+    }
+    assert!(cut >= 2, "{cut}");
 }
 
 /// Each chunk of a clipped group counts toward the clipped chunk limit every time a container
@@ -1376,6 +1607,7 @@ fn containers_naming_one_group_stop_at_the_clipped_chunk_limit() {
     let layer = &d.pages[0].layers[0];
     assert_eq!((layer.objects.len(), count(&layer.objects), layer.guides.len()), (20, 5, 5));
     assert_eq!(d.warnings, vec![Warning::TooDeep]);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 15, ..LeftOut::default() });
 }
 
 /// The chunks an object of a clipped group keeps for itself count toward the clipped chunk limit
@@ -1569,6 +1801,7 @@ fn flags_hide_and_lock_layers_groups_and_objects() {
             .map(|o| match o {
                 Object::Shape(s) => s.flags,
                 Object::Image(i) => i.flags,
+                Object::Text(t) => t.flags,
                 Object::Group { flags, .. } => *flags,
                 Object::Clip { container, .. } => container.flags,
             })
@@ -1636,7 +1869,10 @@ fn a_winding_flag_fills_nonzero() {
 /// table is read with the 8.01 layout.
 #[test]
 fn a_cdr8_file_whose_version_chunk_names_800_reads_as_801() {
-    let styles = [synth::Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200 }, synth::Style { id: 0x11, parent: 0x10, fill: 0, outline: 0 }];
+    let styles = [
+        synth::Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200, indent: None },
+        synth::Style { id: 0x11, parent: 0x10, fill: 0, outline: 0, indent: None },
+    ];
     for named in [800u16, 900, 1300] {
         let table = synth::stlt(V(801), &[(0x100, 1)], &[(0x200, 2)], &styles, true);
         let mut file = graphic_style_drawing(801, table);
@@ -1782,6 +2018,28 @@ fn linked_groups_are_left_out_with_a_warning() {
     let d = read(&file, Limits::default()).unwrap();
     assert!(d.pages[0].layers[0].objects.is_empty());
     assert!(d.warnings.contains(&Warning::UnsupportedObjects));
+    assert_eq!(d.left_out, LeftOut { linked_groups: 1, ..LeftOut::default() });
+}
+
+/// The objects left out are counted by kind: text (type 4, here without the `txsm` chunk the text
+/// reader needs), linked groups and the types the reader does not know; the shapes read are not
+/// counted. `bitmap.rs` counts the bitmaps.
+#[test]
+fn objects_left_out_are_counted_by_kind() {
+    let v = V(1100);
+    let raw = |kind: u32| synth::object(v, kind, &[(30, vec![0; 8])], None);
+    let rect = clip_rect(v, 10.0, &[], [0.0, 0.0]);
+    let objects = vec![raw(4), rect, raw(0x31), raw(4), raw(0x30), list(b"lnkg", vec![raw(1)])];
+    let d = read(&clip_drawing(1100, Vec::new(), objects), Limits::default()).unwrap();
+    assert_eq!(shapes(&d.pages[0].layers[0].objects).len(), 1);
+    assert_eq!(d.left_out, LeftOut { text: 2, bitmaps: 0, linked_groups: 1, other: 2, emptied_clips: 0 });
+    assert_eq!(d.left_out.objects(), 5);
+    // From version 16 neither kind of text is read, and both count as text.
+    let v = V(1600);
+    let raw = |kind: u32| synth::object(v, kind, &[(30, vec![0; 8])], None);
+    let d = read(&clip_drawing(1600, Vec::new(), vec![raw(4), raw(6)]), Limits::default()).unwrap();
+    assert_eq!(d.left_out, LeftOut { text: 2, ..LeftOut::default() });
+    assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
 }
 
 #[test]
@@ -2287,4 +2545,519 @@ fn disp_body(width: u32, rows: u32, bits: u16) -> Vec<u8> {
     let stride = (width * u32::from(bits)).div_ceil(32) * 4;
     b.extend((0..stride * rows).map(|i| (i * 3) as u8));
     b
+}
+
+/// A drawing of `version` (7 to 15) with fonts, a black fill (1) and a red one (7), a style table
+/// whose style 0x30 gives 18-point font record 2 and center alignment and whose style 0x31 names
+/// nothing and takes 0x30's, and one layer of `objects`.
+fn text_drawing(version: u16, objects: Vec<synth::Node>) -> Vec<u8> {
+    text_drawing_with(version, Vec::new(), objects)
+}
+
+/// A [`text_drawing`] whose document list also holds `extra`.
+fn text_drawing_with(version: u16, extra: Vec<synth::Node>, objects: Vec<synth::Node>) -> Vec<u8> {
+    let v = V(version);
+    let mut settings = extra;
+    settings.extend([
+        synth::mcfg(v, 612.0, 792.0),
+        list(
+            b"fntt",
+            vec![synth::font_record(v, 2, 0, "Serif A"), synth::font_record(v, 2, 204, "Serif A Cyr"), synth::font_record(v, 5, 0, "Sans B")],
+        ),
+        list(b"filt", vec![chunk(b"fild", v.fill(1, &synth::color(2, [0, 0, 0, 100]))), chunk(b"fild", v.fill(7, &synth::color(5, [0, 0, 255, 0])))]),
+        synth::stlt_text(
+            v,
+            &[(0x40, 1)],
+            &[synth::FontRow { id: 0x10, font: 2, charset: 0, size: 18.0, style: 0x40 }],
+            &[(0x20, 2)],
+            &[
+                synth::TextStyle { id: 0x30, parent: 0, fill: 0x40, font: 0x10, align: 0x20 },
+                synth::TextStyle { id: 0x31, parent: 0x30, fill: 0, font: 0, align: 0 },
+            ],
+        ),
+    ]);
+    let doc = list(b"doc ", settings);
+    synth::file_of(version, vec![doc, synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", objects)])])
+}
+
+/// The text objects of the first layer of `d`.
+fn texts(d: &craft_cdr::Drawing) -> Vec<&Text> {
+    d.pages[0].layers[0].objects.iter().filter_map(|o| if let Object::Text(t) = o { Some(&**t) } else { None }).collect()
+}
+
+/// The versions whose text layouts differ (R81): 7, 8, 8.01, 10, 12, 13, 14 and 15.
+const TEXT_VERSIONS: [u16; 8] = [700, 800, 801, 1000, 1200, 1300, 1400, 1500];
+
+/// Artistic text of versions 7 to 15 opens as text: each character takes the font, size and
+/// alignment its paragraph's style gives, with what its character style sets over it; bytes read
+/// in their font's character set, the font named by its record in that set; a carriage return
+/// becomes a line break; the object's fill and transform apply unless a character style names
+/// another fill.
+#[test]
+fn artistic_text_opens_with_its_fonts_sizes_and_colors() {
+    use synth::{CharStyle, TxChar, TxPara, TxText};
+    for version in TEXT_VERSIONS {
+        let v = V(version);
+        let bytes = |s: &[u8], style: u8| s.iter().map(move |b| (style, TxChar::Byte(*b))).collect::<Vec<_>>();
+        let mut chars = bytes(b"Hi ", 0);
+        chars.extend(bytes(&[0xD2, 0xC5], 1));
+        chars.extend(bytes(b"\r", 0));
+        chars.extend(bytes(b"B", 2));
+        let styles = vec![
+            CharStyle::default(),
+            CharStyle { font: Some((2, 204)), ..CharStyle::default() },
+            CharStyle { style: Some(0x1000), size: Some(24.0), fill: Some(7), ..CharStyle::default() },
+        ];
+        let paras = vec![TxPara { style: 0x30, styles, chars }, TxPara::plain(0x31, "x")];
+        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras };
+        let args = [(20, 1u32.to_le_bytes().to_vec()), (200, 0x30u32.to_le_bytes().to_vec()), (30, [v.coord(0.0), v.coord(0.0)].concat())];
+        let object = synth::text_object(v, 4, &args, Some([1.0, 0.0, 0.0, 1.0, 10.0, -20.0]), &t);
+        let d = read(&text_drawing(version, vec![object]), Limits::default()).unwrap_or_else(|e| panic!("{version}: {e}"));
+        assert_eq!(d.warnings, Vec::<Warning>::new(), "{version}");
+        let [text] = texts(&d)[..] else { panic!("{version}: {:?}", d.pages[0].layers[0].objects) };
+        assert_eq!(text.frame, None, "{version}");
+        let [_, _, _, _, x, y] = text.matrix.0;
+        assert!((x - 10.0).abs() < 0.01 && (y + 20.0).abs() < 0.01, "{version}: {:?}", text.matrix);
+        let [first, second] = text.paragraphs.as_slice() else { panic!("{version}: {:?}", text.paragraphs) };
+        assert_eq!((first.align, second.align), (Align::Center, Align::Center), "{version}");
+        let runs: Vec<(&str, Option<&str>, u16)> = first.runs.iter().map(|r| (r.text.as_str(), r.font.as_deref(), r.weight)).collect();
+        assert_eq!(
+            runs,
+            [("Hi ", Some("Serif A"), 400), ("ТЕ", Some("Serif A Cyr"), 400), ("\n", Some("Serif A"), 400), ("B", Some("Serif A"), 700)],
+            "{version}"
+        );
+        let sizes: Vec<f64> = first.runs.iter().map(|r| (r.size.unwrap() * 100.0).round() / 100.0).collect();
+        assert_eq!(sizes, [18.0, 18.0, 18.0, 24.0], "{version}");
+        assert_eq!(first.runs[0].fill, Some(Color::Cmyk([0.0, 0.0, 0.0, 1.0])), "{version}");
+        assert!(matches!(first.runs[3].fill, Some(Color::Rgb([r, _, b])) if r > 0.99 && b < 0.01), "{version}: {:?}", first.runs[3].fill);
+        // A style that names no font takes its parent's.
+        let only: Vec<(&str, Option<&str>, Option<f64>)> =
+            second.runs.iter().map(|r| (r.text.as_str(), r.font.as_deref(), r.size.map(f64::round))).collect();
+        assert_eq!(only, [("x", Some("Serif A"), Some(18.0))], "{version}");
+    }
+}
+
+/// Bytes from 0x80 in a Japanese, Korean or Chinese character set, which are not decoded, give the
+/// unsupported-objects warning, in text and in a font name before version 12 (the font records are
+/// read when the drawing's first text is); ASCII in those sets reads without it (R85).
+#[test]
+fn multibyte_character_sets_are_reported_as_not_read() {
+    use synth::{CharStyle, TxChar, TxPara, TxText};
+    let v = V(1100);
+    let text_object = |charset: u16, bytes: &[u8]| {
+        let chars = bytes.iter().map(|b| (0, TxChar::Byte(*b))).collect();
+        let styles = vec![CharStyle { font: Some((2, charset)), ..CharStyle::default() }];
+        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara { style: 0x30, styles, chars }] };
+        let args = [(20, 1u32.to_le_bytes().to_vec()), (200, 0x30u32.to_le_bytes().to_vec()), (30, [v.coord(0.0), v.coord(0.0)].concat())];
+        synth::text_object(v, 4, &args, None, &t)
+    };
+    let text_in = |charset: u16, bytes: &[u8]| read(&text_drawing(1100, vec![text_object(charset, bytes)]), Limits::default()).unwrap();
+    for charset in [128, 129, 134, 136] {
+        let d = text_in(charset, &[0x82, 0xA0]);
+        assert_eq!(texts(&d).len(), 1, "{charset}");
+        assert_eq!(d.warnings, vec![Warning::UnsupportedObjects], "{charset}");
+        let d = text_in(charset, b"ab");
+        assert_eq!(d.warnings, Vec::<Warning>::new(), "{charset}");
+    }
+    let named = |name: &str| {
+        let fonts = list(b"fntt", vec![synth::font_record(v, 9, 128, name)]);
+        read(&text_drawing_with(1100, vec![fonts], vec![text_object(0, b"ab")]), Limits::default()).unwrap()
+    };
+    assert_eq!(named("G\u{e9}").warnings, vec![Warning::UnsupportedObjects]);
+    assert_eq!(named("Gothic").warnings, Vec::<Warning>::new());
+}
+
+/// Underline in a character style and script position in a paragraph font entry are reported
+/// as not read (R82, R84, R85); the case bits alone are not. Explicit character flags replace
+/// paragraph flags.
+#[test]
+fn discarded_text_formatting_is_reported_from_the_flags_the_run_takes() {
+    use synth::{CharStyle, FontRow, TextStyle, TxPara, TxText};
+    let v = V(1100);
+    for (own, base, warns) in [
+        (Some(0x4_0040), 0x40, true),
+        (None, 0x1000_0040, true),
+        (Some(0x40), 0x4_0040, false),
+        (Some(0x2000_0040), 0x40, false),
+        (None, 0x8000_0040, false),
+    ] {
+        let mut para = TxPara::plain(0x30, "text");
+        para.styles[0] = CharStyle { style: own, ..CharStyle::default() };
+        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![para] };
+        let table = synth::stlt_text(
+            v,
+            &[],
+            &[FontRow { id: 0x10, font: 2, charset: 0, size: 18.0, style: base }],
+            &[],
+            &[TextStyle { id: 0x30, parent: 0, fill: 0, font: 0x10, align: 0 }],
+        );
+        let object = synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t);
+        let d = read(&text_drawing_with(1100, vec![table], vec![object]), Limits::default()).unwrap();
+        let run = &texts(&d)[0].paragraphs[0].runs[0];
+        assert_eq!((run.text.as_str(), run.weight), ("text", 400));
+        let expected = if warns { vec![Warning::UnsupportedObjects] } else { vec![] };
+        assert_eq!(d.warnings, expected, "own: {own:?}, base: {base:#x}");
+    }
+}
+
+/// Nonzero paragraph indents, including inherited ones, are reported as not read (R84); an
+/// explicit entry of all zeros overrides the parent's indents without a warning of its own.
+#[test]
+fn discarded_paragraph_indents_are_reported() {
+    use synth::{Style, TxPara, TxText};
+    let v = V(1100);
+    for left in [10.0, 0.0] {
+        let table = synth::stlt(
+            v,
+            &[],
+            &[],
+            &[
+                Style { id: 0x50, parent: 0, fill: 0, outline: 0, indent: Some((0x60, left)) },
+                Style { id: 0x51, parent: 0x50, fill: 0, outline: 0, indent: None },
+                Style { id: 0x52, parent: 0x50, fill: 0, outline: 0, indent: Some((0x61, 0.0)) },
+            ],
+            false,
+        );
+        for style in [0x50, 0x51, 0x52] {
+            let paras = vec![TxPara::plain(style, "text")];
+            let t = TxText { frame: 9, artistic: false, on_path: false, frame_34: false, paras };
+            let object = synth::text_object(v, 6, &[synth::frame_arg(v, 200.0, 100.0)], None, &t);
+            let d = read(&text_drawing_with(1100, vec![table.clone()], vec![object]), Limits::default()).unwrap();
+            let content: String = texts(&d)[0].paragraphs[0].runs.iter().map(|r| r.text.as_str()).collect();
+            assert_eq!(content, "text");
+            let expected = if left != 0.0 && style != 0x52 { vec![Warning::UnsupportedObjects] } else { vec![] };
+            assert_eq!(d.warnings, expected, "style: {style:#x}, left: {left}");
+        }
+    }
+}
+
+/// Paragraph text opens in its frame, which hangs from the origin; a version 8 frame laid out as
+/// version 8.01 lays it out reads too.
+#[test]
+fn paragraph_text_opens_in_its_frame() {
+    use synth::{TxPara, TxText};
+    for (version, frame_34) in TEXT_VERSIONS.iter().map(|v| (*v, false)).chain([(800, true)]) {
+        let v = V(version);
+        let t = TxText { frame: 9, artistic: false, on_path: false, frame_34, paras: vec![TxPara::plain(0x30, "one"), TxPara::plain(0x30, "two")] };
+        let object = synth::text_object(v, 6, &[(200, 0x30u32.to_le_bytes().to_vec()), synth::frame_arg(v, 200.0, 100.0)], None, &t);
+        let d = read(&text_drawing(version, vec![object]), Limits::default()).unwrap_or_else(|e| panic!("{version}: {e}"));
+        assert_eq!(d.warnings, Vec::<Warning>::new(), "{version} {frame_34}");
+        let [text] = texts(&d)[..] else { panic!("{version} {frame_34}: {:?}", d.pages[0].layers[0].objects) };
+        let (w, h) = text.frame.unwrap();
+        assert!((w - 200.0).abs() < 0.01 && (h - 100.0).abs() < 0.01, "{version}: {w} {h}");
+        let words: Vec<&str> = text.paragraphs.iter().flat_map(|p| p.runs.iter().map(|r| r.text.as_str())).collect();
+        assert_eq!(words, ["one", "two"], "{version} {frame_34}");
+    }
+}
+
+/// A container whose clipped group holds only text clips that text.
+#[test]
+fn a_container_clips_a_group_of_text_alone() {
+    use synth::{TxPara, TxText};
+    for version in [700, 1500] {
+        let v = V(version);
+        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x30, "inside")] };
+        let text = synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], Some([1.0, 0.0, 0.0, 1.0, 5.0, 6.0]), &t);
+        let container = clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]);
+        let file = text_drawing_with(version, vec![synth::clpt(vec![(0x77, vec![text])])], vec![container]);
+        let d = read(&file, Limits::default()).unwrap_or_else(|e| panic!("{version}: {e}"));
+        let objects = &d.pages[0].layers[0].objects;
+        let [Object::Clip { objects: clipped, .. }] = objects.as_slice() else { panic!("{version}: {objects:?}") };
+        let [Object::Text(text)] = clipped.as_slice() else { panic!("{version}: {clipped:?}") };
+        assert_eq!(text.paragraphs[0].runs[0].text, "inside", "{version}");
+        assert!(d.warnings.is_empty(), "{version}: {:?}", d.warnings);
+    }
+}
+
+/// Text does not clip: a group its argument 8005 names is left out, with a warning, and the text
+/// is read. The text counts as a container that lost what it clips, when the group holds objects
+/// or is missing; a group that holds none loses nothing.
+#[test]
+fn text_that_names_a_clipped_group_reports_the_group_left_out() {
+    use synth::{TxPara, TxText};
+    for version in [700, 1500] {
+        let v = V(version);
+        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x30, "outside")] };
+        for (id, counted) in [(0x77, 1), (0x78, 0), (0x79, 1)] {
+            let text = synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec()), synth::container(id)], None, &t);
+            let groups = synth::clpt(vec![(0x77, vec![clip_rect(v, 10.0, &[], [0.0, 0.0])]), (0x78, vec![])]);
+            let d = read(&text_drawing_with(version, vec![groups], vec![text]), Limits::default()).unwrap_or_else(|e| panic!("{version}: {e}"));
+            let objects = &d.pages[0].layers[0].objects;
+            let [Object::Text(text)] = objects.as_slice() else { panic!("{version}: {objects:?}") };
+            assert_eq!(text.paragraphs[0].runs[0].text, "outside", "{version}");
+            let warnings = if counted == 1 { vec![Warning::UnsupportedObjects] } else { vec![] };
+            assert_eq!(d.warnings, warnings, "{version} {id:#x}");
+            assert_eq!(d.left_out, LeftOut { emptied_clips: counted, ..LeftOut::default() }, "{version} {id:#x}");
+        }
+    }
+}
+
+/// Text that is left out, however it fails, and names a clipped group that holds objects counts as
+/// a container that lost what it clips, beside the text by kind, as text that is read does; one
+/// that names a group holding none counts by kind only.
+#[test]
+fn text_left_out_that_names_a_clipped_group_counts_the_group() {
+    use synth::{TxPara, TxText};
+    let v = V(1100);
+    let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x30, "outside")] };
+    let cut = |node: synth::Node| match node {
+        synth::Node::List(form, kids) => synth::Node::List(
+            form,
+            kids.into_iter()
+                .map(|k| match k {
+                    synth::Node::Chunk(id, mut body) if &id == b"txsm" => {
+                        body.pop();
+                        synth::Node::Chunk(id, body)
+                    }
+                    other => other,
+                })
+                .collect(),
+        ),
+        other => other,
+    };
+    for (what, limits, cut_chunk) in
+        [("past the text limit", Limits { text: 2, ..Limits::default() }, false), ("a chunk cut short", Limits::default(), true)]
+    {
+        for (id, counted) in [(0x77, 1), (0x78, 0), (0x79, 1)] {
+            let args = [(200, 0x30u32.to_le_bytes().to_vec()), synth::container(id)];
+            let object = synth::text_object(v, 4, &args, None, &t);
+            let object = if cut_chunk { cut(object) } else { object };
+            let groups = synth::clpt(vec![(0x77, vec![clip_rect(v, 10.0, &[], [0.0, 0.0])]), (0x78, vec![])]);
+            let d = read(&text_drawing_with(1100, vec![groups], vec![object]), limits).unwrap();
+            assert!(texts(&d).is_empty(), "{what} {id:#x}");
+            assert_eq!(d.left_out, LeftOut { text: 1, emptied_clips: counted, ..LeftOut::default() }, "{what} {id:#x}");
+        }
+    }
+}
+
+/// From version 12 a character marked wide is a UTF-16 unit; units of a surrogate pair join, also
+/// when they name two character styles that look the same.
+#[test]
+fn wide_characters_from_version_12_read_as_utf16() {
+    use synth::{CharStyle, TxChar, TxPara, TxText};
+    for version in [1200, 1500] {
+        let v = V(version);
+        let chars = vec![(0, TxChar::Byte(b'a')), (0, TxChar::Wide(0x0416)), (0, TxChar::Wide(0xD83D)), (1, TxChar::Wide(0xDE00))];
+        let t = TxText {
+            frame: 9,
+            artistic: true,
+            on_path: false,
+            frame_34: false,
+            paras: vec![TxPara { style: 0x30, styles: vec![CharStyle::default(), CharStyle::default()], chars }],
+        };
+        let d = read(&text_drawing(version, vec![synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t)]), Limits::default())
+            .unwrap();
+        assert_eq!(texts(&d)[0].paragraphs[0].runs[0].text, "aЖ😀", "{version}");
+    }
+}
+
+/// The units of a surrogate pair that name two character styles of different looks still read
+/// as one character, in the look of the first unit.
+#[test]
+fn a_surrogate_pair_across_a_style_boundary_reads_as_one_character() {
+    use synth::{CharStyle, TxChar, TxPara, TxText};
+    for version in [1200, 1500] {
+        let v = V(version);
+        let chars = vec![(0, TxChar::Wide(0xD83D)), (1, TxChar::Wide(0xDE00)), (1, TxChar::Byte(b'b'))];
+        let styles = vec![CharStyle { size: Some(10.0), ..CharStyle::default() }, CharStyle { size: Some(20.0), ..CharStyle::default() }];
+        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara { style: 0x30, styles, chars }] };
+        let d = read(&text_drawing(version, vec![synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t)]), Limits::default())
+            .unwrap();
+        let runs: Vec<(&str, Option<f64>)> = texts(&d)[0].paragraphs[0].runs.iter().map(|r| (r.text.as_str(), r.size.map(f64::round))).collect();
+        assert_eq!(runs, [("😀", Some(10.0)), ("b", Some(20.0))], "{version}");
+    }
+}
+
+/// A `txsm` chunk cut short is damage and its text is left out; a paragraph text without its
+/// frame is damage too. Text past the characters a read takes is left out with the limit warning.
+#[test]
+fn damaged_text_and_text_past_the_limit_are_left_out() {
+    use synth::{TxPara, TxText};
+    let v = V(1100);
+    let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x30, "four")] };
+    let mut body = synth::txsm(v, &t);
+    body.pop();
+    let cut = synth::object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None);
+    let cut = match cut {
+        synth::Node::List(form, mut kids) => {
+            kids.push(chunk(b"txsm", body));
+            synth::Node::List(form, kids)
+        }
+        other => other,
+    };
+    let frameless = synth::text_object(v, 6, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &TxText { artistic: false, ..t.clone() });
+    for object in [cut, frameless] {
+        let d = read(&text_drawing(1100, vec![object]), Limits::default()).unwrap();
+        assert!(texts(&d).is_empty());
+        assert_eq!(d.warnings, [Warning::Damaged]);
+    }
+    let file = text_drawing(1100, vec![synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t)]);
+    // One paragraph, one character style and four characters.
+    let d = read(&file, Limits { text: 5, ..Limits::default() }).unwrap();
+    assert!(texts(&d).is_empty());
+    assert_eq!(d.warnings, [Warning::TooDeep]);
+    let d = read(&file, Limits { text: 6, ..Limits::default() }).unwrap();
+    assert_eq!(texts(&d).len(), 1);
+    // A paragraph text without its frame is damage before its characters are read, so the
+    // character limit is not reached.
+    let frameless = synth::text_object(v, 6, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &TxText { artistic: false, ..t });
+    let d = read(&text_drawing(1100, vec![frameless]), Limits { text: 5, ..Limits::default() }).unwrap();
+    assert!(texts(&d).is_empty());
+    assert_eq!(d.warnings, [Warning::Damaged]);
+}
+
+/// Every run of text counts its outline's dashes toward the read's dashes; past them its outline
+/// is solid, with the limit warning. A turned or shifted character is reported as not read.
+#[test]
+fn text_runs_count_their_dashes_and_moved_characters_are_reported() {
+    use synth::{CharStyle, TxChar, TxPara, TxText};
+    let v = V(1100);
+    let pen = synth::Pen { line_type: 4, width: 1.0, cap: 0, join: 0 };
+    let dashed = list(b"otlt", vec![chunk(b"outl", v.outline(3, pen, &synth::color(2, [0, 0, 0, 100]), &[3, 1]))]);
+    // The first two runs take the object's outline, the last two their style's.
+    let styles = vec![
+        CharStyle { size: Some(10.0), ..CharStyle::default() },
+        CharStyle { size: Some(20.0), ..CharStyle::default() },
+        CharStyle { size: Some(10.0), outline: Some(3), ..CharStyle::default() },
+        CharStyle { size: Some(20.0), outline: Some(3), ..CharStyle::default() },
+    ];
+    let chars = [0, 1, 2, 3].iter().map(|s| (*s, TxChar::Byte(b'a'))).collect();
+    let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara { style: 0x30, styles, chars }] };
+    let object = synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec()), (10, 3u32.to_le_bytes().to_vec())], None, &t);
+    let file = text_drawing_with(1100, vec![dashed], vec![object]);
+    let dashes = |d: &craft_cdr::Drawing| texts(d)[0].paragraphs[0].runs.iter().map(|r| r.outline.as_ref().unwrap().dashes.len()).collect::<Vec<_>>();
+    let d = read(&file, Limits::default()).unwrap();
+    assert_eq!((dashes(&d), d.warnings.clone()), (vec![2, 2, 2, 2], vec![]));
+    let d = read(&file, Limits { dashes: 8, ..Limits::default() }).unwrap();
+    assert_eq!((dashes(&d), d.warnings.clone()), (vec![2, 2, 2, 2], vec![]));
+    let d = read(&file, Limits { dashes: 7, ..Limits::default() }).unwrap();
+    assert_eq!(dashes(&d), [2, 2, 2, 0]);
+    assert_eq!(d.warnings, [Warning::TooDeep]);
+    let mut para = TxPara::plain(0x30, "up");
+    para.styles[0].shift = Some((0, 40));
+    let moved = TxText { paras: vec![para], ..t };
+    let d =
+        read(&text_drawing(1100, vec![synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &moved)]), Limits::default()).unwrap();
+    assert_eq!(texts(&d)[0].paragraphs[0].runs[0].text, "up");
+    assert_eq!(d.warnings, [Warning::UnsupportedObjects]);
+}
+
+/// A size that is not above 0, in a character style or a paragraph style's font entry, is damage:
+/// a character style's is taken as not set and a paragraph style's gives no size.
+#[test]
+fn text_sizes_not_above_zero_are_damage() {
+    use synth::{CharStyle, FontRow, TextStyle, TxPara, TxText};
+    let v = V(1100);
+    // The character style's size, the paragraph style's, the size the run gets, and whether the
+    // read reports damage.
+    let cases = [
+        (Some(0.0), 18.0, Some(18.0), true),
+        (Some(-4.0), 18.0, Some(18.0), true),
+        (None, 0.0, None, true),
+        (Some(-4.0), 0.0, None, true),
+        (Some(9.0), 0.0, Some(9.0), false),
+        (Some(9.0), 18.0, Some(9.0), false),
+    ];
+    for (own, base, size, damaged) in cases {
+        let mut para = TxPara::plain(0x30, "text");
+        para.styles[0] = CharStyle { size: own, ..CharStyle::default() };
+        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![para] };
+        let table = synth::stlt_text(
+            v,
+            &[],
+            &[FontRow { id: 0x10, font: 2, charset: 0, size: base, style: 0x40 }],
+            &[],
+            &[TextStyle { id: 0x30, parent: 0, fill: 0, font: 0x10, align: 0 }],
+        );
+        let object = synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t);
+        let d = read(&text_drawing_with(1100, vec![table], vec![object]), Limits::default()).unwrap();
+        let run = &texts(&d)[0].paragraphs[0].runs[0];
+        assert_eq!(run.size.map(f64::round), size, "own: {own:?}, base: {base}");
+        let expected = if damaged { vec![Warning::Damaged] } else { vec![] };
+        assert_eq!(d.warnings, expected, "own: {own:?}, base: {base}");
+    }
+}
+
+/// A paragraph whose style names a tab, bullet, hyphenation or drop cap entry, or inherits one, is
+/// reported as not read (R84); one whose style names none is not.
+#[test]
+fn discarded_paragraph_decorations_are_reported() {
+    use synth::{Style, TxPara, TxText};
+    let v = V(1100);
+    let child = [Style { id: 0x10, parent: 0x7f03, fill: 0, outline: 0, indent: None }];
+    let plain = synth::stlt_body(v, &[], &[], &child, true);
+    // The last style, of kind 3, ends in its tab, bullet, indent, hyphenation and drop cap ids.
+    for (name, at) in [("none", 0), ("tab", 20), ("bullet", 16), ("hyphenation", 8), ("drop cap", 4)] {
+        let mut body = plain.clone();
+        let end = body.len();
+        if at != 0 {
+            body[end - at..end - at + 4].copy_from_slice(&1u32.to_le_bytes());
+        }
+        let table = synth::Node::Chunk(*b"LIST", [b"stlt".to_vec(), body].concat());
+        for style in [0x7f03, 0x10] {
+            let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(style, "text")] };
+            let object = synth::text_object(v, 4, &[(200, u32::to_le_bytes(style).to_vec())], None, &t);
+            let d = read(&text_drawing_with(1100, vec![table.clone()], vec![object]), Limits::default()).unwrap();
+            assert_eq!(texts(&d)[0].paragraphs[0].runs[0].text, "text");
+            let expected = if at == 0 { vec![] } else { vec![Warning::UnsupportedObjects] };
+            assert_eq!(d.warnings, expected, "{name} {style:#x}");
+        }
+    }
+}
+
+/// A character style that turns or shifts characters, which no character names, gives no warning.
+#[test]
+fn an_unused_moved_character_style_is_not_reported() {
+    use synth::{CharStyle, TxPara, TxText};
+    let v = V(1100);
+    let mut para = TxPara::plain(0x30, "ab");
+    para.styles.push(CharStyle { shift: Some((0, 40)), ..CharStyle::default() });
+    let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![para] };
+    let d = read(&text_drawing(1100, vec![synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t)]), Limits::default()).unwrap();
+    assert_eq!(texts(&d)[0].paragraphs[0].runs[0].text, "ab");
+    assert_eq!(d.warnings, []);
+}
+
+/// A character that names a character style the paragraph doesn't have takes the paragraph's own
+/// entry, the first, and stays in its run; it is damage.
+#[test]
+fn a_missing_character_style_takes_the_first_entry() {
+    use synth::{CharStyle, TxChar, TxPara, TxText};
+    let v = V(1100);
+    let styles = vec![CharStyle { size: Some(30.0), ..CharStyle::default() }, CharStyle { size: Some(10.0), ..CharStyle::default() }];
+    let chars = vec![(0, TxChar::Byte(b'a')), (9, TxChar::Byte(b'b'))];
+    let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara { style: 0x30, styles, chars }] };
+    let d = read(&text_drawing(1100, vec![synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t)]), Limits::default()).unwrap();
+    let runs = &texts(&d)[0].paragraphs[0].runs;
+    assert_eq!(runs.len(), 1);
+    assert_eq!((runs[0].text.as_str(), runs[0].size.map(f64::round)), ("ab", Some(30.0)));
+    assert_eq!(d.warnings, [Warning::Damaged]);
+}
+
+/// A `font` record that doesn't parse is damage only when the drawing has text.
+#[test]
+fn a_short_font_record_is_damage_only_for_a_drawing_with_text() {
+    use synth::{TxPara, TxText};
+    let v = V(1200);
+    let short = || list(b"fntt", vec![chunk(b"font", vec![0; 4])]);
+    let d = read(&text_drawing_with(1200, vec![short()], vec![]), Limits::default()).unwrap();
+    assert_eq!(d.warnings, []);
+    let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x30, "a")] };
+    let object = synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t);
+    let d = read(&text_drawing_with(1200, vec![short()], vec![object]), Limits::default()).unwrap();
+    assert_eq!(d.warnings, [Warning::Damaged]);
+}
+
+/// Text set along a path comes in as straight text, with the unsupported-objects warning.
+#[test]
+fn text_on_a_path_reads_as_straight_text() {
+    use synth::{TxPara, TxText};
+    for version in [700, 1300] {
+        let v = V(version);
+        let t = TxText { frame: 9, artistic: true, on_path: true, frame_34: false, paras: vec![TxPara::plain(0x30, "curve")] };
+        let d = read(&text_drawing(version, vec![synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t)]), Limits::default())
+            .unwrap();
+        assert_eq!(texts(&d)[0].paragraphs[0].runs[0].text, "curve", "{version}");
+        assert_eq!(d.warnings, [Warning::UnsupportedObjects], "{version}");
+    }
 }
