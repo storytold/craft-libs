@@ -229,8 +229,8 @@ fn rows_past_a_short_panels_height_scroll_into_view() {
     let mut fixture = Fixture::story(&Story::new("timecode panel", panel));
     fixture.room(Vec2::new(300.0, 110.0));
     fixture.settle();
-    let third_name = "Program \u{b7} Remaining: Remaining";
-    let first = fixture.by_label("Program \u{b7} Current Time: CurrentTime").expect("the first row").rect;
+    let third_name = "Remaining \u{b7} Program: Remaining";
+    let first = fixture.by_label("Current Time \u{b7} Program: CurrentTime").expect("the first row").rect;
     for _ in 0..4 {
         fixture.frame(vec![pointer::moved(first.center())]);
         fixture.frame(vec![pointer::wheel(-40.0)]);
