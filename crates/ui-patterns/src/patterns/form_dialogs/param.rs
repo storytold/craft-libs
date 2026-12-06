@@ -7,11 +7,12 @@ mod parse;
 use super::fields::{DialogFields, FieldValue};
 use crate::contract::Tooltip;
 use crate::patterns::blend_keys::BlendKeyEntry;
+use crate::primitives::IconSpec;
 use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, ListingRequest, PathKind};
 use crate::text::StepArrows;
 use crate::value_drag::SliderScale;
-use craft_behavior::{CancelReason, EditEvent, EditEvents, GestureId, GesturePhase, NumberCodec};
+use craft_behavior::{CancelReason, EditEvent, EditEvents, GestureId, GesturePhase, IconId, NumberCodec};
 use craft_host::PickRequest;
 use craft_theme::Srgba;
 use egui::{Response, Ui};
@@ -606,6 +607,7 @@ pub(crate) struct RowOptions {
     eyedropper_armed: bool,
     full_width: bool,
     hide_caption: bool,
+    pub(crate) caption_icon: Option<IconId>,
     /// The row or section stands beside the one before it ([`Param::beside`]).
     beside: bool,
     /// The field pairs with the next one in its section ([`Param::beside_next`]).
@@ -636,8 +638,12 @@ pub(crate) struct RowOptions {
     disabled_reasons: Vec<(String, Label)>,
     /// The description of an option of a choice or radio row, by option id ([`Param::option_description`]).
     option_descriptions: Vec<(String, Label)>,
+    /// The icon of a choice row's option, by option id ([`Param::option_icon`]).
+    option_icons: Vec<(String, IconSpec<'static>)>,
     /// The row's select has a search field.
     searchable: bool,
+    /// A choice row leaves closed-field Enter to the enclosing form.
+    choice_submits_on_enter: bool,
     /// The indexes of the options a choice row draws a separator before ([`Param::separated_at`]).
     separated_at: Vec<usize>,
     /// The option of a choice row that picks a colour ([`Param::option_picks_color`]).
@@ -948,7 +954,14 @@ impl Param {
     /// Shows `text` as the description of the option `id` of a choice or radio row.
     #[must_use]
     pub fn option_description(mut self, id: impl Into<String>, text: impl Into<Label>) -> Self {
-        keyed_text(&mut self.options.get_or_insert_default().option_descriptions, id.into(), text.into());
+        keyed_value(&mut self.options.get_or_insert_default().option_descriptions, id.into(), text.into());
+        self
+    }
+
+    /// Shows `icon` before the label of the choice option `id`. The icon does not change the option's stored value.
+    #[must_use]
+    pub fn option_icon(mut self, id: impl Into<String>, icon: impl Into<IconSpec<'static>>) -> Self {
+        keyed_value(&mut self.options.get_or_insert_default().option_icons, id.into(), icon.into());
         self
     }
 
@@ -961,7 +974,7 @@ impl Param {
         if !options.disabled_options.contains(&id) {
             options.disabled_options.push(id.clone());
         }
-        keyed_text(&mut options.disabled_reasons, id, reason.into());
+        keyed_value(&mut options.disabled_reasons, id, reason.into());
         self
     }
 
@@ -992,6 +1005,10 @@ impl Param {
         self.options.as_deref()?.option_descriptions.iter().find(|(held, _)| held == id).map(|(_, text)| text)
     }
 
+    pub(crate) fn icon_of_option(&self, id: &str) -> Option<&IconSpec<'static>> {
+        self.options.as_deref()?.option_icons.iter().find(|(held, _)| held == id).map(|(_, icon)| icon)
+    }
+
     /// Why the option `id` is disabled, while it is ([`disabled_option`](Param::disabled_option)).
     pub(crate) fn disabled_reason(&self, id: &str) -> Option<&Label> {
         if self.option_enabled(id) {
@@ -1011,6 +1028,15 @@ impl Param {
     #[must_use]
     pub fn searchable(mut self) -> Self {
         self.options.get_or_insert_default().searchable = true;
+        self
+    }
+
+    /// Leaves Enter on a closed `Choice` row to the enclosing form's default action. Off by
+    /// default: Enter opens the list. Space and Alt+Down still open it; Enter in the open popup
+    /// chooses its highlighted entry without submitting the form. Other row kinds are unchanged.
+    #[must_use]
+    pub fn choice_submits_on_enter(mut self, on: bool) -> Self {
+        self.options.get_or_insert_default().choice_submits_on_enter = on;
         self
     }
 
@@ -1236,6 +1262,13 @@ impl Param {
     #[must_use]
     pub fn marks_labelled<L: Into<Label>>(mut self, marks: impl IntoIterator<Item = (f64, L)>) -> Self {
         self.options.get_or_insert_default().marks = marks.into_iter().map(|(at, label)| (at, label.into())).collect();
+        self
+    }
+
+    /// Draws a decorative icon before the visible field caption. The caption still names the control.
+    #[must_use]
+    pub fn caption_icon(mut self, icon: IconId) -> Self {
+        self.options.get_or_insert_default().caption_icon = Some(icon);
         self
     }
 
@@ -1766,6 +1799,11 @@ impl RowOptions {
         self.searchable
     }
 
+    /// Whether closed-field Enter belongs to the enclosing form.
+    pub(crate) fn choice_submits_on_enter(&self) -> bool {
+        self.choice_submits_on_enter
+    }
+
     /// Whether a choice row's list has a separator before the option at `index`.
     pub(crate) fn separated_before(&self, index: usize) -> bool {
         self.separated_at.contains(&index)
@@ -1852,10 +1890,10 @@ pub(crate) fn edited_rows(params: &[Param], before: &DialogFields, after: &Dialo
         .collect()
 }
 
-/// Sets `text` as the one text of `id` in `texts`.
-fn keyed_text(texts: &mut Vec<(String, Label)>, id: String, text: Label) {
-    texts.retain(|(held, _)| *held != id);
-    texts.push((id, text));
+/// Replaces the decoration stored for the option `id`.
+fn keyed_value<T>(values: &mut Vec<(String, T)>, id: String, value: T) {
+    values.retain(|(held, _)| *held != id);
+    values.push((id, value));
 }
 
 /// Fills the keys `params` have defaults for and `fields` lack, and takes the opening snapshot.

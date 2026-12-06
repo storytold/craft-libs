@@ -130,6 +130,10 @@ pub struct Select<'a, T: Value + 'static> {
     /// A filter field above the entries narrows them as the user types.
     #[prop(flag)]
     searchable: bool,
+    /// Leaves Enter on the closed field to its enclosing dialog or form. Off by default: Enter
+    /// opens the list. Space and Alt+Down still open it, and Enter in the open list still picks.
+    #[prop]
+    enter_submits: bool,
     /// The search field's name; "{label} Search" without it.
     #[prop(into)]
     search_label: Option<Label>,
@@ -187,6 +191,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             value,
             entries,
             searchable: false,
+            enter_submits: false,
             search_label: None,
             no_matches: None,
             search_kept: None,
@@ -315,6 +320,10 @@ fn step(stops: &[usize], from: Option<usize>, mv: NavMove) -> Option<usize> {
 impl<T: Value + 'static> Component for Select<'_, T> {
     const ROLE: Role = Role::COMBO_BOX;
     const KEYS: crate::runtime::focus::KeyUse = crate::runtime::focus::KeyUse::of(crate::contract::Input::Pointer).with_moves().with_type_ahead();
+
+    fn keys(&self) -> crate::runtime::focus::KeyUse {
+        if self.enter_submits { Self::KEYS.with_activate(crate::runtime::focus::ActivateKeys::Space) } else { Self::KEYS }
+    }
     type Style = SelectStyle;
     type Output = EditResponse<T>;
 
@@ -343,19 +352,23 @@ impl<T: Value + 'static> Component for Select<'_, T> {
 
     /// The widest face of an entry (its closed label, or its picture), the placeholder and the mixed word, so the field
     /// keeps its size whichever is shown; a quiet select's face as it shows now. At least the least width; a number
-    /// cell's width with [`number_cell`](Select::number_cell).
+    /// cell's width with [`number_cell`](Select::number_cell). The widest face is kept across passes while the faces'
+    /// texts and pictures stay the same (`MeasureCx::kept`).
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let mixed = cx.words::<PickerWords>().mixed.clone();
         let fit = self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0);
-        let face = |(text, picture): (&Label, bool)| cx.face(self.sized_face(cx.env.resolve(text), picture, fit));
+        let face = |(text, picture): (Label, bool)| cx.face(self.sized_face(text, picture, fit));
         let size = if self.look == SelectLook::Quiet {
             let (text, muted) = self.shown(cx.value(), &mixed);
-            face((text.unwrap_or(&Label::Empty), !muted))
+            face((cx.env.resolve(text.unwrap_or(&Label::Empty)), !muted))
         } else {
             let entries = self.entries.iter().filter(|entry| entry.is_item()).map(|entry| (entry.face_label(), true));
             let (unlisted, muted) = self.unlisted_face();
             let texts = entries.chain(unlisted.map(|text| (text, !muted))).chain(std::iter::once((&mixed, false)));
-            texts.map(face).fold(Vec2::ZERO, Vec2::max)
+            let faces: Vec<(Label, bool)> = texts.map(|(text, picture)| (cx.env.resolve(text), picture)).collect();
+            let picture = self.picture.is_some().then(|| (self.picture_only, self.picture_aspect.of(1.0).to_bits()));
+            let key = (faces.iter().map(|(text, picture)| (text.as_str(), *picture)).collect::<Vec<_>>(), fit, picture);
+            cx.kept(key, || faces.iter().cloned().map(face).fold(Vec2::ZERO, Vec2::max))
         };
         let width = if self.number_cell { cx.style.cell } else { size.x.max(cx.style.least_width) };
         Vec2::new(width, size.y)
@@ -369,7 +382,11 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         cx.part(FACE, rect)
             .sense(Sense::CLICK | Sense::HOVER | Sense::TAKE_FOCUS)
             .priority(HitPriority::new(HitLevel::Body, 0))
-            .pointer_only("Enter, Space and Alt+Down open the list")
+            .pointer_only(if self.enter_submits {
+                "Space and Alt+Down open the list; closed Enter belongs to the enclosing form"
+            } else {
+                "Enter, Space and Alt+Down open the list"
+            })
             .toggles("list");
     }
 
