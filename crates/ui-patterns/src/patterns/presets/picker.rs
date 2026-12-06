@@ -214,6 +214,9 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// A click on a preset picks it and keeps the popover open; a double click or Enter picks it and closes.
     #[prop(flag)]
     keep_open: bool,
+    /// Close after a focused field commits with Enter and leaves the submit intent available.
+    #[prop]
+    close_on_enter: bool,
     /// The popover stays open under a modal layer opened above it (`Popover::stays_under_modal`): a range alert its
     /// head's field raised shows over it, and it is still open after OK.
     #[prop(flag)]
@@ -283,6 +286,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tooltip: self.tooltip.clone(),
             head: self.head.as_mut().map(|head| PickerHead::new(move |ui, body| (head.0)(ui, body))),
             keep_open: self.keep_open,
+            close_on_enter: self.close_on_enter,
             stays_under_modal: self.stays_under_modal,
             footer: self.footer.clone(),
             thumb_range: self.thumb_range,
@@ -327,6 +331,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tooltip: None,
             head: None,
             keep_open: false,
+            close_on_enter: false,
             stays_under_modal: false,
             footer: None,
             thumb_range: TileZoom::Ladder,
@@ -386,6 +391,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tooltip,
             mut head,
             keep_open,
+            close_on_enter,
             stays_under_modal,
             footer,
             thumb_range,
@@ -478,7 +484,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 }
                 browser.show(ui)
             };
-            let popover = popover.collection_body().initial_focus(Initial::Default);
+            let popover = popover.collection_body().initial_focus(Initial::Default).close_on_enter(close_on_enter);
             let popover = match resizable.clone() {
                 Some(key) => popover.resizable(true).remember(key),
                 None => popover,
