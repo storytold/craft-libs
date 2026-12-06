@@ -134,6 +134,7 @@ test = true
 [[example]]
 name = "hevc_hevcdec"
 required-features = ["hevc-decode"]
+test = true
 
 [[example]]
 name = "vp9_vp9dec"
