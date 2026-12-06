@@ -764,6 +764,10 @@ fn const_display(pool: &[Const], idx: u16) -> String {
         Some(Const::Class(n)) => format!("{}.class", internal_to_dotted(utf8_of(pool, *n))),
         Some(Const::MethodHandle(k, _)) => format!("MethodHandle(kind {k})"),
         Some(Const::MethodType(d)) => format!("MethodType({})", utf8_of(pool, *d)),
+        Some(Const::Dynamic(bsm, nat)) => match pool.get(*nat as usize) {
+            Some(Const::NameAndType(n, d)) => format!("Dynamic #{bsm}:{}:{}", utf8_of(pool, *n), utf8_of(pool, *d)),
+            _ => format!("#{idx}"),
+        },
         _ => format!("#{idx}"),
     }
 }
