@@ -17,6 +17,10 @@ use egui::{Color32, Mesh, Painter, Pos2, Rect, Stroke, Vec2, pos2};
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "area_wheel_tests.rs"]
+pub(crate) mod area_wheel_tests;
+
 /// Vertices along each side of the area's colour mesh (PhotoCraft's 32).
 const MESH: usize = 32;
 
@@ -37,10 +41,10 @@ pub struct ColorAreaStyle {
 
 /// The 2D field of a colour picker: two components of the colour across and down, the others fixed, as an
 /// [`AreaMode`] lays them out (PhotoCraft's Color Picker field). It shows a `PointPicker` over the mode's two
-/// channels, with the colours of the field as the picker's backdrop, so pointer, keys, wheel and AccessKit are the
+/// channels, with the colours of the field as the picker's backdrop, so pointer, keys and AccessKit are the
 /// picker's: a press jumps the point there, a drag follows the pointer (also outside the area, where the value stays
 /// at the edge), the arrow keys step the across and down components (Up raises the down one, Shift steps ten) and a
-/// step is the channel's (1 degree, 1 percent, 1 of 255, 0.001 of chroma).
+/// step is the channel's (1 degree, 1 percent, 1 of 255, 0.001 of chroma). Wheel input does not edit the field.
 ///
 /// The host gives the colour as the mode's model values and gets them back with only the area's two components
 /// changed, so a host that keeps the values it was sent keeps the hue of a grey and the hue and saturation of black.
@@ -58,7 +62,7 @@ pub struct ColorArea<'a> {
     values: Bind<'a, ModelValues>,
     /// Puts the colour the area reports on this many levels (at least two) per red, green and blue channel, whatever
     /// the mode: a web-safe field has 6. The pointer takes the nearest such colour to the point on the channels'
-    /// steps, and a key or wheel step goes on by the channel's step until the colour is a different one. The field
+    /// steps, and a key step goes on by the channel's step until the colour is a different one. The field
     /// shows flat cells of the snapped colours.
     #[prop]
     quantize: Option<usize>,
@@ -170,7 +174,7 @@ impl<'a> ColorArea<'a> {
         let y = *y.end()..=*y.start();
         let steps = [across, down].map(|channel| channel_step(model, channel));
         let (mode, levels) = (self.mode, self.levels());
-        let mut picker = PointPicker::new(Bind::given(point), x, y).steps(steps).mark(PointMark::Ring);
+        let mut picker = PointPicker::new(Bind::given(point), x, y).steps(steps).mark(PointMark::Ring).wheel_steps(false);
         if let Some(levels) = levels {
             let color = move |point: [f64; 2]| {
                 let mut values = base;
