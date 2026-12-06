@@ -21,7 +21,8 @@ use std::time::Duration;
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ThumbRequest {
-    /// The longest side of the picture, in pixels: a multiple of 16.
+    /// The longest side of the picture, in pixels: a multiple of 16 ([`for_cell`](Self::for_cell)), or the exact
+    /// side of a picture shown texel for texel ([`exact`](Self::exact)).
     pub side: u32,
     /// Pixels per point of the screen it shows on.
     pub pixels_per_point: f32,
@@ -46,6 +47,16 @@ impl ThumbRequest {
         let pixels = points * pixels_per_point;
         let steps = if pixels.is_finite() { (pixels / SIZE_STEP as f32).ceil().max(1.0) as u32 } else { 1 };
         let side = steps.saturating_mul(SIZE_STEP).min(MAX_TEXTURE / SIZE_STEP * SIZE_STEP);
+        ThumbRequest { side, pixels_per_point, region: None }
+    }
+
+    /// The request for a picture shown texel for texel, `points` long on its longer side on a screen of
+    /// `pixels_per_point`: the side is that length in whole pixels, at least 1 and at most `MAX_TEXTURE`. A page view
+    /// asks this way, since a [`for_cell`](Self::for_cell) side up to 15 pixels longer would be scaled down onto the
+    /// page and blur its text; each pixel the length changes asks for a new picture.
+    pub fn exact(points: f32, pixels_per_point: f32) -> ThumbRequest {
+        let pixels = points * pixels_per_point;
+        let side = if pixels.is_finite() { pixels.round().clamp(1.0, MAX_TEXTURE as f32) as u32 } else { 1 };
         ThumbRequest { side, pixels_per_point, region: None }
     }
 
