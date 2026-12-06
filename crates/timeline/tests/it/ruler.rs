@@ -1033,3 +1033,39 @@ fn a_keyed_marker_dialog_keys_its_ok_apply_and_that_button_saves() {
         other => panic!("the button keyed marker.apply saves the draft, the dialog answered {other:?}"),
     }
 }
+
+/// A marker's end dragged back onto its start loses its part (a marker of no length has no end), and the drag still
+/// commits.
+#[trial]
+fn a_marker_end_dragged_to_no_length_still_commits() {
+    let markers =
+        Rc::new(RefCell::new(vec![Marker { id: MarkerId(2), start: secs(2.0), duration: secs(3.0), name: "Swell".into(), ..Marker::default() }]));
+    let spans = Rc::new(RefCell::new(Vec::new()));
+    let (shown, seen) = (markers.clone(), spans.clone());
+    let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+    let mut fixture = Fixture::new(move |ui| {
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), secs(60.0)).strip().show(ui, |ui, _| {
+            let now = shown.borrow().clone();
+            let out = MarkerStrip::new("Markers", &now).automation_key("markers").show(ui);
+            // The host shows the drag as it runs, as an app applies each update.
+            if let Some(span) = out.span.as_ref().and_then(|event| event.value()) {
+                for marker in shown.borrow_mut().iter_mut().filter(|marker| marker.id == span.id) {
+                    marker.duration = span.duration;
+                }
+            }
+            seen.borrow_mut().extend(out.span);
+        });
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let end = fixture.tree().find_key("markers.markerEnd.2");
+    let at = fixture.tree().bounds_of(end[0]).expect("the end's bounds").center();
+    fixture.drag_at(at, vec2(-4.0 * POINTS_PER_SECOND as f32, 0.0));
+    fixture.settle();
+    let spans = spans.borrow();
+    assert!(spans.iter().any(|event| matches!(event, craft_behavior::EditEvent::Begin { .. })), "premise: the end drag began");
+    let committed = spans.iter().rev().find_map(|event| match event {
+        craft_behavior::EditEvent::Commit { after, .. } => Some(*after),
+        _ => None,
+    });
+    assert_eq!(committed.map(|span| span.duration), Some(Tick::ZERO), "the drag commits the marker with no length: {spans:?}");
+}
