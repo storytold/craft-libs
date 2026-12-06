@@ -102,7 +102,8 @@ pub use items::{measure_item, show_item, show_item_in_flow};
 pub use label::colon_of;
 pub use label::{
     AfterInk, CaptionAlign, CaptionColon, CaptionColumn, CaptionInk, CellWidth, FieldLabelRole, FieldLayout, FormControls, GlyphColon, GlyphLabel,
-    HeadCaptionColon, InsideLabel, LabelGap, LabelKind, LabelPress, LabelScheme, LinkLabelInk, LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows,
+    HeadCaptionColon, InsideLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelPress, LabelScheme, LinkLabelInk, LinkLabelUnderline, Scrub,
+    SideLabel, UncaptionedRows,
 };
 pub use lazy::Lazy;
 #[doc(hidden)]

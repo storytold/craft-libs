@@ -161,7 +161,7 @@ pub(crate) mod facts_tests {
         let facts = stack_facts(&ctx);
         let (mono, body) = (tokens.typography.mono.size, tokens.typography.body.size);
         assert_ne!(mono, body, "the test theme sets mono and body apart");
-        let font = |span: Span<'_>| span_format(&tokens, facts, TypeRole::Body, &span, Color32::WHITE, Color32::TRANSPARENT).font_id;
+        let font = |span: Span<'_>| span_format(&tokens, facts, TypeRole::Body, &span, Color32::PLACEHOLDER, Color32::TRANSPARENT).font_id;
         let plain = font(Span::new("00:00").mono());
         assert_eq!(plain.family, FontFamily::Monospace, "a mono span draws in the mono face");
         assert_eq!(plain.size, mono, "at the mono token's size, not the body's");

@@ -1,7 +1,7 @@
 //! Where the label and its control sit: the beside, above and after placements and the gap.
 
 use super::leaf::{LabelLeaf, colon};
-use super::props::{CaptionAlign, CaptionColumn, FieldLayout, LabelGap, LabelKind, LabelScheme, UncaptionedRows};
+use super::props::{CaptionAlign, CaptionColumn, FieldLayout, InspectorLabelColumn, LabelGap, LabelKind, LabelScheme, UncaptionedRows};
 use super::step::LabelIn;
 use crate::contract::Show;
 use crate::runtime::access::scope::{self};
@@ -178,7 +178,13 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
     let mut grouped = false;
     let (column, stack_below) = match input.side.layout {
         FieldLayout::Beside => {
-            let own = natural.x;
+            // An inspector's column keeps at least the width the env asks for ([`InspectorLabelColumn`]).
+            let floor = if !glyph && env.values.get::<LabelScheme>() == LabelScheme::Inspector {
+                env.values.get::<InspectorLabelColumn>().least()
+            } else {
+                0.0
+            };
+            let own = natural.x.max(floor);
             // An inline form shares no label column unless it asks for one ([`CaptionColumn`]): each caption is as wide
             // as its own text.
             let shared = env.values.get::<LabelScheme>() != LabelScheme::Inline || env.values.get::<CaptionColumn>().shared();

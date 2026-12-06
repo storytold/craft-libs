@@ -1470,6 +1470,43 @@ fn a_framed_groups_captions_start_at_its_edge_not_at_the_forms_label_column() {
     assert!(offset.left() < track.right() - offset.width(), "the caption does not stand in the form's wider column: {offset:?}, {track:?}");
 }
 
+// Stacked options with a field beside each (production's Audio Gain amounts) stand their fields in one column, past the
+// widest option's label, whatever each option's own label length.
+#[trial]
+fn fields_beside_stacked_options_share_one_column() {
+    let options = vec![("set".to_string(), "Set:".into()), ("adjust".to_string(), "Adjust gain by a long way:".into())];
+    let params = vec![
+        Param::new("mode", "", ParamKind::radio(options, Some("set".into()))).stacked_options(),
+        Param::number("set.value", "Set amount", 0.0, 0.1, 1).under_option("set").beside_previous(),
+        Param::number("adjust.value", "Adjust amount", 0.0, 0.1, 1).under_option("adjust").beside_previous(),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params, &values);
+    fixture.room(Vec2::new(900.0, 600.0)).settle();
+    let field = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} is shown")).rect;
+    let (set, adjust) = (field("Set amount"), field("Adjust amount"));
+    assert!((set.left() - adjust.left()).abs() < 1.0, "the fields share one column: {set:?}, {adjust:?}");
+}
+
+// Two untitled frames share one section key: before, their two stages opened under one id and the pass ended in a
+// crash ("an id is the base of two open stages in one pass"). Each now stands apart with its own rows.
+#[trial]
+fn two_untitled_frames_sharing_a_key_both_show_their_rows() {
+    let params = vec![
+        Param::framed(""),
+        Param::new("first", "First", ParamKind::bool(false)),
+        Param::framed(""),
+        Param::new("second", "Second", ParamKind::bool(false)),
+        Param::section_end("end"),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params, &values);
+    fixture.room(Vec2::new(900.0, 600.0)).settle();
+    let text = |name: &str| fixture.texts().iter().find(|text| text.text.starts_with(name)).map(|text| text.rect).expect(name);
+    let (first, second) = (text("First"), text("Second"));
+    assert!(above(first, second), "both frames show their rows in order: {first:?}, {second:?}");
+}
+
 /// A dialog with one colour row.
 fn tinted(fields: &mut DialogFields) -> ParamDialog<'_> {
     ParamDialog::new("tint", "Tint", vec![Param::new("tint", "Tint", ParamKind::color(None))]).values(Bind::bound(fields))

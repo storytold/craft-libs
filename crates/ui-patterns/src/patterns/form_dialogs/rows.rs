@@ -14,8 +14,8 @@ use super::words::ParamWords;
 use crate::buttons::{Button, IconButton, ToggleButton};
 use crate::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use crate::contract::{
-    Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, Gap, LabelKind, LabelScheme, NoValue, Outcome, Pad, Props as _, Remember as _,
-    Sampler as _, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, Validity, WrapWidth, clicked,
+    Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, Gap, LabelKind, LabelScheme, LeastWidth, NoValue, Outcome, Pad, Props as _,
+    Remember as _, Sampler as _, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, Validity, WrapWidth, clicked,
 };
 use crate::display::{Divider, Shade, Text};
 use crate::form::{Field, FieldGroup, Help, SliderField, SliderFieldLayout};
@@ -760,15 +760,20 @@ impl<'p> Pass<'p> {
         self.body(ui, &params[..first]);
         let mut sections = Vec::new();
         let mut rest = &params[first..];
+        // Each section's id salt: its key, and its place among the earlier heads of the same key, so two heads that share
+        // a key (two untitled frames) stand apart instead of opening two stages under one id.
+        let mut seen: Vec<&str> = Vec::new();
         while let Some((head, tail)) = rest.split_first() {
             let end = tail.iter().position(Param::is_head).unwrap_or(tail.len());
             let (body, after) = tail.split_at(end);
+            let repeat = seen.iter().filter(|key| **key == head.key.as_str()).count();
+            seen.push(head.key.as_str());
             if head.visible(&self.work) {
-                sections.push((head, body));
+                sections.push((head, body, repeat));
             }
             rest = after;
         }
-        self.sides(ui, &sections, |(head, _)| head.option().beside(), |pass, ui, (head, body)| pass.section(ui, head, body));
+        self.sides(ui, &sections, |(head, _, _)| head.option().beside(), |pass, ui, (head, body, repeat)| pass.section(ui, head, body, repeat));
     }
 
     /// The visible units of `rows` in order: a row marked [`Param::beside_next`] pairs with the row after it,
@@ -870,7 +875,8 @@ impl<'p> Pass<'p> {
     }
 
     /// One section: its head, then its rows.
-    fn section(&mut self, ui: &mut Ui, head: &Param, body: &[Param]) {
+    fn section(&mut self, ui: &mut Ui, head: &Param, body: &[Param], repeat: usize) {
+        let salt = (head.key.as_str(), repeat);
         let title = plain(&head.label);
         let outer = self.heading.replace(title.as_str().to_owned());
         // Sections beside each other keep their own rows' layout.
@@ -878,18 +884,18 @@ impl<'p> Pass<'p> {
         match head.option().head() {
             // A document dialog's option group: a caption over its rows on a card.
             Head::Fixed if self.shaded => {
-                Section::fixed(title).id_salt(head.key.as_str()).strength(heading(ui, HeaderStrength::Caption)).show(ui, |ui, _| {
+                Section::fixed(title).id_salt(salt).strength(heading(ui, HeaderStrength::Caption)).show(ui, |ui, _| {
                     Stack::new().fill_width().surface(SurfaceKind::Raised).pad(Pad::Control).show(ui, |ui, _| self.body(ui, body));
                 });
             }
             Head::Fixed => {
-                Section::fixed(title).id_salt(head.key.as_str()).strength(heading(ui, HeaderStrength::Section)).show(ui, |ui, _| self.body(ui, body));
+                Section::fixed(title).id_salt(salt).strength(heading(ui, HeaderStrength::Section)).show(ui, |ui, _| self.body(ui, body));
             }
             Head::Group { open } => {
-                Section::new(title).initially_open(open).id_salt(head.key.as_str()).show(ui, |ui, _| self.body(ui, body));
+                Section::new(title).initially_open(open).id_salt(salt).show(ui, |ui, _| self.body(ui, body));
             }
             Head::Rule => {
-                Stack::new().id_salt(head.key.as_str()).fill_width().show(ui, |ui, _| {
+                Stack::new().id_salt(salt).fill_width().show(ui, |ui, _| {
                     Divider::horizontal().show(ui);
                     self.body(ui, body);
                 });
@@ -898,7 +904,7 @@ impl<'p> Pass<'p> {
             // as a group box does, apart from the form's: its captions share a column of their own, so they start at the
             // frame's edge with its options and not at the form's widest caption.
             Head::Frame => {
-                Stack::new().id_salt(head.key.as_str()).fill_width().surface(SurfaceKind::Frame).pad(Pad::Control).show(ui, |ui, _| {
+                Stack::new().id_salt(salt).fill_width().surface(SurfaceKind::Frame).pad(Pad::Control).show(ui, |ui, _| {
                     let group = || FieldGroup::new(title.clone()).id_salt("frame rows");
                     if title.as_str().is_empty() {
                         group().show(ui, |ui, _| self.body(ui, body));
@@ -912,7 +918,7 @@ impl<'p> Pass<'p> {
             }
             Head::End => self.body(ui, body),
             Head::Check => {
-                Stack::new().id_salt(head.key.as_str()).show(ui, |ui, _| {
+                Stack::new().id_salt(salt).show(ui, |ui, _| {
                     self.row(ui, head, false);
                     // The rows take input only while the head is checked.
                     let locked = self.locked;
@@ -1561,6 +1567,11 @@ impl<'p> Pass<'p> {
         let nested = line.nested;
         let scroll_after = line.param.option().options_scroll_after();
         let option_prefix = if line.param.option().options_keyed_by_dialog() { self.prefix.clone() } else { line.automation_key.clone() };
+        // Options whose rows stand beside them (production's Audio Gain amounts) share one column for those rows: each such
+        // option's radio is at least as wide as the widest of them, measured last pass.
+        let column_id = Id::unique(("form beside column", self.prefix.as_deref(), line.key));
+        let widest = ui.ctx().data(|data| data.get_temp::<f32>(column_id)).unwrap_or(0.0);
+        let measured = Cell::new(0.0_f32);
         let group = group.show(ui, |ui, cx| {
             let mut radios = |ui: &mut Ui| {
                 for (at, (id, label)) in options.iter().enumerate() {
@@ -1582,6 +1593,19 @@ impl<'p> Pass<'p> {
                             Some(text) => {
                                 let side = SideLabel::new().layout(FieldLayout::After).detail(text.clone());
                                 cx.labelled(ui, id.as_str(), label.clone(), side, radio);
+                            }
+                            None if beside => {
+                                let least = LeastWidth::Points(widest.ceil().clamp(0.0, f32::from(u16::MAX)) as u16);
+                                let mut radio = Some(radio.label(label.clone()));
+                                Stack::new().least_width(least).show(ui, |ui, _| {
+                                    if let Some(radio) = radio.take() {
+                                        let left = ui.min_rect().left();
+                                        let shown = radio.show(ui);
+                                        // The radio's whole run, its label included: the content it took in the stack.
+                                        let right = ui.min_rect().right().max(Outcome::response(&shown).rect.right());
+                                        measured.set(measured.get().max(right - left));
+                                    }
+                                });
                             }
                             None => {
                                 radio.label(label.clone()).show(ui);
@@ -1610,6 +1634,11 @@ impl<'p> Pass<'p> {
                 Stack::new().show(ui, |ui, _| radios(ui));
             }
         });
+        let measured = measured.get();
+        if !ui.is_sizing_pass() && measured > 0.0 && (measured - widest).abs() > 0.5 {
+            ui.ctx().data_mut(|data| data.insert_temp(column_id, measured));
+            ui.ctx().request_repaint();
+        }
         self.note(&group.output.events, |v| Some(FieldValue::Text(v)));
         if let Some(v) = group.output.value().cloned() {
             self.work.set(line.key, FieldValue::Text(v));

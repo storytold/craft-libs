@@ -6,11 +6,14 @@
 //! ownership is the selection owner being the window arboard set.
 
 use std::io::Read;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 use wl_clipboard_rs::copy::{self, MimeSource, Options, Source};
 use wl_clipboard_rs::paste::{self, ClipboardType, Seat, get_contents, get_mime_types_ordered};
 
 use super::{Plan, Primary, arboard_write};
+use crate::clipboard::reopen::{Asker, Reopen};
 use crate::clipboard::types::{BITMAP, ClipboardError, ClipboardImage, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST};
 
 /// The Wayland text type the copy's text goes under.
@@ -37,16 +40,20 @@ enum Mark {
     X11(u32),
 }
 
+/// Whether an outage of the X11 connection for `TARGETS` has been logged and not yet followed by
+/// "available again".
+static X11_LOGGED: AtomicBool = AtomicBool::new(false);
+
 /// The cached X11 connection for `TARGETS` and the selection owner, and how the last write
 /// can be recognised.
 pub(super) struct State {
-    x11: Option<x11::Targets>,
+    x11: Reopen<x11::Targets>,
     mark: Mark,
 }
 
 impl State {
     pub(super) fn new() -> Self {
-        Self { x11: None, mark: Mark::Nothing }
+        Self { x11: Reopen::new(&X11_LOGGED).named("the X11 connection for the clipboard's formats"), mark: Mark::Nothing }
     }
 
     /// Nothing this process wrote is on offer any more.
@@ -54,11 +61,15 @@ impl State {
         self.mark = Mark::Nothing;
     }
 
+    /// The connection, opened again after a failure only once its wait is over: the paste probe
+    /// ([`probe_formats`]) waits the growing wait, a Copy or Paste a second at most.
+    fn targets_for(&mut self, asker: Asker) -> Option<&x11::Targets> {
+        let open = || x11::Targets::connect().ok_or_else(|| "no X11 display".to_string());
+        self.x11.get(asker, Instant::now, open, |_| "X11").map(|targets| &*targets)
+    }
+
     fn targets(&mut self) -> Option<&x11::Targets> {
-        if self.x11.is_none() {
-            self.x11 = x11::Targets::connect();
-        }
-        self.x11.as_ref()
+        self.targets_for(Asker::User)
     }
 }
 
@@ -265,6 +276,14 @@ pub(super) fn formats(state: &mut State) -> Vec<String> {
         return types;
     }
     state.targets().map(x11::Targets::offered).unwrap_or_default()
+}
+
+/// [`formats`] for the paste probe, which retries a failed X11 connection after the growing wait.
+pub(super) fn probe_formats(state: &mut State) -> Vec<String> {
+    if let Some(types) = wayland_types() {
+        return types;
+    }
+    state.targets_for(Asker::Probe).map(x11::Targets::offered).unwrap_or_default()
 }
 
 /// Always `None`: [`encoded`] reads only a type that [`formats`] lists, so that list answers for it.

@@ -238,3 +238,31 @@ fn a_host_run_dialog_without_checks_shows_no_match_heading() {
     let rig = rig(vec![row(1, "Clip A", "/old/a.mov")], &files(&[]), "", false, false);
     assert!(rig.fx.by_label("Match file properties").is_some(), "the dialog's own flow heads its checks");
 }
+
+/// Under a footer at the start edge (`DialogFooterLook::Start`, FilmCraft's) the host's buttons keep the dialog's own
+/// order on one line, Offline All, Offline, Cancel, Locate…, Link, as production FilmCraft's Link Media stood them.
+#[trial]
+fn a_start_edge_footer_keeps_the_host_dialogs_order_on_one_line() {
+    let options = RelinkOptions::default().flow(RelinkFlow::Host).folder("/new");
+    let dialog = RelinkDialog::new(vec![row(1, "Clip A", "/old/a.mov")], files(&[]), options);
+    let mut stack = DialogStack::default();
+    stack.push(dialog.id(), None);
+    let app = Rc::new(RefCell::new(App { dialog, stack, result: None }));
+    let shown = Rc::clone(&app);
+    let mut fx = Fixture::new(move |ui| {
+        let mut app = shown.borrow_mut();
+        let App { dialog, stack, result } = &mut *app;
+        if let Some(answer) = dialog.show(ui, stack) {
+            *result = Some(answer);
+        }
+    });
+    fx.root_value(craft_ui::sections::DialogFooterLook::Start).room(room_of(900.0, 900.0)).settle();
+    let rects: Vec<egui::Rect> = ["Leave All Offline", "Leave Offline", "Cancel", "Locate…", "Link"]
+        .iter()
+        .map(|name| fx.by_label(name).unwrap_or_else(|| panic!("{name} is shown")).rect)
+        .collect();
+    for pair in rects.windows(2) {
+        assert!(pair[0].right() <= pair[1].left(), "the buttons stand in order from the start edge: {rects:?}");
+        assert!((pair[0].center().y - pair[1].center().y).abs() < 1.0, "the buttons stand on one line: {rects:?}");
+    }
+}

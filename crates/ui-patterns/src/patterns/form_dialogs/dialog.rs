@@ -387,6 +387,9 @@ pub struct ParamDialog<'a> {
     /// The accepting button's label when it is not OK.
     #[prop]
     ok_label: Option<Label>,
+    /// OK keeps the primary look in a footer at the start edge (`FormDialog::accent_ok`).
+    #[prop]
+    accent_ok: bool,
     /// The second button's label when it is not Cancel (Close, say).
     #[prop]
     cancel_label: Option<Label>,
@@ -570,6 +573,7 @@ impl<'a> ParamDialog<'a> {
             field_refusals: Vec::new(),
             ok_key: "ok",
             ok_label: None,
+            accent_ok: false,
             cancel_label: None,
             alert_title: None,
             alt_resets: true,
@@ -706,6 +710,7 @@ impl<'a> ParamDialog<'a> {
             field_refusals,
             ok_key,
             ok_label,
+            accent_ok,
             cancel_label,
             alert_title: _,
             alt_resets,
@@ -793,6 +798,7 @@ impl<'a> ParamDialog<'a> {
         if let Some(label) = ok_label {
             form = form.ok_label(label);
         }
+        form = form.accent_ok(accent_ok);
         if let Some(label) = cancel_label {
             form = form.cancel_label(label);
         }
