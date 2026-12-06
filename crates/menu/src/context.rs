@@ -216,8 +216,8 @@ impl<'a> Rows<'a> {
                 Node::Separator => {
                     Divider::horizontal().show(ui);
                 }
-                Node::Submenu { children, enabled, .. } => {
-                    if !enabled || is_dead(children) {
+                Node::Submenu { children, enabled, open_with_disabled_children, .. } => {
+                    if !enabled || children.is_empty() || (!open_with_disabled_children && is_dead(children)) {
                         let mut row = MenuItem::submenu(label.label).enabled(false);
                         if let Some(letter) = label.hidden {
                             row = row.mnemonic(letter);
@@ -318,7 +318,9 @@ fn checked(ui: &Ui, command: &CommandRef) -> Option<bool> {
 fn is_dead(nodes: &[Node]) -> bool {
     !nodes.iter().any(|node| match node {
         Node::Item(item) => item.enabled,
-        Node::Submenu { children, enabled, .. } => *enabled && !is_dead(children),
+        Node::Submenu { children, enabled, open_with_disabled_children, .. } => {
+            *enabled && !children.is_empty() && (*open_with_disabled_children || !is_dead(children))
+        }
         Node::Separator | Node::Heading(_) | Node::Standard { .. } => false,
     })
 }

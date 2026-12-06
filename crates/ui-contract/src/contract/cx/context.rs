@@ -299,7 +299,7 @@ impl<C: Component> Cx<'_, C> {
         let result = self.core.part_if_declared(part)?;
         if self.core.activation.is_some_and(|activation| activation.by_key) && self.core.active_now() == Some(part) {
             Some(FireSource::Key)
-        } else if result.press.phase.is_click() {
+        } else if result.press.phase.is_click() && !crate::contract::steps::scrub_press_blocked(self.core, result.press) {
             Some(FireSource::Pointer)
         } else if self.core.intents.access_click(part) {
             Some(FireSource::Access)
