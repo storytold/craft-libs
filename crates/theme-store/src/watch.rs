@@ -922,7 +922,7 @@ impl Engine {
             problems,
             results: self.results.iter().cloned().collect(),
             generation,
-            listed: self.polled,
+            listed: self.listed.is_some(),
         }
     }
 }

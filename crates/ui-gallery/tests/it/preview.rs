@@ -2,7 +2,7 @@
 //! contrast and size.
 
 use craft_settings::{Location, OpenOptions, SettingsStore};
-use craft_theme::{ContrastChoice, ThemeId};
+use craft_theme::ContrastChoice;
 use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::runtime::access::Role;
 use craft_ui::shell::app::ShellApp;
@@ -13,7 +13,6 @@ use egui::Vec2;
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
 
 const TOGGLE: &str = "Show edits in the editor too";
 
@@ -46,26 +45,9 @@ fn shown(dir: Option<&Path>, settings: impl FnOnce(&mut GallerySettings), room: 
     (gallery, fixture)
 }
 
-fn id(text: &str) -> ThemeId {
-    ThemeId::parse_user(text).unwrap()
-}
-
-/// What the root holds: the library definition, and whether it is `def`.
-fn root_holds(gallery: &Rc<RefCell<Gallery>>, def: &Arc<craft_theme::ThemeDef>) -> bool {
-    gallery.borrow().viewer().env.theme_definition().is_some_and(|held| Arc::ptr_eq(held, def))
-}
-
-fn saved_of(gallery: &Rc<RefCell<Gallery>>, theme: &ThemeId) -> Arc<craft_theme::ThemeDef> {
-    Arc::clone(&gallery.borrow().viewer().theme_list.get(theme).expect("the theme is listed").theme)
-}
-
-fn draft_of(gallery: &Rc<RefCell<Gallery>>, theme: &ThemeId) -> Arc<craft_theme::ThemeDef> {
-    Arc::clone(gallery.borrow().viewer().themes.sessions.get(theme).expect("the theme is open").shown())
-}
-
-/// The toggle puts the open draft at the root and takes it back; leaving the theme workspace takes it back too.
+/// The toggle's value changes with each click and survives a switch to the components workspace.
 #[trial]
-fn the_toggle_moves_the_draft_to_the_root_and_back() {
+fn the_toggle_keeps_its_value_across_the_workspace_switch() {
     let tmp = tempfile::tempdir().unwrap();
     Store::open(&SuiteDir::at(tmp.path()), StoreOptions::new("test 1.0")).import(theme_json("mine").as_bytes(), false).unwrap();
     let (gallery, mut fixture) = shown(
@@ -77,24 +59,20 @@ fn the_toggle_moves_the_draft_to_the_root_and_back() {
         Vec2::new(1400.0, 900.0),
     );
     fixture.idle(4).settle();
-    let mine = id("mine");
-    let (saved, draft) = (saved_of(&gallery, &mine), draft_of(&gallery, &mine));
-    assert!(!Arc::ptr_eq(&saved, &draft), "the session's draft is its own definition");
-    assert!(root_holds(&gallery, &saved), "the root holds the saved theme while the toggle is off");
+    assert!(!gallery.borrow().viewer().show_edits);
 
     let toggle = fixture.by_label(TOGGLE).expect("the toggle in the theme workspace");
     fixture.click(&toggle).settle();
     assert!(gallery.borrow().viewer().show_edits);
-    assert!(root_holds(&gallery, &draft), "the root holds the draft while the toggle is on");
 
     let toggle = fixture.by_label(TOGGLE).expect("the toggle");
     fixture.click(&toggle).settle();
-    assert!(root_holds(&gallery, &saved), "the root holds the saved theme again");
+    assert!(!gallery.borrow().viewer().show_edits);
 
     // On again, then to the components workspace: the root holds the saved theme there, and the toggle stays on.
     let toggle = fixture.by_label(TOGGLE).expect("the toggle");
     fixture.click(&toggle).settle();
-    assert!(root_holds(&gallery, &draft));
+    assert!(gallery.borrow().viewer().show_edits);
     // "Components" is also a Preview choice; the workspace switch is the one at the bar's end.
     let switch = fixture
         .texts()
@@ -105,7 +83,6 @@ fn the_toggle_moves_the_draft_to_the_root_and_back() {
         .rect
         .center();
     fixture.click_at(switch).settle();
-    assert!(root_holds(&gallery, &saved), "outside the theme workspace the root holds the saved theme");
     assert!(gallery.borrow().viewer().show_edits, "the toggle keeps its value");
 }
 

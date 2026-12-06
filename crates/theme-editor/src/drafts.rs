@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,8 @@ pub struct Drafts {
     store: Arc<RecoveryStore>,
     timer: Autosave,
     docs: BTreeMap<ThemeId, u64>,
+    /// Per document, a count `discard` bumps; a write job started under an older count is stale and writes nothing.
+    generations: BTreeMap<u64, Arc<AtomicU64>>,
     sent: Sender<Written>,
     written: Receiver<Written>,
     /// What the last failed write said, for the host to show once.
@@ -75,13 +78,22 @@ impl Drafts {
     pub fn open(dir: impl Into<PathBuf>) -> std::io::Result<Drafts> {
         let (sent, written) = channel();
         let store = Arc::new(RecoveryStore::open(dir)?);
-        Ok(Drafts { store, timer: Autosave::new(Some(INTERVAL)), docs: BTreeMap::new(), sent, written, note: None })
+        Ok(Drafts { store, timer: Autosave::new(Some(INTERVAL)), docs: BTreeMap::new(), generations: BTreeMap::new(), sent, written, note: None })
     }
 
     /// The document id of theme `id` in this run.
     fn doc(&mut self, id: &ThemeId) -> u64 {
         let next = self.docs.len() as u64 + 1;
-        *self.docs.entry(id.clone()).or_insert(next)
+        let doc = *self.docs.entry(id.clone()).or_insert(next);
+        self.generations.entry(doc).or_default();
+        doc
+    }
+
+    /// Marks the writes of `doc` that are already running as stale.
+    fn invalidate(&self, doc: u64) {
+        if let Some(generation) = self.generations.get(&doc) {
+            generation.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     /// The sessions of the drafts earlier runs left, read through `files`, the newest record of each theme. Each
@@ -122,6 +134,7 @@ impl Drafts {
             .collect();
         let due = self.timer.due(now, docs.iter().copied());
         for doc in due.discard {
+            self.invalidate(doc);
             let _ = self.store.discard(doc);
         }
         for doc in due.save {
@@ -141,9 +154,14 @@ impl Drafts {
             let meta =
                 RecoveryMeta { name: session.id().as_str().to_owned(), original: None, extension: EXTENSION.to_owned(), revision, protected: false };
             let (store, sent) = (Arc::clone(&self.store), self.sent.clone());
+            let generation = Arc::clone(self.generations.entry(doc).or_default());
+            let started = generation.load(Ordering::SeqCst);
             jobs.spawn(
                 "theme-draft",
                 Box::new(move || {
+                    if generation.load(Ordering::SeqCst) != started {
+                        return;
+                    }
                     let result = store.write(doc, &meta, &bytes).map_err(|error| error.to_string());
                     let _ = sent.send(Written { doc, revision, result });
                 }),
@@ -156,6 +174,7 @@ impl Drafts {
     pub fn discard(&mut self, id: &ThemeId) {
         if let Some(&doc) = self.docs.get(id) {
             self.timer.forget(doc);
+            self.invalidate(doc);
             let _ = self.store.discard(doc);
         }
     }

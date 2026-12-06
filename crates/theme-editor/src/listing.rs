@@ -151,6 +151,9 @@ pub struct Synced {
     pub show: Option<RootTheme>,
     /// Something to tell the user.
     pub note: Option<String>,
+    /// Themes whose restored drafts were discarded because the theme is no longer in the library; the host removes
+    /// their records.
+    pub discarded: Vec<ThemeId>,
 }
 
 /// The host's state the library works on.
@@ -174,18 +177,16 @@ impl<'a> Held<'a> {
 #[derive(Default)]
 pub struct ThemeLibrary {
     opening: Option<Opening>,
+    /// The library theme last returned to show, so an unchanged listing does not show it again.
+    shown: Option<Arc<ThemeDef>>,
+    /// Whether the restored drafts were checked against the listed library.
+    drafts_checked: bool,
 }
 
 impl ThemeLibrary {
     /// A library with nothing pending.
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Whether a theme's file was asked for and has not arrived. A host without a watcher wake repaints while this
-    /// holds, so the answer is taken.
-    pub fn is_opening(&self) -> bool {
-        self.opening.is_some()
     }
 
     /// Takes what the suite folder changed: rebuilds the list when the library's themes differ, finishes the open
@@ -203,12 +204,27 @@ impl ThemeLibrary {
             **list = rebuilt;
         }
         out.note = self.finish_open(sessions, &snapshot);
+        if snapshot.listed && !self.drafts_checked {
+            self.drafts_checked = true;
+            let gone: Vec<ThemeId> =
+                sessions.iter().filter(|s| !s.is_read_only() && !s.id().is_builtin() && list.get(s.id()).is_none()).map(|s| s.id().clone()).collect();
+            for id in gone {
+                sessions.remove(&id);
+                let note = format!("Draft for {} discarded: the theme is no longer in the library", id.as_str());
+                out.note = Some(match out.note.take() {
+                    Some(earlier) => format!("{earlier}\n{note}"),
+                    None => note,
+                });
+                out.discarded.push(id);
+            }
+        }
         if snapshot.listed
             && let Some(id) = wanted.take()
         {
             if list.get(&id).is_some() {
                 out.show = self.open(suite, &id, list, sessions);
             } else {
+                self.shown = None;
                 out.show = Some(RootTheme::Builtin(ThemeId::suite_default()));
                 out.note = Some(format!("The theme {} is not in the library; showing the default theme", id.as_str()));
             }
@@ -216,11 +232,15 @@ impl ThemeLibrary {
         if snapshot.listed && wanted.is_none() && !shown.is_builtin() && out.show.is_none() {
             match list.get(shown) {
                 None => {
+                    self.shown = None;
                     out.show = Some(RootTheme::Builtin(ThemeId::suite_default()));
                     out.note = Some(format!("The theme {} was removed from the library; showing the default theme", shown.as_str()));
                 }
                 Some(listed) => {
-                    out.show = Some(RootTheme::Library(Arc::clone(&listed.theme)));
+                    if !self.shown.as_ref().is_some_and(|last| Arc::ptr_eq(last, &listed.theme)) {
+                        self.shown = Some(Arc::clone(&listed.theme));
+                        out.show = Some(RootTheme::Library(Arc::clone(&listed.theme)));
+                    }
                     self.follow_file(suite, shown, list, sessions);
                 }
             }
@@ -237,11 +257,16 @@ impl ThemeLibrary {
             ThemeOrigin::Builtin => {
                 sessions.open(ThemeSession::builtin(def));
                 self.opening = None;
+                self.shown = None;
                 RootTheme::Builtin(id.clone())
             }
             ThemeOrigin::Library(stamp) => {
-                if sessions.get(id).is_some_and(|session| !session.is_read_only()) {
+                self.shown = Some(Arc::clone(&def));
+                if let Some(session) = sessions.get(id).filter(|session| !session.is_read_only()) {
                     self.opening = None;
+                    if !session.is_dirty() && session.stamp() != Some(stamp) {
+                        self.request_file(suite, id, stamp);
+                    }
                 } else {
                     sessions.open(ThemeSession::read_only(Arc::clone(&def)));
                     self.request_file(suite, id, stamp);

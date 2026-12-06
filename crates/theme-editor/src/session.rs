@@ -338,16 +338,16 @@ impl ThemeSession {
     }
 
     /// Takes a newer version of the library file: `file` with `stamp` becomes the saved theme and the draft, and the
-    /// history starts again. Refused, and nothing changes, while the draft is dirty or the session is read-only.
+    /// history starts again. Refused, and nothing changes, while the draft is dirty, a gesture runs or the session is
+    /// read-only.
     pub fn reload(&mut self, file: ThemeFile, stamp: FileStamp) -> bool {
-        if self.is_read_only() || self.is_dirty() {
+        if self.is_read_only() || self.is_dirty() || self.gesture.is_some() {
             return false;
         }
         let theme = Arc::new(file.theme.clone());
         self.source = ThemeSource::Library { stamp };
         self.file = Some(file);
         self.history = EditHistory::new(&theme);
-        self.gesture = None;
         self.end_live();
         self.saved = Arc::clone(&theme);
         *self.draft = theme;
@@ -383,6 +383,11 @@ impl Sessions {
             }
             Entry::Vacant(place) => place.insert(session),
         }
+    }
+
+    /// Drops the session of `id`.
+    pub fn remove(&mut self, id: &ThemeId) {
+        self.0.remove(id);
     }
 
     /// Every session, by theme id.

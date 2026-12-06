@@ -271,6 +271,8 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     }
     if let Some(sizes) = sizes {
         viewer.set_sizes(sizes);
+        // The panels and the window take the new layer in the next pass.
+        ui.ctx().request_repaint();
     }
 }
 
@@ -306,12 +308,17 @@ impl ShellApp for Gallery {
         if let Some(show) = synced.show {
             show.apply(env);
             self.viewer.root_replaced();
+            // `frame_input` took the root's environment before this ran, so the change reaches the screen next frame.
+            ctx.request_repaint();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        for id in &synced.discarded {
+            if let Some(drafts) = self.drafts.as_mut() {
+                drafts.discard(id);
+            }
         }
         if let Some(note) = synced.note {
             self.drop_note = Some(note);
-        }
-        if self.library.is_opening() {
-            ctx.request_repaint();
         }
     }
 

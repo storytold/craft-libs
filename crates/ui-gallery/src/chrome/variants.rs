@@ -135,7 +135,7 @@ pub(super) fn show(ui: &mut Ui, c: &mut Centre<'_>) -> bool {
             values
                 .iter()
                 .map(|value| Spec {
-                    key: format!("variant/{}/{}", noun(axis), value.label),
+                    key: format!("variant/{}/{}", noun(axis), value.look.theme.as_ref().map_or(value.label.as_str(), |id| id.as_str())),
                     type_name,
                     title: value.label.clone(),
                     note: shown(&value.look).then(|| "shown now".to_owned()),

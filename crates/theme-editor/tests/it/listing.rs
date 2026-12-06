@@ -104,3 +104,32 @@ fn a_deleted_open_theme_falls_back_to_the_default() {
     assert!(host.sync().is_some());
     assert_eq!(host.shown, ThemeId::suite_default());
 }
+
+/// A clean editable session that is not shown follows its file's changes when it is opened again.
+#[trial]
+fn reopening_a_clean_session_takes_the_files_newer_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut owner = store(tmp.path());
+    owner.import(theme_json("alpha").as_bytes(), false).unwrap();
+    owner.import(theme_json("beta").as_bytes(), false).unwrap();
+    let mut host = Host::over(tmp.path(), Some("alpha"));
+    host.sync();
+    host.sync();
+    let before = host.sessions.get(&id("alpha")).and_then(|session| session.stamp()).expect("A is editable");
+
+    // B is shown, so A's file is not followed.
+    let shown = host.library.open(&host.suite, &id("beta"), &host.list, &mut host.sessions).expect("B is listed");
+    host.shown = shown.id().clone();
+    owner.delete(&id("alpha")).unwrap();
+    owner.import(theme_json("alpha").replace(r#""name":"alpha""#, r#""name":"alpha, renamed""#).as_bytes(), false).unwrap();
+    host.rescan();
+    host.sync();
+    host.sync();
+    assert_eq!(host.sessions.get(&id("alpha")).and_then(|session| session.stamp()), Some(before));
+
+    host.library.open(&host.suite, &id("alpha"), &host.list, &mut host.sessions).expect("A is listed");
+    host.sync();
+    host.sync();
+    let after = host.sessions.get(&id("alpha")).and_then(|session| session.stamp()).expect("A is editable");
+    assert_ne!(after, before, "the session took the newer file");
+}

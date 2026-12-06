@@ -168,11 +168,6 @@ impl RootEnv {
         self.theme_def = None;
     }
 
-    /// The definition of the library theme the root holds, or `None` for a built-in theme.
-    pub fn theme_definition(&self) -> Option<&Arc<ThemeDef>> {
-        self.theme_def.as_ref()
-    }
-
     /// The theme the tokens resolve from.
     pub fn theme_id(&self) -> &ThemeId {
         &self.theme
