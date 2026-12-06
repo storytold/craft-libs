@@ -3,13 +3,14 @@
 
 use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::{Point, Rect as DocRect};
-use craft_behavior::{CanvasView, Selection, ZoomFloor, ZoomScheme, keyed};
+use craft_behavior::{CanvasView, EditEvent, Selection, ZoomFloor, ZoomScheme, keyed};
 use craft_ui::canvas::{Canvas, ViewCommands, ViewRequest, ViewTarget, canvas_space};
 use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _, ShowContainer as _};
 use craft_ui::graph::{Node, NodeEvent, NodeGraph, NodeId, NodeKind, PortDirection, PortRef, Wire};
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::commands::{self, FireSource};
 use craft_ui::runtime::env::with_env;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Modifiers, Pos2, Rect, Vec2};
@@ -373,4 +374,149 @@ fn the_wheel_zooms_an_unbounded_canvas_out_past_its_fit() {
         zooms.push(view.get().zoom);
     }
     assert!(zooms[1] < zooms[0] && zooms[2] < zooms[1], "each wheel turn zooms out past the fit: {zooms:?}");
+}
+
+/// A graph in a canvas whose host keeps the nodes, the view and the selection, and applies the graph's moves.
+struct Movable {
+    fixture: Fixture,
+    nodes: Rc<RefCell<Vec<Rect>>>,
+    view: Rc<Cell<CanvasView>>,
+    selection: Rc<RefCell<Selection<NodeId>>>,
+}
+
+/// A and B joined near the origin and C far below, so the nodes reach past the canvas and the collection has room to
+/// scroll; the host previews a move by drawing the picked nodes moved by it and commits it, as an app does.
+fn movable_graph() -> Movable {
+    let nodes = Rc::new(RefCell::new(vec![NODES[0], NODES[1], NODES[1].translate(Vec2::new(0.0, 1500.0))]));
+    let view = Rc::new(Cell::new(CanvasView::new(Rect::ZERO, Point::new(170.0, 66.0), 1.0)));
+    let selection = Rc::new(RefCell::new(Selection::<NodeId>::default()));
+    let (shown, selected, placed) = (Rc::clone(&view), Rc::clone(&selection), Rc::clone(&nodes));
+    let moving = Rc::new(Cell::new(Vec2::ZERO));
+    let mut fixture = Fixture::new(move |ui| {
+        in_region(ui, CANVAS, |ui| {
+            let mut given = shown.get();
+            given.rect = ui.available_rect_before_wrap();
+            let kinds: Vec<&dyn NodeKind> = KINDS[..3].iter().map(|kind| kind as &dyn NodeKind).collect();
+            let ids: Vec<NodeId> = (0..3).map(NodeId::new).collect();
+            let source = keyed(&ids, |id| *id);
+            let wires = [Wire::new(1, PortRef::new(NodeId::new(0), 1), PortRef::new(NodeId::new(1), 0))];
+            let mut selection = selected.borrow_mut();
+            // The host previews a move by drawing the picked nodes moved by it, as an app does.
+            let at_rest = placed.borrow().clone();
+            let shifted: Vec<Rect> = at_rest
+                .iter()
+                .enumerate()
+                .map(|(at, rect)| if selection.contains(&NodeId::new(at as u32)) { rect.translate(moving.get()) } else { *rect })
+                .collect();
+            let extent = shifted.iter().fold(doc_rect(shifted[0]), |all, rect| all.union(doc_rect(*rect)));
+            let mut events = Vec::new();
+            let canvas = Canvas::new("Graph").document(ViewTarget::unbounded(extent)).view(given).show(ui, |ui, body| {
+                let Some(space) = canvas_space(&body.env) else { return };
+                let mut graph = NodeGraph::new(&shifted, &kinds, &wires).label("Nodes").selection(Bind::bound(&mut *selection));
+                if let Some(transform) = space.view.layer_transform() {
+                    graph = graph.zoom(transform);
+                }
+                events = graph.show_items(ui, &source, &mut |id, _| Node::new(*id, kinds[id.0 as usize])).collection.events;
+            });
+            for event in events {
+                match event {
+                    CollectionEvent::Move(EditEvent::Update { value, .. }) => moving.set(value),
+                    CollectionEvent::Move(EditEvent::Commit { after, .. }) => {
+                        moving.set(Vec2::ZERO);
+                        for (at, rect) in placed.borrow_mut().iter_mut().enumerate() {
+                            if selection.contains(&NodeId::new(at as u32)) {
+                                *rect = rect.translate(after);
+                            }
+                        }
+                    }
+                    CollectionEvent::Move(_) => moving.set(Vec2::ZERO),
+                    _ => {}
+                }
+            }
+            shown.set(canvas.output.view.unwrap_or(given));
+        });
+    });
+    fixture.room(Vec2::new(640.0, 440.0));
+    fixture.settle();
+    Movable { fixture, nodes, view, selection }
+}
+
+/// The canvas pans a graph in it; the graph's collection scrolls nothing. A press on a node that is not the lead makes
+/// it the lead and names it the collection's anchor row; the host then moves it under the pointer, as an app previews a
+/// move. Every card must stay where the view maps it, where the wires and footers are drawn: the collection once
+/// scrolled to keep its anchor row in place, so the drag carried every card away from its wires.
+#[trial]
+fn a_graph_in_a_canvas_never_scrolls_its_nodes_away_from_the_view() {
+    let Movable { mut fixture, nodes, view, selection } = movable_graph();
+    // Each port of A and B lies on its document point through the view, and one whose point is on the canvas is built.
+    let check = |fixture: &Fixture, when: &str| {
+        let rects = nodes.borrow().clone();
+        for (name, x, rect) in [("A out", rects[0].max.x, rects[0]), ("B in", rects[1].min.x, rects[1])] {
+            let at = view.get().to_screen(Point::new(f64::from(x), f64::from(rect.center().y)));
+            let Some(port) = fixture.by_label(name) else {
+                assert!(!view.get().rect.contains(at), "{when}: {name} is built where the canvas shows it at {at:?}");
+                continue;
+            };
+            assert!(port.rect.center().distance(at) < 1.0, "{when}: {name} lies at its document point: {:?} vs {at:?}", port.rect.center());
+        }
+    };
+    check(&fixture, "at rest");
+
+    // Both picked with B the lead, as an app's select command gives them; the drag starts on A.
+    let mut picked = Selection::single(NodeId::new(1));
+    picked.items.push(NodeId::new(0));
+    *selection.borrow_mut() = picked;
+    fixture.settle();
+    check(&fixture, "picked");
+
+    for by in [Vec2::new(30.0, 120.0), Vec2::new(-20.0, -120.0)] {
+        let before = nodes.borrow().clone();
+        let from = view.get().to_screen(middle_of(before[0]));
+        fixture.advance(1.0).idle(1);
+        fixture.drag_at(from, by).settle();
+        // The drag committed a move of both picked nodes by the pointer's travel in document units, and left C.
+        let (after, zoom) = (nodes.borrow().clone(), view.get().zoom as f32);
+        for at in 0..2 {
+            let moved = after[at].min - before[at].min;
+            assert!((moved - by / zoom).length() < 1.0, "the drag by {by:?} moved node {at} with it: {moved:?}");
+        }
+        assert_eq!(after[2], before[2], "the drag leaves the node it did not pick");
+        check(&fixture, &format!("after a drag by {by:?}"));
+    }
+}
+
+/// A key that moves the lead to a node off the canvas pans the canvas to it, as it pans to any control the focus
+/// reaches: the graph's collection scrolls nothing in a canvas, so its own reveal would move nothing and leave the new
+/// lead out of view.
+#[trial]
+fn a_key_that_leads_to_a_node_off_the_canvas_pans_the_canvas_to_it() {
+    let Movable { mut fixture, nodes, view, selection } = movable_graph();
+    assert!(fixture.by_label("C in").is_none_or(|port| !CANVAS.contains(port.rect.center())), "C starts off the canvas");
+    fixture.click_at(view.get().to_screen(middle_of(nodes.borrow()[1]))).settle();
+    assert_eq!(selection.borrow().lead, Some(NodeId::new(1)), "the click leads with B");
+
+    fixture.key(egui::Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(selection.borrow().lead, Some(NodeId::new(2)), "Down leads with C, the node below B");
+    let port = fixture.by_label("C in").expect("the canvas built C once it led");
+    assert!(CANVAS.contains(port.rect.center()), "C's input is on the canvas: {:?}", port.rect);
+    let at = view.get().to_screen(Point::new(f64::from(nodes.borrow()[2].min.x), f64::from(nodes.borrow()[2].center().y)));
+    assert!(port.rect.center().distance(at) < 1.0, "C shows at its document point: {:?} vs {at:?}", port.rect.center());
+}
+
+/// A screen reader's Scroll Into View on a node off the canvas pans the canvas to it, as a key that leads to it does.
+#[trial]
+fn scroll_into_view_on_a_node_off_the_canvas_pans_the_canvas_to_it() {
+    let Movable { mut fixture, nodes, view, selection } = movable_graph();
+    // C picked, so the graph builds it, and reports its node, while it lies off the canvas.
+    *selection.borrow_mut() = Selection::single(NodeId::new(2));
+    fixture.settle();
+    let off = fixture.by_label("C in").expect("C is built while it is picked");
+    assert!(!CANVAS.contains(off.rect.center()), "C starts off the canvas: {:?}", off.rect);
+    let card = fixture.by_label("C").expect("C's card");
+    fixture.access(AccessActionKind::ScrollIntoView, &card).settle();
+    let port = fixture.by_label("C in").expect("C is built");
+    assert!(CANVAS.contains(port.rect.center()), "C's input is on the canvas: {:?}", port.rect);
+    let c = nodes.borrow()[2];
+    let at = view.get().to_screen(Point::new(f64::from(c.min.x), f64::from(c.center().y)));
+    assert!(port.rect.center().distance(at) < 1.0, "C shows at its document point: {:?} vs {at:?}", port.rect.center());
 }

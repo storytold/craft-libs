@@ -581,6 +581,8 @@ struct Probe {
     snaps: bool,
     /// Adds an equal gap's measure every pass.
     gaps: bool,
+    /// The gaps' objects stand in a column instead of a row.
+    gaps_column: bool,
     drags: Vec<(Pos2, f64)>,
     /// Whether Space was held at each drag.
     space_drags: Vec<bool>,
@@ -603,6 +605,7 @@ impl Probe {
             every_move: false,
             snaps: false,
             gaps: false,
+            gaps_column: false,
             drags: Vec::new(),
             space_drags: Vec::new(),
             pass_time: 0.0,
@@ -636,11 +639,15 @@ impl CanvasTool for Probe {
             let _ = cx.snap_rect(craft_behavior::kurbo::Rect::new(98.0, 40.0, 198.0, 90.0));
         }
         if self.gaps {
+            let column = self.gaps_column;
+            let rect = |(x0, y0, x1, y1): (f64, f64, f64, f64)| {
+                if column { craft_behavior::kurbo::Rect::new(y0, x0, y1, x1) } else { craft_behavior::kurbo::Rect::new(x0, y0, x1, y1) }
+            };
             let mut targets = SnapTargets::new();
             for r in [(10.0, 40.0, 30.0, 60.0), (50.0, 40.0, 70.0, 60.0)] {
-                targets.add_rect(craft_behavior::kurbo::Rect::new(r.0, r.1, r.2, r.3), SnapKind::LayerEdge, SnapKind::LayerCenter);
+                targets.add_rect(rect(r), SnapKind::LayerEdge, SnapKind::LayerCenter);
             }
-            let gaps = targets.equal_gaps(craft_behavior::kurbo::Rect::new(90.0, 40.0, 110.0, 60.0));
+            let gaps = targets.equal_gaps(rect((90.0, 40.0, 110.0, 60.0)));
             cx.add_measures(gaps.iter().map(|g| Measure::gap(g).labelled("20 px")));
         }
     }
@@ -1186,7 +1193,11 @@ impl CanvasTool for DropperTool {
         self.seen.borrow_mut().push(("release", cx.over_drop_target()));
     }
 
-    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        if reason == CancelReason::Removed {
+            self.seen.borrow_mut().push(("removed", cx.over_drop_target()));
+        }
+    }
 
     fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
 
@@ -1239,6 +1250,273 @@ fn a_tools_start_drag_session_reaches_a_target_and_the_tool_reads_over_drop_targ
     fixture.frame(vec![pointer::release(away)]).idle(1);
     assert_eq!(seen.borrow().last(), Some(&("release", false)), "a release off the target reads none: {:?}", seen.borrow());
     assert_eq!(taken.borrow().clone(), vec![7], "a release off the target drops nothing");
+}
+
+/// A canvas the app stops showing while its tool's drag session runs (another document shown in its place) ends the
+/// tool's press with one `Removed` cancel when it shows again, and the session goes on: the button still holds it, so
+/// the release over a target drops there.
+#[trial]
+fn a_session_started_by_a_tool_outlives_its_canvas_being_hidden_for_a_pass() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let taken = Rc::new(RefCell::new(Vec::new()));
+    let tool = Rc::new(RefCell::new(DropperTool { seen: Rc::clone(&seen) }));
+    let shown = Rc::new(Cell::new(true));
+    let (shown_tool, shown_taken, shows) = (Rc::clone(&tool), Rc::clone(&taken), Rc::clone(&shown));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        if shows.get() {
+            Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 1.0)).show(ui, |ui, body| {
+                if let Some(pass) = tool_pass(&body.env) {
+                    let _ = ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut());
+                }
+            });
+        }
+        DropSlot { common: Common::new(), taken: &shown_taken }.id_salt("slot").show_at(ui, TARGET.translate(room.min.to_vec2()));
+    });
+    fixture.settle();
+    let room = fixture.by_role(Role::CANVAS)[0].rect;
+    let (at, slot) = (room.center(), TARGET.translate(room.min.to_vec2()).center());
+    let ctx = fixture.ctx().clone();
+
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+    fixture.frame(vec![pointer::moved(at.lerp(slot, 0.5))]).idle(1);
+    assert!(drag::active::<Parcel>(&ctx).is_some(), "the tool's drag starts a session");
+    shown.set(false);
+    fixture.frame(vec![pointer::moved(at.lerp(slot, 0.75))]).idle(1);
+    shown.set(true);
+    fixture.frame(vec![pointer::moved(slot)]).idle(1);
+    assert_eq!(seen.borrow().iter().filter(|(call, _)| *call == "removed").count(), 1, "the press ends once: {:?}", seen.borrow());
+    assert!(drag::active::<Parcel>(&ctx).is_some(), "the session runs on while the button holds it");
+    fixture.frame(vec![pointer::release(slot)]).idle(1);
+    assert_eq!(taken.borrow().clone(), vec![7], "the release over the target drops there");
+    assert!(drag::active::<Parcel>(&ctx).is_none(), "the session ends at its release");
+}
+
+/// The session a hidden canvas left running ends when the app cancels the canvas's gesture before the release (a modal
+/// opens, the tool changes): the release then drops nothing.
+#[trial]
+fn the_apps_cancel_ends_a_session_its_hidden_canvas_left_running() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let taken = Rc::new(RefCell::new(Vec::new()));
+    let tool = Rc::new(RefCell::new(DropperTool { seen: Rc::clone(&seen) }));
+    let shown = Rc::new(Cell::new(true));
+    let canvas = Rc::new(Cell::new(Id::NULL));
+    let (shown_tool, shown_taken, shows, canvas_id) = (Rc::clone(&tool), Rc::clone(&taken), Rc::clone(&shown), Rc::clone(&canvas));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        if shows.get() {
+            let output =
+                Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 1.0)).show(ui, |ui, body| {
+                    if let Some(pass) = tool_pass(&body.env) {
+                        let _ = ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut());
+                    }
+                });
+            canvas_id.set(output.output.response.id);
+        }
+        DropSlot { common: Common::new(), taken: &shown_taken }.id_salt("slot").show_at(ui, TARGET.translate(room.min.to_vec2()));
+    });
+    fixture.settle();
+    let room = fixture.by_role(Role::CANVAS)[0].rect;
+    let (at, slot) = (room.center(), TARGET.translate(room.min.to_vec2()).center());
+    let ctx = fixture.ctx().clone();
+
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+    fixture.frame(vec![pointer::moved(at.lerp(slot, 0.5))]).idle(1);
+    assert!(drag::active::<Parcel>(&ctx).is_some(), "the tool's drag starts a session");
+    shown.set(false);
+    fixture.frame(vec![pointer::moved(at.lerp(slot, 0.75))]).idle(1);
+    shown.set(true);
+    fixture.frame(vec![pointer::moved(slot)]).idle(1);
+    assert!(drag::active::<Parcel>(&ctx).is_some(), "the session runs on after the canvas shows again");
+
+    let _ = ToolHost::new().cancel(&ctx, canvas.get(), &mut *tool.borrow_mut(), CancelReason::Dismissed);
+    assert!(drag::active::<Parcel>(&ctx).is_none(), "the app's cancel ends the session");
+    fixture.frame(vec![pointer::release(slot)]).idle(1);
+    assert!(taken.borrow().is_empty(), "the release after the cancel drops nothing: {:?}", taken.borrow());
+}
+
+/// A payload another source drags.
+struct Foreign;
+
+/// A tool whose drag asks for a session while another source's session runs gets none. Its canvas hidden for a pass and
+/// the app's cancel after it leave that other session running.
+#[trial]
+fn the_apps_cancel_leaves_a_session_another_source_started_running() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let tool = Rc::new(RefCell::new(DropperTool { seen: Rc::clone(&seen) }));
+    let shown = Rc::new(Cell::new(true));
+    let foreign = Rc::new(Cell::new(false));
+    let canvas = Rc::new(Cell::new(Id::NULL));
+    let (shown_tool, shows, starts, canvas_id) = (Rc::clone(&tool), Rc::clone(&shown), Rc::clone(&foreign), Rc::clone(&canvas));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        if shows.get() {
+            let output =
+                Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 1.0)).show(ui, |ui, body| {
+                    if starts.replace(false) {
+                        drag::start(ui.ctx(), Id::NULL.with("foreign source"), &body.env, Arc::new(Foreign), Vec::new(), DragPreview::None);
+                    }
+                    if let Some(pass) = tool_pass(&body.env) {
+                        let _ = ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut());
+                    }
+                });
+            canvas_id.set(output.output.response.id);
+        }
+    });
+    fixture.settle();
+    let room = fixture.by_role(Role::CANVAS)[0].rect;
+    let at = room.center();
+    let ctx = fixture.ctx().clone();
+
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+    foreign.set(true);
+    fixture.frame(vec![pointer::moved(at + BY)]).idle(1);
+    assert!(drag::active::<Foreign>(&ctx).is_some(), "the other source's session runs");
+    assert!(drag::active::<Parcel>(&ctx).is_none(), "the tool's drag starts no session of its own");
+    shown.set(false);
+    fixture.frame(vec![pointer::moved(at + BY + BY)]).idle(1);
+    shown.set(true);
+    fixture.frame(vec![pointer::moved(at)]).idle(1);
+
+    let _ = ToolHost::new().cancel(&ctx, canvas.get(), &mut *tool.borrow_mut(), CancelReason::Dismissed);
+    assert!(drag::active::<Foreign>(&ctx).is_some(), "the app's cancel leaves the other source's session running");
+}
+
+/// A secondary press on the canvas while the primary button still holds the session a hidden canvas left running
+/// keeps that session tied to the canvas: the app's cancel still ends it, and the primary release drops nothing.
+#[trial]
+fn a_secondary_press_leaves_the_apps_cancel_able_to_end_a_session_its_hidden_canvas_left_running() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let taken = Rc::new(RefCell::new(Vec::new()));
+    let tool = Rc::new(RefCell::new(DropperTool { seen: Rc::clone(&seen) }));
+    let shown = Rc::new(Cell::new(true));
+    let canvas = Rc::new(Cell::new(Id::NULL));
+    let (shown_tool, shown_taken, shows, canvas_id) = (Rc::clone(&tool), Rc::clone(&taken), Rc::clone(&shown), Rc::clone(&canvas));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        if shows.get() {
+            let output =
+                Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 1.0)).show(ui, |ui, body| {
+                    if let Some(pass) = tool_pass(&body.env) {
+                        let _ = ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut());
+                    }
+                });
+            canvas_id.set(output.output.response.id);
+        }
+        DropSlot { common: Common::new(), taken: &shown_taken }.id_salt("slot").show_at(ui, TARGET.translate(room.min.to_vec2()));
+    });
+    fixture.settle();
+    let room = fixture.by_role(Role::CANVAS)[0].rect;
+    let (at, slot) = (room.center(), TARGET.translate(room.min.to_vec2()).center());
+    let ctx = fixture.ctx().clone();
+
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+    fixture.frame(vec![pointer::moved(at.lerp(slot, 0.5))]).idle(1);
+    assert!(drag::active::<Parcel>(&ctx).is_some(), "the tool's drag starts a session");
+    shown.set(false);
+    fixture.frame(vec![pointer::moved(at.lerp(slot, 0.75))]).idle(1);
+    shown.set(true);
+    fixture.frame(vec![pointer::moved(at)]).idle(1);
+    fixture.frame(vec![pointer::secondary(at, true)]).idle(1);
+    fixture.frame(vec![pointer::moved(slot)]).idle(1);
+    assert!(drag::active::<Parcel>(&ctx).is_some(), "the session runs on while the primary button holds it");
+
+    let _ = ToolHost::new().cancel(&ctx, canvas.get(), &mut *tool.borrow_mut(), CancelReason::Dismissed);
+    assert!(drag::active::<Parcel>(&ctx).is_none(), "the app's cancel ends the session after the secondary press");
+    fixture.frame(vec![pointer::release(slot)]).idle(1);
+    assert!(taken.borrow().is_empty(), "the release after the cancel drops nothing: {:?}", taken.borrow());
+}
+
+/// A host disabled while the primary button still holds the session a hidden canvas left running ends that
+/// session: the release over the drop target drops nothing.
+#[trial]
+fn disabling_the_host_ends_a_session_its_hidden_canvas_left_running() {
+    disable_the_host_while_a_hidden_canvas_session_runs(false);
+}
+
+/// A secondary press the tool takes as a gesture of its own, before the host is disabled, leaves the disabled host
+/// able to end the session.
+#[trial]
+fn disabling_the_host_after_a_secondary_gesture_ends_a_session_its_hidden_canvas_left_running() {
+    disable_the_host_while_a_hidden_canvas_session_runs(true);
+}
+
+/// A [`DropperTool`] that takes a press of any button.
+struct AnyButtonDropper(DropperTool);
+
+impl CanvasTool for AnyButtonDropper {
+    fn takes(&self, _: PointerButton, _: Mods) -> bool {
+        true
+    }
+
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        self.0.seen.borrow_mut().push(("press", cx.over_drop_target()));
+        self.0.press(pointer, cx)
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.0.drag(pointer, cx);
+    }
+
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.0.release(pointer, cx);
+    }
+
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.0.cancel(reason, cx);
+    }
+
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        self.0.paint(draw, cx);
+    }
+
+    fn command_form(&self) -> ToolPath {
+        self.0.command_form()
+    }
+}
+
+fn disable_the_host_while_a_hidden_canvas_session_runs(secondary: bool) {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let taken = Rc::new(RefCell::new(Vec::new()));
+    let tool = Rc::new(RefCell::new(AnyButtonDropper(DropperTool { seen: Rc::clone(&seen) })));
+    let shown = Rc::new(Cell::new(true));
+    let enabled = Rc::new(Cell::new(true));
+    let (shown_tool, shown_taken, shows, enables) = (Rc::clone(&tool), Rc::clone(&taken), Rc::clone(&shown), Rc::clone(&enabled));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        if shows.get() {
+            let _ = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 1.0)).show(ui, |ui, body| {
+                if let Some(pass) = tool_pass(&body.env) {
+                    let _ = ToolHost::new().enabled(enables.get()).run(ui, &pass, &mut *shown_tool.borrow_mut());
+                }
+            });
+        }
+        DropSlot { common: Common::new(), taken: &shown_taken }.id_salt("slot").show_at(ui, TARGET.translate(room.min.to_vec2()));
+    });
+    fixture.settle();
+    let room = fixture.by_role(Role::CANVAS)[0].rect;
+    let (at, slot) = (room.center(), TARGET.translate(room.min.to_vec2()).center());
+    let ctx = fixture.ctx().clone();
+
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+    fixture.frame(vec![pointer::moved(at.lerp(slot, 0.5))]).idle(1);
+    assert!(drag::active::<Parcel>(&ctx).is_some(), "the tool's drag starts a session");
+    shown.set(false);
+    fixture.frame(vec![pointer::moved(at.lerp(slot, 0.75))]).idle(1);
+    shown.set(true);
+    fixture.frame(vec![pointer::moved(at)]).idle(1);
+    assert!(drag::active::<Parcel>(&ctx).is_some(), "the session runs on while the primary button holds it");
+
+    if secondary {
+        fixture.frame(vec![pointer::secondary(at, true)]).idle(1);
+        assert_eq!(seen.borrow().iter().filter(|(event, _)| *event == "press").count(), 2, "the tool takes the secondary press");
+        assert!(drag::active::<Parcel>(&ctx).is_some(), "the session runs on through the secondary gesture");
+    }
+    enabled.set(false);
+    fixture.frame(vec![pointer::moved(slot)]);
+    assert!(drag::active::<Parcel>(&ctx).is_none(), "the first disabled pass ends the session");
+    fixture.frame(vec![pointer::release(slot)]).idle(1);
+    assert!(taken.borrow().is_empty(), "the release after the host was disabled drops nothing: {:?}", taken.borrow());
 }
 
 /// A tool that asks for a repaint in every drag, as a brush that previews its stroke does.
@@ -1800,46 +2078,99 @@ fn matched_smart_lines_are_drawn_and_reported() {
     assert!(!plain.iter().any(|shape| strokes_in(shape, color)), "and not otherwise");
 }
 
+/// The shapes a frame paints with the probe's equal gaps in a row or a `column`, Smart Guides on or off, in `color`.
+fn gap_shapes(color: Color32, smart: bool, column: bool) -> Vec<Shape> {
+    let log = Log::default();
+    let mut options = SnapOptions::default();
+    options.smart_guides = smart;
+    let mut main = Probe::new("main", &log);
+    main.gaps = true;
+    main.gaps_column = column;
+    let mut rig = Rig::with(
+        main,
+        &log,
+        Some(Snap::new(Arc::new(SnapTargets::new()), options)),
+        Setup { smart_color: Some(DataColor(color)), ..Setup::default() },
+    );
+    rig.fixture.idle(2);
+    rig.fixture.frame_shapes()
+}
+
+/// The gap lines, the arrowhead legs and the pills in `color` among `shapes`. A pill is painted as a few rects that touch
+/// (one band across it and a shorter one above and below, so each corner is notched); they are joined into one.
+fn gap_parts(shapes: &[Shape], color: Color32) -> (Vec<[Pos2; 2]>, Vec<[Pos2; 2]>, Vec<Rect>) {
+    let (mut segments, mut bands) = (Vec::new(), Vec::new());
+    for shape in shapes {
+        collect_in(shape, color, &mut segments, &mut bands);
+    }
+    let mut pills: Vec<Rect> = Vec::new();
+    for band in bands {
+        match pills.iter_mut().find(|pill| pill.expand(0.01).intersects(band)) {
+            Some(pill) => *pill = pill.union(band),
+            None => pills.push(band),
+        }
+    }
+    let slanted = |s: &[Pos2; 2]| (s[1].x - s[0].x).abs() > 0.5 && (s[1].y - s[0].y).abs() > 0.5;
+    let (legs, lines) = segments.into_iter().partition(slanted);
+    (lines, legs, pills)
+}
+
+/// Checks that each of `lines` has an open head at both ends among `legs`: two legs from the end, at 45 degrees to
+/// the line, reaching back along it towards the other end, one on each side.
+fn assert_arrowheads(lines: &[[Pos2; 2]], legs: &[[Pos2; 2]]) {
+    assert_eq!(legs.len(), lines.len() * 4, "two legs at each end of each line: {lines:?} {legs:?}");
+    for line in lines {
+        for (tip, other) in [(line[0], line[1]), (line[1], line[0])] {
+            let inward = (other - tip).normalized();
+            let at_tip: Vec<Vec2> = legs
+                .iter()
+                .filter_map(|leg| [(leg[0], leg[1]), (leg[1], leg[0])].into_iter().find(|(a, _)| a.distance(tip) <= 1.0).map(|(a, b)| b - a))
+                .collect();
+            assert_eq!(at_tip.len(), 2, "two legs meet at {tip:?}: {legs:?}");
+            for leg in &at_tip {
+                let cos = leg.normalized().dot(inward);
+                assert!((cos - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.05, "a leg runs back along the line at 45 degrees: {leg:?} {line:?}");
+            }
+            let across = Vec2::new(-inward.y, inward.x);
+            assert!(at_tip[0].dot(across) * at_tip[1].dot(across) < 0.0, "one leg on each side of the line: {at_tip:?}");
+        }
+    }
+}
+
 #[trial]
 fn a_gap_measure_is_painted_with_its_label_below_the_line_only_with_smart_guides() {
     let color = Color32::from_rgb(12, 200, 34);
-    let shapes = |smart: bool| {
-        let log = Log::default();
-        let mut options = SnapOptions::default();
-        options.smart_guides = smart;
-        let mut main = Probe::new("main", &log);
-        main.gaps = true;
-        let mut rig = Rig::with(
-            main,
-            &log,
-            Some(Snap::new(Arc::new(SnapTargets::new()), options)),
-            Setup { smart_color: Some(DataColor(color)), ..Setup::default() },
-        );
-        rig.fixture.idle(2);
-        rig.fixture.frame_shapes()
-    };
-    let mut lines = Vec::new();
-    let mut pills = Vec::new();
-    for shape in shapes(true) {
-        collect_in(&shape, color, &mut lines, &mut pills);
-    }
+    let (lines, legs, pills) = gap_parts(&gap_shapes(color, true, false), color);
     assert_eq!((lines.len(), pills.len()), (2, 2), "a line and a pill per gap: {lines:?} {pills:?}");
     for (line, pill) in lines.iter().zip(&pills) {
+        let line = Rect::from_two_pos(line[0], line[1]);
         assert!(pill.min.y > line.max.y, "the pill is below its line: {pill:?} {line:?}");
         assert!((pill.center().x - line.center().x).abs() <= 1.0, "and centred on the gap: {pill:?} {line:?}");
     }
-    let (mut lines, mut pills) = (Vec::new(), Vec::new());
-    for shape in shapes(false) {
-        collect_in(&shape, color, &mut lines, &mut pills);
-    }
-    assert!(lines.is_empty() && pills.is_empty(), "nothing with Smart Guides off: {lines:?} {pills:?}");
+    assert_arrowheads(&lines, &legs);
+    let (lines, legs, pills) = gap_parts(&gap_shapes(color, false, false), color);
+    assert!(lines.is_empty() && legs.is_empty() && pills.is_empty(), "nothing with Smart Guides off: {lines:?} {legs:?} {pills:?}");
 }
 
-/// The bounds of the line segments and filled rectangles in `color` among `shape` and the shapes inside it.
-fn collect_in(shape: &Shape, color: Color32, lines: &mut Vec<Rect>, rects: &mut Vec<Rect>) {
+#[trial]
+fn a_gap_measure_in_a_column_has_its_label_left_of_the_line() {
+    let color = Color32::from_rgb(12, 200, 34);
+    let (lines, legs, pills) = gap_parts(&gap_shapes(color, true, true), color);
+    assert_eq!((lines.len(), pills.len()), (2, 2), "a line and a pill per gap: {lines:?} {pills:?}");
+    for (line, pill) in lines.iter().zip(&pills) {
+        let line = Rect::from_two_pos(line[0], line[1]);
+        assert!(line.height() > line.width(), "the line runs down the gap: {line:?}");
+        assert!(pill.max.x < line.min.x, "the pill is left of its line: {pill:?} {line:?}");
+        assert!((pill.center().y - line.center().y).abs() <= 1.0, "and centred on the gap: {pill:?} {line:?}");
+    }
+    assert_arrowheads(&lines, &legs);
+}
+
+/// The line segments and filled rectangles in `color` among `shape` and the shapes inside it.
+fn collect_in(shape: &Shape, color: Color32, lines: &mut Vec<[Pos2; 2]>, rects: &mut Vec<Rect>) {
     match shape {
         Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect_in(shape, color, lines, rects)),
-        Shape::LineSegment { points, stroke } if stroke.color == color => lines.push(Rect::from_two_pos(points[0], points[1])),
+        Shape::LineSegment { points, stroke } if stroke.color == color => lines.push(*points),
         Shape::Rect(r) if r.fill == color => rects.push(r.rect),
         _ => {}
     }
@@ -2500,6 +2831,87 @@ fn a_drags_readout_stands_in_the_passes_between_its_moves() {
     fixture.frame(vec![pointer::release(centre + BY * 1.5)]);
     fixture.frame(Vec::new());
     assert!(!reported.get(), "the readout ends with its gesture");
+}
+
+/// A tool that takes every move and, on each drag left of `limit`, marks equal gaps and a snapped line.
+struct Gapping {
+    limit: Rc<Cell<f32>>,
+}
+
+impl CanvasTool for Gapping {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if pointer.pos.x >= self.limit.get() {
+            return;
+        }
+        let mut targets = SnapTargets::new();
+        for r in [(10.0, 40.0, 30.0, 60.0), (50.0, 40.0, 70.0, 60.0)] {
+            targets.add_rect(craft_behavior::kurbo::Rect::new(r.0, r.1, r.2, r.3), SnapKind::LayerEdge, SnapKind::LayerCenter);
+        }
+        let gaps = targets.equal_gaps(craft_behavior::kurbo::Rect::new(90.0, 40.0, 110.0, 60.0));
+        cx.add_measures(gaps.iter().map(|g| Measure::gap(g).labelled("20 px")));
+        let (_, lines) = targets.snap_rect(craft_behavior::kurbo::Rect::new(11.0, 40.0, 31.0, 60.0), 2.0);
+        cx.add_snapped(lines);
+    }
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn takes_every_move(&self) -> bool {
+        true
+    }
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Gap command")
+    }
+}
+
+#[trial]
+fn a_drags_lines_and_measures_are_its_latest_samples_and_stand_while_it_rests() {
+    let shown = Rc::new(Cell::new((0, 0)));
+    let seen = Rc::clone(&shown);
+    let limit = Rc::new(Cell::new(f32::INFINITY));
+    let tool = RefCell::new(Gapping { limit: Rc::clone(&limit) });
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let mut reply = None;
+        let _ = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 0.5)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()));
+            }
+        });
+        let reply = reply.unwrap_or_default();
+        seen.set((reply.snapped.len(), reply.measures.len()));
+    });
+    fixture.settle();
+    let centre = fixture.by_role(Role::CANVAS).into_iter().next().expect("a canvas").center();
+    limit.set(centre.x + BY.x * 0.75);
+    fixture.frame(vec![pointer::moved(centre)]);
+    fixture.frame(vec![pointer::press(centre)]);
+    fixture.frame(vec![pointer::moved(centre + BY * 0.5)]);
+    let one = shown.get();
+    assert!(one.0 > 0 && one.1 > 0, "a drag left of the limit marks lines and measures: {one:?}");
+    // A pass with no move gives the tool no drag call: the marks of its last sample stand.
+    for _ in 0..2 {
+        fixture.frame(Vec::new());
+        assert_eq!(shown.get(), one, "the marks stand while the pointer rests mid-drag");
+    }
+    fixture.frame(vec![pointer::moved(centre + BY * 0.55), pointer::moved(centre + BY * 0.6)]);
+    assert_eq!(shown.get(), one, "two samples in one pass show the last one's marks, not both");
+    fixture.frame(vec![pointer::moved(centre + BY * 0.65), pointer::moved(centre + BY)]);
+    assert_eq!(shown.get(), (0, 0), "a pass whose last sample marks nothing shows none of an earlier sample's");
+    fixture.frame(Vec::new());
+    assert_eq!(shown.get(), (0, 0), "and none come back while the pointer rests");
+    fixture.frame(vec![pointer::moved(centre + BY * 0.5)]);
+    fixture.frame(vec![pointer::release(centre + BY * 0.5)]);
+    fixture.frame(Vec::new());
+    assert_eq!(shown.get(), (0, 0), "the marks end with their gesture");
 }
 
 #[trial]

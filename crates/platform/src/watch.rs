@@ -2,10 +2,15 @@
 //! open, and the app reloads it or says so.
 //!
 //! Cheap by design (storytold/pdfcraft#431). One worker thread looks at each watched file's metadata,
-//! never its contents, every [`IDLE`], and sleeps without waking while nothing is watched. A
-//! changed file is read only once it has stopped changing ([`SETTLE`] apart) and, when the app
-//! gives a [`ReadPolicy::Whole`] check, once it looks complete (PdfCraft reads the last KiB
-//! first and wants `%%EOF`). The app's own saves are recognised by the [`FileStamp`] it records
+//! never its contents, and sleeps without waking while nothing is watched. Without the
+//! `watch-events` feature it looks every [`IDLE`]. With it, the system tells the worker when
+//! something in a watched file's folder changed (`notify`: ReadDirectoryChangesW, inotify,
+//! FSEvents, kqueue), and the worker looks then and every [`BACKSTOP`], for the network drives
+//! and dropped events the system doesn't report; a folder it can't watch is looked at every
+//! [`IDLE`]. The folder, not the file, is watched, so a writer that replaces the file (writes a
+//! copy and renames it over) is heard. A changed file is read only once it has stopped changing
+//! ([`SETTLE`] apart) and, when the app gives a [`ReadPolicy::Whole`] check, once it looks
+//! complete (PdfCraft reads the last KiB first and wants `%%EOF`). The app's own saves are recognised by the [`FileStamp`] it records
 //! after writing ([`FileWatch::known_now`]), so they never count as a change.
 //!
 //! What the app does with a [`Changed`] is its rule: PdfCraft reloads a clean document in place
@@ -22,16 +27,19 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use craft_host::Wake;
 
 use crate::PlatformText;
 
-/// How often an unchanged file is looked at: 250 ms.
+/// How often an unchanged file is looked at when the system doesn't report its changes: 250 ms.
 pub const IDLE: Duration = Duration::from_millis(250);
+/// How often an unchanged file is looked at when the system reports its changes (`watch-events`):
+/// 2 s, for the network drives that report nothing and the events a full queue drops.
+pub const BACKSTOP: Duration = Duration::from_secs(2);
 /// How long a changed file must stay the same before it is read: 40 ms (writers pause between
-/// chunks).
+/// chunks). A reported change is also looked at this long after, so a burst of events is one look.
 pub const SETTLE: Duration = Duration::from_millis(40);
 
 /// One version of a file, told apart without reading it: its length and modification time, and
@@ -154,6 +162,18 @@ pub struct Changed<K> {
 /// epoch.
 type WatchEntry<K> = (K, PathBuf, Option<FileStamp>, u64);
 
+/// What the worker hears.
+enum Message<K> {
+    /// The files to watch from now on.
+    Watch(Vec<WatchEntry<K>>),
+    /// The system reported a change at these paths (empty when it can't say where: its queue
+    /// overflowed, or it failed); `removed`: they were removed.
+    #[cfg(all(feature = "watch-events", not(target_arch = "wasm32")))]
+    Touched { paths: Vec<PathBuf>, removed: bool },
+    /// The app is gone.
+    Stop,
+}
+
 /// The app's side of the watcher, on the UI thread.
 ///
 /// ```ignore
@@ -170,8 +190,8 @@ type WatchEntry<K> = (K, PathBuf, Option<FileStamp>, u64);
 pub struct FileWatch<K> {
     wake: Wake,
     policy: ReadPolicy,
-    /// `None` until a file is watched; dropped to stop the worker.
-    inbox: Option<Sender<Vec<WatchEntry<K>>>>,
+    /// `None` until a file is watched; dropped (with [`Message::Stop`]) to stop the worker.
+    inbox: Option<Sender<Message<K>>>,
     found: Arc<Mutex<Vec<Changed<K>>>>,
     /// The version of each document's file the app last read or wrote.
     known: HashMap<K, (PathBuf, FileStamp)>,
@@ -341,17 +361,27 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
             }
             let (tx, rx) = mpsc::channel();
             let out = Arc::clone(&self.found);
-            let (wake, policy) = (self.wake.clone(), self.policy.clone());
-            if std::thread::Builder::new().name("craft-file-watch".into()).spawn(move || run(&rx, &out, &wake, &policy)).is_err() {
+            let (wake, policy, events) = (self.wake.clone(), self.policy.clone(), tx.clone());
+            if std::thread::Builder::new().name("craft-file-watch".into()).spawn(move || run(events, &rx, &out, &wake, &policy)).is_err() {
                 return false;
             }
             self.inbox = Some(tx);
         }
-        let delivered = self.inbox.as_ref().is_some_and(|tx| tx.send(list).is_ok());
+        let delivered = self.inbox.as_ref().is_some_and(|tx| tx.send(Message::Watch(list)).is_ok());
         if !delivered {
             self.inbox = None;
         }
         delivered
+    }
+}
+
+impl<K> Drop for FileWatch<K> {
+    /// Stops the worker: the system's event source holds a sender too, so the inbox alone
+    /// wouldn't close.
+    fn drop(&mut self) {
+        if let Some(tx) = &self.inbox {
+            let _ = tx.send(Message::Stop);
+        }
     }
 }
 
@@ -377,6 +407,32 @@ impl<K> Default for Watcher<K> {
 }
 
 impl<K: Clone + Eq + Hash> Watcher<K> {
+    /// The folders of the watched files, each once.
+    fn folders(&self) -> Vec<PathBuf> {
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for e in &self.files {
+            if let Some(folder) = folder_of(&e.path)
+                && !folders.contains(&folder)
+            {
+                folders.push(folder);
+            }
+        }
+        folders
+    }
+
+    /// Whether a change the system reported at `paths` may be one of the watched files: a path
+    /// with a watched file's name, or a watched file's folder itself (kqueue names only the
+    /// folder). No paths: it couldn't say, so yes.
+    #[cfg(all(feature = "watch-events", not(target_arch = "wasm32")))]
+    fn concerns(&self, paths: &[PathBuf]) -> bool {
+        paths.is_empty()
+            || paths.iter().any(|p| {
+                self.files
+                    .iter()
+                    .any(|e| (p.file_name().is_some() && p.file_name() == e.path.file_name()) || folder_of(&e.path).as_deref() == Some(p.as_path()))
+            })
+    }
+
     /// Watches `list` from now on. A file watched already keeps its pending change; a version
     /// the app knows replaces the watcher's own.
     fn set(&mut self, list: Vec<WatchEntry<K>>) {
@@ -495,26 +551,58 @@ fn contents_match(path: &Path, stamp: FileStamp, expected: &[u8]) -> bool {
 }
 
 /// The worker thread: watches the newest list the app sent and hands back new versions, waking
-/// the app for them. It ends when the app (the inbox's sender) is gone.
-fn run<K: Clone + Eq + Hash>(inbox: &mpsc::Receiver<Vec<WatchEntry<K>>>, out: &Mutex<Vec<Changed<K>>>, wake: &Wake, policy: &ReadPolicy) {
+/// the app for them. It ends when the app is gone ([`Message::Stop`], or the inbox closed).
+fn run<K: Clone + Eq + Hash + Send + 'static>(
+    events: Sender<Message<K>>,
+    inbox: &mpsc::Receiver<Message<K>>,
+    out: &Mutex<Vec<Changed<K>>>,
+    wake: &Wake,
+    policy: &ReadPolicy,
+) {
     let mut watcher = Watcher::default();
-    // `None`: nothing to watch, so block until there is.
-    let mut wait = None;
+    let mut system = events::SystemEvents::new(events);
+    // When the files are next looked at; `None`: only when a message comes.
+    let mut due: Option<Instant> = None;
     loop {
-        let message = match wait {
+        let first = match due {
             None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Some(wait) => inbox.recv_timeout(wait),
+            Some(at) => inbox.recv_timeout(at.saturating_duration_since(Instant::now())),
         };
-        match message {
-            Ok(list) => watcher.set(list),
+        let mut messages = Vec::new();
+        match first {
+            Ok(message) => messages.push(message),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        while let Ok(list) = inbox.try_recv() {
-            watcher.set(list);
+        messages.extend(inbox.try_iter());
+        let mut look = due.is_some_and(|at| at <= Instant::now());
+        for message in messages {
+            match message {
+                Message::Watch(list) => {
+                    watcher.set(list);
+                    system.follow(&watcher.folders());
+                    look = true;
+                }
+                // A burst of events is one look, SETTLE after the first.
+                #[cfg(all(feature = "watch-events", not(target_arch = "wasm32")))]
+                Message::Touched { paths, removed } => {
+                    // A removed folder's registration ended with it.
+                    if removed {
+                        system.lost(&paths);
+                    }
+                    if watcher.concerns(&paths) {
+                        let soon = Instant::now() + SETTLE;
+                        due = Some(due.map_or(soon, |at| at.min(soon)));
+                    }
+                }
+                Message::Stop => return,
+            }
         }
         if watcher.files.is_empty() {
-            wait = None;
+            due = None;
+            continue;
+        }
+        if !look {
             continue;
         }
         let (found, settling) = watcher.tick(policy);
@@ -522,7 +610,120 @@ fn run<K: Clone + Eq + Hash>(inbox: &mpsc::Receiver<Vec<WatchEntry<K>>>, out: &M
             out.lock().unwrap_or_else(PoisonError::into_inner).extend(found);
             wake.wake();
         }
-        wait = Some(if settling { SETTLE } else { IDLE });
+        // A folder that is gone loses its registration; one that couldn't be watched, or came
+        // back, may be watchable now.
+        system.follow(&watcher.folders());
+        let wait = if settling {
+            SETTLE
+        } else if system.covers_all() {
+            BACKSTOP
+        } else {
+            IDLE
+        };
+        due = Some(Instant::now() + wait);
+    }
+}
+
+/// The folder a file is in: `.` for a bare file name.
+fn folder_of(path: &Path) -> Option<PathBuf> {
+    path.parent().map(|p| if p.as_os_str().is_empty() { PathBuf::from(".") } else { p.to_path_buf() })
+}
+
+#[cfg(all(feature = "watch-events", not(target_arch = "wasm32")))]
+mod events {
+    //! The system's file-change notifications, through `notify`.
+
+    use std::path::PathBuf;
+    use std::sync::mpsc::Sender;
+
+    use notify::{RecommendedWatcher, RecursiveMode, Watcher as _, WatcherKind};
+
+    use super::Message;
+
+    /// The folders the system reports changes in, and those it couldn't watch.
+    pub(super) struct SystemEvents {
+        /// `None` when the system's watcher couldn't start: every folder is polled.
+        watcher: Option<RecommendedWatcher>,
+        watched: Vec<PathBuf>,
+        failed: Vec<PathBuf>,
+    }
+
+    impl SystemEvents {
+        /// Reports each change to the worker's inbox as [`Message::Touched`].
+        pub(super) fn new<K: Send + 'static>(inbox: Sender<Message<K>>) -> Self {
+            let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                // An error or a full queue says nothing of where: look at every file.
+                let (paths, removed) = match event {
+                    Ok(event) if !event.need_rescan() => (event.paths, event.kind.is_remove()),
+                    Ok(_) | Err(_) => (Vec::new(), false),
+                };
+                let _ = inbox.send(Message::Touched { paths, removed });
+            });
+            if let Err(e) = &watcher {
+                log::warn!("file watch: the system's change notifications are unavailable ({e}); polling instead");
+            }
+            Self { watcher: watcher.ok(), watched: Vec::new(), failed: Vec::new() }
+        }
+
+        /// Watches `folders` from now on (each non-recursively), and no others. A folder that is
+        /// gone loses its registration (inotify, kqueue and Windows end it) and is registered again
+        /// once it is back.
+        pub(super) fn follow(&mut self, folders: &[PathBuf]) {
+            let Some(watcher) = &mut self.watcher else { return };
+            self.watched.retain(|folder| {
+                let keep = folders.contains(folder) && folder.is_dir();
+                if !keep {
+                    let _ = watcher.unwatch(folder);
+                }
+                keep
+            });
+            self.failed.clear();
+            for folder in folders {
+                if self.watched.contains(folder) {
+                    continue;
+                }
+                match watcher.watch(folder, RecursiveMode::NonRecursive) {
+                    Ok(()) => self.watched.push(folder.clone()),
+                    Err(_) => self.failed.push(folder.clone()),
+                }
+            }
+        }
+
+        /// The system reported these paths removed: a watched folder among them is no longer
+        /// watched, until [`follow`](Self::follow) registers it again.
+        pub(super) fn lost(&mut self, paths: &[PathBuf]) {
+            self.watched.retain(|folder| !paths.contains(folder));
+        }
+
+        /// Whether the system reports changes to the files in every watched folder. kqueue
+        /// reports a folder's entries, not its files' contents, so the files are still polled.
+        pub(super) fn covers_all(&self) -> bool {
+            self.watcher.is_some() && self.failed.is_empty() && RecommendedWatcher::kind() != WatcherKind::Kqueue
+        }
+    }
+}
+
+#[cfg(not(all(feature = "watch-events", not(target_arch = "wasm32"))))]
+mod events {
+    //! Without `watch-events`: no notifications, every file is polled.
+
+    use std::path::PathBuf;
+    use std::sync::mpsc::Sender;
+
+    use super::Message;
+
+    pub(super) struct SystemEvents;
+
+    impl SystemEvents {
+        pub(super) fn new<K>(_inbox: Sender<Message<K>>) -> Self {
+            Self
+        }
+
+        pub(super) fn follow(&mut self, _folders: &[PathBuf]) {}
+
+        pub(super) fn covers_all(&self) -> bool {
+            false
+        }
     }
 }
 
