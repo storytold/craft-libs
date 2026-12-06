@@ -5,7 +5,7 @@ use crate::theme::EdgeSeed;
 use crate::color::Rgba;
 
 /// Corner radii in logical pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RadiusSet {
     /// Small parts: half of `control`, rounded; resolved after a theme's own shape applies, so it
     /// is not in a size set file.
@@ -53,7 +53,7 @@ impl Edge {
 }
 
 /// The shape of the knob a value track's thumb is drawn as (a slider's, a range slider's).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, craft_ui_macros::PlainData)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KnobShape {
     /// A round knob as wide as it is tall.
     #[default]
@@ -63,7 +63,7 @@ pub enum KnobShape {
 }
 
 /// The shape of a colour well that stands on its own: the wells of a foreground and background pair.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, craft_ui_macros::PlainData)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WellShape {
     /// A square with the small corner radius.
     #[default]
@@ -72,68 +72,7 @@ pub enum WellShape {
     Round,
 }
 
-/// The marks a dock grip's row is made of.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, craft_ui_macros::PlainData)]
-pub enum GripMark {
-    /// Upright ticks, [`GripShape::width`] wide and [`GripShape::length`] tall.
-    #[default]
-    Ticks,
-    /// Square dots, [`GripShape::width`] on a side.
-    Dots,
-    /// One level bar, [`GripShape::length`] long and [`GripShape::width`] thick: a tick turned on its side. The count
-    /// and the gap do not apply.
-    Bar,
-}
-
-impl GripMark {
-    /// The mark's name in a theme file and a token dump.
-    pub fn name(self) -> &'static str {
-        match self {
-            GripMark::Ticks => "ticks",
-            GripMark::Dots => "dots",
-            GripMark::Bar => "bar",
-        }
-    }
-}
-
-/// The row of marks a dock grip shows (the grip above an icon group, under a tool rail's column bar, at a floating
-/// panel's edge): what the marks are, how many, how large and how far apart, in points.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GripShape {
-    /// Ticks, dots or a bar.
-    pub mark: GripMark,
-    /// How many marks the row has, at every display scale.
-    pub count: u16,
-    /// How tall a tick is, or how long the bar is; dots ignore it.
-    pub length: f32,
-    /// How wide a tick is, a dot's side, or how thick the bar is.
-    pub width: f32,
-    /// The space between two marks.
-    pub gap: f32,
-}
-
-impl GripShape {
-    /// Eleven upright ticks, 1 point wide, 5 points tall and 1 point apart.
-    pub const DEFAULT: GripShape = GripShape { mark: GripMark::Ticks, count: 11, length: 5.0, width: 1.0, gap: 1.0 };
-}
-
-impl Default for GripShape {
-    fn default() -> Self {
-        GripShape::DEFAULT
-    }
-}
-
-/// The squares of a reference point picker's square look: the step from one square's centre to the next and a
-/// square's side, in points. The picker is two steps and a square wide.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct LocatorShape {
-    /// The step from one square's centre to the next.
-    pub cell: f32,
-    /// A square's side.
-    pub square: f32,
-}
-
-/// Corner radii, edge style, knob shape, well shape, grip marks and the reference point's squares.
+/// Corner radii, edge style, knob shape and well shape.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShapeTokens {
     /// Corner radii.
@@ -144,10 +83,6 @@ pub struct ShapeTokens {
     pub knob: KnobShape,
     /// How colour wells that stand on their own are drawn.
     pub wells: WellShape,
-    /// The marks of the dock grips.
-    pub grip: GripShape,
-    /// The squares of a reference point picker's square look.
-    pub locator: LocatorShape,
 }
 
 /// Gaps between neighbouring elements, in logical pixels.

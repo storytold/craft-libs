@@ -130,6 +130,10 @@ pub struct Select<'a, T: Value + 'static> {
     /// A filter field above the entries narrows them as the user types.
     #[prop(flag)]
     searchable: bool,
+    /// Leaves Enter on the closed field to its enclosing dialog or form. Off by default: Enter
+    /// opens the list. Space and Alt+Down still open it, and Enter in the open list still picks.
+    #[prop]
+    enter_submits: bool,
     /// The search field's name; "{label} Search" without it.
     #[prop(into)]
     search_label: Option<Label>,
@@ -187,6 +191,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             value,
             entries,
             searchable: false,
+            enter_submits: false,
             search_label: None,
             no_matches: None,
             search_kept: None,
@@ -315,6 +320,10 @@ fn step(stops: &[usize], from: Option<usize>, mv: NavMove) -> Option<usize> {
 impl<T: Value + 'static> Component for Select<'_, T> {
     const ROLE: Role = Role::COMBO_BOX;
     const KEYS: crate::runtime::focus::KeyUse = crate::runtime::focus::KeyUse::of(crate::contract::Input::Pointer).with_moves().with_type_ahead();
+
+    fn keys(&self) -> crate::runtime::focus::KeyUse {
+        if self.enter_submits { Self::KEYS.with_activate(crate::runtime::focus::ActivateKeys::Space) } else { Self::KEYS }
+    }
     type Style = SelectStyle;
     type Output = EditResponse<T>;
 
@@ -373,7 +382,11 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         cx.part(FACE, rect)
             .sense(Sense::CLICK | Sense::HOVER | Sense::TAKE_FOCUS)
             .priority(HitPriority::new(HitLevel::Body, 0))
-            .pointer_only("Enter, Space and Alt+Down open the list")
+            .pointer_only(if self.enter_submits {
+                "Space and Alt+Down open the list; closed Enter belongs to the enclosing form"
+            } else {
+                "Enter, Space and Alt+Down open the list"
+            })
             .toggles("list");
     }
 
