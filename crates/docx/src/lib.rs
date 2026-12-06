@@ -205,4 +205,9 @@ pub enum DocxError {
     /// The retained mail-merge settings cannot be written with their original source.
     #[error("mail merge: {0}")]
     MailMerge(String),
+    /// ODT radio groups need an explicit, warned conversion to non-interactive text.
+    #[error(
+        "radio groups cannot be written as editable DOCX controls; save as ODT to retain them, or explicitly enable WriteOptions::flatten_radio_controls and warn about the loss of interactivity"
+    )]
+    RadioControls,
 }
