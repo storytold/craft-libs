@@ -291,11 +291,14 @@ fn release_in_revealed_dock(to: impl Fn(Rect) -> Pos2) -> Layout<usize> {
     workspace.borrow().layout().clone()
 }
 
+/// A named release point, picked in the revealed dock's body rect.
+type ReleasePoint = (&'static str, fn(Rect) -> Pos2);
+
 /// A release anywhere over a revealed dock lands in that dock, also where the canvas group it covers has a side zone
 /// (its end edge, under the dock's end edge) or its body's centre.
 #[trial]
 fn a_release_over_a_revealed_dock_never_lands_in_the_covered_canvas() {
-    let points: [(&str, fn(Rect) -> Pos2); 3] = [
+    let points: [ReleasePoint; 3] = [
         ("the canvas's end side", |body| Pos2::new(body.right() - 2.0, body.center().y)),
         ("the dock body's centre", |body| body.center()),
         ("the dock's start edge", |body| Pos2::new(body.left() + 2.0, body.center().y)),
