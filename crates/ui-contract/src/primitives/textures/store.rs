@@ -83,8 +83,9 @@ impl TextureBudget {
 }
 
 /// What a store reports its held bytes to, and what it asks of the app when memory is short: the app's own count of
-/// what its textures hold. The store reports after every put, evict or forget; while `evict_requested` is true it
-/// drops entries not seen this frame at the frame's first `state` or `put`.
+/// what its textures hold. The store reports when it is given the ledger and whenever a put, an eviction or a forget
+/// changes what it holds; while `evict_requested` is true, the frame's first `state` or `put` drops every entry the
+/// previous frame did not show. Both calls run outside the store's lock.
 pub trait TextureLedger: Send + Sync {
     /// The store now holds `bytes` of texture data.
     fn held(&self, bytes: usize);
@@ -411,6 +412,10 @@ struct Inner<K> {
     next_name: u64,
     /// Entry resources removed under the lock and freed after it is released.
     doomed: Vec<(Picture, Option<Attachment>)>,
+    /// Where the held bytes are reported; set once, by the loader that first gives one.
+    ledger: Option<Arc<dyn TextureLedger>>,
+    /// The frame the ledger was last asked about eviction in, so a rerun pass asks nothing again.
+    ledger_frame: Option<u64>,
 }
 
 /// The stores of one context and key type, by salt.
@@ -510,16 +515,53 @@ impl<K: TextureKey> TextureStore<K> {
         self.salt
     }
 
-    /// Runs `f` on the store's state under the service lock, then frees the textures `f` removed. `f` makes no
-    /// call that reaches the context.
+    /// Runs `f` on the store's state under the service lock, then frees the textures `f` removed and reports a
+    /// change of the held bytes to the ledger. `f` makes no call that reaches the context.
     fn with<R>(&self, ctx: &Context, f: impl FnOnce(&mut Inner<K>) -> R) -> R {
-        let (out, doomed) = memory::with(ctx, |stores: &mut Stores<K>| {
+        let (out, doomed, report) = memory::with(ctx, |stores: &mut Stores<K>| {
             let inner = stores.by_salt.entry(self.salt).or_insert_with(|| Inner::new(Arc::clone(&self.name), self.options));
+            let before = inner.bytes;
             let out = f(inner);
-            (out, std::mem::take(&mut inner.doomed))
+            let report = inner.ledger.as_ref().filter(|_| inner.bytes != before).map(|ledger| (Arc::clone(ledger), inner.bytes));
+            (out, std::mem::take(&mut inner.doomed), report)
         });
         drop(doomed);
+        // The ledger is app code, which may take its own locks: it hears outside the service lock.
+        if let Some((ledger, bytes)) = report {
+            ledger.held(bytes);
+        }
         out
+    }
+
+    /// Gives the store `ledger` and reports what it holds, unless it has one: as with the options, the first one
+    /// given stays.
+    pub(super) fn set_ledger(&self, ctx: &Context, ledger: Arc<dyn TextureLedger>) {
+        let fresh = self.with(ctx, |inner| {
+            if inner.ledger.is_some() {
+                return None;
+            }
+            inner.ledger = Some(Arc::clone(&ledger));
+            Some(inner.bytes)
+        });
+        if let Some(bytes) = fresh {
+            ledger.held(bytes);
+        }
+    }
+
+    /// At the frame's first `put`, makes room when the ledger asks. A rerun pass shares the frame's number, so it asks
+    /// nothing again.
+    fn answer_ledger(&self, ctx: &Context, frame: u64) {
+        if let Some(ledger) = self.with(ctx, |inner| inner.ledger_due(frame)) {
+            self.make_room(ctx, frame, &*ledger);
+        }
+    }
+
+    /// Drops every unit the previous frame did not show when `ledger` asks for room. At the frame's first call nothing is
+    /// seen yet, so the last finished frame (`frame - 1`) is what "shown" means here: what is on screen stays.
+    fn make_room(&self, ctx: &Context, frame: u64, ledger: &dyn TextureLedger) {
+        if ledger.evict_requested() {
+            self.with(ctx, |inner| inner.drop_units(frame.saturating_sub(1), false));
+        }
     }
 
     /// What `key` shows for `revision` (see `TextureState`), and marks the entry seen this frame.
@@ -528,7 +570,18 @@ impl<K: TextureKey> TextureStore<K> {
     /// - No entry, or an empty or failed one of another revision: `Missing`.
     pub fn state(&self, ctx: &Context, key: &K, revision: Revision) -> TextureState {
         let frame = pass::root_frame_nr(ctx);
-        self.with(ctx, |inner| inner.state(key, revision, frame))
+        // The frame check shares the call's own lock: a store without a ledger takes one lock, as always.
+        let answer = self.with(ctx, |inner| match inner.ledger_due(frame) {
+            Some(ledger) => Err(ledger),
+            None => Ok(inner.state(key, revision, frame)),
+        });
+        match answer {
+            Ok(state) => state,
+            Err(ledger) => {
+                self.make_room(ctx, frame, &*ledger);
+                self.with(ctx, |inner| inner.state(key, revision, frame))
+            }
+        }
     }
 
     /// Stores `image` as `key`'s picture at `revision` and returns it: in place when the key has a texture (same
@@ -547,6 +600,7 @@ impl<K: TextureKey> TextureStore<K> {
 
     fn put_attached(&self, ctx: &Context, key: K, revision: Revision, image: ColorImage, attachment: Option<Attachment>) -> CachedTexture {
         let frame = pass::root_frame_nr(ctx);
+        self.answer_ledger(ctx, frame);
         let side = texture_side(ctx);
         let source = texels(image.size);
         let factor = texture_factor(source, side);
@@ -706,6 +760,7 @@ impl<K: TextureKey> TextureStore<K> {
 
     fn put_marker(&self, ctx: &Context, key: K, revision: Revision, picture: Picture, attachment: Option<Attachment>) {
         let frame = pass::root_frame_nr(ctx);
+        self.answer_ledger(ctx, frame);
         self.with(ctx, |inner| {
             inner.store(key, Entry { revision, picture, attachment, seen: frame });
             inner.evict(frame);
@@ -814,6 +869,8 @@ impl<K: TextureKey> Inner<K> {
             name,
             next_name: 0,
             doomed: Vec::new(),
+            ledger: None,
+            ledger_frame: None,
         }
     }
 
@@ -957,25 +1014,39 @@ impl<K: TextureKey> Inner<K> {
         true
     }
 
+    /// The ledger to ask, once per frame: `None` after the frame's first call, or without a ledger.
+    fn ledger_due(&mut self, frame: u64) -> Option<Arc<dyn TextureLedger>> {
+        if self.ledger_frame == Some(frame) {
+            return None;
+        }
+        self.ledger_frame = Some(frame);
+        self.ledger.clone()
+    }
+
     fn within_budget(&self) -> bool {
         self.bytes <= self.options.budget.max_bytes && self.entries.len() <= self.options.budget.max_entries
     }
 
-    /// Drops the least recently seen units until the budget holds, never one seen in `frame` or the frame before. A
-    /// unit is an entry with a texture of its own, an empty or failed entry, or a whole page of a packed store with
-    /// its pictures. A packed entry can release retained source bytes independently; without those bytes it goes
-    /// alone only for the entry count while the byte budget holds.
+    /// Drops the least recently seen units until the budget holds, never one seen in `frame` or the frame before.
     fn evict(&mut self, frame: u64) {
         if self.within_budget() {
             return;
         }
-        let protected = frame.saturating_sub(1);
+        self.drop_units(frame.saturating_sub(1), true);
+    }
+
+    /// Drops the units last seen before the frame `protected`, least recently seen first; with `to_budget`, only until
+    /// the budget holds, else every one. A unit is an entry with a texture of its own, an empty or failed entry, or a
+    /// whole page of a packed store with its pictures. A packed entry can release retained source bytes
+    /// independently; without those bytes, on the way to the budget, it goes alone only for the entry count while the
+    /// byte budget holds.
+    fn drop_units(&mut self, protected: u64, to_budget: bool) {
         let mut units: Vec<(u64, Unit<K>)> =
             self.entries.iter().filter(|(_, entry)| entry.seen < protected).map(|(key, entry)| (entry.seen, Unit::Entry(key.clone()))).collect();
         units.extend(self.pages.iter().filter(|page| page.seen < protected).map(|page| (page.seen, Unit::Page(page.handle.id()))));
         units.sort_by_key(|(seen, _)| *seen);
         for (_, unit) in units {
-            if self.within_budget() {
+            if to_budget && self.within_budget() {
                 break;
             }
             match unit {
@@ -983,7 +1054,7 @@ impl<K: TextureKey> Inner<K> {
                     let page_only = self.entries.get(&key).is_some_and(|entry| {
                         matches!(entry.picture, Picture::Packed { .. }) && entry.attachment.as_ref().is_none_or(|attachment| attachment.bytes == 0)
                     });
-                    if page_only && self.bytes > self.options.budget.max_bytes {
+                    if to_budget && page_only && self.bytes > self.options.budget.max_bytes {
                         continue;
                     }
                     if self.remove(&key) {

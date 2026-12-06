@@ -1,5 +1,6 @@
 //! The integration binary of craft-layers: every test is a registered trial.
 
+pub(crate) mod blend_pair;
 pub(crate) mod blend_rows;
 pub(crate) mod comps;
 pub(crate) mod options;

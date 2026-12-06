@@ -74,7 +74,12 @@ impl Default for LoaderOptions {
 
 impl Debug for LoaderOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LoaderOptions").field("store", &self.store).field("lanes", &self.lanes).field("jobs", &self.jobs.is_some()).finish()
+        f.debug_struct("LoaderOptions")
+            .field("store", &self.store)
+            .field("lanes", &self.lanes)
+            .field("jobs", &self.jobs.is_some())
+            .field("ledger", &self.ledger.is_some())
+            .finish()
     }
 }
 
@@ -200,10 +205,13 @@ impl<K: TextureKey> TextureLoader<K> {
     }
 
     /// The loader of `ctx` under `salt`, made with `options` the first time; its store is
-    /// `TextureStore::in_context` under the same salt. Later calls with the same salt get the same loader and
-    /// ignore `options`.
+    /// `TextureStore::in_context` under the same salt and keeps the first ledger given. Later calls with the same
+    /// salt get the same loader and ignore `options`.
     pub fn in_context(ctx: &Context, salt: impl Hash + Debug, options: LoaderOptions) -> Self {
         let store = TextureStore::in_context(ctx, &salt, options.store);
+        if let Some(ledger) = options.ledger {
+            store.set_ledger(ctx, ledger);
+        }
         let id = store.salt();
         let known = memory::with(ctx, |pools: &mut Pools<K>| {
             pools.by_salt.get(&id).map(|pool| (Arc::clone(&pool.queue), pool.lanes, Arc::clone(&pool.waiting)))
