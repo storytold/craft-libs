@@ -27,7 +27,7 @@ pub use protocol::{
     LAUNCH_PROFILE_FLAG, NIGHTLY_V1_CONTRACT, PROFILE_ROOT_FLAG, canonical_profile_root, launch_arguments, nightly_flatpak_id, nightly_package_id,
 };
 pub use startup::{BuildFlavor, Launch, Profile, StartupOptions, parse_startup};
-pub use validate::{AppProfileSpec, validate_and_prepare_root};
+pub use validate::{AppProfileSpec, PortableLayoutPolicy, validate_and_prepare_root};
 
 static CURRENT_PROFILE: OnceLock<Profile> = OnceLock::new();
 
@@ -97,6 +97,7 @@ mod tests {
             profile_root_env: None,
             forbidden_env_vars: &[],
             portable_markers: &[],
+            portable_layout: crate::PortableLayoutPolicy::default(),
             folder_only_entries: &[],
             extra_forbidden_roots: Vec::new(),
         };

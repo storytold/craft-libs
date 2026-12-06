@@ -333,6 +333,7 @@ mod tests {
             profile_root_env: Some("PHOTOCRAFT_PROFILE_ROOT"),
             forbidden_env_vars: &["PHOTOCRAFT_CONFIG_DIR"],
             portable_markers: &["portable.marker"],
+            portable_layout: crate::PortableLayoutPolicy::default(),
             folder_only_entries: &["config"],
             extra_forbidden_roots: Vec::new(),
         }
