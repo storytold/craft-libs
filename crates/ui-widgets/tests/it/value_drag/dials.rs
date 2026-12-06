@@ -168,7 +168,8 @@ fn a_relative_dial_ignores_the_press_and_follows_the_drag() {
 }
 
 fn relative_point(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let output = PointPicker::new(data.bind("point", Mixed::each([0.0, 0.0])), -100.0..=100.0, 100.0..=-100.0)
+    let output = PointPicker::new(data.bind("point", Mixed::each([0.0, 0.0])), -100.0..=100.0, -100.0..=100.0)
+        .y_up()
         .label("Point")
         .drag(PointDrag::Relative)
         .show(ui);

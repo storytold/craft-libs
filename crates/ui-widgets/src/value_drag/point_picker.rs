@@ -213,6 +213,12 @@ impl<'a> PointPicker<'a> {
         .ltr_axis()
     }
 
+    /// Orient the vertical axis with increasing values toward the top of the plot.
+    pub fn y_up(mut self) -> Self {
+        self.flipped[1] = true;
+        self
+    }
+
     fn ranges(&self) -> [&RangeInclusive<f64>; 2] {
         [&self.x, &self.y]
     }

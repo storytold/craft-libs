@@ -45,7 +45,8 @@ fn point_picker_drag(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(PointPicker<'static>, covers = [], drive = Drive::Drag(Grip::new(PointPicker::WELL)))]
 fn point_picker_relative(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let reset = Mixed::each([0.0, 100.0]);
-    PointPicker::new(data.bind("point", reset).reset(reset), -100.0..=100.0, 100.0..=-100.0)
+    PointPicker::new(data.bind("point", reset).reset(reset), -100.0..=100.0, -100.0..=100.0)
+        .y_up()
         .label("Surround")
         .drag(PointDrag::Relative)
         .mark(PointMark::Puck)
