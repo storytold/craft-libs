@@ -500,11 +500,11 @@ impl Component for ResponsePlot<'_> {
             // The name stands inside its ring, so close nodes never crowd each other's names: the shared marker's ring,
             // widened only to hold a name wider than it (HP, LP). Ring and name read in the band's state: light while it
             // is on, faint while it is off.
-            let ink = if on { style.node_on.clone() } else { style.node_off.clone() };
-            let name = label(shown.as_str(), style.caption.role, ink.clone());
+            let ink = if on { style.node_on } else { style.node_off };
+            let name = label(shown.as_str(), style.caption.role, ink);
             let width = draw.layout(&name, f32::INFINITY).size().x;
             caption(&draw, &name, |size| center - size / 2.0);
-            let mut look = style.marker.clone();
+            let mut look = style.marker;
             look.ring = ink;
             draw.marker(&look, &Marker::hollow(center).radius(look.radius.max(width / 2.0)));
             outputs.push(output);

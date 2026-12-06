@@ -677,6 +677,48 @@ impl<'a> GraphEditor<'a> {
     }
 
     /// The handles: a drag moves one, or with Alt breaks the pair.
+    fn press_plot(&mut self, cx: &mut Cx<'_, Self>, hold: &Hold, axis: &TimeAxis, frame: &Frame, left: f32) {
+        // The plot itself: a click on empty graph clears, a drag sweeps a box.
+        let press = cx.part(PLOT).press;
+        if primary(&press) {
+            match press.phase {
+                PressPhase::DragStart { start, .. } => {
+                    *cx.press_slot::<Hold>() = Some(Hold::Marquee(MarqueeSelect::begin(start.origin, press.mods, self.selection.items.clone())));
+                }
+                PressPhase::Drag { pos, .. } | PressPhase::Release { pos, click: false, .. } => {
+                    if let Hold::Marquee(mut marquee) = hold.clone() {
+                        marquee.update(pos);
+                        let centres: Vec<(KeyframeId, Rect)> = self
+                            .keys_in_order()
+                            .map(|(_, key)| (key.id, Rect::from_center_size(Pos2::new(axis.x_of(key.time, left), frame.y_of(key.value)), Vec2::ZERO)))
+                            .collect();
+                        let items = marquee.selection(centres);
+                        self.sweep = matches!(press.phase, PressPhase::Drag { .. }).then(|| marquee.rect());
+                        if items != self.selection.items {
+                            self.picked = Some(if items.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(items) });
+                        }
+                        *cx.press_slot::<Hold>() = Some(Hold::Marquee(marquee));
+                    }
+                }
+                PressPhase::Cancel { .. } => {
+                    if let Hold::Marquee(marquee) = hold.clone() {
+                        let base = marquee.cancel();
+                        if base != self.selection.items {
+                            self.picked = Some(if base.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(base) });
+                        }
+                    }
+                }
+                PressPhase::Release { click: true, .. } if !(press.mods.shift || press.mods.cmd) && !self.selection.items.is_empty() => {
+                    self.picked = Some(SelectionChange::Clear);
+                }
+                _ => {}
+            }
+        }
+        if let Some(change) = &self.picked {
+            self.shown = applied(self.selection, change);
+        }
+    }
+
     fn press_handles(&mut self, cx: &mut Cx<'_, Self>, hold: &Hold, axis: &TimeAxis, frame: &Frame, left: f32, shown_range: (f64, f64)) {
         let handles: Vec<_> = self
             .keys_of_curves()
@@ -997,45 +1039,7 @@ impl Component for GraphEditor<'_> {
 
         self.press_handles(cx, &hold, &axis, &frame, left, shown_range);
 
-        // The plot itself: a click on empty graph clears, a drag sweeps a box.
-        let press = cx.part(PLOT).press;
-        if primary(&press) {
-            match press.phase {
-                PressPhase::DragStart { start, .. } => {
-                    *cx.press_slot::<Hold>() = Some(Hold::Marquee(MarqueeSelect::begin(start.origin, press.mods, self.selection.items.clone())));
-                }
-                PressPhase::Drag { pos, .. } | PressPhase::Release { pos, click: false, .. } => {
-                    if let Hold::Marquee(mut marquee) = hold.clone() {
-                        marquee.update(pos);
-                        let centres: Vec<(KeyframeId, Rect)> = self
-                            .keys_in_order()
-                            .map(|(_, key)| (key.id, Rect::from_center_size(Pos2::new(axis.x_of(key.time, left), frame.y_of(key.value)), Vec2::ZERO)))
-                            .collect();
-                        let items = marquee.selection(centres);
-                        self.sweep = matches!(press.phase, PressPhase::Drag { .. }).then(|| marquee.rect());
-                        if items != self.selection.items {
-                            self.picked = Some(if items.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(items) });
-                        }
-                        *cx.press_slot::<Hold>() = Some(Hold::Marquee(marquee));
-                    }
-                }
-                PressPhase::Cancel { .. } => {
-                    if let Hold::Marquee(marquee) = hold.clone() {
-                        let base = marquee.cancel();
-                        if base != self.selection.items {
-                            self.picked = Some(if base.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(base) });
-                        }
-                    }
-                }
-                PressPhase::Release { click: true, .. } if !(press.mods.shift || press.mods.cmd) && !self.selection.items.is_empty() => {
-                    self.picked = Some(SelectionChange::Clear);
-                }
-                _ => {}
-            }
-        }
-        if let Some(change) = &self.picked {
-            self.shown = applied(self.selection, change);
-        }
+        self.press_plot(cx, &hold, &axis, &frame, left);
 
         // Ctrl/Cmd+wheel (and a pinch) zooms the value range about its middle and ends auto-zoom.
         if self.layout == GraphLayout::Full
