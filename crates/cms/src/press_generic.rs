@@ -19,9 +19,9 @@
 //!   lighter than the target, map the sum through the black curve to K, re-solve CMY. Under-color
 //!   removal enforces the total area coverage (TAC) limit by adding K and re-solving, then scaling
 //!   CMY as a last resort. The black point, which source black separates to and which displays as
-//!   black with black-point compensation, is [`BlackGeneration::black_point_k`] black with neutral
-//!   CMY filling the TAC. With compensation, a build darker than it in every XYZ channel also
-//!   displays as black (see [`GenericCmyk::display_xyz`]).
+//!   black with black-point compensation, uses [`BlackGeneration::black_point_k`] capped at the
+//!   curve's maximum and the TAC, with neutral CMY filling the TAC. With compensation, a build
+//!   darker than it in every XYZ channel also displays as black (see [`GenericCmyk::display_xyz`]).
 //! * **Rendering intents:** colorimetric intents map the source white to paper (relative) or not
 //!   (absolute) and clip; perceptual applies black-point compensation plus soft chroma compression
 //!   against a gamut boundary descriptor (segment maxima of the forward model); saturation keeps
@@ -51,7 +51,8 @@ pub struct BlackGeneration {
     pub curve: [(f32, f32); 13],
     /// Added to the gray component for each L* point the black-free solve stays too light.
     pub shortfall: f32,
-    /// Black of the black point, whose CMY is neutral and fills the TAC.
+    /// Black of the black point, capped at the curve's maximum and the TAC. Its CMY is neutral
+    /// and fills the remaining TAC.
     pub black_point_k: f32,
 }
 
@@ -163,8 +164,9 @@ impl GenericCmyk {
     }
 
     /// The model of `params`. Fails with [`CmsError::InvalidArgument`] when a number in `params`
-    /// is not finite, the ink limit is negative, or the black curve never reaches the black point's
-    /// black.
+    /// is not finite, the ink limit is negative, the black-curve knot positions do not rise, or
+    /// the paper has a nonpositive XYZ channel. The black point's black is capped at the curve's
+    /// maximum.
     pub fn new(params: GenericCmykParams) -> Result<Self, CmsError> {
         Self::build(params, None)
     }
@@ -184,13 +186,6 @@ impl GenericCmyk {
         }
         if p.bg.curve.windows(2).any(|w| w[1].0 <= w[0].0) {
             return Err(CmsError::InvalidArgument(format!("press model {:?} has black-curve knots that do not rise", p.name)));
-        }
-        let curve_max = p.bg.curve.iter().map(|&(_, k)| k.clamp(0.0, 1.0)).fold(0.0, f32::max);
-        if curve_max + 1e-6 < p.bg.black_point_k.clamp(0.0, 1.0).min(p.tac.max(0.0)) {
-            return Err(CmsError::InvalidArgument(format!(
-                "press model {:?} has a black curve that never reaches the black point's black {}",
-                p.name, p.bg.black_point_k
-            )));
         }
         if lab_to_xyz(p.paper).iter().any(|v| *v <= 0.0) {
             return Err(CmsError::InvalidArgument(format!("press model {:?} has a paper color with no light", p.name)));
@@ -225,8 +220,10 @@ impl GenericCmyk {
 
     /// The black point: [`BlackGeneration::black_point_k`] black, with C, M and Y
     /// chosen so that they fill the TAC and the color is neutral (a* = b* = 0).
+    /// Black is capped at the curve's maximum and the TAC.
     pub fn black_point_build(&self) -> [f32; 4] {
-        let k = self.params.bg.black_point_k.clamp(0.0, 1.0).min(self.params.tac);
+        let curve_max = self.params.bg.curve.iter().map(|&(_, k)| k.clamp(0.0, 1.0)).fold(0.0, f32::max);
+        let k = self.params.bg.black_point_k.clamp(0.0, 1.0).min(self.params.tac).min(curve_max);
         let rest = (self.params.tac - k).clamp(0.0, 3.0);
         let build = |c: f32, m: f32| [c, m, (rest - c - m).clamp(0.0, 1.0), k];
         let ab = |c: f32, m: f32| {
@@ -504,7 +501,7 @@ impl GenericCmyk {
             // The full-range grid, and below a 100% ink limit a second grid whose steps shrink with
             // the limit, so the limit itself is sampled.
             let span = self.params.tac.clamp(0.0, 1.0);
-            let spans: &[f32] = if span < 1.0 { &[1.0, span] } else { &[1.0] };
+            let spans: &[f32] = if span > 0.0 && span < 1.0 { &[1.0, span] } else { &[1.0] };
             for (s, ki) in spans.iter().flat_map(|&s| (0..=5).map(move |ki| (s, ki))) {
                 let k = s * ki as f32 / 5.0;
                 for ci in 0..=n {
@@ -635,7 +632,16 @@ impl GenericCmyk {
         if compensated && lab_to_xyz(src).iter().all(|v| *v <= 1e-6) {
             return self.black_point_build();
         }
-        self.separate(self.gamut_map(src, intent, bpc))
+        let target = self.gamut_map(src, intent, bpc);
+        // Within the paper-white tolerance, a tiny ink budget can still display a dark color.
+        if compensated && target.l >= 99.99 && target.a.abs() < 0.01 && target.b.abs() < 0.01 {
+            let black = self.black_point();
+            let paper = self.to_lab_rel([0.0; 4]);
+            if black.l >= 99.99 && target.delta_e2000(black) < target.delta_e2000(paper) {
+                return self.black_point_build();
+            }
+        }
+        self.separate(target)
     }
 
     /// Convert encoded sRGB (0..1) to CMYK with `intent`.

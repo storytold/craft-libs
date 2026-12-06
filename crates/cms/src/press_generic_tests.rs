@@ -295,21 +295,83 @@ fn a_tiny_ink_limit_keeps_black_black() {
     assert_eq!(g.from_srgb([1.0; 3], Intent::RelativeColorimetric, true), [0.0; 4], "white stays paper");
 }
 
-/// A black curve that never reaches the black point's black is refused, since the separation
-/// could not reproduce the black point.
+/// A black curve that never reaches the black point's black is accepted, and the black point's
+/// black is capped at the curve's maximum.
 #[test]
-fn a_black_curve_below_the_black_point_is_refused() {
+fn a_black_curve_below_the_black_point_caps_the_black_point() {
     let mut p = swop_like();
     for knot in &mut p.bg.curve {
         knot.1 = 0.0;
     }
     p.bg.black_point_k = 1.0;
-    assert!(matches!(GenericCmyk::new(p), Err(CmsError::InvalidArgument(_))));
+    let g = GenericCmyk::new(p).unwrap();
+    assert_eq!(g.black_point_build()[3], 0.0);
     let g = generic();
     for intent in [Intent::Perceptual, Intent::RelativeColorimetric, Intent::Saturation] {
         let ink = g.from_srgb([0.0; 3], intent, true);
         assert_eq!(ink, g.black_point_build(), "{intent:?}");
     }
+}
+
+/// A curve below the requested black point still allows forward conversion.
+#[test]
+fn a_black_curve_below_the_black_point_keeps_forward_colors() {
+    let plain = generic();
+    let mut p = swop_like();
+    for knot in &mut p.bg.curve {
+        knot.1 *= 0.5;
+    }
+    let g = GenericCmyk::new(p).unwrap();
+    for build in [[0.0; 4], [0.2, 0.4, 0.6, 0.1], [0.0, 0.0, 0.0, 1.0]] {
+        assert_eq!(g.to_lab_rel(build), plain.to_lab_rel(build), "{build:?}");
+        assert_eq!(g.to_lab_abs(build), plain.to_lab_abs(build), "{build:?}");
+    }
+    let black = g.black_point_build();
+    assert!(black[3] <= 0.5, "{black:?}");
+    for intent in [Intent::Perceptual, Intent::RelativeColorimetric, Intent::Saturation] {
+        let ink = g.from_lab(Lab::new(0.0, 0.0, 0.0), intent, true);
+        assert_eq!(ink, black, "{intent:?}");
+        let rgb = g.to_srgb(ink, false, true);
+        assert!(rgb.iter().all(|v| *v < 0.01), "{intent:?}: {ink:?} shows as {rgb:?}");
+    }
+}
+
+/// With a tiny ink budget, near-black grays display darker than paper white.
+#[test]
+fn a_tiny_ink_limit_keeps_near_black_dark() {
+    let g = GenericCmyk::new(GenericCmykParams { tac: 0.0001, ..swop_like() }).unwrap();
+    let src = Lab::new(0.001, 0.00001, -0.00001);
+    assert!(lab_to_xyz(src).iter().any(|v| *v > 1e-6), "the source is outside the exact-black shortcut");
+    let paper = xyz_to_lab(g.display_xyz([0.0; 4], false, true));
+    for intent in [Intent::Perceptual, Intent::RelativeColorimetric, Intent::Saturation] {
+        let ink = g.from_lab(src, intent, true);
+        assert!(ink.iter().any(|v| *v > 0.0), "{intent:?}: {ink:?}");
+        assert!(ink.iter().sum::<f32>() <= g.params().tac, "{intent:?}: {ink:?}");
+        let shown = xyz_to_lab(g.display_xyz(ink, false, true));
+        assert!(shown.l < paper.l * 0.5, "{intent:?}: {ink:?} shows as {shown:?}, paper {paper:?}");
+    }
+}
+
+/// At zero ink, the gamut grid evaluates paper white once.
+#[test]
+fn a_zero_ink_limit_samples_paper_once() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Count(Arc<AtomicUsize>);
+    impl Correction for Count {
+        fn at(&self, _: [f32; 4]) -> [f32; 3] {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            [0.0; 3]
+        }
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let g = GenericCmyk::with_correction(GenericCmykParams { tac: 0.0, ..swop_like() }, Box::new(Count(Arc::clone(&calls)))).unwrap();
+    calls.store(0, Ordering::Relaxed);
+    g.gbd();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    g.gbd();
+    assert_eq!(calls.load(Ordering::Relaxed), 1, "the descriptor is cached");
 }
 
 /// A small ink limit still leaves a gamut with chroma in the hue of each single ink.
