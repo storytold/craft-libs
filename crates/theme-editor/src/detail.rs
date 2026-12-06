@@ -96,27 +96,23 @@ impl<'a> TokenDetail<'a> {
     pub fn show(self, ui: &mut Ui) -> Vec<SessionEdit> {
         let TokenDetail { explained, pick, editing } = self;
         let mut edits = Vec::new();
-        Stack::new()
-            .fill()
-            .scroll(Scroll::vertical())
-            .gap(Gap::Section)
-            .show(ui, |ui, _| match pick {
+        Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| match pick {
+            None => {
+                Text::new("Select a row to see its facts, contrast pairs and ramp.").shade(Shade::Muted).show(ui);
+            }
+            Some(Pick::Size(path)) => match explained.sizes.iter().find(|origin| origin.path == *path) {
+                Some(origin) => size(ui, origin),
                 None => {
-                    Text::new("Select a row to see its facts, contrast pairs and ramp.").shade(Shade::Muted).show(ui);
+                    Text::new("This size is not in the explanation.").shade(Shade::Muted).show(ui);
                 }
-                Some(Pick::Size(path)) => match explained.sizes.iter().find(|origin| origin.path == *path) {
-                    Some(origin) => size(ui, origin),
-                    None => {
-                        Text::new("This size is not in the explanation.").shade(Shade::Muted).show(ui);
-                    }
-                },
-                Some(Pick::Token(token)) => match explained.color(*token) {
-                    Some(origin) => edits = color(ui, explained, *token, origin, editing),
-                    None => {
-                        Text::new("This colour is not in the explanation.").shade(Shade::Muted).show(ui);
-                    }
-                },
-            });
+            },
+            Some(Pick::Token(token)) => match explained.color(*token) {
+                Some(origin) => edits = color(ui, explained, *token, origin, editing),
+                None => {
+                    Text::new("This colour is not in the explanation.").shade(Shade::Muted).show(ui);
+                }
+            },
+        });
         edits
     }
 }

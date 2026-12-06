@@ -57,12 +57,7 @@ impl<'a> TokenEditor<'a> {
             Field::new("Pin to a colour").show(ui, |ui, _| {
                 let well = ColorPopover::new("Pin colour", Bind::bound(&mut picked)).wide().show(ui);
                 if editable {
-                    edits.extend(color_edits(&well.events, "Pin colour", |color: Rgba| Edit::SetPin {
-                        slot: slot.clone(),
-                        mode,
-                        token,
-                        color,
-                    }));
+                    edits.extend(color_edits(&well.events, "Pin colour", |color: Rgba| Edit::SetPin { slot: slot.clone(), mode, token, color }));
                 }
             });
 

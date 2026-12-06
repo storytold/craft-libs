@@ -4,7 +4,7 @@
 use crate::fixtures::library_session;
 use craft_behavior::MotionMode;
 use craft_theme::edit::{self, Edit, Key, PinSlot, Value};
-use craft_theme::{Appearance, ColorToken, builtins, Contrast, Mode, Rgba, Size, TextSize, ThemeId};
+use craft_theme::{Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeId, builtins};
 use craft_theme_editor::{Pick, SessionEdit, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace};
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::layout_components::Row;
@@ -64,7 +64,11 @@ impl Detail {
     fn pin(&mut self, hex: &str) {
         self.click("Pin colour");
         self.click("Hex color");
-        self.fixture.key(egui::Key::A, egui::Modifiers::COMMAND).frame(vec![input::text(hex)]).key(egui::Key::Enter, egui::Modifiers::NONE).frame(Vec::new());
+        self.fixture
+            .key(egui::Key::A, egui::Modifiers::COMMAND)
+            .frame(vec![input::text(hex)])
+            .key(egui::Key::Enter, egui::Modifiers::NONE)
+            .frame(Vec::new());
     }
 
     fn shows(&self, text: &str) -> bool {
@@ -77,7 +81,9 @@ fn a_pin_in_high_contrast_writes_the_high_contrast_slot_only() {
     let mut detail = Detail::new(library_session(), Contrast::High);
     detail.pin("336699");
     assert_eq!(
-        detail.read(&Detail::pin_key(PinSlot::theme_high_contrast())).map(|value| matches!(value, Value::Pin(entry) if entry.color == Some(Rgba::rgb(0x33, 0x66, 0x99)))),
+        detail
+            .read(&Detail::pin_key(PinSlot::theme_high_contrast()))
+            .map(|value| matches!(value, Value::Pin(entry) if entry.color == Some(Rgba::rgb(0x33, 0x66, 0x99)))),
         Some(true),
         "high_contrast.dark holds the pin"
     );

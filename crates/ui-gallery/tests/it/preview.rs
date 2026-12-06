@@ -7,7 +7,7 @@ use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::runtime::access::Role;
 use craft_ui::shell::app::ShellApp;
 use craft_ui::testing::style::root_token_resolves;
-use craft_ui::testing::{Fixture, MemoRun, last_frame_derived_builds, last_frame_memo_runs, trial};
+use craft_ui::testing::{Fixture, MemoRun, input, last_frame_derived_builds, last_frame_memo_runs, trial};
 use craft_ui_gallery::chrome::{Gallery, Persisted};
 use craft_ui_gallery::viewer::{Catalog, GallerySettings};
 use egui::Vec2;
@@ -150,6 +150,7 @@ fn theme_workspace(tmp: &Path, show_edits: bool) -> (Rc<RefCell<Gallery>>, Fixtu
         |settings| {
             settings.theme = "mine".to_owned();
             settings.workspace = "theme".to_owned();
+            settings.mode = "dark".to_owned();
             settings.show_edits = show_edits;
         },
         Vec2::new(1400.0, 900.0),
@@ -158,16 +159,41 @@ fn theme_workspace(tmp: &Path, show_edits: bool) -> (Rc<RefCell<Gallery>>, Fixtu
     (gallery, fixture)
 }
 
-/// Picks `surface.panel` in Tokens and pins it to `EDITED` in Detail's editor, as one committed edit.
-fn edit_surface(fixture: &mut Fixture) {
-    let row = fixture.by_label("surface.panel").expect("the token's row in Tokens");
-    fixture.click(&row).settle();
+/// Picks `surface.panel` in Tokens (filtered to it) with the Detail tab open, and opens its pin popover.
+fn open_pin(fixture: &mut Fixture) {
+    let tab = fixture.by_label("Detail").expect("the Detail tab");
+    fixture.click(&tab);
+    let filter = fixture.by_label("Filter by path").expect("the Tokens filter");
+    fixture.click(&filter).frame(vec![input::text("surface.panel")]).frame(Vec::new());
+    // The row is the lowest of the texts that read `surface.panel`: the filter's own text is above it.
+    let row = fixture
+        .texts()
+        .iter()
+        .filter(|run| run.text == "surface.panel")
+        .max_by(|a, b| a.rect.center().y.total_cmp(&b.rect.center().y))
+        .expect("the token's row")
+        .rect
+        .center();
+    fixture.click_at(row);
     let well = fixture.by_label("Pin colour").expect("the pin well in Detail");
-    fixture.click(&well).settle();
-    let hex = fixture.by_label("Hex").expect("the picker's hex field");
-    fixture.click(&hex);
-    fixture.key(egui::Key::A, egui::Modifiers::COMMAND).type_text("336699").key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    fixture.click(&well);
+}
+
+/// Pins `surface.panel` to `EDITED` in Detail's editor, as one committed edit.
+fn edit_surface(fixture: &mut Fixture) {
+    open_pin(fixture);
+    type_hex(fixture);
     fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+}
+
+fn type_hex(fixture: &mut Fixture) {
+    let hex = fixture.by_label("Hex color").expect("the picker's hex field");
+    fixture.click(&hex);
+    fixture
+        .key(egui::Key::A, egui::Modifiers::COMMAND)
+        .frame(vec![input::text("336699")])
+        .key(egui::Key::Enter, egui::Modifiers::NONE)
+        .frame(Vec::new());
 }
 
 /// The fill painted last at `at`.
@@ -254,7 +280,8 @@ fn the_toggle_puts_the_edit_in_the_chrome_and_takes_it_out() {
 }
 
 /// The views that may run in a commit frame: the preview's and the theme panels keyed on the draft.
-const KEYED_ON_THE_DRAFT: [&str; 6] = ["::StoryProps<", "::EditorMock", "::TokensProps<", "::DetailProps<", "::ProblemsProps<", "::BasicsProps<"];
+const KEYED_ON_THE_DRAFT: [&str; 6] =
+    ["::StoryProps<", "craft_ui_gallery::mock::", "::TokensProps<", "::DetailProps<", "::ProblemsProps<", "::BasicsProps<"];
 
 fn ran(fixture: &Fixture) -> Vec<&'static str> {
     last_frame_memo_runs(fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(ty, _, _)| ty).collect()
@@ -265,18 +292,14 @@ fn ran(fixture: &Fixture) -> Vec<&'static str> {
 fn a_commit_runs_only_the_views_keyed_on_the_draft_and_the_next_frame_none() {
     let tmp = tempfile::tempdir().unwrap();
     let (_gallery, mut fixture) = theme_workspace(tmp.path(), false);
-    let row = fixture.by_label("surface.panel").expect("the token's row");
-    fixture.click(&row).settle();
-    let well = fixture.by_label("Pin colour").expect("the pin well");
-    fixture.click(&well).settle();
-    let hex = fixture.by_label("Hex").expect("the hex field");
+    open_pin(&mut fixture);
+    let hex = fixture.by_label("Hex color").expect("the hex field");
     fixture.click(&hex);
-    fixture.key(egui::Key::A, egui::Modifiers::COMMAND).type_text("336699");
-    fixture.frame(Vec::new());
+    fixture.key(egui::Key::A, egui::Modifiers::COMMAND).frame(vec![input::text("336699")]);
     fixture.key(egui::Key::Enter, egui::Modifiers::NONE);
     // The frame that applied the commit.
     let commit = ran(&fixture);
-    assert!(commit.iter().any(|ty| ty.contains("::StoryProps<") || ty.contains("::EditorMock")), "the preview ran: {commit:?}");
+    assert!(commit.iter().any(|ty| ty.contains("::StoryProps<") || ty.contains("craft_ui_gallery::mock::")), "the preview ran: {commit:?}");
     for ty in &commit {
         assert!(KEYED_ON_THE_DRAFT.iter().any(|name| ty.contains(name)), "{ty} ran in the commit frame");
     }
@@ -306,10 +329,7 @@ fn a_new_draft_costs_one_root_resolve_with_the_toggle_on_and_none_with_it_off() 
 fn a_drag_with_the_toggle_on_changes_the_chrome_each_frame_and_builds_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let (_gallery, mut fixture) = theme_workspace(tmp.path(), true);
-    let row = fixture.by_label("surface.panel").expect("the token's row");
-    fixture.click(&row).settle();
-    let well = fixture.by_label("Pin colour").expect("the pin well");
-    fixture.click(&well).settle();
+    open_pin(&mut fixture);
     let area = fixture.by_label("Saturation and brightness").expect("the picker's area").rect;
     let mut seen = vec![saved_fill(&mut fixture)];
     let from = area.center();
