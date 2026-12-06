@@ -182,6 +182,48 @@ fn an_unsupported_folder_flush_is_success() {
     assert_no_temp(&d.0);
 }
 
+/// A folder that can be searched and written but not read can't be opened to flush it, so a save
+/// into it succeeds.
+#[cfg(unix)]
+#[test]
+fn a_save_into_a_folder_without_read_permission_succeeds() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TempDir::new("dir-flush-unreadable");
+    let p = d.0.join("doc.craft");
+    std::fs::write(&p, ORIGINAL).unwrap();
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o300)).unwrap();
+    if std::fs::read_dir(&d.0).is_ok() {
+        // Running as root: the folder stays readable, so there is nothing to check.
+        return;
+    }
+    let replaced = atomic_write_custom(&RealFs, NO_RETRY, &p, b"new");
+    let created = write_new_custom(&RealFs, &d.0.join("new.craft"), b"created");
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+    replaced.unwrap();
+    created.unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    assert_eq!(std::fs::read(d.0.join("new.craft")).unwrap(), b"created");
+}
+
+/// A folder that can't even be searched any more is a failed flush, not one that can't be done.
+#[cfg(unix)]
+#[test]
+fn a_folder_without_any_access_is_a_failed_flush() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TempDir::new("dir-flush-no-access");
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(&d.0).is_ok() {
+        // Running as root: the folder stays readable, so there is nothing to check.
+        return;
+    }
+    let no_access = RealFs.sync_dir(&d.0).map_err(|e| e.kind());
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let search_only = RealFs.sync_dir(&d.0).map_err(|e| e.kind());
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(no_access, Err(io::ErrorKind::PermissionDenied));
+    assert_eq!(search_only, Err(io::ErrorKind::Unsupported));
+}
+
 #[test]
 fn locked_target_rename_is_retried() {
     let d = TempDir::new("locked");

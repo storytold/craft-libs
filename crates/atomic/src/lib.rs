@@ -24,7 +24,8 @@
 //!   2. **Directory Flush (`sync_dir`, Unix only)**: On Unix, flushing the parent directory table is
 //!      done *after* the rename. If directory sync fails, the call returns an error that says the file
 //!      was saved but may not survive a power loss; the destination has already been replaced. A file
-//!      system that can't sync directories (`Unsupported` or `InvalidInput`) counts as success.
+//!      system that can't sync directories (`Unsupported` or `InvalidInput`) counts as success, and
+//!      so does a folder that can't be opened because it lacks read permission.
 //!   3. **Hardware Durability Limits**: While this enforces strict kernel dispatch order
 //!      (`sync_file < rename < sync_dir`), software flushes cannot guarantee data survival across
 //!      unbuffered drive controller write-caching or physical power cutoffs.
@@ -150,7 +151,16 @@ impl AtomicFs for RealFs {
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
         #[cfg(unix)]
         {
-            sync_file(&File::open(dir)?)
+            // A folder that can be searched and written but not read (mode 0o300) can't be opened
+            // to flush it, so it counts as a folder this file system can't flush. Looking up `.`
+            // inside it needs search permission on the folder and on every folder above it, so a
+            // folder whose access was taken away after the rename is still a failed flush.
+            let searchable = || std::fs::metadata(dir.join(".")).is_ok_and(|m| m.is_dir());
+            let folder = File::open(dir).map_err(|e| match e.kind() {
+                io::ErrorKind::PermissionDenied if searchable() => io::Error::new(io::ErrorKind::Unsupported, e),
+                _ => e,
+            })?;
+            sync_file(&folder)
         }
         #[cfg(not(unix))]
         {
