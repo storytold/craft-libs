@@ -57,8 +57,8 @@ fn a_fallible_later_read_over_a_limit_is_too_large() {
     assert!(matches!(make(), Err(ClipboardError::TooLarge { limit: 16 })), "over the image limit");
 }
 
-/// A clipboard shared by every handle made from it, counting the bitmap reads and the RTF, SVG, PDF and PNG reads
-/// that reach it.
+/// A clipboard shared by every handle made from it, counting the bitmap reads and the RTF, SVG, PDF, PNG, EMF and EPS
+/// reads that reach it.
 #[derive(Clone)]
 struct CountedClipboard {
     held: Arc<std::sync::Mutex<MemoryClipboard>>,
@@ -80,7 +80,7 @@ impl ClipboardBackend for CountedClipboard {
                     return Err(ClipboardError::Busy);
                 }
             }
-            if matches!(mime, RTF | SVG | PDF | PNG) {
+            if matches!(mime, RTF | SVG | PDF | PNG | EMF | EPS) {
                 self.encoded_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             if let Some(flavor) = self.held.lock().unwrap().read(&[mime], limit)? {
@@ -161,6 +161,19 @@ fn a_later_read_leaves_svg_to_the_closure() {
     let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
     assert_eq!((flavor.mime.as_ref(), flavor.data.as_slice()), (SVG, b"<svg/>".as_slice()));
     assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+// Paste of a copied metafile or EPS: the call on the UI thread transfers neither; the closure, run on another
+// thread, reads the first one held.
+#[test]
+fn a_later_read_leaves_emf_and_eps_to_the_closure() {
+    for mime in [EMF, EPS] {
+        let mut clipboard = counted(&[Flavor::new(mime, b"art".to_vec()), Flavor::text("words")]);
+        let make = read_later_counted(&mut clipboard, &[EMF, EPS, TEXT]).unwrap();
+        assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 0, "{mime}: read on the calling thread");
+        let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
+        assert_eq!((flavor.mime.as_ref(), flavor.data.as_slice()), (mime, b"art".as_slice()));
+    }
 }
 
 // Paste of copied rich text: the call on the UI thread reads no RTF, which an X11 owner may send in pieces; the

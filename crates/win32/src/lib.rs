@@ -1,5 +1,5 @@
 //! The Win32 calls that need `unsafe`, behind a safe API: subclassing a window's procedure with a handler, and
-//! making a window handle from its raw value. Windows only; the crate is empty elsewhere.
+//! making a window handle from its raw value, and copying an enhanced metafile's records. Windows only; the crate is empty elsewhere.
 //!
 //! This is the only crate (besides the benchmark's allocator) that allows `unsafe`; the design-lint rule
 //! `contract/unsafe-allow` names it. Every block says why it is sound.
@@ -51,6 +51,20 @@ pub fn subclass(raw: isize, handler: Handler) -> bool {
     }
     handlers(|handlers| handlers.insert(raw, handler));
     true
+}
+
+/// Copies the records of the enhanced metafile `raw` (a metafile handle's raw value, such as the clipboard's
+/// `CF_ENHMETAFILE` data) into `buffer`, and returns how many bytes it copied; with no buffer, returns their size.
+/// Returns 0 when the call fails. A value that names no metafile only makes the call fail.
+pub fn enhmetafile_bits(raw: isize, buffer: Option<&mut [u8]>) -> u32 {
+    use windows_sys::Win32::Graphics::Gdi::GetEnhMetaFileBits;
+    let (size, data) = match buffer {
+        Some(buffer) => (u32::try_from(buffer.len()).unwrap_or(u32::MAX), buffer.as_mut_ptr()),
+        None => (0, std::ptr::null_mut()),
+    };
+    // SAFETY: GDI validates the handle and fails on one that names no metafile; it writes at most `size` bytes,
+    // which is no more than the length of `buffer`, and nothing with a null buffer.
+    unsafe { GetEnhMetaFileBits(raw as *mut c_void, size, data) }
 }
 
 fn handlers<R>(f: impl FnOnce(&mut HashMap<isize, Handler>) -> R) -> R {
