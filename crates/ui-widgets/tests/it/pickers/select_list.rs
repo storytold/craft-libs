@@ -381,12 +381,7 @@ fn opened_long_list(room: Vec2, list_width: Option<f32>) -> OpenList {
 /// its option words start where the field's word starts.
 #[trial]
 fn the_open_list_hangs_under_its_field_at_least_as_wide_with_its_words_in_line() {
-    let OpenList { field, popup, list, rows, texts, pad, .. } = opened_long_list(Vec2::new(900.0, 640.0), None);
-    let item_texts: Vec<&(String, egui::Rect)> = texts.iter().filter(|(text, _)| text.starts_with("Item")).take(3).collect();
-    eprintln!(
-        "DIAG the_open_list_hangs_under_its_field_at_least_as_wide_with_its_words_in_line: field {field:?} popup {popup:?} list {list:?} first row {:?} pad {pad} item texts {item_texts:?}",
-        rows.first()
-    );
+    let OpenList { field, list, texts, .. } = opened_long_list(Vec2::new(900.0, 640.0), None);
     assert!(list.top() >= field.bottom() - 0.5, "the list {list:?} hangs under its field {field:?}");
     assert!(list.width() >= field.width() - 0.5, "the list {list:?} is at least as wide as its field {field:?}");
     let word = texts
