@@ -1,7 +1,7 @@
 //! New Workspace, Delete Workspace and Edit Workspaces answer what `WorkspaceAsk` asks, with the set's refusals; the
 //! workspace switcher in both its kinds.
 
-use craft_behavior::dock::{NamedWorkspace, Workspace, WorkspaceChrome, WorkspaceKeeps, WorkspaceSet};
+use craft_behavior::dock::{NamedWorkspace, Workspace, WorkspaceChrome, WorkspaceDeletes, WorkspaceKeeps, WorkspaceSet};
 use craft_host::{AppInfo, Host};
 use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
@@ -60,11 +60,29 @@ fn new_workspace_refuses_a_built_in_name_and_answers_a_new_one_with_its_captures
     assert_eq!(answers[0].keeps, WorkspaceKeeps::new(false, false, true), "the boxes that were on are the captures");
 }
 
-/// What Delete Workspace answers when `pick` is picked from its list and OK pressed.
-fn delete_answers(pick: &str) -> Vec<String> {
+#[trial]
+fn delete_workspace_answers_the_picked_saved_workspace_and_refuses_the_current_one() {
     let answers: Rc<RefCell<Vec<String>>> = Rc::default();
     let seen = answers.clone();
     let set = workspaces();
+    let mut fixture = Fixture::new(move |ui| seen.borrow_mut().extend(DeleteWorkspaceDialog::new(&set).show(ui).accepted));
+    fixture.idle(30);
+    let list = fixture.by_label("Workspace").expect("the dialog lists the saved workspaces");
+    fixture.click(&list).idle(10);
+    assert!(disabled(&fixture, "Mine"), "the current workspace is listed disabled");
+    assert!(!disabled(&fixture, "Review"), "the others can be picked");
+    let review = fixture.by_label("Review").unwrap();
+    fixture.click(&review).idle(10);
+    let ok = fixture.by_label("OK").unwrap();
+    fixture.click(&ok).idle(10);
+    assert_eq!(*answers.borrow(), ["review"], "the pick starts on the first saved workspace that is not current");
+}
+
+/// What Delete Workspace over a set that deletes its current workspace answers when `pick` is picked and OK pressed.
+fn delete_answers(pick: &str) -> Vec<String> {
+    let answers: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = answers.clone();
+    let set = workspaces().deletes(WorkspaceDeletes::Current);
     let mut fixture = Fixture::new(move |ui| seen.borrow_mut().extend(DeleteWorkspaceDialog::new(&set).show(ui).accepted));
     fixture.idle(30);
     let list = fixture.by_label("Workspace").expect("the dialog lists the saved workspaces");
@@ -77,9 +95,10 @@ fn delete_answers(pick: &str) -> Vec<String> {
     answers.take()
 }
 
-// OK answers the id of the picked saved workspace, the current one too: `WorkspaceSet::delete` switches away from it.
+// Under `WorkspaceDeletes::Current` OK answers the id of the picked saved workspace, the current one too:
+// `WorkspaceSet::delete_live` switches away from it.
 #[trial]
-fn delete_workspace_answers_the_picked_saved_workspace() {
+fn delete_workspace_answers_the_current_one_where_the_set_deletes_it() {
     assert_eq!(delete_answers("Review"), ["review"], "a saved workspace");
     assert_eq!(delete_answers("Mine"), ["mine"], "the current workspace");
 }
@@ -168,7 +187,7 @@ fn offered(fixture: &Fixture) -> [bool; 3] {
 // Restore Original only with an override. Each action is reported and the dialog stays open.
 #[trial]
 fn edit_workspaces_stays_open_and_reports_rename_delete_and_restore() {
-    let mut set = workspaces();
+    let mut set = workspaces().deletes(WorkspaceDeletes::Current);
     set.builtin.push(NamedWorkspace::new("painting", "Painting", Workspace::default()));
     set.overrides.insert("painting".to_owned(), Workspace::default());
     let actions: Rc<RefCell<Vec<EditWorkspacesAction>>> = Rc::default();

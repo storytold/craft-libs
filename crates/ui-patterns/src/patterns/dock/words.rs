@@ -15,6 +15,7 @@ craft_ui::words! {
         toolbar: "newWorkspaceDialog.toolbar" = "Toolbar";
         delete_title: "deleteWorkspaceDialog.title" = "Delete Workspace";
         workspace: "deleteWorkspaceDialog.workspace" = "Workspace";
+        current: "deleteWorkspaceDialog.current" = "The current workspace can't be deleted.";
         edit_title: "editWorkspacesDialog.title" = "Edit Workspaces";
         restore_original: "editWorkspacesDialog.restoreOriginal" = "Restore Original";
     }

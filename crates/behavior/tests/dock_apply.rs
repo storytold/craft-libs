@@ -234,7 +234,7 @@ fn until_saved_workspaces_keep_only_the_current_edit_and_saved_changes() {
     set.save_changes(&live).unwrap();
     set.select(&other, &mut live).unwrap();
     assert!(live.layout().contains(&3), "the saved workspace shows its own layout");
-    set.delete(&other, &mut live).unwrap();
+    set.delete_live(&other, &mut live).unwrap();
     assert!(set.find(&other).is_none());
     assert_eq!(Some(&set.current), set.builtin.first().map(|w| &w.id), "the first built-in is current");
     assert!(!live.layout().contains(&3), "live shows the first built-in's override");
@@ -256,12 +256,32 @@ fn the_current_workspace_is_not_deleted_by_default() {
     let mine = set.save("Mine", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
     live.set_visible(3, false, None, false, allow).unwrap();
     let before = live.clone();
-    assert_eq!(set.delete(&mine, &mut live), Err(WorkspaceError::CurrentCannotBeDeleted));
+    assert_eq!(set.delete_live(&mine, &mut live), Err(WorkspaceError::CurrentCannotBeDeleted));
     assert!(set.find(&mine).is_some() && set.current == mine && live == before, "the refused delete changes nothing");
-    set.delete(&other, &mut live).unwrap();
+    set.delete_live(&other, &mut live).unwrap();
     assert!(set.find(&other).is_none() && live == before, "another saved workspace is deleted, the live layout kept");
     let stored: serde_json::Value = serde_json::to_value(&set).unwrap();
     assert!(stored.get("overrides").is_none(), "no overrides are written while there are none: {stored}");
+}
+
+/// `delete` without the live workspace refuses the current one whatever `WorkspaceDeletes` says and deletes another
+/// saved one; `delete_live` under `WorkspaceDeletes::Current` deletes the current one too.
+#[test]
+fn delete_without_the_live_workspace_never_deletes_the_current_one() {
+    let edit = Workspace::new(Layout::new(Some(tabs(&[1, 3], 0)), Vec::new()));
+    for deletes in [WorkspaceDeletes::NotCurrent, WorkspaceDeletes::Current] {
+        let mut set = WorkspaceSet::new(vec![NamedWorkspace::new("edit", "Edit", edit.clone())]).deletes(deletes);
+        let mut live = edit.clone();
+        let other = set.save("Other", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+        let mine = set.save("Mine", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+        assert_eq!(set.delete(&mine), Err(WorkspaceError::CurrentCannotBeDeleted), "{deletes:?}");
+        assert!(set.find(&mine).is_some() && set.current == mine, "the refused delete changes nothing ({deletes:?})");
+        assert_eq!(set.delete("nowhere"), Err(WorkspaceError::UnknownId));
+        set.delete(&other).unwrap();
+        assert!(set.find(&other).is_none(), "another saved workspace is deleted ({deletes:?})");
+        let current = set.delete_live(&mine, &mut live);
+        assert_eq!(current.is_ok(), deletes == WorkspaceDeletes::Current, "delete_live follows {deletes:?}");
+    }
 }
 
 /// Open of a hidden panel follows its record: a floating panel returns to its window; a record whose anchor is gone
