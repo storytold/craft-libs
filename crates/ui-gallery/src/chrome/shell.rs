@@ -11,7 +11,7 @@ use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_host::{AppInfo, Host};
 use craft_settings::Settings;
 use craft_theme::AppSizes;
-use craft_theme_editor::{Held, ThemeLibrary, ThemePanels, parse_sizes};
+use craft_theme_editor::{Held, PanelsOutput, ThemeLibrary, ThemePanels, parse_sizes};
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Bind, BodyCx, CommandSet as _, Tracked};
 use craft_ui::docking::DockConfig;
@@ -241,7 +241,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let config = DockConfig::default().tab_close_buttons(true);
     DockArea::new(if in_theme { "Theme dock" } else { "Components dock" }, Bind::bound(&mut *dock), specs, &mut content, config).show(ui);
     let GalleryDock { mut opened, variants_out, theme: panels, .. } = content;
-    let sizes = panels.into_sizes();
+    let PanelsOutput { sizes, edits, .. } = panels.into_output();
     // A component opened from the theme workspace's Components preview opens in the Components workspace.
     let to_components = if in_theme { std::mem::take(&mut opened) } else { Vec::new() };
     for type_name in opened {
@@ -285,6 +285,11 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     if let Some(sizes) = sizes {
         viewer.set_sizes(sizes);
         // The panels and the window take the new layer in the next pass.
+        ui.ctx().request_repaint();
+    }
+    if !edits.is_empty() {
+        viewer.themes.apply(&theme, edits);
+        // The draft scope was taken before the dock: the preview and the panels show the edits in the next pass.
         ui.ctx().request_repaint();
     }
 }

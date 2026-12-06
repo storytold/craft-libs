@@ -4520,6 +4520,7 @@ name = "craft-theme-editor"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-color-ui",
  "craft-host",
  "craft-platform",
  "craft-theme",
