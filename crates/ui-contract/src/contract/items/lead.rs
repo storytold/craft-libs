@@ -109,8 +109,9 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
 
     /// The position of the collection's current item (`CollectionProps::current`) when nothing is picked.
     fn current_when_unpicked(&self, comp: &C) -> Option<usize> {
-        let current = comp.items().current.as_deref().and_then(|key| key.downcast_ref::<C::Key>())?;
-        let at = self.index_of(current)?;
+        // P3(fw-collection): as.F1
+        let current = comp.items().current.as_deref().and_then(|keys| keys.downcast_ref::<Vec<C::Key>>())?;
+        let at = current.iter().find_map(|key| self.index_of(key))?;
         self.placed().rows().is_empty().then_some(at)
     }
 
@@ -330,8 +331,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && self.index_of(&key).is_none()
         {
             self.lead.key = None;
-            let current = comp.items().current.as_deref().and_then(|key| key.downcast_ref::<C::Key>());
-            if let Some((at, key)) = current.and_then(|key| self.index_of(key).map(|at| (at, key.clone()))) {
+            // P3(fw-collection): as.F1
+            let current = comp.items().current.as_deref().and_then(|keys| keys.downcast_ref::<Vec<C::Key>>());
+            if let Some((at, key)) = current.and_then(|keys| keys.iter().find_map(|key| self.index_of(key).map(|at| (at, key.clone())))) {
                 self.lead.key = Some(key);
                 self.lead.at = at;
             } else if len > 0 {

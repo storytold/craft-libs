@@ -63,6 +63,11 @@ pub enum RowPreview {
     Named,
     /// No preview: the dragged row shows alone.
     None,
+    /// The item ghost ([`DragPreview::Item`]): the picture [`CollectionProps::drag_picture`] maps, or the name chip when
+    /// it maps none.
+    ///
+    /// [`DragPreview::Item`]: crate::runtime::drag::DragPreview::Item
+    Item,
 }
 
 /// How the user may reorder items.
@@ -327,13 +332,20 @@ pub struct CollectionProps {
     /// The collection's items are pages: Ctrl+Tab and Ctrl+Shift+Tab (and the platform's other page-switch keys) move
     /// the lead and the selection to the next and previous item, wrapping at the ends.
     pub pages: bool,
-    /// The key of the current item (the page a document shows, the slide on screen). It is not the lead or the
-    /// selection: the item shows the current mark and its access node reports itself as the current one of its set.
+    /// The keys of the current items (the page a document shows, the slide on screen), a `Vec<K>`. They are not the lead
+    /// or the selection: each item shows the current mark and its access node reports itself as the current one of its
+    /// set.
     pub current: Option<Arc<dyn Any + Send + Sync>>,
     /// The selection is a pick kept beside the current item (Acrobat's Pages panel): a plain click on an item moves
     /// the lead there and empties the selection, and Cmd/Ctrl- and Shift-clicks pick without moving the lead, counting
     /// the current item as picked while nothing is. Off, a plain click selects the item it lands on.
     pub picks_beside_current: bool,
+    /// What an item drag shows by the pointer, with [`RowPreview::Item`]. `None` shows the name chip.
+    pub drag_picture: Option<DragPicture>,
+    /// Copy on the focused collection puts the selected rows' text on the clipboard, in display order, one per line.
+    pub copy_rows: bool,
+    /// Rows take the width of the widest row, and the collection scrolls sideways to reach long rows.
+    pub unwrapped_rows: bool,
     /// While a drag whose payload is neither the collection's own nor one of its drop kinds rests over an item that is
     /// not selected, the item becomes the lead and the selection in that pass.
     pub select_under_drag: bool,
@@ -367,6 +379,31 @@ impl DragPayload {
 
     pub(crate) fn of<K: 'static>(&self, drag: &ListDrag<K>) -> Option<Arc<dyn Any + Send + Sync>> {
         (self.map)(drag)
+    }
+}
+
+/// A mapping from a row drag to the picture an item drag shows by the pointer (`RowPreview::Item`); a row the map gives
+/// `None` for shows the name chip.
+#[derive(Clone)]
+pub struct DragPicture {
+    map: Arc<dyn Fn(&dyn Any) -> Option<egui::TextureId> + Send + Sync>,
+}
+
+impl DragPicture {
+    /// The picture `map` makes of a drag of the collection whose keys are `K`.
+    pub fn new<K: 'static>(map: impl Fn(&ListDrag<K>) -> Option<egui::TextureId> + Send + Sync + 'static) -> Self {
+        DragPicture { map: Arc::new(move |drag| map(drag.downcast_ref::<ListDrag<K>>()?)) }
+    }
+
+    #[allow(dead_code)] // P3(fw-collection): as.F3
+    pub(crate) fn of<K: 'static>(&self, drag: &ListDrag<K>) -> Option<egui::TextureId> {
+        (self.map)(drag)
+    }
+}
+
+impl std::fmt::Debug for DragPicture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DragPicture")
     }
 }
 
@@ -452,6 +489,9 @@ impl CollectionProps {
             pages: false,
             current: None,
             picks_beside_current: false,
+            drag_picture: None,
+            copy_rows: false,
+            unwrapped_rows: false,
             select_under_drag: false,
             scroll_anchor: ScrollAnchor::Start,
         }
@@ -755,7 +795,38 @@ impl CollectionProps {
     /// a key of another type marks nothing.
     #[must_use]
     pub fn current<K: Send + Sync + 'static>(mut self, key: Option<K>) -> Self {
-        self.current = key.map(|key| Arc::new(key) as Arc<dyn Any + Send + Sync>);
+        // P3(fw-collection): as.F1
+        self.current = key.map(|key| Arc::new(vec![key]) as Arc<dyn Any + Send + Sync>);
+        self
+    }
+
+    /// Several current items through the same field as [`CollectionProps::current`]: every listed key shows the current
+    /// mark and reports itself as current.
+    #[must_use]
+    pub fn current_keys<K: Send + Sync + 'static>(self, keys: Vec<K>) -> Self {
+        let _ = (&self, &keys);
+        todo!("as.F2")
+    }
+
+    /// The picture an item drag shows by the pointer, mapped from the row drag.
+    #[must_use]
+    pub fn drag_picture(mut self, picture: DragPicture) -> Self {
+        self.drag_picture = Some(picture);
+        self
+    }
+
+    /// Copy on the focused collection puts the selected rows' text on the clipboard in display order, joined by
+    /// newlines.
+    #[must_use]
+    pub const fn copy_rows(mut self, on: bool) -> Self {
+        self.copy_rows = on;
+        self
+    }
+
+    /// Rows take the width of the widest row, and long rows scroll sideways.
+    #[must_use]
+    pub const fn unwrapped_rows(mut self, on: bool) -> Self {
+        self.unwrapped_rows = on;
         self
     }
 

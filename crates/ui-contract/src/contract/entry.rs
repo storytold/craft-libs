@@ -3,6 +3,7 @@
 
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
+use crate::style::Hue;
 use craft_theme::Srgba;
 
 /// The label of a separator, which has none.
@@ -34,9 +35,23 @@ struct Item<T> {
     description: Option<Label>,
     checked: bool,
     stepped: bool,
+    hue: Option<Hue>,
 }
 
 impl<T> Entry<T> {
+    /// The entry's word reads in `hue` in every chooser.
+    #[must_use]
+    pub fn hue(mut self, hue: impl Into<Hue>) -> Self {
+        let _ = (&mut self, hue.into());
+        todo!("ct.C9")
+    }
+
+    /// The hue the entry's word reads in, for the widgets that show the entry.
+    pub fn hue_of(&self) -> Option<Hue> {
+        let _ = self;
+        todo!("ct.C9")
+    }
+
     /// An entry reporting `value` when picked, shown as `label`: enabled and unchecked, without an icon.
     pub fn new(value: T, label: impl Into<Label>) -> Self {
         Entry {
@@ -50,6 +65,7 @@ impl<T> Entry<T> {
                 description: None,
                 checked: false,
                 stepped: true,
+                hue: None,
             })),
         }
     }

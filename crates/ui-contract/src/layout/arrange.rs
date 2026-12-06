@@ -1,6 +1,6 @@
 //! `Arrangement` and `arrange`: a custom placement of keyed children measured with `measure_in` and shown once.
 
-use crate::contract::{Outcome, Props, Show, measure_under};
+use crate::contract::{BodyCx, Outcome, Props, Show, ShowContainer, measure_under};
 use crate::runtime::egui::{alloc, response};
 use crate::runtime::env::Env;
 use crate::runtime::memory::sub;
@@ -47,6 +47,26 @@ impl<'c> Placed<'c> {
     /// A child shown under the id `key` derives from the arranging `Ui`.
     pub fn new<C: Show + 'c>(key: impl Hash + Debug + 'c, child: C) -> Self {
         Placed { id: Box::new(move |base| sub(base, &key)), child: Box::new(Child(Some(child))), response: None }
+    }
+
+    /// A keyed child for `arrange` whose typed output the caller reads from `out` after `arrange` returns: the
+    /// component's `Show::show_at` output.
+    pub fn with_output<C: Show + 'c>(key: impl Hash + Debug + 'c, child: C, out: &'c mut Option<C::Output>) -> Self {
+        let _ = (&key, &child, &out);
+        todo!("vp.C8")
+    }
+
+    /// A keyed container child for `arrange` whose body's result the caller reads from `out` after `arrange` returns.
+    /// The body runs once for the sizing and once for the real show; `out` holds the real run's result, and stays `None`
+    /// when the container never shows or the body returned `None`.
+    pub fn container_with_output<C: ShowContainer + 'c, R: 'c>(
+        key: impl Hash + Debug + 'c,
+        container: C,
+        body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> Option<R> + 'c,
+        out: &'c mut Option<R>,
+    ) -> Self {
+        let _ = (&key, &container, &body, &out);
+        todo!("vp.C8")
     }
 
     /// The child's response after `arrange` showed it.

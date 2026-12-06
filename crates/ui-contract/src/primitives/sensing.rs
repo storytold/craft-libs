@@ -498,7 +498,7 @@ pub fn cancel_press_of(ctx: &Context, owner: Id) {
 /// when another arena holds a press it cannot hand over, or when `owner` holds the press already, and so a rerun of
 /// the pass that asks again takes nothing. Call it before the owner's step 8 (in its parts step) for the press to show in
 /// the same pass.
-pub(crate) fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: Pos2) {
+pub fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: Pos2) {
     let read = PassRead::of(ctx);
     let held = PerViewport::<Arenas>::with(ctx, read.viewport, |arenas| {
         if !arenas.by_root.iter().any(|(root, state)| *root != owner && state.machine.button().is_some()) {

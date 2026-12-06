@@ -45,6 +45,48 @@ impl From<Color32> for DataColor {
     }
 }
 
+/// A name of a data colour in the theme: the one a colour channel is drawn in (`tokens.color.data.*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum DataChannel {
+    /// Luminance.
+    Luma,
+    /// The red channel.
+    Red,
+    /// The green channel.
+    Green,
+    /// The blue channel.
+    Blue,
+    /// Cyan.
+    Cyan,
+    /// Magenta.
+    Magenta,
+    /// Yellow.
+    Yellow,
+}
+
+/// A colour that inks a part in place of its tone: a data colour or a named channel colour.
+#[derive(Clone, Copy, Debug, PartialEq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum Hue {
+    /// A colour from data.
+    Data(DataColor),
+    /// A channel colour, resolved per theme.
+    Channel(DataChannel),
+}
+
+impl From<DataColor> for Hue {
+    fn from(color: DataColor) -> Self {
+        Hue::Data(color)
+    }
+}
+
+impl From<DataChannel> for Hue {
+    fn from(channel: DataChannel) -> Self {
+        Hue::Channel(channel)
+    }
+}
+
 /// How a text field looks where it sits: one value picks its fill, its edge and its placeholder together, so they
 /// cannot come apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

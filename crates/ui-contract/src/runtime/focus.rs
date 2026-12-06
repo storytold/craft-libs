@@ -1094,6 +1094,13 @@ pub fn has(ctx: &Context, id: Id) -> bool {
     focused_rec(ctx).is_some_and(|rec| rec.stop.id == id)
 }
 
+/// Whether the focused stop is a document canvas (`KeyUse::chrome_key`) and not a document editor part: where the
+/// app's shortcuts run. Unlike [`has`], it is false while the canvas's editor part holds focus.
+pub fn document_focused(ctx: &Context) -> bool {
+    let _ = ctx;
+    todo!("vp.C3")
+}
+
 /// Applies `target` now, for an AccessKit `Focus` action, which moves focus in the pass that carries it.
 pub(crate) fn request_now(ctx: &Context, target: FocusTarget) {
     let acts = with(ctx, |state| state.apply_target(target));

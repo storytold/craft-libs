@@ -17,6 +17,15 @@ use crate::style::{SurfaceKind, UiTokens, scroll_bar_look, surface_style};
 use craft_behavior::{Axis, PartKey, ScrollPos, ScrollSpan};
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
 
+impl crate::contract::cx::BodyCx<'_> {
+    /// Of the keyed `Lazy` children, the index in `keys` of the one holding the view's start edge (the last at the end of
+    /// the range), read from the run's own record of where it placed them.
+    pub fn child_at_view_start<K: std::hash::Hash>(&self, keys: &[K]) -> Option<usize> {
+        let _ = (self, keys);
+        todo!("ct.C8")
+    }
+}
+
 const SCROLL_Y: PartKey = PartKey::new("body_scroll_y");
 
 const SCROLL_X: PartKey = PartKey::new("body_scroll_x");

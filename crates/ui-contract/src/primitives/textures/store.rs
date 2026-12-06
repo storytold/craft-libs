@@ -82,6 +82,17 @@ impl TextureBudget {
     }
 }
 
+/// What a store reports its held bytes to, and what it asks of the app when memory is short: the app's own count of
+/// what its textures hold. The store reports after every put, evict or forget; while `evict_requested` is true it
+/// drops entries not seen this frame at the frame's first `state` or `put`.
+pub trait TextureLedger: Send + Sync {
+    /// The store now holds `bytes` of texture data.
+    fn held(&self, bytes: usize);
+
+    /// Whether the app asks the store to drop what the frame did not show.
+    fn evict_requested(&self) -> bool;
+}
+
 /// A store's settings, read when the store is created (`TextureStore::in_context`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]

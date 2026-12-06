@@ -83,6 +83,8 @@ pub struct ColumnSpec {
     pub align: ColumnAlign,
     /// The cells' figures are tabular, so a column of numbers lines up.
     pub tabular: bool,
+    /// How the column's text cells are cut where they are too long.
+    pub elide: crate::primitives::Wrap,
     /// The first press on the header sorts descending: sizes, dates and ratings, where the largest comes first.
     pub first_descending: bool,
     /// The icon the column's cells show: the name of a cell that has no header text.
@@ -133,6 +135,7 @@ impl ColumnSpec {
             kind: ColumnKind::Content,
             align: ColumnAlign::Start,
             tabular: false,
+            elide: crate::primitives::Wrap::Elide,
             first_descending: false,
             icon: None,
             tip: None,
@@ -187,6 +190,13 @@ impl ColumnSpec {
     #[must_use]
     pub fn align(mut self, align: ColumnAlign) -> Self {
         self.align = align;
+        self
+    }
+
+    /// How the column's text cells are cut where they are too long.
+    #[must_use]
+    pub fn elide(mut self, elide: crate::primitives::Wrap) -> Self {
+        self.elide = elide;
         self
     }
 

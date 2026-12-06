@@ -62,9 +62,9 @@ pub use body::scroll::{scroll_extent, scroll_position};
 pub use body::{STRIP_BACK, STRIP_FORWARD};
 pub use collection::{
     ActivateOn, CollectionEvent, CollectionProps, CollectionResponse, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRemove,
-    ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DragPayload, DragScope, DragSelection, DropAt, DropKind, DropPayload, DropPlace,
-    EdgePress, HeaderMenuRequest, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, ListDrag, OpenChange, PendingDrop, Rename, ReorderMove,
-    ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
+    ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DragPayload, DragPicture, DragScope, DragSelection, DropAt, DropKind, DropPayload,
+    DropPlace, EdgePress, HeaderMenuRequest, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, ListDrag, OpenChange, PendingDrop, Rename,
+    ReorderMove, ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
 };
 #[doc(hidden)]
 pub use container::InBar;
@@ -72,7 +72,7 @@ pub use container::InBar;
 pub use container::InMenu;
 pub use container::{
     BandFill, Bracket, Collapse, ContainerProps, DragBand, EndRegion, FooterPlace, FooterRegion, Gap, HeaderEdge, HeaderParts, HeaderRegion,
-    LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges, PaneEdge, QuietHeader, Scroll,
+    LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges, PaneEdge, PastEnd, QuietHeader, Scroll,
     ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope, WrapWidth,
 };
 pub use craft_tracked::{PlainData, Revision, Tracked};
@@ -87,7 +87,7 @@ pub use entry::{Entry, step_stop, step_stops};
 pub use footer_slot::FooterSlot;
 pub use group::{GroupHandle, GroupKind, GroupState};
 pub use held::Held;
-pub use hosted::{Hosted, HostedKey, Hosting};
+pub use hosted::{Hosted, HostedKey, Hosting, HostingBody};
 pub use items::lead_position;
 pub use items::{item_node, item_node_in};
 // PLAN: assumed items::cancel_rename<K>(ctx: &Context, collection: Id) (panels-w12)
@@ -906,7 +906,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
     /// the body, header, footer and end regions run once in an invisible sizing pass, laid out as `show` lays them
     /// out. The size comes from this pass's content alone; along an axis the body scrolls on it is at most the room.
     fn measure_in<R>(&mut self, ui: &Ui, proposal: Proposal, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Vec2 {
-        run::measure_container(self, ui, proposal, &mut body)
+        run::measure_container(self, ui, proposal, &mut body, None, None)
     }
 
     /// Measures with the supplied environment when the caller has no parent `Ui`. The proposal supplies the room;
@@ -928,7 +928,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
             crate::runtime::egui::memory::unique("craft_ui::container_measure"),
             egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, room)).invisible(),
         );
-        crate::runtime::env::Env::run_in(&mut ui, env.clone(), |ui| run::measure_container(self, ui, proposal, &mut body))
+        crate::runtime::env::Env::run_in(&mut ui, env.clone(), |ui| run::measure_container(self, ui, proposal, &mut body, None, None))
     }
 
     /// The container id the next [`show`](Self::show) of the container in `ui` takes (its body's `BodyCx::id` is

@@ -30,6 +30,7 @@ pub(crate) mod pass_state;
 pub mod pen;
 pub mod pending;
 pub mod pointer;
+pub mod pointer_hold;
 pub(crate) mod reads;
 pub(crate) mod replay;
 pub mod requests;

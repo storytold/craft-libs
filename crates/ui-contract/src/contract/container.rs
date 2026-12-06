@@ -722,6 +722,19 @@ pub enum ScrollIndicator {
     Overlay,
 }
 
+/// Room after a scrolling body's content.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PastEnd {
+    /// No room past the content.
+    #[default]
+    None,
+    /// Room past the content always, so the last `Lazy` child can start at the view's start.
+    Always,
+    /// Room past the content only while the body is scrolling.
+    WhenScrolling,
+}
+
 /// A scrolling body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -736,11 +749,26 @@ pub struct Scroll {
     pub indicator: ScrollIndicator,
     /// Whether an overlay bar also shows while the pointer is away from the container.
     pub at_rest: bool,
+    /// Room after the content, part of the bounded extent.
+    pub past_end: PastEnd,
 }
 
 impl Scroll {
     const fn on(axes: ScrollAxes) -> Scroll {
-        Scroll { axes, anchor: ScrollAnchor::Start, notch: Notch::Lines(3.0), indicator: ScrollIndicator::Bar, at_rest: false }
+        Scroll {
+            axes,
+            anchor: ScrollAnchor::Start,
+            notch: Notch::Lines(3.0),
+            indicator: ScrollIndicator::Bar,
+            at_rest: false,
+            past_end: PastEnd::None,
+        }
+    }
+
+    /// Leaves room after the content, so the last `Lazy` child can start at the view's start.
+    pub const fn past_end(mut self, past_end: PastEnd) -> Scroll {
+        self.past_end = past_end;
+        self
     }
 
     /// Shows the overflow along y as scroll strips instead of a bar.

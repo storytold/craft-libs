@@ -3,7 +3,7 @@
 
 use super::limits::MAX_TEXTURE;
 use super::loader::{LoadFailure, LoadedPicture, LoaderOptions, Priority, TextureLoader};
-use super::store::{CachedTexture, Revision, TextureKey, TextureState, TextureStoreOptions};
+use super::store::{CachedTexture, Revision, TextureKey, TextureLedger, TextureState, TextureStoreOptions};
 use super::words::TextureWords;
 use crate::primitives::{ContentPainterCx, HAlign, IconSpec, Surface, TextRun, Wrap};
 use crate::runtime::egui::{memory, pass, repaint, textures};
@@ -116,12 +116,28 @@ pub struct ThumbnailOptions {
     pub jobs: Option<Arc<dyn Jobs>>,
     /// Renders on the UI thread per pass: 16.
     pub renders_per_pass: usize,
+    /// Where the store reports its held bytes and hears a request to evict; see `LoaderOptions::ledger`.
+    pub ledger: Option<Arc<dyn TextureLedger>>,
 }
 
 impl ThumbnailOptions {
     /// Sides up to 512, thumbnail budgets, the machine's lanes, the host's jobs, 16 renders per pass.
     pub fn new() -> Self {
-        Self { max_side: 512, store: TextureStoreOptions::thumbnails(), lanes: QueueOptions::default_lanes(), jobs: None, renders_per_pass: 16 }
+        Self {
+            max_side: 512,
+            store: TextureStoreOptions::thumbnails(),
+            lanes: QueueOptions::default_lanes(),
+            jobs: None,
+            renders_per_pass: 16,
+            ledger: None,
+        }
+    }
+
+    /// Where the store reports its held bytes and hears a request to evict.
+    #[must_use]
+    pub fn ledger(mut self, ledger: Arc<dyn TextureLedger>) -> Self {
+        self.ledger = Some(ledger);
+        self
     }
 
     /// The longest side any request is lowered to.
@@ -328,6 +344,9 @@ impl<K: TextureKey> Thumbnails<K> {
         let mut loader_options = LoaderOptions::new().store(options.store).lanes(options.lanes);
         if let Some(jobs) = &options.jobs {
             loader_options = loader_options.jobs(Arc::clone(jobs));
+        }
+        if let Some(ledger) = &options.ledger {
+            loader_options = loader_options.ledger(Arc::clone(ledger));
         }
         let loader = TextureLoader::in_context(ctx, &salt, loader_options);
         let id = loader.cache().salt();

@@ -414,7 +414,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             lead: known.lead.as_ref() == Some(&key),
             renaming: known.renaming.as_ref() == Some(&key),
             striped,
-            current: known.current.as_ref() == Some(&key),
+            current: known.current.contains(&key),
             open: self.source.has_children(at) && self.source.open(at),
             sub_row: self.source.sub_row(at),
             continued: at + 1 < len && self.source.sub_row(at + 1).is_some(),
@@ -431,7 +431,8 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// The facts `known_row` reads: the selection, lead and renaming row as step 4 read them (`at_read`), or as the
     /// pass leaves them.
     pub(super) fn known(&self, comp: &C, at_read: bool) -> Known<C::Key> {
-        let current = comp.items().current.as_deref().and_then(|key| key.downcast_ref::<C::Key>()).cloned();
+        // P3(fw-collection): as.F1
+        let current = comp.items().current.as_deref().and_then(|keys| keys.downcast_ref::<Vec<C::Key>>()).cloned().unwrap_or_default();
         if at_read {
             Known {
                 placed: self.selection_at_read.placed(&*self.source),
@@ -455,7 +456,7 @@ pub(super) struct Known<K> {
     pub(super) placed: craft_behavior::PlacedSelection,
     pub(super) lead: Option<K>,
     pub(super) renaming: Option<K>,
-    pub(super) current: Option<K>,
+    pub(super) current: Vec<K>,
 }
 
 /// A row to build and measure (`measure_row`): its position, rect and column cells, its state and flags, and whether

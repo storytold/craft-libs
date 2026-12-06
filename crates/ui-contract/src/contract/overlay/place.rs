@@ -21,6 +21,8 @@ pub enum Anchor {
     Corner(Rect, Align2),
     /// The placed panel rect of the parent layer the overlay opened from.
     Parent,
+    /// The placed rect of the nearest enclosing container whose surface is a panel, else the opener's rect.
+    Panel,
 }
 
 /// Where a floating layer sits.

@@ -41,9 +41,24 @@ pub enum DragPreview {
         /// A name shown inside the frame.
         label: Option<Label>,
     },
+    /// The item ghost: the picture at the thumbnail size (or a name chip when there is none) by the pointer, with a
+    /// verdict mark that always agrees with the cursor. Nothing paints after the release.
+    #[non_exhaustive]
+    Item {
+        /// The picture of the dragged item.
+        picture: Option<egui::TextureId>,
+        /// The item's name.
+        label: Label,
+    },
 }
 
 impl DragPreview {
+    /// The item ghost for `picture` and `label`.
+    pub fn item(picture: Option<egui::TextureId>, label: Label) -> Self {
+        let _ = (&picture, &label);
+        todo!("as.F4")
+    }
+
     /// A frame of `size` with an optional `label`.
     pub fn frame(size: Vec2, label: Option<Label>) -> Self {
         DragPreview::Frame { size, label }

@@ -28,7 +28,7 @@ pub use craft_i18n::{AgeStyle, Count, Counted, WordRows, WordSet, WordTemplate, 
 use craft_i18n::{CalendarDate, DateFormat, Format};
 use craft_theme::ControlSize;
 pub use craft_ui_macros::EnvValue;
-use egui::{Context, Id, Ui, ViewportId};
+use egui::{Context, Id, Rect, Ui, ViewportId};
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -123,6 +123,9 @@ pub struct Scoped {
     /// The surface the scope's content sits on: the innermost container surface that paints a fill, set by that
     /// container for its body. The window's background at the root and where a layer starts.
     pub(crate) surface: SurfaceKind,
+    /// The placed rect of the nearest enclosing container whose surface is a panel, for `Anchor::Panel`.
+    #[allow(dead_code)] // P3(controls-w7): ct.C10
+    pub(crate) panel_rect: Option<Rect>,
     /// The key of everything above that the style cache depends on.
     #[doc(hidden)]
     pub key: EnvKey,
@@ -438,7 +441,7 @@ pub struct ItemFacts {
     /// Each column's alignment and whether its figures are tabular, from its `ColumnSpec`: a row places its cells'
     /// text by them.
     #[doc(hidden)]
-    pub aligns: Vec<(craft_behavior::ColumnKey, ColumnAlign, bool)>,
+    pub aligns: Vec<(craft_behavior::ColumnKey, ColumnAlign, bool, crate::primitives::Wrap)>,
     /// Where the collection holds a press on the row (`RowState::pressed`).
     #[doc(hidden)]
     pub pressed: Option<RowPressed>,
@@ -832,6 +835,7 @@ impl Env {
                 view_version: None,
                 ink: Ink::default(),
                 surface: SurfaceKind::Background,
+                panel_rect: None,
                 size: ControlSize::Md,
                 glyphs: GlyphRole::Control,
                 enabled: true,

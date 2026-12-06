@@ -316,6 +316,13 @@ impl<'a> StyleCx<'a> {
         self.color(craft_theme::ensure_contrast(start, fill, craft_theme::non_text_contrast_min(self.contrast())))
     }
 
+    /// The ink of a glyph or label in `hue` on the surface `on`, pushed to the contrast the text needs: the one path for
+    /// every hue consumer.
+    pub fn hue_ink(&self, hue: super::look::Hue, on: Rgba) -> StyleColor {
+        let _ = (&hue, &on);
+        todo!("ct.C3")
+    }
+
     /// The ink of a glyph or label in the data colour `color` on the surface `on`, pushed to the contrast the text
     /// needs: the inverse of [`ink_on`](Self::ink_on).
     pub fn ink_of(&self, color: DataColor, on: Rgba) -> StyleColor {

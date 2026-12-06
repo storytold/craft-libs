@@ -210,7 +210,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 self.events.push(CollectionEvent::Delete(self.keys_at(&picked)));
                 return;
             }
-            let current = props.current.as_deref().and_then(|key| key.downcast_ref::<C::Key>()).and_then(|key| self.index_of(key));
+            // P3(fw-collection): as.F1
+            let current = props
+                .current
+                .as_deref()
+                .and_then(|keys| keys.downcast_ref::<Vec<C::Key>>())
+                .and_then(|keys| keys.iter().find_map(|key| self.index_of(key)));
             if let Some(row) = current.or(lead_at) {
                 self.events.push(CollectionEvent::Delete(self.keys_at(&[row])));
             }

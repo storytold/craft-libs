@@ -4,6 +4,7 @@ use crate::contract::Tooltip;
 use crate::primitives::IconSpec;
 use crate::runtime::access::scope::FieldLabelRole;
 use crate::runtime::env::{EnvView, Label};
+use crate::style::Hue;
 use craft_behavior::{ColumnWidth, PartKey, PartRef, ValueDrag};
 use std::sync::Arc;
 
@@ -257,6 +258,7 @@ pub struct InsideLabel {
     glyph: Glyph,
     tooltip: Option<Tooltip>,
     scrubs: bool,
+    hue: Option<Hue>,
 }
 
 impl InsideLabel {
@@ -288,6 +290,11 @@ impl InsideLabel {
     pub fn scrubs(&self) -> bool {
         self.scrubs
     }
+
+    /// The hue of an inside glyph, for the control that paints the slot.
+    pub fn hue(&self) -> Option<Hue> {
+        self.hue
+    }
 }
 
 impl<'a> EnvView<'a> {
@@ -302,7 +309,7 @@ impl<'a> EnvView<'a> {
 pub(crate) fn inside(env: EnvView<'_>, side: &SideLabel, enabled: bool) -> Option<Arc<InsideLabel>> {
     let LabelKind::Glyph(glyph) = &side.kind else { return None };
     (side.layout == FieldLayout::Inside)
-        .then(|| Arc::new(InsideLabel { glyph: glyph.resolved(env), tooltip: side.tooltip.clone(), scrubs: side.scrub && enabled }))
+        .then(|| Arc::new(InsideLabel { glyph: glyph.resolved(env), tooltip: side.tooltip.clone(), scrubs: side.scrub && enabled, hue: side.hue }))
 }
 
 /// The width of a caption's cell.
@@ -342,6 +349,10 @@ pub struct SideLabel {
     pub tooltip: Option<Tooltip>,
     /// What a click on the label does.
     pub press: LabelPress,
+    /// The colour the name (and an inside glyph) reads in, in place of the text tone.
+    pub hue: Option<Hue>,
+    /// The info mark's tooltip at the label's start.
+    pub info: Option<Tooltip>,
 }
 
 impl SideLabel {
@@ -369,7 +380,24 @@ impl SideLabel {
             detail: None,
             tooltip: None,
             press: LabelPress::Focus,
+            hue: None,
+            info: None,
         }
+    }
+
+    /// The name (and an inside glyph) reads in `hue`; disabled keeps `text.disabled`.
+    #[must_use]
+    pub fn hue(mut self, hue: impl Into<Hue>) -> Self {
+        let _ = (&mut self, hue.into());
+        todo!("ct.C4")
+    }
+
+    /// An info mark at the label's start; hover shows `info` under the row. It joins the description, takes no Tab stop
+    /// and counts in the label column.
+    #[must_use]
+    pub fn info(mut self, info: impl Into<Tooltip>) -> Self {
+        let _ = (&mut self, info.into());
+        todo!("ct.C5")
     }
 
     /// How the label is shown.

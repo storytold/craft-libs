@@ -741,7 +741,9 @@ pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_
         for (a, b) in ends {
             match ink.stroke {
                 GridStroke::Solid => shapes.extend(Rule::shapes(&RuleLook { color, width: look.width }, a, b, pixels_per_point)),
-                GridStroke::Dashed => shapes.extend(dashed(&[a, b], Dashes::new(look.dash, look.gap), look.width.points(pixels_per_point), color)),
+                GridStroke::Dashed => {
+                    shapes.extend(dashed(&[a, b], Dashes::new(look.dash, look.gap), look.width.points(pixels_per_point), color, Rect::EVERYTHING))
+                } // P3(viewport-w1): vp.C4
                 GridStroke::Dots => shapes.extend(Rule::dotted(&RuleLook { color, width: look.width }, a, b, look.gap, pixels_per_point)),
             }
         }
@@ -784,7 +786,8 @@ pub fn outline_with(halo: Stroke, line: Stroke, shapes: &[PaintShape]) -> Vec<Sh
 /// A dashed line along `points` in `color`, `width` thick, with the lengths and phase of `pattern`. The pattern
 /// continues across the segments; the corners are not closed. The one dashed-line implementation: `Draw::dashed` and
 /// the painter's `dashed` call it.
-pub fn dashed(points: &[Pos2], pattern: Dashes, width: f32, color: Color32) -> Vec<Shape> {
+pub fn dashed(points: &[Pos2], pattern: Dashes, width: f32, color: Color32, clip: Rect) -> Vec<Shape> {
+    let _ = clip; // P3(viewport-w1): vp.C4
     Shape::dashed_line_with_offset(points, Stroke::new(width, color), &[pattern.dash], &[pattern.gap], pattern.phase)
 }
 
@@ -1075,7 +1078,7 @@ impl ContentPainterCx<'_> {
 
     /// Paints a dashed line along `points`; see [`dashed`].
     pub fn dashed(&self, points: &[Pos2], pattern: Dashes, width: StrokeWidth, color: Color32) {
-        self.painter.extend(dashed(points, pattern, width.points(self.tokens, self.ppp()), color));
+        self.painter.extend(dashed(points, pattern, width.points(self.tokens, self.ppp()), color, self.painter.clip_rect())); // P3(viewport-w1): vp.C4
     }
 
     /// Paints marching ants along `points`, shifted `phase` points; see [`marching_ants`].

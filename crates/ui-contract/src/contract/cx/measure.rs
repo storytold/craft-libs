@@ -178,6 +178,18 @@ impl<C: Component> MeasureCx<'_, C> {
         crate::contract::measure_under(child, self.ui, Some(id), proposal, Some(&self.under()))
     }
 
+    /// Measures a container child with its body under `key`, through the measure memo, as a leaf child is measured.
+    pub fn container<D: crate::contract::ShowContainer, R>(
+        &self,
+        key: impl Hash + Debug,
+        container: &mut D,
+        body: &mut dyn FnMut(&mut Ui, &mut crate::contract::BodyCx<'_>) -> R,
+        proposal: Proposal,
+    ) -> Vec2 {
+        let _ = (&key, &container, &body, &proposal);
+        todo!("ot.F9")
+    }
+
     /// Measures a child as `PaintUi::labelled` will show it with `side`: under the inside label `side` gives it
     /// (`FieldLayout::Inside`), and otherwise as `child` does. The label's own room is the composite's to add.
     pub fn labelled<D: Show>(&self, key: impl Hash + Debug, side: &crate::contract::SideLabel, child: &mut D, proposal: Proposal) -> Vec2 {

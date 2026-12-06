@@ -218,6 +218,12 @@ const COLLECTION: &[Forwarded] = &[
         "The key of the current item, which shows the current mark and reports itself as the current one of its set.",
     ),
     (
+        "current_keys",
+        "::std::vec::Vec<impl ::core::marker::Send + ::core::marker::Sync + 'static>",
+        "Several current items: each listed key shows the current mark and reports itself as a current one of its set.",
+    ),
+    ("drag_picture", "$ui::contract::DragPicture", "The picture an item drag shows by the pointer, mapped from the row drag (`RowPreview::Item`)."),
+    (
         "picks_beside_current",
         "bool",
         "The selection is a pick beside the current item: a plain click empties it, modified clicks pick without moving the lead.",

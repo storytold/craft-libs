@@ -690,12 +690,14 @@ pub(crate) fn measure_container<C: Container, R>(
     ui: &Ui,
     proposal: Proposal,
     body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
+    id: Option<Id>,
+    under: Option<&crate::contract::cx::Under>,
 ) -> Vec2 {
     let mut call = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
         body(ui, cx);
     };
     let mut hooks = crate::contract::body::BodyHooks::of(comp, &mut call);
-    measure_shape(comp, ui, None, proposal, None, &mut *hooks, super::MeasureFor::Component)
+    measure_shape(comp, ui, id, proposal, under, &mut *hooks, super::MeasureFor::Component)
 }
 
 /// A measuring run's extent: the shape's `measured_extent` under a `Cx` that senses nothing and writes only to the

@@ -573,6 +573,13 @@ pub struct PressState {
     pub release: Option<PointerButton>,
 }
 
+/// The buttons held in any open window: the OR of every live viewport's pass record. For app waits; components read
+/// [`press_state`]. A tracked input (`Input::Press`).
+pub fn held_in_any_window(ctx: &Context) -> Buttons {
+    let _ = ctx;
+    todo!("bk.F5")
+}
+
 /// The press state of the running pass. A tracked input (`Input::Press`): a memoized view that reads it runs on a
 /// press or a release, and a pointer move leaves it alone. A view that needs the pointer's position reads [`frame`].
 pub fn press_state(ctx: &Context) -> PressState {

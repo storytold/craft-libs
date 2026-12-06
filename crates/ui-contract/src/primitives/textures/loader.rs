@@ -1,6 +1,6 @@
 //! `TextureLoader<K>`: a `TextureStore` fed by background jobs on a `craft_host::queue::JobQueue` per context.
 
-use super::store::{Revision, RevisionGuard, TextureKey, TextureState, TextureStore, TextureStoreOptions};
+use super::store::{Revision, RevisionGuard, TextureKey, TextureLedger, TextureState, TextureStore, TextureStoreOptions};
 use super::words::TextureWords;
 use crate::runtime::egui::{memory, pass, repaint};
 use crate::runtime::env::Env;
@@ -27,12 +27,21 @@ pub struct LoaderOptions {
     /// in tests and story trials), else `craft_host::default_jobs()` (threads on native targets, one job per frame on
     /// wasm32). Stories and tests pass a `ManualJobs` to finish one job at a time.
     pub jobs: Option<Arc<dyn Jobs>>,
+    /// Where the store reports its held bytes and hears a request to evict.
+    pub ledger: Option<Arc<dyn TextureLedger>>,
 }
 
 impl LoaderOptions {
     /// Thumbnail budgets, the machine's lanes, the host's jobs.
     pub fn new() -> Self {
-        Self { store: TextureStoreOptions::thumbnails(), lanes: QueueOptions::default_lanes(), jobs: None }
+        Self { store: TextureStoreOptions::thumbnails(), lanes: QueueOptions::default_lanes(), jobs: None, ledger: None }
+    }
+
+    /// Where the store reports its held bytes and hears a request to evict.
+    #[must_use]
+    pub fn ledger(mut self, ledger: Arc<dyn TextureLedger>) -> Self {
+        self.ledger = Some(ledger);
+        self
     }
 
     /// Settings of the loader's store.
