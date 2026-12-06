@@ -396,7 +396,12 @@ pub(super) fn surface(cx: &StyleCx<'_>, parts: &VariantParts) -> SurfaceLook {
     }
     // A variant without an edge draws none in any state: the kind's own edge would frame a disabled solid button, and
     // a border in a clear colour would still leave an anti-aliased trace at the corners.
+    // A neutral outline or a filled tile takes the raised kind's edge (its bevel under a bevel theme); a toned outline
+    // keeps its tone ring, which is the variant's identity, and so does every other variant.
+    let kind_edge = matches!(cx.variant, Variant::Look { emphasis: Emphasis::Filled, .. })
+        || matches!(cx.variant, Variant::Look { emphasis: Emphasis::Outline, tone: Tone::Neutral, .. });
     match parts.edge.clone() {
+        Some(edge) if kind_edge && !flat => look.border(cx.kind_edge(SurfaceKind::Raised, edge), cx.tokens.stroke.thin).border_replaces_edge(),
         Some(edge) => look.border(edge, cx.tokens.stroke.thin).border_replaces_edge(),
         None => look.border_replaces_edge(),
     }

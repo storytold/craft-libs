@@ -555,7 +555,7 @@ Sizes are runtime tokens. The rule runs from the general to the specific:
 
 Push buttons take the button radius and the pill-shaped parts take the pill radius. Both are fully rounded by default and square in Classic, and each clamps to half the part's height.
 
-Themes never set sizes. The Size preset sets them, and apps may override them within validator limits. Adwaita, Breeze, Soft and Classic define their own corner radii and edge style (flat or bevel; only the Surface primitive reads the edge). These change how a component is drawn, not its geometry, placement or the workspace structure.
+Themes never set sizes. The Size preset sets them, and apps may override them within validator limits. Adwaita, Breeze, Soft and Classic define their own corner radii and edge style (flat or bevel; only the Surface primitive reads the edge). Under a bevel, raised controls, popups, dialogs, floating windows and tool palettes are lit on their top and left sides, and sunken areas, wells and frames on their bottom and right; a component whose own edge outlines one of these surfaces asks for it through `StyleCx::kind_edge`, so it keeps its line on a flat theme and shows the bevel on a bevelled one. These change how a component is drawn, not its geometry, placement or the workspace structure.
 
 ### 5.5 Elevation
 

@@ -135,12 +135,14 @@ pub(crate) fn surface_style(tokens: &UiTokens, kind: SurfaceKind) -> SurfaceStyl
     let stroke = |c: Rgba| SurfaceEdge::Border(Stroke::new(width, color(c)));
     let edge = match (tokens.shape.edge, kind) {
         (_, K::Background | K::Canvas | K::Chrome | K::Panel | K::Scrim | K::Brand) => SurfaceEdge::None,
-        (_, K::Popup | K::Dialog | K::Floating | K::ToolPalette | K::Frame) => stroke(c.line.border),
-        (Edge::Flat, K::Raised) => stroke(c.line.border),
+        (Edge::Flat, K::Raised | K::Popup | K::Dialog | K::Floating | K::ToolPalette | K::Frame) => stroke(c.line.border),
         (Edge::Flat, K::Sunken | K::Pressed | K::Well) => stroke(c.line.control_edge),
         (Edge::Flat, K::Knob) => stroke(c.line.knob_edge),
-        (Edge::Bevel { light, dark, width }, K::Raised | K::Knob) => SurfaceEdge::Bevel { top_left: color(light), bottom_right: color(dark), width },
-        (Edge::Bevel { light, dark, width }, K::Sunken | K::Pressed | K::Well) => {
+        // Windows rise as raised controls do; an unfilled frame sinks, as a list's or a group's frame.
+        (Edge::Bevel { light, dark, width }, K::Raised | K::Knob | K::Popup | K::Dialog | K::Floating | K::ToolPalette) => {
+            SurfaceEdge::Bevel { top_left: color(light), bottom_right: color(dark), width }
+        }
+        (Edge::Bevel { light, dark, width }, K::Sunken | K::Pressed | K::Well | K::Frame) => {
             SurfaceEdge::Bevel { top_left: color(dark), bottom_right: color(light), width }
         }
     };

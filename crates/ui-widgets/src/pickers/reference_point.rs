@@ -229,7 +229,7 @@ impl Component for ReferencePoint<'_> {
             SurfaceLook::new(Stateful::new(StyleColor(sunken.fill)))
                 .kind(SurfaceKind::Sunken)
                 .radius(sunken.radius)
-                .border(edge, cx.tokens.stroke.thin)
+                .border(cx.kind_edge(SurfaceKind::Sunken, edge), cx.tokens.stroke.thin)
         };
         ReferencePointStyle {
             metrics: Metrics::new(),
