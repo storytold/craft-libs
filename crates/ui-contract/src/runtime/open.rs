@@ -38,14 +38,24 @@ pub fn request_open(ctx: &Context, request: OpenRequest) {
     }
 }
 
-/// The one runner: opens the request through the platform. A late failure of a `Reveal` is pushed into
-/// `FrameOutput::open_failures`; an immediate failure is the returned `Err`.
+/// The one runner: opens the request through the platform. `embed::before_input` runs every request a pass made;
+/// a host that takes the output with `frame::take_output` itself runs them here. A URL opens only with an `http`,
+/// `https` or `mailto` scheme, and on a native build through the link opener `install` was given where there is
+/// one (`InstallSpec::open_links`). A late failure of a `Reveal` is pushed into `FrameOutput::open_failures`; an
+/// immediate failure, a refused scheme included, is the returned `Err`.
 pub fn run(ctx: &Context, request: &OpenRequest) -> Result<(), String> {
     match request {
         OpenRequest::Url { url, new_tab } => {
+            if !openable(url) {
+                return Err(format!("Only http, https and mailto links open, not {url:?}"));
+            }
             if craft_host::target::Runtime::current() == craft_host::target::Runtime::Web && !new_tab {
                 crate::runtime::egui::output::open_same_tab(ctx, url);
                 return Ok(());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(opener) = crate::runtime::egui::output::installed_links(ctx) {
+                return opener(url);
             }
             craft_platform::open::open_external(url)
         }
@@ -84,4 +94,11 @@ pub fn run(ctx: &Context, request: &OpenRequest) -> Result<(), String> {
             }
         }
     }
+}
+
+/// Whether `url` has a scheme the framework opens: `http`, `https` or `mailto`, in any letter case. Every route that
+/// opens a URL (`run`, the link opener's) asks this first.
+pub(crate) fn openable(url: &str) -> bool {
+    let Some((scheme, _)) = url.split_once(':') else { return false };
+    ["http", "https", "mailto"].iter().any(|known| scheme.eq_ignore_ascii_case(known))
 }

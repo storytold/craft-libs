@@ -102,6 +102,46 @@ fn open_requests_from_two_passes_reach_the_output_once_in_order_and_a_measuring_
     assert!(effects.contains(&"open_url"));
 }
 
+/// A host with its own frame loop opens a component's link with no step of its own: `embed::before_input` runs the
+/// request through the installed opener, refuses a scheme other than `http`, `https` and `mailto` and hands the
+/// refusal to the host in `open_failures`.
+#[cfg(not(target_arch = "wasm32"))]
+#[trial]
+fn a_hand_rolled_host_opens_a_requested_link_and_hears_of_a_refused_scheme() {
+    use std::sync::{Arc, Mutex};
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorder = Arc::clone(&seen);
+    let spec = install_spec().open_links(move |url| {
+        recorder.lock().unwrap().push(url.to_owned());
+        Ok(())
+    });
+    let frames = Frames::uninstalled();
+    embed::install(&frames.ctx, spec, &UiFonts::new(&I18nScripts)).expect("a fresh context takes the runtime");
+    let mut outputs = Vec::new();
+    for urls in [vec!["https://example.com/community", "javascript:alert(1)", "file:///etc/passwd"], Vec::new()] {
+        embed::before_input(&frames.ctx, |output| {
+            outputs.push(output);
+            FrameInput::new(RootEnv::default())
+        });
+        // The host's own pass, not `Frames`' (whose frames take the open requests for their own record).
+        let mut painted = frames.ctx.run_ui(egui::RawInput::default(), |ui| {
+            for url in &urls {
+                open::request_open(ui.ctx(), OpenRequest::url(*url, true));
+            }
+        });
+        painted.textures_delta.clear();
+    }
+    embed::before_input(&frames.ctx, |output| {
+        outputs.push(output);
+        FrameInput::new(RootEnv::default())
+    });
+    assert_eq!(*seen.lock().unwrap(), ["https://example.com/community"], "the link opens once, and only the https one");
+    let output = outputs.get(1).expect("the frame after the request");
+    assert!(output.opened.is_empty(), "the requests have run, so the host has none left to run");
+    let refused: Vec<_> = output.open_failures.iter().map(|(request, _)| request.clone()).collect();
+    assert_eq!(refused, [OpenRequest::url("javascript:alert(1)", true), OpenRequest::url("file:///etc/passwd", true)]);
+}
+
 /// A missing path fails before reveal attempts D-Bus or starts an opener; the worker wakes the host.
 #[cfg(not(target_arch = "wasm32"))]
 #[trial]

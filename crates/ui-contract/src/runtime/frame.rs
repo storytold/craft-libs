@@ -169,10 +169,12 @@ pub struct FrameOutput {
     /// The components whose live preview ended because they stopped showing; the host ends the preview it holds for
     /// each id.
     pub ended_previews: Vec<egui::Id>,
-    /// The open requests of the passes since the last call, in order (`open::request_open`): the host runs each through
-    /// `open::run`.
+    /// The open requests of the passes since the last call, in order (`open::request_open`), that nothing has run yet.
+    /// `embed::before_input` runs each through `open::run` and hands the host this list empty, with the requests that
+    /// failed in `open_failures`; a host that calls `take_output` itself runs each through `open::run`.
     pub opened: Vec<crate::runtime::open::OpenRequest>,
-    /// The late open failures since the last call (a `Reveal` worker's), each with its request and the error.
+    /// The open failures since the last call, each with its request and the error: a `Reveal` worker's late ones,
+    /// then, through `embed::before_input`, the requests `open::run` refused or could not start.
     pub open_failures: Vec<(crate::runtime::open::OpenRequest, String)>,
 }
 

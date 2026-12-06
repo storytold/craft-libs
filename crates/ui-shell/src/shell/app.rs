@@ -170,7 +170,8 @@ pub trait ShellApp {
         CloseDecision::Close
     }
 
-    /// Receives what the runtime accumulated since the last frame; the driver has already run the open requests.
+    /// Receives what the runtime accumulated since the last frame; `embed::before_input` has already run the open
+    /// requests, and the driver has logged the ones that failed.
     fn output(&mut self, _output: FrameOutput) {}
 }
 
@@ -185,11 +186,6 @@ impl<A: ShellApp> eframe::App for Driver<A> {
         embed::before_input(ctx, |output| {
             for (request, error) in &output.open_failures {
                 log::warn!("open request {request:?} failed: {error}");
-            }
-            for request in &output.opened {
-                if let Err(error) = crate::runtime::open::run(ctx, request) {
-                    log::warn!("open request {request:?} failed: {error}");
-                }
             }
             self.app.output(output);
             self.app.frame_input()
