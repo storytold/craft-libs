@@ -55,7 +55,7 @@ stroke_drawings = [
     "stroke-align-inside", "stroke-align-outside", "stroke-cap-butt", "stroke-cap-round",
     "stroke-cap-square", "stroke-join-bevel", "stroke-join-miter", "stroke-join-round", "symmetry-diagonal",
     "symmetry-dual", "symmetry-horizontal", "symmetry-vertical", "sync-lock", "text-align-bottom",
-    "text-align-middle", "text-align-top"
+    "text-align-middle", "text-align-top", "track-mic", "track-sync-lock"
 ]
 
 [[set]]
@@ -2304,6 +2304,21 @@ tabler = "headphones"
 name = "sync_lock"
 directional = false
 phosphor = "sync-lock"
+
+[[icon]]
+name = "track_sync_lock"
+directional = false
+phosphor = "track-sync-lock"  # drawn: a padlock with a check (a video editor's track header sync lock)
+
+[[icon]]
+name = "track_mic"
+directional = false
+phosphor = "track-mic"  # drawn: a microphone on a stand, filling the square (a track header's voice-over record)
+
+[[icon]]
+name = "track_keyframes"
+directional = false
+phosphor = "track-keyframes"  # drawn: a small solid diamond (a track header's keyframe lane switch)
 
 [[icon]]
 name = "snap"
