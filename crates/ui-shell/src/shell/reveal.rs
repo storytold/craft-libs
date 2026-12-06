@@ -6,8 +6,10 @@ use crate::runtime::frame::ChromeToggle;
 use crate::shell::{ScreenMode, Slot};
 use egui::{Pos2, Rect, pos2};
 
-/// The width of the strip along a window edge where the pointer reveals the edge's hidden slots.
-pub(crate) const EDGE_REVEAL_STRIP: f32 = 10.0;
+/// The width of the strip along a window edge where the pointer reveals the edge's hidden slots. In standard screen mode
+/// the shell keeps the body out of the strips where they reveal hidden panels; a host that hides more of a side's panels
+/// than the shell knows of (the tools with the panels beside them) leaves its side's strip free the same width.
+pub const EDGE_REVEAL_STRIP: f32 = 10.0;
 
 /// The reveal state of one window.
 ///
