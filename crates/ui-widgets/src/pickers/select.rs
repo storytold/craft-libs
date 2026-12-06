@@ -503,7 +503,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     }
 
     /// The picked entry's place among the entries that can be picked, shown as its label, so AccessKit steps and sets it.
-    /// A value that names no entry reads as its unlisted label or placeholder, as shown on the face.
+    /// A value that names no entry reads as its unlisted label or placeholder, as shown on the face. Without a tooltip the
+    /// shown value is also the description, after `Common.description` when given.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let stops = step_stops(self.entries);
         let range = 0.0..=stops.len().saturating_sub(1) as f64;
@@ -516,7 +517,10 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                 None => Numeric::empty(range),
             },
         };
-        if let Some(text) = held.map(|at| cx.env.resolve(self.entries[at].label())).or_else(|| unlisted.map(|label| cx.env.resolve(label))) {
+        // A select with a tooltip keeps it as its description, as every control does; one without describes its value.
+        if cx.resolved.tooltip.is_none()
+            && let Some(text) = held.map(|at| cx.env.resolve(self.entries[at].label())).or_else(|| unlisted.map(|label| cx.env.resolve(label)))
+        {
             let value = text.as_str();
             let description = cx.resolved.description.map_or_else(|| value.to_owned(), |description| format!("{description}. {value}"));
             access.description(description);
