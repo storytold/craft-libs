@@ -895,12 +895,13 @@ fn the_check_gets_the_target_with_folder_links_resolved() {
         Ok(())
     };
     assert!(atomic_write_checked(&linked.join("doc.craft"), |f| f.write_all(b"new"), check).is_ok());
+    let split = seen.borrow().len();
     assert!(write_new_checked(&linked.join("new.craft"), |f| f.write_all(b"new"), check).is_ok());
     let want_new = want.as_ref().and_then(|w| w.parent()).map(|r| r.join("new.craft"));
     let seen = seen.into_inner();
-    assert!(seen.len() >= 4);
-    assert!(seen.iter().take(2).all(|s| Some(s) == want.as_ref()), "{seen:?}");
-    assert!(seen.iter().skip(2).all(|s| Some(s) == want_new.as_ref()), "{seen:?}");
+    assert!(split >= 2 && seen.len() >= split + 2, "{seen:?}");
+    assert!(seen[..split].iter().all(|s| Some(s) == want.as_ref()), "{seen:?}");
+    assert!(seen[split..].iter().all(|s| Some(s) == want_new.as_ref()), "{seen:?}");
 }
 
 #[test]
@@ -917,15 +918,16 @@ fn the_check_runs_for_a_bare_file_name_in_the_current_folder() {
     assert!(std::env::set_current_dir(&d.0).is_ok());
     let want = std::fs::canonicalize(".").ok();
     let saved = atomic_write_checked(Path::new("doc.craft"), |f| f.write_all(b"new"), check);
+    let split = seen.borrow().len();
     let created = write_new_checked(Path::new("new.craft"), |f| f.write_all(b"new"), check);
     let _ = std::env::set_current_dir(before);
     assert!(saved.is_ok(), "{saved:?}");
     assert!(created.is_ok(), "{created:?}");
     let want = want.map(|w| (w.join("doc.craft"), w.join("new.craft")));
     let seen = seen.into_inner();
-    assert!(seen.len() >= 4, "{seen:?}");
-    assert!(seen.iter().take(2).all(|s| want.as_ref().is_some_and(|w| *s == w.0)), "{seen:?}");
-    assert!(seen.iter().skip(2).all(|s| want.as_ref().is_some_and(|w| *s == w.1)), "{seen:?}");
+    assert!(split >= 2 && seen.len() >= split + 2, "{seen:?}");
+    assert!(seen[..split].iter().all(|s| want.as_ref().is_some_and(|w| *s == w.0)), "{seen:?}");
+    assert!(seen[split..].iter().all(|s| want.as_ref().is_some_and(|w| *s == w.1)), "{seen:?}");
 }
 
 #[cfg(unix)]
@@ -955,9 +957,10 @@ fn the_check_gets_a_file_name_that_is_not_utf8_unchanged() {
     }
     assert!(saved.is_ok(), "{saved:?}");
     assert!(created.is_ok(), "{created:?}");
-    assert!(seen.len() >= 4);
-    assert!(seen.iter().take(2).all(|s| s.as_deref() == Some(name)), "{seen:?}");
-    assert!(seen.iter().skip(2).all(|s| s.as_deref() == Some(new_name)), "{seen:?}");
+    let split = saved_calls;
+    assert!(split >= 2 && seen.len() >= split + 2, "{seen:?}");
+    assert!(seen[..split].iter().all(|s| s.as_deref() == Some(name)), "{seen:?}");
+    assert!(seen[split..].iter().all(|s| s.as_deref() == Some(new_name)), "{seen:?}");
 }
 
 /// A folder `root/inside` and a folder `outside` beside `root`, by their real paths.
