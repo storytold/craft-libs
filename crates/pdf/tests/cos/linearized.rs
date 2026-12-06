@@ -248,6 +248,10 @@ fn check_linearized(pdf: &[u8], hint_data: Option<&[u8]>) -> Linearized {
     page_tree(&objects, catalog.reference(b"Pages").unwrap().num, &mut pages, &mut nodes);
     assert_eq!(int(&lin, b"N"), pages.len());
     check_inheritance(&objects, &pages, &nodes);
+    let tree_pages = pages.clone();
+    // The pages in the order they are written: the one /P names (0 when absent) first.
+    let p = dict(&lin).int(b"P").map_or(0, |p| p as usize);
+    let pages: Vec<u32> = pages.get(p).into_iter().chain(pages.iter().enumerate().filter(|(i, _)| *i != p).map(|(_, n)| n)).copied().collect();
     assert_eq!(int(&lin, b"O") as u32, pages[0], "/O is the first page");
     assert!(first_part.contains(&root), "the catalog is in the first part");
     if let Some(e) = encrypt {
@@ -266,7 +270,7 @@ fn check_linearized(pdf: &[u8], hint_data: Option<&[u8]>) -> Linearized {
     let first_page_objects = (pages[0]..).take_while(|n| first_part.contains(n) && *n != hint_ref.num).count() as u32;
     let last = pages[0] + first_page_objects - 1;
     assert_eq!(int(&lin, b"E"), all[&last] + span(last), "/E ends the first page");
-    let result = Linearized { pages: pages.clone(), first_part: first_part.clone(), encrypt, hint: hint_ref.num };
+    let result = Linearized { pages: tree_pages, first_part: first_part.clone(), encrypt, hint: hint_ref.num };
     let data = match (hint_data, &hint) {
         (Some(d), _) => d,
         (None, _) if encrypt.is_some() => return result,
@@ -462,6 +466,50 @@ fn objects_the_catalog_opens_with_come_first() {
     assert_eq!(ocgs.len(), 2);
     assert!(l.first_part.contains(&ocgs[0]), "the first page's layer stays with it");
     assert!(!l.first_part.contains(&ocgs[1]), "the later pages' layer stays in their shared objects");
+}
+
+/// Three pages, the catalog's `/OpenAction` being `open_action` (object 6 is the third page, and
+/// object 10 the destination array `[6 0 R /Fit]`).
+fn opening_on(open_action: &str) -> Vec<u8> {
+    let mut pdf = Pdf::new()
+        .obj(format!("<< /Type /Catalog /Pages 2 0 R /OpenAction {open_action} >>"))
+        .obj("<< /Type /Pages /Kids [4 0 R 5 0 R 6 0 R] /Count 3 /MediaBox [0 0 200 300] >>")
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    for i in 0..3 {
+        pdf = pdf.obj(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R /Resources << /Font << /F1 3 0 R >> >> >>", 7 + i));
+    }
+    for i in 0..3 {
+        pdf = pdf.stream("", format!("BT /F1 24 Tf 20 150 Td (Page {}) Tj ET", i + 1));
+    }
+    pdf.obj("[6 0 R /Fit]").build()
+}
+
+#[test]
+fn the_page_the_open_action_opens_is_the_first_page() {
+    for (action, opened) in [
+        ("[6 0 R /Fit]", Some(2)),
+        ("<< /S /GoTo /D [5 0 R /XYZ 0 300 0] >>", Some(1)),
+        ("10 0 R", Some(2)),
+        ("[4 0 R /Fit]", None),
+        ("(named)", None),
+    ] {
+        let source = opening_on(action);
+        let doc = open(source.clone());
+        let bytes = write_linearized(&doc, &SaveOptions::default()).unwrap();
+        let l = check_linearized(&bytes, None);
+        let first_obj = find(&bytes, b" 0 obj", 0).unwrap();
+        let lin_at = bytes[..first_obj].iter().rposition(|b| *b == b'\n').unwrap() + 1;
+        let lin = object_at(&bytes, lin_at).1;
+        assert_eq!(dict(&lin).int(b"P").map(|p| p as usize), opened, "{action}: /P");
+        let first = l.pages[opened.unwrap_or(0)];
+        assert_eq!(int(&lin, b"O") as u32, first, "{action}: /O is the page it opens");
+        assert!(l.first_part.contains(&first), "{action}: the page it opens is in the first part");
+        assert!(l.pages.iter().filter(|p| **p != first).all(|p| !l.first_part.contains(p)), "{action}: the other pages are not");
+        let back = open(bytes.clone());
+        assert!(back.repair_log().is_empty(), "{:?}", back.repair_log());
+        assert_eq!(page_texts(&back), page_texts(&open(source)));
+        assert_eq!(hayro_pages(&bytes), 3);
+    }
 }
 
 #[test]

@@ -20,8 +20,10 @@
 //! main cross-reference table; the first page's table comes right after the linearization
 //! dictionary. The hint stream, written before the first page, carries the page offset, shared
 //! object and outline hint tables, encrypted like any other stream when the document is. It has no
-//! thumbnail hint table. The first page part always holds the document's first page, also when
-//! `/OpenAction` opens another one.
+//! thumbnail hint table. The first page part holds the page that `/OpenAction` opens (an explicit
+//! destination or a `/GoTo` action with one), named in the linearization dictionary's `/P`, and the
+//! document's first page otherwise. The other pages follow in page order, and the page offset hint
+//! table lists the pages in the order they are written.
 //!
 //! Content hints give the exact range when all of a page's content streams follow its page object
 //! in its section. Otherwise they give offset 0 and the whole page section's length; content
@@ -73,6 +75,8 @@ struct Plan {
     first: u32,
     /// The hint stream: the last object.
     hint: u32,
+    /// The page number (from 0) of the first page, the one the document opens showing.
+    opened: usize,
     /// One more than the highest number.
     size: u32,
     /// The catalog part.
@@ -414,8 +418,16 @@ fn plan(g: &Graph<'_>, trailer: &Dict, tree: &Tree) -> Result<(Plan, Vec<u32>), 
     let Tree { root, pages, nodes, .. } = tree;
     let root = *root;
     let catalog = g.dict(root).ok_or_else(|| failed("no catalog"))?;
-    let Some(&first_page_object) = pages.first() else { return Err(failed("no pages")) };
+    if pages.is_empty() {
+        return Err(failed("no pages"));
+    }
     let page_set: HashSet<usize> = pages.iter().copied().collect();
+    // The first page is the one the document opens showing (F.3.7), then the others in page order.
+    let opened = open_page(g, catalog, pages);
+    let page_order: Vec<usize> =
+        pages.get(opened).into_iter().chain(pages.iter().enumerate().filter(|(i, _)| *i != opened).map(|(_, p)| p)).copied().collect();
+    let pages = &page_order;
+    let Some(&first_page_object) = pages.first() else { return Err(failed("no pages")) };
 
     // The encryption dictionary and what it refers to: readers need them before anything else.
     let mut encryption = vec![];
@@ -530,7 +542,7 @@ fn plan(g: &Graph<'_>, trailer: &Dict, tree: &Tree) -> Result<(Plan, Vec<u32>), 
     // The thumbnails in page order, each with what it uses that nothing before it does (F.3.10),
     // then the rest.
     let mut thumbnails = vec![];
-    for &p in pages {
+    for &p in &tree.pages {
         if let Some(t) = g.dict(p).and_then(|d| d.reference(NOT_USED)).and_then(|r| (g.index)(r)) {
             for n in g.reach(&[t], |n| stop(n) || taken.contains(&n)) {
                 if !stop(n) && taken.insert(n) {
@@ -565,6 +577,7 @@ fn plan(g: &Graph<'_>, trailer: &Dict, tree: &Tree) -> Result<(Plan, Vec<u32>), 
     let outlines = outlines.iter().filter_map(|n| numbers.of.get(*n).copied()).collect();
     let plan = Plan {
         outlines,
+        opened,
         first,
         hint,
         size: numbers.next,
@@ -577,6 +590,25 @@ fn plan(g: &Graph<'_>, trailer: &Dict, tree: &Tree) -> Result<(Plan, Vec<u32>), 
         shared_ids,
     };
     Ok((plan, numbers.of))
+}
+
+/// The position in `pages` of the page the catalog's `/OpenAction` opens: an explicit destination,
+/// or a `/GoTo` action with one, whose page is a page of the tree. 0 otherwise (named destinations
+/// included).
+fn open_page(g: &Graph<'_>, catalog: &Dict, pages: &[usize]) -> usize {
+    let destination = |o: &Object| -> Option<usize> {
+        let Some(Object::Array(d)) = g.resolve(o) else { return None };
+        let Some(Object::Ref(r)) = d.first() else { return None };
+        let page = (g.index)(*r)?;
+        pages.iter().position(|p| *p == page)
+    };
+    let Some(action) = catalog.get(b"OpenAction").and_then(|v| g.resolve(v)) else { return 0 };
+    match action {
+        Object::Array(_) => destination(action),
+        Object::Dict(d) if d.name(b"S") == Some(b"GoTo") => d.get(b"D").and_then(destination),
+        _ => None,
+    }
+    .unwrap_or(0)
 }
 
 /// Take one from `budget` for `o` and for each object within it; `None` when the budget runs out.
@@ -809,8 +841,9 @@ fn padded(v: usize) -> String {
 fn linearization(plan: &Plan, [l, h, h_len, e, t]: [usize; 5]) -> Vec<u8> {
     let o = plan.first_page.first().copied().unwrap_or_default();
     let n = 1 + plan.pages.len();
+    let p = if plan.opened == 0 { String::new() } else { format!("/P {}", plan.opened) };
     format!(
-        "{} 0 obj\n<</Linearized 1/L {}/H[{} {}]/O {o}/E {}/N {n}/T {}>>\nendobj\n",
+        "{} 0 obj\n<</Linearized 1/L {}/H[{} {}]/O {o}/E {}/N {n}/T {}{p}>>\nendobj\n",
         plan.first,
         padded(l),
         padded(h),
