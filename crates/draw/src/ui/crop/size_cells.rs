@@ -20,7 +20,9 @@ const CM_PER_INCH: f64 = 2.54;
 /// A range is in the field's own unit (a W typed in inches is held to a range of inches, a resolution in px/cm to a
 /// range of px/cm) unless `in_pixels` is set. Then `length` is in pixels and `resolution` in px/in, and the cells
 /// convert both into the field's unit at the field's resolution; a resolution range converted to px/cm is rounded
-/// inward to `resolution_decimals`, so a stored value never converts past the limit.
+/// inward to `resolution_decimals`, so a stored value never converts past the limit. With `length_in_inches`,
+/// `length` is in inches for a field in a physical unit (cm, mm, pt, ...), converted into that unit; a field in
+/// pixels keeps [`LENGTH_MIN`] to [`FIELD_MAX`].
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SizeLimits {
     /// The length range.
@@ -29,6 +31,8 @@ pub(super) struct SizeLimits {
     pub resolution: (f64, f64),
     /// Whether the ranges are in pixels and px/in rather than the field's own unit.
     pub in_pixels: bool,
+    /// Whether the length range is in inches, for fields in a physical unit.
+    pub length_in_inches: bool,
     /// The decimals the resolution field keeps.
     pub resolution_decimals: usize,
 }
@@ -42,13 +46,22 @@ pub(super) struct SizeCells {
 }
 
 impl SizeLimits {
-    /// The crop bar's ranges, in the field's own unit; its fields never alert.
-    pub(super) const CROP: Self = Self { length: (LENGTH_MIN, FIELD_MAX), resolution: (0.0, FIELD_MAX), in_pixels: false, resolution_decimals: 2 };
+    /// The crop bar's ranges: lengths of 0.003 to 1000 inches in the field's physical unit, and a resolution in the
+    /// field's own unit.
+    pub(super) const CROP: Self =
+        Self { length: (0.003, 1000.0), resolution: (0.0, FIELD_MAX), in_pixels: false, length_in_inches: true, resolution_decimals: 2 };
     /// The perspective bar's ranges: 1 to 300 000 px and 1 to 29 999.999 px/in.
-    pub(super) const PERSPECTIVE: Self = Self { length: (1.0, 300_000.0), resolution: (1.0, 29_999.999), in_pixels: true, resolution_decimals: 3 };
+    pub(super) const PERSPECTIVE: Self =
+        Self { length: (1.0, 300_000.0), resolution: (1.0, 29_999.999), in_pixels: true, length_in_inches: false, resolution_decimals: 3 };
 
     /// The length range in `unit`, at `pixels_per_inch` and `points_per_inch`.
     fn length_range(&self, unit: UnitKind, pixels_per_inch: f64, points_per_inch: f64) -> RangeInclusive<f64> {
+        if self.length_in_inches {
+            return match unit.per_inch(points_per_inch) {
+                Some(per_inch) => self.length.0 * per_inch..=self.length.1 * per_inch,
+                None => LENGTH_MIN..=FIELD_MAX,
+            };
+        }
         if !self.in_pixels {
             return self.length.0..=self.length.1;
         }
@@ -235,5 +248,31 @@ impl CropSizeFields {
             (px.is_finite() && px > 0.0).then_some(px)
         };
         CropSizeTarget { width: pixels(self.width), height: pixels(self.height), resolution }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::{SizeLimits, UnitKind};
+    use craft_ui::testing::trial;
+
+    /// The crop bar holds W and H to the same lengths in whichever physical unit the field shows, and a field in
+    /// pixels to its own range.
+    #[trial]
+    fn crop_lengths_hold_the_same_inches_in_every_physical_unit() {
+        let (ppi, ppt) = (300.0, UnitKind::POINTS_PER_INCH);
+        let inches = SizeLimits::CROP.length_range(UnitKind::Inches, ppi, ppt);
+        // A thousandth of an inch is too short and a million inches too long.
+        assert!(!inches.contains(&0.001) && !inches.contains(&1_000_000.0));
+        assert!(inches.contains(&12.345));
+        for unit in UnitKind::LENGTHS {
+            let per_inch = unit.per_inch(ppt).unwrap_or(f64::NAN);
+            let range = SizeLimits::CROP.length_range(unit, ppi, ppt);
+            let (low, high) = (range.start() / per_inch, range.end() / per_inch);
+            assert!((low - inches.start()).abs() < 1e-9 && (high - inches.end()).abs() < 1e-9, "{unit:?}: {low}..={high}");
+        }
+        // Pixels keep their own range, wider than the inches' at any resolution.
+        let pixels = SizeLimits::CROP.length_range(UnitKind::Pixels, ppi, ppt);
+        assert!(pixels.end() > &(inches.end() * ppi));
     }
 }
