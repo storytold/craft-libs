@@ -2,7 +2,7 @@
 //! a coarse grid of 1D gain tables carrying the maker's local tone mapping. Apple ProRAW has one.
 //!
 //! We read and write the tag (a DNG export keeps it) but don't render it by default: Lightroom
-//! Classic renders Apple ProRAW without the map (see [`crate::profile`]), and so do we. The photo's
+//! Classic renders Apple ProRAW without the map (see `crate::profile`), and so do we. The photo's
 //! "camera local tone mapping" option renders it ([`GainTableMap::gain`], applied by the pipeline),
 //! as the camera itself does.
 //!
@@ -37,7 +37,7 @@
 //! (<https://helpx.adobe.com/camera-raw/digital-negative.html>, "DNG Specification".) So we read
 //! the fields in the file's byte order, and fall back to big-endian for writers that followed the
 //! opcode-list convention. A read in the wrong order can't pass for a valid map: one of
-//! `MapPointsV` / `MapPointsH` is below 256 (their product is at most [`MAX_TABLES`]), so swapped
+//! `MapPointsV` / `MapPointsH` is below 256 (their product is at most `MAX_TABLES`), so swapped
 //! it is at least 2^24 and the size checks reject it. We write in the file's byte order.
 
 pub use craft_raw::gaintable::GainTableMap;
@@ -170,7 +170,7 @@ pub struct SourcePlacement {
     /// x, y, width, height of the developed crop, relative to the active area.
     pub rect: [f64; 4],
     /// The EXIF orientation applied to the developed crop.
-    pub orientation: craft_geom::Orientation,
+    pub orientation: craft_crop_geom::Orientation,
 }
 
 impl SourcePlacement {
@@ -254,14 +254,14 @@ mod tests {
     #[test]
     fn placement_undoes_crop_and_orientation() {
         // the source is the right half of the active area, rotated 90° clockwise
-        let p = SourcePlacement { rect: [0.5, 0.0, 0.5, 1.0], orientation: craft_geom::Orientation::Rotate90 };
+        let p = SourcePlacement { rect: [0.5, 0.0, 0.5, 1.0], orientation: craft_crop_geom::Orientation::Rotate90 };
         // the oriented source's top-left came from the crop's bottom-left
         let (x, y) = p.active(0.0, 0.0);
         assert!((x - 0.5).abs() < 1e-12 && (y - 1.0).abs() < 1e-12, "{x} {y}");
         // its top-right came from the crop's top-left
         let (x, y) = p.active(1.0, 0.0);
         assert!((x - 0.5).abs() < 1e-12 && y.abs() < 1e-12, "{x} {y}");
-        let plain = SourcePlacement { rect: [0.0, 0.0, 1.0, 1.0], orientation: craft_geom::Orientation::Normal };
+        let plain = SourcePlacement { rect: [0.0, 0.0, 1.0, 1.0], orientation: craft_crop_geom::Orientation::Normal };
         assert_eq!(plain.active(0.25, 0.75), (0.25, 0.75));
     }
 }

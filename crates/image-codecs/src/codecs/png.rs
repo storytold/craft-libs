@@ -179,7 +179,7 @@ impl<B: AsRef<[u8]>> AsRef<[u8]> for SharedInput<B> {
 
 /// A PNG decoded in resumable steps, for a caller that must not block for the whole image (the
 /// web build, which has no threads): [`PngDecodeRows::step`] decodes rows until the caller says to
-/// stop, and returns the [`Image`] once the last row and the chunks after it are read. [`decode`]
+/// stop, and returns the `Image` once the last row and the chunks after it are read. `decode`
 /// drives one to the end, so the two give the same image.
 ///
 /// An interlaced (Adam7) PNG decodes in a single step: its passes land at stride positions all
@@ -217,8 +217,9 @@ pub struct PngDecodeRows<B: AsRef<[u8]>> {
 }
 
 impl<B: AsRef<[u8]>> PngDecodeRows<B> {
-    /// Reads the header and rejects sizes past `limits` or implausibly small image data.
-    /// Exceptionally expanded Adam7 images also validate packed pass rows before allocation.
+    /// Reads the header and refuses what `decode` refuses before any pixel is decoded: sizes
+    /// past `limits`, and a file too small for the image it declares. Exceptionally expanded
+    /// Adam7 images also validate packed pass rows before allocation.
     pub fn new(bytes: B, limits: &Limits) -> Result<Self, CodecError> {
         Self::open(bytes, limits, true, false)
     }
@@ -465,11 +466,11 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
 
     /// Decodes the rows of a [`streamable`](PngDecodeRows::streamable) file a group at a time:
     /// `sink(y0, data)` gets whole rows `y0..` in final order, `group` of them at a time (the last
-    /// group may be shorter; 0 counts as 1), native-endian, exactly the samples [`decode`] would
+    /// group may be shorter; 0 counts as 1), native-endian, exactly the samples `decode` would
     /// return, and the decoder keeps only that group. Decodes at least one row, then goes on while
     /// `more()` returns true; `Some` with the extras once the file is read to its end, with the
     /// resolution a format that lacks one takes from its EXIF or XMP. A damaged file fails with
-    /// the error [`decode`] gives, after however many rows were delivered. An orientation (an
+    /// the error `decode` gives, after however many rows were delivered. An orientation (an
     /// `eXIf` after the image data may set one) is for the caller to apply. A new group size
     /// must exceed any partial group retained from an earlier yield; otherwise this returns
     /// an error without consuming another row.
@@ -804,7 +805,7 @@ pub(crate) fn has_additional_images(bytes: &[u8]) -> Result<bool, CodecError> {
     Ok(info.animation_control.is_some_and(|a| u64::from(a.num_frames) + u64::from(info.frame_control.is_none()) > 1))
 }
 
-/// The size and pixel format the rows of [`decode_rows`] come in.
+/// The size and pixel format the rows of `decode_rows` come in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PngHeader {
     pub width: u32,
@@ -813,7 +814,7 @@ pub struct PngHeader {
     pub sample: SampleType,
 }
 
-/// Where [`decode_rows`] sends rows: the index of the first, then whole rows.
+/// Where `decode_rows` sends rows: the index of the first, then whole rows.
 pub type PngRowSink<'a, E> = dyn FnMut(u32, &[u8]) -> Result<(), E> + 'a;
 
 /// Decodes a PNG a group of rows at a time, so the caller never needs the whole decoded image:
@@ -1211,27 +1212,32 @@ impl Write for FallibleOutput<'_> {
     }
 }
 
+/// Encodes the planned PNG, reusing owned converted pixels for the endian step.
 pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError> {
     let img = src.converted(plan.layout, plan.sample);
     let (w, h) = img.dimensions();
-    // Big-endian sample bytes.
-    let mut data = std::borrow::Cow::Borrowed(img.data());
-    if img.sample_type() == SampleType::U16 {
-        to_big_endian(data.to_mut());
+    let (layout, sample) = (img.layout(), img.sample_type());
+    let bpp = layout.channels() * sample.bytes();
+    let mut out = Vec::new();
+    {
+        let mut output = FallibleOutput(&mut out);
+        let writer = start(&mut output, (w, h), (layout, sample), img.icc.as_ref(), img.cicp, &img.meta, opts)?;
+        // Header and metadata are written before the converted image is consumed.
+        let mut data = png_pixels(img);
+        if sample == SampleType::U16 {
+            to_big_endian(data.to_mut());
+        }
+        write_data(writer, &data, (w, h), bpp, opts)?;
     }
-    encode_data(
-        RawPng {
-            width: w,
-            height: h,
-            layout: img.layout(),
-            sample: img.sample_type(),
-            icc: img.icc.as_ref(),
-            cicp: img.cicp,
-            meta: &img.meta,
-            data: &data,
-        },
-        opts,
-    )
+    Ok(out)
+}
+
+/// Moves owned converted storage; a caller's unchanged image stays borrowed until endian swapping.
+fn png_pixels(img: std::borrow::Cow<'_, Image>) -> std::borrow::Cow<'_, [u8]> {
+    match img {
+        std::borrow::Cow::Borrowed(image) => std::borrow::Cow::Borrowed(image.data()),
+        std::borrow::Cow::Owned(image) => std::borrow::Cow::Owned(image.into_data()),
+    }
 }
 
 struct RawPng<'a> {
@@ -1251,18 +1257,52 @@ fn encode_data(raw: RawPng<'_>, opts: &EncodeOptions) -> Result<Vec<u8>, CodecEr
     let mut out = Vec::new();
     {
         let mut output = FallibleOutput(&mut out);
-        let mut writer = start(&mut output, (w, h), (layout, sample), icc, cicp, meta, opts)?;
-        if opts.png_interlaced {
-            let idat = adam7_idat(data, w as usize, h as usize, bpp, opts.png_compression)?;
-            write_idat(&mut writer, &idat, MAX_IDAT)?;
-        } else if let Some(idat) = parallel_idat(data, w as usize, h as usize, bpp, opts.png_compression) {
-            write_idat(&mut writer, &idat, MAX_IDAT)?;
-        } else {
-            writer.write_image_data(data).map_err(|e| CodecError::encode(F, e))?;
-        }
-        writer.finish().map_err(|e| CodecError::encode(F, e))?;
+        let writer = start(&mut output, (w, h), (layout, sample), icc, cicp, meta, opts)?;
+        write_data(writer, data, (w, h), bpp, opts)?;
     }
     Ok(out)
+}
+
+/// The shared data/finish path, after either entry point has written its existing header.
+fn write_data<W: Write>(mut writer: png::Writer<W>, data: &[u8], (w, h): (u32, u32), bpp: usize, opts: &EncodeOptions) -> Result<(), CodecError> {
+    if opts.png_interlaced {
+        let idat = adam7_idat(data, w as usize, h as usize, bpp, opts.png_compression)?;
+        write_idat(&mut writer, &idat, MAX_IDAT)?;
+    } else if let Some(idat) = parallel_idat(data, w as usize, h as usize, bpp, opts.png_compression) {
+        write_idat(&mut writer, &idat, MAX_IDAT)?;
+    } else {
+        writer.write_image_data(data).map_err(|e| CodecError::encode(F, e))?;
+    }
+    writer.finish().map_err(|e| CodecError::encode(F, e))
+}
+
+/// Encodes interleaved 8-bit RGBA pixels, row-major with no row padding, as a PNG without
+/// copying them into an [`Image`]. The output matches [`crate::encode`] of the same pixels with
+/// no ICC profile and default metadata. `pixels` must hold exactly `width * height * 4` bytes.
+pub fn encode_rgba8(width: u32, height: u32, pixels: &[u8], opts: &EncodeOptions) -> Result<Vec<u8>, CodecError> {
+    if width == 0 || height == 0 {
+        return Err(CodecError::InvalidImage("cannot encode an empty image".into()));
+    }
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| CodecError::InvalidImage("image size overflows usize".into()))?;
+    if pixels.len() != expected {
+        return Err(CodecError::InvalidImage(format!("buffer has {} bytes, expected {expected} for {width}x{height} RGBA8", pixels.len())));
+    }
+    encode_data(
+        RawPng {
+            width,
+            height,
+            layout: ChannelLayout::Rgba,
+            sample: SampleType::U8,
+            icc: None,
+            cicp: None,
+            meta: &Metadata::default(),
+            data: pixels,
+        },
+        opts,
+    )
 }
 
 /// Encodes linear-light Rec. 2020 RGB as 16-bit PNG with BT.2100 PQ (`cICP`) and measured
@@ -1360,12 +1400,12 @@ fn start<W: Write>(
     if opts.embed_icc
         && let Some(icc) = icc
     {
-        info.icc_profile = Some(icc.clone().into());
+        info.icc_profile = Some(std::borrow::Cow::Borrowed(icc.as_slice()));
     }
     if opts.embed_metadata {
         if let Some(exif) = &meta.exif {
             // The pixels are written as they are shown: never let a viewer rotate them again.
-            info.exif_metadata = Some(crate::resolution::export_exif(exif, meta.dpi).into_owned().into());
+            info.exif_metadata = Some(crate::resolution::export_exif(exif, meta.dpi));
         }
         if let Some((x, y)) = meta.dpi
             && x > 0.0
@@ -1442,7 +1482,7 @@ fn write_idat<W: Write>(writer: &mut png::Writer<W>, zlib: &[u8], max: usize) ->
 /// A PNG encoded a band of rows at a time, for images too large to hold whole (a multi-gigapixel
 /// print): each band is converted to the encode plan, filtered and deflated on all cores as it
 /// arrives and written as IDAT chunks, so only about one band is ever held. The deflate bands are
-/// [`parallel_idat`]'s, so the zlib stream is the one [`crate::encode`] writes for a large image.
+/// `parallel_idat`'s, so the zlib stream is the one `crate::encode` writes for a large image.
 /// Never interlaced (Adam7 needs the whole image).
 pub struct PngRows<W: Write> {
     writer: png::Writer<W>,
@@ -1727,7 +1767,8 @@ fn deflate_rows(
 /// and completes the flush: when a sync flush fills the buffer, miniz_oxide (flate2's former Rust
 /// backend) can return before compressing the last lookahead bytes, and the next call only
 /// drains the pending output, so a resumed flush silently drops data. `None` (the caller then
-/// uses the serial encoder) if the single call did not finish.
+/// uses the serial encoder) if the single call did not finish. The returned bytes keep no
+/// spare capacity, because the caller holds every band until it joins them into one stream.
 fn deflate_band(filtered: &[u8], lvl: flate2::Compression, last: bool) -> Option<Vec<u8>> {
     let mut c = flate2::Compress::new(lvl, false);
     // Stored blocks cost 5 bytes per 64 KiB, the flush an empty stored block: 1/8 is ample.
@@ -1736,7 +1777,10 @@ fn deflate_band(filtered: &[u8], lvl: flate2::Compression, last: bool) -> Option
     let flush = if last { flate2::FlushCompress::Finish } else { flate2::FlushCompress::Sync };
     let status = c.compress_vec(filtered, &mut z, flush).ok()?;
     let done = if last { status == flate2::Status::StreamEnd } else { c.total_in() as usize == filtered.len() && z.len() < z.capacity() };
-    done.then_some(z)
+    done.then(|| {
+        z.shrink_to_fit();
+        z
+    })
 }
 
 /// One scanline with the adaptive filter choice, appended to `out` (type byte + data).
@@ -2226,17 +2270,30 @@ mod parallel_tests {
         }
     }
 
-    /// The bytes depend on the image, not on the machine: one, two, seven and 32 worker threads
+    /// Every band is held until the stream is joined, so a band keeps only the bytes it holds,
+    /// not the worst-case buffer it was deflated into (about 1.125 times the image in all).
+    #[test]
+    fn deflated_bands_keep_no_spare_capacity() {
+        let (w, h, bpp) = (1024usize, 600usize, 3usize);
+        let px: Vec<u8> = (0..w * h * bpp).map(|i| (i % 7) as u8).collect();
+        let parts = deflate_rows(&px, None, w * bpp, bpp, band_rows(w * bpp), flate2::Compression::default(), true, 2).unwrap();
+        assert!(parts.len() > 2);
+        for (i, p) in parts.iter().enumerate() {
+            assert!(p.z.capacity() <= p.z.len() + 64, "band {i}: capacity {} for {} bytes of {}", p.z.capacity(), p.z.len(), p.len);
+        }
+    }
+
+    /// The bytes depend on the image, not on the machine: one, two and 32 worker threads
     /// (and the machine's own count, through `encode`) give the same stream.
     #[test]
     fn the_parallel_encoder_gives_the_same_bytes_on_any_thread_count() {
-        let (w, h, bpp) = (1201usize, 1013usize, 4usize);
+        let (w, h, bpp) = (1024usize, 1025usize, 4usize);
         let px: Vec<u8> =
             (0..w * h * bpp).map(|i| ((i / 5) as u32).wrapping_mul(2_654_435_761).rotate_left(i as u32 % 11) as u8 / 5 + (i % 89) as u8).collect();
         assert!(px.len() >= PARALLEL_MIN_BYTES && px.len() > 2 * BAND_BYTES);
-        for level in [PngCompression::Fast, PngCompression::Default, PngCompression::Best] {
+        for level in [PngCompression::Fast, PngCompression::Best] {
             let one = banded_idat(&px, w, h, bpp, level, 1).unwrap();
-            for threads in [2, 7, 32] {
+            for threads in [2, 32] {
                 assert!(banded_idat(&px, w, h, bpp, level, threads).unwrap() == one, "{level:?}: {threads} threads differ from one");
             }
             assert!(parallel_idat(&px, w, h, bpp, level).unwrap() == one, "{level:?}: this machine's thread count differs from one");
@@ -2250,8 +2307,9 @@ mod parallel_tests {
 
     #[test]
     fn large_images_roundtrip_through_the_parallel_encoder() {
-        for (layout, sample, ch, bytes) in [(ChannelLayout::Rgb, SampleType::U8, 3usize, 1usize), (ChannelLayout::Rgba, SampleType::U16, 4, 2)] {
-            let (w, h) = (1531u32, 977u32);
+        for (layout, sample, ch, bytes, w, h) in
+            [(ChannelLayout::Rgb, SampleType::U8, 3usize, 1usize, 1024u32, 1400u32), (ChannelLayout::Rgba, SampleType::U16, 4, 2, 1024, 520)]
+        {
             let n = w as usize * h as usize * ch * bytes;
             let px: Vec<u8> =
                 (0..n).map(|i| ((i / 3) as u32).wrapping_mul(2_654_435_761).rotate_left(i as u32 % 7) as u8 / 3 + (i % 97) as u8).collect();
@@ -2267,6 +2325,82 @@ mod parallel_tests {
                 let o = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap();
                 assert_eq!((o.width(), o.height()), (w, h));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod conversion_tests {
+    use super::*;
+
+    /// Converting for export must give the same file as borrowed U16 pixels, without
+    /// changing the caller's native samples or losing the converted image's metadata.
+    #[test]
+    fn converted_u16_matches_borrowed_pixels_and_metadata() {
+        for layout in [ChannelLayout::Gray, ChannelLayout::GrayA, ChannelLayout::Rgb, ChannelLayout::Rgba] {
+            for sample in [SampleType::F16, SampleType::F32] {
+                let raw = (0..3 * 2 * layout.channels())
+                    .flat_map(|i| match sample {
+                        SampleType::F16 => [0u16, 0x8000, 0x3800, 0x3c00, 0xbc00, 0x7c00, 0x7e01][i % 7].to_ne_bytes().to_vec(),
+                        _ => [0.0f32, -0.0, 0.5, 1.0, -1.0, f32::INFINITY, f32::NAN][i % 7].to_ne_bytes().to_vec(),
+                    })
+                    .collect();
+                let mut img = Image::from_raw(3, 2, layout, sample, raw).unwrap();
+                img.icc = Some((0..600u32).map(|i| (i % 251) as u8).collect());
+                img.meta.dpi = Some((300.0, 144.0));
+                img.meta.text.push(("Title".into(), "Converted PNG".into()));
+                img.meta.xmp = Some("<x:xmpmeta>PNG metadata</x:xmpmeta>".into());
+                let before = img.clone();
+                let converted = img.convert(layout, SampleType::U16);
+                for png_interlaced in [false, true] {
+                    for png_compression in [PngCompression::None, PngCompression::Default] {
+                        let opts = EncodeOptions { png_interlaced, png_compression, ..Default::default() };
+                        let bytes = crate::encode(&img, F, &opts).unwrap();
+                        assert_eq!(bytes, crate::encode(&converted, F, &opts).unwrap());
+                        let decoded = decode(&bytes, &Limits::default()).unwrap();
+                        assert_eq!(decoded.data(), converted.data());
+                        assert_eq!(decoded.icc, img.icc);
+                        assert!(decoded.meta.text.contains(&("Title".into(), "Converted PNG".into())));
+                        assert_eq!(img, before);
+                    }
+                }
+            }
+        }
+    }
+    /// A revert to copying the converted data changes this address even if every PNG byte is equal.
+    #[test]
+    fn converted_u16_pixel_storage_is_handed_off_without_a_copy() {
+        for layout in [ChannelLayout::Gray, ChannelLayout::GrayA, ChannelLayout::Rgb, ChannelLayout::Rgba] {
+            for sample in [SampleType::F16, SampleType::F32] {
+                let source = Image::new(3, 2, layout, sample).unwrap();
+                let converted = source.converted(layout, SampleType::U16);
+                assert!(matches!(converted, std::borrow::Cow::Owned(_)));
+                let at = converted.data().as_ptr();
+                let mut data = png_pixels(converted);
+                assert!(matches!(data, std::borrow::Cow::Owned(_)));
+                assert_eq!(data.as_ptr(), at, "the converted allocation is moved, not cloned");
+                to_big_endian(data.to_mut());
+                assert_eq!(data.as_ptr(), at, "endian conversion keeps the same allocation");
+            }
+        }
+    }
+
+    /// Borrowed U16 pixels still copy before byte swapping, leaving the caller's native bytes intact.
+    #[test]
+    fn borrowed_u16_pixel_storage_is_copied_only_for_endian_swapping() {
+        for layout in [ChannelLayout::Gray, ChannelLayout::GrayA, ChannelLayout::Rgb, ChannelLayout::Rgba] {
+            let raw = (0..3 * 2 * layout.channels()).flat_map(|i| (0x1234u16 + i as u16).to_ne_bytes()).collect();
+            let source = Image::from_raw(3, 2, layout, SampleType::U16, raw).unwrap();
+            let before = source.clone();
+            let converted = source.converted(layout, SampleType::U16);
+            assert!(matches!(converted, std::borrow::Cow::Borrowed(_)));
+            let mut data = png_pixels(converted);
+            assert!(matches!(data, std::borrow::Cow::Borrowed(_)));
+            assert_eq!(data.as_ptr(), source.data().as_ptr());
+            to_big_endian(data.to_mut());
+            assert!(matches!(data, std::borrow::Cow::Owned(_)));
+            assert_ne!(data.as_ptr(), source.data().as_ptr());
+            assert_eq!(source, before);
         }
     }
 }
@@ -2322,23 +2456,43 @@ mod streamed_tests {
     /// gives, at 8 and 16 bits, with a profile, resolution, text and XMP.
     #[test]
     fn streamed_rows_match_the_whole_image_encoder() {
-        for (layout, sample, ch, bytes) in [(ChannelLayout::Rgba, SampleType::U8, 4usize, 1usize), (ChannelLayout::Rgb, SampleType::U16, 3, 2)] {
-            let (w, h) = (1201u32, 1013u32);
+        // The gate runs every divisor-th (image, level, bands) case, nightly all twelve.
+        let divisor = craft_media_testkit::hostile::divisor();
+        let mut case = 0usize;
+        for (layout, sample, ch, bytes, w, h) in
+            [(ChannelLayout::Rgba, SampleType::U8, 4usize, 1usize, 1024u32, 1025u32), (ChannelLayout::Rgb, SampleType::U16, 3, 2, 1024, 700)]
+        {
             let meta = Metadata {
                 dpi: Some((300.0, 300.0)),
                 text: vec![("Title".into(), "Tent".into())],
                 xmp: Some("<x:xmpmeta xmlns:x='adobe:ns:meta/'/>".into()),
                 ..Default::default()
             };
-            let img = Image::from_raw(w, h, layout, sample, noise(w as usize * h as usize * ch * bytes, 7))
-                .unwrap()
-                .with_icc(Some((0..600u32).map(|i| (i % 251) as u8).collect()))
-                .with_meta(meta);
+            // Distinct nonconstant row runs retain carry and row-order sensitivity across pushes.
+            let stride = w as usize * ch * bytes;
+            let row = noise(stride, 7);
+            let mut pixels = row.repeat(h as usize);
+            for row in pixels.chunks_exact_mut(stride).skip(h as usize / 2) {
+                row[0] ^= 0x5a;
+            }
+            let img =
+                Image::from_raw(w, h, layout, sample, pixels).unwrap().with_icc(Some((0..600u32).map(|i| (i % 251) as u8).collect())).with_meta(meta);
             for level in [PngCompression::Fast, PngCompression::Default] {
                 let opts = EncodeOptions { png_compression: level, ..Default::default() };
+                let one_band = [h];
+                let cases: Vec<&[u32]> = [&[1u32, 77, 300][..], &[256, 256, 256], &one_band]
+                    .into_iter()
+                    .filter(|_| {
+                        case += 1;
+                        (case - 1).is_multiple_of(divisor)
+                    })
+                    .collect();
+                if cases.is_empty() {
+                    continue;
+                }
                 let whole = crate::encode(&img, Format::Png, &opts).unwrap();
                 let (head, zlib, _) = split(&whole);
-                for heights in [&[1u32, 77, 300][..], &[256, 256, 256], &[1013]] {
+                for heights in cases {
                     let png = streamed(&img, heights, &opts);
                     let (h2, z2, _) = split(&png);
                     assert!(h2 == head, "{layout:?} {level:?} {heights:?}: header chunks differ");

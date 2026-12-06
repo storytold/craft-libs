@@ -72,24 +72,31 @@ fn a_fix_in_one_operation_leaves_most_kinds_alone() {
     }
     assert!(distinct.len() > kinds.len() / 2, "{} distinct versions of {} kinds", distinct.len(), kinds.len());
 
-    let changed_by = |file: &str, from: &str, to: &str| {
+    let changed_by_all = |edits: &[(&str, &str, &str)]| {
         let edited: Vec<SourceFile> = files
             .iter()
             .map(|f| {
-                let text = if f.name == file { f.text.replacen(from, to, 1) } else { f.text.clone() };
-                assert!(f.name != file || text != f.text, "{from} is in {file}");
+                let mut text = f.text.clone();
+                for (file, from, to) in edits.iter().filter(|e| e.0 == f.name) {
+                    let next = text.replacen(from, to, 1);
+                    assert!(next != text, "{from} is in {file}");
+                    text = next;
+                }
                 SourceFile { text, ..f.clone() }
             })
             .collect();
-        let after = versions(&SourceTree::scan(&edited, DISPATCHERS));
+        let scanned = SourceTree::scan(&edited, DISPATCHERS);
+        let after = versions(&scanned);
         kinds.iter().zip(before.iter().zip(&after)).filter(|(_, (a, b))| a != b).map(|(k, _)| k.clone()).collect::<Vec<String>>()
     };
+    let changed_by = |file: &str, from: &str, to: &str| changed_by_all(&[(file, from, to)]);
 
-    let added = changed_by("src/compiled_ops.rs", "pub fn compute(kind: &str", "fn __added_helper() -> u8 { 1 }\npub fn compute(kind: &str");
-    assert_eq!(added, Vec::<String>::new(), "an added function nothing uses changes nothing");
-
-    let comment = changed_by("src/atomic.rs", "\"levels_mid\" => {", "\"levels_mid\" => { // a comment\n");
-    assert_eq!(comment, Vec::<String>::new(), "a comment changes nothing");
+    // an added function nothing uses, and a comment: both change nothing (edits in two files, one pass)
+    let unchanged = changed_by_all(&[
+        ("src/compiled_ops.rs", "pub fn compute(kind: &str", "fn __added_helper() -> u8 { 1 }\npub fn compute(kind: &str"),
+        ("src/atomic.rs", "\"levels_mid\" => {", "\"levels_mid\" => { // a comment\n"),
+    ]);
+    assert_eq!(unchanged, Vec::<String>::new(), "an unused added function and a comment change nothing");
 
     // a fix inside one node's arm
     let arm = changed_by("src/atomic.rs", "\"levels_mid\" => {", "\"levels_mid\" => { let _fixed = 1;");
