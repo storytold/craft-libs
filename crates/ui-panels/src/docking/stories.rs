@@ -5,7 +5,7 @@ use super::group::MENU;
 use super::stack::{StackSection, StackSections};
 use super::tree::FrameRules;
 use super::{
-    DockCommands, DockGroup, DragUnit, FOLD, GroupGrip, HANDLE, PanelDocument, PanelKey, PanelSpec, PanelSpecs, PanelTitle, SplitArea, Splitter,
+    DockCommands, DockGroup, DragUnit, GroupGrip, HANDLE, PanelDocument, PanelKey, PanelSpec, PanelSpecs, PanelTitle, SplitArea, Splitter,
     Titles, WindowMenuRows,
 };
 use crate::buttons::Button;
@@ -104,17 +104,19 @@ fn a_pair_sized_in_points(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 const FOLD_SIZE: SplitSize = SplitSize::Ratio(0.5);
 
-/// A click on the fold button of the pair's divider.
-fn click_fold(fixture: &mut Fixture) {
-    if let Some(button) = fixture.root_id().and_then(|id| fixture.part(id, FOLD)) {
-        fixture.click(&button);
-        fixture.settle();
-    }
+/// A drag on the pair's divider beside its fold button, which sits at the divider's centre and takes a press there.
+fn drag_beside_fold(fixture: &mut Fixture) {
+    let Some(id) = fixture.root_id() else { return };
+    let Some(grip) = fixture.part(id, HANDLE.at(0)) else { return };
+    let travel = 2.0 * crate::testing::input::slop(fixture.ctx());
+    let from = grip.rect.center() + Vec2::new(0.0, grip.rect.height() / 4.0);
+    fixture.drag_at(from, Vec2::new(travel, 0.0));
 }
 
 /// A pair whose second pane folds from the button on its divider: folded, the first pane takes the room and the
-/// divider stays as the handle; the host holds the state and hands back what the button asks.
-#[story(SplitArea<'static, usize>, covers = [], drive = Drive::Custom(click_fold))]
+/// divider stays as the handle; the host holds the state and hands back what the button asks. The fold is the host's
+/// state, not the area's value, so the drive is a drag beside the button, which still resizes.
+#[story(SplitArea<'static, usize>, covers = [], drive = Drive::Custom(drag_beside_fold))]
 fn a_pair_with_a_fold(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let size = *data.value("size", FOLD_SIZE);
     let folded = *data.value("folded", false);
