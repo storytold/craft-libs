@@ -36,22 +36,27 @@ fn inflate(deflated: &[u8]) -> Vec<u8> {
     }
 }
 
-/// The suite's default font definitions: the interface face (Inter Regular leads the proportional family, Inter
-/// SemiBold the [`SEMIBOLD`] family) ahead of egui's default faces (without egui's optional emoji fonts), with egui's
-/// tweaks and family order. Every font stack starts from these, so an app that supplies no face of its own draws in
-/// the suite's. The faces are stored deflated, for builds without egui's `default_fonts` (the web size gate); this
-/// crate's build script makes the copies from `fonts/inter` and `epaint_default_fonts`.
-pub fn deflated_default_definitions() -> FontDefinitions {
-    let mut fonts = FontDefinitions::empty();
-    let faces: [(&str, &'static [u8], f32); 5] = [
-        ("Inter-Regular", INTER_REGULAR.as_slice(), 1.0),
-        ("Inter-SemiBold", INTER_SEMIBOLD.as_slice(), 1.0),
+/// One face of a set of definitions: its name, its inflated bytes and egui's scale for it.
+type Face = (&'static str, &'static [u8], f32);
+
+/// egui's own default faces, with the scale egui gives each.
+///
+/// The Inter statics are read only by [`deflated_default_definitions`], never here, so a build that asks for these
+/// alone inflates and links none of the Inter bytes.
+fn egui_faces() -> [Face; 3] {
+    [
         ("Hack", HACK.as_slice(), 1.0),
         ("Ubuntu-Light", UBUNTU_LIGHT.as_slice(), 1.0),
         // The handful of icons in `egui::special_emojis`, which no platform font has.
         ("egui-icons", EGUI_ICONS.as_slice(), 0.90),
-    ];
-    for (name, bytes, scale) in faces {
+    ]
+}
+
+/// Definitions of `faces` (a face whose copy didn't inflate is left out) with each family of `families` holding those
+/// of its names that exist.
+fn definitions(faces: &[Face], families: &[(FontFamily, &[&str])]) -> FontDefinitions {
+    let mut fonts = FontDefinitions::empty();
+    for &(name, bytes, scale) in faces {
         if bytes.is_empty() {
             log::error!("egui default font {name} is unavailable");
             continue;
@@ -59,15 +64,43 @@ pub fn deflated_default_definitions() -> FontDefinitions {
         let data = FontData::from_static(bytes).tweak(FontTweak { scale, ..Default::default() });
         fonts.font_data.insert(name.to_owned(), Arc::new(data));
     }
-    let stack = |names: &[&str]| -> Vec<String> { names.iter().filter(|n| fonts.font_data.contains_key(**n)).map(|n| (*n).to_owned()).collect() };
-    // egui 0.37's family order: egui-icons last, as a fallback.
-    let monospace = stack(&["Hack", "Ubuntu-Light", "egui-icons"]);
-    let proportional = stack(&["Inter-Regular", "Ubuntu-Light", "egui-icons"]);
-    let semibold = stack(&["Inter-SemiBold", "Ubuntu-Light", "egui-icons"]);
-    fonts.families.insert(FontFamily::Monospace, monospace);
-    fonts.families.insert(FontFamily::Proportional, proportional);
-    fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), semibold);
+    for (family, names) in families {
+        let chain = names.iter().filter(|n| fonts.font_data.contains_key(**n)).map(|n| (*n).to_owned()).collect();
+        fonts.families.insert(family.clone(), chain);
+    }
     fonts
+}
+
+/// The suite's default font definitions: the interface face (Inter Regular leads the proportional family, Inter
+/// SemiBold the [`SEMIBOLD`] family) ahead of egui's default faces (without egui's optional emoji fonts), with egui's
+/// tweaks and family order. Every font stack starts from these, so an app that supplies no face of its own draws in
+/// the suite's. The faces are stored deflated, for builds without egui's `default_fonts` (the web size gate); this
+/// crate's build script makes the copies from `fonts/inter` and `epaint_default_fonts`. An app that installs its own
+/// interface face asks for [`deflated_egui_definitions`] instead.
+pub fn deflated_default_definitions() -> FontDefinitions {
+    let [hack, ubuntu, icons] = egui_faces();
+    let faces = [("Inter-Regular", INTER_REGULAR.as_slice(), 1.0), ("Inter-SemiBold", INTER_SEMIBOLD.as_slice(), 1.0), hack, ubuntu, icons];
+    // egui 0.37's family order: egui-icons last, as a fallback.
+    definitions(
+        &faces,
+        &[
+            (FontFamily::Monospace, &["Hack", "Ubuntu-Light", "egui-icons"]),
+            (FontFamily::Proportional, &["Inter-Regular", "Ubuntu-Light", "egui-icons"]),
+            (FontFamily::Name(SEMIBOLD.into()), &["Inter-SemiBold", "Ubuntu-Light", "egui-icons"]),
+        ],
+    )
+}
+
+/// egui's default faces alone (Hack, Ubuntu Light and egui's icons), as the suite's defaults carry them, in egui
+/// 0.37's family order: for an app that installs its own interface face and would only drop the suite's Inter faces
+/// from [`deflated_default_definitions`]. It holds the monospace and proportional families, not the [`SEMIBOLD`] one,
+/// which is the slot of the suite's Inter SemiBold. The stored copies of Inter are neither inflated nor, in a build
+/// that never calls [`deflated_default_definitions`], linked.
+pub fn deflated_egui_definitions() -> FontDefinitions {
+    definitions(
+        &egui_faces(),
+        &[(FontFamily::Monospace, &["Hack", "Ubuntu-Light", "egui-icons"]), (FontFamily::Proportional, &["Ubuntu-Light", "egui-icons"])],
+    )
 }
 
 /// egui's monochrome emoji face, Noto Emoji Regular, at egui's own scale: for [`Emoji::monochrome`](super::Emoji) in an
