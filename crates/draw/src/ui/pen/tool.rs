@@ -690,7 +690,12 @@ impl CanvasTool for PenTool {
         }
     }
 
+    /// The pen with its badge; under the canvas's precise cursor (Other Cursors > Precise, swapped by Caps Lock) the
+    /// plain crosshair, as the anchor tools and the Freeform Pen show.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        if cx.precise() {
+            return Cursor::Painted(PaintedCursor::Crosshair);
+        }
         let icon = match self.mode {
             PenMode::Pen => ToolIcon::Pen,
             PenMode::Curvature => ToolIcon::CurvaturePen,
