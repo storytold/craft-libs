@@ -103,7 +103,9 @@ impl ThemeList {
                 library = true;
                 entries.push(Entry::heading("Library"));
             }
-            entries.push(Entry::new(SessionKey::Theme(listed.id.clone()), listed.name.clone()));
+            let key = SessionKey::Theme(listed.id.clone());
+            let name = edited_name(sessions.get(&key), &listed.name);
+            entries.push(Entry::new(key, name));
         }
         let mut files = sessions.iter().filter_map(|session| Some((session.path()?, session))).peekable();
         if files.peek().is_some() {
@@ -111,9 +113,17 @@ impl ThemeList {
         }
         for (path, session) in files {
             let file = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
-            entries.push(Entry::new(session.key(), format!("{} ({file})", session.draft().name)));
+            entries.push(Entry::new(session.key(), edited_name(Some(session), &format!("{} ({file})", session.draft().name))));
         }
         entries
+    }
+}
+
+/// `name`, marked as edited when its open `session` holds changes not saved.
+fn edited_name(session: Option<&ThemeSession>, name: &str) -> String {
+    match session {
+        Some(session) if session.is_dirty() => format!("{name} (edited)"),
+        _ => name.to_owned(),
     }
 }
 

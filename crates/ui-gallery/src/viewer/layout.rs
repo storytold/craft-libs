@@ -149,12 +149,14 @@ pub fn default_components() -> Dock<PanelId> {
     Dock::new(Layout::new(Some(root), Vec::new()))
 }
 
-/// The theme workspace: the preview in the centre; the basics, problems, detail and app sizes above the token browser
+/// The theme workspace: the preview in the centre; the editing panels (basics, detail, apps) and the review panels
+/// (problems, changes, app sizes) above the token browser
 /// at the end edge, the basics in front. The problems come before the tokens in the tree, so they are shown before the
 /// tokens in a pass: the token browser reveals the row a problem picks in the same pass.
 pub fn default_theme() -> Dock<PanelId> {
-    let first = Group::new(vec![PanelId::Basics, PanelId::Problems, PanelId::Changes, PanelId::Detail, PanelId::AppSizes, PanelId::Apps], 0);
-    let side = Column::new(vec![first, Group::new(vec![PanelId::Tokens], 0)]);
+    let edit = Group::new(vec![PanelId::Basics, PanelId::Detail, PanelId::Apps], 0);
+    let review = Group::new(vec![PanelId::Problems, PanelId::Changes, PanelId::AppSizes], 0);
+    let side = Column::new(vec![edit, review, Group::new(vec![PanelId::Tokens], 0)]);
     let root = Node::split(Axis::X, BESIDE_DOCK, Node::tabs(vec![PanelId::Preview], 0), Node::dock(DockEdge::End, vec![side]));
     Dock::new(Layout::new(Some(root), Vec::new()))
 }

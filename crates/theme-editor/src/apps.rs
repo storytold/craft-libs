@@ -77,23 +77,28 @@ impl<'a> Apps<'a> {
 fn app_section(form: &Form<'_>, ui: &mut Ui, id: &AppId, out: &mut Vec<SessionEdit>) {
     let controls = form.theme.apps.get(id).map_or(ControlDerivation::default(), |a| a.controls);
     let entries = [Entry::new(ControlDerivation::Preserve, "Shared hover fill"), Entry::new(ControlDerivation::Distinct, "Distinct")];
-    Section::fixed(id.as_str().to_owned()).show(ui, |ui, _| {
-        let remove = Button::new(format!("Remove {id}")).painted("Remove").id_salt(id.as_str()).show(ui);
-        if clicked(&remove) {
-            out.push(SessionEdit::set(Edit::RemoveApp(id.clone()), format!("Remove {id}")));
-        }
-        form.field(
-            ui,
-            "Controls",
-            Some(Help::Text(CONTROLS_HELP.into())),
-            |key| *key == Key::AppControls(id.clone()),
-            |ui| {
-                let shown = Segmented::new("Controls", Bind::given(controls), &entries).show(ui);
-                out.extend(session_edits(&shown.events, "Controls", |c| Some(Edit::SetAppControls { app: id.clone(), controls: *c })));
-            },
-        );
-        form.shape_section(ui, out, Some(id), "Shape");
-    });
+    let mut removed = false;
+    Section::fixed(id.as_str().to_owned())
+        .controls(|ui, _| {
+            let remove = Button::new(format!("Remove {id}")).painted("Remove").id_salt(id.as_str()).show(ui);
+            removed |= clicked(&remove);
+        })
+        .show(ui, |ui, _| {
+            form.field(
+                ui,
+                "Controls",
+                Some(Help::Text(CONTROLS_HELP.into())),
+                |key| *key == Key::AppControls(id.clone()),
+                |ui| {
+                    let shown = Segmented::new("Controls", Bind::given(controls), &entries).show(ui);
+                    out.extend(session_edits(&shown.events, "Controls", |c| Some(Edit::SetAppControls { app: id.clone(), controls: *c })));
+                },
+            );
+            form.shape_section(ui, out, Some(id), "Shape");
+        });
+    if removed {
+        out.push(SessionEdit::set(Edit::RemoveApp(id.clone()), format!("Remove {id}")));
+    }
 }
 
 fn add_row(form: &Form<'_>, ui: &mut Ui, out: &mut Vec<SessionEdit>) {

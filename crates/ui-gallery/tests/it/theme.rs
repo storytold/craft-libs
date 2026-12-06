@@ -301,3 +301,149 @@ fn the_conflict_question_orders_its_buttons_by_role_for_the_platform() {
     assert!(on_disk.contains("Mine, by another app"), "Cancel wrote nothing");
     assert!(gallery.borrow().viewer().themes.sessions.get(&id).is_some_and(|session| session.is_dirty()), "the draft stays");
 }
+
+/// The library theme "mine" open in the theme workspace.
+fn mine_workspace() -> (Rc<RefCell<Gallery>>, Fixture, tempfile::TempDir) {
+    let tmp = tempfile::tempdir().unwrap();
+    library_store(tmp.path()).import(LIBRARY_THEME.as_bytes(), false).unwrap();
+    let (gallery, fixture) = theme_workspace(tmp.path(), "mine");
+    (gallery, fixture, tmp)
+}
+
+fn edited_labels(gallery: &Gallery) -> Vec<String> {
+    let viewer = gallery.viewer();
+    let entries = viewer.theme_list.select_entries(&viewer.themes.sessions);
+    entries.iter().filter(|entry| entry.label().as_str().to_owned().ends_with("(edited)")).map(|entry| entry.label().as_str().to_owned()).collect()
+}
+
+#[trial]
+fn the_bars_undo_and_redo_step_the_draft_and_the_theme_select_marks_it_edited() {
+    let (gallery, mut fixture, _tmp) = mine_workspace();
+    let id = ThemeId::parse_user("mine").unwrap();
+    let intent = |gallery: &Gallery| gallery.viewer().themes.sessions.get(&id).expect("open").draft().contrast_intent;
+    assert!(edited_labels(&gallery.borrow()).is_empty(), "nothing is edited yet");
+    let low = fixture.by_label("Low").expect("the Basics panel is in front");
+    fixture.click(&low).settle();
+    assert_eq!(intent(&gallery.borrow()), ContrastIntent::Low);
+    assert_eq!(edited_labels(&gallery.borrow()), ["Mine (edited)"], "the edit marks the theme");
+    let undo = fixture.by_label("Undo").expect("the bar has Undo");
+    fixture.click(&undo).settle();
+    assert_eq!(intent(&gallery.borrow()), ContrastIntent::Standard, "Undo returns the saved value");
+    assert!(edited_labels(&gallery.borrow()).is_empty(), "back at the saved state the mark goes");
+    let redo = fixture.by_label("Redo").expect("the bar has Redo");
+    fixture.click(&redo).settle();
+    assert_eq!(intent(&gallery.borrow()), ContrastIntent::Low, "Redo makes the edit again");
+    assert_eq!(edited_labels(&gallery.borrow()).len(), 1);
+}
+
+#[trial]
+fn the_accent_axis_sets_the_preview_accent_and_the_themes_own_restores_it() {
+    let (gallery, mut fixture, _tmp) = mine_workspace();
+    let scope = |gallery: &Gallery, accent: Option<craft_theme::AccentSeeds>| {
+        let viewer = gallery.viewer();
+        let session = viewer.themes.sessions.get(viewer.shown()).expect("open");
+        let scope = craft_ui::contract::ThemeScope::new().theme(std::sync::Arc::clone(session.shown()));
+        match accent {
+            Some(seeds) => scope.accent(seeds),
+            None => scope.without_accent(),
+        }
+    };
+    assert_eq!(gallery.borrow().viewer().draft_scope(), Some(scope(&gallery.borrow(), None)), "the theme's own accent by default");
+    let select = fixture.by_label("Accent").expect("the bar has the Accent axis");
+    fixture.click(&select);
+    let sample = fixture.by_label("Sample accent").expect("the select offers the sample accent");
+    fixture.click(&sample).settle();
+    assert_eq!(gallery.borrow().viewer().draft_scope(), Some(scope(&gallery.borrow(), Some(craft_ui_gallery::viewer::SAMPLE_ACCENT))));
+    let select = fixture.by_label("Accent").expect("the bar has the Accent axis");
+    fixture.click(&select);
+    let own = fixture.by_label("Theme's own").expect("the axis offers the theme's own");
+    fixture.click(&own).settle();
+    assert_eq!(gallery.borrow().viewer().draft_scope(), Some(scope(&gallery.borrow(), None)), "the theme's own restores it");
+}
+
+#[trial]
+fn a_saved_theme_layout_without_the_newer_panels_loads_with_them() {
+    use craft_behavior::dock::{Layout, Node, Workspace as Dock};
+    use craft_ui_gallery::viewer::{PanelId, save_layout};
+    let old = Dock::new(Layout::new(Some(Node::tabs(vec![PanelId::Preview, PanelId::Basics], 0)), Vec::new()));
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut settings_store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
+    let mut settings = settings_store.get().clone();
+    settings.workspace = "theme".to_owned();
+    settings.theme_dock = save_layout(&old);
+    settings_store.set(settings);
+    let suite = SuiteClient::new(SuiteWatch::inline(library_store(tmp.path()), || {}));
+    let gallery = Gallery::new(Catalog::linked(), Persisted::new(settings_store, &report), suite);
+    let panels = gallery.viewer().theme_dock.layout().panels().into_iter().cloned().collect::<Vec<_>>();
+    for panel in
+        [PanelId::Preview, PanelId::Basics, PanelId::Detail, PanelId::Changes, PanelId::Problems, PanelId::Apps, PanelId::AppSizes, PanelId::Tokens]
+    {
+        assert!(panels.contains(&panel), "{panel:?} is present");
+    }
+}
+
+#[trial]
+fn the_apps_panel_scrolls_to_the_last_sections_remove_button_and_it_removes_the_section() {
+    let apps: String = ["aaa", "bbb"].iter().map(|id| format!(r#""{id}":{{"shape":{{"button_radius":4}}}}"#)).collect::<Vec<_>>().join(",");
+    let theme = LIBRARY_THEME.replacen("\"variants\":\"dark\",", &format!("\"variants\":\"dark\",\n\"apps\":{{{apps}}},"), 1);
+    let tmp = tempfile::tempdir().unwrap();
+    library_store(tmp.path()).import(theme.as_bytes(), false).unwrap();
+    let (gallery, mut fixture) = theme_workspace(tmp.path(), "mine");
+    let tab = fixture.by_label("Apps").expect("the Apps tab");
+    fixture.click(&tab);
+    assert_eq!(gallery.borrow().viewer().theme_apps().len(), 2);
+    // The dock column is at the end edge; the pointer rests over the Apps panel's body.
+    let rect = egui::Rect::from_center_size(egui::pos2(1250.0, 190.0), egui::vec2(200.0, 100.0));
+    // The group below the Apps panel starts at its tab strip: a button inside the panel ends above it.
+    let below = fixture.by_label("Problems").expect("the next group's tab").rect.min.y;
+    let above = fixture.by_label("Apps").expect("the Apps tab").rect.max.y;
+    assert!(fixture.by_label("Remove bbb").is_none_or(|node| node.rect.max.y >= below), "the last Remove starts out of reach");
+    fixture.frame(vec![pointer::moved(rect.center())]);
+    fixture.frame(vec![pointer::wheel(-300.0)]).settle();
+    let remove = fixture
+        .by_label("Remove bbb")
+        .filter(|node| node.rect.min.y > above && node.rect.max.y < below)
+        .expect("the wheel brings the last Remove button into view");
+    fixture.click(&remove).settle();
+    assert_eq!(gallery.borrow().viewer().theme_apps().len(), 1, "the click removed the section");
+}
+
+/// At 1280 wide, every member of the options bar shows whole: as wide as in a roomy window, inside the window, above
+/// the dock, and apart from its neighbours.
+#[trial]
+fn every_bar_member_is_shown_whole_at_1280() {
+    const LABELS: [&str; 13] = [
+        "Theme",
+        "Light",
+        "Dark",
+        "System",
+        "More appearance settings",
+        "Undo",
+        "Redo",
+        "File",
+        "App",
+        "Accent",
+        "Shell mode",
+        "Show edits in the editor too",
+        "Components",
+    ];
+    let (_gallery, mut fixture, _tmp) = mine_workspace();
+    let members = |fixture: &Fixture| -> Vec<egui::Rect> {
+        LABELS.iter().map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is in the tree")).rect).collect()
+    };
+    fixture.room(egui::vec2(3000.0, 800.0)).settle();
+    let natural = members(&fixture);
+    fixture.room(egui::vec2(1280.0, 800.0)).settle();
+    let shown = members(&fixture);
+    let dock_top = fixture.by_label("Basics").expect("the dock's first tab").rect.min.y;
+    for ((label, rect), natural) in LABELS.iter().zip(&shown).zip(&natural) {
+        assert!(rect.width() >= natural.width() - 0.5, "{label} is narrowed: {rect:?} of {natural:?}");
+        assert!(rect.min.x >= 0.0 && rect.max.x <= 1280.0, "{label} is inside the window: {rect:?}");
+        assert!(rect.max.y <= dock_top, "{label} sits above the dock: {rect:?}");
+    }
+    for (i, (a, ra)) in LABELS.iter().zip(&shown).enumerate() {
+        for (b, rb) in LABELS.iter().zip(&shown).skip(i + 1) {
+            assert!(!ra.intersects(*rb), "{a} and {b} overlap: {ra:?} {rb:?}");
+        }
+    }
+}

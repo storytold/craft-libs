@@ -21,7 +21,7 @@ use craft_ui::docking::DockConfig;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::popover::DropVeil;
 use craft_ui::runtime::commands::Commands as _;
-use craft_ui::runtime::commands::{CommandInput, CommandState, CommandStates};
+use craft_ui::runtime::commands::{CommandInput, CommandState, CommandStates, EditCommands};
 use craft_ui::runtime::drag::OsFile;
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::runtime::frame::{self, FrameInput, FrameOutput};
@@ -65,7 +65,7 @@ pub struct Gallery {
     /// The app-scope command states: the front component's stories' and the theme document commands', with that
     /// component and which document commands apply. Rebuilt only when either changes, so an idle frame keeps one
     /// revision.
-    command_states: (Option<&'static str>, [bool; ThemeCommands::ALL.len()], Tracked<CommandStates>),
+    command_states: (Option<&'static str>, [bool; ThemeCommands::ALL.len()], [bool; 2], Tracked<CommandStates>),
 }
 
 impl Gallery {
@@ -112,7 +112,7 @@ impl Gallery {
             ran_documents: Vec::new(),
             noted: HashSet::new(),
             command_ran: false,
-            command_states: (None, [false; ThemeCommands::ALL.len()], Tracked::default()),
+            command_states: (None, [false; ThemeCommands::ALL.len()], [false; 2], Tracked::default()),
         }
     }
 
@@ -407,7 +407,8 @@ impl ShellApp for Gallery {
         let front = front_component(&self.viewer);
         let (sessions, shown, files) = (&self.viewer.themes.sessions, self.viewer.shown(), self.host.files());
         let documents = ThemeCommands::ALL.map(|command| self.documents.is_enabled(command, sessions, shown, files));
-        if front != self.command_states.0 || documents != self.command_states.1 {
+        let history = sessions.get(shown).map_or([false; 2], |session| [session.can_undo(), session.can_redo()]);
+        if front != self.command_states.0 || documents != self.command_states.1 || history != self.command_states.2 {
             let stories = front
                 .into_iter()
                 .flat_map(|type_name| browser.catalog.stories_of(type_name).iter().map(|&at| &browser.catalog.entries[at].registration.story));
@@ -415,9 +416,11 @@ impl ShellApp for Gallery {
             for (command, enabled) in ThemeCommands::ALL.into_iter().zip(documents) {
                 states.set(command, CommandState::new().enabled(enabled));
             }
-            self.command_states = (front, documents, Tracked::new(states));
+            states.set(EditCommands::Undo, CommandState::new().enabled(history[0]));
+            states.set(EditCommands::Redo, CommandState::new().enabled(history[1]));
+            self.command_states = (front, documents, history, Tracked::new(states));
         }
-        FrameInput::new(self.viewer.env.clone()).commands(CommandInput::new().states(&self.command_states.2)).host(Arc::clone(&self.host))
+        FrameInput::new(self.viewer.env.clone()).commands(CommandInput::new().states(&self.command_states.3)).host(Arc::clone(&self.host))
     }
 
     fn output(&mut self, output: FrameOutput) {
@@ -497,11 +500,14 @@ impl ShellApp for Gallery {
     fn ui(&mut self, ui: &mut Ui) {
         let in_theme = self.viewer.workspace == Workspace::Theme;
         let shell = |ui: &mut Ui, viewer: &mut Viewer| {
-            AppShell::new(WindowKey::main())
-                .options_bar(true, |_| None, |ui, _, viewer: &mut Viewer| options_bar(ui, viewer))
-                .body_label("Gallery")
-                .body(body)
-                .show(ui, viewer);
+            let shell = AppShell::new(WindowKey::main());
+            // The theme workspace's bar has two rows: its slot is as tall as them.
+            let shell = if viewer.workspace == Workspace::Theme {
+                shell.options_bar_by_content(true, |_| None, |ui, _, viewer: &mut Viewer| options_bar(ui, viewer))
+            } else {
+                shell.options_bar(true, |_| None, |ui, _, viewer: &mut Viewer| options_bar(ui, viewer))
+            };
+            shell.body_label("Gallery").body(body).show(ui, viewer);
         };
         let dropped = if in_theme {
             let viewer = &mut self.viewer;

@@ -5,6 +5,7 @@ use craft_settings::{Location, OpenOptions, SettingsStore};
 use craft_theme::{Appearance, ColorToken, Contrast, ContrastChoice, Mode, Size, TextSize, ThemeId};
 use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::runtime::access::Role;
+use craft_ui::runtime::pending::finish_jobs;
 use craft_ui::testing::style::root_token_resolves;
 use craft_ui::testing::{Fixture, MemoRun, app_fixture, input, last_frame_derived_builds, last_frame_memo_runs, last_pass_memo_runs, pointer, trial};
 use craft_ui_gallery::chrome::{Gallery, Persisted};
@@ -190,7 +191,7 @@ fn toggle(fixture: &mut Fixture) {
     fixture.click(&toggle);
 }
 
-const BAR: egui::Rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1400.0, 37.0));
+const BAR: egui::Rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1400.0, 80.0));
 
 /// The fills of `shapes` inside `region`: the rect's area and colour, largest first.
 fn fills_in(shapes: impl IntoIterator<Item = egui::Shape>, region: egui::Rect) -> Vec<(f32, egui::Color32)> {
@@ -350,6 +351,10 @@ fn the_frames_after_a_commit_run_no_view() {
     focus_hex(&mut fixture);
     type_hex(&mut fixture);
     commit_hex(&mut fixture);
+    // The Problems panel's contrast jobs restart on the new draft; their results land in the pass after they finish,
+    // and that run is the work, not idle. The frames after it run no view.
+    assert!(finish_jobs(fixture.ctx(), std::time::Duration::from_secs(10)), "the contrast jobs finish");
+    fixture.frame(Vec::new());
     fixture.frame(Vec::new());
     assert!(ran(&fixture).is_empty(), "the frame after the commit ran {:?}", ran(&fixture));
     assert_eq!(fixture.passes(), 1, "the frame after the commit runs one pass");

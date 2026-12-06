@@ -2,7 +2,8 @@
 //! layout and the workspace switch at the end.
 
 use crate::viewer::{
-    CONTRASTS, DENSITIES, DIRECTIONS, GalleryCommands, MODES, MOTIONS, Preview, SCALES, SCENE_MODES, SETS, TEXT_SIZES, VariantAxis, Viewer, Workspace,
+    AccentAxis, CONTRASTS, DENSITIES, DIRECTIONS, GalleryCommands, MODES, MOTIONS, Preview, SCALES, SCENE_MODES, SETS, TEXT_SIZES, VariantAxis,
+    Viewer, Workspace,
 };
 use craft_behavior::{IconId, Value};
 use craft_theme_editor::ThemeCommands;
@@ -16,8 +17,10 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
+use craft_ui::runtime::commands::EditCommands;
 use craft_ui::shell::ScreenMode;
 use egui::Ui;
+use std::num::NonZeroU8;
 
 /// A select over `entries` in a field with its caption.
 fn pick<T: Value>(ui: &mut Ui, caption: &'static str, value: &mut T, entries: &[Entry<T>]) {
@@ -93,17 +96,20 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
     let apps: Vec<Entry<Option<craft_theme::AppId>>> = std::iter::once(Entry::new(None, "All apps"))
         .chain(viewer.theme_apps().into_iter().map(|id| Entry::new(Some(id.clone()), id.to_string())))
         .collect();
+    let accents = [Entry::new(AccentAxis::Own, "Theme's own"), Entry::new(AccentAxis::Sample, "Sample accent")];
     let scene_modes = SCENE_MODES.map(|mode| Entry::new(mode, scene_mode_label(mode)));
     let has_target = viewer.browser.target_story().is_some();
     let workspace = viewer.workspace;
     let mut more = None;
-    let Viewer { env, more_open, variants, preview, scene_mode, workspace: shown, picked_theme, show_edits, app, .. } = viewer;
-    Bar::new("Appearance", BarKind::Options)
-        .trailing(|ui, _| {
-            IconButton::command(IconId::new("undo"), GalleryCommands::ResetLayout).show(ui);
-            choose(ui, "Workspace", shown, &workspaces);
-        })
-        .show(ui, |ui, _| {
+    let Viewer { env, more_open, variants, preview, scene_mode, workspace: shown, picked_theme, show_edits, app, accent, .. } = viewer;
+    let bar = Bar::new("Appearance", BarKind::Options).trailing(|ui, _| {
+        IconButton::command(IconId::new("undo"), GalleryCommands::ResetLayout).show(ui);
+        choose(ui, "Workspace", shown, &workspaces);
+    });
+    // The theme workspace's controls are a second row: both rows fit the narrowest supported window whole.
+    let bar = if workspace == Workspace::Theme { bar.rows(NonZeroU8::new(2).expect("two rows")) } else { bar };
+    bar.show(ui, |ui, _| {
+        let mut common = |ui: &mut Ui| {
             let mut theme = document.clone();
             pick(ui, "Theme", &mut theme, &themes);
             if theme != document {
@@ -116,23 +122,33 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
             }
             more = Some(button);
             Divider::vertical().show(ui);
-            match workspace {
-                Workspace::Components => {
-                    if let Some(axis) = variants_menu(ui, variants.is_some(), has_target) {
-                        *variants = Some(axis);
-                    }
+        };
+        match workspace {
+            Workspace::Components => {
+                common(ui);
+                if let Some(axis) = variants_menu(ui, variants.is_some(), has_target) {
+                    *variants = Some(axis);
                 }
-                Workspace::Theme => {
+            }
+            Workspace::Theme => {
+                Row::new().show(ui, |ui, _| {
+                    common(ui);
+                    IconButton::command(IconId::new("undo"), EditCommands::Undo).show(ui);
+                    IconButton::command(IconId::new("redo"), EditCommands::Redo).show(ui);
                     file_menu(ui);
+                });
+                Row::new().show(ui, |ui, _| {
                     pick(ui, "Preview", preview, &previews);
                     pick(ui, "App", app, &apps);
+                    pick(ui, "Accent", accent, &accents);
                     if *preview != Preview::Components {
                         Select::new("Shell mode", Bind::bound(&mut *scene_mode), &scene_modes).sizing(Sizing::Content).show(ui);
                     }
                     ToggleButton::new("Show edits in the editor too", Bind::bound(show_edits)).show(ui);
-                }
+                });
             }
-        });
+        }
+    });
     // The popover is a layer of its own: shown inside the bar it would take the bar's height.
     if let Some(more) = more {
         let mut open = viewer.more_open;

@@ -12,7 +12,7 @@ use crate::chrome::GallerySpecs;
 use crate::mock::MockState;
 use craft_behavior::Selection;
 use craft_behavior::dock::Workspace as Dock;
-use craft_theme::{AppId, AppSizes, ThemeDef, ThemeId};
+use craft_theme::{AccentSeeds, AppId, AppSizes, Rgba, ThemeDef, ThemeId};
 use craft_theme_editor::{RootTheme, SessionKey, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace};
 use craft_ui::contract::{Level, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
@@ -74,6 +74,20 @@ pub enum Preview {
     Components,
 }
 
+/// Which accent the theme workspace's preview resolves its tokens under.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AccentAxis {
+    /// The theme's own accent, whatever accent the root holds.
+    #[default]
+    Own,
+    /// [`SAMPLE_ACCENT`], as a user's accent over the theme.
+    Sample,
+}
+
+/// The sample user accent of [`AccentAxis::Sample`]: copper, deeper on light and brighter on dark.
+pub const SAMPLE_ACCENT: AccentSeeds = AccentSeeds { light: Rgba::rgb(0xae, 0x54, 0x19), dark: Rgba::rgb(0xe5, 0x8a, 0x4e) };
+
 /// What the Components preview shows: the Overview's own values, so the preview never moves the browser's level or
 /// filter.
 #[derive(Debug)]
@@ -123,6 +137,8 @@ pub struct Viewer {
     /// The app whose layer the theme panels show and edit: `None` is the theme's base layer. Always an app the open
     /// theme has a section for.
     pub app: Option<AppId>,
+    /// The accent the theme workspace's preview resolves under.
+    pub accent: AccentAxis,
     /// The saved library theme that waits for the library's first listing; the settings keep saving it meanwhile.
     pub wanted_theme: Option<ThemeId>,
     /// The theme file the settings name, until the window opens it.
@@ -174,6 +190,7 @@ impl Viewer {
             theme_list: Tracked::default(),
             picked_theme: None,
             app: None,
+            accent: AccentAxis::default(),
             wanted_theme: None,
             wanted_file: None,
             shown: SessionKey::Theme(ThemeId::suite_default()),
@@ -279,11 +296,20 @@ impl Viewer {
     /// The scope the preview and the components centre resolve their tokens under: the open draft, while the session is
     /// editable and the root does not hold it. A read-only session shows the saved theme, which the root resolves.
     pub fn draft_scope(&self) -> Option<ThemeScope> {
-        if self.root_draft.is_some() {
-            return None;
+        let draft = self
+            .themes
+            .sessions
+            .get(&self.shown)
+            .filter(|session| self.root_draft.is_none() && !session.is_read_only())
+            .map(|session| ThemeScope::new().theme(Arc::clone(session.shown())));
+        if self.workspace != Workspace::Theme {
+            return draft;
         }
-        let session = self.themes.sessions.get(&self.shown).filter(|session| !session.is_read_only())?;
-        Some(ThemeScope::new().theme(Arc::clone(session.shown())))
+        let scope = draft.unwrap_or_default();
+        Some(match self.accent {
+            AccentAxis::Own => scope.without_accent(),
+            AccentAxis::Sample => scope.accent(SAMPLE_ACCENT),
+        })
     }
 
     /// Puts at the root what the theme and the toggle say: the open draft while the theme workspace shows edits in the
