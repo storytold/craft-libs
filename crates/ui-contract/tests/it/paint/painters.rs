@@ -187,11 +187,12 @@ fn a_kept_mesh_paints_its_shapes_and_is_tessellated_again_only_for_a_new_key_or_
         });
         positions.collect::<Vec<_>>()
     };
+    // Each square's stroke follows the dot, not its fill, so no stroke joins a fill.
     let (direct, _) = style::paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
         for x in [20.0, 40.0] {
             draw.data_fill(&square(x), data);
-            draw.stroke(&square(x), StrokeWidth::Thin, data);
             draw.stroke(&dot(x), StrokeWidth::Medium, data);
+            draw.stroke(&square(x), StrokeWidth::Thin, data);
         }
     });
     assert!(direct.len() >= 6, "drawn one by one, each mark is its own shape: {}", direct.len());
@@ -200,8 +201,8 @@ fn a_kept_mesh_paints_its_shapes_and_is_tessellated_again_only_for_a_new_key_or_
             draw.kept_mesh(id, &xs, |shapes| {
                 for x in xs {
                     shapes.data_fill(&square(x), data);
-                    shapes.stroke(&square(x), StrokeWidth::Thin, data);
                     shapes.stroke(&dot(x), StrokeWidth::Medium, data);
+                    shapes.stroke(&square(x), StrokeWidth::Thin, data);
                 }
             });
         });
@@ -233,6 +234,191 @@ fn a_kept_mesh_paints_its_shapes_and_is_tessellated_again_only_for_a_new_key_or_
     let [Shape::Mesh(mesh)] = filled.as_slice() else { panic!("one mesh: {filled:?}") };
     assert!(!mesh.vertices.is_empty(), "the dot paints");
     assert!(mesh.vertices.iter().all(|vertex| vertex.uv == egui::epaint::WHITE_UV), "the dot reads no glyph or disc from the atlas");
+}
+
+// An opaque stroke straight after a fill of the same dot or square joins it: the kept mesh holds fewer vertices than
+// the fill and the stroke kept apart, at display scales 1 and 2, covers the same area to within a device pixel and
+// paints the same colors. A translucent stroke, a stroke of another dot, or a stroke of the dot after another fill came
+// between stays its own shape.
+#[trial]
+fn a_kept_mesh_tessellates_a_fill_and_the_stroke_of_the_same_circle_or_rectangle_as_one_shape() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::primitives::{PaintShape, StrokeWidth};
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::style::{DataColor, Ink};
+    use craft_ui::testing::{Frames, style};
+    use egui::epaint::Vertex;
+    use egui::{Color32, CornerRadius, Id, Rect, Shape};
+
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let (fill, stroke) = (DataColor::new(Color32::from_rgb(200, 90, 20)), DataColor::new(Color32::from_rgb(20, 60, 200)));
+    let dot = |x: f32| PaintShape::Circle(pos2(x, 40.0), 3.0);
+    let square = PaintShape::Rect(Rect::from_center_size(pos2(60.0, 40.0), vec2(6.0, 6.0)), CornerRadius::ZERO);
+    let mut frames = Frames::new();
+    let translucent = DataColor::new(Color32::from_rgba_unmultiplied(20, 60, 200, 128));
+    let (filling, stroking) = (None, Some(stroke));
+    // The vertices of one kept mesh of `steps`: a fill (`None`) or a stroke in the color given of each shape, in order.
+    let kept = |frames: &mut Frames, steps: &[(&PaintShape, Option<DataColor>)]| -> Vec<Vertex> {
+        let (shapes, _) = style::paint_frame(frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            draw.kept_mesh(Id::unique("joined marks"), &format!("{steps:?}"), |shapes| {
+                for &(shape, stroke) in steps {
+                    match stroke {
+                        None => shapes.data_fill(shape, fill),
+                        Some(color) => shapes.stroke(shape, StrokeWidth::Thin, color),
+                    }
+                }
+            });
+        });
+        match shapes.as_slice() {
+            [Shape::Mesh(mesh)] => mesh.vertices.clone(),
+            _ => panic!("one mesh: {shapes:?}"),
+        }
+    };
+    let bounds = |vertices: &[Vertex]| Rect::from_points(&vertices.iter().map(|vertex| vertex.pos).collect::<Vec<_>>());
+    let colors = |vertices: &[Vertex]| {
+        let mut colors = vertices.iter().map(|vertex| vertex.color.to_array()).collect::<Vec<_>>();
+        colors.sort_unstable();
+        colors.dedup();
+        colors
+    };
+    for scale in [1.0, 2.0] {
+        frames.ctx.set_pixels_per_point(scale);
+        for shape in [dot(20.0), square.clone()] {
+            let joined = kept(&mut frames, &[(&shape, filling), (&shape, stroking)]);
+            let (filled, stroked) = (kept(&mut frames, &[(&shape, filling)]), kept(&mut frames, &[(&shape, stroking)]));
+            assert!(
+                joined.len() < filled.len() + stroked.len(),
+                "{scale}x {shape:?}: one shape, {} vertices against {} + {} apart",
+                joined.len(),
+                filled.len(),
+                stroked.len()
+            );
+            let apart = bounds(&filled).union(bounds(&stroked));
+            let both = bounds(&joined);
+            // The feathered edges may sit apart by less than a device pixel.
+            let pixel = 1.0 / scale;
+            assert!(both.min.distance(apart.min) < pixel && both.max.distance(apart.max) < pixel, "{scale}x {shape:?}: {both:?} against {apart:?}");
+            assert_eq!(colors(&joined), colors(&[filled, stroked].concat()), "{scale}x {shape:?}: the fill and the stroke both paint");
+            let see_through = kept(&mut frames, &[(&shape, filling), (&shape, Some(translucent))]);
+            let apart = kept(&mut frames, &[(&shape, filling)]).len() + kept(&mut frames, &[(&shape, Some(translucent))]).len();
+            assert_eq!(see_through.len(), apart, "{scale}x {shape:?}: a translucent stroke stays its own, over the fill");
+        }
+        let (one, other) = (dot(20.0), dot(30.0));
+        let separate = kept(&mut frames, &[(&one, filling)]).len() + kept(&mut frames, &[(&other, stroking)]).len();
+        assert_eq!(kept(&mut frames, &[(&one, filling), (&other, stroking)]).len(), separate, "{scale}x: a stroke of another dot stays its own");
+        let between = kept(&mut frames, &[(&one, filling), (&square, filling), (&one, stroking)]).len();
+        let parts = kept(&mut frames, &[(&one, filling)]).len()
+            + kept(&mut frames, &[(&square, filling)]).len()
+            + kept(&mut frames, &[(&one, stroking)]).len();
+        assert_eq!(between, parts, "{scale}x: a fill between leaves the dot's stroke its own");
+    }
+}
+
+// A kept mesh keeps a fill and an opaque stroke of the same shape apart where one shape with both would paint other
+// pixels: a stroke so thin against the feathering that it is tessellated as a translucent ridge, and a rectangle whose
+// corners are rounder than the stroke is wide by less than the tessellator makes them under the stroke.
+#[trial]
+fn a_kept_mesh_keeps_a_fill_apart_from_a_stroke_that_would_change_its_edge() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::primitives::{PaintShape, StrokeWidth};
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::style::{DataColor, Ink};
+    use craft_ui::testing::{Frames, style};
+    use egui::{Color32, CornerRadius, Id, Rect, Shape};
+
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let (fill, stroke) = (DataColor::new(Color32::from_rgb(200, 90, 20)), DataColor::new(Color32::from_rgb(20, 60, 200)));
+    let mut frames = Frames::new();
+    frames.ctx.set_pixels_per_point(1.0);
+    // The vertex count of one kept mesh of `steps`: a fill (`None`) or a stroke of the width given of each shape, in
+    // order.
+    let kept = |frames: &mut Frames, steps: &[(&PaintShape, Option<StrokeWidth>)]| -> usize {
+        let (shapes, _) = style::paint_frame(frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            draw.kept_mesh(Id::unique("apart marks"), &format!("{steps:?}"), |shapes| {
+                for &(shape, width) in steps {
+                    match width {
+                        Some(width) => shapes.stroke(shape, width, stroke),
+                        None => shapes.data_fill(shape, fill),
+                    }
+                }
+            });
+        });
+        match shapes.as_slice() {
+            [Shape::Mesh(mesh)] => mesh.vertices.len(),
+            _ => panic!("one mesh: {shapes:?}"),
+        }
+    };
+    let apart = |frames: &mut Frames, shape: &PaintShape, width: StrokeWidth| kept(frames, &[(shape, None)]) + kept(frames, &[(shape, Some(width))]);
+    let both = |frames: &mut Frames, shape: &PaintShape, width: StrokeWidth| kept(frames, &[(shape, None), (shape, Some(width))]);
+
+    // A 1-point corner is 1.4 points round under the fill and under a 1-point stroke, and 2.1 under a 2-point one.
+    let rounded = PaintShape::Rect(Rect::from_center_size(pos2(60.0, 40.0), vec2(12.0, 12.0)), CornerRadius::same(1));
+    assert!(
+        both(&mut frames, &rounded, StrokeWidth::Thin) < apart(&mut frames, &rounded, StrokeWidth::Thin),
+        "a stroke that leaves the corner as round joins the fill"
+    );
+    assert_eq!(
+        both(&mut frames, &rounded, StrokeWidth::Thick),
+        apart(&mut frames, &rounded, StrokeWidth::Thick),
+        "a corner rounder under the stroke keeps the fill apart"
+    );
+
+    let options = frames.ctx.tessellation_options(|options| *options);
+    frames.ctx.tessellation_options_mut(|current| current.feathering_size_in_pixels = 2.0);
+    let dot = PaintShape::Circle(pos2(20.0, 40.0), 4.0);
+    assert_eq!(
+        both(&mut frames, &dot, StrokeWidth::Thin),
+        apart(&mut frames, &dot, StrokeWidth::Thin),
+        "a stroke thinner than the feathering keeps the fill apart"
+    );
+    frames.ctx.tessellation_options_mut(|current| *current = options);
+}
+
+// Under a fade the painter makes an opaque stroke translucent, so a kept mesh keeps the fill under it as its own shape,
+// and a mesh joined at full opacity is tessellated again rather than reused inside the fade.
+#[trial]
+fn a_faded_kept_mesh_keeps_the_fill_under_an_opaque_stroke() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::primitives::{PaintShape, StrokeWidth, take_kept_mesh_builds};
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::style::{DataColor, Ink};
+    use craft_ui::testing::{Frames, style};
+    use egui::{Color32, CornerRadius, Id, Rect, Shape};
+
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let (red, blue) = (DataColor::new(Color32::from_rgb(220, 20, 20)), DataColor::new(Color32::from_rgb(20, 20, 220)));
+    let square = PaintShape::Rect(Rect::from_center_size(pos2(40.0, 40.0), vec2(12.0, 12.0)), CornerRadius::ZERO);
+    let mut frames = Frames::new();
+    // The vertex count of one kept mesh under `id`, faded to `share`, of a red fill and then a blue stroke of the square
+    // as `fill` and `stroke` say.
+    let kept = |frames: &mut Frames, id: Id, share: f32, fill: bool, stroke: bool| -> usize {
+        let (shapes, _) = style::paint_frame(frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            draw.faded(share, |draw| {
+                draw.kept_mesh(id, &(fill, stroke), |shapes| {
+                    if fill {
+                        shapes.data_fill(&square, red);
+                    }
+                    if stroke {
+                        shapes.stroke(&square, StrokeWidth::Thick, blue);
+                    }
+                });
+            });
+        });
+        match shapes.as_slice() {
+            [Shape::Mesh(mesh)] => mesh.vertices.len(),
+            _ => panic!("one mesh: {shapes:?}"),
+        }
+    };
+    let apart = kept(&mut frames, Id::unique("fill"), 0.5, true, false) + kept(&mut frames, Id::unique("stroke"), 0.5, false, true);
+    assert_eq!(kept(&mut frames, Id::unique("both"), 0.5, true, true), apart, "faded, the fill stays its own shape under the stroke");
+    let joined = kept(&mut frames, Id::unique("joined"), 1.0, true, true);
+    assert!(joined < apart, "at full opacity the fill and the stroke join: {joined} against {apart}");
+
+    let id = Id::unique("reused");
+    kept(&mut frames, id, 1.0, true, true);
+    take_kept_mesh_builds(&frames.ctx);
+    assert_eq!(kept(&mut frames, id, 0.5, true, true), apart, "the joined mesh is not reused inside the fade");
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 1, "the fade tessellates again");
 }
 
 // On a layer the context scales, a kept mesh and a filled polygon keep a one-pixel soft edge, as the layer's other
@@ -361,6 +547,75 @@ fn a_kept_mesh_goes_when_its_painter_is_no_longer_shown() {
     }
     paint(&mut frames);
     assert_eq!(take_kept_mesh_builds(&frames.ctx), 1, "a mesh no longer painted went");
+}
+
+/// A component that paints one kept square under the id it is given.
+#[derive(craft_ui::contract::Component)]
+struct KeptSquareAt {
+    #[common]
+    common: craft_ui::contract::Common,
+    kept: egui::Id,
+}
+
+impl craft_ui::contract::Component for KeptSquareAt {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::GROUP;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: KeptSquareAtStyleKey) -> Self::Style {
+        craft_ui_test_kit::contract::PlainStyle::default()
+    }
+
+    fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, _: &craft_ui::contract::Cx<'_, Self>) {
+        ui.draw().kept_mesh(self.kept, &(), |shapes| shapes.data_fill(&kept_square(), kept_square_color()));
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+fn kept_square() -> craft_ui::primitives::PaintShape {
+    craft_ui::primitives::PaintShape::Rect(egui::Rect::from_min_size(pos2(10.0, 10.0), vec2(12.0, 12.0)), egui::CornerRadius::ZERO)
+}
+
+fn kept_square_color() -> craft_ui::style::DataColor {
+    craft_ui::style::DataColor::new(egui::Color32::from_rgb(200, 90, 20))
+}
+
+// A kept mesh goes with the painter that paints it now: a mesh a component built and a loose `Draw` then paints each
+// frame stays after the component is no longer shown.
+#[trial]
+fn a_kept_mesh_follows_its_latest_painter() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::contract::{Props as _, Show as _};
+    use craft_ui::primitives::take_kept_mesh_builds;
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::style::Ink;
+    use craft_ui::testing::{Frames, style};
+    use egui::Id;
+
+    let mut frames = Frames::new();
+    let kept = Id::unique("shared kept square");
+    take_kept_mesh_builds(&frames.ctx);
+    frames.frame(vec![], |ui| {
+        let rect = egui::Rect::from_min_size(pos2(10.0, 10.0), vec2(40.0, 24.0));
+        KeptSquareAt { common: craft_ui::contract::Common::new(), kept }.id_salt("kept square at").show_at(ui, rect);
+    });
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 1, "the component builds the mesh");
+
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let paint = |frames: &mut Frames| {
+        style::paint_frame(frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            draw.kept_mesh(kept, &(), |shapes| shapes.data_fill(&kept_square(), kept_square_color()));
+        });
+    };
+    paint(&mut frames);
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 0, "the loose painter paints the component's mesh");
+    for _ in 0..60 {
+        paint(&mut frames);
+    }
+    assert_eq!(take_kept_mesh_builds(&frames.ctx), 0, "the mesh stays while the loose painter paints it");
 }
 
 const INACTIVE_PART: craft_behavior::PartKey = craft_behavior::PartKey::new("inactive marks");
