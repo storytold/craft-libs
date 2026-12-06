@@ -748,10 +748,10 @@ fn single_top_folder(dir: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// The app binary inside an unpacked archive: `bin/<id>`, `<id>` or `<id>.exe`.
+/// The app binary inside an unpacked archive: `bin/<program>`, `<program>` or `<program>.exe`.
 #[allow(dead_code)]
 fn find_binary(root: &Path, app: &App) -> Option<PathBuf> {
-    let exe = if cfg!(windows) { format!("{}.exe", app.id) } else { app.id.to_string() };
+    let exe = if cfg!(windows) { format!("{}.exe", app.program()) } else { app.program().to_string() };
     [root.join("bin").join(&exe), root.join(&exe)].into_iter().find(|p| p.is_file())
 }
 
