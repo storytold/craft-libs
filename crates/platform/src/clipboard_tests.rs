@@ -57,11 +57,13 @@ fn a_fallible_later_read_over_a_limit_is_too_large() {
     assert!(matches!(make(), Err(ClipboardError::TooLarge { limit: 16 })), "over the image limit");
 }
 
-/// A clipboard shared by every handle made from it, counting the bitmap reads that reach it.
+/// A clipboard shared by every handle made from it, counting the bitmap reads and the RTF, SVG, PDF and PNG reads
+/// that reach it.
 #[derive(Clone)]
 struct CountedClipboard {
     held: Arc<std::sync::Mutex<MemoryClipboard>>,
     bitmap_reads: Arc<std::sync::atomic::AtomicUsize>,
+    encoded_reads: Arc<std::sync::atomic::AtomicUsize>,
     /// A bitmap read answers Busy, as when another read holds the clipboard handle.
     busy: bool,
 }
@@ -77,6 +79,9 @@ impl ClipboardBackend for CountedClipboard {
                 if self.busy {
                     return Err(ClipboardError::Busy);
                 }
+            }
+            if matches!(mime, RTF | SVG | PDF | PNG) {
+                self.encoded_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             if let Some(flavor) = self.held.lock().unwrap().read(&[mime], limit)? {
                 return Ok(Some(flavor));
@@ -96,7 +101,7 @@ impl ClipboardBackend for CountedClipboard {
 }
 
 fn counted(flavors: &[Flavor]) -> CountedClipboard {
-    let mut clipboard = CountedClipboard { held: Arc::default(), bitmap_reads: Arc::default(), busy: false };
+    let mut clipboard = CountedClipboard { held: Arc::default(), bitmap_reads: Arc::default(), encoded_reads: Arc::default(), busy: false };
     clipboard.write(flavors).unwrap();
     clipboard
 }
@@ -143,6 +148,32 @@ fn a_later_read_leaves_the_bitmap_to_the_closure() {
     let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
     assert_eq!(flavor.rgba8_image(), Some(image(3)));
     assert_eq!(clipboard.bitmap_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+// Paste of a copied SVG: the call on the UI thread transfers no SVG bytes, and skips a PDF that is not on offer; the
+// closure, run on another thread, reads the SVG.
+#[test]
+fn a_later_read_leaves_svg_to_the_closure() {
+    let mut clipboard = counted(&[Flavor::new(SVG, b"<svg/>".to_vec()), Flavor::rgba8(&image(6))]);
+    let make = read_later_counted(&mut clipboard, &[PDF, SVG, BITMAP]).unwrap();
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 0, "read on the calling thread");
+    assert_eq!(clipboard.bitmap_reads.load(std::sync::atomic::Ordering::SeqCst), 0, "read on the calling thread");
+    let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
+    assert_eq!((flavor.mime.as_ref(), flavor.data.as_slice()), (SVG, b"<svg/>".as_slice()));
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+// Paste of copied rich text: the call on the UI thread reads no RTF, which an X11 owner may send in pieces; the
+// closure, run on another thread, reads it.
+#[test]
+fn a_later_read_leaves_rtf_to_the_closure() {
+    let rtf = Flavor::new(RTF, b"{\\rtf1 words}".to_vec());
+    let mut clipboard = counted(&[rtf.clone(), Flavor::text("words")]);
+    let make = read_later_counted(&mut clipboard, &[RTF, TEXT]).unwrap();
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 0, "read on the calling thread");
+    let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
+    assert_eq!(flavor.data, rtf.data);
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 // A format ahead of the bitmap is read now and wins; with no bitmap held, the formats after it are read now. An

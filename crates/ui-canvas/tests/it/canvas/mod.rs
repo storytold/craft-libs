@@ -12,6 +12,8 @@ pub(crate) mod modal_wheel;
 
 pub(crate) mod navigate;
 
+#[path = "../../../src/canvas/navigate/bar_scrubby_tooltip_tests.rs"]
+pub(crate) mod bar_scrubby_tooltip_tests;
 pub(crate) mod home_end_keys;
 
 pub(crate) mod navigator;
@@ -31,6 +33,8 @@ pub(crate) mod press_focus;
 pub(crate) mod pasteboard;
 
 pub(crate) mod raster;
+
+pub(crate) mod rotate_angle_field;
 
 pub(crate) mod rulers;
 

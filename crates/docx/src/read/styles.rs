@@ -404,6 +404,11 @@ impl Reader<'_> {
 
     fn level(&self, l: &El, i: usize) -> Level {
         let mut lv = default_level(i);
+        // ISO/IEC 29500-1 §17.9.25: an omitted start is zero. A present but malformed
+        // value keeps the reader's existing fallback; authored levels still default to one.
+        if l.child("w:start").is_none() {
+            lv.start = 0;
+        }
         if let Some(s) = l.child_val("w:start").and_then(u32_of) {
             lv.start = s;
         }
