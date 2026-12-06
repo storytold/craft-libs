@@ -700,7 +700,7 @@ fn underlines_text(shapes: &[egui::Shape]) -> bool {
 
 /// Regression: a view's own bar with its keyboard off takes no Alt+letter (those stay with the app menu), yet it
 /// underlined its titles' mnemonics while Alt was held, promising a key that opens nothing. A bar that takes the keyboard
-/// still underlines them.
+/// still underlines them. The title carries its access key in the accessibility tree on the same terms.
 #[trial]
 fn a_bar_without_the_keyboard_underlines_no_mnemonic_while_alt_is_held() {
     for keyboard in [true, false] {
@@ -712,6 +712,12 @@ fn a_bar_without_the_keyboard_underlines_no_mnemonic_while_alt_is_held() {
         });
         fixture.os(Os::Linux);
         fixture.settle();
+        let title = fixture.by_label("Scene").expect("the title is in the access tree");
+        assert_eq!(
+            fixture.tree().access_key_of(title.node).is_some(),
+            keyboard,
+            "keyboard {keyboard}: the title carries its access key only where Alt+letter opens it"
+        );
         assert!(!underlines_text(&fixture.frame_shapes()), "keyboard {keyboard}: no underline without Alt");
         fixture.hold(Modifiers::ALT);
         let shapes = fixture.frame_shapes();
