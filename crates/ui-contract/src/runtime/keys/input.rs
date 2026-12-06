@@ -149,7 +149,12 @@ impl Strip<'_> {
                 let kept = self.press(batch, key, &input, repeat, at);
                 // The canvas's Space keeps its text from every field, as a claim does.
                 let canvas = batch.presses.get(pushed).is_some_and(|press| press.canvas);
-                batch.last_press = Some(LastPress {
+                // Cmd and Ctrl chords (except Windows AltGr, Ctrl+Alt, and IME-committed presses) never type text, so a
+                // following `Event::Text` in the same frame is separate typing rather than this press's character.
+                // Off macOS, Ctrl folds into `cmd`, so Windows AltGr and Ctrl+Alt carry `cmd` with `alt`.
+                let ctrl_alt = input.mods.alt && (input.mods.ctrl || (self.os != Os::Mac && input.mods.cmd));
+                let non_typing_cmd = (input.mods.cmd || input.mods.ctrl) && !ctrl_alt && !arrival.ime_next;
+                batch.last_press = (!non_typing_cmd).then_some(LastPress {
                     input,
                     pressed: (batch.presses.len() > pushed).then_some(pushed),
                     // A mnemonic's text (a plain letter on the focused bar) is no field's typing.
@@ -314,6 +319,7 @@ impl Strip<'_> {
         if !lone {
             let PressUse::Claimed { chord, .. } = self.use_of(key, &input) else { return false };
             batch.claimed.push(chord);
+            batch.claimed_places.push(batch.place);
             return true;
         }
         let (pushed, claims, menu_keys) = (batch.presses.len(), batch.claimed.len(), batch.menu.len());
@@ -419,6 +425,7 @@ impl Strip<'_> {
         match self.use_of(key, input) {
             PressUse::Claimed { chord, egui } => {
                 batch.claimed.push(chord);
+                batch.claimed_places.push(batch.place);
                 egui
             }
             PressUse::Edit(command) => {
@@ -719,6 +726,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         with(ctx, viewport, |stage| {
             stage.keyed = false;
             stage.stirred = false;
+            stage.releases.clear();
+            stage.events.clear();
+            stage.key_plain.clear();
+            stage.escape_places.clear();
             stage.textless_paste = false;
             stage.fired_before.clone_from(&stage.fired_down);
             stage.hold_ends.clear();
@@ -812,7 +823,13 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                 later.push(arrived.clone());
                 return false;
             }
+            if matches!(arrived.event, Event::Key { .. } | Event::PointerMoved(_) | Event::PointerGone | Event::PointerButton { .. }) {
+                batch.events.push((batch.place, arrived.event.clone()));
+            }
             released |= matches!(arrived.event, egui::Event::PointerButton { pressed: false, .. });
+            if let egui::Event::PointerButton { pressed: true, pos, .. } = arrived.event {
+                batch.pointer_presses.push((batch.place, pos));
+            }
             // Read from the event the pass applies, so a held-back one is not read twice.
             batch.focus_lost |= matches!(arrived.event, egui::Event::WindowFocused(false));
             if requested_paste && let KeyEvent::Clip { command: EditCommand::Paste, pasted: Some(content), .. } = &read {
@@ -884,6 +901,20 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         crate::runtime::frame::refuse(ctx);
     }
     with(ctx, viewport, |stage| {
+        stage.releases = batch
+            .releases
+            .iter()
+            .map(|release| {
+                (
+                    release.key,
+                    super::KeyRelease {
+                        pointer: release.pointer,
+                        escape_before: batch.escapes.iter().any(|escape| !escape.repeat && escape.place < release.place),
+                        presses_before: batch.pointer_presses.iter().filter(|(place, _)| *place < release.place).map(|(_, pos)| *pos).collect(),
+                    },
+                )
+            })
+            .collect();
         stage.batch = batch;
     });
     (trimmed || events.len() != before, later, split)
@@ -978,6 +1009,13 @@ fn released_at(pressed: &[(Key, Option<Key>)], input: &KeyInput) -> Option<usize
         }
         (None, None) => None,
     }
+}
+
+/// Whether the event at `place` among `events` is a key press that auto-repeats; `None` when no key press has that
+/// place.
+pub(super) fn press_repeat_at(events: &[(usize, egui::Event)], place: usize) -> Option<bool> {
+    let (_, event) = events.iter().find(|(at, _)| *at == place)?;
+    matches!(event, egui::Event::Key { pressed: true, .. }).then(|| matches!(event, egui::Event::Key { repeat: true, .. }))
 }
 
 /// Updates the keys held after `event`: a press adds its key, a release removes it, and the window losing focus

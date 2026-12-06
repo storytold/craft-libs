@@ -251,7 +251,7 @@ graph TD
 | Crate | Layer | Holds | Also depends on |
 | --- | --- | --- | --- |
 | `craft-ui-contract` | 2 to 4 | The runtime (per-pass services and the one egui adapter), style, fonts, primitives, the component contract and its pipeline, layout services, and the test kit (`testing`) | `craft-host`, `craft-keymap`, `craft-window`, `craft-quit`, `craft-i18n`, `craft-font-catalog`, `craft-fonts-build`, `craft-ui-macros` |
-| `craft-ui-widgets` | 5 | Components: buttons, choices, display, forms, lists, menus, notices, text fields, value drags, pickers, tabs, tables, graphs, bars, and the layout components `Stack`, `Row`, `Grid` | |
+| `craft-ui-widgets` | 5 | Components: buttons, choices, display, forms, lists, menus, notices, text fields, value drags, pickers, tabs, tables, graphs, bars, level meters, and the layout components `Stack`, `Row`, `Grid` | |
 | `craft-ui-panels` | 5 | Sections, dialogs and the dialog host, docking, rails, and the canvas data patterns read without the canvas | `craft-quit` |
 | `craft-ui-canvas` | 5 and 6 | `Canvas` with its tool host, tools, rulers and navigator; the canvas controls; the full-window dialogs that show a canvas | |
 | `craft-ui-patterns` | 6 | Ready-made dialogs (form dialogs, PDF export), presets, preferences, dock areas and panels | `craft-pdf` (the PDF export dialog) |
@@ -1124,17 +1124,15 @@ Crash-safe atomic file writing. One module at the root; exists.
 
 #### craft-audio
 
-Audio file I/O and codecs (WAV and AIFF read and write, FLAC encoding) and waveform peaks, from upstream ([README](../crates/audio/README.md)). Step 8 adds the audio device, meter ballistics and the mixer UI.
+Audio file I/O and codecs (WAV and AIFF read and write, FLAC encoding) and waveform peaks, from upstream ([README](../crates/audio/README.md)). Step 8 adds the audio device and the mixer UI. The level meter and its peak hold are in `craft-ui-widgets` (`meter`).
 
 | Module | Holds | State |
 | --- | --- | --- |
 | `buffer`, `layout`, `pcm`, `read`, `track`, `wav`, `write` | Sample buffers, channel layouts, file reading and writing | exists |
 | `peaks` | Waveform peaks | exists |
 | `db` | dB value text | planned, step 8 |
-| `meter` | Meter ballistics | planned, step 8 |
 | `output` | Output stream and device setup | planned, step 8 |
 | `ui::controls` | Fader and pan knob | planned, step 8 |
-| `ui::meter` | Level meter | planned, step 8 |
 | `ui::mixer` | Channel strip mixer | planned, step 8 |
 | `ui::panner` | Surround panner | planned, step 8 |
 | `ui::piano_roll` | Piano-roll note editor | planned, step 8 |
@@ -1807,6 +1805,7 @@ Test kits the library crates' integration binaries share: components written wit
 | `layout_components` | `Stack`, `Row`, `Grid` | exists |
 | `list` | `List` and its rows: `ListRow`, `FindingsList`, `EventList`, `UndoList` | exists |
 | `menu` | Menu presets with `MenuItem` rows, menu-bar keys and mnemonics | exists |
+| `meter` | `LevelMeter` on a `MeterScale`, `PeakHold`, `amplitude_to_db`, `db_to_amplitude` | exists |
 | `notices` | `Notice`, the settings notices and the notice center | exists |
 | `pickers` | `Select`, `ComboBox`, `TreePicker`, `Autocomplete`, `DatePicker`, `IconPicker` | exists |
 | `popover` | `Popover`, `PopupList`, `Tooltip`, `DropVeil` | exists |
