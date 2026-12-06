@@ -169,11 +169,14 @@ fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
     let DetailProps { subject, pick, edits, live, read_only, refused } = props;
     let explained = explained(ui.ctx(), subject);
     let layer = EditLayer::of(subject.theme(), subject.appearance, subject.app);
-    let shown = (***live).as_deref().unwrap_or(subject.theme());
-    let refusal = (***refused).as_ref();
-    let mut detail = TokenDetail::new(&explained).editing(Editing { theme: shown, layer: &layer, read_only: *read_only, refused: refusal });
+    let mut detail = TokenDetail::new(&explained);
+    // Only a picked colour has an editor to follow a gesture; a detail without one does not read `live`.
     if let Some(pick) = &***pick {
         detail = detail.pick(pick);
+        if matches!(pick, Pick::Token(_)) {
+            let shown = (***live).as_deref().unwrap_or(subject.theme());
+            detail = detail.editing(Editing { theme: shown, layer: &layer, read_only: *read_only, refused: (***refused).as_ref() });
+        }
     }
     for edit in detail.show(ui) {
         edits.send(edit);

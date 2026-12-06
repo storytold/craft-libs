@@ -1,6 +1,8 @@
 //! Stories of the theme panels, over the first built-in theme.
 
-use super::{AppLayerEditor, Basics, Changes, EditLayer, Pick, Problems, ReadOnly, SessionEdit, ThemeSubject, TokenBrowser, TokenDetail, TokenEditor};
+use super::{
+    AppLayerEditor, Basics, Changes, EditLayer, Pick, Problems, ReadOnly, SessionEdit, ThemeSubject, TokenBrowser, TokenDetail, TokenEditor,
+};
 use crate::editing::LayerHeader;
 use craft_theme::edit::{Change, Edit, PinSlot, Seed, apply, diff};
 use craft_theme::{AppId, AppSizes, Appearance, ColorToken, Contrast, Explained, Mode, Size, TextSize, ThemeDef, builtins, explain_sized};
