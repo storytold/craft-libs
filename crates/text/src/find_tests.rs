@@ -54,6 +54,12 @@ fn look_around_and_back_references_are_found() {
     assert_eq!(found.len(), 2);
     let groups = twice.groups("the the cat cat dog", found[1].clone());
     assert_eq!(groups.get(1).cloned().flatten(), Some(span(8, 11)));
+    // A named back-reference alone, which regex-syntax reads as an unknown escape.
+    let named = compile(r"(?<w>a)\k<w>", regex);
+    assert_eq!(named.find_all("xaay", 10), [span(1, 3)]);
+    assert!(named.group_index("w").is_some());
+    // `\K` is refused rather than giving a replacement empty groups.
+    assert!(FindPattern::compile(r"(?=a)(a)\Kb", &regex).is_err());
 }
 
 // `(?R)`, which both engines would read as a flag and match something else, is refused; an
@@ -62,7 +68,9 @@ fn look_around_and_back_references_are_found() {
 fn recursion_is_refused_and_runaway_backtracking_is_reported() {
     let regex = FindOptions { regex: true, ..Default::default() };
     assert_eq!(FindPattern::compile(r"\((?:[^()]|(?R))*\)", &regex).unwrap_err(), FindError::Regex(crate::find::RegexError::Recursion));
-    assert!(FindPattern::compile(r"[(?R)]", &regex).is_ok(), "(?R) in a class is characters");
+    for class in [r"[(?R)]", r"[a[b](?R)]", r"[](?R)]", r"[^](?R)]"] {
+        assert!(FindPattern::compile(class, &regex).is_ok(), "(?R) in the class {class} is characters");
+    }
     let runaway = compile(r"(a+)+(?=b)\1", regex);
     let text = "a".repeat(40);
     assert_eq!(runaway.try_find_all(&text, 10).unwrap_err(), FindError::Regex(crate::find::RegexError::TooComplex));

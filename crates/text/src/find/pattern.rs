@@ -457,40 +457,77 @@ fn advance(needle: &[char], prefix: &[usize], mut matched: usize, c: char) -> us
 fn expression_pattern(pattern: String, spans: bool, options: FindOptions, empty: FindPattern) -> Result<FindPattern, FindError> {
     // Word's wildcard search always matches case.
     let case_insensitive = !options.match_case && (!options.wildcards || options.regex);
-    if options.regex && recursion(&pattern) {
+    let marks = if options.regex { Marks::of(&pattern) } else { Marks::default() };
+    if marks.recursion {
         return Err(FindError::Regex(RegexError::Recursion));
     }
+    // `\K` moves a match's start past text the backtracking engine must see again to give its
+    // groups for a replacement: refused, as the linear-time engine refuses it.
+    if marks.keep_out {
+        return Err(FindError::Regex(RegexError::Unsupported));
+    }
+    let backtracking = |pattern: &str| {
+        let flags = if case_insensitive { "(?i)" } else { "" };
+        let built = fancy_regex::RegexBuilder::new(&format!("{flags}{pattern}")).backtrack_limit(BACKTRACK_LIMIT).build();
+        built.map(Engine::Backtracking).map_err(|_| FindError::Regex(RegexError::Unsupported))
+    };
     let regex = match regex::RegexBuilder::new(&pattern).case_insensitive(case_insensitive).build() {
         Ok(regex) => Engine::Linear(regex),
         Err(_) if options.wildcards && !options.regex => return Err(FindError::Wildcards(WildcardError::Refused)),
         Err(error) => match RegexError::of(&pattern, &error) {
             // Look-around and back-references: the backtracking engine, with its step limit.
-            RegexError::Unsupported => {
-                let flags = if case_insensitive { "(?i)" } else { "" };
-                let built = fancy_regex::RegexBuilder::new(&format!("{flags}{pattern}")).backtrack_limit(BACKTRACK_LIMIT).build();
-                Engine::Backtracking(built.map_err(|_| FindError::Regex(RegexError::Unsupported))?)
-            }
+            RegexError::Unsupported => backtracking(&pattern)?,
+            // regex-syntax reads `\k<name>` as an unknown escape, not a back-reference.
+            RegexError::BadEscape if marks.named_reference => backtracking(&pattern)?,
             kind => return Err(FindError::Regex(kind)),
         },
     };
     Ok(FindPattern { expression: Some(pattern), spans_paragraphs: spans, regex: Some(regex), ..empty })
 }
 
-/// Whether `pattern` holds `(?R)`, PCRE's recursion of the whole expression, outside a class and
-/// not escaped.
-fn recursion(pattern: &str) -> bool {
-    let (mut escaped, mut class) = (false, false);
-    for (i, c) in pattern.char_indices() {
-        match c {
-            _ if escaped => escaped = false,
-            '\\' => escaped = true,
-            '[' => class = true,
-            ']' => class = false,
-            '(' if !class && pattern.get(i..).is_some_and(|rest| rest.starts_with("(?R)")) => return true,
-            _ => {}
+/// What an expression holds outside its classes, unescaped, that decides its engine.
+#[derive(Debug, Default)]
+struct Marks {
+    /// `(?R)`, PCRE's recursion of the whole expression.
+    recursion: bool,
+    /// `\K`, which keeps the text before it out of the match.
+    keep_out: bool,
+    /// `\k<name>`, `\k{name}` or `\k'name'`: a named back-reference.
+    named_reference: bool,
+}
+
+impl Marks {
+    fn of(pattern: &str) -> Marks {
+        let mut marks = Marks::default();
+        // Classes nest (`[a[b]]`); a `]` right after `[` or `[^` is a literal.
+        let mut depth = 0usize;
+        let mut chars = pattern.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '\\' => {
+                    let next = chars.next().map(|(_, n)| n);
+                    if depth == 0 {
+                        let after = chars.peek().map(|(_, a)| *a);
+                        marks.keep_out |= next == Some('K');
+                        marks.named_reference |= next == Some('k') && matches!(after, Some('<' | '{' | '\''));
+                    }
+                }
+                '[' => {
+                    depth += 1;
+                    if chars.peek().is_some_and(|(_, n)| *n == '^') {
+                        chars.next();
+                    }
+                    if chars.peek().is_some_and(|(_, n)| *n == ']') {
+                        chars.next();
+                    }
+                }
+                ']' if depth > 0 => depth -= 1,
+                '(' if depth == 0 && pattern.get(i..).is_some_and(|rest| rest.starts_with("(?R)")) => marks.recursion = true,
+                _ => {}
+            }
         }
+        marks
     }
-    false
 }
 
 /// What a `^` code stands for in Find what.
