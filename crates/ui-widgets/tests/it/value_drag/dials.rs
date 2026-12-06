@@ -56,6 +56,18 @@ fn a_dial_wraps_round_a_turn_and_stops_at_the_ends_of_a_narrower_range() {
     assert_eq!(angle(&wraps), 1.0, "a range that wraps by choice continues from its start");
 }
 
+#[trial]
+fn a_normalized_dial_reports_a_value_inside_a_near_turn_range() {
+    let max = 359.9999999995;
+    let mut fixture = Fixture::new(move |ui| {
+        AngleDial::new(craft_ui::contract::Bind::given(359.99999999975)).range(0.0..=max).normalize_display(true).label("Angle").show(ui);
+    });
+    fixture.settle();
+    let dial = fixture.by_label("Angle").expect("the dial");
+    let value = fixture.tree().numeric_of(dial.node).and_then(|numeric| numeric.value).expect("the dial value");
+    assert!((0.0..=max).contains(&value));
+}
+
 fn point(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let start = [Mixed::Same(50.0), Mixed::Same(50.0)];
     PointPicker::new(data.bind("point", start), 0.0..=100.0, 0.0..=100.0).step(1.0).label("Point").show(ui).into()
