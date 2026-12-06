@@ -510,6 +510,8 @@ struct ScriptState {
     browser: bool,
     /// Stands in for a page that hosts the app ([`ScriptedFiles::hosted`]).
     hosted: bool,
+    /// Picks answered by reference ([`ScriptedFiles::answer_handles`]), for [`Files::take_handles`].
+    handles: HashMap<PickId, Vec<FileHandle>>,
 }
 
 impl ScriptState {
@@ -612,6 +614,16 @@ impl ScriptedFiles {
         Some(id)
     }
 
+    /// Answers the newest open pick by reference, as a browser does for a [`PickRequest::by_reference`] pick: the
+    /// files reach [`Files::take_handles`] and [`Files::take_answer`] has nothing for it. Its ticket, or `None` when
+    /// none is open.
+    pub fn answer_handles(&self, handles: Vec<FileHandle>) -> Option<PickId> {
+        let mut state = self.state();
+        let (id, _) = state.open.pop()?;
+        state.handles.insert(id, handles);
+        Some(id)
+    }
+
     /// Answers the open pick `id`; `false` when it is not open.
     pub fn answer_to(&self, id: PickId, picked: Picked) -> bool {
         let mut state = self.state();
@@ -682,6 +694,11 @@ impl Files for ScriptedFiles {
         state.answered.retain(|a| a.id != id);
         state.open.retain(|(open, _)| *open != id);
         state.saves.remove(&id);
+        state.handles.remove(&id);
+    }
+
+    fn take_handles(&self, id: PickId) -> Option<Vec<FileHandle>> {
+        self.state().handles.remove(&id)
     }
 
     fn pending_pick(&self) -> Option<PendingPick> {
