@@ -1,8 +1,10 @@
 //! List rows: the rename draft, the row menu and the trailing parts a row reveals.
 
 use craft_behavior::{EditEvent, Mixed, keyed};
+use craft_ui::buttons::ControlPlace;
 use craft_ui::contract::{CollectionEvent, Props as _, RowHeight, ShowCollection as _, request_rename};
 use craft_ui::list::{List, ListRow, RowEvent};
+use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Vec2};
 use std::cell::RefCell;
@@ -246,6 +248,109 @@ fn text_rows_are_shorter_than_control_rows() {
         assert!(text.height() < control.height(), "a text row is shorter: {text:?} against {control:?}");
     }
     assert!(text[2].top() - text[0].top() < control[2].top() - control[0].top(), "text rows follow each other closer");
+}
+
+/// The rects of the three rows of a list shown in `place`.
+fn placed_rects(place: ControlPlace) -> Vec<egui::Rect> {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(place);
+            },
+            |ui| {
+                let keys = [0_usize, 1, 2];
+                let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+                List::new("Places").natural_height(true).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            },
+        );
+    });
+    fixture.room(Vec2::new(300.0, 300.0));
+    fixture.settle();
+    NAMES.iter().map(|name| fixture.by_label(name).expect("the row's node").rect).collect()
+}
+
+/// A page's own list of places in the side menu's place stands its rows taller than the same list elsewhere, as the
+/// menu's buttons stand, so Open's places and Export's tasks read as places.
+#[trial]
+fn a_list_in_a_side_menu_has_taller_place_rows() {
+    let (standard, side) = (placed_rects(ControlPlace::Standard), placed_rects(ControlPlace::SideMenu));
+    for (standard, side) in standard.iter().zip(&side) {
+        assert!(side.height() > standard.height(), "a side-menu row is taller: {side:?} against {standard:?}");
+    }
+}
+
+/// The rect of a list row with a thumbnail of `size` and the thumbnail's rect (the rect it paints into, inside its
+/// frame), with the tokens' small, medium and large thumbnail sides, the thumbnail padding and a thumbnail row's least
+/// height.
+fn thumb_row(size: craft_ui::list::ThumbSize) -> (egui::Rect, egui::Rect, [f32; 3], f32, f32) {
+    use craft_ui::runtime::env::Env;
+    use std::cell::Cell;
+    let painted = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let read = Rc::new(Cell::new(([0.0_f32; 3], 0.0_f32, 0.0_f32, 0.0_f32)));
+    let (held, tokens) = (painted.clone(), read.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let env = Env::of(ui);
+        let all = env.tokens.tokens();
+        let thumb = &all.size.thumb;
+        let least = all.size.control.md + all.space.pad.regular;
+        tokens.set(([thumb.sm, thumb.md, thumb.lg], all.space.gap.stack, least, all.stroke.thin));
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Layers").show_items(ui, &source, &mut |key, _| {
+            let held = held.clone();
+            ListRow::new(NAMES[*key]).thumb(size, move |_, rect| held.set(rect))
+        });
+    });
+    fixture.room(Vec2::new(300.0, 400.0));
+    fixture.settle();
+    let row = fixture.by_label(NAMES[0]).expect("the row's node").rect;
+    let (sides, pad, least, frame) = read.get();
+    (row, painted.get().expand(frame), sides, pad, least)
+}
+
+/// A custom thumbnail size is the row's height, and the row's square thumbnail grows with it point for point.
+#[trial]
+fn a_custom_thumbnail_size_sets_the_row_height_and_its_thumbnail() {
+    use craft_ui::list::{ThumbPoints, ThumbSize};
+    let (small, large) = (ThumbPoints::new(40), ThumbPoints::new(64));
+    let (row, thumb, ..) = thumb_row(ThumbSize::Custom(small));
+    let (taller, larger, ..) = thumb_row(ThumbSize::Custom(large));
+    assert_eq!(row.height(), f32::from(small.get()), "the row is as high as its size: {row:?}");
+    assert_eq!(taller.height(), f32::from(large.get()), "the row is as high as its size: {taller:?}");
+    assert!(row.contains_rect(thumb) && thumb.height() < row.height(), "the thumbnail lies inside its row: {row:?} {thumb:?}");
+    assert_eq!(thumb.width(), thumb.height(), "the thumbnail is square: {thumb:?}");
+    assert_eq!(larger.height() - thumb.height(), taller.height() - row.height(), "the thumbnail grows as the row does: {thumb:?} {larger:?}");
+}
+
+/// A custom thumbnail size outside its range is clamped into it, so a row is drawn at the nearest size it takes.
+#[trial]
+fn a_custom_thumbnail_size_is_clamped_to_its_range() {
+    use craft_ui::list::{ThumbPoints, ThumbSize};
+    assert_eq!(ThumbPoints::new(0).get(), ThumbPoints::MIN, "below the range is the least size");
+    assert_eq!(ThumbPoints::from(u16::MAX).get(), ThumbPoints::MAX, "above the range is the largest size");
+    let (least, ..) = thumb_row(ThumbSize::Custom(ThumbPoints::new(1)));
+    let (most, ..) = thumb_row(ThumbSize::Custom(ThumbPoints::new(u16::MAX)));
+    assert_eq!(most.height(), f32::from(ThumbPoints::MAX), "the tallest row is the largest size: {most:?}");
+    let (at_least, ..) = thumb_row(ThumbSize::Custom(ThumbPoints::new(ThumbPoints::MIN)));
+    assert_eq!(least.height(), at_least.height(), "a size below the range draws as the least size: {least:?}");
+    let (small, ..) = thumb_row(ThumbSize::Small);
+    assert!(least.height() < small.height(), "the least size is shorter than a small thumbnail's row: {least:?} {small:?}");
+}
+
+/// The named thumbnail sizes keep their rows: without a thumbnail a row is a plain row's height, and with one it is the
+/// token side with the thumbnail padding, at least a thumbnail row's least height.
+#[trial]
+fn the_named_thumbnail_sizes_keep_their_row_heights() {
+    use craft_ui::list::ThumbSize;
+    let plain = row_rects(RowHeight::Control)[0];
+    let (none, ..) = thumb_row(ThumbSize::None);
+    assert_eq!(none.height(), plain.height(), "no thumbnail keeps a plain row: {none:?} {plain:?}");
+    for (at, size) in [ThumbSize::Small, ThumbSize::Medium, ThumbSize::Large].into_iter().enumerate() {
+        let (row, thumb, sides, pad, least) = thumb_row(size);
+        assert_eq!(row.height(), (sides[at] + pad).max(least), "{size:?} keeps its row height: {row:?}");
+        assert_eq!(thumb.height(), sides[at], "{size:?} keeps its token side: {thumb:?}");
+    }
 }
 
 /// The text the rename field of `row` opens with.
@@ -524,6 +629,23 @@ fn an_empty_event_log_says_so_in_the_collections_empty_text() {
     let list = fixture.by_role(Role::LIST).into_iter().next().expect("the list");
     assert!(empty.rect.left() < list.rect.center().x, "the text starts at the reading start");
     assert!(fixture.by_role(Role::STATUS).is_empty(), "no notice");
+}
+
+/// DeckCraft's Custom Shows with no shows: a content-sized list with no rows takes its empty text's width, not the
+/// whole room, so a dialog sized from its rows stays inside the window.
+#[trial]
+fn an_empty_content_sized_list_takes_its_empty_texts_width_not_the_room() {
+    use craft_ui::contract::{Role, Sizing};
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: [u64; 0] = [];
+        let source = keyed(&keys, |key: &u64| *key);
+        let _ =
+            List::new("Shows").sizing(Sizing::Content).empty("No shows").show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key as usize]));
+    });
+    fixture.settle();
+    let list = fixture.by_role(Role::LIST).into_iter().next().expect("the list");
+    let room = fixture.ctx().content_rect().width();
+    assert!(list.rect.width() < room / 2.0, "the empty list keeps to its text: {} in {room}", list.rect.width());
 }
 
 /// A single click on a finding activates it, so the app goes to what it is about.
@@ -1307,6 +1429,48 @@ fn a_toggle_glyph_rests_muted_and_reads_normal_under_the_pointer() {
     );
 }
 
+/// A dimmed row (a shape inside a hidden group) rests its on toggle in `text.faint` with its name, not in the
+/// `text.muted` of an ordinary row's toggle.
+#[trial]
+fn a_dimmed_rows_toggle_glyph_rests_faint() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    use craft_ui::list::{RowInk, ToggleCell};
+    use craft_ui::runtime::env::Env;
+    use egui::Color32;
+    use std::cell::Cell;
+    const EYE: ColumnKey = ColumnKey::new("eye");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let seen = Rc::new(Cell::new((egui::Rect::NOTHING, Color32::TRANSPARENT)));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let text = Env::of(ui).tokens.tokens().color.text;
+        let [r, g, b, a] = text.faint.0;
+        let columns = vec![ColumnSpec::toggle(EYE, "", ToggleColumn::sweepable()), ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0))];
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Layers").columns(columns).show_items(ui, &source, &mut |key, icx| {
+            held.set((icx.cell(&EYE).unwrap_or(egui::Rect::NOTHING), Color32::from_rgba_unmultiplied(r, g, b, a)));
+            ListRow::new(NAMES[*key]).cells(icx.cells()).toggle(ToggleCell::eye(EYE, true)).ink(RowInk::Dimmed)
+        });
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let (cell, faint) = seen.get();
+    let mut tints: Vec<Color32> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if cell.contains(mesh.calc_bounds().center()) => Some(mesh.vertices.iter().map(|vertex| vertex.color)),
+            _ => None,
+        })
+        .flatten()
+        .filter(|color| color.a() > 0)
+        .collect();
+    tints.dedup();
+    assert!(!tints.is_empty() && tints.iter().all(|tint| *tint == faint), "the dimmed row's eye rests in text.faint {faint:?}: {tints:?}");
+}
+
 /// Two rows whose eye cell is on and whose lock cell is off; the source does not flip the first row's cells.
 struct LockedFirst;
 
@@ -1655,6 +1819,43 @@ fn a_revealed_row_past_unbuilt_rows_taller_than_the_estimate_shows_wholly_in_one
     assert!(in_view(&fixture, "Photo 00"), "the first row scrolls back wholly into view");
 }
 
+/// A row that comes back just above the first row in view (an undo that restores it) and is revealed in the same pass
+/// shows: the reveal names it as the anchor, so the anchor rule does not keep the row that was first in view in place
+/// and push the revealed row out above the view.
+#[trial]
+fn a_row_restored_above_the_view_and_revealed_stays_in_view() {
+    use std::cell::{Cell, RefCell};
+    const ROWS: usize = 40;
+    let keys = Rc::new(RefCell::new((0..ROWS).filter(|&at| at != 20).collect::<Vec<usize>>()));
+    let reveal = Rc::new(Cell::new(None::<usize>));
+    let (shown, asked) = (keys.clone(), reveal.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = shown.borrow().clone();
+        let source = keyed(&keys, |key: &usize| *key);
+        let mut list = List::new("Slides");
+        if let Some(key) = asked.take() {
+            list = list.reveal(key);
+        }
+        list.show_items(ui, &source, &mut |key, _| ListRow::new(format!("Slide {key:02}")));
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let view = |fixture: &Fixture| fixture.by_label("Slides").expect("the list's node").rect;
+    let in_view = |fixture: &Fixture, name: &str| fixture.by_label(name).is_some_and(|row| view(fixture).contains_rect(row.rect));
+    // A reveal from below puts Slide 21 at the top of the view.
+    reveal.set(Some(ROWS - 1));
+    fixture.idle(2);
+    reveal.set(Some(21));
+    fixture.idle(2);
+    let top = fixture.by_label("Slide 21").expect("the revealed row").rect;
+    assert!((top.top() - view(&fixture).top()).abs() <= 2.0 && !in_view(&fixture, "Slide 19"), "Slide 21 is first in view");
+
+    keys.borrow_mut().insert(20, 20);
+    reveal.set(Some(20));
+    fixture.idle(3);
+    assert!(in_view(&fixture, "Slide 20"), "the restored and revealed row shows");
+}
+
 /// One disclosure glyph: a section's disclosure and a row's trailing disclosure each paint one filled triangle, the
 /// same size, and no stroked chevron.
 #[trial]
@@ -1724,6 +1925,39 @@ fn a_thumbnails_frame_is_square_and_lies_outside_its_picture() {
     let inner = frame.rect.shrink(frame.stroke.width);
     assert!(inner.contains_rect(picture) && picture.contains_rect(inner.shrink(0.01)), "the picture fills the frame's inside: {frame:?} {picture:?}");
     assert!(row.contains_rect(frame.rect), "the row holds the frame: {row:?} {frame:?}");
+}
+
+/// Custom slide proportions survive list layout; unusable ratios take the same square geometry as a square thumbnail.
+#[trial]
+fn custom_thumbnail_ratios_keep_their_geometry_and_invalid_ratios_are_square() {
+    use craft_ui::list::{ThumbAspect, ThumbSize};
+    let ratios = [1.37, 2.71, 0.63, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -1.0];
+    let pictures = Rc::new(RefCell::new(vec![egui::Rect::NOTHING; ratios.len() + 1]));
+    let painted = pictures.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..=ratios.len()).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Slide sizes").show_items(ui, &source, &mut |key, _| {
+            let at = *key;
+            let aspect = ratios.get(at).copied().map(ThumbAspect::from_ratio).unwrap_or(ThumbAspect::SQUARE);
+            let painted = painted.clone();
+            ListRow::new(format!("Slide size {at}")).thumb_aspect(ThumbSize::Large, aspect, move |_, rect| painted.borrow_mut()[at] = rect)
+        });
+    });
+    fixture.room(Vec2::new(600.0, 1800.0));
+    fixture.settle();
+    let pictures = pictures.borrow();
+    let square = pictures[ratios.len()];
+    assert!(square.is_positive());
+    for (at, ratio) in ratios.into_iter().enumerate() {
+        let picture = pictures[at];
+        assert!(fixture.by_label(&format!("Slide size {at}")).expect("the row").rect.contains_rect(picture));
+        if ratio.is_finite() && ratio > 0.0 {
+            assert!((picture.width() / picture.height() - ratio).abs() < 0.001, "the picture keeps its custom aspect");
+        } else {
+            assert!((picture.width() - square.width()).abs() < 0.01 && (picture.height() - square.height()).abs() < 0.01);
+        }
+    }
 }
 
 /// A row whose label comes from styled spans draws its match, and nothing else of the label, on the highlight, and the
@@ -2239,11 +2473,7 @@ fn a_rename_editor_selects_the_name_once_keeps_the_caret_and_escape_cancels() {
     let field = egui_focused(fixture.ctx()).expect("the rename field takes the focus");
     assert_eq!(caret(fixture.ctx(), field), Some(name.chars().count()), "the field opens with the whole name selected");
     fixture.key(Key::Home, Modifiers::NONE);
-    eprintln!("DIAG rename caret: right after Home {:?} focused {:?}", caret(fixture.ctx(), field), egui_focused(fixture.ctx()) == Some(field));
-    for frame in 0..3 {
-        fixture.idle(1);
-        eprintln!("DIAG rename caret: idle {frame} {:?} focused {:?}", caret(fixture.ctx(), field), egui_focused(fixture.ctx()) == Some(field));
-    }
+    fixture.idle(3);
     assert_eq!(caret(fixture.ctx(), field), Some(0), "later frames keep the caret the user put");
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert!(edits(&seen).is_empty(), "Escape ends the rename with no edit: {:?}", seen.borrow());
@@ -2391,6 +2621,64 @@ fn tight_thumbnail_rows_stand_lower_and_indent_less() {
     assert!(0.0 < tight_indent && tight_indent < roomy_indent, "a level indents less ({tight_indent}) than an icon slot ({roomy_indent})");
 }
 
+/// How far a row two levels down starts after the one a level down, under `indent` (a leaf inside a group steps one
+/// level past its parent's disclosure column, so two leaves one level apart differ by exactly one indent step).
+fn tree_indent_step(indent: Option<craft_ui::list::TreeIndent>) -> f32 {
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Folders").show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]).depth(*key));
+    });
+    if let Some(indent) = indent {
+        fixture.root_value(indent);
+    }
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    let label_x = |name: &str| fixture.texts().iter().find(|text| text.text == name).expect("the row paints its label").rect.left();
+    label_x(NAMES[2]) - label_x(NAMES[1])
+}
+
+/// A list whose scope sets `TreeIndent` indents a level by that many points, whatever the size set's own step; with no
+/// value (or `TreeIndent::new(0.0)`) a level keeps the size set's step, so no other list changes.
+#[trial]
+fn a_scope_tree_indent_sets_how_far_a_level_steps_in() {
+    use craft_ui::list::TreeIndent;
+    let own = tree_indent_step(None);
+    let unset = tree_indent_step(Some(TreeIndent::new(0.0)));
+    let set = tree_indent_step(Some(TreeIndent::new(10.0)));
+    assert!((unset - own).abs() < 0.01, "a zero value keeps the size set's step ({} with none, {} with zero)", own, unset);
+    assert!((set - 10.0).abs() < 0.01, "a level steps in by the value the scope sets: {set}");
+    assert!(own > set, "the size set's own step ({own}) is wider than the 10 pt the scope sets");
+}
+
+/// A host's step must be a real length: `+inf` (or NaN) is no step, so a level keeps the size set's, and a depth-0 row's
+/// `0 * step` never turns into a NaN that fails the row's own fit.
+#[trial]
+fn a_tree_indent_that_is_not_a_finite_length_keeps_the_size_sets_step() {
+    use craft_ui::list::TreeIndent;
+    let own = tree_indent_step(None);
+    for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, -4.0] {
+        let step = tree_indent_step(Some(TreeIndent::new(bad)));
+        assert_eq!(step, own, "TreeIndent({bad}) is no step, so a level keeps the size set's {own}");
+    }
+}
+
+/// Invalid indentation must not make a roomy depth-zero row lose an optional control: `0 * +inf` would be NaN.
+#[trial]
+fn a_roomy_root_row_keeps_its_optional_control_with_infinite_tree_indent() {
+    use craft_ui::buttons::Button;
+    use craft_ui::list::TreeIndent;
+
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Folders")
+            .show_items(ui, &source, &mut |_, _| ListRow::new("Root folder").depth(0).optional_field(Button::new("Folder options"), |_| {}));
+    });
+    fixture.room(Vec2::new(600.0, 120.0)).root_value(TreeIndent::new(f32::INFINITY)).settle();
+    assert!(fixture.by_label("Root folder").is_some(), "the depth-zero row is present");
+    assert!(fixture.by_label("Folder options").is_some(), "the optional control fits on the roomy root row");
+}
+
 /// A section heading with children offers Expand while closed and Collapse while open, and neither while its list or
 /// its own row is disabled.
 #[trial]
@@ -2460,4 +2748,126 @@ fn a_disabled_section_heading_offers_no_expand_or_collapse() {
             }
         }
     }
+}
+
+/// A list of one row named "Poster.psd" with the detail "/tmp/work", after the label with `after`, in `direction`.
+fn detail_row(after: bool, direction: craft_ui::runtime::env::Direction) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|_| std::borrow::Cow::Borrowed("Poster.psd"));
+        let _ = List::new("Files").show_items(ui, &source, &mut |_, _| {
+            let row = ListRow::new("Poster.psd").detail("/tmp/work");
+            if after { row.detail_after() } else { row }
+        });
+    });
+    fixture.direction(direction);
+    fixture.room(Vec2::new(400.0, 200.0)).settle();
+    fixture
+}
+
+/// `detail_after` puts the detail on the label's line, after the label in reading order, so the row is shorter than
+/// one with the detail on a second line; the row is still named by its label and detail.
+#[trial]
+fn a_detail_after_the_label_shares_its_line_in_reading_order() {
+    use craft_ui::runtime::env::Direction;
+    let below = detail_row(false, Direction::Ltr);
+    let tall = below.by_label("Poster.psd, /tmp/work").expect("the two-line row").rect;
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let fixture = detail_row(true, direction);
+        let row = fixture.by_label("Poster.psd, /tmp/work").expect("the row is named by its label and detail").rect;
+        assert!(row.height() < tall.height(), "the one-line row ({row:?}) is shorter than the two-line row ({tall:?})");
+        let texts = fixture.texts();
+        let label = texts.iter().find(|text| text.text == "Poster.psd").expect("the label shows").rect;
+        let detail = texts.iter().find(|text| text.text == "/tmp/work").expect("the detail shows").rect;
+        assert!(detail.center().y > label.top() && detail.center().y < label.bottom(), "{direction:?}: the detail is on the label's line");
+        match direction {
+            Direction::Rtl => assert!(detail.right() < label.left(), "{direction:?}: the detail is left of the label: {label:?} {detail:?}"),
+            _ => assert!(detail.left() > label.right(), "{direction:?}: the detail is right of the label: {label:?} {detail:?}"),
+        }
+        assert!(row.contains(detail.center()), "{direction:?}: the detail stays in its row");
+    }
+}
+
+/// A row of document text with `detail_after` keeps its detail on a second line under the label.
+#[trial]
+fn a_document_row_keeps_a_detail_after_the_label_on_its_second_line() {
+    use craft_ui::fonts::FontRef;
+    use craft_ui::list::DocumentRows;
+    use craft_ui::primitives::HAlign;
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let list = List::new("Fields").document_rows(DocumentRows::new(FontRef::proportional(), 32.0, HAlign::Start));
+        let _ = list.show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]).detail("Page 4").detail_after());
+    });
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+    let row = fixture.by_label(&format!("{}, Page 4", NAMES[0])).expect("the row shows").rect;
+    let shapes = fixture.frame_shapes();
+    let label = painted_at(&shapes, NAMES[0]).expect("the label paints");
+    let detail = painted_at(&shapes, "Page 4").expect("the detail paints");
+    assert!(detail.center().y > label.center().y, "the detail is under the label: {label:?} {detail:?}");
+    assert!(detail.left() < label.right(), "the detail is not after the label: {label:?} {detail:?}");
+    assert!(row.expand(0.5).contains_rect(detail), "the row holds the detail: {detail:?} in {row:?}");
+}
+
+/// `RowInk::Accent` draws the label in the theme's accent text color, where a normal row draws it in another ink.
+#[trial]
+fn an_accent_row_draws_its_label_in_the_accent_text_color() {
+    use craft_ui::list::RowInk;
+    use craft_ui::runtime::env::Env;
+    let label_color = |ink: RowInk| {
+        let accent = Rc::new(RefCell::new(egui::Color32::TRANSPARENT));
+        let seen = Rc::clone(&accent);
+        let mut fixture = Fixture::new(move |ui| {
+            *seen.borrow_mut() = egui::Color32::from(craft_theme::Srgba::from(Env::of(ui).tokens.color.accent.text));
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key).with_text(|_| std::borrow::Cow::Borrowed("Poster.psd"));
+            let _ = List::new("Files").show_items(ui, &source, &mut |_, _| ListRow::new("Poster.psd").ink(ink));
+        });
+        fixture.room(Vec2::new(400.0, 200.0)).settle();
+        let drawn = fixture.frame_shapes().iter().find_map(|shape| match shape {
+            egui::Shape::Text(shown) if shown.galley.text() == "Poster.psd" => shown.galley.job.sections.first().map(|section| section.format.color),
+            _ => None,
+        });
+        let accent = *accent.borrow();
+        (drawn.expect("the row draws its label"), accent)
+    };
+    let (accented, accent) = label_color(RowInk::Accent);
+    assert_eq!(accented, accent, "the accent row's label is in the accent text color");
+    let (normal, _) = label_color(RowInk::Normal);
+    assert_ne!(normal, accent, "a normal row's label is not");
+}
+
+/// A row whose label column holds a cell field keeps a `detail_after` detail on a second line under the field: the
+/// detail is drawn, and the row is as tall as the same row without `detail_after`.
+#[trial]
+fn a_field_label_row_keeps_a_detail_after_the_label_on_its_second_line() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::buttons::Link;
+    use craft_ui::contract::ColumnSpec;
+    use craft_ui::table::Table;
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let row_of = |after: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            let _ = Table::<usize>::new("Appearance", vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0))]).show_items(
+                ui,
+                &source,
+                &mut |_, icx| {
+                    let row = ListRow::new("Fill").detail("Solid").cells(icx.cells()).cell_field(NAME, Link::new("Fill:"), |_| {});
+                    if after { row.detail_after() } else { row }
+                },
+            );
+        });
+        fixture.room(Vec2::new(400.0, 200.0)).settle();
+        let row = fixture.by_label("Fill, Solid").expect("the row is named by its label and detail").rect;
+        let shapes = fixture.frame_shapes();
+        (row, painted_at(&shapes, "Solid"))
+    };
+    let (below, _) = row_of(false);
+    let (row, detail) = row_of(true);
+    let detail = detail.expect("the detail is drawn");
+    assert!(row.expand(0.5).contains_rect(detail), "the row holds the detail: {detail:?} in {row:?}");
+    assert!((row.height() - below.height()).abs() < 0.5, "the row keeps its two-line height: {row:?} {below:?}");
 }

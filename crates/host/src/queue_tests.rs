@@ -40,7 +40,22 @@ fn drain(queue: &JobQueue<&'static str, &'static str>) -> Vec<&'static str> {
     std::iter::from_fn(|| queue.try_recv()).map(|Finished { result, .. }| result).collect()
 }
 
-// A second submit for a waiting key runs only the second job; the first never runs.
+/// A second submit for a waiting key runs only the second job; the first never runs.
+#[test]
+fn a_second_submit_for_a_waiting_key_replaces_the_first() {
+    let (queue, jobs, _) = queue(1);
+    let stale_runs = Arc::new(AtomicUsize::new(0));
+    let ran = stale_runs.clone();
+    queue.submit("preview", Priority::VISIBLE, move |_| {
+        ran.fetch_add(1, Ordering::Relaxed);
+        "stale"
+    });
+    let newest = "newest";
+    queue.submit("preview", Priority::VISIBLE, move |_| newest);
+    jobs.run_all();
+    assert_eq!(drain(&queue), [newest], "only the replacement result arrives");
+    assert_eq!(stale_runs.load(Ordering::Relaxed), 0, "the replaced job never renders");
+}
 
 // With two lanes: a key's second job waits until its first ends, while another key's job runs.
 #[test]

@@ -1,21 +1,66 @@
 //! This crate against the app's previous code (`crate::reference`), on the same scenes. For the
 //! scenes in this module, every shadow texel, raster pixel, depth, resolved pixel and encoded
-//! pixel matches bit for bit; the README's Origin section lists the scenes that differ. Each test
+//! pixel matches bit for bit, except spot-lit colors in the lit scenes, which differ by at most
+//! [`SPOT_AXIS_TOLERANCE`]; the README's Origin section lists the scenes that differ. Each test
 //! prints the 64-bit FNV-1a hash of each output from both sides.
 
-use craft_raster3d::{Limits, Scene, try_encode, try_render, try_render_cpu, try_resolve, try_shadow_maps};
+use craft_raster3d::{Limits, Scene, ShadowMap, try_encode, try_render, try_render_cpu, try_resolve, try_shadow_maps};
 
 use crate::reference::effectcraft as ec;
 use crate::{bits, bits4, fnv, lit_scene, quad_scene};
 
+/// A shadow map's fields, with each float as its bits.
+type MapBits = ([[u32; 4]; 3], u32, bool, u32, u32, u32, u32);
+
+/// The fields of each shadow map, with the floats as bits so that 0 and −0 differ.
+fn map_bits(maps: &[ShadowMap]) -> Vec<MapBits> {
+    maps.iter()
+        .map(|m| (m.view.map(|r| r.map(f32::to_bits)), m.focal.to_bits(), m.ortho, m.size, m.offset, m.bias.to_bits(), m.radius.to_bits()))
+        .collect()
+}
+
+/// Largest difference in a linear color channel from normalizing a spot light's axis before the
+/// cone test, which the previous code did not do. The lit scenes reach 1.32e-6.
+const SPOT_AXIS_TOLERANCE: f32 = 2e-6;
+
+/// The same bound after encoding: the sRGB transfer function's slope is at most 12.92.
+const SPOT_AXIS_ENCODED_TOLERANCE: f32 = 12.92 * SPOT_AXIS_TOLERANCE;
+
+/// Asserts that two color planes match bit for bit when `tolerance` is 0, and otherwise that
+/// every channel differs by at most `tolerance`. Prints how many pixels differ.
+fn assert_colors(name: &str, stage: &str, ours: &[[f32; 4]], theirs: &[[f32; 4]], tolerance: f32) {
+    if tolerance == 0.0 {
+        assert_eq!(bits4(ours), bits4(theirs), "{name}: {stage}");
+        return;
+    }
+    assert_eq!(ours.len(), theirs.len(), "{name}: {stage} size");
+    let (mut pixels, mut max) = (0, 0.0f32);
+    for (a, b) in ours.iter().zip(theirs) {
+        let mut d = 0.0f32;
+        for (x, y) in a.iter().zip(b) {
+            let c = (x - y).abs();
+            // A NaN difference fails this comparison.
+            assert!(c <= tolerance, "{name}: {stage} differs by {c} at {a:?} vs {b:?}");
+            d = d.max(c);
+        }
+        pixels += usize::from(a.map(f32::to_bits) != b.map(f32::to_bits));
+        max = max.max(d);
+    }
+    println!("{name} {stage}: {pixels} pixels differ, by at most {max:e}");
+}
+
 /// Runs both sides on `scene`: shadow maps (when `shadows`), the raster, the resolve and the
-/// encoding, and asserts that every output matches bit for bit.
+/// encoding, and asserts that every output matches bit for bit. Where a spot light's `f32` axis
+/// is not exactly unit length, colors may differ by up to [`SPOT_AXIS_TOLERANCE`] (encoded, by
+/// [`SPOT_AXIS_ENCODED_TOLERANCE`]); depths and shadow maps still match bit for bit.
 fn compare(name: &str, scene: &Scene, shadows: Option<bool>) {
+    let spot_off_unit = scene.lights.iter().any(|l| l.kind == 1 && l.dir.iter().map(|c| c * c).sum::<f32>().sqrt() != 1.0);
+    let (tol, enc_tol) = if spot_off_unit { (SPOT_AXIS_TOLERANCE, SPOT_AXIS_ENCODED_TOLERANCE) } else { (0.0, 0.0) };
     let (mut ours, mut theirs) = (scene.clone(), scene.clone());
     if let Some(draft) = shadows {
         try_shadow_maps(&mut ours, draft, &Limits::default()).unwrap();
         ec::raster::shadow_maps(&mut theirs, draft);
-        assert_eq!(ours.shadows, theirs.shadows, "{name}: shadow maps");
+        assert_eq!(map_bits(&ours.shadows), map_bits(&theirs.shadows), "{name}: shadow maps");
         assert_eq!(bits(&ours.shadow_texels), bits(&theirs.shadow_texels), "{name}: shadow texels");
         assert_eq!(ours.lights, theirs.lights, "{name}: light marks");
         assert_eq!(ours.env, theirs.env, "{name}: environment mark");
@@ -24,24 +69,25 @@ fn compare(name: &str, scene: &Scene, shadows: Option<bool>) {
     let t = try_render(&ours, &Limits::default()).unwrap();
     let r = ec::raster::render(&theirs);
     assert_eq!((t.width, t.height), (r.width, r.height));
-    assert_eq!(bits4(&t.color), bits4(&r.color), "{name}: raster color");
+    assert_colors(name, "raster color", &t.color, &r.color, tol);
     assert_eq!(bits(&t.depth), bits(&r.depth), "{name}: raster depth");
     println!("{name} raster: ours {:016x} theirs {:016x}", fnv(&t.color, &t.depth), fnv(&r.color, &r.depth));
     let k = ours.ssaa.max(1);
     let (img, depth) = try_resolve(&t, k).unwrap();
     let (rimg, rdepth) = ec::resolve(&r, k);
     assert_eq!((img.width, img.height), (rimg.width, rimg.height));
-    assert_eq!(bits4(&img.data), bits4(&rimg.data), "{name}: resolved color");
+    assert_colors(name, "resolved color", &img.data, &rimg.data, tol);
     assert_eq!(bits(&depth), bits(&rdepth), "{name}: resolved depth");
     let (cpu, cpu_depth) = try_render_cpu(&ours, &Limits::default()).unwrap();
     let (rcpu, rcpu_depth) = ec::render_cpu(&theirs);
-    assert_eq!(bits4(&cpu.data), bits4(&rcpu.data), "{name}: render_cpu color");
+    assert_eq!((cpu.width, cpu.height), (rcpu.width, rcpu.height), "{name}: render_cpu size");
+    assert_colors(name, "render_cpu color", &cpu.data, &rcpu.data, tol);
     assert_eq!(bits(&cpu_depth), bits(&rcpu_depth), "{name}: render_cpu depth");
     println!("{name} resolved: ours {:016x} theirs {:016x}", fnv(&img.data, &depth), fnv(&rimg.data, &rdepth));
     let (mut enc, mut renc) = (img, rimg);
     try_encode(&mut enc).unwrap();
     ec::encode(&mut renc);
-    assert_eq!(bits4(&enc.data), bits4(&renc.data), "{name}: encoded");
+    assert_colors(name, "encoded", &enc.data, &renc.data, enc_tol);
     println!("{name} encoded: ours {:016x} theirs {:016x}", fnv(&enc.data, &[]), fnv(&renc.data, &[]));
 }
 

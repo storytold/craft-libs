@@ -1,6 +1,7 @@
-//! Stories of the Levels editor: RGB with a histogram, a stale histogram, mixed levels and a refused value.
+//! Stories of the Levels editor: RGB with a histogram, a stale histogram, a host's rows, mixed levels and a refused
+//! value.
 
-use super::{Levels, LevelsEditor};
+use super::{Levels, LevelsEditor, LevelsPart};
 use crate::ui::curve::stories::story_bins;
 use crate::ui::histogram::{ChannelColor, HistogramData};
 use craft_behavior::Mixed;
@@ -37,6 +38,22 @@ fn levels_editor_stale(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .histogram(&histogram)
         .stale(true)
         .value("Red channel")
+        .show(ui)
+        .into()
+}
+
+/// A host that sets the levels in its own rows: no number fields, the gamma locked, the clipped levels shaded and the
+/// transfer curve drawn.
+#[story(LevelsEditor<'static>, covers = [], drive = Drive::Never)]
+fn levels_editor_host_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let bins = story_bins(0.0);
+    let histogram = HistogramData::tone(&bins, ChannelColor::Neutral);
+    LevelsEditor::new("Levels", data.bind("host", Levels::new(30.0, 1.4, 220.0, 10.0, 245.0)))
+        .histogram(&histogram)
+        .locked(LevelsPart::Gamma)
+        .fields(false)
+        .transfer()
+        .value("RGB channel")
         .show(ui)
         .into()
 }

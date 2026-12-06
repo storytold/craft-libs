@@ -309,6 +309,91 @@ fn a_sink_keeps_early_lines_bounded_and_stops_at_its_size_cap() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// An attachment failure must report the path, stop buffering for a file, and leave stderr usable.
+#[test]
+fn attaching_to_an_unusable_directory_reports_an_error_and_keeps_logging() {
+    use log::Log;
+
+    const CHILD: &str = "CRAFT_LOG_ATTACH_TRIAL_CHILD";
+    const MESSAGE: &str = "logging survives an unusable directory";
+    if std::env::var_os(CHILD).is_none() {
+        // A child process makes the real stderr write observable without replacing the logger's sink.
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", "logs::logs_tests::attaching_to_an_unusable_directory_reports_an_error_and_keeps_logging", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .expect("child trial ran");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(MESSAGE), "later records still reach standard error");
+        return;
+    }
+    let blocked = temp_dir("unusable");
+    std::fs::write(&blocked, "not a directory").expect("block the log directory");
+    let logger = AppLogger::new(NAMES, Filter::parse("info"), true);
+    logger.log(&log::Record::builder().level(log::Level::Info).target("craft_logs_trial").args(format_args!("early record")).build());
+    let error = logger.attach_dir(&blocked).expect_err("a file cannot be a log directory");
+    assert!(error.starts_with(&format!("{}:", blocked.display())), "{error}");
+    logger.log(&log::Record::builder().level(log::Level::Error).target("craft_logs_trial").args(format_args!("{MESSAGE}")).build());
+    let sink = logger.sink.lock().expect("sink");
+    assert!(sink.file.is_none() && sink.pending.is_empty(), "no records wait for a file that cannot open");
+    drop(sink);
+    std::fs::remove_file(blocked).expect("remove the blocked path");
+}
+
+// A clock far past chrono's year range keeps its full year through the 400-year cycle, never a
+// reset to the epoch. Windows' SystemTime holds only up to about year 30828, so the test runs on
+// the other native targets.
+#[cfg(all(not(windows), not(target_arch = "wasm32")))]
+#[test]
+fn timestamps_far_past_year_9999_keep_their_full_year() {
+    use std::time::Duration;
+    // `u64::MAX / 2` seconds is `i64::MAX` seconds.
+    let at = |secs: u64| web_time::UNIX_EPOCH.checked_add(Duration::from_secs(secs)).expect("representable on this target");
+    assert_eq!(timestamp(at(u64::MAX / 2)), "292277026596-12-04T15:30:07.000Z");
+    assert_eq!(timestamp(at(10_000_000_000_000)), "318857-05-20T17:46:40.000Z");
+}
+
+// A line carries the time, the padded level, the thread, the target and the message; a message's
+// own trailing newline is dropped and its inner lines stay.
+#[test]
+fn a_line_carries_time_level_thread_target_and_message() {
+    assert_eq!(
+        format_line("2026-10-08T07:59:17.728Z", log::Level::Info, "main", "photocraft", "rendering with Mesa (Vulkan, IntegratedGpu)"),
+        "2026-10-08T07:59:17.728Z INFO  [main] photocraft: rendering with Mesa (Vulkan, IntegratedGpu)\n"
+    );
+    assert!(format_line("t", log::Level::Error, "w", "x", "a\nb\n").ends_with("x: a\nb\n"));
+}
+
+// The logger applies its filter before anything is kept: a record logged before the directory is
+// known reaches the file first, a filtered-out record never does, and later records follow.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_logger_filters_records_and_writes_them_to_the_attached_file() {
+    use log::Log;
+    let dir = temp_dir("logger");
+    let logger = AppLogger::new(NAMES, Filter::parse(&NAMES.default_filter()), false);
+    let record = |level, target: &'static str, msg: &'static str| {
+        logger.log(&log::Record::builder().level(level).target(target).args(format_args!("{msg}")).build());
+    };
+    record(log::Level::Info, "photocraft", "before the settings directory");
+    record(log::Level::Info, "wgpu_core::device", "too chatty");
+    let path = logger.attach_dir(&dir).expect("attach");
+    assert_eq!(path, dir.join(NAMES.file()));
+    record(log::Level::Warn, "wgpu_hal::vulkan", "a real warning");
+    record(log::Level::Error, "photocraft_gpu::guard", "recovered from a panic: boom");
+    record(log::Level::Debug, "photocraft", "below info");
+    let text = read(&path);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert!(lines[0].contains(" INFO  [") && lines[0].ends_with("photocraft: before the settings directory"), "{text}");
+    assert!(lines[1].ends_with("wgpu_hal::vulkan: a real warning"), "{text}");
+    assert!(lines[2].contains(" ERROR [") && lines[2].ends_with("photocraft_gpu::guard: recovered from a panic: boom"), "{text}");
+    assert!(logger.enabled(&log::Metadata::builder().level(log::Level::Info).target("photocraft_ui").build()));
+    assert!(!logger.enabled(&log::Metadata::builder().level(log::Level::Info).target("naga").build()));
+    drop(logger);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_poisoned_sink_still_logs() {
     use log::Log;
@@ -325,21 +410,4 @@ fn a_poisoned_sink_still_logs() {
     logger.log(&log::Record::builder().level(log::Level::Warn).target("photocraft").args(format_args!("after the poison")).build());
     assert!(read(&path).contains("photocraft: after the poison"));
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn attaching_to_an_unusable_directory_reports_an_error_and_keeps_logging() {
-    use log::Log;
-    let dir = temp_dir("unusable");
-    std::fs::create_dir_all(dir.parent().expect("parent")).expect("tmp");
-    std::fs::write(&dir, "not a directory").expect("block");
-    let logger = AppLogger::new(NAMES, Filter::parse("info"), false);
-    logger.log(&log::Record::builder().level(log::Level::Error).target("x").args(format_args!("early")).build());
-    assert!(logger.attach_dir(&dir).is_err());
-    logger.log(&log::Record::builder().level(log::Level::Error).target("x").args(format_args!("still fine")).build());
-    // Nothing waits in memory for a file that won't come.
-    let sink = logger.sink.lock().expect("sink");
-    assert!(sink.pending.is_empty() && sink.file.is_none());
-    drop(sink);
-    let _ = std::fs::remove_file(&dir);
 }

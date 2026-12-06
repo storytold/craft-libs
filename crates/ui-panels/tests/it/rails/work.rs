@@ -1,13 +1,13 @@
-//! The work a rail does in a pass: its grid replays while the pointer is away, tips included, and a grid that runs reads
-//! each tool's command once.
+//! The work a rail does in a pass: its grid replays while the pointer is away, tips included, a grid that runs reads
+//! each tool's command once, and a press held on one slot runs only that slot's button.
 
-use super::{CUT, REDO, UNDO, tools};
+use super::{CUT, HELD, REDO, UNDO, tools};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Role, Show as _, Tracked};
 use craft_ui::display::Text;
 use craft_ui::rails::{LastUsed, ToolRail, ToolSlot, ToolTips};
-use craft_ui::testing::pointer::moved;
-use craft_ui::testing::{Fixture, MemoRun, audit_replays, last_pass_command_reads, last_pass_memo_runs, trial};
+use craft_ui::testing::pointer::{moved, press};
+use craft_ui::testing::{Fixture, MemoRun, audit_replays, last_pass_command_reads, last_pass_memo_runs, last_pass_runs, trial};
 use egui::Ui;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -88,6 +88,44 @@ fn a_grid_that_runs_reads_each_tool_command_once() {
     assert_eq!(grid_runs(&fixture).0, 1, "with the pointer over it, the grid runs");
     let reads = last_pass_command_reads(fixture.ctx());
     assert!(reads <= READS, "a pass of the grid reads {reads} command states, at most {READS}");
+}
+
+/// The flyout buttons that ran in each of 3 passes while a press holds the flyout of the first slot open, in a rail of
+/// that slot (Undo and Redo, with the tear-off bar) and `others` more slots of Cut and Redo. The audit checks each
+/// replay of the passes against a run.
+fn held_flyout_button_runs(others: u32) -> Vec<u32> {
+    let mut all = vec![ToolSlot::new(0, tools(&[UNDO, REDO]))];
+    all.extend((1..=others).map(|id| ToolSlot::new(id, tools(&[CUT, REDO]))));
+    let (slots, last) = (Tracked::new(all), Tracked::new(LastUsed::default()));
+    let mut fixture = Fixture::new(move |ui| {
+        ToolRail::new("Tools", &slots, &UNDO, &last).tear_off().show_rail(ui, |_, _| {});
+    });
+    fixture.room(egui::Vec2::new(300.0, 600.0)).settle();
+    let undo = fixture.by_role(Role::BUTTON).into_iter().next().expect("the Undo slot's button shows").center();
+    fixture.frame(vec![moved(undo), press(undo)]);
+    fixture.advance(HELD);
+    fixture.frame(vec![]);
+    assert!(fixture.by_label("Redo").is_some(), "the held press opened the Undo slot's flyout");
+    audit_replays(fixture.ctx(), true);
+    let runs = (0..3)
+        .map(|_| {
+            fixture.frame(vec![]);
+            let runs = last_pass_runs(fixture.ctx());
+            runs.iter().filter(|(name, _)| name.contains("FlyoutButton")).map(|(_, runs)| *runs).sum()
+        })
+        .collect();
+    audit_replays(fixture.ctx(), false);
+    assert!(fixture.by_label("Redo").is_some(), "the flyout stays open while the press is held");
+    runs
+}
+
+/// While a press holds one slot's flyout open the rail runs that slot's button in every pass; the other slots' buttons
+/// replay, so the work of a pass does not grow with the slots.
+#[trial]
+fn a_held_flyout_runs_only_its_own_slots_button() {
+    let alone = held_flyout_button_runs(0);
+    assert!(alone.iter().all(|runs| *runs > 0), "the held button runs in every pass: {alone:?}");
+    assert_eq!(held_flyout_button_runs(6), alone, "the 6 other slots' buttons replay while the press is held");
 }
 
 /// The command reads of a pass in which the grid runs: each of the 3 tools once, and those of the two buttons' faces.

@@ -6,7 +6,7 @@ use crate::runtime::egui::ime as os;
 use crate::runtime::egui::input::Arrived;
 use crate::runtime::egui::pass;
 use crate::runtime::frame::{PerViewport, Stored};
-use craft_behavior::EditorInput;
+use craft_behavior::{EditorInput, PartKey};
 use egui::ime_context::{CommittedText, ImeContextTracker, ImeContextUpdate, ImeMutationStamp, ImeObservation, ImeTarget};
 use egui::output::{IMESurroundingText, ImeChangeCause};
 use egui::{Context, Event, IMEPurpose, Id, Key, Rect, ViewportId};
@@ -14,12 +14,21 @@ use egui::{Context, Event, IMEPurpose, Id, Key, Rect, ViewportId};
 /// Frames after a commit in which the keys that end a composition stay guarded.
 const GUARD_FRAMES: u8 = 1;
 
+/// The egui widget of component `id`'s editor part `key`, which holds key focus and owns the IME
+/// (`primitives::ImeSurface`).
+pub(crate) fn editor_widget(id: Id, key: PartKey) -> Id {
+    crate::runtime::memory::sub(id, ("editor", key))
+}
+
 #[derive(Default)]
 struct Engine {
-    /// Events taken from raw input, delivered at the begin hook, each with its place among the frame's other events
-    /// (`os::take_events`).
+    /// Events taken from raw input, delivered after host composition is declared, each with its place among the
+    /// pass's other events (`os::take_events`).
     queue: Vec<(os::Raw, usize)>,
     owner: Option<Id>,
+    /// The text stop focus was on at the last end hook: the owner the next begin hook resolves. An editor that took
+    /// the focus in that pass owns the next frame's IME events before it is the owner (`input_hook`).
+    next: Option<Id>,
     /// The egui fork's input-method context tracker of this viewport: each end hook observes the owner once, and the
     /// tracker gives the output its context generation, its bounded surrounding text and the cause of a change.
     tracker: ImeContextTracker,
@@ -33,6 +42,8 @@ struct Engine {
     published: Option<u64>,
     composing: bool,
     guard: u8,
+    /// The commits queued this pass that set the key guard and have not been dropped.
+    guarded_commits: usize,
     /// A reset was asked for; events of the old composition are dropped until its completion arrives.
     stale: bool,
     /// The reset request `stale` waits for, as the pass that published it got it back. `None` before it is published,
@@ -57,6 +68,14 @@ struct Engine {
     /// it interrupted, oldest first, unanswered yet: their completions and retirements are the app's and stay in
     /// egui's input for it, fence or not. The latest one published while the fence is up is the fence's `reset`.
     host_resets: Vec<egui::ImeResetId>,
+    /// Those requests answered in the current input hook, or held back with their answers from an earlier one.
+    host_answered_now: Vec<egui::ImeResetId>,
+    /// The fence that a completion in the current input hook ended with no framework editor owning the IME: its reset
+    /// and whether it was stale. When the key stage holds that completion back, the fence stands again until it replays.
+    host_fence_ended: Option<(egui::ImeResetId, bool)>,
+    /// Those requests whose answers the key stage held back for the next frame (`defer_after`): the next input hook
+    /// still leaves the answers in egui's input for the app.
+    host_answers: Vec<egui::ImeResetId>,
 }
 
 /// An app's own editor holding the IME: the owner and context generation of the IME output it wrote, and whether it
@@ -191,12 +210,62 @@ impl Engine {
         self.owner = owner;
     }
 
+    /// Folds this pass's queue after the owner can declare its host composition. Draining here and at the end
+    /// hook keeps an event-free second pass from receiving the first pass's edits.
+    fn deliver(&mut self) {
+        for (raw, place) in std::mem::take(&mut self.queue) {
+            match raw {
+                // A completion of an earlier request is stale: the latest request still fences.
+                os::Raw::ResetCompleted(id) => {
+                    if self.reset == Some(id) {
+                        self.stale = false;
+                        self.reset = None;
+                    }
+                }
+                // The integration dropped the request without completing it; the end hook asks again.
+                os::Raw::ResetRetired(id) => {
+                    if self.reset == Some(id) {
+                        self.reset = None;
+                    }
+                }
+                _ if self.stale || self.owner.is_none() => {}
+                os::Raw::Preedit { text, cursor_chars } => {
+                    self.composing = !text.is_empty();
+                    let cursor = cursor_chars.map(|range| {
+                        let at = |chars: usize| text.char_indices().nth(chars).map_or(text.len(), |(byte, _)| byte);
+                        at(range.start)..at(range.end)
+                    });
+                    self.preedit = text.clone();
+                    self.edits.push((EditorInput::preedit(text, cursor), place));
+                }
+                os::Raw::DeleteSurrounding { before, after } => self.edits.push((EditorInput::delete_surrounding(before, after), place)),
+                os::Raw::DeleteSurroundingBytes { before, after } => {
+                    self.edits.push((EditorInput::delete_surrounding_bytes(before, after), place));
+                }
+                os::Raw::Commit(text) => {
+                    let marked = std::mem::take(&mut self.composing);
+                    self.preedit.clear();
+                    // An empty commit with nothing marked inserts nothing, so it replaces no selection either, and
+                    // ends no composition whose confirming key needs the guard.
+                    if text.is_empty() && !marked {
+                        continue;
+                    }
+                    self.guard = GUARD_FRAMES;
+                    self.guarded_commits += 1;
+                    self.edits.push((EditorInput::ImeCommit, place));
+                    self.edits.push((EditorInput::Text(text.into()), place));
+                }
+            }
+        }
+    }
+
     /// Ends the composition of `owner` here and has the end hook interrupt the OS composition; its late events are
     /// dropped until the reset completes.
     fn interrupt(&mut self, owner: Id) {
         self.composing = false;
         self.preedit.clear();
         self.stale = true;
+        self.reset = None;
         self.interrupt = Some(owner);
         self.discard = true;
     }
@@ -220,15 +289,21 @@ impl Engine {
     /// ends here, before the hook follows the app's editor.
     fn host_answered(&mut self, event: &Event, start: usize, place: usize) {
         let (Event::ImeResetCompleted { request_id: id } | Event::ImeResetRetired { request_id: id }) = event else { return };
+        if self.host_answers.contains(id) {
+            self.host_answers.retain(|own| own != id);
+            self.host_answered_now.push(*id);
+        }
         let Some(at) = self.host_resets.iter().position(|own| own == id) else { return };
         let answered: Vec<_> = match event {
             Event::ImeResetCompleted { .. } => self.host_resets.drain(..=at).collect(),
             _ => vec![self.host_resets.remove(at)],
         };
+        self.host_answered_now.extend(answered.iter().copied());
         let Some(reset) = self.reset.filter(|reset| answered.contains(reset)) else { return };
         if !matches!(event, Event::ImeResetCompleted { .. }) {
             self.reset = None;
         } else if self.owner.is_none() {
+            self.host_fence_ended = Some((reset, self.stale));
             self.reset = None;
             self.stale = false;
         } else {
@@ -268,18 +343,31 @@ fn current<R>(ctx: &Context, f: impl FnOnce(&mut Engine) -> R) -> R {
     with(ctx, pass::current_viewport(ctx), f)
 }
 
-/// The input hook: takes the IME events out of raw input while a framework editor owns the IME, or while the reset
+/// The input hook: takes the IME events out of raw input while a framework editor owns the IME or holds the focus the
+/// begin hook gives it the IME for (`Engine::next`), or while the reset
 /// the engine asked for is pending (the late events of the interrupted composition, and the OS's answer), and removes
 /// the keys that would end the composition. With no framework editor, the events after the reset's completion are
 /// the app's own editor's again, and the hook follows that editor's composition (`Engine::watch_host`). The answers to
 /// the app's own reset requests always stay in egui's input for it; when the fence waits for one of them, its
 /// completion ends the fence too.
-pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: ViewportId) {
+pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: ViewportId) -> Vec<(Arrived, usize)> {
+    let held_answers = crate::runtime::frame::held_reset_answers(ctx, viewport);
     with(ctx, viewport, |engine| {
-        let take = engine.owner.is_some() || engine.reset.is_some();
+        let take = engine.owner.is_some() || engine.next.is_some() || engine.reset.is_some();
         let host_resets = engine.host_resets.clone();
+        engine.host_answers.retain(|id| {
+            held_answers.contains(id)
+                || events.iter().any(|arrived| {
+                    matches!(arrived.event, Event::ImeResetCompleted { request_id } | Event::ImeResetRetired { request_id } if request_id == *id)
+                })
+        });
+        let host_answers = engine.host_answers.clone();
+        engine.host_answered_now.clear();
+        engine.host_fence_ended = None;
         let host_answer = |event: &Event| match event {
-            Event::ImeResetCompleted { request_id } | Event::ImeResetRetired { request_id } => host_resets.contains(request_id),
+            Event::ImeResetCompleted { request_id } | Event::ImeResetRetired { request_id } => {
+                host_resets.contains(request_id) || host_answers.contains(request_id)
+            }
             _ => false,
         };
         let completed =
@@ -287,7 +375,7 @@ pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: Vie
         // The events after the completion are the app's; the completion too when it answers the app's own request.
         let mut after = match engine.reset {
             Some(id) if engine.owner.is_none() => {
-                let own = host_resets.contains(&id);
+                let own = host_resets.contains(&id) || host_answers.contains(&id);
                 events.iter().position(completed(id)).map(|at| events.split_off(if own { at } else { at + 1 }))
             }
             _ => None,
@@ -298,8 +386,9 @@ pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: Vie
         };
         let taken = os::take_events(events, |event| take && !host_answer(event), |event| guarded && ends_composition(event));
         let start = engine.queue.len();
-        engine.queue.extend(taken);
+        engine.queue.extend(taken.iter().filter_map(|(arrived, place)| os::read(&arrived.event).map(|raw| (raw, *place))));
         engine.guard = engine.guard.saturating_sub(1);
+        engine.guarded_commits = 0;
         for (place, arrived) in events.iter().chain(after.iter().flatten()).enumerate() {
             engine.host_answered(&arrived.event, start, place);
         }
@@ -311,6 +400,61 @@ pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: Vie
             }
         }
         events.extend(after.into_iter().flatten());
+        taken
+    })
+}
+
+/// Returns extracted IME events after the key stage's split to the held input in arrival order.
+pub(crate) fn defer_after(ctx: &Context, viewport: ViewportId, split: usize, taken: Vec<(Arrived, usize)>, later: &mut Vec<Arrived>) {
+    with(ctx, viewport, |engine| {
+        let mut held = Vec::new();
+        engine.queue.retain(|(raw, place)| {
+            let keep = *place <= split;
+            if let (false, os::Raw::ResetCompleted(id)) = (keep, raw) {
+                held.push(*id);
+            }
+            keep
+        });
+        // A completion of the app's own request that ended the fence and is held for the next frame is the fence's
+        // answer there again.
+        for id in held.into_iter().rev() {
+            if engine.host_answered_now.contains(&id) && !engine.host_resets.contains(&id) {
+                engine.host_resets.insert(0, id);
+            }
+        }
+    });
+    let mut inserted = 0;
+    for (arrived, place) in taken {
+        if place > split {
+            later.insert((place - split + inserted).min(later.len()), arrived);
+            inserted += 1;
+        }
+    }
+    // The answers to the app's own reset requests held back with the later input stay the app's in the next frame.
+    with(ctx, viewport, |engine| {
+        let answers: Vec<_> = later
+            .iter()
+            .filter_map(|arrived| match arrived.event {
+                Event::ImeResetCompleted { request_id } | Event::ImeResetRetired { request_id } => Some(request_id),
+                _ => None,
+            })
+            .filter(|id| engine.host_answered_now.contains(id))
+            .collect();
+        for id in answers {
+            if !engine.host_answers.contains(&id) {
+                engine.host_answers.push(id);
+            }
+            // A held completion that ended the fence ends it when it replays: until then the late events before it
+            // stay fenced, and its request is the fence's again so that the replayed completion ends it.
+            if let Some((reset, stale)) = engine.host_fence_ended.filter(|(reset, _)| *reset == id) {
+                engine.host_fence_ended = None;
+                engine.reset = Some(reset);
+                engine.stale = stale;
+                if !engine.host_resets.contains(&reset) {
+                    engine.host_resets.insert(0, reset);
+                }
+            }
+        }
     });
 }
 
@@ -320,52 +464,31 @@ pub(crate) fn take_discard(ctx: &Context, viewport: ViewportId) -> bool {
     with(ctx, viewport, |engine| std::mem::take(&mut engine.discard))
 }
 
-/// The begin hook, after pending focus moves are applied: resolves the owner and turns the queue into edits.
+/// The begin hook, after pending focus moves are applied: resolves the owner. An owner's queue waits for its
+/// declaration and input read; without an owner, reset answers are applied before the app's editor runs.
 pub(crate) fn begin(ctx: &Context, owner: Option<Id>) {
     current(ctx, |engine| {
         engine.set_owner(owner);
-        for (raw, place) in std::mem::take(&mut engine.queue) {
-            match raw {
-                // A completion of an earlier request is stale: the latest request still fences.
-                os::Raw::ResetCompleted(id) => {
-                    if engine.reset == Some(id) {
-                        engine.stale = false;
-                        engine.reset = None;
-                    }
-                }
-                // The integration dropped the request without completing it; the end hook asks again.
-                os::Raw::ResetRetired(id) => {
-                    if engine.reset == Some(id) {
-                        engine.reset = None;
-                    }
-                }
-                _ if engine.stale || engine.owner.is_none() => {}
-                os::Raw::Preedit { text, cursor_chars } => {
-                    engine.composing = !text.is_empty();
-                    let cursor = cursor_chars.map(|range| {
-                        let at = |chars: usize| text.char_indices().nth(chars).map_or(text.len(), |(byte, _)| byte);
-                        at(range.start)..at(range.end)
-                    });
-                    engine.preedit = text.clone();
-                    engine.edits.push((EditorInput::preedit(text, cursor), place));
-                }
-                os::Raw::DeleteSurrounding { before, after } => engine.edits.push((EditorInput::delete_surrounding(before, after), place)),
-                os::Raw::DeleteSurroundingBytes { before, after } => {
-                    engine.edits.push((EditorInput::delete_surrounding_bytes(before, after), place));
-                }
-                os::Raw::Commit(text) => {
-                    let marked = std::mem::take(&mut engine.composing);
-                    engine.preedit.clear();
-                    // An empty commit with nothing marked inserts nothing, so it replaces no selection either, and
-                    // ends no composition whose confirming key needs the guard.
-                    if text.is_empty() && !marked {
-                        continue;
-                    }
-                    engine.guard = GUARD_FRAMES;
-                    engine.edits.push((EditorInput::ImeCommit, place));
-                    engine.edits.push((EditorInput::Text(text.into()), place));
-                }
-            }
+        if owner.is_none() {
+            engine.deliver();
+        }
+    });
+}
+
+/// Declares the existing marked text of component `id`'s editor part `key` before it reads this pass's input.
+/// Only the IME owner adopts it, without inserting text or lifting the reset fence. Call from `parts`; measuring
+/// runs and declarations after the owner took its input have no effect. A repeated pass declares the host's current
+/// composition again and receives only that pass's input.
+pub fn adopt_composition(ctx: &Context, id: Id, key: PartKey, marked: &str) {
+    if !crate::runtime::measure::effect(ctx, "ime::adopt_composition") {
+        return;
+    }
+    let owner = editor_widget(id, key);
+    current(ctx, |engine| {
+        if engine.owner == Some(owner) && !engine.ran {
+            engine.composing = true;
+            engine.preedit.clear();
+            engine.preedit.push_str(marked);
         }
     });
 }
@@ -376,6 +499,68 @@ pub(crate) fn take(ctx: &Context, owner: Id, read_only: bool) -> Vec<EditorInput
     take_placed(ctx, owner, read_only).into_iter().map(|(edit, _)| edit).collect()
 }
 
+/// Whether any edit is queued from before `place` among the frame's events.
+pub(crate) fn queued_before(ctx: &Context, viewport: ViewportId, place: usize) -> bool {
+    with(ctx, viewport, |engine| engine.queue.iter().any(|(_, at)| *at <= place))
+}
+
+/// Takes the queued edits of `owner` from before `place` among the frame's events, for a replacement of its text there.
+/// A later composition update, and an empty commit that ends the dropped composition, are dropped; later committed
+/// text stays queued.
+pub(crate) fn take_before_replacement(ctx: &Context, owner: Id, place: usize) -> Vec<EditorInput> {
+    current(ctx, |engine| {
+        if engine.owner != Some(owner) {
+            return Vec::new();
+        }
+        // The pass's queue is folded into edits only when the owner reads them (`Engine::deliver`).
+        engine.deliver();
+        let mut before = Vec::new();
+        let mut later = Vec::new();
+        for (edit, at) in std::mem::take(&mut engine.edits) {
+            if at <= place {
+                before.push(edit);
+            } else {
+                later.push((edit, at));
+            }
+        }
+        let mut later = later.into_iter().peekable();
+        while let Some((edit, at)) = later.next() {
+            match edit {
+                EditorInput::Preedit { .. } => {}
+                EditorInput::ImeCommit if later.peek().is_some_and(|(next, _)| matches!(next, EditorInput::Text(text) if text.is_empty())) => {
+                    later.next();
+                    engine.guarded_commits = engine.guarded_commits.saturating_sub(1);
+                    if engine.guarded_commits == 0 {
+                        engine.guard = 0;
+                    }
+                }
+                edit => engine.edits.push((edit, at)),
+            }
+        }
+        before
+    })
+}
+
+/// Takes the queued edits of `owner` from before `place` among the frame's events; later edits stay queued.
+pub(crate) fn take_before(ctx: &Context, owner: Id, place: usize) -> Vec<EditorInput> {
+    current(ctx, |engine| {
+        if engine.owner != Some(owner) {
+            return Vec::new();
+        }
+        engine.deliver();
+        let mut before = Vec::new();
+        engine.edits.retain(|(edit, at)| {
+            if *at <= place {
+                before.push(edit.clone());
+                false
+            } else {
+                true
+            }
+        });
+        before
+    })
+}
+
 /// `take`, each edit with its place among the frame's other events: the key stage's event places (`keys::Typed`)
 /// count the same events, so an editor part reads the edits and the keys in the order they arrived.
 pub(crate) fn take_placed(ctx: &Context, owner: Id, read_only: bool) -> Vec<(EditorInput, usize)> {
@@ -383,6 +568,7 @@ pub(crate) fn take_placed(ctx: &Context, owner: Id, read_only: bool) -> Vec<(Edi
         if engine.owner != Some(owner) {
             return Vec::new();
         }
+        engine.deliver();
         engine.ran = true;
         if read_only {
             engine.edits.clear();
@@ -489,7 +675,13 @@ pub(crate) fn take_leaving(ctx: &Context, owner: Id) -> Option<String> {
 
 /// Whether `owner` is composing.
 pub(crate) fn composing(ctx: &Context, owner: Id) -> bool {
-    current(ctx, |engine| engine.owner == Some(owner) && engine.composing)
+    current(ctx, |engine| {
+        if engine.owner != Some(owner) {
+            return false;
+        }
+        engine.deliver();
+        engine.composing
+    })
 }
 
 /// Records the caret rect for the OS candidate window. A replay of the run that recorded it records it again, so the
@@ -513,7 +705,11 @@ pub(crate) fn end_pass(ctx: &Context) {
     let app_wrote = ctx.output(|output| output.ime.as_ref().map(|ime| (ime.owner, ime.context_generation)));
     // egui publishes the app's request only in a pass that has an IME output.
     let app_reset = app_wrote.and(os::app_reset(ctx, viewport));
+    let next = crate::runtime::focus::text_root(ctx);
     let (owner, interrupt, caret, update, published, host) = with(ctx, viewport, |engine| {
+        engine.next = next;
+        // Unshown owners still retire this pass's queue, including reset answers; their edits cannot leak to a later pass.
+        engine.deliver();
         let ran = std::mem::take(&mut engine.ran);
         if !ran {
             engine.edits.clear();

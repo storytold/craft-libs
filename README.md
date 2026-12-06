@@ -153,7 +153,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-dxf`](crates/dxf/src/lib.rs): DXF tag reader and writer, from CADCraft: ASCII and
   binary DXF as (group code, value) tags, split into sections and entities, with pre-2007 code
   pages and version detection, and written back; and `model`, the drawing above the tags (header
-  variables, tables, blocks, layouts, entities) and its writer (R12 to 2018), merged from CADCraft's and VectorCraft's readers. Bounded
+  variables, tables, blocks, layouts, entities) and its writer (R12 to 2018), merged from CADCraft's and VectorCraft's readers;
+  and `acis`, a REGION's solid-modeler data (SAT text or SAB binary) read as a filled outline, from VectorCraft. Bounded
   on hostile input. Mapping the model onto a document stays in each app.
 - [`craft-deckcraft-format`](crates/deckcraft-format/README.md): the DeckCraft `.deckcraft` package:
   identity and sniffing, the `presentation.json` envelope with the presentation as a type
@@ -213,6 +214,20 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   millimetres to `G0`/`G1` moves with laser power and feed, for cutting lasers and plotters, as a
   commented file or as bare lines for streaming. Its `grbl` module has the real-time command bytes
   and the status and acknowledgement parsers.
+- [`craft-geom`](crates/geom/README.md): the 2D vector drawing kernel (RFC-0030), carved from
+  VectorCraft: the anchor-based editable path model (`PathData`, whose serde form is a published
+  format with a frozen wire shape and a hostile-input anchor budget), shape generators, hit
+  testing, live corners, shape recognition and snapping math, all over kurbo. No UI, no I/O, no
+  app types.
+- [`craft-pathops`](crates/pathops/README.md): path algebra on `craft-geom`'s `PathData`:
+  curve-preserving booleans over linesweeper (no polygon flattening), Pathfinder operations,
+  Shape Builder regions, Live Paint planar maps, offset path, outline stroke and simplify, with
+  explicit refusal (`try_` variants) of non-finite, degenerate or over-budget input.
+- [`craft-trace`](crates/trace/README.md): Image Trace, raster to `craft_geom::PathData`: palette
+  quantisation, noise removal, boundary following with sub-pixel edges, and Bézier fitting that
+  puts corners back and recognises lines and circles; centre-line stroke tracing and abutting or
+  overlapping colour layers included. Clean room, from the published ideas (the potrace paper,
+  classic quantisation).
 - [`craft-gif`](crates/gif/src/lib.rs): GIF block reader, from PhotoCraft: the logical screen,
   every frame's position, delay, disposal and transparent colour, the loop count and the first
   frame's colour table, without decompressing pixels. Tells an animation from a still and whether
@@ -318,6 +333,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-macho`](crates/macho/src/lib.rs): Mach-O header pieces from untrusted bytes, from Craft Anything: universal (fat and fat64) slice tables checked against the file, CPU and load command names, the fixed size each load command needs before its fields are read, and the thread-state program counter.
 - [`craft-markdown`](crates/markdown/README.md): Markdown read and written (a CommonMark subset with GitHub tables and strikethrough), to and from the craft-flow model.
 - [`craft-math`](crates/math/README.md): equations as one tree (the Office Math object model) with its syntaxes, read and written: OMML, presentation MathML, LaTeX math and the UnicodeMath linear format.
+- [`craft-media-catalog`](crates/media-catalog/README.md) indexes designated folders and verifies OP-Atom and Broadcast Wave media by embedded identity.
 - [`craft-media`](crates/media/README.md): bit-level I/O (`bitstream`), clean-room MP4/MOV
   (`isobmff`), Matroska/WebM (`matroska`) and MXF (`mxf`) demuxers and muxers, Ogg (`ogg`), AVI (`avi`), Bink (`bink`) and
   MPEG-TS/PS (`mpegts`) demuxers, from FilmCraft, a Sierra VMD (`vmd`) demuxer, and an ISO BMFF box reader. Containers only; codecs are in `craft-audio`, and
@@ -353,7 +369,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   annotations: container, bit-level primitives, schema, tessellations and the product tree as
   placed, coloured triangle meshes and a model tree. Bounded on hostile input. From PdfCraft;
   rendering stays in the app.
-- [`craft-offcrypto`](crates/offcrypto/README.md): clean-room Office document cryptography ([MS-OFFCRYPTO]): password-encrypted OOXML packages on `craft-cfb` (agile and standard encryption read, with the integrity check enforced; agile written), unsupported schemes named, and the password hashes of document and sheet protection.
+- [`craft-offcrypto`](crates/offcrypto/README.md): clean-room Office document cryptography ([MS-OFFCRYPTO]): password-encrypted OOXML packages on `craft-cfb` (agile and standard encryption read, with the integrity check enforced; agile written), unsupported schemes named, the RC4 and RC4 CryptoAPI encryption of the Office 97-2003 binary formats, and the password hashes of document and sheet protection.
 - [`craft-ods`](crates/ods/README.md): OpenDocument spreadsheets (`.ods`, `.ots`) on `craft-odf`: the tables of `content.xml` with typed values, displayed text, formulas as text, style names, repeats expanded and merged cells, with dates and durations as serial numbers. Bounded cells, merges and text; strict XML.
 - [`craft-opc`](crates/opc/README.md): Open Packaging Conventions, the ZIP container of DOCX, XLSX and PPTX
   files: bounded readers (every part up front, or on demand), part names, relationships, content
@@ -435,7 +451,10 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-table`](crates/table/README.md): spreadsheet widgets: the cell grid with Excel's
   keys, outline bands, the PivotTable field list, the condition builder, chart painting, slicers,
   reference picking, selection statistics, error tags and filter buttons (`ui` feature).
-- [`craft-testkit`](crates/testkit/README.md): test support for the apps' own tests. Its `guards` module
+- [`craft-testkit`](crates/testkit/README.md): test support for the apps and the craft-libs crates. Its `bin` module
+  finds a package's binary from its integration tests, also from a relocated nextest archive, and runs it with a
+  limit on its output; SoundCraft, VectorCraft, TextureCraft, FilmCraft and DeckCraft each carry a copy of the
+  lookup today. Its `guards` module
   reports source patterns that broke platforms before: muda's predefined Quit item, WGSL float literals
   out of range, and `std::time::Instant` in code the web build runs. Its `fonts` module makes test fonts
   from font bytes the caller supplies: a face with a renamed family and a TrueType collection. Its
@@ -446,9 +465,13 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   prints a `SKIPPED:` line when a test lacks a program, a corpus or the craft-fonts faces, or fails the
   test when the variable the caller names is `1`. Any other value of that variable except empty fails
   the test as a configuration error. Its `corpus` module (the `corpus` feature) checks a corpus folder
-  against a pinned SHA-256 list. Its `fixtures` module (native targets only) generates test fixtures
-  under `target/fixtures` and publishes each one under a lock. Its `temp` module makes a new test folder, private to the user on
-  Unix, that is removed with its contents when dropped (best effort). Not published.
+  against a pinned SHA-256 list. Its `oracle` module finds external programs such as ffmpeg and qpdf for
+  tests and reads their version under a byte limit and a timeout. Its `fixtures` module (native targets
+  only) generates test fixtures under `target/fixtures` and publishes each one under a lock. Its `temp`
+  module makes a new test folder, private to the user on Unix, that is removed with its contents when
+  dropped (best effort). Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
+  strategies and geometry assertions (Hausdorff closeness); that feature alone pulls in `craft-geom`,
+  `kurbo` and `proptest`, and the kernel crates take it from integration tests only. Not published.
 - [`craft-text`](crates/text/README.md): text processing below the composer. Its `hyphen` module finds
   hyphenation points, with a bundled US English dictionary and patterns and optional hypher patterns
   for 47 more languages (one cargo feature each). With `ui`, the canvas text editor, Character and
@@ -498,6 +521,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-xcf`](crates/xcf/README.md): GIMP XCF images (`.xcf`, `.xcf.gz`), read: header, properties, parasites, layers with their item paths, channels, and tiled pixels (uncompressed, RLE, zlib) at every precision, under a caller's byte budget. From PhotoCraft.
 - [`craft-xml`](crates/xml/README.md): bounded XML for hostile input: an owned element tree with limits on size, depth, nodes and attributes, streaming of repeated elements, namespace handling (as written, by local name, or canonical prefixes by URI), escaping and a writer. No DTDs and no entity expansion.
 - [`craft-zip`](crates/zip/README.md): ZIP archives from untrusted files: an entry-count check before the archive is indexed (ZIP64 included), entry reads within per-entry and total budgets that count real bytes, duplicate-name detection, a strict structure preflight, and a deterministic stored/deflate writer. The shared ZIP layer for the package formats. With the `lenient` feature, also a reader of the raw bytes without the `zip` crate, from Craft Anything, for inspectors that must describe damaged archives rather than refuse them: the central-directory listing with ZIP64, prepended-stub and multi-volume checks, CP437 and Info-ZIP Unicode Path names, and entry reads (stored, DEFLATE, and bzip2, LZMA, XZ and Zstandard behind `lenient-*` features) checked against the declared size and CRC-32.
+- [`craft-snappy`](crates/snappy/src/lib.rs): Snappy raw (unframed) compression from untrusted bytes: decompress to the length the caller expects, checked before anything is allocated; compress; read a stream's declared length. Written from the public Snappy format description; used by Hap video.
 
 ## Craft framework
 

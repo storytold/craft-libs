@@ -44,7 +44,8 @@ pub(crate) fn part_state(result: &crate::primitives::PartResult, enabled: bool, 
             flags |= Flags::FOCUS_VISIBLE;
         }
     }
-    let pressed = result.pressed();
+    // A part whose popup is open (`Flags::OPEN`) shows the press it counts as.
+    let pressed = result.pressed() || flags.contains(Flags::OPEN);
     let state = if !enabled || result.inactive {
         State::Disabled
     } else if pressed {

@@ -6,7 +6,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::layer_room;
 use craft_ui::contract::{Bind, CommandSet, LeastWidth, Overlay, Role, Show as _, ShowContainer as _, clicked};
 use craft_ui::menu::search::{HelpEntry, SearchIndex, SearchWords, Synonyms};
-use craft_ui::patterns::panels::{CommandPalette, PaletteFace};
+use craft_ui::patterns::panels::{CommandPalette, PaletteFace, PaletteState};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::{self, CommandRef, CommandState, EditCommands, FireSource};
 use craft_ui::runtime::env::{Label, WordTemplate};
@@ -249,6 +249,204 @@ fn trial_entries() -> Vec<HelpEntry> {
 
 fn find_template() -> WordTemplate {
     WordTemplate::new("Find “{text}” in the document")
+}
+
+struct BoundRig {
+    fixture: Fixture,
+    open: Rc<Cell<bool>>,
+    state: Rc<RefCell<PaletteState>>,
+    picked: Rc<RefCell<Option<CommandRef>>>,
+    refused: Rc<RefCell<Option<CommandRef>>>,
+    handed: Rc<RefCell<Option<String>>>,
+    rerun: Rc<Cell<bool>>,
+}
+
+/// Host writes and field/list edits share the same binding in the real palette fixture.
+fn bound_rig(face: PaletteFace, fallback: bool) -> BoundRig {
+    let open = Rc::new(Cell::new(true));
+    let state = Rc::new(RefCell::new(PaletteState::default()));
+    let picked = Rc::new(RefCell::new(None));
+    let refused = Rc::new(RefCell::new(None));
+    let handed = Rc::new(RefCell::new(None));
+    let rerun = Rc::new(Cell::new(false));
+    let (shown_open, shown_state, shown_picked, shown_refused, shown_handed, shown_rerun) =
+        (open.clone(), state.clone(), picked.clone(), refused.clone(), handed.clone(), rerun.clone());
+    let entries = vec![
+        HelpEntry::new(TrialCommand::Rotate, "Action Alpha"),
+        HelpEntry::new(TrialCommand::Flip, "Action Bravo"),
+        HelpEntry::new(TrialCommand::Crop, "Action Gamma"),
+    ];
+    let fixture = Fixture::new(move |ui| {
+        let mut is_open = shown_open.get();
+        let mut state = shown_state.borrow().clone();
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let view = env.view();
+        let index = SearchIndex::new(&view, &entries, &Synonyms::of(&view.words::<SearchWords>()));
+        let mut palette = CommandPalette::new("Commands", &entries, &index, Bind::bound(&mut is_open))
+            .face(face)
+            .state(Bind::bound(&mut state))
+            .suggested((Label::from("Suggested"), vec![TrialCommand::Crop.into(), TrialCommand::Flip.into()]));
+        if fallback {
+            palette = palette.fallback(find_template());
+        }
+        let out = palette.show(ui);
+        *shown_state.borrow_mut() = state;
+        shown_open.set(is_open);
+        if out.picked.is_some() {
+            *shown_picked.borrow_mut() = out.picked;
+        }
+        if out.refused.is_some() {
+            *shown_refused.borrow_mut() = out.refused;
+        }
+        if out.fallback.is_some() {
+            *shown_handed.borrow_mut() = out.fallback;
+        }
+        if shown_rerun.replace(false) {
+            ui.ctx().request_discard("check the palette in a second pass of this frame");
+        }
+    });
+    BoundRig { fixture, open, state, picked, refused, handed, rerun }
+}
+
+#[trial]
+fn bound_host_indices_count_disabled_entries_and_fallback_but_skip_headings_and_dividers() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let mut rig = bound_rig(face, true);
+        rig.fixture.command_state(TrialCommand::Flip, CommandState::new().enabled(false));
+        // [Heading, Crop, Flip(disabled)] maps host ordinals 0 and 1 to Crop and Flip, whose entry indices are 2 and 1.
+        rig.state.borrow_mut().selected = Some(1);
+        rig.fixture.settle();
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.refused.borrow(), Some(TrialCommand::Flip.into()));
+        assert!(rig.picked.borrow().is_none());
+        assert!(rig.open.get());
+
+        // [Rotate, Flip(disabled), Crop, Divider, Fallback] maps 0..=3 to the navigable rows.
+        let query = "Action".to_owned();
+        rig.state.borrow_mut().query = query.clone();
+        rig.state.borrow_mut().selected = Some(usize::MAX);
+        rig.fixture.settle();
+        let listed = rig.fixture.by_role(Role::LIST_BOX_OPTION);
+        assert_eq!(rig.state.borrow().selected, listed.len().checked_sub(1));
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.handed.borrow(), Some(query));
+        assert!(rig.picked.borrow().is_none());
+        assert!(!rig.open.get());
+
+        rig.open.set(true);
+        rig.state.borrow_mut().selected = None;
+        rig.fixture.settle();
+        assert_eq!(rig.state.borrow().selected, Some(0));
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.picked.borrow(), Some(TrialCommand::Rotate.into()));
+    }
+}
+
+#[trial]
+fn bound_query_and_selection_edits_apply_once_across_two_passes_and_survive_reopening() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let mut rig = bound_rig(face, false);
+        rig.fixture.settle();
+        let first = rig.state.borrow().selected.expect("the first suggested command");
+        rig.rerun.set(true);
+        rig.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(rig.state.borrow().selected, Some(first + 1));
+
+        rig.rerun.set(true);
+        let typed = "Action".to_owned();
+        rig.fixture.type_text(&typed).settle();
+        assert_eq!(rig.state.borrow().query, typed);
+        assert_eq!(rig.state.borrow().selected, Some(first));
+        rig.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        let retained = rig.state.borrow().clone();
+        rig.open.set(false);
+        rig.fixture.settle();
+        rig.open.set(true);
+        rig.fixture.settle();
+        assert_eq!(*rig.state.borrow(), retained);
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.picked.borrow(), Some(TrialCommand::Flip.into()));
+    }
+}
+
+#[trial]
+fn a_bound_empty_result_has_no_selection_and_a_new_host_query_normalizes_it() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let mut rig = bound_rig(face, false);
+        rig.state.borrow_mut().query = "no matching operation".into();
+        rig.state.borrow_mut().selected = Some(usize::MAX);
+        rig.fixture.settle();
+        assert!(rig.fixture.by_role(Role::LIST_BOX_OPTION).is_empty());
+        assert!(rig.state.borrow().selected.is_none());
+        rig.state.borrow_mut().query.clear();
+        rig.fixture.settle();
+        assert!(!rig.fixture.by_role(Role::LIST_BOX_OPTION).is_empty());
+        assert!(rig.state.borrow().selected.is_some());
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.picked.borrow(), Some(TrialCommand::Crop.into()));
+    }
+}
+
+#[trial]
+fn changing_the_bound_host_ordinal_without_a_query_edit_moves_the_enter_target() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let mut rig = bound_rig(face, false);
+        rig.fixture.settle();
+        let before = rig.state.borrow().selected.expect("a suggested row");
+        rig.state.borrow_mut().selected = Some(before + 1);
+        rig.fixture.settle();
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.picked.borrow(), Some(TrialCommand::Flip.into()));
+
+        *rig.picked.borrow_mut() = None;
+        rig.open.set(true);
+        rig.fixture.settle();
+        rig.state.borrow_mut().selected = Some(before);
+        rig.fixture.settle();
+        rig.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(rig.state.borrow().selected, Some(before + 1));
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.picked.borrow(), Some(TrialCommand::Flip.into()));
+    }
+}
+
+#[trial]
+fn unbound_faces_keep_the_active_match_when_only_surrounding_query_whitespace_changes() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let entries = vec![
+            HelpEntry::new(TrialCommand::Rotate, "Action Alpha"),
+            HelpEntry::new(TrialCommand::Flip, "Action Bravo"),
+            HelpEntry::new(TrialCommand::Crop, "Action Gamma"),
+        ];
+        let (mut fixture, _, picked, _) = faced(face, entries, None, None, true);
+        fixture.settle();
+        fixture.type_text("Action").settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        let before = names(&fixture);
+        fixture.type_text(" ").settle();
+        assert_eq!(names(&fixture), before);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*picked.borrow(), Some(TrialCommand::Flip.into()));
+    }
+}
+
+#[trial]
+fn unbound_faces_reset_the_query_and_selected_row_on_an_ordinary_opening() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let (mut fixture, open, picked, _) = faced(face, trial_entries(), None, None, true);
+        fixture.settle();
+        let all = names(&fixture);
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        fixture.type_text("Crop").settle();
+        assert!(names(&fixture).len() < all.len());
+        open.set(false);
+        fixture.settle();
+        open.set(true);
+        fixture.settle();
+        assert_eq!(names(&fixture), all);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*picked.borrow(), Some(TrialCommand::Rotate.into()));
+    }
 }
 
 #[trial]

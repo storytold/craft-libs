@@ -3,7 +3,7 @@
 
 use craft_behavior::geometry::quad::BoxState;
 use craft_behavior::kurbo::{Point, Rect, Size};
-use craft_behavior::{EditEvent, Mixed, RulerUnits};
+use craft_behavior::{CancelReason, EditEvent, Mixed, RulerUnits};
 use craft_draw::ui::transform::{FieldArrangement, SizeUnit, TransformField, TransformFields, TransformGroups, TransformRow, TransformSource};
 use craft_ui::canvas::{CanvasRulers, RulerText};
 use craft_ui::contract::Bind;
@@ -326,4 +326,342 @@ fn the_position_first_link_stands_between_the_width_and_height_rows() {
         let middle = (w.top() + h.bottom()) / 2.0;
         assert!((link.center().y - middle).abs() <= 1.0, "the link is centred across the two rows: {dump}");
     }
+}
+
+/// Fields whose edit target changes drop the value typed into one of them, even when the new target's box is the
+/// same, and keep the focus: a later Enter commits nothing, and the next value typed goes to the new target.
+#[trial]
+fn changing_the_edit_target_drops_a_typed_value_with_equal_boxes() {
+    use std::cell::Cell;
+    let start = TransformRow::new(BoxState::from_rect(START), 0.0);
+    for label in ["X position", "Width", "Angle"] {
+        let target = Rc::new(Cell::new(0_usize));
+        let rows = Rc::new([RefCell::new(start), RefCell::new(start)]);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (shown_target, shown_rows, shown_events) = (Rc::clone(&target), Rc::clone(&rows), Rc::clone(&events));
+        let mut linked = true;
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let row = &mut *shown_rows[current].borrow_mut();
+            let out = TransformFields::new("Transform", Bind::bound(row), START, Bind::bound(&mut linked)).edit_target(current).show(ui);
+            shown_events.borrow_mut().extend(out.events);
+        });
+        fixture.record_paint().settle();
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the fields show {label}"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("10+").settle();
+        assert!(fixture.texts().iter().any(|painted| painted.text == "10+"), "{label} shows the typed value");
+
+        target.set(1);
+        fixture.settle();
+        assert!(!fixture.texts().iter().any(|painted| painted.text == "10+"), "{label} drops the typed value");
+        events.borrow_mut().clear();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!((*rows[0].borrow(), *rows[1].borrow()), (start, start), "Enter after the change commits nothing ({label})");
+        assert!(
+            !events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })),
+            "Enter after the change emits no commit ({label}): {:?}",
+            events.borrow()
+        );
+
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("5+8").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rows[0].borrow(), start, "the first box keeps its value ({label})");
+        assert_ne!(*rows[1].borrow(), start, "the next value goes to the new target ({label})");
+    }
+}
+
+/// A typed value that previews on one box, ended by the edit target's change, and a caption scrub ended the same way put
+/// nothing into the new target's box: the old box they began from is not written over the new one.
+#[trial]
+fn an_edit_ended_by_a_new_edit_target_leaves_the_new_box_alone() {
+    use std::cell::Cell;
+    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let second = TransformRow::new(BoxState::from_rect(Rect::new(300.0, 50.0, 420.0, 130.0)), 0.0);
+    let target = Rc::new(Cell::new(0_usize));
+    let rows = Rc::new([RefCell::new(first), RefCell::new(second)]);
+    let (shown_target, shown_rows) = (Rc::clone(&target), Rc::clone(&rows));
+    let mut linked = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let row = &mut *shown_rows[current].borrow_mut();
+        let start = Rect::from_points(row.state.quad[0], row.state.quad[2]);
+        TransformFields::new("Transform", Bind::bound(row), start, Bind::bound(&mut linked)).edit_target(current).show(ui);
+    });
+    fixture.record_paint().settle();
+    let field = fixture.by_label("X position").expect("the fields show X position");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("150").settle();
+    assert_ne!(*rows[0].borrow(), first, "the typed value previews on the first box");
+    target.set(1);
+    fixture.settle();
+    assert_eq!(*rows[1].borrow(), second, "the typed value's end leaves the new target's box alone");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*rows[1].borrow(), second, "Enter after the change commits nothing to the new box");
+
+    target.set(0);
+    fixture.settle();
+    let glyph = fixture.texts().iter().find(|painted| painted.text == "X").map(|painted| painted.rect.center()).expect("X's caption shows");
+    let before_scrub = *rows[0].borrow();
+    fixture.drag_hold_at(glyph, egui::vec2(40.0, 0.0));
+    assert_ne!(*rows[0].borrow(), before_scrub, "the held caption drag scrubs the first box before the switch");
+    target.set(1);
+    fixture.frame(Vec::new());
+    let shown: Vec<String> = fixture.texts().iter().map(|painted| painted.text.clone()).collect();
+    assert!(shown.iter().any(|text| text.starts_with("360")), "the first pass after the change shows the new box's X: {shown:?}");
+    fixture.settle();
+    assert_eq!(*rows[1].borrow(), second, "the scrub's end leaves the new target's box alone");
+    fixture.release_at(glyph + egui::vec2(40.0, 0.0)).settle();
+    assert_eq!(*rows[1].borrow(), second, "the release after the change commits nothing to the new box");
+}
+
+/// Escape in the target-switch pass leaves a mixed selection mixed; on the same target it restores the scrub's box.
+#[trial]
+fn an_escape_during_an_edit_target_switch_leaves_the_new_binding_mixed() {
+    use std::cell::Cell;
+    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+    for switch_target in [false, true] {
+        let target = Rc::new(Cell::new(0_usize));
+        let rows = Rc::new([RefCell::new(Mixed::Same(first)), RefCell::new(Mixed::Mixed)]);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (shown_target, shown_rows, shown_events) = (Rc::clone(&target), Rc::clone(&rows), Rc::clone(&events));
+        let mut linked = true;
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let row = &mut *shown_rows[current].borrow_mut();
+            let out = TransformFields::new("Transform", Bind::bound_mixed(row), START, Bind::bound(&mut linked)).edit_target(current).show(ui);
+            shown_events.borrow_mut().extend(out.events);
+        });
+        fixture.record_paint().settle();
+        let glyph = fixture.texts().iter().find(|painted| painted.text == "X").map(|painted| painted.rect.center()).expect("X's caption shows");
+        fixture.drag_hold_at(glyph, egui::vec2(40.0, 0.0)).settle();
+        assert_ne!(*rows[0].borrow(), Mixed::Same(first), "the scrub previews on the first box");
+        events.borrow_mut().clear();
+
+        craft_ui::runtime::edit::cancel_all(fixture.ctx(), CancelReason::Escape);
+        if switch_target {
+            target.set(1);
+        }
+        fixture.frame(Vec::new());
+        if switch_target {
+            assert_eq!(*rows[1].borrow(), Mixed::Mixed, "Escape during a target switch leaves the new binding mixed");
+            assert!(events.borrow().iter().all(|event| event.landed().is_none()), "the old target's cancellation writes no box");
+            assert!(
+                matches!(events.borrow().last(), Some(EditEvent::Cancel { reason: CancelReason::Escape, before: None, .. })),
+                "the old target's Escape cancellation restores nothing"
+            );
+        } else {
+            assert_eq!(*rows[0].borrow(), Mixed::Same(first), "Escape on the same target restores the scrub's starting box");
+            assert!(
+                matches!(events.borrow().last(), Some(EditEvent::Cancel { reason: CancelReason::Escape, before: Some(Mixed::Same(row)), .. }) if *row == first),
+                "the same target's Escape cancellation carries the starting box"
+            );
+        }
+        events.borrow_mut().clear();
+        fixture.release_at(glyph + egui::vec2(40.0, 0.0)).settle();
+        let current = target.get();
+        let expected = if switch_target { Mixed::Mixed } else { Mixed::Same(first) };
+        assert_eq!(*rows[current].borrow(), expected, "release after Escape leaves the binding alone");
+        assert!(events.borrow().iter().all(|event| event.landed().is_none()), "release after Escape writes no box");
+    }
+}
+
+/// A scrub hidden during a target switch cannot restore a box into the mixed binding when its field returns.
+#[trial]
+fn a_hidden_scrubs_delayed_cancellation_leaves_the_new_binding_mixed() {
+    use std::cell::Cell;
+    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let target = Rc::new(Cell::new(0_usize));
+    let hidden = Rc::new(Cell::new(false));
+    let rows = Rc::new([RefCell::new(Mixed::Same(first)), RefCell::new(Mixed::Mixed)]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_hidden) = (Rc::clone(&target), Rc::clone(&hidden));
+    let (shown_rows, shown_events) = (Rc::clone(&rows), Rc::clone(&events));
+    let mut linked = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let row = &mut *shown_rows[current].borrow_mut();
+        let groups = TransformGroups { position: !shown_hidden.get(), ..TransformGroups::ALL };
+        let out =
+            TransformFields::new("Transform", Bind::bound_mixed(row), START, Bind::bound(&mut linked)).edit_target(current).groups(groups).show(ui);
+        shown_events.borrow_mut().extend(out.events);
+    });
+    fixture.record_paint().settle();
+    let glyph = fixture.texts().iter().find(|painted| painted.text == "X").map(|painted| painted.rect.center()).expect("X's caption shows");
+    fixture.drag_hold_at(glyph, egui::vec2(40.0, 0.0)).settle();
+    assert_ne!(*rows[0].borrow(), Mixed::Same(first), "the scrub previews on the first box");
+    events.borrow_mut().clear();
+
+    target.set(1);
+    hidden.set(true);
+    fixture.frame(Vec::new());
+    assert!(fixture.by_label("X position").is_none(), "the scrubbed field is hidden during the target switch");
+    assert!(events.borrow().is_empty(), "the hidden field has not yet reported its cancellation");
+    hidden.set(false);
+    fixture.frame(Vec::new());
+    assert_eq!(*rows[1].borrow(), Mixed::Mixed, "the returning field's delayed cancellation leaves the new binding mixed");
+    assert!(
+        matches!(events.borrow().last(), Some(EditEvent::Cancel { reason: CancelReason::Removed, before: None, .. })),
+        "the returning field reports Removed without a restoration"
+    );
+    events.borrow_mut().clear();
+    fixture.release_at(glyph + egui::vec2(40.0, 0.0)).settle();
+    assert_eq!(*rows[1].borrow(), Mixed::Mixed, "release after the delayed cancellation leaves the new binding mixed");
+    assert!(events.borrow().iter().all(|event| event.landed().is_none()), "release after the delayed cancellation writes no box");
+}
+
+/// A scrub hidden across switches away and back cannot restore into the original target's now-mixed binding.
+#[trial]
+fn a_hidden_scrubs_delayed_cancellation_leaves_the_returned_binding_mixed() {
+    use std::cell::Cell;
+    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let target = Rc::new(Cell::new(0_usize));
+    let hidden = Rc::new(Cell::new(false));
+    let rows = Rc::new([RefCell::new(Mixed::Same(first)), RefCell::new(Mixed::Mixed)]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_hidden) = (Rc::clone(&target), Rc::clone(&hidden));
+    let (shown_rows, shown_events) = (Rc::clone(&rows), Rc::clone(&events));
+    let mut linked = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let row = &mut *shown_rows[current].borrow_mut();
+        let groups = TransformGroups { position: !shown_hidden.get(), ..TransformGroups::ALL };
+        let out =
+            TransformFields::new("Transform", Bind::bound_mixed(row), START, Bind::bound(&mut linked)).edit_target(current).groups(groups).show(ui);
+        shown_events.borrow_mut().extend(out.events);
+    });
+    fixture.record_paint().settle();
+    let glyph = fixture.texts().iter().find(|painted| painted.text == "X").map(|painted| painted.rect.center()).expect("X's caption shows");
+    fixture.drag_hold_at(glyph, egui::vec2(40.0, 0.0)).settle();
+    assert_ne!(*rows[0].borrow(), Mixed::Same(first), "the scrub previews on the first box");
+    events.borrow_mut().clear();
+
+    hidden.set(true);
+    target.set(1);
+    fixture.frame(Vec::new());
+    assert!(fixture.by_label("X position").is_none(), "the scrubbed field is hidden while switching away");
+    *rows[0].borrow_mut() = Mixed::Mixed;
+    target.set(0);
+    fixture.frame(Vec::new());
+    assert!(fixture.by_label("X position").is_none(), "the scrubbed field stays hidden while switching back");
+    assert!(events.borrow().is_empty(), "the hidden field has not yet reported its cancellation");
+
+    hidden.set(false);
+    fixture.frame(Vec::new());
+    assert_eq!(*rows[0].borrow(), Mixed::Mixed, "the delayed cancellation after switching away and back leaves A's binding mixed");
+    assert!(
+        matches!(events.borrow().last(), Some(EditEvent::Cancel { reason: CancelReason::Removed, before: None, .. })),
+        "the returning field reports Removed without a restoration after switching away and back"
+    );
+    events.borrow_mut().clear();
+    fixture.release_at(glyph + egui::vec2(40.0, 0.0)).settle();
+    assert_eq!(*rows[0].borrow(), Mixed::Mixed, "release after the delayed cancellation leaves A's binding mixed");
+    assert!(events.borrow().iter().all(|event| event.landed().is_none()), "release after the delayed cancellation writes no box");
+}
+
+/// A caption scrub stays canceled until release when the new target has the same starting X and a different Y.
+#[trial]
+fn a_caption_scrub_stays_canceled_for_a_new_edit_target_with_equal_x() {
+    use std::cell::Cell;
+    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let second = TransformRow::new(BoxState::from_rect(Rect::new(0.0, 50.0, 200.0, 150.0)), 0.0);
+    let target = Rc::new(Cell::new(0_usize));
+    let rows = Rc::new([RefCell::new(first), RefCell::new(second)]);
+    let (shown_target, shown_rows) = (Rc::clone(&target), Rc::clone(&rows));
+    let mut linked = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let row = &mut *shown_rows[current].borrow_mut();
+        let start = Rect::from_points(row.state.quad[0], row.state.quad[2]);
+        TransformFields::new("Transform", Bind::bound(row), start, Bind::bound(&mut linked)).edit_target(current).show(ui);
+    });
+    fixture.record_paint().settle();
+    let glyph = fixture.texts().iter().find(|painted| painted.text == "X").map(|painted| painted.rect.center()).expect("X's caption shows");
+    fixture.drag_hold_at(glyph, egui::vec2(40.0, 0.0));
+    assert_ne!(*rows[0].borrow(), first, "the scrub previews on the first box");
+
+    target.set(1);
+    fixture.settle();
+    assert_eq!(*rows[1].borrow(), second, "the target change leaves the new box alone");
+    let end = glyph + egui::vec2(80.0, 0.0);
+    fixture.frame(vec![egui::Event::PointerMoved(end)]).settle();
+    assert_eq!(*rows[1].borrow(), second, "further movement leaves the new box alone");
+    fixture.release_at(end).settle();
+    assert_eq!(*rows[1].borrow(), second, "the release commits nothing to the new box");
+}
+
+/// A caption press on the old box cannot scrub a new box with the same X; a fresh press can.
+#[trial]
+fn a_pending_caption_scrub_leaves_a_new_edit_target_with_equal_x_alone() {
+    use std::cell::Cell;
+    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let second = TransformRow::new(BoxState::from_rect(Rect::new(0.0, 50.0, 200.0, 150.0)), 0.0);
+    let target = Rc::new(Cell::new(0_usize));
+    let rows = Rc::new([RefCell::new(first), RefCell::new(second)]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_rows, shown_events) = (Rc::clone(&target), Rc::clone(&rows), Rc::clone(&events));
+    let mut linked = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let row = &mut *shown_rows[current].borrow_mut();
+        let start = Rect::from_points(row.state.quad[0], row.state.quad[2]);
+        let out = TransformFields::new("Transform", Bind::bound(row), start, Bind::bound(&mut linked)).edit_target(current).show(ui);
+        shown_events.borrow_mut().extend(out.events);
+    });
+    fixture.record_paint().settle();
+    let glyph = fixture.texts().iter().find(|painted| painted.text == "X").map(|painted| painted.rect.center()).expect("X's caption shows");
+    fixture.frame(vec![egui::Event::PointerMoved(glyph)]);
+    fixture.frame(vec![egui::Event::PointerButton { pos: glyph, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+    assert!(events.borrow().is_empty(), "the pending press starts no edit");
+
+    target.set(1);
+    fixture.frame(Vec::new());
+    let end = glyph + egui::vec2(80.0, 0.0);
+    for step in 1..=4 {
+        fixture.frame(vec![egui::Event::PointerMoved(glyph + egui::vec2(20.0 * step as f32, 0.0))]).settle();
+        assert_eq!(*rows[1].borrow(), second, "the old press leaves the new box alone");
+        assert!(events.borrow().is_empty(), "the old press emits no edit for the new box");
+    }
+    fixture.release_at(end).settle();
+    assert_eq!(*rows[1].borrow(), second, "the old press's release leaves the new box alone");
+    assert!(events.borrow().is_empty(), "the old press's release emits nothing");
+
+    fixture.drag_at(glyph, egui::vec2(40.0, 0.0));
+    assert_ne!(*rows[1].borrow(), second, "a fresh press scrubs the new box");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "a fresh press commits the transform");
+}
+
+/// A caption scrub that previews on the box, ended by the app's Undo, leaves the box the Undo restored: the box the
+/// scrub began from is not written over it, and the release commits nothing.
+#[trial]
+fn a_scrub_ended_by_an_undo_keeps_the_undone_box() {
+    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let undone = TransformRow::new(BoxState::from_rect(Rect::new(300.0, 50.0, 420.0, 130.0)), 0.0);
+    let row = Rc::new(RefCell::new(first));
+    let shown_row = Rc::clone(&row);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let shown_events = Rc::clone(&events);
+    let mut linked = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let row = &mut *shown_row.borrow_mut();
+        shown_events.borrow_mut().extend(TransformFields::new("Transform", Bind::bound(row), START, Bind::bound(&mut linked)).show(ui).events);
+    });
+    fixture.record_paint().settle();
+    let glyph = fixture.texts().iter().find(|painted| painted.text == "X").map(|painted| painted.rect.center()).expect("X's caption shows");
+    fixture.drag_hold_at(glyph, egui::vec2(40.0, 0.0));
+    fixture.settle();
+    assert_ne!(*row.borrow(), first, "the scrub previews on the box");
+    // The app's Undo cancels every running gesture before it changes the document.
+    craft_ui::runtime::edit::cancel_all(fixture.ctx(), CancelReason::UndoDuringGesture);
+    *row.borrow_mut() = undone;
+    fixture.settle();
+    assert_eq!(*row.borrow(), undone, "the scrub's end leaves the box the Undo restored");
+    assert!(
+        matches!(events.borrow().last(), Some(EditEvent::Cancel { reason: CancelReason::UndoDuringGesture, before: None, .. })),
+        "the scrub ends with an Undo cancellation without a prior value: {:?}",
+        events.borrow()
+    );
+    events.borrow_mut().clear();
+    fixture.release_at(glyph + egui::vec2(40.0, 0.0)).settle();
+    assert_eq!(*row.borrow(), undone, "the release after the Undo commits nothing");
+    assert!(!events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the release emits no commit: {:?}", events.borrow());
 }
