@@ -130,10 +130,6 @@ impl<K, E> Default for ItemsOut<K, E> {
 pub struct ShownRow<K> {
     /// The row's key.
     pub key: K,
-    /// The row's resolved automation key (the item's key under the collection's, `ItemKeys::Owner`), when it has one.
-    // Not filled yet: it stays `None` until the item hooks set it where `ItemKeys::Owner` resolves the key. Nothing
-    // reads it so far.
-    pub automation_key: Option<std::sync::Arc<str>>,
     /// The id of the row's access node: the item component's own id, or, for a member of the collection's run
     /// (`Collection::MEMBERS`), the sub-node of the collection it reports as. An app finds which recorded element is
     /// which row by it (`inspect::Element::node`; a keytip on a ribbon tab).
@@ -150,7 +146,7 @@ pub struct ShownRow<K> {
 
 impl<K> ShownRow<K> {
     pub(crate) fn new(key: K, id: egui::Id, rect: egui::Rect, cells: Vec<(ColumnKey, egui::Rect)>) -> Self {
-        ShownRow { key, automation_key: None, id, rect, cells, openers: Vec::new(), hovered: false }
+        ShownRow { key, id, rect, cells, openers: Vec::new(), hovered: false }
     }
 
     /// The row with its hover fact set.
