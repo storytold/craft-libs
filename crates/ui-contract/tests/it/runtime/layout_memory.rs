@@ -116,3 +116,23 @@ fn a_view_measured_in_two_rooms_hands_forward_each_rooms_width_when_it_takes_its
         assert_eq!(*read.borrow(), ran, "frame {at}: each sizing call hands forward its room's width");
     }
 }
+
+/// A draft taken back inside a memoized view's sizing run leaves nothing in what the run hands forward, the
+/// hand-forwards of a sizing run nested in the draft included: a replay of the view would otherwise hand the
+/// discarded text and least forward again.
+#[trial]
+fn a_draft_taken_back_leaves_nothing_in_a_sizing_runs_hand_forwards() {
+    let ctx = egui::Context::default();
+    let leaf = Id::NULL.with("filling leaf");
+    let ((), texts, leasts) = layout_memory::sizing_run_hands(&ctx, || {
+        layout_memory::note_leaf_least(&ctx, leaf, Vec2::splat(1.0));
+        layout_memory::emit_text(&ctx, leaf, Some("kept"));
+        layout_memory::taken_back_draft(&ctx, || {
+            layout_memory::note_leaf_least(&ctx, leaf, Vec2::splat(9.0));
+            layout_memory::emit_text(&ctx, leaf, Some("discarded"));
+            let ((), _, _) = layout_memory::sizing_run_hands(&ctx, || layout_memory::note_leaf_least(&ctx, leaf, Vec2::splat(7.0)));
+        });
+    });
+    assert_eq!(leasts, vec![(leaf, Vec2::splat(1.0))], "only the least noted outside the draft is handed forward");
+    assert_eq!(texts, vec![leaf], "only the text emitted outside the draft is handed forward");
+}
