@@ -163,6 +163,19 @@ fn assert_meets_spec(name: &str, r: &Resolved, contrast: Contrast) {
     assert!(ratio >= min, "{name} {contrast:?}: overlay.handle_stroke on overlay.handle_fill is {ratio:.2}");
 }
 
+/// Every ink the variant table draws on a fill is a pair of the contrast pass at the text minimum, so the pass corrects
+/// it like any other text. A pair counts in either order: the neutral solid's panel-coloured text on the muted fill is
+/// the muted text on the panel.
+#[test]
+fn every_variant_pair_is_a_contrast_pair() {
+    use crate::values::{Bg, RULES, TEXT_MIN};
+    let measured =
+        |fg: T, bg: T| RULES.iter().any(|rule| (rule.standard, rule.high) == TEXT_MIN && rule.fgs.contains(&fg) && rule.bgs.contains(&Bg::Token(bg)));
+    for (ink, fill) in crate::variant::variant_pairs() {
+        assert!(measured(ink, fill) || measured(fill, ink), "{} on {} has no contrast rule", ink.path(), fill.path());
+    }
+}
+
 #[test]
 fn samples_resolve_and_derived_tokens_meet_every_minimum() {
     for def in [grey_blue(), violet(), pinned_faint()] {

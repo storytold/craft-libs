@@ -455,14 +455,10 @@ pub(crate) fn icon_face(cx: &StyleCx<'_>) -> IconFace {
     }
 }
 
-/// The look of a control that is on: the accent's soft fill with the accent's text colour,
-/// inside the soft accent edge.
+/// The look of a control that is on: the soft accent variant, its fill kept in every state.
 pub(super) fn on_parts(cx: &StyleCx<'_>) -> VariantParts {
     let soft = cx.with_variant(Variant::look(Emphasis::Soft, Tone::Accent)).variant_look();
-    let colors = &cx.tokens.color;
-    let fill = cx.color(colors.accent.soft);
-    let ink = cx.color(colors.accent.on_soft);
-    VariantParts { fill: Stateful::new(fill), text: Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled)), ..soft }
+    VariantParts { fill: Stateful::new(cx.color(cx.tokens.color.accent.soft)), ..soft }
 }
 
 /// The on look under `ActiveLook::Pressed`, `ActiveLook::Control` and `ActiveLook::Inverted`: `fill` with no edge, the

@@ -175,8 +175,7 @@ fn all_pins_mut(theme: &mut ThemeDef) -> impl Iterator<Item = &mut Pins> {
 fn resolve_concrete(theme: &ThemeDef, appearance: Appearance, app: Option<&AppId>, sizes: &AppSizes) -> Core {
     let mode = theme.variants.mode_for(appearance.mode);
     let (color, color_steps) = derive::colors(theme, app, mode, appearance.contrast);
-    let mut warnings: Vec<ContrastCheck> = color_steps.warnings().collect();
-    warnings.extend(crate::variant::unmeasured_pairs(&color, &color_steps.pairs, appearance.contrast).into_iter().filter(|pair| !pair.passes()));
+    let warnings: Vec<ContrastCheck> = color_steps.warnings().collect();
     let set = sizes::builtin(appearance.size);
     let mut preset = set.base;
     sizes.apply_base(appearance.size, &mut preset);
