@@ -591,3 +591,64 @@ fn a_centred_notice_fills_its_room_only_when_asked() {
     let (own, filled) = (centred_rect(false), centred_rect(true));
     assert!(own.height() < filled.height() - 1.0, "unasked, the notice is as tall as its content: {own:?} against {filled:?}");
 }
+
+/// What a decision card shows under `look`: the title's and the message's text rects, the two actions' rects, the
+/// title's type role, the actions' surface and the tokens' stack, inline and item gaps.
+#[allow(clippy::type_complexity)]
+fn decision_card(look: craft_ui::notices::NoticeCardLook) -> ([Rect; 4], TypeRole, Option<craft_ui::style::SurfaceLook>, (f32, f32, f32)) {
+    use craft_ui::runtime::env::with_env;
+    let gaps = Rc::new(Cell::new((0.0_f32, 0.0_f32, 0.0_f32)));
+    let seen = gaps.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let space = craft_ui::runtime::env::Env::of(ui).tokens.space.gap;
+        seen.set((space.stack, space.inline, space.item));
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(look);
+            },
+            |ui| {
+                let _ = Notice::new(Tone::Neutral, "An earlier start failed with the default graphics.")
+                    .title("Safe graphics mode: software")
+                    .layout(NoticeLayout::Card)
+                    .button_actions()
+                    .action(NoticeAction::new("Use Default Graphics"))
+                    .action(NoticeAction::new("Close"))
+                    .show(ui);
+            },
+        );
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let texts = fixture.texts();
+    let rect_of = |needle: &str| texts.iter().find(|run| run.text.contains(needle)).map(|run| run.rect).expect("the text is painted");
+    let (title, message) = (rect_of("Safe graphics"), rect_of("An earlier start"));
+    let first = fixture.by_label("Use Default Graphics").expect("the first action").rect;
+    let second = fixture.by_label("Close").expect("the second action").rect;
+    let notice = fixture.styles_of(std::any::type_name::<Notice<'static>>()).into_iter().next().expect("the notice resolved its style");
+    let role = notice.looks.texts.first().expect("the title look").role;
+    let button = fixture.styles_of(std::any::type_name::<Button<'static>>()).into_iter().next().expect("the action resolved its style");
+    ([title, message, first, second], role, button.looks.surface.clone(), gaps.get())
+}
+
+/// A decision card keeps its strong title right over the message by default; under `NoticeCardLook::Window`
+/// (FilmCraft's) it reads as a small window: the title in the body type an item gap over the message, the stack and
+/// inline gaps over the actions, the stack gap between them, and the actions in the field's box with its edge.
+#[trial]
+fn a_window_card_spaces_its_title_and_actions_and_frames_its_buttons_as_fields() {
+    use craft_ui::notices::NoticeCardLook;
+    let ([title, message, first, _], role, surface, _) = decision_card(NoticeCardLook::Standard);
+    assert_eq!(role, TypeRole::BodyStrong, "the standard card's title is strong");
+    assert!((message.min.y - title.max.y).abs() < 1.0, "the standard title {title:?} stands right over the message {message:?}");
+    let standard_lead = first.min.y - message.max.y;
+    let standard_fill = surface.map(|surface| surface.fill.off.rest);
+
+    let ([title, message, first, second], role, surface, (stack, inline, item)) = decision_card(NoticeCardLook::Window);
+    assert_eq!(role, TypeRole::Body, "the window card's title is in the body type");
+    assert!((message.min.y - title.max.y - item).abs() < 1.0, "an item gap ({item}) between title {title:?} and message {message:?}");
+    assert!(first.min.y - message.max.y >= stack + inline - 0.5, "the stack and inline gaps over the actions: {message:?} {first:?}");
+    assert!(first.min.y - message.max.y > standard_lead, "more room over the actions than the standard card's {standard_lead}");
+    assert!((second.min.x - first.max.x - stack).abs() < 0.5, "a stack gap ({stack}) between the actions: {first:?} {second:?}");
+    let surface = surface.expect("the action has a surface");
+    assert!(surface.border.is_some(), "the field's edge frames the action");
+    assert_ne!(Some(surface.fill.off.rest), standard_fill, "the field's well, not the push face, fills the action");
+}
