@@ -250,6 +250,11 @@ impl Component for PagePictures<'_> {
     }
 }
 
+/// Whether `page` at `shown` needs a detail texture on a device with `side` max texture side.
+pub(super) fn detail_needed(page: Rect, shown: Rect, side: u32, ppp: f32) -> bool {
+    Detail::of(page, shown, side, ppp).is_some()
+}
+
 /// The picture of the part of a page in view, for a page larger than the texture side.
 struct Detail {
     request: ThumbRequest,

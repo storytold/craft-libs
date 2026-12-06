@@ -544,7 +544,7 @@ impl Component for Guides<'_> {
         GuideStyle {
             metrics: Metrics::new(),
             line: cx.color(tokens.color.overlay.guide),
-            selected: cx.color(tokens.color.accent.solid),
+            selected: cx.color(tokens.color.overlay.guide_selected),
             drag: cx.color(tokens.color.overlay.guide_drag),
             focus,
             width: tokens.stroke.thin,
