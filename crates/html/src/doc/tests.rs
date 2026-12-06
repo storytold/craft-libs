@@ -2187,6 +2187,7 @@ fn a_copied_table_keeps_single_and_multi_paragraph_cell_spacing() {
     let Block::Table(table) = &*imported.body[0] else { panic!("the clipboard keeps the table") };
     for cell in &table.rows[0].cells {
         let Block::Para(title) = &*cell.blocks[0] else { panic!("the cell keeps its title") };
+        assert_eq!(title.props.space_before, Some(0.0), "the wrapper must not introduce a browser margin");
         assert_eq!(title.props.space_after, title_props.space_after);
         assert_eq!(title.props.line_spacing, title_props.line_spacing);
     }
@@ -2194,6 +2195,23 @@ fn a_copied_table_keeps_single_and_multi_paragraph_cell_spacing() {
     assert_eq!(detail.props.space_before, detail_props.space_before);
     assert_eq!(detail.props.line_spacing, detail_props.line_spacing);
     assert!(!export(&doc).contains("line-height:16.5pt"));
+}
+
+#[test]
+fn clipboard_table_margins_follow_the_source_defaults() {
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+
+    let mut doc = Document::new();
+    std::sync::Arc::make_mut(&mut doc.styles).default_para.space_before = Some(7.0);
+    let mut table = Table::new(1, 1, 120.0);
+    table.rows[0].cells[0].blocks = vec![para_block(Paragraph::with_text("Cell", CharProps::default()))];
+    doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+
+    let imported = import(&export_fragment(&doc));
+    let Block::Table(table) = &*imported.body[0] else { panic!("the clipboard keeps the table") };
+    let Block::Para(cell) = &*table.rows[0].cells[0].blocks[0] else { panic!("the clipboard keeps the cell paragraph") };
+    assert_eq!(cell.props.space_before, Some(7.0));
+    assert_eq!(cell.props.space_after, Some(0.0), "Table Grid overrides the document's default after spacing");
 }
 
 /// A list item's further paragraph keeps its alignment and page break in the fragment, without
@@ -2225,7 +2243,7 @@ fn the_fragment_keeps_table_cell_indents_and_plain_code() {
         "<table><tr><td><p style='margin-left:20pt'>One</p><p style='margin-left:20pt'>Two</p></td></tr></table>         <pre style='margin-left:30pt'>code</pre>",
     );
     let fragment = export_fragment(&d);
-    assert!(fragment.contains("<p style=\"margin-left:20pt\">One</p>"), "{fragment}");
-    assert!(fragment.contains("<p style=\"margin-left:20pt\">Two</p>"), "{fragment}");
+    assert!(fragment.contains("margin-left:20pt\">One</p>"), "{fragment}");
+    assert!(fragment.contains("margin-left:20pt\">Two</p>"), "{fragment}");
     assert!(fragment.contains("<pre><code>code</code></pre>"), "{fragment}");
 }
