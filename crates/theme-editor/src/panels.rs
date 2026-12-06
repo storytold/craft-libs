@@ -87,14 +87,8 @@ impl<'a> ThemePanels<'a> {
             ThemePanel::Detail => {
                 // Only a picked colour has an editor to follow a gesture; without one the detail keys on the draft alone.
                 let live = matches!(&**pick, Some(Pick::Token(_))).then(|| session.live());
-                let props = DetailProps {
-                    subject,
-                    pick,
-                    live,
-                    read_only: ReadOnly::of(session.source()),
-                    refused,
-                    edits: Outbox::new(&mut self.edits),
-                };
+                let props =
+                    DetailProps { subject, pick, live, read_only: ReadOnly::of(session.source()), refused, edits: Outbox::new(&mut self.edits) };
                 let _ = MemoView::new(id, props, detail_view).show(ui);
             }
             ThemePanel::Problems => {

@@ -68,6 +68,7 @@ pub struct TokenDetail<'a> {
 
 /// The layer a detail edits, in the theme as the pass shows it.
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct Editing<'a> {
     /// The draft, or the live value while a gesture runs.
     pub theme: &'a ThemeDef,
