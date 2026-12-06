@@ -270,3 +270,23 @@ fn pict_truncated_region_payload_stops_with_premature_eof() {
     assert!(p.truncated);
     assert_eq!(p.truncation_reason, Some(crate::TruncationReason::PrematureEof));
 }
+
+#[test]
+fn a_cgm_element_past_its_byte_limit_is_a_limit_and_not_the_end_of_the_file() {
+    let el = |class: u16, id: u16, data: &[u8]| {
+        let mut b = ((class << 12) | (id << 5) | data.len() as u16).to_be_bytes().to_vec();
+        b.extend(data);
+        b
+    };
+    let mut b = cat(vec![el(0, 1, &[0, 0]), el(1, 1, &[0, 1]), el(0, 3, &[0, 0]), el(0, 4, &[]), el(4, 11, &[0, 0, 0, 0, 0, 10, 0, 10])]);
+    // A polyline in two partitions of 40 bytes, past a limit of 64 bytes; the file goes on.
+    b.extend(((4u16 << 12) | (1 << 5) | 31).to_be_bytes());
+    b.extend((0x8000u16 | 40).to_be_bytes());
+    b.extend([0; 40]);
+    b.extend(40u16.to_be_bytes());
+    b.extend([0; 40]);
+    b.extend(cat(vec![el(0, 5, &[]), el(0, 2, &[])]));
+    let c = crate::cgm::parse_with(&b, 72.0, 64).unwrap();
+    assert_eq!(c.picture.items.len(), 1);
+    assert_eq!(c.picture.truncation_reason, Some(crate::TruncationReason::OpcodeLimitExceeded));
+}
