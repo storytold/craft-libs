@@ -91,6 +91,8 @@ impl Outcome for ConstraintFieldsOutput {
 ///   and Height.
 /// - `enabled(false)` greys every cell (Photoshop greys them for the Single Row and Single Column
 ///   Marquee).
+/// - [`unavailable`](Self::unavailable) shows a disabled Normal style and empty sides when a size
+///   constraint does not apply. The bound setting is retained for tools that use it.
 /// - Keyboard: each cell is its own Tab stop in the bar's order; right to left the cells follow the bar's reading
 ///   order and Width stays before Height.
 #[must_use = "show the cells with `show`"]
@@ -99,6 +101,7 @@ pub struct ConstraintFields<'a> {
     constraint: Bind<'a, Constraint>,
     size_units: Option<SizeUnits<'a>>,
     enabled: bool,
+    unavailable: bool,
 }
 
 impl<'a> ConstraintFields<'a> {
@@ -113,12 +116,18 @@ impl<'a> ConstraintFields<'a> {
 
     /// The cells over the host's `constraint`.
     pub fn new(constraint: Bind<'a, Constraint>) -> Self {
-        ConstraintFields { constraint, size_units: None, enabled: true }
+        ConstraintFields { constraint, size_units: None, enabled: true, unavailable: false }
     }
 
     /// Whether the cells take input; true by default.
     pub fn enabled(mut self, on: bool) -> Self {
         self.enabled = on;
+        self
+    }
+
+    /// Show unavailable size controls without displaying or changing the bound constraint.
+    pub fn unavailable(mut self) -> Self {
+        self.unavailable = true;
         self
     }
 
@@ -132,7 +141,8 @@ impl<'a> ConstraintFields<'a> {
 
     /// Adds the cells to the bar's row `ui`.
     pub fn show(self, ui: &mut Ui) -> ConstraintFieldsOutput {
-        let ConstraintFields { mut constraint, size_units, enabled } = self;
+        let ConstraintFields { mut constraint, size_units, enabled, unavailable } = self;
+        let enabled = enabled && !unavailable;
         let env = Env::of(ui);
         let words = env.words::<BarWords>();
         let points_per_inch = env.units().points_per_inch();
@@ -140,9 +150,13 @@ impl<'a> ConstraintFields<'a> {
         let mut next = None;
         let mut unit_picked = None;
         let shown = Row::new().gap(Gap::Item).enabled(enabled).show(ui, |ui, cx| {
-            let before = match constraint.reborrow().read(cx) {
-                Some(Mixed::Same(held)) => held,
-                _ => Constraint::Free,
+            let before = if unavailable {
+                Constraint::Free
+            } else {
+                match constraint.reborrow().read(cx) {
+                    Some(Mixed::Same(held)) => held,
+                    _ => Constraint::Free,
+                }
             };
             let mut now = before;
             let styles = [
@@ -150,8 +164,9 @@ impl<'a> ConstraintFields<'a> {
                 Entry::new(StyleChoice::FixedRatio, words.constraint_fixed_ratio.clone()),
                 Entry::new(StyleChoice::FixedSize, words.constraint_fixed_size.clone()),
             ];
+            let styles = if unavailable { &styles[..1] } else { &styles[..] };
             Field::new(words.constraint_style.clone()).id_salt("style").show(ui, |ui, _| {
-                let pick = Select::new(words.constraint_style.clone(), Bind::given(StyleChoice::of(before)), &styles).show(ui);
+                let pick = Select::new(words.constraint_style.clone(), Bind::given(StyleChoice::of(before)), styles).show(ui);
                 if let Some(picked) = pick.value().copied()
                     && picked != StyleChoice::of(before)
                 {
@@ -159,9 +174,10 @@ impl<'a> ConstraintFields<'a> {
                 }
             });
             let free = !matches!(before, Constraint::Ratio(..) | Constraint::Size(..));
-            let (width, height) = match before {
-                Constraint::Ratio(w, h) | Constraint::Size(w, h) => (w, h),
-                _ => (1.0, 1.0),
+            let (width, height) = match (unavailable, before) {
+                (true, _) => (None, None),
+                (false, Constraint::Ratio(w, h) | Constraint::Size(w, h)) => (Some(w), Some(h)),
+                _ => (Some(1.0), Some(1.0)),
             };
             let cells = Cells { size_units, points_per_inch };
             let width_cell = Cell { key: "width", caption: &words.constraint_width, first: true, enabled: enabled && !free };
@@ -180,7 +196,7 @@ impl<'a> ConstraintFields<'a> {
             if let Some(edit) = cells.number(ui, &height_cell, before, height, &mut unit_picked) {
                 now = with_side(before, edit, false);
             }
-            if now != before {
+            if !unavailable && now != before {
                 let _ = constraint.reborrow().write(cx, &EditEvent::set(Mixed::Same(before), now, name.clone(), None));
                 next = Some(now);
             }
@@ -243,7 +259,14 @@ struct Cell<'a> {
 impl Cells<'_> {
     /// One of Width (`cell.first`) and Height: the side's new value (pixels for Fixed Size) when the user edited
     /// it. A unit picked from the field's menu goes to `unit_picked`.
-    fn number(&self, ui: &mut Ui, cell: &Cell<'_>, before: Constraint, value: f64, unit_picked: &mut Option<UnitKind>) -> Option<f64> {
+    fn number(&self, ui: &mut Ui, cell: &Cell<'_>, before: Constraint, value: Option<f64>, unit_picked: &mut Option<UnitKind>) -> Option<f64> {
+        let cell_field = Field::new(cell.caption.clone()).id_salt(cell.key).enabled(cell.enabled).side(SideLabel::new().scrub(true));
+        let Some(value) = value else {
+            cell_field.show(ui, |ui, _| {
+                NumberField::new(cell.caption.clone(), Bind::given(None::<f64>)).show(ui);
+            });
+            return None;
+        };
         let sized = matches!(before, Constraint::Size(..));
         let units = self.size_units.filter(|_| sized);
         let conversion = sized.then(|| {
@@ -259,7 +282,7 @@ impl Cells<'_> {
             low.min(high)..=low.max(high)
         });
         let mut edited = None;
-        Field::new(cell.caption.clone()).id_salt(cell.key).enabled(cell.enabled).side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+        cell_field.show(ui, |ui, _| {
             let mut field = NumberField::new(cell.caption.clone(), Bind::given(Some(shown))).range(range.clone()).scrub_by_label();
             if let Some(c) = conversion {
                 field = if units.is_some() {

@@ -886,3 +886,63 @@ fn a_rename_whose_item_leaves_the_source_ends_with_a_removed_cancel() {
     frames.idle(3, &mut show);
     assert_eq!(ends(log), ["begin", "removed"], "nothing more is written after the item left");
 }
+
+/// A body that owns a view rather than a scroll area, as a canvas does.
+#[derive(craft_ui::contract::Component)]
+#[component(container, unregistered)]
+struct ViewBody {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+}
+
+impl Component for ViewBody {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: ViewBodyStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Self::Output {
+        cx.response.clone()
+    }
+}
+
+impl craft_ui::contract::Container for ViewBody {}
+
+/// An ordinary collection inside a canvas-like body leaves the wheel to that view; its shown rows keep
+/// the view owner so nested controls/collections remain in document scope. An explicitly capped list instead
+/// gives its rows its own scroll owner.
+#[trial]
+fn uncapped_collection_rows_keep_the_containing_view_owner() {
+    use craft_ui::contract::ShowContainer as _;
+    let owner: &'static Cell<Option<Id>> = Box::leak(Box::new(Cell::new(None)));
+    let capped = Cell::new(false);
+    let view_id = Cell::new(None);
+    let list_id = Cell::new(None);
+    let words = Words::flat(&["One", "Two"]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let shown = ViewBody { common: Common::new(), props: ContainerProps::new().scroll_owner(true) }.show_at(
+            ui,
+            Rect::from_min_size(ORIGIN, VIEW),
+            |ui, _| {
+                let list = List::new(SelectMode::Single);
+                let list = if capped.get() { list.rows(1, Some(1)) } else { list };
+                let out = list.show_items(ui, &words, &mut |_, _| super::kit::Row::new().record_scroll_owner(owner));
+                list_id.set(Some(out.response.id));
+            },
+        );
+        view_id.set(Some(shown.output.id));
+    };
+    frames.idle(3, &mut show);
+    assert!(view_id.get().is_some() && list_id.get().is_some());
+    assert_ne!(view_id.get(), list_id.get());
+    assert_eq!(owner.get(), view_id.get(), "uncapped rows keep the containing view");
+    capped.set(true);
+    frames.idle(3, &mut show);
+    assert_eq!(owner.get(), list_id.get(), "capped rows use the list's owner");
+}
