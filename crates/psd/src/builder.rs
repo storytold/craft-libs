@@ -487,7 +487,35 @@ impl PsdBuilder {
 
     /// Builds the file model.
     pub fn build(&self) -> Result<PsdFile> {
-        self.build_within(self.solid_budget())
+        self.build_within(self.solid_budget(), self.section_limit())
+    }
+
+    /// The most bytes the layer and mask section may take: its 32-bit length for PSD.
+    fn section_limit(&self) -> Option<u64> {
+        match self.version {
+            Version::Psd => Some(u64::from(u32::MAX)),
+            Version::Psb => None,
+        }
+    }
+
+    /// Refuses a model whose layer and mask section is longer than `limit`: the solid budget
+    /// counts only the stored rows of solid layers, while the section also holds every layer
+    /// record, compression field, other channel and padding.
+    fn check_section(file: &PsdFile, limit: Option<u64>) -> Result<()> {
+        let Some(limit) = limit else { return Ok(()) };
+        // Header, color mode data length and bytes, resources, section length field, merged
+        // compression field and data: everything in the file outside the section.
+        let outside = 26u64
+            .saturating_add(4)
+            .saturating_add(file.color_mode_data.len() as u64)
+            .saturating_add(crate::resources::section_len(&file.resources))
+            .saturating_add(4)
+            .saturating_add(2)
+            .saturating_add(file.image_data.encoded_len());
+        if file.encoded_len()?.saturating_sub(outside) > limit {
+            return Err(PsdError::LimitExceeded("layer section too large for 32-bit length (use PSB)"));
+        }
+        Ok(())
     }
 
     /// Bytes the stored rows of all solid RLE and raw layers may take: the decoded-size limit, and
@@ -500,8 +528,9 @@ impl PsdBuilder {
         }
     }
 
-    /// [`Self::build`] with `budget` bytes for the stored rows of every solid RLE and raw layer.
-    fn build_within(&self, mut budget: u64) -> Result<PsdFile> {
+    /// [`Self::build`] with `budget` bytes for the stored rows of every solid RLE and raw layer,
+    /// and at most `section` bytes for the whole layer and mask section.
+    fn build_within(&self, mut budget: u64, section: Option<u64>) -> Result<PsdFile> {
         if self.version == Version::Psd && (self.width > self.version.max_dimension() || self.height > self.version.max_dimension()) {
             return Err(PsdError::LimitExceeded("PSD dimensions exceed 30000; use PSB"));
         }
@@ -598,7 +627,7 @@ impl PsdBuilder {
         } else {
             LayerInfoPlacement::Section
         };
-        Ok(PsdFile {
+        let file = PsdFile {
             header,
             color_mode_data: Vec::new(),
             resources,
@@ -609,7 +638,9 @@ impl PsdBuilder {
             layer_mask_trailing: Vec::new(),
             image_data,
             write_as_psb: false,
-        })
+        };
+        Self::check_section(&file, section)?;
+        Ok(file)
     }
 
     /// Builds and serializes.
