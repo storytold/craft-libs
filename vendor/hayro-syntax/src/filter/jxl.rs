@@ -460,7 +460,8 @@ mod tests {
     }
 
     /// libjxl's lossless 8 x 8 grey image of all 128, its colour encoding rewritten from the sRGB transfer function to
-    /// linear light (one 4-bit field of the header).
+    /// linear light (one 4-bit field of the header). Original work: a constant image written by libjxl through Pillow,
+    /// then one header field edited.
     const LINEAR_GREY: &[u8] = include_bytes!("jxl_linear_grey.jxl");
 
     #[test]
@@ -500,6 +501,13 @@ mod tests {
     /// An 8 x 8 JPEG that carries a 452-byte profile only a lookup table can express, packed losslessly by libjxl, which
     /// keeps the profile embedded; and the start of a file that declares a profile of 256 MiB: the header of the first
     /// file with that size in place of its own.
+    ///
+    /// Provenance (both are original work, with nothing from a third-party image or profile): the pixels are the
+    /// arithmetic pattern `(i * 5) % 256` over 192 samples; the profile was written byte by byte by a short script (a
+    /// header, the `desc`, `cprt` and `wtpt` tags and an `A2B0` lookup table over a 2 x 2 x 2 grid of the sRGB primaries'
+    /// XYZ values), released with the file under this repository's licence; Pillow's libjpeg wrote the JPEG with it
+    /// embedded (quality 90) and libjxl repacked that JPEG (`lossless_jpeg`). `jxl_icc_huge.jxl` is the first 41 bits of
+    /// `jxl_icc.jxl`'s codestream (its image header), then a stored profile size of 256 MiB, and no profile data.
     const ICC_LUT: &[u8] = include_bytes!("jxl_icc.jxl");
     const ICC_HUGE: &[u8] = include_bytes!("jxl_icc_huge.jxl");
 

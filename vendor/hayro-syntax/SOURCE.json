@@ -188,7 +188,7 @@
       "path": "src/filter/jxl.rs",
       "source_sha256": null,
       "source_git_blob": null,
-      "sha256": "4217c6e55ed040f618f89d3cf362dafb6c654ad6294bea75d9033dec37a5caaf"
+      "sha256": "f75fa00deb61490f3b5af18320a861c2f3f82b8e84c8d4bfc17744c6024e0680"
     },
     {
       "path": "src/filter/jxl_big_frame.jxl",
