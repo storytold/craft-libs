@@ -745,3 +745,17 @@ proptest! {
         let _ = read(&cfb_file(&[("WordDocument", &w[..n.min(w.len())])]));
     }
 }
+
+#[test]
+fn a_paragraph_style_and_a_character_style_with_one_name_get_two_ids() {
+    let styles = &[
+        Some(Std { sgc: 1, base: 0x0FFF, name: "Normal", ..Default::default() }),
+        Some(Std { sti: 0x0FFE, sgc: 2, base: 0x0FFF, name: "Side", ..Default::default() }),
+        Some(Std { sti: 0x0FFE, sgc: 1, base: 0, name: "Side", ..Default::default() }),
+    ];
+    let d = Doc6 { text: b"A\r", styles, ..Default::default() };
+    let doc = read(&word6_file(&d)).expect("opens");
+    let ids: Vec<&str> = doc.styles.styles.iter().filter(|s| s.name == "Side").map(|s| s.id.as_str()).collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+}
