@@ -35,8 +35,8 @@
     "surface.canvas": "#2e3440",
     "surface.panel": "#3b4252",
     "surface.sunken": "#2e3440",
-    "text.faint": "#cacfd7",
-    "text.muted": "#e6e9ee",
-    "text.normal": "#eceff4"
+    "text.faint": "#c7cbd2",
+    "text.muted": "#dfe2e6",
+    "text.normal": "#f8f9fb"
   }
 }
