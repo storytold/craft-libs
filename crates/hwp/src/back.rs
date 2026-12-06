@@ -1020,6 +1020,7 @@ fn rewrite_section(
     edited: &Element,
     bins: &HashMap<String, u16>,
     picture_keys: &HashMap<String, u64>,
+    metrics: &crate::enc::Metrics,
     report: &mut SaveReport,
 ) -> Result<Option<Vec<u8>>> {
     let r = Records::parse(data);
@@ -1080,6 +1081,7 @@ fn rewrite_section(
         memos: Default::default(),
         memo_fields: crate::enc::memo_fields(edited),
         merged_shapes: Default::default(),
+        metrics: metrics.clone(),
     };
     let mut out = Out { r: &r, ch, deleted, delta, counted: Vec::new(), enc, recs: Vec::new(), skipped: Vec::new(), refused: 0, tables: 0 };
     for &k in &r.roots {
@@ -1240,12 +1242,14 @@ pub(crate) fn write_back(original: &[u8], doc: &Document, opts: &WriteOptions) -
     for pic in &plan.pictures {
         picture_keys.insert(pic.id.clone(), image(&pic.data));
     }
+    // what the new tables' rows need: the header as saved, with the shapes added to it
+    let metrics = crate::enc::Metrics::of(plan.header.as_ref().unwrap_or(&rebuilt.header));
     let mut report = plan.report;
     report.tables = 0;
     for (((_, name), tree), edited) in section_names.iter().zip(&rebuilt.sections).zip(&plan.sections) {
         let Some(edited) = edited else { continue };
         let data = streams.data(name)?;
-        if let Some(new) = rewrite_section(&data, tree, edited, &bins, &picture_keys, &mut report)? {
+        if let Some(new) = rewrite_section(&data, tree, edited, &bins, &picture_keys, &metrics, &mut report)? {
             replaced.push((name.clone(), new));
         }
     }
@@ -1367,6 +1371,7 @@ mod tests {
                         memos: Default::default(),
                         memo_fields: Default::default(),
                         merged_shapes: Default::default(),
+                        metrics: Default::default(),
                     },
                     recs: Vec::new(),
                     skipped: Vec::new(),
@@ -1436,6 +1441,7 @@ mod tests {
             &craft_hwpx::owpml::parse(edited.as_bytes(), false).unwrap(),
             &HashMap::new(),
             &HashMap::new(),
+            &Default::default(),
             &mut report,
         )
         .unwrap()
@@ -1552,6 +1558,7 @@ mod tests {
             &craft_hwpx::owpml::parse(edited.as_bytes(), false).unwrap(),
             &HashMap::new(),
             &HashMap::new(),
+            &Default::default(),
             &mut report,
         )
         .unwrap();
@@ -1588,6 +1595,7 @@ mod tests {
             &craft_hwpx::owpml::parse(edited.as_bytes(), false).unwrap(),
             &HashMap::new(),
             &HashMap::new(),
+            &Default::default(),
             &mut report,
         )
         .unwrap()

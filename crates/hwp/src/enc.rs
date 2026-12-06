@@ -520,6 +520,81 @@ fn match_cells_by(orig: &[OrigCell], new: &[CellLook], picture: &dyn Fn(&str) ->
 }
 
 /// Writes paragraphs and tables as records.
+/// What a header says about how tall text is: each character shape's height and each paragraph
+/// shape's line spacing and the space before and after it (HWPUNIT), for the height a table cell
+/// needs (see [`Metrics::cell_height`]).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Metrics {
+    char_height: std::collections::HashMap<String, i64>,
+    /// Line spacing kind and value, space before plus after.
+    para: std::collections::HashMap<String, (String, i64, i64)>,
+}
+
+impl Metrics {
+    pub(crate) fn of(head: &Element) -> Metrics {
+        let mut m = Metrics::default();
+        for c in head.iter("hh:charPr") {
+            m.char_height.insert(c.get("id").unwrap_or("").to_string(), num(c, "height"));
+        }
+        for p in head.iter("hh:paraPr") {
+            let (kind, value) = child(p, "hh:lineSpacing")
+                .map_or(("PERCENT".to_string(), 160), |l| (l.get("type").unwrap_or("PERCENT").to_string(), num(l, "value")));
+            let around = child(p, "hh:margin")
+                .map_or(0, |mg| ["hc:prev", "hc:next"].iter().filter_map(|t| child(mg, t)).map(|e| num(e, "value").max(0)).sum());
+            m.para.insert(p.get("id").unwrap_or("").to_string(), (kind, value, around));
+        }
+        m
+    }
+
+    /// How tall paragraph `p` is set `width` HWPUNIT wide, roughly as the HWPX writer estimates it
+    /// (full-width characters one em, others 0.55 em), with its objects in line and its tables.
+    fn paragraph_height(&self, p: &Element, width: i64) -> i64 {
+        let runs: Vec<&Element> = p.children.iter().filter(|c| c.tag == "hp:run").collect();
+        let size = runs.iter().filter_map(|r| self.char_height.get(r.get("charPrIDRef").unwrap_or(""))).copied().max().unwrap_or(1000).max(1);
+        let (kind, value, around) = self.para.get(p.get("paraPrIDRef").unwrap_or("")).cloned().unwrap_or_else(|| ("PERCENT".into(), 160, 0));
+        let line = match kind.as_str() {
+            "FIXED" => value,
+            "BETWEEN_LINES" => size + value,
+            "AT_LEAST" => value.max(size),
+            _ => size * value.max(0) / 100,
+        }
+        .max(1);
+        let mut em = 0i64;
+        let mut breaks = 0i64;
+        let mut tall = 0i64;
+        let mut tables = 0i64;
+        for r in &runs {
+            for c in &r.children {
+                match c.tag.as_str() {
+                    "hp:t" => {
+                        em += c.text.chars().map(|ch| if ch as u32 >= 0x1100 { size } else { size * 55 / 100 }).sum::<i64>();
+                        breaks += c.children.iter().filter(|k| k.tag == "hp:lineBreak").count() as i64;
+                    }
+                    "hp:tbl" => tables += child(c, "hp:sz").map_or(0, |sz| num(sz, "height").max(0)),
+                    _ => {
+                        let in_line = child(c, "hp:pos").is_some_and(|pos| pos.get("treatAsChar") == Some("1"));
+                        if in_line && let Some(sz) = child(c, "hp:sz") {
+                            tall = tall.max(num(sz, "height"));
+                        }
+                    }
+                }
+            }
+        }
+        let lines = (em + width.max(size) - 1) / width.max(size);
+        let lines = lines.max(1) + breaks;
+        lines * line + (tall - line).max(0) + tables + around
+    }
+
+    /// The height a table cell's paragraphs `paras` need, `width` wide inside margins `top` and
+    /// `bottom` (0 without metrics: the cell keeps the height it says).
+    fn cell_height(&self, paras: &[&Element], width: i64, top: i64, bottom: i64) -> i64 {
+        if self.char_height.is_empty() {
+            return 0;
+        }
+        paras.iter().map(|p| self.paragraph_height(p, width)).sum::<i64>() + top.max(0) + bottom.max(0)
+    }
+}
+
 pub(crate) struct Encoder {
     /// The tab new text copies.
     pub(crate) tab: Vec<u16>,
@@ -545,6 +620,9 @@ pub(crate) struct Encoder {
     pub(crate) memo_fields: std::collections::HashSet<String>,
     /// Paragraphs written with their character shapes merged (see [`paragraph_records`]).
     pub(crate) merged_shapes: std::cell::Cell<usize>,
+    /// How tall text is, so a table's rows are written as tall as their text (Hancom's viewer
+    /// draws an HWP table's rows at the heights the cells give, unlike HWPX, where it grows them).
+    pub(crate) metrics: Metrics,
 }
 
 /// The ids of the memo fields that begin in `sec`.
@@ -959,6 +1037,54 @@ impl Encoder {
                 .filter(|&j| reused(j).is_none() && tcs.get(j).is_some_and(|tc| tc.get(craft_hwpx::owpml::NUMBERED_CELL).is_some()))
                 .count(),
         );
+        // each row as tall as its tallest cell needs; a merged cell short of what it needs makes
+        // its last row taller (a cell found again keeps the height it has)
+        let nrows = rows.len();
+        let at_of = |tc: &Element, tag: &str, name: &str| child(tc, tag).map(|e| num(e, name)).unwrap_or(0);
+        let mut row_h = vec![0i64; nrows];
+        let place = |tc: &Element| {
+            let r = (at_of(tc, "hp:cellAddr", "rowAddr").max(0) as usize).min(nrows.saturating_sub(1));
+            (r, (at_of(tc, "hp:cellSpan", "rowSpan").max(1) as usize).min(nrows - r))
+        };
+        let needs: Vec<i64> = tcs
+            .iter()
+            .zip(&cell_paras)
+            .enumerate()
+            .map(|(j, (tc, paras))| {
+                let own = at_of(tc, "hp:cellSz", "height");
+                if reused(j).is_some() {
+                    return own;
+                }
+                let m = |side: &str| at_of(tc, "hp:cellMargin", side);
+                own.max(self.metrics.cell_height(paras, at_of(tc, "hp:cellSz", "width") - m("left") - m("right"), m("top"), m("bottom")))
+            })
+            .collect();
+        if nrows > 0 {
+            for (tc, &need) in tcs.iter().zip(&needs) {
+                if let (r, 1) = place(tc)
+                    && let Some(h) = row_h.get_mut(r)
+                {
+                    *h = (*h).max(need);
+                }
+            }
+            for (tc, &need) in tcs.iter().zip(&needs) {
+                let (r, span) = place(tc);
+                if span > 1 {
+                    let have: i64 = row_h.get(r..r + span).map_or(0, |s| s.iter().sum());
+                    if let Some(h) = row_h.get_mut(r + span - 1) {
+                        *h += (need - have).max(0);
+                    }
+                }
+            }
+        }
+        let height_of = |tc: &Element| {
+            let (r, span) = place(tc);
+            at_of(tc, "hp:cellSz", "height").max(row_h.get(r..r + span).map_or(0, |s| s.iter().sum()))
+        };
+        if let Some(c) = out.first_mut() {
+            let total: i64 = row_h.iter().sum::<i64>() + num(tbl, "cellSpacing").max(0) * (nrows as i64 + 1);
+            put_u32(&mut c.2, 20, num(sz, "height").max(total) as u32);
+        }
         for (j, ((tc, sub), paras)) in tcs.iter().zip(&subs).zip(&cell_paras).enumerate() {
             let orig = reused(j);
             let mut cell = model.cell.clone().unwrap_or_default();
@@ -971,7 +1097,7 @@ impl Encoder {
             put_u16(&mut cell, 12, at("hp:cellSpan", "colSpan").max(1) as u16);
             put_u16(&mut cell, 14, at("hp:cellSpan", "rowSpan").max(1) as u16);
             put_u32(&mut cell, 16, at("hp:cellSz", "width") as u32);
-            put_u32(&mut cell, 20, at("hp:cellSz", "height") as u32);
+            put_u32(&mut cell, 20, height_of(tc) as u32);
             for (k, side) in ["left", "right", "top", "bottom"].iter().enumerate() {
                 put_u16(&mut cell, 24 + 2 * k, at("hp:cellMargin", side) as u16);
             }
@@ -1368,6 +1494,7 @@ mod tests {
             memos: Default::default(),
             memo_fields: Default::default(),
             merged_shapes: Default::default(),
+            metrics: Default::default(),
         };
         let loose = enc(false);
         let recs = loose.paragraph(&p, &[0; 24], 0, 0).unwrap();
@@ -1388,6 +1515,7 @@ mod tests {
             memos: Default::default(),
             memo_fields: Default::default(),
             merged_shapes: Default::default(),
+            metrics: Default::default(),
         }
     }
 
