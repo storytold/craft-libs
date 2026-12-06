@@ -99,6 +99,49 @@ fn on_windows_a_maximized_window_leaves_maximized_before_full_screen_and_returns
     assert_eq!(screen_commands(&frame(&windows, &mut mode)), [ViewportCommand::Fullscreen(false), ViewportCommand::Maximized(true)]);
 }
 
+/// The Linux workaround is opt-in: the normal shared-shell behavior stays unchanged.
+#[cfg(target_os = "linux")]
+#[trial]
+fn on_linux_full_screen_separates_maximization_only_when_opted_in() {
+    for (opt_in, maximized) in [(false, true), (true, true), (true, false)] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux), Arc::new(FakeSystem::new())));
+        windows.root_info(root(false, maximized));
+        let mut mode = ScreenMode::Standard;
+        let draw = |windows: &Windows, mode: &mut ScreenMode| {
+            windows.frame(vec![], vec![], |ui| {
+                let shell = AppShell::new(WindowKey::main()).screen_mode(Bind::bound(mode));
+                let shell = if opt_in { shell.linux_fullscreen_keep_apart(true) } else { shell };
+                shell
+                    .body(|ui, _, _| {
+                        Text::new("Document").show(ui);
+                    })
+                    .show(ui, &mut ());
+            })
+        };
+        for _ in 0..SETTLED_FRAMES {
+            draw(&windows, &mut mode);
+        }
+        mode = ScreenMode::FullScreen;
+        let expected = if opt_in && maximized {
+            vec![ViewportCommand::Maximized(false), ViewportCommand::Fullscreen(true)]
+        } else {
+            vec![ViewportCommand::Fullscreen(true)]
+        };
+        assert_eq!(screen_commands(&draw(&windows, &mut mode)), expected);
+        windows.root_info(root(true, false));
+        for _ in 0..SETTLED_FRAMES {
+            draw(&windows, &mut mode);
+        }
+        mode = ScreenMode::Standard;
+        let expected = if opt_in && maximized {
+            vec![ViewportCommand::Fullscreen(false), ViewportCommand::Maximized(true)]
+        } else {
+            vec![ViewportCommand::Fullscreen(false)]
+        };
+        assert_eq!(screen_commands(&draw(&windows, &mut mode)), expected);
+    }
+}
+
 /// A presentation page uses the shell's real hold path; rerunning the frame must not repeat its window actions.
 fn presentation_frame(windows: &Windows, mode: &mut ScreenMode, shown: bool, rerun: bool) -> Out {
     windows.frame(vec![], vec![], |ui| {
