@@ -78,18 +78,39 @@ impl Reader<'_> {
         !defaults.is_empty()
     }
 
+    /// The default paragraph style must be called `Normal` in our model. A file in another
+    /// language names it in that language (`Normale`), and can have another style with the id
+    /// `Normal` too, from a template made in English: Word shows it as "[Normal]". Word formats a
+    /// paragraph that names no style, or one the file lacks, with the default, and one that names
+    /// `Normal`, or a style based on it, with that other style (measured in Word for Windows,
+    /// wordcraft#8064). So that one takes a free id, unless the file flags it the default too.
+    fn call_the_default_paragraph_style_normal(&mut self, root: &El) {
+        let styles = || root.children("w:style").take(10_000);
+        let normal = styles().find(|s| s.attr("w:styleId") == Some("Normal"));
+        if normal.is_some_and(style_is_default) {
+            return;
+        }
+        let Some(id) = styles()
+            .find(|s| s.attr("w:type") == Some("paragraph") && style_is_default(s))
+            .and_then(|s| s.attr("w:styleId"))
+            .filter(|id| *id != "Normal")
+        else {
+            return;
+        };
+        if normal.is_some() {
+            let ids: std::collections::HashSet<&str> = styles().filter_map(|s| s.attr("w:styleId")).collect();
+            // Ten thousand styles take at most ten thousand ids.
+            let Some(free) = (0..=10_000).map(|n| format!("Normal{n}")).find(|c| !ids.contains(c.as_str())) else { return };
+            self.pc.alias.insert("Normal".into(), free);
+        }
+        self.pc.alias.insert(id.to_string(), "Normal".into());
+    }
+
     pub(super) fn read_styles(&mut self, path: &str) -> Result<(), DocxError> {
         /// Largest `w:latentStyles` kept (Word's has ~380 exceptions, ~40 KB).
         const MAX_LATENT_STYLES_XML: usize = 1 << 20;
         let Some(root) = self.xml(path)? else { return Ok(()) };
-        // The default paragraph style must be called `Normal` in our model.
-        let has_normal = root.children("w:style").any(|s| s.attr("w:styleId") == Some("Normal"));
-        if !has_normal
-            && let Some(def) = root.children("w:style").find(|s| s.attr("w:type") == Some("paragraph") && style_is_default(s))
-            && let Some(id) = def.attr("w:styleId")
-        {
-            self.pc.alias.insert(id.to_string(), "Normal".into());
-        }
+        self.call_the_default_paragraph_style_normal(&root);
         // Word in other languages names the TOC styles' ids in that language (`toc 1` is `Sumrio1`
         // in Portuguese): they take the engine's ids, which Update Table and the writer's TOC
         // recognise the entries by (#3889). Not when the file or an earlier style has that id.
