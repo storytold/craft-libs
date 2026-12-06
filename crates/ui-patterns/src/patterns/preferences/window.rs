@@ -257,13 +257,14 @@ impl<'a> PreferencesWindow<'a> {
         let live = matches!(mode, PreferencesMode::Live | PreferencesMode::LiveCancel);
         let cancel = FooterButton::new(common.cancel.clone(), DialogRole::Cancel).enabled(!nested);
         let buttons = if classic {
-            // A desktop preferences dialog steps through its pages instead of applying in place.
+            // A desktop preferences dialog steps through its pages instead of applying in place. Alt+N and Alt+P are
+            // the access keys of Next and Prev: the footer takes them even while the search field holds the keys.
             let step = |label: &Label| FooterButton::new(label.clone(), DialogRole::Other).enabled(!nested).stays_open(true);
             let mut buttons = vec![ok];
             if mode != PreferencesMode::Live {
                 buttons.push(cancel);
             }
-            buttons.extend([step(&words.prev), step(&words.next)]);
+            buttons.extend([step(&words.prev).letter('P'), step(&words.next).letter('N')]);
             buttons
         } else {
             match mode {
