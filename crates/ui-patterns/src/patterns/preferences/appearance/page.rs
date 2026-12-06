@@ -1,18 +1,18 @@
 //! `AppearancePage`: the Appearance group of Preferences over the suite's shared selection.
 
 use super::chip::ThemeChip;
-#[cfg(doc)]
-use crate::SuiteClient;
-use crate::{SelectionChange, SuiteView};
+use crate::choice::RadioGroup;
+use crate::contract::{Bind, Entry, Held, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
+use crate::display::Text;
+use crate::form::Field;
+use crate::layout_components::{Row, Stack};
+use crate::menu::Menu;
+use crate::pickers::Select;
+use crate::runtime::env::{Env, Label};
 use craft_theme::{ContrastChoice, ModeChoice, MotionChoice, Size, TextSize, ThemeDef, ThemeId, TypeRole, Variants, variant::Tone};
-use craft_ui::choice::RadioGroup;
-use craft_ui::contract::{Bind, Entry, Held, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
-use craft_ui::display::Text;
-use craft_ui::form::Field;
-use craft_ui::layout_components::{Row, Stack};
-use craft_ui::menu::Menu;
-use craft_ui::pickers::Select;
-use craft_ui::runtime::env::{Env, Label};
+#[cfg(doc)]
+use craft_theme_store::SuiteClient;
+use craft_theme_store::{SelectionChange, SuiteView};
 use egui::{Response, Ui};
 
 craft_ui::words! {

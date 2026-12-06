@@ -46,8 +46,6 @@ mod disk;
 pub(crate) mod selection;
 mod store;
 pub mod testing;
-#[cfg(feature = "ui")]
-pub mod ui;
 pub(crate) mod watch;
 
 pub use backend::{FileStamp, LibraryFile};
@@ -66,9 +64,6 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 extern crate self as craft_theme_store;
-#[cfg(all(test, feature = "screen-testing"))]
-#[path = "../tests/it/main.rs"]
-pub(crate) mod integration;
 #[cfg(test)]
 #[path = "../tests/two_processes.rs"]
 pub(crate) mod two_processes;

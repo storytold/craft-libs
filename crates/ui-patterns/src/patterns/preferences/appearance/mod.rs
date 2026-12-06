@@ -5,8 +5,5 @@ pub(crate) mod page;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-#[cfg(feature = "suite")]
-craft_ui::registry!();
-
 pub use chip::{ThemeChip, ThemeChipOutput, ThemeChipStyle};
 pub use page::{AppearancePage, AppearancePageOutput, AppearanceWords};
