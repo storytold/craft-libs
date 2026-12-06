@@ -310,6 +310,14 @@ impl<'a> Bar<'a> {
         self.props = self.props.end(EndRegion::new().gap(Gap::Stack).fit(true));
         self
     }
+
+    /// Places an existing end group after the body when it fits. Call after
+    /// [`commit_cancel`](Self::commit_cancel) or [`trailing`](Self::trailing).
+    #[must_use]
+    pub fn end_after_body(mut self) -> Self {
+        self.props.end = self.props.end.map(|end| end.after_body(true));
+        self
+    }
 }
 
 impl Component for Bar<'_> {

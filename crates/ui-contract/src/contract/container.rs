@@ -624,12 +624,20 @@ pub struct EndRegion {
     /// the region's units that carry a `fit_rank` leave first, lowest rank first, until the body's units fit at their
     /// ideal widths, before any body unit narrows or leaves.
     pub fit: bool,
+    /// Places the region after the measured body when there is room for both.
+    pub after_body: bool,
 }
 
 impl EndRegion {
     /// An end region as high as the line, `space.gap.tight` from the body, with no rule.
     pub const fn new() -> Self {
-        EndRegion { full_height: false, gap: Gap::Tight, rule: false, fit: false }
+        EndRegion { full_height: false, gap: Gap::Tight, rule: false, fit: false, after_body: false }
+    }
+
+    /// Whether the region follows the body when the body and region fit on the line.
+    pub const fn after_body(mut self, on: bool) -> Self {
+        self.after_body = on;
+        self
     }
 
     /// Whether the region joins the body's fit.

@@ -96,6 +96,7 @@ pub struct TransformBar<'a, W> {
     session: &'a TransformSession<W>,
     settings: Bind<'a, TransformSettings>,
     groups: TransformGroups,
+    actions_after_fields: bool,
     warp_fields: Option<BarSlot<'a>>,
     after_fields: Option<BarSlot<'a>>,
     extra: Option<BarSlot<'a>>,
@@ -112,6 +113,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
             session,
             settings,
             groups: TransformGroups::ALL,
+            actions_after_fields: false,
             warp_fields: None,
             after_fields: None,
             extra: None,
@@ -123,6 +125,13 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
     /// Which groups of the fields show; all by default.
     pub fn groups(mut self, groups: TransformGroups) -> Self {
         self.groups = groups;
+        self
+    }
+
+    /// Places the actions after the fields when they fit. In a narrow bar the fields
+    /// scroll and the actions stay visible at the end.
+    pub fn actions_after_fields(mut self) -> Self {
+        self.actions_after_fields = true;
         self
     }
 
@@ -159,7 +168,18 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
 
     /// Shows the bar.
     pub fn show(self, ui: &mut Ui) -> TransformBarOutput<W> {
-        let TransformBar { label, session, mut settings, groups, mut warp_fields, mut after_fields, mut extra, units, size_units } = self;
+        let TransformBar {
+            label,
+            session,
+            mut settings,
+            groups,
+            actions_after_fields,
+            mut warp_fields,
+            mut after_fields,
+            mut extra,
+            units,
+            size_units,
+        } = self;
         let env = Env::of(ui);
         let words = env.words::<TransformBarWords>();
         let points = env.units().points_per_inch();
@@ -183,7 +203,9 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
                 switched = clicked(&switch);
             }
         };
-        let shown = Bar::new(label.clone(), BarKind::Options).commit_cancel(commit.clone(), cancel.clone()).trailing(trailing).show(ui, |ui, cx| {
+        let bar = Bar::new(label.clone(), BarKind::Options).commit_cancel(commit.clone(), cancel.clone()).trailing(trailing);
+        let bar = if actions_after_fields { bar.end_after_body() } else { bar };
+        let shown = bar.show(ui, |ui, cx| {
             let current = match settings.reborrow().read(cx) {
                 Some(Mixed::Same(held)) => held,
                 _ => TransformSettings::default(),
