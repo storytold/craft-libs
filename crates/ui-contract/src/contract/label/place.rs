@@ -133,6 +133,47 @@ fn shared_labels(ctx: &egui::Context, input: &LabelIn<'_>, gap: f32, own: f32) -
     Some(if limit > 0.0 { width.min(limit) } else { width })
 }
 
+/// The column a beside label takes: its width, whether it read the group's column, whether it shares one, and its
+/// natural size, measured again at the column's width when its name wraps there.
+struct Beside {
+    width: f32,
+    read: bool,
+    grouped: bool,
+    natural: Vec2,
+}
+
+/// Decides the column of a beside label of natural size `natural`: the group's column, or the label's own width.
+fn beside_column(
+    ctx: &egui::Context,
+    env: &Env,
+    input: &LabelIn<'_>,
+    (kids, leaf): (&Ui, &mut LabelLeaf),
+    (gap, glyph): (f32, bool),
+    mut natural: Vec2,
+) -> Beside {
+    // An inspector's column keeps at least the width the env asks for ([`InspectorLabelColumn`]).
+    let floor =
+        if !glyph && env.values.get::<LabelScheme>() == LabelScheme::Inspector { env.values.get::<InspectorLabelColumn>().least() } else { 0.0 };
+    let own = natural.x.max(floor);
+    // An inline form shares no label column unless it asks for one ([`CaptionColumn`]): each caption is as wide as its
+    // own text.
+    let shared = env.values.get::<LabelScheme>() != LabelScheme::Inline || env.values.get::<CaptionColumn>().shared();
+    let column = if glyph {
+        crate::layout::ambient_width(ctx, &crate::layout::GLYPHS, own)
+    } else if shared {
+        shared_labels(ctx, input, gap, own)
+    } else {
+        None
+    };
+    let width = column.filter(|width| shared && *width > 0.0).unwrap_or(own);
+    let read = column.is_some_and(|width| shared && width > 0.0);
+    if !glyph && shared && column.is_some() && natural.x > width {
+        leaf.wrap_name = true;
+        natural = leaf.measure_in(kids, craft_behavior::Proposal::Width(width));
+    }
+    Beside { width, read, grouped: shared, natural }
+}
+
 /// Decides where the label and the control of `input` sit, from `input.control_min`, `input.room` and the group's
 /// label column. Shows and records nothing.
 pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: &Ui, leaf: &mut LabelLeaf, glyph: bool, flow: Flow) -> Placed {
@@ -178,31 +219,9 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
     let mut grouped = false;
     let (column, stack_below) = match input.side.layout {
         FieldLayout::Beside => {
-            // An inspector's column keeps at least the width the env asks for ([`InspectorLabelColumn`]).
-            let floor = if !glyph && env.values.get::<LabelScheme>() == LabelScheme::Inspector {
-                env.values.get::<InspectorLabelColumn>().least()
-            } else {
-                0.0
-            };
-            let own = natural.x.max(floor);
-            // An inline form shares no label column unless it asks for one ([`CaptionColumn`]): each caption is as wide
-            // as its own text.
-            let shared = env.values.get::<LabelScheme>() != LabelScheme::Inline || env.values.get::<CaptionColumn>().shared();
-            let column = if glyph {
-                crate::layout::ambient_width(ctx, &crate::layout::GLYPHS, own)
-            } else if shared {
-                shared_labels(ctx, input, gap, own)
-            } else {
-                None
-            };
-            let width = column.filter(|width| shared && *width > 0.0).unwrap_or(own);
-            read = column.is_some_and(|width| shared && width > 0.0);
-            grouped = shared;
-            if !glyph && shared && column.is_some() && natural.x > width {
-                leaf.wrap_name = true;
-                natural = leaf.measure_in(kids, craft_behavior::Proposal::Width(width));
-            }
-            (width, width + gap + input.control_min)
+            let beside = beside_column(ctx, env, input, (kids, leaf), (gap, glyph), natural);
+            (read, grouped, natural) = (beside.read, beside.grouped, beside.natural);
+            (beside.width, beside.width + gap + input.control_min)
         }
         FieldLayout::Above => (natural.x, f32::INFINITY),
         // `Line` returned above; an `Inside` label shows no leaf, so it is never decided.

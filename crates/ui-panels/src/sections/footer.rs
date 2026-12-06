@@ -1340,11 +1340,11 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: 
             });
         }
         EndGroup::Show { wraps } => {
-            let width_id = bar.id.with("footer.end_width");
+            let width_id = crate::runtime::memory::sub(bar.id, "footer.end_width");
             // Only the real run holds the room: a measuring run that held it would widen a dialog sized from its content
             // to the room it was offered, pass after pass.
             if held_apart && !wraps && !ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx()) {
-                let last = ui.ctx().data(|data| data.get_temp::<f32>(width_id)).unwrap_or(0.0);
+                let last = crate::runtime::memory::with_session(ui.ctx(), width_id, |width: &mut f32| *width);
                 let room = ui.max_rect().right() - ui.cursor().left();
                 let gap = ui.spacing().item_spacing.x;
                 let apart = room - last - gap;
@@ -1355,7 +1355,7 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: 
             let shown = Row::new().fill_width().align(RowAlign::End).wrap(wraps).show(ui, |ui, _| body(ui));
             if held_apart && !ui.is_sizing_pass() {
                 let width = shown.output.rect.width();
-                ui.ctx().data_mut(|data| data.insert_temp(width_id, width));
+                crate::runtime::memory::with_session(ui.ctx(), width_id, |held: &mut f32| *held = width);
             }
         }
     }
