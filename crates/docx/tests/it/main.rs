@@ -37,6 +37,7 @@ mod note_comments;
 mod partial_table_margins;
 mod passthrough;
 mod picture_links;
+mod picture_shapes;
 mod positional_tabs;
 mod privacy;
 mod roundtrip;

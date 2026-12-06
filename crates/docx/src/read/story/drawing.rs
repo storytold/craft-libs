@@ -319,6 +319,7 @@ impl Reader<'_> {
         let blip = pic.find("a:blip")?;
         let props = pic.find("pic:spPr");
         float.set_spin(xfrm_spin(props));
+        float.picture_shape = props.and_then(|p| p.child("a:prstGeom")).and_then(picture_shape);
         let Some(embed) = blip.attr("r:embed") else {
             // A linked picture holds no copy: nothing to draw, and nothing is fetched.
             if let Some(link) = blip.attr("r:link") {
@@ -858,6 +859,31 @@ fn text_warp(e: &El) -> Option<TextWarp> {
         }
     }
     Some(w)
+}
+
+/// Most adjust values kept for a picture's shape (the largest preset has 8).
+const MAX_PICTURE_ADJUST: usize = 8;
+
+/// A picture's frame shape (`pic:spPr/a:prstGeom`) when it is a known preset other than a
+/// rectangle, with its adjust values. The gallery's `textBox` is not an `ST_ShapeType` value
+/// (ECMA-376 Part 1 §20.1.10.56), so it is not kept either.
+fn picture_shape(geom: &El) -> Option<Arc<craft_wordmodel::para::PictureShape>> {
+    // Every preset the drawing library draws, listed in its gallery or not (connectors are not).
+    let drawn = |p: &str| craft_drawingml::preset::info(p).is_some() || craft_drawingml::preset::build(p, 100.0, 100.0, &[]).is_some();
+    let preset = geom.attr("prst").filter(|p| !matches!(*p, "rect" | "textBox") && drawn(p))?;
+    let adjust = geom
+        .child("a:avLst")
+        .into_iter()
+        .flat_map(|l| l.children("a:gd"))
+        .filter_map(|g| {
+            let name = g.attr("name").filter(|n| !n.is_empty() && n.len() <= 32 && n.bytes().all(|b| b.is_ascii_alphanumeric()))?;
+            // `val` then white space then the number: `val123` is no formula.
+            let v = g.attr("fmla")?.trim().strip_prefix("val").filter(|r| r.starts_with(char::is_whitespace))?.trim().parse::<i64>().ok()?;
+            Some((name.to_string(), v))
+        })
+        .take(MAX_PICTURE_ADJUST)
+        .collect();
+    Some(Arc::new(craft_wordmodel::para::PictureShape { preset: preset.to_string(), adjust }))
 }
 
 /// A preset geometry's adjust value `name` (`a:avLst/a:gd` with `fmla="val N"`).
