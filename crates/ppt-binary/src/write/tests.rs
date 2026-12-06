@@ -992,3 +992,29 @@ fn a_slide_show_set_to_a_missing_custom_show_is_named() {
     assert!(lost.iter().any(|l| l.contains("custom show the presentation lacks")), "{lost:?}");
     assert_eq!(read(&bytes).show.custom_show, None);
 }
+
+#[test]
+fn notes_text_takes_the_notes_masters_scheme_colours() {
+    let mut p = deck();
+    let mut nm = (*p.masters[0]).clone();
+    nm.shapes.clear();
+    nm.layouts.clear();
+    nm.theme.colors.colors = [Rgba::rgb(9, 99, 199); 12];
+    p.notes_master = Some(Arc::new(nm));
+    let s = Arc::make_mut(&mut p.slides[0]);
+    s.notes = TextBody {
+        paragraphs: vec![Paragraph {
+            runs: vec![Run::with("Note", RunProps { fill: Some(Fill::solid(ColorRef::rgb(Rgba::rgb(1, 2, 3)))), ..Default::default() })],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut bytes = crate::export(&p).unwrap();
+    // The run's colour as the second scheme colour (text), as PowerPoint writes it.
+    let at = bytes.windows(4).position(|w| w == [1, 2, 3, 0xFE]).unwrap();
+    assert!(!bytes[at + 4..].windows(4).any(|w| w == [1, 2, 3, 0xFE]), "one notes run colour");
+    bytes[at..at + 4].copy_from_slice(&[1, 0, 0, 0x08]);
+    let back = read(&bytes);
+    let run = &back.slides[0].notes.paragraphs[0].runs[0];
+    assert_eq!(run.props.fill, Some(Fill::solid(ColorRef::rgb(Rgba::rgb(9, 99, 199)))));
+}
