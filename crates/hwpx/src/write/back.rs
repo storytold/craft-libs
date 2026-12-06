@@ -872,6 +872,8 @@ pub(crate) type Edit = (usize, usize, String);
 /// A table to write: the original table's mark and the tables inside it around that mark's
 /// paragraph (none: a new table), what comes before a new one, the new paragraphs between, the
 /// table.
+/// Where a table without a mark is: what comes before it and the new paragraphs after that.
+type TablePlace = (Option<(Mark, bool)>, usize);
 type TableWork<'d> = (Option<(Mark, usize)>, Option<(Mark, bool)>, usize, &'d craft_wordmodel::table::Table);
 
 struct Job<'d> {
@@ -1138,6 +1140,11 @@ impl Job<'_> {
         let Some(st) = self.style.as_mut() else { return };
         let doc = st.after_doc;
         let mut work: Vec<TableWork> = Vec::new();
+        // the original's tables without a mark (their cells hold no paragraph), by where they are
+        let mut unmarked: HashMap<TablePlace, Vec<&craft_wordmodel::table::Table>> = HashMap::new();
+        for b in st.before.tables.iter().filter(|b| b.mark.is_none() && b.top) {
+            unmarked.entry((b.prev, b.new_before)).or_default().push(b.table);
+        }
         for t in &st.after.tables {
             match t.mark {
                 Some(m) => {
@@ -1156,6 +1163,8 @@ impl Job<'_> {
                         work.push((Some((bm, b.inside)), None, 0, t.table));
                     }
                 }
+                // one of those, unchanged where it was, stays as the file has it
+                None if t.top && unmarked.get(&(t.prev, t.new_before)).is_some_and(|l| l.contains(&t.table)) => {}
                 None if t.top => work.push((None, t.prev, t.new_before, t.table)),
                 None => {}
             }
