@@ -22,8 +22,10 @@
 //!   1. **Content Flush (`sync_file`)**: The staging file's payload is forced to non-volatile storage
 //!      (`F_FULLFSYNC` on macOS, `sync_all` on Windows/Linux) *before* the atomic rename.
 //!   2. **Directory Flush (`sync_dir`, Unix only)**: On Unix, flushing the parent directory table is
-//!      attempted *after* the rename on a best-effort basis. If directory sync fails, the error is ignored
-//!      because the rename has already committed and the destination has already been replaced.
+//!      done *after* the rename. If directory sync fails, the call returns an error that says the file
+//!      was saved but may not survive a power loss; the destination has already been replaced. A file
+//!      system that can't sync directories (`Unsupported` or `InvalidInput`) counts as success, and
+//!      so does a folder that can't be opened because it lacks read permission.
 //!   3. **Hardware Durability Limits**: While this enforces strict kernel dispatch order
 //!      (`sync_file < rename < sync_dir`), software flushes cannot guarantee data survival across
 //!      unbuffered drive controller write-caching or physical power cutoffs.
@@ -149,7 +151,16 @@ impl AtomicFs for RealFs {
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
         #[cfg(unix)]
         {
-            sync_file(&File::open(dir)?)
+            // A folder that can be searched and written but not read (mode 0o300) can't be opened
+            // to flush it, so it counts as a folder this file system can't flush. Looking up `.`
+            // inside it needs search permission on the folder and on every folder above it, so a
+            // folder whose access was taken away after the rename is still a failed flush.
+            let searchable = || std::fs::metadata(dir.join(".")).is_ok_and(|m| m.is_dir());
+            let folder = File::open(dir).map_err(|e| match e.kind() {
+                io::ErrorKind::PermissionDenied if searchable() => io::Error::new(io::ErrorKind::Unsupported, e),
+                _ => e,
+            })?;
+            sync_file(&folder)
         }
         #[cfg(not(unix))]
         {
@@ -357,10 +368,17 @@ fn replace_with_options(
         restore_kept_attributes(&target, replaced);
     }
 
-    // The new bytes are in place; a failed directory fsync can't be undone and must not report
-    // the save as failed, so it is best effort.
-    let _ = fs.sync_dir(&dir);
-    Ok(())
+    sync_written_dir(fs, &dir, path)
+}
+
+/// Flush `dir` after `path` was put in place in it. A folder that can't be flushed on this file
+/// system (`Unsupported`, `InvalidInput`) counts as flushed; any other failure is reported, with
+/// the file already written.
+fn sync_written_dir(fs: &dyn AtomicFs, dir: &Path, path: &Path) -> io::Result<()> {
+    match fs.sync_dir(dir) {
+        Err(e) if !matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => Err(written_error(e, path)),
+        _ => Ok(()),
+    }
 }
 
 /// A rename replaces a file the user can't write (Unix only needs the folder to be writable), so
@@ -403,10 +421,13 @@ fn adopt_group(fs: &dyn AtomicFs, file: &File, stage_gid: u32, replaced_gid: u32
     Ok(narrowed)
 }
 
+mod acl;
+
 /// Create a temporary file in `dir`, fill it with `fill`, give it the permissions and group of
-/// the file it replaces (`replaced`: its resolved path and `metadata`, Unix), keep that file's
-/// other attributes ([`keep_attributes`]) and flush it. Permission restoration is skipped when
-/// the mode already matches after `fill`; the group bits are dropped when the file cannot be put
+/// the file it replaces (`replaced`: its resolved path and `metadata`, Unix), install its Linux
+/// access ACL before restoring its mode, keep its other attributes ([`keep_attributes`]) and
+/// flush it. Permission restoration is skipped when the mode already matches after `fill`; the
+/// group bits are dropped when the file cannot be put
 /// in the replaced file's group, so they never open the file to a group that was not granted
 /// them. A name something already has (a leftover file, a link, a folder) is skipped, never
 /// opened, so nothing planted there receives or redirects the write. When any step fails, the
@@ -437,31 +458,32 @@ fn stage(
         };
         let written = fill(&mut file)
             .map_err(|e| write_error(e, path, dir, existed))
+            .and_then(|()| acl::drop_inherited_acl(&file, existed).map_err(|e| attributes_error(e, path)))
             .and_then(|()| {
-                perms
-                    .map_or(Ok(()), |p| {
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            // GVfs/SMB and document portals can expose a fixed mode but reject
-                            // chmod, even when the requested mode is already in effect. Check
-                            // after fill: a streaming callback may have changed the stage's mode.
-                            // Compare permission and special bits, not file-type bits.
-                            if (file.metadata()?.permissions().mode() & 0o7777) == (p.mode() & 0o7777) {
-                                return Ok(());
-                            }
-                            // The group bits belong to the replaced file's group, which a new
-                            // inode need not be in (setgid directory, another primary group).
-                            if let Some((_, replaced)) = replaced {
-                                let stage_gid = std::os::unix::fs::MetadataExt::gid(&file.metadata()?);
-                                let replaced_gid = std::os::unix::fs::MetadataExt::gid(replaced);
-                                let perms = adopt_group(fs, &file, stage_gid, replaced_gid, p)?;
-                                return fs.set_permissions(&file, perms);
-                            }
+                perms.map_or(Ok(()), |p| {
+                    #[cfg(unix)]
+                    let p = if let Some((_, replaced)) = replaced {
+                        let stage_gid = std::os::unix::fs::MetadataExt::gid(&file.metadata().map_err(|e| permissions_error(e, path))?);
+                        let replaced_gid = std::os::unix::fs::MetadataExt::gid(replaced);
+                        adopt_group(fs, &file, stage_gid, replaced_gid, p).map_err(|e| permissions_error(e, path))?
+                    } else {
+                        p
+                    };
+                    acl::keep_access_acl(&file, replaced.filter(|(_, m)| m.is_file())).map_err(|e| attributes_error(e, path))?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        // GVfs/SMB and document portals can expose a fixed mode but reject
+                        // chmod, even when the requested mode is already in effect. Check
+                        // after fill: a streaming callback may have changed the stage's mode.
+                        // Compare permission and special bits, not file-type bits.
+                        let current = file.metadata().map_err(|e| permissions_error(e, path))?;
+                        if (current.permissions().mode() & 0o7777) == (p.mode() & 0o7777) {
+                            return Ok(());
                         }
-                        fs.set_permissions(&file, p)
-                    })
-                    .map_err(|e| permissions_error(e, path))
+                    }
+                    fs.set_permissions(&file, p).map_err(|e| permissions_error(e, path))
+                })
             })
             .and_then(|()| keep_attributes(&file, replaced.filter(|(_, m)| m.is_file())).map_err(|e| attributes_error(e, path)))
             .and_then(|()| fs.sync(&file).map_err(|e| write_error(e, path, dir, existed)));
@@ -693,9 +715,7 @@ fn create_with_options(
         return Err(write_error(e, path, &dir, existed));
     }
 
-    // The new file is in place; a failed directory fsync can't be undone and is best effort.
-    let _ = fs.sync_dir(&dir);
-    Ok(())
+    sync_written_dir(fs, &dir, path)
 }
 
 /// Copy `tmp` into `target`, which must not exist yet, and flush it. A partly written `target` is
@@ -896,6 +916,49 @@ fn permissions_error(e: io::Error, path: &Path) -> io::Error {
 fn attributes_error(e: io::Error, path: &Path) -> io::Error {
     let msg = format!("cannot save {}: the original's extended attributes cannot be kept ({e}){}", path.display(), unchanged(true));
     io::Error::new(e.kind(), msg)
+}
+
+fn written_error(e: io::Error, path: &Path) -> io::Error {
+    io::Error::new(e.kind(), NotFlushed { path: path.to_path_buf(), source: e })
+}
+
+/// The error inside an [`io::Error`] for a write whose file is in place but whose folder could not
+/// be flushed afterwards. The error keeps the flush failure's kind; [`written_but_not_flushed`]
+/// tells it apart from a write that did not happen.
+#[derive(Debug)]
+pub struct NotFlushed {
+    path: PathBuf,
+    source: io::Error,
+}
+
+impl NotFlushed {
+    /// The file that was written.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl std::fmt::Display for NotFlushed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} was saved, but its folder could not be flushed, so the save may not survive a power loss ({})",
+            self.path.display(),
+            self.source
+        )
+    }
+}
+
+impl std::error::Error for NotFlushed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+/// Whether `e` reports a file that was written and put in place, with only the folder flush after
+/// it failed ([`NotFlushed`]).
+pub fn written_but_not_flushed(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<NotFlushed>())
 }
 
 fn read_only_error(e: io::Error, path: &Path) -> io::Error {
