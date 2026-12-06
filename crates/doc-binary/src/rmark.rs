@@ -18,6 +18,18 @@ const C_IBST_RMARK: u16 = 0x4804;
 const C_DTTM_RMARK: u16 = 0x6805;
 const C_IBST_RMARK_DEL: u16 = 0x4863;
 const C_DTTM_RMARK_DEL: u16 = 0x6864;
+/// Property revision mark and "wall" sprms ([MS-DOC] §2.6.1–§2.6.4, §2.9.218).
+pub(crate) const C_PROP_RMARK90: u16 = 0xCA57;
+pub(crate) const C_PROP_RMARK: u16 = 0xCA89;
+pub(crate) const C_WALL: u16 = 0x2A83;
+pub(crate) const P_PROP_RMARK: u16 = 0xC63F;
+pub(crate) const P_PROP_RMARK_90: u16 = 0xC66F;
+pub(crate) const P_WALL: u16 = 0x2664;
+pub(crate) const T_PROP_RMARK: u16 = 0xD667;
+pub(crate) const T_WALL: u16 = 0x3668;
+pub(crate) const S_PROP_RMARK: u16 = 0xD227;
+pub(crate) const S_PROP_RMARK_90: u16 = 0xD243;
+pub(crate) const S_WALL: u16 = 0x3239;
 /// `fcSttbfRMark`: the revision authors.
 const STTBF_RMARK: usize = 51;
 /// Most distinct revisions (author, time and kind) one document gets.
@@ -25,12 +37,19 @@ const MAX_REVISIONS: usize = 100_000;
 /// Longest author name kept.
 const MAX_AUTHOR: usize = 255;
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum RevKindKey {
+    Insert,
+    Delete,
+    Format,
+}
+
 /// The document's revisions, made as the walk meets their marks: runs with the same author,
 /// time and kind share one.
 pub(crate) struct Revisions {
     authors: Vec<String>,
     list: RefCell<Vec<Revision>>,
-    index: RefCell<HashMap<(bool, u16, u32), u32>>,
+    index: RefCell<HashMap<(RevKindKey, u16, u32), u32>>,
     /// The marks of each Prc a piece's Prm1 names, by its index (at most 32,768 of them): a Prc
     /// grpprl of up to 64 KB is scanned once, not at every run, paragraph mark and object anchor
     /// of its pieces.
@@ -70,16 +89,21 @@ impl Revisions {
             PrmRef::Grpprl { grpprl: None, .. } | PrmRef::None => {}
         }
         if m.ins == Some(true) {
-            props.ins = self.id(true, m.ibst_ins.unwrap_or(0), m.dttm_ins.unwrap_or(0));
+            props.ins = self.id(RevKindKey::Insert, m.ibst_ins.unwrap_or(0), m.dttm_ins.unwrap_or(0));
         }
         if m.del == Some(true) {
-            props.del = self.id(false, m.ibst_del.unwrap_or(0), m.dttm_del.unwrap_or(0));
+            props.del = self.id(RevKindKey::Delete, m.ibst_del.unwrap_or(0), m.dttm_del.unwrap_or(0));
         }
     }
 
+    /// The index of a formatting revision for `ibst` and `dttm`, made on first use.
+    pub(crate) fn format_id(&self, ibst: u16, dttm: u32) -> Option<u32> {
+        self.id(RevKindKey::Format, ibst, dttm)
+    }
+
     /// The index of the revision of this kind, author and time, made on first use.
-    fn id(&self, insert: bool, ibst: u16, dttm: u32) -> Option<u32> {
-        let key = (insert, ibst, dttm);
+    fn id(&self, kind_key: RevKindKey, ibst: u16, dttm: u32) -> Option<u32> {
+        let key = (kind_key, ibst, dttm);
         if let Some(&i) = self.index.borrow().get(&key) {
             return Some(i);
         }
@@ -88,7 +112,11 @@ impl Revisions {
             return None;
         }
         let author = self.authors.get(usize::from(ibst)).cloned().unwrap_or_else(|| "Unknown".to_string());
-        let kind = if insert { RevisionKind::Insert } else { RevisionKind::Delete };
+        let kind = match kind_key {
+            RevKindKey::Insert => RevisionKind::Insert,
+            RevKindKey::Delete => RevisionKind::Delete,
+            RevKindKey::Format => RevisionKind::Format,
+        };
         list.push(Revision::new(kind, author, dttm_iso(dttm)));
         let i = u32::try_from(list.len() - 1).ok()?;
         self.index.borrow_mut().insert(key, i);
@@ -98,6 +126,50 @@ impl Revisions {
     pub(crate) fn take(self) -> Vec<Revision> {
         self.list.into_inner()
     }
+}
+
+/// Decoded state of a `*PropRMark` sprm (`PropRMarkOperand`, [MS-DOC] §2.9.218).
+#[derive(Clone, Copy, Default)]
+pub(crate) enum PropRMark {
+    #[default]
+    Unset,
+    Off,
+    On {
+        ibst: u16,
+        dttm: u32,
+    },
+}
+
+impl PropRMark {
+    /// Update from a `PropRMarkOperand` (`cb == 7`, `fPropRMark`, `ibst`, `dttm`).
+    pub(crate) fn apply(&mut self, operand: &[u8]) {
+        let Some(&cb) = operand.first() else { return };
+        if cb != 7 || operand.len() < 8 {
+            return;
+        }
+        match operand[1] {
+            0 => *self = Self::Off,
+            1 => {
+                let ibst = u16::from_le_bytes([operand[2], operand[3]]);
+                let dttm = u32::from_le_bytes([operand[4], operand[5], operand[6], operand[7]]);
+                *self = Self::On { ibst, dttm };
+            }
+            _ => {}
+        }
+    }
+
+    /// Resolve a `RevisionKind::Format` index if the mark is active.
+    pub(crate) fn revision(self, revs: &Revisions) -> Option<u32> {
+        match self {
+            Self::On { ibst, dttm } => revs.format_id(ibst, dttm),
+            Self::Unset | Self::Off => None,
+        }
+    }
+}
+
+/// Whether a `*Wall` sprm (`Bool8`) turns old-property preservation on.
+pub(crate) fn wall_on(operand: &[u8]) -> bool {
+    operand.first().copied().unwrap_or(0) != 0
 }
 
 /// The revision-mark sprms seen so far for one run, a later one replacing an earlier one; each
@@ -228,5 +300,25 @@ mod tests {
         let revs = r.take();
         assert_eq!((revs[0].author.as_str(), revs[0].date.as_str()), ("Grace", "2024-03-05T12:33:00Z"));
         assert_eq!((revs[1].author.as_str(), revs[1].date.as_str()), ("Ada", "2024-03-05T12:33:00Z"));
+    }
+
+    #[test]
+    fn prop_rmark_decodes_and_deduplicates_format_revisions() {
+        let r = revisions();
+        let mut pm = PropRMark::default();
+        // cb=7, fPropRMark=1, ibst=1 ("Grace"), dttm=0x07C32B21 (2024-03-05T12:33:00Z)
+        pm.apply(&[7, 1, 1, 0, 0x21, 0x2B, 0xC3, 0x07]);
+        let rev0 = pm.revision(&r);
+        let rev1 = pm.revision(&r);
+        assert_eq!(rev0, Some(0));
+        assert_eq!(rev1, Some(0));
+        // Oversized cb=8 operand must not clear the active mark; valid cb=7 with fPropRMark=0 must.
+        pm.apply(&[8, 0, 1, 0, 0x21, 0x2B, 0xC3, 0x07]);
+        assert_eq!(pm.revision(&r), Some(0));
+        pm.apply(&[7, 0, 1, 0, 0x21, 0x2B, 0xC3, 0x07]);
+        assert_eq!(pm.revision(&r), None);
+        let revs = r.take();
+        assert_eq!(revs.len(), 1);
+        assert_eq!((revs[0].kind, revs[0].author.as_str(), revs[0].date.as_str()), (RevisionKind::Format, "Grace", "2024-03-05T12:33:00Z"));
     }
 }
