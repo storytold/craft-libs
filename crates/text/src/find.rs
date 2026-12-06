@@ -6,7 +6,10 @@
 //!   punctuation, Ignore white-space), Word's `^` codes (`^p` paragraph mark, `^t` tab, `^#` any
 //!   digit, `^?` any character, …), Word's wildcards (`?`, `*`, `[a-z]`, `{n,m}`, `@`, `<`, `>`,
 //!   `( )`) and regular expressions. Wildcards and expressions compile to a linear-time engine,
-//!   so no pattern can backtrack catastrophically.
+//!   so no pattern can backtrack catastrophically; only an expression with look-around
+//!   (`(?=…)`, `(?!…)`, `(?<=…)`, `(?<!…)`) or back-references (`\1`, `\k<name>`) compiles to a
+//!   backtracking engine, stopped after [`BACKTRACK_LIMIT`] steps
+//!   ([`FindPattern::try_find_all`] reports it). `(?R)` (recursion) is refused.
 //! - [`parse_replacement`] and [`expand_replacement`] read and expand Replace with text: `^&`
 //!   (the text found), `^c` (the clipboard), `\1`–`\9` with wildcards, `$n` and `${name}` with an
 //!   expression.
@@ -22,5 +25,7 @@ mod pattern;
 mod replace;
 
 pub use matches::{FindMatch, FindMatches, PageMatches};
-pub use pattern::{FindError, FindOptions, FindPattern, MAX_COUNT, MAX_PATTERN, PARAGRAPH_MARK, RegexError, SECTION_MARK, WildcardError};
+pub use pattern::{
+    BACKTRACK_LIMIT, FindError, FindOptions, FindPattern, MAX_COUNT, MAX_PATTERN, PARAGRAPH_MARK, RegexError, SECTION_MARK, WildcardError,
+};
 pub use replace::{ReplacePiece, expand_replacement, parse_replacement, resolve_group_names};
