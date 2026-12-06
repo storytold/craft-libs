@@ -2,13 +2,19 @@
 
 use craft_behavior::{Selection, SelectionChange, SelectionModel};
 use craft_ui::contract::{Bind, DropAt, DropPlace, DropZone, ListDrag, SelectMode};
-use craft_ui::patterns::presets::{PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
+use craft_ui::list::ThumbAspect;
+use craft_ui::patterns::presets::{
+    PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetListStyle, PresetRow, PresetSource, PresetState, PresetView,
+};
+use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::drag;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, Sense, UiBuilder, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const GROUP: u32 = 100;
 const ALPHA: u32 = 1;
@@ -64,6 +70,46 @@ fn a_preset_released_over_the_zone_reports_drop_at_and_nothing_else_does() {
         assert_eq!(drops, expected.into_iter().collect::<Vec<_>>(), "{row} released at {at:?}");
         assert_eq!(marked, expected.is_some(), "{row} over {at:?} shows the zone's mark only where it drops");
     }
+}
+
+#[trial]
+fn list_style_changes_row_size_and_text_only_does_not_paint_thumbnails() {
+    let style = Rc::new(Cell::new(PresetListStyle::Zoom));
+    let style_in_view = Rc::clone(&style);
+    let paints = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&paints);
+    let thumbnail = FacePaint::new(17, move |_, _| {
+        counted.fetch_add(1, Ordering::Relaxed);
+    });
+    let rows = PresetSource::new(
+        thumbnail,
+        PresetFns::new(|thumbnail, _| {
+            vec![PresetRow::item(ALPHA, "Alpha", 0).preview_face(ThumbAspect::SQUARE, thumbnail.clone()), PresetRow::item(2, "Beta", 0)]
+        }),
+    );
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PresetBrowser::new("Presets", Bind::bound(&mut state), &rows).view_lock(PresetView::List).list_style(style_in_view.get()).show(ui);
+    });
+    fixture.room(vec2(480.0, 320.0)).settle();
+    let step = |fixture: &Fixture| {
+        let from = fixture.by_label("Alpha").expect("Alpha row").center();
+        let to = fixture.by_label("Beta").expect("Beta row").center();
+        to.y - from.y
+    };
+    let original = step(&fixture);
+    assert!(paints.swap(0, Ordering::Relaxed) > 0, "the default list paints the preview");
+    let mut resize = |choice| {
+        style.set(choice);
+        fixture.frame(Vec::new()).settle();
+        step(&fixture)
+    };
+    let text = resize(PresetListStyle::TextOnly);
+    assert_eq!(paints.load(Ordering::Relaxed), 0, "Text Only paints no preview");
+    let small = resize(PresetListStyle::ThumbnailRows(24));
+    let large = resize(PresetListStyle::ThumbnailRows(34));
+    assert!(text < small && small < large, "{text} < {small} < {large}");
+    assert_eq!(resize(PresetListStyle::Zoom), original);
 }
 
 /// Find matches a row's `search_name` beside its label: in both views, a preset shown as "Rot" with the search name
@@ -642,5 +688,53 @@ fn host_toolbar_tools_can_lead_the_view_controls_without_changing_the_default() 
         let target = fixture.by_label("Grid View").expect("grid action");
         fixture.click(&target).settle();
         assert_eq!(state.borrow().view, PresetView::Grid);
+    }
+}
+
+/// Empty names require the browser opt-in, and neither whitespace-only edits nor groups gain that capability.
+#[trial]
+fn empty_inline_names_are_opt_in_for_preset_items_only() {
+    for view in [PresetView::List, PresetView::Grid] {
+        for allow in [false, true] {
+            for (key, typed) in [(ALPHA, ""), (ALPHA, "   "), (ALPHA, "  Renamed  "), (GROUP, "")] {
+                if key == GROUP && view == PresetView::Grid {
+                    continue; // Grid group headers do not offer inline rename.
+                }
+                let events = Rc::new(RefCell::new(Vec::new()));
+                let seen = events.clone();
+                let source =
+                    PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::group(GROUP, "Group", 0), PresetRow::item(ALPHA, "Alpha", 1)]));
+                let mut state = PresetState::<u32>::new();
+                let browser = Id::unique("empty-inline-rename");
+                let mut fixture = Fixture::new(move |ui| {
+                    let out = PresetBrowser::new("Presets", Bind::bound(&mut state), &source)
+                        .browser_id(browser)
+                        .view_lock(view)
+                        .allow_empty_inline_rename(allow)
+                        .show(ui);
+                    seen.borrow_mut().extend(out.events);
+                });
+                fixture.settle();
+                PresetBrowser::request_rename(fixture.ctx(), browser, &key);
+                fixture.settle().key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).type_text(typed);
+                fixture.key(Key::Enter, Modifiers::NONE).settle();
+                let names: Vec<String> = events
+                    .borrow()
+                    .iter()
+                    .filter_map(|event| match event {
+                        PresetEvent::Rename { text, .. } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let expected = if key == ALPHA && typed == "  Renamed  " {
+                    vec!["Renamed".to_owned()]
+                } else if key == ALPHA && allow && typed.is_empty() {
+                    vec![String::new()]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(names, expected, "view={view:?}, allow={allow}, group={}, typed={typed:?}", key == GROUP);
+            }
+        }
     }
 }
