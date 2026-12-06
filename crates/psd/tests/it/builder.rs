@@ -111,6 +111,40 @@ fn cmyk_builder_inverts_ink() {
 }
 
 #[test]
+fn gray_and_cmyk_composites_are_matted_on_white() {
+    // Gray: black at half coverage, then fully transparent black.
+    let gray = vec![0, 128, 0, 0];
+    let mut b = PsdBuilder::new(2, 1).color_mode(ColorMode::Grayscale);
+    b.push_layer(LayerSpec::new("g", 0, 0, 2, 1, PixelData::GrayA8(gray.clone())));
+    b.composite(PixelData::GrayA8(gray));
+    let f = built(&b);
+    // Stored over white: a middle gray where half covered, the color kept where transparent.
+    assert_eq!(&f.decode_merged().unwrap()[..2], &[127, 0]);
+    assert_eq!(f.composite_rgba8().unwrap().data, [0, 0, 0, 128, 0, 0, 0, 0], "the matte comes off");
+    let p = f.composite_f32().unwrap().data[0];
+    assert!(p[..3].iter().all(|c| c.abs() < 0.01) && (p[3] - 128.0 / 255.0).abs() < 1e-6, "{p:?}");
+
+    // CMYK: black ink at half coverage, as ink on white paper (stored inverted).
+    let ink = vec![0, 0, 0, 255, 128];
+    let mut b = PsdBuilder::new(1, 1).color_mode(ColorMode::Cmyk);
+    b.push_layer(LayerSpec::new("c", 0, 0, 1, 1, PixelData::Cmyka8(ink.clone())));
+    b.composite(PixelData::Cmyka8(ink));
+    let f = built(&b);
+    assert_eq!(&f.decode_merged().unwrap()[..4], &[255, 255, 255, 127], "half the ink");
+    assert_eq!(f.composite_rgba8().unwrap().data, [0, 0, 0, 128], "full black under half alpha");
+    let p = f.composite_f32().unwrap().data[0];
+    assert!(p[..3].iter().all(|c| c.abs() < 0.01), "{p:?}");
+
+    // 16-bit gray is matted at its own depth.
+    let mut b = PsdBuilder::new(1, 1).color_mode(ColorMode::Grayscale).depth(16);
+    b.push_layer(LayerSpec::new("g", 0, 0, 1, 1, PixelData::GrayA16(vec![0, 32768])));
+    b.composite(PixelData::GrayA16(vec![0, 32768]));
+    let f = built(&b);
+    assert_eq!(&f.decode_merged().unwrap()[..2], &32767u16.to_be_bytes());
+    assert_eq!(f.composite_rgba8().unwrap().data, [0, 0, 0, 128]);
+}
+
+#[test]
 fn cmyk16_builder() {
     let px = vec![0u16, 0, 0, 0, 65535];
     let mut b = PsdBuilder::new(1, 1).color_mode(ColorMode::Cmyk).depth(16);
@@ -354,6 +388,31 @@ fn the_default_composite_follows_the_decoded_size_limit() {
     let e = PsdBuilder::new(40_000, 40_000).color_mode(ColorMode::Cmyk).depth(16).build().unwrap_err();
     // The early refusal, not the encoder's later one.
     assert!(matches!(e, PsdError::LimitExceeded("default composite exceeds MAX_DECODED_BYTES")), "{e:?}");
+}
+
+#[test]
+fn long_unicode_name_is_cut_on_a_character_boundary() {
+    // 254 units, then a character of two: the pair would pass 255 units and is left out whole.
+    let name = "a".repeat(254) + "\u{1F600}";
+    let mut b = PsdBuilder::new(4, 4);
+    b.push_layer(LayerSpec::new(name.clone(), 0, 0, 1, 1, PixelData::Rgba8(vec![0, 0, 0, 255])));
+    b.begin_group(GroupSpec::new(name));
+    b.end_group().unwrap();
+    let f = built(&b);
+    let names: Vec<String> = f.iter_layers().map(|l| l.name()).collect();
+    assert_eq!(names[0], "a".repeat(254));
+    assert_eq!(names[2], "a".repeat(254), "the group's name");
+    // The legacy name is cut at the same place: 127 emoji (254 units), then "AB".
+    let name = "\u{1F600}".repeat(127) + "AB";
+    let mut b = PsdBuilder::new(4, 4);
+    b.push_layer(LayerSpec::new(name, 0, 0, 1, 1, PixelData::Rgba8(vec![0, 0, 0, 255])));
+    let f = built(&b);
+    assert_eq!(f.layer(0).unwrap().record.name, [b"?".repeat(127), b"A".to_vec()].concat());
+    // A name of exactly 255 units is kept whole.
+    let full = "b".repeat(253) + "\u{1F600}";
+    let mut b = PsdBuilder::new(4, 4);
+    b.push_layer(LayerSpec::new(full.clone(), 0, 0, 1, 1, PixelData::Rgba8(vec![0, 0, 0, 255])));
+    assert_eq!(built(&b).layer(0).unwrap().name(), full);
 }
 
 #[test]
