@@ -1,8 +1,8 @@
 //! `TimelineView`: the one owner of the time axis. It binds the app's [`TimeView`] once, publishes the shown view to its
 //! body as the [`TimeAxis`] app value (the ruler, the lanes, the marker strip and the graph read it, so every part maps
 //! time the same way), takes the wheel's sideways and zoom share, the pinch, the time area's keys and the follow of the
-//! playhead, and shows the horizontal scroll bar as a scroll part in its own row under the panes (a thumb end drag
-//! zooms).
+//! playhead, and shows the horizontal scroll bar as a scroll part over the view's bottom edge, or in its own row under
+//! the panes under [`TimelineLook::Video`] (a thumb end drag zooms).
 
 use super::ruler::{SHIFT_STEP_FRAMES, STEP_FRAMES};
 use crate::clock::{Follow, FollowMode};
@@ -179,11 +179,36 @@ const KEY_ZOOM: f64 = 1.6;
 const PINCH_EPSILON: f64 = 1e-4;
 /// A zoom within this share of its target has arrived.
 const ZOOM_SETTLE: f64 = 0.0005;
-/// The room the fit leaves at the sequence's end, as a share of the width: the fit fills 94% of the room, as
-/// FilmCraft's does (`crates/ui-egui/src/panels/timeline.rs` `* 0.94`), so empty time shows past the last clip.
-const FIT_MARGIN_SHARE: f32 = 0.06;
+/// The room the fit leaves at the sequence's end, as a share of the width (the legacy `fit_margin`).
+const FIT_MARGIN_SHARE: f32 = 0.02;
+/// The room the fit leaves under [`TimelineLook::Video`]: the fit fills 94% of the room, as FilmCraft's does
+/// (`crates/ui-egui/src/panels/timeline.rs` `* 0.94`), so empty time shows past the last clip.
+const VIDEO_FIT_MARGIN_SHARE: f32 = 0.06;
 /// How many edge reaches (`size.hit.target`) a second the time area auto-scrolls by while a gesture runs at its edge.
 const AUTO_SCROLL_REACHES_PER_SECOND: f32 = 10.0;
+
+/// The look of the timeline's own chrome (the time area, its ruler, its clips and its panel), app-wide. An app sets it
+/// once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum TimelineLook {
+    /// The accent playhead (a triangle at the ruler's top over a line through it), the work-area bar in muted text
+    /// with accent ends, ruler labels seven label heights apart, a fit that leaves 2% of the width past the end, a
+    /// floating zoom bar over the time area's bottom edge, a filled accent marquee, a plain snap line, a selected clip
+    /// outlined in the accent with its name a pad in from its top, a locked track striped over its clips, the video
+    /// pane's rows from its top, and the Timeline panel's timecode in a field with the flag and gear toolbar glyphs.
+    #[default]
+    Standard,
+    /// A video editor's (FilmCraft's): the playhead in `line.focus` with a pentagon head standing on the ruler's tick
+    /// row, a grey work-area bar with brighter ends, ruler labels eight label heights apart that shade In and Out
+    /// under their line, a ruler drag that snaps within a hit target, a fit that leaves 6% past the end, a docked zoom
+    /// bar in its own row under the panes, a marching-ants marquee, a snap line ended by a triangle at each edge of the
+    /// panes, a selected clip outlined thick in `text.on_strong` with its name in a band at its top, a locked track
+    /// striped over its whole lane, the video pane's rows against the divider with a track's room above them, and the
+    /// panel's timecode as inline text in a padded column with the marker and wrench toolbar glyphs.
+    Video,
+}
 
 /// The time area's zoom commands: the keyboard path of the wheel and the bar's zoom. A key reaches the timeline that
 /// holds key focus.
@@ -248,6 +273,18 @@ pub struct TimelineViewStyle {
     /// The room a fitted strip ([`fit_origin`](TimelineView::fit_origin)) leaves before its origin and past its end:
     /// half the ruler's playhead head, so a head or a marker flag at either end shows whole.
     end_room: f32,
+    /// The room a fit leaves past the sequence's end, as a share of the width.
+    fit_margin: f32,
+    /// The bar takes its own row under the panes ([`TimelineLook::Video`]); else it floats over the time area's
+    /// bottom edge.
+    own_row: bool,
+    /// The snap line ends in a triangle at each edge of the panes ([`TimelineLook::Video`]).
+    snap_ends: bool,
+    /// The marquee is marching ants ([`TimelineLook::Video`]); else a rect filled and edged in the accent.
+    ants: bool,
+    /// The fill and the edge of a filled marquee.
+    marquee_fill: StyleColor,
+    marquee_edge: StyleColor,
 }
 
 /// The room a fitted strip leaves before its origin and past its end: half the ruler's playhead head (`head_width`),
@@ -552,12 +589,12 @@ impl<'a> TimelineView<'a> {
     /// `next` fitted to the whole sequence, with the room the fit leaves past its end: the one fit of
     /// [`TimeCommand::Fit`] and of a [`fitted`](Self::fitted) view. A fitted strip leaves `room` points before its
     /// origin and past its end.
-    fn fit_all(&mut self, next: &mut TimeView, width: f32, room: f32) {
+    fn fit_all(&mut self, next: &mut TimeView, width: f32, room: f32, margin: f32) {
         *next = match self.fit_origin {
             // A monitor's strip shows its span, from its origin to its end, with room for a head or a flag at either
             // end to show whole.
             Some(origin) => Self::fit_from(origin, self.end, width, room),
-            None => TimeView::fit(TimeRange::new(Tick::ZERO, self.end.max(Tick::from_seconds_f64(1.0))), width, width * FIT_MARGIN_SHARE),
+            None => TimeView::fit(TimeRange::new(Tick::ZERO, self.end.max(Tick::from_seconds_f64(1.0))), width, width * margin),
         };
         self.anim.anchor = None;
     }
@@ -765,7 +802,7 @@ impl<'a> TimelineView<'a> {
                 TimeCommand::ZoomIn => self.zoom(next, KEY_ZOOM, self.playhead, width),
                 TimeCommand::ZoomOut => self.zoom(next, 1.0 / KEY_ZOOM, self.playhead, width),
                 TimeCommand::Fit => {
-                    self.fit_all(next, width, cx.style.end_room);
+                    self.fit_all(next, width, cx.style.end_room, cx.style.fit_margin);
                     self.fit_asked = true;
                 }
             }
@@ -783,11 +820,15 @@ impl Component for TimelineView<'_> {
     type Output = TimelineViewOutput;
 
     fn style(cx: &StyleCx<'_>, _: TimelineViewStyleKey) -> TimelineViewStyle {
+        let video = cx.env::<TimelineLook>() == TimelineLook::Video;
+        // A video editor's zoom bar is docked in its own row; the standard one floats over the time area's bottom.
+        let bar = if video { cx.scroll_bar_of(ScrollBarKind::Docked) } else { cx.scroll_bar() };
+        let playhead = if video { cx.tokens.color.line.focus } else { cx.tokens.color.accent.solid };
         TimelineViewStyle {
             metrics: Metrics::new(),
             // The bar's thumb ends zoom; the app's root look says whether they show grips.
-            look: cx.scroll_bar_of(ScrollBarKind::Docked).zoom_ends(cx.tokens, cx.env::<craft_ui::style::ZoomEnds>()),
-            playhead: cx.color(cx.tokens.color.line.focus),
+            look: bar.zoom_ends(cx.tokens, cx.env::<craft_ui::style::ZoomEnds>()),
+            playhead: cx.color(playhead),
             snap: cx.color(cx.tokens.color.overlay.line),
             // as wide as the ruler's playhead head
             snap_end: cx.tokens.size.handle.sm,
@@ -797,6 +838,12 @@ impl Component for TimelineView<'_> {
             drop_fill: cx.color(cx.tokens.color.accent.soft),
             drop_edge: cx.color(cx.tokens.color.accent.solid),
             end_room: end_room(cx.tokens),
+            fit_margin: if video { VIDEO_FIT_MARGIN_SHARE } else { FIT_MARGIN_SHARE },
+            own_row: video,
+            snap_ends: video,
+            ants: video,
+            marquee_fill: cx.color(cx.tokens.color.accent.soft),
+            marquee_edge: cx.color(cx.tokens.color.accent.border),
         }
     }
 
@@ -814,12 +861,18 @@ impl Component for TimelineView<'_> {
         Some(self.view.reborrow())
     }
 
-    /// The bar in its own row under the panes (`footer_parts`), from the end of the headers to the end edge.
+    /// The bar, from the end of the headers to the end edge: in its own row under the panes (`footer_parts`) under
+    /// [`TimelineLook::Video`], else over the bottom edge of the view.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         if self.props.arena {
             cx.part(MOVE_CAPTURE, Rect::from_min_size(rect.min, egui::Vec2::ZERO)).pointer_only("clip moves are controlled by the timeline");
         }
-        let Some(row) = cx.footer_band() else { return };
+        if !self.shows_bar() {
+            return;
+        }
+        // In its own row the bar stands in the footer band; floating, over the bottom edge of the view.
+        let row = if cx.style.own_row { cx.footer_band() } else { Some(Self::bar_row(rect, cx.style)) };
+        let Some(row) = row else { return };
         let Some(view) = cx.value().copied() else { return };
         let width = self.width(rect);
         if !(view.points_per_second > 0.0 && view.points_per_second.is_finite() && width > 0.0) {
@@ -860,7 +913,7 @@ impl Component for TimelineView<'_> {
         let mut next = target;
         let fitted = self.is_fitted(cx);
         if fitted {
-            self.fit_all(&mut next, width, cx.style.end_room);
+            self.fit_all(&mut next, width, cx.style.end_room, cx.style.fit_margin);
         }
         // What the user's own moves (wheel, keys, bar, auto-scroll) start from: a fitted view stays fitted until
         // one of them changes it.
@@ -951,18 +1004,24 @@ impl Component for TimelineView<'_> {
             }
             // The snap line ends in a triangle at each edge of the panes, pointing in, so it reads as a snap and not as
             // a second playhead.
-            if let Some(x) = overlay.snap.get().map(|at| axis.x_of(at, left)).filter(|x| *x >= left && *x <= panes.right()) {
+            if let Some(x) = overlay.snap.get().map(|at| axis.x_of(at, left)).filter(|x| style.snap_ends && *x >= left && *x <= panes.right()) {
                 let half = style.snap_end / 2.0;
                 for (edge, inward) in [(panes.top(), half), (panes.bottom(), -half)] {
                     let end = vec![Pos2::new(x - half, edge), Pos2::new(x + half, edge), Pos2::new(x, edge + inward)];
                     draw.fill(&PaintShape::Polygon(end), style.snap);
                 }
             }
-            // The marquee is the framework's one marquee look: marching ants round the swept rect, the clips under it
-            // in view.
+            // A video editor's marquee is the framework's marching ants round the swept rect, the clips under it in view;
+            // the standard one a rect in the accent.
             if let Some(swept) = overlay.marquee.get().map(|swept| swept.intersect(panes)).filter(|swept| swept.is_positive()) {
-                let corners = [swept.left_top(), swept.right_top(), swept.right_bottom(), swept.left_bottom()];
-                ui.content_painter(cx).marching_ants(&corners, true, 0.0);
+                if style.ants {
+                    let corners = [swept.left_top(), swept.right_top(), swept.right_bottom(), swept.left_bottom()];
+                    ui.content_painter(cx).marching_ants(&corners, true, 0.0);
+                } else {
+                    let area = PaintShape::Rect(swept, CornerRadius::ZERO);
+                    draw.fill(&area, style.marquee_fill);
+                    draw.stroke(&area, StrokeWidth::Thin, style.marquee_edge);
+                }
             }
             // The ghost layer draws the drop's mark; the other bands and every label are drawn here, in the accent
             // role.
@@ -1090,9 +1149,10 @@ impl TimelineView<'_> {
 }
 
 impl Container for TimelineView<'_> {
-    /// The bar takes its own row under the panes, always shown, as the timeline's zoom bar does.
+    /// Under [`TimelineLook::Video`] the bar takes its own row under the panes, always shown, as the timeline's zoom bar
+    /// does.
     fn footer_parts(&self, cx: &MeasureCx<'_, Self>) -> f32 {
-        if self.shows_bar() { cx.style.look.thickness } else { 0.0 }
+        if self.shows_bar() && cx.style.own_row { cx.style.look.thickness } else { 0.0 }
     }
 }
 

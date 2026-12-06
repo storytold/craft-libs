@@ -689,10 +689,19 @@ impl<'a> TrackStack<'a> {
         self
     }
 
-    /// The video pane: its rows sit against the divider at the pane's end and stay scrolled to it while tracks are
-    /// added, and its scroll range holds one empty track of room above the top row, where a drop adds a track.
+    /// The stack stays scrolled to its end when its content grows: the video pane, whose first track is nearest the
+    /// divider.
     #[must_use]
     pub fn anchored_at_end(mut self) -> Self {
+        self.items = self.items.scroll_anchor(ScrollAnchor::End);
+        self
+    }
+
+    /// The video pane of a video editor ([`TimelineLook::Video`](super::TimelineLook::Video)): as
+    /// [`anchored_at_end`](Self::anchored_at_end), and its rows sit against the divider at the pane's end, and its
+    /// scroll range holds one empty track of room above the top row, where a drop adds a track.
+    #[must_use]
+    pub fn against_divider(mut self) -> Self {
         self.items = self.items.content_align(ContentAlign::End).scroll_anchor(ScrollAnchor::End).lead_room(true);
         self
     }

@@ -16,7 +16,7 @@ use super::stack::{
 };
 use super::transition::{TransitionEdit, TransitionInfo};
 use super::value_line::ValueLineEdit;
-use super::view::{MOVE_CAPTURE, Overlay, TimeAxis, TimelineView, TimelineWords, WheelScroll, time_axis};
+use super::view::{MOVE_CAPTURE, Overlay, TimeAxis, TimelineLook, TimelineView, TimelineWords, WheelScroll, time_axis};
 use super::{DragEvent, LabelPalette, TimecodeField, label_palette};
 use crate::clips::{ClipEdit, EdgeZones, SnapTargets};
 use crate::clock::FollowMode;
@@ -780,6 +780,7 @@ impl Panes<'_, '_> {
         };
         let mut stack = TrackStack::new(label, &self.header.for_tracks(pane), self.words).tracks(pane);
         match side {
+            Side::Upper if Env::of(ui).get::<TimelineLook>() == TimelineLook::Video => stack = stack.against_divider(),
             Side::Upper => stack = stack.anchored_at_end(),
             // The caption tracks take the height their rows need, so the video and audio panes keep the rest.
             Side::Caption => stack = stack.sized_to_rows(),
@@ -1171,8 +1172,9 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let panes = [(Side::Caption, of_side(Side::Caption)), (Side::Upper, of_side(Side::Upper)), (Side::Lower, of_side(Side::Lower))];
             // The head block over the headers sets their least width; the headers are worked out before the view shows,
             // since its inset and every pane's columns take them.
-            let head = Head { words: &words, playhead, format, snap, linked_selection, lead: toolbar_lead.as_ref(), key: key.as_deref() };
-            let least = head_stack().measure_in(ui, Proposal::Ideal, |ui, _| head_block(ui, &head)).x;
+            let video = env.get::<TimelineLook>() == TimelineLook::Video;
+            let head = Head { words: &words, playhead, format, snap, linked_selection, lead: toolbar_lead.as_ref(), key: key.as_deref(), video };
+            let least = head_stack(video).measure_in(ui, Proposal::Ideal, |ui, _| head_block(ui, &head)).x;
             let mut header = HeaderColumns::measure(ui, &tracks, header_width, least);
             header.switch_parts.clone_from(&switch_parts);
             let shared = Panes {
@@ -1223,7 +1225,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let area = if fit { area.fitted(Bind::bound(&mut fit_on)) } else { area };
             let body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
                 TopStrip::new(header.extent()).show(ui, |ui, _| {
-                    head_stack().show(ui, |ui, _| {
+                    head_stack(head.video).show(ui, |ui, _| {
                         (timecode_edit, timecode_error, toolbar) = head_block(ui, &head);
                     });
                     // The marker strip and the ruler fill the cell over the time area.
@@ -1856,6 +1858,9 @@ struct Head<'h, 'a> {
     linked_selection: bool,
     lead: Option<&'h ToolbarLead<'a>>,
     key: Option<&'h str>,
+    /// The app's timeline look is [`TimelineLook::Video`]: the inline timecode in a padded column, and the marker and
+    /// wrench glyphs.
+    video: bool,
 }
 
 /// The automation key of `track`'s row, `<key>.track.<name>` under the panel's key (`<key>.captionTrack.<name>` for a
@@ -1876,21 +1881,23 @@ fn keyed<T: Props>(component: T, key: Option<&str>, child: &str) -> T {
 
 /// The block over the headers, a stack's body: the large timecode, then the toolbar. The panel measures it for the
 /// headers' least width and shows it in the top strip's head cell, so the lead members count in that width.
-/// The column the head block stands in: a panel's pad in from the headers' start and end, as the track names are.
-fn head_stack() -> Stack<'static> {
-    Stack::new().pad(Pad::Regular).pad_edges(PadEdges::Inline)
+/// The column the head block stands in: under [`TimelineLook::Video`] a panel's pad in from the headers' start and end,
+/// as the track names are; else the headers' whole width.
+fn head_stack(video: bool) -> Stack<'static> {
+    if video { Stack::new().pad(Pad::Regular).pad_edges(PadEdges::Inline) } else { Stack::new() }
 }
 
 fn head_block(ui: &mut Ui, head: &Head<'_, '_>) -> (EditEvents<Tick>, Option<crate::TimecodeError>, Option<TimelineToolbar>) {
-    // The head's readout is the time in large accent text with no fill or edge at rest, as a monitor's is
-    // (`FieldLook::Inline`).
-    let field = TimecodeField::new(head.words.panel.clone(), Bind::given(head.playhead), head.format).look(FieldLook::Inline).large();
+    // A video editor's readout is the time in large accent text with no fill or edge at rest, as a monitor's is
+    // (`FieldLook::Inline`); the standard one a large field.
+    let field = TimecodeField::new(head.words.panel.clone(), Bind::given(head.playhead), head.format).large();
+    let field = if head.video { field.look(FieldLook::Inline) } else { field };
     let field = keyed(field, head.key, "timecode").show(ui);
     (field.edit.events, field.error, toolbar_row(ui, head))
 }
 
 /// The toolbar under the timecode: the host's lead members, then Snap, Linked Selection, Add Marker and the display
-/// settings (the marker and wrench glyphs, as the transport's and the monitors'), keyed `<key>.toggle.snap`, `.toggle.linked`, `.toggle.marker` and `.toggle.settings`.
+/// settings (the flag and gear glyphs, or under `TimelineLook::Video` the marker and wrench, as the transport's and the monitors'), keyed `<key>.toggle.snap`, `.toggle.linked`, `.toggle.marker` and `.toggle.settings`.
 fn toolbar_row(ui: &mut Ui, head: &Head<'_, '_>) -> Option<TimelineToolbar> {
     let words = head.words;
     let shown = Row::new().show(ui, |ui, _| {
@@ -1902,9 +1909,10 @@ fn toolbar_row(ui: &mut Ui, head: &Head<'_, '_>) -> Option<TimelineToolbar> {
             .icon(IconSpec::svg(IconId::new("linked_selection")))
             .icon_only();
         let linked = keyed(linked, head.key, "toggle.linked").show(ui);
-        let add_marker = IconButton::new(IconSpec::svg(IconId::new("marker"))).label(words.add_marker.clone());
+        let (marker, settings) = if head.video { ("marker", "wrench") } else { ("flag", "settings") };
+        let add_marker = IconButton::new(IconSpec::svg(IconId::new(marker))).label(words.add_marker.clone());
         let add_marker = keyed(add_marker, head.key, "toggle.marker").show(ui).response;
-        let settings = IconButton::new(IconSpec::svg(IconId::new("wrench"))).label(words.settings.clone());
+        let settings = IconButton::new(IconSpec::svg(IconId::new(settings))).label(words.settings.clone());
         let settings = keyed(settings, head.key, "toggle.settings").show(ui).response;
         (snap.edit, linked.edit, add_marker, settings, lead)
     });

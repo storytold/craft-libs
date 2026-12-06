@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::{EditEvent, Mixed, Selection};
-use craft_timeline::ui::{RenderItemId, RenderQueueEvent, RenderQueueItem, RenderQueueList, RenderQueueStyle, RenderStatus};
+use craft_timeline::ui::{RenderItemId, RenderQueueEvent, RenderQueueItem, RenderQueueList, RenderQueueLook, RenderQueueStyle, RenderStatus};
 use craft_ui::contract::Bind;
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::vec2;
@@ -20,7 +20,7 @@ fn item(id: u64, status: RenderStatus) -> RenderQueueItem {
     RenderQueueItem::new(RenderItemId::new(id), format!("Job {id}"), "out.mp4", "Preset", status)
 }
 
-fn fixture(items: Vec<RenderQueueItem>, style: RenderQueueStyle) -> (Fixture, Rc<RefCell<Seen>>) {
+fn fixture(items: Vec<RenderQueueItem>, style: RenderQueueStyle, look: RenderQueueLook) -> (Fixture, Rc<RefCell<Seen>>) {
     let seen = Rc::new(RefCell::new(Seen::default()));
     let state = seen.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -36,6 +36,7 @@ fn fixture(items: Vec<RenderQueueItem>, style: RenderQueueStyle) -> (Fixture, Rc
             .show(ui);
         events.extend(out.events);
     });
+    fixture.root_value(look);
     fixture.room(vec2(1200.0, 800.0));
     fixture.settle();
     (fixture, seen)
@@ -52,11 +53,38 @@ fn click(fixture: &mut Fixture, key: &str) {
     fixture.click(&node);
 }
 
+/// The standard queue row keeps its buttons at its end, Cancel or Retry then Remove outermost, with no Up or Down: an
+/// item moves by a drag.
 #[trial]
-fn queue_row_buttons_report_their_item_in_order() {
+fn a_standard_queue_row_ends_with_cancel_or_retry_then_remove() {
     let (mut fixture, seen) = fixture(
         vec![item(1, RenderStatus::Ready), item(2, RenderStatus::encoding(0.4, None)), item(3, RenderStatus::failed("error", None))],
         RenderQueueStyle::Queue,
+        RenderQueueLook::Standard,
+    );
+    for id in 1..=3 {
+        for part in ["up", "down"] {
+            assert!(fixture.tree().find_key(&format!("k.item.{id}.{part}")).is_empty(), "no {part} on item {id}");
+        }
+    }
+    assert!(fixture.tree().is_disabled_key(target(&fixture, "k.item.2.remove").node), "an encoding item's Remove is disabled");
+    let (remove, retry) = (target(&fixture, "k.item.3.remove").rect.center().x, target(&fixture, "k.item.3.retry").rect.center().x);
+    assert!(retry < remove, "Retry comes before Remove, which ends the row");
+    click(&mut fixture, "k.item.2.cancel");
+    click(&mut fixture, "k.item.3.retry");
+    let seen = seen.borrow();
+    let actions: Vec<_> = seen.events.iter().filter(|event| !matches!(event, RenderQueueEvent::Selection(_))).collect();
+    assert!(
+        matches!(actions.as_slice(), [RenderQueueEvent::Cancel(a), RenderQueueEvent::Retry(b)] if *a == RenderItemId::new(2) && *b == RenderItemId::new(3))
+    );
+}
+
+#[trial]
+fn a_stacked_queue_rows_buttons_report_their_item_in_order() {
+    let (mut fixture, seen) = fixture(
+        vec![item(1, RenderStatus::Ready), item(2, RenderStatus::encoding(0.4, None)), item(3, RenderStatus::failed("error", None))],
+        RenderQueueStyle::Queue,
+        RenderQueueLook::Stacked,
     );
     for key in ["k.item.1.up", "k.item.2.up", "k.item.3.down", "k.item.2.remove"] {
         assert!(fixture.tree().is_disabled_key(target(&fixture, key).node), "{key} is disabled");
@@ -127,6 +155,7 @@ fn the_jobs_variant_hides_finished_rows_and_cancels_only_running_ones() {
             item(6, RenderStatus::cancelled(None)),
         ],
         RenderQueueStyle::Jobs,
+        RenderQueueLook::Standard,
     );
     for id in 1..=3 {
         target(&fixture, &format!("k.item.{id}.cancel"));

@@ -20,7 +20,7 @@ use std::ops::Deref;
 
 use super::DragEvent;
 use super::markers::{MarkerPlacement, strip_height};
-use super::view::{TimeAxis, time_axis};
+use super::view::{TimeAxis, TimelineLook, time_axis};
 use crate::clips::SnapTargets;
 use crate::time::{Tick, TimeRange};
 use crate::timecode::format_time;
@@ -58,9 +58,11 @@ const LABEL_ROLE: TypeRole = TypeRole::Caption;
 const SPLIT_ARM_SHARE: f32 = 0.6;
 /// Where a split-edit tag sits from its bracket, in arms.
 const SPLIT_TAG_ARMS: f32 = 2.0;
-/// Labelled ticks are at least this many label heights apart: room for a timecode label and the gap that keeps it apart
-/// from the next, as video editors space their rulers.
-const LABEL_GAP_LINES: f32 = 8.0;
+/// Labelled ticks are at least this many label heights apart.
+const LABEL_GAP_LINES: f32 = 7.0;
+/// Under [`TimelineLook::Video`]: room for a timecode label and the gap that keeps it apart from the next, as video
+/// editors space their rulers.
+const VIDEO_LABEL_GAP_LINES: f32 = 8.0;
 /// Ticks are at least this many label heights apart.
 const TICK_GAP_LINES: f32 = 0.75;
 
@@ -96,7 +98,12 @@ pub struct TimeTick {
 
 /// The step ladder of a ruler whose labels are `line` points high, over `base` frames to the timecode second.
 pub fn ruler_ladder(base: i64, line: f32) -> StepLadder {
-    StepLadder::new(base, line * LABEL_GAP_LINES, line * TICK_GAP_LINES)
+    spaced_ladder(base, line, LABEL_GAP_LINES)
+}
+
+/// The step ladder of a ruler whose labels are `line` points high and at least `gap` label heights apart.
+fn spaced_ladder(base: i64, line: f32, gap: f32) -> StepLadder {
+    StepLadder::new(base, line * gap, line * TICK_GAP_LINES)
 }
 
 /// The ticks over a view `width` points wide: one every ladder stride from the first one at or before the left edge,
@@ -272,6 +279,8 @@ pub struct TimelineRulerStyle {
     head_width: f32,
     /// The playhead head's height, from its top edge to its point.
     head_height: f32,
+    /// The side of the standard look's triangular head.
+    head_side: f32,
     /// The width of a work-area cap.
     cap_width: f32,
     /// The width of an end's grab zone.
@@ -288,6 +297,12 @@ pub struct TimelineRulerStyle {
     markers: f32,
     /// How far the markers' hit areas reach below their row, over the work-area bar's top edge.
     marker_reach: f32,
+    /// How many label heights apart labelled ticks stand at least.
+    label_gap: f32,
+    /// The app's timeline look is [`TimelineLook::Video`]: the pentagon head on the tick row, In and Out shading the
+    /// ticks under the labels' line. Else the head is a triangle at the top over a line through the ruler, and In and
+    /// Out shade the whole tick row.
+    video: bool,
 }
 
 impl TimelineRulerStyle {
@@ -593,7 +608,7 @@ impl TimelineRuler<'_> {
         // A monitor's scrub bar has two short tick lengths and no labels: a major tick, which would carry a label and run
         // the ruler's whole depth up through the marker lane, is the mid length here and the rest are minor, all
         // standing in the In/Out band under the markers.
-        let ticks = ruler_ticks(axis, rect.width(), ruler_ladder(axis.format.rate.timecode_base(), style.line));
+        let ticks = ruler_ticks(axis, rect.width(), spaced_ladder(axis.format.rate.timecode_base(), style.line, style.label_gap));
         let marks: Vec<TickMark> = ticks
             .iter()
             .map(|tick| {
@@ -605,13 +620,22 @@ impl TimelineRuler<'_> {
     }
 }
 
-/// The playhead's head: a pentagon, square above its point, that stands on the bottom edge of `rect`, on the tick row,
-/// so it leaves the markers and the tick labels clear. Nothing rises above it; the playhead's line runs down from its
-/// point, through the lanes the view draws below.
-fn paint_head(ui: &PaintUi<'_>, cx: &Cx<'_, TimelineRuler<'_>>, axis: &TimeAxis, shown: Tick, rect: Rect) {
+/// The playhead's head. With `pentagon` (the monitor look, and [`TimelineLook::Video`]) a pentagon, square above its point, that stands on the bottom edge
+/// of `rect`, on the tick row, so it leaves the markers and the tick labels clear; nothing rises above it, and the
+/// playhead's line runs down from its point, through the lanes the view draws below. Under the standard look a
+/// triangle hanging from the top edge over a line through the ruler.
+fn paint_head(ui: &PaintUi<'_>, cx: &Cx<'_, TimelineRuler<'_>>, axis: &TimeAxis, shown: Tick, rect: Rect, pentagon: bool) {
     let style = cx.style;
     let draw = ui.draw();
     let x = axis.x_of(shown, rect.left());
+    if !pentagon {
+        // The standard head: a line through the ruler under a triangle hanging from its top edge.
+        draw.stroke(&PaintShape::Path(vec![Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())]), StrokeWidth::Thin, style.head);
+        let half = style.head_side / 2.0;
+        let point = rect.top() + style.head_side;
+        draw.fill(&PaintShape::Polygon(vec![Pos2::new(x - half, rect.top()), Pos2::new(x + half, rect.top()), Pos2::new(x, point)]), style.head);
+        return;
+    }
     let half = style.head_width / 2.0;
     let tip = rect.bottom();
     let top = (tip - style.head_height).max(rect.top());
@@ -671,16 +695,17 @@ impl Component for TimelineRuler<'_> {
     fn style(cx: &StyleCx<'_>, _: TimelineRulerStyleKey) -> TimelineRulerStyle {
         let c = &cx.tokens.color;
         let handle = cx.tokens.size.handle.sm;
+        let video = cx.env::<TimelineLook>() == TimelineLook::Video;
         TimelineRulerStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
             fill: cx.color(c.surface.chrome),
             shade: cx.color(c.state.selected),
-            // the work-area bar is a quiet grey with brighter ends, as production drew it (its dim text over its text)
-            bar: cx.color(c.text.faint),
-            cap: cx.color(c.text.normal),
+            // a video editor's work-area bar is a quiet grey with brighter ends (its dim text over its text)
+            bar: cx.color(if video { c.text.faint } else { c.text.muted }),
+            cap: cx.color(if video { c.text.normal } else { c.accent.solid }),
             bracket: cx.color(c.text.muted),
-            head: cx.color(c.line.focus),
+            head: cx.color(if video { c.line.focus } else { c.accent.solid }),
             rendered: cx.color(c.data.green),
             real_time: cx.color(c.data.yellow),
             needs_render: cx.color(c.data.red),
@@ -691,11 +716,12 @@ impl Component for TimelineRuler<'_> {
             render: cx.tokens.stroke.heavy,
             head_width: cx.tokens.size.icon.glyph_sm,
             head_height: cx.tokens.size.icon.sm,
+            head_side: handle,
             cap_width: cx.tokens.stroke.thick,
             grab: cx.tokens.size.hit.target,
             pad: cx.tokens.space.gap.tight,
-            // the clips' snap reach: a click's slop is a few points, too short for a scrub to find a cut
-            reach: cx.tokens.size.hit.target,
+            // a video editor's scrub snaps within the clips' snap reach, as a click's slop is too short to find a cut
+            reach: if video { cx.tokens.size.hit.target } else { cx.tokens.size.hit.slop },
             line: cx.tokens.typography.get(LABEL_ROLE).line_height,
             bracket_height: handle,
             markers: match cx.env::<MarkerPlacement>() {
@@ -704,6 +730,8 @@ impl Component for TimelineRuler<'_> {
             },
             // the bar's top edge: as thick as its caps
             marker_reach: cx.tokens.stroke.thick,
+            label_gap: if video { VIDEO_LABEL_GAP_LINES } else { LABEL_GAP_LINES },
+            video,
         }
     }
 
@@ -924,15 +952,17 @@ impl Component for TimelineRuler<'_> {
 
         if self.look == RulerLook::Monitor {
             self.paint_monitor(ui, cx, &axis, rect);
-            paint_head(ui, cx, &axis, shown, rect);
+            // A monitor's head is the pentagon in every look: its scrub part is that shape.
+            paint_head(ui, cx, &axis, shown, rect, true);
             return;
         }
         let color = cx.resolve(&style.label.color);
         if self.in_out.0.is_some() || self.in_out.1.is_some() {
             let from = self.in_out.0.unwrap_or(Tick::ZERO);
             let to = self.in_out.1.map_or(axis.end, |out| out + rate.frame_duration());
-            // The range shades the ticks under the labels' line, not the labels.
-            let line = draw.layout(&TextRun::new("0").role(style.label.role).color(color), f32::INFINITY).size().y;
+            // A video editor's range shades the ticks under the labels' line, not the labels; the standard one the whole
+            // tick row.
+            let line = if style.video { draw.layout(&TextRun::new("0").role(style.label.role).color(color), f32::INFINITY).size().y } else { 0.0 };
             let top = (body.top() + line).min(body.bottom());
             let span = Rect::from_min_max(Pos2::new(axis.x_of(from, left), top), Pos2::new(axis.x_of(to, left), body.bottom())).intersect(rect);
             draw.fill(&shape(span), style.shade);
@@ -964,7 +994,7 @@ impl Component for TimelineRuler<'_> {
             }
         }
 
-        let ticks = ruler_ticks(&axis, rect.width(), ruler_ladder(rate.timecode_base(), style.line));
+        let ticks = ruler_ticks(&axis, rect.width(), spaced_ladder(rate.timecode_base(), style.line, style.label_gap));
         let marks: Vec<TickMark> = ticks.iter().map(|tick| TickMark::new(axis.x_of(tick.at, left) - left, tick.rank)).collect();
         ui.content_painter(cx).ticks(body, TickEdge::Bottom, RulerFace::Edge, &marks);
         for (tick, text) in ticks.iter().filter_map(|tick| tick.label.as_ref().map(|text| (tick, text))) {
@@ -991,7 +1021,7 @@ impl Component for TimelineRuler<'_> {
             draw.galley(at, &layout);
         }
 
-        paint_head(ui, cx, &axis, shown, rect);
+        paint_head(ui, cx, &axis, shown, rect, style.video);
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {

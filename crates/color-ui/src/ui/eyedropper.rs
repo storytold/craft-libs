@@ -14,6 +14,7 @@
 //! if let Some(pick) = tool.take() {
 //!     *(if pick.background { &mut background } else { &mut foreground }) = pick.color;
 //! }
+//! // With `escape_dismisses`:
 //! if tool.cancelled() { dismiss_eyedropper(); }
 //! ```
 
@@ -288,6 +289,7 @@ pub struct EyedropperTool<'a> {
     held: Option<EyedropperRing>,
     picked: Option<EyedropperPick>,
     dismissed: bool,
+    escape_dismisses: bool,
     foreground: Srgba,
     crosshair: bool,
 }
@@ -302,9 +304,18 @@ impl<'a> EyedropperTool<'a> {
             held: None,
             picked: None,
             dismissed: false,
+            escape_dismisses: false,
             foreground: Srgba::rgb(0.0, 0.0, 0.0),
             crosshair: false,
         }
+    }
+
+    /// The tool takes Escape and reports it through [`cancelled`](Self::cancelled), for a host that puts the
+    /// eyedropper away on Escape. Without it Escape stays the canvas's, for the scopes around it.
+    #[must_use]
+    pub fn escape_dismisses(mut self) -> Self {
+        self.escape_dismisses = true;
+        self
     }
 
     /// Shows the crosshair over the canvas in place of the pipette, whatever the precise-cursor setting: a host whose
@@ -340,7 +351,7 @@ impl<'a> EyedropperTool<'a> {
         self.picked.take()
     }
 
-    /// Whether Escape dismissed the tool since the last call.
+    /// Whether Escape dismissed the tool since the last call ([`escape_dismisses`](Self::escape_dismisses)).
     pub fn cancelled(&mut self) -> bool {
         std::mem::take(&mut self.dismissed)
     }
@@ -399,7 +410,7 @@ impl CanvasTool for EyedropperTool<'_> {
     }
 
     fn key(&mut self, key: &ToolKey, _: &mut ToolContext<'_>) -> bool {
-        if matches!(key, ToolKey::Cancel) {
+        if self.escape_dismisses && matches!(key, ToolKey::Cancel) {
             self.dismissed = true;
             return true;
         }

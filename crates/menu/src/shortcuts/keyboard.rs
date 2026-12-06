@@ -21,9 +21,9 @@ use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun, Wrap};
 use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, TextLook, TypeRole};
 use egui::{CornerRadius, Rect, Response, Ui, Vec2, vec2};
 
-use super::KeyboardPlace;
 use super::state::{DialogState, Env};
 use super::words::Say;
+use super::{CapNames, KeyboardPlace};
 
 /// The keyboard's width and height in key units: 15 for the main block, a gap, 3 for the navigation cluster; six
 /// rows and the gap under the function row.
@@ -364,6 +364,8 @@ struct KeyCaps {
     caps: Vec<CapView>,
     /// The dialog's automation key, which the caps' keys sit under.
     keys: Option<std::sync::Arc<str>>,
+    /// How the caps write their commands' names ([`Options::cap_names`](super::Options::cap_names)).
+    names: CapNames,
     key: Option<Key>,
     toggled: Option<Mod>,
 }
@@ -371,7 +373,7 @@ struct KeyCaps {
 impl KeyCaps {
     /// The keycaps of an empty layout, for the registry's style measurements.
     fn sample() -> Self {
-        KeyCaps { common: craft_ui::contract::Common::new(), caps: Vec::new(), keys: None, key: None, toggled: None }
+        KeyCaps { common: craft_ui::contract::Common::new(), caps: Vec::new(), keys: None, names: CapNames::Elided, key: None, toggled: None }
     }
 
     fn unit(rect: Rect) -> f32 {
@@ -508,18 +510,29 @@ impl Component for KeyCaps {
             if view.marked && matches!(view.cap, Cap::Key(_)) {
                 draw.stroke(&shape, StrokeWidth::Thick, ink);
             }
-            // The names stand off the cap's edges, so a long one is cut before it touches the next key. The legend keeps
-            // the cap's last line; the command's name wraps over the lines above it, up to three, so a long name still
-            // says which command the key runs, and only a name longer than that ends in an ellipsis. A cap with no
-            // line to spare above its legend shows the legend alone; its name stays in the key's accessible name.
+            // The names stand off the cap's edges, so a long one is cut before it touches the next key.
             let pad = (unit * 0.1).clamp(2.0, 4.0);
             let inner = cell.shrink2(vec2(pad, pad * 0.5));
-            let (top, bottom) = inner.split_top_bottom_at_y((inner.bottom() - style.line).max(inner.top()));
-            if let Some(title) = view.title.as_ref().filter(|_| top.height() >= style.line) {
-                let lines = (2..=3_u8).rev().find(|&n| top.height() >= f32::from(n) * style.line).unwrap_or(1);
-                draw.text(top, &TextRun::new(title.as_str()).role(style.text.role).color(ink).wrap(Wrap::Clamp(lines)));
+            match self.names {
+                CapNames::Elided => {
+                    let (top, bottom) = inner.split_top_bottom_at_fraction(0.5);
+                    if let Some(title) = &view.title {
+                        draw.text(top, &TextRun::new(title.as_str()).role(style.text.role).color(ink).wrap(Wrap::Elide));
+                    }
+                    draw.text(bottom, &TextRun::new(view.legend.as_str()).role(style.text.role).color(ink).wrap(Wrap::Elide));
+                }
+                // The legend keeps the cap's last line; the command's name wraps over the lines above it, up to three,
+                // and only a name longer than that ends in an ellipsis. A cap with no line to spare above its legend
+                // shows the legend alone; its name stays in the key's accessible name.
+                CapNames::Wrapped => {
+                    let (top, bottom) = inner.split_top_bottom_at_y((inner.bottom() - style.line).max(inner.top()));
+                    if let Some(title) = view.title.as_ref().filter(|_| top.height() >= style.line) {
+                        let lines = (2..=3_u8).rev().find(|&n| top.height() >= f32::from(n) * style.line).unwrap_or(1);
+                        draw.text(top, &TextRun::new(title.as_str()).role(style.text.role).color(ink).wrap(Wrap::Clamp(lines)));
+                    }
+                    draw.text(bottom, &TextRun::new(view.legend.as_str()).role(style.text.role).color(ink).wrap(Wrap::Elide));
+                }
             }
-            draw.text(bottom, &TextRun::new(view.legend.as_str()).role(style.text.role).color(ink).wrap(Wrap::Elide));
         }
     }
 
@@ -718,6 +731,7 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: 
                     common: craft_ui::contract::Common::new(),
                     caps: cap_views(env, &state.keyboard, &index.1, mods),
                     keys: env.key.clone(),
+                    names: env.options.cap_names,
                     key: None,
                     toggled: None,
                 };

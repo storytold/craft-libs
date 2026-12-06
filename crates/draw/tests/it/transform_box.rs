@@ -7,7 +7,7 @@ use craft_behavior::geometry::{SnapKind, SnapOptions, SnapSuspend, SnapTarget, S
 use craft_behavior::kurbo::{Affine, Point, Rect};
 use craft_behavior::{CanvasView, EditEvent, GesturePhase, RulerUnits, Ticks};
 use craft_draw::ui::transform::{
-    BoxLook, HandlePlacement, LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox, TransformBoxOutput, TransformEdit,
+    BoxLook, BoxSnapLines, HandlePlacement, LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox, TransformBoxOutput, TransformEdit,
     TransformOverlay, TransformReach, TransformSession, TransformSettings,
 };
 use craft_keymap::{Mods, Platform};
@@ -942,8 +942,8 @@ fn the_session_boxs_snap_lines_reach_the_tool_host() {
 }
 
 /// The shapes of the frame in which a box shown straight in a canvas body has its corner dragged onto a layer edge at
-/// x 310, with the canvas's smart guides `smart` on or off; no host draws the lines.
-fn shapes_of_a_snapped_corner(smart: bool) -> usize {
+/// x 310, with the canvas's smart guides `smart` on or off and the app's `lines`; no host draws the lines.
+fn shapes_of_a_snapped_corner(smart: bool, lines: BoxSnapLines) -> usize {
     let state = Rc::new(RefCell::new(BoxState::from_rect(RECT)));
     let view = Rc::new(RefCell::new(CanvasView::new(egui::Rect::NOTHING, Point::ZERO, 1.0)));
     let snapped = Rc::new(Cell::new(0));
@@ -966,7 +966,7 @@ fn shapes_of_a_snapped_corner(smart: bool) -> usize {
             seen.set(seen.get().max(out.snapped.len()));
         }
     });
-    fixture.settle();
+    fixture.root_value(lines).settle();
     let from = view.borrow().to_screen(Point::new(300.0, 220.0));
     fixture.frame(vec![pointer::moved(from)]);
     fixture.frame(vec![pointer::press(from)]);
@@ -978,11 +978,19 @@ fn shapes_of_a_snapped_corner(smart: bool) -> usize {
     shapes
 }
 
-/// A box shown straight in a canvas body hands the lines it snaps to to the canvas, which draws them over the body
-/// while its smart guides are on.
+/// Under `BoxSnapLines::Canvas` a box shown straight in a canvas body hands the lines it snaps to to the canvas, which
+/// draws them over the body while its smart guides are on.
 #[trial]
 fn the_canvas_draws_the_lines_a_body_box_snaps_to() {
-    assert!(shapes_of_a_snapped_corner(true) > shapes_of_a_snapped_corner(false), "the smart line is drawn only with smart guides on");
+    let (on, off) = (shapes_of_a_snapped_corner(true, BoxSnapLines::Canvas), shapes_of_a_snapped_corner(false, BoxSnapLines::Canvas));
+    assert!(on > off, "the smart line is drawn only with smart guides on");
+}
+
+/// By default the lines a body box snaps to are the host's to draw: the canvas draws none, smart guides on or off.
+#[trial]
+fn by_default_the_canvas_leaves_a_body_boxs_snap_lines_to_the_host() {
+    let (on, off) = (shapes_of_a_snapped_corner(true, BoxSnapLines::Host), shapes_of_a_snapped_corner(false, BoxSnapLines::Host));
+    assert_eq!(on, off, "the canvas draws no snap line of the box");
 }
 
 /// The Ellipse tool's centre mark is drawn only: whatever a press at the middle of the box took without it, it takes

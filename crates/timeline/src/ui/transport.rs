@@ -172,22 +172,48 @@ impl TransportButton {
         }
     }
 
-    /// The button's icon; Play shows as Pause while `playing`.
+    /// The button's icon in the standard look; Play shows as Pause while `playing`.
     pub fn icon(&self, playing: bool) -> IconId {
+        self.icon_in(TransportLook::Standard, playing)
+    }
+
+    /// The button's icon in `look`; Play shows as Pause while `playing`.
+    pub fn icon_in(&self, look: TransportLook, playing: bool) -> IconId {
+        if look == TransportLook::Standard {
+            return match self {
+                Self::AddMarker => IconId::new("flag"),
+                Self::MarkIn => IconId::new("mark_in"),
+                Self::MarkOut => IconId::new("mark_out"),
+                Self::GoToIn => IconId::new("chevrons_left"),
+                Self::StepBack => IconId::new("step_back"),
+                Self::PlayStop if playing => IconId::new("pause"),
+                Self::PlayStop => IconId::new("play"),
+                Self::StepForward => IconId::new("step_forward"),
+                Self::GoToOut => IconId::new("chevrons_right"),
+                Self::Insert => IconId::new("insert_clip"),
+                Self::Overwrite => IconId::new("overwrite_clip"),
+                Self::Lift => IconId::new("lift_clip"),
+                Self::Extract => IconId::new("extract_clip"),
+                Self::ExportFrame => IconId::new("image"),
+                Self::Loop => IconId::new("refresh"),
+                Self::Record => IconId::new("circle_filled"),
+                Self::Custom { icon, .. } => icon.clone(),
+            };
+        }
         match self {
             Self::AddMarker => IconId::new("marker"),
-            Self::MarkIn => IconId::new("mark_in"),
-            Self::MarkOut => IconId::new("mark_out"),
+            Self::MarkIn => IconId::new("mark_in_brace"),
+            Self::MarkOut => IconId::new("mark_out_brace"),
             Self::GoToIn => IconId::new("go_to_in"),
             Self::StepBack => IconId::new("step_back_filled"),
             Self::PlayStop if playing => IconId::new("pause_filled"),
             Self::PlayStop => IconId::new("play_filled"),
             Self::StepForward => IconId::new("step_forward_filled"),
             Self::GoToOut => IconId::new("go_to_out"),
-            Self::Insert => IconId::new("insert_clip"),
-            Self::Overwrite => IconId::new("overwrite_clip"),
-            Self::Lift => IconId::new("lift_clip"),
-            Self::Extract => IconId::new("extract_clip"),
+            Self::Insert => IconId::new("insert_clip_box"),
+            Self::Overwrite => IconId::new("overwrite_clip_box"),
+            Self::Lift => IconId::new("lift_clip_box"),
+            Self::Extract => IconId::new("extract_clip_box"),
             Self::ExportFrame => IconId::new("camera"),
             Self::Loop => IconId::new("loop"),
             Self::Record => IconId::new("circle_filled"),
@@ -299,13 +325,28 @@ struct TransportItems {
     pressed: Option<TransportButton>,
     /// Keys the buttons `<prefix>.<id>` as whole keys ([`TransportBar::button_keys`]).
     button_prefix: Option<std::sync::Arc<str>>,
+    /// The app's look: its glyphs, and whether buttons that do not fit go into More.
+    look: TransportLook,
+}
+
+/// An icon button's face in `look`: at the tool glyph size in the media look.
+fn icon_face(icon: IconId, label: impl Into<Label>, look: TransportLook) -> IconButton<'static> {
+    let face = IconButton::new(icon).label(label);
+    if look == TransportLook::Media { face.glyphs(GlyphRole::Tool) } else { face }
 }
 
 /// The face of a toggle entry: its icon alone, named by its label; Record says what it switches, so an app that lights
 /// Record in its own tone (`SwitchTones::Status`) shows it so.
-fn toggle_face(entry: &TransportEntry, on: bool) -> ToggleButton<'static> {
-    // Production's transport glyphs stand at the tool size, as a command strip's.
-    let face = ToggleButton::new(entry.label.clone(), Bind::given(on)).icon(entry.icon.clone()).icon_only().glyphs(GlyphRole::Tool);
+fn toggle_face(entry: &TransportEntry, on: bool, look: TransportLook) -> ToggleButton<'static> {
+    let face = ToggleButton::new(entry.label.clone(), Bind::given(on)).icon(entry.icon.clone()).icon_only();
+    if look == TransportLook::Standard {
+        return match entry.button {
+            TransportButton::Record => face.meaning(SwitchMeaning::Record),
+            _ => face,
+        };
+    }
+    // The media glyphs stand at the tool size, as a command strip's.
+    let face = face.glyphs(GlyphRole::Tool);
     match entry.button {
         TransportButton::Record => face.meaning(SwitchMeaning::Record),
         // Pressed while playing, Play-Stop already shows Pause: its glyph is not lit as well.
@@ -329,11 +370,11 @@ impl TransportItems {
     }
 
     fn face_size(&self, cx: &MeasureCx<'_, Self>, at: usize) -> Vec2 {
-        let entry = &self.entries[at];
+        let Some(entry) = self.entries.get(at) else { return Vec2::ZERO };
         if let Some(on) = entry.toggle {
-            cx.face(toggle_face(entry, on))
+            cx.face(toggle_face(entry, on, self.look))
         } else {
-            cx.face(IconButton::new(entry.icon.clone()).label(entry.label.clone()).glyphs(GlyphRole::Tool))
+            cx.face(icon_face(entry.icon.clone(), entry.label.clone(), self.look))
         }
     }
 }
@@ -349,9 +390,14 @@ impl Component for TransportItems {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let sizes: Vec<_> = (0..self.entries.len()).map(|at| self.face_size(cx, at)).collect();
-        let more = cx.face(IconButton::new(IconId::new("more")).label(cx.env.words::<BarWords>().items_more.clone()).glyphs(GlyphRole::Tool));
+        let more = cx.face(icon_face(IconId::new("more"), cx.env.words::<BarWords>().items_more.clone(), self.look));
         let natural = sizes.iter().map(|size| size.x).sum::<f32>() + cx.gap() * sizes.len().saturating_sub(1) as f32;
-        let width = if cx.proposal == Proposal::Min { more.x } else { cx.room.map_or(natural, |room| natural.min(room)) };
+        let width = match self.look {
+            // Every button stays in the row; a bar too narrow for it scrolls.
+            TransportLook::Standard => natural,
+            _ if cx.proposal == Proposal::Min => more.x,
+            _ => cx.room.map_or(natural, |room| natural.min(room)),
+        };
         Vec2::new(width, sizes.iter().map(|size| size.y).fold(more.y, f32::max))
     }
 
@@ -361,17 +407,24 @@ impl Component for TransportItems {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let sizes: Vec<_> = (0..self.entries.len()).map(|at| self.face_size(cx, at)).collect();
-        let more = cx.face(IconButton::new(IconId::new("more")).label(cx.env.words::<BarWords>().items_more.clone()).glyphs(GlyphRole::Tool));
+        let more = cx.face(icon_face(IconId::new("more"), cx.env.words::<BarWords>().items_more.clone(), self.look));
         let items: Vec<_> = self
             .entries
             .iter()
             .zip(&sizes)
             .map(|(entry, size)| FitItem::new(size.x, 0, if entry.button == TransportButton::PlayStop { FitKeep::Pinned } else { FitKeep::Free }))
             .collect();
-        let fit = fit_items(&items, rect.width(), cx.gap(), cx.gap(), more.x);
+        let (shown, overflow) = match self.look {
+            // Every button stays in the row, as the bar's own members would; the bar scrolls.
+            TransportLook::Standard => ((0..items.len()).collect(), Vec::new()),
+            _ => {
+                let fit = fit_items(&items, rect.width(), cx.gap(), cx.gap(), more.x);
+                (fit.shown, fit.overflow)
+            }
+        };
         let mut x = 0.0;
         self.shown.clear();
-        for at in fit.shown {
+        for at in shown {
             if !self.shown.is_empty() {
                 x += cx.gap();
             }
@@ -381,7 +434,7 @@ impl Component for TransportItems {
             self.shown.push((at, cell));
             x += sizes[at].x;
         }
-        self.overflow = fit.overflow;
+        self.overflow = overflow;
         self.more = if self.overflow.is_empty() {
             None
         } else {
@@ -448,13 +501,13 @@ impl Component for TransportItems {
         for &(at, _) in &self.shown {
             let entry = &self.entries[at];
             if let Some(on) = entry.toggle {
-                ui.face(TRANSPORT_ITEM.at(at as u64), toggle_face(entry, on));
+                ui.face(TRANSPORT_ITEM.at(at as u64), toggle_face(entry, on, self.look));
             } else {
-                ui.face(TRANSPORT_ITEM.at(at as u64), IconButton::new(entry.icon.clone()).label(entry.label.clone()).glyphs(GlyphRole::Tool));
+                ui.face(TRANSPORT_ITEM.at(at as u64), icon_face(entry.icon.clone(), entry.label.clone(), self.look));
             }
         }
         if self.more.is_some() {
-            ui.face(TRANSPORT_MORE, IconButton::new(IconId::new("more")).label(cx.words::<BarWords>().items_more.clone()).glyphs(GlyphRole::Tool));
+            ui.face(TRANSPORT_MORE, icon_face(IconId::new("more"), cx.words::<BarWords>().items_more.clone(), self.look));
         }
     }
 
@@ -465,6 +518,22 @@ impl Component for TransportItems {
 
 fn key_id<'a>(ids: &'a [(TransportButton, &'a str)], button: &'a TransportButton) -> &'a str {
     ids.iter().find(|(item, _)| item == button).map_or_else(|| button.id(), |(_, id)| *id)
+}
+
+/// How a [`TransportBar`] draws its buttons, app-wide. An app sets it once at its root (`RootEnv::values`); the bar
+/// reads it from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum TransportLook {
+    /// Outline glyphs (a flag, brackets, chevrons, an image, a refresh arrow) at the icon buttons' own size, toggles in
+    /// the toggle button's own on look, and a bar too narrow for every button scrolls.
+    #[default]
+    Standard,
+    /// FilmCraft's: the code-drawn media glyphs (a marker, braces for In and Out, boxed clip edits, filled play, pause and
+    /// steps, a camera, a loop) at the tool glyph size, a lit toggle's glyph in the accent with no plate (Play-Stop
+    /// unlit while pressed), and the buttons that do not fit moved into a More menu, Play-Stop last.
+    Media,
 }
 
 /// A monitor's transport row (Premiere's, as FilmCraft draws it): a tool `Bar` of icon buttons centred in the room the
@@ -567,6 +636,7 @@ impl<'a> TransportBar<'a> {
             mut trailing,
         } = self;
         let words = Env::of(ui).words::<TransportWords>();
+        let look = Env::of(ui).get::<TransportLook>();
         // The editor in the end region writes the settings the body reads; in a measuring run it runs first.
         let held = RefCell::new(settings.map(Held::new));
         let editor = editable && held.borrow().is_some();
@@ -640,7 +710,13 @@ impl<'a> TransportBar<'a> {
                         _ => None,
                     };
                     let key = key_id(ids, button).to_owned();
-                    TransportEntry { button: button.clone(), label: button.label(&words).to_owned(), key, toggle, icon: button.icon(playing) }
+                    TransportEntry {
+                        button: button.clone(),
+                        label: button.label(&words).to_owned(),
+                        key,
+                        toggle,
+                        icon: button.icon_in(look, playing),
+                    }
                 })
                 .collect();
             let mut items = TransportItems {
@@ -651,6 +727,7 @@ impl<'a> TransportBar<'a> {
                 more: None,
                 pressed: None,
                 button_prefix: button_keys.clone(),
+                look,
             };
             if let Some(key) = &automation_key {
                 items = items.automation_key(key.clone());

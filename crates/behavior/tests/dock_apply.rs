@@ -3,7 +3,7 @@
 use craft_behavior::Axis;
 use craft_behavior::dock::{
     Action, Column, DockEdge, DockError, DockPlacement, DockSide, Floating, Group, Layout, NamedWorkspace, Node, PanelPlace, PanelState, Permissions,
-    SplitSize, Target, Workspace, WorkspaceChrome, WorkspaceEdits, WorkspaceError, WorkspaceKeeps, WorkspaceSet, node_at,
+    SplitSize, Target, Workspace, WorkspaceChrome, WorkspaceDeletes, WorkspaceEdits, WorkspaceError, WorkspaceKeeps, WorkspaceSet, node_at,
 };
 use emath::{Rect, pos2, vec2};
 
@@ -178,7 +178,8 @@ fn until_saved_workspaces_keep_only_the_current_edit_and_saved_changes() {
     let edit = Workspace::new(Layout::new(Some(tabs(&[1, 3, 4], 0)), Vec::new()));
     let color = Workspace::new(Layout::new(Some(tabs(&[2], 0)), Vec::new()));
     let mut set = WorkspaceSet::new(vec![NamedWorkspace::new("edit", "Edit", edit.clone()), NamedWorkspace::new("color", "Color", color)])
-        .edits(WorkspaceEdits::UntilSaved);
+        .edits(WorkspaceEdits::UntilSaved)
+        .deletes(WorkspaceDeletes::Current);
     let mut live = edit;
 
     // The host records the current workspace's edit as it is made; leaving the workspace drops it.
@@ -205,6 +206,7 @@ fn until_saved_workspaces_keep_only_the_current_edit_and_saved_changes() {
     let mut loaded: WorkspaceSet<u32> = serde_json::from_str(&stored).unwrap();
     loaded.builtin = set.builtin.clone();
     loaded.edits = set.edits;
+    loaded.deletes = set.deletes;
     assert_eq!(loaded, set, "the override round-trips");
     let mut older: serde_json::Value = serde_json::from_str(&stored).unwrap();
     assert!(older.as_object_mut().and_then(|file| file.remove("overrides")).is_some(), "the file names overrides");
@@ -241,6 +243,25 @@ fn until_saved_workspaces_keep_only_the_current_edit_and_saved_changes() {
     set.select("color", &mut live).unwrap();
     set.restore_original("edit", &mut live).unwrap();
     assert!(live.layout().contains(&2) && !live.layout().contains(&1), "live still shows the current workspace");
+}
+
+/// By default the current workspace can't be deleted and the live layout stays; another saved one can. A set that never
+/// saved over a built-in stores no overrides.
+#[test]
+fn the_current_workspace_is_not_deleted_by_default() {
+    let edit = Workspace::new(Layout::new(Some(tabs(&[1, 3], 0)), Vec::new()));
+    let mut set = WorkspaceSet::new(vec![NamedWorkspace::new("edit", "Edit", edit.clone())]);
+    let mut live = edit;
+    let other = set.save("Other", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    let mine = set.save("Mine", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    live.set_visible(3, false, None, false, allow).unwrap();
+    let before = live.clone();
+    assert_eq!(set.delete(&mine, &mut live), Err(WorkspaceError::CurrentCannotBeDeleted));
+    assert!(set.find(&mine).is_some() && set.current == mine && live == before, "the refused delete changes nothing");
+    set.delete(&other, &mut live).unwrap();
+    assert!(set.find(&other).is_none() && live == before, "another saved workspace is deleted, the live layout kept");
+    let stored: serde_json::Value = serde_json::to_value(&set).unwrap();
+    assert!(stored.get("overrides").is_none(), "no overrides are written while there are none: {stored}");
 }
 
 /// Open of a hidden panel follows its record: a floating panel returns to its window; a record whose anchor is gone

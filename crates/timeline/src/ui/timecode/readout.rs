@@ -45,9 +45,11 @@ struct FillTime {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::contract::MemoProps)]
 #[non_exhaustive]
 pub enum TimecodeScale {
+    /// Every row's time in the timecode type, the first in the accent ink.
+    #[default]
+    Fixed,
     /// The first row's time grows through the type roles, up to the display type, to the panel's width; the other
     /// rows keep the timecode type.
-    #[default]
     Grown,
     /// The first row's time scales on past the type roles to fill the panel's width, never under the type scale's
     /// largest role; the other rows take the heading size. FilmCraft's Timecode panel.
@@ -67,7 +69,7 @@ pub(crate) struct TimecodeReadout<'a> {
     /// Whether the caption is painted beneath the value.
     #[prop(vis = "pub(crate)")]
     captions: bool,
-    /// The panel's first row: the time in the accent ink, grown to the panel's width.
+    /// The panel's first row: the time in the accent ink, grown to the panel's width as the scale says.
     #[style_key]
     #[prop]
     accent: bool,
@@ -84,7 +86,7 @@ pub(crate) struct TimecodeReadout<'a> {
 impl<'a> TimecodeReadout<'a> {
     /// `value` over `caption`, named `spoken` for a screen reader.
     pub(crate) fn new(spoken: impl Into<Label>, value: &'a str, caption: &'a str) -> Self {
-        TimecodeReadout { common: Common::new(), value, caption, captions: true, accent: false, scale: TimecodeScale::Grown, max_height: None }
+        TimecodeReadout { common: Common::new(), value, caption, captions: true, accent: false, scale: TimecodeScale::Fixed, max_height: None }
             .label(spoken)
     }
 
@@ -158,7 +160,7 @@ impl Component for TimecodeReadout<'_> {
         Some(Axis::X)
     }
 
-    /// The panel's first row grows its time, up to the display type, to the width it is offered, so the rows under it
+    /// Under `TimecodeScale::Grown` the panel's first row grows its time, up to the display type, to the width it is offered, so the rows under it
     /// stack right after it; the other rows and a least measure keep the timecode type.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let caption = if self.captions { cx.layout(&self.caption_run(cx.style.caption.role)).size() } else { Vec2::ZERO };
@@ -175,7 +177,7 @@ impl Component for TimecodeReadout<'_> {
             let value = self.fill_layout(size, color, |text| cx.layout_doc(text)).size();
             return Vec2::new(value.x.max(caption.x), value.y + below);
         }
-        let role = match (self.accent, cx.proposal, cx.room) {
+        let role = match (self.accent && self.scale == TimecodeScale::Grown, cx.proposal, cx.room) {
             (true, Proposal::Ideal | Proposal::Size(_), Some(width)) if width.is_finite() => grown_role(
                 |role| cx.layout_at(&self.value_run(role), f32::INFINITY).size(),
                 cx.style.value.role,
@@ -207,13 +209,17 @@ impl Component for TimecodeReadout<'_> {
             }
             return;
         }
-        let role = grown_role(
-            |role| draw.layout(&self.value_run(role), f32::INFINITY).size(),
-            cx.style.value.role,
-            TypeRole::Display,
-            room,
-            &ui.env.tokens.typography,
-        );
+        let role = if self.scale == TimecodeScale::Grown {
+            grown_role(
+                |role| draw.layout(&self.value_run(role), f32::INFINITY).size(),
+                cx.style.value.role,
+                TypeRole::Display,
+                room,
+                &ui.env.tokens.typography,
+            )
+        } else {
+            cx.style.value.role
+        };
         let value = draw.layout(&self.value_run(role).color(cx.resolve(&cx.style.value.color)), rect.width());
         draw.galley(centred(rect.top(), value.size()), &value);
         if let Some(caption) = caption {

@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use craft_behavior::Selection;
 use craft_timeline::ui::{
-    GraphCurve, GraphEditor, GraphKey, GraphKeyMove, GraphLayout, GraphRange, HandleMove, KeyframeId, KeyframeInterpolation, TimelineView,
+    GraphCurve, GraphEditor, GraphKey, GraphKeyDrag, GraphKeyMove, GraphLayout, GraphRange, HandleMove, KeyframeId, KeyframeInterpolation,
+    TimelineView,
 };
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView, format_time};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -195,12 +196,14 @@ fn readouts(fixture: &Fixture) -> Vec<(Rect, f64)> {
     fixture.texts().iter().filter_map(|text| text.text.trim().parse::<f64>().ok().map(|value| (text.rect, value))).collect()
 }
 
-/// While a key drag is held, before the host takes the move, the dragged key stands where the pointer has taken it
-/// and reads its new value beside it, above it and past it; once the drag ends the readout goes (the host here keeps
-/// its curves, so the key is back where it was).
+/// Under `GraphKeyDrag::Preview`, while a key drag is held, before the host takes the move, the dragged key stands
+/// where the pointer has taken it and reads its new value beside it, above it and past it; once the drag ends the
+/// readout goes (the host here keeps its curves, so the key is back where it was).
 #[trial]
 fn a_held_key_drag_shows_the_key_at_the_pointer_with_its_value() {
     let (mut fixture, model, _) = graph(GraphLayout::Inline);
+    fixture.root_value(GraphKeyDrag::Preview);
+    fixture.settle();
     let start = target(&fixture, "").center();
     let side = 16.0;
     let near = |bounds: &[Rect], at: egui::Pos2| bounds.iter().any(|b| b.width() <= side && b.center().distance(at) < 2.0);
@@ -219,6 +222,22 @@ fn a_held_key_drag_shows_the_key_at_the_pointer_with_its_value() {
     });
     fixture.frame(Vec::new());
     assert!(readouts(&fixture).is_empty(), "the readout goes with the drag");
+}
+
+/// By default (`GraphKeyDrag::Host`) a held key drag draws the keys where the host's curves put them and reads no
+/// value: a host that applies each update would otherwise see its keys moved twice.
+#[trial]
+fn a_held_key_drag_leaves_the_keys_to_the_host_by_default() {
+    let (mut fixture, _, _) = graph(GraphLayout::Inline);
+    let start = target(&fixture, "").center();
+    let side = 16.0;
+    let near = |bounds: &[Rect], at: egui::Pos2| bounds.iter().any(|b| b.width() <= side && b.center().distance(at) < 2.0);
+    let lift = vec2(0.0, -30.0);
+    fixture.drag_at_pausing(start, lift, |fixture| {
+        fixture.frame(Vec::new());
+        assert!(readouts(fixture).is_empty(), "no readout while the drag is held");
+        assert!(!near(fixture.shape_bounds(), start + lift), "no key is painted at the pointer");
+    });
 }
 
 /// A flat curve (every key and sample at one value) shown at its own range (`auto_range`, as a host shows a graph the

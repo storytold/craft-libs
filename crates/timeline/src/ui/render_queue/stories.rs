@@ -1,6 +1,6 @@
 //! Stories of the render queue list.
 
-use super::{RenderItemId, RenderQueueItem, RenderQueueList, RenderQueueStyle, RenderStatus};
+use super::{RenderItemId, RenderQueueItem, RenderQueueList, RenderQueueLook, RenderQueueStyle, RenderStatus};
 use craft_behavior::Selection;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
@@ -25,6 +25,23 @@ fn render_queue(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         item(5, RenderStatus::cancelled(Some(0.35))),
     ];
     queue(ui, data, &items, true)
+}
+
+/// The stacked look (FilmCraft's): names wrap over their status, the buttons in a line under each item.
+#[story(RenderQueueList<'static>, covers = [], drive = Drive::Never)]
+fn render_queue_stacked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let items = [
+        item(1, RenderStatus::Ready),
+        item(2, RenderStatus::encoding(0.42, Some(Duration::from_secs(75)))),
+        item(3, RenderStatus::failed("Disk full", Some(0.2))),
+    ];
+    craft_ui::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(RenderQueueLook::Stacked);
+        },
+        |ui| queue(ui, data, &items, true),
+    )
 }
 
 #[story(RenderQueueList<'static>, covers = [Empty], drive = Drive::Never)]

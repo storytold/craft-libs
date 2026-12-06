@@ -470,6 +470,17 @@ mod tests {
         assert_eq!(owner(&[near().stacking(1), far().stacking(1)]), Some(1), "one order: the nearest centre decides");
     }
 
+    /// A part at its owner's own rank wins where both contain the press, though the owner's shape is centred nearer.
+    #[test]
+    fn a_part_wins_over_its_owners_own_shape_of_the_same_rank() {
+        let at = pos2(50.0, 50.0);
+        let part_won = |shapes: &[Shape<u8>]| resolve(shapes, at, ResolveFor::Press).map(|w| w.part.is_some());
+        let own = Shape::new(rect(40.0, 40.0, 20.0, 20.0), Sense::CLICK, 1, None, HitPriority::new(HitLevel::Body, 0), 0);
+        let part = shape(rect(0.0, 0.0, 200.0, 200.0), Sense::CLICK, 1, 0, HitLevel::Body, 0);
+        assert_eq!(part_won(&[own.clone(), part.clone()]), Some(true), "the part wins though the owner's centre is nearer");
+        assert_eq!(part_won(&[part, own]), Some(true), "whatever the registration order");
+    }
+
     #[test]
     fn a_polyline_hits_within_its_own_reach_and_a_bad_reach_is_a_lines() {
         let points = vec![pos2(0.0, 0.0), pos2(100.0, 0.0)];

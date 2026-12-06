@@ -28,7 +28,7 @@ use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2};
 
 use super::transition::{TransitionInfo, TransitionSpanEvents, TransitionSpans};
 use super::value_line::{ValueLine, ValueLineEdit, ValueLineLook};
-use super::view::{TimelineWords, time_axis};
+use super::view::{TimelineLook, TimelineWords, time_axis};
 use super::{TimeAxis, label_palette};
 use crate::clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_time};
 use crate::markers::MarkerColor;
@@ -394,6 +394,25 @@ pub struct ClipLook {
     dash: (f32, f32),
     /// The value lines the lane hosts.
     lines: ValueLineLook,
+    /// The app's timeline look is [`TimelineLook::Video`]: a selected clip outlined thick, its name in the band at its
+    /// top, a locked track striped over its whole lane. Else the outline is medium, the name stands a pad in from the
+    /// clip's top in the rest of its height, and the stripes cover the clips alone.
+    video: bool,
+    /// A locked track's clips still take clicks and menus ([`LockedClips::Pickable`]).
+    locked_picks: bool,
+}
+
+/// What a press on a locked track's clips does, app-wide. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum LockedClips {
+    /// A locked clip takes no press: it shows hover alone, and a click neither picks it nor asks for its menu.
+    #[default]
+    Inert,
+    /// A locked clip still takes clicks and menus (picks are no edits); its drags are refused, the cursor showing it
+    /// (FilmCraft's).
+    Pickable,
 }
 
 impl ClipLook {
@@ -403,6 +422,7 @@ impl ClipLook {
         let edge = tokens.size.hit.target;
         let control = cx.control();
         let caption_line = tokens.typography.get(TypeRole::Caption).line_height;
+        let video = cx.env::<TimelineLook>() == TimelineLook::Video;
         ClipLook {
             name_band: caption_line + 2.0 * tokens.space.gap.tight,
             ripple: cx.color(tokens.color.status.bad.solid),
@@ -414,8 +434,8 @@ impl ClipLook {
             cut: cx.color(tokens.color.text.on_strong),
             dash: (tokens.stroke.dash, tokens.stroke.dash_gap),
             lines: ValueLineLook::of(cx),
-            // As light as the name: the accent would vanish on a clip of the accent's own hue.
-            outline: cx.color(tokens.color.text.on_strong),
+            // A video editor's is as light as the name: the accent would vanish on a clip of the accent's own hue.
+            outline: cx.color(if video { tokens.color.text.on_strong } else { tokens.color.accent.solid }),
             separator: cx.color(tokens.color.surface.canvas),
             hatch: cx.color(tokens.color.text.faint),
             name: {
@@ -435,6 +455,8 @@ impl ClipLook {
             pad: control.pad_x,
             bracket_inset: control.pad_x / 2.0,
             hatch_step: control.height * HATCH_STEP_SHARE,
+            video,
+            locked_picks: cx.env::<LockedClips>() == LockedClips::Pickable,
         }
     }
 }
@@ -623,7 +645,8 @@ pub enum ClipFill {
 ///   Cmd/Ctrl keeps it); a drag from it sweeps a marquee (Alt leaves the linked partners out).
 /// - Track Select reports the press time and moves what the host picked; Hand and a middle drag pan; Zoom reports a
 ///   click's time (Alt: out); Pen adds keys on the value lines.
-/// - A locked track draws stripes over its whole lane: a click still picks and a secondary click still asks for a menu, but a
+/// - A locked track draws stripes over its clips (over its whole lane under [`TimelineLook::Video`]) and its clips take
+///   no press. Under [`LockedClips::Pickable`] a click still picks and a secondary click still asks for a menu, but a
 ///   drag of an editing tool starts no gesture and is reported as [`refused`](ClipLaneEvents::refused).
 /// - Each clip is a focusable part: Enter and Space pick it. AccessKit: a button per clip, named by its name, valued by
 ///   its start and duration.
@@ -652,7 +675,8 @@ pub struct ClipLane<'a> {
     /// The snap targets for drags; `None` turns snapping off.
     #[prop(optional)]
     snap: Option<&'a SnapTargets>,
-    /// Whether the track is locked: the lane draws hatched, and their drags are refused while clicks still pick.
+    /// Whether the track is locked: the lane draws hatched and its clips take no press, or under
+    /// [`LockedClips::Pickable`] their drags are refused while clicks still pick.
     #[prop]
     locked: bool,
     /// The selected clips; none selected without it.
@@ -815,9 +839,14 @@ impl<'a> ClipLane<'a> {
             return;
         }
         let geometry = self.geometry(axis, lane, look);
-        // A locked clip still takes clicks and menus (picks are no edits), and its drags, which the lane refuses.
+        // Under `LockedClips::Pickable` a locked clip still takes clicks and menus (picks are no edits), and its drags,
+        // which the lane refuses; an inert one takes hover alone.
         let sense = Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK;
-        let sense = if self.locked { sense } else { sense | Sense::TAKE_FOCUS };
+        let sense = match (self.locked, look.locked_picks) {
+            (false, _) => sense | Sense::TAKE_FOCUS,
+            (true, true) => sense,
+            (true, false) => Sense::HOVER,
+        };
         if !self.locked {
             let backdrop = cx
                 .part(BACKDROP, lane)
@@ -1311,9 +1340,14 @@ impl<'a> ClipLane<'a> {
                 } else {
                     cx.resolve_part(CLIP.at(clip.id.0), name_look)
                 };
-                // The name stands in the clip's name band, from the part of the clip in view.
-                let band = face.name_band;
-                let room = Rect::from_min_max(pos2(body.left() + look.pad, band.top()), pos2(body.right() - look.pad, band.bottom()));
+                // A video editor's name stands in the clip's name band, from the part of the clip in view; the standard
+                // one a pad in from the clip's top, in the rest of its height.
+                let room = if look.video {
+                    let band = face.name_band;
+                    Rect::from_min_max(pos2(body.left() + look.pad, band.top()), pos2(body.right() - look.pad, band.bottom()))
+                } else {
+                    Rect::from_min_max(pos2(body.left() + look.pad, body.top() + look.pad), pos2(body.right() - look.pad, body.bottom()))
+                };
                 if room.width() > 0.0 {
                     // The clip's name is its part's: cut, it is not the lane's or the row's tooltip.
                     let name = TextRun::new(clip.name).role(TypeRole::Caption).color(name_color).elide();
@@ -1324,15 +1358,21 @@ impl<'a> ClipLane<'a> {
                 }
                 // A ghost is outlined as a selected clip is, as production drew the copy a drag will make.
                 if *ghost || self.selection.contains(&clip.id) {
-                    draw.stroke(&PaintShape::Rect(*body, CornerRadius::ZERO), StrokeWidth::Thick, look.outline);
+                    let width = if look.video { StrokeWidth::Thick } else { StrokeWidth::Medium };
+                    draw.stroke(&PaintShape::Rect(*body, CornerRadius::ZERO), width, look.outline);
                 }
             }
             if let Some(range) = self.in_out.and_then(|range| geometry.span(range)) {
                 draw.faded(Opacity::WASH, |draw| draw.fill(&PaintShape::Rect(range, CornerRadius::ZERO), look.wash));
             }
-            // A locked track is striped over its whole lane, its empty time as well as its clips.
-            if self.locked {
+            // A video editor's locked track is striped over its whole lane, its empty time as well as its clips; the
+            // standard one over its clips.
+            if self.locked && look.video {
                 stripes(&draw, lane, look);
+            } else if self.locked {
+                for (_, _, body, _) in faces.iter().filter(|(_, ghost, _, _)| !ghost) {
+                    stripes(&draw, *body, look);
+                }
             }
             self.paint_through_edits(&draw, &geometry, look);
         }

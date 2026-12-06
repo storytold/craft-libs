@@ -142,6 +142,8 @@ pub struct RulersStyle {
     face: RulerFace,
     /// How the left strip writes its numbers: the scope's [`RulerNumbers`].
     numbers: RulerNumbers,
+    /// Whether a locked zero point's corner shows its "+": the scope's [`LockedZeroMark`].
+    locked_mark: LockedZeroMark,
     /// The strips and the corner.
     fill: StyleColor,
     /// The well: the edge face's margin bands, the centred face's bar.
@@ -169,6 +171,19 @@ pub enum RulerNumbers {
     /// Upright, reading across the strip below each labelled tick and cut at its edge, as a video monitor's rulers
     /// write them (FilmCraft's).
     Upright,
+}
+
+/// Whether the corner of rulers whose zero point is locked ([`Rulers::origin_locked`]) shows the "+" of the zero
+/// point, app-wide. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum LockedZeroMark {
+    /// The corner shows the "+" whether or not the zero point moves.
+    #[default]
+    Shown,
+    /// A locked zero point does not move, so its corner shows no "+" (FilmCraft's monitor rulers).
+    Hidden,
 }
 
 /// The type role of the tick labels.
@@ -460,6 +475,7 @@ impl Component for Rulers<'_> {
             pitch: cx.tokens.typography.get(LABEL_ROLE).size,
             face: key.face.unwrap_or(RulerFace::of(cx.set())),
             numbers: cx.env::<RulerNumbers>(),
+            locked_mark: cx.env::<LockedZeroMark>(),
             fill: cx.color(c.surface.chrome),
             well: cx.color(c.surface.sunken),
             shade: cx.color(c.surface.canvas),
@@ -615,9 +631,9 @@ impl Component for Rulers<'_> {
         draw.fill(&rect(top), style.fill);
         draw.fill(&rect(left), style.fill);
 
-        // The corner: its fill and the "+" that marks the zero point a drag from it moves. A locked zero point does not
-        // move, so its corner shows no "+".
-        let movable = !self.origin_locked;
+        // The corner: its fill and the "+" that marks the zero point a drag from it moves. Under `LockedZeroMark::Hidden`
+        // a locked zero point, which does not move, shows no "+".
+        let movable = !self.origin_locked || style.locked_mark == LockedZeroMark::Shown;
         let paint_corner = || {
             draw.fill(&rect(corner), style.fill);
             if !movable {

@@ -49,6 +49,8 @@ struct Host {
     replacements: usize,
     /// A host may select text elsewhere after an accepted edit.
     replacement: Option<TextReplacement>,
+    /// The host lays a selection out as one box per char, ten units wide and the row high.
+    selection_boxes: bool,
     /// A replacement may retain a nonempty selection independently of its inserted range.
     replacement_selection: Option<TextSelection>,
     /// The host's own keys: Tab at a paragraph start, stops at spaces and line breaks, a word delete to the text's
@@ -159,8 +161,16 @@ impl TextEditorHost for Host {
         Some(CaretLine::new(Point::new(x, y), Point::new(x, y + 1.0)))
     }
 
-    fn selection_quads(&mut self, _: Range<usize>) -> Vec<[Point; 4]> {
-        Vec::new()
+    fn selection_quads(&mut self, range: Range<usize>) -> Vec<[Point; 4]> {
+        if !self.selection_boxes {
+            return Vec::new();
+        }
+        range
+            .map(|at| {
+                let (left, right) = (at as f64 * 10.0, (at + 1) as f64 * 10.0);
+                [Point::new(left, 0.0), Point::new(right, 0.0), Point::new(right, 10.0), Point::new(left, 10.0)]
+            })
+            .collect()
     }
 
     fn underline_segments(&mut self, _: Range<usize>) -> Vec<[Point; 2]> {
@@ -1302,4 +1312,36 @@ fn a_host_replacement_and_line_navigation_keep_the_selected_side_of_a_soft_wrap(
     editor.discard.set(true);
     editor.fixture.type_text("z").settle();
     assert_eq!(*editor.selection.borrow(), result.selection, "the host owns the post-edit selection, independently of the inserted range");
+}
+
+/// The strongest alpha of the filled polygons (meshes) the latest frame painted: the editor's selection.
+fn selection_alpha(editor: &mut Session) -> u8 {
+    editor
+        .fixture
+        .frame_clipped_shapes()
+        .iter()
+        .filter_map(|(_, shape)| match shape {
+            egui::Shape::Mesh(mesh) => mesh.vertices.iter().map(|vertex| vertex.color.a()).max(),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// By default the selection is filled in the theme's text selection colour as it is; an app that asks for
+/// `EditorSelectionFill::ReadThrough` fills it fainter, so the host's letters read through it.
+#[trial]
+fn the_selection_fill_is_the_token_unless_the_app_asks_it_to_read_through() {
+    use craft_text::ui::editor::EditorSelectionFill;
+    let host = Host { text: "abcd".to_owned(), selection_boxes: true, ..Host::default() };
+    let mut editor = session_on(host, None, false, EditorMode::Canvas, false);
+    editor.focus();
+    *editor.selection.borrow_mut() = TextSelection::new(0, 4);
+    editor.fixture.settle();
+    let token = selection_alpha(&mut editor);
+    assert!(token > 0, "the selection is filled");
+    editor.fixture.root_value(EditorSelectionFill::ReadThrough).settle();
+    let read_through = selection_alpha(&mut editor);
+    assert!(read_through > 0, "the read-through selection is filled too");
+    assert!(read_through < token, "the read-through fill is fainter than the token: {read_through} vs {token}");
 }

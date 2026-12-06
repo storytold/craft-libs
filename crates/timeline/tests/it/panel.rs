@@ -754,12 +754,13 @@ fn a_hovering_transition_span_is_a_keyed_node_named_by_its_label() {
     assert!(panel.fixture.tree().find_key("timeline.transitionDropPreview").is_empty(), "the span goes with the drop");
 }
 
-/// A drop over the tracks reports the row under the pointer and a frame-snapped time; above the top video row it asks
-/// for a new video track; the rule's refusal (a picture on an audio row) and Escape drop nothing. Items and files are
+/// A drop over the tracks reports the row under the pointer and a frame-snapped time; above the top video row (the
+/// room `TimelineLook::Video` keeps there) it asks for a new video track; the rule's refusal (a picture on an audio row) and Escape drop nothing. Items and files are
 /// two registrations, and each drop carries the payload of its own type.
 #[trial]
 fn a_drop_over_the_tracks_reports_its_row_and_time_and_a_refused_one_drops_nothing() {
     let mut panel = panel();
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video).settle();
     panel.set(|sequence| sequence.drops = true);
     let item = panel.fixture.by_label(ITEM_LABEL).expect("the bin item shows over the panel");
     let item_of = |drop: &TimelineDrop<Arc<dyn Any + Send + Sync>>| drop.payload.downcast_ref::<Item>().cloned();
@@ -936,12 +937,13 @@ fn context_at(panel: &mut Panel, at: Pos2) -> Option<ContextTarget> {
     panel.menus().into_iter().find_map(|(_, target)| target)
 }
 
-/// A secondary click in the time area's empty room above the top video row asks for the panel's menu with no track and
+/// Under `TimelineLook::Video`, a secondary click in the time area's empty room above the top video row asks for the panel's menu with no track and
 /// the room as its target, where production opened the selection's clip menu; one in the header column's room beside
 /// it asks with no target, for the track menu.
 #[trial]
 fn a_secondary_click_above_the_top_row_asks_for_the_rooms_menu() {
     let mut panel = panel();
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video).settle();
     let v2 = panel.row("V2");
     let above = v2.top() - SLACK.max(2.0);
     panel.clear();
@@ -1252,6 +1254,7 @@ fn shifted(before: &[(TrackId, Rect)], after: &[(TrackId, Rect)]) -> bool {
 fn a_bound_pane_scroll_reads_and_writes_back_per_pane() {
     let bound = |saved: [f32; 2]| {
         let mut panel = panel_with(many(SCROLLED_TRACKS, SCROLLED_TRACKS), None);
+        panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video);
         panel.set(|sequence| sequence.scroll = Some(saved));
         panel
     };
@@ -1791,4 +1794,53 @@ fn an_access_click_on_the_mix_level_selects_its_value_for_typing() {
         _ => None,
     });
     assert_eq!(typed, Some(7.0), "the typed number replaced the selected level");
+}
+
+/// Where V1's clip name stands under `look`, and V1's row.
+fn clip_name_in(look: craft_timeline::ui::TimelineLook) -> (Rect, Rect) {
+    let mut panel = panel();
+    panel.fixture.root_value(look);
+    panel.set(|sequence| sequence.height = Some(60.0));
+    let row = panel.shown_row(V1).rect;
+    let name = panel
+        .fixture
+        .texts()
+        .iter()
+        .find(|run| run.text == "Clip" && row.contains(run.rect.center()))
+        .map(|run| run.rect)
+        .expect("V1's clip name is painted");
+    (name, row)
+}
+
+/// A clip's name stands a pad in from its top, in the middle of the rest of its height; under
+/// `TimelineLook::Video` it stands in the band at the clip's top, over the picture below.
+#[trial]
+fn a_clips_name_sits_in_its_body_or_in_the_video_looks_top_band() {
+    let (standard, row) = clip_name_in(craft_timeline::ui::TimelineLook::Standard);
+    assert!(standard.center().y > row.top() + row.height() / 3.0, "the standard name stands down the clip: {standard:?} in {row:?}");
+    let standard_inset = standard.top() - row.top();
+    let (video, row) = clip_name_in(craft_timeline::ui::TimelineLook::Video);
+    let video_inset = video.top() - row.top();
+    assert!(video_inset < standard_inset - 2.0, "the video name stands higher in its clip: {video_inset} against {standard_inset}");
+    assert!(video.center().y < row.top() + row.height() / 3.0, "in the clip's top band: {video:?} in {row:?}");
+}
+
+/// A locked track's clips take no press: a click does not pick one. Under `LockedClips::Pickable` the click still
+/// picks it, and its drag is still refused.
+#[trial]
+fn a_locked_clip_is_picked_only_where_the_app_lets_locked_clips_be_picked() {
+    for (pickable, picked) in [(false, false), (true, true)] {
+        let mut panel = panel();
+        if pickable {
+            panel.fixture.root_value(craft_timeline::ui::LockedClips::Pickable);
+        }
+        panel.set(|sequence| sequence.locked = vec![V1]);
+        let body = panel.at(V1, 4.0);
+        panel.fixture.click_at(body);
+        panel.fixture.settle();
+        assert_eq!(panel.selection().contains(&ClipId(1)), picked, "pickable {pickable}: the click picked the locked clip");
+        panel.fixture.drag_hold_at(body, Vec2::new(DRAG_TRAVEL, 0.0));
+        panel.fixture.release_at(body + Vec2::new(DRAG_TRAVEL, 0.0));
+        assert_eq!(panel.committed_move(), None, "pickable {pickable}: the locked clip does not move");
+    }
 }

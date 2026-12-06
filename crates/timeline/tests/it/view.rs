@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_timeline::ui::{TimelineView, WheelScroll};
+use craft_timeline::ui::{TimelineLook, TimelineView, WheelScroll};
 use craft_timeline::{FollowMode, FrameRate, Tick, TimeFormat, TimeView};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, CommandSet, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
@@ -518,4 +518,61 @@ fn a_cmd_arrow_the_time_area_leaves_reaches_a_scoped_command_and_a_bare_arrow_mo
     fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
     assert!(moved.get().is_some_and(|to| to > Tick::ZERO), "a bare Right stepped the playhead forward");
     assert_eq!(runs.get(), 1, "and ran no command");
+}
+
+/// The room past the end the plain fit of a strip over 30 s leaves under `look`, in points.
+fn fit_room(look: TimelineLook) -> f64 {
+    let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 100.0)));
+    let width = Rc::new(Cell::new(0.0));
+    let (kept, seen) = (view.clone(), width.clone());
+    let mut fitted = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = kept.borrow_mut();
+        let out = TimelineView::new("Time", Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_30), seconds(30.0))
+            .strip()
+            .fitted(Bind::bound(&mut fitted))
+            .show(ui, |ui, _| {
+                ui.allocate_space(vec2(ui.available_width(), 20.0));
+            });
+        seen.set(out.output.view.response.rect.width());
+    });
+    fixture.root_value(look).room(vec2(600.0, 80.0)).settle();
+    let settled = *view.borrow();
+    f64::from(width.get()) - 30.0 * settled.points_per_second
+}
+
+/// The plain fit leaves a sliver of room past the sequence's end; a video editor's (`TimelineLook::Video`) leaves
+/// more, so empty time shows past the last clip.
+#[trial]
+fn the_video_look_fits_the_sequence_with_more_room_past_its_end() {
+    let (standard, video) = (fit_room(TimelineLook::Standard), fit_room(TimelineLook::Video));
+    assert!(standard > 0.0, "the standard fit leaves room past the end: {standard}");
+    assert!(video > 2.0 * standard, "the video fit leaves more room past the end: {video} against {standard}");
+}
+
+/// The body's room and the view's rect of a full view under `look`.
+fn body_and_view(look: TimelineLook) -> (Rect, Rect) {
+    let body = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = body.clone();
+    let shown = Rc::new(Cell::new(Rect::NOTHING));
+    let view_rect = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = TimeView::new(Tick::ZERO, 40.0);
+        let out = TimelineView::new(AREA, Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), seconds(60.0)).show(ui, |ui, _| {
+            seen.set(ui.max_rect());
+        });
+        view_rect.set(out.output.view.response.rect);
+    });
+    fixture.root_value(look).room(vec2(600.0, 200.0)).settle();
+    (body.get(), shown.get())
+}
+
+/// The zoom bar floats over the time area's bottom edge, so the body has the view's whole height; under
+/// `TimelineLook::Video` it takes its own row under the panes, and the body ends above it.
+#[trial]
+fn the_zoom_bar_floats_over_the_time_area_unless_the_video_look_gives_it_a_row() {
+    let (body, view) = body_and_view(TimelineLook::Standard);
+    assert!((body.bottom() - view.bottom()).abs() < 0.5, "the standard body reaches the view's bottom: {body:?} in {view:?}");
+    let (body, view) = body_and_view(TimelineLook::Video);
+    assert!(body.bottom() < view.bottom() - 2.0, "the video body ends above the bar's row: {body:?} in {view:?}");
 }

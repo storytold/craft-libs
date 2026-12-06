@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Selection, SelectionChange};
-use craft_theme::{ControlSize, variant::Tone};
+use craft_theme::{ControlSize, Variant, variant::Tone};
 use craft_ui::buttons::{Button, ButtonOutput, IconButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
@@ -124,6 +124,22 @@ pub enum RenderQueueStyle {
     Queue,
     /// Background jobs: each item's source as its name, its status line and progress, and Cancel while it runs.
     Jobs,
+}
+
+/// How a [`RenderQueueList`] in the [`Queue`](RenderQueueStyle::Queue) style lays out its rows and footer, app-wide.
+/// An app sets it once at its root (`RootEnv::values`); the list reads it from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum RenderQueueLook {
+    /// Each row's buttons (Cancel or Retry, then Remove outermost) at its end, an encoding item's time left at the row's end, the
+    /// status in the detail's own ink, and Start Queue the footer's primary button.
+    #[default]
+    Standard,
+    /// FilmCraft's: each item's name wraps over its status line, Up, Down, Cancel or Retry and Remove stand in a line
+    /// under it, the status carries the time left and the status's tone, the rows alternate their fill, and the
+    /// footer's three buttons are plain alike.
+    Stacked,
 }
 
 /// A queue item's id, the app's.
@@ -254,16 +270,18 @@ struct QueueRows<'a, 'r> {
 /// Builds the row of `item`, the `index`th shown, and reports its button actions to the list's events.
 fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) -> ListRow<'r> {
     let QueueRows { env, words, len, list_key, style, label, events } = rows;
+    let stacked = style == RenderQueueStyle::Jobs || env.get::<RenderQueueLook>() == RenderQueueLook::Stacked;
     let format = env.format();
     let status = match &item.status {
         RenderStatus::Ready => words.ready.as_str().to_owned(),
         RenderStatus::Encoding { progress, remaining } => {
             let percent = (f64::from(progress.clamp(0.0, 1.0)) * 100.0).round() as u64;
             let encoding = words.encoding.fill(&[("n", &format.integer(percent))]);
-            // The time left is part of the status, which the row keeps in any width: "Encoding 25% · 15 s left".
+            // The time left is part of the status, which the row keeps in any width: "Encoding 25% · 15 s left". The
+            // standard row shows it at its end instead.
             match remaining {
-                Some(time) => format!("{encoding} \u{b7} {}", words.time_left.fill(&[("time", &format_eta(env, *time))])),
-                None => encoding,
+                Some(time) if stacked => format!("{encoding} \u{b7} {}", words.time_left.fill(&[("time", &format_eta(env, *time))])),
+                _ => encoding,
             }
         }
         RenderStatus::Done => words.done.as_str().to_owned(),
@@ -302,6 +320,33 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
         RenderStatus::Cancelled { .. } if style == RenderQueueStyle::Jobs => Tone::Bad,
         _ => Tone::Neutral,
     };
+    if !stacked {
+        // The standard row: the name with its detail, the buttons at its end (Remove outermost, disabled while running,
+        // and Cancel or Retry before it), and an encoding item's progress bar under it with its time left at the end.
+        let mut row = ListRow::new(name)
+            .detail(detail)
+            .trailing_field(button(&words.remove, "remove").enabled(!item.status.is_running()), on_click(RenderQueueEvent::Remove(id)));
+        row = match item.status {
+            RenderStatus::Ready | RenderStatus::Encoding { .. } | RenderStatus::Working { .. } => {
+                row.trailing_field(button(&words.cancel, "cancel"), on_click(RenderQueueEvent::Cancel(id)))
+            }
+            _ => row.trailing_field(button(&words.retry, "retry"), on_click(RenderQueueEvent::Retry(id))),
+        };
+        if let Some(key) = &row_key {
+            row = row.automation_key(key.clone());
+        }
+        match &item.status {
+            RenderStatus::Encoding { progress, remaining } => {
+                row = row.progress(*progress);
+                if let Some(time) = remaining {
+                    row = row.optional(words.time_left.fill(&[("time", &format_eta(env, *time))]));
+                }
+            }
+            RenderStatus::Working { progress, .. } => row = row.progress(progress.map_or_else(RowProgress::unknown, RowProgress::new)),
+            _ => {}
+        }
+        return row;
+    }
     // A job is a card: its name, its bar, then its status.
     let mut row = ListRow::new(name.clone()).detail(detail).detail_tone(tone);
     if style == RenderQueueStyle::Jobs {
@@ -402,6 +447,7 @@ impl<'a> RenderQueueList<'a> {
         let RenderQueueList { label, items, selection, running, style, show_finished, key } = self;
         let env = Env::of(ui);
         let words = env.words::<RenderQueueWords>();
+        let stacked = env.get::<RenderQueueLook>() == RenderQueueLook::Stacked;
         let name = label.as_str().to_owned();
         let events: RefCell<Vec<RenderQueueEvent>> = RefCell::new(Vec::new());
         let ready = items.iter().any(|item| item.status == RenderStatus::Ready);
@@ -450,7 +496,10 @@ impl<'a> RenderQueueList<'a> {
                 }
                 if style == RenderQueueStyle::Queue {
                     // The queue's items take the list's alternate rows, so each reads as its own block.
-                    list = list.reorder(ReorderRule::new()).striped(true);
+                    list = list.reorder(ReorderRule::new());
+                    if stacked {
+                        list = list.striped(true);
+                    }
                 }
                 let out = list.show_items(ui, &source, &mut |item_key, _| {
                     let index = visible.iter().position(|item| item.id == *item_key).unwrap_or(0);
@@ -486,8 +535,11 @@ impl<'a> RenderQueueList<'a> {
         let footer = |ui: &mut Ui, _: &mut BodyCx<'_>| {
             Row::new().show(ui, |ui, _| {
                 let mut out_events = events.borrow_mut();
-                // The footer's three buttons are plain alike, as the queue's commands are peers (production's footer).
-                let start = keyed(Button::new(words.start.clone()).enabled(!running && ready), key.as_ref(), "start").show(ui);
+                // Start Queue is the footer's primary button; in the stacked look the three are plain alike, as the
+                // queue's commands are peers.
+                let start = Button::new(words.start.clone()).enabled(!running && ready);
+                let start = if stacked { start } else { start.variant(Variant::PRIMARY) };
+                let start = keyed(start, key.as_ref(), "start").show(ui);
                 if clicked(&start) {
                     out_events.push(RenderQueueEvent::Start);
                 }

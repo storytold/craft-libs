@@ -446,9 +446,21 @@ fn the_sampler_tool_meets_the_tool_rules() {
     tool.check();
 }
 
+/// By default the armed eyedropper leaves Escape to the canvas: it reports no dismissal.
+#[trial]
+fn escape_leaves_an_eyedropper_that_does_not_take_it() {
+    let eyedropper = EyedropperTool::new(EyedropperOptions::default(), |_, _, _| Some(PICKED));
+    let mut tool = ToolFixture::with_view("Eyedropper", eyedropper, sampler_view, |_, _| {});
+    tool.fixture().room(vec2(800.0, 600.0));
+    tool.fixture().settle();
+    tool.escape();
+    assert!(!tool.tool_mut().cancelled(), "the tool took no Escape");
+    assert!(tool.tool_mut().take().is_none());
+}
+
 #[trial]
 fn escape_while_the_eyedropper_is_armed_reports_a_dismissal_and_no_pick() {
-    let eyedropper = EyedropperTool::new(EyedropperOptions::default(), |_, _, _| Some(PICKED));
+    let eyedropper = EyedropperTool::new(EyedropperOptions::default(), |_, _, _| Some(PICKED)).escape_dismisses();
     let mut tool = ToolFixture::with_view("Eyedropper", eyedropper, sampler_view, |_, _| {});
     tool.fixture().room(vec2(800.0, 600.0));
     tool.fixture().settle();

@@ -9,7 +9,7 @@ use craft_theme::{Contrast, Mode, TypeRole};
 use craft_timeline::interchange::MarkerKind;
 use craft_timeline::ui::{
     DragEvent, InOutDrag, MarkerDialog, MarkerDialogAction, MarkerDraft, MarkerEdit, MarkerFields, MarkerPlacement, MarkerStrip, MarkerWords,
-    RangeGrab, RulerLook, RulerWithMarkers, SplitMarks, TimeAxis, TimelineRuler, TimelineView, ruler_ladder, ruler_ticks,
+    RangeGrab, RulerLook, RulerWithMarkers, SplitMarks, TimeAxis, TimelineLook, TimelineRuler, TimelineView, ruler_ladder, ruler_ticks,
 };
 use craft_timeline::{FrameRate, Marker, MarkerId, SnapTargets, Tick, TimeFormat, TimeRange, TimeView};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -969,7 +969,7 @@ fn unparsed_time_text_keeps_next_and_ok_from_answering_until_it_is_a_time() {
     dialog.press(&time);
     dialog.fixture.type_text("invalid").settle();
     dialog.press(words.next.as_str());
-    dialog.press("Done");
+    dialog.press("OK");
     assert!(dialog.answers.borrow().is_empty(), "Next and OK answer nothing while the time is unparsed: {:?}", dialog.answers.borrow());
     assert!(dialog.fixture.texts().iter().any(|run| run.text == "invalid"), "the unparsed text stays in the field");
 
@@ -980,6 +980,27 @@ fn unparsed_time_text_keeps_next_and_ok_from_answering_until_it_is_a_time() {
         Some(Some(MarkerDialogAction::SaveAndNext(draft))) => assert!(draft.start > point.start, "Next saves the typed time: {draft:?}"),
         other => panic!("with a time in the field Next saves and moves on, the dialog answered {other:?}"),
     }
+}
+
+/// The Basic Marker dialog keeps its OK and its footer order, Delete before Previous and Next; the Review answers Done
+/// and reads Previous, Next, Delete.
+#[trial]
+fn the_basic_marker_dialog_keeps_ok_and_delete_first_and_the_review_answers_done() {
+    let format = TimeFormat::timecode(FrameRate::FPS_30);
+    let point = Marker { id: MarkerId(7), start: secs(1.0), ..Marker::default() };
+    let words = MarkerWords::default();
+    // The footer's reading order: by row, then along it (the buttons may stand in a side column).
+    let x_of = |dialog: &Dialog, name: &str| {
+        let at = dialog.fixture.by_label(name).unwrap_or_else(|| panic!("a control named {name}")).center();
+        (at.y.round(), at.x)
+    };
+    let basic = dialog(MarkerDialog::new(&point, format));
+    assert!(basic.fixture.by_label("Done").is_none(), "the Basic dialog has no Done");
+    assert!(basic.fixture.by_label("OK").is_some(), "the Basic dialog answers OK");
+    assert!(x_of(&basic, words.delete.as_str()) < x_of(&basic, words.previous.as_str()), "Delete comes before Previous");
+    let review = dialog(review(&point, format));
+    assert!(review.fixture.by_label("Done").is_some(), "the Review answers Done");
+    assert!(x_of(&review, words.next.as_str()) < x_of(&review, words.delete.as_str()), "the Review's Delete comes after Next");
 }
 
 /// The Author field takes an author longer than a single-line field's default limit whole, so the host's save is
@@ -1032,4 +1053,81 @@ fn a_keyed_marker_dialog_keys_its_ok_apply_and_that_button_saves() {
         Some(Some(MarkerDialogAction::Save(draft))) => assert_eq!(draft.name, point.name, "the saved draft is the marker's"),
         other => panic!("the button keyed marker.apply saves the draft, the dialog answered {other:?}"),
     }
+}
+
+/// A ruler over 600 s at `points_per_second` under `look`, its playhead at 5 s.
+fn looked_ruler(look: TimelineLook, points_per_second: f64) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = TimeView::new(Tick::ZERO, points_per_second);
+        let mut playhead = secs(5.0);
+        let format = TimeFormat::timecode(FrameRate::FPS_30);
+        TimelineView::new("Time", Bind::bound(&mut view), format, secs(600.0)).strip().show(ui, |ui, _| {
+            TimelineRuler::new("Time ruler", Bind::bound(&mut playhead)).show(ui);
+        });
+    });
+    fixture.root_value(look).room(vec2(WIDTH, 120.0)).settle();
+    fixture
+}
+
+/// The timecode labels a ruler paints.
+fn painted_labels(fixture: &Fixture) -> usize {
+    fixture.texts().iter().filter(|run| run.text.matches(':').count() == 3).count()
+}
+
+/// A video editor's ruler (`TimelineLook::Video`) spaces its labels wider: at no zoom does it paint more labels than
+/// the standard ruler, and at some it paints fewer.
+#[trial]
+fn the_video_look_spaces_the_rulers_labels_wider() {
+    let mut fewer = false;
+    for points_per_second in [3.0, 5.0, 8.0, 12.0, 20.0, 30.0, 45.0, 70.0, 100.0, 150.0] {
+        let standard = painted_labels(&looked_ruler(TimelineLook::Standard, points_per_second));
+        let video = painted_labels(&looked_ruler(TimelineLook::Video, points_per_second));
+        assert!(standard > 0, "{points_per_second} pt a second: the ruler is labelled");
+        assert!(video <= standard, "{points_per_second} pt a second: {video} video labels against {standard}");
+        fewer |= video < standard;
+    }
+    assert!(fewer, "some zoom shows fewer labels under the video look");
+}
+
+/// The polygon a filled mesh paints (`Draw` fills a polygon as one mesh): its bounds and its number of points. A
+/// feathered fill has an opaque inner and a clear outer vertex per point, half the feather each side of the edge, so
+/// the polygon lies midway between the two rings.
+fn filled_outline(mesh: &egui::Mesh) -> (Rect, usize) {
+    let strongest = mesh.vertices.iter().map(|vertex| vertex.color.a()).max().unwrap_or(0);
+    let inner: Vec<egui::Pos2> = mesh.vertices.iter().filter(|vertex| vertex.color.a() == strongest).map(|vertex| vertex.pos).collect();
+    let all: Vec<egui::Pos2> = mesh.vertices.iter().map(|vertex| vertex.pos).collect();
+    let (inner_bounds, all_bounds) = (Rect::from_points(&inner), Rect::from_points(&all));
+    let bounds = Rect::from_min_max(
+        egui::pos2((inner_bounds.min.x + all_bounds.min.x) / 2.0, (inner_bounds.min.y + all_bounds.min.y) / 2.0),
+        egui::pos2((inner_bounds.max.x + all_bounds.max.x) / 2.0, (inner_bounds.max.y + all_bounds.max.y) / 2.0),
+    );
+    (bounds, inner.len())
+}
+
+/// The filled marks across the playhead at 5 s: its head, with its top and its number of points.
+fn head_of(fixture: &mut Fixture) -> (Rect, Rect, usize) {
+    let ruler = fixture.by_label("Time ruler").expect("the ruler").rect;
+    let x = ruler.left() + (5.0 * POINTS_PER_SECOND) as f32;
+    let head = fixture
+        .frame_shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::default() && mesh.vertices.len() >= 3 => Some(filled_outline(&mesh)),
+            _ => None,
+        })
+        .find(|(bounds, _)| bounds.min.x < x && bounds.max.x > x && bounds.width() > 2.0 && bounds.width() < ruler.width() / 4.0)
+        .expect("the playhead's head");
+    (ruler, head.0, head.1)
+}
+
+/// The standard ruler's playhead head is a triangle hanging from the ruler's top edge; a video editor's
+/// (`TimelineLook::Video`) a pentagon standing lower, on the tick row.
+#[trial]
+fn the_standard_head_hangs_from_the_top_and_the_video_head_stands_on_the_ticks() {
+    let (ruler, head, points) = head_of(&mut looked_ruler(TimelineLook::Standard, POINTS_PER_SECOND));
+    assert_eq!(points, 3, "the standard head is a triangle");
+    assert!((head.top() - ruler.top()).abs() < 0.5, "it hangs from the ruler's top: {head:?} in {ruler:?}");
+    let (ruler, video, points) = head_of(&mut looked_ruler(TimelineLook::Video, POINTS_PER_SECOND));
+    assert_eq!(points, 5, "the video head is a pentagon");
+    assert!(video.top() > ruler.top() + 0.5 && (video.bottom() - ruler.bottom()).abs() < head.height(), "it stands low: {video:?} in {ruler:?}");
 }

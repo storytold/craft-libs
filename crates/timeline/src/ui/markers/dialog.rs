@@ -112,12 +112,13 @@ pub enum MarkerDialogAction {
 }
 
 /// Premiere's Marker dialog on the dialog host: Name, Time and Duration (timecode fields), Comments (multi-line),
-/// Marker Color (the label swatches, one radio group), and Done (OK), Cancel, Previous, Next and Delete. Enter in a
+/// Marker Color (the label swatches, one radio group), Delete, Previous and Next, and OK / Cancel. Enter in a
 /// single-line field is OK; Escape is Cancel; Tab walks the fields in the order they show. While the Time or Duration
 /// field holds text that is not a time, OK is off and Previous and Next keep the dialog open on its marker, the text
 /// still in the field. Result: a [`MarkerDialogResult`].
 ///
-/// With [`MarkerFields::Review`] it shows FilmCraft's arrangement: the start time in the title, the owner line, Name,
+/// With [`MarkerFields::Review`] it shows FilmCraft's arrangement: Done for OK, Previous, Next and Delete in that order,
+/// the Name field focused on opening, the start time in the title, the owner line, Name,
 /// Author, Time with the range check box and the duration on its row (off saves a duration of zero and keeps the
 /// duration shown; checked on a point marker it starts one frame long), Notes, and a framed Options group: the colour
 /// swatches with the custom ones after the labels and Add Color under them, then the four types, the Web Link row
@@ -346,11 +347,20 @@ impl StackDialog for MarkerDialog {
         let format = self.format;
         let review = self.fields == MarkerFields::Review;
         let (previous, next) = self.neighbours;
-        let extras = [
-            (Extra::Previous, &words.previous, "previous", previous),
-            (Extra::Next, &words.next, "next", next),
-            (Extra::Delete, &words.delete, "delete", true),
-        ];
+        // The Basic fields keep Delete first, then Previous and Next; the Review's footer reads Previous, Next, Delete.
+        let extras = if review {
+            [
+                (Extra::Previous, &words.previous, "previous", previous),
+                (Extra::Next, &words.next, "next", next),
+                (Extra::Delete, &words.delete, "delete", true),
+            ]
+        } else {
+            [
+                (Extra::Delete, &words.delete, "delete", true),
+                (Extra::Previous, &words.previous, "previous", previous),
+                (Extra::Next, &words.next, "next", next),
+            ]
+        };
         let title = if review { Label::from(words.title_at.fill(&[("time", &format_time(self.draft.start, &format))])) } else { words.title.clone() };
         let fields = FieldKeys {
             name: self.key("name"),
@@ -370,16 +380,17 @@ impl StackDialog for MarkerDialog {
         let presets: Vec<Option<Arc<str>>> = (0..LABELS).map(|n| self.key(&format!("preset.{}", english.label_name(MarkerColor(n))))).collect();
         let customs: Vec<Option<Arc<str>>> = self.custom_colors.iter().map(|(_, color)| self.key(&format!("custom.{}", hex(*color)))).collect();
         let mut dialog = FormDialog::new(title, Bind::bound(&mut self.draft))
-            .ok_label(words.done.clone())
             .ok_key("apply")
             .outer_gesture(true)
-            // The editor opens to have its marker named: its Name field takes the focus whatever the root's
-            // `DialogFocus` says.
-            .opens_on_field(true)
             .extra_buttons(extras.iter().map(|(_, label, part, enabled)| {
                 FooterButton::new((*label).clone(), DialogRole::Other).key(*part).enabled(*enabled).stays_open(true)
             }))
             .shaped(|dialog| dialog.button_place(ButtonPlace::Side));
+        if review {
+            // The Review answers Done, and opens to have its marker named: its Name field takes the focus whatever the
+            // root's `DialogFocus` says. The Basic fields keep the dialog's OK and its focus.
+            dialog = dialog.ok_label(words.done.clone()).opens_on_field(true);
+        }
         if let Some(key) = &self.automation_key {
             dialog = dialog.automation_key(Arc::clone(key));
         }
@@ -522,16 +533,19 @@ struct Swatches<'s> {
 }
 
 impl Swatches<'_> {
-    /// The swatches as one radio group named `name`, choosing the draft's colour: a palette's square wells, not the
-    /// app's lone colour button. With the Review fields they wrap to the room and the custom swatches follow the labels.
+    /// The swatches as one radio group named `name`, choosing the draft's colour. With the Review fields they are a
+    /// palette's square wells, not the app's lone colour button, wrap to the room, and the custom swatches follow the
+    /// labels; the Basic fields keep the swatches' own look on one row.
     fn show(&self, ui: &mut Ui, name: &Label, draft: &mut MarkerDraft, review: bool) {
         let before = chosen_member(draft, self.custom_colors);
         let mut chosen = before;
         RadioGroup::new(name.clone(), Bind::bound(&mut chosen)).show(ui, |ui, _| {
             Row::new().wrap(review).show(ui, |ui, _| {
                 for n in 0..LABELS {
-                    let swatch = Swatch::new(self.words.label_name(MarkerColor(n)).to_owned(), srgba(self.palette.0[usize::from(n)])).cell().well();
-                    keyed(swatch, self.presets[usize::from(n)].clone()).member(u16::from(n)).show(ui);
+                    let Some(&color) = self.palette.0.get(usize::from(n)) else { continue };
+                    let swatch = Swatch::new(self.words.label_name(MarkerColor(n)).to_owned(), srgba(color));
+                    let swatch = if review { swatch.cell().well() } else { swatch };
+                    keyed(swatch, self.presets.get(usize::from(n)).cloned().flatten()).member(u16::from(n)).show(ui);
                 }
                 if review {
                     for (k, ((name, [r, g, b]), key)) in self.custom_colors.iter().zip(self.customs).enumerate() {

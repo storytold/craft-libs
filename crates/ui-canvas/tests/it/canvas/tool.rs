@@ -7,9 +7,9 @@ use craft_behavior::{Axis, CancelReason, CanvasView, Cursor, CursorIcon, Gesture
 use craft_keymap::{Chord, Key as ChordKey, Mods, Overrides};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{
-    Autoscroll, Canvas, CanvasScrollbars, CanvasTool, ContextRequest, CropOverlay, HandTool, Momentary, MomentaryCommands, MomentaryTool,
-    NavigationOptions, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolInput, ToolKey, ToolPath, ToolPointer, ToolRegion,
-    canvas_space, tool_pass,
+    Autoscroll, Canvas, CanvasScrollbars, CanvasTool, ContextRequest, CropOverlay, HandTool, Momentary, MomentaryCommands, MomentaryKeys,
+    MomentaryTool, NavigationOptions, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolInput, ToolKey, ToolPath, ToolPointer,
+    ToolRegion, canvas_space, tool_pass,
 };
 use craft_ui::canvas_controls::Measure;
 use craft_ui::contract::tooltip::DELAY;
@@ -1806,13 +1806,14 @@ fn a_queued_space_whose_hand_the_gate_refuses_leaves_the_press_to_the_selected_t
     assert!(calls.iter().any(|call| call == "main drag"), "the press under the queued Space is the selected tool's: {calls:?}");
 }
 
-/// Space with the key focus in a canvas is the momentary Hand only where the canvas's host runs the momentary set: at
-/// a canvas whose host runs none (a monitor's picture), the key reaches the app's own binding of Space, also on a
-/// press that comes once the canvas's region has settled and its host no longer runs.
+/// Under `MomentaryKeys::PassedOn` Space with the key focus in a canvas is the momentary Hand only where the canvas's
+/// host runs the momentary set: at a canvas whose host runs none (a monitor's picture), the key reaches the app's own
+/// binding of Space, also on a press that comes once the canvas's region has settled and its host no longer runs. By
+/// default the canvas keeps Space either way.
 #[trial]
 fn space_in_a_canvas_without_the_momentary_set_reaches_the_window_binding() {
     const PLAY: &str = "spaceTrial.play";
-    let space_runs_the_app_command = |momentary: bool| {
+    let space_runs_the_app_command = |momentary: bool, keys: MomentaryKeys| {
         let log = Log::default();
         let mut main = Probe::new("main", &log);
         let mut set = Momentary::new(NavigationOptions::default());
@@ -1831,15 +1832,17 @@ fn space_in_a_canvas_without_the_momentary_set_reaches_the_window_binding() {
         let space = Binding::parse("Space").expect("the trial's chord parses");
         let catalog =
             AppCatalog::new(vec![CommandDef::new(PLAY, "Play", Scope::app()).with_default(space)], 1).expect("the trial's catalog is taken");
-        fixture.commands(CommandInput::new().catalog(catalog)).settle();
+        fixture.root_value(keys).commands(CommandInput::new().catalog(catalog)).settle();
         fixture.key(Key::Tab, Modifiers::NONE).settle().idle(4);
         assert_eq!(fixture.focused(), Some(canvas.get()), "Tab focuses the canvas");
         frame::take_output(fixture.ctx());
         fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
         frame::take_output(fixture.ctx()).fired.iter().any(|fired| fired.command.id.as_str() == PLAY)
     };
-    assert!(!space_runs_the_app_command(true), "with the momentary set Space is the canvas's Hand");
-    assert!(space_runs_the_app_command(false), "without the momentary set Space reaches the app's binding");
+    assert!(!space_runs_the_app_command(true, MomentaryKeys::PassedOn), "with the momentary set Space is the canvas's Hand");
+    assert!(space_runs_the_app_command(false, MomentaryKeys::PassedOn), "without the momentary set Space reaches the app's binding");
+    assert!(!space_runs_the_app_command(true, MomentaryKeys::Taken), "by default, with the momentary set Space is the canvas's Hand");
+    assert!(!space_runs_the_app_command(false, MomentaryKeys::Taken), "by default the canvas keeps Space without the momentary set too");
 }
 
 /// A canvas under a dialog that keeps the canvas: returns the fixture, the app's view and the canvas's rect.

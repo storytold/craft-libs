@@ -216,6 +216,20 @@ impl RotateZone {
     }
 }
 
+/// Who draws the lines a [`TransformBox`] shown in a canvas body snapped to, app-wide. An app sets it once at its root
+/// (`RootEnv::values`). A box of a tool's session ([`TransformOverlay`](super::TransformOverlay)) hands its lines to
+/// the tool host under either.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[non_exhaustive]
+pub enum BoxSnapLines {
+    /// The host draws [`TransformBoxOutput::snapped`] at its one drawing site; the canvas draws none of them.
+    #[default]
+    Host,
+    /// The box hands its lines to the canvas, which draws their smart kinds over its body while its snap shows smart
+    /// guides ([`CanvasSpace::add_snapped`]), so no host draws them (FilmCraft's).
+    Canvas,
+}
+
 /// How large a [`TransformBox`]'s handles and reference point are, app-wide. An app sets it once at its root
 /// (`RootEnv::values`); every box reads it. The handles' reach is the same in both, so a press finds them as before.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
@@ -570,8 +584,8 @@ fn slop_sense(part: BoxPart) -> Sense {
 ///   moves the reference point there and drags it, whether it shows or not.
 /// - Snapping is the canvas's ([`canvas_snap`]): a dragged handle snaps through [`Snap::point`] and a box moved from
 ///   inside snaps its bounds through [`Snap::rect_of`]; the lines the result reaches are
-///   [`TransformBoxOutput::snapped`], which the canvas draws over its body ([`CanvasSpace::add_snapped`]); no host
-///   draws them. Without a canvas snap nothing snaps but the
+///   [`TransformBoxOutput::snapped`] for the host's one drawing site; under [`BoxSnapLines::Canvas`] the canvas
+///   draws them over its body ([`CanvasSpace::add_snapped`]) instead. Without a canvas snap nothing snaps but the
 ///   reference point, which snaps to the box's nine points only. In Distort only the corners snap, to guides. A pass
 ///   reports the lines of its own drag events only.
 /// - The box is one Tab stop with one part group, whose arrival is the picked part. Page Down and Page Up pick the
@@ -1914,8 +1928,10 @@ impl Component for TransformBox<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> TransformBoxOutput {
         let Report { apply, clicked, discard, hovered, picked, held, snapped, line_end, turn, at_press } = self.report;
         let AtPress { state: press_state, data: press_data } = at_press.unwrap_or_default();
-        // The canvas draws the lines the box snapped to over its body, unless a tool hands them to its host.
+        // Under `BoxSnapLines::Canvas` the canvas draws the lines the box snapped to over its body, unless a tool hands
+        // them to its host.
         if !self.snapped_by_tool
+            && cx.env.get::<BoxSnapLines>() == BoxSnapLines::Canvas
             && let Some(space) = canvas_space(&cx.env)
         {
             space.add_snapped(&cx.response.ctx, snapped.iter().cloned());

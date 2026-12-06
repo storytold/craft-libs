@@ -89,6 +89,18 @@ pub enum WorkspaceEdits {
     UntilSaved,
 }
 
+/// Which saved workspaces Delete removes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WorkspaceDeletes {
+    /// Any saved workspace but the current one, which is refused ([`WorkspaceError::CurrentCannotBeDeleted`]; Photoshop
+    /// greys it).
+    #[default]
+    NotCurrent,
+    /// Any saved workspace; deleting the current one first makes the first built-in current.
+    Current,
+}
+
 /// The order a set lists its workspaces in, wherever they are listed together (the Edit Workspaces list, a
 /// Workspaces menu).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,7 +143,12 @@ pub struct WorkspaceSet<P> {
     /// The order [`listed`](Self::listed) gives.
     #[serde(skip)]
     pub order: WorkspaceOrder,
+    /// Whether Delete removes the current workspace.
+    #[serde(skip)]
+    pub deletes: WorkspaceDeletes,
     /// The layouts the user saved over built-in workspaces, by id; Reset falls back to them before the code layout.
+    /// Not written while empty, so a set that never saves over a built-in stores what it stored before.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub overrides: BTreeMap<String, Workspace<P>>,
 }
 
@@ -145,6 +162,7 @@ impl<P> Default for WorkspaceSet<P> {
             edited: BTreeMap::new(),
             edits: WorkspaceEdits::default(),
             order: WorkspaceOrder::default(),
+            deletes: WorkspaceDeletes::default(),
             overrides: BTreeMap::new(),
         }
     }
@@ -205,6 +223,12 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
     /// The set listing its workspaces in `order`.
     pub fn order(mut self, order: WorkspaceOrder) -> Self {
         self.order = order;
+        self
+    }
+
+    /// The set with `deletes` as its delete policy.
+    pub fn deletes(mut self, deletes: WorkspaceDeletes) -> Self {
+        self.deletes = deletes;
         self
     }
 
@@ -352,13 +376,18 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
         Ok(id)
     }
 
-    /// Delete a saved workspace. Deleting the current one first makes the first built-in current and shows its
-    /// layout in `live`; with no built-in, `current` is left empty and `live` alone.
+    /// Delete a saved workspace. Under [`WorkspaceDeletes::NotCurrent`] (the default) the current one can't be deleted
+    /// (Photoshop greys it) and `live` is left alone; under [`WorkspaceDeletes::Current`] deleting the current one first
+    /// makes the first built-in current and shows its layout in `live`; with no built-in, `current` is left empty and
+    /// `live` alone.
     pub fn delete(&mut self, id: &str, live: &mut Workspace<P>) -> Result<(), WorkspaceError> {
         let Some(i) = self.saved.iter().position(|w| w.id == id) else {
             return Err(WorkspaceError::UnknownId);
         };
         if self.current == id {
+            if self.deletes == WorkspaceDeletes::NotCurrent {
+                return Err(WorkspaceError::CurrentCannotBeDeleted);
+            }
             self.current = self.builtin.first().map(|w| w.id.clone()).unwrap_or_default();
             if let Some(layout) = self.layout().cloned() {
                 live.replace(layout);
@@ -395,6 +424,8 @@ pub enum WorkspaceError {
     NameTaken,
     /// The name is empty after trimming.
     EmptyName,
+    /// The current workspace cannot be deleted ([`WorkspaceDeletes::NotCurrent`]).
+    CurrentCannotBeDeleted,
     /// A built-in workspace keeps its name.
     BuiltinKeepsName,
 }
@@ -478,6 +509,7 @@ impl<P> From<StoredSet<P>> for WorkspaceSet<P> {
             edited,
             edits: WorkspaceEdits::default(),
             order: WorkspaceOrder::default(),
+            deletes: WorkspaceDeletes::default(),
             overrides: stored.overrides,
         }
     }

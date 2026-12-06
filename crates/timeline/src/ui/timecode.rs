@@ -32,6 +32,20 @@ use crate::timecode::{TimeDisplay, TimeFormat, TimecodeError, format_time, parse
 use readout::TimecodeReadout;
 pub use readout::TimecodeScale;
 
+/// How the timecode fields and the Timecode panel read, app-wide. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum TimecodeLook {
+    /// A field keeps the focus after Enter commits; the large field is the timecode face in the accent ink; a panel
+    /// row's caption names the kind first ("Current Time \u{b7} Program").
+    #[default]
+    Standard,
+    /// FilmCraft's: Enter commits and gives up the focus, as Escape does; the large field is the large body type with
+    /// tabular figures; a panel row's caption names the monitor first ("Program \u{b7} Current Time").
+    Video,
+}
+
 /// Frames the Up and Down keys step a field.
 const STEP_FRAMES: i64 = 1;
 /// The widest time a display writes, for the field's width: 99:59:59 in seconds.
@@ -63,8 +77,12 @@ craft_ui::words! {
         remove_row: "timecodePanel.removeRow" = "Remove Row";
         sequence_display: "timecodePanel.sequenceDisplay" = "Sequence Display";
         menu: "timecodePanel.menu" = "Row options";
-        caption: template "timecodePanel.caption" = "{source} \u{b7} {kind}";
-        caption_subject: template "timecodePanel.captionSubject" = "{source} \u{b7} {kind} \u{b7} {subject}";
+        caption: template "timecodePanel.caption" = "{kind} \u{b7} {source}";
+        /// The caption under `TimecodeLook::Video`: the monitor first.
+        caption_source_first: template "timecodePanel.captionSourceFirst" = "{source} \u{b7} {kind}";
+        caption_subject: template "timecodePanel.captionSubject" = "{kind} \u{b7} {source} \u{b7} {subject}";
+        /// The caption with a subject under `TimecodeLook::Video`: the monitor first.
+        caption_subject_source_first: template "timecodePanel.captionSubjectSourceFirst" = "{source} \u{b7} {kind} \u{b7} {subject}";
         /// An Active row that resolved to no monitor (nothing to read): the kind and what is missing.
         caption_unresolved: template "timecodePanel.captionUnresolved" = "{kind} \u{b7} {subject}";
         spoken: template "timecodePanel.spoken" = "{caption}: {value}";
@@ -203,7 +221,8 @@ impl Outcome for TimecodeFieldOutput {
 /// A time as text: Premiere's timecode field, as wide as the widest time its display writes.
 ///
 /// - Click (or Tab) to type: the text is selected, and Left or Right on it start from its last digit; Enter or a click
-///   away commits through [`parse_time`] relative to the current value; Esc cancels; both end the edit and give up the focus. A time that does not parse commits nothing and keeps its
+///   away commits through [`parse_time`] relative to the current value; Esc cancels, ending the edit and giving up the
+///   focus, as Enter does too under `TimecodeLook::Video`. A time that does not parse commits nothing and keeps its
 ///   text: Enter keeps the focus too, and a click away leaves the text marked as no time. Either is reported on
 ///   [`TimecodeFieldOutput::error`] until the text is a time or Esc puts the value back.
 /// - A drag on the field while it is not in edit, or on its side label, scrubs one frame per point, Shift ten, as a
@@ -226,6 +245,8 @@ pub struct TimecodeField<'a> {
     #[style_key]
     #[prop]
     look: FieldLook,
+    /// The large readout ([`large`](Self::large)).
+    large: bool,
     options: TextOptions,
 }
 
@@ -236,22 +257,35 @@ impl<'a> TimecodeField<'a> {
         options.mono = true;
         options.select_on_focus = true;
         options.submits = true;
-        options.enter_leaves = true;
         options.keeps_rejected = true;
         options.steps_value = true;
         options.arrows_from_end = true;
-        TimecodeField { common: Common::new(), value, format, min: Tick::ZERO, max: None, look: FieldLook::default(), options }.label(label)
+        TimecodeField { common: Common::new(), value, format, min: Tick::ZERO, max: None, look: FieldLook::default(), large: false, options }
+            .label(label)
     }
 
-    /// The large readout: the timecode face in the accent ink. The face keeps every digit one width, so the field's
-    /// widest time is its widest text and the readout holds still while the time runs.
+    /// The large readout: the timecode face in the accent ink (the large body type with tabular figures under
+    /// `TimecodeLook::Video`). Either keeps every digit one width, so the field's widest time is its widest text and
+    /// the readout holds still while the time runs.
     #[must_use]
     pub fn large(mut self) -> Self {
         self.options.ink = Some(Ink::Accent);
-        self.options.role = TypeRole::BodyLarge;
-        self.options.mono = false;
-        self.options.tabular = true;
+        self.large = true;
         self
+    }
+
+    /// The field's text options in the app's `look`.
+    fn options_in(&self, look: TimecodeLook) -> TextOptions {
+        let mut options = TextOptions { inline: self.look == FieldLook::Inline, ..self.options.clone() };
+        if look == TimecodeLook::Video {
+            options.enter_leaves = true;
+            if self.large {
+                options.role = TypeRole::BodyLarge;
+                options.mono = false;
+                options.tabular = true;
+            }
+        }
+        options
     }
 
     fn codec(&self) -> TimecodeCodec {
@@ -287,9 +321,10 @@ impl Component for TimecodeField<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let codec = self.codec();
         let sample = codec.sample(cx.value().unwrap_or(&Tick::ZERO));
+        let options = self.options_in(cx.env.get::<TimecodeLook>());
         let span = Span::new(sample.as_ref());
-        let span = if self.options.tabular { span.tabular() } else { span };
-        let role = if self.options.mono { TypeRole::Mono } else { self.options.role };
+        let span = if options.tabular { span.tabular() } else { span };
+        let role = if options.mono { TypeRole::Mono } else { options.role };
         cx.field_text(&TextRun::spans(vec![span]).role(role))
     }
 
@@ -297,7 +332,7 @@ impl Component for TimecodeField<'_> {
         let codec = self.codec();
         let rect = cx.content_rect;
         if let Some(value) = cx.value() {
-            let options = TextOptions { inline: self.look == FieldLook::Inline, ..self.options.clone() };
+            let options = self.options_in(cx.env.get::<TimecodeLook>());
             cx.text(TextKey::new(TEXT), rect, &codec, value, &options);
         }
     }
@@ -579,7 +614,8 @@ fn row_menu(ui: &mut Ui, words: &TimecodeWords, row: &TimecodeRow, removable: bo
     ran
 }
 
-/// Premiere's Timecode panel: each row's time centred over its caption ("Program \u{b7} Current Time"), the first row
+/// Premiere's Timecode panel: each row's time centred over its caption ("Current Time \u{b7} Program", the monitor first
+/// under `TimecodeLook::Video`), the first row
 /// in the accent ink. The app gives each row's text. Rows are read-only readouts, each one Tab stop; a secondary click,
 /// the Menu key or Shift+F10 on a row opens its menu (kind, source, display with "Sequence Display" to follow the
 /// sequence again, Remove Row); a small "+" at the end edge under the rows adds a row.
@@ -597,7 +633,7 @@ pub struct TimecodePanel<'a> {
 impl<'a> TimecodePanel<'a> {
     /// A panel named `label` over `settings`, with `text` giving each row's text.
     pub fn new(label: impl Into<Label>, settings: Bind<'a, TimecodePanelSettings>, text: TimecodeText<'a>) -> Self {
-        TimecodePanel { label: label.into(), settings, text, key: None, scale: TimecodeScale::Grown }
+        TimecodePanel { label: label.into(), settings, text, key: None, scale: TimecodeScale::Fixed }
     }
 
     /// How the panel sizes its times ([`TimecodeScale`]).
@@ -618,6 +654,7 @@ impl<'a> TimecodePanel<'a> {
     pub fn show(self, ui: &mut Ui) -> TimecodePanelOutput {
         let TimecodePanel { label, settings, text, key, scale } = self;
         let words = Env::of(ui).words::<TimecodeWords>();
+        let source_first = Env::of(ui).get::<TimecodeLook>() == TimecodeLook::Video;
         let name = label.as_str().to_owned();
         let mut changed = false;
         let mut held = Held::new(settings);
@@ -639,7 +676,11 @@ impl<'a> TimecodePanel<'a> {
                         (source, _) => Some(source),
                     };
                     let caption = match (monitor.map(|source| words.source_name(source)), shown.subject.as_deref()) {
+                        (Some(source), Some(subject)) if source_first => {
+                            words.caption_subject_source_first.fill(&[("kind", kind), ("source", source), ("subject", subject)])
+                        }
                         (Some(source), Some(subject)) => words.caption_subject.fill(&[("kind", kind), ("source", source), ("subject", subject)]),
+                        (Some(source), None) if source_first => words.caption_source_first.fill(&[("kind", kind), ("source", source)]),
                         (Some(source), None) => words.caption.fill(&[("kind", kind), ("source", source)]),
                         (None, Some(subject)) => words.caption_unresolved.fill(&[("kind", kind), ("subject", subject)]),
                         (None, None) => kind.to_owned(),

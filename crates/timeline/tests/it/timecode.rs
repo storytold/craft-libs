@@ -94,9 +94,12 @@ fn a_timecode_edit_in_a_background_window_keeps_its_selection_between_inputs() {
     assert!(time(&mut fixture) > Tick::from_seconds_f64(10.0), "the typed time replaced the whole time: {:?}", time(&mut fixture));
 }
 
+/// Under `TimecodeLook::Video` a good Enter ends the edit and gives up the focus, as Escape does.
 #[trial]
 fn enter_and_escape_end_the_edit_and_a_time_that_is_no_time_stays_until_escape() {
     let mut fixture = fixture();
+    fixture.root_value(craft_timeline::ui::TimecodeLook::Video);
+    fixture.settle();
     let target = fixture.by_role(Role::SPIN_BUTTON).first().copied().expect("the field");
     let type_and = |fixture: &mut Fixture, text: &str, key: Key| {
         fixture.click(&target);
@@ -128,6 +131,20 @@ fn enter_and_escape_end_the_edit_and_a_time_that_is_no_time_stays_until_escape()
     assert!(time(&mut fixture) > entered, "the field out of edit scrubs again");
 }
 
+/// By default a good Enter commits the time and the field keeps the focus.
+#[trial]
+fn a_standard_enter_commits_and_keeps_the_focus() {
+    let mut fixture = fixture();
+    let target = fixture.by_role(Role::SPIN_BUTTON).first().copied().expect("the field");
+    fixture.click(&target);
+    fixture.settle();
+    fixture.type_text("100");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert_ne!(time(&mut fixture), start(), "Enter committed the typed time");
+    assert!(fixture.focused().is_some(), "the field keeps the focus after a good Enter");
+}
+
 fn rows() -> TimecodePanelSettings {
     TimecodePanelSettings::new(
         [TimecodeRowKind::CurrentTime, TimecodeRowKind::Duration, TimecodeRowKind::Remaining]
@@ -141,9 +158,36 @@ fn panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     TimecodePanel::new("Timecode", data.bind("settings", rows()), text).show(ui).into()
 }
 
+/// The panel with its first time grown to its width, in the video look (the monitor first in each caption).
+fn grown_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let text = TimecodeText::new(|row| format!("{:?}", row.kind));
+    craft_ui::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(craft_timeline::ui::TimecodeLook::Video);
+        },
+        |ui| TimecodePanel::new("Timecode", data.bind("settings", rows()), text).scale(craft_timeline::ui::TimecodeScale::Grown).show(ui).into(),
+    )
+}
+
+/// By default every row's time keeps the timecode type, whatever the panel's width, and each caption names the kind
+/// first.
+#[trial]
+fn a_standard_panel_keeps_its_times_in_the_timecode_type_and_names_the_kind_first() {
+    let mut fixture = Fixture::story(&Story::new("timecode panel", panel));
+    let value = |fixture: &mut Fixture, width: f32| {
+        fixture.room(Vec2::new(width, 350.0));
+        fixture.settle();
+        fixture.texts().iter().find(|run| run.text == "CurrentTime").expect("the first value is painted").rect
+    };
+    let (narrow, wide) = (value(&mut fixture, 200.0), value(&mut fixture, 600.0));
+    assert!((wide.height() - narrow.height()).abs() < 0.5, "the time keeps its size: {narrow:?} vs {wide:?}");
+    assert!(fixture.by_label("Current Time \u{b7} Program: CurrentTime").is_some(), "the caption names the kind first");
+}
+
 #[trial]
 fn the_first_row_grows_with_the_panel_and_stays_inside_it() {
-    let mut fixture = Fixture::story(&Story::new("timecode panel", panel));
+    let mut fixture = Fixture::story(&Story::new("timecode panel", grown_panel));
     fixture.room(Vec2::new(300.0, 110.0));
     fixture.settle();
     let first_name = "Program \u{b7} Current Time: CurrentTime";
@@ -198,7 +242,7 @@ fn a_rows_menu_opens_from_a_secondary_click_or_the_menu_keys_and_acts_on_that_ro
     // The Menu key is a PC key: a Mac keyboard has none, and the shell does not read it there.
     fixture.os(Platform::Linux);
     fixture.settle();
-    let second = "Program \u{b7} Duration: Duration";
+    let second = "Duration \u{b7} Program: Duration";
     let target = fixture.by_label(second).expect("the second readout");
     fixture.click(&target);
     fixture.settle();
@@ -215,20 +259,21 @@ fn a_rows_menu_opens_from_a_secondary_click_or_the_menu_keys_and_acts_on_that_ro
     fixture.settle();
     assert_eq!(kinds(&mut fixture), [CurrentTime, Remaining], "Remove Row removed the row the menu opened from");
 
-    open_menu_by_key(&mut fixture, "Program \u{b7} Remaining: Remaining", Key::F10, Modifiers::SHIFT);
+    open_menu_by_key(&mut fixture, "Remaining \u{b7} Program: Remaining", Key::F10, Modifiers::SHIFT);
     let media = fixture.by_label("Media Time").expect("Shift+F10 on the focused row opens its menu");
     fixture.click(&media);
     fixture.settle();
     assert_eq!(kinds(&mut fixture), [CurrentTime, MediaTime], "the menu Shift+F10 opened acted on its row");
 
-    open_menu_by_key(&mut fixture, "Program \u{b7} Current Time: CurrentTime", Key::Menu, Modifiers::NONE);
+    open_menu_by_key(&mut fixture, "Current Time \u{b7} Program: CurrentTime", Key::Menu, Modifiers::NONE);
     let duration = fixture.by_label("Duration").expect("the Menu key on the focused row opens its menu");
     fixture.click(&duration);
     fixture.settle();
     assert_eq!(kinds(&mut fixture), [Duration, MediaTime], "the menu the Menu key opened acted on its row");
 }
 
-/// An Active row names, first in its caption, the monitor the app read it from; one that read nothing names no monitor.
+/// Under `TimecodeLook::Video` an Active row names, first in its caption, the monitor the app read it from; one that
+/// read nothing names no monitor.
 #[trial]
 fn an_active_row_names_the_monitor_it_was_read_from() {
     use craft_timeline::ui::TimecodeShown;
@@ -238,7 +283,13 @@ fn an_active_row_names_the_monitor_it_was_read_from() {
             TimecodeRowKind::CurrentTime => TimecodeShown::new("01").subject("Edit").monitor(Some(TimecodeSource::Source)),
             _ => TimecodeShown::new("--").subject("no sequence").monitor(None),
         });
-        TimecodePanel::new("Timecode", data.bind("settings", settings), text).show(ui).into()
+        craft_ui::runtime::env::with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(craft_timeline::ui::TimecodeLook::Video);
+            },
+            |ui| TimecodePanel::new("Timecode", data.bind("settings", settings), text).show(ui).into(),
+        )
     }
     let mut fixture = Fixture::story(&Story::new("timecode panel", active));
     fixture.room(Vec2::new(400.0, 300.0));

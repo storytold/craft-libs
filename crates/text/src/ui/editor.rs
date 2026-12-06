@@ -423,6 +423,21 @@ pub enum CaretStop {
     Paragraph,
 }
 
+/// How the editor fills its selection over the host's text, which it does not draw again. An app sets it once at its
+/// root (`RootEnv::values`); the default fills it in the theme's text selection colour as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum EditorSelectionFill {
+    /// The theme's text selection colour (`state.text_selection`) as it is.
+    #[default]
+    Token,
+    /// The text selection colour faded to [`Opacity::SELECTION_OVER`](craft_theme::Opacity::SELECTION_OVER), so the
+    /// selected letters read through an opaque selection colour. FilmCraft's, whose themes set an opaque selection for
+    /// its fields.
+    ReadThrough,
+}
+
 /// The style of the editor: the selection fill, the caret's two strokes and the marked text's underline.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -840,9 +855,12 @@ impl Component for TextEditor<'_> {
         let overlay = &cx.tokens.color.overlay;
         TextEditorStyle {
             metrics: Metrics::new(),
-            // The selection is filled over the host's text, which the editor does not draw again, so the selected
-            // letters read through it.
-            selection: cx.color(cx.tokens.color.state.text_selection.faded(craft_theme::Opacity::SELECTION_OVER)),
+            // The selection is filled over the host's text, which the editor does not draw again: an app whose
+            // selection colour is opaque fades it so the selected letters read through it.
+            selection: cx.color(match cx.env::<EditorSelectionFill>() {
+                EditorSelectionFill::Token => cx.tokens.color.state.text_selection,
+                EditorSelectionFill::ReadThrough => cx.tokens.color.state.text_selection.faded(craft_theme::Opacity::SELECTION_OVER),
+            }),
             caret: cx.color(overlay.caret),
             halo: cx.color(overlay.halo),
             underline: cx.color(cx.tokens.color.accent.solid),

@@ -209,7 +209,7 @@ pub(crate) struct Message {
     pub refused: bool,
     /// Offers Go to Conflict.
     pub goto: Option<CommandRef>,
-    /// Offers Undo, where the footer has none (`footer_undoes`).
+    /// Offers Undo (where the footer has none under `Options::single_undo`).
     pub undo: bool,
     /// The chord text inside `text`, which stays where it is when the text around it changes sides.
     pub chord: Option<String>,
@@ -1061,7 +1061,7 @@ impl DialogState {
         }
     }
 
-    /// Applies with Steal or Keep and says what it did, with Go to Conflict (and Undo for Steal, where the footer has none).
+    /// Applies with Steal or Keep and says what it did, with Go to Conflict (and Undo for Steal, unless the footer's is the one Undo).
     fn apply_and_say(&mut self, env: &mut Env, command: &CommandRef, old: Option<Binding>, binding: Binding, policy: Policy) -> bool {
         let chord = env.chord_text(&binding.trigger);
         let Some(a) = self.apply(env, command, old, binding, policy) else { return false };
