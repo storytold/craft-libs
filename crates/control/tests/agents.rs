@@ -646,6 +646,38 @@ fn a_headless_session_with_the_apps_folders_ends_with_consent() {
     assert_eq!(made.sessions.load(Ordering::Relaxed), 2);
 }
 
+/// A headless session that looked for the app's agent folders and found none it could use (the
+/// default folder can't be made) also ends when the person stops letting agents in, so the next
+/// call gets a new session with the command's folders.
+#[test]
+fn a_headless_session_without_usable_app_folders_ends_with_consent() {
+    let dir = temp_dir("revoke-unusable");
+    std::fs::write(dir.path().join("blocker"), b"").unwrap();
+    let made = Arc::new(Made::default());
+    let on = Arc::new(AtomicBool::new(true));
+    let gate = on.clone();
+    let (b, c) = (made.clone(), made.clone());
+    let mut cfg: LiveConfig<Window, HeadlessFolders> = LiveConfig::new(
+        "Test",
+        dir.path().to_path_buf(),
+        move |_: &Path| Consent::new(gate.load(Ordering::Relaxed), settings(WhenAppClosed::Headless, "", "")),
+        move |w: &Window| {
+            b.connects.fetch_add(1, Ordering::Relaxed);
+            Ok(w.clone())
+        },
+        move |f: &HeadlessFolders| {
+            c.sessions.fetch_add(1, Ordering::Relaxed);
+            Ok(f.clone())
+        },
+    );
+    cfg.default_folder = Some(dir.path().join("blocker").join("Agents"));
+    let live = TestLive::new(cfg);
+    assert_eq!(headless_folders(live.resolve()), HeadlessFolders::default(), "no app folder could be used");
+    on.store(false, Ordering::Relaxed);
+    assert_eq!(headless_folders(live.resolve()), HeadlessFolders::default());
+    assert_eq!(made.sessions.load(Ordering::Relaxed), 2, "the session made with consent ended with it");
+}
+
 /// A huge launch timeout or poll is cut down rather than overflowing the deadline or blocking.
 #[test]
 fn a_huge_launch_timeout_or_poll_neither_panics_nor_hangs() {

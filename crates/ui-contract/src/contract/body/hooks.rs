@@ -2205,11 +2205,18 @@ impl BodyHooks<'_> {
             Some(width) => Vec2::new(width, props.room_height.unwrap_or(f32::INFINITY)),
             None => self.mount_room(&props, (at.ui, at.place), id, at.at, at.scx.tokens),
         };
-        self.view_room = crate::layout::view_room(at.ui, at.place, craft_behavior::Axis::X).filter(|_| self.room.x.is_infinite());
         self.given = self.given_axes(&props, at.env, at.at);
         self.content_capped = self.capped(&props, at.env, at.at);
         self.given.1 |= self.given_room(&props, at.env, at.at, at.ui.ctx(), id);
         self.fixed_height = self.fixed_height(&props, at.at);
+        // A body at most `most_width` wide measures its content in that width, as the real run places it: a child that
+        // wraps to its width (a swatch table) takes as many rows here as it shows. A body that fills the width it is
+        // given lays its content across that room instead (`regions`). Its frame's padding edges depend on `given` and
+        // `fixed_height`, so it is read after they are set.
+        if self.most_width.is_finite() && (self.sizing(&props).content_width() || !self.given.0) {
+            self.room.x = self.room.x.min(self.most_width + self.frame_size(&props, at.scx.tokens, 0.0).x);
+        }
+        self.view_room = crate::layout::view_room(at.ui, at.place, craft_behavior::Axis::X).filter(|_| self.room.x.is_infinite());
         self.least_width = self.least_width_of(&props, at.env, at.scx.tokens);
         self.passes = self.passes_width(&props, at.env, at.at);
         self.held = self.held(&props, at.env);

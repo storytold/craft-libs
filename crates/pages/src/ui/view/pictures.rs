@@ -281,6 +281,11 @@ fn texel_aligned(rect: Rect, picture: &TextureState, ppp: f32, cover_edges: bool
     (Rect::from_min_max(pos2(min_px.x / ppp, min_px.y / ppp), pos2((min_px.x + texels.x) / ppp, (min_px.y + texels.y) / ppp)), ThumbFit::Contain)
 }
 
+/// Whether `page` at `shown` needs a detail texture on a device with `side` max texture side.
+pub(super) fn detail_needed(page: Rect, shown: Rect, side: u32, ppp: f32) -> bool {
+    Detail::of(page, shown, side, ppp).is_some()
+}
+
 /// The picture of the part of a page in view, for a page larger than the texture side.
 struct Detail {
     request: ThumbRequest,
