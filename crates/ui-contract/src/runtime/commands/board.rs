@@ -8,6 +8,7 @@ use super::{
 use crate::contract::Revision;
 use crate::runtime::egui::sizing::{Rerun, request_discard};
 use crate::runtime::egui::{pass, repaint};
+use crate::runtime::env::Env;
 use crate::runtime::focus::EditSet;
 #[cfg(feature = "testing")]
 use crate::runtime::measure::Resolve;
@@ -2300,6 +2301,7 @@ pub(crate) fn begin(ctx: &Context) {
     }
     let Some((keys, mut matcher)) = taken else { return };
     let repeat_ids = frame::shortcut_repeat_ids(ctx, viewport);
+    let repeats = repeat_ids.as_deref().map_or_else(|| Env::root_for(ctx, viewport).is_some_and(|env| env.shortcuts_repeat), |ids| !ids.is_empty());
     let modal_at_start = overlay::any_open(ctx, overlay::OpenFilter::Modal);
     let key_fired = |hit: Hit, target: Option<Id>, time: f64, place: Option<usize>| Fired {
         command: hit.command,
@@ -2409,6 +2411,9 @@ pub(crate) fn begin(ctx: &Context) {
                 fired.extend(held.map(|held| release_fired(held, shortcut.input.mods, time, Some(shortcut.place))));
             }
             FirePhase::Repeat => {
+                if !repeats {
+                    continue;
+                }
                 // An enabled repeat runs its chord's command again. It neither completes a double press nor settles a
                 // wait. A momentary or tool command keeps the key its press held. A waiting key or a key with an enabled
                 // hold binding does not repeat.

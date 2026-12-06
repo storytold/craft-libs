@@ -16,6 +16,7 @@ use craft_ui::runtime::commands::{
     AppCatalog, Binding, CommandDef, CommandDefError, CommandInput, CommandScope, CommandSet, CommandState, CommandStates, Commands as _,
     EditCommands, FirePhase, Scope, TypingRule, WindowCommand, declare_child,
 };
+use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::windows::{hold_close, root_close_requested};
@@ -402,15 +403,17 @@ fn only_the_winning_shortcut_repeats_in_the_current_command_policy() {
     assert_eq!(fired(&frames), [(PANEL_COMMAND.to_owned(), FirePhase::Press)], "the next press still reaches the original winner");
 }
 
-/// A root opt-in also sees an approved held key deferred behind a pointer press, without letting
-/// the same chord repeat in a child viewport.
+/// A held key behind a pointer press reads the policy at delivery. The root's opt-in leaves the
+/// same chord press-only in a child viewport unless the child has its own permission.
 #[trial]
 fn deferred_repeats_use_the_policy_of_the_viewport_that_receives_them() {
     let id = "chordTrial.repeat";
     let def = CommandDef::new(id, "Repeatable command", Scope::app()).with_default(Binding::parse("F8").expect("the trial's chord parses"));
     let catalog = AppCatalog::new(vec![def], 1).expect("the trial's catalog is valid");
+    let input = CommandInput::new().catalog(catalog);
+    let root_opt_in = || input.clone().shortcut_repeats(ViewportId::ROOT, vec![id.to_owned()].into());
     let mut frames = Frames::new();
-    frames.commands(CommandInput::new().catalog(catalog).shortcut_repeats(ViewportId::ROOT, vec![id.to_owned()].into()));
+    frames.commands(root_opt_in());
     let show = |_: &mut Ui| {};
     frames.idle(2, show);
     let fired = |frames: &Frames| take_output(&frames.ctx).fired.into_iter().map(|fired| (fired.command.id, fired.phase)).collect::<Vec<_>>();
@@ -425,12 +428,47 @@ fn deferred_repeats_use_the_policy_of_the_viewport_that_receives_them() {
     frames.frame(vec![pointer(false)], show);
     assert_eq!(fired(&frames), [(id.to_owned(), FirePhase::Repeat)], "the deferred key reads the same viewport's policy");
 
+    frames.frame(vec![pointer(true), repeat()], show);
+    assert!(fired(&frames).is_empty(), "the next repeat waits as well");
+    frames.commands(input.clone());
+    frames.frame(vec![pointer(false)], show);
+    assert!(fired(&frames).is_empty(), "removing the override before delivery falls back to the disabled root policy");
+
+    frames.frame(vec![pointer(true), repeat()], show);
+    assert!(fired(&frames).is_empty(), "the repeat waits even while shortcuts are disabled");
+    frames.commands(root_opt_in());
+    frames.frame(vec![pointer(false)], show);
+    assert_eq!(fired(&frames), [(id.to_owned(), FirePhase::Repeat)], "enabling the command before delivery admits the deferred key");
+
     let child = ViewportId::from_hash_of("repeat trial child");
     frames.frame_in_viewport(child, Vec::new(), show);
     frames.frame_in_viewport(child, vec![press()], show);
     assert_eq!(fired(&frames), [(id.to_owned(), FirePhase::Press)], "the child has a live binding");
     frames.frame_in_viewport(child, vec![repeat()], show);
     assert!(fired(&frames).is_empty(), "the root's allowlist does not apply in the child");
+
+    let mut repeat_root = RootEnv::default();
+    repeat_root.shortcuts_repeat = true;
+    frames.root(repeat_root.clone());
+    frames.commands(input.clone().shortcut_repeats(ViewportId::ROOT, Vec::new().into()));
+    frames.frame(Vec::new(), show);
+    frames.frame_in_viewport(child, vec![repeat()], show);
+    assert_eq!(fired(&frames), [(id.to_owned(), FirePhase::Repeat)], "the child still uses the enabled global setting");
+    frames.frame(vec![repeat()], show);
+    assert!(fired(&frames).is_empty(), "an empty viewport override takes precedence over the enabled global setting");
+
+    frames.commands(input);
+    frames.frame(vec![pointer(true), repeat()], show);
+    assert!(fired(&frames).is_empty(), "the repeat waits in the globally enabled viewport");
+    frames.root(RootEnv::default());
+    frames.frame(vec![pointer(false)], show);
+    assert!(fired(&frames).is_empty(), "a previously enabled global setting cannot admit the deferred key");
+
+    frames.frame(vec![pointer(true), repeat()], show);
+    assert!(fired(&frames).is_empty(), "a repeat waits even when the receiving viewport was globally disabled");
+    frames.root(repeat_root);
+    frames.frame(vec![pointer(false)], show);
+    assert_eq!(fired(&frames), [(id.to_owned(), FirePhase::Repeat)], "the newly enabled global setting applies at delivery");
 }
 
 /// A graph's scope, declared a child of `EDITOR`, shown inside a container of `VIEW`.

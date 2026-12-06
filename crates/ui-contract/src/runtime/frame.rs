@@ -524,7 +524,7 @@ pub(crate) fn root_input(ctx: &Context) -> RootInput {
         .unwrap_or_else(|| RootInput::of(&RootEnv::default()))
 }
 
-/// The command repeat override for this viewport, available before the pass installs its root environment.
+/// The command repeat override for the viewport receiving this pass's shortcuts.
 pub(crate) fn shortcut_repeat_ids(ctx: &Context, viewport: ViewportId) -> Option<Arc<[String]>> {
     pass_state::with::<FrameState, _>(ctx, |state| {
         let (target, ids) = state.input.as_ref()?.commands.shortcut_repeats.as_ref()?;

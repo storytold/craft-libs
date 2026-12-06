@@ -6,7 +6,7 @@ use crate::runtime::commands::{self, EditCommands, FirePhase, NavCommand, Window
 use crate::runtime::egui::input::{self as raw_input, Arrived, KeyEvent, RawInput};
 use crate::runtime::env::Env;
 use crate::runtime::focus::{self, EditSet, EndKey, KeyUse};
-use crate::runtime::frame::{ChromeToggle, request_chrome_toggle, shortcut_repeat_ids};
+use crate::runtime::frame::{ChromeToggle, request_chrome_toggle};
 use crate::runtime::overlay;
 use crate::runtime::sampler;
 use craft_behavior::{EditCommand, OwnerClass};
@@ -69,8 +69,6 @@ struct Strip<'a> {
     alt_code_ended: bool,
     /// Whether the window's keymap binds a chord to a command that is enabled now (`commands::runs_now`).
     bound: &'a dyn Fn(&Chord) -> bool,
-    /// Whether to retain held-key repeats as shortcut candidates.
-    repeats: bool,
 }
 
 /// How the strip reads one raw event beside its key reading: when it arrived, and what its neighbours say of it.
@@ -512,16 +510,15 @@ impl Strip<'_> {
                     held: Vec::new(),
                     ime: false,
                 });
-                if !repeat || self.repeats {
-                    batch.shortcuts.push(Shortcut {
-                        input: *input,
-                        phase: if repeat { FirePhase::Repeat } else { FirePhase::Press },
-                        press: Some(batch.presses.len() - 1),
-                        canvas: false,
-                        at,
-                        place: batch.place,
-                    });
-                }
+                // The command board checks repeat policy once it knows the receiving viewport and command.
+                batch.shortcuts.push(Shortcut {
+                    input: *input,
+                    phase: if repeat { FirePhase::Repeat } else { FirePhase::Press },
+                    press: Some(batch.presses.len() - 1),
+                    canvas: false,
+                    at,
+                    place: batch.place,
+                });
                 true
             }
         }
@@ -753,8 +750,6 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     // disabled (Word's Alt+Shift+- Collapse outside Outline) leaves the text typed (Option+Shift+- is an em dash).
     let bound = |chord: &Chord| commands::runs_now(ctx, viewport, chord);
     let press_captured = crate::runtime::pointer::press_captured_in(ctx, viewport) || crate::runtime::drag::running(ctx);
-    let repeats = shortcut_repeat_ids(ctx, viewport)
-        .map_or_else(|| Env::root_for(ctx, viewport).is_some_and(|env| env.shortcuts_repeat), |ids| !ids.is_empty());
     let tab_in_egui = record.tab_in_egui || focus::tab_has_no_stop(ctx, viewport);
     let latest_pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos());
     let (batch, visible, later, split) = with(ctx, viewport, |stage| {
@@ -787,7 +782,6 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             in_menu: record.menu.is_some(),
             alt_code_ended,
             bound: &bound,
-            repeats,
         };
         let mut batch = Batch::default();
         let mut visible = None;
