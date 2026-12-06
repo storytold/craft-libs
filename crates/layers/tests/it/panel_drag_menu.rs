@@ -205,6 +205,25 @@ fn right_click_reports_the_effects_badge_separately_from_the_row() {
     }
 }
 
+/// A right-click on a group's disclosure triangle opens the row's menu marked as asked on the triangle, and leaves
+/// the group as it is; on the row's name it is not marked.
+#[trial]
+fn right_click_reports_a_groups_disclosure_separately_from_the_row() {
+    for arrow in [true, false] {
+        let (mut fixture, seen, asked) = rig();
+        let row = node(&fixture, "Group 1");
+        let at =
+            if arrow { testing::disclosure_rect(fixture.ctx(), row.node.into()).expect("the group's disclosure").center() } else { row.center() };
+        right_click(&mut fixture, at);
+        let asked = asked.borrow();
+        let target = asked.last().expect("the group opened its context menu");
+        assert_eq!(target.row, Some(LayerRowKey::Layer(1)));
+        assert!(target.part.is_none(), "the triangle is not a thumbnail");
+        assert_eq!(target.on_disclosure, arrow);
+        assert!(!seen.borrow().iter().any(|event| matches!(event, LayersEvent::Open(_))), "a right-click does not open or close the group");
+    }
+}
+
 /// The row menu ends with the Label Color submenu, whose pick colours the row's layer as the eye's menu does.
 #[trial]
 fn the_row_menus_label_color_submenu_colours_the_layer() {

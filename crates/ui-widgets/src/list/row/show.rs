@@ -31,7 +31,7 @@ pub(super) const TOGGLE: PartKey = PartKey::new("toggle");
 pub(super) const TEXT_CELL: PartKey = PartKey::new("text-cell");
 pub(super) const TOGGLE_CELL: PartKey = PartKey::new("toggle-cell");
 const LABEL_CELL: PartKey = PartKey::new("label-cell");
-const DISCLOSURE: PartKey = PartKey::new("disclosure");
+pub(super) const DISCLOSURE: PartKey = PartKey::new("disclosure");
 
 pub(super) const LINK: PartKey = PartKey::new("link");
 const PROGRESS: PartKey = PartKey::new("progress");
