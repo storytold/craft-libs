@@ -181,6 +181,9 @@ mod tests {
         for (work, expected) in [
             ((0, 0, 1920, 1046), (-8, -8, 1928, 1054)),
             ((0, 48, 1920, 1080), (-8, 40, 1928, 1088)),
+            // Work areas a few pixels in from the monitor edge, thinner than the frame.
+            ((0, 2, 1920, 1080), (-8, -6, 1928, 1088)),
+            ((0, 0, 1920, 1078), (-8, -8, 1928, 1086)),
             ((48, 0, 1920, 1080), (40, -8, 1928, 1088)),
             ((0, 0, 1872, 1080), (-8, -8, 1880, 1088)),
         ] {
@@ -193,7 +196,7 @@ mod tests {
     fn a_top_taskbar_is_cleared_on_a_monitor_left_of_and_above_the_primary() {
         let monitor = (-1920, -1080, 0, 0);
         let work = (-1920, -1032, 0, 0);
-        for border in [0, 8, 32] {
+        for border in [0, 8, 16, 32] {
             let rect = (-1920 - border, -1080 - border, border, border);
             let expected = (-1920 - border, -1032 - border, border, border);
             assert_eq!(clamped_rect(rect, monitor, work), Some(expected), "border {border}");
@@ -220,6 +223,7 @@ mod tests {
         assert_eq!(clamped_rect((100, 200, 1100, 900), monitor, work), None, "moved");
         assert_eq!(clamped_rect((-500, -7, 1427, 1087), monitor, work), None, "resized");
         assert_eq!(clamped_rect((-8, -8, 1928 + 40, 1088), monitor, work), None, "past the frame limit");
+        assert_eq!(clamped_rect((-500, -8, 1428, 1088), monitor, (0, 48, 1920, 1080)), None, "resized under a top taskbar");
         assert_eq!(clamped_rect((0, 48, 960, 1080), monitor, (0, 48, 1920, 1080)), None, "snapped to half the screen");
     }
 
@@ -242,6 +246,9 @@ mod tests {
         // A taskbar that reserves its work area is cleared by `clamped_rect` instead.
         assert_eq!(short_of_autohide_taskbars(rect, monitor, (0, 0, 1920, 1032), &[Side::Bottom]), None, "shown taskbar");
         assert_eq!(short_of_autohide_taskbars((0, 0, 960, 1080), monitor, monitor, &[Side::Bottom]), None, "half-screen");
+        // A monitor above and left of the primary one.
+        let monitor = (-1920, -1080, 0, 0);
+        assert_eq!(short_of_autohide_taskbars((-1928, -1088, 8, 8), monitor, monitor, &[Side::Top]), Some((-1928, -1079, 8, 8)));
     }
 
     #[test]
@@ -254,7 +261,10 @@ mod tests {
         assert_eq!(taskbar_edge((1918, 0, 1980, 1080), monitor), Some(Side::Right));
         assert_eq!(taskbar_edge((1920, 1032, 3840, 1080), monitor), None, "other monitor");
         // The monitor below has the part of the auto-hidden taskbar parked past the upper monitor's bottom edge.
-        assert_eq!(taskbar_edge((0, 1078, 1920, 1126), (0, 1080, 1920, 2160)), None, "neighbor's auto-hidden taskbar");
+        let below = (0, 1080, 1920, 2160);
+        assert_eq!(taskbar_edge((0, 1078, 1920, 1126), below), None, "neighbor's auto-hidden taskbar");
+        assert_eq!(taskbar_edge((0, 2158, 1920, 2206), below), Some(Side::Bottom), "its own auto-hidden taskbar");
+        assert_eq!(taskbar_edge((0, 1080, 1920, 1128), below), Some(Side::Top), "its own shown top taskbar");
         assert!(taskbar_edge((i32::MIN, i32::MIN, i32::MAX, i32::MAX), monitor).is_some(), "no overflow");
     }
 }
