@@ -485,7 +485,6 @@ fn a_typed_drag_reads_back_in_another_window_with_the_session_pointer() {
         frame(vec![moved(to)]);
     }
     frame(vec![]);
-    eprintln!("DIAG a_typed_drag_reads_back_in_another_window_with_the_session_pointer: first read {:?}", *read.borrow());
     let (payload, first, egui_first) = read.borrow().expect("the other window reads the running drag");
     assert_eq!(payload, 7, "the payload is the one the chip dragged");
     frame(vec![moved(further)]);

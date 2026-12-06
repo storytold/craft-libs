@@ -2939,14 +2939,7 @@ fn a_trailing_part_is_a_tab_stop_without_hover_and_space_activates_it() {
     let remove = fixture.by_label(REMOVES[0]).expect("the part has a node");
     let first = fixture.by_label(NAMES[0]).expect("the first row has a node");
     fixture.key(Key::Tab, Modifiers::NONE).settle();
-    eprintln!("DIAG a_trailing_part_is_a_tab_stop_without_hover_and_space_activates_it: after Tab focused {:?}", craft_ui::testing::access::focused_key(fixture.tree()));
     fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
-    eprintln!(
-        "DIAG a_trailing_part_is_a_tab_stop_without_hover_and_space_activates_it: after Down focused {:?}, row {:?}, part {:?}",
-        craft_ui::testing::access::focused_key(fixture.tree()),
-        first.node,
-        remove.node
-    );
     fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
     assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), remove.node, "the keys reach the part");
     seen.borrow_mut().clear();
