@@ -426,6 +426,9 @@ pub struct ParamDialog<'a> {
     /// further apart (FilmCraft's AAF export and Export Frame, as production's egui windows did).
     #[prop]
     row_gap: Option<Gap>,
+    /// App values the rows take over the app's ([`env`](ParamDialog::env)): one dialog's captions at the row start
+    /// (FilmCraft's AAF export, `CaptionAlign::Start`).
+    env_values: crate::runtime::env::AppValues,
     /// In a document dialog ([`ParamLayout::Document`]), how the radio rows arrange their caption and options:
     /// [`RadioLayout::Line`] by default.
     #[prop]
@@ -584,6 +587,7 @@ impl<'a> ParamDialog<'a> {
             layout: None,
             caption_column: false,
             row_gap: None,
+            env_values: crate::runtime::env::AppValues::default(),
             radios: RadioLayout::Line,
             closable: true,
             close_unchanged: false,
@@ -616,6 +620,13 @@ impl<'a> ParamDialog<'a> {
     /// has no setter for (`Dialog::overlay`, say). It runs after the settings `ParamDialog` makes itself.
     pub fn shaped(mut self, shape: impl FnOnce(Dialog<'a>) -> Dialog<'a> + 'a) -> Self {
         self.shaped = Some(Shaped(Box::new(shape)));
+        self
+    }
+
+    /// Sets app values for this dialog's rows over the app's own (`with_env` round the rows): a dialog that lays out its
+    /// captions apart from the app's other dialogs.
+    pub fn env(mut self, set: impl FnOnce(&mut crate::runtime::env::AppValues)) -> Self {
+        set(&mut self.env_values);
         self
     }
 
@@ -721,6 +732,7 @@ impl<'a> ParamDialog<'a> {
             layout,
             caption_column,
             row_gap,
+            env_values,
             radios,
             closable,
             close_unchanged,
@@ -867,6 +879,7 @@ impl<'a> ParamDialog<'a> {
             labels: if layout == ParamLayout::Document && !tabs.is_empty() { Some(LabelScheme::Inspector) } else { layout.labels() },
             caption_column: caption_column && layout == ParamLayout::Document,
             row_gap,
+            env_values: &env_values,
             radios,
             canvas,
             read_only,
@@ -1370,6 +1383,8 @@ struct DialogRows<'p> {
     caption_column: bool,
     /// The gap between the rows ([`ParamDialog::row_gap`]).
     row_gap: Option<Gap>,
+    /// App values the rows take ([`ParamDialog::env`]).
+    env_values: &'p crate::runtime::env::AppValues,
     /// How radio rows arrange their options ([`ParamDialog::radios`]).
     radios: RadioLayout,
     canvas: Option<egui::Id>,
@@ -1399,11 +1414,14 @@ impl DialogRows<'_> {
         if let Some(canvas) = self.canvas {
             rows = rows.canvas(canvas);
         }
-        if self.caption_column {
+        if self.caption_column || !self.env_values.is_empty() {
             return crate::runtime::env::with_env(
                 ui,
                 |scope| {
-                    scope.values.set(CaptionColumn::SHARED);
+                    scope.values = self.env_values.clone();
+                    if self.caption_column {
+                        scope.values.set(CaptionColumn::SHARED);
+                    }
                 },
                 |ui| rows.show(ui),
             );
