@@ -29,6 +29,7 @@
     "state.selected": "{accent.soft}",
     "state.selected_hover": "{accent.soft}",
     "surface.panel": "#282a36",
+    "text.muted": "#dfe2ec",
     "text.normal": "#f8f8f2"
   }
 }
