@@ -659,9 +659,9 @@ fn escape_restores_the_selected_family_after_keyboard_font_preview() {
         assert!(matches!(seen.borrow().preview.as_deref(), Some("Inter" | "Ubuntu")), "Down previews a matching family");
         assert!(shows(&fx, "n"));
         if more_typing {
-            fx.type_text("t");
+            fx.type_text("te");
             fx.settle();
-            assert!(shows(&fx, "nt"), "typing continues in the same draft after Down");
+            assert!(shows(&fx, "nte"), "typing continues in the same draft after Down");
             assert!(fx.by_label("Favorite Inter").is_some());
             assert!(fx.by_label("Favorite Ubuntu").is_none());
         }
