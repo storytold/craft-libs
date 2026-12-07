@@ -246,6 +246,8 @@ struct AngleCollected {
     events: EditEvents<Option<f64>>,
     alert: Option<RangeAlert>,
     invalid: Option<RangeAlert>,
+    /// An edit ended on text that does not parse: its alert names the angle kept once the events applied.
+    unparsed_end: bool,
 }
 
 /// The alert of an Angle entry the field does not report itself, worded as the field words its range; the angle is
@@ -264,8 +266,13 @@ fn unparsed_end<T>(ui: &Ui, edit: &EditResponse<T>) -> bool {
     let id = edit.response.id.with("unparsed_end");
     let was_unparsed = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     let entered = edit.unparsed && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    if entered {
-        ui.memory_mut(|m| m.surrender_focus(edit.response.id));
+    // The text part's own egui widget holds key focus, not the component, so the focus egui holds inside it goes.
+    if entered && craft_ui::runtime::focus::has(ui.ctx(), edit.response.id) {
+        ui.memory_mut(|m| {
+            if let Some(widget) = m.focused() {
+                m.surrender_focus(widget);
+            }
+        });
     }
     // An Enter reports the end itself, so the focus it gives up reports nothing more.
     ui.data_mut(|d| d.insert_temp(id, edit.unparsed && !entered));
@@ -514,19 +521,13 @@ impl<M: Value> Pass<'_, M> {
                 None => {}
             }
             if checked && unparsed_end(ui, &field.edit) {
-                sink.invalid = Some(angle_alert(current));
+                sink.unparsed_end = true;
             }
         });
-        let AngleCollected { events, alert, invalid } = collected.into_inner();
+        let AngleCollected { events, alert, invalid, unparsed_end } = collected.into_inner();
         // The Brush's Angle committed empty keeps the angle, with the range alert.
         let blank = |event: &EditEvent<Option<f64>>| matches!(event, EditEvent::Commit { after: None, .. } | EditEvent::Set { after: None, .. });
-        let alert = alert.or_else(|| (checked && events.iter().any(blank)).then(|| angle_alert(current)));
-        if alert.is_some() {
-            self.out_of_range = alert;
-        }
-        if invalid.is_some() {
-            self.invalid_entry = invalid;
-        }
+        let committed_blank = checked && events.iter().any(blank);
         // Only a proposed angle is made whole: a `before` keeps the host's angle, so a cancel or an undo restores it.
         let whole = |shown: Option<f64>| shown.map(|degrees| degrees.round().clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end()));
         let events: EditEvents<Option<f64>> = events
@@ -543,6 +544,16 @@ impl<M: Value> Pass<'_, M> {
                 v.angle = degrees;
             }
         });
+        // The alerts the field does not report name the angle kept once the events applied: a rejected leave restores
+        // the angle the edit started from, not the number typed before.
+        let alert = alert.or_else(|| committed_blank.then(|| angle_alert(self.values.angle)));
+        if alert.is_some() {
+            self.out_of_range = alert;
+        }
+        let invalid = invalid.or_else(|| unparsed_end.then(|| angle_alert(self.values.angle)));
+        if invalid.is_some() {
+            self.invalid_entry = invalid;
+        }
     }
 
     /// A checkbox over a flag; a pick is one `Set`.
