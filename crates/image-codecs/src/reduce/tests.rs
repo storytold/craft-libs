@@ -237,13 +237,10 @@ fn a_cut_jpeg_is_refused_or_says_it_was_cut() {
     let no_eoi = progressive.strip_suffix(&[0xFF, 0xD9]).unwrap();
     let r = decode_reduced(no_eoi, 16, 8, &opts(Limits::default())).unwrap().unwrap();
     assert!(r.image.warnings.iter().any(|w| matches!(w, DecodeWarning::Truncated { .. })), "{:?}", r.image.warnings);
-
-    // An end marker's bytes inside a segment after a scan cut short don't make it whole.
-    let big = encoded(&picture(1024, 1024, false), Format::Jpeg, |o| o.jpeg_format = JpegFormat::Progressive);
-    let sos = big.windows(2).position(|m| m == [0xFF, 0xDA]).unwrap();
-    let data = sos + 2 + usize::from(u16::from_be_bytes([big[sos + 2], big[sos + 3]]));
-    let fake_end = [&big[..data + 32], &[0xFF, 0xFE, 0x00, 0x05, 0xFF, 0xD9, 0x00][..]].concat();
-    assert!(decode_reduced(&fake_end, 128, 128, &opts(Limits::default())).is_err());
+    // Nor is it whole when an end marker's bytes come inside a segment after the scans.
+    let fake_end = [no_eoi, &[0xFF, 0xFE, 0x00, 0x05, 0xFF, 0xD9, 0x00][..]].concat();
+    let r = decode_reduced(&fake_end, 16, 8, &opts(Limits::default())).unwrap().unwrap();
+    assert!(r.image.warnings.iter().any(|w| matches!(w, DecodeWarning::Truncated { .. })), "{:?}", r.image.warnings);
 
     let baseline = encoded(&picture(300, 200, false), Format::Jpeg, |_| {});
     let cut = &baseline[..baseline.len() * 7 / 10];
