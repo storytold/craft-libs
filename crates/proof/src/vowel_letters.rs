@@ -19,7 +19,9 @@ pub(crate) struct InParts {
 
 /// The Gujarati vowel letters (and the one vowel sign) Unicode lists as not to be composed from
 /// parts (Core Specification, section 12.4, "Gujarati Vowel Letters"). `અ` `ા` `ૅ` is left as
-/// typed: that table gives it as `ઓ`, though its shape and the `ૉ` row are those of `ઑ`.
+/// typed: that table gives it as `ઓ`, though its shape and the `ૉ` row are those of `ઑ`. `અ` `ા`
+/// `ે` is `ઓ`, as the sign `ો` is drawn (`ા` with `ે`'s stroke) and as `અ` `ા` `ૈ` is `ઔ`; `અ` `ૅ`
+/// `ા` is `ઑ`, from the table's `ૉ` and `ઑ` rows.
 pub(crate) const GUJARATI: Sequences = &[
     ("\u{0A85}\u{0ABE}", Some('\u{0A86}')),
     ("\u{0A85}\u{0AC5}", Some('\u{0A8D}')),
@@ -29,6 +31,8 @@ pub(crate) const GUJARATI: Sequences = &[
     ("\u{0A85}\u{0ACB}", Some('\u{0A93}')),
     ("\u{0A85}\u{0ACC}", Some('\u{0A94}')),
     ("\u{0A85}\u{0ABE}\u{0AC8}", Some('\u{0A94}')),
+    ("\u{0A85}\u{0ABE}\u{0AC7}", Some('\u{0A93}')),
+    ("\u{0A85}\u{0AC5}\u{0ABE}", Some('\u{0A91}')),
     ("\u{0A85}\u{0ABE}\u{0AC5}", None),
     ("\u{0AC5}\u{0ABE}", Some('\u{0AC9}')),
 ];
@@ -77,6 +81,9 @@ mod tests {
             ("અૉફિસ", "ઑફિસ"),
             // Three parts, and the sign ૉ typed as ૅ and ા after a consonant.
             ("અાૈષધ", "ઔષધ"),
+            ("અાેરડો", "ઓરડો"),
+            ("અૅાફિસ", "ઑફિસ"),
+            ("અૅક", "ઍક"),
             ("ડૅાક્ટર", "ડૉક્ટર"),
             // Twice in one word.
             ("અાઅેક", "આએક"),

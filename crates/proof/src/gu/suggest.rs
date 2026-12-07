@@ -11,17 +11,23 @@ pub fn suggest(word: &str, max: usize) -> Vec<String> {
 
 /// [`suggest`] against a given dictionary. A word with a vowel letter typed in parts (`અ` + `ા`
 /// for `આ`) is ranked as it should be typed, since the dictionary spells its words so, and that
-/// spelling comes first when the dictionary has it.
+/// spelling comes first (as the dictionary shows its words) when the dictionary has it and the
+/// word is one the ranking takes (one word, not too long).
 pub fn suggest_in(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
     let Some(fixed) = crate::vowel_letters::compose(word, crate::vowel_letters::GUJARATI) else {
         return crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT);
     };
     let mut out = crate::affix_suggest::suggest_in(d, &fixed, max, &Tuning::DEFAULT);
-    if max > 0 && d.check(&fixed) && d.can_suggest(&fixed) {
-        out.retain(|s| *s != fixed);
-        out.insert(0, fixed);
+    let fixed = fixed.trim();
+    let one_word = !fixed.is_empty() && fixed.chars().count() <= crate::affix_suggest::MAX_LETTERS && !fixed.contains(char::is_whitespace);
+    if max > 0 && one_word && d.check(fixed) && d.can_suggest(fixed) {
+        let shown = d.output(fixed).into_owned();
+        out.retain(|s| *s != shown);
+        out.insert(0, shown);
         out.truncate(max);
     }
+    // The ranking left out the fixed spelling, not the word as typed, which OCONV can give back.
+    out.retain(|s| s != word.trim());
     out
 }
 
@@ -106,6 +112,19 @@ mod tests {
         // With no other slip, the word typed right is the first suggestion.
         assert_eq!(suggest("ઘરઅો", 8).first().map(String::as_str), Some("ઘરઓ"));
         assert!(suggest("ઘરઅો", 0).is_empty());
+        // That word is shown as the dictionary shows its words (OCONV), and only for one word.
+        let d = AffixDict::from_hunspell("SET UTF-8\nOCONV 1\nOCONV ઓ X\n", "1\nઘરઓ\n", &[]).unwrap();
+        let first = suggest_in(&d, "ઘરઅો", 8).into_iter().next();
+        assert_eq!(first.as_deref(), Some(&*d.output("ઘરઓ")));
+        assert_ne!(first.as_deref(), Some("ઘરઓ"));
+        // Never the input itself, even when the dictionary shows the word typed in parts.
+        let d = AffixDict::from_hunspell("SET UTF-8\nOCONV 1\nOCONV ઓ અો\n", "1\nઘરઓ\n", &[]).unwrap();
+        assert!(!suggest_in(&d, "ઘરઅો", 1).contains(&"ઘરઅો".into()));
+        let d = AffixDict::from_hunspell("SET UTF-8\nREP 1\nREP ઘરઓ ઘરઔ\nOCONV 1\nOCONV ઔ અો\n", "1\nઘરઔ\n", &[]).unwrap();
+        assert!(!suggest_in(&d, "ઘરઅો", 8).contains(&"ઘરઅો".into()));
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nઘરઓ ગામ\n", &[]).unwrap();
+        assert!(d.check("ઘરઓ ગામ"));
+        assert!(suggest_in(&d, "ઘરઅો ગામ", 8).is_empty());
     }
 
     #[test]

@@ -62,10 +62,11 @@ pub fn is_correct_with(d: &AffixDict, word: &str) -> bool {
 
 /// [`is_correct_with_options`] against a given dictionary. A word with a vowel letter typed in
 /// parts (`અ` + `ા` for `આ`) is looked up as it should be typed: the grammar check reports the
-/// parts ([`crate::vowel_letters`]), so the word is not marked twice.
+/// parts ([`crate::vowel_letters`]), so the word is not marked twice. It is tried as typed first,
+/// so a word added to the user dictionary (or ignored) typed in parts still matches.
 fn check(d: &AffixDict, word: &str, opts: &crate::Options) -> bool {
-    let fixed = crate::vowel_letters::compose(word, crate::vowel_letters::GUJARATI);
-    crate::script_checks::is_correct(&SCRIPT, d, fixed.as_deref().unwrap_or(word), opts)
+    let correct = |w: &str| crate::script_checks::is_correct(&SCRIPT, d, w, opts);
+    correct(word) || crate::vowel_letters::compose(word, crate::vowel_letters::GUJARATI).is_some_and(|fixed| correct(&fixed))
 }
 
 /// Gujarati for the shared checks: the whole block is kept in words, its letters are everything
@@ -185,6 +186,10 @@ mod tests {
         let issues = crate::check_text(text, &[(0..text.len(), crate::ProofLang::Gu)]);
         assert!(issues.iter().any(|i| i.kind == crate::IssueKind::Spelling), "{issues:?}");
         assert!(issues.iter().any(|i| i.kind == crate::IssueKind::Grammar && i.suggestions == ["ઘરરઓ"]), "{issues:?}");
+        // A word added to the user dictionary typed in parts is still spelled right.
+        assert!(!is_correct("નવોઅોશબ્દ"));
+        crate::add_word("નવોઅોશબ્દ");
+        assert!(is_correct("નવોઅોશબ્દ"));
     }
 
     #[test]
