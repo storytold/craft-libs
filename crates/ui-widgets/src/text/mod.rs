@@ -79,6 +79,13 @@ impl FieldStyle {
         FieldStyle { surface: cx.field(), metrics, glyph, button: cx.control_of(ControlSize::Sm).height }
     }
 
+    /// The style with its glyph adornments `side` points square: a select's mark at the icon size.
+    #[must_use]
+    pub(crate) fn glyph_side(mut self, side: f32) -> FieldStyle {
+        self.glyph.side = side;
+        self
+    }
+
     /// The style for `look`: `Inline` takes [`StyleCx::inline_field`]'s surface (its hover by the app's
     /// [`InlineHover`](crate::style::InlineHover)), and in a rack of dense rows ([`ControlPlace::Rack`]) it stands as
     /// its text does, a body line and `space.gap.tight` high and its text half that gap in from each side, as a rack's

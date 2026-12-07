@@ -24,7 +24,7 @@ use crate::runtime::focus::{self, FocusRequest, FocusTarget};
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{Remember as _, sub};
 use crate::sections::FooterBar;
-use crate::style::{ComponentStyle, Corners, FocusLook, RuleLook, RuleWidth, StyleColor, StyleCx, SurfaceKind, TypeRole};
+use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleLook, RuleWidth, StyleColor, StyleCx, SurfaceKind, TypeRole};
 use crate::tabs::{PanelTabLook, Tab, TabKind, TabStrip, TornOff};
 use craft_behavior::{CursorIcon, CursorPriority, DockSide, IconId, Metrics, PartKey, PressPhase, Sense, keyed};
 use craft_theme::{ControlSize, GripMark, GripShape, Tokens};
@@ -441,6 +441,9 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// The panel menu button's icon: `more` unless the dock gives another (`DockConfig::panel_menu_icon`).
     #[prop]
     panel_menu_icon: IconId,
+    /// The size of the panel menu button's glyph (`DockConfig::panel_menu_glyphs`).
+    #[prop]
+    panel_menu_glyphs: GlyphRole,
     /// The state of each panel command for the shown panel, published in the group's scope every pass.
     #[prop]
     command_states: Vec<(DockCommands, CommandState)>,
@@ -506,6 +509,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             menu: None,
             panel_menu_shown: true,
             panel_menu_icon: IconId::new("more"),
+            panel_menu_glyphs: GlyphRole::Control,
             command_states: Vec::new(),
             extra: None,
             place: HeaderPlace::Start,
@@ -574,7 +578,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
 
     /// The panel menu button's face.
     fn menu_face(&self, name: Label) -> IconButton<'static> {
-        IconButton::new(self.panel_menu_icon.clone()).size(ControlSize::Sm).popup(PopupKind::Menu).label(name)
+        IconButton::new(self.panel_menu_icon.clone()).size(ControlSize::Sm).glyphs(self.panel_menu_glyphs).popup(PopupKind::Menu).label(name)
     }
 
     /// The room the panel menu button takes past the drag band, with the gap before it; none when it does not show.

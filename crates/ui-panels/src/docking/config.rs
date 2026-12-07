@@ -4,6 +4,7 @@
 use super::targets::ZoneRule;
 use super::{ColumnCards, IconicMode};
 use crate::buttons::ActiveLook;
+use crate::style::GlyphRole;
 use crate::tabs::PanelTabLook;
 use craft_behavior::{DockSide, IconId};
 
@@ -123,6 +124,9 @@ pub struct DockConfig {
     pub panel_menu_always: bool,
     /// The panel menu button's icon: `more` (the default), or `menu` for the three-line mark.
     pub panel_menu_icon: IconId,
+    /// The size of the panel menu button's glyph: the control's glyph (`GlyphRole::Control`, the default), or
+    /// `GlyphRole::Tool` for the icon size, as FilmCraft's three-line mark stood beside its tabs.
+    pub panel_menu_glyphs: GlyphRole,
     /// What the icons of a docked column collapsed to icons open: flyouts, or with [`IconicMode::Rail`] the column
     /// itself, whose icons then stay beside it while it is expanded. Floating windows' icons open flyouts.
     pub iconic_mode: IconicMode,
@@ -177,6 +181,7 @@ impl Default for DockConfig {
             group_order_items: false,
             panel_menu_always: false,
             panel_menu_icon: IconId::new("more"),
+            panel_menu_glyphs: GlyphRole::Control,
             iconic_mode: IconicMode::Flyouts,
             current_outline: false,
             menu_order: DockMenuOrder::HostFirst,
@@ -225,6 +230,13 @@ impl DockConfig {
     #[must_use]
     pub fn panel_menu_icon(mut self, icon: IconId) -> Self {
         self.panel_menu_icon = icon;
+        self
+    }
+
+    /// The size of the panel menu button's glyph ([`panel_menu_glyphs`](Self::panel_menu_glyphs)).
+    #[must_use]
+    pub fn panel_menu_glyphs(mut self, glyphs: GlyphRole) -> Self {
+        self.panel_menu_glyphs = glyphs;
         self
     }
 
