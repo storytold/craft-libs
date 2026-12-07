@@ -13,7 +13,7 @@ workspace = true
 [features]
 default = ["stl", "obj", "ply", "gltf", "fbx", "threemf"]
 stl = []
-obj = []
+obj = ["dep:rayon"]
 ply = []
 gltf = []
 fbx = ["dep:miniz_oxide", "dep:craft-zip"]
@@ -30,6 +30,10 @@ craft-zip = { workspace = true, optional = true }
 # 3MF is an OPC package of XML parts.
 craft-opc = { workspace = true, optional = true }
 craft-xml = { workspace = true, optional = true }
+
+# OBJ: a large file is read in stretches on several threads. wasm32 has none, so it reads in one pass.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = { workspace = true, optional = true }
 
 [dev-dependencies]
 craft-testkit = { workspace = true }
