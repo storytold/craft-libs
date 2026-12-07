@@ -61,7 +61,8 @@ with the clips they join.
 
 Skipped with a warning naming the clip (the rest of the track keeps its positions): nonpositive
 timeline length, speed not finite or outside 0.001–1000, an out point before the in point, or a
-source range past the tick bounds. A clip slipped before its source's first frame (a negative in
+source range that the stored ticks imply past the tick bounds. A stored tick that is itself
+outside the bounds, or not an integer, is an error for the whole read, not a skipped clip. A clip slipped before its source's first frame (a negative in
 point) starts at the source start, with a warning; a range stored wholly before the source start
 (both points negative, from an older project) keeps its length. The whole graph, skipped clips'
 chains included, is read and validated before skipped clips are dropped, so skipping cannot hide
