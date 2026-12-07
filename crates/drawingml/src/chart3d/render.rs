@@ -74,84 +74,39 @@ fn valid(face: &Face) -> bool {
     }
 }
 
-/// An isometric/perspective projection of the unit cube onto the plot rectangle: `u` runs across
-/// the categories, `v` up the values and `d` back along the series (depth) axis.
+/// The plot's front plane maps 1:1 to the rectangle (category slots and values line up with the
+/// axis labels); series depth is a screen-space offset up/right, so rotation stays visible without
+/// shrinking the category pitch.
 #[derive(Clone, Copy, Debug)]
 pub struct Projection {
-    ox: f64,
-    oy: f64,
-    scale: f64,
-    cx: f64,
-    cy: f64,
-    cos_y: f64,
+    plot: Rect,
     sin_y: f64,
-    cos_x: f64,
     sin_x: f64,
-    k: f64,
+    depth_scale: f64,
 }
 
 impl Projection {
     pub fn new(view: &View3D, plot: Rect) -> Self {
         let ry = f64::from(view.rot_y).to_radians();
         let rx = f64::from(view.rot_x).to_radians();
-        let (cos_y, sin_y, cos_x, sin_x) = (ry.cos(), ry.sin(), rx.cos(), rx.sin());
-        // Excel's perspective is 0–120°; right-angle axes are orthographic.
-        let k = if view.right_angle_axes { 0.0 } else { f64::from(view.perspective.unwrap_or(30)).min(120.0) / 120.0 * 0.55 };
-        let raw = |u: f64, v: f64, d: f64| -> (f64, f64, f64) {
-            let x = u * cos_y + d * sin_y;
-            let z = -u * sin_y + d * cos_y;
-            let y = v * cos_x - z * sin_x;
-            let f = 1.0 / (1.0 + k * (z + 0.5)).max(0.2);
-            (x * f, y * f, z)
-        };
-        let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
-        let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for u in [0.0, 1.0] {
-            for v in [0.0, 1.0] {
-                for d in [0.0, 1.0] {
-                    let (x, y, _) = raw(u, v, d);
-                    min_x = min_x.min(x);
-                    min_y = min_y.min(y);
-                    max_x = max_x.max(x);
-                    max_y = max_y.max(y);
-                }
-            }
-        }
-        let span_x = (max_x - min_x).max(1e-3);
-        let span_y = (max_y - min_y).max(1e-3);
-        let scale = (plot.w / span_x).min(plot.h / span_y) * if k > 0.0 { 0.88 } else { 0.86 };
-        let [cx, cy] = plot.center();
-        Self {
-            ox: (min_x + max_x) / 2.0,
-            oy: (min_y + max_y) / 2.0,
-            scale,
-            cx,
-            cy,
-            cos_y,
-            sin_y,
-            cos_x,
-            sin_x,
-            k,
-        }
+        Self { plot, sin_y: ry.sin(), sin_x: rx.sin(), depth_scale: (f64::from(view.depth_percent) / 100.0).clamp(0.2, 2.0) }
     }
 
     pub fn project(&self, u: f64, v: f64, d: f64) -> Point {
-        let x = u * self.cos_y + d * self.sin_y;
-        let z = -u * self.sin_y + d * self.cos_y;
-        let y = v * self.cos_x - z * self.sin_x;
-        let f = 1.0 / (1.0 + self.k * (z + 0.5)).max(0.2);
-        [self.cx + (x * f - self.ox) * self.scale, self.cy - (y * f - self.oy) * self.scale]
+        let depth = d * self.depth_scale;
+        let dx = depth * self.plot.w * 0.42 * self.sin_y;
+        let dy = -depth * self.plot.h * 0.22 * self.sin_x.abs();
+        [self.plot.x + u * self.plot.w + dx, self.plot.y + (1.0 - v) * self.plot.h + dy]
     }
 
-    /// The unprojected depth of a cube point: larger values are farther from the viewer.
-    pub fn depth(&self, u: f64, v: f64, d: f64) -> f64 {
-        let _ = v;
-        -u * self.sin_y + d * self.cos_y
+    /// Larger values are farther from the viewer.
+    pub fn depth(&self, _u: f64, _v: f64, d: f64) -> f64 {
+        d
     }
 
-    /// How much the depth axis is drawn for this view: Excel's `c:depthPercent`.
-    pub fn depth_extent(&self, view: &View3D) -> f64 {
-        0.72 * (f64::from(view.depth_percent) / 100.0).clamp(0.2, 2.0)
+    /// How much of the plot the depth axis covers for this view (Excel's `c:depthPercent`).
+    pub fn depth_extent(&self, _view: &View3D) -> f64 {
+        0.72 * self.depth_scale * 0.8
     }
 }
 
@@ -255,6 +210,20 @@ pub struct Bars<'a> {
     pub colors: &'a [Rgba],
     /// Horizontal bars run their categories up the plot.
     pub horizontal: bool,
+    /// Excel's `c:shape`.
+    pub shape: BarShape,
+}
+
+/// The 3-D bar shape Excel draws (`c:shape`). Cone/pyramid fall back to a box where the shared
+/// geometry has no tapered body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BarShape {
+    #[default]
+    Box,
+    Cylinder,
+    Cone,
+    ConeToMax,
+    Pyramid,
 }
 
 /// Projected columns or bars, far series first.
@@ -271,8 +240,8 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
     for si in (0..nser).rev() {
         let Some(spans) = spec.spans.get(si) else { continue };
         let color = spec.colors.get(si).copied().unwrap_or([64, 64, 64, 255]);
-        let z0 = 0.08 + slot * si as f64;
-        let z1 = z0 + slot * 0.86;
+        let z0 = 0.02 + slot * si as f64;
+        let z1 = z0 + slot * 0.8;
         let front = spec.shading.color(color, FaceKind::Front);
         let top_fill = spec.shading.color(color, FaceKind::Top);
         let side_fill = spec.shading.color(color, FaceKind::Side);
@@ -282,20 +251,7 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
             if u1 - u0 <= 0.0 || w1 - w0 <= 0.0 {
                 continue;
             }
-            let depth_of = |u: f64, v: f64, d: f64| projection.depth(u, v, d);
-            // Top (end) face, from the front edge to the back edge.
-            mesh.push(Face::Polygon {
-                points: vec![
-                    projection.project(u0, w1, z0),
-                    projection.project(u1, w1, z0),
-                    projection.project(u1, w1, z1),
-                    projection.project(u0, w1, z1),
-                ],
-                fill: top_fill,
-                stroke: None,
-                depth: depth_of(u0, w1, z1),
-            });
-            // Side face along the right/back edge.
+            // Box/cone bodies share the front-face outline; a cylinder gets an elliptical top.
             mesh.push(Face::Polygon {
                 points: vec![
                     projection.project(u1, w0, z0),
@@ -305,9 +261,33 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
                 ],
                 fill: side_fill,
                 stroke: None,
-                depth: depth_of(u1, w1, z1),
+                depth: projection.depth(u1, w1, z1),
             });
-            // Front face, stroked so neighbouring bars stay legible.
+            if spec.shape == BarShape::Cylinder {
+                let uc = (u0 + u1) / 2.0;
+                let zc = (z0 + z1) / 2.0;
+                let (ru, rz) = ((u1 - u0) / 2.0, (z1 - z0) / 2.0);
+                let top: Vec<Point> = (0..=24)
+                    .map(|k| {
+                        let a = std::f64::consts::TAU * k as f64 / 24.0;
+                        projection.project(uc + ru * a.cos(), w1, zc + rz * a.sin())
+                    })
+                    .collect();
+                mesh.push(Face::Polygon { points: top, fill: top_fill, stroke: None, depth: projection.depth(uc, w1, z1) });
+            } else {
+                mesh.push(Face::Polygon {
+                    points: vec![
+                        projection.project(u0, w1, z0),
+                        projection.project(u1, w1, z0),
+                        projection.project(u1, w1, z1),
+                        projection.project(u0, w1, z1),
+                    ],
+                    fill: top_fill,
+                    stroke: None,
+                    depth: projection.depth(u0, w1, z1),
+                });
+            }
+            // Front face sits at the front of the series slot and is stroked.
             mesh.push(Face::Polygon {
                 points: vec![
                     projection.project(u0, w0, z0),
@@ -317,7 +297,7 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
                 ],
                 fill: front,
                 stroke: Some(([255, 255, 255, 255], 0.75)),
-                depth: depth_of(u0, w0, z0),
+                depth: projection.depth(u0, w0, z0),
             });
             if spec.shading.has_bevel() {
                 let (iu, iw) = ((u1 - u0) * 0.16, (w1 - w0) * 0.16);
@@ -325,12 +305,12 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
                     points: vec![
                         projection.project(u0 + iu, w1 - iw, z0),
                         projection.project(u1 - iu, w1 - iw, z0),
-                        projection.project(u1 - iu, w1 - iw, z1 * 0.7 + z0 * 0.3),
-                        projection.project(u0 + iu, w1 - iw, z1 * 0.7 + z0 * 0.3),
+                        projection.project(u1 - iu, w1 - iw, (z0 + z1) / 2.0),
+                        projection.project(u0 + iu, w1 - iw, (z0 + z1) / 2.0),
                     ],
                     fill: shade(top_fill, 1.12),
                     stroke: None,
-                    depth: depth_of(u0, w1, z1) - 0.01,
+                    depth: projection.depth(u0, w1, z1) - 0.01,
                 });
             }
         }
@@ -509,8 +489,8 @@ mod tests {
             for v in [0.0, 0.5, 1.0] {
                 for d in [0.0, 0.5, 1.0] {
                     let p = proj.project(u, v, d);
-                    assert!(p[0] >= plot.x - 1.0 && p[0] <= plot.x + plot.w + 1.0, "{p:?}");
-                    assert!(p[1] >= plot.y - 1.0 && p[1] <= plot.y + plot.h + 1.0, "{p:?}");
+                    assert!(p[0] >= plot.x - 1.0 && p[0] <= plot.x + plot.w * 1.6, "{p:?}");
+                    assert!(p[1] >= plot.y - plot.h * 0.3 && p[1] <= plot.y + plot.h + 1.0, "{p:?}");
                 }
             }
         }
@@ -534,6 +514,7 @@ mod tests {
             spans: &spans,
             colors: &colors,
             horizontal: false,
+            shape: BarShape::Box,
         });
         assert!(!mesh.faces.is_empty());
         assert!(mesh.faces.windows(2).all(|w| w[0].depth() >= w[1].depth()), "back to front");
