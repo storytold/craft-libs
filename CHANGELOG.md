@@ -10,6 +10,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   sequences, tracks, clips with exact ticks, links, transitions, markers, captions, and Motion, intrinsic audio and
   Lumetri scalar controls as stored. Bounded against hostile input. Moved from FilmCraft (storytold/filmcraft#4504,
   building on storytold/filmcraft#2312) with its history; FilmCraft's own mapping stays in FilmCraft.
+- `import`, `import_with_report_limit` and `import_document` map a `Document` onto craft-timeline's shared
+  `interchange::Project`, as its FCP7 XML, FCPXML and OTIO readers do: bins, media, generated media, subclips,
+  adjustment layers, every sequence with nested clips, links, markers, Motion, levels in dB, Lumetri through the
+  app's catalog and joined transitions. What the model has no place for is reported or kept in `ext` under `"prproj"`.
 
 ### craft-ui-panels: one unsaved-changes dialog
 
