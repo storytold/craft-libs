@@ -458,6 +458,7 @@ fn blank_core<'a>(
         value_text: std::cell::RefCell::new(None),
         submitted: false,
         escaped: false,
+        rejected: false,
     })
 }
 
