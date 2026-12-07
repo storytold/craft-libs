@@ -559,7 +559,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 picker = picker.face_thumb(paint);
             }
             if let Some((at, open)) = opened_at.as_mut() {
-                picker = picker.open_at(*at, open.reborrowed());
+                picker = picker.at(*at).opened(open.reborrowed());
             }
             let mut out = picker.show(ui);
             let mut picks = tool_picks.take();

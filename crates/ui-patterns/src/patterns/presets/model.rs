@@ -6,6 +6,7 @@ mod library;
 
 pub use library::{GroupPath, PresetChange, PresetError, PresetGroup, PresetId, PresetItem, PresetKey, PresetLibrary, PresetNames};
 
+use crate::contract::{MemoKey, MemoProps};
 use crate::list::ThumbAspect;
 use crate::primitives::{FacePaint, IconSpec};
 use crate::tile_grid::TileBadge;
@@ -156,19 +157,40 @@ pub struct PresetRow<K> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum PresetRowMenu {
-    /// Rename, Move to, Delete, a divider, then the host's `row_items`.
+    /// Rename, Move to, Delete, then a divider and the host's `row_body` when one is set.
     #[default]
     Standard,
-    /// Only the host's `row_items`.
+    /// Only the host's `row_body`.
     Host,
     /// No row menu.
     Off,
 }
 
-impl<K: crate::contract::MemoProps> crate::contract::MemoProps for PresetRow<K> {
-    fn key(&self, key: &mut crate::contract::MemoKey) {
-        let _ = key;
-        todo!("as.F7")
+/// By everything a row shows or is found by: its key, name, depth, kind, count, caption, icon, picture (by its key
+/// and aspect), faded look, tooltip, accessible name, search name, trailing icons and badges.
+impl<K: MemoProps> MemoProps for PresetRow<K> {
+    fn key(&self, key: &mut MemoKey) {
+        self.key.key(key);
+        self.label.key(key);
+        self.depth.key(key);
+        (self.kind == PresetKind::Item).key(key);
+        self.count.key(key);
+        self.caption.key(key);
+        self.icon.key(key);
+        self.preview.as_ref().map(|preview| (preview.paint.key(), preview.aspect)).key(key);
+        self.dimmed.key(key);
+        self.tooltip.key(key);
+        self.accessible_name.key(key);
+        self.search_name.key(key);
+        self.trailing.len().key(key);
+        for (icon, name) in &self.trailing {
+            icon.key(key);
+            name.key(key);
+        }
+        self.badges.len().key(key);
+        for badge in &self.badges {
+            badge.key(key);
+        }
     }
 }
 
@@ -194,9 +216,9 @@ impl<K> PresetRow<K> {
 
     /// Adds a corner badge: on a grid tile, and as a glyph or text trailing mark in the list.
     #[must_use]
-    pub fn badge(self, badge: TileBadge) -> Self {
-        let _ = badge;
-        todo!("as.F7")
+    pub fn badge(mut self, badge: TileBadge) -> Self {
+        self.badges.push(badge);
+        self
     }
 
     /// A group or folder at `depth`.

@@ -412,6 +412,8 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The section editor placed by the collection in this pass.
     renaming_group: Option<usize>,
     events: Vec<GridEvent<K>>,
+    /// The body below the tail rows, set by `tail_body`.
+    tail_body: Option<Box<dyn FnMut(&mut Ui) + 'a>>,
 }
 
 /// How the groups of a grid or a list are set apart.
@@ -540,8 +542,16 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             tail_clicked: Vec::new(),
             renaming_group: None,
             events: Vec::new(),
+            tail_body: None,
         }
         .label(label)
+    }
+
+    /// Shows `body` below the last tile and tail row inside the grid's scroll (`Collection::show_tail_body`).
+    #[must_use]
+    pub fn tail_body(mut self, body: impl FnMut(&mut Ui) + 'a) -> Self {
+        self.tail_body = Some(Box::new(body));
+        self
     }
 
     /// The side of a card's picture at the grid's zoom, from its style in the env of `ui`: the side a host asks its
@@ -1420,6 +1430,16 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         let on_tail = over.is_some_and(|key| self.tail.iter().any(|row| row.key == *key));
         let past_tail = self.tail_from().is_some_and(|from| !self.tail.is_empty() && insert > from);
         !on_tail && !past_tail && self.accepts.as_ref().is_none_or(|test| test.passes(drag, over, insert))
+    }
+
+    fn has_tail_body(&self) -> bool {
+        self.tail_body.is_some()
+    }
+
+    fn show_tail_body(&mut self, ui: &mut Ui) {
+        if let Some(body) = self.tail_body.as_mut() {
+            body(ui);
+        }
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {

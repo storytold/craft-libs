@@ -118,6 +118,8 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The rows' labels are document text at the document's font, size and alignment; UI text keeps its tokens.
     #[prop(name = "document_rows")]
     document: Option<DocumentRows>,
+    /// The body below the last row, set by `tail_body`.
+    tail_body: Option<Box<dyn FnMut(&mut Ui) + 'a>>,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
@@ -164,6 +166,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             ranked: false,
             group_heads: crate::tile_grid::GroupHeads::Titled,
             document: None,
+            tail_body: None,
         }
         .label(label)
     }
@@ -243,6 +246,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
     #[must_use]
     pub fn takes_drop(mut self, kind: DropKind<'a, K>) -> Self {
         self.drops.push(kind);
+        self
+    }
+
+    /// Shows `body` below the last row inside the list's scroll (`Collection::show_tail_body`).
+    #[must_use]
+    pub fn tail_body(mut self, body: impl FnMut(&mut Ui) + 'a) -> Self {
+        self.tail_body = Some(Box::new(body));
         self
     }
 
@@ -397,6 +407,16 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
 
     fn accepts(&self, drag: &ListDrag<K>, over: Option<&K>, insert: usize) -> bool {
         self.accepts.as_ref().is_none_or(|test| test.passes(drag, over, insert))
+    }
+
+    fn has_tail_body(&self) -> bool {
+        self.tail_body.is_some()
+    }
+
+    fn show_tail_body(&mut self, ui: &mut Ui) {
+        if let Some(body) = self.tail_body.as_mut() {
+            body(ui);
+        }
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {

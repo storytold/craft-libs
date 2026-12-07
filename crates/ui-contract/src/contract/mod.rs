@@ -858,6 +858,16 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// Paints in the rows' space over the rows, where the `over` body parts lie, as `paint_body_under` paints under them.
     fn paint_body_over(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>) {}
 
+    /// Whether the collection has a body below its last row ([`Collection::show_tail_body`]). None by default.
+    fn has_tail_body(&self) -> bool {
+        false
+    }
+
+    /// Shows the body below the last row, or below the empty state, in the rows' space: it scrolls and clips with the
+    /// rows, its stops follow theirs, and its keys are its own. Its height is part of the content, measured as shown;
+    /// it does not count toward `max_rows`. Called while `has_tail_body` is true.
+    fn show_tail_body(&mut self, _ui: &mut Ui) {}
+
     /// The empty state at the rect the item step placed. The default shows `CollectionProps::empty`.
     fn empty(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         if let Some(text) = self.items().empty.clone() {

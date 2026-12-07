@@ -80,21 +80,62 @@ pub enum PresetEvent<K> {
     Footer(PresetFooterEvent<K>),
     /// An action row (`PresetBrowser::actions`) was clicked or took Enter: its index among the actions.
     Action(usize),
-    /// A row the host added to the context menu was chosen for `target`.
-    #[non_exhaustive]
-    Menu {
-        /// The preset or group the menu was opened on.
-        target: K,
-        /// The command the host gave the row.
-        command: String,
-    },
+}
+
+/// `at` with its keys mapped through `f`; `None` when one does not map, or for a place the browser never reports.
+fn map_at<K, U>(at: DropAt<K>, f: &impl Fn(K) -> Option<U>) -> Option<DropAt<U>> {
+    match at {
+        DropAt::Onto(key) => Some(DropAt::Onto(f(key)?)),
+        DropAt::Gap { key, insert, .. } => Some(DropAt::gap(map_some(key, f)?, insert)),
+        _ => None,
+    }
+}
+
+/// `key` mapped through `f`: `Some(None)` for no key, `None` when the key does not map.
+fn map_some<K, U>(key: Option<K>, f: &impl Fn(K) -> Option<U>) -> Option<Option<U>> {
+    match key {
+        Some(key) => f(key).map(Some),
+        None => Some(None),
+    }
+}
+
+/// Every key of `keys` mapped through `f`; `None` when one does not map.
+fn map_all<K, U>(keys: Vec<K>, f: &impl Fn(K) -> Option<U>) -> Option<Vec<U>> {
+    keys.into_iter().map(f).collect()
 }
 
 impl<K> PresetEvent<K> {
     /// The event with its keys mapped through `f`; an event any of whose keys `f` does not map is dropped.
     pub fn map_keys<U>(self, f: impl Fn(K) -> Option<U>) -> Option<PresetEvent<U>> {
-        let _ = f;
-        todo!("ct.C26")
+        let f = &f;
+        Some(match self {
+            PresetEvent::Selection(change) => PresetEvent::Selection(match change {
+                SelectionChange::Set(keys) => SelectionChange::Set(map_all(keys, f)?),
+                SelectionChange::Toggle(key) => SelectionChange::Toggle(f(key)?),
+                SelectionChange::Clear => SelectionChange::Clear,
+                // A browser selects rows, never cells.
+                _ => return None,
+            }),
+            PresetEvent::Dropped { at, op, payload, mods } => PresetEvent::Dropped { at: map_at(at, f)?, op, payload, mods },
+            PresetEvent::Select { key, mods } => PresetEvent::Select { key: f(key)?, mods },
+            PresetEvent::Activate { key, mods } => PresetEvent::Activate { key: f(key)?, mods },
+            PresetEvent::Open(change) => PresetEvent::Open(OpenChange { key: f(change.key)?, open: change.open, all: change.all }),
+            PresetEvent::Rename { key, text } => PresetEvent::Rename { key: f(key)?, text },
+            PresetEvent::Delete(key) => PresetEvent::Delete(f(key)?),
+            PresetEvent::MoveTo { key, group } => PresetEvent::MoveTo { key: f(key)?, group: f(group)? },
+            PresetEvent::Reorder(edit) => PresetEvent::Reorder(edit.filter_map(|mv| {
+                Some(ReorderMove { key: f(mv.key)?, keys: map_all(mv.keys, f)?, to: mv.to, copy: mv.copy, parent: map_some(mv.parent, f)? })
+            })?),
+            PresetEvent::DropAt { key, at, mods } => PresetEvent::DropAt { key: f(key)?, at, mods },
+            PresetEvent::Footer(event) => PresetEvent::Footer(match event {
+                PresetFooterEvent::New => PresetFooterEvent::New,
+                PresetFooterEvent::NewGroup => PresetFooterEvent::NewGroup,
+                PresetFooterEvent::Delete => PresetFooterEvent::Delete,
+                PresetFooterEvent::Custom { index } => PresetFooterEvent::Custom { index },
+                PresetFooterEvent::CustomDrop { index, keys } => PresetFooterEvent::CustomDrop { index, keys: map_all(keys, f)? },
+            }),
+            PresetEvent::Action(at) => PresetEvent::Action(at),
+        })
     }
 
     /// A click on `key` with `mods` held.

@@ -1,18 +1,24 @@
 //! Stories of `PresetBrowser`.
 
 use super::{PresetBrowser, PresetDrop, PresetReorder};
+use crate::buttons::Button;
 use crate::choice::SwatchFace;
-use crate::contract::{Bind, DropAt, DropPlace, Entry, ListDrag, SelectMode};
+use crate::contract::{Bind, DropAt, DropPlace, ListDrag, SelectMode, Show as _, ShowContainer as _};
+use crate::layout_components::{Row, Stack};
 use crate::list::ThumbAspect;
+use crate::menu::MenuItem;
 use crate::patterns::presets::{
     CellShape, GroupHeads, PresetEvent, PresetFns, PresetFooterOptions, PresetRow, PresetRowMenu, PresetSource, PresetState, PresetTiles, PresetView,
 };
 use crate::primitives::{FacePaint, IconSpec};
 use crate::runtime::env::{Env, Label};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
+use crate::tile_grid::{BadgeKind, BadgeSlot, CaptionPlace, TileBadge};
 use craft_behavior::{IconId, Selection, SelectionModel};
 use craft_theme::Srgba;
+use craft_theme::variant::Tone;
 use egui::Ui;
+use std::cell::RefCell;
 use egui::ecolor::{Color32, Hsva};
 
 /// The deepest level a group sits at: the Standard folders.
@@ -119,7 +125,8 @@ fn preset_browser_rule_groups(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
         .into()
 }
 
-/// A drop target on the presets (a preset dragged onto another), and a row menu of the host's own rows.
+/// A drop target on the presets (a preset dragged onto another), and a row menu of the host's own body: a checked
+/// row and a disabled row with its reason.
 // PLAN: the sheet's `DropAction` around the browser and `FooterBar` in a `Panel` footer are not shown: their builders are not in this set's bundle.
 #[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
 fn preset_browser_drops(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -129,24 +136,138 @@ fn preset_browser_drops(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .drags(true)
         .takes_drop(PresetDrop::new::<ListDrag<u32>>(DropPlace::Onto, |drag, at| matches!(at, DropAt::Onto(key) if *key != drag.grabbed)))
         .row_menu(PresetRowMenu::Host)
-        .row_items(|key| {
-            vec![
-                Entry::new(String::from("use"), Label::from(format!("Use Preset {key}"))).checked(*key == 1),
-                Entry::new(String::from("lock"), Label::from(String::from("Lock")))
-                    .enabled(false)
-                    .disabled_reason(Label::from(String::from("Already locked"))),
-            ]
+        .row_body(|ui: &mut Ui, key: &u32| {
+            let _ = MenuItem::new(Label::from(format!("Use Preset {key}"))).entry_checked(*key == 1).show(ui);
+            let _ = MenuItem::new(Label::from(String::from("Lock"))).disabled_reason(Label::from(String::from("Already locked"))).show(ui);
         })
         .show(ui);
     let dropped = data.value("dropped", String::new());
     for event in &out.events {
-        match event {
-            PresetEvent::Dropped { at, .. } => *dropped = format!("Dropped {at:?}"),
-            PresetEvent::Menu { target, command } => *dropped = format!("Menu {command} on Preset {target}"),
-            _ => {}
+        if let PresetEvent::Dropped { at, .. } = event {
+            *dropped = format!("Dropped {at:?}");
         }
     }
     let readout = if dropped.is_empty() { String::from("Nothing dropped.") } else { dropped.clone() };
+    StoryOutput::from(out).readout(readout)
+}
+
+/// The library with a caption long enough to wrap under every preset.
+fn captioned_rows(inputs: &(), env: &Env) -> Vec<PresetRow<u32>> {
+    library_rows(inputs, env)
+        .into_iter()
+        .map(|row| if row.is_group() { row } else { row.caption(String::from("Soft round, pressure size")) })
+        .collect()
+}
+
+/// The width of each browser of the captions story: too narrow for a caption on one line.
+const NARROW: f32 = 170.0;
+/// The height of each browser of the captions story.
+const NARROW_HEIGHT: f32 = 260.0;
+
+/// Both caption places in a narrow room: below each tile on one elided line, and below it wrapped.
+#[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
+fn preset_browser_captions(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(captioned_rows));
+    let mut output = StoryOutput::default();
+    Row::new().show(ui, |ui, _| {
+        for (key, label, place) in [("below", "Brushes", CaptionPlace::Below), ("wrapped", "Wrapped Brushes", CaptionPlace::BelowWrapped)] {
+            Stack::new().show(ui, |ui, _| {
+                ui.set_max_width(NARROW);
+                let out = PresetBrowser::new(label, data.bind(key, PresetState::<u32>::new()), &rows)
+                    .view_lock(PresetView::Grid)
+                    .caption_place(place)
+                    .room_height(NARROW_HEIGHT)
+                    .show(ui);
+                // A story reports one component: the first browser stands for both.
+                if place == CaptionPlace::Below {
+                    output = StoryOutput::from(out);
+                }
+            });
+        }
+    });
+    output
+}
+
+/// A body after the last preset, which scrolls with the presets.
+#[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
+fn preset_browser_after(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(library_rows));
+    PresetBrowser::new("Swatches", data.bind("state", PresetState::<u32>::new()), &rows)
+        .toolbar(true)
+        .after(|ui: &mut Ui| {
+            Button::new("New Swatch Set").show(ui);
+        })
+        .show(ui)
+        .into()
+}
+
+/// The library with a lock glyph badge on every fourth preset and a text badge on the next one, in the grid's
+/// corners and as trailing marks in the list.
+fn badged_rows(inputs: &(), env: &Env) -> Vec<PresetRow<u32>> {
+    library_rows(inputs, env)
+        .into_iter()
+        .map(|row| match (row.is_group(), row.key % 4) {
+            (false, 0) => row.badge(TileBadge::new(
+                BadgeSlot::EndTop,
+                BadgeKind::Glyph(IconId::new("lock")),
+                Tone::Neutral,
+                Some(Label::from(String::from("Locked"))),
+            )),
+            (false, 1) => row.badge(TileBadge::new(
+                BadgeSlot::StartBottom,
+                BadgeKind::Text(Label::from(String::from("New"))),
+                Tone::Neutral,
+                Some(Label::from(String::from("Added this week"))),
+            )),
+            _ => row,
+        })
+        .collect()
+}
+
+/// Corner badges on the presets; the toolbar's list view shows them after the label.
+#[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
+fn preset_browser_badges(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(badged_rows));
+    PresetBrowser::new("Swatches", data.bind("state", PresetState::<u32>::new()), &rows).toolbar(true).show(ui).into()
+}
+
+/// Two presets in use at once, each with the current ring, beside a selection of its own.
+#[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
+fn preset_browser_two_current(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(library_rows));
+    PresetBrowser::new("Swatches", data.bind("state", PresetState::<u32>::new()), &rows)
+        .toolbar(true)
+        .current(vec![3, 5])
+        .selection(Bind::given(Selection::single(4)))
+        .show(ui)
+        .into()
+}
+
+/// A row menu that is the host's body alone: its own Rename, which starts the browser's rename, and a command of its
+/// own, reported in the readout.
+#[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
+fn preset_browser_host_menu_body(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(library_rows));
+    let ran = RefCell::new(None::<String>);
+    let browser_id = ui.scope_id().with("host menu body");
+    let out = PresetBrowser::new("Swatches", data.bind("state", PresetState::<u32>::new()), &rows)
+        .browser_id(browser_id)
+        .view_lock(PresetView::List)
+        .row_menu(PresetRowMenu::Host)
+        .row_body(|ui: &mut Ui, key: &u32| {
+            if MenuItem::new(Label::from(String::from("Rename…"))).show(ui).ran {
+                PresetBrowser::request_rename(ui.ctx(), browser_id, key);
+            }
+            if MenuItem::new(Label::from(format!("Duplicate Preset {key}"))).show(ui).ran {
+                *ran.borrow_mut() = Some(format!("Duplicate on Preset {key}"));
+            }
+        })
+        .show(ui);
+    let readout = data.value("ran", String::from("No command run."));
+    if let Some(text) = ran.take() {
+        *readout = text;
+    }
+    let readout = readout.clone();
     StoryOutput::from(out).readout(readout)
 }
 

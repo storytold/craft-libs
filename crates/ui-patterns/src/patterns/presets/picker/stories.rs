@@ -2,8 +2,10 @@
 
 use super::{PickerField, PresetPicker};
 use crate::bars::{Bar, BarKind};
+use crate::buttons::Button;
 use crate::choice::SwatchFace;
-use crate::contract::{Role, ShowContainer as _, Validity};
+use crate::contract::{Role, Show as _, ShowContainer as _, Validity, clicked};
+use crate::layout_components::Row;
 use crate::list::ThumbAspect;
 use crate::patterns::presets::{PresetFns, PresetRow, PresetSource, PresetState};
 use crate::primitives::FacePaint;
@@ -17,6 +19,8 @@ use egui::Ui;
 const AMBER: u32 = 11;
 const CORAL: u32 = 12;
 const TEAL: u32 = 21;
+/// A value no row has.
+const UNLISTED: u32 = 99;
 
 /// Two groups of swatches.
 fn rows(_: &(), _: &Env) -> Vec<PresetRow<u32>> {
@@ -103,6 +107,94 @@ fn preset_picker_open(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let rows = PresetSource::new((), PresetFns::new(rows));
     let ((swatch, state), open_at) = data.value_at("open", (Some(CORAL), PresetState::<u32>::new()));
     PresetPicker::new("Swatch", open_at.bind(swatch), &rows, open_at.bind(state)).show(ui).into()
+}
+
+/// A slot card: the swatch's picture, its name over the group, and the clear part while a swatch fills the slot.
+#[story(PresetPicker<'static, u32>, covers = [], drive = Drive::Never, group = "Card", title = "Slot")]
+fn preset_picker_card_slot(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(rows));
+    let ((swatch, state), at) = data.value_at("card slot", (Some(AMBER), PresetState::<u32>::new()));
+    let clearable = swatch.is_some();
+    let picker = PresetPicker::new("Swatch", at.bind(&mut *swatch), &rows, at.bind(&mut *state)).field(PickerField::Card).detail("Warm");
+    let picker = if clearable { picker.clear_part("Clear Swatch") } else { picker };
+    let out = picker.show(ui);
+    if out.cleared {
+        *swatch = None;
+    }
+    out.into()
+}
+
+/// A card whose value differs from its default: the reset part takes a press.
+#[story(PresetPicker<'static, u32>, covers = [], drive = Drive::Never, group = "Card", title = "Restorable, changed")]
+fn preset_picker_card_restorable_changed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(rows));
+    let ((swatch, state), at) = data.value_at("card changed", (Some(TEAL), PresetState::<u32>::new()));
+    let out = PresetPicker::new("Swatch", at.bind(&mut *swatch), &rows, at.bind(&mut *state))
+        .field(PickerField::Card)
+        .detail("Cool")
+        .clear_part("Clear Swatch")
+        .reset_part(true)
+        .show(ui);
+    if out.reset {
+        *swatch = Some(AMBER);
+    }
+    out.into()
+}
+
+/// A card at its default value: the reset part shows inert.
+#[story(PresetPicker<'static, u32>, covers = [], drive = Drive::Never, group = "Card", title = "Restorable, at defaults")]
+fn preset_picker_card_restorable_at_defaults(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(rows));
+    let ((swatch, state), at) = data.value_at("card defaults", (Some(AMBER), PresetState::<u32>::new()));
+    PresetPicker::new("Swatch", at.bind(swatch), &rows, at.bind(state))
+        .field(PickerField::Card)
+        .detail("Warm")
+        .clear_part("Clear Swatch")
+        .reset_part(false)
+        .show(ui)
+        .into()
+}
+
+/// An empty slot card: the empty well and the placeholder, with no clear part.
+#[story(PresetPicker<'static, u32>, covers = [], drive = Drive::Never, group = "Card", title = "Empty")]
+fn preset_picker_card_empty(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(rows));
+    let ((swatch, state), at) = data.value_at("card empty", (None::<u32>, PresetState::<u32>::new()));
+    PresetPicker::new("Swatch", at.bind(swatch), &rows, at.bind(state)).field(PickerField::Card).placeholder("No swatch").show(ui).into()
+}
+
+/// A card whose value is no listed preset: the host's painter draws its picture.
+#[story(PresetPicker<'static, u32>, covers = [], drive = Drive::Never, group = "Card", title = "Unlisted value")]
+fn preset_picker_card_unlisted_value(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(rows));
+    let ((swatch, state), at) = data.value_at("card unlisted", (Some(UNLISTED), PresetState::<u32>::new()));
+    let color = Srgba::from_hex("#6A5ACD").unwrap_or(Srgba::BLACK);
+    PresetPicker::new("Swatch", at.bind(swatch), &rows, at.bind(state))
+        .field(PickerField::Card)
+        .placeholder("Baked map")
+        .value_face(FacePaint::new(UNLISTED.into(), move |cx, rect| SwatchFace::new(color).paint(cx, rect)))
+        .show(ui)
+        .into()
+}
+
+/// The host holds the open state: the button beside the picker opens its presets, and every close writes it back.
+#[story(PresetPicker<'static, u32>, covers = [], drive = Drive::Never, title = "Opened by the host")]
+fn preset_picker_opened_by_host(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(rows));
+    let ((swatch, state, open), at) = data.value_at("opened by host", (Some(CORAL), PresetState::<u32>::new(), false));
+    let mut output = None;
+    Row::new().show(ui, |ui, _| {
+        if clicked(&Button::new("Open Swatches").show(ui)) {
+            *open = true;
+        }
+        output = Some(
+            PresetPicker::new("Swatch", at.bind(&mut *swatch), &rows, at.bind(&mut *state))
+                .field(PickerField::ThumbnailAndName)
+                .opened(at.bind(&mut *open))
+                .show(ui),
+        );
+    });
+    output.map(StoryOutput::from).unwrap_or_default()
 }
 
 #[story(PresetPicker<'static, u32>, covers = [], disabled_text = "Pick a layer first")]

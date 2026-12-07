@@ -111,8 +111,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
                 measured.push(row);
             }
-            let content = layout.content_size();
-            self.content = Vec2::new(content.x as f32, content.y as f32);
+            self.content = Self::content_extent(comp, &ctx, id, &**layout);
         }
     }
 

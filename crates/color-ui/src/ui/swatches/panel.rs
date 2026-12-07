@@ -1,5 +1,6 @@
 //! `SwatchesPanel`: the panel body, its state and what it reports.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -10,9 +11,12 @@ use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
 use craft_ui::contract::{
-    Bind, DropAt, DropPlace, DropZone, Entry, Held, ListDrag, MemoProps, NoValue, Outcome, Pattern, SelectMode, ShowContainer as _,
+    Bind, DropAt, DropPlace, DropZone, Entry, Held, ListDrag, MemoProps, NoValue, Outcome, Pattern, Props as _, SelectMode, Show as _,
+    ShowContainer as _,
 };
+use craft_ui::display::Divider;
 use craft_ui::layout_components::Stack;
+use craft_ui::menu::MenuItem;
 use craft_ui::patterns::presets::{
     PresetBrowser, PresetDrop, PresetEvent, PresetFileEvent, PresetFooterOptions, PresetReorder, PresetRowMenu, PresetWords, ThumbFn,
 };
@@ -39,7 +43,7 @@ pub struct SwatchesPanelOutput {
     /// The edits the user made this pass, in pass order, for the host to run; the panel never writes the library.
     pub edits: Vec<SwatchEdit>,
     /// The browser events the panel does not turn into `used` or `edits`, in the order they happened: `Activate`,
-    /// `Menu`, `DropAt`, `Dropped` and `Reorder`. `Reorder` is also in `edits`; a host runs one of the two.
+    /// `DropAt`, `Dropped` and `Reorder`. `Reorder` is also in `edits`; a host runs one of the two.
     /// When enabled by [`SwatchesPanel::report_invalid_renames`], rejected inline renames appear here as `Rename`.
     pub events: Vec<PresetEvent<SwatchKey>>,
     /// The target and command of each host row that ran this pass, in pass order.
@@ -115,6 +119,7 @@ struct Settled {
     used: Option<(SwatchAt, Option<Srgba>, bool)>,
     edits: Vec<SwatchEdit>,
     events: Vec<PresetEvent<SwatchKey>>,
+    menu: Vec<(SwatchKey, String)>,
 }
 
 impl<'a> SwatchesPanel<'a> {
@@ -238,7 +243,8 @@ impl<'a> SwatchesPanel<'a> {
         self
     }
 
-    /// The host's rows of the row menu for a swatch; the standard rows give way to them.
+    /// The host's rows of the row menu for a swatch, in place of the standard rows; each row run comes out in
+    /// [`SwatchesPanelOutput::menu`] with its target.
     pub fn row_items(mut self, items: impl Fn(&SwatchKey) -> Vec<Entry<String>> + 'a) -> Self {
         self.row_items = Some(Box::new(items));
         self
@@ -315,6 +321,7 @@ impl<'a> SwatchesPanel<'a> {
                 Some(host) => host.clone(),
                 None => Some(PresetFooterOptions::new().can_delete(!st.selection.items.is_empty())),
             };
+            let ran: RefCell<Vec<(SwatchKey, String)>> = RefCell::new(Vec::new());
             let out = {
                 let mut browser = PresetBrowser::new(words.title.clone(), Bind::bound(&mut st.browser), &source)
                     .thumb_range(SWATCH_ZOOM)
@@ -344,7 +351,21 @@ impl<'a> SwatchesPanel<'a> {
                     browser = browser.tools(|ui: &mut Ui| tools(ui));
                 }
                 if let Some(items) = &row_items {
-                    browser = browser.row_menu(PresetRowMenu::Host).row_items(|key: &SwatchKey| items(key));
+                    browser = browser.row_menu(PresetRowMenu::Host).row_body(|ui: &mut Ui, key: &SwatchKey| {
+                        for entry in items(key) {
+                            if entry.is_separator() {
+                                Divider::horizontal().show(ui);
+                            } else if let Some(command) = entry.value() {
+                                let mut row = MenuItem::new(entry.label().clone()).enabled(entry.is_enabled()).entry_checked(entry.is_checked());
+                                if let Some(reason) = entry.why_disabled() {
+                                    row = row.disabled_reason(reason.clone());
+                                }
+                                if row.show(ui).ran {
+                                    ran.borrow_mut().push((key.clone(), command.clone()));
+                                }
+                            }
+                        }
+                    });
                 }
                 for make in &drops {
                     browser = browser.takes_drop(make());
@@ -381,7 +402,6 @@ impl<'a> SwatchesPanel<'a> {
                 let forwarded = matches!(
                     event,
                     PresetEvent::Activate { .. }
-                        | PresetEvent::Menu { .. }
                         | PresetEvent::DropAt { .. }
                         | PresetEvent::Dropped { .. }
                         | PresetEvent::Reorder { .. }
@@ -398,24 +418,23 @@ impl<'a> SwatchesPanel<'a> {
                 edits.extend(resolved);
                 events.extend(forwarded);
             }
-            Some(Settled { before_state, st, used, edits, events })
+            Some(Settled { before_state, st, used, edits, events, menu: ran.take() })
         });
         // Once per pass, after the real run: the rename request and the edited state are stored, the edits reported.
-        let (used, edits, events) = shown
+        let (used, edits, events, menu) = shown
             .settle(|cx, settled| {
-                let Settled { before_state, mut st, used, edits, events } = settled.take()?;
+                let Settled { before_state, mut st, used, edits, events, menu } = settled.take()?;
                 if let Some(key) = st.rename.take() {
                     PresetBrowser::request_rename(&ctx, browser_id, &key);
                 }
                 if st != before_state {
                     held_state.write(cx, &before_state, st, words.title.as_str());
                 }
-                Some((used, edits, events))
+                Some((used, edits, events, menu))
             })
             .flatten()
             .unwrap_or_default();
-        // P3(assets-w2): as.F9
-        SwatchesPanelOutput { response: shown.output, used, edits, events, menu: Vec::new() }
+        SwatchesPanelOutput { response: shown.output, used, edits, events, menu }
     }
 
     /// Carries out the host's answer to a file request of the panel menu: Import and Replace read the file into an

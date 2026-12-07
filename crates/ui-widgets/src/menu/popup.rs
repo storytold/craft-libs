@@ -7,7 +7,7 @@ use crate::contract::overlay::{Anchor, Dismiss, Outside, Place, Popup};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, Entry, Focus as _, Gap, Hosted, HostedKey, Hosting,
     InBar, InMenu, LeastWidth, MeasureCx, Mount, Name, NoValue, Outcome, Overlay, POPUP_PAD, Pad, PaintUi, PartsCx, Pointer as _, Props as _,
-    Remember as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Styled as _, TooltipSpec, Trigger,
+    Remember as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Styled as _, Trigger,
 };
 use crate::display::Divider;
 use crate::list::RowStyleCx as _;
@@ -183,7 +183,7 @@ fn entry_row<T>(ui: &mut Ui, entry: &Entry<T>, values: bool, shortcut: Option<&L
         row = row.icon(icon.clone());
     }
     if let Some(reason) = entry.why_disabled() {
-        row = row.description(reason.as_str()).tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason.clone()));
+        row = row.disabled_reason(reason.clone());
     }
     // The lead of a value menu starts on the checked entry.
     if values && entry.is_checked() {

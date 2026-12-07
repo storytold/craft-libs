@@ -506,6 +506,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let fit = self.header.fit.as_ref().map(|(column, _)| column.clone());
         let mut fit_widest = 0.0_f32;
         let aligns = self.header.aligns();
+        // Where the body below the rows starts in an empty collection: under the empty state, as step 5 sized it.
+        let empty_height = if self.source.is_empty() { (self.content.y - Self::tail_height(comp, &ctx, id)).max(0.0) } else { 0.0 };
+        let tail_area = self.clear_of_bar(rows_rect, scroll_bar_look(&env.tokens).thickness, rtl);
         let place_rows = |ui: &mut Ui| {
             // The body parts and paint under the rows, in the rows' space: before the rows, so the rows stack over them.
             crate::primitives::sensing::place_body_parts(ui, id, false);
@@ -735,6 +738,28 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 self.show_members(comp, &mut members_ui, cx, (base, &base_env), members, &mut shown_rows);
                 Env::restore(&ctx, installed);
             }
+            if comp.has_tail_body() {
+                // After the rows, so its stops follow theirs.
+                let top = (layout.content_size().y as f32).max(empty_height);
+                let below = Rect::from_min_size(
+                    Pos2::new(tail_area.min.x, rows_rect.min.y + top - offset.y as f32),
+                    Vec2::new(tail_area.width(), f32::INFINITY),
+                );
+                let builder = UiBuilder::new().max_rect(below).layout(child::column_layout(rtl)).scope_id(sub(id, "tail"));
+                let builder = if node { access::with_parent(builder, id) } else { builder };
+                let mut tail_ui = alloc::child(ui, builder);
+                tail_ui.set_clip_rect(clip);
+                let installed = Env::install_for(&tail_ui, base_env.derive_local(|_| {}));
+                let before = Self::tail_height(comp, &ctx, id);
+                comp.show_tail_body(&mut tail_ui);
+                let height = tail_ui.min_rect().height();
+                Env::restore(&ctx, installed);
+                rows::record_measure(&ctx, id, super::measure::tail_id(id), Vec2::new(below.width(), height));
+                if (height - before).abs() > tolerance {
+                    // The collection was sized and scrolled by the old height.
+                    layout_memory::ask_discard(&ctx);
+                }
+            }
             crate::primitives::sensing::place_body_parts(ui, id, true);
             comp.paint_body_over(&mut crate::contract::run::paint_ui(ui, env, &*cx.core, cx.style), &*cx);
         };
@@ -760,8 +785,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.shown = shown_rows;
         cx.core.grid = crate::contract::GridPlace::grid(len, columns.len());
         cx.core.body_document = comp.body_is_document();
-        let size = layout.content_size();
-        self.content = Vec2::new(size.x as f32, size.y as f32);
+        self.content = Self::content_extent(comp, &ctx, id, &layout);
+        if self.source.is_empty() {
+            self.content.y = self.content.y.max(empty_height + Self::tail_height(comp, &ctx, id));
+        }
         if self.scrolls && !ui.is_sizing_pass() && !crate::runtime::measure::active(&ctx) {
             self.follow_anchor(comp, (&ctx, id), &layout, (rect, rtl));
         }
@@ -809,11 +836,18 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }
         if self.source.is_empty() {
             let mut open = true;
-            let builder = UiBuilder::new().max_rect(rect).layout(child::column_layout(rtl)).scope_id(sub(id, "empty"));
+            // Over a body below it, the empty state takes its own height and scrolls with that body.
+            let area = if comp.has_tail_body() {
+                Rect::from_min_size(Pos2::new(rect.min.x, rect.min.y - offset.y as f32), Vec2::new(rect.width(), empty_height))
+            } else {
+                rect
+            };
+            let builder = UiBuilder::new().max_rect(area).layout(child::column_layout(rtl)).scope_id(sub(id, "empty"));
             let mut empty_ui = alloc::child(ui, builder);
+            empty_ui.set_clip_rect(rect.intersect(ui.clip_rect()));
             let installed = Env::install_for(&empty_ui, env.derive(|scoped| scoped.extend_values(values)));
             let (resolved, view) = (cx.core.resolved, cx.core.env);
-            let mut bcx = BodyCx::new(sub(id, "body"), view, resolved, rect, &mut *cx.core.memory, &mut open, None, None, id);
+            let mut bcx = BodyCx::new(sub(id, "body"), view, resolved, area, &mut *cx.core.memory, &mut open, None, None, id);
             comp.empty(&mut empty_ui, &mut bcx);
             Env::restore(&ctx, installed);
         }
@@ -1586,17 +1620,23 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
         });
         self.measure_ahead(comp, measuring, id, &mut layout, (width, room));
-        let content = layout.content_size();
-        self.content = Vec2::new(content.x as f32, content.y as f32);
+        let content = layout.content_size().y as f32;
+        let empty = if self.source.is_empty() { comp.empty_height(width, ui, scx) } else { 0.0 };
+        let tail = Self::tail_height(comp, ctx, id);
+        self.content = Self::content_extent(comp, ctx, id, &layout);
+        // The body below an empty collection starts under the empty state.
+        if comp.has_tail_body() {
+            self.content.y = content.max(empty) + tail;
+        }
         let props = comp.items();
         let row = props.row_height.of(scx);
         let floor = rows_height(&layout, self.source.len(), props.min_rows, row);
         let cap = props.max_rows.map(|rows| rows_height(&layout, self.source.len(), rows, row).max(floor));
         self.columns = layout.column_count() as u32;
         self.layout = Some(Arc::new(layout));
-        let empty = if self.source.is_empty() { comp.empty_height(width, ui, scx) } else { 0.0 };
-        let rows = self.content.y.max(empty).max(floor);
-        let height = cap.map_or(rows, |cap| rows.min(cap)) + self.header.height;
+        // The cap is of rows: the body below them scrolls inside it.
+        let taken = content.max(empty).max(floor) + tail;
+        let height = cap.map_or(taken, |cap| taken.min(cap)) + self.header.height;
         if !(self.scrolls && room.y.is_finite()) {
             let wide =
                 if from_content { asked.unwrap_or_else(|| self.width_from_content(comp, (ui, env), id, room, item, scx)) } else { self.content.x };
@@ -1624,6 +1664,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let len = self.source.len();
         let Some(layout) = self.layout.as_deref().filter(|_| height > room && len > 0) else { return height.min(room) };
         let rows = room - self.header.height;
+        // Rows that all fit over a body that does not: the room, so the body shows as far as it can.
+        let bottom_of_rows = layout.content_size().y as f32;
+        if self.content.y > bottom_of_rows + 0.5 && bottom_of_rows <= rows {
+            return room;
+        }
         let mut fit = 0.0;
         // From the top of the content, an inset before the first row included.
         for at in 0..len {

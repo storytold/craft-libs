@@ -281,7 +281,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         // widths moved it to.
         let mut done: Vec<(usize, u8)> = Vec::new();
         loop {
-            let content = layout.content_size().y as f32;
+            let content = Self::content_extent(comp, &ctx, id, layout).y;
             let mut high = max_rows.map_or(content, |rows| content.min(super::hooks::rows_height(&*layout, self.source.len(), rows, row)));
             if self.scrolls && room.y.is_finite() {
                 high = high.min((room.y - self.header.height).max(0.0));
@@ -374,6 +374,20 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         }
     }
 
+    /// The height the body below the rows took when last shown; 0 without one.
+    pub(super) fn tail_height(comp: &C, ctx: &egui::Context, id: Id) -> f32 {
+        if !comp.has_tail_body() {
+            return 0.0;
+        }
+        rows::measured_heights(ctx, id, |height| height(tail_id(id))).unwrap_or(0.0)
+    }
+
+    /// What the rows of `layout` and the body below them take.
+    pub(super) fn content_extent(comp: &C, ctx: &egui::Context, id: Id, layout: &C::ItemLayout) -> Vec2 {
+        let size = layout.content_size();
+        Vec2::new(size.x as f32, size.y as f32 + Self::tail_height(comp, ctx, id))
+    }
+
     /// The place of the row `at` in the collection's set, among `columns` columns, with its level in a tree.
     pub(super) fn row_position(&self, at: usize, columns: usize, tree: bool) -> SetPosition {
         let len = self.source.len();
@@ -455,6 +469,11 @@ fn rows_env_of(
         scoped.row_line = None;
         scoped.first_line = None;
     })
+}
+
+/// Where the height of the body below the rows of the collection `id` is recorded.
+pub(super) fn tail_id(id: Id) -> Id {
+    sub(id, "tail_body")
 }
 
 /// Where the measure of the largest row of the collection `id` records the length of its rows side by side.
