@@ -7,6 +7,7 @@ use crate::Result;
 use craft_timeline::report::Report;
 use craft_timeline::time::Tick;
 use roxmltree::Node;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// A stored normalised level; outside 0..=1 is an error.
@@ -53,8 +54,10 @@ pub(super) fn read<'a, 'i>(
             }
             _ => continue,
         };
-        let Some(raw) = value(p, "CurrentValue").or_else(|| value(p, "StartKeyframe").and_then(|v| v.split(',').nth(1))) else { continue };
-        let mut param = Param::new(level(raw)?);
+        let Some(raw) = value(p, "CurrentValue").or_else(|| Some(Cow::Owned(value(p, "StartKeyframe")?.split(',').nth(1)?.to_owned()))) else {
+            continue;
+        };
+        let mut param = Param::new(level(&raw)?);
         if let Some(keys) = value(p, "Keyframes") {
             for entry in keys.split(';').filter(|s| !s.trim().is_empty()) {
                 if param.keyframes.len() >= 10000 {
@@ -120,8 +123,10 @@ pub(super) fn fader_muted<'a, 'i>(
     let pointer = fader.descendants().find(|n| n.has_tag_name("Param") && n.attribute("Index") == Some("1"));
     let Some(mute) = referred(pointer, ids, "ObjectRef") else { return Ok(false) };
     spend(work, mute)?;
-    let start = value(mute, "StartKeyframe").and_then(|k| k.split(',').nth(1)).map(str::trim);
+    let start = value(mute, "StartKeyframe");
+    let start = start.as_deref().and_then(|k| k.split(',').nth(1)).map(str::trim);
     let current = value(mute, "CurrentValue");
+    let current = current.as_deref();
     let automated = value(mute, "Keyframes").is_some_and(|k| !k.trim().is_empty());
     // With automation, `CurrentValue` can be a later value than the one the sequence starts with.
     let muted = if automated { start.or(current) } else { current.or(start) }.is_some_and(is_true);

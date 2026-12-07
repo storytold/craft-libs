@@ -88,7 +88,7 @@ pub(super) fn read<'a, 'i>(
             warning(report, format!("{context}: more than {MAX_MARKERS} markers; the rest were skipped"));
             break;
         }
-        let Some((marker, url_dropped)) = child_text(marker, "DVAMarker").filter(|r| r.len() <= MAX_RECORD_BYTES).and_then(record) else {
+        let Some((marker, url_dropped)) = child_text(marker, "DVAMarker").filter(|r| r.len() <= MAX_RECORD_BYTES).and_then(|r| record(&r)) else {
             warning(report, format!("{context}: a marker could not be read; marker skipped"));
             continue;
         };

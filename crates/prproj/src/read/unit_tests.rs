@@ -1,7 +1,7 @@
 use super::*;
 use std::io::Write;
 const TPS: i64 = TICKS_PER_SECOND;
-fn fixture() -> String {
+pub(super) fn fixture() -> String {
     format!(
         r#"<PremiereData Version="3">
 <Sequence ObjectUID="sequence"><Name>Sequence 01</Name><Node><Properties><MZ.Sequence.PreviewFrameSizeWidth>1080</MZ.Sequence.PreviewFrameSizeWidth><MZ.Sequence.PreviewFrameSizeHeight>1920</MZ.Sequence.PreviewFrameSizeHeight></Properties></Node><TrackGroups><TrackGroup><Second ObjectRef="10"/></TrackGroup></TrackGroups></Sequence>
