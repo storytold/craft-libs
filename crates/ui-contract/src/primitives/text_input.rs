@@ -108,6 +108,12 @@ pub struct TextOptions {
     /// Typing one of these characters commits the draft, as Enter does without submitting; the character is not
     /// inserted. Pasted and composed text is not typing.
     pub commit_on: &'static [char],
+    /// A typed character the codec's `takes_key` refuses is taken out before it reaches the text, so it neither
+    /// replaces the selection nor moves the caret; it goes silently, without refusing the pass, so the app plays no
+    /// alert. Off, the character replaces the
+    /// selection and the codec's `filter` then drops it. Pasted and composed text is not typing: it meets only the
+    /// codec's `filter`.
+    pub refuse_keys: bool,
     /// Whether the part edits and takes focus. A disabled part shows its text in the disabled text colour while the
     /// rest of the component stays enabled.
     pub enabled: bool,
@@ -204,6 +210,7 @@ impl Default for TextOptions {
             complete_on_enter: false,
             replace_selection: None,
             commit_on: &[],
+            refuse_keys: false,
             enabled: true,
             steps_value: false,
             select_on_focus: false,
