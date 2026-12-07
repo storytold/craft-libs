@@ -3,7 +3,7 @@
 use super::{ItemsHooks, ROW};
 use crate::contract::{Collection, Cx, PartsCx};
 use craft_behavior::{Flow, HitLevel, HitPriority, ItemLayout, ScrollPos, SelectionModel};
-use egui::{Context, Id, Pos2, Rect, Vec2};
+use egui::{Context, Id, Pos2, Rect};
 
 impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// The rect of the rows: the content rect below the header row.
@@ -13,6 +13,20 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
 
     pub(super) fn rows_rect(&self, cx: &Cx<'_, C>) -> Rect {
         self.below_header(cx.core.content_rect)
+    }
+
+    /// The rect `area` less the scroll bar's lane: the header's cells and the rows lie in it, the bar's track in
+    /// the lane beside them. The lane is at the end edge of the area, its left edge under right-to-left.
+    pub(super) fn clear_of_lane(&self, area: Rect, rtl: bool) -> Rect {
+        if self.lane <= 0.0 {
+            return area;
+        }
+        let lane = self.lane.min(area.width());
+        if rtl {
+            Rect::from_min_max(Pos2::new(area.min.x + lane, area.min.y), area.max)
+        } else {
+            Rect::from_min_max(area.min, Pos2::new(area.max.x - lane, area.max.y))
+        }
     }
 
     /// Declares each item row's `ROW` part over its rect in the rows' view: hover only, above the collection's
@@ -27,11 +41,6 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     pub(super) fn row_under_pointer(&self, ctx: &Context, id: Id) -> Option<usize> {
         let part = crate::runtime::pointer::parts_under(ctx, id).into_iter().find(|part| part.key == ROW)?;
         self.row_parts.iter().find(|(hash, ..)| part.index == Some(*hash)).map(|&(_, at, _)| at)
-    }
-
-    /// The rows' rect `view` less the scroll bar's track while the bar shows.
-    pub(super) fn clear_of_bar(&self, view: Rect, thickness: f32, rtl: bool) -> Rect {
-        clear_of_bar(view, shows_bar(self.scrolls && !self.in_view, self.content, view), thickness, rtl)
     }
 
     /// How far the rows scroll down in a view `view` high: nowhere in a view's body, which pans them instead.
@@ -118,24 +127,6 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let edges = section.edges.iter().map(|&x| edge(x)).collect();
             craft_behavior::GridSection::new(self.to_screen(layout, view, section.rect, rtl), section.columns.clone(), edges)
         }))
-    }
-}
-
-/// Whether the scroll bar shows over the rows' rect `view`: the rows scroll and their `content` runs past its height.
-pub(super) fn shows_bar(scrolls: bool, content: Vec2, view: Rect) -> bool {
-    scrolls && content.y > view.height()
-}
-
-/// The rows' rect `view` less the scroll bar's track of `thickness` while the bar `shows`.
-pub(super) fn clear_of_bar(view: Rect, shows: bool, thickness: f32, rtl: bool) -> Rect {
-    if !shows {
-        return view;
-    }
-    let track = bar_track(view, thickness, rtl);
-    if rtl {
-        Rect::from_min_max(Pos2::new(track.max.x, view.min.y), view.max)
-    } else {
-        Rect::from_min_max(view.min, Pos2::new(track.min.x, view.max.y))
     }
 }
 

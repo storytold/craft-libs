@@ -405,13 +405,13 @@ impl Header {
     }
 
     /// Step 7: one focusable part per column, a resize grip at the end edge of each resizable one, and the group. The
-    /// cells scroll sideways with the rows, by `offset` from the reading start, and take the pointer only in view.
-    pub(super) fn parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32) {
+    /// cells scroll sideways with the rows, by `offset` from the reading start, and take the pointer only in view. They
+    /// lie in `area`, the collection's content rect less the scroll bar's lane, so the bar's lane is beside them.
+    pub(super) fn parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32, area: Rect) {
         self.cells.clear();
         if self.height <= 0.0 {
             return;
         }
-        let area = pcx.content_rect;
         let view = Rect::from_min_size(area.min, Vec2::new(area.width(), self.height));
         self.view = Some(view);
         let grip = scroll_bar_look(pcx.tokens).thickness;

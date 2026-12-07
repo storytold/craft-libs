@@ -304,6 +304,12 @@ fn a_column_rule_shares_the_width_between_its_columns() {
             },
         );
         held.borrow_mut().view = out.response.response.rect;
+        // A grid that scrolls keeps its rows clear of the docked bar's lane at the view's end edge; one whose tiles
+        // all fit takes the whole width and shows no bar.
+        // A grid whose rows run past its view scrolls and keeps them clear of the docked bar's lane at the view's
+        // end edge; one whose rows fit takes the whole width and shows no bar.
+        let scrolls = out.response.shown.last().is_some_and(|row| row.rect.max.y >= out.response.response.rect.max.y - EPS);
+        held.borrow_mut().lane = if scrolls { craft_ui::runtime::env::Env::of(ui).tokens.size.icon.md } else { 0.0 };
     });
     for width in [480.0, 840.0] {
         fixture.room(Vec2::new(width, 700.0));
@@ -317,7 +323,7 @@ fn a_column_rule_shares_the_width_between_its_columns() {
                 assert!(seen.tiles.values().all(|rect| rect.left() >= seen.view.left() - EPS && rect.right() <= seen.view.right() + EPS));
                 if columns <= 1 {
                     assert!(seen.tiles.values().all(|rect| (rect.left() - first.left()).abs() < EPS), "one shared column");
-                    assert!((first.right() - seen.view.right()).abs() < 1.0, "the column takes the width");
+                    assert!((first.right() - seen.end()).abs() < 1.0, "the column takes the width");
                 } else {
                     let second = seen.tile(1);
                     assert!((first.top() - second.top()).abs() < EPS && second.left() >= first.right(), "two tiles share the first row");
@@ -334,7 +340,7 @@ fn a_column_rule_shares_the_width_between_its_columns() {
                 .filter(|rect| (rect.top() - first.top()).abs() < EPS)
                 .max_by(|a, b| a.right().total_cmp(&b.right()))
                 .expect("full row");
-            assert!((last.right() - seen.view.right()).abs() < 1.0, "a full row leaves no end slack");
+            assert!((last.right() - seen.end()).abs() < 1.0, "a full row leaves no end slack");
         }
     }
     rule.set(ColumnRule::Zoom);
@@ -698,19 +704,26 @@ const TILES: usize = 120;
 struct Shown {
     tiles: HashMap<usize, Rect>,
     view: Rect,
+    /// The width of the docked scroll bar's lane at the view's end edge: the rows end there.
+    lane: f32,
     grid: Vec<GridEvent<usize>>,
 }
 
 impl Shown {
     /// Nothing shown yet, shared between a fixture's frames and the trial.
     fn shared() -> Rc<RefCell<Self>> {
-        Rc::new(RefCell::new(Shown { tiles: HashMap::new(), view: Rect::NOTHING, grid: Vec::new() }))
+        Rc::new(RefCell::new(Shown { tiles: HashMap::new(), view: Rect::NOTHING, lane: 0.0, grid: Vec::new() }))
     }
 
     /// The tile whose centre is nearest `at`, and its rect.
     fn nearest(&self, at: Pos2) -> (usize, Rect) {
         let nearest = self.tiles.iter().min_by(|a, b| a.1.center().distance(at).total_cmp(&b.1.center().distance(at)));
         nearest.map(|(key, rect)| (*key, *rect)).expect("the grid shows tiles")
+    }
+
+    /// The end edge the rows take: the view less the scroll bar's lane.
+    fn end(&self) -> f32 {
+        self.view.right() - self.lane
     }
 
     /// The rect tile `key` has now.

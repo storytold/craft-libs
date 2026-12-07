@@ -219,6 +219,9 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     previous: Option<Arc<C::ItemLayout>>,
     content: Vec2,
     room: Vec2,
+    /// The width of the scroll bar's lane: the column the bar takes beside the rows, so no row's highlight runs under
+    /// it. Zero while the collection does not scroll its rows, or while its rows fit the view.
+    lane: f32,
     /// One step of a tree's indent: the icon side at the collection's size, as its rows indent.
     indent_step: f32,
     /// The axes (x, y) the collection takes from its content under a body sized from its content: the height in every
@@ -317,6 +320,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             previous: None,
             content: Vec2::ZERO,
             room: Vec2::ZERO,
+            lane: 0.0,
             indent_step: 0.0,
             from_content: (false, false),
             scrolls: true,
