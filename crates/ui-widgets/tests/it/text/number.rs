@@ -26,7 +26,7 @@ fn numeric_only_inline_affixes_preserve_caret_input_without_restoring_deleted_te
 
     for policy in 0..3 {
         for paste in [false, true] {
-            for edit in 0..3 {
+            for edit in 0..4 {
                 let value = Rc::new(Cell::new(Some(1.0)));
                 let shown = value.clone();
                 let mut fixture = Fixture::new(move |ui| {
@@ -48,7 +48,8 @@ fn numeric_only_inline_affixes_preserve_caret_input_without_restoring_deleted_te
                 let (anchor, focus) = match edit {
                     0 => (1, 1),
                     1 => (1, 4),
-                    _ => (0, 1),
+                    2 => (0, 1),
+                    _ => (1, 2),
                 };
                 let selection = TextSelection {
                     anchor: TextPosition { node: NodeId(run.raw()), character_index: anchor },
@@ -69,7 +70,15 @@ fn numeric_only_inline_affixes_preserve_caret_input_without_restoring_deleted_te
                 if edit != 0 {
                     fixture.key(Key::Backspace, Modifiers::NONE).settle();
                 }
-                if edit != 2 {
+                if edit == 3 {
+                    assert_eq!(
+                        fixture.tree().value_of(field.node),
+                        Some("1m2"),
+                        "deleting the separator preserves the remaining unit without restoring whitespace"
+                    );
+                    assert_eq!(value.get(), Some(1.0));
+                }
+                if edit < 2 {
                     let input = if policy == 0 { "3" } else { "a3" };
                     if paste {
                         fixture.frame(vec![Event::Paste(input.into())]).settle();
@@ -84,10 +93,57 @@ fn numeric_only_inline_affixes_preserve_caret_input_without_restoring_deleted_te
                 fixture.key(Key::Enter, Modifiers::NONE).settle();
                 assert_eq!(
                     value.get(),
-                    if edit == 2 { None } else { Some(13.0) },
+                    if edit == 2 {
+                        None
+                    } else if edit == 3 {
+                        Some(1.0)
+                    } else {
+                        Some(13.0)
+                    },
                     "the unit's digit is never numeric input: policy={policy}, paste={paste}, edit={edit}"
                 );
             }
+        }
+    }
+}
+
+#[trial]
+fn numeric_only_draft_does_not_mistake_input_digits_for_a_unit_without_its_separator() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NumberLook;
+
+    let value = std::rc::Rc::new(Cell::new(Some(1.0)));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        NumberField::new("Count", Bind::bound(&mut now)).unit("2").numeric_only(true).show(ui);
+        shown.set(now);
+    });
+    fixture.root_value(NumberLook::Inline);
+    fixture.settle();
+    let field = fixture.by_label("Count").expect("the inline number field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("12").settle();
+    assert_eq!(fixture.tree().value_of(field.node), Some("12"), "an all-digit affix without its separator cannot identify formatting");
+}
+
+#[trial]
+fn display_clamped_relative_text_uses_the_stored_run_start() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    for (initial, input, expected) in [(0.0, "+5", 5.0), (1000.0, "*0.5", 500.0), (100.0, "+5", 105.0)] {
+        for clamp in [false, true] {
+            let value = Rc::new(Cell::new(Some(initial)));
+            let shown = value.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = shown.get();
+                NumberField::new("Length", Bind::bound(&mut now)).range(1.0..=500.0).clamp_display(clamp).show(ui);
+                shown.set(now);
+            });
+            fixture.settle();
+            let field = fixture.by_label("Length").expect("the number field");
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(input).key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(value.get(), Some(expected), "initial={initial}, input={input}, clamp={clamp}");
         }
     }
 }

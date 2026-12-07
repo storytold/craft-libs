@@ -257,7 +257,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Limit inserted text to decimal digits, the locale decimal mark and minus; parsing remains unchanged.
     #[prop]
     numeric_only: bool,
-    /// Show and step from the bounded number without changing the binding or the gesture's original stored value.
+    /// Show, step and scrub from the bounded number without changing the binding or the gesture's original stored value.
+    /// Relative text input still starts from that stored value, before display clamping.
     #[prop]
     clamp_display: bool,
     /// An empty field means automatic: it shows the "Auto" word as its placeholder.

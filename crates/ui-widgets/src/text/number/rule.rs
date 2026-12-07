@@ -228,9 +228,24 @@ impl<V: NumberValue> Ruled<V> {
         self.rule.settle(self.decimals.map_or(snapped, |decimals| round_to(snapped, decimals)))
     }
 
+    /// The stored number in the field's units, before display clamping.
+    fn in_shown_units(&self, v: &V) -> Option<f64> {
+        v.number().filter(|number| number.is_finite()).map(|number| number * self.scale)
+    }
+
     /// The number the value holds, as the field shows it; a non-finite number is shown as no number.
     fn shown(&self, v: &V) -> Option<f64> {
-        v.number().filter(|number| number.is_finite()).map(|number| self.rule.displayed(number * self.scale, self.clamp_display))
+        self.in_shown_units(v).map(|number| self.rule.displayed(number, self.clamp_display))
+    }
+
+    /// Keep only existing affix text. A whitespace-trimmed unit must contain a nonnumeric character, or its
+    /// digits could be new input instead ("12" must not lose a "2" suffix whose separator was deleted).
+    fn draft_affix<'a>(&self, text: &str, affix: &'a str, prefix: bool) -> Option<&'a str> {
+        [affix, affix.trim()].into_iter().find(|part| {
+            !part.is_empty()
+                && (*part == affix || part.chars().any(|c| !self.filter(c)))
+                && if prefix { text.starts_with(*part) } else { text.ends_with(*part) }
+        })
     }
 
     /// `text` with the unit written around it; empty text stays empty.
@@ -300,7 +315,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
         {
             return Ok((V::of_number(number), ParseNote::default()));
         }
-        let (read, mut note) = self.inner.parse_tagged(self.unwritten(text), &self.shown(start))?;
+        let (read, mut note) = self.inner.parse_tagged(self.unwritten(text), &self.in_shown_units(start))?;
         match read {
             Some(number) => {
                 if self.positive_only && number <= 0.0 {
@@ -332,25 +347,15 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     fn filter_draft(&self, text: &str) -> String {
-        // Only complete canonical affixes already in the draft are formatting, rather than new input. Keeping
-        // the exact substrings prevents a unit's digits from joining the number without recreating deleted text.
+        // Retain recognizable affixes already in the draft, including a unit whose separator was deleted.
+        // Keeping the matched substrings prevents unit digits joining the number without recreating deleted text.
         let (prefix, body, suffix) = if self.numeric_only
             && let Some((before, after)) = &self.affixes
         {
-            let (prefix, body) = if !before.is_empty()
-                && let Some(body) = text.strip_prefix(before.as_str())
-            {
-                (before.as_str(), body)
-            } else {
-                ("", text)
-            };
-            let (body, suffix) = if !after.is_empty()
-                && let Some(body) = body.strip_suffix(after.as_str())
-            {
-                (body, after.as_str())
-            } else {
-                (body, "")
-            };
+            let prefix = self.draft_affix(text, before, true).unwrap_or("");
+            let body = text.strip_prefix(prefix).unwrap_or(text);
+            let suffix = self.draft_affix(body, after, false).unwrap_or("");
+            let body = body.strip_suffix(suffix).unwrap_or(body);
             (prefix, body, suffix)
         } else {
             ("", text, "")
