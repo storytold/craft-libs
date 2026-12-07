@@ -11,16 +11,28 @@ autotests = false
 [features]
 default = []
 # The MCP server over this command layer.
-mcp = []
+mcp = ["dep:clap", "dep:rmcp", "dep:schemars", "dep:serde", "dep:tokio"]
 
 [dependencies]
 craft-mcp = { workspace = true }
 craft-theme = { workspace = true }
 craft-theme-store = { workspace = true }
 serde_json = { workspace = true }
+clap = { workspace = true, optional = true }
+rmcp = { workspace = true, optional = true }
+schemars = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+rmcp = { workspace = true, features = ["client"] }
+tokio = { workspace = true }
+
+[[test]]
+name = "mcp"
+path = "tests/mcp.rs"
+required-features = ["mcp"]
 
 [lints]
 workspace = true
