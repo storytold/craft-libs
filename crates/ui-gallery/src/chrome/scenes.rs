@@ -12,7 +12,7 @@ use super::dock::GalleryDock;
 use crate::mock::EditorMock;
 use crate::viewer::{Preview, PreviewState, Side};
 use craft_behavior::dock::SplitSize;
-use craft_behavior::{Axis, CanvasTransform};
+use craft_behavior::{Axis, CanvasTransform, Cursor, IconId, PaintedCursor};
 use craft_theme::ColorToken;
 use craft_theme_editor::{PickedPart, RoleFacts, RoleMenu, SessionKey, ThemeCommands, UseGroup, copy_role, role_rows_with, show_menu};
 use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, Show as _, ShowContainer as _, SizeLimits};
@@ -46,12 +46,14 @@ pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui) {
     Stack::new().fill().show(ui, |ui, _| {
         dock.document_out = document_tabs(ui, &dock.documents, &dock.shown_document);
         let compared = dock.preview_state.other.as_ref().map(|id| id.as_str().to_owned());
+        let picking = dock.preview_state.pick;
         let mut bar = ContextBar::new(&mut *dock.preview, &mut *dock.preview_state, &mut dock.scope_app, &dock.apps);
         bar.suite = &dock.suite;
         bar.app_roles = dock.app_roles;
         bar.variants = dock.rows.0.variants;
         bar.compared = compared;
         bar.legend = legend.clone();
+        bar.pick = picking;
         bar.show(ui);
         let mut layout = SidesLayout::of(dock.preview_state);
         layout.traced = dock.traced;
@@ -204,6 +206,10 @@ pub fn show_sides(ui: &mut Ui, layout: &mut SidesLayout, sides: &[Side], marked:
     layout.modes_split = modes_split;
     layout.themes_split = themes_split;
     layout.pick_out = io.out;
+    // One pick, then the tool is off; Cmd/Ctrl-click picks once without it.
+    if io.out.is_some() {
+        layout.pick = false;
+    }
     layout.role_out = io.role;
 }
 
@@ -303,6 +309,9 @@ struct MarksProps<'a> {
     menu: Outbox<'a, (ColorToken, bool)>,
 }
 
+/// The eyedropper cursor's hot spot: the icon's lower left tip, in its 24-unit box (the colour picker's dropper uses the same).
+const EYEDROPPER_HOTSPOT: [f32; 2] = [2.0, 22.0];
+
 /// The outlines of a side over its scene: the places of the marked roles, the picked part, and while picking the
 /// element under the pointer with its tag; a target mark on the first place of a shown issue. It reads the side's
 /// record as a value, so a new record runs it and an idle frame replays it.
@@ -336,7 +345,11 @@ fn marks_view(props: &mut MarksProps<'_>, ui: &mut Ui) {
         TargetMark::new(rect).show_mark(ui);
     }
     if !marks.is_empty() || picking {
-        let mut outlines = PlaceMarks::new(marks).zoom(props.zoom).picking(picking);
+        let mut outlines = PlaceMarks::new(marks).zoom(props.zoom).picking(picking).cursor(Cursor::from(PaintedCursor::tool(
+            IconId::new("eyedropper"),
+            Vec2::from(EYEDROPPER_HOTSPOT),
+            None,
+        )));
         if let Some(tag) = tag {
             outlines = outlines.tag(tag);
         }

@@ -30,6 +30,8 @@ struct Samples {
     text: String,
     level: f64,
     word: Option<usize>,
+    #[cfg(feature = "color-ui")]
+    well: craft_color_ui::ui::Well,
 }
 
 impl Default for Samples {
@@ -48,6 +50,8 @@ impl Samples {
             text: "Layer 1".to_owned(),
             level: if selected { 70.0 } else { 30.0 },
             word: selected.then_some(0),
+            #[cfg(feature = "color-ui")]
+            well: craft_color_ui::ui::Well::Primary,
         }
     }
 }
@@ -64,7 +68,7 @@ fn choices() -> Vec<Entry<u8>> {
     CHOICES.iter().map(|(value, label)| Entry::new(*value, *label)).collect()
 }
 
-const SPECIMENS: [Specimen; 14] = [
+const SPECIMENS: [Specimen; 15] = [
     Specimen { name: "Primary", show: |ui, _, enabled| drop(Button::new("Apply").variant(Variant::PRIMARY).enabled(enabled).show(ui)) },
     Specimen { name: "Secondary", show: |ui, _, enabled| drop(Button::new("Cancel").enabled(enabled).show(ui)) },
     Specimen { name: "Ghost", show: |ui, _, enabled| drop(Button::new("More").variant(Variant::GHOST).enabled(enabled).show(ui)) },
@@ -96,6 +100,15 @@ const SPECIMENS: [Specimen; 14] = [
     },
     Specimen { name: "Text", show: |ui, s, enabled| drop(TextField::new("Name", Bind::bound(&mut s.text)).enabled(enabled).show(ui)) },
     Specimen {
+        name: "Colour wells",
+        show: |ui, s, _| {
+            #[cfg(feature = "color-ui")]
+            colour_wells(ui, &mut s.well);
+            #[cfg(not(feature = "color-ui"))]
+            let _ = (ui, s);
+        },
+    },
+    Specimen {
         name: "Caption",
         show: |ui, _, enabled| {
             Row::new().show(ui, |ui, _| {
@@ -106,6 +119,15 @@ const SPECIMENS: [Specimen; 14] = [
         },
     },
 ];
+
+/// The sampler's colour wells: a pair whose active well is `active`, so `shape.wells` shows.
+#[cfg(feature = "color-ui")]
+pub fn colour_wells(ui: &mut Ui, active: &mut craft_color_ui::ui::Well) {
+    use craft_color_ui::ui::{PairWell, SwatchPair};
+    use craft_theme::Srgba;
+    let wells = [PairWell::new("Foreground colour", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Background colour", Srgba::WHITE)];
+    let _ = SwatchPair::<()>::new("Colours", wells, Bind::bound(active)).popover(false).show(ui);
+}
 
 /// The caption buttons whose faces take the caption roles: the Windows close button's red, the Adwaita disc and the
 /// Breeze pressed fill.

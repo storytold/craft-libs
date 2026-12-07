@@ -17,6 +17,9 @@ use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use egui::Ui;
 
+/// What the bar says while the pick tool is on.
+pub const PICK_HINT: &str = "Click a part to inspect it \u{b7} Esc to stop";
+
 /// What the context bar shows and edits.
 #[non_exhaustive]
 pub struct ContextBar<'a> {
@@ -38,6 +41,8 @@ pub struct ContextBar<'a> {
     pub compared: Option<String>,
     /// What the outlines mark, while Show Uses outlines something.
     pub legend: Option<Legend>,
+    /// Whether the pick tool is on: the bar says what a click does and how to stop.
+    pub pick: bool,
 }
 
 /// What Show Uses outlines: the selection's code with its colour, the Used by row when one is chosen, and the number
@@ -84,12 +89,12 @@ impl Legend {
 impl<'a> ContextBar<'a> {
     /// The bar over `scene` and `state`, with the app scope `app` among `apps`.
     pub fn new(scene: &'a mut Preview, state: &'a mut PreviewState, app: &'a mut Option<AppId>, apps: &'a [AppId]) -> Self {
-        ContextBar { scene, state, app, apps, suite: &[], app_roles: None, variants: Variants::Both, compared: None, legend: None }
+        ContextBar { scene, state, app, apps, suite: &[], app_roles: None, variants: Variants::Both, compared: None, legend: None, pick: false }
     }
 
     /// Shows the bar.
     pub fn show(self, ui: &mut Ui) {
-        let ContextBar { scene, state, app, apps, suite, app_roles, variants, compared, legend } = self;
+        let ContextBar { scene, state, app, apps, suite, app_roles, variants, compared, legend, pick } = self;
         let scenes = ViewCommands::SCENES.map(|(command, preview)| Entry::new(preview, super::menus::label_of(command)));
         let both = variants == Variants::Both;
         let modes = [
@@ -112,6 +117,9 @@ impl<'a> ContextBar<'a> {
         Bar::new("Preview", BarKind::Tool)
             .wrap()
             .trailing(|ui, _| {
+                if pick {
+                    Text::new(PICK_HINT).show(ui);
+                }
                 if let Some(code) = &compared {
                     Text::new(code.clone()).show(ui);
                 }
@@ -134,7 +142,7 @@ impl<'a> ContextBar<'a> {
                         .show(ui);
                 }
                 Divider::vertical().show(ui);
-                ToggleButton::command(ViewCommands::PickTool).icon(IconId::new("target")).icon_only().show(ui);
+                ToggleButton::command(ViewCommands::PickTool).icon(IconId::new("eyedropper")).icon_only().show(ui);
                 ToggleButton::command(ViewCommands::BeforeAfter).icon(IconId::new("contrast")).icon_only().show(ui);
                 ToggleButton::command(ViewCommands::ShowUses).icon(IconId::new("eye")).icon_only().show(ui);
                 ToggleButton::command(ViewCommands::HighlightChanges).icon(IconId::new(Mark::Changed.icon_name())).icon_only().show(ui);

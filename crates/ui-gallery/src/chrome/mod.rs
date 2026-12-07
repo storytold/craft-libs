@@ -25,6 +25,8 @@ pub use menus::{MenuLists, Menus, label_of};
 pub use options::options_bar;
 pub use overview::{Spec, SpecStory, overview_card};
 pub use persist::Persisted;
+#[cfg(feature = "color-ui")]
+pub use sampler::colour_wells;
 pub use sampler::{show_components, show_states};
 pub use scenes::{Marked, SidesLayout, document_tabs, group_places, places, show_sides};
 pub use shell::{Gallery, workspace_switch};
