@@ -17,16 +17,16 @@ type Frame = (u32, u32, Vec<(u32, u32)>);
 
 /// What the marker segments before the first scan say.
 #[derive(Default)]
-struct Header {
+struct Header<'a> {
     frame: Option<Frame>,
     progressive: bool,
     adobe_marker: bool,
     adobe_transform: Option<u8>,
-    /// `ICC_PROFILE` chunks by their sequence number.
-    icc: Vec<(u8, u8, Vec<u8>)>,
+    /// `ICC_PROFILE` chunks by their sequence number, borrowed from the file until they are joined.
+    icc: Vec<(u8, u8, &'a [u8])>,
 }
 
-fn header(bytes: &[u8]) -> Header {
+fn header(bytes: &[u8]) -> Header<'_> {
     let mut hd = Header::default();
     let _ = walk_jpeg_segments(bytes, |marker, _, seg| {
         match marker {
@@ -44,7 +44,7 @@ fn header(bytes: &[u8]) -> Header {
                 hd.adobe_transform = seg.get(11).copied();
             }
             0xE2 if seg.starts_with(b"ICC_PROFILE\0") && seg.len() >= 14 => {
-                hd.icc.push((seg[12], seg[13], seg[14..].to_vec()));
+                hd.icc.push((seg[12], seg[13], &seg[14..]));
             }
             _ => {}
         }
@@ -54,11 +54,11 @@ fn header(bytes: &[u8]) -> Header {
 }
 
 /// The ICC profile its chunks make, when every chunk is there once.
-fn icc(mut chunks: Vec<(u8, u8, Vec<u8>)>) -> Option<Vec<u8>> {
+fn icc(mut chunks: Vec<(u8, u8, &[u8])>) -> Option<Vec<u8>> {
     chunks.sort_by_key(|c| c.0);
     let count = chunks.first()?.1;
     let complete = chunks.len() == usize::from(count) && chunks.iter().enumerate().all(|(i, c)| usize::from(c.0) == i + 1 && c.1 == count);
-    complete.then(|| chunks.into_iter().flat_map(|c| c.2).collect())
+    complete.then(|| chunks.iter().flat_map(|c| c.2).copied().collect())
 }
 
 /// Bytes of coefficients the decoder holds: 64 four-byte values for every block of every component.

@@ -219,3 +219,13 @@ fn a_cut_jpeg_is_refused_or_says_it_was_cut() {
     let r = decode_reduced(cut, 150, 100, &opts(Limits::default())).unwrap().unwrap();
     assert!(r.image.warnings.iter().any(|w| matches!(w, DecodeWarning::Truncated { .. })), "{:?}", r.image.warnings);
 }
+
+/// An RGBA8 band is averaged where it is, with no converted copy: a TIFF stored as one strip
+/// reduces within little more than that strip.
+#[test]
+fn an_rgba8_tiff_strip_is_not_charged_a_converted_copy() {
+    let bytes = encoded(&picture(64, 64, true), Format::Tiff, |o| o.tiff_compression = TiffCompression::None);
+    let strip = 64 * 64 * 4;
+    let r = decode_reduced(&bytes, 8, 8, &opts(Limits { max_alloc: strip + strip / 4, ..Limits::default() }));
+    assert!(matches!(r, Ok(Some(_))), "{r:?}");
+}

@@ -158,12 +158,16 @@ pub(super) fn to_rgba8(data: &[u8], width: u32, rows: u32, from: (ChannelLayout,
     convert_samples(data, width, rows, from, (ChannelLayout::Rgba, SampleType::U8)).map(std::borrow::Cow::Owned)
 }
 
-/// What converting a band of `pixels` in `layout` and `sample` to RGBA8 holds beside it: the
-/// result, and where [`convert_samples`] has no integer path (CMYK, Lab, float samples) a float
-/// copy of the band and of the result.
+/// What converting a band of `pixels` in `layout` and `sample` to RGBA8 holds beside it: nothing
+/// for RGBA8, which [`to_rgba8`] borrows; otherwise the result, and where [`convert_samples`] has
+/// no integer path (CMYK, Lab, float samples) a float copy of the band and of the result.
 pub(super) fn conversion_bytes(pixels: u64, layout: ChannelLayout, sample: SampleType) -> u64 {
     let direct = matches!(sample, SampleType::U8 | SampleType::U16) && (layout.is_gray() || layout.is_rgb());
-    let per_pixel = if direct { 4 } else { 4 + 4 * (layout.channels() as u64 + 4) };
+    let per_pixel = match (layout, sample) {
+        (ChannelLayout::Rgba, SampleType::U8) => 0,
+        _ if direct => 4,
+        _ => 4 + 4 * (layout.channels() as u64 + 4),
+    };
     pixels.saturating_mul(per_pixel)
 }
 
