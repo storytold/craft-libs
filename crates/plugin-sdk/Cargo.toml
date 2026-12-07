@@ -15,18 +15,28 @@ serde_json.workspace = true
 
 [dev-dependencies]
 # Runs the wasm32 plugin built by tests/wasm_plugin.rs, so the unsafe glue executes in a test.
-wasmi = { version = "2.0.0", default-features = false, features = ["std", "validate", "portable-dispatch"] }
+wasmi = { workspace = true, features = ["std", "validate", "portable-dispatch"] }
 
-# Not `workspace = true`: the workspace forbids unsafe code. The guest glue needs it in two places
-# (the `craft_host.call` import and raw memory access for the exports). Both live in modules that
-# carry an explicit `#[allow(unsafe_code)]`. Everything else is denied, and plugin code written
-# against this SDK needs none.
+# Not `workspace = true`: the workspace forbids unsafe code, and `forbid` can't be lifted for one
+# crate. The guest glue needs `unsafe` in two wasm32 modules (`backend::imp` for the
+# `craft_host.call` import, `rt::wasm` for raw memory access behind the exports). Both carry an
+# explicit `#[allow(unsafe_code)]`. Everything else is denied, and plugin code written against this
+# SDK needs none (AGENTS.md). Keep these tables in step with `[workspace.lints]` in the root
+# Cargo.toml; the unsafe entries are the additions.
 [lints.rust]
 unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(craft_pdf_unicode_fixtures)"] }
+
+[lints.cargo]
+unused_workspace_dependencies = "allow"
 
 [lints.clippy]
 cognitive_complexity = "deny"
 too_many_arguments = "deny"
 wildcard_imports = "deny"
+# Every `unsafe` block says why it holds, and every `unsafe fn` says what its caller must promise.
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"
 dbg_macro = "warn"
 todo = "warn"
