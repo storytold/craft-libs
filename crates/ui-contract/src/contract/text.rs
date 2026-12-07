@@ -898,10 +898,14 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
 /// press, so the press is gone; the caret goes where the pointer is, as a press on the text of a field that does not
 /// scrub puts it.
 fn clicked_caret(ctx: &egui::Context, decl: &TextPart, pointer: Option<egui::Pos2>, visible: egui::Rect) -> Option<egui::Pos2> {
-    let by_press = crate::runtime::focus::focused_rec(ctx)
+    pointer.filter(|at| decl.options.pointer_caret_on_focus && focus_by_press(ctx) && visible.contains(*at))
+}
+
+/// Whether a pointer press brought the focus the part holds.
+fn focus_by_press(ctx: &egui::Context) -> bool {
+    crate::runtime::focus::focused_rec(ctx)
         .and_then(|rec| crate::runtime::focus::origin(ctx, &rec))
-        .is_some_and(|origin| origin == crate::runtime::focus::FocusOrigin::Press);
-    pointer.filter(|at| decl.options.pointer_caret_on_focus && by_press && visible.contains(*at))
+        .is_some_and(|origin| origin == crate::runtime::focus::FocusOrigin::Press)
 }
 
 /// Places the caret of the text part's widget `widget` as focus arrives on the part: where the codec puts it, or over
@@ -917,7 +921,9 @@ fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut Te
             .and_then(|rec| crate::runtime::focus::origin(ctx, &rec))
             .is_some_and(|origin| origin == crate::runtime::focus::FocusOrigin::Open);
     if by_pointer && !opened && !select_all {
-        if decl.options.pointer_caret_on_focus {
+        // Only a press brings a pointer caret: focus a request moves here (Tab from a field that hands its Tab on) while a
+        // button is held over the part arrives as by key, with the codec's selection.
+        if decl.options.pointer_caret_on_focus && focus_by_press(ctx) {
             return;
         }
         if decl.options.select_on_focus {

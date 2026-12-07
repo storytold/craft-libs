@@ -163,3 +163,24 @@ fn a_click_in_the_value_places_a_caret() {
         );
     }
 }
+
+/// photocraft#19889 with photocraft#19893: Tab from Opacity while a button held since a press in Opacity's text sits over
+/// Fill still selects Fill's whole value, so the next digit replaces it; only a click that brings the focus keeps a caret.
+#[trial]
+fn tab_with_a_held_button_over_fill_still_selects_its_value() {
+    use craft_ui::testing::pointer::{moved, press, release};
+    let (mut fixture, seen) = editable_rows();
+    let opacity = run(&fixture, "80").expect("the Opacity value shows").center();
+    let fill = run(&fixture, "65").expect("the Fill value shows").center();
+    fixture.click_at(opacity).key(Key::A, Modifiers::COMMAND).type_text("50");
+    fixture.frame(vec![moved(opacity)]).frame(vec![press(opacity)]).frame(vec![moved(fill)]);
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.frame(vec![release(fill)]).settle();
+    assert_eq!(focus_and_selection(&fixture), (Some("Fill".to_owned()), true), "Fill arrives with its value selected");
+    fixture.type_text("4").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(
+        seen.borrow().iter().any(|edit| matches!(edit, LayerPropertyEdit::Fill(EditEvent::Set { after, .. }) if *after == 4.0)),
+        "the digit replaced Fill's value: {:?}",
+        seen.borrow()
+    );
+}
