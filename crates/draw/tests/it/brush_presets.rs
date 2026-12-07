@@ -13,7 +13,9 @@ use craft_ui::contract::{Bind, Role, SaveKey};
 use craft_ui::dialog::{Alert, DialogHost, HostedAlert};
 use craft_ui::patterns::presets::{PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
 use craft_ui::primitives::FacePaint;
-use craft_ui::runtime::env::Env;
+use craft_ui::runtime::{env::Env, focus, frame};
+use craft_ui::testing::access::{NodeKey, name};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, trial};
 use craft_ui::text::RangeAlert;
@@ -37,6 +39,18 @@ fn panel_rows(include_soft: &bool, _: &Env) -> Vec<PresetRow<u32>> {
     }
     rows.extend([PresetRow::group(3, "General Brushes", 2), PresetRow::item(HARD, "Hard Round", 4)]);
     rows
+}
+
+fn outline_soft_brush(fixture: &mut Fixture) {
+    let at = fixture.by_label("Soft Round").expect("the Soft Round preset").center();
+    fixture.frame(vec![Event::PointerMoved(at)]);
+    for pressed in [true, false] {
+        fixture.frame(vec![Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE }]);
+    }
+    fixture.settle();
+    if !fixture.by_role(Role::MENU).is_empty() {
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+    }
 }
 
 #[trial]
@@ -75,30 +89,33 @@ fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush()
 
         fixture.click(&search).key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
         assert!(!selected(&fixture, "Hard Round"), "clearing the search does not reload the selection in {view:?}");
-        let at = fixture.by_label("Soft Round").expect("the tile is back after clearing the search").center();
-        fixture.frame(vec![Event::PointerMoved(at)]);
-        for pressed in [true, false] {
-            fixture.frame(vec![Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE }]);
-        }
-        fixture.settle();
+        outline_soft_brush(&mut fixture);
         assert!(selected(&fixture, "Soft Round"), "the menu target has the outline in {view:?}");
         assert!(!selected(&fixture, "Hard Round"));
 
-        let size = fixture.by_label("Size").expect("the brush Size field");
-        fixture.click(&size);
-        let focus = fixture.focused_stop();
-        assert!(focus.is_some(), "the Size field receives focus in {view:?}");
+        let size = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|target| name(fixture.tree(), target.node) == Some("Size"))
+            .expect("the brush Size number field");
+        fixture.access(AccessActionKind::Focus, &size).settle();
+        assert_eq!(fixture.tree().focused_key(), size.node, "{view:?}: the Size number field has accessible focus");
+        let size_stop = focus::focused_rec(fixture.ctx()).expect("Size has a registered focus stop").stop;
+        assert!(size_stop.text, "{view:?}: Size owns text input");
+        assert_eq!(fixture.focused(), Some(size_stop.root), "{view:?}: the Size text widget has keyboard focus");
         assert!(selected(&fixture, "Soft Round"), "focusing Size keeps the temporary outline");
-        let _ = craft_ui::runtime::frame::take_output(fixture.ctx());
+        let _ = frame::take_output(fixture.ctx());
 
         include_soft.set(false);
         fixture.frame(Vec::new());
         assert!(fixture.by_label("Soft Round").is_none(), "the context target is gone in {view:?}");
         assert!(selected(&fixture, "Hard Round"), "deleting the context target re-outlines the loaded brush in {view:?}");
-        assert_eq!(fixture.focused_stop(), focus, "restoring the brush does not move Size focus");
+        assert_eq!(fixture.focused_stop(), Some((size_stop.id, size_stop.part)), "{view:?}: the Size text stop keeps focus");
+        assert_eq!(fixture.focused(), Some(size_stop.root), "{view:?}: the Size text widget keeps keyboard focus");
+        assert_eq!(fixture.tree().focused_key(), size.node, "{view:?}: the Size field keeps accessible focus");
         let message = "Hard Round selected";
         assert_eq!(
-            craft_ui::runtime::frame::take_output(fixture.ctx()).announcements,
+            frame::take_output(fixture.ctx()).announcements,
             [message],
             "{view:?}: widget focus {:?}, registered focus role {:?}, passes {}",
             fixture.focused(),
@@ -110,7 +127,40 @@ fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush()
         let live = fixture.tree().update().nodes.iter().find(|(id, _)| *id == status.into()).and_then(|(_, node)| node.live());
         assert_eq!(live, Some(egui::accesskit::Live::Polite));
         fixture.frame(Vec::new());
-        assert!(craft_ui::runtime::frame::take_output(fixture.ctx()).announcements.is_empty(), "an unchanged selection stays silent");
+        assert!(frame::take_output(fixture.ctx()).announcements.is_empty(), "an unchanged selection stays silent");
+
+        include_soft.set(true);
+        fixture.settle();
+        outline_soft_brush(&mut fixture);
+        assert!(selected(&fixture, "Soft Round"), "{view:?}: the restored context target is outlined");
+        let collection_role = if view == PresetView::Grid { Role::LIST_BOX } else { Role::LIST };
+        let collection = fixture
+            .by_role(collection_role)
+            .into_iter()
+            .find(|target| name(fixture.tree(), target.node) == Some("Brushes"))
+            .expect("the brush collection");
+        fixture.access(AccessActionKind::Focus, &collection).settle();
+        let collection_stop = focus::focused_rec(fixture.ctx()).expect("the collection has a registered focus stop").stop;
+        assert_eq!(NodeKey::of(collection_stop.root), collection.node, "{view:?}: the collection owns keyboard focus");
+        assert!(collection_stop.role.deletes, "{view:?}: the collection owns Delete");
+
+        let before_delete = picks.borrow().len();
+        fixture.key(Key::Delete, Modifiers::NONE);
+        let deletes: Vec<_> = picks.borrow()[before_delete..]
+            .iter()
+            .filter_map(|pick| match pick {
+                BrushPick::List(PresetEvent::Delete(key)) => Some(*key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deletes, [1], "{view:?}: Delete targets the outlined brush");
+        let _ = frame::take_output(fixture.ctx());
+        include_soft.set(false);
+        fixture.frame(Vec::new());
+        assert!(fixture.by_label("Soft Round").is_none(), "the deleted brush is gone in {view:?}");
+        assert!(selected(&fixture, "Hard Round"), "{view:?}: the focused collection restores the loaded brush");
+        assert_eq!(fixture.focused(), Some(collection_stop.root), "{view:?}: the collection keeps keyboard focus");
+        assert!(frame::take_output(fixture.ctx()).announcements.is_empty(), "{view:?}: collection focus needs no extra announcement");
         assert!(!picks.borrow().iter().any(|pick| matches!(pick, BrushPick::Select(_) | BrushPick::Activate(_))));
     }
 }

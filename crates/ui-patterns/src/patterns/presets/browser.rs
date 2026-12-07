@@ -1084,10 +1084,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             // Read focus after the browser has registered its controls. A host widget can hold focus
             // without a framework stop, but the collection's own root or part already speaks its selection.
             let ctx = ui.ctx();
-            let widget = ctx.memory(|memory| memory.focused());
-            if widget.is_some_and(|id| id != list_id)
-                && !focus::focused_rec(ctx).is_some_and(|rec| rec.stop.id == list_id || rec.stop.root == list_id)
-            {
+            let focus_elsewhere =
+                focus::focused_rec(ctx).map_or_else(|| focus::has_any(ctx), |rec| rec.stop.id != list_id && rec.stop.root != list_id);
+            if focus_elsewhere {
                 announce(ctx, message, Politeness::Polite);
             }
         }
