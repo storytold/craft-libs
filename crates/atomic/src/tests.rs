@@ -1127,8 +1127,15 @@ struct Hooked<'a> {
     linking: Box<dyn Fn(&Path) + 'a>,
     /// Called after each file flush.
     syncing: Box<dyn Fn(&File) + 'a>,
+    /// Called with the name of a file about to be removed.
+    removing: Box<dyn Fn(&Path) + 'a>,
     /// This many more folder flushes work and the next fail.
     dir_flushes_left: Cell<Option<u32>>,
+    /// Every file flush fails once a file is created at this path.
+    fail_syncs_after_creating: Option<PathBuf>,
+    syncs_failing: Cell<bool>,
+    /// The kind of that failed folder flush.
+    dir_flush_error: io::ErrorKind,
     /// Every folder flush fails with `Unsupported`, as on a volume that cannot flush folders.
     unflushable_folders: bool,
 }
@@ -1144,7 +1151,11 @@ impl<'a> Hooked<'a> {
             flushing: Box::new(|_| ()),
             linking: Box::new(|_| ()),
             syncing: Box::new(|_| ()),
+            removing: Box::new(|_| ()),
             dir_flushes_left: Cell::new(None),
+            fail_syncs_after_creating: None,
+            syncs_failing: Cell::new(false),
+            dir_flush_error: io::ErrorKind::StorageFull,
             unflushable_folders: false,
         }
     }
@@ -1159,9 +1170,15 @@ impl AtomicFs for Hooked<'_> {
         let file = self.inner.create_new(path, permissions)?;
         self.log.borrow_mut().push(format!("create {}", path.file_name().unwrap_or_default().to_string_lossy()));
         (self.created)(path, &file);
+        if self.fail_syncs_after_creating.as_deref() == Some(path) {
+            self.syncs_failing.set(true);
+        }
         Ok(file)
     }
     fn sync(&self, file: &File) -> io::Result<()> {
+        if self.syncs_failing.get() {
+            return Err(io::Error::new(io::ErrorKind::StorageFull, "injected: the flush failed"));
+        }
         self.inner.sync(file)?;
         (self.syncing)(file);
         Ok(())
@@ -1177,6 +1194,7 @@ impl AtomicFs for Hooked<'_> {
         self.inner.hard_link(from, to)
     }
     fn remove(&self, path: &Path) -> io::Result<()> {
+        (self.removing)(path);
         self.inner.remove(path)
     }
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
@@ -1187,7 +1205,7 @@ impl AtomicFs for Hooked<'_> {
         }
         if let Some(left) = self.dir_flushes_left.get() {
             if left == 0 {
-                return Err(io::Error::new(io::ErrorKind::StorageFull, "injected: the folder flush failed"));
+                return Err(io::Error::new(self.dir_flush_error, "injected: the folder flush failed"));
             }
             self.dir_flushes_left.set(Some(left - 1));
         }
@@ -1517,17 +1535,45 @@ fn a_file_replaced_during_the_copy_fails_the_save() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_failed_flush_after_creating_the_file_keeps_the_new_content() {
-    let d = TempDir::new("created_unflushed");
+    for kind in [io::ErrorKind::StorageFull, io::ErrorKind::PermissionDenied] {
+        let d = TempDir::new("created_unflushed");
+        let p = d.0.join("doc.craft");
+        let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+        // The recovery folder's flush works; the flush after the copy fails.
+        fs.dir_flushes_left.set(Some(1));
+        fs.dir_flush_error = kind;
+        let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+        assert!(!read_only_location(&e), "{kind:?}: {e}");
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+        let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft").collect();
+        let [new] = left.as_slice() else { panic!("the new content: {left:?}") };
+        assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()), "{e}");
+        assert!(written_but_not_flushed(&e), "the file is written, only its folder is not flushed: {e}");
+    }
+}
+
+/// A refused rename to a missing file whose copy fails: the file this save created is removed
+/// while this save still holds its lock, so another writer cannot fill it first.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_failed_copy_into_a_created_file_is_removed_under_its_lock() {
+    let d = TempDir::new("created_failed_copy");
     let p = d.0.join("doc.craft");
-    let fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
-    // The recovery folder's flush works; the flush after the copy fails.
-    fs.dir_flushes_left.set(Some(1));
+    // Whether another handle could lock the file when its removal started.
+    let free_at_removal = Cell::new(None);
+    let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+    // The flush of the copy into the created file fails.
+    fs.fail_syncs_after_creating = Some(p.clone());
+    fs.removing = Box::new(|path| {
+        if path == p
+            && let Ok(other) = OpenOptions::new().write(true).open(path)
+        {
+            free_at_removal.set(Some(!matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock))));
+        }
+    });
     let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
-    assert!(!read_only_location(&e), "{e}");
-    assert_eq!(std::fs::read(&p).unwrap(), b"new");
-    let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft").collect();
-    let [new] = left.as_slice() else { panic!("the new content: {left:?}") };
-    assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()), "{e}");
+    assert_eq!(free_at_removal.get(), Some(false), "the created file is removed while it is locked: {e}");
+    assert!(!p.exists(), "{e}");
 }
 
 /// A refused rename where hard links fail, on a volume that cannot flush folders: the copies made
@@ -1609,6 +1655,18 @@ fn a_callback_permission_error_is_not_a_read_only_location() {
     let d = TempDir::new("callback_denied");
     let p = d.0.join("doc.craft");
     let e = atomic_write_with(&p, |_| Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected: input denied"))).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    assert!(!read_only_location(&e), "{e}");
+    assert!(!e.to_string().contains("not writable"), "{e}");
+}
+
+/// The same for a checked write: a callback's `PermissionDenied` is not the folder's.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_checked_write_callback_permission_error_is_not_a_read_only_location() {
+    let d = TempDir::new("checked_callback_denied");
+    let p = d.0.join("doc.craft");
+    let e = atomic_write_checked(&p, |_| Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected: input denied")), |_| Ok(())).unwrap_err();
     assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
     assert!(!read_only_location(&e), "{e}");
     assert!(!e.to_string().contains("not writable"), "{e}");

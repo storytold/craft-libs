@@ -787,10 +787,10 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
                     let _ = fs.remove(&new);
                     Ok(())
                 }
+                // The file is written; only its name may not survive a power loss.
                 Err(e) => {
-                    let why =
-                        format!("cannot save {}: the folder cannot be flushed ({e}); the new content is kept in {}", path.display(), new.display());
-                    Err(io::Error::new(e.kind(), RecoveryError(why)))
+                    let why = format!("{e}; the new content is also kept in {}", new.display());
+                    Err(written_error(io::Error::new(e.kind(), RecoveryError(why)), path))
                 }
             },
             Err(e) => {
@@ -1083,10 +1083,11 @@ fn write_bytes(f: &mut File, bytes: &[u8]) -> io::Result<()> {
 /// volume is read-only, or the system denied the write (`ReadOnlyFilesystem`, `PermissionDenied`).
 /// An error that names where the new content was kept is never one, whatever its kind: the file
 /// could be opened for writing, and the user needs the kept copies to recover it. Neither is an
-/// error the write callback returned, which may come from something it reads.
+/// error the write callback returned, which may come from something it reads, or a write whose
+/// file is in place and only its folder flush failed ([`written_but_not_flushed`]).
 pub fn read_only_location(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::PermissionDenied)
-        && !error.get_ref().is_some_and(|e| e.is::<RecoveryError>() || e.is::<CallbackError>())
+        && !error.get_ref().is_some_and(|e| e.is::<RecoveryError>() || e.is::<CallbackError>() || e.is::<NotFlushed>())
 }
 
 /// Whether creating the stage failed because something already has its name: a file, a link
@@ -1396,6 +1397,10 @@ fn fill_new(fs: &dyn AtomicFs, tmp: &Path, mut to: File, target: &Path, permissi
     let copied = copied.and_then(|()| if shared { still_at_name(target, &to) } else { Ok(()) });
     // A failed copy is checked again just before it is removed; a successful one is not.
     let ours = copied.is_ok() || !shared || still_at_name(target, &to).is_ok();
+    // With `shared`, a failed `target` is removed while `to` is still open: `to` holds the lock
+    // other writers take before they copy, so none of them can fill the file before it is removed.
+    // Without it there is no lock, and `to` is closed first.
+    let left_partly_written = copied.is_err() && shared && ours && fs.remove(target).is_err();
     #[allow(
         clippy::drop_non_drop,
         reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
@@ -1403,8 +1408,12 @@ fn fill_new(fs: &dyn AtomicFs, tmp: &Path, mut to: File, target: &Path, permissi
     drop(to);
     match copied {
         Err(e) if !ours => Err(io::Error::new(e.kind(), format!("{e}; another file now has the name and is left as it is"))),
+        // Some file systems refuse to remove an open file.
+        Err(e) if left_partly_written => Err(io::Error::new(e.kind(), format!("{e}; the partly written file stays at {}", target.display()))),
         Err(e) => {
-            let _ = fs.remove(target);
+            if !shared {
+                let _ = fs.remove(target);
+            }
             Err(e)
         }
         Ok(()) => Ok(()),
