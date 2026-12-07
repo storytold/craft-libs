@@ -785,7 +785,7 @@ fn ring_steps(
 
     let mut steps = Vec::new();
     while let Some((intent, place)) = intents.take_where_placed(|intent| match intent {
-        Intent::Move(_, mods) => !mods.fine && !mods.lead,
+        Intent::Move(_, mods) => !mods.fine && !mods.lead && mods.by != craft_behavior::Granularity::Word,
         Intent::Release { key, .. } => Some(*key) == held || matches!(key, Key::Up | Key::Down | Key::Left | Key::Right) || arrows.contains(key),
         Intent::Activate => true,
         Intent::Access(request) => {

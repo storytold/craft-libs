@@ -30,6 +30,8 @@ pub struct Frames {
     commands: CommandInput,
     /// The modifiers the app holds down for the user in every following frame.
     latched: craft_keymap::Mods,
+    /// The window that shows the app's own modal in every following frame.
+    app_modal: Option<egui::ViewportId>,
     tree: Option<AccessTree>,
     platform_tree: Option<AccessTree>,
     ime: Option<fixture::ImeSeen>,
@@ -136,6 +138,7 @@ impl Frames {
             host: None,
             commands: CommandInput::new(),
             latched: craft_keymap::Mods::NONE,
+            app_modal: None,
             tree: None,
             platform_tree: None,
             ime: None,
@@ -165,7 +168,7 @@ impl Frames {
     }
 
     fn input(&self) -> FrameInput {
-        let input = FrameInput::new(self.root.clone()).commands(self.commands.clone()).latched(self.latched);
+        let input = FrameInput::new(self.root.clone()).commands(self.commands.clone()).latched(self.latched).app_modal(self.app_modal);
         match &self.host {
             Some(host) => input.host(host.clone()),
             None => input,
@@ -180,6 +183,12 @@ impl Frames {
     /// The modifiers the app holds down for the user in every following frame.
     pub fn latched(&mut self, mods: craft_keymap::Mods) {
         self.latched = mods;
+    }
+
+    /// The window in which the app's own egui code shows a modal in every following root frame (`FrameInput::app_modal`).
+    /// A child-window frame from `frame_in_viewport` uses the value the last root frame took.
+    pub fn app_modal(&mut self, viewport: Option<egui::ViewportId>) {
+        self.app_modal = viewport;
     }
 
     /// The command input every following frame is given.

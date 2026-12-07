@@ -194,7 +194,7 @@ impl DockSizes {
 
     /// The height above a floating window's body with or without the rule under its title row: a grip title row
     /// (`FloatingGroup::grip`) draws no rule and keeps no band for one.
-    pub(crate) fn window_chrome_ruled(&self, in_app: bool, ruled: bool) -> f32 {
+    pub fn window_chrome_ruled(&self, in_app: bool, ruled: bool) -> f32 {
         let rule = if ruled { self.title_rule.points(self.pixels_per_point) } else { 0.0 };
         self.title_row + rule + if in_app { self.top_band } else { 0.0 }
     }

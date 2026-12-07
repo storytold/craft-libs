@@ -65,6 +65,7 @@ craft-web-host = { workspace = true, optional = true }
 craft-window = { workspace = true, optional = true }
 craft-ui = { workspace = true, optional = true }
 craft-aaf = { workspace = true, optional = true }
+craft-avid-media-composer = { workspace = true, optional = true }
 craft-aep = { workspace = true, optional = true }
 craft-affinity = { workspace = true, optional = true }
 craft-android-res = { workspace = true, optional = true }
@@ -134,6 +135,7 @@ craft-plotter = { workspace = true, optional = true }
 craft-png = { workspace = true, optional = true }
 craft-pptx = { workspace = true, optional = true }
 craft-prc = { workspace = true, optional = true }
+craft-prproj = { workspace = true, optional = true }
 craft-psd = { workspace = true, optional = true }
 craft-pst = { workspace = true, optional = true }
 craft-raster-codecs = { workspace = true, optional = true }
@@ -386,6 +388,8 @@ audio-dsp = ["dep:craft-audio-dsp"]
 
 automation = ["dep:craft-automation", "keymap"]
 automation-agents = ["automation", "craft-automation/agents"]
+
+avid-media-composer = ["dep:craft-avid-media-composer"]
 
 ber = ["dep:craft-ber"]
 
@@ -826,6 +830,8 @@ proof = ["dep:craft-proof"]
 
 proto = ["dep:craft-proto"]
 
+prproj = ["dep:craft-prproj"]
+
 ps = ["dep:craft-ps"]
 ps-read = ["ps", "craft-ps/read"]
 ps-write = ["ps", "craft-ps/write"]
@@ -932,6 +938,7 @@ svg-tree-text = ["svg", "craft-svg/tree-text"]
 table = ["dep:craft-table", "keymap"]
 
 tablet = ["dep:craft-tablet"]
+tablet-wayland = ["tablet", "craft-tablet/wayland"]
 
 tar = ["dep:craft-tar"]
 tar-serde = ["tar", "craft-tar/serde"]

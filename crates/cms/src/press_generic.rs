@@ -142,14 +142,42 @@ pub struct GenericCmyk {
     params: GenericCmykParams,
     /// Media-relative XYZ of the 16 primaries (index = c | m<<1 | y<<2 | k<<3; 0 is paper).
     prim: [[f32; 3]; 16],
-    /// Shape `s` of each ink's tone curve, from its 40% and 50% tone value increase.
+    /// Slope `v` of each ink's tone curve, from its 40% and 50% tone value increase.
     skew: [f32; 4],
+    /// Nominal area and effective area of each ink curve's local maximum inside 0..1, or `None`
+    /// when the curve rises everywhere. Past the maximum, the curve holds that effective area until
+    /// it rises above it again.
+    peak: [Option<(f32, f32)>; 4],
     paper_xyz: [f32; 3],
     /// Media-relative XYZ of the black point (for black-point compensation).
     black_rel: [f32; 3],
     /// A media-relative Lab correction added to the model.
     correction: Option<Box<dyn Correction>>,
     gbd: OnceLock<Gbd>,
+}
+
+/// The tone curve `a + 4·a·(1 − a)·(u + v·(2a − 1))` before any limiting.
+fn tone_curve(u: f32, v: f32, a: f32) -> f32 {
+    a + 4.0 * a * (1.0 - a) * (u + v * (2.0 * a - 1.0))
+}
+
+/// The nominal and effective area of the tone curve's local maximum strictly inside 0..1, if any.
+fn curve_peak(u: f32, v: f32) -> Option<(f32, f32)> {
+    // The curve is (1 + 4w)·a + (8v − 4w)·a² − 8v·a³ with w = u − v.
+    let (u, v) = (f64::from(u), f64::from(v));
+    let w = u - v;
+    let (c1, c2, c3) = (1.0 + 4.0 * w, 8.0 * v - 4.0 * w, 8.0 * v);
+    // Slope c1 + 2·c2·a − 3·c3·a² and curvature 2·c2 − 6·c3·a.
+    let roots: Vec<f64> = if c3.abs() < 1e-12 {
+        if c2.abs() < 1e-12 { Vec::new() } else { vec![-c1 / (2.0 * c2)] }
+    } else {
+        let disc = c2 * c2 + 3.0 * c3 * c1;
+        if disc < 0.0 { Vec::new() } else { [-1.0, 1.0].iter().map(|s| (c2 + s * disc.sqrt()) / (3.0 * c3)).collect() }
+    };
+    let at = roots.into_iter().filter(|&a| a > 0.0 && a < 1.0 && 2.0 * c2 - 6.0 * c3 * a < 0.0).reduce(f64::min)?;
+    #[allow(clippy::cast_possible_truncation)]
+    let at = at as f32;
+    Some((at, tone_curve(u as f32, v as f32, at)))
 }
 
 impl GenericCmyk {
@@ -203,12 +231,15 @@ impl GenericCmyk {
         for (p, lab) in prim[1..].iter_mut().zip(params.primaries.iter()) {
             *p = lab_to_xyz(*lab).map(|v| v.max(1e-6));
         }
-        // The curve's increase at 40% is 0.96·g·(1 − 0.2·s), so `s` follows from the 40% value.
-        let skew = [0, 1, 2, 3].map(|i| {
-            let g = params.tvi50[i];
-            if g > 1e-6 { (1.0 - params.tvi40[i] / (0.96 * g)) / 0.2 } else { 0.0 }
-        });
-        let mut g = Self { params, prim, skew, paper_xyz, black_rel: [0.0; 3], correction, gbd: OnceLock::new() };
+        // The curve's increase at 40% is 0.96·g − 0.192·v, so `v` follows from the 40% value.
+        let skew = [0, 1, 2, 3].map(|i| (0.96 * params.tvi50[i] - params.tvi40[i]) / 0.192);
+        // The curve's inner term runs from u − v at no ink to u + v at full ink; both must be finite.
+        let overflows = (0..4).any(|i| !(params.tvi50[i] - skew[i]).is_finite() || !(params.tvi50[i] + skew[i]).is_finite());
+        if skew.iter().any(|v| !v.is_finite()) || overflows {
+            return Err(CmsError::InvalidArgument(format!("press model {:?} has a tone value increase out of range", params.name)));
+        }
+        let peak = [0, 1, 2, 3].map(|i| curve_peak(params.tvi50[i], skew[i]));
+        let mut g = Self { params, prim, skew, peak, paper_xyz, black_rel: [0.0; 3], correction, gbd: OnceLock::new() };
         g.black_rel = g.to_xyz_rel(g.black_point_build());
         Ok(g)
     }
@@ -274,8 +305,12 @@ impl GenericCmyk {
     /// Effective dot area of ink `i` at nominal area `a`: the TR 001-style tone curve.
     fn gain(&self, i: usize, a: f32) -> f32 {
         let a = if a.is_finite() { a.clamp(0.0, 1.0) } else { 0.0 };
-        let g = self.params.tvi50[i];
-        (a + 4.0 * g * a * (1.0 - a) * (1.0 + self.skew[i] * (2.0 * a - 1.0))).clamp(0.0, 1.0)
+        let f = tone_curve(self.params.tvi50[i], self.skew[i], a);
+        let f = match self.peak[i] {
+            Some((at, top)) if a > at => f.max(top),
+            _ => f,
+        };
+        f.clamp(0.0, 1.0)
     }
 
     /// CMYK (0..1) to absolute XYZ (D50).

@@ -28,7 +28,7 @@ screen = ["dep:zbus", "zbus?/blocking-api", "dep:futures-lite", "dep:async-io", 
 # `clipboard`: the clipboard handle with size limits, the synthetic-input fence, the paste probe, `EventClipboard` and `MemoryClipboard`; no system crates.
 clipboard = []
 # `clipboard-system`: `SystemClipboard` over the OS: arboard, and the formats on offer asked of Windows, macOS, Wayland and X11.
-clipboard-system = ["clipboard", "dep:arboard", "dep:image", "dep:clipboard-win", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:wl-clipboard-rs", "dep:craft-png", "dep:x11rb"]
+clipboard-system = ["clipboard", "dep:arboard", "dep:image", "dep:clipboard-win", "dep:craft-win32", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:wl-clipboard-rs", "dep:craft-png", "dep:x11rb"]
 # `open::apple_events`: Apple Events requests (macOS).
 apple-events = ["dep:fmv-macos-events"]
 # `watch::FileWatch` hears of changes from the system (ReadDirectoryChangesW, inotify, FSEvents,
@@ -91,6 +91,8 @@ sysinfo = { version = "=0.39.6", default-features = false, features = ["system"]
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = { version = "5.3.1", features = ["std"], optional = true }
+# The clipboard's enhanced metafile records (`GetEnhMetaFileBits`).
+craft-win32 = { workspace = true, optional = true }
 # The system's reduced-motion setting (`UISettings`).
 windows = { version = "0.62", features = ["UI_ViewManagement"], optional = true }
 xcap = { version = "=0.9.8", optional = true }

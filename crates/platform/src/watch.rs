@@ -327,6 +327,30 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
         self.dirty = true;
     }
 
+    /// The app just wrote `key`'s file at `path` but may not read it (a write-only grant): records
+    /// the version's stamp as [`known_now`](Self::known_now) does, without reading the file for a
+    /// digest. The digest of an earlier version is dropped. Without `saved`,
+    /// [`check_disk`](Self::check_disk) and [`disk_differs`](Self::disk_differs) then count any
+    /// later change of stamp as a difference; with `saved`, each compares the bytes as it does
+    /// after [`known_now`](Self::known_now).
+    pub fn known_stamp_only(&mut self, key: K, path: &Path) {
+        self.known_stamp_only_as(key, path, FileStamp::at(path));
+    }
+
+    /// [`known_stamp_only`](Self::known_stamp_only) with `stamp`, taken by the caller (on the
+    /// thread that wrote the file), so the file is neither read nor looked up here. Without
+    /// `stamp` only the earlier version's digest is dropped.
+    pub fn known_stamp_only_as(&mut self, key: K, path: &Path, stamp: Option<FileStamp>) {
+        if let Some(stamp) = stamp {
+            self.known.insert(key.clone(), (path.to_path_buf(), stamp));
+            self.basis.insert(key.clone(), (path.to_path_buf(), stamp));
+        }
+        self.contents.remove(&key);
+        let epoch = self.epochs.entry(key).or_default();
+        *epoch = epoch.wrapping_add(1);
+        self.dirty = true;
+    }
+
     /// Stops tracking `key` (its document closed). A digest still being taken for it is not
     /// recorded.
     pub fn forget(&mut self, key: &K) {
@@ -398,6 +422,15 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
             // Nothing to compare on: a change of stamp is a difference, as without a digest.
             Err(_) => DiskCheck::answered(true),
         }
+    }
+
+    /// [`check_disk`](Self::check_disk) for a file the caller may not read: answered at once,
+    /// without opening the file. Any change of the file's stamp since the version `key` came from
+    /// is a difference, whatever its length and bytes. A missing file, another file than `key`'s,
+    /// or a document whose version was never recorded is not a difference.
+    pub fn check_stamp(&self, key: &K, path: &Path) -> DiskCheck {
+        let (Some(now), Some((own, basis))) = (FileStamp::at(path), self.basis.get(key)) else { return DiskCheck::answered(false) };
+        DiskCheck::answered(own == path && now != *basis)
     }
 
     /// The changes found since the last call, oldest first, without the stale ones (another

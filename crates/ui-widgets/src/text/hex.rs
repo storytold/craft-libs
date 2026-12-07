@@ -7,7 +7,7 @@ pub(crate) mod stories;
 use super::TextField;
 use crate::contract::{Bind, GlyphLabel, LabelKind, SideLabel};
 use crate::runtime::env::{Env, EnvView, Label};
-use craft_behavior::{Caret, Codec, NotAValue};
+use craft_behavior::{Caret, Codec, NotAValue, ParseNote};
 use craft_i18n::Word;
 use craft_theme::Rgba;
 use egui::Ui;
@@ -46,6 +46,10 @@ pub enum HexShorthand {
 /// Typed text reads with or without a leading `#`, in either case: three digits per channel count (`F80` is #FF8800
 /// with one digit), and with `alpha` four. A colour typed without alpha digits keeps the alpha it had when editing
 /// began. A draft applies as soon as it is a colour.
+///
+/// With [`short_input`](Self::short_input) a six-digit field also reads other counts, as the reference image editor's
+/// Color Picker does: fewer digits pad on the left with zeros (`12` is `000012`), and more read as the closest value,
+/// `FFFFFF`, with the parse's note saying the typed number was held ([`ParseNote::held`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct HexCodec {
@@ -57,11 +61,15 @@ pub struct HexCodec {
     prefix: HexPrefix,
     /// Whether the one-digit shorthand of a two-digit codec reads.
     shorthand: HexShorthand,
+    /// Whether a six-digit field pads short input and holds long input to `FFFFFF`.
+    short_input: bool,
+    /// Whether the digits show in lower case.
+    lower_case: bool,
 }
 
 impl Default for HexCodec {
     fn default() -> Self {
-        HexCodec { digits: 2, alpha: false, prefix: HexPrefix::None, shorthand: HexShorthand::Read }
+        HexCodec { digits: 2, alpha: false, prefix: HexPrefix::None, shorthand: HexShorthand::Read, short_input: false, lower_case: false }
     }
 }
 
@@ -98,6 +106,26 @@ impl HexCodec {
         self
     }
 
+    /// Whether a six-digit field (two digits per channel, no alpha) reads any count of digits: fewer than six pad on
+    /// the left with zeros, three still read as the shorthand, and more than six read as `FFFFFF`, the closest value,
+    /// with the typed number noted as held. Such input applies on commit only. Off by default; other forms ignore it.
+    pub fn short_input(mut self, on: bool) -> Self {
+        self.short_input = on;
+        self
+    }
+
+    /// Whether the digits show in lower case (`ff8000`, the reference image editor's Color Picker); upper case by
+    /// default. Typed digits read in either case.
+    pub fn lower_case(mut self, on: bool) -> Self {
+        self.lower_case = on;
+        self
+    }
+
+    /// Whether the short-input reading applies: on, and a six-digit field.
+    fn reads_short(&self) -> bool {
+        self.short_input && self.digits == 2 && !self.alpha
+    }
+
     /// The channels the text has: three, or four with the alpha.
     fn channels(&self) -> usize {
         if self.alpha { 4 } else { 3 }
@@ -124,18 +152,38 @@ impl Codec for HexCodec {
             1 => channels.iter().map(|value| format!("{:X}", (u16::from(*value) + 8) / 17)).collect(),
             _ => channels.iter().map(|value| format!("{value:02X}")).collect(),
         };
+        let digits = if self.lower_case { digits.to_ascii_lowercase() } else { digits };
         format!("{}{digits}", self.lead())
     }
 
     fn parse(&self, text: &str, start: &Rgba) -> Result<Rgba, NotAValue> {
+        self.parse_tagged(text, start).map(|(value, _)| value)
+    }
+
+    /// The colour of `text`; with short input, a number longer than six digits is held to `FFFFFF` and the note
+    /// carries the number typed.
+    fn parse_tagged(&self, text: &str, start: &Rgba) -> Result<(Rgba, ParseNote), NotAValue> {
         let digits = Self::digits_of(text);
         if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(NotAValue);
         }
+        let [.., alpha] = start.0;
+        let full = 3 * self.digits;
+        if self.reads_short() && digits.len() > full {
+            // The number typed, for the note: each digit's value, saturating to infinity for absurd lengths.
+            let typed = digits.chars().filter_map(|digit| digit.to_digit(16)).fold(0.0, |number: f64, digit| number * 16.0 + f64::from(digit));
+            let mut note = ParseNote::default();
+            note.held = Some(typed);
+            return Ok((Rgba([255, 255, 255, alpha]), note));
+        }
         let doubled: String;
+        let padded: String;
         let digits = if self.is_shorthand(digits) {
             doubled = digits.chars().flat_map(|digit| [digit, digit]).collect();
             doubled.as_str()
+        } else if self.reads_short() && !digits.is_empty() && digits.len() < full {
+            padded = format!("{digits:0>full$}");
+            padded.as_str()
         } else {
             digits
         };
@@ -144,21 +192,25 @@ impl Codec for HexCodec {
             let value = u8::from_str_radix(digits.get(at * width..(at + 1) * width)?, 16).ok()?;
             Some(if width == 1 { value * 17 } else { value })
         };
-        let [.., alpha] = start.0;
         let [r, g, b, a] = match digits.len() {
             n if n == 3 * width => [channel(0), channel(1), channel(2), Some(alpha)],
             n if self.alpha && n == 4 * width => [channel(0), channel(1), channel(2), channel(3)],
             _ => return Err(NotAValue),
         };
         match (r, g, b, a) {
-            (Some(r), Some(g), Some(b), Some(a)) => Ok(Rgba([r, g, b, a])),
+            (Some(r), Some(g), Some(b), Some(a)) => Ok((Rgba([r, g, b, a]), ParseNote::default())),
             _ => Err(NotAValue),
         }
     }
 
-    /// A shorthand's digits are the start of a full colour (`336` of `336699`): they apply on commit only.
+    /// A shorthand's digits are the start of a full colour (`336` of `336699`): they apply on commit only. With short
+    /// input, so does every count but six.
     fn applies_as_typed(&self, text: &str) -> bool {
-        !self.is_shorthand(Self::digits_of(text))
+        let digits = Self::digits_of(text);
+        if self.reads_short() {
+            return digits.len() == 3 * self.digits;
+        }
+        !self.is_shorthand(digits)
     }
 
     fn filter(&self, c: char) -> bool {
@@ -227,6 +279,22 @@ impl<'a> TextField<'a, HexCodec> {
     #[must_use]
     pub fn alpha(mut self, on: bool) -> Self {
         self.codec = self.codec.alpha(on);
+        self
+    }
+
+    /// Whether the digits show in lower case ([`HexCodec::lower_case`]); upper case by default.
+    #[must_use]
+    pub fn lower_case(mut self, on: bool) -> Self {
+        self.codec = self.codec.lower_case(on);
+        self
+    }
+
+    /// Whether a six-digit field pads short input with zeros and reads input past six digits as `FFFFFF`
+    /// ([`HexCodec::short_input`]); off by default. The committed number a field held is reported through
+    /// [`held_into`](TextField::held_into).
+    #[must_use]
+    pub fn short_input(mut self, on: bool) -> Self {
+        self.codec = self.codec.short_input(on);
         self
     }
 }

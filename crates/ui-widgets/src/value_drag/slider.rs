@@ -123,6 +123,10 @@ pub struct Slider<'a> {
     #[prop]
     thumb: SliderThumb,
     hide_empty_thumb: bool,
+    /// The range's end and its start are the same value (a hue): a host that writes the end back as the start has not
+    /// changed the value under a drag.
+    #[prop(vis = "pub(crate)")]
+    wraps: bool,
     marks: Marks,
     fallback_marks: Option<Marks>,
     /// The marks shown when the full set's labels overlap: the last `parts`' thinning.
@@ -223,6 +227,7 @@ impl<'a> Slider<'a> {
             fill: true,
             thumb: SliderThumb::Round,
             hide_empty_thumb: false,
+            wraps: false,
             marks: Marks::default(),
             fallback_marks: None,
             thinned: None,
@@ -465,6 +470,7 @@ impl Component for Slider<'_> {
     /// A host that keeps the value in `f32` writes the proposal back rounded to it: that is the gesture's own value.
     fn same_value(&self, proposed: &f64, host: &f64) -> bool {
         craft_behavior::same_in_f32(*proposed, *host)
+            || (self.wraps && craft_behavior::same_in_f32(*proposed, *self.range.end()) && craft_behavior::same_in_f32(*host, *self.range.start()))
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {

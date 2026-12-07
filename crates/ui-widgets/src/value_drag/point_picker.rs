@@ -10,12 +10,15 @@ use crate::contract::{
 use crate::primitives::{ContentPainterCx, Marker, PaintShape};
 use crate::runtime::access::Name;
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
+use crate::runtime::keys;
 use crate::style::{ComponentStyle, FocusLook, MarkerLook, StyleColor, StyleCx};
+use craft_behavior::GesturePhase;
 use craft_behavior::nav::{LARGE_STEPS, STEP_SHARE, StepResult, ValueAxes, ValueSteps, snap_to_step, step_until_changed, step_value};
 use craft_behavior::{
-    AccessAction, Axis, CursorIcon, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, Proposal, Sense, ValueDrag, Wheel,
-    decimals_for_step, wheel_step,
+    AccessAction, Axis, CursorIcon, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PointerButton, PressPhase, Proposal, Sense,
+    ValueDrag, Wheel, decimals_for_step, wheel_step,
 };
+use craft_keymap::{Chord, Key};
 use craft_theme::PlotHeight;
 use craft_theme::variant::Tone;
 use egui::{Pos2, Rect, Vec2, pos2};
@@ -116,6 +119,9 @@ pub struct PointPicker<'a> {
     #[common]
     common: Common,
     value: Bind<'a, [Mixed<f64>; 2]>,
+    /// Keeps an ongoing primary point edit when bare Escape is pressed. The release still commits the picked point.
+    #[prop]
+    keep_primary_drag_on_escape: bool,
     /// Each axis's range with its smaller bound first.
     x: RangeInclusive<f64>,
     y: RangeInclusive<f64>,
@@ -137,6 +143,9 @@ pub struct PointPicker<'a> {
     #[style_key]
     #[prop]
     least: Option<PlotHeight>,
+    /// Hide the marker while this picker's well or thumb owns a held primary press.
+    #[prop]
+    hide_marker_while_pressed: bool,
     /// Paints the image under the point; without one the well shows a checkerboard.
     #[prop(func = "FnOnce(&ContentPainterCx, Rect)")]
     backdrop: Option<Backdrop<'a>>,
@@ -156,6 +165,18 @@ pub struct PointPicker<'a> {
     /// How far the point's travel stands in from the plot's edge: a puck's room (`PointPickerStyle::puck_inset`),
     /// taken from the style each pass the picker lays out, input or paints; none for the other marks.
     inset: f32,
+    /// Whether wheel notches step the two axes. Enabled by default.
+    #[prop]
+    wheel_steps: bool,
+    /// Marks the point the pointer last picked rather than the value, as long as the value stays the one the host gave
+    /// back for that pick (a quantised colour field marks the click, not the centre of the snapped colour's cell). Any
+    /// other value (a key step, a typed value) and a picker shown again are marked where the value is.
+    #[prop]
+    mark_at_pointer: bool,
+    /// What else the host's value depends on besides the point (a colour area's other channels, hashed): a change of
+    /// it after the pick also forgets the marked point, as a change of the point's value does.
+    #[prop]
+    mark_context: u64,
 }
 
 /// What a drag on a [`PointPicker`] does.
@@ -169,18 +190,38 @@ pub enum PointDrag {
     Relative,
 }
 
+/// The point the pointer last picked and the value the host gave back for it, for `mark_at_pointer`.
+#[derive(Clone, Copy, Debug, Default)]
+struct PointerMark {
+    point: Option<[f64; 2]>,
+    /// The value and context the host gave back for the pick.
+    value: Option<([Mixed<f64>; 2], u64)>,
+}
+
+impl PointerMark {
+    /// The point to mark for `value` in `context`.
+    fn point_for(&self, value: &[Mixed<f64>; 2], context: u64) -> Option<[f64; 2]> {
+        self.point.filter(|_| self.value == Some((*value, context)))
+    }
+}
+
 impl<'a> PointPicker<'a> {
     /// The value pair at `pos` in `rect`, on the step grid: the plot, the two `ValueDrag`s and the settle in one
     /// function, which the drag calls, so the picker and a host that maps its own pointer (the colour HUD) share one
     /// mapping. Modifiers change nothing: the point is where the pointer is. `None` when the picker has no area.
     pub fn value_at(&self, rect: Rect, pos: Pos2) -> Option<[f64; 2]> {
+        let point = self.point_at(rect, pos)?;
+        Some([0, 1].map(|axis| self.settle(axis, point[axis], self.grid(axis, false))))
+    }
+
+    /// The point at `pos` in `rect`, kept in the ranges but not put on the step grid: where `mark_at_pointer` marks.
+    fn point_at(&self, rect: Rect, pos: Pos2) -> Option<[f64; 2]> {
         let plot = self.plot(rect);
         let drags = [
             ValueDrag::absolute(plot.left()..plot.right(), self.along(0)),
             ValueDrag::absolute(plot.top()..plot.bottom(), self.along(1)).axis(Axis::Y),
         ];
-        let axis = |axis: usize| drags[axis].at(pos, false).map(|value| self.settle(axis, value, self.grid(axis, false)));
-        Some([axis(0)?, axis(1)?])
+        Some([drags[0].at(pos, false)?, drags[1].at(pos, false)?])
     }
 
     /// The well: a press on it moves the point there, and a drag from it follows the pointer.
@@ -197,6 +238,7 @@ impl<'a> PointPicker<'a> {
         PointPicker {
             common: Common::new(),
             value,
+            keep_primary_drag_on_escape: false,
             x,
             y,
             flipped: [flip_x, flip_y],
@@ -204,11 +246,15 @@ impl<'a> PointPicker<'a> {
             steps: None,
             aspect: None,
             least: None,
+            hide_marker_while_pressed: false,
             backdrop: None,
             same: None,
             mark: PointMark::Cross,
             drag: PointDrag::default(),
             inset: 0.0,
+            wheel_steps: true,
+            mark_at_pointer: false,
+            mark_context: 0,
         }
         .ltr_axis()
     }
@@ -417,6 +463,17 @@ impl Component for PointPicker<'_> {
         Some(craft_behavior::Axis::X)
     }
 
+    /// A host that settles a pick on a point that is the same to it (`same`: a web colour's own point for a pick inside
+    /// its cell) has not changed the value under the gesture, so the drag runs on.
+    fn same_value(&self, proposed: &[Mixed<f64>; 2], host: &[Mixed<f64>; 2]) -> bool {
+        if proposed == host {
+            return true;
+        }
+        let points = (proposed.each_ref().map(Mixed::same), host.each_ref().map(Mixed::same));
+        let (Some(SamePoint(same)), ([Some(px), Some(py)], [Some(hx), Some(hy)])) = (&self.same, points) else { return false };
+        same([*px, *py], [*hx, *hy])
+    }
+
     /// With an aspect the well is as tall as its image at the width its row leaves it.
     fn height_follows_width(&self) -> bool {
         self.aspect.is_some_and(|aspect| aspect.is_finite() && aspect > 0.0)
@@ -447,7 +504,7 @@ impl Component for PointPicker<'_> {
     }
 
     fn sense(&self) -> Sense {
-        Sense::FOCUS | Sense::WHEEL_X | Sense::WHEEL_Y
+        if self.wheel_steps { Sense::FOCUS | Sense::WHEEL_X | Sense::WHEEL_Y } else { Sense::FOCUS }
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -472,9 +529,13 @@ impl Component for PointPicker<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         self.take_inset(cx.style);
         let rect = cx.rect;
+        let mut picked = None;
         for key in [THUMB, Self::WELL] {
             if self.drag == PointDrag::Jump {
-                cx.follow_press(key, |pos| self.value_at(rect, pos).map(Mixed::each));
+                cx.follow_press(key, |pos| {
+                    picked = self.point_at(rect, pos).or(picked);
+                    self.value_at(rect, pos).map(Mixed::each)
+                });
                 continue;
             }
             let press = cx.part(key).press;
@@ -502,7 +563,38 @@ impl Component for PointPicker<'_> {
                 }
             }
         }
-        let running = cx.gesture().is_some();
+        if self.mark_at_pointer {
+            let (value, running, appeared) = (cx.value().map(|value| (*value, self.mark_context)), cx.gesture().is_some(), cx.appeared());
+            // A cancelled drag puts the value back; the point it rejected is not the pointer's pick.
+            let cancelled = matches!(cx.gesture(), Some(GesturePhase::Cancel));
+            let mark = cx.memory::<PointerMark>();
+            if appeared || cancelled {
+                *mark = PointerMark::default();
+            }
+            if picked.is_some() && !cancelled {
+                *mark = PointerMark { point: picked, value: None };
+            } else if mark.point.is_some() {
+                // The first value after the pick is the host's answer to it; any later change forgets the point.
+                match mark.value {
+                    None if !running => mark.value = value,
+                    Some(kept) if Some(kept) != value => *mark = PointerMark::default(),
+                    _ => {}
+                }
+            }
+        }
+        let phase = cx.gesture();
+        let running = phase.is_some();
+        if self.keep_primary_drag_on_escape {
+            // Claimed Escapes belong to the held field and have no action of their own.
+            while cx.take_claimed(Chord::plain(Key::Escape)) {}
+            let held = [THUMB, Self::WELL].into_iter().filter_map(|part| cx.part_if_declared(part)).any(|part| {
+                let phase = part.press.phase;
+                phase.button_down() && phase.start().is_some_and(|start| start.button == craft_behavior::PointerButton::Primary)
+            });
+            if matches!(phase, Some(GesturePhase::Begin | GesturePhase::Update)) && held {
+                keys::claim_primary_drag_escape(&cx.ctx, cx.id);
+            }
+        }
         let mut now = cx.value().cloned().unwrap_or(ALL_MIXED);
         // While a drag runs, keys, the wheel and screen-reader requests change nothing; they are still taken.
         while let Some((mv, mods)) = cx.intents().take_move() {
@@ -511,7 +603,8 @@ impl Component for PointPicker<'_> {
             now = with_axis(&now, axis, next);
             cx.set(now);
         }
-        if let Some(wheel) = cx.take_wheel()
+        if self.wheel_steps
+            && let Some(wheel) = cx.take_wheel()
             && !running
             && let Some((axis, next)) = self.wheeled(&wheel, self.placed(&now))
         {
@@ -569,8 +662,14 @@ impl Component for PointPicker<'_> {
             Some(Backdrop(paint)) => paint(&painter, plot),
             None => painter.checker(plot.intersect(inside)),
         }
-        if let Some(value) = cx.value() {
-            let (center, arm) = (self.position(self.placed(value), plot), cx.style.thumb / 2.0);
+        let hide_marker = self.hide_marker_while_pressed
+            && [THUMB, Self::WELL].into_iter().any(|part| {
+                let phase = &cx.part(part).press.phase;
+                phase.button_down() && phase.start().is_some_and(|press| press.button == PointerButton::Primary)
+            });
+        if let Some(value) = cx.value().filter(|_| !hide_marker) {
+            let pointer = cx.recall::<PointerMark>().point_for(value, self.mark_context).filter(|_| self.mark_at_pointer);
+            let (center, arm) = (self.position(pointer.unwrap_or_else(|| self.placed(value)), plot), cx.style.thumb / 2.0);
             match self.mark {
                 PointMark::Cross => {
                     for (from, to) in [(Vec2::new(arm, 0.0), Vec2::new(-arm, 0.0)), (Vec2::new(0.0, arm), Vec2::new(0.0, -arm))] {
