@@ -554,7 +554,7 @@ fn a_held_zoom_press_zooms_about_its_point_at_a_frame_rate_independent_rate() {
         let mut rig = Rig::new(ZoomTool::new(options(|o| o.animated_zoom = animated)), |room| turned(room, 0.0, false));
         let (before, at, device) = (rig.view(), rig.centre() + egui::vec2(80.0, 50.0), rig.device());
         rig.press(at);
-        for _ in 0..(0.9 / dt).round() as usize {
+        for _ in 0..(2.0 / dt).round() as usize {
             rig.tick(dt, Vec::new());
         }
         // The release comes in the pass of the last frame, so both rates end at the same time.
