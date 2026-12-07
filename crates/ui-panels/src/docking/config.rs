@@ -96,6 +96,9 @@ pub struct DockConfig {
     /// VectorCraft 0.24's dock.
     /// Off: a `space.gap.tight` gap of the window's background parts them.
     pub flush_docks: bool,
+    /// A transient side reveal draws over the body while leaving its original dock allocation in place.
+    /// During Shift+Tab, the host's `HidePanels::Except` identifies the panels visible before the reveal.
+    pub overlay_edge_reveals: bool,
     /// Shows a close button on the tabs of closable panels in docked and floating groups, where a middle click also
     /// closes them, for tabs that act as documents. Off: panels close from their menu. Accordion headers and iconic
     /// columns never show it.
@@ -148,6 +151,7 @@ impl Default for DockConfig {
             floating_rounded_body: false,
             column_cards: ColumnCards::None,
             flush_docks: false,
+            overlay_edge_reveals: false,
             tab_close_buttons: false,
             titled_headers: false,
             wheel_selects_tabs: false,
@@ -188,6 +192,13 @@ impl DockConfig {
     #[must_use]
     pub fn panel_menu_icon(mut self, icon: IconId) -> Self {
         self.panel_menu_icon = icon;
+        self
+    }
+
+    /// Transient side reveals cover the body without taking new layout space.
+    #[must_use]
+    pub fn overlay_edge_reveals(mut self, on: bool) -> Self {
+        self.overlay_edge_reveals = on;
         self
     }
 
