@@ -39,6 +39,11 @@ pub trait Protocol: Send + Sync {
     fn summary(&self, method: &str, params: &Value) -> Summary;
     /// Whether an unanswered request belongs to its connection and should be withdrawn
     /// when that client leaves. Other requests can finish after the client disconnects.
+    ///
+    /// Withdrawing is [`Ticket::cancel`](crate::Ticket::cancel), with its limits: a request
+    /// still waiting is removed, one computing off the window thread is stopped, and one the
+    /// window thread already runs finishes. `control.subscribe` is never withdrawn this way: its
+    /// reply starts the subscription, which ends with its connection anyway.
     fn cancel_on_disconnect(&self, _method: &str) -> bool {
         false
     }
@@ -351,6 +356,13 @@ impl Default for Waits {
     fn default() -> Self {
         Waits { short: Duration::from_secs(60), long: Duration::from_secs(3600), token: TOKEN_WAIT }
     }
+}
+
+/// Whether `method`'s unanswered request is its connection's own ([`Protocol::cancel_on_disconnect`]).
+/// Never `control.subscribe`: only the reply that arrives while the connection waits for it starts
+/// the subscription, so answering `running` at once would leave the client subscribed in name alone.
+fn connection_owned(protocol: &dyn Protocol, method: &str) -> bool {
+    method != "control.subscribe" && protocol.cancel_on_disconnect(method)
 }
 
 impl Waits {
@@ -794,7 +806,7 @@ impl Hub {
                         }
                         // A batch replaces many short requests: the whole of it may take long (#743).
                         let Summary { what, effect, command, steps, long } = self.protocol.summary(&method, &params);
-                        let wait = waits.for_reply(patient || long, self.protocol.cancel_on_disconnect(&method));
+                        let wait = waits.for_reply(patient || long, connection_owned(self.protocol.as_ref(), &method));
                         // Counted before the window answers, so it publishes every change from its
                         // answer on.
                         joining = (method == "control.subscribe").then(|| documents.join());
@@ -845,7 +857,7 @@ impl Hub {
                 break;
             }
         }
-        if let Some(p) = pending.filter(|p| self.protocol.cancel_on_disconnect(&p.method)) {
+        if let Some(p) = pending.filter(|p| connection_owned(self.protocol.as_ref(), &p.method)) {
             p.job.cancel();
             (self.wake)();
         }
@@ -864,7 +876,7 @@ mod tests {
 
     impl Protocol for Plain {
         fn cancel_on_disconnect(&self, method: &str) -> bool {
-            method == "approve"
+            method == "approve" || method == "control.subscribe"
         }
         fn summary(&self, method: &str, _: &Value) -> Summary {
             Summary { what: format!("`{method}`"), effect: Effect::Changes, command: None, steps: None, long: false }
@@ -1067,6 +1079,16 @@ mod tests {
         assert_eq!(waits.for_reply(true, true), Duration::ZERO);
         assert_eq!(waits.for_reply(false, false), waits.short);
         assert_eq!(waits.for_reply(true, false), waits.long);
+    }
+
+    /// An app that names `control.subscribe` its connection's own still has it wait for the
+    /// window's reply: that reply is what starts the subscription.
+    #[test]
+    fn a_subscription_is_never_answered_before_the_window_replies() {
+        assert!(Plain.cancel_on_disconnect("control.subscribe"), "the app opts it in");
+        assert!(!connection_owned(&Plain, "control.subscribe"));
+        assert!(connection_owned(&Plain, "approve"));
+        assert!(!connection_owned(&Plain, "edit"));
     }
 
     #[test]

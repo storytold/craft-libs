@@ -9,7 +9,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Protocol::cancel_on_disconnect(method)`, false by default, names the methods whose unanswered request belongs
   to its connection. For those the server answers `running` at once and goes back to reading the socket, the
   client asks `control.pending` for the result as after any timeout, and a connection that ends with the request
-  unanswered has its ticket cancelled and the app woken. Before, an approval stayed in the app after the client
+  unanswered has its ticket cancelled as `Ticket::cancel` does (one waiting is removed, one computing is stopped,
+  one the window thread already runs finishes) and the app woken. `control.subscribe` keeps its wait whatever the
+  app answers, since its reply starts the subscription. Before, an approval stayed in the app after the client
   that asked had closed or been killed, because the connection's thread waited for the app's reply, up to an hour
   for a long request, and never saw the client leave. An app that doesn't opt in sees no change (#6424).
 
