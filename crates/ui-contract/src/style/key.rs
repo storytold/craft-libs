@@ -38,6 +38,9 @@ pub enum TextInk {
     Muted,
     /// `text.faint`: a hidden item.
     Dimmed,
+    /// `text.disabled`, exempt from the text contrast minimum: an item that is out of effect but still takes a
+    /// press, read clearly apart from `Dimmed`'s faint (an undone history step under `RedoStepInk::Disabled`).
+    Disabled,
     /// `accent.text` for a row's label, with its icon and text cells in `text.normal`: a row that reads as a link,
     /// such as a start page's recent file. Elsewhere it reads as `Normal`.
     Accent,
@@ -50,6 +53,7 @@ impl TextInk {
             TextInk::Normal | TextInk::Accent => text.normal,
             TextInk::Muted => text.muted,
             TextInk::Dimmed => text.faint,
+            TextInk::Disabled => text.disabled,
         }
     }
 }

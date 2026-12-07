@@ -99,7 +99,11 @@ impl Component for ListRow<'_> {
             _ => TypeRole::Body,
         });
         let sizes = Sizes::of(cx, role, key.rows, key.sub_row);
-        let muted = if key.ink == RowInk::Dimmed { text.faint } else { text.muted };
+        let muted = match key.ink {
+            RowInk::Dimmed => text.faint,
+            RowInk::Disabled => text.disabled,
+            _ => text.muted,
+        };
         ListRowStyle {
             surface,
             // A separator is as high as its rule and the room around it.
@@ -867,7 +871,7 @@ impl ListRow<'_> {
     /// pass over the surface the row sits on, with the selection's and the disabled row's paired inks. A dimmed row
     /// keeps its own ink.
     fn hued(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, target: HueTarget) -> Option<StyleColor> {
-        let (color, _) = self.hue.filter(|(_, on)| *on == target && self.ink != RowInk::Dimmed)?;
+        let (color, _) = self.hue.filter(|(_, on)| *on == target && !matches!(self.ink, RowInk::Dimmed | RowInk::Disabled))?;
         let fill = Rgba::from(cx.resolve(&cx.style.surface.fill).egui());
         let form = RowForm::of(self.option, self.command);
         let ink = ui.with_style(cx.resolved.variant, |scx| {

@@ -381,3 +381,26 @@ fn a_short_video_panel_shows_the_rows_that_fit_and_hides_the_rest() {
         assert!(fixture.by_label("Program \u{b7} Remaining: Remaining").is_none(), "at {height} px the third row hides");
     }
 }
+
+/// The largest glyph side the panel's icon buttons (its "+") resolve to, with `TimecodeLook::Video` or without.
+fn add_glyph_side(video: bool) -> f32 {
+    let mut fixture = Fixture::story(&Story::new("timecode panel", panel));
+    if video {
+        fixture.root_value(craft_timeline::ui::TimecodeLook::Video);
+    }
+    fixture.room(Vec2::new(400.0, 350.0)).settle();
+    assert!(fixture.by_label("Add a timecode row").is_some(), "the panel shows its +");
+    fixture
+        .styles_of(std::any::type_name::<craft_ui::buttons::IconButton<'static>>())
+        .iter()
+        .filter_map(|seen| seen.looks.icons.first().map(|icon| icon.side))
+        .fold(0.0, f32::max)
+}
+
+/// The panel's "+" is a small control's glyph by default and a tool glyph, larger, under `TimecodeLook::Video`, as
+/// FilmCraft's production drew its "+" at a glyph's size.
+#[trial]
+fn the_video_panels_add_glyph_is_a_tool_glyph() {
+    let (standard, video) = (add_glyph_side(false), add_glyph_side(true));
+    assert!(video > standard, "the video +'s glyph ({video}) is larger than the standard one ({standard})");
+}

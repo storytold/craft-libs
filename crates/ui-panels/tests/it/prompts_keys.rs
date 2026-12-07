@@ -47,6 +47,40 @@ fn a_message_prompt_starts_its_title_and_is_wider_than_a_dialog_prompt() {
     assert!(message_box.width() > dialog_box.width(), "the message box ({message_box:?}) is wider than the dialog prompt ({dialog_box:?})");
 }
 
+/// One prompt an app shows as one of its form dialogs (`StandardPrompt::look`), where its other prompts are message
+/// boxes: it keeps the app's filled buttons and centred title, as a dialog-look prompt does.
+#[trial]
+fn a_prompt_of_the_dialog_look_in_an_app_of_message_prompts_keeps_the_apps_dialog_look() {
+    use craft_ui::buttons::{FILLED, PILL_ACCEPT, PILL_OUTLINE};
+    use craft_ui::contract::Role;
+    use craft_ui::dialog::PromptLook;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(
+        StandardPrompt::custom("Delete the dimmed actions?")
+            .title("Delete")
+            .button(PromptChoice::Proceed, "OK")
+            .button(PromptChoice::Cancel, "Cancel")
+            .automation_key("p")
+            .look(PromptLook::Dialog),
+    );
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture
+        .root_value(craft_ui::sections::DialogButtonLook::Filled)
+        .root_value(craft_ui::sections::DialogFooterLook::Start)
+        .root_value(craft_ui::dialog::DialogHeaderLook::Band)
+        .root_value(craft_ui::dialog::DialogTitleAlign::Centre)
+        .root_value(PromptLook::Message);
+    fixture.idle(6);
+    let variants: Vec<_> = fixture.styles_of(std::any::type_name::<craft_ui::buttons::Button<'static>>()).iter().map(|style| style.variant).collect();
+    assert!(variants.contains(&FILLED), "the prompt keeps the app's filled buttons: {variants:?}");
+    assert!(!variants.contains(&PILL_ACCEPT) && !variants.contains(&PILL_OUTLINE), "and no round ends: {variants:?}");
+    let row = fixture.by_role(Role::HEADING).first().expect("the prompt has a title").rect;
+    let title = fixture.texts().iter().find(|run| row.contains(run.rect.center())).expect("the title is painted in its row").rect;
+    let share = (title.left() - row.left()) / (row.width() - title.width()).max(1.0);
+    assert!(share > 0.25 && share < 0.75, "the title stands about the centre, as the app's dialogs': {share}");
+}
+
 /// The title of the unsaved-changes question, as the share of the free room left of it in its row (0 at the start
 /// edge, about 0.5 centred), in an app whose prompts are message boxes and whose dialogs centre their titles.
 fn save_question_title_share(look: craft_ui::dialog::SaveQuestionLook) -> f32 {

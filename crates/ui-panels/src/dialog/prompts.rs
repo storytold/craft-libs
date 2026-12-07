@@ -2,7 +2,7 @@
 //! `Prompt`.
 
 use super::host::{DialogResult, FieldRefusal, StackDialog};
-use super::prompt::{Prompt, Reply, buttons};
+use super::prompt::{Prompt, PromptLook, Reply, buttons};
 use super::stack::{DialogId, DialogStack, dialog_id};
 use super::words::DialogWords;
 use crate::choice::Checkbox;
@@ -214,6 +214,11 @@ pub struct StandardPrompt {
     /// takes no click, letter or Enter. Other kinds ignore it.
     #[prop]
     can_apply: bool,
+    /// Lays this prompt out as `PromptLook` says in place of the app's own [`PromptLook`]: one question an app shows
+    /// as one of its form dialogs where its other prompts are message boxes (FilmCraft's Delete Redoable Actions, an
+    /// egui window in production like its form dialogs).
+    #[prop]
+    look: Option<PromptLook>,
     /// Set by `instance`.
     instance: Option<DialogId>,
     /// The dialog's automation key, which also prefixes its footer button keys.
@@ -258,6 +263,7 @@ impl StandardPrompt {
             lines: Vec::new(),
             alternate_role: None,
             can_apply: true,
+            look: None,
             instance: None,
             automation_key: None,
             answer_keys: Vec::new(),
@@ -618,7 +624,16 @@ impl StandardPrompt {
         if hosted {
             prompt = prompt.opened(Bind::bound(&mut self.open));
         }
-        let shown = prompt.show(ui);
+        let shown = match self.look {
+            Some(look) => crate::runtime::env::with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| prompt.show(ui),
+            ),
+            None => prompt.show(ui),
+        };
         let choice = shown.picked.map(|at| choices[at]).or_else(|| shown.closed.map(|_| PromptChoice::Cancel));
         let answer = choice.map(|choice| self.answer(choice, ticked));
         StandardPromptOutput { response: shown.response, closed: shown.closed, answer, skipped: ticked }

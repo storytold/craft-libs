@@ -719,6 +719,39 @@ fn a_source_cards_glyph_stands_at_the_top_of_its_picture() {
     assert!(glyph.left() - tile.left() < tile.right() - glyph.right(), "the glyph leads at the reading start: {glyph:?} in {tile:?}");
 }
 
+/// A source card stands its name the roomy padding (`space.pad.roomy`) in from its start edge, a larger target than a
+/// file card's control padding.
+#[trial]
+fn a_source_card_stands_its_name_the_roomy_padding_in() {
+    use craft_behavior::{IconId, keyed};
+    use craft_ui::contract::ShowCollection as _;
+    use craft_ui::list::ThumbSize;
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::testing::Fixture;
+    use craft_ui::tile_grid::{GridZoom, TileGrid};
+    let roomy = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+    let seen = roomy.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(craft_ui::runtime::env::Env::of(ui).tokens.space.pad.roomy);
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TileGrid::new("Sources")
+            .card()
+            .card_text(CardText::Source)
+            .thumb_size(ThumbSize::Large)
+            .zoom(GridZoom::Fixed(5.0))
+            .aspect(2.5)
+            .detail_line()
+            .natural_height(true)
+            .show_items(ui, &source, &mut |_, _| Tile::new("Browse files").icon(IconSpec::svg(IconId::new("folder"))).detail("From disk"));
+    });
+    fixture.room(vec2(600.0, 400.0)).settle();
+    let tile = fixture.by_role(craft_ui::contract::Role::LIST_ITEM).first().expect("the card shows").rect;
+    let name = fixture.texts().iter().find(|line| line.text == "Browse files").expect("the name is painted").rect;
+    let inset = name.left() - tile.left();
+    assert!(inset >= roomy.get() - 0.5, "the name stands {inset} in from the card's edge, at least the roomy padding {}", roomy.get());
+}
+
 /// A page card's name wraps onto a second line, centred, where one line would cut it, and the detail follows the name
 /// inside the card, whether the name took one line or two.
 #[trial]

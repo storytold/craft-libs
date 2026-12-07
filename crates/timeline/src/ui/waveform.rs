@@ -14,7 +14,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, FocusLook, Stateful, StyleColor, StyleCx, TextLook, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 
-use super::view::time_axis;
+use super::view::{TimelineLook, time_axis};
 
 // Production's waveform occupies 45% of the height on each side of the centre.
 const WAVE_HALF_HEIGHT: f32 = 0.45;
@@ -70,6 +70,10 @@ pub struct WaveformStripStyle {
     shade: StyleColor,
     wave: StyleColor,
     head: StyleColor,
+    /// The centre line.
+    centre: StyleColor,
+    /// The room the centre line leaves on each side of a pending or silent strip's label.
+    label_gap: f32,
     text: TextLook,
 }
 
@@ -140,6 +144,10 @@ impl Component for WaveformStrip<'_> {
             shade: cx.color(c.state.selected),
             wave: cx.color(c.data.green),
             head: cx.color(c.line.focus),
+            // A video editor's (`TimelineLook::Video`) centre line is a quiet guide in the controls' edge grey, as
+            // FilmCraft's production drew it; elsewhere it is in the label's faint ink.
+            centre: cx.color(if cx.env::<TimelineLook>() == TimelineLook::Video { c.line.control_edge } else { c.text.faint }),
+            label_gap: cx.tokens.space.gap.item,
             text: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(c.text.faint))),
         }
     }
@@ -201,11 +209,29 @@ impl Component for WaveformStrip<'_> {
                 draw.fill(&PaintShape::Rect(span, CornerRadius::ZERO), cx.style.shade);
             }
         }
-        draw.stroke(
-            &PaintShape::Path(vec![Pos2::new(rect.left(), rect.center().y), Pos2::new(rect.right(), rect.center().y)]),
-            StrokeWidth::Thin,
-            cx.resolve(&cx.style.text.color),
-        );
+        // The label of a pending or silent strip stands on the centre line: the line stops a gap short of each side of
+        // it, so it never strikes the label through.
+        let words = cx.words::<WaveformWords>();
+        let label = match self.data {
+            WaveData::Pending | WaveData::Silent => {
+                let text = if matches!(self.data, WaveData::Pending) { &words.pending } else { &words.silent };
+                let run = TextRun::new(text.as_str()).role(cx.style.text.role).color(cx.resolve(&cx.style.text.color));
+                let size = draw.layout(&run, rect.width()).size();
+                Some((Rect::from_center_size(rect.center(), size), run))
+            }
+            _ => None,
+        };
+        let y = rect.center().y;
+        let (centre, gap) = (cx.style.centre, cx.style.label_gap);
+        let spans = match &label {
+            Some((at, _)) => vec![(rect.left(), at.left() - gap), (at.right() + gap, rect.right())],
+            None => vec![(rect.left(), rect.right())],
+        };
+        for (from, to) in spans {
+            if to > from {
+                draw.stroke(&PaintShape::Path(vec![Pos2::new(from, y), Pos2::new(to, y)]), StrokeWidth::Thin, centre);
+            }
+        }
         match self.data {
             WaveData::Buckets { pairs, bucket, start } if !pairs.is_empty() && bucket.is_finite() && bucket > 0.0 => {
                 let ppp = cx.response.ctx.pixels_per_point();
@@ -232,14 +258,10 @@ impl Component for WaveformStrip<'_> {
                     }
                 }
             }
-            WaveData::Pending | WaveData::Silent => {
-                let words = cx.words::<WaveformWords>();
-                let text = if matches!(self.data, WaveData::Pending) { &words.pending } else { &words.silent };
-                let run = TextRun::new(text.as_str()).role(cx.style.text.role).color(cx.resolve(&cx.style.text.color));
-                let size = draw.layout(&run, rect.width()).size();
-                draw.text(Rect::from_center_size(rect.center(), size), &run);
-            }
             _ => {}
+        }
+        if let Some((at, run)) = &label {
+            draw.text(*at, run);
         }
         let x = axis.x_of(cx.value().copied().unwrap_or(Tick::ZERO), rect.left());
         if (rect.left()..=rect.right()).contains(&x) {

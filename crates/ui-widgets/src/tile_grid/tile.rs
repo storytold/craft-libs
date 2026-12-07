@@ -289,6 +289,7 @@ impl Sizes {
         let name_line = f32::from(name_lines) * tokens.typography.get(name_role).line_height;
         let inset = match (card, place) {
             (true, _) if regular_card_padding => tokens.space.pad.regular,
+            (true, _) if text == CardText::Source => tokens.space.pad.roomy,
             (true, _) => tokens.space.pad.control,
             (false, CaptionPlace::None) => tokens.space.gap.tight,
             (false, _) => tokens.space.gap.inline,

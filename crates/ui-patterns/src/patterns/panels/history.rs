@@ -29,6 +29,20 @@ const NAME: ColumnKey = ColumnKey::new("historyName");
 /// The width in points a snapshot's picture is requested for.
 const THUMB_POINTS: f32 = 32.0;
 
+/// The ink of the steps Redo would bring back. An app sets it once at its root (`RootEnv::values`); the default is
+/// the faint ink, held to the text contrast minimum.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum RedoStepInk {
+    /// `text.faint` (`RowInk::Dimmed`).
+    #[default]
+    Faint,
+    /// `text.disabled` (`RowInk::Disabled`): the undone steps read clearly apart from the done ones, as FilmCraft's
+    /// production History panel greyed them.
+    Disabled,
+}
+
 /// What a history row stands for: a named snapshot or a state of the undo stack, by number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -365,6 +379,11 @@ impl<'a> HistoryPanel<'a> {
             if let Some(key) = reveal {
                 list = list.reveal(key);
             }
+            let iconed = rows.iter().any(|row| row.icon.is_some());
+            let redo_ink = match Env::of(ui).get::<RedoStepInk>() {
+                RedoStepInk::Disabled => RowInk::Disabled,
+                _ => RowInk::Dimmed,
+            };
             let items = keyed(rows, |row: &HistoryRow| row.key).with_toggled(move |row, _| source == Some(row.key));
             let out = list.show_items(ui, &items, &mut |_, icx| {
                 let row = &rows[icx.at];
@@ -374,9 +393,12 @@ impl<'a> HistoryPanel<'a> {
                 }
                 if let Some(icon) = row.icon.clone() {
                     item = item.icon(IconSpec::svg(icon));
+                } else if iconed {
+                    // A step without an icon ('Open') keeps the icon column, so every step's name starts in one column.
+                    item = item.lead_painter(|_, _| {});
                 }
                 if row.redo {
-                    item = item.ink(RowInk::Dimmed);
+                    item = item.ink(redo_ink);
                 }
                 if has_source {
                     let on = ToggleState::of(source == Some(row.key));

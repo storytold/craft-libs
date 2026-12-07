@@ -75,8 +75,8 @@ pub use property_rows::{
     Cell, GateGlyph, KeyEvents, NavigatorState, PropertyRowInfo, PropertyRows, PropertyRowsOutput, PropertyRowsWords, RowEvent, RowKey, RowKind,
 };
 pub use render_queue::{
-    RenderItemId, RenderQueueEvent, RenderQueueItem, RenderQueueList, RenderQueueListOutput, RenderQueueLook, RenderQueueStyle, RenderQueueWords,
-    RenderStatus, format_eta,
+    JobCancelGlyph, RenderItemId, RenderQueueEvent, RenderQueueItem, RenderQueueList, RenderQueueListOutput, RenderQueueLook, RenderQueueStyle,
+    RenderQueueWords, RenderStatus, format_eta,
 };
 pub use ruler::{
     InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerHead, RulerLook, SplitMarks, TimeTick, TimelineRuler, TimelineRulerResponse, ruler_ladder,

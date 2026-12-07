@@ -83,3 +83,47 @@ fn zooming_in_resolves_the_waveform_in_finer_columns() {
     no_source.drag_at(at, vec2(0.0, 30.0));
     assert!(events.borrow().iter().any(|e| matches!(e, EditEvent::Commit { .. })));
 }
+
+/// The horizontal segments `shapes` paint, as their x range and y.
+fn horizontal_lines(shapes: &[Shape]) -> Vec<(f32, f32, f32)> {
+    let mut lines = Vec::new();
+    for shape in shapes {
+        match shape {
+            Shape::Vec(children) => lines.extend(horizontal_lines(children)),
+            Shape::LineSegment { points: [a, b], .. } if (a.y - b.y).abs() < 0.01 => lines.push((a.x.min(b.x), a.x.max(b.x), a.y)),
+            Shape::Path(path) => {
+                for pair in path.points.windows(2) {
+                    if let [a, b] = pair
+                        && (a.y - b.y).abs() < 0.01
+                    {
+                        lines.push((a.x.min(b.x), a.x.max(b.x), a.y));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    lines
+}
+
+/// A silent strip's centre line stops short of its "(no audio)" label on both sides: it never strikes the label.
+#[trial]
+fn a_silent_strips_centre_line_leaves_its_label_clear() {
+    let mut view = TimeView::new(Tick::ZERO, 10.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut playhead = Tick::from_seconds_f64(1000.0);
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), Tick::from_seconds_f64(1200.0)).strip().show(
+            ui,
+            |ui, _| {
+                let _ = WaveformStrip::new("Waveform", WaveData::Silent).playhead(Bind::bound(&mut playhead)).show(ui);
+            },
+        );
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let label = fixture.texts().iter().find(|run| run.text == "(no audio)").expect("the silent strip names itself").rect;
+    let lines: Vec<_> = horizontal_lines(&fixture.frame_shapes()).into_iter().filter(|(_, _, y)| label.y_range().contains(*y)).collect();
+    assert!(!lines.is_empty(), "the centre line is drawn beside the label");
+    for (from, to, y) in lines {
+        assert!(to <= label.left() || from >= label.right(), "the line {from}..{to} at {y} crosses the label {label:?}");
+    }
+}

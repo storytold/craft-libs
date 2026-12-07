@@ -458,7 +458,12 @@ impl Component for Button<'_> {
             let label = style.text.color.off.rest;
             let reads = muted.rest != label;
             let faint = cx.color(cx.tokens.color.text.faint);
-            let ink = |muted: StyleColor| if key.ink == TextInk::Dimmed && reads { faint } else { muted };
+            let disabled = cx.color(cx.tokens.color.text.disabled);
+            let ink = |muted: StyleColor| match key.ink {
+                TextInk::Dimmed if reads => faint,
+                TextInk::Disabled if reads => disabled,
+                _ => muted,
+            };
             let set_aside = |look: &Stateful<StyleColor>| {
                 let mut look = look.clone();
                 (look.off.rest, look.off.hover, look.off.pressed) = (ink(muted.rest), ink(muted.hover), ink(muted.pressed));

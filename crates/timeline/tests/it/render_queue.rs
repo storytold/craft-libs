@@ -207,3 +207,24 @@ fn a_stacked_queue_shows_its_first_item_as_a_card() {
     });
     assert!(card, "a filled card stands under the first item's buttons");
 }
+
+/// The largest glyph side the icon buttons of a running job's row resolve to under `glyph`.
+fn cancel_glyph_side(glyph: craft_timeline::ui::JobCancelGlyph) -> f32 {
+    let (mut fixture, _) = fixture(vec![item(1, RenderStatus::encoding(0.4, None))], RenderQueueStyle::Jobs, RenderQueueLook::Standard);
+    fixture.root_value(glyph).settle();
+    target(&fixture, "k.item.1.cancel");
+    fixture
+        .styles_of(std::any::type_name::<craft_ui::buttons::IconButton<'static>>())
+        .iter()
+        .filter_map(|seen| seen.looks.icons.first().map(|icon| icon.side))
+        .fold(0.0, f32::max)
+}
+
+/// A running job's cancel cross is a control's glyph by default and a tool rail's, larger, under
+/// `JobCancelGlyph::Large` (FilmCraft's Progress panel).
+#[trial]
+fn a_large_job_cancel_glyph_is_larger_than_the_controls() {
+    use craft_timeline::ui::JobCancelGlyph;
+    let (control, large) = (cancel_glyph_side(JobCancelGlyph::Control), cancel_glyph_side(JobCancelGlyph::Large));
+    assert!(large > control, "the large cross ({large}) is larger than the control glyph ({control})");
+}
