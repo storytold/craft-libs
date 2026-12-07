@@ -211,6 +211,10 @@ fn create<A: ShellApp + 'static>(
         if spec.windowless_root {
             install = install.windowless_root();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            install = install.open_links(craft_platform::open::open_external);
+        }
         // The suite's interface face; an app that installs its own fonts in `make` replaces it.
         let fonts = crate::fonts::UiFonts::new(&crate::fonts::I18nScripts);
         embed::install(&cc.egui_ctx, install, &fonts).map_err(|error| format!("the runtime could not be installed: {error}"))?;

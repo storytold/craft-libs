@@ -296,6 +296,8 @@ struct Sheet<'a> {
     props: ContainerProps,
     items: CollectionProps,
     selection: Option<Bind<'a, CellSelection<usize>>>,
+    scroll: Option<Bind<'a, ScrollPos>>,
+    frozen_rows: u32,
 }
 
 const COLUMNS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
@@ -307,11 +309,20 @@ impl<'a> Sheet<'a> {
             props: ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill),
             items: CollectionProps::new().select(SelectMode::Cells),
             selection: None,
+            scroll: None,
+            frozen_rows: 0,
         }
     }
 
     fn selection(mut self, selection: Bind<'a, CellSelection<usize>>) -> Self {
         self.selection = Some(selection);
+        self
+    }
+
+    /// The first `count` rows stay in view while the others scroll by `scroll`.
+    fn frozen_rows(mut self, count: u32, scroll: Bind<'a, ScrollPos>) -> Self {
+        self.frozen_rows = count;
+        self.scroll = Some(scroll);
         self
     }
 }
@@ -323,6 +334,10 @@ impl Component for Sheet<'_> {
 
     fn style(_: &StyleCx<'_>, _: SheetStyleKey) -> PlainStyle {
         PlainStyle::default()
+    }
+
+    fn scroll(&mut self) -> Option<BindMut<'_, ScrollPos>> {
+        self.scroll.as_mut().map(Bind::reborrow)
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
@@ -347,8 +362,37 @@ impl Collection for Sheet<'_> {
 
     fn item_layout(&self, source: &dyn ItemSource<usize>, _: f32, _: &StyleCx<'_>) -> SheetLayout {
         let columns = COLUMNS.iter().map(|key| (ColumnKey::new(key), CELL_W)).collect();
-        SheetLayout::new(source, ROW_H, columns).frozen(1)
+        SheetLayout::new(source, ROW_H, columns).frozen(1).frozen_rows(self.frozen_rows)
     }
+}
+
+/// A section row scrolled under two frozen rows is not painted there, and the bounds the platform gets for its heading
+/// stay below the frozen rows' band, as an ordinary scrolled row's do.
+#[trial]
+fn a_section_row_scrolled_under_frozen_rows_has_no_bounds_over_them() {
+    let log = Log::new();
+    let mut words = Words::flat(&["Row"; 40]);
+    words.words[4] = "Group";
+    words.sections.push(4);
+    let scroll = Cell::new(ScrollPos { x: 0.0, y: f64::from(2.5 * ROW_H) });
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = scroll.get();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let sheet = Sheet::new().frozen_rows(2, Bind::bound(&mut held)).id_salt("frozen");
+            log.take(sheet.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+        scroll.set(held);
+    };
+    frames.idle(3, &mut show);
+    let band = log.rect(1).max.y;
+    let next = log.rect(5);
+    assert!(next.min.y < band + ROW_H, "the trial scrolls the section row into the frozen rows' band: band ends at {band}, next row {next:?}");
+    let tree = frames.platform_tree();
+    let heading =
+        tree.with_role(Role::HEADING).into_iter().find(|key| tree.name_of(*key) == Some("Group")).unwrap_or_else(|| panic!("the section's heading"));
+    let bounds = tree.bounds_of(heading).unwrap_or_else(|| panic!("the platform gets the bounds of the heading's shown part"));
+    assert!(bounds.min.y >= band - SAME, "the section heading's bounds {bounds:?} stay below the frozen rows' band, which ends at {band}");
 }
 
 fn press(frames: &mut Frames, key: Key, mods: Modifiers, show: &mut impl FnMut(&mut Ui)) {

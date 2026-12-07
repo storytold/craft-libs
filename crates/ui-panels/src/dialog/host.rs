@@ -436,12 +436,16 @@ pub struct DialogHost {
     closing: Vec<DialogId>,
     /// Actions of dialogs that closed before the app took them, by dialog id, in the order raised.
     kept_actions: Vec<(DialogId, Vec<Value>)>,
+    /// The layer the dialogs opened now are opened from ([`opened_from`](DialogHost::opened_from)).
+    opening_from: Option<egui::Id>,
 }
 
 /// Owns an opening's identity from the time it joins the stack until its result is stored.
 struct OpenedDialog {
     dialog: Box<dyn AnyStackDialog>,
     serial: u64,
+    /// The layer whose body was running when the dialog was opened.
+    opener: Option<egui::Id>,
 }
 
 impl Deref for OpenedDialog {
@@ -523,11 +527,30 @@ impl DialogHost {
     /// in this pass, so the focused component beneath (a canvas's frame part, say) gets no Cancel. Plain `open` has no
     /// `Context`, and the dialog shows from the next pass, after the components beneath have read the key.
     pub fn open_unless_open_in<D: StackDialog>(&mut self, ctx: &Context, dialog: D) -> Result<DialogId, D> {
-        let opened = self.open_unless_open(dialog);
+        let from = self.opening_from.or_else(|| crate::runtime::overlay::drawing_parent(ctx));
+        let opened = self.opened_from(from, |host| host.open_unless_open(dialog));
         if opened.is_ok() {
             crate::runtime::overlay::take_keys_for_new_dialog(ctx);
         }
         opened
+    }
+
+    /// [`open`](Self::open) from inside a pass: a popup the dialog shows (a popover) is a child of the layer whose body
+    /// is running now, as a popup opened in that body is. A flyout that closes on a press outside or on focus leaving
+    /// stays open while the user works in a popover one of its panels opened.
+    pub fn open_in<D: StackDialog>(&mut self, ctx: &Context, dialog: D) -> DialogId {
+        let from = self.opening_from.or_else(|| crate::runtime::overlay::drawing_parent(ctx));
+        self.opened_from(from, |host| host.open(dialog))
+    }
+
+    /// Runs `f`, with `layer` as the layer that the dialogs `f` opens without a parent dialog are opened from: a popup
+    /// such a dialog shows is a child of `layer` while `layer` is open, as with [`open_in`](Self::open_in).
+    /// `WindowDialogs::with` passes the layer whose body is running.
+    pub fn opened_from<R>(&mut self, layer: Option<egui::Id>, f: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = std::mem::replace(&mut self.opening_from, layer);
+        let out = f(self);
+        self.opening_from = outer;
+        out
     }
 
     /// Opens `dialog` as a child of `parent`: shown over it, disabled with it, closed when the
@@ -568,7 +591,8 @@ impl DialogHost {
             let scope = id.with(ids[..place].iter().filter(|&&under| under == id).count());
             let stack = &self.stack;
             let dialog = &mut self.open[at];
-            let shown = crate::runtime::overlay::stack_place(ui, place, id, scope, |ui| dialog.show_erased(ui, stack));
+            let opener = dialog.opener;
+            let shown = crate::runtime::overlay::stack_place_from(ui, place, id, scope, opener, |ui| dialog.show_erased(ui, stack));
             // The child is taken after every show, so a request is never left for a later pass; a dialog that just
             // finished would close its child with it, so its request is dropped.
             let child = dialog.take_child_erased();
@@ -922,7 +946,8 @@ impl DialogHost {
         let id = dialog.id();
         self.opens += 1;
         self.stack.push(id, parent);
-        self.open.push(OpenedDialog { dialog, serial: self.opens });
+        let opener = if parent.is_none() { self.opening_from } else { None };
+        self.open.push(OpenedDialog { dialog, serial: self.opens, opener });
         id
     }
 

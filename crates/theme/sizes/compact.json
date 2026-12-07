@@ -114,6 +114,12 @@
         "menu": 24.0,
         "text": 18.0
       },
+      "tag": {
+        "notch": 1.0,
+        "pad_end": 5.0,
+        "pad_start": 8.0,
+        "text": 9.0
+      },
       "thumb": {
         "card": 128.0,
         "lg": 48.0,

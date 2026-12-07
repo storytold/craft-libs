@@ -30,8 +30,16 @@
 #![forbid(unsafe_code)]
 
 /// DWG version codes we can write.
-pub const VERSIONS: &[(&str, &str)] =
-    &[("AC1015", "2000"), ("AC1018", "2004"), ("AC1021", "2007"), ("AC1024", "2010"), ("AC1027", "2013"), ("AC1032", "2018")];
+pub const VERSIONS: &[(&str, &str)] = &[
+    ("AC1012", "R13"),
+    ("AC1014", "R14"),
+    ("AC1015", "2000"),
+    ("AC1018", "2004"),
+    ("AC1021", "2007"),
+    ("AC1024", "2010"),
+    ("AC1027", "2013"),
+    ("AC1032", "2018"),
+];
 
 /// True when the bytes look like a DWG file (`AC10xx` magic).
 pub fn is_dwg(bytes: &[u8]) -> bool {
@@ -1159,6 +1167,8 @@ mod native {
     /// The DWG version for a code from [`super::VERSIONS`].
     fn writable(version: &str) -> Result<acadrust::DxfVersion, String> {
         Ok(match version.trim().to_ascii_uppercase().as_str() {
+            "AC1012" => acadrust::DxfVersion::AC1012,
+            "AC1014" => acadrust::DxfVersion::AC1014,
             "AC1015" => acadrust::DxfVersion::AC1015,
             "AC1018" => acadrust::DxfVersion::AC1018,
             "AC1021" => acadrust::DxfVersion::AC1021,
@@ -1839,6 +1849,7 @@ mod native {
             field_formats(&mut doc, &legacy);
             margin_error = table_style_row_margins(&mut doc).err();
             dimension_flags(&mut doc);
+            heavy_polylines(&mut doc);
             let mut unwritten = drop_unwritable(&mut doc, &fixed_styles);
             for (kind, n) in proxies {
                 let total = unwritten.entry(kind).or_insert(0);
@@ -1858,6 +1869,44 @@ mod native {
             .map_err(|_| "the DWG writer failed on this drawing".to_string())?
             .map_err(|e| format!("DWG write: {e}"))?;
         Ok((dwg, unwritten))
+    }
+
+    /// Before R14 (AC1014) a DWG has no LWPOLYLINE, so each one becomes the 2D POLYLINE those
+    /// versions have, with the same handle, vertices, bulges, widths, elevation, thickness and
+    /// extrusion, as craft-dxf writes it before R14 (`heavy` in `craft-dxf`'s `model/write.rs`).
+    fn heavy_polylines(doc: &mut acadrust::CadDocument) {
+        use acadrust::entities::{EntityType, Polyline2D, PolylineFlags, Vertex2D};
+        if doc.version >= acadrust::DxfVersion::AC1014 {
+            return;
+        }
+        for entity in doc.entities_mut() {
+            let EntityType::LwPolyline(p) = entity else { continue };
+            let plinegen = if p.plinegen { PolylineFlags::LINETYPE_CONTINUOUS.bits() } else { 0 };
+            let flags = PolylineFlags::from_bits(u16::from(p.is_closed) | plinegen);
+            let vertices = p
+                .vertices
+                .iter()
+                .map(|v| {
+                    let mut vertex = Vertex2D::new(acadrust::types::Vector3::new(v.location.x, v.location.y, p.elevation));
+                    vertex.bulge = v.bulge;
+                    vertex.start_width = v.start_width;
+                    vertex.end_width = v.end_width;
+                    vertex
+                })
+                .collect();
+            let heavy = Polyline2D {
+                common: p.common.clone(),
+                flags,
+                start_width: p.constant_width,
+                end_width: p.constant_width,
+                thickness: p.thickness,
+                elevation: p.elevation,
+                normal: p.normal,
+                vertices,
+                ..Polyline2D::new()
+            };
+            *entity = EntityType::Polyline2D(heavy);
+        }
     }
 
     /// `AutoCAD`'s entry name for the drawing variables dictionary (the DXF Reference calls it the
@@ -3664,6 +3713,94 @@ mod tests {
         assert_eq!(back.drawing_variable("DIMASSOC"), Some("1"));
         assert_eq!(back.drawing_variable("HIDETEXT"), Some("0"));
         assert_eq!(back.drawing_variable("CTABLESTYLE"), Some("Standard"));
+    }
+
+    /// An R13 or R14 DWG keeps a drawing's layer, line, circle and text through a read back to DXF.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn r13_and_r14_dwg_round_trip_through_the_reader() {
+        use acadrust::entities::EntityType;
+        let layer = "  0\nLAYER\n  5\n1A0\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n  2\nWALLS\n 70\n0\n 62\n3\n  6\nCONTINUOUS\n";
+        let tables = format!("  0\nSECTION\n  2\nTABLES\n  0\nTABLE\n  2\nLAYER\n 70\n1\n{layer}  0\nENDTAB\n  0\nENDSEC\n");
+        let line = "  0\nLINE\n  8\nWALLS\n 10\n1.5\n 20\n2.0\n 30\n0.0\n 11\n7.25\n 21\n-3.0\n 31\n0.0\n";
+        let circle = "  0\nCIRCLE\n  8\nWALLS\n 10\n4.0\n 20\n5.0\n 30\n0.0\n 40\n2.5\n";
+        let text = "  0\nTEXT\n  8\n0\n 10\n1.0\n 20\n1.0\n 30\n0.0\n 40\n0.75\n  1\nDoor 12\n";
+        for (code, acadver) in [("R13", "AC1012"), ("R14 as lower case", "ac1014")] {
+            let dxf = format!(
+                "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n{tables}  0\nSECTION\n  2\nENTITIES\n{line}{circle}{text}  0\nENDSEC\n  0\nEOF\n"
+            );
+            let dwg = dxf_to_dwg_as(dxf.as_bytes(), acadver).unwrap_or_else(|e| panic!("{code}: {e}"));
+            assert_eq!(version(&dwg).as_deref(), Some(acadver.to_ascii_uppercase().as_str()), "{code}: file version");
+            let back = dwg_to_dxf(&dwg).unwrap_or_else(|e| panic!("{code}: {e}"));
+            let doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(back)).and_then(acadrust::DxfReader::read).unwrap();
+            let walls = doc.layers.iter().find(|l| l.name == "WALLS").unwrap_or_else(|| panic!("{code}: WALLS is missing"));
+            assert_eq!(walls.color, acadrust::types::Color::from_index(3), "{code}: layer colour");
+            let (mut lines, mut circles, mut texts) = (0, 0, 0);
+            for e in doc.entities() {
+                match e {
+                    EntityType::Line(l) => {
+                        lines += 1;
+                        assert_eq!(l.common.layer, "WALLS", "{code}: line layer");
+                        assert_eq!((l.start.x, l.start.y, l.end.x, l.end.y), (1.5, 2.0, 7.25, -3.0), "{code}: line ends");
+                    }
+                    EntityType::Circle(c) => {
+                        circles += 1;
+                        assert_eq!((c.center.x, c.center.y, c.radius), (4.0, 5.0, 2.5), "{code}: circle");
+                    }
+                    EntityType::Text(t) => {
+                        texts += 1;
+                        assert_eq!((t.value.as_str(), t.height), ("Door 12", 0.75), "{code}: text");
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!((lines, circles, texts), (1, 1, 1), "{code}: entities");
+        }
+    }
+
+    /// An R13 DWG, which has no LWPOLYLINE, gets a 2D POLYLINE with the same shape in its place;
+    /// R14 keeps the LWPOLYLINE.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn lightweight_polylines_become_2d_polylines_before_r14() {
+        use acadrust::entities::EntityType;
+        let lw = concat!(
+            "  0\nLWPOLYLINE\n  5\n2A0\n  8\n0\n100\nAcDbEntity\n100\nAcDbPolyline\n 90\n3\n 70\n129\n 43\n0.5\n 38\n2.0\n 39\n1.25\n",
+            " 10\n0.0\n 20\n0.0\n 42\n0.5\n 10\n4.0\n 20\n0.0\n 10\n4.0\n 20\n3.0\n"
+        );
+        let dxf =
+            format!("  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nSECTION\n  2\nENTITIES\n{lw}  0\nENDSEC\n  0\nEOF\n");
+        let read = |version: &str| {
+            let dwg = dxf_to_dwg_as(dxf.as_bytes(), version).unwrap();
+            assert!(dwg_to_dxf(&dwg).is_ok(), "{version}: the DWG reads back");
+            acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap()
+        };
+        let r13 = read("AC1012");
+        assert!(!r13.entities().any(|e| matches!(e, EntityType::LwPolyline(_))), "R13 has no LWPOLYLINE");
+        let heavy: Vec<_> = r13
+            .entities()
+            .filter_map(|e| match e {
+                EntityType::Polyline2D(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        let [p] = heavy.as_slice() else { panic!("one 2D polyline, got {}", heavy.len()) };
+        assert!(p.flags.is_closed(), "closed");
+        assert_eq!(p.flags.bits() & 128, 128, "linetype generation");
+        assert_eq!((p.start_width, p.end_width, p.elevation, p.thickness), (0.5, 0.5, 2.0, 1.25), "widths, elevation and thickness");
+        let points: Vec<_> = p.vertices.iter().map(|v| (v.location.x, v.location.y, v.bulge)).collect();
+        assert_eq!(points, [(0.0, 0.0, 0.5), (4.0, 0.0, 0.0), (4.0, 3.0, 0.0)], "vertices and bulges");
+        assert!(read("AC1014").entities().any(|e| matches!(e, EntityType::LwPolyline(l) if l.vertices.len() == 3)), "R14 keeps the LWPOLYLINE");
+    }
+
+    /// A version the bridge doesn't write is an error naming the ones it does.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn unwritable_dwg_versions_are_refused() {
+        for asked in ["AC1009", "AC1013", ""] {
+            let err = dxf_to_dwg_as(MINIMAL_DXF.as_bytes(), asked).unwrap_err();
+            assert!(err.contains("can't be written") && err.contains("R13, R14, 2000"), "{asked}: {err}");
+        }
     }
 
     /// An OLE2FRAME, which CADCraft keeps as its DXF groups without modelling it, is written to

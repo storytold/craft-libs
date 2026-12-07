@@ -316,7 +316,8 @@ struct Ended {
 pub(crate) struct Board {
     session: Option<Session>,
     ended: Option<Ended>,
-    /// The sessions started on this context, for tests.
+    /// The sessions started on this context. [`end_detached`] compares it, so a later session is not ended for an
+    /// earlier one.
     started: u64,
 }
 
@@ -483,8 +484,8 @@ pub(crate) fn active_of(ctx: &Context, payload: TypeId) -> Option<Arc<dyn Any + 
     also.into_iter().find(|also| Any::type_id(&**also) == payload)
 }
 
-/// How many sessions have started on this context.
-#[doc(hidden)]
+/// How many sessions have started on this context: the count a host records to end its own session later with
+/// [`end_detached`].
 pub fn started(ctx: &Context) -> u64 {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
     board(ctx, |board| board.started)
@@ -534,18 +535,51 @@ pub(crate) fn delivering(ctx: &Context) -> bool {
     board(ctx, |board| board.session.as_ref().is_some_and(|session| session.local_release.is_some() || session.released.is_some()))
 }
 
-/// Ends the session without a drop; the source's press ends with it, so nobody gets a drop.
+/// Ends the session without a drop; the source's press ends with it, in the window the session started in, so nobody
+/// gets a drop. A pass of another window may call it.
 pub fn cancel(ctx: &Context, reason: CancelReason) {
-    if board(ctx, |board| board.session.take()).is_none() {
+    let Some(session) = board(ctx, |board| board.session.take()) else {
         return;
-    }
+    };
     let press = match reason {
         CancelReason::Escape => PressCancel::Escape,
         CancelReason::Removed => PressCancel::Removed,
         _ => PressCancel::FocusLost,
     };
-    pointer::cancel_press(ctx, press);
-    frame::note_cancelled_press(ctx);
+    // A pass of the source's window waiting under an immediate child's pass may have run the source's press already,
+    // or may run it after this: the source's arena ends the press at its next lifecycle run, whichever pass that is.
+    let outer = crate::runtime::pass_state::outer_running(ctx, session.viewport);
+    if !(outer && pointer::cancel_open_press_of(ctx, session.viewport, session.source, press)) {
+        pointer::cancel_press_in(ctx, session.viewport, press);
+    }
+    frame::note_cancelled_press_in(ctx, session.viewport);
+}
+
+/// Ends the running session without a drop as [`cancel`] does, when `source` started it, and asks for the end of every
+/// captured press of the running pass's viewport as [`cancel`] does. A session another source started runs on, and no
+/// press ends then. Returns whether a session ended.
+pub fn cancel_from(ctx: &Context, source: Id, reason: CancelReason) -> bool {
+    if !board(ctx, |board| board.session.as_ref().is_some_and(|session| session.source == source)) {
+        return false;
+    }
+    cancel(ctx, reason);
+    true
+}
+
+/// Ends the session `source` started as the session counted `started` by [`started`], without a drop, for a host whose
+/// press already ended while the session ran on. No press ends: a press open now belongs to another gesture. A later
+/// session, or one another source started, runs on. Returns whether a session ended.
+pub fn end_detached(ctx: &Context, source: Id, started: u64) -> bool {
+    // The session drops outside the board, so a payload's destructor may read the drag state.
+    let ended = board(ctx, |board| {
+        let ends = board.started == started && board.session.as_ref().is_some_and(|session| session.source == source);
+        if ends { board.session.take() } else { None }
+    });
+    // The ghost and the drop mark leave at the next pass, also in a window with no input.
+    if ended.is_some() {
+        crate::runtime::egui::repaint::request(ctx);
+    }
+    ended.is_some()
 }
 
 /// Ends the session `source` started without a drop, for a host that ends `source`'s press
@@ -702,10 +736,11 @@ pub fn cross_window_pointer(ctx: &Context, viewport: ViewportId) -> Option<Pos2>
 pub(crate) fn session_pointer(ctx: &Context) -> Option<Pos2> {
     let frame = pass::root_frame_nr(ctx);
     let viewport = pass::current_viewport(ctx);
-    let (os, dropped_at, local_release, foreign_release) = board(ctx, |board| {
+    let (os, button, dropped_at, local_release, foreign_release) = board(ctx, |board| {
         board.session.as_ref().map(|session| {
             (
                 session.os,
+                session.button,
                 session.dropped_at.filter(|_| session.dropped == Some(frame)),
                 session.local_release.filter(|_| session.viewport == viewport),
                 session.foreign_release.filter(|_| session.viewport != viewport).map(|(desktop, _)| desktop),
@@ -718,8 +753,23 @@ pub(crate) fn session_pointer(ctx: &Context) -> Option<Pos2> {
     if let Some(desktop) = foreign_release {
         return desktop.and_then(|desktop| WindowHost::of(ctx).desktop_in(viewport, desktop));
     }
-    let own = pointer::frame_raw(ctx).pick_pos;
+    // An OS file drag has no button of its own.
+    let own = release_of(ctx, &pointer::frame_raw(ctx), (!os).then_some(button)).0;
     if os { dropped_at.or_else(|| os_files_pointer(ctx, pass::current_viewport(ctx), own)) } else { own }
+}
+
+/// Where `button` went up in the pass and the modifiers its release carried: its last release in the pass, so a release
+/// of another button in the same pass does not move or change a drop. When `button` is down again at the end of the
+/// pass, the drag runs on: the pass's pointer and modifiers. Without a release, or without a button, the pass's pick
+/// place and modifiers (`PointerFrame::pick_pos`, `PointerFrame::pick_mods`).
+fn release_of(ctx: &Context, raw: &pointer::PointerFrame, button: Option<PointerButton>) -> (Option<Pos2>, Mods) {
+    if button.is_some_and(|button| button_held(ctx, button)) {
+        return (raw.pos, raw.mods);
+    }
+    match raw.releases.iter().rev().find(|released| Some(released.button) == button) {
+        Some(released) => (Some(released.pos), released.mods),
+        None => (raw.pick_pos, raw.pick_mods),
+    }
 }
 
 /// The pointer of OS files over `viewport`: the system pointer where the platform tells one, since the OS sends the
@@ -841,8 +891,15 @@ pub(crate) fn take_ordinal(ctx: &Context, owner: Id) -> u32 {
 /// modifiers. Unlike a plain pointer pick, a deferred drop may be delivered after the keys changed.
 pub fn drop_modifiers(ctx: &Context) -> Mods {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
-    board(ctx, |board| board.session.as_ref().and_then(|session| session.local_release.or(session.foreign_release).map(|(_, mods)| mods)))
-        .unwrap_or_else(|| pointer::frame(ctx).pick_mods)
+    let session = board(ctx, |board| {
+        let session = board.session.as_ref()?;
+        Some((session.local_release.or(session.foreign_release).map(|(_, mods)| mods), (!session.os).then_some(session.button)))
+    });
+    match session {
+        Some((Some(mods), _)) => mods,
+        Some((None, button)) => release_of(ctx, &pointer::frame(ctx), button).1,
+        None => pointer::frame(ctx).pick_mods,
+    }
 }
 
 /// The operation the release's modifiers pick over a target that copies with `copy`.
@@ -860,14 +917,23 @@ fn ready_to_deliver(session: &Session, viewport: ViewportId, frame: u64) -> bool
     })
 }
 
+/// Whether `button` is down at the end of the pass, so a drag on it goes on.
+fn button_held(ctx: &Context, button: PointerButton) -> bool {
+    match button {
+        PointerButton::Primary => pointer::with_pass_raw(ctx, |pointer| pointer.primary_down),
+        _ => pointer::frame_raw(ctx).buttons.contains(Buttons::of(button)),
+    }
+}
+
 /// Whether the session's button was released in this pass or a release is being delivered.
 fn released(ctx: &Context) -> bool {
     let viewport = pass::current_viewport(ctx);
     let frame = pass::root_frame_nr(ctx);
-    let release = pointer::frame_raw(ctx).release;
-    board(ctx, |board| {
-        board.session.as_ref().is_some_and(|session| (!session.os && release == Some(session.button)) || ready_to_deliver(session, viewport, frame))
-    })
+    // A release of another button later in the pass does not hide the session button's own release.
+    let releases = pointer::frame_raw(ctx).releases;
+    let session = board(ctx, |board| board.session.as_ref().map(|session| (session.os, session.button, ready_to_deliver(session, viewport, frame))));
+    session
+        .is_some_and(|(os, button, ready)| (!os && !button_held(ctx, button) && releases.iter().any(|released| released.button == button)) || ready)
 }
 
 /// Takes the drop of the payload whose type is `payload` for `owner`'s `ordinal`th target when it won last pass and the
@@ -1056,16 +1122,9 @@ pub(crate) fn end_pass(ctx: &Context) {
         best.map(|(_, won)| won)
     });
     let over_this_window = pointer::frame_raw(ctx).pos.is_some();
-    let primary_down = pointer::with_pass_raw(ctx, |pointer| pointer.primary_down);
-    let buttons = pointer::frame_raw(ctx).buttons;
     let frame = pass::root_frame_nr(ctx);
-    let held = board(ctx, |board| board.session.as_ref().map(|session| (session.os, session.button, session.dropped))).is_none_or(
-        |(os, button, dropped)| match (os, button) {
-            (true, _) => dropped != Some(frame),
-            (_, PointerButton::Primary) => primary_down,
-            _ => buttons.contains(Buttons::of(button)),
-        },
-    );
+    let held = board(ctx, |board| board.session.as_ref().map(|session| (session.os, session.button, session.dropped)))
+        .is_none_or(|(os, button, dropped)| if os { dropped != Some(frame) } else { button_held(ctx, button) });
     let source = source_viewport(ctx);
     let is_source = source == Some(viewport);
     if is_source {
@@ -1074,7 +1133,9 @@ pub(crate) fn end_pass(ctx: &Context) {
     let elsewhere = is_source && held_elsewhere(ctx);
     let foreign_target = is_source && !held && (elsewhere || foreign_winner(ctx, viewport));
     let raw = pointer::frame_raw(ctx);
-    let release = if held { raw.pos } else { raw.pick_pos.or(raw.pos) };
+    let button = board(ctx, |board| board.session.as_ref().and_then(|session| (!session.os).then_some(session.button)));
+    let (release_pos, release_mods) = release_of(ctx, &raw, button);
+    let release = if held { raw.pos } else { release_pos.or(raw.pos) };
     let take_local = is_source && !held && !foreign_target && !os && winner.is_some();
     let local_delivery = is_source
         && board(ctx, |board| {
@@ -1117,7 +1178,7 @@ pub(crate) fn end_pass(ctx: &Context) {
                     session.foreign_release = Some((desktop, released.map_or(raw.mods, |released| released.mods)));
                 }
                 if take_local {
-                    session.local_release = Some((release, raw.pick_mods));
+                    session.local_release = Some((release, release_mods));
                 }
             }
         }
