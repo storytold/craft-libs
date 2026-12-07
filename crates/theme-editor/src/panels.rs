@@ -11,7 +11,7 @@ use crate::changes::{Changes, ChangesSubject, CompanionChangesSubject, changed_t
 use crate::editing::{ReadOnly, Refusal};
 use crate::icon_sheet::IconSheet;
 use crate::icons::{IconRefusal, IconsAction, IconsPanel};
-use crate::inspector::{Editing, Inspector, Step};
+use crate::inspector::{Before, Editing, Inspector, Step};
 use crate::library::{self, LibraryAction};
 use crate::scope::{ModeLink, Scope};
 use crate::selection::{IconSlot, Selected, Selection};
@@ -150,8 +150,18 @@ impl<'a> ThemePanels<'a> {
                 // Only a picked colour has an editor to follow a gesture; without one the detail keys on the draft alone.
                 let live = selection.get().role().is_some().then(|| session.live());
                 let read_only = ReadOnly::of(session.source());
-                let props =
-                    DetailProps { subject, selection, link, live, saved: session.saved(), read_only, refused, edits: Outbox::new(&mut self.edits) };
+                let undo = session.undo_theme();
+                let props = DetailProps {
+                    subject,
+                    selection,
+                    link,
+                    live,
+                    saved: session.saved(),
+                    read_only,
+                    refused,
+                    edits: Outbox::new(&mut self.edits),
+                    undo,
+                };
                 let _ = MemoView::new(id, props, detail_view).show(ui);
             }
             ThemePanel::Problems => {
@@ -321,14 +331,25 @@ struct DetailProps<'a> {
     #[memo_props(hash = "a plain enum")]
     read_only: Option<ReadOnly>,
     refused: &'a Tracked<Option<Refusal>>,
+    /// The draft an undo would return to: every write of the draft is a step of the history, so the subject's draft
+    /// revision stands for it.
+    #[memo_props(covered_by = "subject", reason = "the undo history moves with every write of the draft")]
+    undo: Option<&'a Arc<ThemeDef>>,
 }
 
 fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
-    let DetailProps { subject, selection, link, edits, live, saved, read_only, refused } = props;
+    let DetailProps { subject, selection, link, edits, live, saved, read_only, refused, undo } = props;
     let modes = mode_views(ui.ctx(), subject);
     let scope = scope_of(subject);
     let shown = live.and_then(|live| (**live).as_deref()).unwrap_or(subject.theme());
-    let editing = Editing::new(shown, saved, &scope, ***link).read_only(*read_only).refused((***refused).as_ref());
+    // The Edit list of a seed compares with the draft before the latest step.
+    let before_theme: Option<&ThemeDef> = if matches!(selection.get(), Selection::Seed(_)) { undo.map(|undo| &**undo) } else { None };
+    let before_explained = undo.filter(|_| before_theme.is_some()).map(|undo| crate::inspector::seed::before_explained(ui.ctx(), subject, undo));
+    let before = match (before_theme, before_explained.as_ref()) {
+        (Some(theme), Some((mode, explained))) => Some(Before { theme, mode: *mode, explained }),
+        _ => None,
+    };
+    let editing = Editing::new(shown, saved, &scope, ***link).read_only(*read_only).refused((***refused).as_ref()).before(before);
     let output = Inspector::new(&**selection, &modes).editing(editing).show(ui);
     for edit in output.edits {
         edits.send(edit);

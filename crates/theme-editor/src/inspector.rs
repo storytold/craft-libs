@@ -3,6 +3,7 @@
 //! its view is written.
 
 mod role;
+pub(crate) mod seed;
 
 use crate::editing::{ReadOnly, Refusal};
 use crate::scope::{ModeLink, Scope};
@@ -12,7 +13,7 @@ use crate::subject::ModeExplained;
 use crate::words::{layer_words, value_words};
 use craft_behavior::{IconId, keyed};
 use craft_theme::graph::DependencyGraph;
-use craft_theme::{ColorToken, Rgba, SizeOrigin, ThemeDef, where_it_shows};
+use craft_theme::{ColorToken, Explained, Mode, Rgba, SizeOrigin, ThemeDef, where_it_shows};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{Gap, Pattern, Props, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::{Shade, Text};
@@ -34,6 +35,18 @@ pub fn blocked_sources<'a>(graphs: impl IntoIterator<Item = &'a DependencyGraph>
     blocked
 }
 
+/// The draft before the latest undo step, explained in the shown mode: what a seed's Edit list compares with.
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub struct Before<'a> {
+    /// The draft an undo would return to.
+    pub theme: &'a ThemeDef,
+    /// The mode `explained` is of.
+    pub mode: Mode,
+    /// `theme` explained in `mode`, in the shown contrast and scope.
+    pub explained: &'a Explained,
+}
+
 /// Where the Inspector's edits go and what they are compared with.
 #[derive(Clone, Copy)]
 #[non_exhaustive]
@@ -50,18 +63,27 @@ pub struct Editing<'a> {
     pub read_only: Option<ReadOnly>,
     /// The refusal of the last edit, when it is this theme's.
     pub refused: Option<&'a Refusal>,
+    /// The draft before the latest undo step, for the seed view's Edit list.
+    pub before: Option<Before<'a>>,
 }
 
 impl<'a> Editing<'a> {
     /// Edits go to `theme` in `scope`; ↺ restores from `saved`.
     pub fn new(theme: &'a ThemeDef, saved: &'a ThemeDef, scope: &'a Scope, link: ModeLink) -> Self {
-        Editing { theme, saved, scope, link, read_only: None, refused: None }
+        Editing { theme, saved, scope, link, read_only: None, refused: None, before: None }
     }
 
     /// The theme takes no edits, for `reason`.
     #[must_use]
     pub fn read_only(mut self, reason: Option<ReadOnly>) -> Self {
         self.read_only = reason;
+        self
+    }
+
+    /// The draft before the latest undo step.
+    #[must_use]
+    pub fn before(mut self, before: Option<Before<'a>>) -> Self {
+        self.before = before;
         self
     }
 
@@ -132,10 +154,11 @@ impl<'a> Inspector<'a> {
                         role::role_view(ui, token, modes, editing.as_ref(), selected, &mut out);
                     }
                 }
+                Selection::Seed(seed) => seed::seed_view(ui, *seed, modes, editing.as_ref(), &mut out),
                 Selection::Size(path) => size_view(ui, modes, path),
-                // The views below come with their tasks: seeds, shape fields, icons and picked parts. Until then a kind
+                // The views below come with their tasks: shape fields, icons and picked parts. Until then a kind
                 // shows its code in the head alone.
-                Selection::None | Selection::Seed(_) | Selection::Shape(_) | Selection::Icon(_) | Selection::AppIcon(..) => {}
+                Selection::None | Selection::Shape(_) | Selection::Icon(_) | Selection::AppIcon(..) => {}
             }
         });
         out

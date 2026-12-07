@@ -4,7 +4,7 @@
 use crate::fixtures::{library_session, two_mode_session};
 use craft_behavior::MotionMode;
 use craft_behavior::edit_history::Step;
-use craft_theme::edit::{self, Edit, Key, PinSlot, Value};
+use craft_theme::edit::{self, Edit, Key, PinSlot, Seed, Value};
 use craft_theme::graph::DependencyGraph;
 use craft_theme::{Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeId, builtins};
 use craft_theme_editor::code::{SourceInput, SourceKind, parse, source_code};
@@ -189,4 +189,74 @@ fn a_library_session_shows_a_pin_as_a_hex_with_a_broken_link() {
     inspector.workspace.borrow_mut().apply(&inspector.theme, vec![SessionEdit::set(pin, "Pin")]);
     inspector.fixture.frame(Vec::new()).idle(2);
     assert!(inspector.shows("#336699"), "the source field shows the pin as a hex");
+}
+
+impl Inspector {
+    fn select_seed(&mut self, seed: Seed) {
+        self.workspace.borrow_mut().selection.edit(|selection| selection.select(Selection::Seed(seed)));
+        self.fixture.frame(Vec::new()).idle(2);
+    }
+
+    /// The roles `seed` drives in light, as the dependency graph lists them.
+    fn driven(&self, seed: Seed) -> Vec<craft_theme::graph::Driven> {
+        let shown = self.workspace.borrow().sessions.get(&self.theme).expect("open").shown().clone();
+        let appearance = Appearance { mode: Mode::Light, ..appearance(Contrast::Standard) };
+        DependencyGraph::from_explained(&craft_theme::explain(&shown, appearance, None)).driven_by(seed)
+    }
+
+    fn shows_exactly(&self, text: &str) -> bool {
+        self.fixture.texts().iter().any(|painted| painted.text == text)
+    }
+}
+
+#[trial]
+fn a_seed_shows_its_twelve_steps_with_the_roles_each_step_takes() {
+    let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
+    inspector.select_seed(Seed::Accent);
+    for glyph in ["☀", "☾"] {
+        assert!(inspector.fixture.by_label(&format!("Scale {glyph}")).is_some(), "a scale per mode");
+    }
+    let roles: Vec<&str> = inspector
+        .driven(Seed::Accent)
+        .iter()
+        .filter(|driven| driven.reached == craft_theme::graph::Reached::Step(9))
+        .map(|driven| driven.token.path())
+        .collect();
+    assert!(roles.contains(&"accent.solid"), "accent.solid takes step 9");
+    let cell = format!("accent-9: {}", roles.join(", "));
+    assert!(inspector.fixture.by_label(&cell).is_some(), "step 9 is named with its roles: {cell}");
+}
+
+#[trial]
+fn the_drives_count_is_the_number_of_roles_the_graph_says_the_seed_drives() {
+    let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
+    inspector.select_seed(Seed::Accent);
+    let count = inspector.driven(Seed::Accent).len();
+    assert!(count > 0);
+    assert!(inspector.shows_exactly(&format!("Drives {count} roles")), "the header says {count}");
+}
+
+#[trial]
+fn clicking_a_driven_role_selects_it() {
+    let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
+    inspector.select_seed(Seed::Accent);
+    inspector.click("accent.solid");
+    assert_eq!(inspector.selection(), Selection::Role(ColorToken::AccentSolid));
+    inspector.click("Back");
+    assert_eq!(inspector.selection(), Selection::Seed(Seed::Accent));
+}
+
+#[trial]
+fn a_seed_edit_lists_the_moved_roles_and_undo_clears_the_list() {
+    let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
+    inspector.select_seed(Seed::Accent);
+    assert!(!inspector.shows_exactly("Edit"), "no edit, no list");
+    let edit = Edit::SetSeed { seed: Seed::Accent, color: Rgba::rgb(0xC0, 0x30, 0x30) };
+    inspector.workspace.borrow_mut().apply(&inspector.theme, vec![SessionEdit::set(edit, "Set seed")]);
+    inspector.fixture.frame(Vec::new()).idle(2);
+    assert!(inspector.shows_exactly("Edit"), "the list follows the edit");
+    assert!(inspector.fixture.by_label("accent.solid before").is_some() && inspector.fixture.by_label("accent.solid after").is_some());
+    assert!(inspector.undo());
+    inspector.fixture.frame(Vec::new()).idle(2);
+    assert!(!inspector.shows_exactly("Edit"), "back at the first step there is nothing to compare with");
 }
