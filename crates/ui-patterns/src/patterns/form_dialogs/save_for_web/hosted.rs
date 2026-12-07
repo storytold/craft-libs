@@ -527,32 +527,34 @@ impl StackDialog for HostedSaveForWeb {
         // A measuring run keeps the host's answers and the inputs: the real run of the pass takes them.
         let measuring = crate::runtime::measure::active(ui.ctx());
         let answers = if measuring { Vec::new() } else { self.requests.take_answers() };
-        let dialog = SaveForWebDialog::new(self.name.clone(), self.size, self.pictures.clone(), Bind::bound(&mut self.options))
-            .presets(self.presets.clone())
-            .saving(self.saving)
-            .answers(answers);
-        let dialog = SaveForWebDialog {
-            animation: self.animation,
-            remember: self.remember.clone(),
-            slices: &self.slices,
-            slice_warning: self.slice_warning.clone(),
-            view: Some(Bind::bound(&mut self.view)),
-            frame: Some(Bind::bound(&mut self.frame)),
-            open: Some(Bind::bound(&mut self.open)),
-            document: self.document.clone(),
-            formats: &self.formats,
-            color_tables: &self.color_tables,
-            marks: Some(&self.marks),
-            optimize: self.optimize,
-            browser_preview: self.browser.clone(),
-            optimize_start: if measuring { None } else { self.optimize_start.take() },
-            optimize_answer: if measuring { None } else { self.optimize_answer.take() },
-            optimize_forget: !measuring && std::mem::take(&mut self.optimize_forget),
-            ok_label: self.ok_label.clone(),
-            inputs: if measuring { Vec::new() } else { std::mem::take(&mut self.inputs) },
-            ..dialog
+        let mut shown = {
+            let dialog = SaveForWebDialog::new(self.name.clone(), self.size, self.pictures.clone(), Bind::bound(&mut self.options))
+                .presets(self.presets.clone())
+                .saving(self.saving)
+                .answers(answers);
+            let dialog = SaveForWebDialog {
+                animation: self.animation,
+                remember: self.remember.clone(),
+                slices: &self.slices,
+                slice_warning: self.slice_warning.clone(),
+                view: Some(Bind::bound(&mut self.view)),
+                frame: Some(Bind::bound(&mut self.frame)),
+                open: Some(Bind::bound(&mut self.open)),
+                document: self.document.clone(),
+                formats: &self.formats,
+                color_tables: &self.color_tables,
+                marks: Some(&self.marks),
+                optimize: self.optimize,
+                browser_preview: self.browser.clone(),
+                optimize_start: if measuring { None } else { self.optimize_start.take() },
+                optimize_answer: if measuring { None } else { self.optimize_answer.take() },
+                optimize_forget: !measuring && std::mem::take(&mut self.optimize_forget),
+                ok_label: self.ok_label.clone(),
+                inputs: if measuring { Vec::new() } else { std::mem::take(&mut self.inputs) },
+                ..dialog
+            };
+            dialog.show(ui)
         };
-        let mut shown = dialog.show(ui);
         if !measuring {
             self.variant_pending = shown.variant_pending;
         }
