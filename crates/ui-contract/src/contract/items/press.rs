@@ -1,6 +1,6 @@
 //! Presses on rows: select, activate, ask for a row's menu, and the parts an item opens menus from.
 
-use super::drag::SlowClick;
+use super::drag::{LabelPress, SlowClick};
 use super::lead::PickBy;
 use super::{ItemsHooks, Placement, RowPress, SECTION, section_part};
 use crate::contract::collection::{ActivateOn, CollectionEvent, CollectionProps, ContextMenuRequest, LeadSource, OpenChange, RowPressed, SelectMode};
@@ -43,7 +43,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             self.drags.rename = Some(key);
         } else if label_names {
             // Whether the press is on the label is known once the item shows this pass (`press_label`).
-            self.drags.label_rename = Some(SlowClick { key, at: press.layer, on_label: false, released: None });
+            self.drags.label_rename = Some(LabelPress { key, at: press.layer, on_label: None });
         } else if activates {
             self.activation_clicks = press.clicks.min(u8::MAX as u32) as u8;
             self.events.push(CollectionEvent::Activate(key));
@@ -296,10 +296,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     Some(slow) if click && slow.on_label => slow.released = Some(frame::clock(&ctx)),
                     _ => self.drags.slow = None,
                 }
+                // Only a completed click acts: a double press that became a drag neither renames nor activates.
                 if let Some(pending) = self.drags.label_rename.take()
+                    && click
                     && let Some(at) = self.index_of(&pending.key)
                 {
-                    if click && pending.on_label {
+                    if pending.on_label == Some(true) {
                         self.begin_rename(comp, cx, at);
                     } else {
                         self.activation_clicks = start.clicks.min(u8::MAX as u32) as u8;
@@ -424,8 +426,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Where the item `key` shows its label this pass, if it has one: a double click waiting on it renames only when
     /// it landed there.
     pub(super) fn press_label(&mut self, key: &C::Key, label: Option<Rect>) {
-        if let Some(pending) = self.drags.label_rename.as_mut().filter(|pending| pending.key == *key) {
-            pending.on_label = label.is_some_and(|label| label.contains(pending.at));
+        if let Some(pending) = self.drags.label_rename.as_mut().filter(|pending| pending.key == *key && pending.on_label.is_none()) {
+            pending.on_label = Some(label.is_some_and(|label| label.contains(pending.at)));
         }
     }
 

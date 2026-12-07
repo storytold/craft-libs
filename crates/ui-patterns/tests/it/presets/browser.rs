@@ -813,26 +813,30 @@ fn a_double_click_on_a_name_renames_it_in_place_when_opted_in() {
     let (mut fixture, events) = label_rig(false);
     let at = painted(&fixture, "Alpha").center();
     fixture.click_at(at).click_at(at).settle();
+    let activated = events.borrow().iter().any(|event| matches!(event, PresetEvent::Activate { key: ALPHA, .. }));
+    assert!(activated, "off, the double click applies: {:?}", events.borrow());
     fixture.type_text("Renamed").key(Key::Enter, Modifiers::NONE).settle();
     let events = events.borrow();
-    assert!(events.iter().any(|event| matches!(event, PresetEvent::Activate { key: ALPHA, .. })), "off, it applies: {events:?}");
     assert!(!events.iter().any(|event| matches!(event, PresetEvent::Rename { .. })), "off, it renames nothing: {events:?}");
 }
 
-/// A double click on a preset's row away from its name (on its thumbnail) applies it, as without the opt-in, and opens
-/// no rename.
+/// A double click on a preset's row away from its name (in the row's indent) applies it with the option on as without
+/// it, and opens no rename.
 #[trial]
 fn a_double_click_beside_the_name_applies_the_preset() {
-    let (mut fixture, events) = label_rig(true);
-    let row = fixture.by_label("Alpha").expect("the row is shown").rect;
-    let name = painted(&fixture, "Alpha");
-    let at = pos2(name.left() - 8.0, row.center().y);
-    assert!(!name.contains(at) && row.contains(at), "the point lies on the row beside the name");
-    fixture.click_at(at).click_at(at).settle();
-    fixture.type_text("Renamed").key(Key::Enter, Modifiers::NONE).settle();
-    let events = events.borrow();
-    assert!(events.iter().any(|event| matches!(event, PresetEvent::Activate { key: ALPHA, .. })), "{events:?}");
-    assert!(!events.iter().any(|event| matches!(event, PresetEvent::Rename { .. })), "{events:?}");
+    for on in [false, true] {
+        let (mut fixture, events) = label_rig(on);
+        let row = fixture.by_label("Alpha").expect("the row is shown").rect;
+        let name = painted(&fixture, "Alpha");
+        let at = pos2(row.left() + 6.0, row.center().y);
+        assert!(!name.contains(at) && row.contains(at), "the point lies on the row beside the name");
+        fixture.click_at(at).click_at(at).settle();
+        let activated = events.borrow().iter().any(|event| matches!(event, PresetEvent::Activate { key: ALPHA, .. }));
+        assert!(activated, "on={on}: the double click applies: {:?}", events.borrow());
+        fixture.type_text("Renamed").key(Key::Enter, Modifiers::NONE).settle();
+        let events = events.borrow();
+        assert!(!events.iter().any(|event| matches!(event, PresetEvent::Rename { .. })), "on={on}: {events:?}");
+    }
 }
 
 /// In the grid a double click on a group's header renames the group when opted in, and Enter reports the typed name.
@@ -858,4 +862,25 @@ fn a_double_click_on_a_grid_group_header_renames_the_group_when_opted_in() {
         let expected = if on { vec![PresetEvent::rename(GROUP, "Renamed")] } else { Vec::new() };
         assert_eq!(renames, expected, "on={on}");
     }
+}
+
+/// A group the source may not rename opens no rename field in the grid on a double click on its header.
+#[trial]
+fn a_grid_group_the_source_may_not_rename_opens_no_field() {
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| vec![PresetRow::group(GROUP, "Group", 0), PresetRow::item(ALPHA, "Alpha", 1)]).can_rename(|_, key| *key != GROUP),
+    );
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+            let _ =
+                PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows).view_lock(PresetView::Grid).label_double_click_rename(true).show(ui);
+        });
+    });
+    fixture.room(vec2(480.0, 320.0)).record_paint().settle();
+    let at = painted(&fixture, "Group").center();
+    fixture.click_at(at).click_at(at).settle();
+    let fields = fixture.by_role(craft_ui::contract::Role::TEXT_INPUT).len();
+    assert_eq!(fields, 0, "no rename field opens");
 }
