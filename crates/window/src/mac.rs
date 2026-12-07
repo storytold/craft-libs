@@ -262,12 +262,13 @@ pub fn set_unified_toolbar(title: &str) -> bool {
         for window in NSApplication::sharedApplication(mtm).windows().iter() {
             if window.title().isEqualToString(&title) {
                 found = true;
+                // A toolbar the window already has is kept, but takes the unified style too.
                 if window.toolbar().is_none() {
                     window.setToolbar(Some(&NSToolbar::new(mtm)));
-                    window.setToolbarStyle(NSWindowToolbarStyle::Unified);
-                    // The app's bar draws its own separator.
-                    window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
                 }
+                window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+                // The app's bar draws its own separator.
+                window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
             }
         }
         found
