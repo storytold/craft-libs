@@ -32,12 +32,24 @@
       "dialog": {
         "button": 84.0,
         "button_height": 30.0,
+        "columns": 560.0,
         "least": 380.0,
+        "list": 380.0,
+        "message": 440.0,
+        "message_button": 30.0,
         "side_button": 96.0,
+        "table": 380.0,
+        "wide": 820.0,
         "wrap": 440.0
       },
       "dock": {
         "column": 340.0
+      },
+      "drop": {
+        "ghost": 120.0
+      },
+      "fader": {
+        "least": 30.0
       },
       "float": {
         "height": 300.0,
@@ -71,6 +83,7 @@
           "sm": 72.0
         },
         "short": 120.0,
+        "strip": 98.0,
         "track": 144.0
       },
       "page": {
@@ -89,11 +102,17 @@
         "link": 0.0,
         "margin": 50.0
       },
+      "palette": {
+        "width": 440.0
+      },
       "pane": {
+        "gap": 3.0,
         "least": 50.0
       },
       "panel_header": 34.0,
       "plot": {
+        "editor": 180.0,
+        "grown": 525.0,
         "height": 180.0,
         "width": 300.0
       },
@@ -101,6 +120,7 @@
         "x": 24.0,
         "y": 27.0
       },
+      "popover_max": 340.0,
       "popup_min": 240.0,
       "rail": {
         "button": 36.0,
@@ -111,8 +131,10 @@
         "groove": 5.0
       },
       "row": {
+        "item": 30.0,
         "menu": 30.0,
-        "text": 21.0
+        "text": 21.0,
+        "tree": 30.0
       },
       "tag": {
         "notch": 1.0,
@@ -144,7 +166,8 @@
         "row": 6.0,
         "section": 16.0,
         "stack": 8.0,
-        "tight": 3.0
+        "tight": 3.0,
+        "wide_tab": 40.0
       },
       "inset": {
         "fit": 20.0,
@@ -157,6 +180,8 @@
         "chip": 6.0,
         "control": 8.0,
         "dialog": 12.0,
+        "message_x": 20.0,
+        "message_y": 20.0,
         "regular": 12.0,
         "roomy": 20.0,
         "segment": 14.0
@@ -208,10 +233,25 @@
         "line_height": 18.0,
         "size": 12.5
       },
+      "message_body": {
+        "font": "ui",
+        "line_height": 18.0,
+        "size": 13.0
+      },
+      "message_title": {
+        "font": "ui",
+        "line_height": 24.0,
+        "size": 17.0
+      },
       "mono": {
         "font": "mono",
         "line_height": 18.0,
         "size": 12.5
+      },
+      "page_title": {
+        "font": "ui_semibold",
+        "line_height": 24.0,
+        "size": 17.0
       },
       "title": {
         "font": "ui_semibold",

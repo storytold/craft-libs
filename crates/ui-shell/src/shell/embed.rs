@@ -36,12 +36,19 @@ pub fn install(ctx: &Context, spec: InstallSpec, fonts: &UiFonts<'_>) -> Result<
     Ok(fonts.install(ctx))
 }
 
-/// Before each frame, from eframe's `App::raw_input_hook`: hands `app` what the runtime accumulated since the last
-/// frame (fired commands, announcements, the chrome toggle) and gives the coming passes the input `app` returns
-/// (the root env, the command states, the host's services). The app reads the output first, so the input it returns
-/// already reflects it.
+/// Before each frame, from eframe's `App::raw_input_hook`: opens what the passes since the last frame asked to open
+/// (`Cx::open_url`, `open::request_open`) through `open::run`, hands `app` what the runtime accumulated (fired
+/// commands, announcements, the chrome toggle, and in `open_failures` every open that failed) and gives the coming
+/// passes the input `app` returns (the root env, the command states, the host's services). The app reads the output
+/// first, so the input it returns already reflects it. The output's `opened` is empty: its requests have run.
 pub fn before_input(ctx: &Context, app: impl FnOnce(FrameOutput) -> FrameInput) {
-    let input = app(take_output(ctx));
+    let mut output = take_output(ctx);
+    for request in std::mem::take(&mut output.opened) {
+        if let Err(error) = crate::runtime::open::run(ctx, &request) {
+            output.open_failures.push((request, error));
+        }
+    }
+    let input = app(output);
     set_input(ctx, input);
 }
 
