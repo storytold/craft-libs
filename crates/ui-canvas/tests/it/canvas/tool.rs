@@ -7,9 +7,9 @@ use craft_behavior::{Axis, CancelReason, CanvasView, Cursor, CursorIcon, Gesture
 use craft_keymap::{Chord, Key as ChordKey, Mods, Overrides};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{
-    Autoscroll, Canvas, CanvasScrollbars, CanvasTool, ContextRequest, CropOverlay, HandTool, Momentary, MomentaryCommands, MomentaryTool,
-    NavigationOptions, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolInput, ToolKey, ToolPath, ToolPointer, ToolRegion,
-    canvas_space, tool_pass,
+    Autoscroll, Canvas, CanvasScrollbars, CanvasTool, ContextRequest, CropOverlay, HandTool, Momentary, MomentaryCommands, MomentaryKeys,
+    MomentaryTool, NavigationOptions, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolInput, ToolKey, ToolPath, ToolPointer,
+    ToolRegion, canvas_space, tool_pass,
 };
 use craft_ui::canvas_controls::Measure;
 use craft_ui::contract::tooltip::DELAY;
@@ -22,7 +22,7 @@ use craft_ui::display::Text;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
-use craft_ui::runtime::commands::{self, CommandGate, CommandInput, CommandSet as _, FirePhase, FireSource};
+use craft_ui::runtime::commands::{self, AppCatalog, Binding, CommandDef, CommandGate, CommandInput, CommandSet as _, FirePhase, FireSource, Scope};
 use craft_ui::runtime::drag;
 use craft_ui::runtime::frame;
 use craft_ui::runtime::windows::WindowHost;
@@ -576,6 +576,8 @@ struct Probe {
     name: &'static str,
     refuses: Option<StandInKey>,
     ignores: Option<StandInKey>,
+    /// Lends the pointer to a stand-in while it takes the press (`CanvasTool::lends`).
+    lends: bool,
     secondary: bool,
     every_move: bool,
     snaps: bool,
@@ -601,6 +603,7 @@ impl Probe {
             name,
             refuses: None,
             ignores: None,
+            lends: false,
             secondary: false,
             every_move: false,
             snaps: false,
@@ -685,6 +688,10 @@ impl CanvasTool for Probe {
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
         (button == PointerButton::Primary || (self.secondary && button == PointerButton::Secondary)) && !holds(self.refuses, mods)
+    }
+
+    fn lends(&self, _: &ToolContext<'_>) -> bool {
+        self.lends
     }
 
     fn takes_every_move(&self) -> bool {
@@ -889,6 +896,32 @@ fn a_held_command_or_alt_runs_its_stand_in_for_one_gesture() {
     let at = rig.centre();
     rig.fixture.hold(Modifiers::COMMAND).frame(vec![pointer::moved(at)]).frame_held(vec![pointer::press(at)]).frame(vec![pointer::release(at)]);
     assert!(!rig.calls().iter().any(|call| call == "command press"), "Cmd over the selected Hand is Zoom In: {:?}", rig.calls());
+}
+
+/// A selected tool that takes a Command press but lends the pointer where it would leave the press to the stand-in
+/// (photocraft#11749: the Eyedropper off a colour sampler): hover and cursor follow the lending, and the press still
+/// reaches the selected tool first.
+#[trial]
+fn a_tool_that_takes_the_press_lends_the_pointer_where_it_says() {
+    for lends in [false, true] {
+        let log = Log::default();
+        let mut main = Probe::new("main", &log);
+        main.ignores = Some(StandInKey::Command);
+        main.lends = lends;
+        let mut rig = Rig::new(main, &log, None);
+        let at = rig.centre();
+        rig.fixture.hold(Modifiers::COMMAND).frame(vec![pointer::moved(at + BY)]);
+        let (want, owner) = if lends { (CursorIcon::Crosshair, "command") } else { (CursorIcon::Default, "main") };
+        assert_eq!(*rig.cursor.borrow(), Some(Cursor::System(want)), "lends {lends}: the cursor is the {owner} tool's");
+        assert!(rig.calls().iter().any(|call| *call == format!("{owner} hover")), "lends {lends}: {:?}", rig.calls());
+        let (main_pass, command_pass) = (rig.main.borrow().pass_time, rig.command.borrow().pass_time);
+        assert_eq!(command_pass == main_pass, lends, "lends {lends}: a lent stand-in is brought up to the pass first");
+        rig.log.borrow_mut().clear();
+        rig.fixture.frame_held(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]);
+        let calls: Vec<String> = rig.calls().into_iter().filter(|call| !call.ends_with("hover")).collect();
+        assert_eq!(&calls[..2], ["main press", "command press"], "lends {lends}: the press asks the selected tool first: {calls:?}");
+        rig.fixture.hold(Modifiers::NONE);
+    }
 }
 
 /// The app's cancel ends a gesture a stand-in holds on that stand-in: the host built with the pass's stand-ins picks the
@@ -1806,6 +1839,45 @@ fn a_queued_space_whose_hand_the_gate_refuses_leaves_the_press_to_the_selected_t
     assert!(calls.iter().any(|call| call == "main drag"), "the press under the queued Space is the selected tool's: {calls:?}");
 }
 
+/// Under `MomentaryKeys::PassedOn` Space with the key focus in a canvas is the momentary Hand only where the canvas's
+/// host runs the momentary set: at a canvas whose host runs none (a monitor's picture), the key reaches the app's own
+/// binding of Space, also on a press that comes once the canvas's region has settled and its host no longer runs. By
+/// default the canvas keeps Space either way.
+#[trial]
+fn space_in_a_canvas_without_the_momentary_set_reaches_the_window_binding() {
+    const PLAY: &str = "spaceTrial.play";
+    let space_runs_the_app_command = |momentary: bool, keys: MomentaryKeys| {
+        let log = Log::default();
+        let mut main = Probe::new("main", &log);
+        let mut set = Momentary::new(NavigationOptions::default());
+        let canvas = Rc::new(Cell::new(Id::NULL));
+        let shown_canvas = Rc::clone(&canvas);
+        let mut fixture = Fixture::new(move |ui| {
+            let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(600.0, 450.0), 1.0);
+            let shown = Canvas::new("Document").document(DOCUMENT).view(view).show(ui, |ui, cx| {
+                if let Some(pass) = tool_pass(&cx.env) {
+                    let host = if momentary { ToolHost::new().momentary(&mut set) } else { ToolHost::new() };
+                    let _ = host.run(ui, &pass, &mut main);
+                }
+            });
+            shown_canvas.set(shown.output.response.id);
+        });
+        let space = Binding::parse("Space").expect("the trial's chord parses");
+        let catalog =
+            AppCatalog::new(vec![CommandDef::new(PLAY, "Play", Scope::app()).with_default(space)], 1).expect("the trial's catalog is taken");
+        fixture.root_value(keys).commands(CommandInput::new().catalog(catalog)).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle().idle(4);
+        assert_eq!(fixture.focused(), Some(canvas.get()), "Tab focuses the canvas");
+        frame::take_output(fixture.ctx());
+        fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+        frame::take_output(fixture.ctx()).fired.iter().any(|fired| fired.command.id.as_str() == PLAY)
+    };
+    assert!(!space_runs_the_app_command(true, MomentaryKeys::PassedOn), "with the momentary set Space is the canvas's Hand");
+    assert!(space_runs_the_app_command(false, MomentaryKeys::PassedOn), "without the momentary set Space reaches the app's binding");
+    assert!(!space_runs_the_app_command(true, MomentaryKeys::Taken), "by default, with the momentary set Space is the canvas's Hand");
+    assert!(!space_runs_the_app_command(false, MomentaryKeys::Taken), "by default the canvas keeps Space without the momentary set too");
+}
+
 /// A canvas under a dialog that keeps the canvas: returns the fixture, the app's view and the canvas's rect.
 fn kept_canvas<T: CanvasTool + 'static>(tool: Rc<RefCell<T>>) -> CanvasRig<Rect> {
     let view = Rc::new(Cell::new(None::<CanvasView>));
@@ -2356,6 +2428,13 @@ fn an_ignored_secondary_press_selects_before_its_release_requests_context() {
     assert!(rig.main.borrow().drags.is_empty() && rig.main.borrow().release_count == 0, "an ignored press starts no gesture");
 }
 
+/// The addresses the fixture's frames asked to open, in order; a request that is not an address reads as itself, so it
+/// never matches one.
+fn opened_urls(fixture: &Fixture) -> Vec<String> {
+    use craft_ui::runtime::open::OpenRequest;
+    fixture.opened().iter().map(|request| if let OpenRequest::Url { url, .. } = request { url.clone() } else { format!("{request:?}") }).collect()
+}
+
 #[trial]
 fn tool_urls_keep_call_order_and_are_delivered_once_across_a_rerun() {
     let log = Log::default();
@@ -2367,7 +2446,7 @@ fn tool_urls_keep_call_order_and_are_delivered_once_across_a_rerun() {
     let at = rig.centre();
     rerun.set(true);
     rig.fixture.frame(vec![pointer::press(at)]);
-    let opened: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+    let opened = opened_urls(&rig.fixture);
     assert_eq!(opened, urls, "the input pass delivers ordered requests once");
     rig.fixture.frame(vec![pointer::release(at)]).settle();
     assert_eq!(rig.fixture.opened().len(), opened.len(), "release and idle passes replay no URL requests");
@@ -2392,10 +2471,10 @@ fn tool_cancellation_urls_keep_call_order_and_are_delivered_once_across_a_rerun(
         } else {
             rig.fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE)]);
         }
-        let opened: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+        let opened = opened_urls(&rig.fixture);
         assert_eq!(opened, urls, "cancellation delivers its ordered requests once, including across a rerun");
         rig.fixture.frame(vec![pointer::release(at)]).settle();
-        let after: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+        let after = opened_urls(&rig.fixture);
         assert_eq!(after, opened, "release and idle passes do not replay cancellation requests");
         assert_eq!(rig.calls().iter().filter(|call| call.as_str() == "main cancel").count(), 1, "the gesture is cancelled once");
     }

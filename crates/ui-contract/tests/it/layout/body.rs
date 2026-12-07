@@ -142,6 +142,29 @@ fn a_nested_body_can_have_different_children_in_its_least_probe() {
     assert!(saw.iter().any(|width| width.is_finite()) && saw.iter().any(|width| !width.is_finite()), "observed {saw:?}");
 }
 
+/// A body unit that a row too narrow for its units' leasts narrows runs in what is left of the row, never past its
+/// end: here the last unit asks for 100 beside a 180 block in a 200 room.
+#[trial]
+fn a_body_a_row_narrows_runs_inside_the_rows_end() {
+    let seen = Rc::new(Cell::new(None));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("outer").show(ui, |ui, _| {
+            let row_end = ui.max_rect().max.x;
+            Block::new(Vec2::new(180.0, LINE)).show(ui);
+            Panel::new().layout(BodyLayout::row()).id_salt("last").show(ui, |ui, _| {
+                if !is_measuring(ui.ctx()) {
+                    out.set(Some((ui.available_rect_before_wrap().max.x, row_end)));
+                }
+                Block::new(Vec2::new(100.0, LINE)).show(ui);
+            });
+        });
+    });
+    fixture.room(Vec2::new(200.0, 300.0)).settle();
+    let (end, row_end) = seen.get().expect("the last body showed");
+    assert!(end <= row_end + 0.5, "the last body's room ends at {end}, past the row's end {row_end}");
+}
+
 /// How many ideal measures a `Wrap` answered in measuring runs, without a room and in one.
 #[derive(Default)]
 struct Measures {
