@@ -81,3 +81,25 @@ fn media_without_a_path_makes_its_title_ambiguous() {
         assert!(report.mentions("ambiguous"));
     }
 }
+
+#[test]
+fn a_stored_frame_rect_wins_over_an_unreadable_preview_size() {
+    let rect = |preview: &str| {
+        fixture()
+            .replace(
+                "<MZ.Sequence.PreviewFrameSizeWidth>1080</MZ.Sequence.PreviewFrameSizeWidth>",
+                &format!("<MZ.Sequence.PreviewFrameSizeWidth>{preview}</MZ.Sequence.PreviewFrameSizeWidth>"),
+            )
+            .replace(
+                "<VideoTrackGroup ObjectID=\"10\"><TrackGroup>",
+                "<VideoTrackGroup ObjectID=\"10\"><FrameRect>0,0,2560,1440</FrameRect><TrackGroup>",
+            )
+    };
+    let (readable, _) = read_test(rect("1080").as_bytes()).unwrap();
+    let (doc, _) = read_test(rect("unknown").as_bytes()).unwrap();
+    assert_eq!((doc.sequences[0].width, doc.sequences[0].height), (readable.sequences[0].width, readable.sequences[0].height));
+    // Without a rectangle the preview size is still read, and still checked.
+    assert!(
+        read_test(fixture().replace(">1080</MZ.Sequence.PreviewFrameSizeWidth>", ">unknown</MZ.Sequence.PreviewFrameSizeWidth>").as_bytes()).is_err()
+    );
+}

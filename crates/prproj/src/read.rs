@@ -1003,10 +1003,6 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
     fn sequence(&mut self, n: Node<'a, 'i>) -> Result<Sequence> {
         spend(self.work, n)?;
         let name = child_text(n, "Name").map_or_else(|| "Sequence".to_string(), Cow::into_owned);
-        // The sequence frame is the video track group's `FrameRect`; the preview size is only the
-        // fallback (it can differ: a 2560x1440 sequence previewing at 1920x1080).
-        let mut width = dimension(value(n, "MZ.Sequence.PreviewFrameSizeWidth").as_deref(), 1920)?;
-        let mut height = dimension(value(n, "MZ.Sequence.PreviewFrameSizeHeight").as_deref(), 1080)?;
         let mut format = SequenceFormat::default();
         let mut tracks = Vec::new();
         let pointers = child(n, "TrackGroups")
@@ -1030,9 +1026,15 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             format.add_group(group, &name)?;
             self.track_group(group, kind, &name, &mut tracks)?;
         }
-        if let Some((w, h)) = format.frame_rect {
-            (width, height) = (w, h);
-        }
+        // The sequence frame is the video track group's `FrameRect`; the preview size is only the
+        // fallback (it can differ: a 2560x1440 sequence previewing at 1920x1080), read only then.
+        let (width, height) = match format.frame_rect {
+            Some(size) => size,
+            None => (
+                dimension(value(n, "MZ.Sequence.PreviewFrameSizeWidth").as_deref(), 1920)?,
+                dimension(value(n, "MZ.Sequence.PreviewFrameSizeHeight").as_deref(), 1080)?,
+            ),
+        };
         frame_size(width, height)?;
         let object_uid = n.attribute("ObjectUID").ok_or_else(|| error("sequence without ObjectUID"))?.to_string();
         let markers = markers::read(n, &self.objects.ids, self.work, self.report, &name)?;
