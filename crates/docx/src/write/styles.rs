@@ -125,11 +125,16 @@ fn style_xml(wr: &mut Writer<'_>, w: &mut W, st: &Style, flagged: &[StyleKind]) 
     if let Some(b) = &st.linked {
         w.val("w:link", b);
     }
+    if st.permanently_hidden {
+        w.empty("w:hidden", &[]);
+    }
     if let Some(p) = st.priority {
         w.val("w:uiPriority", &p.to_string());
     }
     if st.hidden {
         w.empty("w:semiHidden", &[]);
+    }
+    if st.unhide_when_used {
         w.empty("w:unhideWhenUsed", &[]);
     }
     if st.quick {

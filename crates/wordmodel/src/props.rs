@@ -26,7 +26,7 @@ pub use char_props::{
     CharProps, CombineBrackets, DEFAULT_FONT_SIZE, EastAsianLayout, EmphasisMark, Highlight, Ligatures, LinkHistory, NumChange, PropChange,
     ThemeFont, Underline, VertAlign,
 };
-pub use color::{Rgb, TextColor};
+pub use color::{Rgb, TextColor, ThemeColorRef, ThemeColorSlot};
 pub use para_props::{
     Align, Border, BorderStyle, Borders, Kashida, LineSpacing, NumRef, ParaProps, ParagraphTextDirection, TAB_POS_EPS, TabAlign, TabLeader, TabStop,
     TextAlignment, TextFrame,
@@ -128,6 +128,20 @@ mod tests {
         assert_eq!(r.bold, Some(true));
         assert_eq!(r.size, Some(14.0));
         assert_eq!(r.italic, Some(true));
+    }
+
+    #[test]
+    fn theme_color_diffs_and_overlays_follow_the_explicit_rgb() {
+        let rgb = Rgb(1, 2, 3);
+        let metadata = ThemeColorRef { slot: ThemeColorSlot::Accent1, tint: None, shade: None, rgb: Some(rgb) };
+        let themed = CharProps { color: Some(TextColor::Rgb(rgb)), color_theme: Some(metadata), ..Default::default() };
+        let fixed = CharProps { color_theme: None, ..themed.clone() };
+        assert_eq!(themed.clone().overlaid(&fixed.clone().minus(&themed)), fixed);
+        assert_eq!(fixed.clone().overlaid(&themed.clone().minus(&fixed)), themed);
+
+        let inherited = CharProps { color: None, ..themed.clone() };
+        assert_eq!(fixed.clone().overlaid(&inherited), fixed);
+        assert!(inherited.formatting().is_empty());
     }
 
     #[test]

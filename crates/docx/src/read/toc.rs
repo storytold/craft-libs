@@ -19,7 +19,7 @@ pub(super) fn unstyle_toc_links(doc: &mut Document) {
         if is_toc(&f.instr) {
             let _ = doc.format_range(&f.start, &f.end, &|c| {
                 if c.link.is_some() && c.style.as_deref().is_some_and(|s| ids.contains(s)) {
-                    c.style = None;
+                    c.toc_hyperlink_style = c.style.take();
                 }
             });
         }

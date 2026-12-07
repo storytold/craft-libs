@@ -277,41 +277,6 @@ impl Reader<'_> {
                 _ => None,
             });
         }
-        let Some(m) = root.child("w:clrSchemeMapping") else { return };
-        let names = [
-            "dark1",
-            "light1",
-            "dark2",
-            "light2",
-            "accent1",
-            "accent2",
-            "accent3",
-            "accent4",
-            "accent5",
-            "accent6",
-            "hyperlink",
-            "followedHyperlink",
-        ];
-        let attrs = [
-            "w:t1",
-            "w:bg1",
-            "w:t2",
-            "w:bg2",
-            "w:accent1",
-            "w:accent2",
-            "w:accent3",
-            "w:accent4",
-            "w:accent5",
-            "w:accent6",
-            "w:hyperlink",
-            "w:followedHyperlink",
-        ];
-        let mut map = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-        for (slot, a) in map.iter_mut().zip(attrs) {
-            if let Some(i) = m.attr(a).and_then(|v| names.iter().position(|n| *n == v)) {
-                *slot = i;
-            }
-        }
-        self.pc.color_map = Some(map);
+        self.pc.color_map = crate::theme_color::ColorMap::read(&root);
     }
 }

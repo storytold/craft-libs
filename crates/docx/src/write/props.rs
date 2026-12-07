@@ -1,16 +1,18 @@
 //! Property writers, in ECMA-376 schema element order.
 
 use craft_wordmodel::props::{
-    Align, Border, BorderStyle, Borders, CellProps, CharProps, EastAsianLayout, HeightRule, Highlight, Kashida, LineSpacing, ParaProps, RowProps,
-    TabAlign, TabLeader, TableFloat, TableLook, TableProps, TextColor, ThemeFont, VAlign, VMerge, VertAlign,
+    Align, Border, BorderStyle, Borders, CellProps, CharProps, EastAsianLayout, HeightRule, Highlight, Kashida, LineSpacing, ParaProps, Rgb,
+    RowProps, TabAlign, TabLeader, TableFloat, TableLook, TableProps, TextColor, ThemeColorRef, ThemeFont, VAlign, VMerge, VertAlign,
 };
 
+use crate::theme_color::{self, ColorMap};
 use crate::units::{n, twips};
 use crate::xml::W;
 
 thread_local! {
     /// The theme's (major, minor) Latin fonts of the document being saved, for [`latin_slot`].
     static THEME_FONTS: std::cell::RefCell<Option<(String, String)>> = const { std::cell::RefCell::new(None) };
+    static THEME_COLORS: std::cell::RefCell<Option<SavedThemeColors>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Holds the document's theme fonts while a package is written; restores the previous ones on
@@ -28,6 +30,30 @@ impl Drop for ThemeFontsGuard {
         let prev = self.0.take();
         THEME_FONTS.with(|t| *t.borrow_mut() = prev);
     }
+}
+
+struct SavedThemeColors {
+    palette: [Rgb; 12],
+    map: Option<ColorMap>,
+}
+
+/// The palette and logical mapping emitted in this package (nested writes get their own).
+pub(crate) struct ThemeColorsGuard(Option<SavedThemeColors>);
+
+impl ThemeColorsGuard {
+    pub(crate) fn set(palette: [Rgb; 12], map: Option<ColorMap>) -> Self {
+        Self(THEME_COLORS.with(|t| t.replace(Some(SavedThemeColors { palette, map }))))
+    }
+}
+
+impl Drop for ThemeColorsGuard {
+    fn drop(&mut self) {
+        THEME_COLORS.with(|t| *t.borrow_mut() = self.0.take());
+    }
+}
+
+fn theme_color_matches(reference: ThemeColorRef, rgb: Rgb) -> bool {
+    THEME_COLORS.with(|t| t.borrow().as_ref().is_some_and(|t| theme_color::resolve(reference, &t.palette, t.map.as_ref()) == Some(rgb)))
 }
 
 /// A Latin theme slot worth writing: it names `font` in the theme being saved. Otherwise (the
@@ -84,9 +110,13 @@ fn rfonts(w: &mut W, c: &CharProps) {
     }
 }
 
+fn written_run_style(c: &CharProps) -> Option<&str> {
+    c.style.as_deref().or_else(|| c.link.as_deref().filter(|target| !target.is_empty()).and(c.toc_hyperlink_style.as_deref()))
+}
+
 /// `w:rPr` content (without the wrapper). Link and revision marks are not run properties.
 pub fn rpr_inner(w: &mut W, c: &CharProps) {
-    if let Some(s) = &c.style {
+    if let Some(s) = written_run_style(c) {
         w.val("w:rStyle", s);
     }
     // Emit only explicit properties so absent values keep inheriting from the style chain.
@@ -109,7 +139,24 @@ pub fn rpr_inner(w: &mut W, c: &CharProps) {
     toggle(w, "w:webHidden", c.web_hidden);
     match c.color {
         Some(TextColor::Auto) => w.val("w:color", "auto"),
-        Some(TextColor::Rgb(rgb)) => w.val("w:color", &rgb.hex()),
+        Some(TextColor::Rgb(rgb)) => {
+            let hex = rgb.hex();
+            if let Some(tc) = c.matching_color_theme().filter(|&reference| theme_color_matches(reference, rgb)) {
+                let tint = tc.tint.map(|v| format!("{v:02X}"));
+                let shade = tc.shade.map(|v| format!("{v:02X}"));
+                let mut attrs = [("w:val", hex.as_str()), ("w:themeColor", tc.slot.ooxml()), ("", ""), ("", "")];
+                let mut len = 2;
+                for (name, value) in [("w:themeTint", tint.as_deref()), ("w:themeShade", shade.as_deref())] {
+                    if let Some(value) = value {
+                        attrs[len] = (name, value);
+                        len += 1;
+                    }
+                }
+                w.empty("w:color", &attrs[..len]);
+            } else {
+                w.val("w:color", &hex);
+            }
+        }
         None => {}
     }
     if let Some(s) = c.spacing {
@@ -213,7 +260,7 @@ fn east_asian_layout(w: &mut W, l: &EastAsianLayout) {
 
 /// Does `c` produce any `w:rPr` content (besides a tracked change)?
 pub fn has_rpr(c: &CharProps) -> bool {
-    !c.formatting().is_empty()
+    written_run_style(c).is_some() || !c.formatting().is_empty()
 }
 
 /// Attributes of a tracked change element: `w:id`, `w:author`, `w:date`.

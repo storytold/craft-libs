@@ -8,6 +8,7 @@ use super::{
     Writer, embed, glossary, mail_merge, rt, settings_merge, watermark, xml,
 };
 use crate::package::FONT_TABLE_PART;
+use crate::theme_color::ColorMap;
 
 /// The parts of the package [`write_as`] zips, in order, `[Content_Types].xml` first: (part name
 /// without the leading `/`, bytes).
@@ -19,6 +20,10 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     }
     // Theme font slots are written while they name the run's font in this theme.
     let _theme_fonts = super::props::ThemeFontsGuard::set(&doc.settings.major_font, &doc.settings.minor_font);
+    let palette = std::array::from_fn(|i| doc.settings.theme_colors.get(i).copied().unwrap_or(craft_wordmodel::THEME_COLORS[i]));
+    let original_settings = doc.passthrough.get(crate::package::SETTINGS_ORIG).map(|data| data.as_slice());
+    let color_map = original_settings.and_then(|orig| xml::parse(orig).ok()).and_then(|settings| ColorMap::read(&settings));
+    let _theme_colors = super::props::ThemeColorsGuard::set(palette, color_map);
     // A range field must be whole in the file: drop markers that lost their partner in editing.
     let balanced;
     let doc = if doc.has_unbalanced_field_ranges() {
@@ -143,14 +148,14 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         push_part(&mut entries, &mut overrides, "word/numbering.xml", numbering_xml(doc), &format!("{CT_WML}numbering+xml"), PartRels::default());
     }
     rels.add(rt::SETTINGS, "settings.xml", false);
-    let (settings, settings_rels) = write_settings(doc, &wr, options)?;
+    let (settings, settings_rels) = write_settings(doc, &wr, options, original_settings, color_map)?;
     push_part(&mut entries, &mut overrides, "word/settings.xml", settings, &format!("{CT_WML}settings+xml"), settings_rels);
     rels.add(rt::THEME, "theme/theme1.xml", false);
     push_part(
         &mut entries,
         &mut overrides,
         "word/theme/theme1.xml",
-        theme_xml(doc),
+        theme_xml(doc, &palette),
         "application/vnd.openxmlformats-officedocument.theme+xml",
         PartRels::default(),
     );
@@ -284,7 +289,13 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     Ok(entries)
 }
 
-fn write_settings(doc: &Document, wr: &Writer<'_>, options: WriteOptions) -> Result<(Vec<u8>, PartRels), DocxError> {
+fn write_settings(
+    doc: &Document,
+    wr: &Writer<'_>,
+    options: WriteOptions,
+    original: Option<&[u8]>,
+    color_map: Option<ColorMap>,
+) -> Result<(Vec<u8>, PartRels), DocxError> {
     // The attached template is an external relationship of the settings part (§17.15.1.6).
     let template = doc.settings.attached_template.as_deref().map(str::trim).filter(|t| !t.is_empty());
     let template_relationships = || {
@@ -302,8 +313,9 @@ fn write_settings(doc: &Document, wr: &Writer<'_>, options: WriteOptions) -> Res
         }
         Err(error) => return Err(error),
     };
-    let generated = settings_xml(doc, notes_part(doc, wr, true), notes_part(doc, wr, false), template_rel.as_deref(), mail_merge.as_deref());
-    let settings = match doc.passthrough.get(crate::package::SETTINGS_ORIG) {
+    let generated =
+        settings_xml(doc, notes_part(doc, wr, true), notes_part(doc, wr, false), template_rel.as_deref(), mail_merge.as_deref(), color_map);
+    let settings = match original {
         Some(orig) => settings_merge::merge(orig, &generated).unwrap_or(generated),
         None => generated,
     };

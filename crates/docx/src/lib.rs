@@ -37,6 +37,7 @@ mod read;
 mod smart_art;
 #[cfg(test)]
 mod test_log;
+mod theme_color;
 mod units;
 mod wordml2003;
 mod wordml2003_write;
