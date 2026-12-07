@@ -55,7 +55,14 @@ fn a_prompt_of_the_dialog_look_in_an_app_of_message_prompts_keeps_the_apps_dialo
     use craft_ui::contract::Role;
     use craft_ui::dialog::PromptLook;
     let host = Rc::new(RefCell::new(DialogHost::new()));
-    host.borrow_mut().open(StandardPrompt::custom("Delete the dimmed actions?").title("Delete").automation_key("p").look(PromptLook::Dialog));
+    host.borrow_mut().open(
+        StandardPrompt::custom("Delete the dimmed actions?")
+            .title("Delete")
+            .button(PromptChoice::Proceed, "OK")
+            .button(PromptChoice::Cancel, "Cancel")
+            .automation_key("p")
+            .look(PromptLook::Dialog),
+    );
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
     fixture

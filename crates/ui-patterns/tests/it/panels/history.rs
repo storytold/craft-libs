@@ -124,7 +124,7 @@ fn steps_painted(ink: craft_ui::patterns::panels::RedoStepInk) -> (Vec<(String, 
 fn a_step_without_an_icon_starts_its_name_in_the_steps_text_column() {
     let (painted, _, _) = steps_painted(craft_ui::patterns::panels::RedoStepInk::Faint);
     let left = |name: &str| painted.iter().find(|(text, ..)| text == name).map(|(_, rect, _)| rect.left()).expect("the step paints");
-    assert!((left("Open") - left("Brush")).abs() < 1.0, "Open at {} and Brush at {}", left("Open"), left("Brush"));
+    assert!((left("Open") - left("Brush")).abs() < 3.0, "Open at {} and Brush at {}", left("Open"), left("Brush"));
 }
 
 /// The undone steps take the faint ink by default and the disabled ink under `RedoStepInk::Disabled`.

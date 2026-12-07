@@ -121,7 +121,7 @@ fn a_silent_strips_centre_line_leaves_its_label_clear() {
     });
     fixture.room(vec2(600.0, 120.0)).settle();
     let label = fixture.texts().iter().find(|run| run.text == "(no audio)").expect("the silent strip names itself").rect;
-    let lines: Vec<_> = horizontal_lines(fixture.frame_shapes()).into_iter().filter(|(_, _, y)| label.y_range().contains(*y)).collect();
+    let lines: Vec<_> = horizontal_lines(&fixture.frame_shapes()).into_iter().filter(|(_, _, y)| label.y_range().contains(*y)).collect();
     assert!(!lines.is_empty(), "the centre line is drawn beside the label");
     for (from, to, y) in lines {
         assert!(to <= label.left() || from >= label.right(), "the line {from}..{to} at {y} crosses the label {label:?}");
