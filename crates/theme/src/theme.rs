@@ -19,6 +19,10 @@ pub struct ThemeDef {
     /// The theme this one was copied from; `None` for a theme made from scratch. Only a record: nothing is
     /// inherited from the base at run time.
     pub based_on: Option<BasedOn>,
+    /// Who made the theme, as they want to be named; `None` when the file names no one.
+    pub author: Option<String>,
+    /// What the theme is for, in a sentence or two; `None` when the file has none.
+    pub description: Option<String>,
     /// The colours every token derives from.
     pub seeds: Seeds,
     /// Per-mode seeds that replace the matching `seeds` fields in that mode.

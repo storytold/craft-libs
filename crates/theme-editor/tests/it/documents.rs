@@ -11,11 +11,13 @@ use craft_theme::format;
 use craft_theme::icon_pack::PackEdit;
 use craft_theme::{AppIconSetId, AppId, BasedOn, ThemeId, builtins};
 use craft_theme_editor::{
-    ConflictChoice, DocumentCx, DocumentDialog, DocumentsOutput, EditRefused, Held, NameAnswer, Place, SessionEdit, SessionKey, Sessions,
+    ConflictChoice, DocumentCx, DocumentDialog, DocumentsOutput, EditRefused, Held, NameAnswer, NewTheme, Place, SessionEdit, SessionKey, Sessions,
     ThemeCommands, ThemeDocuments, ThemeLibrary, ThemeList,
 };
 use craft_theme_store::{Op, ShownSets, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::Tracked;
+use craft_ui::dialog::CloseAnswer;
+use craft_ui::patterns::form_dialogs::DialogFields;
 use craft_ui::testing::trial;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -577,7 +579,7 @@ fn save_as_to_the_library_folder_by_its_path_writes_the_companion_drafts_first()
     assert!(!desk.sessions.get(&from).expect("the original stays open").is_dirty(), "the original drops its draft");
 }
 
-/// Duplicate of a theme file copies its saved pack, not the edits its draft holds.
+/// Save a Copy of a theme file copies its saved pack, not the edits its draft holds.
 #[trial]
 fn duplicate_of_a_theme_file_carries_its_saved_pack() {
     let dir = tempfile::tempdir().unwrap();
@@ -587,7 +589,7 @@ fn duplicate_of_a_theme_file_carries_its_saved_pack() {
     let mut desk = Desk::over(dir.path(), None);
     desk.open(&path);
     replace_close(&mut desk, "<svg id='new'/>");
-    desk.run(ThemeCommands::Duplicate);
+    desk.run(ThemeCommands::SaveCopy);
     let copy = elsewhere.path().join("copy.json");
     desk.files.queue(Picked::Saved { path: copy.clone(), file_type: None });
     desk.name("Shared copy", Place::Elsewhere);
@@ -753,4 +755,110 @@ fn a_file_save_embeds_the_edited_app_icon_set() {
     let library = set_file(dir.path(), "aurora");
     assert_eq!((library.version, photocraft_master(&library)), (1, Some("<svg id='lib'/>".to_owned())));
     assert!(!desk.shown_session().is_dirty());
+}
+
+impl Desk {
+    /// Takes a dialog's answer with `step` and what it gave.
+    fn answer(&mut self, step: impl FnOnce(&mut ThemeDocuments, DocumentCx<'_>) -> DocumentsOutput) {
+        let cx = DocumentCx::new(&mut self.suite, &self.files, &mut self.library, &self.list, &mut self.sessions, &self.shown);
+        let out = step(&mut self.documents, cx);
+        self.take(out);
+    }
+
+    fn enabled(&self, command: ThemeCommands) -> bool {
+        self.documents.is_enabled(command, &self.sessions, &self.shown, &self.files)
+    }
+}
+
+/// Save, Revert to Saved and the set exports follow the document: off on a clean library theme, Save and Revert on
+/// after an edit, Revert to Saved takes the draft back as one step Undo takes back, and a built-in never saves.
+#[trial]
+fn document_commands_follow_the_document() {
+    let dir = tempfile::tempdir().unwrap();
+    store(dir.path()).import(theme_json("mine", "Mine").as_bytes(), false).unwrap();
+    let mut desk = Desk::over(dir.path(), Some("mine"));
+    let off = |desk: &Desk| [ThemeCommands::Save, ThemeCommands::RevertToSaved, ThemeCommands::ExportIconSet].map(|command| desk.enabled(command));
+    assert_eq!(off(&desk), [false; 3], "a clean theme");
+    assert!(desk.enabled(ThemeCommands::Close) && desk.enabled(ThemeCommands::ExportTheme) && desk.enabled(ThemeCommands::ThemeInfo));
+    desk.rename("Mine, edited");
+    assert_eq!(off(&desk), [true, true, false], "an edited theme without a library pack");
+    desk.run(ThemeCommands::RevertToSaved);
+    assert_eq!(desk.shown_session().draft().name, "Mine");
+    assert_eq!(off(&desk), [false; 3], "reverted");
+    desk.sessions.get_mut(&desk.shown.clone()).unwrap().step(Step::Undo);
+    assert_eq!(desk.shown_session().draft().name, "Mine, edited", "one undo brings the edit back");
+
+    let builtin = ThemeId::suite_default();
+    let root = desk.library.open(&desk.suite, &builtin, &desk.list, &mut desk.sessions).expect("the built-in is listed");
+    desk.shown = SessionKey::from(root.id());
+    assert!(!desk.enabled(ThemeCommands::Save) && desk.enabled(ThemeCommands::SaveAs), "a built-in saves only as a new theme");
+}
+
+/// New Theme opens on the shown theme; its answer makes a library theme that copies the picked theme under the new
+/// name, based on it, and shows it.
+#[trial]
+fn new_theme_copies_the_picked_theme_as_its_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = Desk::over(dir.path(), None);
+    desk.run(ThemeCommands::New);
+    assert!(matches!(desk.documents.take_dialogs().as_slice(), [DocumentDialog::NewTheme(_)]), "New Theme is asked");
+    let base = builtins().iter().find(|theme| theme.id.as_str() == "craft.artcraft").expect("ArtCraft is built in");
+    desk.answer(|documents, cx| documents.created(Some(NewTheme::new("Studio Ember", &base.id)), cx));
+    desk.passes(3);
+    assert_eq!(desk.shown, SessionKey::from(id("studio-ember")), "notes: {:?}", desk.notes);
+    let made = desk.shown_session().saved();
+    assert_eq!((made.name.as_str(), made.version), ("Studio Ember", 1));
+    assert_eq!(made.based_on, Some(BasedOn { id: base.id.clone(), version: base.version }));
+    assert_eq!((made.seeds, made.shape, made.variants), (base.seeds, base.shape, base.variants), "a copy of the base");
+}
+
+/// Export writes the draft as shown to where the user picks, and the document stays as it was: same key, draft and
+/// changes kept.
+#[trial]
+fn export_writes_the_draft_and_keeps_the_document() {
+    let dir = tempfile::tempdir().unwrap();
+    store(dir.path()).import(theme_json("mine", "Mine").as_bytes(), false).unwrap();
+    let mut desk = Desk::over(dir.path(), Some("mine"));
+    desk.rename("Mine, edited");
+    desk.files.queue(Picked::Saved { path: dir.path().join("shared.json"), file_type: None });
+    desk.run(ThemeCommands::ExportTheme);
+    let saved = desk.files.saved();
+    assert_eq!(saved.len(), 1, "one file written, notes: {:?}", desk.notes);
+    let exported = format::parse_shared(&saved[0]).expect("a theme file").theme;
+    assert_eq!((exported.id.as_str(), exported.name.as_str()), ("mine", "Mine, edited"), "the draft, under its own id");
+    assert_eq!(desk.shown, SessionKey::from(id("mine")));
+    assert!(desk.shown_session().is_dirty(), "the draft stays");
+}
+
+/// Theme Info's OK writes every changed value in one step, which one undo takes back.
+#[trial]
+fn theme_info_changes_are_one_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    store(dir.path()).import(theme_json("mine", "Mine").as_bytes(), false).unwrap();
+    let mut desk = Desk::over(dir.path(), Some("mine"));
+    desk.run(ThemeCommands::ThemeInfo);
+    assert!(matches!(desk.documents.take_dialogs().as_slice(), [DocumentDialog::Info(_)]), "Theme Info is asked");
+    let fields = DialogFields::from_pairs([("name", "Ember"), ("author", "Mira"), ("variants", "both")]);
+    desk.answer(|documents, cx| documents.info_answered(Some(fields), cx));
+    let draft = Arc::clone(desk.shown_session().draft());
+    assert_eq!((draft.name.as_str(), draft.author.as_deref(), draft.variants), ("Ember", Some("Mira"), craft_theme::Variants::Both));
+    desk.sessions.get_mut(&desk.shown.clone()).unwrap().step(Step::Undo);
+    let draft = Arc::clone(desk.shown_session().draft());
+    assert_eq!((draft.name.as_str(), draft.author.as_deref(), draft.variants), ("Mine", None, craft_theme::Variants::DarkOnly));
+}
+
+/// Close of a theme with changes asks first; Don't Save closes it, drops its draft record and shows the default theme.
+#[trial]
+fn close_with_changes_asks_and_dont_save_drops_them() {
+    let dir = tempfile::tempdir().unwrap();
+    store(dir.path()).import(theme_json("mine", "Mine").as_bytes(), false).unwrap();
+    let mut desk = Desk::over(dir.path(), Some("mine"));
+    desk.rename("Mine, edited");
+    desk.run(ThemeCommands::Close);
+    assert!(matches!(desk.documents.take_dialogs().as_slice(), [DocumentDialog::Unsaved(_)]), "the changes are asked about");
+    assert_eq!(desk.shown, SessionKey::from(id("mine")), "nothing closes before the answer");
+    desk.answer(|documents, cx| documents.close_answered(Some(CloseAnswer::DontSave), cx));
+    assert_eq!(desk.shown, SessionKey::from(ThemeId::suite_default()));
+    assert!(desk.sessions.get(SessionKey::from(id("mine"))).is_none(), "the session is closed");
+    assert!(desk.discarded.contains(&SessionKey::from(id("mine"))), "its draft record goes");
 }

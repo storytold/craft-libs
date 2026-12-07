@@ -226,6 +226,10 @@ const NO_SHAPE: ShapeSeed = ShapeSeed { radius: None, radius_offset: None, butto
 pub enum Meta {
     /// [`ThemeDef::name`].
     Name(String),
+    /// [`ThemeDef::author`]; `None` names no one.
+    Author(Option<String>),
+    /// [`ThemeDef::description`]; `None` removes it.
+    Description(Option<String>),
     /// [`ThemeDef::variants`].
     Variants(Variants),
     /// [`ThemeDef::contrast_intent`].
@@ -251,6 +255,10 @@ pub struct PinEntry {
 pub enum Key {
     /// [`ThemeDef::name`].
     Name,
+    /// [`ThemeDef::author`].
+    Author,
+    /// [`ThemeDef::description`].
+    Description,
     /// [`ThemeDef::variants`].
     Variants,
     /// [`ThemeDef::contrast_intent`].
@@ -280,6 +288,8 @@ pub enum Key {
 pub enum Value {
     /// The name.
     Name(String),
+    /// The author or the description, as text.
+    Text(String),
     /// The variants.
     Variants(Variants),
     /// The contrast intent.
@@ -397,6 +407,8 @@ impl Edit {
             Edit::SetAppControls { app, controls } => (Key::AppControls(app.clone()), Some(Value::Controls(*controls))),
             Edit::SetAppShape { app, value } => (Key::AppShape(app.clone(), value.field()), Some(Value::Shape(*value))),
             Edit::SetMeta(Meta::Name(n)) => (Key::Name, Some(Value::Name(n.clone()))),
+            Edit::SetMeta(Meta::Author(v)) => (Key::Author, v.clone().map(Value::Text)),
+            Edit::SetMeta(Meta::Description(v)) => (Key::Description, v.clone().map(Value::Text)),
             Edit::SetMeta(Meta::Variants(v)) => (Key::Variants, Some(Value::Variants(*v))),
             Edit::SetMeta(Meta::ContrastIntent(v)) => (Key::ContrastIntent, Some(Value::ContrastIntent(*v))),
             Edit::SetMeta(Meta::IconPack(v)) => (Key::IconPack, v.clone().map(Value::IconPack)),
@@ -501,6 +513,8 @@ fn mode_pins_mut(pins: &mut ModePins, mode: Mode) -> &mut Pins {
 pub fn read(theme: &ThemeDef, key: &Key) -> Option<Value> {
     match key {
         Key::Name => Some(Value::Name(theme.name.clone())),
+        Key::Author => theme.author.clone().map(Value::Text),
+        Key::Description => theme.description.clone().map(Value::Text),
         Key::Variants => Some(Value::Variants(theme.variants)),
         Key::ContrastIntent => Some(Value::ContrastIntent(theme.contrast_intent)),
         Key::IconPack => theme.icon_pack.clone().map(Value::IconPack),
@@ -536,6 +550,10 @@ fn prune(theme: &mut ThemeDef, id: &AppId) {
 fn write(theme: &mut ThemeDef, key: &Key, value: Option<Value>) {
     match (key, value) {
         (Key::Name, Some(Value::Name(n))) => theme.name = n,
+        (Key::Author, Some(Value::Text(v))) => theme.author = Some(v),
+        (Key::Author, None) => theme.author = None,
+        (Key::Description, Some(Value::Text(v))) => theme.description = Some(v),
+        (Key::Description, None) => theme.description = None,
         (Key::Variants, Some(Value::Variants(v))) => theme.variants = v,
         (Key::ContrastIntent, Some(Value::ContrastIntent(v))) => theme.contrast_intent = v,
         (Key::IconPack, Some(Value::IconPack(v))) => theme.icon_pack = Some(v),
@@ -659,6 +677,8 @@ fn keys(theme: &ThemeDef, into: &mut Vec<Key>) {
         }
     };
     push(Key::Name);
+    push(Key::Author);
+    push(Key::Description);
     push(Key::Variants);
     push(Key::ContrastIntent);
     push(Key::IconPack);

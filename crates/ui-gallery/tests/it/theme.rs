@@ -1,6 +1,7 @@
 //! The theme workspace's input: a dropped `sizes.json` becomes the app layer the window resolves with and the one the
 //! theme panels explain, in one step; an edit in the Basics panel reaches the open session and undoes from the shell.
 
+use crate::menus::menu_item;
 use craft_behavior::Mixed;
 use craft_host::target::Os;
 use craft_settings::{Location, OpenOptions, SettingsStore};
@@ -236,13 +237,13 @@ fn library_store(dir: &Path) -> Store {
     Store::open(&SuiteDir::at(dir), StoreOptions::new("test 1.0"))
 }
 
-/// A built-in in the theme workspace: Duplicate on its read-only notice asks for a name, and OK puts the copy in the
+/// A built-in in the theme workspace: Save a Copy on its read-only notice asks for a name, and OK puts the copy in the
 /// library and shows it, editable.
 #[trial]
-fn duplicate_on_the_read_only_notice_adds_the_named_copy_to_the_library_and_shows_it() {
+fn save_a_copy_on_the_read_only_notice_adds_the_named_copy_to_the_library_and_shows_it() {
     let tmp = tempfile::tempdir().unwrap();
     let (gallery, mut fixture) = theme_workspace(tmp.path(), "");
-    let duplicate = fixture.by_label("Duplicate…").expect("the built-in's notice offers Duplicate");
+    let duplicate = fixture.by_label("Save a Copy…").expect("the built-in's notice offers Save a Copy");
     fixture.click(&duplicate).settle();
     let name = fixture.by_label("Name").expect("the name dialog is open");
     fixture.click(&name).key(egui::Key::A, egui::Modifiers::COMMAND).type_text("Night Owl").settle();
@@ -319,7 +320,7 @@ fn edited_labels(gallery: &Gallery) -> Vec<String> {
 }
 
 #[trial]
-fn the_bars_undo_and_redo_step_the_draft_and_the_theme_select_marks_it_edited() {
+fn edit_menu_undo_and_redo_step_the_draft_and_the_theme_select_marks_it_edited() {
     let (gallery, mut fixture, _tmp) = mine_workspace();
     let id = ThemeId::parse_user("mine").unwrap();
     let intent = |gallery: &Gallery| gallery.viewer().themes.sessions.get(&id).expect("open").draft().contrast_intent;
@@ -328,12 +329,16 @@ fn the_bars_undo_and_redo_step_the_draft_and_the_theme_select_marks_it_edited() 
     fixture.click(&low).settle();
     assert_eq!(intent(&gallery.borrow()), ContrastIntent::Low);
     assert_eq!(edited_labels(&gallery.borrow()), ["Mine (edited)"], "the edit marks the theme");
-    let undo = fixture.by_label("Undo").expect("the bar has Undo");
-    fixture.click(&undo).settle();
+    for name in ["Edit", "Undo"] {
+        let item = menu_item(&fixture, name);
+        fixture.click(&item).settle();
+    }
     assert_eq!(intent(&gallery.borrow()), ContrastIntent::Standard, "Undo returns the saved value");
     assert!(edited_labels(&gallery.borrow()).is_empty(), "back at the saved state the mark goes");
-    let redo = fixture.by_label("Redo").expect("the bar has Redo");
-    fixture.click(&redo).settle();
+    for name in ["Edit", "Redo"] {
+        let item = menu_item(&fixture, name);
+        fixture.click(&item).settle();
+    }
     assert_eq!(intent(&gallery.borrow()), ContrastIntent::Low, "Redo makes the edit again");
     assert_eq!(edited_labels(&gallery.borrow()).len(), 1);
 }
@@ -424,21 +429,8 @@ fn the_apps_panel_scrolls_to_the_last_sections_remove_button_and_it_removes_the_
 /// the dock, and apart from its neighbours.
 #[trial]
 fn every_bar_member_is_shown_whole_at_1280() {
-    const LABELS: [&str; 13] = [
-        "Theme",
-        "Light",
-        "Dark",
-        "System",
-        "More appearance settings",
-        "Undo",
-        "Redo",
-        "File",
-        "App",
-        "Accent",
-        "Shell mode",
-        "Show edits in the editor too",
-        "Components",
-    ];
+    const LABELS: [&str; 10] =
+        ["Theme", "Light", "Dark", "System", "More appearance settings", "App", "Accent", "Shell mode", "Show edits in the editor too", "Components"];
     let (_gallery, mut fixture, _tmp) = mine_workspace();
     let members = |fixture: &Fixture| -> Vec<egui::Rect> {
         LABELS.iter().map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is in the tree")).rect).collect()

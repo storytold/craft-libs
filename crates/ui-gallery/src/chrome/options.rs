@@ -6,18 +6,16 @@ use crate::viewer::{
     Viewer, Workspace,
 };
 use craft_behavior::{IconId, Value};
-use craft_theme_editor::ThemeCommands;
 use craft_ui::bars::{Bar, BarKind};
-use craft_ui::buttons::{IconButton, PopupMark, ToggleButton};
+use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::choice::Segmented;
-use craft_ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
 use craft_ui::display::Divider;
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::menu::Menu;
 use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
-use craft_ui::runtime::commands::EditCommands;
 use craft_ui::shell::ScreenMode;
 use egui::Ui;
 use std::num::NonZeroU8;
@@ -70,19 +68,6 @@ fn variants_menu(ui: &mut Ui, shown: bool, has_target: bool) -> Option<VariantAx
         ToggleButton::new("Variants", Bind::bound(&mut on)).trailing_icon(craft_ui::controls::disclosure::DisclosureGlyph::menu_button()).show(ui);
     let entries: Vec<Entry<VariantAxis>> = VariantAxis::ALL.into_iter().map(|axis| Entry::new(axis, axis.menu_label()).enabled(has_target)).collect();
     Menu::new("Variants").values().opened_by(&button.response, Trigger::Press).pick(ui, &entries).picked
-}
-
-/// The File button of the theme workspace and its menu of the theme document commands.
-fn file_menu(ui: &mut Ui) {
-    let button = IconButton::new(IconId::new("file")).label("File").popup(PopupKind::Menu).popup_mark(PopupMark::Menu).show(ui);
-    Menu::new("File").opened_by(&button.response, Trigger::Press).show(ui, |ui, _| {
-        for command in ThemeCommands::ALL {
-            if matches!(command, ThemeCommands::Save | ThemeCommands::AddToLibrary) {
-                Divider::horizontal().show(ui);
-            }
-            MenuItem::command(command).show(ui);
-        }
-    });
 }
 
 /// The theme and mode, the More popover, the workspace's own controls, then Reset layout and the workspace switch.
@@ -139,9 +124,6 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
             Workspace::Theme => {
                 Row::new().show(ui, |ui, _| {
                     common(ui);
-                    IconButton::command(IconId::new("undo"), EditCommands::Undo).show(ui);
-                    IconButton::command(IconId::new("redo"), EditCommands::Redo).show(ui);
-                    file_menu(ui);
                 });
                 Row::new().show(ui, |ui, _| {
                     pick(ui, "Preview", preview, &previews);

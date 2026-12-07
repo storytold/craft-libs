@@ -1,5 +1,6 @@
-//! The theme as a document: New, Open, Save, Save As, Duplicate and Add to library over the suite library and theme
-//! files outside it, with the name and conflict dialogs they ask.
+//! The theme as a document: the File menu's commands (New Theme, Open, Close, Save, Save As, Save a Copy, Revert to
+//! Saved, Add to Library, Export, Theme Info) over the suite library and theme files outside it, with the dialogs they
+//! ask.
 //!
 //! A document is the theme and the library icon pack and app-icon set it names (its companions). Save of a library
 //! theme writes each companion with changes first, in order, then the theme, each against its stamp; a failed
@@ -16,17 +17,24 @@
 //! Each returns a [`DocumentsOutput`]: the document to show, notes for the user, and the documents whose draft records
 //! the host discards ([`Drafts::discard`](crate::Drafts::discard)).
 
+use crate::info;
 use crate::listing::{RootTheme, ThemeLibrary, ThemeList};
+use crate::new_theme::{self, NewTheme};
+use crate::session::SessionEdit;
 use crate::session::{Companion, CompanionFile, CompanionSource, SessionKey, Sessions, ThemeSession, ThemeSource};
+use crate::thumbnail::Specimens;
 use craft_host::{Files, PickId, PickRequest, Picked, WriteIntent};
 use craft_theme::format::{self, ThemeFile};
-use craft_theme::{AppIconSetId, BasedOn, IconPackId, ModePins, ModeSeeds, ThemeDef, ThemeId, Variants, app_icons, builtins, icon_pack};
+use craft_theme::{AppIconSetId, BasedOn, IconPackId, ThemeId, app_icons, icon_pack};
 use craft_theme_store::{FileStamp, Op, OpOutput, StoreError, SuiteClient};
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, CommandSet, Entry, PlainData, Show as _, ShowContainer as _, Tracked};
-use craft_ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, Prompt, StackDialog, dialog_id};
+use craft_ui::dialog::{
+    CloseAnswer, CloseScope, DialogHost, DialogId, DialogResult, DialogStack, HostedUnsavedChangesDialog, Prompt, StackDialog, UnsavedChangesDialog,
+    dialog_id,
+};
 use craft_ui::form::{Field, Help};
-use craft_ui::patterns::form_dialogs::FormDialog;
+use craft_ui::patterns::form_dialogs::{DialogFields, FormDialog, HostedNewDocument, HostedPropertiesDialog};
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::text::TextField;
 use egui::Ui;
@@ -34,37 +42,69 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The document commands of the theme editor. The host routes them to [`ThemeDocuments::run`] and shows them where it
-/// keeps its document commands; [`ThemeDocuments::is_enabled`] says which apply.
+/// The document commands of the theme editor: the File menu. The host routes them to [`ThemeDocuments::run`];
+/// [`ThemeDocuments::is_enabled`] says which apply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CommandSet)]
 #[command(prefix = "theme")]
 #[non_exhaustive]
 pub enum ThemeCommands {
-    /// A new library theme from the default theme's seeds, under a name the user gives.
-    #[command(label = "New…")]
+    /// A new library theme copied from a theme the user picks, which becomes its base.
+    #[command(label = "New Theme…", default = "Cmd+N")]
     New,
     /// Opens a theme file: one in the library folder as a library theme, any other as a file of its own.
-    #[command(label = "Open…")]
+    #[command(label = "Open…", default = "Cmd+O")]
     Open,
+    /// Closes the shown theme, asking to save its changes, and shows the suite's default theme.
+    #[command(label = "Close", default = "Cmd+W")]
+    Close,
     /// Writes the shown theme's draft with the next version.
-    #[command(label = "Save")]
+    #[command(label = "Save", default = "Cmd+S")]
     Save,
     /// Writes the draft as a new theme, in the library or a file, which becomes the shown document; the theme it came
     /// from goes back to its saved state.
-    #[command(label = "Save As…")]
+    #[command(label = "Save As…", default = "Cmd+Shift+S")]
     SaveAs,
-    /// Writes the shown theme as saved as a new theme, in the library or a file; the theme it came from keeps its draft.
-    #[command(label = "Duplicate…")]
-    Duplicate,
+    /// Writes the shown theme as saved as a new theme, in the library or a file; the theme it came from keeps its draft
+    /// and stays shown.
+    #[command(label = "Save a Copy…", default = "Cmd+Alt+S")]
+    SaveCopy,
+    /// Drops the draft's changes, as one step Undo takes back.
+    #[command(label = "Revert to Saved")]
+    RevertToSaved,
     /// Adds the shown theme file's draft to the library; a taken id gets a new one.
     #[command(label = "Add to Library")]
     AddToLibrary,
+    /// Writes the draft as one shareable file with the icon and app-icon sets it names embedded; the document stays as
+    /// it is.
+    #[command(label = "Theme File…", default = "Cmd+E")]
+    ExportTheme,
+    /// Writes the draft of the library icon pack the theme names as a pack file.
+    #[command(label = "Icon Set…")]
+    ExportIconSet,
+    /// Writes the draft of the library app-icon set the theme names as a set file.
+    #[command(label = "App-Icon Set…")]
+    ExportAppIcons,
+    /// The theme's name, author, description, variants and contrast intent.
+    #[command(label = "Theme Info…", default = "Cmd+I")]
+    ThemeInfo,
 }
 
 impl ThemeCommands {
     /// Every document command, in menu order.
-    pub const ALL: [ThemeCommands; 6] =
-        [ThemeCommands::New, ThemeCommands::Open, ThemeCommands::Save, ThemeCommands::SaveAs, ThemeCommands::Duplicate, ThemeCommands::AddToLibrary];
+    pub const ALL: [ThemeCommands; 12] = [
+        ThemeCommands::New,
+        ThemeCommands::Open,
+        ThemeCommands::Close,
+        ThemeCommands::Save,
+        ThemeCommands::SaveAs,
+        ThemeCommands::SaveCopy,
+        ThemeCommands::RevertToSaved,
+        ThemeCommands::AddToLibrary,
+        ThemeCommands::ExportTheme,
+        ThemeCommands::ExportIconSet,
+        ThemeCommands::ExportAppIcons,
+        ThemeCommands::ThemeInfo,
+    ];
 }
 
 /// Writes the companion `file` as `text` over its library file, against `stamp`; false while a save of its kind runs.
@@ -129,7 +169,7 @@ pub fn slug(name: &str) -> Option<ThemeId> {
     ThemeId::parse_user(slug).or_else(|_| ThemeId::parse_user(&format!("{slug}-theme"))).ok()
 }
 
-/// Where Save As and Duplicate write the new theme.
+/// Where Save As and Save a Copy write the new theme.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Place {
@@ -172,12 +212,11 @@ pub enum ConflictChoice {
 /// Why the name dialog asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Naming {
-    New,
     SaveAs(SessionKey),
-    Duplicate(SessionKey),
+    SaveCopy(SessionKey),
 }
 
-/// The name of a new theme, with where it goes for Save As and Duplicate: a form dialog with a name field and the
+/// The name of a new theme, with where it goes for Save As and Save a Copy: a form dialog with a name field and the
 /// place. OK is refused while the name gives no id.
 pub struct NameDialog {
     id: DialogId,
@@ -318,20 +357,42 @@ impl StackDialog for ConflictDialog {
 /// A dialog [`ThemeDocuments`] asks the host to open.
 #[non_exhaustive]
 pub enum DocumentDialog {
-    /// The name of a new theme.
+    /// The name of a new theme and where it goes (Save As, Save a Copy).
     Name(NameDialog),
     /// A save over a changed file.
     Conflict(ConflictDialog),
+    /// New Theme: the theme to copy and the new name.
+    NewTheme(NewThemeDialog),
+    /// Theme Info of the shown theme.
+    Info(Box<HostedPropertiesDialog>),
+    /// Save, Don't Save or Cancel before closing a theme with changes.
+    Unsaved(HostedUnsavedChangesDialog),
+}
+
+/// New Theme as asked: the themes it offers, their thumbnails and the theme it opens on.
+pub struct NewThemeDialog {
+    list: ThemeList,
+    specimens: Specimens,
+    base: ThemeId,
 }
 
 impl DocumentDialog {
-    /// Opens the dialog on `host`.
-    pub fn open_on(self, host: &mut DialogHost) {
+    /// Opens the dialog on `host`; `ctx` gives New Theme the root's words.
+    pub fn open_on(self, host: &mut DialogHost, ctx: &egui::Context) {
         match self {
             DocumentDialog::Name(dialog) => {
                 host.open(dialog);
             }
             DocumentDialog::Conflict(dialog) => {
+                host.open(dialog);
+            }
+            DocumentDialog::NewTheme(NewThemeDialog { list, specimens, base }) => {
+                host.open(new_theme::dialog(ctx, &list, specimens, &base));
+            }
+            DocumentDialog::Info(dialog) => {
+                host.open(*dialog);
+            }
+            DocumentDialog::Unsaved(dialog) => {
                 host.open(dialog);
             }
         }
@@ -415,9 +476,9 @@ enum Then {
 enum PickFor {
     Open,
     Save(Made),
-    /// A theme file the browser takes (Save As where the file service saves through the browser): the document stays
-    /// as it is, since the page keeps no file of it.
-    Browser,
+    /// A copy the file service writes where the user picks (Export, and Save As where the file service saves through
+    /// the browser): the document stays as it is.
+    Copy,
 }
 
 /// Where a theme file goes once the sets it carries are in hand.
@@ -426,8 +487,9 @@ enum Landing {
     Save { key: SessionKey, path: Arc<Path> },
     /// A new theme file at `path`, from the session `from` (Save As).
     New { path: PathBuf, from: Option<SessionKey> },
-    /// A copy the browser saves or downloads, asked for by `request`.
-    Browser { request: PickRequest },
+    /// A copy the file service writes where the user picks, asked for by `request`: Export, and Save As where the
+    /// browser saves; the document stays as it is.
+    Copy { request: PickRequest },
 }
 
 /// What follows a companion save once the companion is written.
@@ -487,6 +549,20 @@ pub struct ThemeDocuments {
     /// New companions on their way into the library, by import request.
     companion_imports: BTreeMap<u64, CompanionSaving>,
     saves: Tracked<SavesInFlight>,
+    /// The thumbnails New Theme showed last, kept for the themes that did not change since.
+    specimens: Specimens,
+    /// The document Theme Info is open for.
+    info: Option<SessionKey>,
+    /// The document Close waits on: for the answer to the unsaved-changes question, or (`saving`) for its save.
+    closing: Option<Closing>,
+}
+
+/// A Close waiting on the user or on a save.
+#[derive(Clone, Debug, PartialEq)]
+struct Closing {
+    key: SessionKey,
+    /// The user answered Save: the document closes once its save lands.
+    saving: bool,
 }
 
 /// The saves the document steps wait for, which hold Save back: a library save (a theme, or a companion before it), and
@@ -506,21 +582,24 @@ impl ThemeDocuments {
         Self::default()
     }
 
-    /// Whether `command` applies to the document `shown` now: Save to an editable document with changes and no save in
-    /// flight, Save As and Duplicate to any open document, Add to Library to a theme file, Open while the file service
-    /// can pick. It reads the sessions' [`status`](ThemeSession::status) and [`saves`](Self::saves), so a caller keys on
-    /// their revisions.
+    /// Whether `command` applies to the document `shown` now: Save and Revert to Saved to an editable document with
+    /// changes (Save also with no save in flight), Close, Save As, Save a Copy, Export and Theme Info to any open
+    /// document, Export of a set while the theme names a library set, Add to Library to a theme file, Open while the
+    /// file service can pick. It reads the sessions' [`status`](ThemeSession::status) and [`saves`](Self::saves), so a
+    /// caller keys on their revisions.
     pub fn is_enabled(&self, command: ThemeCommands, sessions: &Sessions, shown: &SessionKey, files: &dyn Files) -> bool {
         let session = sessions.get(shown);
+        let changed = session.is_some_and(|session| !session.is_read_only() && session.is_dirty());
         match command {
             ThemeCommands::New => true,
             ThemeCommands::Open => files.can_pick(),
-            ThemeCommands::Save => {
-                session.is_some_and(|session| !session.is_read_only() && session.is_dirty())
-                    && !self.saves.library
-                    && !self.saves.files.contains(shown)
+            ThemeCommands::Save => changed && !self.saves.library && !self.saves.files.contains(shown),
+            ThemeCommands::RevertToSaved => changed,
+            ThemeCommands::Close | ThemeCommands::SaveAs | ThemeCommands::SaveCopy | ThemeCommands::ExportTheme | ThemeCommands::ThemeInfo => {
+                session.is_some()
             }
-            ThemeCommands::SaveAs | ThemeCommands::Duplicate => session.is_some(),
+            ThemeCommands::ExportIconSet => session.is_some_and(|session| session.pack().is_some()),
+            ThemeCommands::ExportAppIcons => session.is_some_and(|session| session.app_icons().is_some()),
             ThemeCommands::AddToLibrary => session.is_some_and(|session| session.path().is_some()),
         }
     }
@@ -567,7 +646,12 @@ impl ThemeDocuments {
         let mut out = DocumentsOutput::default();
         let shown = cx.shown.clone();
         match command {
-            ThemeCommands::New => self.ask_name(Naming::New, "New Theme", false, String::new()),
+            ThemeCommands::New => {
+                self.specimens = Specimens::of_list(cx.list, &self.specimens);
+                let base = cx.sessions.get(&shown).map_or_else(ThemeId::suite_default, |session| session.saved().id.clone());
+                let dialog = NewThemeDialog { list: cx.list.clone(), specimens: self.specimens.clone(), base };
+                self.asked.push(DocumentDialog::NewTheme(dialog));
+            }
             ThemeCommands::Open => {
                 let mut request = PickRequest::open("theme").title("Open Theme").filter("Theme", &["json"]);
                 if let Some(folder) = cx.suite.library_folder() {
@@ -575,6 +659,16 @@ impl ThemeDocuments {
                 }
                 self.picks.push((cx.files.pick(request), PickFor::Open));
             }
+            ThemeCommands::Close => match cx.sessions.get(&shown) {
+                Some(session) if !session.is_read_only() && session.is_dirty() => {
+                    let name = session.draft().name.clone();
+                    self.closing = Some(Closing { key: shown, saving: false });
+                    let question = UnsavedChangesDialog::new(CloseScope::Close, name);
+                    self.asked.push(DocumentDialog::Unsaved(HostedUnsavedChangesDialog::new(question)));
+                }
+                Some(_) => close(&shown, cx, &mut out),
+                None => {}
+            },
             ThemeCommands::Save => self.save(&shown, cx, &mut out),
             ThemeCommands::SaveAs => {
                 if let Some(session) = cx.sessions.get(&shown) {
@@ -582,10 +676,17 @@ impl ThemeDocuments {
                     self.ask_name(Naming::SaveAs(shown), "Save Theme As", true, name);
                 }
             }
-            ThemeCommands::Duplicate => {
+            ThemeCommands::SaveCopy => {
                 if let Some(session) = cx.sessions.get(&shown) {
                     let name = format!("{} copy", session.saved().name);
-                    self.ask_name(Naming::Duplicate(shown), "Duplicate Theme", true, name);
+                    self.ask_name(Naming::SaveCopy(shown), "Save a Copy", true, name);
+                }
+            }
+            ThemeCommands::RevertToSaved => {
+                if let Some(session) = cx.sessions.get_mut(&shown).filter(|session| !session.is_read_only() && session.is_dirty())
+                    && let Err(refused) = session.edit(SessionEdit::revert_all("Revert to Saved"))
+                {
+                    out.notes.push(format!("The theme was not reverted: {refused:?}"));
                 }
             }
             ThemeCommands::AddToLibrary => match cx.sessions.get(&shown).filter(|session| session.path().is_some()) {
@@ -598,8 +699,34 @@ impl ThemeDocuments {
                 },
                 None => out.notes.push("Add to Library takes a theme file opened from disk".to_owned()),
             },
+            ThemeCommands::ExportTheme => self.export_theme(&shown, cx, &mut out),
+            ThemeCommands::ExportIconSet | ThemeCommands::ExportAppIcons => export_set(command, &shown, &cx, &mut self.picks, &mut out),
+            ThemeCommands::ThemeInfo => {
+                if let Some(session) = cx.sessions.get(&shown) {
+                    self.info = Some(shown.clone());
+                    let dialog = info::dialog(session.draft(), session.is_read_only());
+                    self.asked.push(DocumentDialog::Info(Box::new(dialog)));
+                }
+            }
         }
         out
+    }
+
+    /// Export › Theme File: the draft of the document `key` as one file with the drafts of the sets it names, written
+    /// where the user picks; the document stays as it is.
+    fn export_theme(&mut self, key: &SessionKey, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
+        let Some(session) = cx.sessions.get(key) else { return };
+        let mut file = match session.saved_file_of((***session.draft()).clone()) {
+            Ok(file) => file,
+            Err(error) => {
+                out.notes.push(format!("The theme cannot be written: {error}"));
+                return;
+            }
+        };
+        session.embed_drafts(&mut file);
+        let name = format!("{}.json", file.theme.id.as_str());
+        let request = PickRequest::save("theme").title("Export Theme").filter("Theme", &["json"]).suggested_extension("json").file_name(name);
+        self.write_embedding(file, Landing::Copy { request }, cx, out);
     }
 
     /// The dialogs asked for since the last call, for the host to open.
@@ -607,19 +734,100 @@ impl ThemeDocuments {
         std::mem::take(&mut self.asked)
     }
 
-    /// Opens the dialogs asked for on `host` and takes their answers.
-    pub fn on_dialog_host(&mut self, host: &mut DialogHost, mut cx: DocumentCx<'_>) -> DocumentsOutput {
+    /// Opens the dialogs asked for on `host` and takes their answers; `ctx` gives New Theme the root's words.
+    pub fn on_dialog_host(&mut self, host: &mut DialogHost, ctx: &egui::Context, mut cx: DocumentCx<'_>) -> DocumentsOutput {
         for dialog in self.take_dialogs() {
-            dialog.open_on(host);
+            dialog.open_on(host, ctx);
         }
         let mut out = DocumentsOutput::default();
         if let Some(result) = host.take::<NameDialog>() {
             out.merge(self.named(result.ok(), reborrow(&mut cx)));
         }
         if let Some(result) = host.take::<ConflictDialog>() {
-            out.merge(self.resolved(result.ok(), cx));
+            out.merge(self.resolved(result.ok(), reborrow(&mut cx)));
+        }
+        if let Some(result) = host.take::<HostedNewDocument<NewTheme>>() {
+            out.merge(self.created(result.ok().map(|result| result.options), reborrow(&mut cx)));
+        }
+        if self.info.is_some()
+            && let Some(result) = host.take_by_id::<HostedPropertiesDialog>(dialog_id(info::INFO_KEY))
+        {
+            out.merge(self.info_answered(result.ok(), reborrow(&mut cx)));
+        }
+        if let Some(result) = host.take::<HostedUnsavedChangesDialog>() {
+            out.merge(self.close_answered(result.ok().map(|answer| answer.answer), cx));
         }
         out
+    }
+
+    /// Takes New Theme's answer; `None` when it was closed. The new theme is the picked theme's saved definition under
+    /// the new name, based on it; it goes into the library and is shown once the library lists it.
+    pub fn created(&mut self, answer: Option<NewTheme>, cx: DocumentCx<'_>) -> DocumentsOutput {
+        let mut out = DocumentsOutput::default();
+        let Some(answer) = answer else { return out };
+        let Some(base) = ThemeId::parse(&answer.base).ok().and_then(|id| cx.list.get(&id)) else {
+            out.notes.push(format!("{} is no longer listed", answer.base));
+            return out;
+        };
+        let Some(theme) = answer.theme(&base.theme) else { return out };
+        match format::to_file(&theme).and_then(|file| made(file, None)) {
+            Ok(made) => self.to_library(made, cx, &mut out),
+            Err(error) => out.notes.push(format!("The theme cannot be written: {error}")),
+        }
+        self.settle();
+        out
+    }
+
+    /// Takes Theme Info's answer; `None` when it was cancelled. The values that changed are written to the draft of the
+    /// document it was opened for as one step.
+    pub fn info_answered(&mut self, answer: Option<DialogFields>, cx: DocumentCx<'_>) -> DocumentsOutput {
+        let mut out = DocumentsOutput::default();
+        let (Some(key), Some(fields)) = (self.info.take(), answer) else { return out };
+        let Some(session) = cx.sessions.get_mut(&key).filter(|session| !session.is_read_only()) else { return out };
+        let edits = info::edits(session.draft(), &fields);
+        if !edits.is_empty()
+            && let Err(refused) = session.edit(SessionEdit::set(edits, "Theme Info"))
+        {
+            out.notes.push(format!("Theme Info was not applied: {refused:?}"));
+        }
+        out
+    }
+
+    /// Takes the answer to the unsaved-changes question Close asked; `None` when the dialog was closed from outside.
+    /// Save saves and closes once the save lands; Don't Save closes and drops the changes; Cancel keeps the document.
+    pub fn close_answered(&mut self, answer: Option<CloseAnswer>, cx: DocumentCx<'_>) -> DocumentsOutput {
+        let mut out = DocumentsOutput::default();
+        let Some(closing) = self.closing.take() else { return out };
+        match answer {
+            Some(CloseAnswer::Save) => {
+                self.closing = Some(Closing { key: closing.key.clone(), saving: true });
+                self.save(&closing.key, cx, &mut out);
+            }
+            Some(CloseAnswer::DontSave) => close(&closing.key, cx, &mut out),
+            _ => {}
+        }
+        self.settle();
+        out
+    }
+
+    /// Closes the document Close saved once its save landed; gives up, with a note, when the save ended without
+    /// landing (it failed, or its conflict question was cancelled).
+    fn finish_closing(&mut self, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
+        let Some(Closing { key, saving: true }) = self.closing.clone() else { return };
+        let Some(session) = cx.sessions.get(&key) else {
+            self.closing = None;
+            return;
+        };
+        if !session.is_dirty() {
+            self.closing = None;
+            close(&key, cx, out);
+            return;
+        }
+        let waiting = self.saving.is_some() || self.is_saving_companion() || self.is_embedding(&key) || self.conflict.is_some();
+        if !waiting {
+            self.closing = None;
+            out.notes.push(format!("{} was not saved, so it stays open", session.draft().name));
+        }
     }
 
     /// Opens the theme file at `path` as Open… opens a picked one: a file in the library folder as the library theme
@@ -642,8 +850,7 @@ impl ThemeDocuments {
         let (Some(naming), Some(answer)) = (self.naming.take(), answer) else { return out };
         let Some(id) = slug(&answer.name) else { return out };
         let made = match &naming {
-            Naming::New => Ok(new_theme(id, answer.name.trim()).and_then(|file| made(file, None))),
-            Naming::SaveAs(from) | Naming::Duplicate(from) => match cx.sessions.get(from) {
+            Naming::SaveAs(from) | Naming::SaveCopy(from) => match cx.sessions.get(from) {
                 Some(session) => {
                     let save_as = matches!(naming, Naming::SaveAs(_));
                     let mut theme = if save_as { (***session.draft()).clone() } else { (***session.saved()).clone() };
@@ -667,8 +874,7 @@ impl ThemeDocuments {
             }
             Err(()) => return out,
         };
-        let place = if naming == Naming::New { Place::Library } else { answer.place };
-        match place {
+        match answer.place {
             Place::Library => self.to_library(made, cx, &mut out),
             Place::Elsewhere => {
                 let name = format!("{}.json", made.file.theme.id.as_str());
@@ -681,7 +887,7 @@ impl ThemeDocuments {
                 }
                 if cx.files.browser_saves() {
                     let (file, _) = outside(made, cx.sessions);
-                    self.write_embedding(file, Landing::Browser { request }, cx, &mut out);
+                    self.write_embedding(file, Landing::Copy { request }, cx, &mut out);
                 } else {
                     self.picks.push((cx.files.pick(request), PickFor::Save(made)));
                 }
@@ -730,8 +936,9 @@ impl ThemeDocuments {
 
     /// Takes the answers that came in: picks, imports, reloads and the library save. The host calls it each frame
     /// after [`ThemeLibrary::sync`], which takes the suite's new snapshot.
-    pub fn poll(&mut self, cx: DocumentCx<'_>) -> DocumentsOutput {
-        let out = self.take_answers(cx);
+    pub fn poll(&mut self, mut cx: DocumentCx<'_>) -> DocumentsOutput {
+        let mut out = self.take_answers(reborrow(&mut cx));
+        self.finish_closing(cx, &mut out);
         self.settle();
         out
     }
@@ -744,7 +951,7 @@ impl ThemeDocuments {
                 self.picks.push((pick, purpose));
                 continue;
             };
-            if matches!(purpose, PickFor::Browser) {
+            if matches!(purpose, PickFor::Copy) {
                 match &picked {
                     Picked::Downloaded(name) => out.notes.push(format!("{name} was downloaded")),
                     Picked::Saved { path, .. } => out.notes.push(format!("{} was saved", path.display())),
@@ -770,7 +977,7 @@ impl ThemeDocuments {
             match purpose {
                 PickFor::Open => self.open_path(&path, reborrow(&mut cx), &mut out),
                 PickFor::Save(made) => self.save_made_to(&path, made, reborrow(&mut cx), &mut out),
-                PickFor::Browser => {}
+                PickFor::Copy => {}
             }
         }
         self.take_store_answers(&mut cx, &mut out);
@@ -1212,7 +1419,7 @@ fn land(file: ThemeFile, landing: Landing, cx: DocumentCx<'_>, out: &mut Documen
     };
     match landing {
         Landing::Save { path, .. } => write_file(cx.files, cx.sessions, &path, file, &text, WriteIntent::Save, out),
-        Landing::Browser { request } => picks.push((cx.files.save(request, text.into_bytes()), PickFor::Browser)),
+        Landing::Copy { request } => picks.push((cx.files.save(request, text.into_bytes()), PickFor::Copy)),
         Landing::New { path, from } => {
             if let Err(error) = cx.files.write(&path, text.as_bytes(), WriteIntent::SaveAs) {
                 out.notes.push(format!("The theme was not saved: {error}"));
@@ -1262,27 +1469,37 @@ fn made(file: ThemeFile, from: Option<SessionKey>) -> Result<Made, format::Forma
     Ok(Made { file, text, from })
 }
 
-/// The theme New makes: the seeds of the theme the suite falls back to, both variants, no pins, version 1.
-fn new_theme(id: ThemeId, name: &str) -> Result<ThemeFile, format::FormatErrors> {
-    let fallback = ThemeId::suite_default();
-    let seeds = builtins().iter().find(|theme| theme.id == fallback).unwrap_or(&builtins()[0]).seeds;
-    let theme = ThemeDef {
-        id,
-        name: name.to_owned(),
-        version: 1,
-        based_on: None,
-        seeds,
-        mode_seeds: ModeSeeds::default(),
-        shape: None,
-        variants: Variants::Both,
-        pins: ModePins::default(),
-        high_contrast: ModePins::default(),
-        contrast_intent: Default::default(),
-        icon_pack: None,
-        app_icons: None,
-        apps: BTreeMap::new(),
+/// Closes the document `key`: its session and draft record go, and the suite's default theme is shown.
+fn close(key: &SessionKey, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
+    cx.sessions.remove(key.clone());
+    out.discarded.push(key.clone());
+    let default = ThemeId::suite_default();
+    if let Some(root) = cx.library.open(cx.suite, &default, cx.list, cx.sessions) {
+        out.show = Some(ShownDocument { key: SessionKey::Theme(default), root });
+    }
+}
+
+/// Export › Icon Set or App-Icon Set: the draft of the library set the document `key` names, written where the user
+/// picks.
+fn export_set(command: ThemeCommands, key: &SessionKey, cx: &DocumentCx<'_>, picks: &mut Vec<(PickId, PickFor)>, out: &mut DocumentsOutput) {
+    let Some(session) = cx.sessions.get(key) else { return };
+    let written = match command {
+        ThemeCommands::ExportIconSet => {
+            session.pack().as_ref().map(|pack| (pack.id.as_str().to_owned(), icon_pack::to_file(pack).and_then(|file| icon_pack::write(&file))))
+        }
+        _ => session.app_icons().as_ref().map(|set| (set.id.as_str().to_owned(), app_icons::to_file(set).and_then(|file| app_icons::write(&file)))),
     };
-    format::to_file(&theme)
+    let Some((id, written)) = written else { return };
+    match written {
+        Ok(text) => {
+            let (title, kind) =
+                if command == ThemeCommands::ExportIconSet { ("Export Icon Set", "Icon set") } else { ("Export App-Icon Set", "App-icon set") };
+            let request =
+                PickRequest::save("theme-set").title(title).filter(kind, &["json"]).suggested_extension("json").file_name(format!("{id}.json"));
+            picks.push((cx.files.save(request, text.into_bytes()), PickFor::Copy));
+        }
+        Err(error) => out.notes.push(format!("{id} cannot be written: {error}")),
+    }
 }
 
 /// Drops the draft of the session `from` after Save As took it to a new theme.

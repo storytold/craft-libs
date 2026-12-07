@@ -5,7 +5,7 @@ use craft_theme::Rgba;
 use craft_ui::primitives::ContentPainterCx;
 use egui::{Color32, Rect, pos2};
 
-fn color_of(color: Rgba) -> Color32 {
+pub(crate) fn color_of(color: Rgba) -> Color32 {
     let [r, g, b, a] = color.0;
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }

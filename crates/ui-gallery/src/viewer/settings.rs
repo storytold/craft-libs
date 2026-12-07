@@ -63,6 +63,8 @@ pub struct GallerySettings {
     pub dock: String,
     /// The theme workspace's dock layout, as `layout::save` writes it.
     pub theme_dock: String,
+    /// The documents File › Open Recent lists, most recent first: a theme's id, or a theme file's absolute path.
+    pub recent: Vec<String>,
 }
 
 impl Settings for GallerySettings {
@@ -106,6 +108,15 @@ impl GallerySettings {
             open_levels: viewer.open_levels(),
             dock: layout::save(&viewer.dock),
             theme_dock: layout::save(&viewer.theme_dock),
+            recent: viewer
+                .recent
+                .iter()
+                .filter_map(|document| match document {
+                    SessionKey::Theme(id) => Some(id.as_str().to_owned()),
+                    SessionKey::File(path) => Some(path.to_string_lossy().into_owned()),
+                    _ => None,
+                })
+                .collect(),
         }
     }
 
@@ -127,6 +138,21 @@ impl GallerySettings {
     /// unreadable id.
     pub fn library_theme(&self) -> Option<ThemeId> {
         ThemeId::parse_user(&self.theme).ok().filter(|id| theme_named(&self.theme).is_none() && !id.is_builtin())
+    }
+
+    /// The documents Open Recent lists: an absolute path is a theme file, anything else a theme id; an entry that is
+    /// neither is dropped.
+    pub fn recent(&self) -> Vec<SessionKey> {
+        self.recent
+            .iter()
+            .filter_map(|entry| {
+                let path = std::path::Path::new(entry);
+                if path.is_absolute() {
+                    return Some(SessionKey::File(std::sync::Arc::from(path)));
+                }
+                ThemeId::parse(entry).ok().map(SessionKey::Theme)
+            })
+            .collect()
     }
 
     /// The theme file these settings name as the shown document.
@@ -165,7 +191,7 @@ impl GallerySettings {
     }
 }
 
-fn workspace_name(workspace: Workspace) -> &'static str {
+pub(crate) fn workspace_name(workspace: Workspace) -> &'static str {
     match workspace {
         Workspace::Components => "components",
         Workspace::Theme => "theme",
@@ -183,7 +209,7 @@ fn scene_mode_name(mode: ScreenMode) -> &'static str {
     }
 }
 
-fn preview_name(preview: Preview) -> &'static str {
+pub(crate) fn preview_name(preview: Preview) -> &'static str {
     match preview {
         Preview::CanvasApp => "app",
         Preview::Components => "components",

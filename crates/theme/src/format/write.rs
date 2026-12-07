@@ -9,13 +9,15 @@ use crate::tokens::{KnobShape, WellShape};
 use crate::{app_icons, icon_pack};
 
 /// Top-level keys in the order a file lists them; other keys follow, sorted.
-const TOP_ORDER: [&str; 17] = [
+const TOP_ORDER: [&str; 19] = [
     "schema",
     "schema_version",
     "id",
     "name",
     "version",
     "based_on",
+    "author",
+    "description",
     "variants",
     "contrast_intent",
     "icon_pack",
@@ -84,6 +86,16 @@ fn update(raw: &mut Map<String, Value>, t: &ThemeDef) {
             m.insert("id".to_owned(), base.id.as_str().into());
             m.insert("version".to_owned(), base.version.into());
         }),
+    }
+    for (key, text) in [("author", &t.author), ("description", &t.description)] {
+        match text {
+            Some(text) => {
+                raw.insert(key.to_owned(), text.as_str().into());
+            }
+            None => {
+                raw.remove(key);
+            }
+        }
     }
     let variants = match t.variants {
         Variants::Both => "both",

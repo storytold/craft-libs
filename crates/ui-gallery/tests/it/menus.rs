@@ -1,0 +1,45 @@
+//! ThemeCraft's menu bar in the window: its menus fire the View commands, and their shortcuts fire them too. Over the
+//! bar alone, in a window just large enough for the bar and an open submenu.
+
+use craft_host::target::Os;
+use craft_ui::contract::CommandSet as _;
+use craft_ui::runtime::access::Role;
+use craft_ui::runtime::commands::CommandRef;
+use craft_ui::runtime::frame::take_output;
+use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui_gallery::chrome::Menus;
+use craft_ui_gallery::viewer::ViewCommands;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// The menu row or title named `name`.
+pub(crate) fn menu_item(fixture: &Fixture, name: &str) -> Target {
+    let tree = fixture.tree();
+    [Role::MENU_ITEM, Role::MENU_ITEM_RADIO]
+        .into_iter()
+        .flat_map(|role| fixture.by_role(role))
+        .find(|item| tree.name_of(item.node) == Some(name))
+        .unwrap_or_else(|| panic!("the menu item {name} shows"))
+}
+
+/// The View commands fired since the last call.
+fn fired(fixture: &Fixture) -> Vec<CommandRef> {
+    take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command).filter(|command| ViewCommands::from_ref(command).is_some()).collect()
+}
+
+/// On Linux the menus are in the window: View › Mode › Dark fires Dark, and Ctrl+Alt+1 fires Light.
+#[trial]
+fn the_window_menu_bar_fires_view_commands() {
+    let menus = Rc::new(RefCell::new(Menus::new()));
+    let shown = Rc::clone(&menus);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    fixture.os(Os::Linux).room(egui::vec2(640.0, 360.0)).settle();
+    let _ = fired(&fixture);
+    for name in ["View", "Mode", "Dark"] {
+        let item = menu_item(&fixture, name);
+        fixture.click(&item).settle();
+    }
+    assert_eq!(fired(&fixture), [CommandRef::from(ViewCommands::Dark)], "the menu fired Dark");
+    fixture.key(egui::Key::Num1, egui::Modifiers::COMMAND | egui::Modifiers::ALT).settle();
+    assert_eq!(fired(&fixture), [CommandRef::from(ViewCommands::Light)], "the shortcut fired Light");
+}
