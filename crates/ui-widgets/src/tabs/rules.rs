@@ -20,10 +20,43 @@ pub enum DocumentTabLook {
     /// The selected tab carries an accent bar along its top edge, and an inactive tab under the pointer takes the hover
     /// fill rather than the selected tab's.
     Semibold,
+    /// FilmCraft's tabs: whole titles as [`Whole`](Self::Whole), on the strip's own surface with no fill and no
+    /// divider, the shown tab's label in the text colour and underlined, a tab under the pointer in the text colour,
+    /// as a panel tab in [`PanelTabLook::Underline`] is.
+    Underline,
 }
 
-/// The look of text tabs ([`TabKind::Text`]) app-wide. An app sets it once at its root (`RootEnv::values`); the tabs
-/// read it from the env.
+/// The kind of tab that shows a dialog's row of categories app-wide (a tabbed form dialog's pages). An app sets it
+/// once at its root (`RootEnv::values`); the dialog reads it from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DialogTabLook {
+    /// Text tabs ([`TabKind::Text`]): the shown tab's label in the text colour and underlined.
+    #[default]
+    Text,
+    /// Filled tabs ([`TabKind::Filled`]): the shown tab on the chosen option's fill, apart from the app's underlined panel
+    /// tabs, over a rule across the dialog that parts them from the shown tab's rows. FilmCraft's.
+    Filled,
+}
+
+impl DialogTabLook {
+    /// Whether a rule across the dialog parts the strip from the shown tab's rows.
+    pub fn rule_under(self) -> bool {
+        matches!(self, Self::Filled)
+    }
+
+    /// The kind of strip a dialog's categories show in.
+    pub fn kind(self) -> TabKind {
+        match self {
+            Self::Text => TabKind::Text,
+            Self::Filled => TabKind::Filled,
+        }
+    }
+}
+
+/// The look of text tabs ([`TabKind::Text`]). An app sets it at its root (`RootEnv::values`) for every strip, or around
+/// the strips that take it (`with_env`); the tabs read it from the env.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
 #[non_exhaustive]
@@ -31,11 +64,27 @@ pub enum TextTabLook {
     /// The selected tab's label in the text colour, over an underline in the same colour.
     #[default]
     Plain,
-    /// PdfCraft's mode bar: the selected tab's label semibold in the text colour, over an underline in the accent
-    /// colour; the other labels regular and muted. Weight, brightness and the underline each mark the selection, so
-    /// colour is never the only signal. Every tab measures at the semibold weight, so selecting one does not move its
-    /// neighbours. A tab with its own `text_role` keeps that role.
+    /// PdfCraft's mode bar, and FilmCraft's Essential Graphics strip: the selected tab's label semibold in the text
+    /// colour, over an underline in the accent colour; the other labels regular and muted. Weight, brightness and the
+    /// underline each mark the selection, so colour is never the only signal. Every tab measures at the semibold
+    /// weight, so selecting one does not move its neighbours. A tab with its own `text_role` keeps that role.
     Accent,
+    /// FilmCraft's Text panel strip: the selected tab's label semibold in the text colour, over an underline in the
+    /// same colour; the other labels regular and muted. Weight, brightness and the underline each mark the selection.
+    /// Every tab measures at the semibold weight, as under [`Accent`](Self::Accent). A tab with its own `text_role`
+    /// keeps that role.
+    Strong,
+    /// FilmCraft's mode tabs in its header: the plain look's labels and underline, the other labels in the faint ink,
+    /// a step dimmer than the muted one, and in the text colour under the pointer, so the underline marks the shown
+    /// tab and the pointer lights the one it would pick.
+    Faint,
+}
+
+impl TextTabLook {
+    /// Whether the selected label is semibold, every tab measured at that weight.
+    pub fn semibold_shown(self) -> bool {
+        matches!(self, Self::Accent | Self::Strong)
+    }
 }
 
 /// The look of a tab's close button app-wide. An app sets it once at its root (`RootEnv::values`); the default is
@@ -71,6 +120,31 @@ pub enum PanelTabLook {
     /// pointer `state.hover`. A dock group's strip lies on `surface.canvas`, and its panel menu button stands in the
     /// strip's middle.
     Block,
+    /// FilmCraft's tabs: labels on the panel surface with no fill, the shown tab's label in the text colour and
+    /// underlined, as a text tab's is. A dock group's strip lies on `surface.panel`, and its panel menu button stands
+    /// in the strip's middle. Short of room, every tab shrinks, the shown one too, and a cut label ends in an ellipsis.
+    Underline,
+}
+
+impl PanelTabLook {
+    /// Whether a label too long for its tab is clipped at the tab's edge, where the tab shrinks to its first letters,
+    /// instead of ending in an ellipsis: every look but [`Underline`](Self::Underline).
+    pub fn clips_label(self) -> bool {
+        self != Self::Underline
+    }
+
+    /// Whether the shown tab keeps its whole title while the other tabs shrink: every look but
+    /// [`Underline`](Self::Underline), whose shown tab shrinks with the rest.
+    pub fn keeps_shown_width(self) -> bool {
+        self != Self::Underline
+    }
+
+    /// How many of a title's first letters a tab shrunk to its least still shows: two under
+    /// [`Underline`](Self::Underline), whose crowded tabs share the strip down to about two letters and the ellipsis
+    /// ("Me…") as FilmCraft's did, three under every other look.
+    pub fn least_letters(self) -> usize {
+        if self == Self::Underline { 2 } else { 3 }
+    }
 }
 
 /// The kind of a strip. It sets the defaults below; the host picks one per strip.
@@ -90,6 +164,11 @@ pub enum TabKind {
     /// Ribbon tabs: label-only tabs, the shown tab in semibold, one sliding accent underline. Whole titles, overflow
     /// at the end of the strip.
     Ribbon,
+    /// Filled tabs: the labels as text tabs show them, a small control high, the shown one on the fill of the app's
+    /// chosen option (`list::ChosenOption`) and a tab under the pointer on the hover tint, with no divider
+    /// or close button. Whole titles, every tab in the overflow menu: a dialog's row of categories where the app asks
+    /// for it (`DialogTabLook::Filled`).
+    Filled,
 }
 
 /// How tab widths are fitted to the strip.
@@ -119,6 +198,47 @@ impl FitMode {
     }
 }
 
+/// The room after each label in a strip of text tabs ([`TabKind::Text`]): a strip's choice
+/// ([`TabStrip::spacing`](super::TabStrip)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum TabSpacing {
+    /// The section gap after each label (`space.gap.section`), more on a large strip.
+    #[default]
+    Standard,
+    /// The wide-tab gap after each label (`space.gap.wide_tab`), the underline running on into it: FilmCraft's Text
+    /// panel and Essential Graphics strips.
+    Wide,
+}
+
+/// The width of each tab in a strip of text tabs ([`TabKind::Text`]): a strip's choice
+/// ([`TabStrip::width`](super::TabStrip)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum TabWidth {
+    /// Each tab as wide as its label and the room after it.
+    #[default]
+    Natural,
+    /// Every tab as wide as the widest, its label centred with a segment's pad on each side and the shown tab's
+    /// underline across the whole tab; the tabs a roomy pad apart and the first set in by a regular pad from the
+    /// strip's start: FilmCraft's Essential Graphics Browse and Edit. The underline's colour and the shown label's
+    /// weight come from the app's [`TextTabLook`], as on every text tab.
+    Even,
+}
+
+/// Which edge of the strip its shown tabs pack against when they leave room over. The fit and the overflow menu are the
+/// same either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TabAlign {
+    /// From the reading start.
+    #[default]
+    Start,
+    /// Against the reading end, the overflow button and end items after them: FilmCraft's sequence tabs at the
+    /// Timeline header's end.
+    End,
+}
+
 /// Where the overflow button sits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -143,7 +263,7 @@ impl TabKind {
     /// How tab widths are fitted: whole titles for document, text and ribbon tabs, shrinking for panel tabs.
     pub fn fit_mode(self) -> FitMode {
         match self {
-            Self::Document | Self::Text | Self::Ribbon => FitMode::Whole,
+            Self::Document | Self::Text | Self::Ribbon | Self::Filled => FitMode::Whole,
             Self::Panel => FitMode::Shrink { keep_selected: self.keeps_active_width() },
         }
     }
@@ -152,6 +272,16 @@ impl TabKind {
     /// tabs as panel tabs do; every other kind and look is [`TabKind::fit_mode`].
     pub fn fit_mode_in(self, look: DocumentTabLook) -> FitMode {
         if self.shrinks_in(look) { FitMode::Shrink { keep_selected: self.keeps_active_width() } } else { self.fit_mode() }
+    }
+
+    /// How tab widths are fitted under the app's document tab look and the strip's panel tab look: panel tabs in a
+    /// look that does not keep the shown tab's width ([`PanelTabLook::keeps_shown_width`]) shrink it with the rest;
+    /// every other kind and look is [`TabKind::fit_mode_in`].
+    pub fn fit_mode_for(self, look: DocumentTabLook, panel: PanelTabLook) -> FitMode {
+        match self.fit_mode_in(look) {
+            FitMode::Shrink { keep_selected } if self == Self::Panel => FitMode::Shrink { keep_selected: keep_selected && panel.keeps_shown_width() },
+            mode => mode,
+        }
     }
 
     /// Whether these are document tabs under [`DocumentTabLook::Shrinking`].
@@ -164,17 +294,11 @@ impl TabKind {
         self == Self::Panel
     }
 
-    /// Whether a label too long for its tab is clipped at the tab's edge (panel tabs, which shrink to their first
-    /// letters) instead of ending in an ellipsis.
-    pub fn clips_label(self) -> bool {
-        self == Self::Panel
-    }
-
     /// Where the overflow button sits: at the strip's end for document and text tabs, after the last tab for panel
     /// tabs.
     pub fn overflow_place(self) -> OverflowPlace {
         match self {
-            Self::Document | Self::Text | Self::Ribbon => OverflowPlace::StripEnd,
+            Self::Document | Self::Text | Self::Ribbon | Self::Filled => OverflowPlace::StripEnd,
             Self::Panel => OverflowPlace::AfterTabs,
         }
     }
@@ -182,7 +306,7 @@ impl TabKind {
     /// Which tabs the overflow menu lists: every tab for document and text tabs, the hidden ones for panel tabs.
     pub fn overflow_menu(self) -> OverflowMenu {
         match self {
-            Self::Document | Self::Text | Self::Ribbon => OverflowMenu::AllTabs,
+            Self::Document | Self::Text | Self::Ribbon | Self::Filled => OverflowMenu::AllTabs,
             Self::Panel => OverflowMenu::HiddenOnly,
         }
     }

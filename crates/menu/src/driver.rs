@@ -203,6 +203,10 @@ pub trait Backend {
     }
     /// Close the open native menu, if there is one.
     fn cancel_tracking(&mut self) {}
+    /// Whether a system panel has the keys: the Edit menu then holds the [`crate::Standard`] text items.
+    fn system_panel_has_keys(&self) -> bool {
+        false
+    }
     /// Keep the driver's [`Dispatch`]: the backend's menu event handler turns every chosen item
     /// into an [`Event`] through [`Dispatch::chosen`]. [`NativeMenu::new`] calls it once.
     fn attach(&mut self, dispatch: Dispatch);
@@ -289,6 +293,8 @@ pub struct NativeMenu {
     /// The menus last laid out, before the gate greyed anything, and the gate they were last
     /// synced with: a gate change re-syncs them without laying them out again.
     bar: Option<MenuBar>,
+    text_items: Vec<Node>,
+    panel_keys: bool,
     synced_gate: Option<Gate>,
     /// The commands whose items were check items in a layout so far: they stay check items, so
     /// that `checked` going from `Some` to `None` doesn't rebuild the menus.
@@ -315,6 +321,8 @@ impl NativeMenu {
             rules_revision: None,
             dispatch,
             bar: None,
+            text_items: Vec::new(),
+            panel_keys: false,
             synced_gate: None,
             checkable: HashSet::new(),
             opened: false,
@@ -403,6 +411,11 @@ impl NativeMenu {
     /// reads a ⌘V release without a press as an image paste, two made ⌘V paste three times.
     /// ⌘C, ⌘X and ⌘V follow [`ClipboardKeys`].
     pub fn poll(&mut self, ctx: &egui::Context) {
+        let panel_keys = self.backend.system_panel_has_keys();
+        if panel_keys != self.panel_keys {
+            self.panel_keys = panel_keys;
+            self.push();
+        }
         let host = WindowHost::of(ctx);
         let root = egui::ViewportId::ROOT;
         if host.take_menu_close(root) {
@@ -459,8 +472,11 @@ impl NativeMenu {
     /// [`Builtin::Minimize`] (minimizes the window) and [`Builtin::Quit`] (craft-quit's
     /// [`craft_quit::on_menu_event`] asks the window to close, so the app's close decision runs) are run here and left out. A ⌘V from the menu
     /// ([`ClipboardKeys::Egui`]) is asked of eframe here too.
+    /// Each pass drains only the clicks still queued, so a second pass cannot replay them. Dropped window input
+    /// discards application commands while Quit and Minimize still run.
     pub fn take_clicks(&mut self, ctx: &egui::Context) -> Vec<CommandRef> {
-        if std::mem::take(&mut self.paste) {
+        let dropped = matches!(craft_ui::runtime::frame::window_input(ctx), craft_ui::runtime::frame::WindowInput::Dropped);
+        if std::mem::take(&mut self.paste) && !dropped {
             ctx.send_viewport_cmd_to(WindowHost::of(ctx).key_window(), egui::ViewportCommand::RequestPaste);
         }
         let mut out = Vec::new();
@@ -475,7 +491,8 @@ impl NativeMenu {
                 Some(Builtin::Quit) => {
                     craft_quit::on_menu_event(ctx, craft_quit::QUIT_MENU_ID);
                 }
-                _ => out.push(command),
+                _ if !dropped => out.push(command),
+                _ => {}
             }
         }
         out
@@ -524,6 +541,7 @@ impl NativeMenu {
     fn keep(&mut self, layout: Layout) -> Vec<Clash> {
         self.dirty = false;
         self.bar = Some(layout.bar);
+        self.text_items = layout.text_items;
         if layout.clashes == self.clashes {
             return Vec::new();
         }
@@ -534,7 +552,15 @@ impl NativeMenu {
     /// Sync the backend with the kept menus, greyed by the gate.
     fn push(&mut self) {
         if let Some(bar) = &self.bar {
-            self.backend.sync(&self.gate.grey(&self.rules, bar));
+            let mut bar = self.gate.grey(&self.rules, bar);
+            if self.panel_keys {
+                for menu in &mut bar.to_mut().menus {
+                    if menu.role == crate::MenuRole::Edit {
+                        menu.children.clone_from(&self.text_items);
+                    }
+                }
+            }
+            self.backend.sync(&bar);
         }
         self.synced_gate = Some(self.gate);
     }

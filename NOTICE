@@ -163,6 +163,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+crates/nest (craft-nest) is moved from two apps:
+- src/skyline.rs (the box skyline) and its two tests from VectorCraft's Nest Shapes,
+  crates/engine/src/cmd/addons/cutting/nest.rs, revision b4eaab3759:
+  https://github.com/storytold/vectorcraft
+  Copyright (c) 2026 ArtCraft Team and the VectorCraft contributors.
+- src/voxel.rs (the voxel skyline) from StencilCraft pull request #199 by Jorge Robles,
+  crates/layout/src/voxel.rs, commit 609c5641576928c6a0866c7ee801a6469d2b6d68:
+  https://github.com/storytold/stencilcraft/pull/199
+  Copyright (c) 2026 Jorge Robles and the StencilCraft contributors.
+
 crates/develop (craft-develop) is moved from LightCraft, module by module:
 - src/inpaint.rs and src/inpaint/ from crates/inpaint (lightcraft-inpaint), with its tests, revision a75497d6.
   https://github.com/storytold/lightcraft
@@ -786,23 +796,35 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
+-----
+
 crates/theme/themes/solarized-light.json (the craft.solarized-light built-in theme) takes its
 colour values from the Solarized palette, https://github.com/altercation/solarized at
 62f656a02f93c5190a8753159e34b385588d5ff3 (README.md), under the MIT License: Copyright (c) 2011
 Ethan Schoonover. The upstream licence text is retained in licenses/solarized/LICENSE.txt.
+
 crates/theme/themes/tokyo-night.json (the craft.tokyo-night built-in theme) takes its colour
 values from the Tokyo Night theme, https://github.com/enkia/tokyo-night-vscode-theme at
 7c0f11eaef322f293621ca7befe462214b7ea468 (README.md and themes/*.json), under the MIT License:
 Copyright (c) 2018-present Enkia. The upstream licence text is retained in
 licenses/tokyo-night/LICENSE.txt.
+
 crates/theme/themes/nord.json (the craft.nord built-in theme) takes its colour values from
 the Nord palette, https://github.com/nordtheme/nord at 1cef71605416a222e57225b544540ce0fcec18d4
 (src/nord.css), under the MIT License: Copyright (c) 2016-present Sven Greb
 <development@svengreb.de> (https://www.svengreb.de). The upstream licence text is retained
 in licenses/nord/LICENSE.txt.
+
 crates/theme/themes/one-dark.json (the craft.one-dark built-in theme) takes its colour values
 from Atom's One Dark UI and syntax themes, https://github.com/atom/atom at
 1c3bd35ce238dc0491def9e1780d04748d8e18af (packages/one-dark-ui, packages/one-dark-syntax), under
 the MIT License: Copyright (c) 2014 GitHub Inc. (one-dark-ui) and Copyright (c) 2016 GitHub Inc.
 (one-dark-syntax). The upstream licence texts are retained in
 licenses/one-dark/one-dark-ui-LICENSE.txt and licenses/one-dark/one-dark-syntax-LICENSE.txt.
+
+crates/theme/themes/gruvbox.json (the craft.gruvbox built-in theme) takes its colour values from
+the Gruvbox palette by Pavel Pertsev (morhetz), https://github.com/morhetz/gruvbox at
+ef8864bb42bf244f0295d1c5a403b27e3d139695 (colors/gruvbox.vim), under the MIT License: Copyright (c)
+Pavel Pertsev. The upstream repository ships no LICENSE file; its README ("MIT/X11") and package.json
+("license": "MIT") declare the licence, and licenses/gruvbox/LICENSE.txt holds the standard MIT text
+with that author's name and no year, since upstream gives none.

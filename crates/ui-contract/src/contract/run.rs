@@ -355,13 +355,13 @@ impl<C: Component> ShapeHooks<C> for LeafHooks {
             let given = if along == Axis::X { !content.0 } else { !content.1 };
             crate::layout::fill_size(ui, place, id, along, measured, offered, given, weight)
         };
-        // The control beside an inspector's label fills the cell the label leaves, unless its caller sized it to its
-        // content.
+        // The control beside an inspector's label (or a form's, under `FormControls::Fill`) fills the cell the label
+        // leaves, unless its caller sized it to its content.
         let sizing = common.sizing;
         if sizing == Some(super::Sizing::Fill) {
             return Vec2::new(fill(size.x, room.x, Axis::X), fill(size.y, room.y, Axis::Y));
         }
-        let in_cell = place.cell_fills && sizing != Some(super::Sizing::Content);
+        let in_cell = place.cell_fills.reaches(C::ROLE) && sizing != Some(super::Sizing::Content);
         match comp.fills().or(in_cell.then_some(Axis::X)) {
             Some(Axis::X) => Vec2::new(fill(size.x, room.x, Axis::X), size.y),
             Some(Axis::Y) => Vec2::new(size.x, fill(size.y, room.y, Axis::Y)),
@@ -512,6 +512,12 @@ impl TypeFacts {
     fn holds_cells(&self) -> bool {
         [Role::GRID, Role::TABLE, Role::TREE].contains(&self.role)
     }
+
+    /// Whether the component is one text editor, whose caret shows at a rect with one side of zero (a text box at a
+    /// point). An editor of cells edits inside cells that need room.
+    fn caret(&self) -> bool {
+        matches!(self.input, Input::Editor) && !self.holds_cells()
+    }
 }
 
 /// A component and its shape's hooks, with the component type erased, as steps 1 to 5, the measuring runs and step 17
@@ -534,6 +540,7 @@ pub(crate) trait Erased {
     fn peek_value(&mut self, ctx: &Context, id: Id, command: Option<&ResolvedCommand>) -> bool;
     fn bind_key(&mut self, id: Id) -> Option<BindKey>;
     fn fills(&self) -> Option<craft_behavior::Axis>;
+    fn height_follows_width(&self) -> bool;
     fn cut_first(&self) -> bool;
     /// What `C::measure` gives for the shown value.
     fn measure_content(&mut self, input: &MeasureIn<'_>, resolved: &Resolved<'_>) -> (Vec2, Inputs);
@@ -811,6 +818,7 @@ fn stops_step(at: StopsStep<'_>, e: &mut dyn ErasedPass<'_>, facts: &TypeFacts, 
         press_only: text && resolved.read_only && !facts.holds_cells(),
         keys,
         role: role.resettable(resettable).value(value).text(text).moves(role.moves || keys.moves).deletes(role.deletes || keys.deletes || text),
+        deletes: env.get::<focus::DeleteRouting>(),
         rtl,
         parts,
         group: env.roving.filter(|_| e.core_ref().roving_member),
@@ -905,7 +913,7 @@ fn place_root(p: &Pass<'_, '_, '_>, ui: &mut Ui, (at, place): (ShowAt, &Env), en
         let fill = p.p.fills_width() && !p.p.fills_width_only();
         // An inert leaf that measured zero on one side still takes its other side, so the body it sits in counts it
         // as well as the gap before it. A size the guard rejects for any shape takes no room.
-        let size = if inert && !steps::guard(size, ShapeKind::Body) { Vec2::ZERO } else { size };
+        let size = if inert && !steps::guard(size, ShapeKind::Body, false) { Vec2::ZERO } else { size };
         let placed = steps::place(ui, place, at, size, InFlow { fill, first: first(size.y), line: p.p.first_is_row_line() });
         // A picture its measure held (`MeasureCx::picture_size`) reports its placed width, padding included.
         if let Some(ColumnSweep::Count(column)) = env.column
@@ -994,6 +1002,56 @@ struct HostStep {
     /// The clip around the component, and the clip inside its rect grown by its paint outset.
     outer_clip: Rect,
     inside: Rect,
+}
+
+/// The moves of this pass's scroll bars `decls` from their parts' presses `results`, against the thumb a press holds:
+/// a press on a thumb holds it, kept in the press memory of `id`, and its release or cancel lets it go. Each pass uses
+/// only the phases it received; Escape and lost presses emit Cancel in press.rs.
+fn held_scroll_moves(
+    memory: &mut MemoryStage,
+    id: Id,
+    decls: &[super::cx::ScrollDecl],
+    results: &sensing::PartResults,
+) -> Vec<super::cx::ScrollMove> {
+    let slot = memory.press::<super::cx::HeldScroll>(id);
+    let mut ended = false;
+    for decl in decls {
+        for index in [super::cx::THUMB, super::cx::THUMB_START, super::cx::THUMB_END] {
+            match results.get(&(decl.key, Some(index))).map(|result| result.press.phase) {
+                Some(craft_behavior::PressPhase::Down { .. }) => {
+                    *slot = Some(super::cx::HeldScroll { key: decl.key, range: decl.span.visible.clone() })
+                }
+                Some(craft_behavior::PressPhase::Release { .. } | craft_behavior::PressPhase::Cancel { .. }) => ended = true,
+                _ => {}
+            }
+        }
+    }
+    let moves = super::cx::scroll_moves(decls, results, slot.as_ref());
+    if ended {
+        *slot = None;
+    }
+    moves
+}
+
+/// Whether a test run checks that a component declaring no parts really draws none (testing builds only).
+fn checking_parts(inert: bool, declares_parts: bool) -> bool {
+    #[cfg(feature = "testing")]
+    return !inert && !declares_parts && crate::testing::contract::checking_parts();
+    #[cfg(not(feature = "testing"))]
+    {
+        let _ = (inert, declares_parts);
+        false
+    }
+}
+
+/// Reports a component that declared no parts but drew some, in a test run that checks it.
+fn check_undeclared_parts(checking: bool, declares_parts: bool, parts: &PartsStep, name: &'static str) {
+    #[cfg(feature = "testing")]
+    if checking && !declares_parts && !steps::declares_none(parts) {
+        crate::testing::contract::bad_parts(name);
+    }
+    #[cfg(not(feature = "testing"))]
+    let _ = (checking, declares_parts, parts, name);
 }
 
 /// Reloads the binding and rebuilds value-dependent parts before recording their hit regions.
@@ -1086,20 +1144,14 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         parts.text.commit_now = focus::commit_now(&ctx) == Some(id);
     }
     let declares_parts = facts.parts || e.declares_parts();
-    #[cfg(feature = "testing")]
-    let checking_parts = !inert && !declares_parts && crate::testing::contract::checking_parts();
-    #[cfg(not(feature = "testing"))]
-    let checking_parts = false;
+    let checking_parts = checking_parts(inert, declares_parts);
     if !inert && (declares_parts || checking_parts) {
         let input = MeasureIn { ui: &*ui, env, proposal: Proposal::Ideal, room: p.room };
         e.parts(rect, flow, content_rect, &mut parts, &input, rtl);
     }
     let changed_target = refresh_text_target(p, ui, env, &mut parts, (at, rect, flow, content_rect), rtl);
     let e = &mut *p.p;
-    #[cfg(feature = "testing")]
-    if checking_parts && !declares_parts && !steps::declares_none(&parts) {
-        crate::testing::contract::bad_parts(facts.name);
-    }
+    check_undeclared_parts(checking_parts, declares_parts, &parts, facts.name);
     if facts.canvas_control && !ui.is_sizing_pass() {
         inspect::canvas_control(&ctx, facts.name);
     }
@@ -1166,9 +1218,10 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     }
     // The node exists before any child `Ui` runs, so the children find their parent (12.2). A member has no egui
     // widget, so it first registers the `Ui` it sits in as its parent.
-    let node = !silent && create_node(&ctx, ui, id, member.is_some(), facts.role);
+    let role = facts.role.keyed(resolved.automation_key.is_some());
+    let node = !silent && create_node(&ctx, ui, id, member.is_some(), role);
     // A root with no node whose egui widget senses still gets a node from egui, with actions nobody writes.
-    if facts.role == Role::None && !root_sense.is_empty() {
+    if role == Role::None && !root_sense.is_empty() {
         access::hide(&ctx, id);
     }
     let session = member.filter(|_| e.keys().session);
@@ -1194,7 +1247,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // The focus service holds last pass's registration: a part that is not in this pass's results is not active.
     core.focus = focus::facts(&ctx, id);
     core.active = core.focus.part.filter(|part| results.contains_key(&(part.key, part.index)));
-    core.scroll_moves = super::cx::scroll_moves(&parts.scrolls, &results);
+    core.scroll_moves = held_scroll_moves(core.memory, id, &parts.scrolls, &results);
     core.value_parts = declared_with(&parts, |extras| extras.value);
     core.state_layer_parts = declared_with(&parts, |extras| extras.state_layer);
     core.focus_shapes =
@@ -1392,7 +1445,17 @@ fn paint_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &mut HostStep
             let item = LineItem::Rule { rect, clip: crate::runtime::Clip::new(h.inside), axis, look };
             crate::runtime::lazy::note_line(&h.ctx, line, item);
         }
-        None => e.paint(ui, env),
+        None => {
+            // A canvas control on the canvas's `UnderControls` layer paints there, under the controls shown before it;
+            // its parts keep their show order for presses.
+            let under = p.facts.canvas_control && p.resolved.canvas_layer == super::CanvasLayer::UnderControls;
+            let underlay = under.then(|| env.values.get::<super::CanvasUnderlay>().0).flatten();
+            let first = underlay.map(|_| crate::primitives::PaintSlot::reserve(ui.painter()));
+            e.paint(ui, env);
+            if let (Some(first), Some(underlay)) = (first, underlay) {
+                underlay.extend(ui.ctx(), first.take_after(ui.ctx()));
+            }
+        }
     }
     // The content's values may read what `paint` found this pass.
     e.content_env(&mut h.values);
@@ -1539,19 +1602,33 @@ pub(crate) fn bar_member(ctx: &Context, env: &Env, hit: Rect, rule: bool) -> boo
     cut
 }
 
+/// Whether the next member of `ui` starts a bar's line in `env`: the flow's cursor is at the start edge of the line's
+/// content, so no member sits before it.
+fn leads_bar_line(ui: &Ui, env: &Env) -> bool {
+    if bar_line(env).is_none() {
+        return false;
+    }
+    let Some(view) = env.lazy else { return false };
+    // Half a point: less than a pixel shows at any scale the box runs.
+    view.start_of(ui.cursor()).x < 0.5
+}
+
 /// Closes a bar's line in `ui`, the line's own: draws each rule of `line` (what its run and the replays in it noted, in
-/// run order) that a member the view shows comes after, in the look, clip and place the rule had. A rule before a
-/// member the view cut, or with no member after it, is not drawn.
+/// run order) that a member the view shows comes after and a member comes before, in the look, clip and place the rule
+/// had. A rule before a member the view cut, with no member after it, or with no member before it, is not drawn.
 pub(crate) fn draw_bar_rules(ui: &Ui, line: &[LineItem]) {
     let mut waiting = Vec::new();
+    let mut after_member = false;
     for item in line {
         match item {
-            LineItem::Rule { .. } => waiting.push(item),
+            LineItem::Rule { .. } if after_member => waiting.push(item),
+            LineItem::Rule { .. } => {}
             LineItem::Member { cut } => {
                 if !cut {
                     waiting.iter().for_each(|rule| draw_bar_rule(ui, rule));
                 }
                 waiting.clear();
+                after_member = true;
             }
         }
     }
@@ -1624,6 +1701,7 @@ fn run_steps(t: &mut dyn Erased, ui: &mut Ui, at: ShowAt, tip: Option<TipFn<'_>>
     }
     if !begun.sizing {
         stage.write_back();
+        crate::runtime::pointer::leave_run(&begun.ctx);
     }
 }
 
@@ -1704,6 +1782,10 @@ fn begin(t: &mut dyn Erased, ui: &Ui, place: Env) -> Box<Begun> {
     let style = t.style(&ctx, &steps::style_cx(&ctx, &env, &step1));
     // 3 id
     let id = steps::id(ui, &common.id, !sizing, true, facts.style_key, facts.name);
+    // The component runs on the pass's run stack until `run_steps` ends, so a press records what it runs inside.
+    if !sizing {
+        crate::runtime::pointer::enter_run(&ctx, id);
+    }
     if recording {
         inspect::begin(&ctx, id);
         let trace = Trace::new(&ctx, id, shape, recording);
@@ -1782,7 +1864,10 @@ fn room_step(t: &mut dyn Erased, ui: &Ui, at: ShowAt, begun: &Begun) -> Room {
         Some(crate::layout::Shrink::Apply(row)) => crate::layout::shrink_cap(ctx, row, id),
         _ => None,
     };
-    let dropped = begun.inert || given.is_some_and(|given| given.dropped);
+    // A rule at the start of a bar's line has no member before it to separate: it takes no place, as the bar draws no
+    // rule with no member after it (`draw_bar_rules`).
+    let leading_rule = begun.facts.rule && matches!(at, ShowAt::Flow) && leads_bar_line(ui, env);
+    let dropped = begun.inert || given.is_some_and(|given| given.dropped) || leading_rule;
     // A body takes its width from its own size step; the cap only tells it whether it was dropped.
     let cap = given.filter(|_| shape == ShapeKind::Leaf).map(|given| given.width);
     let room = match cap {
@@ -1913,10 +1998,33 @@ fn measure_step(
     };
     // The row gave the leaf no less than its least, so a leaf whose measure does not follow its room still fits.
     let size = cap.map_or(size, |cap| Vec2::new(size.x.min(cap), size.y));
+    // A leaf that fills the height across its body (a colour cube beside its strip in a row) is flexible there: its
+    // measured height is the ideal it would like, not a need. Taller than a bounded room it takes the room, down to its
+    // least, so it never makes the bodies around it taller than their room; a container's content keeps its need (a
+    // mixer's strips still scroll).
+    let fills_height = t.fills() == Some(craft_behavior::Axis::Y) || begun.common.sizing == Some(super::Sizing::Fill);
+    let placed = shape == ShapeKind::Leaf && matches!(at, ShowAt::Flow) && t.in_flow();
+    let height_room = (placed && fills_height && !crate::layout::shares_y(&begun.place))
+        .then(|| crate::layout::leaf_fill_room(ui, &begun.place).y)
+        .filter(|room| room.is_finite() && size.y > *room);
+    let size = match height_room {
+        Some(room) => Vec2::new(size.x, room.max(ask(&mut *t, Proposal::Min, None, Vec2::ZERO).0.y)),
+        None => size,
+    };
     let measured = size;
     // A component on a layer or in a window of its own takes no room in the parent's flow: the parent neither sizes it
     // nor counts it among the children that share its room. Its host sizes it in its own `Ui`.
     let size = if t.in_flow() { t.sized(ui, &begun.place, id, size) } else { size };
+    // A leaf whose height follows its width and that fills the width its body gives it is as tall as its content at
+    // that width (a square well), not at the width it measured at before the body knew its share. One that fills both
+    // axes takes its height from the fill.
+    let fills_width_only = t.fills() == Some(craft_behavior::Axis::X) && begun.common.sizing != Some(super::Sizing::Fill);
+    let follows = shape == ShapeKind::Leaf && fills_width_only && t.height_follows_width();
+    let size = if follows && size.x > 0.0 && (size.x - measured.x).abs() > 0.5 {
+        Vec2::new(size.x, ask(&mut *t, Proposal::Width(size.x), room, extent).0.y)
+    } else {
+        size
+    };
     match shrink {
         Some(crate::layout::Shrink::Count(row)) if shape == ShapeKind::Leaf => {
             // The `Ideal` size in no room, and the least width at which its content shows whole.
@@ -1947,8 +2055,8 @@ fn measure_step(
     // A component shown at a rect fills it: the rect is its size, and a leaf that measures nothing (a content
     // painter) still shows there.
     let inert = match at {
-        ShowAt::Rect(rect) => !steps::guard(size, ShapeKind::Body) || !steps::guard(rect.size(), shape),
-        ShowAt::Flow => !steps::guard(size, shape),
+        ShowAt::Rect(rect) => !steps::guard(size, ShapeKind::Body, facts.caret()) || !steps::guard(rect.size(), shape, facts.caret()),
+        ShowAt::Flow => !steps::guard(size, shape, facts.caret()),
     };
     if inert && size != Vec2::ZERO {
         let now = crate::runtime::frame::clock(ctx);
@@ -2088,6 +2196,15 @@ pub(super) fn measure_shape(
         None => place.clone(),
     };
     let env = scoped_env(ui.ctx(), env, t.theme_scope());
+    // A body's least is its content at its leaves' least, as a shrinking row's least sweep measures it: a field that
+    // fills its room counts at its least width, not at the room.
+    let env = match proposal {
+        Proposal::Min if t.shape() != ShapeKind::Leaf => env.derive_local(|scoped| {
+            scoped.least = true;
+            scoped.unbounded.0 = true;
+        }),
+        _ => env,
+    };
     let id = id.unwrap_or_else(|| steps::id(ui, &t.common().id, false, false, facts.style_key, facts.name));
     if !env.item_facts.as_ref().is_some_and(|item| item.item == id) && t.inert() {
         return Vec2::ZERO;
