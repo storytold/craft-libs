@@ -1,24 +1,14 @@
 //! Scene C, the ribbon document: its main parts show, the document tabs switch between the page, the sheet and the
 //! deck, and an idle frame runs no memoized view.
 
-use craft_settings::{Location, OpenOptions, SettingsStore};
-use craft_ui::testing::{Fixture, MemoRun, app_fixture, last_frame_memo_runs, pointer, trial};
-use craft_ui_gallery::chrome::{Gallery, Persisted};
-use craft_ui_gallery::viewer::{Catalog, GallerySettings};
-use egui::Vec2;
-use std::cell::RefCell;
-use std::rc::Rc;
+use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, pointer, trial};
+use craft_ui_gallery::mock_apps::ribbon;
+use egui::vec2;
 
-/// The theme workspace showing scene C.
+/// The scene alone in a document-sized room.
 fn shown() -> Fixture {
-    let (mut store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
-    let mut saved = store.get().clone();
-    saved.workspace = "theme".to_owned();
-    saved.preview = "ribbon".to_owned();
-    store.set(saved);
-    let gallery = Rc::new(RefCell::new(Gallery::new(Catalog::linked(), Persisted::new(store, &report), craft_theme_store::SuiteClient::memory())));
-    let mut fixture = app_fixture(gallery);
-    fixture.room(Vec2::new(1600.0, 1000.0)).settle().idle(3);
+    let mut fixture = Fixture::new(ribbon::show);
+    fixture.room(vec2(1280.0, 800.0)).settle().idle(3);
     fixture
 }
 
@@ -79,6 +69,6 @@ fn picking_a_slide_reruns_only_the_work_area() {
         names.extend(ran(&fixture));
     }
     let has = |part: &str| names.iter().any(|name| name.contains(part));
-    assert!(has("work_view"), "the work area reran: {names:?}");
-    assert!(!has("tabs_view") && !has("pane_view"), "only the work area reran: {names:?}");
+    assert!(has("WorkView"), "the work area reran: {names:?}");
+    assert!(!has("TabsView") && !has("PaneView"), "only the work area reran: {names:?}");
 }

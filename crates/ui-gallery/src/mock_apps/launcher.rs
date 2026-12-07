@@ -146,7 +146,7 @@ fn tile(ui: &mut Ui, state: &mut Tracked<Launcher>, app: &SuiteApp, picked: bool
     Stack::new().surface(if picked { SurfaceKind::Floating } else { SurfaceKind::Panel }).pad(Pad::Tight).gap(Gap::Tight).show(ui, |ui, _| {
         AppIcon::of(app.name.clone(), id, app.shipped.clone()).extent(AppIconSize::Real(64)).show(ui);
         let variant = if picked { Variant::SECONDARY } else { Variant::GHOST };
-        if Button::new(app.name.clone()).variant(variant).id_salt(id).show(ui).clicked() {
+        if Button::new(app.name.clone()).variant(variant).id_salt(id).show(ui).clicks > 0 {
             state.edit(|state| state.selected = id.to_owned());
         }
         let offer = match SUITE.iter().position(|(suite, _)| *suite == id) {

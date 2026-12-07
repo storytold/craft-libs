@@ -18,7 +18,7 @@ use craft_ui::display::{Picture, PictureSize, Text};
 use craft_ui::form::{Field, FieldGroup, SliderField};
 use craft_ui::graph::{Node, NodeFooter, NodeGraph, NodeHeader, NodeId, NodeKind, PortDirection, PortLabels, PortRef, Wire};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::list::ThumbAspect;
+use craft_ui::list::{ThumbAspect, ThumbSize};
 use craft_ui::patterns::canvas::NavigatorPanel;
 use craft_ui::style::{DataColor, StyleCx};
 use craft_ui::text::NumberField;
@@ -29,6 +29,8 @@ const NODE: Vec2 = vec2(130.0, 84.0);
 /// The height of a node's header band and of its footer caption.
 const HEADER: f32 = 20.0;
 const FOOTER: f32 = 16.0;
+/// The corner radius of a node's dot in the minimap.
+const DOT_RADIUS: f32 = 1.0;
 /// The document the minimap shows: the nodes' bounds.
 const DOCUMENT: Size = Size::new(700.0, 320.0);
 /// The area the minimap's proxy rectangle starts at, in document units.
@@ -152,11 +154,13 @@ pub fn show(ui: &mut Ui) {
         let _ = MemoView::new("graph", props, graph).show(ui);
         Stack::new().width(LeastWidth::DockColumn).fill().show(ui, |ui, _| {
             let scene = cx.keep::<Scene>();
-            panel(ui, "2D View", |ui| {
-                let _ = MemoView::new("view2d", Still, view_2d).show(ui);
-            });
-            panel(ui, "3D View", |ui| {
-                let _ = MemoView::new("view3d", Still, view_3d).show(ui);
+            Row::new().show(ui, |ui, _| {
+                panel(ui, "2D View", |ui| {
+                    let _ = MemoView::new("view2d", Still, view_2d).show(ui);
+                });
+                panel(ui, "3D View", |ui| {
+                    let _ = MemoView::new("view3d", Still, view_3d).show(ui);
+                });
             });
             let props = MapProps { view: bind_tracked!(scene.view) };
             let _ = MemoView::new("minimap", props, minimap).show(ui);
@@ -218,7 +222,7 @@ fn view_2d(_: &mut Still, ui: &mut Ui) {
             }
         }
     })
-    .extent(PictureSize::Fill)
+    .extent(PictureSize::Thumb(ThumbSize::Large))
     .show(ui);
 }
 
@@ -232,7 +236,7 @@ fn view_3d(_: &mut Still, ui: &mut Ui) {
         cx.painter.circle_filled(centre, radius, style.color(colors.accent.solid).egui());
         cx.painter.circle_filled(centre - vec2(radius, radius) * 0.3, radius * 0.45, style.color(colors.accent.on_soft).egui().gamma_multiply(0.45));
     })
-    .extent(PictureSize::Fill)
+    .extent(PictureSize::Thumb(ThumbSize::Large))
     .show(ui);
 }
 
@@ -248,7 +252,7 @@ fn minimap(props: &mut MapProps<'_>, ui: &mut Ui) {
         let (scale, ink) = (fitted.width() / DOCUMENT.width as f32, style.color(style.tokens.color.text.muted).egui());
         for at in AT {
             let rect = Rect::from_min_size(fitted.min + at.to_vec2() * scale, NODE * scale);
-            cx.painter.rect_filled(rect, 1.0, ink);
+            cx.painter.rect_filled(rect, DOT_RADIUS, ink);
         }
     });
     let _ = NavigatorPanel::new("Minimap", props.view.reborrowed(), DOCUMENT).preview(NavigatorPreview::Paint(paint)).show(ui);

@@ -1,8 +1,11 @@
 //! The histogram plot: a mock drawing of a photo's tone distribution from the theme's histogram roles.
 
 use craft_theme::{ColorToken, Srgba};
-use craft_ui::runtime::env::Env;
-use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use craft_ui::contract::{Props as _, Show as _};
+use craft_ui::display::{Picture, PictureSize};
+use craft_ui::list::ThumbAspect;
+use craft_ui::primitives::ContentPainterCx;
+use egui::{Color32, Pos2, Rect, Shape, Stroke, Ui, pos2};
 
 /// Samples across the tonal range.
 const SAMPLES: usize = 64;
@@ -22,12 +25,14 @@ fn channel(shift: f32) -> [f32; SAMPLES] {
 
 /// Draws the plot across the width `ui` has.
 pub(super) fn draw(ui: &mut Ui) {
-    let width = ui.available_width();
-    let width = if width.is_finite() { width } else { 200.0 };
-    let (rect, _) = ui.allocate_exact_size(vec2(width, width * ASPECT), Sense::hover());
-    let tokens = Env::of(ui).tokens.clone();
+    let _ = Picture::painter("Histogram", ThumbAspect::from_ratio(1.0 / ASPECT), plot).extent(PictureSize::Fill).show(ui);
+}
+
+/// The plot in `rect`.
+fn plot(cx: &ContentPainterCx<'_>, rect: Rect) {
+    let tokens = &cx.style_cx().tokens;
     let color = |token: ColorToken| Color32::from(Srgba::from(tokens.color(token)));
-    let painter = ui.painter_at(rect);
+    let painter = &cx.painter;
     painter.rect_filled(rect, 0.0, color(ColorToken::DataScope));
     let [red, green, blue] = [channel(-0.015), channel(0.0), channel(0.015)];
     let step = rect.width() / SAMPLES as f32;
@@ -43,7 +48,7 @@ pub(super) fn draw(ui: &mut Ui) {
             .enumerate()
             .map(|(at, value)| pos2(rect.left() + (at as f32 + 0.5) * step, rect.bottom() - value * rect.height() * 0.9))
             .collect();
-        Shape::line(points, Stroke::new(1.0, color(token)))
+        Shape::line(points, Stroke::new(tokens.stroke.thin, color(token)))
     };
     painter.add(line(&red, ColorToken::DataRed));
     painter.add(line(&green, ColorToken::DataGreen));

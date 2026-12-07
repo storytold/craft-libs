@@ -51,7 +51,7 @@ mod scene {
     use craft_ui::runtime::env::Env;
     use craft_ui::sections::Panel;
     use craft_ui::table::Table;
-    use craft_ui::tile_grid::Tile;
+    use craft_ui::tile_grid::{Tile, TileGrid};
     use egui::{Rect, Ui, Vec2, vec2};
     use std::borrow::Cow;
 
@@ -70,6 +70,7 @@ mod scene {
 
     /// The level the meters show, in dB: a steady mock signal, so idle frames change nothing.
     const METER_LEVELS: [(f32, f32, f32); 2] = [(-14.0, -18.0, -8.0), (-20.0, -23.0, -12.0)];
+    /// The size of a level meter's bar: the room the mock mixer gives each channel.
     const METER_SIZE: Vec2 = vec2(14.0, 120.0);
 
     fn secs(s: f64) -> Tick {
@@ -505,7 +506,7 @@ mod scene {
                 Some(TransportButton::Loop) => props.transport.edit(|transport| transport.looping = !looping),
                 _ => {}
             }
-            MediaControls::new("Program position", playhead, SEQUENCE_SECONDS).show(ui);
+            let _ = MediaControls::new("Program position", playhead, SEQUENCE_SECONDS).show(ui);
         });
     }
 
@@ -522,11 +523,11 @@ mod scene {
             Segmented::new("Browser view", Bind::bound(&mut mode), &views).show(ui);
             match mode {
                 BrowserView::Thumbnails => {
-                    Row::new().show(ui, |ui, _| {
-                        for (at, (name, _, length, offline)) in MEDIA.iter().enumerate() {
-                            let id = at as u64 + 1;
-                            Tile::new(*name).detail(*length).selected(media.items.contains(&id)).enabled(!offline).show(ui);
-                        }
+                    let ids: Vec<u64> = (1..=MEDIA.len() as u64).collect();
+                    let source = keyed(&ids, |id| *id);
+                    let _ = TileGrid::new("Media tiles").selection(Bind::bound(&mut media)).show_items(ui, &source, &mut |id, _| {
+                        let (name, _, length, offline) = MEDIA[*id as usize - 1];
+                        Tile::new(name).detail(length).enabled(!offline)
                     });
                 }
                 BrowserView::List => {
