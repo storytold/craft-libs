@@ -189,6 +189,8 @@ pub struct NumberCodec {
     /// A lone percentage is that share of the start value ([`NumberCodec::share_of_start`]).
     share: bool,
     signed_zoom: bool,
+    /// Zoom typing reads `a:b` as a ratio too ([`NumberCodec::colon_ratio`]).
+    colon_ratio: bool,
     round_trip_f32: bool,
     /// A positive value is written with its `+` ([`NumberCodec::explicit_plus`]).
     plus: bool,
@@ -207,6 +209,7 @@ impl fmt::Debug for NumberCodec {
             .field("zoom", &self.zoom)
             .field("share", &self.share)
             .field("signed_zoom", &self.signed_zoom)
+            .field("colon_ratio", &self.colon_ratio)
             .field("round_trip_f32", &self.round_trip_f32)
             .field("plus", &self.plus)
             .field("absolute_plus", &self.absolute_plus)
@@ -235,6 +238,7 @@ impl PartialEq for NumberCodec {
             && self.zoom == other.zoom
             && self.share == other.share
             && self.signed_zoom == other.signed_zoom
+            && self.colon_ratio == other.colon_ratio
             && self.round_trip_f32 == other.round_trip_f32
             && self.plus == other.plus
             && self.absolute_plus == other.absolute_plus
@@ -290,6 +294,7 @@ impl NumberCodec {
             zoom: false,
             share: false,
             signed_zoom: false,
+            colon_ratio: false,
             round_trip_f32: false,
             plus: false,
             absolute_plus: false,
@@ -348,8 +353,15 @@ impl NumberCodec {
         self
     }
 
-    /// The zoom reading of trimmed, non-empty `text`: the text before a second decimal separator, then `a/b` as a
-    /// percentage or a plain number. The filter keeps `+` and `*` out, so the reader's expressions never run.
+    /// Zoom typing that also takes `:` and reads the ratio `a:b` as `a/b` is read. Without it a typed colon is dropped.
+    pub fn colon_ratio(mut self) -> Self {
+        self.colon_ratio = true;
+        self
+    }
+
+    /// The zoom reading of trimmed, non-empty `text`: the text before a second decimal separator, then `a/b` (or, with
+    /// [`colon_ratio`](Self::colon_ratio), `a:b`) as a percentage, or a plain number. The filter keeps `+` and `*` out,
+    /// so the reader's expressions never run.
     fn read_zoom(&self, text: &str) -> Result<(f64, ParseNote), NotAValue> {
         let separator = self.reader.decimal_separator();
         let second = text.char_indices().filter(|&(_, c)| c == separator).nth(1).map(|(at, _)| at);
@@ -360,7 +372,8 @@ impl NumberCodec {
         if kept.strip_prefix('-').unwrap_or(kept).contains('-') {
             return Err(NotAValue);
         }
-        let number = match kept.split_once('/') {
+        let ratio = if self.colon_ratio { kept.split_once(['/', ':']) } else { kept.split_once('/') };
+        let number = match ratio {
             Some((part, whole)) => {
                 let part = self.reader.read(part, None)?;
                 let whole = self.reader.read(whole, None)?;
@@ -532,10 +545,15 @@ impl Codec for NumberCodec {
         Ok((value, note))
     }
 
-    /// Zoom typing takes digits of any script the reader reads, `/` and the decimal separator, with an optional minus;
-    /// other fields take every character.
+    /// Zoom typing takes digits of any script the reader reads, `/` (and `:` with [`NumberCodec::colon_ratio`]) and the
+    /// decimal separator, with an optional minus; other fields take every character.
     fn filter(&self, c: char) -> bool {
-        !self.zoom || crate::quantity::digit(c).is_some() || (self.signed_zoom && c == '-') || c == '/' || c == self.reader.decimal_separator()
+        !self.zoom
+            || crate::quantity::digit(c).is_some()
+            || (self.signed_zoom && c == '-')
+            || c == '/'
+            || (self.colon_ratio && c == ':')
+            || c == self.reader.decimal_separator()
     }
 
     /// A whole-percent field takes typed digits of any script the reader reads, `-` and `%`, of what
