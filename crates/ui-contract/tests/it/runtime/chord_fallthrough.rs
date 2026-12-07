@@ -189,6 +189,78 @@ fn a_disabled_binding_leaves_its_chord_to_the_next_one() {
     assert_eq!(alt_f7(true, false), (vec![SPELLING.to_owned()], false), "the disabled Move passes Alt+F7 to the app's command");
 }
 
+/// Alt+F7 pressed and released with the focus on `target`, after which the window shows two more frames: the commands
+/// it fired into the output, and whether a keyboard move began. The release comes in the frame after the press: a
+/// press of a key still down is a repeat, which fires no shortcut, so a second stroke needs the first one's release.
+fn alt_f7_now(frames: &mut Frames, show: &mut impl FnMut(&mut Ui), log: &RefCell<Vec<PlacementChange>>, target: Option<Id>) -> (Vec<String>, bool) {
+    if let Some(target) = target {
+        request(&frames.ctx, FocusTarget::Id(target));
+        frames.idle(2, &mut *show);
+    }
+    assert_eq!(frames.ctx.memory(|memory| memory.focused()), target, "the window's control has the focus");
+    take_output(&frames.ctx);
+    log.borrow_mut().clear();
+    frames.frame(vec![key_press(Key::F7, Modifiers::ALT)], &mut *show);
+    frames.frame(vec![key_release(Key::F7, Modifiers::ALT)], &mut *show);
+    frames.idle(2, &mut *show);
+    let fired = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
+    let began = log.borrow().iter().any(|change| change.kind == PlacementKind::Keyboard && change.phase == GesturePhase::Begin);
+    (fired, began)
+}
+
+/// A state an instance published holds while the instance publishes it: the disabled Move passes Alt+F7 to the app.
+/// The state goes when the instance runs without publishing it again, and with the instance when it leaves: the
+/// window, gone for a frame and shown again with nothing published, keeps Alt+F7 for its Move.
+#[trial]
+fn a_published_state_holds_while_published_and_goes_when_its_instance_stops_or_leaves() {
+    let binding = Binding::parse("Alt+F7").expect("the trial's chord parses");
+    let catalog =
+        AppCatalog::new(vec![CommandDef::new(SPELLING, "Spelling", Scope::app()).with_default(binding)], 1).expect("the trial's catalog is taken");
+    let (log, seen) = (RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let (publish, shown) = (Cell::new(true), Cell::new(true));
+    let mut show = |ui: &mut Ui| {
+        if !shown.get() {
+            return;
+        }
+        let props = ContainerProps::new()
+            .mount(Mount::Layer(Overlay::floating().movable(true).placed(START)))
+            .sizing(Sizing::Content)
+            .header(HeaderRegion::new().band(DragBand::Move))
+            .command_scope(<WindowCommand as CommandSet>::SCOPE);
+        Floating { common: Common::new(), props, move_disabled: publish.get(), log: &log }.id_salt("floating").show(ui, |ui, _| {
+            Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+        });
+    };
+    let move_takes_alt_f7 = |(fired, began): (Vec<String>, bool), why: &str| {
+        if cfg!(target_os = "macos") {
+            assert_eq!(fired, vec![SPELLING.to_owned()], "on macOS Alt+F7 is the app's");
+        } else {
+            assert!(!fired.contains(&SPELLING.to_owned()), "{why}: its Move takes Alt+F7: {fired:?}");
+            assert!(began, "{why}: its Move takes Alt+F7 and begins a keyboard move");
+        }
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog));
+    frames.idle(4, &mut show);
+    let inside = seen.borrow().id;
+    assert_eq!(alt_f7_now(&mut frames, &mut show, &log, inside), (vec![SPELLING.to_owned()], false), "the Move published disabled stays disabled");
+
+    publish.set(false);
+    frames.idle(4, &mut show);
+    let inside = seen.borrow().id;
+    move_takes_alt_f7(alt_f7_now(&mut frames, &mut show, &log, inside), "the window that stopped publishing its state has none of it");
+
+    publish.set(true);
+    frames.idle(4, &mut show);
+    shown.set(false);
+    frames.idle(2, &mut show);
+    publish.set(false);
+    shown.set(true);
+    frames.idle(4, &mut show);
+    let inside = seen.borrow().id;
+    move_takes_alt_f7(alt_f7_now(&mut frames, &mut show, &log, inside), "the window shown again has none of the state it left with");
+}
+
 /// An app that drops `window.move`'s default chords through its catalog gets Alt+F7 for its own command, even where
 /// Move is enabled.
 #[trial]
@@ -210,6 +282,50 @@ fn outside_a_floating_window_alt_f7_is_the_apps() {
     for (focus, name) in cases {
         assert_eq!(alt_f7_at(focus, false, false), (vec![SPELLING.to_owned()], false), "{name}: Alt+F7 runs the app's command");
     }
+}
+
+/// The app's single-key tool command.
+const TOOL: &str = "chordTrial.tool";
+
+/// The commands `events` fired under a typing rule that leaves plain keys to a focused text field, in a window whose
+/// one stop is a text field, focused with `field_focused`. The app binds `TOOL` to J and `SPELLING` to Alt+F7.
+fn fired_with_plain_keys_waiting(field_focused: bool, events: Vec<Event>) -> Vec<String> {
+    let parse = |text: &str| Binding::parse(text).expect("the trial's chord parses");
+    let commands = vec![
+        CommandDef::new(TOOL, "Tool", Scope::app()).with_default(parse("J")),
+        CommandDef::new(SPELLING, "Spelling", Scope::app()).with_default(parse("Alt+F7")),
+    ];
+    let catalog = AppCatalog::new(commands, 1).expect("the trial's catalog is taken").typing_rule(TypingRule::PlainKeysWait);
+    let field = named_id("plain_keys_field");
+    let mut show = |ui: &mut Ui| {
+        widget(ui, field);
+        register_stop(ui.ctx(), Stop::new(field, KeyUse::of(Input::Text)).text());
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog));
+    frames.idle(2, &mut show);
+    if field_focused {
+        request(&frames.ctx, FocusTarget::Id(field));
+        frames.idle(2, &mut show);
+        assert_eq!(frames.ctx.memory(|memory| memory.focused()), Some(field), "the field has the focus");
+    }
+    take_output(&frames.ctx);
+    frames.frame(events, &mut show);
+    frames.idle(2, &mut show);
+    take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect()
+}
+
+/// Under `PlainKeysWait` a plain key bound to a command is the focused text field's typing, so an input method that
+/// composes from plain letters (Vietnamese Telex builds `á` from `a` and `s`) gets them; a chord with a modifier still
+/// runs its command there, and with no field focused the plain key runs its command. Guards against a key stage that
+/// let single-key tool shortcuts swallow a field's letters (#243).
+#[trial]
+fn a_plain_key_waits_for_a_focused_text_field() {
+    let plain_j = || vec![key_press(Key::J, Modifiers::NONE), Event::Text("j".into())];
+    let alt_f7 = || vec![key_press(Key::F7, Modifiers::ALT), Event::Text("x".into())];
+    assert_eq!(fired_with_plain_keys_waiting(true, plain_j()), Vec::<String>::new(), "a focused field keeps the plain J");
+    assert_eq!(fired_with_plain_keys_waiting(true, alt_f7()), vec![SPELLING.to_owned()], "a modified chord runs from the field");
+    assert_eq!(fired_with_plain_keys_waiting(false, plain_j()), vec![TOOL.to_owned()], "with no field focused J runs its command");
 }
 
 /// A chord whose only binding is disabled where the press lands runs nothing, and the output names the command it hit,

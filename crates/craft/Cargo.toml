@@ -248,11 +248,13 @@ craft-crop-geom = { workspace = true, optional = true }
 craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
+craft-nest = { workspace = true, optional = true }
 
 [features]
 ui = [
     "dep:craft-ui",
     "dep:egui",
+    "craft-audio?/ui",
     "craft-automation?/ui",
     "craft-browse?/ui",
     "craft-color-ui?/ui",
@@ -275,6 +277,7 @@ ui = [
 screen-testing = [
     "ui",
     "craft-ui/testing",
+    "craft-audio?/screen-testing",
     "craft-automation?/screen-testing",
     "craft-browse?/screen-testing",
     "craft-color-ui?/screen-testing",
@@ -297,6 +300,7 @@ screen-testing = [
 suite = [
     "screen-testing",
     "craft-ui/suite",
+    "craft-audio?/suite",
     "craft-automation?/suite",
     "craft-browse?/suite",
     "craft-color-ui?/suite",
@@ -390,7 +394,7 @@ avid-media-composer = ["dep:craft-avid-media-composer"]
 
 ber = ["dep:craft-ber"]
 
-browse = ["dep:craft-browse"]
+browse = ["dep:craft-browse", "keymap"]
 
 captions = ["dep:craft-captions"]
 captions-mov-text = ["captions", "craft-captions/mov-text"]
@@ -593,6 +597,8 @@ heif-metadata = ["heif", "craft-heif/metadata"]
 heif-test-support = ["heif", "craft-heif/test-support"]
 heif-testdata = ["heif", "craft-heif/testdata"]
 
+host-winit-adapter = ["craft-host/winit-adapter"]
+
 html = ["dep:craft-html"]
 html-flow = ["html", "craft-html/flow"]
 html-standalone = ["html", "craft-html/standalone"]
@@ -728,6 +734,9 @@ midi-serde = ["midi", "craft-midi/serde"]
 
 mime = ["dep:craft-mime"]
 mime-detect = ["mime", "craft-mime/detect"]
+
+nest = ["dep:craft-nest"]
+nest-voxel = ["nest", "craft-nest/voxel"]
 
 nightly = ["dep:craft-nightly"]
 
