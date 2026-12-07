@@ -339,7 +339,13 @@ struct Live {
     /// The Preset row's picker.
     preset: PresetState<String>,
     optimize: OptimizeRows,
+    /// The width the panes take without squeezing, as a pass showed it with room to spare; zero until one has. The
+    /// settings go below the panes when beside them they would have less than [`SETTINGS_LEAST`].
+    panes: f32,
 }
+
+/// The least width the settings column is worth beside the panes: narrower, its rows are out of reach.
+const SETTINGS_LEAST: f32 = 100.0;
 
 impl Default for Live {
     fn default() -> Self {
@@ -361,6 +367,7 @@ impl Default for Live {
             speed: OPENING_SPEED,
             preset: PresetState::new(),
             optimize: OptimizeRows::default(),
+            panes: 0.0,
         }
     }
 }
@@ -768,8 +775,15 @@ impl<'a> SaveForWebDialog<'a> {
 
             let mut slice_click = None;
             let failed = failed_of(&pictures, live.selected);
-            Row::new().show(ui, |ui, _| {
-                Stack::new().fill().id_salt("preview").show(ui, |ui, _| {
+            // In a window too small for the panes beside the settings column the panes took the room first and the column
+            // was squeezed to no width, its rows out of reach (storytold/photocraft#9965). With less than
+            // `SETTINGS_LEAST` left for it beside them, the settings go below the panes and the dialog's body scrolls.
+            let room = ui.available_width();
+            let stacked = live.panes > 0.0 && room - live.panes - env.tokens.space.gap.inline < SETTINGS_LEAST;
+            let mut panes_width = live.panes;
+            let mut body = |ui: &mut Ui| {
+                let panes = Stack::new().id_salt("preview");
+                (if stacked { panes } else { panes.fill() }).show(ui, |ui, _| {
                     let reads = panes::Panes {
                         words: &words,
                         units: &units,
@@ -787,6 +801,12 @@ impl<'a> SaveForWebDialog<'a> {
                     panes::show(ui, &reads, &mut live, &mut slice_click, &mut browser_pressed);
                     if let Some(warning) = &slice_warning {
                         Text::new(warning.clone()).role(TypeRole::Caption).tone(Tone::Warn).show(ui);
+                    }
+                    // What the pane content takes counts when it had room for it (or the pass is unbounded): content
+                    // squeezed to its room says nothing about what it wants.
+                    let (wide, room) = (ui.min_rect().width(), ui.available_width());
+                    if wide > panes_width && (room.is_infinite() || room > wide + 0.5) {
+                        panes_width = wide;
                     }
                 });
                 Stack::new().id_salt("settings").show(ui, |ui, _| {
@@ -806,7 +826,13 @@ impl<'a> SaveForWebDialog<'a> {
                     };
                     options::show(ui, &kit, options, &mut live, &mut asked)
                 });
-            });
+            };
+            if stacked {
+                Stack::new().id_salt("stacked").show(ui, |ui, _| body(ui));
+            } else {
+                Row::new().show(ui, |ui, _| body(ui));
+            }
+            live.panes = panes_width;
             if let Some(panes::SliceClick { number, add }) = slice_click {
                 options.slices.select(number, add);
             }
