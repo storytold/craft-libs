@@ -21,14 +21,15 @@ use crate::buttons::IconButton;
 use crate::contract::{
     Access, Animate as _, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps,
     ContextMenuRequest, Cx, DropKind, DropMark, Entry, ListDrag, Meta, Name, NoValue, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Pointer as _, PopupKind, Props as _, Role, RowState, SelectMode, ShowContainer as _, ShowShape, Sizing, WindowDropTarget, WordSetCx as _, spec,
+    Pointer as _, PopupKind, Props as _, Remember as _, Role, RowState, SelectMode, ShowContainer as _, ShowShape, Sizing, WindowDropTarget,
+    WordSetCx as _, spec,
 };
 use crate::list::{DropTest, RowTest};
 use crate::menu::Menu;
 use crate::primitives::{PaintShape, StrokeWidth};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleColor, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
 use craft_behavior::fit::{FitItem, fit_items};
 use craft_behavior::{
     Flow, HitLevel, HitPriority, IconId, Insets, ItemLayout, ItemSource, Metrics, NavShape, PartKey, PressPhase, ScrollPos, Selection,
@@ -98,6 +99,8 @@ pub struct TabStripOutput<K> {
     pub empty_drag: bool,
     /// The second press of a double click went down on the strip's empty room this pass.
     pub empty_double: bool,
+    /// The overflow button, when some tabs do not fit: its rect in screen space and the id of its accessibility node.
+    pub overflow: Option<(Rect, Id)>,
 }
 
 impl<K> Outcome for TabStripOutput<K> {
@@ -119,12 +122,15 @@ fn strip_lead(kind: TabKind, tokens: &crate::style::UiTokens) -> f32 {
     if kind == TabKind::Ribbon { tokens.space.pad.regular } else { 0.0 }
 }
 
-/// The look of a strip: it has none of its own; its row is as high as its tabs.
+/// The look of a strip: the focus ring of its end items and of the tab the keyboard is on; its row is as high as its
+/// tabs.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TabStripStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
     /// The text line a wheel notch given in lines counts.
     line: f32,
     /// The colour of the one underline a ribbon strip slides under its shown tab.
@@ -184,6 +190,29 @@ struct Reserved {
 enum Lane {
     Tab(usize),
     Ghost(usize),
+}
+
+/// The wheel scroll a strip has taken but not yet turned into a step, and the tab the strip left shown.
+#[derive(Clone)]
+struct WheelCarry<K> {
+    owed: f32,
+    left: Option<K>,
+}
+
+impl<K> Default for WheelCarry<K> {
+    fn default() -> Self {
+        Self { owed: 0.0, left: None }
+    }
+}
+
+/// The last shown tab the source lists and the keyboard follows.
+#[derive(Clone)]
+struct LastShown<K>(Option<K>);
+
+impl<K> Default for LastShown<K> {
+    fn default() -> Self {
+        Self(None)
+    }
 }
 
 /// What the fit reads besides the tabs' widths: the shown tab, the kind's rule, the tabs kept ahead of the others and
@@ -516,6 +545,9 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     /// The strip's taller form with the body type.
     #[prop(flag)]
     large: bool,
+    /// The look of a panel strip's tabs ([`TabKind::Panel`]).
+    #[prop]
+    panel_look: super::PanelTabLook,
     /// The tab the host shows. A click, Space, Enter or a drop reports the new one in the output.
     #[prop]
     shown: Option<K>,
@@ -529,8 +561,9 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     /// Which tabs may be dragged.
     #[prop(func = "Fn(&K) -> bool")]
     can_drag: Option<RowTest<'a, K>>,
-    /// Which tabs a middle click closes, where the kind closes on one (`TabKind::middle_click_closes`): every tab
-    /// when unset. A host with tabs that cannot close (`Tab::closable(false)`) names the ones that can.
+    /// Which tabs a middle click closes, where the kind closes on one (`TabKind::middle_click_closes`). Unset, the
+    /// kind's default (`TabKind::closes_by_default`): every document tab, no panel tab. A host whose tabs differ from
+    /// that default (`Tab::closable`) names the ones that close.
     #[prop(func = "Fn(&K) -> bool")]
     can_close: Option<RowTest<'a, K>>,
     /// The role of each tab, an input of the fit: contextual tabs are kept ahead of plain tabs.
@@ -553,8 +586,12 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     report: Arc<Mutex<Report>>,
     /// Each tab's key and name, as the source listed them this pass.
     texts: RefCell<Vec<(K, String)>>,
+    /// The listed keys that cannot take the lead this pass: disabled tabs and section headers.
+    no_lead: RefCell<Vec<K>>,
     more: Option<Rect>,
     picked: Option<K>,
+    /// The shown tab the keyboard moves to this pass, once listed or picked from the overflow menu.
+    follow: Option<K>,
     torn: Option<TornOff<K>>,
     /// The tab the wheel stepped to this pass.
     wheeled: Option<K>,
@@ -586,6 +623,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
                 .primary_picks(TabKind::Document.primary_shows()),
             kind: TabKind::Document,
             large: false,
+            panel_look: super::PanelTabLook::Plain,
             shown: None,
             tear_off: false,
             wheel_selects: false,
@@ -599,14 +637,24 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             held: Bind::kept(),
             report: Arc::new(Mutex::new(Report::default())),
             texts: RefCell::new(Vec::new()),
+            no_lead: RefCell::new(Vec::new()),
             more: None,
             picked: None,
+            follow: None,
             torn: None,
             wheeled: None,
             empty_drag: false,
             empty_double: false,
         }
         .label(label)
+    }
+
+    /// A pointer press on a tab (primary or secondary, a drag's press too) leaves key focus where it is; the keyboard
+    /// still reaches the strip by Tab. A dock's panel tabs: clicking one leaves the document's keys working.
+    #[must_use]
+    pub fn keeps_focus(mut self) -> Self {
+        self.items = self.items.focus_on_press(false);
+        self
     }
 
     /// A tab drag carries `map` of it, for the drop targets of type `P`; a tab the map gives `None` for does not drag
@@ -625,23 +673,55 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
     }
 
     /// With `wheel_selects`, the wheel's whole notches step the shown tab through the tabs in the source's order:
-    /// down to later tabs, up to earlier ones.
+    /// down to later tabs, up to earlier ones. The scroll short of a notch is kept for the next pass, so a trackpad's
+    /// small deltas add up; it is dropped when the scroll reverses, when the strip stops at an end, and when the
+    /// shown tab is not the one the last step left.
     fn wheel_step(&mut self, cx: &mut Cx<'_, Self>) {
         if !self.wheel_selects {
             return;
         }
         let Some(wheel) = cx.take_wheel().filter(|wheel| !wheel.mods.cmd && !wheel.mods.ctrl) else { return };
         let notch = self.items.wheel_notch(cx.style.line).points(cx.rect.height());
-        let steps = if notch > 0.0 { (wheel.scroll.y / notch).trunc() } else { 0.0 };
-        if steps == 0.0 || !steps.is_finite() {
+        if !notch.is_finite() || notch <= 0.0 || !wheel.scroll.y.is_finite() {
             return;
         }
+        let mut carry = cx.memory::<WheelCarry<K>>().clone();
+        if carry.left != self.shown || carry.owed * wheel.scroll.y < 0.0 {
+            carry.owed = 0.0;
+        }
+        carry.owed += wheel.scroll.y;
+        let steps = (carry.owed / notch).trunc();
+        carry.owed -= steps * notch;
         let texts = self.texts.borrow();
-        let Some(at) = self.shown.as_ref().and_then(|shown| texts.iter().position(|(key, _)| key == shown)) else { return };
-        let last = texts.len().saturating_sub(1) as i64;
-        let to = (at as i64 - steps as i64).clamp(0, last) as usize;
-        if to != at {
-            self.wheeled = Some(texts[to].0.clone());
+        let at = self.shown.as_ref().and_then(|shown| texts.iter().position(|(key, _)| key == shown));
+        if let Some(at) = at
+            && steps != 0.0
+        {
+            let last = texts.len().saturating_sub(1) as i64;
+            let to = (at as i64 - steps as i64).clamp(0, last) as usize;
+            if to == at {
+                carry.owed = 0.0;
+            } else {
+                self.wheeled = Some(texts[to].0.clone());
+            }
+        }
+        carry.left = self.wheeled.clone().or_else(|| self.shown.clone());
+        *cx.memory::<WheelCarry<K>>() = carry;
+    }
+
+    /// When the host shows another tab or the overflow menu picks the shown tab, the keyboard moves to that tab once the
+    /// source lists it as an enabled tab rather than a section header: Space or Enter on the strip then
+    /// keeps that tab shown, and the accessibility focus is on it. A shown key that cannot take the lead is followed again
+    /// when it can take the lead. The arrows still move the keyboard alone.
+    fn follow_shown(&mut self, cx: &mut Cx<'_, Self>) {
+        let leads = |shown: &K| self.texts.borrow().iter().any(|(key, _)| key == shown) && !self.no_lead.borrow().contains(shown);
+        let ready = self.shown.as_ref().is_none_or(leads);
+        let last = cx.keep::<LastShown<K>>();
+        if !ready {
+            last.0 = None;
+        } else if last.0 != self.shown {
+            last.0.clone_from(&self.shown);
+            self.follow.clone_from(&self.shown);
         }
     }
 
@@ -782,6 +862,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
         let (lead, side) = (strip_lead(key.kind, tokens), if ribbon { super::tab::ribbon_pad(tokens) - tokens.stroke.thick / 2.0 } else { 0.0 });
         TabStripStyle {
             metrics: Metrics::new().padding(Insets::new(lead, 0.0, 0.0, 0.0)),
+            focus: cx.focus_look(),
             line: tokens.typography.body.line_height,
             underline: cx.color(tokens.color.accent.solid),
             underline_inset: tokens.stroke.thick / 2.0,
@@ -811,6 +892,21 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
         self.more = None;
         let report = self.report();
         let flow = Flow::new(cx.content_rect, cx.flow.is_rtl());
+        // Alt+Down from the strip itself opens the first declared popup. Focused end items open their own menus.
+        if report.overflow > 0.0 {
+            let tabs = flow.take_end(report.ends_room).1;
+            let slot = match self.kind.overflow_place() {
+                OverflowPlace::StripEnd => tabs.take_end(report.overflow).0,
+                OverflowPlace::AfterTabs => tabs.take_start(report.tabs_end).1.take_start(report.overflow).0,
+            };
+            self.more = Some(slot);
+            cx.part(OVERFLOW, slot)
+                .sense(Sense::CLICK)
+                .priority(HitPriority::new(HitLevel::Edge, 0))
+                .over()
+                .toggles("menu")
+                .pointer_only("Alt+Down opens the overflow menu");
+        }
         for slot in &report.ends {
             let Some(end) = self.trailing.get(slot.item) else { continue };
             let enabled = end.enabled::<Self>(&**cx);
@@ -833,21 +929,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
                 let _ = cx.part(GHOST.at(at as u64), flow.span(start, width));
             }
         }
-        if report.overflow <= 0.0 {
-            return;
-        }
-        let tabs = flow.take_end(report.ends_room).1;
-        let slot = match self.kind.overflow_place() {
-            OverflowPlace::StripEnd => tabs.take_end(report.overflow).0,
-            OverflowPlace::AfterTabs => tabs.take_start(report.tabs_end).1.take_start(report.overflow).0,
-        };
-        self.more = Some(slot);
-        cx.part(OVERFLOW, slot)
-            .sense(Sense::CLICK)
-            .priority(HitPriority::new(HitLevel::Edge, 0))
-            .over()
-            .toggles("menu")
-            .pointer_only("Alt+Down opens the overflow menu");
     }
 
     /// A drag or a double click that starts on the empty room is reported; a drag of this strip's tabs that no target
@@ -873,6 +954,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             }
         }
         self.track_leaving(cx);
+        self.follow_shown(cx);
         self.wheel_step(cx);
         if !self.tear_off {
             return;
@@ -906,15 +988,21 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
         let name = cx.label();
         let layer = crate::menu::layer(false).anchor(ui.anchor_part(OVERFLOW));
         if let Some(pick) = ui.show(popup, layer, |ui, _| Menu::inline(name.clone()).pick(ui, &entries)) {
+            // A pick of the tab already shown leaves the shown tab as it is, so the next pass follows it again; a pick of
+            // another tab is followed once the host shows it.
+            if pick.picked.is_some() && pick.picked == self.shown {
+                cx.keep::<LastShown<K>>().0 = None;
+            }
             self.picked = pick.picked.or(self.picked.take());
         }
     }
 
-    /// The overflow button and each end item are buttons named by their labels; an end item with a menu says so.
+    /// The overflow button and each end item are buttons named by their labels and announce the menus they open.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if self.more.is_some() {
             let node = access.node(OVERFLOW, Role::BUTTON);
             node.name = Name::Text(cx.words::<StripWords>().more.as_str().to_owned());
+            node.has_popup(PopupKind::Menu);
         }
         for slot in self.report().ends {
             let Some(end) = self.trailing.get(slot.item) else { continue };
@@ -945,7 +1033,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
 
     fn finish(self, mut cx: Cx<'_, Self>) -> TabStripOutput<K> {
         let tab_rects = self.tab_rects(&cx);
-        let TabStrip { picked, torn, wheeled, empty_drag, empty_double, can_close, .. } = self;
+        let overflow = self.more.map(|rect| (rect, crate::runtime::access::sub_node_id(cx.core.id, OVERFLOW.into())));
+        let TabStrip { picked, torn, wheeled, empty_drag, empty_double, can_close, kind, .. } = self;
         let mut response = cx.collection_response();
         let (mut closed, mut menu) = (Vec::new(), None);
         let mut kept = Vec::with_capacity(response.events.len());
@@ -953,7 +1042,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             match event {
                 CollectionEvent::Item(key, TabPartEvent::Close) => closed.push(key),
                 CollectionEvent::MiddleClick(key) => {
-                    if can_close.as_ref().is_none_or(|test| test.passes(&key)) {
+                    if can_close.as_ref().map_or(kind.closes_by_default(), |test| test.passes(&key)) {
                         closed.push(key);
                     }
                 }
@@ -967,7 +1056,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             mods: craft_keymap::Mods::NONE,
         }));
         response.events = kept;
-        TabStripOutput { response, closed, menu, picked, torn_off: torn, tab_rects, empty_drag, empty_double }
+        TabStripOutput { response, closed, menu, picked, torn_off: torn, tab_rects, empty_drag, empty_double, overflow }
     }
 }
 
@@ -988,10 +1077,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         true
     }
 
-    /// Where the strip takes its width from its content (a dialog sized by what it holds), every tab fits in a row:
-    /// as many as the source holds, each as wide as the widest, so the strip does not send tabs to its overflow menu.
-    fn ideal_width(&self, item: Option<Vec2>, rows: usize, _: &StyleCx<'_>) -> f32 {
-        item.map_or(0.0, |largest| largest.x * rows as f32)
+    /// Where the strip takes its width from its content (a dialog sized by what it holds), every tab fits in a row,
+    /// each as wide as it measures itself, after the strip lead, so the strip sends no tab to its overflow menu. Not
+    /// every tab as wide as the widest: one long name among short ones took a dialog to the most of the window it may
+    /// have (storytold/wordcraft#7167).
+    fn ideal_width(&self, _item: Option<Vec2>, line: f32, cx: &StyleCx<'_>) -> f32 {
+        if line > 0.0 { line + strip_lead(self.kind, cx.tokens) } else { 0.0 }
     }
 
     /// The shown tab is the single selection; the strip reports a change and the host applies it.
@@ -1005,7 +1096,17 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         // the room it was given.
         let width = (width - strip_lead(self.kind, cx.tokens)).max(0.0);
         let count = source.len();
-        *self.texts.borrow_mut() = (0..count).map(|at| (source.key(at), source.text(at).map(|text| text.into_owned()).unwrap_or_default())).collect();
+        let mut no_lead = self.no_lead.borrow_mut();
+        no_lead.clear();
+        *self.texts.borrow_mut() = (0..count)
+            .map(|at| {
+                let key = source.key(at);
+                if !source.enabled(at) || source.is_section(at) {
+                    no_lead.push(key.clone());
+                }
+                (key, source.text(at).map(|text| text.into_owned()).unwrap_or_default())
+            })
+            .collect();
         let selected = self.shown.as_ref().and_then(|key| source.index_of(key)).unwrap_or(usize::MAX);
         let keys: Vec<K> = (0..count).map(|at| source.key(at)).collect();
         // The roles are inputs of the fit: it runs here, before any tab is built.
@@ -1023,14 +1124,24 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         StripLayout::new(count, Vec2::new(width, cx.tokens.size.bar.tab), tab_gap, fitting, self.report.clone(), cx.frame_ctx().clone())
     }
 
-    /// Every tab takes the strip's kind and size.
+    /// The tab the keyboard is on shows the focus ring, not the whole strip.
+    fn rings_lead(&self) -> bool {
+        true
+    }
+
+    /// Every tab takes the strip's kind, panel look and size.
     fn dress<'r>(&self, tab: Self::Item<'r>, _: &RowState) -> Self::Item<'r> {
-        let tab = tab.kind(self.kind);
+        let tab = tab.kind(self.kind).panel_look(self.panel_look);
         if self.large { tab.large() } else { tab }
     }
 
     fn can_drag(&self, key: &K) -> bool {
         self.can_drag.as_ref().is_none_or(|test| test.passes(key))
+    }
+
+    /// The shown tab the lead moves to this pass (`follow_shown`).
+    fn lead_to(&self) -> Option<&K> {
+        self.follow.as_ref()
     }
 
     fn drops(&self) -> &[DropKind<'_, K>] {

@@ -34,6 +34,7 @@ Grouped by gallery level, then shape, then name.
 | `SelectionOutline` | Leaf | `craft_ui_canvas::canvas_controls::outline` | Highlights over the selected shapes, in the host's colour (a layer's colour), else the overlay line colour |
 | `SmartGuides` | Leaf | `craft_ui_canvas::canvas_controls::smart_guides` | The alignment lines and distances an app shows while something moves (Smart Guides and Alt distances) |
 | `SourceMarker` | Leaf | `craft_ui_canvas::canvas_controls::brush::source_marker` | The clone source's crosshair at document point `at`: two arms through the view, a thin line over a thick halo |
+| `SpellingMarks` | Leaf | `craft_ui_canvas::canvas_controls::spelling_marks` | Maps document segments to screen spelling marks using the environment's mark style |
 | `StraightLinePreview` | Leaf | `craft_ui_canvas::canvas_controls::line_preview` | The Shift-click line from `from` (the end of the last stroke) to `to` (the pointer), both in document units |
 | `StrokeTrail` | Leaf | `craft_ui_canvas::canvas_controls::brush::trail` | The footprint of the stroke being painted, drawn from a [`CoverageMask`] as one textured quad over the mask's document rect |
 | `Text` | Leaf | `craft_ui_widgets::display::text` | Text in a type role (body by default) and a shade (normal by default), or in the colour of a tone |
@@ -64,7 +65,8 @@ Grouped by gallery level, then shape, then name.
 | `Disclosure` | Leaf | `craft_ui_widgets::controls::disclosure` | A button bound to an open state, with the expanded state |
 | `IconButton` | Leaf | `craft_ui_widgets::buttons::icon_button` | A square button showing only an icon |
 | `Kbd` | Leaf | `craft_ui_widgets::display::kbd` | A key chord |
-| `Link` | Leaf | `craft_ui_widgets::buttons::link` | A link: drawn in the accent colour in a type role (body by default) and underlined, so colour is not its only cue |
+| `LevelMeter` | Leaf | `craft_ui_widgets::meter` | One bar of an audio level meter |
+| `Link` | Leaf | `craft_ui_widgets::buttons::link` | A link: drawn in the accent colour in a type role (body by default) and underlined, so colour is not its only cue (`LinkLook::Plain` drops the underline of a link standing alone) |
 | `LinkedFields` | Leaf | `craft_ui_widgets::text::linked` | `N` number fields joined by a link toggle |
 | `NumberField` | Leaf | `craft_ui_widgets::text::number` | A number field: a text part over [`NumberCodec`]; empty text is `None` |
 | `PointPicker` | Leaf | `craft_ui_widgets::value_drag::point_picker` | A point `[x, y]` picked on a well: x grows to the right and y downwards, as image coordinates do, in either reading direction |
@@ -104,12 +106,13 @@ Grouped by gallery level, then shape, then name.
 | `MenuItem` | Leaf | `craft_ui_widgets::menu::item` | A row of a menu: a label, an optional icon, a check or radio mark, shortcut text and a detail line under the label |
 | `Node` | Leaf | `craft_ui_widgets::graph::node` | A node of a kind: a title, ports, the kind's inline controls and its body paint |
 | `Notice` | Leaf | `craft_ui_widgets::notices::notice` | A message in a tone |
+| `RadialMenu` | Leaf | `craft_ui_widgets::menu::radial` | A radial command menu over `open`, the point the ring is open around (`None`: closed) |
 | `RowThumb` | Leaf | `craft_ui_widgets::list::row::thumb` | The picture of a row's thumbnail, painted by the host through the content painter, which is clipped to the thumbnail's rect |
 | `SliderField` | Leaf | `craft_ui_widgets::form::slider_field` | A caption and number field over a full-width slider, on one value |
 | `Tab` | Leaf | `craft_ui_widgets::tabs::tab` | One tab of a strip |
 | `ThumbnailSlider` | Leaf | `craft_ui_widgets::tile_grid::slider` | The tile size slider: a small picture glyph button, a `Slider` over [`TileZoom::range`] and a large picture glyph button |
 | `Tile` | Leaf | `craft_ui_widgets::tile_grid::tile` | One tile of a tile grid |
-| `TitleFace` | Leaf | `craft_ui_widgets::menu::bar` | The face of a menu title: lit while its menu is open or the keyboard is on it, its mnemonic underlined while Alt is held or the bar has focus |
+| `TitleFace` | Leaf | `craft_ui_widgets::menu::bar` | The face of a menu title: lit while its menu is open or the keyboard is on it, its mnemonic underlined while Alt is held or the bar has focus, on a bar that takes the keyboard only |
 | `TitleRow` | Leaf | `craft_ui_panels::sections::title_row` | An optional icon, a title with an optional note run on after it ("· note", muted body text) and an optional subtitle at the band's end (faint caption text: the target's kind), a lead (a disclosure bound to the container's open state, or a check box bound to its gate) and action parts |
 | `DropAction` | Body | `craft_ui_panels::sections::footer` | A container that is as large as its one child and takes drops of payload type `P` over that child |
 | `Field` | Body | `craft_ui_widgets::form::field` | One control with a side label: beside it, above it, as a caption or after it (`Field::layout`) |
@@ -189,6 +192,7 @@ Grouped by gallery level, then shape, then name.
 | `JobProgress` | Pattern | `craft_ui_panels::dialog::job_progress` | Modal progress window for a running job: a progress bar (or an indeterminate one), counts and the percentage, the queued line, and Cancel (and Hide, when `can_hide`) |
 | `ListManager` | Pattern | `craft_ui_patterns::patterns::form_dialogs::list_manager` | A named list with a name box and a column of action buttons (after Excel's Macros dialog) |
 | `MetadataTable` | Pattern | `craft_ui_widgets::table::metadata` | A key and value table in groups: a search field over the rows keeps the fields whose name or value matches the typed text, and a check column marks the keys the app shows as columns |
+| `MissingPackBar` | Pattern | `craft_ui_patterns::patterns::language_packs` | The bar that offers the Language pack a document needs: an info notice (a bad one while `error` is set) with the app's `message`, Install (and the size) or Get Language Pack, a close button, and, while the work runs, its progress |
 | `ModifierKeysPanel` | Pattern | `craft_ui_patterns::patterns::panels::modifier_keys` | A panel of latching modifier-key toggles: a press on one holds that modifier for the next click or key |
 | `NamedPresetRow` | Pattern | `craft_ui_patterns::patterns::presets::named` | A preset picker with the commands that make, rename and delete presets |
 | `NavigateBar` | Pattern | `craft_ui_canvas::canvas::navigate::bar` | The options of a navigation tool (Zoom, Rotate View, Hand), shown as children of the app's options bar, as in Photoshop |
@@ -232,11 +236,12 @@ Grouped by gallery level, then shape, then name.
 | `ToastStack` | Pattern | `craft_ui_widgets::notices::toasts` | The cards of a window's toast queue |
 | `ToolbarDrawer` | Pattern | `craft_ui_panels::rails::drawer` | The All Tools drawer: a popover beside the rail with one list over all groups, a heading row for each group |
 | `Tour` | Pattern | `craft_ui_patterns::patterns::panels::tour` | A guided tour of the interface: a card with the step count and a close button, the step's heading and text, Skip, Back and Next (Done on the last step), beside the part the step points at, which a pulsing ring marks |
-| `UnsavedChangesDialog` | Pattern | `craft_ui_panels::dialog::unsaved` | The question for one modified document: a prompt titled "Unsaved changes" with the document's name in the message, Save (the accepting answer), Don't Save and Cancel in the platform's order and words, and, while the guard has more documents, an "Apply to All" check box |
+| `UnsavedChangesDialog` | Pattern | `craft_ui_panels::dialog::unsaved` | The question for one modified document: a prompt titled "Unsaved changes" with the document's name in the message, Save (the accepting answer), Don't Save and Cancel, and, while the guard has more documents, an "Apply to All" check box |
 | `Watermark` | Pattern | `craft_ui_patterns::patterns::form_dialogs::watermark` | The watermark rows of an export dialog: Style (Text, Graphic), the text field or the image path with Choose…, Orientation, Position as the 3 by 3 reference point, Rotation, Size, Opacity, Inset X and Y, and Shadow |
 | `WindowMenuRows` | Pattern | `craft_ui_panels::docking::window_menu` | One check row per panel in the order the app gives, for a Window menu |
 | `WorkspaceSwitcher` | Pattern | `craft_ui_patterns::patterns::dock::switcher` | The switcher at the end of an options bar: a small select showing the current workspace's name |
-| `ZoomField` | Pattern | `craft_ui_widgets::text::zoom_field` | A zoom field: a `NumberField` over the view's zoom in percent on its [`ZoomScale`] (device pixels unless set), with the zoom codec and the zoom ladder's range |
+| `ZoomField` | Pattern | `craft_ui_widgets::text::zoom_field` | A zoom field: a `NumberField` over the view's zoom in percent on its [`ZoomScale`] (device pixels unless set), with the zoom codec and the zoom scheme's range |
+| `BugReportDialog` | Dialog | `craft_ui_patterns::patterns::form_dialogs::bug_report` | The shared Help → Report a Bug dialog, opened in the app's [`DialogHost`](crate::dialog::DialogHost) |
 | `RecoveryDialog` | Dialog | `craft_ui_panels::dialog::recovery` | Recover Unsaved Work, one document at a time: a prompt saying when the document was autosaved, with Discard and Recover (the accepting answer) |
 
 ### Shells
@@ -251,7 +256,7 @@ Grouped by gallery level, then shape, then name.
 | `CanvasPanel` | Pattern | `craft_ui_shell::shell::canvas_shell` | The canvas panel of a dock: the document tab strip flush against the document, then the document area, over the canvas surround |
 | `OpeningCard` | Pattern | `craft_ui_shell::shell::opening` | A centred card: "Opening {name}…" elided on one line with the full text on hover, the muted message, a progress bar (indeterminate without a fraction), the percentage at the start and Cancel at the end of the last row |
 | `RecentList` | Pattern | `craft_ui_shell::shell::recent_list` | The recent files as rows, with the commands of a recent file and its context menu |
-| `ScreenModeButton` | Pattern | `craft_ui_shell::shell::screen_mode_button` | A flyout button over the screen modes of the shell's set, with `mode` marked: a click, Enter or Space cycles; a hold, a drag away or a right click lists the modes without cycling |
+| `ScreenModeButton` | Pattern | `craft_ui_shell::shell::screen_mode_button` | A flyout button over the screen modes of the shell's set, with `mode` marked: a click, Enter or Space cycles; a pointer Shift+click cycles backwards |
 | `StartScreen` | Pattern | `craft_ui_shell::shell::start` | The start screen, shown in a shell's body when no document is open |
 | `ViewportWindow` | Pattern | `craft_ui_shell::shell::viewport_window` | A window of the app with a body the app fills |
 
@@ -273,7 +278,7 @@ Grouped by gallery level, then shape, then name.
 | `craft_behavior::eviction` | When a component's remembered state is due for eviction |
 | `craft_behavior::fit` | The fit rules: which tabs, bar items or titles stay in a strip and which go to an overflow menu |
 | `craft_behavior::flow` | `Insets`, `Flow` and `Axis`: start and end geometry resolved once for the layout direction |
-| `craft_behavior::focus` | Pure focus rules (spec 9.3, 9.4, 8.3): key ownership, focus after removal, the Escape order and the focus-on-press kinds |
+| `craft_behavior::focus` | Pure focus rules (spec 9.3, 9.4, 8.3): key ownership, the Escape order and the focus-on-press kinds |
 | `craft_behavior::frame_step` | The step of one pass of motion: a Hand glide, a held Zoom press and an autoscroll integrate over it |
 | `craft_behavior::grid` | The `Grid` cursor: columns resolved from last pass's measurements, and the cell each child takes |
 | `craft_behavior::hit` | Hit shapes, their priority and the arena's resolve rule (8.3) |

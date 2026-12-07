@@ -1,4 +1,4 @@
-//! A menu with several openers: a context menu over a popover.
+//! Menus and their openers: a context menu over a popover, and a second opener's menu beside an open one.
 
 use craft_behavior::IconId;
 use craft_ui::buttons::{Button, IconButton, PopupMark};
@@ -9,7 +9,7 @@ use craft_ui::runtime::commands::{self, CommandSet as _, EditCommands, FireSourc
 use craft_ui::runtime::env::Direction;
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Rect, Shape, pos2};
+use egui::{Pos2, Rect, Shape, pos2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -124,6 +124,45 @@ fn a_new_right_click_moves_an_open_context_menu_to_the_pointer() {
     right_click(&mut fixture, second);
     let after = menu_rect(&fixture).expect("the menu is open after the second right-click");
     assert!(after.min.x > before.min.x + 40.0, "the menu moved to the second point: {before:?} then {after:?}");
+}
+
+/// A right-click on a second opener while a menu is open closes that menu and opens the second one, as it does on the
+/// opener of a closed one: the press lay outside the menu it closed, not outside the menu it opened. A press is judged
+/// against the menus the pass before it showed: one that appears in the press's own pass comes after that record, and
+/// the press is not outside it.
+#[trial]
+fn a_right_click_on_a_second_opener_closes_the_open_menu_and_opens_its_own() {
+    const FIRST: Rect = Rect { min: Pos2::new(8.0, 8.0), max: Pos2::new(200.0, 32.0) };
+    const SECOND: Rect = Rect { min: Pos2::new(8.0, 240.0), max: Pos2::new(200.0, 264.0) };
+    let mut fixture = Fixture::new(|ui| {
+        let first = Button::new("First target").show_at(ui, FIRST);
+        Menu::context("First menu", &first).show(ui, |ui, _| {
+            MenuItem::new("First action").show(ui);
+        });
+        let second = Button::new("Second target").show_at(ui, SECOND);
+        Menu::context("Second menu", &second).show(ui, |ui, _| {
+            MenuItem::new("Second action").show(ui);
+        });
+    });
+    fixture.settle();
+    let (first, second) = (FIRST.center(), SECOND.center());
+    right_click(&mut fixture, first);
+    let open = menu_rect(&fixture).expect("the right-click on the first target opens its menu");
+    assert!(fixture.by_label("First action").is_some(), "the first menu is open");
+    assert!(fixture.by_label("Second action").is_none(), "and only the first menu");
+    assert!(!open.contains(second), "the second target stands clear of the open menu: {open:?} {second:?}");
+    // A user's right-click: the press closes the first menu, its release opens the second.
+    right_click(&mut fixture, second);
+    assert!(fixture.by_label("Second action").is_some(), "the right-click on the second target opens its menu");
+    assert!(fixture.by_label("First action").is_none(), "the first menu closed");
+    // A press in the pass a menu appears in: a double right-click on the first target, its second press in the frame of
+    // the release that opens the first menu. That press is the frame's one press, and it lands outside the zone the
+    // frame begins with, which the second menu still set in the pass it closed, so the pass records it. The first menu
+    // appears in that same pass, after the record was made, and the record is not for it.
+    fixture.frame(vec![pointer::moved(first)]).frame(vec![pointer::secondary(first, true)]);
+    fixture.frame(vec![pointer::secondary(first, false), pointer::secondary(first, true)]).settle();
+    assert!(fixture.by_label("First action").is_some(), "the press recorded in the pass the first menu appears in does not close it");
+    assert!(fixture.by_label("Second action").is_none(), "and the second menu closed");
 }
 
 /// A menu request retains its point until an image arrives from the clipboard in a later frame.
@@ -300,4 +339,82 @@ fn a_menu_paste_reads_the_clipboard_when_the_app_asks() {
             "the paste arrives with the clipboard's text: {later:?}"
         );
     }
+}
+
+/// Space on a focused icon button that opens a menu opens the menu, as a click does.
+#[trial]
+fn space_on_a_focused_menu_opener_opens_its_menu() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = IconButton::new(IconId::new("menu")).popup(PopupKind::Menu).label("Panel menu").show(ui);
+        Menu::new("Panel menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("Clear All").show(ui);
+        });
+    });
+    fixture.settle();
+    fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::Space, egui::Modifiers::NONE).settle();
+    assert!(fixture.by_label("Clear All").is_some(), "Space on the focused opener opens the menu");
+}
+
+/// A menu opened from the keyboard is driven by the keyboard: Space on the focused opener opens it with its first row
+/// lit, and Return then runs that row and closes the menu.
+#[trial]
+fn return_in_a_menu_opened_by_space_runs_its_first_row() {
+    let ran = Rc::new(Cell::new(None::<&'static str>));
+    let seen = ran.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = IconButton::new(IconId::new("menu")).popup(PopupKind::Menu).label("Panel menu").show(ui);
+        Menu::new("Panel menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            for row in ["Clear All", "Reset"] {
+                if MenuItem::new(row).show(ui).ran {
+                    seen.set(Some(row));
+                }
+            }
+        });
+    });
+    fixture.settle();
+    fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::Space, egui::Modifiers::NONE).settle();
+    assert!(fixture.by_label("Clear All").is_some(), "Space on the focused opener opens the menu");
+    fixture.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    assert_eq!(ran.get(), Some("Clear All"), "Return runs the menu's first row");
+    assert!(menu_rect(&fixture).is_none(), "running the row closes the menu");
+}
+
+/// A menu the pointer opened puts its first row in focus without lighting it; when that row opens a submenu, Return
+/// with no row lit only closes the menu and opens no submenu, and with a row lit under the pointer it runs that row.
+#[trial]
+fn return_in_a_pointer_opened_menu_whose_first_row_opens_a_submenu() {
+    let ran = Rc::new(Cell::new(None::<&'static str>));
+    let seen = ran.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Main").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            Menu::submenu_row(ui, "Recent", |ui, _| {
+                MenuItem::new("Report.txt").show(ui);
+            });
+            for row in ["Clear All", "Reset"] {
+                if MenuItem::new(row).show(ui).ran {
+                    seen.set(Some(row));
+                }
+            }
+        });
+    });
+    fixture.settle();
+    let open = |fixture: &mut Fixture| {
+        let opener = fixture.by_label("Open").expect("the opener");
+        fixture.advance(1.0).click(&opener).settle();
+        assert!(fixture.by_label("Clear All").is_some(), "a click on the opener opens the menu");
+    };
+    open(&mut fixture);
+    fixture.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    assert!(fixture.by_label("Clear All").is_none(), "Return with no row lit closes the menu");
+    assert!(fixture.by_label("Report.txt").is_none(), "and opens no submenu");
+    assert_eq!(ran.get(), None, "and runs no row");
+    open(&mut fixture);
+    let reset = fixture.by_label("Reset").expect("the Reset row").center();
+    fixture.frame(vec![pointer::moved(reset)]).settle();
+    fixture.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    assert_eq!(ran.get(), Some("Reset"), "Return runs the row the pointer lit");
+    assert!(fixture.by_label("Clear All").is_none(), "and the run closes the menu");
 }

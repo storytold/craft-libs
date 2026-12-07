@@ -165,6 +165,11 @@ const COLLECTION: &[Forwarded] = &[
         "A double click on this column of a renamable row opens its rename editor; elsewhere on the row it activates.",
     ),
     ("slow_click_rename", "bool", "A plain click on the label of the only selected row, with no second click following, opens its rename editor."),
+    (
+        "label_double_click_rename",
+        "bool",
+        "A double click on the label of a renamable row opens its rename editor; elsewhere on the row it activates, on the release.",
+    ),
     ("columns", "::std::vec::Vec<$ui::contract::ColumnSpec>", "The columns."),
     (
         "sort",
@@ -193,9 +198,13 @@ const COLLECTION: &[Forwarded] = &[
     ("item_keys", "$ui::contract::ItemKeys", "Who takes the arrow keys: the collection (moves the lead) or the component around it."),
     ("marquee", "bool", "A drag on the background selects the rows it covers."),
     ("deletable", "bool", "Delete and Backspace at the lead report the items to delete."),
-    ("delete_target", "$ui::contract::DeleteTarget", "Where a deletable collection takes Delete and Backspace."),
-    ("drag_count", "$ui::runtime::env::Counted", "The drag badge reads this count word for the dragged items, one included."),
-    ("drag_badge", "bool", "A row drag shows its badge by the pointer (default on); off, the dragged row shows alone."),
+    ("hover_keys", "$ui::contract::HoverKeys", "The item keys the collection also takes while the pointer is over it."),
+    ("drag_count", "$ui::runtime::env::Counted", "A row drag's preview reads this count word for the dragged items, one included."),
+    (
+        "drag_preview",
+        "$ui::contract::RowPreview",
+        "What a row drag shows: a badge by the pointer (default), its name inside the drop region, or nothing.",
+    ),
     ("natural_height", "bool", "The collection takes its full content height and owns no scroll: for a short collection inside a scrolling page."),
     ("min_rows", "u16", "The collection is at least this many rows tall; rows it does not have count the row height."),
     ("max_rows", "u16", "The collection shows at most this many rows and scrolls the rest, inside a scrolling body too."),

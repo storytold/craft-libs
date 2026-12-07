@@ -1,6 +1,6 @@
 //! The types of text parts and editors (18.2, 18.4): keys, options, completion and the own-caret editor state.
 
-use crate::primitives::TextLayout;
+use crate::primitives::{ColorRanges, TextLayout};
 use crate::runtime::env::{Label, Message};
 use crate::style::Ink;
 use craft_behavior::{PartKey, TextPos};
@@ -43,7 +43,7 @@ pub enum TabKey {
     Moves,
     /// Tab inserts a tab.
     Inserts,
-    /// Tab and Shift+Tab rewrite the draft (the text part selects it and refuses).
+    /// Tab and Shift+Tab rewrite the draft (the text part selects it and refuses); with no draft they move focus.
     Rewrites,
     /// Tab keeps focus and is handed back as `EditResponse::tab`: `Some(true)` for Tab, `Some(false)` for Shift+Tab.
     Reports,
@@ -57,20 +57,42 @@ type WholePaste = dyn Fn(&str) -> bool;
 pub struct TextOptions {
     /// Shown while the text is empty.
     pub placeholder: Option<Label>,
+    /// The field's look: a quiet or inline one's placeholder takes the muted text colour instead of the faint one.
+    pub look: crate::style::FieldLook,
     /// Lines: 1 is a single-line field.
     pub lines: Option<usize>,
+    /// The text is multi-line at any number of lines: it wraps at the part's width and Enter breaks the line, from one
+    /// line up (a paragraph edited in place).
+    pub wraps: bool,
     /// The most characters a draft holds.
     pub limit: Option<usize>,
     /// Characters show as dots.
     pub mask: bool,
     /// A parsable draft applies as typed whatever the codec says.
     pub live: bool,
+    /// The owner of the current draft, when the same field can edit different values.
+    /// A change retires the old draft, editor history and composition while preserving the field's focus.
+    pub edit_target: Option<egui::IdSalt>,
     /// Escape clears the text and commits the empty text while text shows, and goes on to the host once it is empty.
     pub clear_on_escape: bool,
+    /// Escape keeps the text: an open typing run commits once, editing ends by leaving focus, and the same Escape
+    /// goes on to the enclosing scope. A live filter keeps its query this way. Ignored with `clear_on_escape`, and on a
+    /// disabled or read-only part.
+    pub keep_on_escape: bool,
+    /// Enter in text the codec does not read ends the edit as leaving the field does: the typing run is cancelled
+    /// (`CancelReason::Refused`) and the part shows its value again. Off, the text stays for the user to correct.
+    pub cancel_rejected_submit: bool,
     /// Monospace text.
     pub mono: bool,
     /// The type role the text is set in; a monospace text takes the mono role's face and size instead.
     pub role: TypeRole,
+    /// The text size in points in place of the role's, for text whose size is the user's to choose (a document
+    /// editor's text size); the face stays the role's. `None` takes the role's size. The component sizes the part for
+    /// it, since a role's line height no longer measures the text: a single-line part centres that row on the part
+    /// rather than on the role's baseline, which a row taller than the role's would leave.
+    pub size: Option<f32>,
+    /// A multi-line text starts at the top of its part; unset, it is centred on the part's height, as a single line is.
+    pub top: bool,
     /// The text colour; `None` takes the surface's ink. A disabled part shows the disabled text colour whatever this is.
     pub ink: Option<Ink>,
     /// What Tab does in this field.
@@ -86,6 +108,12 @@ pub struct TextOptions {
     /// Typing one of these characters commits the draft, as Enter does without submitting; the character is not
     /// inserted. Pasted and composed text is not typing.
     pub commit_on: &'static [char],
+    /// A typed character the codec's `takes_key` refuses is taken out before it reaches the text, so it neither
+    /// replaces the selection nor moves the caret; it goes silently, without refusing the pass, so the app plays no
+    /// alert. Off, the character replaces the
+    /// selection and the codec's `filter` then drops it. Pasted and composed text is not typing: it meets only the
+    /// codec's `filter`.
+    pub refuse_keys: bool,
     /// Whether the part edits and takes focus. A disabled part shows its text in the disabled text colour while the
     /// rest of the component stays enabled.
     pub enabled: bool,
@@ -96,6 +124,9 @@ pub struct TextOptions {
     /// A layer that opens on the field (`FocusOrigin::Open`) leaves the caret where the codec's rule puts it instead
     /// of selecting the whole text: a field that opens to add to its text (an edited comment) rather than replace it.
     pub keep_caret_on_open: bool,
+    /// A layer that opens on this multi-line field puts the caret at its start with nothing selected, so the text
+    /// reads from its first line (a form dialog's multi-line row).
+    pub open_at_start: bool,
     /// Selects the current text before this pass's typing, unless an IME composition is active.
     pub select_all: bool,
     /// Enter does something in the field itself (it saves or runs a search): the field takes the `Submit` intent, so the
@@ -122,6 +153,9 @@ pub struct TextOptions {
     /// A press on a part declared `holds_drafts`, or on a popup layer above the field, leaves the focused draft
     /// unapplied.
     pub holds_drafts: bool,
+    /// With `holds_drafts`, a held press leaves the draft and its caret as typed, where it otherwise writes the draft in
+    /// the codec's form and selects it: a field whose draft is a search query.
+    pub holds_as_typed: bool,
     /// Set from the codec by `PartsCx::text`, never by hosts: a pasted text that this says is whole replaces all the
     /// text instead of the selection. It gets the paste as copied; the codec trims it.
     // PLAN: no `Send + Sync`: `Codec` and `PartsCx::text`'s codec are not `Send`.
@@ -129,6 +163,15 @@ pub struct TextOptions {
     /// The key that submits a multi-line text: under `Enter`, plain, Cmd and Ctrl+Enter submit and Shift+Enter breaks
     /// the line.
     pub submit_key: SubmitKey,
+    /// The text shown, and exposed as the part's accessible value, instead of the value's own text while the part has
+    /// neither focus nor a draft (a derived number in parentheses). Focus, and any typing, start from the value's own
+    /// text: this changes only what an idle part shows, never what the codec formats or parses.
+    pub resting: Option<String>,
+    /// Colours stretches of the text: the ranges it gives, in order, take their inks and the rest the part's ink. A range
+    /// that is empty, overlaps the one before, ends past the text or splits a character is skipped. Colour is display
+    /// only: editing, the caret, selection, wrapping and what assistive technology reads are as without it. A masked or
+    /// disabled part, and a text past [`COLORED_TEXT_LIMIT`](crate::primitives::COLORED_TEXT_LIMIT), show no colours.
+    pub color_ranges: Option<Arc<ColorRanges>>,
 }
 
 /// Which Enter chord submits a multi-line text.
@@ -146,13 +189,20 @@ impl Default for TextOptions {
     fn default() -> Self {
         TextOptions {
             placeholder: None,
+            look: crate::style::FieldLook::Normal,
             lines: None,
+            wraps: false,
             limit: None,
             mask: false,
             live: false,
+            edit_target: None,
             clear_on_escape: false,
+            keep_on_escape: false,
+            cancel_rejected_submit: false,
             mono: false,
             role: TypeRole::Body,
+            size: None,
+            top: false,
             ink: None,
             tab: TabKey::default(),
             caret: None,
@@ -160,10 +210,12 @@ impl Default for TextOptions {
             complete_on_enter: false,
             replace_selection: None,
             commit_on: &[],
+            refuse_keys: false,
             enabled: true,
             steps_value: false,
             select_on_focus: false,
             keep_caret_on_open: false,
+            open_at_start: false,
             select_all: false,
             submits: false,
             mixed: false,
@@ -173,8 +225,11 @@ impl Default for TextOptions {
             unparsed: None,
             own_menu: false,
             holds_drafts: false,
+            holds_as_typed: false,
             whole_paste: None,
             submit_key: SubmitKey::CommandEnter,
+            resting: None,
+            color_ranges: None,
         }
     }
 }
@@ -187,7 +242,7 @@ impl TextOptions {
 
     #[doc(hidden)]
     pub fn multiline(&self) -> bool {
-        self.lines.is_some_and(|lines| lines > 1)
+        self.wraps || self.lines.is_some_and(|lines| lines > 1)
     }
 }
 
@@ -195,11 +250,13 @@ impl std::fmt::Debug for TextOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TextOptions")
             .field("lines", &self.lines)
+            .field("wraps", &self.wraps)
             .field("live", &self.live)
             .field("complete", &self.complete.is_some())
             .field("tab", &self.tab)
             .field("caret", &self.caret)
             .field("holds_drafts", &self.holds_drafts)
+            .field("holds_as_typed", &self.holds_as_typed)
             .finish_non_exhaustive()
     }
 }
@@ -313,6 +370,13 @@ pub struct EditorState<'a> {
     pub caret_at: TextPos,
     /// The selection.
     pub selection: Option<(TextPos, TextPos)>,
+    /// The edits since the previous text report, in application order. Each tuple gives the character offset,
+    /// removed character count and inserted character count. The text is the report's visible `lines` joined with
+    /// `\n`: a line break counts as one character, and hidden lines are not counted. The first edit applies to the
+    /// previous report's text, each later edit to the text the edit before it produced, and the result must equal
+    /// this report's text.
+    /// An omitted or empty list uses a text diff for accessibility selections.
+    pub text_edits: Option<&'a [(usize, usize, usize)]>,
     /// The editor shows marked text of an input method. An editor that ends the composition itself (a press in its
     /// text, a selection, an app edit over the marked text) reports `false` and the OS composition is interrupted;
     /// an editor that shows no marked text reports `false` throughout.
@@ -350,6 +414,7 @@ impl<'a> EditorState<'a> {
             lines,
             caret_at,
             selection: None,
+            text_edits: None,
             composing: false,
             shows_marked: false,
             can_undo: false,
@@ -364,6 +429,13 @@ impl<'a> EditorState<'a> {
     pub const fn marked(mut self, composing: bool) -> Self {
         self.shows_marked = true;
         self.composing = composing;
+        self
+    }
+
+    /// Reports the applied edits since the previous text report, using character offsets and counts.
+    #[must_use]
+    pub const fn text_edits(mut self, edits: &'a [(usize, usize, usize)]) -> Self {
+        self.text_edits = Some(edits);
         self
     }
 }

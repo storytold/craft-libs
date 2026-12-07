@@ -15,6 +15,7 @@ use craft_ui::form::{Field as FormField, Help};
 use craft_ui::menu::Menu;
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::focus;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::tabs::{Tab, TabKind, TabStrip};
 use craft_ui::text::TextField;
@@ -261,6 +262,7 @@ struct FindFields {
 ///   ("All done. We made 3 replacements.").
 #[derive(Debug, craft_ui::contract::Pattern)]
 pub struct FindReplaceDialog {
+    key: Option<String>,
     query: String,
     with: String,
     options: FindOptions,
@@ -286,9 +288,17 @@ pub struct FindReplaceDialog {
 }
 
 impl FindReplaceDialog {
+    /// Associates the host's result, including cancellation, with this command key.
+    #[must_use]
+    pub fn key(mut self, key: String) -> Self {
+        self.key = Some(key);
+        self
+    }
+
     /// A dialog opened on `tab` with `query` in Find what.
     pub fn new(query: impl Into<String>, tab: FindTab) -> Self {
         FindReplaceDialog {
+            key: None,
             query: query.into(),
             with: String::new(),
             options: FindOptions::default(),
@@ -331,6 +341,9 @@ impl FindReplaceDialog {
     /// selection). Replace with, the options, Search Options and the Go To target stay as they are.
     pub fn show_tab(&mut self, tab: FindTab, query: Option<String>) {
         self.tab = tab;
+        if tab != FindTab::Replace {
+            self.last_field = Field::Find;
+        }
         if let Some(query) = query {
             self.query = query;
         }
@@ -432,6 +445,10 @@ impl FindReplaceDialog {
 
 impl StackDialog for FindReplaceDialog {
     type Result = ();
+
+    fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
 
     fn id(&self) -> DialogId {
         dialog_id("find-replace")
@@ -617,7 +634,7 @@ impl StackDialog for FindReplaceDialog {
                     field = field.replace_selection(code.clone());
                 }
                 let edit = field.show(ui);
-                if edit.response.has_focus() {
+                if focus::is_focused(ui.ctx(), edit.response.id) {
                     last_field = Field::Find;
                 }
                 if let Some(value) = edit.events.value() {
@@ -632,7 +649,7 @@ impl StackDialog for FindReplaceDialog {
                         field = field.replace_selection(code.clone());
                     }
                     let edit = field.show(ui);
-                    if edit.response.has_focus() {
+                    if focus::is_focused(ui.ctx(), edit.response.id) {
                         last_field = Field::With;
                     }
                     if let Some(value) = edit.events.value() {
@@ -646,7 +663,7 @@ impl StackDialog for FindReplaceDialog {
                 'options: {
                     if !word {
                         check(ui, &words.match_case.clone(), &mut options.match_case, true);
-                        check(ui, &words.whole_words.clone(), &mut options.whole_word, true);
+                        check(ui, &words.find_whole_words_only.clone(), &mut options.whole_word, true);
                         break 'options;
                     }
                     if clicked(&Button::new(words.search_options.clone()).show(ui)) {
@@ -666,11 +683,11 @@ impl StackDialog for FindReplaceDialog {
                     check(ui, &words.ignore_punctuation.clone(), &mut options.ignore_punctuation, free);
                     check(ui, &words.ignore_space.clone(), &mut options.ignore_space, free);
                     check(ui, &words.regular_expressions.clone(), &mut options.regex, true);
-                    let entries = special_entries(&words, tab == FindTab::Replace, options.wildcards);
+                    let target_field = if last_field == Field::With && tab == FindTab::Replace { Field::With } else { Field::Find };
+                    let entries = special_entries(&words, target_field == Field::With, options.wildcards);
                     let button = Button::new(words.special.clone()).show(ui);
                     if let Some(code) = Menu::new(words.special.clone()).opened_by(&button, Trigger::Press).pick(ui, &entries).picked {
-                        let field = if last_field == Field::With && tab == FindTab::Replace { Field::With } else { Field::Find };
-                        picked_code = Some((field, code.to_owned()));
+                        picked_code = Some((target_field, code.to_owned()));
                     }
                 }
                 if !word || more {
@@ -687,7 +704,7 @@ impl StackDialog for FindReplaceDialog {
         self.with = with;
         self.options = options;
         self.more = more;
-        self.last_field = last_field;
+        self.last_field = if next_tab == FindTab::Replace { last_field } else { Field::Find };
         if go_kind != kind_at {
             target.clear();
             self.message.clear();
@@ -735,13 +752,15 @@ impl StackDialog for FindReplaceDialog {
 type Code = (fn(&FindLabels) -> &str, &'static str);
 
 /// Find what without wildcards.
-const FIND_CODES: [Code; 19] = [
+const FIND_CODES: [Code; 21] = [
     (|w| w.paragraph_mark.as_str(), "^p"),
     (|w| w.tab_character.as_str(), "^t"),
     (|w| w.any_character.as_str(), "^?"),
     (|w| w.any_digit.as_str(), "^#"),
     (|w| w.any_letter.as_str(), "^$"),
     (|w| w.caret_character.as_str(), "^^"),
+    (|w| w.section_character.as_str(), "^%"),
+    (|w| w.paragraph_character.as_str(), "^v"),
     (|w| w.column_break.as_str(), "^n"),
     (|w| w.em_dash.as_str(), "^+"),
     (|w| w.en_dash.as_str(), "^="),
@@ -758,16 +777,23 @@ const FIND_CODES: [Code; 19] = [
 ];
 
 /// Find what with wildcards: the wildcard expressions and the codes that still apply.
-const FIND_WILDCARD_CODES: [Code; 23] = [
+const FIND_WILDCARD_CODES: [Code; 30] = [
     (|w| w.paragraph_mark.as_str(), "^p"),
     (|w| w.tab_character.as_str(), "^t"),
     (|w| w.any_single_character.as_str(), "?"),
+    (|w| w.character_in_range.as_str(), "[-]"),
     (|w| w.any_run.as_str(), "*"),
     (|w| w.any_digit.as_str(), "[0-9]"),
     (|w| w.any_letter.as_str(), "[a-zA-Z]"),
     (|w| w.word_start.as_str(), "<"),
     (|w| w.word_end.as_str(), ">"),
+    (|w| w.wildcard_expression.as_str(), "()"),
+    (|w| w.wildcard_not.as_str(), "[!]"),
+    (|w| w.num_occurrences.as_str(), "{,}"),
+    (|w| w.previous_one_or_more.as_str(), "@"),
     (|w| w.caret_character.as_str(), "^^"),
+    (|w| w.section_character.as_str(), "^%"),
+    (|w| w.paragraph_character.as_str(), "^v"),
     (|w| w.column_break.as_str(), "^n"),
     (|w| w.em_dash.as_str(), "^+"),
     (|w| w.en_dash.as_str(), "^="),
@@ -785,10 +811,12 @@ const FIND_WILDCARD_CODES: [Code; 23] = [
 ];
 
 /// Replace with.
-const REPLACE_CODES: [Code; 15] = [
+const REPLACE_CODES: [Code; 17] = [
     (|w| w.paragraph_mark.as_str(), "^p"),
     (|w| w.tab_character.as_str(), "^t"),
     (|w| w.caret_character.as_str(), "^^"),
+    (|w| w.section_character.as_str(), "^%"),
+    (|w| w.paragraph_character.as_str(), "^v"),
     (|w| w.column_break.as_str(), "^n"),
     (|w| w.em_dash.as_str(), "^+"),
     (|w| w.en_dash.as_str(), "^="),
@@ -814,5 +842,13 @@ fn special_entries(words: &FindLabels, replacing: bool, wildcards: bool) -> Vec<
         (true, false) => REPLACE_CODES.iter().collect(),
         (true, true) => std::iter::once(&FIND_EXPRESSION).chain(REPLACE_CODES.iter()).collect(),
     };
-    table.into_iter().map(|(name, code)| Entry::new(*code, words.special_item.fill(&[("name", name(words)), ("code", *code)]))).collect()
+    table
+        .into_iter()
+        .map(|(name, code)| {
+            // `&` starts a menu mnemonic, so double any literal ampersands (`^&` -> `^&&`) in the label while keeping
+            // the raw token as the picked value.
+            let label = words.special_item.fill(&[("name", &name(words).replace('&', "&&")), ("code", &code.replace('&', "&&"))]);
+            Entry::new(*code, label)
+        })
+        .collect()
 }

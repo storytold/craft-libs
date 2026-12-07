@@ -99,6 +99,29 @@ fn a_click_on_a_named_control_lands_on_it() {
     assert_eq!(rig.find(json!({"name": "Name"})).expect("found")["focused"], json!(true), "the click focused the field");
 }
 
+/// `ui.move {label}` puts the pointer inside the one widget with that label, ignoring case, and clicks nothing; a
+/// label two widgets share or none has is refused before anything is queued.
+#[trial]
+fn a_move_to_a_label_hovers_that_widget() {
+    let mut rig = Rig::kept(["Save", "Cancel"]);
+    let rect: Vec<f64> = rig.find(json!({"name": "Cancel"})).expect("found")["rect"]
+        .as_array()
+        .expect("a rect")
+        .iter()
+        .map(|v| v.as_f64().expect("a number"))
+        .collect();
+    rig.send("ui.move", json!({"label": "cancel"})).expect("valid");
+    let at = rig.pointer.get().expect("the pointer arrived");
+    let (x, y) = (f64::from(at.x), f64::from(at.y));
+    assert!(x >= rect[0] && x <= rect[0] + rect[2] && y >= rect[1] && y <= rect[1] + rect[3], "{at:?} lies in {rect:?}");
+    assert_eq!(rig.counts(), [0, 0], "a move clicks nothing");
+
+    let mut twins = Rig::kept(["Go", "Go"]);
+    assert!(twins.send("ui.move", json!({"label": "Go"})).is_err(), "two widgets share the label");
+    assert!(twins.send("ui.move", json!({"label": "Stop"})).is_err(), "no widget has it");
+    assert!(twins.host.injected_idle(), "nothing was queued");
+}
+
 /// A name two controls share needs an `index`; an unknown name matches none; neither queues anything. Before the
 /// first kept pass there is no tree to look in.
 #[trial]
@@ -201,6 +224,63 @@ fn inspect_lists_reported_nodes_in_tree_order_with_their_filters() {
     assert!(labels(&behind).contains(&"Apply".to_owned()), "the modal's own button is: {behind}");
     assert!(resolve(&tree, &NodeTarget::Label("Open".into()), Declared::Click).is_err(), "nor is it resolved");
     assert!(resolve(&tree, &NodeTarget::Label("apply".into()), Declared::Click).is_ok(), "a label matches ignoring case");
+}
+
+/// A click by label addresses its widget, not a point: when the application withdraws its input because the layout
+/// changed, the click still activates its button and answers with success. Only when the node is gone does it fail,
+/// naming the node, and nothing is clicked.
+#[trial]
+fn a_labelled_click_survives_a_target_change_and_fails_only_when_its_node_is_gone() {
+    use craft_automation::control::{ControlChannel, ControlRequest, Reply};
+
+    let saves = Rc::new(Cell::new(0));
+    let shown = Rc::new(Cell::new(true));
+    let (counted, showing) = (saves.clone(), shown.clone());
+    let mut fx = Fixture::new(move |ui| {
+        if showing.get() && Button::new("Save").show(ui).clicked() {
+            counted.set(counted.get() + 1);
+        }
+    });
+    let host = WindowHost::of(fx.ctx());
+    host.keep_access_tree();
+    fx.settle();
+    let (_transport, requests) = std::sync::mpsc::channel();
+    let mut channel = ControlChannel::new(requests);
+    let none = |_: usize, _: Pos2| None;
+    let wait = |fx: &mut Fixture, channel: &mut ControlChannel, reply: std::sync::mpsc::Receiver<Value>| {
+        for _ in 0..32 {
+            channel.poll_input(&host);
+            if let Ok(answer) = reply.try_recv() {
+                return answer;
+            }
+            fx.frame(Vec::new());
+        }
+        panic!("the waiter is answered");
+    };
+    let click = |channel: &mut ControlChannel| {
+        input_method("ui.click", &json!({"label": "Save"}), &host, ViewportId::ROOT, &none).expect("a method").expect("Save is on screen");
+        let (req, reply) = ControlRequest::new("ui.click", json!({"label": "Save"}));
+        channel.settle(req, Reply::AfterInput, None, 0.0);
+        reply
+    };
+
+    let reply = click(&mut channel);
+    host.withdraw_injected(ViewportId::ROOT);
+    let answer = wait(&mut fx, &mut channel, reply);
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(saves.get(), 1, "the click reached Save after the change");
+
+    // A key ahead of the click runs a pass with Save gone, so the click's node is gone when the change comes.
+    input_method("ui.key", &json!({"key": "A"}), &host, ViewportId::ROOT, &none).expect("a method").expect("valid");
+    let reply = click(&mut channel);
+    shown.set(false);
+    fx.frame(Vec::new());
+    host.withdraw_injected(ViewportId::ROOT);
+    let answer = wait(&mut fx, &mut channel, reply);
+    let error = answer["error"].as_str().unwrap_or_default();
+    assert!(error.contains("Save") && error.contains("no longer on screen"), "the failure names the node: {answer}");
+    assert_eq!(saves.get(), 1, "nothing was clicked");
+    assert!(host.injected_idle());
 }
 
 /// A click by label activates its button once; a secondary click opens the node's context menu; a focus by the id

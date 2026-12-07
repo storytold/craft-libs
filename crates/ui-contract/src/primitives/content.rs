@@ -8,7 +8,7 @@ use crate::runtime::egui::text_layout;
 use crate::runtime::env::Env;
 use crate::style::{DataColor, Ink, StyleCx, UiTokens, ink_color};
 use craft_i18n::{Direction, Format, WordSet};
-use egui::epaint::text::{FontId, TextDirection};
+use egui::epaint::text::{FontId, TextDirection, VariationCoords};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, Context, FontFamily, Painter, Stroke};
 use std::borrow::Cow;
@@ -42,7 +42,8 @@ impl<'a> ContentPainterCx<'a> {
     /// content-paint kit reads.
     #[doc(hidden)]
     pub fn new(painter: Painter, env: &'a Env, ink: Ink) -> Self {
-        ContentPainterCx { painter, tokens: &env.tokens, direction: env.direction, env, ink, data: super::DataMode::Full }
+        let data = if env.enabled { super::DataMode::Full } else { super::DataMode::Dimmed };
+        ContentPainterCx { painter, tokens: &env.tokens, direction: env.direction, env, ink, data }
     }
 
     /// The same painter whose `with_draw` paints data colours in `data`.
@@ -55,14 +56,21 @@ impl<'a> ContentPainterCx<'a> {
     /// it draws the face of.
     #[doc(hidden)]
     pub fn style_cx(&self) -> StyleCx<'_> {
-        StyleCx::of_env(self.painter.ctx(), self.env)
+        StyleCx::of_env(self.painter.ctx(), self.env).surface_ink(self.ink)
     }
 
-    /// Runs `paint` with a `Draw` over this painter, in the scope's tokens and direction.
-    #[doc(hidden)]
+    /// Paints framework content with the scope's tokens, direction and surface ink. The draw inherits this
+    /// painter's clipping, fades and disabled data treatment.
     pub fn with_draw<R>(&self, paint: impl FnOnce(&Draw<'_>) -> R) -> R {
         let record = RefCell::new(PaintRecord::default());
-        paint(&Draw::new(&self.painter, &record, DrawEnv { tokens: self.tokens, direction: self.direction, ink: self.ink }).data(self.data))
+        paint(
+            &Draw::new(
+                &self.painter,
+                &record,
+                DrawEnv { tokens: self.tokens, direction: self.direction, ink: self.ink, mark: self.env.get::<super::FlagMark>() },
+            )
+            .data(self.data),
+        )
     }
 
     /// The colour of text and glyphs on the surface being painted: the resolved content-text colour `Draw` paints
@@ -188,6 +196,7 @@ impl<'a> DocText<'a> {
                     italics: run.italic,
                     underline: line(run.underline),
                     strikethrough: line(run.strikethrough),
+                    coords: VariationCoords::new(run.coords.iter().copied()),
                     ..TextFormat::default()
                 },
             );
@@ -222,6 +231,10 @@ pub struct DocRun<'a> {
     /// Space in points before the run. On the first run of a paragraph it is the first-line indent: a wrapped row
     /// starts at the edge.
     pub indent: f32,
+    /// The variation coordinates the run is drawn at (axis tag, value), over those of its face
+    /// ([`FaceBytes::coords`](crate::fonts::FaceBytes::coords)): one variable face registered once draws every style a
+    /// document or an axis slider asks for. Empty draws the face as it is registered.
+    pub coords: Cow<'a, [([u8; 4], f32)]>,
 }
 
 /// A run of text in one face of a document's fonts, which [`Draw::face_run`](super::Draw::face_run) draws on a
@@ -272,7 +285,18 @@ impl<'a> FaceRun<'a> {
 impl<'a> DocRun<'a> {
     /// A regular-weight upright run without lines or indent.
     pub fn new(text: impl Into<Cow<'a, str>>, font: FontRef, size: f32, color: DataColor) -> Self {
-        DocRun { text: text.into(), font, size, weight: REGULAR, italic: false, color, underline: false, strikethrough: false, indent: 0.0 }
+        DocRun {
+            text: text.into(),
+            font,
+            size,
+            weight: REGULAR,
+            italic: false,
+            color,
+            underline: false,
+            strikethrough: false,
+            indent: 0.0,
+            coords: Cow::Borrowed(&[]),
+        }
     }
 
     /// Italic.
@@ -310,7 +334,14 @@ impl<'a> DocRun<'a> {
         self
     }
 
-    /// The run owning its text.
+    /// The run drawn at the variation coordinates `coords` (axis tag, value) of its face.
+    #[must_use]
+    pub fn coords(mut self, coords: impl Into<Cow<'a, [([u8; 4], f32)]>>) -> Self {
+        self.coords = coords.into();
+        self
+    }
+
+    /// The run owning its text and coordinates.
     pub fn into_owned(self) -> DocRun<'static> {
         DocRun {
             text: Cow::Owned(self.text.into_owned()),
@@ -322,6 +353,7 @@ impl<'a> DocRun<'a> {
             underline: self.underline,
             strikethrough: self.strikethrough,
             indent: self.indent,
+            coords: Cow::Owned(self.coords.into_owned()),
         }
     }
 }

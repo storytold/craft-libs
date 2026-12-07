@@ -1,18 +1,18 @@
 //! Stories of the text editor: a caret, a selection and marked text on a canvas. The story is the app: it lays the
 //! text out in monospace cells and paints it under the editor.
 
+use super::{CaretAffinity, ClickRuns, TextReplacement};
+
 use std::ops::Range;
 
-use craft_behavior::kurbo::Point;
-use craft_behavior::{CanvasView, Metrics, Mixed, Sense};
-use craft_ui::canvas::{Canvas, canvas_space};
-use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PaintUi, Role, Show as _, ShowContainer as _, Validity};
-use craft_ui::fonts::FontRef;
-use craft_ui::primitives::{DocRun, DocText};
-use craft_ui::runtime::env::Message;
-use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
+use craft_behavior::kurbo::{Point, Vec2 as DocVec};
+use craft_behavior::{CanvasView, Mixed};
+use craft_ui::canvas::Canvas;
+use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity};
+use craft_ui::runtime::env::{Env, Message};
+use craft_ui::testing::canvas_story::{FontOutline, StoryPicture, paint_shapes, show_document, text_shapes};
 use craft_ui::testing::{Drive, StoryData, StoryOutput, stage_fitting, story};
-use egui::{Pos2, Rect, Response, Ui, Vec2};
+use egui::{Pos2, Rect, Ui, Vec2};
 
 use super::{CaretLine, EditKind, EditorMode, HostLine, HostRun, TextEditor, TextEditorHost, TextSelection};
 
@@ -56,8 +56,13 @@ impl MonoHost {
         }
     }
 
-    /// The row an offset starts: at a soft wrap, the row after it.
-    fn row_of(rows: &[Range<usize>], offset: usize) -> usize {
+    /// Affinity preserves which side of a shared row boundary owns the caret.
+    fn row_of(rows: &[Range<usize>], offset: usize, affinity: CaretAffinity) -> usize {
+        if affinity == CaretAffinity::Upstream
+            && let Some(line) = rows.windows(2).position(|pair| pair[0].end == offset && pair[1].start == offset)
+        {
+            return line;
+        }
         rows.iter().rposition(|row| row.start <= offset).unwrap_or(0)
     }
 
@@ -101,7 +106,7 @@ impl TextEditorHost for MonoHost {
         &self.text
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, _: EditKind) -> Option<usize> {
+    fn replace(&mut self, range: Range<usize>, text: &str, _: EditKind) -> Option<TextReplacement> {
         let byte = |chars: usize| self.text.char_indices().nth(chars).map_or(self.text.len(), |(at, _)| at);
         let (from, to) = (byte(range.start), byte(range.end));
         let room = self.max_chars.map_or(usize::MAX, |max| max.saturating_sub(self.text.chars().count().saturating_sub(range.len())));
@@ -111,7 +116,7 @@ impl TextEditorHost for MonoHost {
             return None;
         }
         self.text.replace_range(from..to, &kept);
-        Some(kept.chars().count())
+        Some(TextReplacement::new(range.start..range.start + kept.chars().count(), TextSelection::caret_at(range.start + kept.chars().count())))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
@@ -121,9 +126,9 @@ impl TextEditorHost for MonoHost {
         ((row.start + (at.x / CELL).round().max(0.0) as usize).min(row.end), line)
     }
 
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine> {
+    fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine> {
         let rows = self.rows();
-        let line = line.unwrap_or_else(|| Self::row_of(&rows, offset)).min(rows.len() - 1);
+        let line = Self::row_of(&rows, offset, affinity);
         let x = offset.saturating_sub(rows[line].start) as f64 * CELL;
         Some(CaretLine { top: Point::new(x, line as f64 * LINE), bottom: Point::new(x, (line + 1) as f64 * LINE) })
     }
@@ -170,80 +175,19 @@ impl TextEditorHost for MonoHost {
         rows[line.min(rows.len() - 1)].clone()
     }
 
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize {
+    fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
         let rows = self.rows();
-        let line = Self::row_of(&rows, offset);
+        let line = Self::row_of(&rows, offset, affinity);
         let target = (line as i32 + lines).clamp(0, rows.len() as i32 - 1) as usize;
-        (rows[target].start + (offset - rows[line].start)).min(rows[target].end)
+        let offset = (rows[target].start + offset.saturating_sub(rows[line].start)).min(rows[target].end);
+        (offset, super::hit_affinity(&self.lines(), offset, target))
     }
 
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize {
+    fn line_edge(&mut self, offset: usize, affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity) {
         let rows = self.rows();
-        let row = &rows[Self::row_of(&rows, offset)];
-        if end { row.end } else { row.start }
-    }
-}
-
-/// The style of the story's text.
-#[derive(Clone, Debug, PartialEq, ComponentStyle)]
-struct MonoTextStyle {
-    #[style(metrics)]
-    metrics: Metrics,
-    /// The text colour.
-    ink: StyleColor,
-}
-
-/// The app's paint of the host's text: each char centred in its cell, through the canvas view.
-#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
-#[component(unregistered)]
-struct MonoText {
-    #[common]
-    common: Common,
-    rows: Vec<String>,
-    /// Each char is painted as a bullet, as a password field's host lays it out.
-    masked: bool,
-}
-
-impl Component for MonoText {
-    const ROLE: Role = Role::None;
-    const PARTS: bool = false;
-    const STOPS: bool = false;
-    const INPUT: craft_behavior::Input = craft_behavior::Input::Display;
-    const SHOWS_LABEL: bool = false;
-    const OVERLAYS: bool = false;
-    type Style = MonoTextStyle;
-    type Output = Response;
-
-    fn style(cx: &StyleCx<'_>, _: MonoTextStyleKey) -> MonoTextStyle {
-        MonoTextStyle { metrics: Metrics::new(), ink: cx.color(cx.tokens.color.text.normal) }
-    }
-
-    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::ZERO
-    }
-
-    fn sense(&self) -> Sense {
-        Sense::empty()
-    }
-
-    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let Some(space) = canvas_space(&cx.env) else { return };
-        let draw = ui.draw();
-        let ink = DataColor::new(cx.style.ink.egui());
-        let size = TEXT_SIZE * space.view.zoom as f32;
-        for (line, text) in self.rows.iter().enumerate() {
-            for (column, c) in text.chars().enumerate() {
-                let c = if self.masked { '•' } else { c };
-                let centre = space.view.to_screen(Point::new((column as f64 + 0.5) * CELL, (line as f64 + 0.5) * LINE));
-                let run = [DocRun::new(c.to_string(), FontRef::monospace(), size, ink)];
-                let layout = cx.layout_doc(&DocText::new(&run));
-                draw.galley(centre - layout.size() / 2.0, &layout);
-            }
-        }
-    }
-
-    fn finish(self, cx: Cx<'_, Self>) -> Response {
-        cx.response.clone()
+        let line = Self::row_of(&rows, offset, affinity);
+        let offset = if end { rows[line].end } else { rows[line].start };
+        (offset, super::hit_affinity(&self.lines(), offset, line))
     }
 }
 
@@ -256,10 +200,11 @@ struct Field {
     mode: EditorMode,
     masked: bool,
     max_chars: Option<usize>,
+    click_runs: ClickRuns,
 }
 
 impl Field {
-    const CANVAS: Field = Field { mode: EditorMode::Canvas, masked: false, max_chars: None };
+    const CANVAS: Field = Field { mode: EditorMode::Canvas, masked: false, max_chars: None, click_runs: ClickRuns::Lines };
 
     fn mode(mode: EditorMode) -> Field {
         Field { mode, ..Field::CANVAS }
@@ -270,7 +215,7 @@ impl Field {
 /// stage's width, whose view puts document (0, 0) at its top left. The host's edits (typed, pasted and composed text)
 /// are written back to `text`, which the story keeps between passes.
 fn over_canvas(ui: &mut Ui, text: &mut String, mut bind: Bind<'_, TextSelection>, field: Field) -> StoryOutput {
-    let Field { mode, masked, max_chars } = field;
+    let Field { mode, masked, max_chars, click_runs } = field;
     let mut host = MonoHost { text: std::mem::take(text), columns: 1, max_chars };
     let room = stage_fitting(ui, |width| {
         // One cell stays free at the end of a row for the caret after its last char.
@@ -278,14 +223,41 @@ fn over_canvas(ui: &mut Ui, text: &mut String, mut bind: Bind<'_, TextSelection>
         host.extent().y
     });
     let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+    let definitions = craft_ui::fonts::deflated_default_definitions();
+    let Some(font) =
+        definitions.families.get(&egui::FontFamily::Monospace).and_then(|family| family.first()).and_then(|name| definitions.font_data.get(name))
+    else {
+        *text = host.text;
+        return StoryOutput::default().readout("The story's monospace face is unavailable");
+    };
+    let face = match FontOutline::from_bytes(font.bytes(), 0, &[]) {
+        Ok(face) => face,
+        Err(error) => {
+            *text = host.text;
+            return StoryOutput::default().readout(error.to_string());
+        }
+    };
+    let env = Env::of(ui);
+    let ink = craft_ui::style::rgba_color(env.tokens.color.text.normal);
+    let surface = craft_ui::style::rgba_color(env.tokens.color.surface.panel);
     let shown = Canvas::new("Document").view(view).show_at(ui, room, |ui, _| {
         let bounds = Rect::from_min_size(view.to_screen(Point::ZERO), host.extent_with_caret_cell());
-        MonoText { common: Common::new(), rows: host.row_texts(), masked }.show_at(ui, bounds);
-        let editor = TextEditor::new("Text", &mut host, bind.reborrowed()).mode(mode);
-        if masked { editor.masked() } else { editor }.show_at(ui, bounds)
+        let rows = host.row_texts();
+        let content = rows.join("\n");
+        let content = if masked { content.chars().map(|c| if c == '\n' { c } else { '•' }).collect() } else { content };
+        let shapes = match text_shapes(&face, &content, Point::ZERO, DocVec::new(CELL, LINE), f64::from(TEXT_SIZE), ink) {
+            Ok(shapes) => shapes,
+            Err(error) => return StoryOutput::default().readout(error.to_string()),
+        };
+        let revision = super::fingerprint(&format!("{content}:{ink:?}:{surface:?}")).1;
+        let extent = host.extent_with_caret_cell();
+        let picture = StoryPicture::new(extent.x.ceil() as u32, extent.y.ceil() as u32, |p| paint_shapes(&shapes, surface, p)).revision(revision);
+        show_document(ui, room, &picture);
+        let editor = TextEditor::new("Text", &mut host, bind.reborrowed()).mode(mode).click_runs(click_runs);
+        StoryOutput::from(if masked { editor.masked() } else { editor }.show_at(ui, bounds))
     });
     *text = host.text;
-    shown.inner.map(StoryOutput::from).unwrap_or_default()
+    shown.inner.unwrap_or_default()
 }
 
 /// The canvas editor over `text` with `selection` on a canvas.
@@ -369,4 +341,10 @@ fn editor_field_lines(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(TextEditor<'static>, covers = [], drive = Drive::Never)]
 fn editor_masked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     as_field(ui, data, "hunter22", TextSelection::caret_at(8), Field { masked: true, ..Field::mode(EditorMode::FieldLine) })
+}
+
+/// Successive clicks select the caret, word, paragraph and all text.
+#[story(TextEditor<'static>, covers = [], drive = Drive::Never)]
+fn paragraph_click_runs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    as_field(ui, data, SAMPLE, TextSelection::caret_at(0), Field { click_runs: ClickRuns::Paragraphs, ..Field::CANVAS })
 }

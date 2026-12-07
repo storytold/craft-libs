@@ -3,7 +3,8 @@
 
 use craft_keymap::keymap::Problem;
 use craft_theme::variant::Tone;
-use craft_ui::contract::{BodyCx, Props as _, Show as _, ShowContainer as _};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{BodyCx, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
@@ -11,6 +12,7 @@ use craft_ui::runtime::access::Politeness;
 use craft_ui::sections::Section;
 use egui::Ui;
 
+use crate::shortcuts::CellEdit;
 use crate::shortcuts::rows::Filter;
 use crate::shortcuts::state::{Answer, DialogState, Env, Prompt, binding_error};
 use crate::shortcuts::words::{ShortcutWords, around_chord};
@@ -18,9 +20,62 @@ use crate::shortcuts::words::{ShortcutWords, around_chord};
 /// The bars for one pass.
 pub(super) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut DialogState) {
     prompt(ui, env, state);
+    pending(ui, env, state);
     conflict_bar(ui, env, state);
     message(ui, env, state);
+    instructions(ui, env, state);
     info(ui, env, state);
+}
+
+/// [`CellEdit::Pending`]: the warning on the chord waiting in a shortcut cell, with Accept and Go to Conflict when it
+/// is taken from another command and Undo Changes, then Accept, which can be pressed while a cell is being edited.
+fn pending(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
+    enum Action {
+        TakeAndGo,
+        Drop,
+    }
+
+    if env.options.cell_edit != CellEdit::Pending || !env.options.editable || state.modal() {
+        return;
+    }
+    let words = env.text.words();
+    if let Some(p) = state.pending.clone()
+        && let Some(text) = &p.text
+    {
+        let text = around_chord(env.text.rtl(), text, &p.chord);
+        let mut notice =
+            Notice::new(Tone::Warn, text).id_salt(("shortcuts.pending", p.chord.as_str())).layout(NoticeLayout::Inline).announce(Politeness::Polite);
+        let mut actions = Vec::new();
+        if !p.holders.is_empty() {
+            notice = notice.action(NoticeAction::new(words.accept_and_go_to_conflict.clone()));
+            actions.push(Action::TakeAndGo);
+        }
+        notice = notice.action(NoticeAction::new(words.undo_changes.clone()));
+        actions.push(Action::Drop);
+        match notice.show(ui).action.and_then(|at| actions.get(at)) {
+            Some(Action::TakeAndGo) => state.accept_pending_and_go(env),
+            Some(Action::Drop) => state.drop_pending(),
+            None => {}
+        }
+    }
+    let accept = Button::new(words.accept.clone())
+        .id_salt("shortcuts.accept")
+        .enabled(state.cell_open())
+        .tooltip(words.give_this_command_the_pressed_shortcut.clone())
+        .show(ui);
+    if clicked(&accept) {
+        state.accept_pending(env);
+    }
+}
+
+/// [`Options::instructions`](crate::shortcuts::Options::instructions) while no shortcut cell is being edited.
+fn instructions(ui: &mut Ui, env: &Env<'_>, state: &DialogState) {
+    if let Some(text) = &env.options.instructions
+        && !state.cell_open()
+        && !state.modal()
+    {
+        Text::new(text.clone()).shade(Shade::Muted).show(ui);
+    }
 }
 
 /// The question being asked, with its answers: Save, Don't Save and Cancel, or the confirmation and Cancel.
@@ -49,30 +104,40 @@ fn prompt(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
 }
 
 fn conflict_bar(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
-    let Some(conflict) = state.conflict.clone() else { return };
-    let words = env.text.words();
-    let chord = env.text.trigger(&conflict.binding.trigger, env.keymap.platform());
-    let text = around_chord(env.text.rtl(), &conflict.text, &chord);
-    let mut notice = Notice::new(Tone::Warn, text)
-        .id_salt("shortcuts.conflict")
-        .layout(NoticeLayout::Inline)
-        .announce(Politeness::Polite)
-        .action(NoticeAction::new(words.take_it.clone()))
-        .action(NoticeAction::new(words.accept_and_go_to_conflict.clone()));
-    let keep = env.options.allow_keep;
-    if keep {
-        notice = notice.action(NoticeAction::new(words.keep_both.clone()));
+    enum Action {
+        Take,
+        TakeAndGo,
+        Keep,
+        Dismiss,
     }
-    // Photoshop's wording for turning the new shortcut down is "Undo Changes", the notice's last action.
-    let undo_at = if keep { 3 } else { 2 };
-    notice = notice.action(NoticeAction::new(words.undo_changes.clone()));
+
+    let Some(conflict) = state.visible_conflict(env).cloned() else { return };
+    let words = env.text.words();
+    let text = conflict.notice_text(env);
+    let keep = conflict.can_keep && env.options.allow_keep;
+    let mut notice = Notice::new(Tone::Warn, text)
+        .id_salt(("shortcuts.conflict", conflict.revision, keep))
+        .layout(NoticeLayout::Inline)
+        .announce(Politeness::Polite);
+    let mut actions = Vec::new();
+    for (available, label, action) in [
+        (conflict.can_steal, &words.take_it, Action::Take),
+        (conflict.can_steal, &words.accept_and_go_to_conflict, Action::TakeAndGo),
+        (keep, &words.keep_both, Action::Keep),
+        (true, &words.undo_changes, Action::Dismiss),
+    ] {
+        if available {
+            notice = notice.action(NoticeAction::new(label.clone()));
+            actions.push(action);
+        }
+    }
     let out = notice.show(ui);
-    match out.action {
-        Some(0) => state.take_it(env),
-        Some(1) => state.take_it_and_go(env),
-        Some(2) if keep => state.keep_both(env),
-        Some(at) if at == undo_at => state.dismiss_conflict(),
-        _ => {}
+    match out.action.and_then(|at| actions.get(at)) {
+        Some(Action::Take) => state.take_it(env),
+        Some(Action::TakeAndGo) => state.take_it_and_go(env),
+        Some(Action::Keep) => state.keep_both(env),
+        Some(Action::Dismiss) => state.dismiss_conflict(),
+        None => {}
     }
 }
 
@@ -92,7 +157,7 @@ fn message(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
     }
     let out = notice.show(ui);
     match (out.action, &goto) {
-        (Some(0), Some(command)) => state.go_to(command),
+        (Some(0), Some(command)) => state.go_to(env, command),
         (Some(at), Some(_)) if undo && at == 1 => state.undo(env),
         (Some(0), None) if undo => state.undo(env),
         _ => {}

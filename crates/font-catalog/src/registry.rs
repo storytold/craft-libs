@@ -4,10 +4,20 @@
 
 use std::path::PathBuf;
 
+#[cfg(test)]
+thread_local! {
+    /// What [`registered_font_files`] gives on this thread in tests, in place of the registry.
+    pub(crate) static REGISTERED: std::cell::RefCell<Option<Vec<PathBuf>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The full paths the registry lists for the machine's and the current user's fonts, sorted and
 /// without repeats. Bare file names (files in the Windows font folder) are left out: the scan
 /// reads that folder. Empty elsewhere than on Windows.
 pub(crate) fn registered_font_files() -> Vec<PathBuf> {
+    #[cfg(test)]
+    if let Some(files) = REGISTERED.with_borrow(Clone::clone) {
+        return files;
+    }
     #[cfg(windows)]
     {
         const MAX_REGISTERED: usize = 1 << 16;

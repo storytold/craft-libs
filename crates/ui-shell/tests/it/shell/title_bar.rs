@@ -32,7 +32,7 @@ fn sent(embedded: bool) -> (Vec<ViewportCommand>, Option<Caption>) {
     let frame = |events: Vec<Event>| {
         windows.frame(events, vec![], |ui| {
             if embedded {
-                let _ = AppShell::embedded(WindowKey::new("preview")).title_bar(|ui, _, _: &mut ()| show_bar(ui)).show(ui, &mut ());
+                let _ = AppShell::embedded(WindowKey::new("preview")).title_bar(|_| None, |ui, _, _: &mut ()| show_bar(ui)).show(ui, &mut ());
             } else {
                 show_bar(ui);
             }
@@ -92,6 +92,129 @@ fn a_title_bar_in_an_embedded_shell_acts_on_no_window() {
     let (commands, clicked) = sent(false);
     assert_eq!(clicked, Some(Caption::Maximize), "the window's bar reports the caption");
     assert!(!commands.is_empty(), "the window's bar acts on the window");
+}
+
+/// The window commands a title bar with a Home button in its leading content sends for each step list of `gestures`,
+/// in order, given the Home button's centre and a free point of the band.
+fn home_bar_sent(gestures: impl Fn(Pos2, Pos2) -> Vec<Vec<Vec<Event>>>) -> Vec<Vec<ViewportCommand>> {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Show as _;
+    let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+    let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).frame(Decision { frame, overridden: None, desktop }));
+    let bar = Cell::new(Rect::NOTHING);
+    let frame = |events: Vec<Event>| {
+        windows.frame(events, vec![], |ui| {
+            let shown = TitleBar::new().show_titled(
+                ui,
+                Title::new("Landscape.psd"),
+                |ui, _| {
+                    Button::new("Home").show(ui);
+                },
+                |_, _| {},
+            );
+            bar.set(shown.response.rect);
+        })
+    };
+    frame(vec![]);
+    let settled = frame(vec![]);
+    let tree = &settled.trees.iter().rev().find(|(viewport, _)| *viewport == ViewportId::ROOT).expect("the root pass ran").1;
+    let home = tree
+        .with_role(Role::BUTTON)
+        .into_iter()
+        .find(|key| tree.name_of(*key) == Some("Home"))
+        .and_then(|key| tree.bounds_of(key))
+        .expect("the bar shows its Home button")
+        .center();
+    // The title is no control: the band lies under it.
+    let band = bar.get().center();
+    gestures(home, band)
+        .into_iter()
+        .map(|steps| {
+            steps
+                .into_iter()
+                .flat_map(|events| frame(events).commands)
+                .map(|(_, command)| command)
+                .filter(|command| matches!(command, ViewportCommand::StartDrag | ViewportCommand::Maximized(_) | ViewportCommand::OuterPosition(_)))
+                .collect()
+        })
+        .collect()
+}
+
+/// A press on a control over the band is the control's: a press-drag that starts on the bar's Home button neither
+/// moves the window nor drags, and a double click on it does not maximize the window. The band used to take the drag
+/// under the button, as a drag-only root under a button in it does, so the drag moved the window and the double click
+/// zoomed it. The free band still moves the window, and its double click still maximizes it.
+#[trial]
+fn a_press_on_a_control_over_the_band_never_moves_or_zooms_the_window() {
+    let sent = home_bar_sent(|home, band| {
+        let drag = |at: Pos2| vec![vec![moved(at)], vec![press(at)], vec![moved(at + vec2(40.0, 0.0))], vec![release(at + vec2(40.0, 0.0))], vec![]];
+        let double = |at: Pos2| vec![vec![moved(at)], vec![press(at)], vec![release(at)], vec![press(at)], vec![release(at)], vec![]];
+        vec![drag(home), double(home), drag(band), double(band)]
+    });
+    let [home_drag, home_double, band_drag, band_double] = &sent[..] else { panic!("four gestures ran: {sent:?}") };
+    assert!(home_drag.is_empty(), "a drag from Home does not move the window: {home_drag:?}");
+    assert!(home_double.is_empty(), "a double click on Home does not maximize the window: {home_double:?}");
+    assert!(band_drag.contains(&ViewportCommand::StartDrag), "a drag of the free band moves the window: {band_drag:?}");
+    assert!(band_double.contains(&ViewportCommand::Maximized(true)), "a double click on the free band maximizes the window: {band_double:?}");
+}
+
+/// The OS may move the window (macOS `NSWindow.movable`) only where a press would go to the bar's free band: not over
+/// the bar's Home button, over the free band yes. The bar runs in a measuring run before its drawn run, as in a
+/// measured container, and the flag reads the same in the pass and after it. Read after the pass, it used to say the
+/// window was movable everywhere: egui had counted the pass by then, so the flag the pass wrote looked stale.
+#[trial]
+fn the_window_is_movable_from_the_free_band_and_not_from_a_control_over_it() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Show as _;
+    use craft_ui::runtime::measure;
+    use craft_ui::shell::title_bar::window_movable;
+    let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+    let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).frame(Decision { frame, overridden: None, desktop }));
+    let (bar, in_pass) = (Cell::new(Rect::NOTHING), Cell::new(None));
+    let show = |ui: &mut Ui| {
+        TitleBar::new()
+            .show_titled(
+                ui,
+                Title::new("Landscape.psd"),
+                |ui, _| {
+                    Button::new("Home").show(ui);
+                },
+                |_, _| {},
+            )
+            .response
+            .rect
+    };
+    let frame = |events: Vec<Event>| {
+        windows.frame(events, vec![], |ui| {
+            let ctx = ui.ctx().clone();
+            let builder = egui::UiBuilder::new().sizing_pass().invisible();
+            measure::run(&ctx, || ui.scope_builder(builder, show));
+            bar.set(show(ui));
+            in_pass.set(Some(window_movable(&ctx)));
+        })
+    };
+    frame(vec![]);
+    let settled = frame(vec![]);
+    let tree = &settled.trees.iter().rev().find(|(viewport, _)| *viewport == ViewportId::ROOT).expect("the root pass ran").1;
+    let home = tree
+        .with_role(Role::BUTTON)
+        .into_iter()
+        .find(|key| tree.name_of(*key) == Some("Home"))
+        .and_then(|key| tree.bounds_of(key))
+        .expect("the bar shows its Home button")
+        .center();
+    // The title is no control: the band lies under it.
+    let band = bar.get().center();
+    for (at, movable, what) in [(home, false, "over Home"), (band, true, "over the free band"), (home, false, "over Home again")] {
+        frame(vec![moved(at)]);
+        frame(vec![]);
+        assert_eq!(in_pass.get(), Some(movable), "{what}, read in the pass");
+        assert_eq!(window_movable(&windows.ctx), movable, "{what}, read after the pass");
+    }
 }
 
 /// The shell sends the window title once after a change and not again while the viewport reports it; an embedded shell
@@ -282,22 +405,25 @@ fn lights_right_bar(follows: bool, lights_right: bool) -> impl Fn(&str) -> Rect 
         windows.frame(vec![], vec![], |ui| {
             let _ = AppShell::new(WindowKey::main())
                 .title_follows_lights(follows)
-                .title_bar(|ui, _, _: &mut ()| {
-                    let _ = TitleBar::new()
-                        .trailing(|ui, _| {
-                            Button::new("Discord").show(ui);
-                            Button::new("Preferences").show(ui);
-                        })
-                        .show(ui, |ui, _| {
-                            Button::new("Home").show(ui);
-                            let _ = DocumentTabs::new("Documents", &tabs)
-                                .selected(0)
-                                .trailing(|ui| {
-                                    Button::new("Open").show(ui);
-                                })
-                                .show(ui);
-                        });
-                })
+                .title_bar(
+                    |_| None,
+                    |ui, _, _: &mut ()| {
+                        let _ = TitleBar::new()
+                            .trailing(|ui, _| {
+                                Button::new("Discord").show(ui);
+                                Button::new("Preferences").show(ui);
+                            })
+                            .show(ui, |ui, _| {
+                                Button::new("Home").show(ui);
+                                let _ = DocumentTabs::new("Documents", &tabs)
+                                    .selected(0)
+                                    .trailing(|ui| {
+                                        Button::new("Open").show(ui);
+                                    })
+                                    .show(ui);
+                            });
+                    },
+                )
                 .body(|_, _, _| {})
                 .show(ui, &mut ());
         })
@@ -352,4 +478,216 @@ fn the_lights_room_follows_the_lights_without_mirroring_the_bar() {
     let rect = lights_right_bar(true, false);
     assert!(rect("Home").left() >= lights - 0.5, "Home {:?} after the lights at the left", rect("Home"));
     assert!(rect("Preferences").right() >= width - 20.0, "Preferences {:?} at the right end", rect("Preferences"));
+}
+
+/// A Windows title bar with a brand button, a menu bar of an image editor's menus and the document title.
+fn whole_bar(ui: &mut Ui) {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Show as _;
+    use craft_ui::menu::MenuItem;
+    use craft_ui::menu::bar::{MenuBar, MenuTitle};
+    let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+    let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+    let _ = TitleBar::new().frame(frame).show_titled(
+        ui,
+        Title::new("Untitled-1.psd"),
+        |ui, _| {
+            Button::new("Brand").show(ui);
+            let names = ["&File", "&Edit", "&Image", "&Layer", "&Type", "&Select", "Fil&ter", "&3D", "&View", "&Plugins", "&Window", "&Help"];
+            let titles = names
+                .into_iter()
+                .map(|name| {
+                    MenuTitle::new(name, |ui| {
+                        MenuItem::new("Row").show(ui);
+                    })
+                })
+                .collect();
+            MenuBar::new("Main menu", titles).show(ui);
+        },
+        |_, _| {},
+    );
+}
+
+/// The cursor over the File title and over the band of the whole bar in a window, with the band's cursor `look`.
+fn cursors_over_the_bar(look: craft_ui::contract::MoveBandCursor) -> (Option<craft_behavior::Cursor>, Option<craft_behavior::Cursor>) {
+    let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+    let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).frame(Decision { frame, overridden: None, desktop }));
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    root.values.set(look);
+    windows.root_env(root);
+    let show = whole_bar;
+    windows.frame(vec![], vec![], show);
+    let settled = windows.frame(vec![], vec![], show);
+    let tree = &settled.trees.iter().rev().find(|(viewport, _)| *viewport == ViewportId::ROOT).expect("the root pass ran").1;
+    let title = |name: &str| {
+        tree.with_role(Role::MENU_ITEM).into_iter().find(|key| tree.name_of(*key) == Some(name)).and_then(|key| tree.bounds_of(key)).expect("a title")
+    };
+    let (file, help) = (title("File"), title("Help"));
+    let over = |at: Pos2| {
+        windows.frame(vec![moved(at)], vec![], show);
+        windows.frame(vec![], vec![], show);
+        craft_ui::runtime::cursor::current(&windows.ctx)
+    };
+    (over(file.center()), over(Pos2::new(help.right() + 40.0, help.center().y)))
+}
+
+/// A title bar's move band shows the open hand by default over its free band, not over the menu titles on it, which
+/// take the press (they sense clicks only); under `MoveBandCursor::Arrow` the band shows the arrow too, as an OS title
+/// bar does.
+#[trial]
+fn a_move_band_shows_the_arrow_when_the_app_asks() {
+    use craft_behavior::{Cursor, CursorIcon};
+    use craft_ui::contract::MoveBandCursor;
+    let grab = Some(Cursor::System(CursorIcon::Grab));
+    assert_eq!(cursors_over_the_bar(MoveBandCursor::Hand), (None, grab), "the hand over the free band and not the titles on it");
+    assert_eq!(cursors_over_the_bar(MoveBandCursor::Arrow), (None, None), "the arrow over the band and the titles on it");
+}
+
+/// A whole title bar in the shell's versioned title slot, which replays it as a memoized view (1600 × 1000 px at
+/// 125 %), fills the slot as the bar shown directly does: the captions end at the slot's end edge and the document
+/// title is drawn whole after the last menu.
+#[trial]
+fn a_memoized_title_bar_fills_the_title_slot() {
+    use craft_host::target::Os;
+    let slot = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&slot);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = AppShell::new(WindowKey::main()).title_bar(|_| Some(0), |ui, _, _: &mut ()| whole_bar(ui)).body(|_, _, _| {}).show(ui, &mut ());
+        if let Some(rect) = shown.regions.slots.iter().find(|(key, _)| *key == "title").map(|(_, rect)| *rect) {
+            seen.set(rect);
+        }
+    });
+    fixture.os(Os::Windows);
+    fixture.ctx().set_pixels_per_point(1.25);
+    fixture.room(vec2(1280.0, 800.0)).settle();
+    let slot = slot.get();
+    let close = fixture.by_label("Close").expect("the Close caption").rect;
+    assert!((close.right() - slot.right()).abs() <= 1.0, "the Close caption {close:?} ends at the slot's end {slot:?}");
+    let help = fixture.by_label("Help").expect("Help is a title of the menu bar").rect;
+    let (title, elided) =
+        fixture.texts().iter().find(|run| run.text == "Untitled-1.psd").map(|run| (run.rect, run.elided)).expect("the document title is painted");
+    assert!(title.left() > help.right() && title.right() < close.left(), "the title {title:?} lies between Help {help:?} and the captions");
+    assert!(!elided, "the document title is whole");
+}
+
+/// What a bar with Windows captions `width` wide shows in `direction`, with its trailing content fitted after the
+/// leading content or, without `fitted`, in the end region, by label: the leading button, the trailing buttons ranked 1
+/// and 2 when they are there, the unranked trailing button and the Minimize caption.
+fn fitted(width: f32, direction: craft_i18n::Direction, fitted: bool) -> impl Fn(&str) -> Option<Rect> {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{BodyCx, Show as _, ShowContainer as _};
+    use craft_ui::layout_components::Row;
+    let mut fixture = Fixture::new(move |ui| {
+        let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+        let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+        let leading = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+            Button::new(MENUS).show(ui);
+        };
+        let trailing = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+            let _ = Row::new().fit_rank(1).show(ui, |ui, _| {
+                Button::new("Community").show(ui);
+            });
+            let _ = Row::new().fit_rank(2).show(ui, |ui, _| {
+                Button::new("Learn").show(ui);
+            });
+            Button::new("Share").show(ui);
+        };
+        let _ = if fitted {
+            TitleBar::new().frame(frame).show_fitted(ui, leading, trailing)
+        } else {
+            TitleBar::new().frame(frame).trailing(trailing).show(ui, leading).output
+        };
+    });
+    fixture.direction(direction).room(vec2(width, 80.0)).settle();
+    move |label: &str| fixture.by_label(label).map(|node| node.rect)
+}
+
+/// A fitted bar with a Home button and a menu bar at its start and two buttons at its end puts `space.gap.item`
+/// between Home and the first menu title and between the two trailing buttons.
+#[trial]
+fn a_fitted_bar_keeps_its_controls_an_item_gap_apart() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{BodyCx, Show as _};
+    use craft_ui::menu::MenuItem;
+    use craft_ui::menu::bar::{MenuBar, MenuTitle};
+    use craft_ui::runtime::env::Env;
+    let item = Rc::new(Cell::new(0.0f32));
+    let seen = Rc::clone(&item);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(Env::of(ui).tokens.tokens().space.gap.item);
+        let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+        let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+        let leading = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+            Button::new("Home").show(ui);
+            let titles = ["&File", "&Edit"]
+                .into_iter()
+                .map(|name| {
+                    MenuTitle::new(name, |ui| {
+                        MenuItem::new("Row").show(ui);
+                    })
+                })
+                .collect();
+            MenuBar::new("Main menu", titles).show(ui);
+        };
+        let trailing = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+            Button::new("Community").show(ui);
+            Button::new("Search").show(ui);
+        };
+        let _ = TitleBar::new().frame(frame).show_fitted(ui, leading, trailing);
+    });
+    // The app draws the window's frame, so the menu bar lives in the window on every OS. Without this a Mac host puts
+    // it at the top of the screen and the File title never shows in the window.
+    fixture.chrome(craft_host::target::WindowChrome::Integrated).room(vec2(1000.0, 80.0)).settle();
+    let item = item.get();
+    assert!(item > 0.0, "the theme has an item gap");
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+    let leading = rect("File").left() - rect("Home").right();
+    assert!(leading >= item - 0.5, "Home and File stand {leading} apart, less than the item gap {item}");
+    let trailing = rect("Search").left() - rect("Community").right();
+    assert!(trailing >= item - 0.5, "Community and Search stand {trailing} apart, less than the item gap {item}");
+}
+
+/// The leading button of the fitted bar trial: menus wider than the trailing content.
+const MENUS: &str = "File Edit Object Type Select Effect View Window Help";
+
+/// A fitted bar's trailing content takes what the leading content leaves: as the bar narrows, its ranked members
+/// leave whole, lowest rank first, while the leading content keeps its width; a ranked member that stays keeps its
+/// whole width, even where the member before it took the room; and the rest of the trailing content stays at the end,
+/// clear of the captions and no further from them than a wide unfitted bar puts it. Right to left places it the same,
+/// mirrored.
+#[trial]
+fn a_fitted_bar_drops_its_trailing_members_by_rank_before_the_leading_content_narrows() {
+    use craft_i18n::Direction;
+    let wide = fitted(1400.0, Direction::Ltr, true);
+    let (whole, learn) = (wide(MENUS).expect("the leading button"), wide("Learn").expect("Learn on a wide bar"));
+    assert!(wide("Community").is_some(), "a wide bar shows every trailing member");
+    let unfitted = fitted(1400.0, Direction::Ltr, false);
+    let end_gap = unfitted("Minimize").expect("Minimize").left() - unfitted("Share").expect("Share").right();
+    let mut dropped_alone = false;
+    for width in (360..=900).step_by(30).map(|width| width as f32) {
+        let rect = fitted(width, Direction::Ltr, true);
+        let (leading, share, minimize) =
+            (rect(MENUS).expect("the leading button"), rect("Share").expect("Share"), rect("Minimize").expect("Minimize"));
+        let (low, high) = (rect("Community").is_some(), rect("Learn"));
+        assert!(!(low && high.is_none()), "rank 2 left before rank 1 at {width}");
+        dropped_alone |= !low && high.is_some();
+        if let Some(high) = high {
+            assert!(leading.width() >= whole.width() - 0.5, "the leading content narrowed to {leading:?} at {width} while a ranked member stayed");
+            assert!(high.width() >= learn.width() - 0.5, "Learn narrowed to {high:?} at {width} instead of leaving");
+        }
+        let gap = minimize.left() - share.right();
+        assert!((-0.5..=end_gap + 0.5).contains(&gap), "Share {share:?} stands {gap} before the captions at {width}, an unfitted bar {end_gap}");
+        let mirrored = fitted(width, Direction::Rtl, true);
+        assert_eq!(
+            [mirrored("Community").is_some(), mirrored("Learn").is_some()],
+            [low, high.is_some()],
+            "right to left keeps the same members at {width}"
+        );
+        let (rtl_leading, rtl_share) = (mirrored(MENUS).expect("the leading button"), mirrored("Share").expect("Share"));
+        assert!((rtl_share.left() - (width - share.right())).abs() <= 0.5, "Share {rtl_share:?} mirrors {share:?} at {width}");
+        assert!((rtl_leading.right() - (width - leading.left())).abs() <= 0.5, "the leading content {rtl_leading:?} mirrors {leading:?} at {width}");
+    }
+    assert!(dropped_alone, "rank 1 never left alone");
 }
