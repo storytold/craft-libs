@@ -96,6 +96,29 @@ fn plan_writes_what_the_editor_functions_write() {
 }
 
 #[test]
+fn a_seed_edit_reports_the_overrides_it_leaves() {
+    let (_dir, mut host) = library();
+    let id = new_theme(&mut host, "Overrides");
+    let theme = id.as_str();
+    run(&mut host, "theme.edit", &json!({ "theme": theme, "ops": [{ "role": "accent.solid", "source": "#123456" }] })).expect("pin");
+
+    let edited = run(&mut host, "theme.edit", &json!({ "theme": theme, "ops": [{ "seed": "accent", "color": "#3366cc" }] })).expect("edit");
+    assert!(edited["seeds"]["accent"]["overrides"].as_u64().is_some_and(|n| n > 0), "{edited}");
+    assert_eq!(edited["next"]["send_alone"][0]["ops"][0], json!({ "seed": "accent", "clear": "overrides" }), "{edited}");
+
+    let cleared = run(&mut host, "theme.edit", &json!({ "theme": theme, "ops": [{ "seed": "accent", "clear": "overrides" }] })).expect("clear");
+    assert_eq!(cleared["seeds"]["accent"]["overrides"], 0, "{cleared}");
+    assert!(cleared.get("next").is_none(), "{cleared}");
+}
+
+#[test]
+fn every_command_with_a_contrast_param_documents_it() {
+    for spec in crate::COMMANDS.iter().filter(|spec| spec.keys.contains(&"contrast")) {
+        assert!(spec.params.contains("contrast?: standard|high"), "{}", spec.id);
+    }
+}
+
+#[test]
 fn refusals_carry_their_codes() {
     let (dir, mut host) = library();
     let seed = json!({ "seed": "accent", "color": "#336699" });

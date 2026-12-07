@@ -5,11 +5,11 @@
 //! applies it and saves.
 
 use craft_theme::code::{self, SourceInput};
-use craft_theme::edit::{self, Change, Edit, Modes, PinSlot, RoleWrite, Scope, apply_all, revert_changes};
+use craft_theme::edit::{self, Change, Edit, Modes, PinSlot, RoleWrite, Scope, Seed, apply_all, revert_changes};
 use craft_theme::format::FormatErrors;
 use craft_theme::graph::DependencyGraph;
 use craft_theme::report::{self, Fix};
-use craft_theme::{AppId, Appearance, Contrast, Explained, Mode, Size, TextSize, ThemeDef, explain};
+use craft_theme::{AppId, Appearance, ColorToken, Contrast, Explained, Mode, Size, TextSize, ThemeDef, explain};
 use serde_json::Value;
 
 use crate::error::{Code, CommandError};
@@ -168,20 +168,37 @@ fn edits_of(op: &Op, theme: &ThemeDef) -> Vec<Edit> {
     }
 }
 
+/// The roles set by hand under `seed` in the mode an edit is made in (`mode`, else light), in the theme's own pins:
+/// the Basics panel's overrides of a seed, which its row counts and a clear sets back.
+pub fn hand_set(theme: &ThemeDef, seed: Seed, mode: Option<Mode>) -> Vec<ColorToken> {
+    let shown = theme.variants.mode_for(mode.unwrap_or(Mode::Light));
+    let explained = explained_modes(theme, &Scope::new(None, Contrast::Standard));
+    explained
+        .iter()
+        .find(|(m, _)| *m == shown)
+        .map(|(_, explained)| DependencyGraph::from_explained(explained).hand_set_under(seed))
+        .unwrap_or_default()
+}
+
+/// The seeds `theme.edit`'s ops touch (a colour or a clear), each with the mode the op names.
+pub fn touched_seeds(ops: Option<&Value>) -> Vec<(Seed, Option<Mode>)> {
+    let Some(Value::Array(ops)) = ops else { return Vec::new() };
+    let mut seeds: Vec<(Seed, Option<Mode>)> = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        if let Ok(Op::Seed { seed, mode, .. } | Op::ClearOverrides { seed, mode }) = Op::parse(op, &format!("ops[{i}]"))
+            && !seeds.contains(&(seed, mode))
+        {
+            seeds.push((seed, mode));
+        }
+    }
+    seeds
+}
+
 /// The changes a seed clear or a revert to base sets back.
 fn revert(op: &Op, theme: &ThemeDef, base: Option<&ThemeDef>) -> Result<Vec<Change>, CommandError> {
     match op {
         Op::ClearOverrides { seed, mode } => {
-            // As the Basics panel: the roles set by hand under the seed in the mode the edit is made in, in the
-            // theme's own pins.
-            let shown = theme.variants.mode_for(mode.unwrap_or(Mode::Light));
-            let scope = Scope::new(None, Contrast::Standard);
-            let explained = explained_modes(theme, &scope);
-            let roles = explained
-                .iter()
-                .find(|(m, _)| *m == shown)
-                .map(|(_, explained)| DependencyGraph::from_explained(explained).hand_set_under(*seed))
-                .unwrap_or_default();
+            let roles = hand_set(theme, *seed, *mode);
             let modes = mode.map_or(Modes::Linked, Modes::One);
             Ok(edit::seed_overrides(theme, &PinSlot::theme(), modes, &roles))
         }

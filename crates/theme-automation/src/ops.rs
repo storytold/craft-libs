@@ -195,6 +195,9 @@ pub fn parse_mode(text: &str) -> Option<Mode> {
     [Mode::Light, Mode::Dark].into_iter().find(|mode| code::mode_code(*mode) == text)
 }
 
+/// The codes of the two contrast levels: every `contrast` param and `format.describe` list these.
+pub const CONTRAST_CODES: [&str; 2] = ["standard", "high"];
+
 /// `standard` or `high`.
 pub fn parse_contrast(text: &str) -> Option<Contrast> {
     [Contrast::Standard, Contrast::High].into_iter().find(|contrast| contrast_code(*contrast) == text)
