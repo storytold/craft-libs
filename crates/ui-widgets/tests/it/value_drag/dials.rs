@@ -5,7 +5,7 @@
 use craft_behavior::Mixed;
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::testing::{EditKind, Fixture, Story, StoryData, StoryOutput, trial};
-use craft_ui::value_drag::{AngleDial, PointPicker};
+use craft_ui::value_drag::{AngleDial, PointMark, PointPicker};
 use egui::{Key, Modifiers, Ui, Vec2};
 
 fn at_turn_end(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -85,6 +85,48 @@ fn a_press_on_the_well_sets_the_point_before_any_drag_and_the_release_commits_it
     fixture.key(Key::Escape, Modifiers::NONE);
     fixture.release_at(well.max - well.size() * 0.25);
     assert_eq!(*fixture.data().value("point", [Mixed::Mixed; 2]), [Mixed::Same(25.0), Mixed::Same(25.0)], "Escape restores the start");
+}
+
+fn marked_point(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let start = [Mixed::Same(50.0), Mixed::Same(50.0)];
+    PointPicker::new(data.bind("point", start), 0.0..=100.0, 0.0..=100.0)
+        .step(10.0)
+        .mark(PointMark::Ring)
+        .mark_at_pointer(true)
+        .label("Point")
+        .show(ui)
+        .into()
+}
+
+/// The centre of the picker's ring mark in `well`.
+fn ring(fixture: &mut Fixture, well: egui::Rect) -> egui::Pos2 {
+    fixture
+        .frame_shapes()
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Circle(circle) if circle.stroke.width > 0.0 && well.expand(0.5).contains(circle.center) => Some(circle.center),
+            _ => None,
+        })
+        .expect("the picker's ring")
+}
+
+/// A drag that Escape cancels leaves no pointer mark behind: the ring goes back to the restored value, not to the
+/// point the cancelled drag reached.
+#[trial]
+fn a_cancelled_drag_does_not_mark_the_point_it_reached() {
+    let mut fixture = shown(marked_point);
+    let well = fixture.by_label("Point").expect("the picker").rect;
+    let picked = well.min + well.size() * 0.23;
+    fixture.drag_hold_at(picked, Vec2::ZERO);
+    fixture.release_at(picked);
+    fixture.settle();
+    assert!(ring(&mut fixture, well).distance(picked) <= 1.0, "a committed pick is marked at the pointer");
+    let reached = well.min + well.size() * 0.67;
+    fixture.drag_hold_at(reached, Vec2::ZERO);
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.release_at(reached);
+    fixture.settle();
+    assert!(ring(&mut fixture, well).distance(reached) > 1.0, "the cancelled drag's point is not marked");
 }
 
 /// Page Up and Page Down move the point a tenth of the height and back; End and Home take it to the right and left

@@ -78,7 +78,7 @@ pub use panel::{
 };
 pub use picker::{
     ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, ColorConstraint, ColorPicker, ColorPickerLayout, ColorPickerOutput, ColorPickerWords,
-    PickedColor, ScreenPickGesture, TrackRamp,
+    HeldInput, PickedColor, ScreenPickGesture, TrackRamp,
 };
 pub use picker_dialog::{
     ColorPickerDialog, ColorPickerDialogLayout, ColorPickerDialogWords, ColorPickerMemory, ColorPickerResult, ColorPickerTab, PickedSwatch,

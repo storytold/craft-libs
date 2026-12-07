@@ -17,6 +17,10 @@ use egui::{Color32, Mesh, Painter, Pos2, Rect, Stroke, Vec2, pos2};
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "area_wheel_tests.rs"]
+pub(crate) mod area_wheel_tests;
+
 /// Vertices along each side of the area's colour mesh (PhotoCraft's 32).
 const MESH: usize = 32;
 
@@ -37,10 +41,10 @@ pub struct ColorAreaStyle {
 
 /// The 2D field of a colour picker: two components of the colour across and down, the others fixed, as an
 /// [`AreaMode`] lays them out (PhotoCraft's Color Picker field). It shows a `PointPicker` over the mode's two
-/// channels, with the colours of the field as the picker's backdrop, so pointer, keys, wheel and AccessKit are the
+/// channels, with the colours of the field as the picker's backdrop, so pointer, keys and AccessKit are the
 /// picker's: a press jumps the point there, a drag follows the pointer (also outside the area, where the value stays
 /// at the edge), the arrow keys step the across and down components (Up raises the down one, Shift steps ten) and a
-/// step is the channel's (1 degree, 1 percent, 1 of 255, 0.001 of chroma).
+/// step is the channel's (1 degree, 1 percent, 1 of 255, 0.001 of chroma). Wheel input does not edit the field.
 ///
 /// The host gives the colour as the mode's model values and gets them back with only the area's two components
 /// changed, so a host that keeps the values it was sent keeps the hue of a grey and the hue and saturation of black.
@@ -56,9 +60,12 @@ pub struct ColorArea<'a> {
     common: Common,
     mode: AreaMode,
     values: Bind<'a, ModelValues>,
+    /// Keeps the field's primary edit through bare Escape until its release.
+    #[prop]
+    keep_primary_drag_on_escape: bool,
     /// Puts the colour the area reports on this many levels (at least two) per red, green and blue channel, whatever
     /// the mode: a web-safe field has 6. The pointer takes the nearest such colour to the point on the channels'
-    /// steps, and a key or wheel step goes on by the channel's step until the colour is a different one. The field
+    /// steps, and a key step goes on by the channel's step until the colour is a different one. The field
     /// shows flat cells of the snapped colours.
     #[prop]
     quantize: Option<usize>,
@@ -72,6 +79,13 @@ pub struct ColorArea<'a> {
     /// a dark line under a light one along the edges between shaded and unshaded cells; drawn under the marker.
     #[prop]
     gamut: Option<Gamut<'a>>,
+    /// Hide the point marker while this color area owns a held primary press.
+    #[prop]
+    hide_marker_while_pressed: bool,
+    /// With [`quantize`](ColorArea::quantize), marks the click or release point rather than the snapped colour's cell,
+    /// until the colour changes otherwise (the Color Picker dialog's Only Web Colors field).
+    #[prop]
+    mark_at_pointer: bool,
 }
 
 /// The size of a [`ColorArea`] that does not fill its room.
@@ -86,10 +100,27 @@ pub enum AreaShape {
     Square,
 }
 
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "area_escape_drag_tests.rs"]
+pub(crate) mod area_escape_drag_tests;
+
 impl<'a> ColorArea<'a> {
     /// An area named `label` ("Saturation and brightness") showing `values`, values of `mode`'s model.
     pub fn new(label: impl Into<Label>, mode: AreaMode, values: Bind<'a, ModelValues>) -> Self {
-        ColorArea { common: Common::new(), mode, values, quantize: None, names: None, shape: AreaShape::Plot, gamut: None }.label(label).ltr_axis()
+        ColorArea {
+            common: Common::new(),
+            mode,
+            values,
+            keep_primary_drag_on_escape: false,
+            quantize: None,
+            names: None,
+            shape: AreaShape::Plot,
+            gamut: None,
+            hide_marker_while_pressed: false,
+            mark_at_pointer: false,
+        }
+        .label(label)
+        .ltr_axis()
     }
 
     /// The across and down channels of the mode's model.
@@ -170,7 +201,7 @@ impl<'a> ColorArea<'a> {
         let y = *y.end()..=*y.start();
         let steps = [across, down].map(|channel| channel_step(model, channel));
         let (mode, levels) = (self.mode, self.levels());
-        let mut picker = PointPicker::new(Bind::given(point), x, y).steps(steps).mark(PointMark::Ring);
+        let mut picker = PointPicker::new(Bind::given(point), x, y).steps(steps).mark(PointMark::Ring).wheel_steps(false);
         if let Some(levels) = levels {
             let color = move |point: [f64; 2]| {
                 let mut values = base;
@@ -178,10 +209,12 @@ impl<'a> ColorArea<'a> {
                 values.values[down] = settled(model, down, point[1] as f32);
                 quantized(model, &values, levels)
             };
-            picker = picker.same(move |from, to| color(from) == color(to));
+            picker = picker.same(move |from, to| color(from) == color(to)).mark_at_pointer(self.mark_at_pointer).mark_context(context(mode, &base));
         }
         if field {
-            picker.backdrop(move |painter: &ContentPainterCx, plot: Rect| paint_field(painter, plot, mode, &base, levels, shading))
+            picker
+                .keep_primary_drag_on_escape(self.keep_primary_drag_on_escape)
+                .backdrop(move |painter: &ContentPainterCx, plot: Rect| paint_field(painter, plot, mode, &base, levels, shading))
         } else {
             picker
         }
@@ -241,7 +274,7 @@ impl Component for ColorArea<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let shading = self.shading(&self.base(cx.value()), cx.style);
-        let picker = self.picker(cx.value(), true, shading).label(cx.label());
+        let picker = self.picker(cx.value(), true, shading).label(cx.label()).hide_marker_while_pressed(self.hide_marker_while_pressed);
         let edit = ui.inner("picker", cx.rect, picker);
         let start = ModelValues::new(self.mode.model().id(), &[]);
         cx.adopt(&edit, &start, |point, mine| self.settle_into(mine, [0, 1].map(|axis| point[axis].same().copied())));
@@ -260,6 +293,17 @@ struct Shading {
     scrim: Color32,
     dark: Stroke,
     light: Stroke,
+}
+
+/// A hash of `mode` and all of `values`, the area's channels and the others: the context its pointer mark is kept in.
+/// The mode is in it because two modes of one model can show the same point over the same values (a grey in Red and
+/// Green mode) while the point means other channels.
+fn context(mode: AreaMode, values: &ModelValues) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::hash::DefaultHasher::new();
+    mode.hash(&mut hasher);
+    values.values.iter().for_each(|value| value.to_bits().hash(&mut hasher));
+    hasher.finish()
 }
 
 /// The colour at (`fx`, `fy`) of the field around `base`: across grows right and down grows from the top.
@@ -350,3 +394,11 @@ fn flat_cells(mesh: &mut Mesh, plot: Rect, at: &dyn Fn(f32, f32) -> Srgba, level
         }
     }
 }
+
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "area_marker_drag_tests.rs"]
+pub(crate) mod area_marker_drag_tests;
+
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "area_web_marker_tests.rs"]
+pub(crate) mod area_web_marker_tests;
