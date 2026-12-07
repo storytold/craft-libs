@@ -577,10 +577,12 @@ fn check_scan(end: DataEnd, scan_bytes: u64, frame: Option<(u32, u32)>) -> Resul
     Ok(())
 }
 
-/// [`check_scan`] for JPEG `bytes` with a `w` × `h` frame, as the whole decoder checks it.
-pub(crate) fn check_scan_data(bytes: &[u8], w: u32, h: u32) -> Result<(), CodecError> {
+/// [`check_scan`] for JPEG `bytes` with a `w` × `h` frame, as the whole decoder checks it; then
+/// whether the file ends before its end-of-image marker, which the whole decoder warns of.
+pub(crate) fn check_scan_data(bytes: &[u8], w: u32, h: u32) -> Result<bool, CodecError> {
     let (end, scan_bytes) = data_end(bytes);
-    check_scan(end, scan_bytes, Some((w, h)))
+    check_scan(end, scan_bytes, Some((w, h)))?;
+    Ok(end == DataEnd::Truncated)
 }
 
 /// Decode with craft-jpeg: the files [`uses_craft_jpeg`] routes away from `zune-jpeg`, and the
