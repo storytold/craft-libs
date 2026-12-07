@@ -99,6 +99,14 @@ fn a_press_released_before_the_delay_is_one_click_step() {
     assert!((factor - 2.0).abs() < 1e-6, "a short press steps to 200 %, got x{factor}");
 }
 
+/// A hold released after the delay but before the zoom shows is no click, so it zooms already, a little.
+#[trial]
+fn a_hold_released_soon_after_the_delay_zooms_a_little() {
+    let mut rig = HoldRig::new(true);
+    let (factor, _) = rig.hold(HoldZoom::DELAY + 0.1, Modifiers::NONE);
+    assert!(factor > 1.0 && factor < 1.06, "released at 0.4 s: x{factor}");
+}
+
 #[trial]
 fn without_animated_zoom_a_long_hold_is_one_click_step() {
     let mut rig = HoldRig::new(false);

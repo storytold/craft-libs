@@ -260,9 +260,10 @@ pub(crate) fn steer(ctx: &Context, canvas: Id, steer: Steer) {
 }
 
 /// The Zoom tool's press held still: past [`DELAY`](Self::DELAY) it zooms in continuously about the press point (out
-/// with Alt) until the button comes up, along the reference application's hold curve: slowly from about half a second,
-/// faster as the hold goes on, in wall time at any frame rate. The release is then no click step. The tool drops a hold
-/// that has not started zooming when the press turns into a drag. Only with Animated Zoom on; off, a hold is a click.
+/// with Alt) until the button comes up, along the reference application's hold curve: barely at first, visibly from
+/// about half a second, faster as the hold goes on, in wall time at any frame rate. The release is then no click
+/// step. The tool drops a hold that has not started zooming when the press turns into a drag. Only with Animated
+/// Zoom on; off, a hold is a click.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HoldZoom {
     anchor: Pos2,
@@ -272,10 +273,10 @@ pub struct HoldZoom {
 }
 
 /// The hold curve, measured from 100 % in the reference application: (seconds since the press, doublings since the
-/// press, doublings per second there). Between the points a monotone cubic (slopes by Fritsch-Butland, level at the
-/// start); past the last point the zoom goes on at the last point's rate.
+/// press, doublings per second there), from [`HoldZoom::DELAY`] on. Between the points a monotone cubic (slopes by
+/// Fritsch-Butland, level at the start); past the last point the zoom goes on at the last point's rate.
 const HOLD_CURVE: [(f64, f64, f64); 6] =
-    [(0.5, 0.0, 0.0), (0.6, 0.0841, 0.8068), (1.0, 0.3885, 0.9691), (1.5, 1.0752, 1.5384), (2.0, 1.9494, 1.3354), (3.0, 2.9804, 1.0310)];
+    [(HoldZoom::DELAY, 0.0, 0.0), (0.6, 0.0841, 0.4010), (1.0, 0.3885, 0.9691), (1.5, 1.0752, 1.5384), (2.0, 1.9494, 1.3354), (3.0, 2.9804, 1.0310)];
 
 /// The doublings (halvings zooming out) of a press held `held` seconds.
 fn hold_doublings(held: f64) -> f64 {
