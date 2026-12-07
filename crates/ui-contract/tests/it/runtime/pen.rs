@@ -93,3 +93,67 @@ fn as_many_moves_as_readings_take_one_each_and_a_lifted_tap_keeps_its_contact_pr
     frames.frame(vec![pointer::press(at), pointer::release(at)], |ui| taps.borrow_mut().push(pass_pressure(ui.ctx())));
     assert_eq!(taps.take(), [(Some(0.6), true)], "the tap is the pen's, at its contact pressure");
 }
+
+/// A touch event at `x` of contact `id`, with `force`.
+fn touch(id: u64, phase: egui::TouchPhase, x: f32, force: Option<f32>) -> Event {
+    Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(id), phase, pos: Pos2::new(x, 10.0), force }
+}
+
+#[trial]
+fn a_pen_contact_without_a_force_keeps_its_last_one_and_a_finger_without_force_sensing_stays_at_none_also_after_a_pen() {
+    use egui::TouchPhase::{End, Move, Start};
+    let mut frames = Frames::new();
+    frames.idle(2, |_| {});
+    let seen = RefCell::new(Vec::new());
+    let moves = |frames: &mut Frames, events: Vec<Event>| {
+        frames.frame(events, |ui| seen.borrow_mut().push(move_pressures(ui.ctx())));
+        seen.take().concat()
+    };
+    let at = |x: f32| Pos2::new(x, 10.0);
+
+    // A finger on a screen that senses no force: its moves carry none, so they paint as a mouse does.
+    assert_eq!(moves(&mut frames, vec![touch(1, Start, 10.0, None), moved(at(10.0)), pointer::press(at(10.0))]), [None]);
+    assert_eq!(moves(&mut frames, vec![touch(1, Move, 20.0, None), moved(at(20.0))]), [None]);
+    frames.frame(vec![touch(1, End, 20.0, None), pointer::release(at(20.0))], |_| {});
+
+    // A pen stroke whose last moves read pressure 0, which Windows reports as no force: they keep the pressure the pen
+    // left with, never full pressure, and so does the release.
+    assert_eq!(moves(&mut frames, vec![touch(2, Start, 10.0, Some(0.6)), moved(at(10.0)), pointer::press(at(10.0))]), [Some(0.6)]);
+    assert_eq!(moves(&mut frames, vec![touch(2, Move, 20.0, Some(0.3)), moved(at(20.0))]), [Some(0.3)]);
+    assert_eq!(moves(&mut frames, vec![touch(2, Move, 30.0, None), moved(at(30.0))]), [Some(0.3)], "a lifting move keeps the last force");
+    let released = RefCell::new(Vec::new());
+    frames.frame(vec![touch(2, End, 30.0, None), pointer::release(at(30.0))], |ui| released.borrow_mut().push(pass_pressure(ui.ctx()).0));
+    assert_eq!(released.take(), [Some(0.3)], "the release keeps it too");
+
+    // A pen tap lighter than the pen's first pressure level reports no force at all: pressure 0, not a mouse click's.
+    // So does that of a pen known only by its hover, which a finger never makes.
+    assert_eq!(moves(&mut frames, vec![touch(2, Start, 40.0, None), moved(at(40.0)), pointer::press(at(40.0))]), [Some(0.0)]);
+    frames.frame(vec![touch(2, End, 40.0, None), pointer::release(at(40.0))], |_| {});
+    frames.frame(vec![touch(3, Move, 50.0, None)], |_| {});
+    assert_eq!(moves(&mut frames, vec![touch(3, Start, 50.0, None), moved(at(50.0)), pointer::press(at(50.0))]), [Some(0.0)]);
+    frames.frame(vec![touch(3, End, 50.0, None), pointer::release(at(50.0))], |_| {});
+
+    // A finger after the pens still paints as a mouse does: the pens' history is theirs.
+    assert_eq!(moves(&mut frames, vec![touch(4, Start, 60.0, None), moved(at(60.0)), pointer::press(at(60.0))]), [None]);
+    assert_eq!(moves(&mut frames, vec![touch(4, Move, 70.0, None), moved(at(70.0))]), [None]);
+    frames.frame(vec![touch(4, End, 70.0, None), pointer::release(at(70.0))], |_| {});
+}
+
+#[trial]
+fn a_finger_on_another_device_with_a_pens_touch_id_stays_at_no_force() {
+    use egui::TouchPhase::{End, Start};
+    let mut frames = Frames::new();
+    frames.idle(2, |_| {});
+    let seen = RefCell::new(Vec::new());
+    let at = |x: f32| Pos2::new(x, 10.0);
+    let finger = |phase, x| Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(2), phase, pos: at(x), force: None };
+
+    // The pen on device 1 uses touch id 2.
+    frames.frame(vec![touch(2, Start, 10.0, Some(0.6)), moved(at(10.0)), pointer::press(at(10.0))], |_| {});
+    frames.frame(vec![touch(2, End, 10.0, None), pointer::release(at(10.0))], |_| {});
+
+    // A finger on device 0 that the platform also gives touch id 2 senses no force.
+    frames.frame(vec![finger(Start, 20.0), moved(at(20.0)), pointer::press(at(20.0))], |ui| seen.borrow_mut().push(move_pressures(ui.ctx())));
+    assert_eq!(seen.take().concat(), [None], "the finger is not the pen of another device");
+    frames.frame(vec![finger(End, 20.0), pointer::release(at(20.0))], |_| {});
+}

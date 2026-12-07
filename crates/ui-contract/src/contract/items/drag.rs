@@ -299,11 +299,25 @@ pub(super) struct Drags<K> {
     pub(super) marquee: Option<MarqueeDrag<K>>,
     /// A plain press on the only selected item of a `slow_click_rename` collection, waiting to become a rename.
     pub(super) slow: Option<SlowClick<K>>,
+    /// The second press of a double click on a renamable item of a `label_double_click_rename` collection: its release
+    /// renames when the press landed on the item's label, else activates the item.
+    pub(super) label_rename: Option<LabelPress<K>>,
     /// The row a press an item part won landed on, and whether the row held the lead when the press began.
     pub(super) part_press: Option<(K, bool)>,
     /// The request the collection last made for a row's menu: the row shows as the menu's row, and the response
     /// reports the request (`CollectionResponse::menu`), while a menu hung from the collection is open.
     pub(super) menu: Option<ContextMenuRequest<K>>,
+}
+
+/// The second press of a double click that renames when it landed on the item's label.
+#[derive(Clone)]
+pub(super) struct LabelPress<K> {
+    pub(super) key: K,
+    /// Where the press landed, in the rows' layer space.
+    pub(super) at: Pos2,
+    /// Whether the press landed on the label, decided by the first pass that shows the item after the press, so a
+    /// scroll while the button is held does not change it; `None` until then.
+    pub(super) on_label: Option<bool>,
 }
 
 /// A press that opens a rename when it ends as a click on the item's label and no second press follows within the
@@ -333,6 +347,7 @@ impl<K> Default for Drags<K> {
             command: None,
             marquee: None,
             slow: None,
+            label_rename: None,
             part_press: None,
             menu: None,
         }

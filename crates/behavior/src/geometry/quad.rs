@@ -76,6 +76,9 @@ pub enum TransformMode {
     /// Free Transform: every gesture by its keys.
     #[default]
     Free,
+    /// Corners and edges only scale (⌘ adds no distort or skew) and the outside does nothing: no
+    /// rotating.
+    Scale,
     /// Corners and edges turn the box about the reference point.
     Rotate,
     /// A corner moves alone along one of its edges; an edge slides along itself. No rotating.
@@ -297,7 +300,7 @@ impl BoxRules {
     /// The mode drags follow: a mode the content refuses scales as Free Transform does.
     pub fn effective_mode(&self) -> TransformMode {
         let refused = match self.mode {
-            TransformMode::Free => false,
+            TransformMode::Free | TransformMode::Scale => false,
             TransformMode::Rotate => !self.allow.rotate,
             TransformMode::Skew => !self.allow.skew,
             TransformMode::Distort | TransformMode::Perspective => !self.allow.distort,
@@ -306,13 +309,13 @@ impl BoxRules {
     }
 
     /// Whether a drag of `part` changes the box: in Distort only the corners, the inside and the
-    /// reference point; in Skew everything but the outside; the outside only where rotating is
+    /// reference point; in Scale and Skew everything but the outside; the outside only where rotating is
     /// allowed; and never a handle the box does not [show](Self::shows). A click outside a refused
-    /// zone still applies the box (the overlay's rule).
+    /// zone still applies the box (the transform box declares the outside for clicks).
     pub fn allows(&self, part: BoxPart) -> bool {
         let by_mode = match self.effective_mode() {
             TransformMode::Distort => !matches!(part, BoxPart::Outside | BoxPart::Edge(_)),
-            TransformMode::Skew => part != BoxPart::Outside,
+            TransformMode::Scale | TransformMode::Skew => part != BoxPart::Outside,
             _ => true,
         };
         by_mode && (self.allow.rotate || part != BoxPart::Outside) && self.shows(part)
@@ -327,10 +330,11 @@ impl BoxRules {
     /// [`drag_kind`](Self::drag_kind). [`drag`] acts on these modifiers.
     fn drag_modifiers(&self, part: BoxPart, mods: Mods) -> Mods {
         let mut mods = mods;
-        // ⌘-drags the content refuses scale like plain drags, ⌥ and ⇧ keeping their meaning.
+        // ⌘-drags the content or Scale mode refuses scale like plain drags, ⌥ and ⇧ keeping their meaning.
+        let scale_mode = self.effective_mode() == TransformMode::Scale;
         match part {
-            BoxPart::Corner(_) if !self.allow.distort => mods.cmd = false,
-            BoxPart::Edge(_) if !self.allow.skew => mods.cmd = false,
+            BoxPart::Corner(_) if scale_mode || !self.allow.distort => mods.cmd = false,
+            BoxPart::Edge(_) if scale_mode || !self.allow.skew => mods.cmd = false,
             _ => {}
         }
         match self.scale {
