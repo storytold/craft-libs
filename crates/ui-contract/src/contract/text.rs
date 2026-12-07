@@ -344,7 +344,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     events.push(TextEvent::Commit(committed));
                     submitted = end == End::Submit;
                 }
-                (Ended::Rejected, _) => rejected = true,
+                (Ended::Rejected, _) => rejected = end == End::Submit,
                 (Ended::Idle, _) => submitted = end == End::Submit,
                 _ => {}
             },

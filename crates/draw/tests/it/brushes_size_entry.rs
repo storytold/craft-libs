@@ -92,6 +92,14 @@ fn brushes_size_text_that_is_not_a_number_is_refused_on_enter_and_reported() {
 }
 
 #[trial]
+fn brushes_size_a_step_key_over_text_that_is_not_a_number_is_not_reported() {
+    let (mut fixture, host) = fixture(false);
+    let field = size(&fixture, Role::SPIN_BUTTON);
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("abc").key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(host.borrow().rejected, 0, "only Enter reports a refusal");
+}
+
+#[trial]
 fn brushes_size_a_number_start_too_long_to_read_is_refused_whole() {
     let (mut fixture, host) = fixture(false);
     enter(&mut fixture, &format!("{}120abc", "0".repeat(24)));
