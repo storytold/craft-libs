@@ -257,7 +257,7 @@ pub fn value_json(value: Option<&ThemeValue>) -> Value {
             (None, Some(color)) => json!(color.to_hex()),
             (None, None) => Value::Null,
         },
-        ThemeValue::Shape(shape) => json!(format!("{shape:?}")),
+        ThemeValue::Shape(shape) => craft_theme::format::shape_json(shape.field(), shape),
         ThemeValue::Section => json!("present"),
         ThemeValue::Controls(controls) => json!(format!("{controls:?}").to_lowercase()),
     }

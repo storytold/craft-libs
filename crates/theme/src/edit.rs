@@ -167,7 +167,7 @@ impl ShapeField {
     pub const ALL: [ShapeField; 6] =
         [ShapeField::Radius, ShapeField::RadiusOffset, ShapeField::ButtonRadius, ShapeField::Edge, ShapeField::Knob, ShapeField::Wells];
 
-    fn get(self, s: &ShapeSeed) -> ShapeValue {
+    pub(crate) fn get(self, s: &ShapeSeed) -> ShapeValue {
         match self {
             ShapeField::Radius => ShapeValue::Radius(s.radius),
             ShapeField::RadiusOffset => ShapeValue::RadiusOffset(s.radius_offset),
@@ -180,7 +180,8 @@ impl ShapeField {
 }
 
 impl ShapeValue {
-    fn field(self) -> ShapeField {
+    /// The field this value belongs to.
+    pub fn field(self) -> ShapeField {
         match self {
             ShapeValue::Radius(_) => ShapeField::Radius,
             ShapeValue::RadiusOffset(_) => ShapeField::RadiusOffset,

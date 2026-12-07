@@ -24,6 +24,7 @@ mod write;
 pub(crate) use parse::CYCLE_SEARCHES;
 pub(crate) use parse::{Parser, parse_builtin};
 pub use parse::{parse, parse_shared};
+pub use write::shape_json;
 pub(crate) use write::{emit, number};
 
 /// Reads an app's size overrides: [`AppSizes::parse`](crate::AppSizes::parse).
@@ -322,3 +323,40 @@ impl fmt::Display for FormatErrors {
 }
 
 impl std::error::Error for FormatErrors {}
+
+#[cfg(test)]
+mod shape_json_tests {
+    use super::{shape_json, shape_value};
+    use crate::edit::{ShapeField, ShapeValue};
+    use crate::theme::{EdgeSeed, RadiusOffset};
+    use crate::tokens::{KnobShape, RadiusSet, WellShape};
+
+    #[test]
+    fn shape_json_inverts_shape_value() {
+        let radius = |pill| RadiusSet { sm: 0.0, control: 2.0, surface: 4.0, window: 6.0, panel: 5.0, button: 3.0, pill };
+        let values = [
+            ShapeValue::Radius(None),
+            ShapeValue::Radius(Some(radius(crate::scale::Radius::Full.px()))),
+            ShapeValue::Radius(Some(radius(7.0))),
+            ShapeValue::RadiusOffset(None),
+            ShapeValue::RadiusOffset(Some(RadiusOffset::default())),
+            ShapeValue::RadiusOffset(Some(RadiusOffset { control: Some(1.5), surface: None, window: Some(-2.0), panel: None })),
+            ShapeValue::ButtonRadius(None),
+            ShapeValue::ButtonRadius(Some(0.0)),
+            ShapeValue::ButtonRadius(Some(crate::scale::Radius::Full.px())),
+            ShapeValue::Edge(None),
+            ShapeValue::Edge(Some(EdgeSeed::Flat)),
+            ShapeValue::Edge(Some(EdgeSeed::Bevel { width: 2.0 })),
+            ShapeValue::Knob(None),
+            ShapeValue::Knob(Some(KnobShape::Round)),
+            ShapeValue::Knob(Some(KnobShape::Tab)),
+            ShapeValue::Wells(None),
+            ShapeValue::Wells(Some(WellShape::Square)),
+            ShapeValue::Wells(Some(WellShape::Round)),
+        ];
+        for v in values {
+            let field: ShapeField = v.field();
+            assert_eq!(shape_value(field, &shape_json(field, &v)).unwrap(), v, "{v:?}");
+        }
+    }
+}
