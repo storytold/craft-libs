@@ -1072,7 +1072,7 @@ impl ShellApp for Gallery {
 
 /// The Theme | Gallery switch at the end of the title bar: the same choice as View › Workspace. The Developer workspace
 /// is a Theme workspace, so Theme stays chosen in it.
-fn workspace_switch(ui: &mut Ui, viewer: &mut Viewer) {
+pub fn workspace_switch(ui: &mut Ui, viewer: &mut Viewer) {
     let entries = [Entry::new(Workspace::Theme, "Theme"), Entry::new(Workspace::Components, "Gallery")];
     let mut chosen = if viewer.workspace.is_theme() { Workspace::Theme } else { Workspace::Components };
     Segmented::new("Workspace", Bind::bound(&mut chosen), &entries).show(ui);

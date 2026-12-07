@@ -6,8 +6,8 @@ use craft_settings::{Location, OpenOptions, SettingsStore};
 use craft_theme_store::SuiteClient;
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, app_fixture, trial};
-use craft_ui_gallery::chrome::{Gallery, Persisted};
-use craft_ui_gallery::viewer::{Catalog, GallerySettings, PanelId, Workspace};
+use craft_ui_gallery::chrome::{Gallery, Persisted, document_items, workspace_switch};
+use craft_ui_gallery::viewer::{Catalog, GallerySettings, PanelId, Viewer, Workspace};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -57,19 +57,26 @@ fn a_status_item_opens_its_panel() {
     assert_eq!(state(&gallery, PanelId::Problems), PanelState::Front);
 }
 
-/// The status bar leads with the open theme's name and kind.
+/// The status bar leads with the document's name and kind, then the theme it is based on; the base item opens the Library.
 #[trial]
-fn the_status_bar_names_the_document() {
-    let (_gallery, mut fixture) = shown("theme");
+fn the_status_bar_leads_with_the_document_and_its_base() {
+    let mut fixture = Fixture::new(|ui| {
+        document_items(ui, "Studio Ember", "copy", Some("ArtCraft"));
+    });
+    fixture.room(egui::vec2(600.0, 60.0)).settle();
     let tree = fixture.tree();
     let names: Vec<String> = fixture.by_role(Role::BUTTON).into_iter().filter_map(|button| tree.name_of(button.node).map(str::to_owned)).collect();
-    assert!(names.iter().any(|name| name.ends_with(" \u{b7} built-in")), "the document item: {names:?}");
+    assert_eq!(names, ["Studio Ember \u{b7} copy", "based on ArtCraft"]);
 }
 
 /// The Theme | Gallery switch at the end of the title bar sets the workspace View › Workspace sets, and shows the
-/// workspace the window is in.
+/// workspace the viewer is in.
 #[trial]
 fn the_title_bar_switch_changes_the_workspace() {
+    let viewer = Rc::new(RefCell::new(Viewer::new(Catalog::linked(), &GallerySettings::default())));
+    let shown = Rc::clone(&viewer);
+    let mut fixture = Fixture::new(move |ui| workspace_switch(ui, &mut shown.borrow_mut()));
+    fixture.room(egui::vec2(400.0, 60.0)).settle();
     let segment = |fixture: &mut Fixture, name: &str| {
         let tree = fixture.tree();
         fixture
@@ -78,11 +85,10 @@ fn the_title_bar_switch_changes_the_workspace() {
             .find(|segment| tree.name_of(segment.node) == Some(name))
             .unwrap_or_else(|| panic!("the {name} segment"))
     };
-    let (gallery, mut fixture) = shown("theme");
-    let gallery_segment = segment(&mut fixture, "Gallery");
-    fixture.click(&gallery_segment).settle();
-    assert_eq!(gallery.borrow().viewer().workspace, Workspace::Components);
-    let theme_segment = segment(&mut fixture, "Theme");
-    fixture.click(&theme_segment).settle();
-    assert_eq!(gallery.borrow().viewer().workspace, Workspace::Theme);
+    let gallery = segment(&mut fixture, "Gallery");
+    fixture.click(&gallery).settle();
+    assert_eq!(viewer.borrow().workspace, Workspace::Components);
+    let theme = segment(&mut fixture, "Theme");
+    fixture.click(&theme).settle();
+    assert_eq!(viewer.borrow().workspace, Workspace::Theme);
 }

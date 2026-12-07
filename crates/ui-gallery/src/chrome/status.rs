@@ -85,6 +85,26 @@ fn kind_of(source: &ThemeSource, based: bool) -> &'static str {
     }
 }
 
+/// The status bar's leading items: the document's name and kind, then the theme it is based on. Each opens the
+/// Library; the panel of the one clicked is returned.
+pub fn document_items(ui: &mut Ui, name: &str, kind: &str, base: Option<&str>) -> Option<PanelId> {
+    let mut opened = None;
+    let mut item = |ui: &mut Ui, icon: Option<&'static str>, text: String, tooltip: &'static str| {
+        let mut button = Button::new(text).variant(Variant::GHOST).tooltip(tooltip);
+        if let Some(icon) = icon {
+            button = button.icon(IconId::new(icon));
+        }
+        if clicked(&button.show(ui).response) {
+            opened = Some(PanelId::Library);
+        }
+    };
+    item(ui, None, format!("{name} \u{b7} {kind}"), "The open theme");
+    if let Some(base) = base {
+        item(ui, Some(Mark::Base.icon_name()), format!("based on {base}"), "Opens the Library");
+    }
+    opened
+}
+
 fn status_view(props: &mut StatusProps<'_>, ui: &mut Ui) {
     let StatusProps { status, name, kind, base, both, app, opened } = props;
     let summary = status.summary(ui.ctx());
@@ -97,11 +117,9 @@ fn status_view(props: &mut StatusProps<'_>, ui: &mut Ui) {
             opened.send(panel);
         }
     };
+    let mut leading = None;
     let _ = Bar::new("Status", BarKind::Status).show(ui, |ui, _| {
-        item(ui, None, format!("{name} \u{b7} {kind}"), "The open theme", Variant::GHOST, PanelId::Library);
-        if let Some(base) = &*base {
-            item(ui, Some(Mark::Base.icon_name()), format!("based on {base}"), "Opens the Library", Variant::GHOST, PanelId::Library);
-        }
+        leading = document_items(ui, name, kind, base.as_deref());
         item(ui, Some(Mark::Changed.icon_name()), summary.changes.to_string(), "Changes since saved", Variant::GHOST, PanelId::Changes);
         item(ui, Some(Mark::Issue.icon_name()), summary.issues.to_string(), "Contrast issues", Variant::GHOST, PanelId::Problems);
         match &*app {
@@ -119,4 +137,7 @@ fn status_view(props: &mut StatusProps<'_>, ui: &mut Ui) {
         };
         item(ui, Some(icon), label.to_owned(), "Mode shown", Variant::GHOST, PanelId::Preview);
     });
+    if let Some(panel) = leading {
+        opened.send(panel);
+    }
 }
