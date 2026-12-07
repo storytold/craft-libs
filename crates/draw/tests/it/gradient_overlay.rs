@@ -185,6 +185,23 @@ fn the_start_handle_keeps_todays_reach_at_every_zoom() {
     }
 }
 
+/// Measured consequence, not a bug fixed here: the zones are screen points, so at a zoom below 1 the 22 px stop disc
+/// shadows part of a midpoint's diamond on a short line. A 300 document px line at zoom 0.25 is 75 screen px: the
+/// free stop sits 18.75 screen px along from the t=0.25 midpoint, and presses inside that diamond at (9,-18) and
+/// (8,-18) resolve Stop(1), not Midpoint. At zoom 1 the (8,-18) press is the midpoint's. The ticket's box 4 says
+/// other zooms keep today's behaviour; this pins what today looks like once the zones are screen-sized.
+#[trial]
+fn at_zoom_0_25_the_stop_disc_shadows_part_of_a_midpoint_diamond_on_a_short_line() {
+    let short = GradientLine::new(Point::new(150.0, 250.0), Point::new(450.0, 250.0));
+    let mut z = zones(short, 0.25);
+    let mid = z.at(0.25);
+    assert_eq!(z.press(mid, vec2(9.0, -18.0)), Some(LinePart::Stop(1)), "the reviewer's press: the stop's 22 px disc covers the diamond's outer corner");
+    assert_eq!(z.press(mid, vec2(8.0, -18.0)), Some(LinePart::Stop(1)), "and the shadow reaches into the diamond's widest row");
+    let mut z = zones(short, 1.0);
+    let mid = z.at(0.25);
+    assert_eq!(z.press(mid, vec2(8.0, -18.0)), Some(LinePart::Midpoint(0)), "at zoom 1 that press is the midpoint's: the shadow is the zoom, not the shape");
+}
+
 /// A colour stop no end sits on takes a press 22 screen px around it, along the line and across it.
 #[trial]
 fn a_colour_stop_reaches_22_px_along_and_across_the_line() {
