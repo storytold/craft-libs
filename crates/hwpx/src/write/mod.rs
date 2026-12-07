@@ -8,8 +8,10 @@ pub(crate) mod new;
 pub(crate) mod restyle;
 
 /// What a save did and left out. Only what was left out is told: each line is logged with
-/// `log::warn!` when the save ends (see [`SaveReport::log`]).
+/// `log::warn!` when the save ends (see [`SaveReport::log`]). The counts are of a save back into
+/// the file read; a new package fills in only `skipped`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SaveReport {
     pub modified: usize,
     pub inserted: usize,
@@ -40,22 +42,50 @@ impl SaveReport {
 /// default namespace) doesn't declare.
 pub(crate) fn bind_prefixes(xml: String, prefixes: &[(&str, &str)]) -> String {
     let mut at = 0;
-    // the root start tag: past the declaration, instructions and comments
+    // the root start tag: past the declaration, instructions and comments, each skipped whole
     while let Some(i) = xml.get(at..).and_then(|r| r.find('<')) {
         let rest = xml.get(at + i + 1..).unwrap_or("");
-        if rest.starts_with('?') || rest.starts_with('!') {
-            at += i + 1;
-            continue;
-        }
-        at += i;
-        break;
+        let skip = if let Some(r) = rest.strip_prefix("!--") {
+            3 + r.find("-->").map_or(r.len(), |e| e + 3)
+        } else if rest.starts_with('?') {
+            rest.find("?>").map_or(rest.len(), |e| e + 2)
+        } else if rest.starts_with('!') {
+            rest.find('>').map_or(rest.len(), |e| e + 1)
+        } else {
+            at += i;
+            break;
+        };
+        at += i + 1 + skip;
     }
-    let Some(end) = xml.get(at..).and_then(|r| r.find('>')).map(|e| at + e) else { return xml };
+    // its end: the first `>` outside a quoted value; the names of its attributes on the way
+    let (mut quote, mut name, mut spaced, mut declared, mut end) = (None, String::new(), false, Vec::new(), None);
+    for (k, c) in xml.get(at..).unwrap_or("").char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '=') => declared.push(std::mem::take(&mut name)),
+            (None, '>') => {
+                end = Some(at + k);
+                break;
+            }
+            (None, c) if c.is_whitespace() => spaced = true,
+            (None, c) => {
+                // a name after a space starts a new attribute (spaces before `=` don't)
+                if std::mem::take(&mut spaced) {
+                    name.clear();
+                }
+                name.push(c);
+            }
+        }
+    }
+    let Some(end) = end else { return xml };
     let root = xml.get(at..end).unwrap_or("");
     let name_end = root.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(root.len());
     let mut add = String::new();
     for (pfx, uri) in prefixes {
-        if xml.contains(&format!("<{pfx}:")) && !root.contains(&format!("xmlns:{pfx}=")) {
+        let attr = format!("xmlns:{pfx}");
+        if xml.contains(&format!("<{pfx}:")) && !declared.contains(&attr) {
             add.push_str(&format!(" xmlns:{pfx}=\"{uri}\""));
         }
     }

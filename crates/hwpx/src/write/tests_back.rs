@@ -762,3 +762,52 @@ fn write_back_clears_a_page_break_however_it_is_quoted() {
     let new = &sec[sec.rfind("<hp:p").unwrap()..];
     assert!(new.contains("새 문단") && new.contains("pageBreak = '0'"), "{new}");
 }
+
+/// A line height edited in a file saved back is a percentage of the paragraph's text size, as a
+/// new package writes it, not of its mark's: 18pt text under a 10pt mark keeps its height.
+#[test]
+fn write_back_keeps_an_edited_exact_line_height() {
+    let mut doc = Document::from_text("큰 글자로 된 문단");
+    if let Some(Block::Para(p)) = doc.body.first_mut().map(std::sync::Arc::make_mut) {
+        for r in &mut p.runs {
+            r.props.size = Some(18.0);
+        }
+        p.mark.size = Some(10.0);
+    }
+    let (original, _) = crate::write::new::from_document(&doc, None).unwrap();
+    let mut doc = crate::read(&original).unwrap();
+    assert!(paras_mut(&mut doc.body, &mut |p| {
+        if !p.text.contains("큰 글자") {
+            return false;
+        }
+        p.mark.size = Some(10.0);
+        p.props.line_spacing = Some(craft_wordmodel::props::LineSpacing::Exactly(32.4));
+        true
+    }));
+    let (bytes, _) = write_back(&original, &doc);
+    let back = crate::read(&bytes).unwrap();
+    let line = back.body.iter().filter_map(|b| b.as_para()).find(|p| p.text.contains("큰 글자")).and_then(|p| match p.props.line_spacing {
+        Some(craft_wordmodel::props::LineSpacing::Exactly(v) | craft_wordmodel::props::LineSpacing::AtLeast(v)) => Some(v),
+        _ => None,
+    });
+    assert!(line.is_some_and(|v| (v - 32.4).abs() < 0.5), "{line:?}");
+}
+
+/// A deleted paragraph that holds a picture between two runs of text keeps the picture, its text
+/// cleared, as one with the picture in its text's run does. Before, the whole span from the first
+/// text to the last was cleared, the picture with it.
+#[test]
+fn a_deleted_paragraph_keeps_a_picture_between_its_texts() {
+    let pic = r#"<hp:pic id="1" zOrder="1" textWrap="IN_FRONT_OF_TEXT"><hp:offset x="0" y="0"/><hp:orgSz width="1000" height="1000"/><hp:curSz width="1000" height="1000"/><hc:img binaryItemIDRef="image1"/><hp:sz width="1000" height="1000"/><hp:pos treatAsChar="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/></hp:pic>"#;
+    let sec = format!(
+        r#"<hs:sec {NS} xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core"><hp:p><hp:run><hp:t>앞</hp:t></hp:run></hp:p><hp:p><hp:run><hp:t>왼쪽</hp:t></hp:run><hp:run>{pic}</hp:run><hp:run><hp:t>오른쪽</hp:t></hp:run></hp:p><hp:p><hp:run><hp:t>뒤</hp:t></hp:run></hp:p></hs:sec>"#
+    );
+    let original = package_with_manifest(&sec);
+    let mut doc = crate::read(&original).unwrap();
+    let at = doc.body.iter().position(|b| b.as_para().is_some_and(|p| p.text.contains("왼쪽"))).expect("the paragraph");
+    doc.body.remove(at);
+    let (bytes, _) = write_back(&original, &doc);
+    let out = zip_part(&bytes, "Contents/section0.xml");
+    assert!(!out.contains("왼쪽") && !out.contains("오른쪽"), "{out}");
+    assert_eq!(out.matches("<hp:pic ").count(), 1, "{out}");
+}

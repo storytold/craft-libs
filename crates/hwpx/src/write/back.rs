@@ -1164,7 +1164,12 @@ impl Job<'_> {
                     }
                 }
                 // one of those, unchanged where it was, stays as the file has it
-                None if t.top && unmarked.get(&(t.prev, t.new_before)).is_some_and(|l| l.contains(&t.table)) => {}
+                // (each original once: a copy of it put right after it is new)
+                None if t.top
+                    && unmarked
+                        .get_mut(&(t.prev, t.new_before))
+                        .and_then(|l| l.iter().position(|o| *o == t.table).map(|i| l.remove(i)))
+                        .is_some() => {}
                 None if t.top => work.push((None, t.prev, t.new_before, t.table)),
                 None => {}
             }
@@ -1278,9 +1283,16 @@ impl Job<'_> {
         let alive = siblings.iter().filter(|&&s| s != p).filter_map(|&s| sec.node(s)).any(|s| !edits.iter().any(|e| e.0 == s.start && e.1 == s.end));
         // a paragraph holding section settings or objects stays, its text cleared; so does the
         // last paragraph of a cell or text box
-        let edit = if removable && alive { (node.start, node.end, String::new()) } else { cleared };
+        let clear = if removable && alive {
+            vec![(node.start, node.end, String::new())]
+        } else if plain.segments.len() > 1 {
+            // text split around objects: each group of text runs cleared, the objects between kept
+            plain.segments.iter().enumerate().map(|(k, &((s, e), _))| (s, e, if k == 0 { plain.tail.clone() } else { String::new() })).collect()
+        } else {
+            vec![cleared]
+        };
         if let Some(e) = self.edits.get_mut(m.1) {
-            e.push(edit);
+            e.extend(clear);
         }
         self.report.deleted += 1;
     }
@@ -1532,8 +1544,29 @@ fn resize_edits(sec: &Section, q: usize, w: f32, h: f32) -> Vec<Edit> {
             "sz" | "curSz" => set(k, &[("width", wd.to_string()), ("height", ht.to_string())]),
             "renderingInfo" => {
                 if let Some((ow, oh)) = org.filter(|(a, b)| *a > 0.0 && *b > 0.0) {
+                    // a mirrored picture (scale -1 on an axis, moved back by its size) stays
+                    // mirrored: the sign is kept and the move follows the new size
+                    let (mut flip_h, mut flip_v) = (false, false);
                     for sca in sec.kids(k, Some("scaMatrix")) {
-                        set(sca, &[("e1", format!("{:.6}", wd as f64 / ow)), ("e5", format!("{:.6}", ht as f64 / oh))]);
+                        flip_h |= sec.attr(sca, "e1", "1").trim_start().starts_with('-');
+                        flip_v |= sec.attr(sca, "e5", "1").trim_start().starts_with('-');
+                        let sign = |flip: bool| if flip { "-" } else { "" };
+                        set(
+                            sca,
+                            &[("e1", format!("{}{:.6}", sign(flip_h), wd as f64 / ow)), ("e5", format!("{}{:.6}", sign(flip_v), ht as f64 / oh))],
+                        );
+                    }
+                    let cur = sec.kids(q, Some("curSz")).first().map(|&c| {
+                        let n = |a: &str| sec.attr(c, a, "0").parse::<i64>().unwrap_or(0);
+                        (n("width"), n("height"))
+                    });
+                    if let Some((cw, ch)) = cur.filter(|_| flip_h || flip_v) {
+                        for t in sec.kids(k, Some("transMatrix")).into_iter().take(1) {
+                            let n = |a: &str| sec.attr(t, a, "0").parse::<f64>().unwrap_or(0.0);
+                            let e3 = n("e3") + if flip_h { (wd - cw) as f64 } else { 0.0 };
+                            let e6 = n("e6") + if flip_v { (ht - ch) as f64 } else { 0.0 };
+                            set(t, &[("e3", format!("{e3}")), ("e6", format!("{e6}"))]);
+                        }
                     }
                 }
             }

@@ -365,7 +365,9 @@ pub(crate) fn para_key(rp: &ResolvedPara, font_size: f32) -> ParaKey {
         // An exact line height as a percentage of the font size: HWP's own form (the reader
         // turns those into exact heights), which Hancom lays out like WordCraft; fixed heights
         // ran lines together in table cells (viewer).
-        LineSpacing::Exactly(pt) if font_size > 0.0 && pt.is_finite() => ("PERCENT", ((pt / font_size * 100.0).round() as i64).clamp(50, 500)),
+        LineSpacing::Exactly(pt) if font_size > 0.0 && pt.is_finite() && (0.5..=5.0).contains(&(pt / font_size)) => {
+            ("PERCENT", (pt / font_size * 100.0).round() as i64)
+        }
         LineSpacing::Exactly(pt) => ("FIXED", hu(pt).max(100)),
         // A least line height as a percentage too while one fits (HWP's percentages grow lines to
         // fit taller text and objects, as a least height does): the reader turns a percentage of a
@@ -395,6 +397,18 @@ pub(crate) fn para_key(rp: &ResolvedPara, font_size: f32) -> ParaKey {
         // unset is off (as the model has it, and as an app lays it out): Hangul words break
         // between syllables unless asked to wrap whole
         break_words: rp.keep_hangul_words != Some(true),
+    }
+}
+
+/// Of text sizes and how many characters have each (`weight`), the one a line height is a
+/// percentage of, as the reader picks it: the size of most of the text, or the biggest when that
+/// is much bigger; `mark` without text.
+pub(crate) fn main_size(weight: &[(f32, usize)], mark: f32) -> f32 {
+    let biggest = weight.iter().map(|(s, _)| *s).fold(0.0f32, f32::max);
+    match weight.iter().max_by(|a, b| (a.1, a.0).partial_cmp(&(b.1, b.0)).unwrap_or(std::cmp::Ordering::Equal)) {
+        Some(&(main, _)) if biggest * 5.0 <= main * 6.0 => main,
+        Some(_) => biggest,
+        None => mark,
     }
 }
 
@@ -953,21 +967,18 @@ fn text_height(text: &str, size: f32, line: f32, width: f32) -> f32 {
 }
 
 impl Builder<'_> {
-    /// The text of one paragraph of the document as HWPX paragraphs (a page or column break starts a
-    /// new one, as HWP marks breaks on the paragraph that follows them).
-    fn paragraph(&mut self, p: &Paragraph, out: &mut Vec<OutPara>, ts: Option<&TableStyleProps>, width: f32) {
+    /// The size a line height of `p`'s text between bytes `from` and `to` is a percentage of, the
+    /// size the reader measures it from: the size of most of the text, or the biggest when that is
+    /// much bigger. Deleted runs aren't written, so they don't count; without text, the mark's
+    /// size (`mark`). Of the mark's size, other text's percentages came back wrong (180% as 500%).
+    fn line_basis(&self, p: &Paragraph, ts: Option<&TableStyleProps>, from: usize, to: usize, mark: f32) -> f32 {
         let style = p.props.style.as_deref();
-        let mut rp = self.doc.styles.resolve_para_in(&p.props, ts.map(|s| &s.para));
-        let mark_rc = self.doc.styles.resolve_char_in(style, ts.map(|s| &s.chr), &p.mark);
-        let heading = self.list_heading(p, &mut rp);
-        // A line height becomes a percentage of the size the reader measured it from: the size of
-        // most of the text, or the biggest when that is much bigger. The mark's size made
-        // percentages of other text (180% read back as 500%, 160% as 100%).
         let mut weight: Vec<(f32, usize)> = Vec::new();
         let mut at = 0usize;
         for r in &p.runs {
-            let n = p.text.get(at..at + r.len).map_or(0, |t| t.chars().count());
+            let (start, end) = (at.max(from), (at + r.len).min(to));
             at += r.len;
+            let n = if r.props.del.is_some() || start >= end { 0 } else { p.text.get(start..end).map_or(0, |t| t.chars().count()) };
             if n == 0 {
                 continue;
             }
@@ -977,12 +988,25 @@ impl Builder<'_> {
                 None => weight.push((size, n)),
             }
         }
-        let biggest = weight.iter().map(|(s, _)| *s).fold(0.0f32, f32::max);
-        let line_size = match weight.iter().max_by(|a, b| (a.1, a.0).partial_cmp(&(b.1, b.0)).unwrap_or(std::cmp::Ordering::Equal)) {
-            Some(&(main, _)) if biggest * 5.0 <= main * 6.0 => main,
-            Some(_) => biggest,
-            None => mark_rc.size,
+        main_size(&weight, mark)
+    }
+
+    /// The text of one paragraph of the document as HWPX paragraphs (a page or column break starts a
+    /// new one, as HWP marks breaks on the paragraph that follows them).
+    fn paragraph(&mut self, p: &Paragraph, out: &mut Vec<OutPara>, ts: Option<&TableStyleProps>, width: f32) {
+        let style = p.props.style.as_deref();
+        let mut rp = self.doc.styles.resolve_para_in(&p.props, ts.map(|s| &s.para));
+        let mark_rc = self.doc.styles.resolve_char_in(style, ts.map(|s| &s.chr), &p.mark);
+        let heading = self.list_heading(p, &mut rp);
+        // A line height becomes a percentage of the size the reader measured it from (see
+        // `line_basis`), for the text up to the first break; each break's rest has its own.
+        let next_break = |from: usize| {
+            p.text
+                .get(from..)
+                .and_then(|t| t.find([craft_wordmodel::para::PAGE_BREAK, craft_wordmodel::para::COLUMN_BREAK]))
+                .map_or(p.text.len(), |i| from + i)
         };
+        let line_size = self.line_basis(p, ts, 0, next_break(0), mark_rc.size);
         let para_pr = self.t.para_id_in(&rp, line_size, heading);
         let mark = self.t.char_id(&mark_rc);
         let style_id = self.style_id(style);
@@ -1017,7 +1041,8 @@ impl Builder<'_> {
             }
             let id = self.t.char_id(&self.doc.styles.resolve_char_in(style, ts.map(|s| &s.chr), &run.props));
             let mut inner = String::new();
-            for ch in text.chars() {
+            let run_start = end - text.len();
+            for (at, ch) in text.char_indices() {
                 match ch {
                     '\t' => inner.push_str("<hp:tab/>"),
                     craft_wordmodel::para::LINE_BREAK => inner.push_str("<hp:lineBreak/>"),
@@ -1043,7 +1068,8 @@ impl Builder<'_> {
                             cur.runs.push((id, format!("<hp:t>{}</hp:t>", std::mem::take(&mut inner))));
                         }
                         // the rest of the paragraph: same style, no second list number
-                        let rest = if heading == NO_HEADING { para_pr } else { self.t.para_id(&rp, line_size) };
+                        let from = run_start + at + ch.len_utf8();
+                        let rest = self.t.para_id(&rp, self.line_basis(p, ts, from, next_break(from), mark_rc.size));
                         let mut next = OutPara { style: style_id, ..OutPara::empty(rest, mark) };
                         next.page_break = ch == craft_wordmodel::para::PAGE_BREAK;
                         next.column_break = ch == craft_wordmodel::para::COLUMN_BREAK;

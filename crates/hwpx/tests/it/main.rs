@@ -224,4 +224,10 @@ fn an_unchanged_table_without_paragraphs_is_kept_once() {
     }
     let back = craft_hwpx::read(&craft_hwpx::write(&doc).unwrap()).unwrap();
     assert_eq!(tables(&back), 1, "the table is written once");
+    // a copy put right after it is a new table: both are saved
+    let at = doc.body.iter().position(|b| b.as_table().is_some()).unwrap();
+    let copy = doc.body[at].clone();
+    doc.body.insert(at + 1, copy);
+    let back = craft_hwpx::read(&craft_hwpx::write(&doc).unwrap()).unwrap();
+    assert_eq!(tables(&back), 2, "the copy is saved too");
 }

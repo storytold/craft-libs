@@ -506,3 +506,20 @@ fn a_new_files_rows_count_text_after_a_line_break() {
     let heights: Vec<i64> = rebuilt.sections[0].iter("hp:cellSz").filter_map(|c| c.get("height").and_then(|h| h.parse().ok())).collect();
     assert!(heights.len() >= 2 && heights[1] > 5 * heights[0], "{heights:?}");
 }
+
+/// A line spacing of a kind the document doesn't name reads as a percentage of its own value, not
+/// halved as a stored height is.
+#[test]
+fn hwp5_an_unknown_line_spacing_kind_keeps_its_value() {
+    let mut ps = vec![0u8; 54];
+    ps[46..50].copy_from_slice(&4u32.to_le_bytes());
+    ps[50..54].copy_from_slice(&160u32.to_le_bytes());
+    let doc_info = record(read::PARA_SHAPE, 0, &ps);
+    let mut head = b"HWP Document File".to_vec();
+    head.resize(256, 0);
+    let bytes = compound(&[("FileHeader", &head), ("DocInfo", &doc_info), ("BodyText/Section0", &[])]);
+    let rebuilt = read::open(&bytes).unwrap();
+    let pp = rebuilt.header.iter("hh:paraPr").next().expect("a paragraph shape");
+    let ls = pp.find("hh:lineSpacing").map(|l| (l.get("type").unwrap_or("").to_string(), l.get("value").unwrap_or("").to_string()));
+    assert_eq!(ls, Some(("PERCENT".into(), "160".into())), "{pp:?}");
+}

@@ -4,6 +4,7 @@
 
 /// Why an HWP document could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum HwpError {
     /// Not an HWP 5.0 document, or damaged beyond reading.
     #[error("not a readable HWP document: {0}")]
@@ -30,6 +31,8 @@ impl From<craft_hwpx::HwpxError> for HwpError {
             craft_hwpx::HwpxError::Format(m) => HwpError::Format(m),
             craft_hwpx::HwpxError::TooLarge(what) => HwpError::TooLarge(what),
             craft_hwpx::HwpxError::Protected => HwpError::Protected,
+            // a kind added to craft-hwpx later: its message, as a format error
+            other => HwpError::Format(other.to_string()),
         }
     }
 }

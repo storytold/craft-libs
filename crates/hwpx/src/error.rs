@@ -4,6 +4,7 @@
 
 /// Why an HWPX document could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum HwpxError {
     /// Not an HWPX document, or damaged beyond reading.
     #[error("not a readable HWPX document: {0}")]
