@@ -167,7 +167,12 @@ fn cancelling_a_preview_thickness_scrub_restores_the_saved_value() {
     });
     fixture.room(egui::vec2(900.0, 700.0)).settle();
     let width = fixture.by_label("Thickness").expect("the preview width");
-    let (from, by) = (width.center(), egui::vec2(12.0, 0.0));
+    // The popup focuses its first field. A drag in text edit selects text instead of scrubbing the body.
+    // Explicitly enter and leave text edit so this gesture tests the field's non-editing scrub route.
+    fixture.click(&width).key(Key::Tab, Modifiers::NONE).settle();
+    let width = fixture.by_label("Thickness").expect("the preview width stays open");
+    assert_ne!(fixture.tree().focused_key(), width.node, "Tab leaves the width's text editor before the body scrub");
+    let (from, by) = (width.center(), egui::vec2(30.0, 0.0));
     fixture.drag_hold_at(from, by).settle();
     assert_ne!(state.borrow().0.path_options.unwrap().thickness, Some(2.0), "the scrub really previews another width");
     fixture.key(Key::Escape, Modifiers::NONE).settle();
