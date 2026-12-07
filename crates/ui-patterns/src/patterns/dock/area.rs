@@ -2326,7 +2326,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             ColumnWork { iconic: output.iconic, picked: output.picked, resized: Vec::new(), width, flyout: output.flyout }
         } else {
             // A column with its rail beside it collapses by the rail's double arrow; its own bar shows none, so two
-            // arrows never stand side by side.
+            // arrows never stand side by side, and keeps the collapse in its menu.
             let railed = !in_window && scene.rail_beside(column);
             if railed {
                 // The rail keeps to the dock's window edge and the expanded column shows inward of it.
@@ -2350,7 +2350,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let shown = DockColumn::new(name.clone(), dock, column, &spec)
                 .edge(edge)
                 .bar(bar)
-                .arrow(if railed { ColumnArrow::Fixed } else { self.arrow_of(column) })
+                .arrow(self.arrow_of(column))
+                .rail_arrow(railed)
                 .within(within)
                 .auto_collapse(scene.auto_collapse)
                 .tab_look(scene.config.tab_look);

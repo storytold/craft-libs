@@ -124,6 +124,15 @@ fn a_column_with_its_rail_beside_it_shows_one_collapse_arrow() {
     };
     let arrows = collapse(&fixture);
     assert_eq!(arrows.len(), 1, "one double arrow collapses the column: {:?}", arrows.iter().map(|arrow| arrow.rect).collect::<Vec<_>>());
+    // The column's own bar, inward of the rail on the arrow's line, still offers the collapse in its menu.
+    let bar = egui::Pos2::new(arrows[0].rect.left() - 60.0, arrows[0].rect.center().y);
+    let button = |pressed| egui::Event::PointerButton { pos: bar, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+    fixture.frame(vec![egui::Event::PointerMoved(bar)]).frame(vec![button(true)]).frame(vec![button(false)]).idle(1);
+    let tree = fixture.tree();
+    let offered =
+        fixture.by_role(Role::MENU_ITEM).into_iter().any(|row| craft_ui::testing::access::name(tree, row.node) == Some("Collapse column to icons"));
+    assert!(offered, "the column's menu still offers the collapse");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
     fixture.click(&arrows[0]).settle();
     let workspace = Arc::clone(&held.borrow());
     let layout = workspace.layout();
