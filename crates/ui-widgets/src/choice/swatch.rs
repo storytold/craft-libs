@@ -59,11 +59,16 @@ pub struct SwatchMetrics {
 }
 
 impl SwatchMetrics {
+    /// The corners of a well under the theme: `shape.radius.sm`.
+    pub fn themed_radius(tokens: &UiTokens) -> CornerRadius {
+        UiTokens::corner(tokens.shape.radius.sm)
+    }
+
     /// The metrics at the control size of `cx`.
     pub fn of(cx: &StyleCx<'_>) -> SwatchMetrics {
         let tokens = cx.tokens;
         let radius = match cx.env::<SwatchCorners>() {
-            SwatchCorners::Themed => UiTokens::corner(tokens.shape.radius.sm),
+            SwatchCorners::Themed => SwatchMetrics::themed_radius(tokens),
             SwatchCorners::Square => CornerRadius::ZERO,
         };
         SwatchMetrics { side: cx.control().height, cell: tokens.size.icon.md, radius }

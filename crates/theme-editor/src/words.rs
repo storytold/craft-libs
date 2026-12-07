@@ -176,3 +176,55 @@ pub(crate) fn value_color(value: Option<&Value>) -> Option<craft_theme::Rgba> {
         _ => None,
     }
 }
+
+/// The tooltip of the mark that lists the roles a seed would drive were they not set by hand.
+pub const BY_HAND: &str = "Set by hand: the seed would drive these roles if they followed it";
+
+/// What the Seed inspector says of a seed whose roles are all set by hand.
+pub const ALL_BY_HAND: &str = "Every role this seed would drive is set by hand, so changing it changes nothing here.";
+
+/// What a seed does, as the tooltip of its button in Basics.
+pub(crate) fn seed_tip(seed: Seed) -> &'static str {
+    match seed {
+        Seed::Neutral => "Greys of surfaces, lines and text. Chroma stays low, so a strong colour only tints them",
+        Seed::Accent => "The brand colour: selection, focus, primary buttons and links",
+        Seed::Good => "Success colours: confirmations and passing checks",
+        Seed::Warn => "Warning colours: cautions",
+        Seed::Bad => "Error colours: failures and destructive actions",
+        Seed::Info => "Information colours: notices and hints",
+    }
+}
+
+/// The label of the action that unpins every role a seed would drive.
+pub(crate) fn drive_all(seed: Seed) -> String {
+    format!("Let {} drive all", crate::code::seed_code(seed))
+}
+
+/// The text of a seed's drive count: the roles it moves and those set by hand.
+pub(crate) fn drives_line(drives: usize, by_hand: usize) -> String {
+    if by_hand == 0 { format!("drives {drives}") } else { format!("drives {drives} · {by_hand} by hand") }
+}
+
+/// What a Shape row changes, as the tooltip of its control.
+pub(crate) fn shape_tip(label: &str) -> &'static str {
+    match label {
+        "Controls" => "Corner radius of buttons, fields and other controls, added to the density's radius",
+        "Popups" => "Corner radius of menus, popovers and tooltips, added to the density's radius",
+        "Windows" => "Corner radius of dialogs and floating windows, added to the density's radius",
+        "Panels" => "Corner radius of docked panels, added to the density's radius",
+        "Buttons" => "Corner radius of buttons alone, in points",
+        "Edge" => "Whether controls and panels have a flat edge or a raised, bevelled one",
+        "Knob" => "The thumb of sliders: a round dot or a narrow tab",
+        "Wells" => "The colour wells that show the foreground and background colours: square or round",
+        _ => "",
+    }
+}
+
+/// The help line of a Shape row that has no value of its own to show.
+pub(crate) fn shape_help(label: &str) -> Option<&'static str> {
+    match label {
+        "Knob" => Some("Slider thumbs"),
+        "Wells" => Some("Foreground and background colour wells"),
+        _ => None,
+    }
+}

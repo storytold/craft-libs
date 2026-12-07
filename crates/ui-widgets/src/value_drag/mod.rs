@@ -18,5 +18,5 @@ pub use thumb_row::{
     Anchor, Follow, Neighbours, OffThumbs, Order, RowOp, RowRules, SpanInk, Thumb, ThumbHold, ThumbOp, ThumbRow, ThumbRowOutput, ThumbRowStyle,
     ThumbSpan,
 };
-pub use track::{SliderScale, TrackFace};
+pub use track::{SliderScale, TAB_WIDTH_IN_HEIGHTS, TrackFace};
 pub use words::ValueDragWords;

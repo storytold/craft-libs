@@ -22,6 +22,7 @@ pub(super) fn shape_view(ui: &mut Ui, key: ShapeKey, modes: &[Arc<ModeExplained>
         refused: editing.refused,
         saved: Some(editing.saved),
         link: editing.link,
+        slot: editing.scope.slot(),
         selected: None,
         editable: editing.read_only.is_none(),
         app_scope: editing.scope.app.is_some(),

@@ -2,12 +2,14 @@
 //! edited as the session's edits. Name, variants and contrast intent belong to Theme Info.
 
 use crate::editing::{HeldColor, LayerHeader, ReadOnly, Refusal, color_edits, refusal_message, session_edits};
-use crate::scope::{ModeLink, Modes, Scope, seed_edit};
+use crate::role_menu::show_menu;
+use crate::scope::{ModeLink, Modes, Scope, drive_all, seed_edit};
 use crate::selection::{Selection, ShapeKey};
 use crate::session::SessionEdit;
+use crate::shape_glyph::ShapeGlyph;
 use craft_behavior::{EditEvents, IconId};
 use craft_color_ui::ui::{ColorPopover, PickedColor};
-use craft_theme::edit::{Edit, Key, Meta, Seed, ShapeField, ShapeValue, Value, read};
+use craft_theme::edit::{Edit, Key, Meta, PinSlot, Seed, ShapeField, ShapeValue, Value, read};
 use craft_theme::graph::DependencyGraph;
 use craft_theme::variant::Tone;
 use craft_theme::{
@@ -21,8 +23,9 @@ use craft_ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, Outbox, Pattern,
 use craft_ui::display::{Icon, Shade, Text};
 use craft_ui::form::{Field, FieldGroup, Help};
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::menu::MenuRow;
 use craft_ui::pickers::Select;
-use craft_ui::primitives::IconSet;
+use craft_ui::primitives::{IconSet, IconSpec};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::sections::Section;
@@ -115,6 +118,7 @@ impl<'a> Basics<'a> {
             refused,
             saved,
             link,
+            slot: scope.slot(),
             selected,
             editable: read_only.is_none(),
             app_scope: scope.app.is_some(),
@@ -147,6 +151,8 @@ pub(crate) struct Form<'a> {
     pub(crate) refused: Option<&'a Refusal>,
     pub(crate) saved: Option<&'a ThemeDef>,
     pub(crate) link: ModeLink,
+    /// The pin map the seed actions write.
+    pub(crate) slot: PinSlot,
     pub(crate) selected: Option<&'a Selection>,
     /// Whether the session takes edits; controls outside a disabled stack follow it.
     pub(crate) editable: bool,
@@ -261,6 +267,8 @@ impl Form<'_> {
                         color: seed_color(theme, mode, seed),
                         steps: self.scale(seed),
                         failing: self.failing_pairs(&graph, seed),
+                        drives: graph.driven_by(seed).len(),
+                        by_hand: graph.hand_set_under(seed).into_iter().map(|token| token.path().to_owned()).collect(),
                         on: matches!(self.selected, Some(Selection::Seed(s)) if *s == seed),
                         changed: self.seed_changed(seed),
                         editable: self.editable && !self.app_scope,
@@ -271,10 +279,15 @@ impl Form<'_> {
                     for input in input {
                         match input {
                             SeedInput::Picked(events) => {
+                                out.select = Some(Selection::Seed(seed));
                                 let label = format!("{} seed", crate::code::seed_code(seed));
                                 out.edits.extend(color_edits(&events, &label, |color| seed_edit(theme, modes, seed, color)));
                             }
                             SeedInput::Selected => out.select = Some(Selection::Seed(seed)),
+                            SeedInput::DriveAll => {
+                                let roles = graph.hand_set_under(seed);
+                                out.edits.extend(drive_all(theme, &self.slot, modes, seed, &roles));
+                            }
                         }
                     }
                 }
@@ -503,7 +516,13 @@ impl Form<'_> {
     /// The Knob row: round or tab.
     fn knob_row(&self, ui: &mut Ui, out: &mut BasicsOutput, app: Option<&AppId>, own: ShapeSeed, saved_own: Option<ShapeSeed>, force: ShapeSeed) {
         let revert = saved_own.and_then(|saved| (saved.knob != own.knob).then_some(ShapeValue::Knob(saved.knob)));
-        let row = ShapeRow { key: ShapeKey::Knob, label: "Knob", field: ShapeField::Knob, help: None, revert };
+        let row = ShapeRow {
+            key: ShapeKey::Knob,
+            label: "Knob",
+            field: ShapeField::Knob,
+            help: crate::words::shape_help("Knob").map(str::to_owned),
+            revert,
+        };
         let round = force.knob.unwrap_or(KnobShape::Round) == KnobShape::Round;
         self.shape_row(ui, out, app, row, ShapeControl::Knob { round }, |input| match input {
             ShapeInput::Knob(shown) => session_edits(&shown, "Knob", |v| Some(shape_edit(app, ShapeValue::Knob(Some(*v))))),
@@ -514,7 +533,13 @@ impl Form<'_> {
     /// The Wells row: square or round.
     fn wells_row(&self, ui: &mut Ui, out: &mut BasicsOutput, app: Option<&AppId>, own: ShapeSeed, saved_own: Option<ShapeSeed>, force: ShapeSeed) {
         let revert = saved_own.and_then(|saved| (saved.wells != own.wells).then_some(ShapeValue::Wells(saved.wells)));
-        let row = ShapeRow { key: ShapeKey::Wells, label: "Wells", field: ShapeField::Wells, help: None, revert };
+        let row = ShapeRow {
+            key: ShapeKey::Wells,
+            label: "Wells",
+            field: ShapeField::Wells,
+            help: crate::words::shape_help("Wells").map(str::to_owned),
+            revert,
+        };
         let round = force.wells.unwrap_or(WellShape::Square) == WellShape::Round;
         self.shape_row(ui, out, app, row, ShapeControl::Wells { round }, |input| match input {
             ShapeInput::Wells(shown) => session_edits(&shown, "Wells", |v| Some(shape_edit(app, ShapeValue::Wells(Some(*v))))),
@@ -599,7 +624,9 @@ fn controls_view(props: &mut ControlsView<'_>, ui: &mut Ui) {
     let entries = [Entry::new(ControlDerivation::Preserve, "same"), Entry::new(ControlDerivation::Distinct, "distinct")];
     Stack::new().fill_width().enabled(*editable).show(ui, |ui, _| {
         Field::new("Controls".to_owned()).help(help.help()).show(ui, |ui, _| {
-            let shown = Segmented::new("Controls", Bind::given(*controls), &entries).show(ui);
+            let shown = Segmented::new("Controls", Bind::given(*controls), &entries)
+                .tooltip("How this app's controls take their fill from the theme's")
+                .show(ui);
             if !shown.events.is_empty() {
                 picked.send(shown.events);
             }
@@ -618,6 +645,9 @@ struct SeedRow<'a> {
     steps: [Rgba; 12],
     /// The failing contrast pairs it drives, as `fg / bg`.
     failing: Vec<String>,
+    /// How many roles it drives, and which roles it would drive were they not set by hand.
+    drives: usize,
+    by_hand: Vec<String>,
     /// Whether the row is the selection.
     on: bool,
     /// Whether the seed differs from the saved theme.
@@ -634,10 +664,16 @@ enum SeedInput {
     Picked(EditEvents<PickedColor>),
     /// The row's button was clicked.
     Selected,
+    /// Let the seed drive all: its menu row was picked.
+    DriveAll,
 }
 
+/// The row of a seed's context menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DriveAllRow;
+
 fn seed_row(props: &mut SeedRow<'_>, ui: &mut Ui) {
-    let SeedRow { seed, color, steps, failing, on, changed, editable, locked, input } = props;
+    let SeedRow { seed, color, steps, failing, drives, by_hand, on, changed, editable, locked, input } = props;
     let name = crate::code::seed_code(*seed);
     Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, cx| {
         Row::new().gap(Gap::Item).show(ui, |ui, _| {
@@ -651,11 +687,26 @@ fn seed_row(props: &mut SeedRow<'_>, ui: &mut Ui) {
             if *locked {
                 Icon::new(IconId::new("lock").into()).tooltip(crate::words::SEEDS_LOCKED).show(ui);
             }
-            if ToggleButton::new(format!("{name} seed"), Bind::given(*on)).painted(name).show(ui).clicks > 0 {
+            let tip = crate::words::seed_tip(*seed);
+            let button = ToggleButton::new(format!("{name} seed"), Bind::given(*on)).painted(name).tooltip(tip).show(ui);
+            if button.clicks > 0 {
                 input.send(SeedInput::Selected);
+            }
+            if !by_hand.is_empty() {
+                let rows = [MenuRow::Entry(Entry::new(DriveAllRow, crate::words::drive_all(*seed)).enabled(*editable))];
+                if show_menu(ui, &format!("{name} seed menu"), &button.response, &rows).is_some() {
+                    input.send(SeedInput::DriveAll);
+                }
             }
             if *changed {
                 Icon::new(IconId::new("circle").into()).tone(Tone::Accent).show(ui);
+            }
+            let line = Text::new(crate::words::drives_line(*drives, by_hand.len())).role(TypeRole::Caption).shade(Shade::Muted);
+            if by_hand.is_empty() {
+                line.show(ui);
+            } else {
+                let lead = if *drives == 0 { format!("{}\n", crate::words::ALL_BY_HAND) } else { String::new() };
+                line.tooltip(format!("{lead}{}\n{}", crate::words::BY_HAND, by_hand.join(", "))).show(ui);
             }
             if !failing.is_empty() {
                 let shown: Vec<_> = failing.iter().take(BADGE_PAIRS).cloned().collect();
@@ -733,6 +784,7 @@ struct ShapeRowView<'a> {
 fn shape_row_view(props: &mut ShapeRowView<'_>, ui: &mut Ui) {
     let ShapeRowView { label, help, changed, editable, control, input } = props;
     let (label, editable) = (*label, *editable);
+    let tip = crate::words::shape_tip(label);
     let mut at = Field::new(label.to_owned());
     if let Some(help) = help {
         at = at.help(help.help());
@@ -756,6 +808,7 @@ fn shape_row_view(props: &mut ShapeRowView<'_>, ui: &mut Ui) {
                 .unit("pt")
                 .derived(derived)
                 .enabled(editable)
+                .tooltip(tip)
                 .show(ui)
                 .edit
                 .events;
@@ -766,24 +819,29 @@ fn shape_row_view(props: &mut ShapeRowView<'_>, ui: &mut Ui) {
                 let typed = NumberField::new("Buttons".to_owned(), Bind::given(Some(f64::from(number))))
                     .unit("pt")
                     .enabled(editable && !full)
+                    .tooltip(tip)
                     .show(ui)
                     .edit
                     .events;
                 send_events(input, typed, ShapeInput::Number);
-                if ToggleButton::new("Full", Bind::given(full)).enabled(editable).show(ui).clicks > 0 {
+                if ToggleButton::new("Full", Bind::given(full)).enabled(editable).tooltip("Round the buttons into pills").show(ui).clicks > 0 {
                     input.send(ShapeInput::Full);
                 }
             });
         }
         ShapeControl::Edge { width } => {
-            let entries = [Entry::new(true, "Flat"), Entry::new(false, "Bevel")];
+            let entries = [
+                Entry::new(true, "Flat").icon(IconSpec::glyph(&ShapeGlyph::EdgeFlat)).description("No raised edge"),
+                Entry::new(false, "Bevel").icon(IconSpec::glyph(&ShapeGlyph::EdgeBevel)).description("A raised edge of the bevel width"),
+            ];
             Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-                let chosen = Segmented::new("Edge", Bind::given(width.is_none()), &entries).enabled(editable).show(ui);
+                let chosen = Segmented::new("Edge", Bind::given(width.is_none()), &entries).enabled(editable).tooltip(tip).show(ui);
                 send_events(input, chosen.events, ShapeInput::Flat);
                 if let Some(width) = width {
                     let typed = NumberField::new("Bevel width".to_owned(), Bind::given(Some(f64::from(width))))
                         .unit("pt")
                         .enabled(editable)
+                        .tooltip("How wide the raised edge is")
                         .show(ui)
                         .edit
                         .events;
@@ -792,15 +850,21 @@ fn shape_row_view(props: &mut ShapeRowView<'_>, ui: &mut Ui) {
             });
         }
         ShapeControl::Knob { round } => {
-            let knobs = [Entry::new(KnobShape::Round, "Round"), Entry::new(KnobShape::Tab, "Tab")];
+            let knobs = [
+                Entry::new(KnobShape::Round, "Round").icon(IconSpec::glyph(&ShapeGlyph::KnobRound)).description("A round dot"),
+                Entry::new(KnobShape::Tab, "Tab").icon(IconSpec::glyph(&ShapeGlyph::KnobTab)).description("A narrow tab"),
+            ];
             let shape = if round { KnobShape::Round } else { KnobShape::Tab };
-            let shown = Segmented::new("Knob", Bind::given(shape), &knobs).enabled(editable).show(ui);
+            let shown = Segmented::new("Knob", Bind::given(shape), &knobs).enabled(editable).tooltip(tip).show(ui);
             send_events(input, shown.events, ShapeInput::Knob);
         }
         ShapeControl::Wells { round } => {
-            let wells = [Entry::new(WellShape::Square, "Square"), Entry::new(WellShape::Round, "Round")];
+            let wells = [
+                Entry::new(WellShape::Square, "Square").icon(IconSpec::glyph(&ShapeGlyph::WellSquare)).description("Rounded-square wells"),
+                Entry::new(WellShape::Round, "Round").icon(IconSpec::glyph(&ShapeGlyph::WellRound)).description("Round wells"),
+            ];
             let shape = if round { WellShape::Round } else { WellShape::Square };
-            let shown = Segmented::new("Wells", Bind::given(shape), &wells).enabled(editable).show(ui);
+            let shown = Segmented::new("Wells", Bind::given(shape), &wells).enabled(editable).tooltip(tip).show(ui);
             send_events(input, shown.events, ShapeInput::Wells);
         }
     });
@@ -879,7 +943,8 @@ fn icons_view(props: &mut IconsView<'_>, ui: &mut Ui) {
             field = field.help(help.help());
         }
         field.show(ui, |ui, _| {
-            let shown = Select::new("Icons", Bind::given(pack.clone()), &entries).show(ui);
+            let shown =
+                Select::new("Icons", Bind::given(pack.clone()), &entries).tooltip("The pack the theme draws toolbar and menu icons from").show(ui);
             for edit in session_edits(&shown.events, "Icons", |v: &Option<IconPackId>| Some(Edit::SetMeta(Meta::IconPack(v.clone())))) {
                 edits.send(edit);
             }
@@ -890,7 +955,8 @@ fn icons_view(props: &mut IconsView<'_>, ui: &mut Ui) {
             field = field.help(help.help());
         }
         field.show(ui, |ui, _| {
-            let shown = Select::new("App icons", Bind::given(set.clone()), &entries).show(ui);
+            let shown =
+                Select::new("App icons", Bind::given(set.clone()), &entries).tooltip("The set the theme draws each app's own icon from").show(ui);
             for edit in session_edits(&shown.events, "App icons", |v: &Option<AppIconSetId>| Some(Edit::SetMeta(Meta::AppIcons(v.clone())))) {
                 edits.send(edit);
             }

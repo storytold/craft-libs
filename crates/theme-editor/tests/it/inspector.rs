@@ -266,7 +266,7 @@ fn the_drives_count_is_the_number_of_roles_the_graph_says_the_seed_drives() {
     inspector.select_seed(Seed::Accent);
     let count = inspector.driven(Seed::Accent).len();
     assert!(count > 0);
-    assert!(inspector.shows_exactly(&format!("Drives {count} roles")), "the header says {count}");
+    assert!(inspector.shows_exactly(&format!("Drives {count}")), "the header says {count}");
 }
 
 #[trial]
@@ -357,4 +357,27 @@ fn fix_in_the_contrast_section_moves_the_foreground_in_one_mode_only() {
     inspector.click("Fix dark");
     assert_ne!(inspector.read(&key(Mode::Dark)), before, "the dark colour moved");
     assert_eq!(inspector.read(&key(Mode::Light)), light, "the light colour is untouched");
+}
+
+#[trial]
+fn let_a_seed_drive_all_unpins_the_roles_set_by_hand_in_one_undo_step() {
+    let mut inspector = Inspector::new(library_session(), Contrast::Standard);
+    let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::AccentSolid, color: BLUE };
+    inspector.workspace.borrow_mut().apply(&inspector.theme, vec![SessionEdit::set(pin, "Pin")]);
+    inspector.select_seed(Seed::Accent);
+    let counts = |inspector: &Inspector| {
+        let shown = inspector.workspace.borrow().sessions.get(&inspector.theme).expect("open").shown().clone();
+        let appearance = Appearance { mode: Mode::Light, ..appearance(Contrast::Standard) };
+        let graph = DependencyGraph::from_explained(&craft_theme::explain(&shown, appearance, None));
+        (graph.driven_by(Seed::Accent).len(), graph.hand_set_under(Seed::Accent).len())
+    };
+    let (driven, by_hand) = counts(&inspector);
+    assert!(by_hand > 0, "the pinned accent.solid is set by hand");
+    inspector.click("Let accent drive all");
+    let (after, left) = counts(&inspector);
+    assert_eq!(left, 0, "no role is set by hand");
+    assert!(after >= driven + by_hand, "each unpinned role is driven now, with the roles that follow it");
+    assert!(inspector.undo());
+    inspector.fixture.frame(Vec::new()).idle(2);
+    assert_eq!(counts(&inspector), (driven, by_hand), "one undo restores both counts");
 }

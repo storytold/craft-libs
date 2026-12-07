@@ -2,7 +2,9 @@
 //! compound edits that write a role, a seed or a shape field there as one undo step.
 
 use crate::session::Compound;
-use craft_theme::edit::{Edit, PinSlot, Seed, ShapeValue};
+use crate::session::SessionEdit;
+use craft_theme::ColorToken;
+use craft_theme::edit::{Change, ChangeKind, Edit, Key, PinSlot, Seed, ShapeValue, read};
 use craft_theme::{AppId, Contrast, Mode, Rgba, ThemeDef, Variants};
 use craft_ui::contract::PlainData;
 
@@ -135,4 +137,20 @@ pub fn shape_edit(scope: &Scope, value: ShapeValue) -> Compound {
         None => Edit::SetShape(value).into(),
         Some(app) => Edit::SetAppShape { app: app.clone(), value }.into(),
     }
+}
+
+/// "Let `seed` drive all": the pins of `roles` in `slot`, in each of `modes` the theme has, removed as one undo step.
+/// The roles are the ones set by hand that the seed would drive; the edit is a revert to no pin, the shape Revert All
+/// uses. `None` when none of them is pinned in those modes.
+pub fn drive_all(theme: &ThemeDef, slot: &PinSlot, modes: Modes, seed: Seed, roles: &[ColorToken]) -> Option<SessionEdit> {
+    let changes: Vec<Change> = modes
+        .in_theme(theme)
+        .into_iter()
+        .flat_map(|mode| roles.iter().map(move |&token| Key::Pin(slot.clone(), mode, token)))
+        .filter_map(|key| {
+            let draft = read(theme, &key)?;
+            Some(Change { key, kind: ChangeKind::Added, saved: None, draft: Some(draft) })
+        })
+        .collect();
+    (!changes.is_empty()).then(|| SessionEdit::revert_changes(changes, crate::words::drive_all(seed)))
 }
