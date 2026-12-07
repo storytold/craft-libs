@@ -648,7 +648,8 @@ fn stage_elsewhere(fs: &dyn AtomicFs, elsewhere: bool, refused: &io::Error, name
 /// replacing a file that appeared in the meantime, and locked like an existing one before the copy. It takes the stage's mode where that differs,
 /// so a file staged in the system's folder starts owner-only. When a file appeared in the meantime,
 /// or another writer wrote into the created file first, the new content stays and the error names
-/// it; it also stays until the folder holding `target` is flushed.
+/// it; it also stays until the folder holding `target` is flushed. When the created file cannot be
+/// locked (a volume without file locks), it stays at the name, empty or as another writer left it.
 ///
 /// For an existing `target`, a copy of the new content that stays is owner-only (Unix); a hard
 /// link keeps the stage's mode and group.
@@ -693,18 +694,18 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
         // first. A file another writer locked already is theirs, and is left as it is. One that
         // another writer locked, wrote and unlocked while this one waited is theirs too.
         if let Err(e) = lock_for_copy(&to).and_then(|()| still_empty(target, &to)) {
-            // On a volume without file locks, the empty file this save just created is removed
-            // again while it is still that file.
-            let created = e.kind() == io::ErrorKind::Unsupported && still_empty(target, &to).is_ok();
+            // The created file stays at the name: without a lock, another writer can fill it
+            // between any check and a removal, and removing it would delete that content.
             #[allow(
                 clippy::drop_non_drop,
                 reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
             )]
             drop(to);
-            if created {
-                let _ = fs.remove(target);
-            }
-            let why = format!("cannot save {}: {e} (the new content is kept in {})", path.display(), new.display());
+            let why = format!(
+                "cannot save {}: {e} (the file created at that name stays as it is; the new content is kept in {})",
+                path.display(),
+                new.display()
+            );
             return Err(io::Error::new(e.kind(), RecoveryError(why)));
         }
         return match fill_new(fs, &new, to, target, new_permissions, true) {
