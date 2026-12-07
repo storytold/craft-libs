@@ -26,8 +26,8 @@ fn says(w: &[String], word: &str) -> bool {
 
 #[test]
 fn shapes_text_boxes_and_form_controls_are_named_as_not_read() {
-    // Rectangle (2), text box (6), check box (0x0B), list box (0x12).
-    for ot in [2, 6, 0x0B, 0x12] {
+    // Rectangle (2), text box (6), check box (0x0B), dialog box (0x0F), list box (0x12).
+    for ot in [2, 6, 0x0B, 0x0F, 0x12] {
         assert!(says(&warnings(&[obj(ot, 1)]), "text boxes"), "object type {ot:#04x}");
     }
 }

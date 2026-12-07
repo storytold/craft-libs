@@ -957,10 +957,10 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
 /// The drawing-layer records of a sheet: comment objects (Obj, TxO, Note) and the drawing
 /// stream (MsoDrawing) that places pictures.
 /// Object types ([MS-XLS] 2.5.145, ot) whose shapes are not read: group, line, rectangle, oval, arc, text box, button,
-/// polygon, check box, option button, edit box, label, spinner, scroll bar, list box, group box and the generic drawing
+/// polygon, check box, option button, edit box, label, dialog box, spinner, scroll bar, list box, group box and the generic drawing
 /// object. Charts, pictures and comments have their own handling, and a drop-down is what an AutoFilter shows.
 fn is_unread_object(ot: u16) -> bool {
-    matches!(ot, 0..=4 | 6 | 7 | 9 | 0x0B..=0x0E | 0x10..=0x13 | 0x1E)
+    matches!(ot, 0..=4 | 6 | 7 | 9 | 0x0B..=0x13 | 0x1E)
 }
 
 fn object_record(rec: &Record<'_>, c: &mut Cursor<'_, '_>, st: &mut SheetState<'_>, budget: &mut Budget, report: &mut Report) -> Result<(), Error> {
