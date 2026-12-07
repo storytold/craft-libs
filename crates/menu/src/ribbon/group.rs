@@ -14,7 +14,7 @@ use craft_ui::popover::Popover;
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, EnvValue, Label, with_env};
 use craft_ui::runtime::memory::key_salt;
-use craft_ui::style::TypeRole;
+use craft_ui::style::{TypeRole, UiTokens};
 use egui::{Id, Pos2, Rect, Ui, Vec2};
 
 use super::{GroupLevel, RibbonFit, RibbonLook, RibbonRow};
@@ -175,15 +175,14 @@ impl<'a> RibbonGroup<'a> {
         let strength = glow(ui, id, rect);
         if strength > 0.0 {
             let fill = ui.visuals().selection.bg_fill.gamma_multiply(GLOW_ALPHA * strength);
-            ui.painter().set(behind, egui::Shape::rect_filled(rect.shrink(1.0), GLOW_RADIUS, fill));
+            ui.painter().set(behind, egui::Shape::rect_filled(rect.shrink(1.0), UiTokens::corner(Env::of(ui).tokens.shape.radius.sm), fill));
         }
         rect
     }
 }
 
-/// The peak opacity of a hovered group's glow, and its corner radius in points.
+/// The peak opacity of a hovered group's glow.
 const GLOW_ALPHA: f32 = 0.14;
-const GLOW_RADIUS: egui::CornerRadius = egui::CornerRadius::same(4);
 
 /// The glow's strength, 0 to 1, eased toward whether the pointer is over `rect`. Motion off jumps to the settled value.
 fn glow(ui: &mut Ui, id: Id, rect: Rect) -> f32 {
