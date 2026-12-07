@@ -38,19 +38,32 @@ fn vli(mut value: usize, output: &mut Vec<u8>) {
 // One uncompressed LZMA2 chunk inside an XZ stream, with no optional data Check.
 // CRC32 still protects the header, block header, Index and footer.
 fn xz(bytes: &[u8]) -> Vec<u8> {
+    xz_with_block_sizes(bytes, None)
+}
+
+fn xz_with_block_sizes(bytes: &[u8], block_sizes: Option<(usize, usize)>) -> Vec<u8> {
     assert!(!bytes.is_empty() && bytes.len() <= 65_536);
     let flags = [0, 0];
     let mut output = b"\xfd7zXZ\0".to_vec();
     output.extend(flags);
     output.extend(crc(&flags));
-    let block_header = [2, 0, 0x21, 1, 0, 0, 0, 0];
-    output.extend(block_header);
+    let mut block_header = vec![0, if block_sizes.is_some() { 0xc0 } else { 0 }];
+    if let Some((compressed, uncompressed)) = block_sizes {
+        vli(compressed, &mut block_header);
+        vli(uncompressed, &mut block_header);
+    }
+    block_header.extend([0x21, 1, 0]);
+    while !block_header.len().is_multiple_of(4) {
+        block_header.push(0);
+    }
+    block_header[0] = (block_header.len() / 4) as u8;
+    output.extend(&block_header);
     output.extend(crc(&block_header));
     output.push(1);
     output.extend(((bytes.len() - 1) as u16).to_be_bytes());
     output.extend(bytes);
     output.push(0);
-    let unpadded = 12 + 4 + bytes.len();
+    let unpadded = block_header.len() + 4 + 4 + bytes.len();
     while !output.len().is_multiple_of(4) {
         output.push(0);
     }
@@ -69,6 +82,20 @@ fn xz(bytes: &[u8]) -> Vec<u8> {
     output.extend(footer);
     output.extend(b"YZ");
     output
+}
+
+#[test]
+fn xz_block_header_sizes_describe_only_the_data() {
+    let plain = image();
+    // The LZMA2 data adds a one-byte control, two-byte length and end marker.
+    let data_size = plain.len() + 4;
+    let valid = xz_with_block_sizes(&plain, Some((data_size, plain.len())));
+    assert_eq!(source(&valid, Some(Wrapper::Xz), Limits::default(), &|| true).read().unwrap().as_ref(), plain);
+
+    for sizes in [(data_size + 1, plain.len()), (data_size, plain.len() + 1)] {
+        let wrong = xz_with_block_sizes(&plain, Some(sizes));
+        assert!(source(&wrong, Some(Wrapper::Xz), Limits::default(), &|| true).read().is_err());
+    }
 }
 
 fn wrappers(bytes: &[u8]) -> Vec<(Wrapper, Vec<u8>)> {

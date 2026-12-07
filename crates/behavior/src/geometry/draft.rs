@@ -51,13 +51,24 @@ pub struct DraftReach {
     /// an aiming radius: a vertex placed further away is the next vertex, however short the
     /// segment).
     pub same_point: f64,
+    /// `close` is a square around the first vertex, up to and including `close` on each axis,
+    /// instead of a circle (the Polygonal Lasso's 7 x 7 pixel zone). See [`square`](Self::square).
+    pub square: bool,
 }
 
 impl DraftReach {
     /// A reach closing within `close` screen points of the first vertex and treating a press
     /// within `same_point` of the last vertex as the same click.
     pub const fn new(close: f64, same_point: f64) -> Self {
-        Self { close, same_point }
+        Self { close, same_point, square: false }
+    }
+
+    /// The same reach with the first vertex's zone a square: a press up to `close` screen points
+    /// off it on both axes closes. As the round zone, the square shrinks to a quarter of the
+    /// outline's narrower side on screen when that is smaller, so a small outline's corners stay
+    /// vertices.
+    pub const fn square(self) -> Self {
+        Self { square: true, ..self }
     }
 }
 
@@ -215,7 +226,8 @@ impl OutlineDraft {
     /// - An open outline of 3 or more points: a press near the first point, or within
     ///   `reach.same_point / zoom` of the last, closes it ([`DraftEvent::Closed`]). Near the first
     ///   point is within a quarter of the narrower side of the outline's box on screen, at least 1
-    ///   and at most `reach.close` screen points, so a small outline's corners stay vertices.
+    ///   and at most `reach.close` screen points, so a small outline's corners stay vertices
+    ///   ([`near_start`](Self::near_start): on both axes with [`DraftReach::square`]).
     /// - Otherwise, in straight-segment mode (Mixed with ⌥ latched, Polygonal): the press adds a
     ///   vertex and its index goes into [`straight`](Self::straight) ([`DraftEvent::Changed`]).
     ///   With ⇧ (Polygonal: without ⌥) the vertex goes to the nearest of eight directions from the
@@ -461,15 +473,33 @@ impl OutlineDraft {
         Some([*self.points.last()?, self.cursor?])
     }
 
-    /// Whether a press at `at` would close the outline (the tool's close cursor or ring): the
-    /// same test as [`press`](Self::press).
+    /// Whether a press at `at` would close the outline: the same test as [`press`](Self::press).
     fn hits_start(&self, at: DraftPoint) -> bool {
         if self.points.len() < 3 {
             return false;
         }
         let zoom = at.zoom.max(0.01);
-        let near = |q: Point, reach: f64| (q - at.at).hypot() < reach / zoom;
-        near(self.points[0], self.close_reach(zoom)) || self.points.last().is_some_and(|&last| near(last, self.reach.same_point))
+        self.near_start(at) || self.points.last().is_some_and(|&last| (last - at.at).hypot() < self.reach.same_point / zoom)
+    }
+
+    /// Whether `at` is near the first vertex of an outline of 3 or more points, where a press
+    /// closes it (the tool's close cursor): within the close reach ([`press`](Self::press)), a
+    /// circle or, with [`DraftReach::square`], a square.
+    pub fn near_start(&self, at: DraftPoint) -> bool {
+        if self.points.len() < 3 {
+            return false;
+        }
+        let zoom = at.zoom.max(0.01);
+        let reach = self.close_reach(zoom) / zoom;
+        let off = at.at - self.points[0];
+        if self.reach.square {
+            // A thousandth of a screen point over the reach, so an offset of exactly the reach counts after the
+            // screen-to-document round trip in `f32` screen points.
+            let reach = reach + 1e-3 / zoom;
+            off.x.abs() <= reach && off.y.abs() <= reach
+        } else {
+            off.hypot() < reach
+        }
     }
 
     /// The reach of a press on the first point, in screen points: a quarter of the narrower side of the outline's

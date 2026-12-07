@@ -1,6 +1,6 @@
 [package]
 name = "craft-xcf"
-description = "GIMP XCF images (.xcf, .xcf.gz): the header, properties, parasites, layers with their item paths, channels, and tiled pixels (uncompressed, RLE, zlib) at every precision, read with bounded sizes."
+description = "Bounded reader for GIMP XCF images, including gzip, bzip2 and XZ wrappers, with header, property, layer, channel and tile decoding."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
