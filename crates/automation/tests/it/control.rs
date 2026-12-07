@@ -66,6 +66,58 @@ fn a_request_without_a_deadline_is_dispatched_after_its_reply_receiver_is_droppe
     assert!(channel.next_request().is_none(), "the request runs once");
 }
 
+/// Before the frame the app takes only the input requests at the front of the queue: a request of another method
+/// stops it there and runs first in the logic phase, so the requests keep their order. An expired input request at
+/// the front is replied with `expired_error` and skipped, and an abandoned one is not run.
+#[trial]
+fn input_requests_are_taken_before_the_frame_only_from_the_front() {
+    use craft_automation::synthetic::is_input_method;
+
+    let (tx, rx) = channel();
+    let mut channel = ControlChannel::new(rx);
+    let (mut stale, stale_reply) = ControlRequest::new("ui.wheel", json!({"dy": 1}));
+    stale.deadline = Some(motion::now() - Duration::from_secs(1));
+    let (abandoned, abandoned_reply) = ControlRequest::new("ui.wheel", json!({"dy": 2}));
+    let _ = abandoned.dispatch.give_up();
+    let (first, _first_reply) = ControlRequest::new("ui.wheel", json!({"dy": 3}));
+    let (other, _other_reply) = ControlRequest::new("ui.inspect", json!({}));
+    let (last, _last_reply) = ControlRequest::new("ui.move", json!({"x": 1, "y": 1}));
+    for request in [stale, abandoned, first, other, last] {
+        tx.send(request).expect("sent");
+    }
+
+    let taken = channel.next_request_if(is_input_method).expect("the live turn at the front is taken");
+    assert_eq!(taken.params, json!({"dy": 3}));
+    assert_eq!(stale_reply.try_recv().expect("a reply"), json!({"ok": false, "error": expired_error()}));
+    assert_eq!(abandoned_reply.try_recv().expect("a reply")["error"], json!(expired_error()));
+    assert!(channel.next_request_if(is_input_method).is_none(), "`ui.inspect` stops the early requests");
+    assert!(channel.next_request_if(is_input_method).is_none(), "and stays first");
+    assert_eq!(channel.next_request().map(|request| request.method), Some("ui.inspect".to_owned()), "it runs next");
+    assert_eq!(channel.next_request_if(is_input_method).map(|request| request.method), Some("ui.move".to_owned()));
+    assert!(channel.next_request().is_none(), "every request ran once");
+}
+
+/// An abandoned request of another method at the front does not stop the early requests: it is replied with
+/// `expired_error` and skipped, and the live input request behind it is taken before the frame.
+#[trial]
+fn an_abandoned_request_of_another_method_does_not_stop_the_early_requests() {
+    use craft_automation::synthetic::is_input_method;
+
+    let (tx, rx) = channel();
+    let mut channel = ControlChannel::new(rx);
+    let (abandoned, abandoned_reply) = ControlRequest::new("ui.inspect", json!({}));
+    let _ = abandoned.dispatch.give_up();
+    let (turn, _turn_reply) = ControlRequest::new("ui.wheel", json!({"dy": 1}));
+    for request in [abandoned, turn] {
+        tx.send(request).expect("sent");
+    }
+
+    let taken = channel.next_request_if(is_input_method).expect("the live turn behind the abandoned request is taken");
+    assert_eq!(taken.method, "ui.wheel");
+    assert_eq!(abandoned_reply.try_recv().expect("a reply")["error"], json!(expired_error()));
+    assert!(channel.next_request().is_none(), "the abandoned request does not run");
+}
+
 /// A request that arrives after the app took its requests for a frame asks for the next frame, also when the frame
 /// runs twice: the transport's own wake, sent before the frame, is spent on its first pass.
 #[trial]

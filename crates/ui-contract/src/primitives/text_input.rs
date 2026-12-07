@@ -87,6 +87,9 @@ pub struct TextOptions {
     /// Enter commits the text as usual and the part then gives up the focus, so the keys that follow reach what is
     /// around it again (an options bar's field). Ignored on a read-only part, which keeps the focus.
     pub leave_on_submit: bool,
+    /// Enter in text the codec does not read ends the edit as leaving the field does: the typing run is cancelled
+    /// (`CancelReason::Refused`) and the part shows its value again. Off, the text stays for the user to correct.
+    pub cancel_rejected_submit: bool,
     /// Monospace text.
     pub mono: bool,
     /// The type role the text is set in; a monospace text takes the mono role's face and size instead.
@@ -152,6 +155,9 @@ pub struct TextOptions {
     /// A press on a part declared `holds_drafts`, or on a popup layer above the field, leaves the focused draft
     /// unapplied.
     pub holds_drafts: bool,
+    /// With `holds_drafts`, a held press leaves the draft and its caret as typed, where it otherwise writes the draft in
+    /// the codec's form and selects it: a field whose draft is a search query.
+    pub holds_as_typed: bool,
     /// Set from the codec by `PartsCx::text`, never by hosts: a pasted text that this says is whole replaces all the
     /// text instead of the selection. It gets the paste as copied; the codec trims it.
     // PLAN: no `Send + Sync`: `Codec` and `PartsCx::text`'s codec are not `Send`.
@@ -196,6 +202,7 @@ impl Default for TextOptions {
             keep_on_escape: false,
             restore_on_escape: false,
             leave_on_submit: false,
+            cancel_rejected_submit: false,
             mono: false,
             role: TypeRole::Body,
             size: None,
@@ -221,6 +228,7 @@ impl Default for TextOptions {
             unparsed: None,
             own_menu: false,
             holds_drafts: false,
+            holds_as_typed: false,
             whole_paste: None,
             submit_key: SubmitKey::CommandEnter,
             resting: None,
@@ -251,6 +259,7 @@ impl std::fmt::Debug for TextOptions {
             .field("tab", &self.tab)
             .field("caret", &self.caret)
             .field("holds_drafts", &self.holds_drafts)
+            .field("holds_as_typed", &self.holds_as_typed)
             .finish_non_exhaustive()
     }
 }

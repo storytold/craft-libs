@@ -6,7 +6,7 @@ mod words;
 // Guides and smart guides.
 pub(crate) mod guides;
 pub(crate) mod smart_guides;
-pub(crate) use smart_guides::paint_lines;
+pub(crate) use smart_guides::{paint_lines, paint_measures};
 
 pub use guides::{GuideCommands, GuideReadout, GuideStyle, Guides, GuidesOutput, reading};
 pub use smart_guides::{Measure, SmartGuides, SmartGuidesStyle, SmartLine};
@@ -25,7 +25,7 @@ pub use bands::{range_bands, rect_around};
 pub use grid::{CanvasGrid, GridAxis, GridCrowding, GridLine, GridLines, GridStyle, MAX_LINES};
 pub use line_preview::{LineGuideStyle, StraightLinePreview};
 pub use marquee::{Marquee, MarqueeLook, MarqueeShape, MarqueeStyle, Run};
-pub use outline::{HoverMask, HoverOutline, HoverShape, OutlineStyle, SelectionOutline, SelectionOutlineLook, path_runs};
+pub use outline::{HoverMask, HoverOutline, HoverShape, OutlineStyle, SelectionOutline, SelectionOutlineLook, line_run, path_runs};
 pub use pixel_grid::{GridSegment, PixelGrid, PixelGridStyle};
 pub use task_bar::{TaskBar, TaskBarCx, TaskBarDismiss, TaskBarGrip, TaskBarHang, TaskBarKind, TaskBarOutput, TaskBarPlace};
 // End of canvas-controls-b.

@@ -6,6 +6,7 @@ use super::regions::{RegionSizes, end_full_height, footer_in_body, footer_in_end
 use super::scroll::scroll_of;
 use crate::contract::run::ShowAt;
 use crate::contract::{ContainerProps, Mount, PadEdges, PaneEdge, ShellPane, Sizing};
+use crate::layout;
 use crate::runtime::egui::areas;
 use crate::runtime::env::Env;
 use crate::runtime::layout_memory;
@@ -255,7 +256,8 @@ impl<'b> BodyHooks<'b> {
     /// What the regions took together, padding included, from the records a measuring run left in this pass, when they
     /// serve a run offered its keyed room (`keyed_room`): on each axis the room equals the recorded one, or the
     /// container is not given that axis, took less than the recorded room (the room did not bound it) and fits in the
-    /// room now.
+    /// room now. A `Stack` measured in an unbounded height and now given the height it took serves too when no child
+    /// fills its height (`layout::content_fills`): it lays its children out as measured.
     pub(super) fn reusable(&self, props: &ContainerProps, ctx: &Context, id: Id, pad: Vec2, tolerance: f32) -> Option<Vec2> {
         let body = layout_memory::measured(ctx, id)?;
         let region =
@@ -265,7 +267,12 @@ impl<'b> BodyHooks<'b> {
         let fits = |now: f32, was: f32, given: bool, took: f32| layout_memory::Measured::serves(now, was, given, took, tolerance);
         let full = self.regions_size(props, body.took, header, footer, end) + pad;
         let room = self.keyed_room();
-        if !(fits(room.x, body.room.x, self.wide(), full.x) && fits(room.y, body.room.y, self.given.1, full.y)) {
+        let at_took = self.given.1
+            && body.room.y.is_infinite()
+            && (room.y - full.y).abs() <= tolerance
+            && matches!(props.layout, layout::BodyLayout::Stack)
+            && layout::content_fills(ctx, sub(id, "layout")) == Some(0);
+        if !(fits(room.x, body.room.x, self.wide(), full.x) && (at_took || fits(room.y, body.room.y, self.given.1, full.y))) {
             return None;
         }
         let body = if self.open { body.took } else { Vec2::ZERO };

@@ -9,7 +9,7 @@ use quick_xml::events::{BytesStart, Event as Q};
 
 use crate::Error;
 use crate::tree::{El, Node, Pat, local_of};
-use crate::write::is_xml_char;
+use crate::write::{is_name, is_xml_char};
 
 /// The namespace the `xml` prefix is always bound to.
 pub const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
@@ -187,7 +187,8 @@ pub struct Options<'a> {
     /// element whatever its name, an end tag with nothing open is skipped, elements still open
     /// at the end of the input are closed, reading stops when the root element ends, a
     /// malformed attribute is skipped, and bytes that are not UTF-8 become U+FFFD. Strict: each
-    /// of those is an error, as are a second root element and text outside the root.
+    /// of those is an error, as are a second root element, text outside the root, and an
+    /// ampersand that starts no reference in text or an attribute value.
     pub strict: bool,
     /// Require closing tags to match their opening tags, and reject unclosed elements at EOF,
     /// while keeping the other lenient behaviors (including stopping after the first root).
@@ -540,7 +541,7 @@ impl<'o, 'i> Events<'o, 'i> {
         // The checks a strict read wants are made here, where the answer can be lenient.
         cfg.check_end_names = false;
         cfg.allow_unmatched_ends = true;
-        cfg.allow_dangling_amp = true;
+        cfg.allow_dangling_amp = !opts.strict;
         cfg.trim_text_start = false;
         cfg.trim_text_end = false;
         cfg.expand_empty_elements = false;
@@ -624,6 +625,9 @@ impl<'o, 'i> Events<'o, 'i> {
             Q::CData(t) => Event::CData(line_ends(self.decode(&t)?)),
             Q::GeneralRef(r) => {
                 let name = self.decode(&r)?;
+                if self.opts.strict && !reference_token(&name) {
+                    return self.syntax("an ampersand starts no reference");
+                }
                 match entity(&name) {
                     Some(c) => Event::Text(c.to_string()),
                     None => match self.unknown(&name)? {
@@ -697,7 +701,13 @@ impl<'o, 'i> Events<'o, 'i> {
     }
 
     fn attr_value(&self, raw: &[u8]) -> Result<String, Error> {
-        match decode_refs(&self.decode(raw)?, true, self.opts.unknown_entity) {
+        let value = self.decode(raw)?;
+        // References cannot cross another ampersand. Check disjoint segments so hostile runs
+        // stay linear, independently of how complete undefined references are handled below.
+        if self.opts.strict && value.split('&').skip(1).any(|part| !part.split_once(';').is_some_and(|(name, _)| reference_token(name))) {
+            return self.syntax("an ampersand starts no reference");
+        }
+        match decode_refs(&value, true, self.opts.unknown_entity) {
             Ok(v) => Ok(v),
             Err(name) => Err(Error::UnknownEntity { at: self.span.start, name }),
         }
@@ -990,6 +1000,16 @@ pub fn entity(name: &str) -> Option<char> {
     }
     let code = digits.chars().try_fold(0u32, |n, c| n.checked_mul(radix)?.checked_add(c.to_digit(radix)?))?;
     char::from_u32(code).filter(|c| is_xml_char(*c))
+}
+
+// Syntax and resolution are separate: a well-spelled reference may still be unknown or
+// name a character XML cannot carry. Keep that decision with the existing entity policy.
+fn reference_token(name: &str) -> bool {
+    if let Some(number) = name.strip_prefix('#') {
+        let (digits, hex) = number.strip_prefix('x').map_or((number, false), |digits| (digits, true));
+        return !digits.is_empty() && digits.bytes().all(|b| if hex { b.is_ascii_hexdigit() } else { b.is_ascii_digit() });
+    }
+    is_name(name)
 }
 
 /// Resolves the references in `s`, and with `attr` turns literal whitespace into spaces as

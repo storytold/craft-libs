@@ -98,7 +98,7 @@ fn tool_rail(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         *note = format!("selected {tool}");
     } else if let Some(tool) = out.double_clicked {
         *note = format!("double clicked {tool}");
-    } else if out.edit_toolbar.as_ref().is_some_and(crate::contract::clicked) {
+    } else if out.edit_toolbar_clicked || out.edit_toolbar_row {
         *note = "edit toolbar".to_owned();
     }
     let flyout = out.flyout.map_or_else(|| "closed".to_owned(), |slot| format!("of slot {slot} open"));

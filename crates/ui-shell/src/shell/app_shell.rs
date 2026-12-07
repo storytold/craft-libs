@@ -16,8 +16,8 @@ use super::title_bar::PageBand;
 use super::words::ShellWords;
 use crate::contract::overlay::{PopupRegion, Resize};
 use crate::contract::{
-    Bind, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DropZone, MemoView, Mount, NoValue, Outcome, Overlay, PaneEdge,
-    Props as _, Remember as _, Role, ShellPane, ShowContainer as _, Sizing,
+    Bind, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DragBand, DropZone, HeaderRegion, MemoView, Mount, NoValue, Outcome,
+    Overlay, PaneEdge, Props as _, Remember as _, Role, ShellPane, ShowContainer as _, Sizing,
 };
 use crate::layout_components::Stack;
 use crate::notices::ToastStack;
@@ -26,9 +26,9 @@ use crate::runtime::drag::zone_target;
 use crate::runtime::egui::pass;
 use crate::runtime::env::{AppValues, BodyMode, Env, Label, RevealEdge, ShellCx, ShellEntry, ShellRegions, SlotKey, WindowKey};
 use crate::runtime::focus::FocusPolicy;
-use crate::runtime::frame::{note_shell, shell_root, take_chrome_toggles};
+use crate::runtime::frame::{note_shell, request_repaint_after, shell_root, take_chrome_toggles};
 use crate::runtime::memory::{self, sub};
-use crate::runtime::overlay::{OpenFilter, any_open};
+use crate::runtime::overlay::{CloseReason, OpenFilter, any_open, open_popups, request_close_when_shown};
 use crate::runtime::pointer;
 use crate::runtime::windows::{WindowAction, WindowHost};
 use crate::shell::Slot;
@@ -132,6 +132,11 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     }
     if let Some(label) = label {
         region = region.label(label);
+    }
+    // Under a frame the OS draws (macOS), the status bar's free part moves the window, as the title bar's does: a band
+    // under the bar's controls, so they keep their presses. Elsewhere the bar stays out of the window's caption regions.
+    if key == keys::STATUS && matches!(WindowHost::of(ui.ctx()).frame(), super::Frame::Inset(_)) {
+        region.props = region.props.header(HeaderRegion::new().band(DragBand::Move).inline(true));
     }
     if let Some(popups) = popups {
         region = region.popups(popups);
@@ -591,6 +596,10 @@ pub struct AppShell<'a, S> {
     /// Whether the pointer at the top, start or end edge reveals the hidden bars in body-only mode.
     #[prop]
     edge_reveal: bool,
+    /// Whether pointer reveals at the start and end edges wait before showing or hiding.
+    /// Explicit reveal commands and the top edge keep their ordinary response.
+    #[prop]
+    delay_side_reveal: bool,
     /// The host's flag for the document tabs, read back through `ShellCx::tabs_visible`.
     #[prop]
     document_tabs: bool,
@@ -639,6 +648,7 @@ impl<'a, S> AppShell<'a, S> {
             toast_alignment: None,
             allow_reveal: true,
             edge_reveal: true,
+            delay_side_reveal: false,
             document_tabs: true,
             title_follows_lights: false,
             window_title: None,
@@ -809,6 +819,7 @@ impl<'a, S> AppShell<'a, S> {
             toast_alignment,
             allow_reveal,
             edge_reveal,
+            delay_side_reveal,
             document_tabs,
             title_follows_lights,
             window_title,
@@ -881,10 +892,30 @@ impl<'a, S> AppShell<'a, S> {
             // like they do in body-only mode, while the title and status slots and the body's own parts stay.
             let bars = kept.reveal.chrome_hidden();
             let pointer = pointer::frame(&ctx);
-            let frozen = !pointer.buttons.is_empty() || any_open(&ctx, OpenFilter::Keys);
+            // A held button or any modal, one contained in a region included, freezes the reveal; an open popup does
+            // when it was not opened from a revealed panel (`Reveal::track` decides). A floating window or bar, such as a
+            // canvas task bar, does not.
+            let frozen = !pointer.buttons.is_empty() || any_open(&ctx, OpenFilter::AnyModal);
+            let popups = open_popups(&ctx);
             let rtl = cx.env.direction().is_rtl();
-            if !paged {
-                kept.reveal.track(Tracking::new(only || bars, allow_reveal, edge_reveal), Aim::new(pointer.pos, frozen, cx.rect, rtl));
+            // The top strip reveals in body-only mode, but not in Full Screen nor after Tab in Standard: there only the
+            // start and end edges do, and the bars come back with Tab.
+            let top = only && mode != ScreenMode::FullScreen;
+            if paged {
+                kept.reveal.cancel_dwell();
+            } else if let Some(delay) = kept.reveal.track(
+                Tracking::new(only || bars, top, allow_reveal, edge_reveal),
+                Aim::new(pointer.pos, frozen, &popups, cx.rect, rtl),
+                delay_side_reveal,
+                mode,
+                ctx.input(|input| input.time),
+            ) {
+                request_repaint_after(&ctx, delay);
+            }
+            // A list or menu opened in a panel the pointer hid closes with it, choosing nothing. The panel does not run
+            // while hidden, so the close waits for it: the popup is closed when the panel shows again.
+            for popup in kept.reveal.take_closing() {
+                request_close_when_shown(&ctx, popup, CloseReason::Requested);
             }
 
             // Every shown slot's rect and the body's, before any slot runs. Slots that a reveal shows in body-only mode
