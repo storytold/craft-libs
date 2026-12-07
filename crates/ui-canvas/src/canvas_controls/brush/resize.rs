@@ -58,12 +58,15 @@ pub struct BrushResizeOptions {
     pub travel: f32,
     /// The preview's tint: the user's Brush Preview colour. `None` uses the preview's themed tint.
     pub tint: Option<DataColor>,
+    /// Whether a resize keeps the fraction its diameter computes at a zoom other than 100 %, or rounds it to whole
+    /// document pixels. Off is today's behaviour: every app that has not asked for it keeps whole pixels.
+    pub fractional: bool,
 }
 
 impl BrushResizeOptions {
-    /// Hardness, `max_diameter`, [`RESIZE_TRAVEL`] and the themed tint.
+    /// Hardness, `max_diameter`, [`RESIZE_TRAVEL`], the themed tint, and whole-pixel diameters ([`fractional`](Self::fractional) off).
     pub fn new(max_diameter: f64) -> Self {
-        BrushResizeOptions { level: BrushLevel::Hardness, max_diameter, travel: RESIZE_TRAVEL, tint: None }
+        BrushResizeOptions { level: BrushLevel::Hardness, max_diameter, travel: RESIZE_TRAVEL, tint: None, fractional: false }
     }
 
     /// What up and down change.
@@ -84,6 +87,16 @@ impl BrushResizeOptions {
     #[must_use]
     pub fn tint(mut self, tint: DataColor) -> Self {
         self.tint = Some(tint);
+        self
+    }
+
+    /// Whether the diameter a resize reports keeps the fraction the zoom gives it (on) or is rounded to whole document
+    /// pixels (off, today's behaviour and the default). Opt-in only: no in-framework brush host (the Fill tool's
+    /// sampling brush, Liquify, Select Mask) asks for it, and the app that resizes a fractional brush size - PhotoCraft
+    /// at a zoom other than 100 % - sets it in its own repository. The readout shows whole pixels either way.
+    #[must_use]
+    pub const fn fractional(mut self, fractional: bool) -> Self {
+        self.fractional = fractional;
         self
     }
 }
@@ -138,7 +151,8 @@ impl BrushResize {
         let finite = |v: f32| if v.is_finite() { f64::from(v) } else { 0.0 };
         let (dx, dy) = (finite(at.x - from.x) / zoom, finite(at.y - from.y) / zoom);
         let max = run.options.max_diameter.max(MIN_DIAMETER);
-        let diameter = (run.start.diameter + 2.0 * dx).clamp(MIN_DIAMETER, max);
+        let computed = run.start.diameter + 2.0 * dx;
+        let diameter = if run.options.fractional { computed } else { computed.round() }.clamp(MIN_DIAMETER, max);
         let travel = f64::from(run.options.travel);
         let shift = if travel.is_finite() && travel > 0.0 { dy * zoom / travel } else { 0.0 };
         let level = ((run.start.level + shift).clamp(0.0, 1.0) * PERCENT).round() / PERCENT;
@@ -181,9 +195,10 @@ impl BrushResize {
     }
 
     /// The pointer moved to `at` (screen). With `d` the screen offset from the anchor's screen point over the zoom:
-    /// `diameter = start + 2 d.x`, clamped to 1 through `max_diameter` and kept as the fraction the zoom gives it;
-    /// `level = start + d.y * zoom / travel`, clamped to 0 through 1 and rounded to a whole percent. Non-finite offsets
-    /// count as 0, a non-finite or non-positive zoom as 1. Returns `Update` when either value changed, else `None`.
+    /// `diameter = start + 2 d.x`, clamped to 1 through `max_diameter` and, unless [`fractional`](BrushResizeOptions::fractional)
+    /// is on, rounded to whole document pixels; `level = start + d.y * zoom / travel`, clamped to 0 through 1 and
+    /// rounded to a whole percent. Non-finite offsets count as 0, a non-finite or non-positive zoom as 1. Returns
+    /// `Update` when either value changed, else `None`.
     pub fn track(&mut self, view: &CanvasView, at: Pos2) -> Option<ResizeStep> {
         let run = self.run.as_mut()?;
         let now = Self::values(run, view, at);
