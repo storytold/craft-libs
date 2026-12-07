@@ -2,11 +2,11 @@
 
 use std::hash::Hash;
 
-use craft_behavior::{IconId, MotionMode};
+use craft_behavior::IconId;
 use craft_keymap::CommandRef;
 use craft_ui::buttons::{Arrangement, Button, ControlPlace, IconButton};
 use craft_ui::contract::MemoProps;
-use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, scroll_extent};
+use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, scroll_extent, spec};
 use craft_ui::display::{Divider, Shade, Text};
 use craft_ui::layout::{RowAlign, levelled_unit};
 use craft_ui::layout_components::{Row, Stack};
@@ -189,11 +189,7 @@ const GLOW_RADIUS: egui::CornerRadius = egui::CornerRadius::same(4);
 fn glow(ui: &mut Ui, id: Id, rect: Rect) -> f32 {
     let over = rect.is_finite() && ui.rect_contains_pointer(rect);
     let motion = Env::of(ui).motion;
-    if motion.mode == MotionMode::Off {
-        return f32::from(u8::from(over));
-    }
-    let secs = motion.tokens.hover.millis as f32 / 1000.0;
-    ui.ctx().animate_bool_with_time(id.with("ribbon.group.glow"), over, secs)
+    craft_ui::runtime::motion::anim_bool_at(ui.ctx(), id, id, motion, "ribbon.group.glow", over, spec::HOVER)
 }
 
 /// Where a group's title goes: at its foot, on a line `line` high.
