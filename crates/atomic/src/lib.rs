@@ -959,9 +959,18 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
                 }
                 // The folder is no longer at its path: the file was written into it, but it is not
                 // where the caller looks for it. New content staged in another folder stays there.
-                // A file put where a folder above it was gives `NotADirectory`.
-                Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
-                    let why = if new.parent() == target.parent() {
+                // A file put where a folder above it was gives `NotADirectory`. A flush that fails
+                // for another reason after the folder moved is checked by looking `target` up.
+                Err(e) if not_there(&e) || std::fs::symlink_metadata(target).is_err_and(|l| not_there(&l)) => {
+                    let lookup = std::fs::symlink_metadata(&new).map(drop);
+                    let why = if lookup.is_ok() {
+                        // Only the file left its path, or the new content was staged elsewhere.
+                        format!(
+                            "cannot save {}: its folder or the file was moved or removed after the file was written ({e}); the new content is kept in {}",
+                            path.display(),
+                            new.display()
+                        )
+                    } else if new.parent() == target.parent() {
                         let kept = new.file_name().map_or_else(|| new.display().to_string(), |n| n.to_string_lossy().into_owned());
                         format!(
                             "cannot save {}: its folder was moved or removed after the file was written ({e}); the file and the new content ({kept}) went with the folder",
@@ -971,7 +980,7 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
                         format!(
                             "cannot save {}: its folder was moved or removed after the file was written ({e}); the file went with the folder, and {}",
                             path.display(),
-                            staged_elsewhere(std::fs::symlink_metadata(&new).map(drop), &new)
+                            staged_elsewhere(lookup, &new)
                         )
                     };
                     Err(io::Error::new(e.kind(), RecoveryError(why)))
@@ -1148,6 +1157,12 @@ fn still_empty(target: &Path, to: &File) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, "another program wrote the file first"));
     }
     Ok(())
+}
+
+/// Whether `e` says a path no longer reaches anything: nothing is at it, or a file is where one of
+/// its folders was.
+fn not_there(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
 }
 
 /// Where the new content staged at `new`, outside the destination's moved folder, is now, from

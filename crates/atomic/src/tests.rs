@@ -1583,6 +1583,57 @@ fn a_folder_moved_before_the_flush_after_creating_the_file_is_not_reported_as_wr
     assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()) && e.to_string().contains("moved or removed"), "{e}");
 }
 
+/// As above, with the flush after the move failing for another reason: the file is not at its
+/// path, so the save is still not reported as written.
+#[cfg(unix)]
+#[test]
+fn a_folder_moved_before_a_failed_flush_is_not_reported_as_written() {
+    let d = TempDir::new("created_moved_unflushed");
+    let folder = d.0.join("in");
+    let moved = d.0.join("moved");
+    std::fs::create_dir(&folder).unwrap();
+    let p = folder.join("doc.craft");
+    let flushes = Cell::new(0);
+    let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+    fs.dir_flushes_left.set(Some(1));
+    fs.dir_flush_error = io::ErrorKind::PermissionDenied;
+    fs.flushing = Box::new(|_| {
+        flushes.set(flushes.get() + 1);
+        if flushes.get() == 2 {
+            std::fs::rename(&folder, &moved).unwrap();
+        }
+    });
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert!(!written_but_not_flushed(&e), "the file is not at its path: {e}");
+    assert!(e.to_string().contains("moved or removed"), "{e}");
+    assert_eq!(std::fs::read(moved.join("doc.craft")).unwrap(), b"new");
+}
+
+/// As above, with only the file removed and its folder in place: the error names the full path of
+/// the new content, which stays beside the file's path.
+#[cfg(unix)]
+#[test]
+fn a_file_removed_before_a_failed_flush_names_the_new_content() {
+    let d = TempDir::new("created_removed_unflushed");
+    let p = d.0.join("doc.craft");
+    let flushes = Cell::new(0);
+    let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+    fs.dir_flushes_left.set(Some(1));
+    fs.dir_flush_error = io::ErrorKind::PermissionDenied;
+    fs.flushing = Box::new(|_| {
+        flushes.set(flushes.get() + 1);
+        if flushes.get() == 2 {
+            std::fs::remove_file(&p).unwrap();
+        }
+    });
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert!(!written_but_not_flushed(&e), "the file is not at its path: {e}");
+    let text = e.to_string();
+    let kept = text.split("kept in ").nth(1).map(str::trim).unwrap_or_default();
+    assert!(Path::new(kept).starts_with(&d.0), "{e}");
+    assert_eq!(std::fs::read(kept).unwrap(), b"new", "{e}");
+}
+
 /// As above, with a file put where a folder above the destination was: the path no longer reaches
 /// a folder, and the save is not reported as written.
 #[cfg(unix)]
