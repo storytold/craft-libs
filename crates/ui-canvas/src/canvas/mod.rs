@@ -1215,8 +1215,8 @@ impl ToolPass {
     ///
     /// A command a key fired comes between the inputs typed before and after its chord, so a shortcut that closes
     /// the window or switches the active document stops later same-frame typing from reaching the editor. Key-fired
-    /// app commands taken here are marked delivered and omitted from the next `FrameOutput::fired`; `QuitCommand` and
-    /// non-key commands remain in `FrameOutput::fired`. Because this drains all matching key-fired app commands into
+    /// app commands taken here are marked delivered and omitted from the next `FrameOutput::fired`; `QuitCommand`,
+    /// `ToolWindowCommand` and non-key commands remain in `FrameOutput::fired` and never appear in this stream. Because this drains all matching key-fired app commands into
     /// the returned vector, a caller that stops iterating early must either handle or accept dropping any later
     /// `EditorStep::Command` items in the stream.
     ///

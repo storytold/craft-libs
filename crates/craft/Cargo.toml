@@ -65,6 +65,7 @@ craft-web-host = { workspace = true, optional = true }
 craft-window = { workspace = true, optional = true }
 craft-ui = { workspace = true, optional = true }
 craft-aaf = { workspace = true, optional = true }
+craft-avid-media-composer = { workspace = true, optional = true }
 craft-aep = { workspace = true, optional = true }
 craft-affinity = { workspace = true, optional = true }
 craft-android-res = { workspace = true, optional = true }
@@ -134,6 +135,7 @@ craft-plotter = { workspace = true, optional = true }
 craft-png = { workspace = true, optional = true }
 craft-pptx = { workspace = true, optional = true }
 craft-prc = { workspace = true, optional = true }
+craft-prproj = { workspace = true, optional = true }
 craft-psd = { workspace = true, optional = true }
 craft-pst = { workspace = true, optional = true }
 craft-raster-codecs = { workspace = true, optional = true }
@@ -245,6 +247,7 @@ craft-tablet = { workspace = true, optional = true }
 craft-crop-geom = { workspace = true, optional = true }
 craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
+craft-asr = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -329,6 +332,10 @@ android-res = ["dep:craft-android-res"]
 
 anicraft-format = ["dep:craft-anicraft-format"]
 
+asr = ["dep:craft-asr"]
+asr-candle = ["asr", "craft-asr/candle"]
+asr-download = ["asr", "craft-asr/download"]
+
 assuan = ["dep:craft-assuan"]
 
 atomic = ["dep:craft-atomic"]
@@ -379,6 +386,8 @@ audio-dsp = ["dep:craft-audio-dsp"]
 automation = ["dep:craft-automation", "keymap"]
 automation-agents = ["automation", "craft-automation/agents"]
 
+avid-media-composer = ["dep:craft-avid-media-composer"]
+
 ber = ["dep:craft-ber"]
 
 browse = ["dep:craft-browse"]
@@ -401,6 +410,7 @@ cloud-ui-esign = ["cloud-ui", "craft-cloud-ui/esign"]
 cloud-ui-share = ["cloud-ui", "craft-cloud-ui/share"]
 
 cms = ["dep:craft-cms"]
+cms-serde = ["cms", "craft-cms/serde"]
 
 codepage = ["dep:craft-codepage"]
 
@@ -526,6 +536,7 @@ font-catalog-system = ["font-catalog", "craft-font-catalog/system"]
 font-manager = ["dep:craft-font-manager"]
 
 font-os-windows = ["dep:craft-font-os-windows"]
+font-os-windows-test-support = ["font-os-windows", "craft-font-os-windows/test-support"]
 
 font-store = ["dep:craft-font-store"]
 font-store-bundled-index = ["font-store", "craft-font-store/bundled-index"]
@@ -814,6 +825,8 @@ proof = ["dep:craft-proof"]
 
 proto = ["dep:craft-proto"]
 
+prproj = ["dep:craft-prproj"]
+
 ps = ["dep:craft-ps"]
 ps-read = ["ps", "craft-ps/read"]
 ps-write = ["ps", "craft-ps/write"]
@@ -920,6 +933,7 @@ svg-tree-text = ["svg", "craft-svg/tree-text"]
 table = ["dep:craft-table", "keymap"]
 
 tablet = ["dep:craft-tablet"]
+tablet-wayland = ["tablet", "craft-tablet/wayland"]
 
 tar = ["dep:craft-tar"]
 tar-serde = ["tar", "craft-tar/serde"]
