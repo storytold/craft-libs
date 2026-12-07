@@ -38,8 +38,9 @@ pub enum Route {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Reduced {
-    /// Upright, 8 bits a sample: grey or RGB as the source is, with alpha when it has one, and
-    /// the source's ICC profile.
+    /// Upright, 8 bits a sample: grey or RGB as the source is, with alpha when it has one; the
+    /// source's ICC profile when it was grey or RGB, its PNG colour description, and the
+    /// decoder's warnings (a cut file's missing rows come out transparent, or black).
     pub image: Image,
     /// How it was read.
     pub route: Route,
@@ -73,6 +74,10 @@ pub fn decode_reduced(bytes: &[u8], width: u32, height: u32, opts: &DecodeOption
         Some(Format::Tiff) => bands::tiff(bytes, (width, height), opts)?.map(|image| (image, Route::Banded)),
         _ => None,
     };
+    if let Some((image, _)) = &reduced {
+        // Turned upright, a picture whose stored size passed the limits may not.
+        opts.limits.check(image.width(), image.height(), image.layout(), image.sample_type())?;
+    }
     Ok(reduced.map(|(image, route)| Reduced { image, route }))
 }
 

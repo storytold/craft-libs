@@ -1,7 +1,8 @@
 //! Tests of the reduced decode.
 
 use crate::{
-    ChannelLayout, CodecError, DecodeOptions, EncodeOptions, Format, Image, JpegFormat, Limits, SampleType, TiffCompression, decode_with, encode,
+    ChannelLayout, CodecError, DecodeOptions, DecodeWarning, EncodeOptions, Format, Image, JpegFormat, Limits, SampleType, TiffCompression,
+    decode_with, encode,
 };
 
 use super::{Route, decode_reduced};
@@ -179,4 +180,42 @@ fn damaged_pictures_do_not_panic() {
             let _ = decode_reduced(&bad, 12, 10, &opts(Limits::default()));
         }
     }
+}
+
+/// `png` with a chunk of `kind` holding `data` just before its `IEND`, after the pixels.
+fn with_chunk_at_end(png: &[u8], kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let (body, iend) = png.split_at(png.len() - 12);
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(kind);
+    crc.update(data);
+    let len = u32::try_from(data.len()).unwrap().to_be_bytes();
+    [body, &len, kind, data, &crc.finalize().to_be_bytes(), iend].concat()
+}
+
+/// A PNG turned a quarter by an `eXIf` after its pixels comes upright at a size that fits only
+/// once it is turned, in one pass.
+#[test]
+fn a_png_turned_by_a_late_exif_comes_upright() {
+    let exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+    let bytes = with_chunk_at_end(&encoded(&picture(64, 32, false), Format::Png, |_| {}), b"eXIf", exif);
+    let upright = DecodeOptions { keep_orientation: false, ..DecodeOptions::default() };
+    let r = decode_reduced(&bytes, 16, 64, &upright).unwrap().unwrap();
+    assert_eq!(r.image.dimensions(), (16, 64), "64 is taller than the stored 32");
+    let whole = decode_with(&bytes, &upright).unwrap();
+    assert!(difference(&r.image, &averaged(&whole, 16, 64)) <= 1.0, "turned the way the whole decode turns it");
+}
+
+/// A JPEG that ends before its scan holds any data is refused before anything is decoded, as the
+/// whole decoder refuses it; one cut inside its data says so.
+#[test]
+fn a_cut_jpeg_is_refused_or_says_it_was_cut() {
+    let progressive = encoded(&picture(64, 32, false), Format::Jpeg, |o| o.jpeg_format = JpegFormat::Progressive);
+    let sos = progressive.windows(2).position(|m| m == [0xFF, 0xDA]).unwrap();
+    let header_end = sos + 2 + usize::from(u16::from_be_bytes([progressive[sos + 2], progressive[sos + 3]]));
+    assert!(decode_reduced(&progressive[..header_end], 16, 8, &opts(Limits::default())).is_err());
+
+    let baseline = encoded(&picture(300, 200, false), Format::Jpeg, |_| {});
+    let cut = &baseline[..baseline.len() * 7 / 10];
+    let r = decode_reduced(cut, 150, 100, &opts(Limits::default())).unwrap().unwrap();
+    assert!(r.image.warnings.iter().any(|w| matches!(w, DecodeWarning::Truncated { .. })), "{:?}", r.image.warnings);
 }

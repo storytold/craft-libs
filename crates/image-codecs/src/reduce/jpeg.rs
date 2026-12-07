@@ -5,11 +5,11 @@
 //! The header is read here rather than with the JPEG codec's `scan_metadata`, because charging
 //! the decode needs each component's sampling factors and whether the frame is progressive.
 
-use crate::codecs::jpeg::{craft_image, craft_jpeg_error};
+use crate::codecs::jpeg::{check_scan_data, craft_image, craft_jpeg_error};
 use crate::jpeg_probe::{JpegVisit, strict_exif_orientation, walk_jpeg_segments};
-use crate::{CodecError, DecodeOptions, Image};
+use crate::{ChannelLayout, CodecError, DecodeOptions, DecodeWarning, Format, Image, SampleType};
 
-use super::bands::{BoxAccumulator, to_rgba8, upright};
+use super::bands::{BoxAccumulator, conversion_bytes, profile, to_rgba8, turn_bytes, upright};
 use super::{charge, source_limits, stored};
 
 /// Width, height and each component's sampling factors (horizontal, vertical).
@@ -83,6 +83,8 @@ pub(super) fn reduced(bytes: &[u8], target: (u32, u32), opts: &DecodeOptions) ->
     let (tw, th) = stored(target, o);
     let fits = |s: u8| width.div_ceil(1 << s) >= tw && height.div_ceil(1 << s) >= th;
     let Some(shrink) = (1..=craft_jpeg::MAX_SHRINK).rev().find(|&s| fits(s)) else { return Ok(None) };
+    // Refused as the whole decoder refuses it: no scan data, or a cut scan too short for its frame.
+    check_scan_data(bytes, width, height)?;
     // craft-jpeg checks its limits as if it decoded the whole picture; what it holds is the
     // coefficients and the reduced planes, which are charged here against the caller's limit.
     let mut lim = craft_jpeg::Limits::default();
@@ -90,15 +92,21 @@ pub(super) fn reduced(bytes: &[u8], target: (u32, u32), opts: &DecodeOptions) ->
     lim.max_alloc = source_limits(l).max_alloc;
     let (rw, rh, estimate) = craft_jpeg::reduced_estimate(bytes, &lim, shrink).map_err(craft_jpeg_error)?;
     let coefficients = if hd.progressive { 0 } else { coefficient_bytes(width, height, &sampling) };
-    let converted = u64::from(rw) * u64::from(rh) * 4;
-    let held = BoxAccumulator::bytes((rw, rh), (tw, th)).unwrap_or(u64::MAX);
+    let layout = if sampling.len() == 4 { ChannelLayout::Cmyk } else { ChannelLayout::Rgb };
+    let converted = conversion_bytes(u64::from(rw) * u64::from(rh), layout, SampleType::U8);
+    let held = BoxAccumulator::bytes((rw, rh), (tw, th)).unwrap_or(u64::MAX).saturating_add(turn_bytes((tw, th), o));
     charge((estimate as u64).saturating_add(coefficients).saturating_add(converted).saturating_add(held), l, "reducing the JPEG")?;
 
     let d = craft_jpeg::decode_reduced(bytes, &lim, hd.adobe_transform, shrink).map_err(craft_jpeg_error)?;
+    let damaged = d.damaged;
     let img = craft_image(d.width, d.height, d.components, d.samples, hd.adobe_marker)?;
-    let mut acc = BoxAccumulator::new((img.width(), img.height()), (tw, th), img.layout().without_alpha())?;
-    acc.add(0, &to_rgba8(img.data(), img.width(), img.height(), (img.layout(), img.sample_type()))?)?;
+    let layout = img.layout();
+    let mut acc = BoxAccumulator::new((img.width(), img.height()), (tw, th), layout.without_alpha())?;
+    acc.add(0, &to_rgba8(img.data(), img.width(), img.height(), (layout, img.sample_type()))?)?;
     drop(img);
-    let out = acc.finish()?.with_icc(icc(hd.icc));
+    let mut out = acc.finish()?.with_icc(profile(layout, icc(hd.icc)));
+    if damaged {
+        out.warnings.push(DecodeWarning::Truncated { format: Format::Jpeg });
+    }
     upright(out, o, opts).map(|img| Some((img, shrink)))
 }

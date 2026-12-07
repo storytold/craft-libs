@@ -560,14 +560,13 @@ pub(crate) fn craft_image(width: u32, height: u32, components: u8, samples: craf
 /// truncated or not, are far above this.
 const MAX_PIXELS_PER_BYTE: u64 = 2048;
 
-/// Decode with craft-jpeg: the files [`uses_craft_jpeg`] routes away from `zune-jpeg`, and the
-/// ones `zune-jpeg` panics on.
-fn decode_whole(bytes: &[u8], limits: &Limits, meta: JpegMeta, end: DataEnd, scan_bytes: u64) -> Result<Image, CodecError> {
-    // craft-jpeg sizes its buffers from the frame header before it reads a scan.
+/// Refuses scan data craft-jpeg shouldn't be given, since it sizes its buffers from the frame
+/// header before it reads a scan: none at all, or a truncated scan too short for its `frame`.
+fn check_scan(end: DataEnd, scan_bytes: u64, frame: Option<(u32, u32)>) -> Result<(), CodecError> {
     if scan_bytes == 0 {
         return Err(err("the file has no scan data"));
     }
-    if let Some((w, h, _)) = meta.frame
+    if let Some((w, h)) = frame
         && end == DataEnd::Truncated
         // Only truncated scans: arithmetic coding (SOF9–SOF11) can spend well under a bit on
         // a flat block, so a complete scan may be shorter than this bound.
@@ -575,6 +574,19 @@ fn decode_whole(bytes: &[u8], limits: &Limits, meta: JpegMeta, end: DataEnd, sca
     {
         return Err(err("the truncated scan is too short for the frame it declares"));
     }
+    Ok(())
+}
+
+/// [`check_scan`] for JPEG `bytes` with a `w` × `h` frame, as the whole decoder checks it.
+pub(crate) fn check_scan_data(bytes: &[u8], w: u32, h: u32) -> Result<(), CodecError> {
+    let (end, scan_bytes) = data_end(bytes);
+    check_scan(end, scan_bytes, Some((w, h)))
+}
+
+/// Decode with craft-jpeg: the files [`uses_craft_jpeg`] routes away from `zune-jpeg`, and the
+/// ones `zune-jpeg` panics on.
+fn decode_whole(bytes: &[u8], limits: &Limits, meta: JpegMeta, end: DataEnd, scan_bytes: u64) -> Result<Image, CodecError> {
+    check_scan(end, scan_bytes, meta.frame.map(|(w, h, _)| (w, h)))?;
     let (mut img, damaged) = decode_craft_jpeg(bytes, limits, meta.adobe_transform, meta.adobe_marker)?;
     img.icc = meta.icc;
     img.meta = Metadata { exif: meta.exif, xmp: meta.xmp, dpi: meta.dpi, photoshop_resources: meta.photoshop, ..Default::default() };
