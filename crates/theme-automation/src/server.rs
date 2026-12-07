@@ -99,8 +99,11 @@ struct ImportParams {
 struct ExportParams {
     /// Theme id from `theme_list`.
     id: String,
-    /// File beneath the write root: relative or absolute. An existing file is refused (`exists`).
+    /// File beneath the write root: relative or absolute. An existing file is refused (`exists`) unless `replace`.
     path: String,
+    /// Overwrite an existing file (default false).
+    #[serde(default)]
+    replace: bool,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -314,9 +317,9 @@ impl ThemecraftMcp {
         self.run_tool(move |host| commands::run(host, "library.import", &json!({ "path": p.path }))).await
     }
 
-    #[tool(description = "Write a theme as a file in the write root. An existing file is refused (`exists`).")]
+    #[tool(description = "Write a theme as a file in the write root. An existing file is refused (`exists`) unless `replace` is true.")]
     async fn theme_export(&self, Parameters(p): Parameters<ExportParams>) -> Result<CallToolResult, McpError> {
-        self.run_tool(move |host| commands::run(host, "theme.exportTheme", &json!({ "theme": p.id, "path": p.path }))).await
+        self.run_tool(move |host| commands::run(host, "theme.exportTheme", &json!({ "theme": p.id, "path": p.path, "replace": p.replace }))).await
     }
 
     #[tool(
