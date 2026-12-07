@@ -1,12 +1,12 @@
 //! The Basics panel: the theme's six seeds with their scales, its shape, the read-only sizes and its icon sets, each
 //! edited as the session's edits. Name, variants and contrast intent belong to Theme Info.
 
-use crate::editing::{HeldColor, LayerHeader, ReadOnly, Refusal, color_edits, refusal_help, session_edits};
+use crate::editing::{HeldColor, LayerHeader, ReadOnly, Refusal, color_edits, refusal_help, refusal_message, session_edits};
 use crate::scope::{ModeLink, Modes, Scope, seed_edit};
 use crate::selection::{Selection, ShapeKey};
 use crate::session::SessionEdit;
-use craft_behavior::IconId;
-use craft_color_ui::ui::ColorPopover;
+use craft_behavior::{EditEvents, IconId};
+use craft_color_ui::ui::{ColorPopover, PickedColor};
 use craft_theme::edit::{Edit, Key, Meta, Seed, ShapeField, ShapeValue, Value, read};
 use craft_theme::graph::DependencyGraph;
 use craft_theme::variant::Tone;
@@ -17,17 +17,19 @@ use craft_theme::{
 use craft_theme_store::{AppIconsEntry, PackEntry};
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::{Segmented, Swatch};
-use craft_ui::contract::{Bind, Entry, Gap, Pattern, Props, Scroll, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, Outbox, Pattern, Props, Scroll, Show as _, ShowContainer as _};
 use craft_ui::display::{Icon, Shade, Text};
 use craft_ui::form::{Field, FieldGroup, Help};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::IconSet;
+use craft_ui::runtime::env::Label;
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::sections::Section;
 use craft_ui::style::TypeRole;
 use craft_ui::text::NumberField;
 use egui::Ui;
+use std::hash::Hash;
 
 /// What an app's control derivation does, as the help of its field.
 const CONTROLS_HELP: &str =
@@ -108,7 +110,8 @@ impl<'a> Basics<'a> {
         let form = Form { theme, explained, mode, size, refused, saved, link, selected, editable: read_only.is_none() };
         let mut out = BasicsOutput::default();
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| {
-            LayerHeader::new(scope, Modes::of(link, theme.variants.mode_for(mode)), read_only).show(ui);
+            let header = HeaderView { scope: scope.clone(), modes: Modes::of(link, theme.variants.mode_for(mode)), read_only };
+            MemoView::new("craft-theme-editor.basics.header", header, header_view).show(ui);
             form.seeds_section(ui, &mut out);
             form.shape_section(ui, &mut out, scope.app.as_ref(), "Shape");
             if let Some(app) = &scope.app {
@@ -241,7 +244,8 @@ impl Form<'_> {
     }
 
     /// The seeds: one row each with its well, a button that selects it, the changed mark, the scale of 12 steps and the
-    /// contrast badge.
+    /// contrast badge. Each row is a view of the values it shows, so input in one row runs that row alone and an edit
+    /// runs the rows whose values it changed.
     fn seeds_section(&self, ui: &mut Ui, out: &mut BasicsOutput) {
         let (theme, mode) = (self.theme, self.theme.variants.mode_for(self.mode));
         let modes = Modes::of(self.link, mode);
@@ -249,39 +253,34 @@ impl Form<'_> {
         Section::fixed("Seeds").show(ui, |ui, _| {
             Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
                 for seed in Seed::ALL {
-                    let name = seed_name(seed);
-                    let current = seed_color(theme, mode, seed);
-                    let failing = self.failing_pairs(&graph, seed);
-                    Row::new().gap(Gap::Item).show(ui, |ui, cx| {
-                        let held = cx.memory::<HeldColor>().of(current);
-                        let picked = Stack::new().enabled(self.editable).show(ui, |ui, _| ColorPopover::new(name, Bind::bound(held)).show(ui));
-                        if let Some(picked) = picked.inner {
-                            out.edits.extend(color_edits(&picked.events, &format!("{name} seed"), |color| seed_edit(theme, modes, seed, color)));
+                    let mut input = Vec::new();
+                    let row = SeedRow {
+                        seed,
+                        color: seed_color(theme, mode, seed),
+                        steps: self.scale(seed),
+                        failing: self.failing_pairs(&graph, seed),
+                        on: matches!(self.selected, Some(Selection::Seed(s)) if *s == seed),
+                        changed: self.seed_changed(seed),
+                        editable: self.editable,
+                        input: Outbox::new(&mut input),
+                    };
+                    MemoView::new(("craft-theme-editor.basics.seed", seed_name(seed)), row, seed_row).show(ui);
+                    for input in input {
+                        match input {
+                            SeedInput::Picked(events) => {
+                                let label = format!("{} seed", seed_name(seed));
+                                out.edits.extend(color_edits(&events, &label, |color| seed_edit(theme, modes, seed, color)));
+                            }
+                            SeedInput::Selected => out.select = Some(Selection::Seed(seed)),
                         }
-                        let on = matches!(self.selected, Some(Selection::Seed(s)) if *s == seed);
-                        let row = ToggleButton::new(format!("{name} seed"), Bind::given(on)).painted(name).show(ui);
-                        if row.clicks > 0 {
-                            out.select = Some(Selection::Seed(seed));
-                        }
-                        if self.seed_changed(seed) {
-                            Icon::new(IconId::new("circle").into()).tone(Tone::Accent).show(ui);
-                        }
-                        self.scale_strip(ui, seed);
-                        if !failing.is_empty() {
-                            let shown: Vec<_> = failing.iter().take(BADGE_PAIRS).cloned().collect();
-                            let more = failing.len().saturating_sub(BADGE_PAIRS);
-                            let tip = if more == 0 { shown.join("\n") } else { format!("{}\n+{more}", shown.join("\n")) };
-                            Icon::new(IconId::new("warning").into()).tone(Tone::Warn).tooltip(tip).show(ui);
-                            Text::new(failing.len().to_string()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-                        }
-                    });
+                    }
                 }
             });
         });
     }
 
     /// The 12 steps of `seed`'s scale in the shown mode.
-    fn scale_strip(&self, ui: &mut Ui, seed: Seed) {
+    fn scale(&self, seed: Seed) -> [Rgba; 12] {
         let ramps = &self.explained.ramps;
         let ramp = match seed {
             Seed::Neutral => &ramps.neutral,
@@ -291,12 +290,7 @@ impl Form<'_> {
             Seed::Bad => ramps.status.get(StatusKind::Bad),
             Seed::Info => ramps.status.get(StatusKind::Info),
         };
-        let code = seed_name(seed).to_lowercase();
-        Row::new().gap(Gap::None).show(ui, |ui, _| {
-            for step in 1..=12 {
-                Swatch::new(format!("{code}-{step}"), Srgba::from(ramp.step(step))).id_salt(step).show(ui);
-            }
-        });
+        std::array::from_fn(|at| ramp.step(at + 1))
     }
 
     /// The Shape section of the theme (`app` is `None`) or of the app's own shape, titled `title`: one row per field of
@@ -344,36 +338,40 @@ impl Form<'_> {
         edits
     }
 
-    /// One row: `row`'s label and control, then the changed mark and the revert when the row differs from the saved
-    /// theme. An edit selects the row's key.
+    /// One row: `row`'s label and `control`, then the changed mark and the revert when the row differs from the saved
+    /// theme, shown as a view of those values. `edits` turns the control's input into session edits; an edit or a
+    /// revert selects the row's key.
     fn shape_row(
         &self,
         ui: &mut Ui,
         out: &mut BasicsOutput,
         app: Option<&AppId>,
         row: ShapeRow,
-        mut control: impl FnMut(&mut Ui, &mut Vec<SessionEdit>) -> bool,
+        control: ShapeControl,
+        mut edits: impl FnMut(ShapeInput) -> Vec<SessionEdit>,
     ) {
         let ShapeRow { key, label, field, help, revert } = row;
         let wanted = shape_key(app, field);
-        let mut reverted = false;
-        let mut edited = false;
-        let mut at = Field::new(label.to_owned());
-        if let Some(help) = refusal_help(self.refused, |k| *k == wanted).or(help.map(|text| Help::Text(text.into()))) {
-            at = at.help(help);
-        }
-        let changed = revert.is_some();
-        at.trailing(|ui, _| {
-            if changed {
-                Icon::new(IconId::new("circle").into()).tone(Tone::Accent).show(ui);
-                reverted = IconButton::new(IconId::new("undo")).label(format!("Revert {label}")).enabled(self.editable).show(ui).clicks > 0;
+        let help = refusal_message(self.refused, |k| *k == wanted)
+            .map(|message| RowHelp::Refused(message.into()))
+            .or(help.map(|text| RowHelp::Text(text.into())));
+        let mut input = Vec::new();
+        let view = ShapeRowView { label, help, changed: revert.is_some(), editable: self.editable, control, input: Outbox::new(&mut input) };
+        MemoView::new(("craft-theme-editor.basics.shape", app.map(AppId::as_str), label), view, shape_row_view).show(ui);
+        let mut picked = false;
+        for input in input {
+            if matches!(input, ShapeInput::Revert) {
+                if let Some(value) = &revert {
+                    out.edits.push(SessionEdit::set(shape_edit(app, value.clone()), format!("Revert {label}")));
+                    picked = true;
+                }
+                continue;
             }
-        })
-        .show(ui, |ui, _| edited = control(ui, &mut out.edits));
-        if reverted && let Some(value) = revert {
-            out.edits.push(SessionEdit::set(shape_edit(app, value), format!("Revert {label}")));
+            let made = edits(input);
+            picked |= !made.is_empty();
+            out.edits.extend(made);
         }
-        if edited || reverted {
+        if picked {
             out.select = Some(Selection::Shape(key));
         }
     }
@@ -394,11 +392,14 @@ impl Form<'_> {
         let own_offset = own.radius_offset.unwrap_or_default();
         let set = (tier.get)(&own_offset);
         let shown = set.or((tier.get)(&in_force)).unwrap_or(0.0);
+        let row = ShapeRow { key: tier.key, label: tier.label, field: ShapeField::RadiusOffset, help: None, revert: None };
+        if let Some(radius) = fixed {
+            let control = ShapeControl::Offset { shown, derived: false, fixed: Some((tier.preset)(&radius)) };
+            self.shape_row(ui, out, app, row, control, |_| Vec::new());
+            return;
+        }
         let help = {
-            let at = |size: Size| {
-                let base = fixed.map_or_else(|| (tier.preset)(&craft_theme::sizes::builtin(size).base.radius), |set| (tier.preset)(&set));
-                points((base + shown).max(0.0))
-            };
+            let at = |size: Size| points(((tier.preset)(&craft_theme::sizes::builtin(size).base.radius) + shown).max(0.0));
             format!("= {} · {}", at(Size::Comfortable), at(Size::Compact))
         };
         let revert = saved_own.and_then(|saved| {
@@ -409,34 +410,14 @@ impl Form<'_> {
                 ShapeValue::RadiusOffset((offset != RadiusOffset::default()).then_some(offset))
             })
         });
-        let row = ShapeRow { key: tier.key, label: tier.label, field: ShapeField::RadiusOffset, help: Some(help), revert };
-        if let Some(radius) = fixed {
-            let value = points((tier.preset)(&radius));
-            self.shape_row(ui, out, app, ShapeRow { help: None, revert: None, ..row }, |ui, _| {
-                Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                    Text::new(value.clone()).show(ui);
-                    Icon::new(IconId::new("pin").into()).tooltip("Same at every density").show(ui);
-                });
-                false
-            });
-            return;
-        }
-        self.shape_row(ui, out, app, row, |ui, sink| {
-            let typed = NumberField::new(tier.label.to_owned(), Bind::given(Some(f64::from(shown))))
-                .unit("pt")
-                .derived(set.is_none())
-                .enabled(self.editable)
-                .show(ui)
-                .edit
-                .events;
-            let edits = session_edits(&typed, tier.label, |v: &Option<f64>| {
+        let control = ShapeControl::Offset { shown, derived: set.is_none(), fixed: None };
+        self.shape_row(ui, out, app, ShapeRow { help: Some(help), revert, ..row }, control, |input| match input {
+            ShapeInput::Number(typed) => session_edits(&typed, tier.label, |v: &Option<f64>| {
                 let mut offset = own_offset;
                 (tier.put)(&mut offset, Some((*v)? as f32));
                 Some(shape_edit(app, ShapeValue::RadiusOffset(Some(offset))))
-            });
-            let edited = !edits.is_empty();
-            sink.extend(edits);
-            edited
+            }),
+            _ => Vec::new(),
         });
     }
 
@@ -456,27 +437,16 @@ impl Form<'_> {
         let full = force >= Radius::Full.px();
         let revert = saved_own.and_then(|saved| (saved.button_radius != own.button_radius).then_some(ShapeValue::ButtonRadius(saved.button_radius)));
         let row = ShapeRow { key: ShapeKey::Buttons, label: "Buttons", field: ShapeField::ButtonRadius, help: None, revert };
-        self.shape_row(ui, out, app, row, |ui, sink| {
-            let mut edited = false;
-            Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                let number = if full { radius.control } else { force };
-                let typed = NumberField::new("Buttons".to_owned(), Bind::given(Some(f64::from(number))))
-                    .unit("pt")
-                    .enabled(self.editable && !full)
-                    .show(ui)
-                    .edit
-                    .events;
-                let edits = session_edits(&typed, "Buttons", |v: &Option<f64>| Some(shape_edit(app, ShapeValue::ButtonRadius(Some((*v)? as f32)))));
-                edited |= !edits.is_empty();
-                sink.extend(edits);
-                let toggle = ToggleButton::new("Full", Bind::given(full)).enabled(self.editable).show(ui);
-                if toggle.clicks > 0 {
-                    let next = if full { radius.control } else { Radius::Full.px() };
-                    sink.push(SessionEdit::set(shape_edit(app, ShapeValue::ButtonRadius(Some(next))), "Buttons"));
-                    edited = true;
-                }
-            });
-            edited
+        let control = ShapeControl::Buttons { number: if full { radius.control } else { force }, full };
+        self.shape_row(ui, out, app, row, control, |input| match input {
+            ShapeInput::Number(typed) => {
+                session_edits(&typed, "Buttons", |v: &Option<f64>| Some(shape_edit(app, ShapeValue::ButtonRadius(Some((*v)? as f32)))))
+            }
+            ShapeInput::Full => {
+                let next = if full { radius.control } else { Radius::Full.px() };
+                vec![SessionEdit::set(shape_edit(app, ShapeValue::ButtonRadius(Some(next))), "Buttons")]
+            }
+            _ => Vec::new(),
         });
     }
 
@@ -493,87 +463,46 @@ impl Form<'_> {
         };
         let revert = saved_own.and_then(|saved| (saved.edge != own.edge).then_some(ShapeValue::Edge(saved.edge)));
         let row = ShapeRow { key: ShapeKey::Edge, label: "Edge", field: ShapeField::Edge, help: None, revert };
-        let flat = matches!(in_force, EdgeSeed::Flat);
-        let entries = [Entry::new(true, "Flat"), Entry::new(false, "Bevel")];
-        self.shape_row(ui, out, app, row, |ui, sink| {
-            let mut edited = false;
-            Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-                let chosen = Segmented::new("Edge", Bind::given(flat), &entries).enabled(self.editable).show(ui);
-                let edits = session_edits(&chosen.events, "Edge", |flat: &bool| {
-                    Some(shape_edit(app, ShapeValue::Edge(Some(if *flat { EdgeSeed::Flat } else { EdgeSeed::Bevel { width: start } }))))
-                });
-                edited |= !edits.is_empty();
-                sink.extend(edits);
-                if let EdgeSeed::Bevel { width } = in_force {
-                    let typed = NumberField::new("Bevel width".to_owned(), Bind::given(Some(f64::from(width))))
-                        .unit("pt")
-                        .enabled(self.editable)
-                        .show(ui)
-                        .edit
-                        .events;
-                    let edits = session_edits(&typed, "Bevel width", |v: &Option<f64>| {
-                        Some(shape_edit(app, ShapeValue::Edge(Some(EdgeSeed::Bevel { width: (*v)? as f32 }))))
-                    });
-                    edited |= !edits.is_empty();
-                    sink.extend(edits);
-                }
-            });
-            edited
+        let width = match in_force {
+            EdgeSeed::Bevel { width } => Some(width),
+            EdgeSeed::Flat => None,
+        };
+        self.shape_row(ui, out, app, row, ShapeControl::Edge { width }, |input| match input {
+            ShapeInput::Flat(chosen) => session_edits(&chosen, "Edge", |flat: &bool| {
+                Some(shape_edit(app, ShapeValue::Edge(Some(if *flat { EdgeSeed::Flat } else { EdgeSeed::Bevel { width: start } }))))
+            }),
+            ShapeInput::Number(typed) => session_edits(&typed, "Bevel width", |v: &Option<f64>| {
+                Some(shape_edit(app, ShapeValue::Edge(Some(EdgeSeed::Bevel { width: (*v)? as f32 }))))
+            }),
+            _ => Vec::new(),
         });
     }
 
     /// The Knob row: round or tab.
     fn knob_row(&self, ui: &mut Ui, out: &mut BasicsOutput, app: Option<&AppId>, own: ShapeSeed, saved_own: Option<ShapeSeed>, force: ShapeSeed) {
-        let knobs = [Entry::new(KnobShape::Round, "Round"), Entry::new(KnobShape::Tab, "Tab")];
         let revert = saved_own.and_then(|saved| (saved.knob != own.knob).then_some(ShapeValue::Knob(saved.knob)));
         let row = ShapeRow { key: ShapeKey::Knob, label: "Knob", field: ShapeField::Knob, help: None, revert };
-        self.shape_row(ui, out, app, row, |ui, sink| {
-            let shown = Segmented::new("Knob", Bind::given(force.knob.unwrap_or(KnobShape::Round)), &knobs).enabled(self.editable).show(ui);
-            let edits = session_edits(&shown.events, "Knob", |v| Some(shape_edit(app, ShapeValue::Knob(Some(*v)))));
-            let edited = !edits.is_empty();
-            sink.extend(edits);
-            edited
+        let round = force.knob.unwrap_or(KnobShape::Round) == KnobShape::Round;
+        self.shape_row(ui, out, app, row, ShapeControl::Knob { round }, |input| match input {
+            ShapeInput::Knob(shown) => session_edits(&shown, "Knob", |v| Some(shape_edit(app, ShapeValue::Knob(Some(*v))))),
+            _ => Vec::new(),
         });
     }
 
     /// The Wells row: square or round.
     fn wells_row(&self, ui: &mut Ui, out: &mut BasicsOutput, app: Option<&AppId>, own: ShapeSeed, saved_own: Option<ShapeSeed>, force: ShapeSeed) {
-        let wells = [Entry::new(WellShape::Square, "Square"), Entry::new(WellShape::Round, "Round")];
         let revert = saved_own.and_then(|saved| (saved.wells != own.wells).then_some(ShapeValue::Wells(saved.wells)));
         let row = ShapeRow { key: ShapeKey::Wells, label: "Wells", field: ShapeField::Wells, help: None, revert };
-        self.shape_row(ui, out, app, row, |ui, sink| {
-            let shown = Segmented::new("Wells", Bind::given(force.wells.unwrap_or(WellShape::Square)), &wells).enabled(self.editable).show(ui);
-            let edits = session_edits(&shown.events, "Wells", |v| Some(shape_edit(app, ShapeValue::Wells(Some(*v)))));
-            let edited = !edits.is_empty();
-            sink.extend(edits);
-            edited
+        let round = force.wells.unwrap_or(WellShape::Square) == WellShape::Round;
+        self.shape_row(ui, out, app, row, ShapeControl::Wells { round }, |input| match input {
+            ShapeInput::Wells(shown) => session_edits(&shown, "Wells", |v| Some(shape_edit(app, ShapeValue::Wells(Some(*v))))),
+            _ => Vec::new(),
         });
     }
 
     /// The sizes the density preset in force sets, read-only: sizes and spacing are not in themes.
     fn sizes_section(&self, ui: &mut Ui) {
-        let set = craft_theme::sizes::builtin(self.size);
-        let base = &set.base;
-        let rows = [
-            ("Density", set.name.clone()),
-            ("Row height", format!("{} pt", base.size.control.md)),
-            ("Padding", format!("{} pt", base.space.pad.control)),
-            ("Gap", format!("{} pt", base.space.gap.item)),
-            ("Icon size", format!("{} pt", base.size.icon.md)),
-        ];
-        Section::fixed("Sizes")
-            .controls(|ui, _| {
-                Icon::new(IconId::new("lock").into()).tooltip("Set by density").show(ui);
-            })
-            .show(ui, |ui, _| {
-                FieldGroup::new("Sizes").show(ui, |ui, _| {
-                    for (label, value) in &rows {
-                        Field::new((*label).to_owned()).show(ui, |ui, _| {
-                            Text::new(value.clone()).role(TypeRole::Mono).show(ui);
-                        });
-                    }
-                });
-            });
+        MemoView::new("craft-theme-editor.basics.sizes", SizesView { size: self.size }, sizes_view).show(ui);
     }
 
     /// The Icons select: Default, the built-in sets, then the library's packs by name; and the App icons select:
@@ -581,53 +510,342 @@ impl Form<'_> {
     /// is not installed shows its id with a note.
     fn icons_section(&self, ui: &mut Ui, packs: &[PackEntry], sets: &[AppIconsEntry], out: &mut Vec<SessionEdit>) {
         let pack = self.theme.icon_pack.clone();
-        let mut entries = vec![Entry::new(None, "Default")];
+        let mut pack_entries = vec![Listed { id: None, name: "Default".to_owned() }];
         for set in IconSet::ALL {
             if let Ok(id) = IconPackId::parse(&format!("{RESERVED_PREFIX}{}", set.id())) {
-                entries.push(Entry::new(Some(id), set.title()));
+                pack_entries.push(Listed { id: Some(id), name: set.title().to_owned() });
             }
         }
         for listed in packs {
-            entries.push(Entry::new(Some(listed.id.clone()), listed.name.clone()));
+            pack_entries.push(Listed { id: Some(listed.id.clone()), name: listed.name.clone() });
         }
         if let Some(id) = &pack
-            && !entries.iter().any(|entry| entry.value().is_some_and(|value| value.as_ref() == Some(id)))
+            && !pack_entries.iter().any(|entry| entry.id.as_ref() == Some(id))
         {
-            entries.push(Entry::new(Some(id.clone()), format!("{} (not installed)", id.as_str())));
+            pack_entries.push(Listed { id: Some(id.clone()), name: format!("{} (not installed)", id.as_str()) });
         }
-        Section::fixed("Icons").show(ui, |ui, _| {
-            self.field(
-                ui,
-                "Icons",
-                None,
-                |key| *key == Key::IconPack,
-                |ui| {
-                    let shown = Select::new("Icons", Bind::given(pack.clone()), &entries).show(ui);
-                    out.extend(session_edits(&shown.events, "Icons", |v: &Option<IconPackId>| Some(Edit::SetMeta(Meta::IconPack(v.clone())))));
-                },
-            );
-            let set = self.theme.app_icons.clone();
-            let mut entries = vec![Entry::new(None, "Default")];
-            for listed in sets {
-                entries.push(Entry::new(Some(listed.id.clone()), listed.name.clone()));
-            }
-            if let Some(id) = &set
-                && !sets.iter().any(|listed| listed.id == *id)
-            {
-                entries.push(Entry::new(Some(id.clone()), format!("{} (not installed)", id.as_str())));
-            }
-            self.field(
-                ui,
-                "App icons",
-                None,
-                |key| *key == Key::AppIcons,
-                |ui| {
-                    let shown = Select::new("App icons", Bind::given(set.clone()), &entries).show(ui);
-                    out.extend(session_edits(&shown.events, "App icons", |v: &Option<AppIconSetId>| Some(Edit::SetMeta(Meta::AppIcons(v.clone())))));
-                },
-            );
-        });
+        let set = self.theme.app_icons.clone();
+        let mut set_entries = vec![Listed { id: None, name: "Default".to_owned() }];
+        for listed in sets {
+            set_entries.push(Listed { id: Some(listed.id.clone()), name: listed.name.clone() });
+        }
+        if let Some(id) = &set
+            && !sets.iter().any(|listed| listed.id == *id)
+        {
+            set_entries.push(Listed { id: Some(id.clone()), name: format!("{} (not installed)", id.as_str()) });
+        }
+        let view = IconsView {
+            pack,
+            pack_entries,
+            pack_help: refusal_message(self.refused, |key| *key == Key::IconPack).map(|message| RowHelp::Refused(message.into())),
+            set,
+            set_entries,
+            set_help: refusal_message(self.refused, |key| *key == Key::AppIcons).map(|message| RowHelp::Refused(message.into())),
+            edits: Outbox::new(out),
+        };
+        MemoView::new("craft-theme-editor.basics.icons", view, icons_view).show(ui);
     }
+}
+
+/// The scope line and read-only notice over the form.
+#[derive(MemoProps)]
+struct HeaderView {
+    #[memo_props(hash = "an app id and a contrast")]
+    scope: Scope,
+    #[memo_props(hash = "a plain enum")]
+    modes: Modes,
+    #[memo_props(hash = "a plain enum")]
+    read_only: Option<ReadOnly>,
+}
+
+fn header_view(props: &mut HeaderView, ui: &mut Ui) {
+    LayerHeader::new(&props.scope, props.modes, props.read_only).show(ui);
+}
+
+/// What a seed row shows, and where its input goes.
+#[derive(MemoProps)]
+struct SeedRow<'a> {
+    #[memo_props(hash = "a plain enum")]
+    seed: Seed,
+    /// The seed colour in the shown mode.
+    color: Rgba,
+    /// The 12 steps of its scale.
+    steps: [Rgba; 12],
+    /// The failing contrast pairs it drives, as `fg / bg`.
+    failing: Vec<String>,
+    /// Whether the row is the selection.
+    on: bool,
+    /// Whether the seed differs from the saved theme.
+    changed: bool,
+    editable: bool,
+    input: Outbox<'a, SeedInput>,
+}
+
+/// What the user did in a seed row.
+enum SeedInput {
+    /// The well's colour moved.
+    Picked(EditEvents<PickedColor>),
+    /// The row's button was clicked.
+    Selected,
+}
+
+fn seed_row(props: &mut SeedRow<'_>, ui: &mut Ui) {
+    let SeedRow { seed, color, steps, failing, on, changed, editable, input } = props;
+    let name = seed_name(*seed);
+    Row::new().gap(Gap::Item).show(ui, |ui, cx| {
+        let held = cx.memory::<HeldColor>().of(*color);
+        let picked = Stack::new().enabled(*editable).show(ui, |ui, _| ColorPopover::new(name, Bind::bound(held)).show(ui));
+        if let Some(picked) = picked.inner
+            && !picked.events.is_empty()
+        {
+            input.send(SeedInput::Picked(picked.events));
+        }
+        if ToggleButton::new(format!("{name} seed"), Bind::given(*on)).painted(name).show(ui).clicks > 0 {
+            input.send(SeedInput::Selected);
+        }
+        if *changed {
+            Icon::new(IconId::new("circle").into()).tone(Tone::Accent).show(ui);
+        }
+        let code = name.to_lowercase();
+        Row::new().gap(Gap::None).show(ui, |ui, _| {
+            for (at, step) in steps.iter().enumerate() {
+                Swatch::new(format!("{code}-{}", at + 1), Srgba::from(*step)).id_salt(at + 1).show(ui);
+            }
+        });
+        if !failing.is_empty() {
+            let shown: Vec<_> = failing.iter().take(BADGE_PAIRS).cloned().collect();
+            let more = failing.len().saturating_sub(BADGE_PAIRS);
+            let tip = if more == 0 { shown.join("\n") } else { format!("{}\n+{more}", shown.join("\n")) };
+            Icon::new(IconId::new("warning").into()).tone(Tone::Warn).tooltip(tip).show(ui);
+            Text::new(failing.len().to_string()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+        }
+    });
+}
+
+/// A field's help line: a hint, or the refusal of its last edit.
+#[derive(MemoProps)]
+enum RowHelp {
+    Text(Label),
+    Refused(Label),
+}
+
+impl RowHelp {
+    fn help(&self) -> Help {
+        match self {
+            RowHelp::Text(text) => Help::Text(text.clone()),
+            RowHelp::Refused(text) => Help::Status(Tone::Bad, text.clone()),
+        }
+    }
+}
+
+/// What a shape row's control shows.
+#[derive(MemoProps)]
+enum ShapeControl {
+    /// A radius offset tier: the value in force, whether the theme leaves it unset, and the value of a fixed radius
+    /// set, which shows read-only.
+    Offset { shown: f32, derived: bool, fixed: Option<f32> },
+    /// The button radius in points, or Full.
+    Buttons { number: f32, full: bool },
+    /// Flat, or a bevel of its width.
+    Edge { width: Option<f32> },
+    /// A round knob, else a tab.
+    Knob { round: bool },
+    /// Round wells, else square.
+    Wells { round: bool },
+}
+
+/// What the user did in a shape row.
+enum ShapeInput {
+    /// A number field's edit: an offset, the button radius or the bevel width.
+    Number(EditEvents<Option<f64>>),
+    /// The Buttons row's Full toggle was clicked.
+    Full,
+    /// The Edge row's choice: whether flat.
+    Flat(EditEvents<bool>),
+    Knob(EditEvents<KnobShape>),
+    Wells(EditEvents<WellShape>),
+    /// The revert button was clicked.
+    Revert,
+}
+
+/// What a shape row shows, and where its input goes.
+#[derive(MemoProps)]
+struct ShapeRowView<'a> {
+    label: &'static str,
+    help: Option<RowHelp>,
+    /// Whether the row differs from the saved theme: it shows the changed mark and the revert.
+    changed: bool,
+    editable: bool,
+    control: ShapeControl,
+    input: Outbox<'a, ShapeInput>,
+}
+
+fn shape_row_view(props: &mut ShapeRowView<'_>, ui: &mut Ui) {
+    let ShapeRowView { label, help, changed, editable, control, input } = props;
+    let (label, editable) = (*label, *editable);
+    let mut at = Field::new(label.to_owned());
+    if let Some(help) = help {
+        at = at.help(help.help());
+    }
+    let mut reverted = false;
+    at.trailing(|ui, _| {
+        if *changed {
+            Icon::new(IconId::new("circle").into()).tone(Tone::Accent).show(ui);
+            reverted = IconButton::new(IconId::new("undo")).label(format!("Revert {label}")).enabled(editable).show(ui).clicks > 0;
+        }
+    })
+    .show(ui, |ui, _| match *control {
+        ShapeControl::Offset { fixed: Some(value), .. } => {
+            Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                Text::new(points(value)).show(ui);
+                Icon::new(IconId::new("pin").into()).tooltip("Same at every density").show(ui);
+            });
+        }
+        ShapeControl::Offset { shown, derived, fixed: None } => {
+            let typed = NumberField::new(label.to_owned(), Bind::given(Some(f64::from(shown))))
+                .unit("pt")
+                .derived(derived)
+                .enabled(editable)
+                .show(ui)
+                .edit
+                .events;
+            send_events(input, typed, ShapeInput::Number);
+        }
+        ShapeControl::Buttons { number, full } => {
+            Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                let typed = NumberField::new("Buttons".to_owned(), Bind::given(Some(f64::from(number))))
+                    .unit("pt")
+                    .enabled(editable && !full)
+                    .show(ui)
+                    .edit
+                    .events;
+                send_events(input, typed, ShapeInput::Number);
+                if ToggleButton::new("Full", Bind::given(full)).enabled(editable).show(ui).clicks > 0 {
+                    input.send(ShapeInput::Full);
+                }
+            });
+        }
+        ShapeControl::Edge { width } => {
+            let entries = [Entry::new(true, "Flat"), Entry::new(false, "Bevel")];
+            Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                let chosen = Segmented::new("Edge", Bind::given(width.is_none()), &entries).enabled(editable).show(ui);
+                send_events(input, chosen.events, ShapeInput::Flat);
+                if let Some(width) = width {
+                    let typed = NumberField::new("Bevel width".to_owned(), Bind::given(Some(f64::from(width))))
+                        .unit("pt")
+                        .enabled(editable)
+                        .show(ui)
+                        .edit
+                        .events;
+                    send_events(input, typed, ShapeInput::Number);
+                }
+            });
+        }
+        ShapeControl::Knob { round } => {
+            let knobs = [Entry::new(KnobShape::Round, "Round"), Entry::new(KnobShape::Tab, "Tab")];
+            let shape = if round { KnobShape::Round } else { KnobShape::Tab };
+            let shown = Segmented::new("Knob", Bind::given(shape), &knobs).enabled(editable).show(ui);
+            send_events(input, shown.events, ShapeInput::Knob);
+        }
+        ShapeControl::Wells { round } => {
+            let wells = [Entry::new(WellShape::Square, "Square"), Entry::new(WellShape::Round, "Round")];
+            let shape = if round { WellShape::Round } else { WellShape::Square };
+            let shown = Segmented::new("Wells", Bind::given(shape), &wells).enabled(editable).show(ui);
+            send_events(input, shown.events, ShapeInput::Wells);
+        }
+    });
+    if reverted {
+        input.send(ShapeInput::Revert);
+    }
+}
+
+/// Sends `events` as `wrap` when there are any.
+fn send_events<T>(input: &mut Outbox<'_, ShapeInput>, events: EditEvents<T>, wrap: fn(EditEvents<T>) -> ShapeInput) {
+    if !events.is_empty() {
+        input.send(wrap(events));
+    }
+}
+
+/// The density preset whose sizes the Sizes section shows.
+#[derive(MemoProps)]
+struct SizesView {
+    #[memo_props(hash = "a plain enum")]
+    size: Size,
+}
+
+fn sizes_view(props: &mut SizesView, ui: &mut Ui) {
+    let set = craft_theme::sizes::builtin(props.size);
+    let base = &set.base;
+    let rows = [
+        ("Density", set.name.clone()),
+        ("Row height", format!("{} pt", base.size.control.md)),
+        ("Padding", format!("{} pt", base.space.pad.control)),
+        ("Gap", format!("{} pt", base.space.gap.item)),
+        ("Icon size", format!("{} pt", base.size.icon.md)),
+    ];
+    Section::fixed("Sizes")
+        .controls(|ui, _| {
+            Icon::new(IconId::new("lock").into()).tooltip("Set by density").show(ui);
+        })
+        .show(ui, |ui, _| {
+            FieldGroup::new("Sizes").show(ui, |ui, _| {
+                for (label, value) in &rows {
+                    Field::new((*label).to_owned()).show(ui, |ui, _| {
+                        Text::new(value.clone()).role(TypeRole::Mono).show(ui);
+                    });
+                }
+            });
+        });
+}
+
+/// One entry of an icons select: a pack or set id (`None` for Default) and its name.
+#[derive(MemoProps)]
+struct Listed<T: Hash + Sync> {
+    #[memo_props(hash = "an id: a string")]
+    id: Option<T>,
+    name: String,
+}
+
+/// What the Icons section shows, and where its edits go.
+#[derive(MemoProps)]
+struct IconsView<'a> {
+    #[memo_props(hash = "an id: a string")]
+    pack: Option<IconPackId>,
+    pack_entries: Vec<Listed<IconPackId>>,
+    pack_help: Option<RowHelp>,
+    #[memo_props(hash = "an id: a string")]
+    set: Option<AppIconSetId>,
+    set_entries: Vec<Listed<AppIconSetId>>,
+    set_help: Option<RowHelp>,
+    edits: Outbox<'a, SessionEdit>,
+}
+
+fn icons_view(props: &mut IconsView<'_>, ui: &mut Ui) {
+    let IconsView { pack, pack_entries, pack_help, set, set_entries, set_help, edits } = props;
+    Section::fixed("Icons").show(ui, |ui, _| {
+        let entries: Vec<_> = pack_entries.iter().map(|listed| Entry::new(listed.id.clone(), listed.name.clone())).collect();
+        let mut field = Field::new("Icons".to_owned());
+        if let Some(help) = pack_help {
+            field = field.help(help.help());
+        }
+        field.show(ui, |ui, _| {
+            let shown = Select::new("Icons", Bind::given(pack.clone()), &entries).show(ui);
+            for edit in session_edits(&shown.events, "Icons", |v: &Option<IconPackId>| Some(Edit::SetMeta(Meta::IconPack(v.clone())))) {
+                edits.send(edit);
+            }
+        });
+        let entries: Vec<_> = set_entries.iter().map(|listed| Entry::new(listed.id.clone(), listed.name.clone())).collect();
+        let mut field = Field::new("App icons".to_owned());
+        if let Some(help) = set_help {
+            field = field.help(help.help());
+        }
+        field.show(ui, |ui, _| {
+            let shown = Select::new("App icons", Bind::given(set.clone()), &entries).show(ui);
+            for edit in session_edits(&shown.events, "App icons", |v: &Option<AppIconSetId>| Some(Edit::SetMeta(Meta::AppIcons(v.clone())))) {
+                edits.send(edit);
+            }
+        });
+    });
 }
 
 /// The key of a shape field of the theme (`app` is `None`) or of an app's own shape.

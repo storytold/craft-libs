@@ -32,9 +32,13 @@ pub struct Refusal {
 /// The help line of a field showing the values `shows` accepts: the first error of `refused` when it is about one of
 /// them.
 pub(crate) fn refusal_help(refused: Option<&Refusal>, shows: impl Fn(&Key) -> bool) -> Option<Help> {
+    refusal_message(refused, shows).map(|message| Help::Status(Tone::Bad, message.into()))
+}
+
+/// The first error of `refused` when it refused a value `shows` accepts.
+pub(crate) fn refusal_message(refused: Option<&Refusal>, shows: impl Fn(&Key) -> bool) -> Option<String> {
     let refused = refused.filter(|refused| refused.keys.iter().any(&shows))?;
-    let first = refused.errors.0.first()?;
-    Some(Help::Status(Tone::Bad, first.message().into()))
+    Some(refused.errors.0.first()?.message())
 }
 
 /// Why a session takes no edits.

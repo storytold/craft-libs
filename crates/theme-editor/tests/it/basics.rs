@@ -15,7 +15,7 @@ use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Role, ShowContainer as _};
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::pending::finish_jobs;
-use craft_ui::testing::{Fixture, MemoRun, input, last_frame_derived_builds, last_frame_memo_runs, trial};
+use craft_ui::testing::{Fixture, MemoRun, input, last_frame_derived_builds, last_frame_memo_runs, last_pass_memo_runs, trial};
 use egui::{Key as Pressed, Modifiers, Vec2};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -123,6 +123,21 @@ impl Editor {
             .collect()
     }
 
+    /// How many views whose props type name contains `view` ran in the last frame, each counted once.
+    fn views_ran(&self, view: &str) -> usize {
+        let ran: BTreeSet<_> = last_frame_memo_runs(self.fixture.ctx())
+            .into_iter()
+            .filter(|(ty, _, run)| *run == MemoRun::Ran && ty.contains(view))
+            .map(|(_, id, _)| id.value())
+            .collect();
+        ran.len()
+    }
+
+    /// How many views whose props type name contains `view` ran in the last pass of the last frame (real runs only).
+    fn views_ran_in_pass(&self, view: &str) -> usize {
+        last_pass_memo_runs(self.fixture.ctx()).into_iter().filter(|(ty, _, run)| *run == MemoRun::Ran && ty.contains(view)).count()
+    }
+
     fn builds(&self) -> u32 {
         last_frame_derived_builds(self.fixture.ctx()).into_iter().map(|(_, n)| n).sum()
     }
@@ -220,6 +235,39 @@ fn popups_and_panels_write_their_offset_keys() {
     let offset = editor.draft().shape.and_then(|s| s.radius_offset).expect("the offsets are written");
     assert_eq!((offset.surface, offset.panel, offset.control), (Some(2.0), Some(3.0), None));
     assert_eq!(editor.workspace.borrow().selection.get(), &Selection::Shape(ShapeKey::Panels));
+}
+
+/// Typing into one shape field runs that field's row and no other part of the form: in every frame of the edit, the
+/// commit's included, one shape row runs and the seed rows, the sizes and the icons replay.
+#[trial]
+fn typing_in_one_shape_field_runs_only_its_row() {
+    let mut editor = Editor::new(library_session());
+    editor.click("Popups");
+    let release = |key| egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE };
+    let frames = [
+        vec![input::key_press(Pressed::A, Modifiers::COMMAND)],
+        vec![release(Pressed::A)],
+        vec![input::text("2")],
+        vec![input::key_press(Pressed::Enter, Modifiers::NONE)],
+        vec![release(Pressed::Enter)],
+    ];
+    const COMMIT: usize = 3;
+    for (at, events) in frames.into_iter().enumerate() {
+        editor.fixture.frame(events);
+        assert_eq!(editor.views_ran_in_pass("::ShapeRowView<"), 1, "frame {at} runs the Popups row alone");
+        for other in ["::SeedRow<", "::SizesView", "::IconsView<", "::HeaderView"] {
+            assert_eq!(editor.views_ran_in_pass(other), 0, "frame {at} replays {other}");
+        }
+        // The commit's new draft gives the form a new key, and the containers in it measure their rows afresh; every
+        // other frame calls no view but the Popups row.
+        if at != COMMIT {
+            let calls: usize =
+                ["::ShapeRowView<", "::SeedRow<", "::SizesView", "::IconsView<", "::HeaderView"].iter().map(|view| editor.views_ran(view)).sum();
+            assert_eq!(calls, 1, "frame {at} calls the Popups row alone");
+        }
+    }
+    let offset = editor.draft().shape.and_then(|s| s.radius_offset).expect("the offset is written");
+    assert_eq!(offset.surface, Some(2.0));
 }
 
 #[trial]
