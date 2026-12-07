@@ -3,12 +3,12 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use crate::buttons::Button;
+use crate::buttons::{Button, IconButton};
 use crate::contract::{Bind, NoValue, Outcome, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing, TooltipSpec, clicked};
 use crate::layout_components::Row;
 use crate::runtime::env::{Env, Label};
 use crate::text::TextField;
-use craft_behavior::EditEvents;
+use craft_behavior::{EditEvents, IconId};
 use craft_host::{PickId, PickRequest};
 use egui::{Response, Ui};
 
@@ -45,6 +45,17 @@ impl Outcome for PathRowOutput {
     }
 }
 
+/// How a path row's Browse button looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BrowseLook {
+    /// A text button with the button's words.
+    #[default]
+    Text,
+    /// A folder icon button; the button's words are its name and tooltip.
+    Icon,
+}
+
 /// A text field with the path, taking the row's room, and a Browse button after it, for a row whose enclosing `Field`
 /// shows the label. Typing edits the bound path; the binding's check shows under the field (a file that is not there).
 /// A press on Browse is reported, and the host files its pick request: a `PathRequest` in a form dialog. With
@@ -68,6 +79,9 @@ pub struct PathRow<'a> {
     /// Browse is disabled and this tells why.
     #[prop(into)]
     browse_reason: Option<Label>,
+    /// Whether Browse shows its words or a folder icon.
+    #[prop]
+    browse_look: BrowseLook,
 }
 
 /// The pick the row is waiting for, kept in the row's container while it is shown.
@@ -77,18 +91,18 @@ struct Ticket(Option<PickId>);
 impl<'a> PathRow<'a> {
     /// A row over the path `value`, its field named `name`.
     pub fn new(name: impl Into<Label>, value: Bind<'a, String>) -> Self {
-        PathRow { name: name.into(), value, button: None, placeholder: None, pick: None, browse_reason: None }
+        PathRow { name: name.into(), value, button: None, placeholder: None, pick: None, browse_reason: None, browse_look: BrowseLook::Text }
     }
 
     /// Shows the row.
     pub fn show(self, ui: &mut Ui) -> PathRowOutput {
-        let PathRow { name, mut value, button, placeholder, pick, browse_reason } = self;
+        let PathRow { name, mut value, button, placeholder, pick, browse_reason, browse_look } = self;
         let button = button.unwrap_or_else(|| Env::of(ui).words::<PathRowWords>().browse.clone());
         let mut edit = EditEvents::new();
         let mut browse = false;
         let mut browsing = None;
         let mut picked = None;
-        let shown = Row::new().show(ui, |ui, cx| {
+        let shown = Row::new().sizing(Sizing::FillWidth).show(ui, |ui, cx| {
             if pick.is_some()
                 && let Some(ticket) = cx.memory::<Ticket>().0
                 && let Some(answer) = cx.take_pick_answer(ticket)
@@ -101,12 +115,29 @@ impl<'a> PathRow<'a> {
                 field = field.placeholder(placeholder);
             }
             edit = field.show(ui).events;
-            let mut browse_button = Button::new(button.clone()).id_salt("browse");
-            // A disabled button with a reason stays focusable, so the reason is reachable without a pointer.
-            if let Some(reason) = &browse_reason {
-                browse_button = browse_button.tooltip(TooltipSpec::new(button.clone()).disabled_text(reason.clone())).enabled(false);
-            }
-            browse = clicked(&browse_button.show(ui));
+            // A disabled button with a reason stays focusable, so the reason is reachable without a pointer. An icon
+            // button tells its words in a tooltip.
+            let tooltip = match &browse_reason {
+                Some(reason) => Some(TooltipSpec::new(button.clone()).disabled_text(reason.clone())),
+                None => (browse_look == BrowseLook::Icon).then(|| TooltipSpec::new(button.clone())),
+            };
+            let enabled = browse_reason.is_none();
+            browse = match browse_look {
+                BrowseLook::Text => {
+                    let mut shown = Button::new(button.clone()).id_salt("browse").enabled(enabled);
+                    if let Some(tooltip) = tooltip {
+                        shown = shown.tooltip(tooltip);
+                    }
+                    clicked(&shown.show(ui))
+                }
+                BrowseLook::Icon => {
+                    let mut shown = IconButton::new(IconId::new("folder_open")).label(button.clone()).id_salt("browse").enabled(enabled);
+                    if let Some(tooltip) = tooltip {
+                        shown = shown.tooltip(tooltip);
+                    }
+                    clicked(&shown.show(ui))
+                }
+            };
             if browse
                 && let Some(request) = &pick
                 && let Some(host) = cx.env.host().cloned()

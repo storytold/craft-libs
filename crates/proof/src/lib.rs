@@ -35,6 +35,13 @@
 //! - **Indonesian** ([`ProofLang::Id`], module [`id`]): the installed Hunspell `id_ID`
 //!   dictionary (not bundled), dictionary-driven suggestions and generic checks with Indonesian
 //!   messages. Hyphenation uses the existing English fallback.
+//! - **Gujarati** ([`ProofLang::Gu`], module [`gu`]): the installed Hunspell `gu_IN`
+//!   dictionary (not bundled), dictionary-driven suggestions and generic checks with Gujarati
+//!   messages. Hyphenation uses the existing English fallback.
+//! - **Hindi** ([`ProofLang::Hi`], module [`hi`]): the installed Hunspell `hi_IN` dictionary
+//!   (not bundled, matching nukta letters however either side spells them), dictionary-driven
+//!   suggestions and the generic checks Gujarati shares, with Hindi messages. Hyphenation breaks
+//!   between aksharas ([`indic`]).
 //! - **Spanish** ([`ProofLang::Es`], [`ProofLang::EsMx`], [`ProofLang::Es419`], [`ProofLang::EsUy`],
 //!   module [`es`]): each variety's installed Hunspell dictionary (`es_ES`, `es_MX`, `es_419`,
 //!   `es_UY`, with fallbacks; not bundled), dictionary-driven suggestions, Uruguayan `vos` forms,
@@ -73,16 +80,21 @@ mod data {
 }
 pub mod bg;
 pub mod cs;
+mod de;
+mod devanagari;
 pub mod dict;
 pub mod en_variants;
 mod english;
 pub mod es;
 pub mod fr;
 mod grammar_en;
+pub mod gu;
+pub mod hi;
 pub mod hr;
 pub mod hunspell;
 pub mod hyphen;
 pub mod id;
+pub mod indic;
 pub mod it;
 pub mod lang;
 mod languages;
@@ -93,6 +105,7 @@ pub mod pl;
 pub mod pt;
 pub mod ru;
 pub mod scowl;
+mod script_checks;
 mod slot;
 mod spelling;
 pub mod tr;
@@ -477,13 +490,32 @@ fn in_dialect(s: &str, word: &str, lang: ProofLang) -> String {
 }
 
 /// Words in `text`: (byte start, byte end). Combining marks belong to the word they follow, so a
-/// word typed decomposed (`tambie\u{301}n`, NFD) is one word, as its precomposed form is.
+/// word typed decomposed (`tambie\u{301}n`, NFD) is one word, as its precomposed form is. A
+/// zero-width joiner or non-joiner between two letters, digits or marks is inside the word, as in
+/// Unicode's word boundaries (UAX #29): Indic text uses one to choose how a conjunct is drawn
+/// (`क्` U+200D `ष`, `પુસ્` U+200D `તક`). A joiner at a word's edge is not part of it.
 pub fn words(text: &str) -> Vec<(usize, usize)> {
+    use indic::is_joiner;
     let mut out = Vec::new();
     let mut start: Option<usize> = None;
-    let is_w = |c: char| c.is_alphanumeric() || c == '\'' || c == '’' || c == '-' || unicode_normalization::char::is_combining_mark(c);
+    let is_core = |c: char| c.is_alphanumeric() || unicode_normalization::char::is_combining_mark(c);
+    let is_w = |c: char| is_core(c) || c == '\'' || c == '’' || c == '-';
+    // The char before was a letter, digit or mark, or a joiner kept after one.
+    let mut after_core = false;
+    // Is the first char after the current run of joiners a letter, digit or mark? Looked up once
+    // per run, so a long run of joiners costs linear time, not quadratic.
+    let mut run_ends_core: Option<bool> = None;
     for (i, c) in text.char_indices() {
-        match (start, is_w(c)) {
+        let w = if is_joiner(c) {
+            after_core
+                && *run_ends_core
+                    .get_or_insert_with(|| text.get(i + c.len_utf8()..).and_then(|rest| rest.chars().find(|&n| !is_joiner(n))).is_some_and(is_core))
+        } else {
+            run_ends_core = None;
+            is_w(c)
+        };
+        after_core = if is_joiner(c) { w } else { is_core(c) };
+        match (start, w) {
             (None, true) => start = Some(i),
             (Some(s), false) => {
                 out.push((s, i));
@@ -533,7 +565,7 @@ pub fn check_spelling_in(text: &str, lang: ProofLang) -> Vec<Issue> {
 /// cost quadratic scanning (#1335).
 fn spelling_issues(text: &str, lang: impl Fn(usize) -> ProofLang, opts: &Options) -> Vec<Issue> {
     let mut token = (0, 0, false);
-    words(text)
+    let mut issues: Vec<Issue> = words(text)
         .into_iter()
         .filter_map(|(a, b)| {
             if a < token.0 || a >= token.1 {
@@ -541,7 +573,9 @@ fn spelling_issues(text: &str, lang: impl Fn(usize) -> ProofLang, opts: &Options
             }
             spelling_issue(text, a, b, lang(a), opts, token.2)
         })
-        .collect()
+        .collect();
+    de::filter_coordinated_compounds(text, &mut issues);
+    issues
 }
 
 /// The whitespace-delimited token enclosing the word at `a..b` of `text`: its byte range, and

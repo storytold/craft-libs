@@ -39,6 +39,19 @@ pub(crate) fn knob(cx: &StyleCx<'_>) -> Stateful<SurfaceStyle> {
     Stateful::new(knob).off(States::new(knob, knob, knob, disabled))
 }
 
+/// A slider's thumb over a picture: a round dot in the scrim's ink (`text.on_strong`) with no edge or shadow. Disabled
+/// it takes the disabled text colour.
+pub(crate) fn dot(cx: &StyleCx<'_>) -> Stateful<SurfaceStyle> {
+    let face = |fill: Rgba| SurfaceStyle {
+        fill: cx.color(fill).egui(),
+        radius: UiTokens::corner(cx.tokens.shape.radius.pill),
+        edge: SurfaceEdge::None,
+        shadow: None,
+    };
+    let (dot, disabled) = (face(cx.tokens.color.text.on_strong), face(cx.tokens.color.text.disabled));
+    Stateful::new(dot).off(States::new(dot, dot, dot, disabled))
+}
+
 /// A range slider's thumb: a flat handle in the text colour with a muted edge, all in the disabled text colour when
 /// disabled.
 pub(crate) fn handle(cx: &StyleCx<'_>) -> Stateful<SurfaceStyle> {
@@ -106,7 +119,8 @@ impl<'a> TrackFace<'a> {
     }
 }
 
-/// The room marks keep: the gap below a tick before its label, and how near a mark a drag snaps to it.
+/// The room marks keep: the gap below a tick before its label and between two labels side by side, and how near a
+/// mark a drag snaps to it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct MarkSpace {
     pub label_gap: f32,
@@ -161,6 +175,15 @@ impl Marks {
     pub fn below(&self, look: &TrackLook) -> f32 {
         let tallest = self.shaped.iter().map(|(_, _, size)| size.y).fold(0.0, f32::max);
         if self.shaped.is_empty() { 0.0 } else { tallest + look.mark_length + self.space.label_gap }
+    }
+
+    /// The least width that holds the labels in the range on one line with the label gap between each two: the width
+    /// at which [`paint_marks`] keeps them all apart; none without labels.
+    pub fn least_width(&self, scale: &Scale) -> f32 {
+        let widths: Vec<f32> =
+            self.shaped.iter().filter(|(value, _, _)| (scale.min..=scale.max).contains(value)).map(|(_, _, size)| size.x).collect();
+        let gaps = widths.len().saturating_sub(1) as f32 * self.space.label_gap;
+        widths.iter().sum::<f32>() + gaps
     }
 
     /// The part of `rect` the track and thumbs use: all of it, less the room of the labels.
@@ -246,13 +269,35 @@ pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scal
         draw.fill(&PaintShape::Rect(line, CornerRadius::ZERO), ink.marks);
     }
     let label_top = top + look.mark_length + marks.space.label_gap;
-    for (value, text, size) in &marks.shaped {
-        if !(scale.min..=scale.max).contains(value) {
-            continue;
-        }
-        let left = (along.x(scale.position(*value)) - size.x / 2.0).clamp(whole.left(), (whole.right() - size.x).max(whole.left()));
-        draw.text(Rect::from_min_size(Pos2::new(left, label_top), *size), &TextRun::new(text.as_str()).role(ink.role).color(ink.labels));
+    for (left, text, size) in label_lefts(marks, scale, along, whole) {
+        draw.text(Rect::from_min_size(Pos2::new(left, label_top), size), &TextRun::new(text).role(ink.role).color(ink.labels));
     }
+}
+
+/// The left edges of the labels in the range: each centered under its mark and kept inside `whole`. Where neighbors
+/// would come closer than the label gap, they move apart, as far as `whole` allows.
+fn label_lefts<'m>(marks: &'m Marks, scale: &Scale, along: Along, whole: Rect) -> Vec<(f32, &'m str, Vec2)> {
+    let mut labels: Vec<(f32, &str, Vec2)> = marks
+        .shaped
+        .iter()
+        .filter(|(value, _, _)| (scale.min..=scale.max).contains(value))
+        .map(|(value, text, size)| (along.x(scale.position(*value)), text.as_str(), *size))
+        .collect();
+    // In the order of the marks across the track, so a label never passes the label of a neighboring mark.
+    labels.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for label in &mut labels {
+        label.0 = (label.0 - label.2.x / 2.0).clamp(whole.left(), (whole.right() - label.2.x).max(whole.left()));
+    }
+    let gap = marks.space.label_gap;
+    for i in 1..labels.len() {
+        labels[i].0 = labels[i].0.max(labels[i - 1].0 + labels[i - 1].2.x + gap);
+    }
+    let mut right = whole.right() + gap;
+    for label in labels.iter_mut().rev() {
+        label.0 = label.0.min(right - gap - label.2.x).max(whole.left());
+        right = label.0;
+    }
+    labels
 }
 
 /// The two ends of a trimmed span (`start`, `end`), each a line `height` high across the middle of the track in
@@ -288,7 +333,7 @@ pub(crate) fn paint(draw: &Draw<'_>, look: &TrackLook, along: Along, groove: Sty
 }
 
 /// How positions along a slider's track map to values.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
 pub enum SliderScale {
     /// Equal distances are equal changes.
@@ -299,6 +344,42 @@ pub enum SliderScale {
     /// The value grows with the position raised to the exponent: above 1 the start edge gets more room, below 1 the
     /// end edge. The exponent must be positive.
     Power(f32),
+    /// A caller's increasing, mutually inverse projection between model values and track positions. Each callback
+    /// receives the ascending range bounds. `position(value, min, max)` returns a fraction from 0 to 1;
+    /// `value_at(position, min, max)` returns a model value in the range. Both must map the endpoints to endpoints.
+    ///
+    /// Only the track is curved: text, steps, wheel notches and accessibility remain in model units. Inputs and
+    /// outputs are clamped to their ranges; a non-finite output falls back to the corresponding linear projection.
+    /// The caller owns monotonicity and the inverse relationship; the widget does not sample or fit the curve.
+    #[non_exhaustive]
+    Custom {
+        /// The track fraction for a model value.
+        position: fn(f64, f64, f64) -> f64,
+        /// The model value at a track fraction.
+        value_at: fn(f64, f64, f64) -> f64,
+    },
+}
+
+impl SliderScale {
+    /// A caller's own projection: `position(value, min, max)` gives the track fraction, `value_at(position, min, max)`
+    /// the model value. The variant is `#[non_exhaustive]`, so this is how a caller outside the crate builds one.
+    #[must_use]
+    pub const fn custom(position: fn(f64, f64, f64) -> f64, value_at: fn(f64, f64, f64) -> f64) -> Self {
+        SliderScale::Custom { position, value_at }
+    }
+}
+
+impl PartialEq for SliderScale {
+    fn eq(&self, other: &Self) -> bool {
+        match (*self, *other) {
+            (Self::Linear, Self::Linear) | (Self::Log, Self::Log) => true,
+            (Self::Power(a), Self::Power(b)) => a == b,
+            (Self::Custom { position: a, value_at: b }, Self::Custom { position: c, value_at: d }) => {
+                std::ptr::fn_addr_eq(a, c) && std::ptr::fn_addr_eq(b, d)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// The decimals of a track's value text when it has no step.
@@ -324,7 +405,7 @@ impl Scale {
         debug_assert!(a.is_finite() && b.is_finite(), "a slider's range needs finite bounds, not {a}..={b}");
         let (min, max) = if a <= b { (a, b) } else { (b, a) };
         let fits = match kind {
-            SliderScale::Linear => true,
+            SliderScale::Linear | SliderScale::Custom { .. } => true,
             SliderScale::Power(k) => k.is_finite() && k > 0.0,
             SliderScale::Log => min > 0.0 && max > min,
         };
@@ -346,6 +427,11 @@ impl Scale {
             SliderScale::Linear => linear,
             SliderScale::Power(k) => linear.powf(1.0 / f64::from(k)),
             SliderScale::Log => ((value.max(self.min) / self.min).ln() / (self.max / self.min).ln()).clamp(0.0, 1.0),
+            SliderScale::Custom { position, .. } => {
+                let value = self.place(value);
+                let projected = position(value, self.min, self.max);
+                if projected.is_finite() { projected.clamp(0.0, 1.0) } else { (value - self.min) / self.span() }
+            }
         }
     }
 
@@ -356,6 +442,14 @@ impl Scale {
             SliderScale::Linear => self.min + t * self.span(),
             SliderScale::Power(k) => self.min + t.powf(f64::from(k)) * self.span(),
             SliderScale::Log => self.min * (self.max / self.min).powf(t),
+            SliderScale::Custom { value_at, .. } => {
+                let t = if t.is_finite() { t } else { 0.0 };
+                if self.span() <= 0.0 {
+                    return self.min;
+                }
+                let projected = value_at(t, self.min, self.max);
+                if projected.is_finite() { self.place(projected) } else { self.min + t * self.span() }
+            }
         }
     }
 
@@ -600,6 +694,18 @@ impl Travel {
     /// grab moves the thumb by the pointer's travel, Shift ten times as far; a jump puts it at the pointer. Alt
     /// scales a drag finer when `fine`; a click passes false, so it lands where it points.
     pub fn value(&self, press: Press, from: f64, state: &PressState, fine: bool) -> Option<f64> {
+        self.value_with_modifiers(press, from, state, fine, craft_behavior::DragModifiers::default())
+    }
+
+    /// The same travel with caller-selected pointer bindings; clicks still land without fine scaling.
+    pub fn value_with_modifiers(
+        &self,
+        press: Press,
+        from: f64,
+        state: &PressState,
+        fine: bool,
+        modifiers: craft_behavior::DragModifiers,
+    ) -> Option<f64> {
         let drag = if press.grabs() {
             let length = f64::from(self.track.end - self.track.start);
             let rate = if length > 0.0 { (self.units.end() - self.units.start()) / length } else { 0.0 };
@@ -608,6 +714,6 @@ impl Travel {
             ValueDrag::absolute(self.track.clone(), self.units.clone())
         };
         let drag = if fine { drag } else { drag.fine(1.0) };
-        drag.value(from, state, self.rtl)
+        drag.modifiers(modifiers).value(from, state, self.rtl)
     }
 }

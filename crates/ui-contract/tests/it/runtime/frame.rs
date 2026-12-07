@@ -59,13 +59,82 @@ fn one_press_per_pass_and_a_discard_pass_gets_no_held_events() {
     assert_eq!(run(&mut frames, vec![], false), vec![Vec::<&str>::new()]);
 }
 
-/// Pass-local state: inside a pass the pipeline looks up no service in context data per run, so a settled pass of
-/// forty leaves makes as many lookups as one of ten.
+/// Pass-local state: inside a pass the pipeline looks up no service in context data per run, and each run reaches the
+/// pass state and the pass's facts through its component tree's binding, so a settled pass of forty command-bound
+/// leaves (each registers the command it shows, a per-viewport record) makes as many lookups and unbound reads as one
+/// of ten.
 #[trial]
 fn a_settled_pass_looks_up_as_many_services_for_forty_leaves_as_for_ten() {
     use craft_ui::runtime::egui::memory::service_lookups;
+    use craft_ui::testing::unbound_pass_state_reads;
     use craft_ui_test_kit::contract::Panel;
     let settled_lookups = |leaves: usize| {
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut egui::Ui| {
+            Panel::new().id_salt("leaves").show(ui, |ui, _| {
+                for at in 0..leaves {
+                    let seen = std::cell::RefCell::new(Seen::default());
+                    Probe::new(&seen).label(format!("Leaf {at}")).command(Shown::Apply).show(ui);
+                }
+            });
+        };
+        for _ in 0..3 {
+            frames.frame(vec![], &mut show);
+        }
+        let (lookups, unbound) = (service_lookups(), unbound_pass_state_reads());
+        frames.frame(vec![], &mut show);
+        (service_lookups() - lookups, unbound_pass_state_reads() - unbound)
+    };
+    let ((ten, ten_unbound), (forty, forty_unbound)) = (settled_lookups(10), settled_lookups(40));
+    assert_eq!(ten, forty, "context-data lookups grow with the runs: {ten} for ten leaves, {forty} for forty");
+    assert_eq!(ten_unbound, forty_unbound, "unbound pass-state reads grow with the runs: {ten_unbound} for ten leaves, {forty_unbound} for forty");
+}
+
+/// Two leaves under one memoized view.
+#[derive(MemoProps)]
+struct Pair {}
+
+fn pair(_: &mut Pair, ui: &mut Ui) {
+    for at in 0..2 {
+        let seen = RefCell::new(Seen::default());
+        Probe::new(&seen).label(format!("Leaf {at}")).show(ui);
+    }
+}
+
+/// The cost of a settled frame does not grow with what it replays: memoized views shown outside every component reach
+/// the pass state through a binding, as a component's run does, so a settled frame of sixteen replayed views makes as
+/// many unbound pass-state reads as one of four, and neither records a memory slot again.
+#[trial]
+fn a_settled_frame_of_sixteen_memo_views_costs_as_many_unbound_reads_as_four() {
+    use craft_ui::testing::memory::records_written;
+    use craft_ui::testing::unbound_pass_state_reads;
+    let settled = |views: usize| {
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut egui::Ui| {
+            for at in 0..views {
+                MemoView::new(("pair", at), Pair {}, pair).show(ui);
+            }
+        };
+        frames.idle(30, &mut show);
+        let (unbound, records) = (unbound_pass_state_reads(), records_written(&frames.ctx));
+        frames.frame(vec![], &mut show);
+        let replayed = last_frame_memo_runs(&frames.ctx).iter().filter(|(_, _, run)| *run == MemoRun::Replayed).count();
+        (unbound_pass_state_reads() - unbound, records_written(&frames.ctx) - records, replayed)
+    };
+    let ((four, four_records, four_replayed), (sixteen, sixteen_records, sixteen_replayed)) = (settled(4), settled(16));
+    assert!(four_replayed >= 4 && sixteen_replayed >= 16, "the views replay: {four_replayed} of four, {sixteen_replayed} of sixteen");
+    assert_eq!(four, sixteen, "unbound pass-state reads grow with the replays: {four} for four views, {sixteen} for sixteen");
+    assert_eq!((four_records, sixteen_records), (0, 0), "a settled frame records memory slots again");
+}
+
+/// The place env: a run takes the env its parent installed for its `Ui` from its caller, or walks the `Ui` stack for it
+/// once where app code shows it, and every step and layout helper of the run reads it from there. A pass of forty
+/// leaves in a panel walks no more often per run than one of ten: at most once.
+#[trial]
+fn a_run_walks_its_ui_stack_for_its_env_at_most_once() {
+    use craft_ui::testing::{env_walks, last_pass_runs};
+    use craft_ui_test_kit::contract::Panel;
+    let walks_and_runs = |leaves: usize| {
         let mut frames = Frames::new();
         let mut show = |ui: &mut egui::Ui| {
             Panel::new().id_salt("leaves").show(ui, |ui, _| {
@@ -78,12 +147,17 @@ fn a_settled_pass_looks_up_as_many_services_for_forty_leaves_as_for_ten() {
         for _ in 0..3 {
             frames.frame(vec![], &mut show);
         }
-        let before = service_lookups();
-        frames.frame(vec![], &mut show);
-        service_lookups() - before
+        let walks = env_walks();
+        assert_eq!(frames.frame(vec![], &mut show), 1, "the settled frame is one pass");
+        let runs: u32 = last_pass_runs(&frames.ctx).iter().map(|(_, runs)| runs).sum();
+        (env_walks() - walks, u64::from(runs))
     };
-    let (ten, forty) = (settled_lookups(10), settled_lookups(40));
-    assert_eq!(ten, forty, "context-data lookups grow with the runs: {ten} for ten leaves, {forty} for forty");
+    let ((ten, ten_runs), (forty, forty_runs)) = (walks_and_runs(10), walks_and_runs(40));
+    assert!(forty_runs > ten_runs, "the leaves run in the pass: {ten_runs} runs for ten leaves, {forty_runs} for forty");
+    assert!(
+        forty - ten <= forty_runs - ten_runs,
+        "env walks grow faster than the runs: {ten} walks in {ten_runs} runs for ten leaves, {forty} in {forty_runs} for forty"
+    );
 }
 
 /// The app command the settled view's probe is bound to; its modal rule is the default one, `Blocked`.
@@ -303,4 +377,16 @@ fn a_routed_access_request_runs_its_settled_view_once() {
     frames.idle(30, show);
     let (routed, passes) = count(&mut frames, inside_id);
     assert_eq!(routed, 1, "a Focus routed into the settled view runs it once ({passes} passes in the frame)");
+}
+
+/// A frame that runs before `install` still gives the trial the AccessKit tree it produced, in both of the frames'
+/// trees: without the runtime the platform gets the bounds as laid out.
+#[trial]
+fn a_frame_before_install_keeps_its_tree() {
+    let mut frames = Frames::uninstalled();
+    let button = Cell::new(None);
+    frames.frame(Vec::new(), |ui| button.set(Some(ui.button("Go").id)));
+    let id = button.get().unwrap_or_else(|| panic!("the frame showed the button"));
+    assert!(frames.platform_tree().has(id), "the platform gets the button's node");
+    assert!(frames.tree().has(id), "the frames' tree has the button's node");
 }

@@ -39,6 +39,8 @@ pub struct Common {
     pub(crate) ltr_axis: bool,
     /// A leaf's `Props::sizing`; a container or collection keeps it in its `ContainerProps`.
     pub(crate) sizing: Option<Sizing>,
+    /// `Props::fill_weight`; read through `layout::weight_of`, which applies the default.
+    pub(crate) fill_weight: Option<f32>,
 }
 
 impl Common {
@@ -64,6 +66,7 @@ impl Common {
             command_scope: None,
             ltr_axis: false,
             sizing: None,
+            fill_weight: None,
         }
     }
 }
@@ -130,6 +133,13 @@ pub trait Props: Meta + Sized {
         self
     }
 
+    /// A child filling the main axis of a `Stack` or `Row` takes `weight` shares of the room left; the default is 1, and
+    /// a non-finite or non-positive weight counts as 1.
+    fn fill_weight(mut self, weight: f32) -> Self {
+        self.common_mut(Internal::new()).fill_weight = Some(weight);
+        self
+    }
+
     /// The variant; one the component does not accept gives its default.
     fn variant(mut self, variant: impl Into<Variant>) -> Self {
         self.common_mut(Internal::new()).variant = Some(variant.into());
@@ -186,7 +196,8 @@ pub trait Props: Meta + Sized {
     /// The component's horizontal axis keeps its left-to-right order under a right-to-left interface: a time axis, a
     /// ruler, a document view. The component sits where its parent's flow puts it (mirrored); its own content flow,
     /// keys and roving order, the components inside it, and its access node do not mirror. A container declares it on
-    /// the one part of its content that is such an axis, and its other parts mirror.
+    /// the one part of its content that is such an axis, and its other parts mirror. A layer opened from inside it (a
+    /// popover, a bar, a menu) mirrors as the interface does.
     fn ltr_axis(mut self) -> Self {
         self.common_mut(Internal::new()).ltr_axis = true;
         self
@@ -263,6 +274,12 @@ pub struct Resolved<'p> {
 }
 
 impl Resolved<'_> {
+    /// Whether the bound command itself is enabled, independently of the component's other actions.
+    /// An unbound component has no command restriction.
+    pub fn command_enabled(&self) -> bool {
+        self.command.is_none_or(|command| command.enabled)
+    }
+
     /// The sizing the host set on this component, if any: a leaf with `Sizing::Content` sizes to its content.
     pub fn sizing(&self) -> Option<Sizing> {
         self.sizing

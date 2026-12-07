@@ -2,6 +2,8 @@
 //! the overlays report. The host converts its own path type to these each frame and applies the
 //! edits to its own.
 
+use std::collections::HashSet;
+
 use craft_theme::Srgba;
 use kurbo::{BezPath, CubicBez, Point, Vec2};
 
@@ -130,6 +132,10 @@ pub struct EditPath {
     /// whose subpaths are not copied that way (PhotoCraft: the pen draft and Type Paths, where the drag moves the
     /// subpath).
     pub copies: bool,
+    /// Whether Direct Selection with only the command modifier (Command on macOS, Ctrl elsewhere)
+    /// selects and drags the pressed subpath ([`PathEdit::MoveSubpath`]). Off by default; the host enables it only for eligible
+    /// paths, independently of the modifiers of later passes of the same press.
+    pub command_selects_subpath: bool,
 }
 
 impl Default for EditPath {
@@ -141,13 +147,21 @@ impl Default for EditPath {
 impl EditPath {
     /// The path the host keys `key`, made of `subpaths`, in the overlay's colour, taking copies of its subpaths.
     pub fn new(key: u64, subpaths: Vec<EditSubpath>) -> Self {
-        Self { key, subpaths, color: None, copies: true }
+        Self { key, subpaths, color: None, copies: true, command_selects_subpath: false }
     }
 
     /// The path taking copies of its subpaths ([`copies`](Self::copies)) or not.
     #[must_use]
     pub fn copies(mut self, copies: bool) -> Self {
         self.copies = copies;
+        self
+    }
+
+    /// The path allowing Direct Selection's command-only whole-subpath press or keeping its
+    /// ordinary anchor/segment press. The host can leave hidden or otherwise ineligible paths off.
+    #[must_use]
+    pub fn command_selects_subpath(mut self, on: bool) -> Self {
+        self.command_selects_subpath = on;
         self
     }
 
@@ -235,6 +249,8 @@ impl PathSelection {
 
     /// Whether `knot` of `path` draws selected: a selected anchor of the path being edited, or one listed in `others`.
     pub fn draws_selected(&self, path: u64, knot: KnotRef) -> bool {
+        #[cfg(all(test, feature = "screen-testing"))]
+        reads::add(self.others.iter().map(|(key, anchors)| if *key == path { 1 + anchors.len() } else { 1 }).sum());
         self.has_anchor(path, knot) || self.others.iter().any(|(key, anchors)| *key == path && anchors.contains(&knot))
     }
 
@@ -245,6 +261,8 @@ impl PathSelection {
 
     /// Whether `knot` of `path` is a selected anchor.
     pub fn has_anchor(&self, path: u64, knot: KnotRef) -> bool {
+        #[cfg(all(test, feature = "screen-testing"))]
+        reads::add(if self.path == Some(path) { self.anchors.len() } else { 0 });
         self.path == Some(path) && self.anchors.contains(&knot)
     }
 
@@ -265,6 +283,79 @@ impl PathSelection {
         let next = if deleted.knot < sub.knots.len() { Some(deleted.knot) } else { (sub.closed && !sub.knots.is_empty()).then_some(0) };
         let anchors = next.map(|knot| KnotRef::new(deleted.subpath, knot)).into_iter().collect();
         PathSelection::new(Some(path.key), anchors, None).shown(Some(vec![deleted.subpath]))
+    }
+}
+
+/// The anchors a [`PathSelection`] selects, gathered into sets once so that the overlay asks about each knot it lays
+/// out or draws without searching the selection's lists. A path that `others` lists more than once is treated as one
+/// path holding every anchor listed for it.
+#[derive(Default)]
+pub(super) struct SelectedAnchors {
+    path: Option<u64>,
+    anchors: HashSet<KnotRef>,
+    others: HashSet<(u64, KnotRef)>,
+    listed: HashSet<u64>,
+    others_len: usize,
+}
+
+impl SelectedAnchors {
+    /// The anchors `sel` selects.
+    pub(super) fn of(sel: &PathSelection) -> Self {
+        let others_len = sel.others.iter().map(|(_, anchors)| anchors.len()).sum();
+        #[cfg(all(test, feature = "screen-testing"))]
+        reads::add(sel.anchors.len() + others_len);
+        Self {
+            path: sel.path,
+            anchors: sel.anchors.iter().copied().collect(),
+            others: sel.others.iter().flat_map(|(key, anchors)| anchors.iter().map(|knot| (*key, *knot))).collect(),
+            listed: sel.others.iter().map(|(key, _)| *key).collect(),
+            others_len,
+        }
+    }
+
+    /// Whether `knot` of `path` is a selected anchor of the path being edited ([`PathSelection::has_anchor`]).
+    pub(super) fn has_anchor(&self, path: u64, knot: KnotRef) -> bool {
+        self.path == Some(path) && self.anchors.contains(&knot)
+    }
+
+    /// Whether `knot` of `path` draws selected ([`PathSelection::draws_selected`]).
+    pub(super) fn draws_selected(&self, path: u64, knot: KnotRef) -> bool {
+        self.has_anchor(path, knot) || self.others.contains(&(path, knot))
+    }
+
+    /// Whether `knot` is one of the anchors `others` lists for `path`.
+    pub(super) fn listed_anchor(&self, path: u64, knot: KnotRef) -> bool {
+        self.others.contains(&(path, knot))
+    }
+
+    /// Whether `others` lists `path`, with or without anchors.
+    pub(super) fn lists(&self, path: u64) -> bool {
+        self.listed.contains(&path)
+    }
+
+    /// The number of anchors `others` lists over every path.
+    pub(super) fn others_len(&self) -> usize {
+        self.others_len
+    }
+}
+
+/// The number of entries of selection anchor lists read on this thread, for trials that count the overlay's work.
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod reads {
+    use std::cell::Cell;
+
+    thread_local! {
+        static READS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Counts `n` entries read.
+    pub(crate) fn add(n: usize) {
+        READS.with(|reads| reads.set(reads.get() + n));
+    }
+
+    /// The entries read since the last call, and starts the count again.
+    pub(crate) fn take() -> usize {
+        READS.with(|reads| reads.replace(0))
     }
 }
 
@@ -291,6 +382,17 @@ pub enum PathEdit {
         path: u64,
         /// The anchors moved.
         anchors: Vec<KnotRef>,
+        /// The move, in document units.
+        by: Vec2,
+    },
+    /// Move every anchor and handle of exactly one subpath, leaving the other subpaths alone.
+    /// This explicit receipt distinguishes a temporary whole-subpath drag from an anchor move.
+    #[non_exhaustive]
+    MoveSubpath {
+        /// The path's host key.
+        path: u64,
+        /// The subpath moved.
+        subpath: usize,
         /// The move, in document units.
         by: Vec2,
     },
@@ -321,6 +423,10 @@ pub enum PathEdit {
         t: f64,
         /// How far the point at `t` moves, in document units.
         by: Vec2,
+        /// Keep the two facing handles on their original rays, without changing opposite handles
+        /// or anchors. Straight segments, retracted handles and near-anchor parameters keep the
+        /// ordinary bend. False for the existing [`bend_segment`](Self::bend_segment) constructor.
+        constrain: bool,
     },
     /// Convert Point: `None` makes a corner with retracted handles; `Some(out)` a smooth point
     /// whose out handle is at `out` and whose in handle mirrors it.
@@ -373,7 +479,8 @@ pub enum PathEdit {
     },
     /// Add Anchor's drag from a segment: add an anchor to the segment leaving `segment` at `t` and pull out its
     /// handles, as the Pen does: the out handle at `out` and the in handle opposite it through the anchor, a smooth
-    /// knot; once Alt broke the pair, the in handle at `in_ctrl` and a corner knot.
+    /// knot; once Alt broke the pair, the in handle at `in_ctrl` and a corner knot. `by` moves the new anchor from
+    /// the original segment point; both handles are absolute document positions, including that move.
     #[non_exhaustive]
     PullAnchor {
         /// The path's host key.
@@ -382,7 +489,9 @@ pub enum PathEdit {
         segment: KnotRef,
         /// Position along the segment, 0..=1.
         t: f64,
-        /// The new anchor's out handle.
+        /// The move of the new anchor from the original segment point, in document units.
+        by: Vec2,
+        /// The new anchor's out handle, in document coordinates.
         out: Point,
         /// The new anchor's in handle once Alt broke the pair; `None` mirrors `out`.
         in_ctrl: Option<Point>,
@@ -434,6 +543,11 @@ impl PathEdit {
         PathEdit::MoveAnchors { path, anchors, by }
     }
 
+    /// Move a subpath, including every anchor and handle, without changing its siblings.
+    pub fn move_subpath(path: u64, subpath: usize, by: Vec2) -> Self {
+        PathEdit::MoveSubpath { path, subpath, by }
+    }
+
     /// Moves the `side` handle of `knot` to `to`; `alone` keeps the other handle where it is.
     pub fn move_handle(path: u64, knot: KnotRef, side: HandleSide, to: Point, alone: bool) -> Self {
         PathEdit::MoveHandle { path, knot, side, to, alone }
@@ -441,7 +555,14 @@ impl PathEdit {
 
     /// Bends the segment leaving `segment` so its point at `t` moves by `by`.
     pub fn bend_segment(path: u64, segment: KnotRef, t: f64, by: Vec2) -> Self {
-        PathEdit::BendSegment { path, segment, t, by }
+        PathEdit::BendSegment { path, segment, t, by, constrain: false }
+    }
+
+    /// Bend a curved segment by changing only the lengths of its two facing handles along
+    /// their original rays. Anchors, opposite handles and smooth flags stay unchanged. Straight,
+    /// retracted-handle and near-anchor cases retain [`bend_segment`](Self::bend_segment)'s result.
+    pub fn bend_segment_constrained(path: u64, segment: KnotRef, t: f64, by: Vec2) -> Self {
+        PathEdit::BendSegment { path, segment, t, by, constrain: true }
     }
 
     /// Converts `knot` to a corner (`out` is `None`) or to a smooth point whose out handle is at `out`.
@@ -467,7 +588,14 @@ impl PathEdit {
     /// Add Anchor's insert into the segment leaving `segment` at `t` with the new anchor's handles pulled out to `out`
     /// and mirrored, or with the in handle at `in_ctrl`.
     pub fn pull_anchor(path: u64, segment: KnotRef, t: f64, out: Point, in_ctrl: Option<Point>) -> Self {
-        PathEdit::PullAnchor { path, segment, t, out, in_ctrl }
+        Self::pull_anchor_moved(path, segment, t, Vec2::ZERO, out, in_ctrl)
+    }
+
+    /// Add Anchor's insert with its anchor moved by `by` from the original segment point.
+    /// `out` and `in_ctrl` are absolute document positions; `None` mirrors `out` through the moved anchor.
+    /// Hosts applying edits themselves must apply `by` to the inserted anchor before setting the handles.
+    pub fn pull_anchor_moved(path: u64, segment: KnotRef, t: f64, by: Vec2, out: Point, in_ctrl: Option<Point>) -> Self {
+        PathEdit::PullAnchor { path, segment, t, by, out, in_ctrl }
     }
 
     /// The Curvature tool's toggle of `knot` between smooth and corner.
@@ -484,6 +612,7 @@ impl PathEdit {
     pub fn path(&self) -> u64 {
         match *self {
             PathEdit::MoveAnchors { path, .. }
+            | PathEdit::MoveSubpath { path, .. }
             | PathEdit::MoveHandle { path, .. }
             | PathEdit::BendSegment { path, .. }
             | PathEdit::Convert { path, .. }
