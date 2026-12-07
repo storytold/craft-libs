@@ -49,7 +49,7 @@ pub use document::{
 pub use drafts::Drafts;
 pub use editing::{ReadOnly, Refusal};
 pub use icons::{IconRefusal, IconsAction, IconsHost};
-pub use inspector::{Editing, Inspector, InspectorOutput, Step, blocked_sources};
+pub use inspector::{Before, Editing, Inspector, InspectorOutput, Step, blocked_sources};
 pub use layer::{AppLayerEditor, parse_sizes};
 pub use library::{DeleteDialog, LibraryAction, LibraryHost, LibraryState};
 pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList, ThemeOrigin};

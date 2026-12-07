@@ -656,6 +656,11 @@ impl ThemeSession {
         self.status.can_undo
     }
 
+    /// The theme draft an undo would return to: the draft before the latest step.
+    pub fn undo_theme(&self) -> Option<&Arc<ThemeDef>> {
+        self.history.undo_value().map(|doc| &doc.theme)
+    }
+
     /// A redo would change the draft.
     pub fn can_redo(&self) -> bool {
         self.status.can_redo
