@@ -184,3 +184,57 @@ fn a_highlight_outlines_exactly_the_traced_places_of_a_role() {
     assert_eq!(marked[0].id, primary.id, "the primary Button is the place");
     assert_eq!(place_count(fixture.ctx(), &sides, &roles), 1, "the bar's count");
 }
+
+/// What the trial's memoized scene shows: a count, as an app's tracked state.
+#[derive(craft_ui::contract::MemoProps)]
+struct CountProps<'a> {
+    count: &'a craft_ui::contract::Tracked<u32>,
+}
+
+fn count_view(props: &mut CountProps<'_>, ui: &mut Ui) {
+    Button::new(format!("Count {}", **props.count)).show(ui);
+}
+
+/// A scene that is one memoized view under the same id on every side, as the Components scene's Overview is: side by
+/// side, each side runs its own view when the state changes, and an idle frame replays both.
+#[trial]
+fn side_by_side_runs_and_replays_a_memoized_scene_once_per_side() {
+    let (document, _) = themes();
+    let state = Rc::new(RefCell::new(PreviewState::default()));
+    state.borrow_mut().modes = PreviewModes::Both;
+    let count = Rc::new(RefCell::new(craft_ui::contract::Tracked::new(0u32)));
+    let (shown, counted) = (Rc::clone(&state), Rc::clone(&count));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = shown.borrow_mut();
+        let sides = sides_of(&state, &document);
+        let mut layout = SidesLayout::of(&state);
+        let count = counted.borrow();
+        show_sides(ui, &mut layout, &sides, &[], &mut |ui, _| {
+            let _ = craft_ui::contract::MemoView::new("scene", CountProps { count: &count }, count_view).show(ui);
+        });
+        layout.store(&mut state);
+    });
+    fixture.room(vec2(640.0, 240.0)).settle();
+    let ran = |fixture: &Fixture| -> Vec<egui::Id> {
+        last_frame_memo_runs(fixture.ctx())
+            .into_iter()
+            .filter(|(ty, _, run)| ty.contains("CountProps") && *run == MemoRun::Ran)
+            .map(|(_, id, _)| id)
+            .collect()
+    };
+    let labels = |fixture: &Fixture, text: &str| {
+        fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some(text)).count()
+    };
+    assert_eq!(labels(&fixture, "Count 0"), 2, "each side shows the scene");
+    **count.borrow_mut() = 1;
+    fixture.frame(Vec::new());
+    // A frame may run its pass more than once; each side's view runs under an id of its own.
+    let mut runs = ran(&fixture);
+    runs.sort_by_key(|id| id.value());
+    runs.dedup();
+    assert_eq!(runs.len(), 2, "each side runs its own view, under its own id");
+    fixture.settle();
+    assert_eq!(labels(&fixture, "Count 1"), 2, "both sides show the change");
+    fixture.idle(2);
+    assert!(ran(&fixture).is_empty(), "an idle frame replays both");
+}
