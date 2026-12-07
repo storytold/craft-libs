@@ -12,15 +12,13 @@
 //! would put the threshold above the speech itself; its floor is −100 dBFS instead. Three passes:
 //!
 //! 1. **A pause inside a word's span ends the word.** A run of at least 200 ms of frames below the
-//!    threshold with voice on both sides of it is a pause between two words, never part of one,
-//!    and so is a run of at least 120 ms with pitched sound (see pass 3) on both sides when it
-//!    sits at a boundary crossing into a contiguous neighbour — either as the first dip after a
-//!    short scrap carried across the start from the previous word, or as the last dip before a
-//!    shorter onset running across the end into the next word (so late-aligned word splits and
-//!    leaked tails are recovered, while a 120–190 ms medial stop closure inside a word is left
-//!    intact even in connected speech). A shorter dip next to unvoiced sound is the closure of a
-//!    stop before its release, or the gap between a breath and the word after it. The word keeps
-//!    the voice before the pause and the next word,
+//!    threshold with voice on both sides of it is a pause between two words, never part of one.
+//!    A shorter dip of 120–190 ms with pitched sound (see pass 3) on both sides never ends a word
+//!    (so a slow medial stop closure in connected speech stays inside the word), but does separate
+//!    a short leaked tail scrap carried across the start from a contiguous previous word (and
+//!    separates an orphan voiced scrap from a previous word's voice). A shorter dip next to
+//!    unvoiced sound is the closure of a stop before its release, or the gap between a breath and
+//!    the word after it. The word keeps the voice before the pause and the next word,
 //!    when it was contiguous, starts at the voice after it. When the voice before the pause is too
 //!    short to be the word at all (under half of 50 ms per letter, the sound of a word's last
 //!    syllable mis-assigned to the next word) the word starts after the pause instead; the
@@ -57,9 +55,9 @@ use craft_time::Tick;
 
 const FRAME: usize = (SAMPLE_RATE / 100) as usize;
 const MIN_WORD_FRAMES: usize = 6;
-/// A run of silence this long (10 ms frames) between pitched sounds inside a word's span is a pause
-/// between words: shorter than the gaps an editor cuts on (a 0.12 s dip between two voiced sounds
-/// is a word boundary, not a hesitation).
+/// A run of silence this long (10 ms frames) between pitched sounds separates a leaked tail scrap
+/// at a word's start (or an orphan scrap from the previous word's voice). Ending a word on the
+/// right edge still requires [`LONG_PAUSE_FRAMES`] so 120–190 ms medial stop closures stay intact.
 const MIN_PAUSE_FRAMES: usize = 12;
 /// A run of silence this long is a pause whatever borders it. A shorter one next to unvoiced sound
 /// is not: the closure of a stop before its release can run past 120 ms, and so can the dip
@@ -159,27 +157,14 @@ fn frames_of(w: &Word, frame_ticks: i64, frames: usize) -> (usize, usize) {
 }
 
 /// The first pause in `[a, b)` with voice before and after it, as the range of its silent frames:
-/// a run of at least [`LONG_PAUSE_FRAMES`] silent frames, or of at least [`MIN_PAUSE_FRAMES`] with
-/// pitched sound on both sides of it (between it and the neighbouring dip of that length, or the
-/// span's voice ends) when it sits at a boundary crossing into a contiguous neighbour:
-/// - **Left edge (`prev_continues` at `a`):** only on the first dip (`k == 0`) when sound is
-///   continuous at `a` and the voiced frames before the dip are too short to be this word
-///   (`< expected / 2`), so it can transfer a leaked tail scrap to the previous word without
-///   letting a medial dip end the current word.
-/// - **Right edge (`next_continues` at `b`):** only on the last dip (`k + 1 == dips.len()`) when
-///   sound runs continuously across `b` into the next word, the voiced frames before the dip are
-///   long enough to be this word (`>= expected / 2`), and the voiced frames after the dip up to
-///   `b` are shorter than those before it (`voice_after < voice_before`), so a medial stop closure
-///   whose second syllable runs straight into a contiguous next word is left intact.
-fn first_pause(
-    voiced: &[bool],
-    pitch: &mut Pitch,
-    a: usize,
-    b: usize,
-    expected: usize,
-    prev_continues: bool,
-    next_continues: bool,
-) -> Option<(usize, usize)> {
+/// a run of at least [`LONG_PAUSE_FRAMES`] silent frames, or on the first dip (`k == 0`) a run of
+/// at least [`MIN_PAUSE_FRAMES`] with pitched sound on both sides when sound crosses `a` from a
+/// contiguous previous word (`prev_continues && first_voice == 0`) and the voiced frames before
+/// the dip are too short to be this word (`< expected / 2`), transferring that leaked tail scrap
+/// back to the previous word. Ending the current word on the right edge always requires
+/// [`LONG_PAUSE_FRAMES`] so 120–190 ms medial stop closures stay inside the word even in connected
+/// speech.
+fn first_pause(voiced: &[bool], pitch: &mut Pitch, a: usize, b: usize, expected: usize, prev_continues: bool) -> Option<(usize, usize)> {
     let frames = voiced.get(a..b)?;
     let first_voice = frames.iter().position(|&v| v)?;
     let last_voice = frames.iter().rposition(|&v| v)?;
@@ -201,22 +186,19 @@ fn first_pause(
         }
     }
     let left_edge_sound = prev_continues && first_voice == 0;
-    let right_edge_sound = next_continues && a + last_voice + 1 == b;
     for (k, &(s, e)) in dips.iter().enumerate() {
         if e - s >= LONG_PAUSE_FRAMES {
             return Some((s, e));
         }
-        let voice_before = voiced.get(a..s).map(|f| f.iter().filter(|&&v| v).count()).unwrap_or(0);
-        let voice_after = voiced.get(e..b).map(|f| f.iter().filter(|&&v| v).count()).unwrap_or(0);
-        let is_scrap = voice_before.saturating_mul(2) < expected;
-        let prev_edge = k == 0 && left_edge_sound && is_scrap;
-        let next_edge = k + 1 == dips.len() && right_edge_sound && !is_scrap && voice_after < voice_before;
-        if !prev_edge && !next_edge {
+        if k != 0 || !left_edge_sound {
             continue;
         }
-        let before = k.checked_sub(1).and_then(|p| dips.get(p)).map_or(a + first_voice, |d| d.1);
+        let voice_before = voiced.get(a..s).map(|f| f.iter().filter(|&&v| v).count()).unwrap_or(0);
+        if voice_before.saturating_mul(2) >= expected {
+            continue;
+        }
         let after = dips.get(k + 1).map_or(a + last_voice + 1, |d| d.0);
-        if pitch.any_rev(before, s) && pitch.any(e, after) {
+        if pitch.any_rev(a, s) && pitch.any(e, after) {
             return Some((s, e));
         }
     }
@@ -242,9 +224,8 @@ fn split_at_pauses(voiced: &[bool], pitch: &mut Pitch, words: &mut [Word], frame
             let prev_continues = a > 0
                 && voiced.get(a - 1).copied().unwrap_or(false)
                 && i.checked_sub(1).and_then(|p| words.get(p)).is_some_and(|prev| prev.end >= tick(a));
-            let next_continues = voiced.get(b).copied().unwrap_or(false) && words.get(i + 1).is_some_and(|next| next.start <= w.end);
             let expected = expected_frames(&w.text);
-            let Some((ps, pe)) = first_pause(voiced, pitch, a, b, expected, prev_continues, next_continues) else { break };
+            let Some((ps, pe)) = first_pause(voiced, pitch, a, b, expected, prev_continues) else { break };
             let voice_before = voiced.get(a..ps).map(|f| f.iter().filter(|&&v| v).count()).unwrap_or(0);
             if voice_before.saturating_mul(2) < expected {
                 // too short to be this word: the word is after the pause. The scrap is the
@@ -666,16 +647,17 @@ mod tests {
         tighten_words(&a, &mut w);
         assert_eq!(bounds(&w), [(0.0, 0.2), (0.2, 0.95)]);
 
-        // A 150 ms medial closure followed by a late-aligned 140 ms pause before "cut": only the
-        // pause at the aligned boundary splits, keeping "paper" intact.
-        let a = audio(1.5, &[(0.0, 0.3), (0.45, 0.75), (0.89, 1.3)]);
-        let mut w = vec![word("paper", 0.0, 1.1), word("cut", 1.1, 1.3)];
+        // A 150 ms medial closure followed by a 200 ms pause before a late-aligned "cut": the
+        // medial closure is skipped and only the 200 ms boundary pause splits.
+        let a = audio(1.6, &[(0.0, 0.3), (0.45, 0.75), (0.95, 1.35)]);
+        let mut w = vec![word("paper", 0.0, 1.15), word("cut", 1.15, 1.35)];
         tighten_words(&a, &mut w);
-        assert_eq!(bounds(&w), [(0.0, 0.75), (0.89, 1.3)]);
+        assert_eq!(bounds(&w), [(0.0, 0.75), (0.95, 1.35)]);
 
         // Connected speech with no pause into the next word ("per" runs straight into "cut"):
-        // whether the boundary is right (0.75) or late (0.9), the 150 ms or 130 ms medial closure
-        // must not split "paper" and hand "per" to "cut".
+        // whether the boundary is right (0.75), late (0.9), 130 ms without burst, or asymmetric
+        // with a shorter second syllable (0.36 before, 0.18 after), the medial closure stays
+        // inside "paper" instead of handing "per" to "cut".
         let a = audio(1.3, &[(0.0, 0.3), (0.45, 1.1)]);
         let mut w = vec![word("paper", 0.0, 0.75), word("cut", 0.75, 1.1)];
         tighten_words(&a, &mut w);
@@ -689,33 +671,28 @@ mod tests {
         let mut w = vec![word("paper", 0.0, 0.75), word("cut", 0.75, 1.1)];
         tighten_words(&a, &mut w);
         assert_eq!(bounds(&w), [(0.0, 0.75), (0.75, 1.1)]);
+
+        // Shorter second syllable (0.36 s before closure, 0.18 s after before boundary at 0.69).
+        let a = audio(1.3, &[(0.0, 0.36), (0.51, 1.1)]);
+        let mut w = vec![word("paper", 0.0, 0.69), word("cut", 0.69, 1.1)];
+        tighten_words(&a, &mut w);
+        assert_eq!(bounds(&w), [(0.0, 0.69), (0.69, 1.1)]);
     }
 
     #[test]
-    fn a_140_ms_voiced_dip_still_transfers_a_short_left_edge_scrap() {
-        // "one" sounds 0.0–0.54 (its last 40 ms leaked into "cute"), a 140 ms dip, "cute" sounds
-        // 0.68–1.3: the 40 ms scrap is shorter than half of "cute"'s expected length, so the
-        // left-edge rule still hands it back to "one".
-        let a = audio(1.5, &[(0.0, 0.54), (0.68, 1.3)]);
+    fn a_120_ms_voiced_dip_transfers_a_short_left_edge_scrap_and_a_110_ms_dip_does_not() {
+        // "one" sounds 0.0–0.54 (its last 40 ms leaked into "cute"), a voiced dip, then "cute"
+        // sounds through 1.3: at MIN_PAUSE_FRAMES (120 ms) the 40 ms scrap goes back to "one" and
+        // "cute" starts after the dip; one frame shorter (110 ms) leaves the words as aligned.
+        let a = audio(1.5, &[(0.0, 0.54), (0.66, 1.3)]);
         let mut w = vec![word("one", 0.0, 0.5), word("cute", 0.5, 1.3)];
         tighten_words(&a, &mut w);
-        assert_eq!(bounds(&w), [(0.0, 0.54), (0.68, 1.3)]);
-    }
+        assert_eq!(bounds(&w), [(0.0, 0.54), (0.66, 1.3)]);
 
-    #[test]
-    fn a_120_ms_dip_between_voiced_sounds_ends_the_word_and_a_110_ms_dip_does_not() {
-        // "yes" sounds 0.0–0.4 and "so" from the end of the dip to 0.9; the alignment ran "yes"
-        // to 0.7. A dip of exactly MIN_PAUSE_FRAMES (120 ms) is a pause: "yes" ends at it and "so"
-        // starts after it. One frame less is not, and the words stay as aligned.
-        let a = audio(1.0, &[(0.0, 0.4), (0.52, 0.9)]);
-        let mut w = vec![word("yes", 0.0, 0.7), word("so", 0.7, 0.9)];
+        let a = audio(1.5, &[(0.0, 0.54), (0.65, 1.3)]);
+        let mut w = vec![word("one", 0.0, 0.5), word("cute", 0.5, 1.3)];
         tighten_words(&a, &mut w);
-        assert_eq!(bounds(&w), [(0.0, 0.4), (0.52, 0.9)]);
-
-        let a = audio(1.0, &[(0.0, 0.4), (0.51, 0.9)]);
-        let mut w = vec![word("yes", 0.0, 0.7), word("so", 0.7, 0.9)];
-        tighten_words(&a, &mut w);
-        assert_eq!(bounds(&w), [(0.0, 0.7), (0.7, 0.9)]);
+        assert_eq!(bounds(&w), [(0.0, 0.5), (0.5, 1.3)]);
     }
 
     #[test]
@@ -858,16 +835,17 @@ mod tests {
     }
 
     #[test]
-    fn a_120_ms_voiced_dip_after_a_long_unpitched_lead_still_splits() {
-        // 5.2 s of loud unpitched noise (> PITCH_SCAN), then voiced speech 5.2–5.6, a 120 ms dip,
-        // then voiced speech 5.72–6.1 (with enough trailing silence for the noise floor): scanning
-        // backwards from the dip finds the voiced speech immediately before it even though the
-        // span starts more than 5 s earlier
-        let mut a = audio(8.0, &[(5.2, 5.6), (5.72, 6.1)]);
+    fn a_120_ms_voiced_dip_separates_a_scrap_even_after_a_long_unpitched_lead() {
+        // 5.2 s of loud unpitched noise (> PITCH_SCAN), then voiced "hello" 5.2–5.6, a 120 ms dip,
+        // a 40 ms voiced orphan scrap 5.72–5.76, a 240 ms pause, then "world" 6.0–6.4 (with enough
+        // trailing silence for the noise floor): scanning backwards from the end of "hello" finds
+        // its voice immediately before the 120 ms dip even though the span starts more than 5 s
+        // earlier, so "hello" does not stretch across the dip to take the voiced scrap.
+        let mut a = audio(8.5, &[(5.2, 5.6), (5.72, 5.76), (6.0, 6.4)]);
         add_noise(&mut a, 0.0, 5.2, -14.0);
-        let mut w = vec![word("hello", 0.0, 5.9), word("world", 5.9, 6.1)];
+        let mut w = vec![word("hello", 0.0, 5.72), word("world", 5.72, 6.4)];
         tighten_words(&a, &mut w);
-        assert_eq!(bounds(&w), [(0.0, 5.6), (5.72, 6.1)]);
+        assert_eq!(bounds(&w), [(0.0, 5.6), (6.0, 6.4)]);
     }
 
     #[test]
