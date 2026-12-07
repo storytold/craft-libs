@@ -137,7 +137,7 @@ struct NativeKey<'a> {
 }
 
 /// The label a command set gives `command`.
-pub(super) fn label_of<C: CommandSet>(command: C) -> String {
+pub fn label_of<C: CommandSet>(command: C) -> String {
     let id = command.id();
     C::defs().ok().and_then(|defs| defs.into_iter().find(|def| def.command.id == id).map(|def| def.label)).unwrap_or_else(|| id.to_owned())
 }

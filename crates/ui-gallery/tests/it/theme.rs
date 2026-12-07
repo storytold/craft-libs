@@ -201,7 +201,24 @@ fn theme_workspace(dir: &Path, theme: &str) -> (Rc<RefCell<Gallery>>, Fixture) {
 
 /// The workspace named `workspace` over a library in `dir`, showing the saved theme `theme`, with `extra` panels as
 /// tabs of the Basics panel's group in the theme workspace's layout (the panels the default layout does not open).
-fn workspace_with(dir: &Path, theme: &str, workspace: &str, extra: &[craft_ui_gallery::viewer::PanelId]) -> (Rc<RefCell<Gallery>>, Fixture) {
+pub(crate) fn workspace_with(
+    dir: &Path,
+    theme: &str,
+    workspace: &str,
+    extra: &[craft_ui_gallery::viewer::PanelId],
+) -> (Rc<RefCell<Gallery>>, Fixture) {
+    let (gallery, mut fixture) = workspace_unshown(dir, theme, workspace, extra);
+    fixture.room(egui::vec2(1400.0, 900.0)).settle();
+    (gallery, fixture)
+}
+
+/// [`workspace_with`] before its first frame, for callers that set the fixture up (paint recording) first.
+pub(crate) fn workspace_unshown(
+    dir: &Path,
+    theme: &str,
+    workspace: &str,
+    extra: &[craft_ui_gallery::viewer::PanelId],
+) -> (Rc<RefCell<Gallery>>, Fixture) {
     use craft_ui_gallery::viewer::{PanelId, default_theme, save_layout};
     let (mut settings_store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
     let mut settings = settings_store.get().clone();
@@ -215,12 +232,10 @@ fn workspace_with(dir: &Path, theme: &str, workspace: &str, extra: &[craft_ui_ga
     settings_store.set(settings);
     let suite = SuiteClient::new(SuiteWatch::inline(library_store(dir), || {}));
     let gallery = Rc::new(RefCell::new(Gallery::new(Catalog::linked(), Persisted::new(settings_store, &report), suite)));
-    let mut fixture = app_fixture(Rc::clone(&gallery));
-    fixture.room(egui::vec2(1400.0, 900.0)).settle();
-    (gallery, fixture)
+    (Rc::clone(&gallery), app_fixture(gallery))
 }
 
-fn library_store(dir: &Path) -> Store {
+pub(crate) fn library_store(dir: &Path) -> Store {
     Store::open(&SuiteDir::at(dir), StoreOptions::new("test 1.0"))
 }
 

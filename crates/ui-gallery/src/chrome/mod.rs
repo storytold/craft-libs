@@ -21,7 +21,7 @@ pub use card::{BodyShown, Card, CardEvents, CardStory, Look, StoryBody};
 pub use context_bar::ContextBar;
 pub use dock::GallerySpecs;
 pub use inspect::{Inspect, Inspected, region_key};
-pub use menus::{MenuLists, Menus};
+pub use menus::{MenuLists, Menus, label_of};
 pub use options::options_bar;
 pub use overview::{Spec, SpecStory, overview_card};
 pub use persist::Persisted;
