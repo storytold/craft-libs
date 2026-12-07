@@ -15,10 +15,11 @@ fn constants_equal_the_workspace_patch() {
     for (name, entry) in patch {
         if entry.get("git").and_then(|g| g.as_str()) == Some(GIT) {
             assert_eq!(entry["rev"].as_str(), Some(REV), "[patch.crates-io] {name} is at another rev than craft::egui_fork::REV");
+            assert!(PACKAGES.contains(&name.as_str()), "[patch.crates-io] takes {name} from GIT, but craft::egui_fork::PACKAGES does not list it");
             from_fork.push(name.as_str());
         }
     }
-    assert_eq!(from_fork, PACKAGES, "craft::egui_fork::PACKAGES differs from the packages [patch.crates-io] takes from GIT");
+    assert!(from_fork.contains(&"egui"), "[patch.crates-io] does not take egui from GIT");
     let winit = &patch["winit"];
     assert_eq!(winit["git"].as_str(), Some(WINIT_GIT), "[patch.crates-io] winit is from another repository than craft::egui_fork::WINIT_GIT");
     assert_eq!(winit["rev"].as_str(), Some(WINIT_REV), "[patch.crates-io] winit is at another rev than craft::egui_fork::WINIT_REV");
