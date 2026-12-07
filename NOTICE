@@ -795,3 +795,7 @@ values from the Tokyo Night theme, https://github.com/enkia/tokyo-night-vscode-t
 7c0f11eaef322f293621ca7befe462214b7ea468 (README.md and themes/*.json), under the MIT License:
 Copyright (c) 2018-present Enkia. The upstream licence text is retained in
 licenses/tokyo-night/LICENSE.txt.
+crates/theme/themes/catppuccin.json (the craft.catppuccin built-in theme) takes its colour
+values from the Catppuccin palette, https://github.com/catppuccin/palette at
+07d02aa110ef9eb7e7427afca5c73ba9cf7f8ebd (palette.json), under the MIT License: Copyright (c) 2021
+Catppuccin. The upstream licence text is retained in licenses/catppuccin/LICENSE.txt.
