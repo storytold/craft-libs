@@ -1164,7 +1164,12 @@ impl Job<'_> {
                     }
                 }
                 // one of those, unchanged where it was, stays as the file has it
-                None if t.top && unmarked.get(&(t.prev, t.new_before)).is_some_and(|l| l.contains(&t.table)) => {}
+                // (each original once: a copy of it put right after it is new)
+                None if t.top
+                    && unmarked
+                        .get_mut(&(t.prev, t.new_before))
+                        .and_then(|l| l.iter().position(|o| *o == t.table).map(|i| l.remove(i)))
+                        .is_some() => {}
                 None if t.top => work.push((None, t.prev, t.new_before, t.table)),
                 None => {}
             }
