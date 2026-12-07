@@ -161,6 +161,7 @@ impl<'a> ThemePanels<'a> {
             sessions,
             selection,
             reveal,
+            find,
             app,
             fix_contrast,
             base,
@@ -193,7 +194,7 @@ impl<'a> ThemePanels<'a> {
             ThemePanel::Roles => {
                 let saved = session.saved();
                 let read_only = ReadOnly::of(session.source());
-                let props = TokensProps { subject, saved, link, selection, reveal, edits: Outbox::new(&mut self.edits), read_only };
+                let props = TokensProps { subject, saved, link, selection, reveal, find, edits: Outbox::new(&mut self.edits), read_only };
                 let _ = MemoView::new(id, props, tokens_view).show(ui);
             }
             ThemePanel::Inspector => {
@@ -362,13 +363,14 @@ struct TokensProps<'a> {
     link: &'a Tracked<ModeLink>,
     selection: &'a mut Tracked<Selected>,
     reveal: &'a mut Tracked<Option<Selection>>,
+    find: &'a mut Tracked<bool>,
     edits: Outbox<'a, SessionEdit>,
     #[memo_props(hash = "a plain enum")]
     read_only: Option<ReadOnly>,
 }
 
 fn tokens_view(props: &mut TokensProps<'_>, ui: &mut Ui) {
-    let TokensProps { subject, saved, link, selection, reveal, edits, read_only } = props;
+    let TokensProps { subject, saved, link, selection, reveal, find, edits, read_only } = props;
     let modes = mode_views(ui.ctx(), subject);
     let changed = changed_tokens(&changes(ui.ctx(), &ChangesSubject { draft: subject.theme, saved: *saved }));
     let revealed = (***reveal).clone();
@@ -383,12 +385,17 @@ fn tokens_view(props: &mut TokensProps<'_>, ui: &mut Ui) {
     if let Some(row) = &revealed {
         panel = panel.reveal(row);
     }
+    let finding = ***find;
+    panel = panel.find(finding);
     for edit in panel.show(ui) {
         edits.send(edit);
     }
     select(selection, picked);
     if revealed.is_some() {
         reveal.edit(|reveal| *reveal = None);
+    }
+    if finding {
+        find.edit(|find| *find = false);
     }
 }
 

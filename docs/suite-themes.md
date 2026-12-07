@@ -476,7 +476,7 @@ Issues row sets it; the Inspector shows the view of its kind.
 
 ### Pick tool, Used by and highlighting
 
-The pick tool (View › Pick Tool, `I`) selects the part of the preview under the pointer. The preview's regions record
+The pick tool (Theme › Pick Tool, `I`) selects the part of the preview under the pointer. The preview's regions record
 which role each style slot takes (`StyleTrace`, with sentinel tokens that do not depend on the theme's values), so
 `RoleUses` (`uses.rs`) knows the places of every role without a value edit changing them. The Used by line of a role or
 seed view counts the places in the shown scene. Highlight Uses (`Cmd+Shift+H`) outlines those places and the context
@@ -499,9 +499,21 @@ mode it fails in, with a check box each; applying the checked rows is one undo s
 ### Changes and comparing
 
 Changes lists the differences since saved or since base (`Since::Saved`, `Since::Base`; the base is the theme named by
-`based_on`), with a Revert for each row and Revert All. Highlight Changes (`Cmd+Alt+H`, enabled when the draft has changes) outlines the places in the
+`based_on`), with a Revert for each row and Revert All. Since base leaves out the theme's own name, author and description, and Revert All there, like Theme › Revert All to Base, is one undo step. Highlight Changes (`Cmd+Alt+H`, enabled when the draft has changes) outlines the places in the
 preview that the changes touch. In the preview, View › Before and After (`\`) and Compare with Base (`Shift+\`) show
 the earlier version while the key is held, and Compare with Theme… shows another theme beside the document.
+
+### Menu commands
+
+| Menu | Command | Shortcut |
+|---|---|---|
+| Edit | Find… (focuses the Roles search) | Cmd+F |
+| View | Scene › Components, States, A-G | Cmd+1 … Cmd+9 |
+| View | Back, Forward (the Inspector's selection history) | Cmd+[ , Cmd+] |
+| Theme | Check Contrast (shows Issues), Fix Contrast…, Revert All to Base | Cmd+Shift+K, none, none |
+| Window | Basics, Roles, Inspector, Preview, Issues | Cmd+Alt+Shift+1 … 5 (Cmd+Alt+1 … 3 are Mode) |
+
+File › Library… is not a command: the Library panel is a Window item.
 
 ### Scenes
 

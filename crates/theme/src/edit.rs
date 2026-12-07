@@ -663,10 +663,18 @@ impl Change {
     /// when the result is not valid, for instance when reverting the variants would leave pins for
     /// a mode out.
     pub fn revert(&self, draft: &ThemeDef) -> Result<ThemeDef, FormatErrors> {
-        let mut out = draft.clone();
-        write(&mut out, &self.key, self.saved.clone());
-        checked(out)
+        revert_changes(draft, std::slice::from_ref(self))
     }
+}
+
+/// `draft` with every value of `changes` set back to the saved theme's, the other values kept, and the result validated
+/// once: the changes are one edit, so a state between them is never judged.
+pub fn revert_changes(draft: &ThemeDef, changes: &[Change]) -> Result<ThemeDef, FormatErrors> {
+    let mut out = draft.clone();
+    for change in changes {
+        write(&mut out, &change.key, change.saved.clone());
+    }
+    checked(out)
 }
 
 /// Every key a theme sets or may set: the fixed ones, then each pin and reference present.

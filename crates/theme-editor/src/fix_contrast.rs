@@ -12,7 +12,7 @@ use super::subject::{ModeExplained, ThemeSubject};
 use super::words::FIX_CONTRAST;
 use craft_behavior::{ColumnKey, ColumnWidth};
 use craft_theme::edit::{Edit, apply_all};
-use craft_theme::{Appearance, ColorToken, Mode, Rgba, ThemeDef, ensure_contrast, explain_sized};
+use craft_theme::{Appearance, ColorToken, Mode, Rgba, ThemeDef, contrast_ratio, ensure_contrast, explain_sized};
 use craft_ui::contract::{Bind, BodyCx, CollectionEvent, ColumnKind, ColumnSpec, ShowCollection as _, ShowContainer as _, ToggleColumn};
 use craft_ui::dialog::Dialog;
 use craft_ui::list::{ListRow, ToggleCell, ToggleState};
@@ -30,14 +30,20 @@ const OLD: ColumnKey = ColumnKey::new("old");
 const NEW: ColumnKey = ColumnKey::new("new");
 const FIXES: ColumnKey = ColumnKey::new("fixes");
 const BREAKS: ColumnKey = ColumnKey::new("breaks");
+const LEFT: ColumnKey = ColumnKey::new("left");
+
+/// The most rounds over a foreground's failing pairs in one mode: a move for one background can undo another's.
+const ROUNDS: usize = 4;
 
 /// The proposal for one foreground role: its colour in each mode it fails in, before and after.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Fix {
     pub(crate) fg: ColorToken,
     pub(crate) modes: Vec<(Mode, Rgba, Rgba)>,
-    /// The failing pairs with this foreground.
+    /// The failing pairs with this foreground that pass after the fix.
     pub(crate) fixes: usize,
+    /// The failing pairs with this foreground that still fail after the fix.
+    pub(crate) left: usize,
     /// The pairs that pass now and fail after the fix, in any mode.
     pub(crate) breaks: usize,
 }
@@ -65,15 +71,24 @@ pub(crate) fn fixes_for(views: &[Arc<ModeExplained>], groups: &[IssueGroup]) -> 
                 let tokens = &view.explained.resolved.tokens;
                 let old = tokens.color(group.fg);
                 let mut color = old.with_alpha(255);
-                let mut failed = false;
-                for check in same.iter().flat_map(|group| group.checks.iter()).filter(|(mode, _)| *mode == view.mode).map(|(_, check)| check) {
-                    failed = true;
-                    color = ensure_contrast(color, tokens.color(check.bg).with_alpha(255), check.minimum);
+                let checks: Vec<_> = same.iter().flat_map(|group| group.checks.iter()).filter(|(mode, _)| *mode == view.mode).map(|(_, check)| check).collect();
+                for _ in 0..ROUNDS {
+                    let mut moved = false;
+                    for check in &checks {
+                        let bg = tokens.color(check.bg).with_alpha(255);
+                        if contrast_ratio(color, bg) < check.minimum {
+                            color = ensure_contrast(color, bg, check.minimum);
+                            moved = true;
+                        }
+                    }
+                    if !moved {
+                        break;
+                    }
                 }
-                failed.then_some((view.mode, old, color))
+                (!checks.is_empty()).then_some((view.mode, old, color))
             })
             .collect();
-        fixes.push(Fix { fg: group.fg, modes, fixes: same.len(), breaks: 0 });
+        fixes.push(Fix { fg: group.fg, modes, fixes: same.len(), left: 0, breaks: 0 });
     }
     fixes
 }
@@ -103,14 +118,24 @@ fn proposals(ctx: &egui::Context, subject: &ThemeSubject<'_>, views: &[Arc<ModeE
         let mut fixes = fixes_for(views, groups);
         for fix in &mut fixes {
             let Ok(fixed) = apply_all(subject.theme, &edits_of(subject.theme, scope, std::slice::from_ref(fix))) else { continue };
-            fix.breaks = views
+            let results: Vec<_> = views
                 .iter()
                 .map(|view| {
                     let appearance = Appearance { mode: view.mode, ..subject.appearance };
-                    let explained = explain_sized(&fixed, appearance, subject.app, subject.sizes);
-                    explained.resolved.warnings.iter().filter(|check| !failing.contains(&(view.mode, check.fg, check.bg))).count()
+                    (view.mode, explain_sized(&fixed, appearance, subject.app, subject.sizes))
                 })
+                .collect();
+            fix.breaks = results
+                .iter()
+                .map(|(mode, explained)| explained.resolved.warnings.iter().filter(|check| !failing.contains(&(*mode, check.fg, check.bg))).count())
                 .sum();
+            // A pair counts as left when it still fails in any mode, as the Issues list counts a pair once.
+            let pairs: Vec<&IssueGroup> = groups.iter().filter(|group| group.fg == fix.fg).collect();
+            fix.left = pairs
+                .iter()
+                .filter(|group| results.iter().any(|(_, explained)| explained.resolved.warnings.iter().any(|check| check.fg == group.fg && check.bg == group.bg)))
+                .count();
+            fix.fixes = pairs.len() - fix.left;
         }
         fixes
     })
@@ -146,6 +171,7 @@ pub(crate) fn show(
         ColumnSpec::new(NEW, "New", ColumnWidth::Content),
         ColumnSpec::new(FIXES, "Fixes", ColumnWidth::Controls(3.0)).numeric(),
         ColumnSpec::new(BREAKS, "Breaks", ColumnWidth::Controls(3.0)).numeric(),
+        ColumnSpec::new(LEFT, "Left", ColumnWidth::Controls(3.0)).numeric(),
     ];
     let order: Vec<u64> = (0..fixes.len() as u64).collect();
     let shown = Dialog::new("Fix Contrast")
@@ -163,6 +189,7 @@ pub(crate) fn show(
                         .cell(NEW, fix.colors(|entry| entry.2))
                         .cell(FIXES, fix.fixes.to_string())
                         .cell(BREAKS, fix.breaks.to_string())
+                        .cell(LEFT, fix.left.to_string())
                         .toggle(ToggleCell::check(USE, ToggleState::of(!unchecked.contains(&fix.fg)), "Use {row}"))
                 })
                 .events;

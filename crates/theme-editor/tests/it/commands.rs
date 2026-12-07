@@ -10,7 +10,7 @@ use craft_ui::testing::trial;
 fn states(workspace: &ThemeWorkspace, apps: &[AppId]) -> CommandStates {
     let key = workspace.sessions.iter().next().expect("a session is open").key();
     let mut states = CommandStates::new();
-    workspace.command_states(&mut states, &key, apps, &ThemeList::default());
+    workspace.command_states(&mut states, &key, apps, &ThemeList::default(), 0);
     states
 }
 
@@ -30,7 +30,7 @@ fn theme_menu_commands_follow_scope_and_selection() {
     assert!(!enabled(&states(&workspace, &apps), WorkspaceCommands::CopyCode), "nothing selected");
     workspace.selection.edit(|selected| selected.select(Selection::Role(ColorToken::StateSelected)));
     assert!(enabled(&states(&workspace, &apps), WorkspaceCommands::CopyCode));
-    assert_eq!(workspace.run(&WorkspaceCommands::CopyCode.into(), &key).as_deref(), Some("state.selected"));
+    assert_eq!(workspace.run(&WorkspaceCommands::CopyCode.into(), &key, Contrast::Standard).as_deref(), Some("state.selected"));
 
     let checked = |states: &CommandStates, command: CommandRef| states.get(&command).and_then(|state| state.is_checked());
     let shown = states(&workspace, &apps);
@@ -38,7 +38,7 @@ fn theme_menu_commands_follow_scope_and_selection() {
     assert_eq!(checked(&shown, WorkspaceCommands::ScopeAll.into()), Some(true));
     assert!(!enabled(&shown, WorkspaceCommands::RemoveAppValues), "all apps");
 
-    workspace.run(&WorkspaceCommands::scope(&app), &key);
+    workspace.run(&WorkspaceCommands::scope(&app), &key, Contrast::Standard);
     assert_eq!(*workspace.app, Some(app.clone()));
     assert_eq!(checked(&states(&workspace, &apps), WorkspaceCommands::scope(&app)), Some(true));
     assert!(!enabled(&states(&workspace, &apps), WorkspaceCommands::RemoveAppValues), "the app has no values yet");
@@ -48,9 +48,35 @@ fn theme_menu_commands_follow_scope_and_selection() {
     let edit = role_edit(session.draft(), &scope, Modes::One(Mode::Dark), ColorToken::SurfacePanel, RoleWrite::Color(Rgba::rgb(1, 2, 3)));
     session.edit(SessionEdit::set(edit, "Pin")).unwrap();
     assert!(enabled(&states(&workspace, &apps), WorkspaceCommands::RemoveAppValues));
-    workspace.run(&WorkspaceCommands::RemoveAppValues.into(), &key);
+    workspace.run(&WorkspaceCommands::RemoveAppValues.into(), &key, Contrast::Standard);
     let session = workspace.sessions.get_mut(&key).unwrap();
     assert!(!session.draft().apps.contains_key(&app), "the app's values are gone");
     session.step(Step::Undo);
     assert!(session.draft().apps.contains_key(&app), "one undo brings them back");
+}
+
+/// Find asks the Roles panel for focus; Back and Forward step the selection and are on only where there is a step;
+/// Use and Delete with a `theme` parameter queue the action for that theme, not the shown one.
+#[trial]
+fn find_back_forward_and_the_library_row_commands_run() {
+    let mut workspace = ThemeWorkspace::new();
+    let key = workspace.sessions.open(two_mode_session()).key();
+    let run = |workspace: &mut ThemeWorkspace, command: CommandRef| workspace.run(&command, &key, Contrast::Standard);
+    run(&mut workspace, WorkspaceCommands::Find.into());
+    assert!(*workspace.find, "Find asks for the search field");
+
+    assert!(!enabled(&states(&workspace, &[]), WorkspaceCommands::Back), "no selection history yet");
+    workspace.selection.edit(|selected| selected.select(Selection::Role(ColorToken::StateSelected)));
+    workspace.selection.edit(|selected| selected.select(Selection::Role(ColorToken::TextNormal)));
+    assert!(enabled(&states(&workspace, &[]), WorkspaceCommands::Back));
+    run(&mut workspace, WorkspaceCommands::Back.into());
+    assert_eq!(workspace.selection.get(), &Selection::Role(ColorToken::StateSelected), "Back returns to the earlier selection");
+    assert!(enabled(&states(&workspace, &[]), WorkspaceCommands::Forward));
+    run(&mut workspace, WorkspaceCommands::Forward.into());
+    assert_eq!(workspace.selection.get(), &Selection::Role(ColorToken::TextNormal));
+
+    let other = craft_theme::ThemeId::parse("other-theme").unwrap();
+    run(&mut workspace, WorkspaceCommands::delete_from_library(&other));
+    assert_eq!(workspace.library_actions.len(), 1, "the row's Delete queues one action");
+    assert!(matches!(&workspace.library_actions[0], craft_theme_editor::LibraryAction::Delete(craft_theme_store::FileId::Theme(id)) if *id == other));
 }

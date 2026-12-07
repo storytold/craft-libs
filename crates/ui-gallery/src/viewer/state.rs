@@ -594,6 +594,10 @@ impl Viewer {
             }
             return true;
         }
+        if PanelCommands::from_ref(command) == Some(PanelCommands::CheckContrast) {
+            self.show_panel(PanelId::Problems);
+            return true;
+        }
         if let Some((_, panel)) = PanelCommands::PANELS.into_iter().find(|(item, _)| PanelCommands::from_ref(command) == Some(*item)) {
             self.toggle_panel(panel);
             return true;

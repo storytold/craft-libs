@@ -204,3 +204,58 @@ fn the_base_comparison_lists_only_what_differs_from_the_base() {
     assert!(revert(&panels, "Revert accent"), "since base lists the accent edit");
     assert!(revert(&panels, "Revert text.normal \u{263E}"), "since base lists the pin the base lacks");
 }
+
+/// A base that is `theme` under another name, as a copy's base is.
+fn renamed(theme: &ThemeDef) -> Arc<ThemeDef> {
+    Arc::new(apply(theme, &Edit::SetMeta(Meta::Name("Another name".to_owned()))).expect("a name is valid"))
+}
+
+#[trial]
+fn the_base_comparison_leaves_out_the_theme_s_identity() {
+    let mut panels = Panels::new(session_with_pin());
+    let base = renamed(&panels.saved());
+    *panels.workspace.borrow_mut().base = Some(base);
+    *panels.workspace.borrow_mut().changes_against = craft_theme_editor::Since::Base;
+    panels.fixture.settle();
+    assert!(panels.fixture.by_label("Revert name").is_none(), "a copy's own name is not a change since its base");
+    assert!(panels.shows("No changes"), "the draft equals its base apart from the name");
+}
+
+#[trial]
+fn revert_all_since_base_is_one_undo_step_and_keeps_the_theme_s_name() {
+    let mut panels = Panels::new(session_with_pin());
+    let base = renamed(&panels.saved());
+    panels.set(accent());
+    panels.set(text_pin(40));
+    let edited = panels.draft();
+    *panels.workspace.borrow_mut().base = Some(Arc::clone(&base));
+    *panels.workspace.borrow_mut().changes_against = craft_theme_editor::Since::Base;
+    panels.fixture.settle();
+    panels.click("Revert all");
+    let after = panels.draft();
+    assert_eq!(after.seeds, base.seeds, "the seed is the base's");
+    assert_eq!(after.name, edited.name, "the name stays");
+    panels.undo();
+    assert_eq!(*panels.draft(), *edited, "one undo brings every change back");
+}
+
+#[trial]
+fn the_revert_all_to_base_command_is_one_undo_step_and_follows_the_changes() {
+    let mut panels = Panels::new(session_with_pin());
+    let key = craft_theme_editor::SessionKey::from(panels.theme.clone());
+    let enabled = |panels: &Panels| {
+        let mut states = craft_ui::runtime::commands::CommandStates::new();
+        panels.workspace.borrow().command_states(&mut states, &key, &[], &craft_theme_editor::ThemeList::default(), 0);
+        states.get(&craft_theme_editor::WorkspaceCommands::RevertAllToBase.into()).is_some_and(|state| state.is_enabled())
+    };
+    assert!(!enabled(&panels), "without a base there is nothing to revert to");
+    *panels.workspace.borrow_mut().base = Some(renamed(&panels.saved()));
+    assert!(!enabled(&panels), "the draft equals the base apart from its name");
+    panels.set(accent());
+    assert!(enabled(&panels), "an edit is a change since the base");
+    let edited = panels.draft();
+    panels.workspace.borrow_mut().run(&craft_theme_editor::WorkspaceCommands::RevertAllToBase.into(), &key, Contrast::Standard);
+    assert_eq!(panels.draft().seeds, panels.saved().seeds, "the seed is back");
+    panels.undo();
+    assert_eq!(*panels.draft(), *edited, "one undo brings the draft back");
+}

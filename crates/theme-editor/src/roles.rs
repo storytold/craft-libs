@@ -24,6 +24,7 @@ use craft_ui::layout_components::{Row as Line, Stack};
 use craft_ui::list::{List, ListRow, OpenSet, RowEvent, ThumbSize, TrailingFace, TrailingPart};
 use craft_ui::menu::Menu;
 use craft_ui::runtime::commands::{ClipItem, Commands as _};
+use craft_ui::runtime::focus::FocusRequest;
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::TypeRole;
 use craft_ui::text::TextField;
@@ -139,6 +140,9 @@ pub struct RolesPanel<'a> {
     /// Set for a theme that takes no edits: the link only shows.
     #[prop]
     read_only: Option<ReadOnly>,
+    /// Focuses the search field in this pass (Edit › Find…).
+    #[prop]
+    find: bool,
 }
 
 impl<'a> RolesPanel<'a> {
@@ -153,12 +157,12 @@ impl<'a> RolesPanel<'a> {
         link: ModeLink,
         pick: Bind<'a, EditorSelection>,
     ) -> Self {
-        RolesPanel { modes, theme, saved, scope, mode, link, pick: Held::new(pick), reveal: None, changed: None, read_only: None }
+        RolesPanel { modes, theme, saved, scope, mode, link, pick: Held::new(pick), reveal: None, changed: None, read_only: None, find: false }
     }
 
     /// Shows the panel; the edits its links made in this pass.
     pub fn show(self, ui: &mut Ui) -> Vec<SessionEdit> {
-        let RolesPanel { modes, theme, saved, scope, mode, link, mut pick, reveal, changed, read_only } = self;
+        let RolesPanel { modes, theme, saved, scope, mode, link, mut pick, reveal, changed, read_only, find } = self;
         let shown_mode = theme.variants.mode_for(mode);
         let Some(shown_view) = modes.iter().find(|view| view.mode == shown_mode).or(modes.first()) else { return Vec::new() };
         let shown = &*shown_view.explained;
@@ -197,7 +201,7 @@ impl<'a> RolesPanel<'a> {
                     _ => None,
                 };
                 let session = cx.memory::<Session>();
-                header(ui, session, selected_seed, driven(graphs, session.seed).len(), app_code(scope));
+                header(ui, session, selected_seed, driven(graphs, session.seed).len(), app_code(scope), find);
             })
             .show(ui, |ui, cx| {
                 let now = pick.borrow_mut().read(cx).unwrap_or_default();
@@ -314,9 +318,13 @@ fn driven(graphs: &[&DependencyGraph], seed: Option<Seed>) -> HashMap<ColorToken
 }
 
 /// The toolbar: search, the filter menu, and the seed filter's chip.
-fn header(ui: &mut Ui, session: &mut Session, selected_seed: Option<Seed>, driven_count: usize, app: Option<&str>) {
+fn header(ui: &mut Ui, session: &mut Session, selected_seed: Option<Seed>, driven_count: usize, app: Option<&str>, find: bool) {
     Line::new().show(ui, |ui, _| {
-        TextField::search("Search roles", Bind::bound(&mut session.query)).placeholder("Search roles, codes or #hex").show(ui);
+        let mut search = TextField::search("Search roles", Bind::bound(&mut session.query)).placeholder("Search roles, codes or #hex");
+        if find {
+            search = search.request_focus(FocusRequest::Take);
+        }
+        search.show(ui);
         let button = IconButton::new(IconId::new("funnel")).label("Filter").popup(PopupKind::Menu).popup_mark(PopupMark::Menu).show(ui);
         let mut entries = vec![Entry::heading("Seed"), Entry::new(Pick::Seed(None), "Any seed").checked(session.seed.is_none())];
         entries.extend(Seed::ALL.map(|seed| Entry::new(Pick::Seed(Some(seed)), seed_code(seed)).checked(session.seed == Some(seed))));

@@ -72,22 +72,22 @@ pub enum ViewCommands {
     #[command(label = "Canvas with Docked Panels", default = "Cmd+3")]
     SceneCanvas,
     /// Scene B, full-frame panels with a timeline (FilmCraft, EffectCraft, SoundCraft): viewer, project browser, tracks, effect controls.
-    #[command(label = "Full-Frame Panels with Timeline")]
+    #[command(label = "Full-Frame Panels with Timeline", default = "Cmd+4")]
     SceneTimeline,
     /// Scene C, the ribbon document (WordCraft, GridCraft, DeckCraft): ribbon tabs and groups, a page, a sheet, a slide strip.
-    #[command(label = "Ribbon Document")]
+    #[command(label = "Ribbon Document", default = "Cmd+5")]
     SceneRibbon,
     /// Scene D, module and browse (LightCraft): module switcher, thumbnail grid, filmstrip, adjustment panels.
-    #[command(label = "Module and Browse")]
+    #[command(label = "Module and Browse", default = "Cmd+6")]
     SceneBrowse,
     /// Scene E, the node graph (MaterialCraft): nodes, ports, wires, a minimap, property and preview panels.
-    #[command(label = "Node Graph")]
+    #[command(label = "Node Graph", default = "Cmd+7")]
     SceneNodeGraph,
     /// Scene F, the reader (PdfCraft): page thumbnails, page view, find bar, comments, a form field.
-    #[command(label = "Reader")]
+    #[command(label = "Reader", default = "Cmd+8")]
     SceneReader,
     /// Scene G, the launcher and start page: app tiles, recent list, sign-in area, search.
-    #[command(label = "Launcher and Start Page")]
+    #[command(label = "Launcher and Start Page", default = "Cmd+9")]
     SceneLauncher,
     /// The icon sheet.
     #[command(label = "Icons")]
@@ -237,6 +237,9 @@ pub enum PanelCommands {
     /// The suite library.
     #[command(label = "Library")]
     Library,
+    /// Shows the Issues panel, which the Theme menu's Check Contrast opens and never closes. Not a Window item.
+    #[command(label = "Check Contrast", default = "Cmd+Shift+K")]
+    CheckContrast,
 }
 
 impl PanelCommands {

@@ -16,7 +16,7 @@ use craft_settings::Settings;
 use craft_theme::{AppId, AppSizes, ColorToken, Mode, ThemeId};
 use craft_theme_editor::{
     AppIconsHost, DialogOutcome, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RootTheme, SavesInFlight, Selection,
-    SessionKey, SessionStatus, ShownDocument, Since, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeSource,
+    SessionKey, SessionStatus, ShownDocument, Since, SuiteApp, ThemeCommands, ThemeStatus, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeSource,
     ThemeWorkspace, Unsaved, WorkspaceCommands, parse_sizes,
 };
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
@@ -79,6 +79,8 @@ pub struct Gallery {
     command_ran: bool,
     /// The app-scope command states the runtime reads, and the derived build they were last written from.
     command_states: (Arc<CommandStates>, Tracked<CommandStates>),
+    /// The contrast the shown preview is in, as of the last frame: what Copy Report reports.
+    shown_contrast: craft_theme::Contrast,
     /// The menu bar, native on macOS.
     menus: Menus,
     /// Text a command copied, put on the clipboard in `logic`.
@@ -149,6 +151,7 @@ impl Gallery {
             noted: HashSet::new(),
             command_ran: false,
             command_states: (Arc::default(), Tracked::default()),
+            shown_contrast: craft_theme::Contrast::default(),
             menus: Menus::new(),
             copied: None,
             copy_value: false,
@@ -222,14 +225,18 @@ impl Gallery {
     /// as the next frame's input. App-scope command states are one input per frame, so only the stories of the
     /// component shown reach it; the Overview, the Theme dock and a frame with no such tab give none.
     fn follow_command_states(&mut self, ctx: &egui::Context) {
-        let Gallery { viewer, documents, host, .. } = self;
+        let Gallery { viewer, documents, host, shown_contrast, .. } = self;
         let (front, shown, sessions) = (front_component(viewer), viewer.shown(), &viewer.themes.sessions);
         let apps = viewer.theme_apps();
         let env = &viewer.env;
+        let appearance = viewer.shown_appearance(ctx);
+        *shown_contrast = appearance.contrast;
         let key = CommandsKey {
             front,
             shown,
             status: sessions.get(shown).map(ThemeSession::status),
+            theme: viewer.themes.status(shown.clone(), appearance),
+            base: &viewer.themes.base,
             saves: documents.saves(),
             selection: &viewer.themes.selection,
             app: &viewer.themes.app,
@@ -259,7 +266,8 @@ impl Gallery {
             let session = sessions.get(shown);
             states.set(EditCommands::Undo, CommandState::new().enabled(session.is_some_and(ThemeSession::can_undo)));
             states.set(EditCommands::Redo, CommandState::new().enabled(session.is_some_and(ThemeSession::can_redo)));
-            viewer.themes.command_states(&mut states, shown, &apps, &viewer.theme_list);
+            let issues = key.theme.map_or(0, |status| status.summary(ctx).issues);
+            viewer.themes.command_states(&mut states, shown, &apps, &viewer.theme_list, issues);
             viewer.menu_states(&mut states);
             states
         });
@@ -290,6 +298,9 @@ struct CommandsKey<'a> {
     #[memo_props(hash = "a theme id or a path")]
     shown: &'a SessionKey,
     status: Option<&'a Tracked<SessionStatus>>,
+    /// The values the issue count and the base comparison read: the draft, the scope, the sizes and the base.
+    theme: Option<ThemeStatus<'a>>,
+    base: &'a Tracked<Option<Arc<craft_theme::ThemeDef>>>,
     saves: &'a Tracked<SavesInFlight>,
     selection: &'a Tracked<craft_theme_editor::Selected>,
     app: &'a Tracked<Option<AppId>>,
@@ -667,7 +678,10 @@ impl Gallery {
             self.ran_documents.push(out);
         } else if WorkspaceCommands::from_ref(command).is_some() {
             let shown = self.viewer.shown().clone();
-            self.copied = self.viewer.themes.run(command, &shown).or(self.copied.take());
+            self.copied = self.viewer.themes.run(command, &shown, self.shown_contrast).or(self.copied.take());
+            if WorkspaceCommands::from_ref(command) == Some(WorkspaceCommands::Find) {
+                self.viewer.show_panel(PanelId::Roles);
+            }
         } else if EditCommands::from_ref(command) == Some(EditCommands::Copy) {
             // No text part took the copy: `logic` copies the selected value's hex, in the mode shown.
             self.copy_value = true;

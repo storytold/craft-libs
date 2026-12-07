@@ -31,6 +31,9 @@ pub const FIX: &str = "Fix";
 /// The name of the button that shows a pair's places in the preview.
 pub const SHOW_IN_PREVIEW: &str = "Show in preview";
 
+/// The tooltip of a seed control that takes no edit while an app is in scope.
+pub const SEEDS_LOCKED: &str = "Seeds belong to the theme: switch to All apps";
+
 /// The label of the undo step that fixes contrast.
 pub const FIX_CONTRAST: &str = "Fix contrast";
 
