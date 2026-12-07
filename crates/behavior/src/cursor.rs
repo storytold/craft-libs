@@ -79,6 +79,8 @@ pub enum CursorBadge {
     Subtract,
     /// An intersection mark.
     Intersect,
+    /// The eight-arm intersection mark used beside a precise selection crosshair.
+    IntersectStar,
     /// A copy mark.
     Copy,
     /// A not-allowed mark.
@@ -193,6 +195,13 @@ pub enum PaintedCursor {
         /// The colours of the rings and their centre mark.
         tone: RingTone,
     },
+    /// A tool's own pointer drawn as strokes around the pointer, in points, as an outline's rings are drawn. A
+    /// pointer of a fixed size, not a brush tip: it takes the window's tool cursor size as the other pointers do.
+    #[non_exhaustive]
+    Strokes {
+        /// The strokes.
+        strokes: Vec<Vec<Pos2>>,
+    },
     /// An open hand, closed into a fist while the primary or middle button is down.
     Hand,
     /// A closed hand: the fist, whatever button is down.
@@ -219,7 +228,8 @@ pub enum PaintedCursor {
     Tool {
         /// The icon.
         icon: IconId,
-        /// The icon point that sits on the pointer, in the icon's own 24-unit box.
+        /// The icon point that sits on the pointer, in the icon's own 24-unit box. An icon whose drawing in the
+        /// theme's icon set names its own working point (a pen's nib) puts that point on the pointer instead.
         hotspot: Vec2,
         /// A mark beside it.
         badge: Option<CursorBadge>,
@@ -267,6 +277,8 @@ pub enum PaintedCursor {
         /// The art turns about its hotspot to point along this direction; `None` is the base art.
         toward: Option<Vec2>,
     },
+    /// A black arrow with a white outline and its tip on the hotspot, independent of the theme.
+    BlackArrow,
     /// An I-beam across a path with a filled triangle toward each grabbable side.
     #[non_exhaustive]
     PathText {
@@ -304,6 +316,11 @@ impl PaintedCursor {
     /// App shapes as closed rings, [`OutlineWeight::ExtraBold`], with no centre mark and no badge.
     pub fn outline(rings: Vec<Vec<Pos2>>) -> Self {
         PaintedCursor::Outline { rings, weight: OutlineWeight::ExtraBold, centre: false, badge: None, tone: RingTone::Themed }
+    }
+
+    /// A tool's own pointer drawn as `strokes` ([`PaintedCursor::Strokes`]).
+    pub fn strokes(strokes: Vec<Vec<Pos2>>) -> Self {
+        PaintedCursor::Strokes { strokes }
     }
 
     /// A circle or an outline with the centre mark when `centre` and `badge` centred on the pointer; any other cursor

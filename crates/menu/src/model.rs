@@ -160,8 +160,12 @@ pub enum Node {
         /// The platforms it is shown on.
         platforms: Platforms,
         /// Whether it can be opened. A disabled submenu shows its row greyed and never opens
-        /// (Open Recent with nothing to list); one whose rows are all disabled is greyed too.
+        /// (Open Recent with nothing to list); one whose rows are all disabled is greyed too,
+        /// unless `open_with_disabled_children` opts in to showing those rows.
         enabled: bool,
+        /// Keep this nonempty submenu reachable when its children are disabled. Off by default;
+        /// does not enable any child or override this submenu's own `enabled` flag.
+        open_with_disabled_children: bool,
     },
     /// A caption over the rows that follow it. Never a command.
     Heading(String),
@@ -444,7 +448,15 @@ impl Node {
 
     /// An enabled submenu shown on every platform.
     pub fn submenu(label: impl Into<String>, children: Vec<Node>) -> Node {
-        Node::Submenu { label: label.into(), english: None, children, role: None, platforms: Platforms::ALL, enabled: true }
+        Node::Submenu {
+            label: label.into(),
+            english: None,
+            children,
+            role: None,
+            platforms: Platforms::ALL,
+            enabled: true,
+            open_with_disabled_children: false,
+        }
     }
 
     /// Set the English name of an item's label or a submenu's title.
@@ -469,6 +481,15 @@ impl Node {
             Node::Item(it) => it.enabled = on,
             Node::Submenu { enabled, .. } => *enabled = on,
             Node::Separator | Node::Heading(_) | Node::Standard { .. } => {}
+        }
+        self
+    }
+
+    /// Let a nonempty submenu open to display its disabled children. Its own disabled state
+    /// still wins, and its children remain disabled. Other node kinds are unchanged.
+    pub fn open_with_disabled_children(mut self, on: bool) -> Node {
+        if let Node::Submenu { open_with_disabled_children, .. } = &mut self {
+            *open_with_disabled_children = on;
         }
         self
     }
@@ -840,8 +861,8 @@ fn hash_nodes(nodes: &[Node], h: &mut DefaultHasher) {
             Node::Separator => '-'.hash(h),
             // A native submenu is enabled only through its children (see `mac::lower_nodes`), so its
             // enabled state is structure.
-            Node::Submenu { label, children, role, enabled, .. } => {
-                ('[', label, role, enabled).hash(h);
+            Node::Submenu { label, children, role, enabled, open_with_disabled_children, .. } => {
+                ('[', label, role, enabled, open_with_disabled_children).hash(h);
                 hash_nodes(children, h);
                 ']'.hash(h);
             }
