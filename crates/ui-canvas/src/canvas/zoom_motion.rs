@@ -324,6 +324,7 @@ impl HoldZoom {
 
 /// What the release of a Zoom tool rectangle does to the view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RectZoom {
     /// Zoom so the whole rectangle fits the view: its longer side (relative to the view) meets the view's edges.
     Fit,
