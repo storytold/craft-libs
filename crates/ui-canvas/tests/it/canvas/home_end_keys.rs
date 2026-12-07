@@ -167,3 +167,36 @@ fn canvas_keeps_ctrl_corner_jumps_across_idle_passes_with_overscroll_on_and_off(
         }
     }
 }
+
+#[trial]
+fn ordinary_home_and_end_restore_a_fitting_image_after_either_ctrl_corner_jump() {
+    let document = Size::new(40.0, 40.0);
+    for limit in [Key::Home, Key::End] {
+        for ordinary in [Key::Home, Key::End] {
+            let view = Rc::new(Cell::new(CanvasView::new(Rect::ZERO, Point::new(20.0, 20.0), 1.0)));
+            let shown = Rc::clone(&view);
+            let mut options = NavigationOptions::default();
+            options.overscroll = false;
+            let mut fixture = Fixture::new(move |ui| {
+                let mut given = shown.get();
+                given.rect = ui.available_rect_before_wrap();
+                let canvas = Canvas::new("Document").document(document).navigation(options).view(given).show(ui, |_, _| {});
+                shown.set(canvas.output.view.unwrap_or(given));
+            });
+            fixture.room(vec2(400.0, 300.0)).settle();
+            assert_eq!(view.get().center, Point::new(20.0, 20.0));
+            fixture.key(Key::Tab, Modifiers::NONE);
+            fixture.key(limit, Modifiers::CTRL | Modifiers::COMMAND).idle(3);
+            let jumped = view.get();
+            assert_ne!(jumped.center, Point::new(20.0, 20.0), "the explicit {limit:?} jump reaches its retained corner");
+            fixture.idle(3);
+            assert_eq!(view.get(), jumped, "idle passes preserve the explicit corner jump");
+            fixture.key(ordinary, Modifiers::NONE).idle(3);
+            let centered = view.get();
+            assert_eq!(centered.center, Point::new(20.0, 20.0), "ordinary {ordinary:?} after Ctrl/Cmd {limit:?} restores the fitting-image clamp");
+            assert_eq!(centered.zoom, 1.0);
+            fixture.idle(3);
+            assert_eq!(view.get(), centered, "the normal centered result remains settled");
+        }
+    }
+}

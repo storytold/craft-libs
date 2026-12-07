@@ -3,7 +3,7 @@
 
 use super::{
     AppCatalog, CommandChain, CommandGate, CommandInput, CommandScope, CommandSet, CommandState, EditCommands, FirePhase, FireSource, Fired,
-    QuitCommand, ResolvedCommand, WindowShortcut, registry, yields_default,
+    QuitCommand, ResolvedCommand, ToolWindowCommand, WindowShortcut, registry, yields_default,
 };
 use crate::contract::Revision;
 use crate::runtime::egui::sizing::{Rerun, request_discard};
@@ -1354,8 +1354,8 @@ pub(crate) fn take_fired(ctx: &Context) -> Vec<Fired> {
 }
 
 /// Takes the app-scope commands fired by key events in the running viewport's pass, leaving non-key commands,
-/// other viewports' or passes' commands, and `QuitCommand` in the frame output. Each taken command is recorded
-/// as delivered.
+/// other viewports' or passes' commands, `QuitCommand` and `ToolWindowCommand` in the frame output, which acts on
+/// them. Each taken command is recorded as delivered.
 pub fn take_key_fired(ctx: &Context) -> Vec<Fired> {
     if crate::runtime::measure::active(ctx) {
         return Vec::new();
@@ -1371,6 +1371,7 @@ pub fn take_key_fired(ctx: &Context) -> Vec<Fired> {
                 && fired.source == FireSource::Key
                 && fired.place.is_some()
                 && QuitCommand::from_ref(&fired.command).is_none()
+                && ToolWindowCommand::from_ref(&fired.command).is_none()
             {
                 board.delivered.push(fired.clone());
                 taken.push(fired);
