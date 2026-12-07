@@ -68,7 +68,14 @@ pub(crate) fn replace_checked(path: &Path, fill: impl FnOnce(&mut File) -> io::R
         }
     };
     let written = fill(&mut file)
-        .map_err(|e| write_error(e, path, &real, existed))
+        .map_err(|e| {
+            // An error of the caller's callback is not the folder's, as in the other writes.
+            if e.get_ref().is_some_and(|inner| inner.is::<super::BytesError>()) {
+                write_error(e, path, &real, existed)
+            } else {
+                super::fill_error(e, path, existed)
+            }
+        })
         .and_then(|()| super::acl::drop_inherited_acl(&file, existed).map_err(|e| super::attributes_error(e, path)))
         .and_then(|()| keep_permissions_at(&dir, &name, &file, &real.join(&name), path))
         .and_then(|()| {
