@@ -1039,7 +1039,13 @@ impl Encoder {
         let para_model = self.para_model.clone();
         let tcs: Vec<&Element> = rows.iter().flat_map(|r| r.children.iter().filter(|c| c.tag == "hp:tc")).collect();
         let subs: Vec<&Element> = tcs.iter().map(|tc| child(tc, "hp:subList")).collect::<Option<_>>()?;
-        let cell_paras: Vec<Vec<&Element>> = subs.iter().map(|s| s.children.iter().filter(|c| c.tag == "hp:p").collect()).collect();
+        let mut cell_paras: Vec<Vec<&Element>> = subs.iter().map(|s| s.children.iter().filter(|c| c.tag == "hp:p").collect()).collect();
+        // a cell's paragraph count is 16 bits in its list header: past that, the rest are left out
+        // and said so (refused when strict), rather than a count that reads as none
+        for paras in cell_paras.iter_mut().filter(|p| p.len() > usize::from(u16::MAX)) {
+            self.cannot()?;
+            paras.truncate(usize::from(u16::MAX));
+        }
         // cells that read as they did take their original records, fields and objects with them
         let looks: Vec<CellLook> = cell_paras.iter().map(|p| cell_look(p)).collect();
         let picture = |id: &str| self.picture_keys.get(id).map_or_else(|| id.to_string(), |h| format!("#{h:x}"));

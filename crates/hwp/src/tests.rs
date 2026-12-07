@@ -523,3 +523,21 @@ fn hwp5_an_unknown_line_spacing_kind_keeps_its_value() {
     let ls = pp.find("hh:lineSpacing").map(|l| (l.get("type").unwrap_or("").to_string(), l.get("value").unwrap_or("").to_string()));
     assert_eq!(ls, Some(("PERCENT".into(), "160".into())), "{pp:?}");
 }
+
+/// A cell with more paragraphs than its list header's 16-bit count holds keeps the first 65,535,
+/// the rest left out and reported. Before, the count wrapped to 0 and the cell read back empty.
+#[test]
+fn a_cell_past_the_paragraph_count_keeps_its_text() {
+    let mut t = craft_wordmodel::table::Table::new(1, 1, 200.0);
+    let paras: Vec<_> = (0..65_536).map(|_| craft_wordmodel::para_block(craft_wordmodel::Paragraph::with_text("가", Default::default()))).collect();
+    if let Some(cell) = t.rows.first_mut().and_then(|r| r.cells.first_mut()) {
+        cell.blocks = paras.into();
+    }
+    let mut doc = craft_wordmodel::Document::from_text("");
+    doc.body = vec![std::sync::Arc::new(craft_wordmodel::Block::Table(t))];
+    let (bytes, report) = crate::write_reported(&doc, &Default::default()).unwrap();
+    assert!(!report.skipped.is_empty(), "the paragraphs left out are reported");
+    let back = crate::read(&bytes).unwrap();
+    let kept = back.body.iter().find_map(|b| b.as_table()).and_then(|t| t.rows.first()?.cells.first().map(|c| c.blocks.len())).unwrap_or(0);
+    assert!(kept >= 60_000, "{kept} paragraphs in the cell");
+}
