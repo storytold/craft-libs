@@ -2,6 +2,7 @@
 //! member of the strip's run.
 
 use craft_behavior::{SelectionChange, keyed};
+use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CollectionEvent, Role, ShowCollection as _};
 use craft_ui::runtime::egui::access::AccessTree;
 use craft_ui::tabs::{DocumentTabLook, Tab, TabKind, TabRole, TabStrip};
@@ -1765,4 +1766,82 @@ fn large_text_tabs_have_bigger_labels_and_a_wider_gap() {
     let ((gap, width), (large_gap, large_width)) = (strip(false), strip(true));
     assert!(large_gap > gap, "the large tabs stand further apart: {large_gap} against {gap}");
     assert!(large_width > width, "the large labels are set larger or stronger: {large_width} against {width}");
+}
+
+/// A document title longer than the theme's document-tab length is cut there. Two such titles take the same outer
+/// width, that width is the theme length, a short title stays narrower, and the cut title keeps its full text as its
+/// accessible name and its tooltip.
+#[trial]
+fn a_long_document_title_stops_at_the_theme_length_and_keeps_its_name() {
+    let longer = "W".repeat(100);
+    let long = "W".repeat(50);
+    let short = "Notes";
+    let titles = [longer.clone(), long, short.to_owned()];
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TabStrip::new("Documents").shown(0).show_items(ui, &source, &mut |key, _| Tab::new(titles[*key].clone()));
+    });
+    // Wider than both titles uncapped, so a missing cap leaves them different widths.
+    fixture.room(egui::Vec2::new(2400.0, 160.0)).settle();
+    let cap = craft_ui::testing::style::tokens(craft_theme::Mode::Light, craft_theme::Contrast::Standard).size.length.tab;
+    let wide = fixture.by_label(&longer).expect("the long title is the tab's accessible name");
+    let mid = fixture.by_label(&"W".repeat(50)).expect("the other long title");
+    let notes = fixture.by_label(short).expect("the short title");
+    assert!(
+        (wide.rect.width() - cap).abs() < 0.5 && (mid.rect.width() - cap).abs() < 0.5,
+        "a title past the length fills the theme length, padding included: {wide:?} {mid:?}, length {cap}"
+    );
+    assert!(notes.rect.width() < cap, "a short title stays inside the length: {notes:?}, length {cap}");
+    assert!(fixture.texts().iter().any(|run| run.text == longer && run.elided), "the long title is cut in the tab");
+    let before: Vec<(String, bool)> = fixture.texts().iter().map(|run| (run.text.clone(), run.elided)).collect();
+    // The close button sits at one end of the tab, so the pointer rests on the title.
+    fixture.frame(vec![moved(Pos2::new(wide.rect.left() + 12.0, wide.rect.center().y))]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let added: Vec<String> =
+        fixture.texts().iter().map(|run| (run.text.clone(), run.elided)).filter(|run| !before.contains(run)).map(|(text, _)| text).collect();
+    assert!(
+        added.iter().any(|text| text.contains(&longer)),
+        "the tooltip shows the full title: added {added:?}, tab {:?}, texts {:?}",
+        wide.rect,
+        fixture.texts().iter().map(|run| (run.elided, run.rect, run.text.chars().take(24).collect::<String>())).collect::<Vec<_>>()
+    );
+}
+
+/// A shrinking document tab, squeezed beside another long title, stays at least as wide as a twelve-character title
+/// and no wider than `size.length.tab`. The token already caps the natural width, and the floor is that prefix.
+#[trial]
+fn a_shrinking_document_tab_keeps_twelve_characters_within_the_theme_length() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    let prefix = "0".repeat(12);
+    let mut reference = Fixture::new({
+        let prefix = prefix.clone();
+        move |ui| {
+            let tabs = [DocumentTab::new(0_usize, prefix.clone())];
+            let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+        }
+    });
+    reference.root_value(DocumentTabLook::Shrinking);
+    reference.room(egui::Vec2::new(2400.0, 160.0)).settle();
+    let prefix_width = reference.by_role(Role::TAB).first().expect("the twelve-character tab").rect.width();
+    let cap = craft_ui::testing::style::tokens(craft_theme::Mode::Light, craft_theme::Contrast::Standard).size.length.tab;
+    assert!(prefix_width <= cap + 0.5, "twelve characters fit inside the theme length: {prefix_width} vs {cap}");
+    // Narrow enough that both long tabs cannot keep twelve characters, so a floor below that prefix shows both
+    // squeezed under it. A floor at the prefix leaves a tab at least that wide.
+    let room = prefix_width * 2.0 - 8.0;
+    let long = "0".repeat(80);
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [DocumentTab::new(0_usize, long.clone()), DocumentTab::new(1_usize, long.clone())];
+        let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+    });
+    fixture.root_value(DocumentTabLook::Shrinking);
+    fixture.room(egui::Vec2::new(room, 160.0)).settle();
+    let shown: Vec<f32> = fixture.by_role(Role::TAB).iter().map(|tab| tab.rect.width()).collect();
+    assert!(!shown.is_empty(), "a shrinking document tab stays on the strip");
+    assert!(
+        shown.iter().all(|width| *width + 0.5 >= prefix_width),
+        "a squeezed document tab keeps its first twelve characters: {shown:?}, prefix {prefix_width}"
+    );
+    assert!(shown.iter().all(|width| *width <= cap + 0.5), "a document tab stays within the theme length: {shown:?}, length {cap}");
 }
