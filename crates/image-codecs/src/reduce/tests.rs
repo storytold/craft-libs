@@ -159,6 +159,16 @@ fn a_picture_without_a_route_is_left_to_the_whole_decode() {
     }
 }
 
+/// A target past any real size is refused by the charge, not by an overflow, also when the
+/// picture is turned.
+#[test]
+fn a_target_past_any_size_is_refused() {
+    let exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+    let turned = with_chunk_at_end(&encoded(&picture(64, 32, false), Format::Png, |_| {}), b"eXIf", exif);
+    let upright = DecodeOptions { keep_orientation: false, ..DecodeOptions::default() };
+    assert!(decode_reduced(&turned, u32::MAX, u32::MAX, &upright).is_err());
+}
+
 /// An interlaced PNG larger than the limit allows whole has no route either: it isn't refused
 /// before the route is known.
 #[test]
@@ -227,6 +237,13 @@ fn a_cut_jpeg_is_refused_or_says_it_was_cut() {
     let no_eoi = progressive.strip_suffix(&[0xFF, 0xD9]).unwrap();
     let r = decode_reduced(no_eoi, 16, 8, &opts(Limits::default())).unwrap().unwrap();
     assert!(r.image.warnings.iter().any(|w| matches!(w, DecodeWarning::Truncated { .. })), "{:?}", r.image.warnings);
+
+    // An end marker's bytes inside a segment after a scan cut short don't make it whole.
+    let big = encoded(&picture(1024, 1024, false), Format::Jpeg, |o| o.jpeg_format = JpegFormat::Progressive);
+    let sos = big.windows(2).position(|m| m == [0xFF, 0xDA]).unwrap();
+    let data = sos + 2 + usize::from(u16::from_be_bytes([big[sos + 2], big[sos + 3]]));
+    let fake_end = [&big[..data + 32], &[0xFF, 0xFE, 0x00, 0x05, 0xFF, 0xD9, 0x00][..]].concat();
+    assert!(decode_reduced(&fake_end, 128, 128, &opts(Limits::default())).is_err());
 
     let baseline = encoded(&picture(300, 200, false), Format::Jpeg, |_| {});
     let cut = &baseline[..baseline.len() * 7 / 10];
