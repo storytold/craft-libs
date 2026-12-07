@@ -959,25 +959,19 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
                 }
                 // The folder is no longer at its path: the file was written into it, but it is not
                 // where the caller looks for it. New content staged in another folder stays there.
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                // A file put where a folder above it was gives `NotADirectory`.
+                Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
                     let why = if new.parent() == target.parent() {
                         let kept = new.file_name().map_or_else(|| new.display().to_string(), |n| n.to_string_lossy().into_owned());
                         format!(
                             "cannot save {}: its folder was moved or removed after the file was written ({e}); the file and the new content ({kept}) went with the folder",
                             path.display()
                         )
-                    } else if std::fs::symlink_metadata(&new).is_ok() {
-                        format!(
-                            "cannot save {}: its folder was moved or removed after the file was written ({e}); the file went with the folder, and the new content is kept in {}",
-                            path.display(),
-                            new.display()
-                        )
                     } else {
-                        // The stage's folder was inside the moved folder, so the new content moved too.
                         format!(
-                            "cannot save {}: its folder was moved or removed after the file was written ({e}); the file went with the folder, and the new content is no longer at {}",
+                            "cannot save {}: its folder was moved or removed after the file was written ({e}); the file went with the folder, and {}",
                             path.display(),
-                            new.display()
+                            staged_elsewhere(std::fs::symlink_metadata(&new).map(drop), &new)
                         )
                     };
                     Err(io::Error::new(e.kind(), RecoveryError(why)))
@@ -1154,6 +1148,17 @@ fn still_empty(target: &Path, to: &File) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, "another program wrote the file first"));
     }
     Ok(())
+}
+
+/// Where the new content staged at `new`, outside the destination's moved folder, is now, from
+/// `lookup`, the result of looking `new` up. Only `NotFound` means it is gone: the stage's folder
+/// was inside the moved folder, so the new content moved too.
+fn staged_elsewhere(lookup: io::Result<()>, new: &Path) -> String {
+    match lookup {
+        Ok(()) => format!("the new content is kept in {}", new.display()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => format!("the new content is no longer at {}", new.display()),
+        Err(e) => format!("its location could not be checked ({e}); the new content may still be in {}", new.display()),
+    }
 }
 
 /// Flush the folder that holds the new content at `new` before the destination is written. A

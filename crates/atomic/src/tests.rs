@@ -1583,6 +1583,32 @@ fn a_folder_moved_before_the_flush_after_creating_the_file_is_not_reported_as_wr
     assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()) && e.to_string().contains("moved or removed"), "{e}");
 }
 
+/// As above, with a file put where a folder above the destination was: the path no longer reaches
+/// a folder, and the save is not reported as written.
+#[cfg(unix)]
+#[test]
+fn a_folder_above_replaced_by_a_file_before_the_flush_is_not_reported_as_written() {
+    let d = TempDir::new("created_ancestor_file");
+    let above = d.0.join("above");
+    let folder = above.join("in");
+    let moved = d.0.join("moved");
+    std::fs::create_dir_all(&folder).unwrap();
+    let p = folder.join("doc.craft");
+    let flushes = Cell::new(0);
+    let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+    fs.flushing = Box::new(|_| {
+        flushes.set(flushes.get() + 1);
+        if flushes.get() == 2 {
+            std::fs::rename(&above, &moved).unwrap();
+            std::fs::write(&above, b"not a folder").unwrap();
+        }
+    });
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert!(!written_but_not_flushed(&e), "the file is not at its path: {e}");
+    assert!(e.to_string().contains("moved or removed"), "{e}");
+    assert_eq!(std::fs::read(moved.join("in").join("doc.craft")).unwrap(), b"new");
+}
+
 /// As above, with the new content staged in the system's folder: the new content stays there, so
 /// the error names its full path and does not say it went with the folder.
 #[cfg(unix)]
@@ -1610,6 +1636,19 @@ fn a_folder_moved_before_the_flush_names_new_content_kept_elsewhere() {
     assert_eq!(std::fs::read(kept).unwrap(), b"new", "{e}");
     assert!(!text.contains("went with the folder;") && !text.contains("the new content ("), "{e}");
     let _ = std::fs::remove_file(kept);
+}
+
+/// New content staged outside a moved folder is reported gone only when the lookup finds nothing:
+/// a lookup that fails for another reason names the path where the content may still be.
+#[test]
+fn new_content_is_reported_gone_only_when_its_lookup_finds_nothing() {
+    let new = Path::new("stage").join("doc.craft.new");
+    assert!(staged_elsewhere(Ok(()), &new).starts_with("the new content is kept in "));
+    let gone = staged_elsewhere(Err(io::Error::new(io::ErrorKind::NotFound, "injected")), &new);
+    assert!(gone.starts_with("the new content is no longer at "), "{gone}");
+    let unknown = staged_elsewhere(Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected")), &new);
+    assert!(!unknown.contains("no longer at"), "{unknown}");
+    assert!(unknown.contains("could not be checked") && unknown.ends_with(&format!("may still be in {}", new.display())), "{unknown}");
 }
 
 /// File identities on Windows: the name and the open file are the same file only when the volume
