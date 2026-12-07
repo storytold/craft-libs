@@ -744,8 +744,8 @@ fn with_unmodelled(ours: &str, theirs: &str) -> String {
     }
 }
 
-/// The id (`xml:id` or `form:id`) of the form control `xml`.
-fn control_id(xml: &str) -> Option<String> {
+/// The ids (`xml:id` and `form:id`, each when it has one) of the form control `xml`.
+fn control_ids_of(xml: &str) -> Vec<String> {
     // The start tag ends at the first `>` outside a quoted value, which may hold one.
     let mut quote = None;
     let end = xml.find(|c: char| match (quote, c) {
@@ -759,14 +759,16 @@ fn control_id(xml: &str) -> Option<String> {
         }
         (None, '>') => true,
         _ => false,
-    })?;
-    let head = xml.get(..end)?;
-    raw_attr(head, "xml:id").or_else(|| raw_attr(head, "form:id")).map(|id| attr_text(id).into_owned())
+    });
+    let Some(head) = end.and_then(|end| xml.get(..end)) else { return Vec::new() };
+    let mut ids: Vec<String> = ["xml:id", "form:id"].into_iter().filter_map(|a| raw_attr(head, a)).map(|id| attr_text(id).into_owned()).collect();
+    ids.dedup();
+    ids
 }
 
 /// The ids of the controls in the file's forms `orig` (an `office:forms`).
 pub(super) fn form_control_ids(orig: &str) -> BTreeSet<String> {
-    children_at(orig, 3).into_iter().filter(|(q, ..)| is_control(q)).filter_map(|(_, _, xml)| control_id(xml)).collect()
+    children_at(orig, 3).into_iter().filter(|(q, ..)| is_control(q)).flat_map(|(_, _, xml)| control_ids_of(xml)).collect()
 }
 
 /// The form controls (`draw:control`) markup `xml` shows, by the id it names.
@@ -799,13 +801,16 @@ pub(super) fn merge_forms(orig: Option<&str>, ours: String, drawn: &BTreeSet<Str
     // Each of ours with what the file's control by that name (else in that place) had and
     // WordCraft doesn't model.
     let mut used = vec![false; orig_controls.len()];
-    let mut controls = String::new();
+    // Each control with the place in the file's order it keeps, so that the controls shown as
+    // read stay among the others where they were.
+    let mut placed: Vec<(usize, String)> = Vec::new();
     for (k, (_, _, xml)) in orig_controls.iter().enumerate() {
-        if control_id(xml).is_some_and(|id| drawn.contains(&id)) {
+        if control_ids_of(xml).iter().any(|id| drawn.contains(id)) {
             used[k] = true;
-            controls.push_str(xml);
+            placed.push((k, (*xml).to_string()));
         }
     }
+    let mut last = 0;
     for (i, (q, name, xml)) in ours_controls.iter().enumerate() {
         let same = |(k, (oq, oname, _)): &(usize, &(String, Option<String>, &str))| !used[*k] && oq == q && oname == name;
         let found = orig_controls.iter().enumerate().find(|c| same(c)).map(|(k, _)| k).or_else(|| {
@@ -815,11 +820,15 @@ pub(super) fn merge_forms(orig: Option<&str>, ours: String, drawn: &BTreeSet<Str
         match found.and_then(|k| orig_controls.get(k).map(|c| (k, c.2))) {
             Some((k, theirs)) => {
                 used[k] = true;
-                controls.push_str(&with_unmodelled(xml, theirs));
+                last = k;
+                placed.push((k, with_unmodelled(xml, theirs)));
             }
-            None => controls.push_str(xml),
+            // After the one before it.
+            None => placed.push((last, (*xml).to_string())),
         }
     }
+    placed.sort_by_key(|(k, _)| *k);
+    let controls: String = placed.into_iter().map(|(_, x)| x).collect();
     // `orig`: its forms element, each form's start tag and non-control children.
     let mut head: Option<String> = None;
     let mut forms: Vec<(String, String)> = Vec::new();

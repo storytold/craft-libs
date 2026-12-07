@@ -326,3 +326,21 @@ fn a_control_anchor_may_be_followed_by_a_line_break() {
     let ids = crate::text::kept::control_ids("<text:p><draw:control\ndraw:control=\"item\"/></text:p>");
     assert!(ids.contains("item"), "{ids:?}");
 }
+
+#[test]
+fn a_control_with_two_different_ids_is_known_by_both() {
+    let forms = r#"<office:forms><form:form><form:text form:name="A" xml:id="first" form:id="second"/></form:form></office:forms>"#;
+    let ids = crate::text::kept::form_control_ids(forms);
+    assert!(ids.contains("first") && ids.contains("second"), "{ids:?}");
+}
+
+#[test]
+fn a_control_shown_as_read_by_its_form_id_is_kept_and_stays_among_the_others_in_order() {
+    let orig = r#"<office:forms><form:form><form:text form:name="A" xml:id="a1" form:id="a2"/><form:text form:name="B" xml:id="b1" form:id="b2"/><form:text form:name="C" xml:id="c1" form:id="c2"/></form:form></office:forms>"#;
+    // The model writes B alone; the paragraphs written as read show A and C by their form ids.
+    let ours = r#"<office:forms><form:form><form:text form:name="B" xml:id="x" form:id="x"/></form:form></office:forms>"#;
+    let drawn = ["a2", "c2"].into_iter().map(String::from).collect();
+    let out = crate::text::kept::merge_forms(Some(orig), ours.to_string(), &drawn);
+    let at = |name: &str| out.find(&format!("form:name=\"{name}\"")).unwrap_or_else(|| panic!("{name} is lost: {out}"));
+    assert!(at("A") < at("B") && at("B") < at("C"), "the file's order is kept: {out}");
+}
