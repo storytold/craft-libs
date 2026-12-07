@@ -1,10 +1,11 @@
 //! Stories of the brush overlays: each control on a canvas with a view, as a freehand tool shows it, and a brush run
 //! live by the tool story host: its cursor follows the story's tip and cursor preferences, and Ctrl + Alt + drag or
-//! Alt + right-drag resizes it with the falloff preview; Play runs either drag.
+//! Alt + right-drag resizes it with the falloff preview; Play runs either drag. A second live brush plays the
+//! Command-drag chords: Command + right-drag sets the size and hardness, Command + drag the flow and angle.
 
 use super::{
-    BrushCursor, BrushCursorOptions, BrushDimensions, BrushResize, BrushResizeOptions, BrushTip, BrushTipOutline, CoverageMask, FalloffPreview,
-    PaintingCursor, ResizeAxes, SourceMarker, StrokeTrail, TipCell, TipFalloff, TipPose, TipRings, TrailTone,
+    BrushCursor, BrushCursorOptions, BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, BrushTip, BrushTipOutline, CoverageMask,
+    FalloffPreview, PaintingCursor, ResizeAxes, ResizeChords, SourceMarker, StrokeTrail, TipCell, TipFalloff, TipPose, TipRings, TrailTone,
 };
 use crate::canvas::testing::canvas_story::{StoryDocument, on_canvas_view, story_view};
 use crate::canvas::testing::tool_story::{StoryHost, ToolScript, ToolStory, tool_story};
@@ -29,6 +30,10 @@ const RADIUS: f64 = 40.0;
 const SOFT: f64 = 0.4;
 /// The live brush starts at this diameter and hardness, in document units and a share.
 const START: BrushDimensions = BrushDimensions::new(80.0, 0.5);
+/// The Command-drag brush starts turned by this many degrees, so its thin tip shows the angle from the start.
+const START_ANGLE: f64 = 30.0;
+/// The live brush's starting flow, a share.
+const START_FLOW: f64 = 0.5;
 /// The largest diameter the resize accepts, in document units.
 const MAX_DIAMETER: f64 = 400.0;
 /// The thin ellipse tip's height over its width.
@@ -107,6 +112,9 @@ craft_ui::words! {
     pub(crate) struct BrushStoryWords {
         /// The brush's values: `{diameter}` in document pixels, `{level}` the hardness in percent.
         values: template "brushStory.values" = "Diameter {diameter} px, hardness {level} %";
+        /// The Command-drag brush's values: `{diameter}` in document pixels, `{level}` the hardness and `{flow}` the
+        /// flow in percent, `{angle}` in degrees.
+        flow_values: template "brushStory.flowValues" = "Diameter {diameter} px, hardness {level} %, flow {flow} %, angle {angle}°";
     }
 }
 
@@ -119,10 +127,19 @@ enum StoryTip {
     Pixel,
 }
 
-/// The brush the story keeps: its resize gesture, whether a stroke is being painted, and where the pointer is.
+/// The values the live brush paints with: its tip, whose level is the hardness, and its flow.
+#[derive(Clone, Copy, PartialEq)]
+struct StoryValues {
+    tip: BrushDimensions,
+    flow: f64,
+}
+
+/// The brush the story keeps: its resize gesture and the axes it was begun with, whether a stroke is being painted,
+/// and where the pointer is.
 #[derive(Default)]
 struct StoryBrush {
     resize: BrushResize,
+    axes: ResizeAxes,
     painting: bool,
     pointer: Option<Point>,
 }
@@ -153,14 +170,18 @@ fn falloff(dimensions: BrushDimensions) -> TipFalloff {
     TipFalloff::from_hardness(dimensions.diameter / 2.0, dimensions.level)
 }
 
-/// The tip `tip` of `dimensions` with its pose; a pixel tip fills the whole-pixel cell at `pointer`.
+/// The tip `tip` of `dimensions` with its pose; a pixel tip fills the whole-pixel cell at `pointer`. The thin ellipse
+/// turns by the angle, anticlockwise on screen.
 fn tip_of(tip: StoryTip, dimensions: BrushDimensions, pointer: Option<Point>) -> (BrushTip, TipPose) {
     let full = dimensions.diameter / 2.0;
     let edge = falloff(dimensions);
     let normal = (edge.core() + edge.reach()) / 2.0;
     match tip {
         StoryTip::Round => (BrushTip::round(dimensions.diameter, normal), TipPose::upright()),
-        StoryTip::ThinEllipse => (BrushTip::round(dimensions.diameter, normal), TipPose::new(Vec2::from((1.0, 0.0)), Vec2::from((0.0, THIN)))),
+        StoryTip::ThinEllipse => {
+            let (sin, cos) = dimensions.angle.to_radians().sin_cos();
+            (BrushTip::round(dimensions.diameter, normal), TipPose::new(Vec2::new(cos, -sin), Vec2::new(sin * THIN, cos * THIN)))
+        }
         StoryTip::Star => {
             let share = (normal / full.max(f64::EPSILON)) as f32;
             let scaled =
@@ -176,29 +197,44 @@ fn tip_of(tip: StoryTip, dimensions: BrushDimensions, pointer: Option<Point>) ->
     }
 }
 
-/// The brush for one pass: the kept brush, the story's values and the tip they make.
+/// The brush for one pass: the kept brush, the story's values, the tip they make and the resize options it plays.
 struct BrushPass<'a> {
     brush: &'a mut StoryBrush,
-    dimensions: &'a mut BrushDimensions,
+    values: &'a mut StoryValues,
     look: Look,
     tip: BrushTip,
     pose: TipPose,
+    options: BrushResizeOptions,
+}
+
+impl BrushPass<'_> {
+    /// Writes a resize step to the values its axes move.
+    fn apply(&mut self, stepped: BrushDimensions) {
+        match self.brush.axes {
+            ResizeAxes::DiameterLevel => self.values.tip = stepped,
+            ResizeAxes::LevelAngle => {
+                self.values.flow = stepped.level;
+                self.values.tip.angle = stepped.angle;
+            }
+        }
+    }
 }
 
 impl CanvasTool for BrushPass<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         self.brush.pointer = Some(space.view.to_doc(pointer.pos));
-        if BrushResize::chord(pointer.button, pointer.mods) {
-            if self
-                .brush
-                .resize
-                .begin(&space.view, pointer.pos, ResizeAxes::default(), *self.dimensions, &BrushResizeOptions::new(MAX_DIAMETER))
-                .is_none()
-            {
-                // P3(viewport-w2): vp.C5
+        if let Some(axes) = self.options.chords.axes(pointer.button, pointer.mods) {
+            // The level is the hardness beside the diameter and the flow beside the angle.
+            let (options, level) = match axes {
+                ResizeAxes::DiameterLevel => (self.options, self.values.tip.level),
+                ResizeAxes::LevelAngle => (self.options.level(BrushLevel::Flow), self.values.flow),
+            };
+            let start = BrushDimensions { level, ..self.values.tip };
+            if self.brush.resize.begin(&space.view, pointer.pos, axes, start, &options).is_none() {
                 return ToolAction::Ignored;
             }
+            self.brush.axes = axes;
         } else {
             self.brush.painting = true;
         }
@@ -212,8 +248,7 @@ impl CanvasTool for BrushPass<'_> {
             return;
         }
         if let Some(step) = self.brush.resize.track(&space.view, pointer.pos, pointer.mods) {
-            // P3(viewport-w2): vp.C5
-            *self.dimensions = step.dimensions;
+            self.apply(step.dimensions);
         }
         let rows = self.brush.resize.readout_rows(&cx.units(), &cx.words::<CanvasControlWords>());
         cx.hud(rows);
@@ -223,8 +258,7 @@ impl CanvasTool for BrushPass<'_> {
         self.brush.painting = false;
         let Some(space) = cx.space() else { return };
         if let Some(step) = self.brush.resize.finish(&space.view, pointer.pos, pointer.mods) {
-            // P3(viewport-w2): vp.C5
-            *self.dimensions = step.dimensions;
+            self.apply(step.dimensions);
         }
     }
 
@@ -235,7 +269,7 @@ impl CanvasTool for BrushPass<'_> {
     fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {
         self.brush.painting = false;
         if let Some(step) = self.brush.resize.cancel() {
-            *self.dimensions = step.dimensions;
+            self.apply(step.dimensions);
         }
     }
 
@@ -245,13 +279,13 @@ impl CanvasTool for BrushPass<'_> {
         let Some(space) = cx.space().filter(|_| !self.brush.resize.active()) else { return Cursor::Painted(PaintedCursor::Hidden) };
         let mut cursor = BrushCursor::new(&self.tip).pose(self.pose).centre(self.look.centre).painting(self.brush.painting);
         if self.look.second_ring {
-            cursor = cursor.inner_ring(falloff(*self.dimensions).core());
+            cursor = cursor.inner_ring(falloff(self.values.tip).core());
         }
         cursor.cursor(cx, &self.look.options, &space.view)
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
-        BrushResize::takes(button, mods)
+        self.options.chords.takes(button, mods)
     }
 
     fn command_form(&self) -> ToolPath {
@@ -286,19 +320,59 @@ fn brush(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let to = from + Vec2::new(rect.width() * 0.15, rect.height() * 0.15);
     let script = ToolScript::new(seconds).stroke(button, &[from, to], held, held);
     let story = ToolStory::new("Document", &document).turned(rotation, flip, aspect).play(script);
-    // The resize preview and the tip cell show the tool's state, so the tool runs first.
-    let body = |ui: &mut Ui, at: Rect, _: &CanvasView, brush: &mut StoryBrush, dimensions: &mut BrushDimensions, host: &StoryHost| {
-        let (tip, pose) = tip_of(look.tip, *dimensions, brush.pointer);
-        let _ = host.run(ui, &mut BrushPass { brush: &mut *brush, dimensions: &mut *dimensions, look, tip, pose });
-        let edge = falloff(*dimensions);
+    let start = StoryValues { tip: START, flow: START_FLOW };
+    live_brush(ui, data, story, look, BrushResizeOptions::new(MAX_DIAMETER), start, |values| {
+        let (diameter, level) = (format!("{:.0}", values.tip.diameter), format!("{:.0}", values.tip.level * 100.0));
+        craft_i18n::fmt(words.values.as_str(), &[("diameter", &diameter), ("level", &level)])
+    })
+}
+
+#[story(FalloffPreview<'static>, covers = [], drive = Drive::Never)]
+fn brush_resize_command_drag(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let seconds = *data.ranged("play seconds", 3.0_f64, 0.5..=10.0);
+    let words = Env::of(ui).words::<BrushStoryWords>();
+    let document = StoryDocument::STANDARD;
+    let (from, rect) = (document.centre(), document.rect());
+    // Command + right-drag: right and down, a larger and harder brush. Command + drag: right and up, more flow and
+    // a turn anticlockwise.
+    let sized = from + Vec2::new(rect.width() * 0.15, rect.height() * 0.15);
+    let turned = from + Vec2::new(rect.width() * 0.1, -rect.height() * 0.2);
+    let script = ToolScript::new(seconds)
+        .stroke(PointerButton::Secondary, &[from, sized], Mods::CMD, Mods::CMD)
+        .stroke(PointerButton::Primary, &[from, turned], Mods::CMD, Mods::CMD);
+    let story = ToolStory::new("Document", &document).play(script);
+    let look = Look { tip: StoryTip::ThinEllipse, options: BrushCursorOptions::new(PaintingCursor::NormalBrushTip), centre: false, second_ring: false };
+    let options = BrushResizeOptions::new(MAX_DIAMETER).chords(ResizeChords::CommandDrag);
+    let start = StoryValues { tip: START.with_angle(START_ANGLE), flow: START_FLOW };
+    live_brush(ui, data, story, look, options, start, |values| {
+        let diameter = format!("{:.0}", values.tip.diameter);
+        let level = format!("{:.0}", values.tip.level * 100.0);
+        let flow = format!("{:.0}", values.flow * 100.0);
+        let angle = format!("{:.0}", values.tip.angle);
+        craft_i18n::fmt(words.flow_values.as_str(), &[("diameter", &diameter), ("level", &level), ("flow", &flow), ("angle", &angle)])
+    })
+}
+
+/// The live brush on `story` from `start`, resized under `options`, with `readout` of its values as the story's
+/// readout. The resize preview and the tip cell show the tool's state, so the tool runs first.
+fn live_brush(
+    ui: &mut Ui,
+    data: &mut StoryData,
+    story: ToolStory<'_>,
+    look: Look,
+    options: BrushResizeOptions,
+    start: StoryValues,
+    readout: impl FnOnce(StoryValues) -> String,
+) -> StoryOutput {
+    let body = move |ui: &mut Ui, at: Rect, _: &CanvasView, brush: &mut StoryBrush, values: &mut StoryValues, host: &StoryHost| {
+        let (tip, pose) = tip_of(look.tip, values.tip, brush.pointer);
+        let _ = host.run(ui, &mut BrushPass { brush: &mut *brush, values: &mut *values, look, tip, pose, options });
+        let edge = falloff(values.tip);
         if let Some(preview) = brush.resize.preview(&edge) {
             let _ = preview.show_at(ui, at);
-        } else if let Some(cell) = BrushCursor::new(&tip_of(look.tip, *dimensions, brush.pointer).0).tip_cell().filter(|_| brush.pointer.is_some()) {
+        } else if let Some(cell) = BrushCursor::new(&tip_of(look.tip, values.tip, brush.pointer).0).tip_cell().filter(|_| brush.pointer.is_some()) {
             let _ = cell.show_at(ui, at);
         }
     };
-    tool_story(ui, data, story, StoryBrush::default, START, body, |run| {
-        let (diameter, level) = (format!("{:.0}", run.document.diameter), format!("{:.0}", run.document.level * 100.0));
-        StoryOutput::default().readout(craft_i18n::fmt(words.values.as_str(), &[("diameter", &diameter), ("level", &level)]))
-    })
+    tool_story(ui, data, story, StoryBrush::default, start, body, |run| StoryOutput::default().readout(readout(*run.document)))
 }
