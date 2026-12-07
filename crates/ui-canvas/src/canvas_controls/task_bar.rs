@@ -129,6 +129,10 @@ pub struct TaskBar<'a> {
     /// the accent (VectorCraft's).
     #[prop]
     edge: BarEdge,
+    /// The whole bar's opacity, its surface and shadow with its members, from 0 (invisible) to 1 (the default): a
+    /// selection bar that fades as the pointer moves away from it.
+    #[prop]
+    opacity: f32,
 }
 
 /// What a bar hangs from: the screen bounds of document points, or the canvas view's top edge, aligned in reading
@@ -302,6 +306,7 @@ impl<'a> TaskBar<'a> {
             member_gap: None,
             hang_gap: TaskBarHang::Gap,
             edge: BarEdge::Surface,
+            opacity: 1.0,
         }
     }
 
@@ -332,6 +337,7 @@ impl<'a> TaskBar<'a> {
             member_gap: None,
             hang_gap: TaskBarHang::Gap,
             edge: BarEdge::Surface,
+            opacity: 1.0,
         }
     }
 
@@ -360,8 +366,23 @@ impl<'a> TaskBar<'a> {
 
     /// Shows the bar inside `area`; `body` fills its members.
     pub fn show<R>(self, ui: &mut Ui, area: Rect, mut body: impl FnMut(&mut Ui, &mut TaskBarCx<'_>) -> R) -> Inner<TaskBarOutput, R> {
-        let TaskBar { label, hang, mut place, rows, kind, side, align, keep_clear, dismiss, compact, grip: grip_look, member_gap, hang_gap, edge } =
-            self;
+        let TaskBar {
+            label,
+            hang,
+            mut place,
+            rows,
+            kind,
+            side,
+            align,
+            keep_clear,
+            dismiss,
+            compact,
+            grip: grip_look,
+            member_gap,
+            hang_gap,
+            edge,
+            opacity,
+        } = self;
         let side = side.unwrap_or(match kind {
             TaskBarKind::Task | TaskBarKind::Fixed => Side::Below,
             TaskBarKind::Selection => Side::Above,
@@ -403,7 +424,8 @@ impl<'a> TaskBar<'a> {
         let overlay = match kind {
             TaskBarKind::Selection => selection_overlay(hung.as_ref(), area, dismiss),
             TaskBarKind::Task | TaskBarKind::Fixed => layer_overlay(&held, hung.as_ref(), area, movable),
-        };
+        }
+        .opacity(opacity);
         let layer = TaskBarLayer::new(label, overlay, shows, kind);
         let mut menu = MoreMenu { words: Arc::clone(&words), offered: movable, pinned: held.pinned, rows, placed: false, pick: None };
         // Only the task bar moves, so only it starts with the grip.
