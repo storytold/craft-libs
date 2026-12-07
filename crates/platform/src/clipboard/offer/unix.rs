@@ -14,7 +14,9 @@ use wl_clipboard_rs::paste::{self, ClipboardType, Seat, get_contents, get_mime_t
 
 use super::{Plan, Primary, arboard_write};
 use crate::clipboard::reopen::{Asker, Reopen};
-use crate::clipboard::types::{BITMAP, ClipboardError, ClipboardImage, GNOME_COPIED_FILES, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST};
+use crate::clipboard::types::{
+    BITMAP, ClipboardError, ClipboardImage, EMF, EPS, GNOME_COPIED_FILES, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST,
+};
 
 /// The Wayland text type the copy's text goes under.
 const UTF8_TEXT: &str = "text/plain;charset=utf-8";
@@ -85,6 +87,8 @@ pub(super) fn offered_has(offered: &[String], mime: &str) -> bool {
         MATHML => any(&[MATHML]),
         SVG => any(&[SVG]),
         PDF => any(&[PDF]),
+        EMF => any(&[EMF]),
+        EPS => any(&[EPS]),
         BITMAP | RGBA8 | PNG => any(&[PNG]),
         // GNOME Files' own list reads as copied files too.
         URI_LIST => any(&[URI_LIST, GNOME_COPIED_FILES]),
