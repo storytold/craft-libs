@@ -488,3 +488,21 @@ fn a_new_files_rows_count_narrow_characters_narrow() {
     let heights: Vec<i64> = rebuilt.sections[0].iter("hp:cellSz").filter_map(|c| c.get("height").and_then(|h| h.parse().ok())).collect();
     assert!(heights.len() >= 2 && heights[0] > 2 * heights[1], "{heights:?}");
 }
+
+/// A row's height counts the text after a line break in the same run (it was left out, so a cell
+/// of a short line, a break and a long text got the height of one line).
+#[test]
+fn a_new_files_rows_count_text_after_a_line_break() {
+    let mut t = craft_wordmodel::table::Table::new(2, 1, 200.0);
+    for (r, row) in t.rows.iter_mut().enumerate() {
+        let text = if r == 0 { "가".to_string() } else { format!("가{}{}", craft_wordmodel::para::LINE_BREAK, "나".repeat(300)) };
+        for cell in row.cells.iter_mut() {
+            *cell = craft_wordmodel::table::Cell { props: cell.props.clone(), ..craft_wordmodel::table::Cell::with_text(&text) };
+        }
+    }
+    let mut doc = craft_wordmodel::Document::from_text("");
+    doc.body = vec![std::sync::Arc::new(craft_wordmodel::Block::Table(t))];
+    let rebuilt = read::open(&crate::write(&doc).unwrap()).unwrap();
+    let heights: Vec<i64> = rebuilt.sections[0].iter("hp:cellSz").filter_map(|c| c.get("height").and_then(|h| h.parse().ok())).collect();
+    assert!(heights.len() >= 2 && heights[1] > 5 * heights[0], "{heights:?}");
+}

@@ -442,6 +442,8 @@ pub(crate) struct Metrics {
     char_width: std::collections::HashMap<String, [(i64, i64); 2]>,
     /// Line spacing kind and value, space before plus after.
     para: std::collections::HashMap<String, (String, i64, i64)>,
+    /// Paragraph shapes whose Hangul words may break between syllables.
+    break_words: std::collections::HashSet<String>,
 }
 
 impl Metrics {
@@ -461,6 +463,9 @@ impl Metrics {
                 .map_or(("PERCENT".to_string(), 160), |l| (l.get("type").unwrap_or("PERCENT").to_string(), num(l, "value")));
             let around = child(p, "hh:margin")
                 .map_or(0, |mg| ["hc:prev", "hc:next"].iter().filter_map(|t| child(mg, t)).map(|e| num(e, "value").max(0)).sum());
+            if child(p, "hh:breakSetting").and_then(|b| b.get("breakNonLatinWord")) == Some("BREAK_WORD") {
+                m.break_words.insert(p.get("id").unwrap_or("").to_string());
+            }
             m.para.insert(p.get("id").unwrap_or("").to_string(), (kind, value, around));
         }
         m
@@ -468,7 +473,7 @@ impl Metrics {
 
     /// How tall paragraph `p` is set `width` HWPUNIT wide, roughly, with its objects in line and
     /// its tables.
-    fn paragraph_height(&self, p: &Element, width: i64) -> i64 {
+    fn paragraph_height(&self, p: &Element, width: i64) -> (i64, i64, i64) {
         let runs: Vec<&Element> = p.children.iter().filter(|c| c.tag == "hp:run").collect();
         let size = runs.iter().filter_map(|r| self.char_height.get(r.get("charPrIDRef").unwrap_or(""))).copied().max().unwrap_or(1000).max(1);
         let (kind, value, around) = self.para.get(p.get("paraPrIDRef").unwrap_or("")).cloned().unwrap_or_else(|| ("PERCENT".into(), 160, 0));
@@ -479,30 +484,48 @@ impl Metrics {
             _ => size * value.max(0) / 100,
         }
         .max(1);
-        let mut em = 0i64;
-        let mut breaks = 0i64;
+        // The text as words (each character's width, whether all its characters are Hangul) and
+        // hard line breaks; laid in lines below.
+        // Widths: full-width characters one em, spaces and punctuation 0.3 em, other characters
+        // 0.5 em, a tab two; each scaled by its shape's width and moved by its spacing.
+        let width = width.max(size);
+        let break_hangul = self.break_words.contains(p.get("paraPrIDRef").unwrap_or(""));
+        let mut words: Vec<Word> = vec![Word::default()];
+        let mut any_text = false;
         let mut tall = 0i64;
         let mut tables = 0i64;
         for r in &runs {
+            let shape = r.get("charPrIDRef").unwrap_or("");
+            let [(hr, hs), (lr, ls)] = self.char_width.get(shape).copied().unwrap_or([(100, 0), (100, 0)]);
+            let wide = |ch: char| {
+                match ch as u32 {
+                    0x1100.. => size * (hr + hs) / 100,
+                    _ if ch == ' ' || ch.is_ascii_punctuation() => size * (30 * lr / 100 + ls) / 100,
+                    _ => size * (50 * lr / 100 + ls) / 100,
+                }
+                .max(0)
+            };
             for c in &r.children {
                 match c.tag.as_str() {
                     "hp:t" => {
-                        // full-width characters one em, spaces and punctuation 0.3 em, other
-                        // characters 0.5 em; each scaled by its shape's width and moved by its
-                        // spacing
-                        let shape = r.get("charPrIDRef").unwrap_or("");
-                        let [(hr, hs), (lr, ls)] = self.char_width.get(shape).copied().unwrap_or([(100, 0), (100, 0)]);
-                        em += c
-                            .text
-                            .chars()
-                            .map(|ch| match ch as u32 {
-                                0x1100.. => size * (hr + hs) / 100,
-                                _ if ch == ' ' || ch.is_ascii_punctuation() => size * (30 * lr / 100 + ls) / 100,
-                                _ => size * (50 * lr / 100 + ls) / 100,
-                            })
-                            .map(|w| w.max(0))
-                            .sum::<i64>();
-                        breaks += c.children.iter().filter(|k| k.tag == "hp:lineBreak").count() as i64;
+                        // the text, then each inline element (tab, line break) and the text after it
+                        let mut pieces: Vec<(Option<&str>, &str)> = vec![(None, c.text.as_str())];
+                        pieces.extend(c.children.iter().map(|k| (Some(k.tag.as_str()), k.tail.as_str())));
+                        for (tag, text) in pieces {
+                            match tag {
+                                Some("hp:lineBreak") => words.push(Word { hard_break: true, ..Word::default() }),
+                                Some("hp:tab") => words.last_mut().map_or((), |w| w.push(size * 2, false)),
+                                _ => {}
+                            }
+                            for ch in text.chars() {
+                                any_text = true;
+                                if ch == ' ' {
+                                    words.push(Word { space: wide(ch), ..Word::default() });
+                                } else if let Some(w) = words.last_mut() {
+                                    w.push(wide(ch), ch as u32 >= 0x1100);
+                                }
+                            }
+                        }
                     }
                     "hp:tbl" => tables += child(c, "hp:sz").map_or(0, |sz| num(sz, "height").max(0)),
                     _ => {
@@ -514,11 +537,16 @@ impl Metrics {
                 }
             }
         }
-        let lines = (em + width.max(size) - 1) / width.max(size);
+        // More than one line: laid again in 95% of the width, as Hancom's breaks leave more room
+        // at line ends than words do here (rows of two or three lines cut their last line).
+        let lines = match lay(&words, width, break_hangul) {
+            n if n > 1 => lay(&words, width * 95 / 100, break_hangul),
+            n => n,
+        };
         // a paragraph holding only a table takes no line of its own (viewer: tables in paragraphs
         // of their own stand one on another)
-        let lines = if em == 0 && tables > 0 { breaks } else { lines.max(1) + breaks };
-        lines * line + (tall - line).max(0) + tables + around
+        let lines = if !any_text && tables > 0 { lines - 1 } else { lines };
+        (lines * line + (tall - line).max(0) + tables + around, lines, size)
     }
 
     /// The height a table cell's paragraphs `paras` need, `width` wide inside margins `top` and
@@ -527,8 +555,62 @@ impl Metrics {
         if self.char_height.is_empty() {
             return 0;
         }
-        paras.iter().map(|p| self.paragraph_height(p, width)).sum::<i64>() + top.max(0) + bottom.max(0)
+        let laid: Vec<(i64, i64, i64)> = paras.iter().map(|p| self.paragraph_height(p, width)).collect();
+        // text of more than one line gets half its size more: such rows cut their last line in
+        // Hancom's viewer, while rows of one line fit as estimated
+        let lines: i64 = laid.iter().map(|l| l.1).sum();
+        let slack = if lines > 1 { laid.iter().map(|l| l.2).max().unwrap_or(0) / 2 } else { 0 };
+        laid.iter().map(|l| l.0).sum::<i64>() + slack + top.max(0) + bottom.max(0)
     }
+}
+
+/// A word of a paragraph for estimating its lines: its characters' widths, whether they are all
+/// Hangul, the space before it, and whether a hard line break comes before it.
+#[derive(Default)]
+struct Word {
+    widths: Vec<i64>,
+    not_hangul: bool,
+    space: i64,
+    hard_break: bool,
+}
+
+impl Word {
+    fn push(&mut self, w: i64, hangul: bool) {
+        self.widths.push(w);
+        self.not_hangul |= !hangul;
+    }
+}
+
+/// How many lines `words` take laid `width` wide: a word that does not fit starts the next line
+/// (Hangul words break between syllables when `break_hangul`, and a word wider than the line
+/// breaks anywhere); a space at a line's end takes no room.
+fn lay(words: &[Word], width: i64, break_hangul: bool) -> i64 {
+    let (mut lines, mut used) = (1i64, 0i64);
+    for w in words {
+        if w.hard_break {
+            lines += 1;
+            used = 0;
+        }
+        if used > 0 && used + w.space <= width {
+            used += w.space;
+        }
+        let total: i64 = w.widths.iter().sum();
+        if used + total <= width {
+            used += total;
+        } else if (!w.not_hangul && break_hangul) || total > width {
+            for &c in &w.widths {
+                if used + c > width && used > 0 {
+                    lines += 1;
+                    used = 0;
+                }
+                used += c;
+            }
+        } else {
+            lines += 1;
+            used = total;
+        }
+    }
+    lines
 }
 
 pub(crate) struct Encoder {
