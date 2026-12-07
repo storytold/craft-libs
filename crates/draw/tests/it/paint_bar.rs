@@ -575,7 +575,22 @@ fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
             ]]
         };
         let filtered = entered(label, true, &at_once);
-        assert!(filtered < 0.1, "{label} one-pass composition of 5.5 kept its separator: {filtered}");
+        let unfiltered = entered(label, false, &at_once);
+        assert!((filtered - 0.55).abs() > 1e-9, "{label} one-pass composition of 5.5 never reads as 55: {filtered}");
+        assert!((filtered - unfiltered).abs() < 1e-9, "{label} one-pass composition: {filtered} != {unfiltered} without the filter");
+        // The same with an empty end, so the typed text is the composition's only payload.
+        let text_only = || {
+            vec![vec![
+                Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None }),
+                Event::Text("5.5".to_owned()),
+                Event::Ime(ImeEvent::Commit(String::new())),
+            ]]
+        };
+        let filtered = entered(label, true, &text_only);
+        let unfiltered = entered(label, false, &text_only);
+        assert!((filtered - START).abs() > 1e-9, "{label} composed text alone changed the value: {filtered}");
+        assert!(filtered < 0.1, "{label} composed text alone kept its separator: {filtered}");
+        assert!((filtered - unfiltered).abs() < 1e-9, "{label} composed text alone: {filtered} != {unfiltered} without the filter");
     }
 }
 
