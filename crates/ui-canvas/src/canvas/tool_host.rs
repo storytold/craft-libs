@@ -357,12 +357,12 @@ impl ViewPan {
 }
 
 /// A valid discrete click of the selected Zoom tool, from [`ToolHostResponse::zoom_step`].
-/// A source view at its limit stays unchanged but still reports the direction: peers step from
+/// The source view may stay at a limit or use its configured minimum-click behavior. Peers step from
 /// their own zooms, ranges and centres. This receipt does not select or synchronize peers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ViewZoomStep {
-    /// The resolved direction: true steps out, false steps in.
+    /// The direction requested by the click and modifiers: true is out, false is in.
     pub out: bool,
 }
 
@@ -436,6 +436,8 @@ struct HostState {
     /// A `Removed` cancel ended the gesture while its drag session ran on, with the count of sessions started on the
     /// context then: [`ToolHost::cancel`] ends that session while no later one has started.
     detached_session: Option<u64>,
+    /// How many eases the canvas's tools asked for: the next one's number, which tells it from every earlier one.
+    eases: u64,
 }
 
 /// The rows a gesture's press or drag asked to show beside the pointer, and the snap lines and measures it marked.
@@ -709,6 +711,7 @@ impl<'m> ToolHost<'m> {
             answered: false,
             gesture_lines: None,
         };
+        run.each_pass_lent();
         run.call(hover_pointer(&input, pass.press), |tool, cx| tool.each_pass(cx));
         run.lend(hover_pointer(&input, pass.press), takes_primary);
         run.glide();
@@ -749,7 +752,8 @@ impl<'m> ToolHost<'m> {
                 response.pan = Some(ViewPan::new(view.center - before.center, scroll_all));
             }
             let steer = match (requests.ease, pass.space) {
-                (Some(ease), Some(drawn)) => Steer::Ease { from: drawn.view, anchor: ease.anchor },
+                // A tool's ease is the Zoom tool's click: a zoom step.
+                (Some(ease), Some(drawn)) => Steer::Ease { from: drawn.view, anchor: ease.anchor, token: Some(ease.token), step: true },
                 _ => Steer::Stop,
             };
             zoom_motion::steer(&ctx, pass.id, steer);
@@ -1221,7 +1225,8 @@ impl<'a, 't: 'a> Run<'a, 't> {
             .down(self.down)
             .caps_lock(self.caps)
             .gesture(self.state.gesture.map(|active| active.id).or(self.ending))
-            .over_target(self.over_target());
+            .over_target(self.over_target())
+            .eases(self.state.eases);
         let cx = cx.env(self.env);
         match self.snap {
             Some(snap) => cx.snapping(snap),
@@ -1253,6 +1258,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
 
     /// Takes what a call asked for. A view it set is the view the calls after it in the pass start from.
     fn absorb(&mut self, mut cx: ToolContext<'_>, selected: bool) {
+        self.state.eases = self.state.eases.max(cx.eases_asked());
         let asked = cx.take_requests();
         let temporary = self.state.gesture.map_or(self.temporary_tool, |active| active.temporary_tool);
         if selected && !temporary {
@@ -1292,6 +1298,15 @@ impl<'a, 't: 'a> Run<'a, 't> {
         match stand {
             Some(stand) => stand,
             None => run_as(self.set.as_deref_mut(), self.momentary, &mut *self.selected),
+        }
+    }
+
+    /// The selected tool's pass while a momentary tool stands in for it.
+    fn each_pass_lent(&mut self) {
+        if self.momentary.is_some() {
+            let mut cx = self.context(None);
+            self.selected.each_pass_lent(&mut cx);
+            self.absorb(cx, false);
         }
     }
 

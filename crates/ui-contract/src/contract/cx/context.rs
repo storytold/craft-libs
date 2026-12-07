@@ -239,6 +239,8 @@ pub struct CxCore<'a> {
     pub(crate) submitted: bool,
     /// Escape abandoned the text part's edit.
     pub(crate) escaped: bool,
+    /// The text part let go of text that does not parse.
+    pub(crate) rejected: bool,
 }
 
 impl<C: Component> Cx<'_, C> {
