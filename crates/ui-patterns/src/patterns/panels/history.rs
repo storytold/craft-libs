@@ -119,7 +119,8 @@ impl HistoryFooter {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum HistoryEvent {
-    /// The user picked a row: the document goes to it.
+    /// The user picked a row: the document goes to it. A click on the row that is already current is reported too,
+    /// so a host that left that state (by an edit the panel has not shown yet) goes back to it.
     Select(HistoryKey),
     /// The user set the row as the source of the history brush.
     SetSource(HistoryKey),
@@ -387,6 +388,9 @@ impl<'a> HistoryPanel<'a> {
                             picked.push(HistoryEvent::Select(*key));
                         }
                     }
+                    // The list's selection is the current row, so a click on it changes no selection and only
+                    // `Picked` carries it; a click on any other row reports `Selection`, never both.
+                    CollectionEvent::Picked { key, .. } => picked.push(HistoryEvent::Select(key)),
                     CollectionEvent::Toggle(edit) => {
                         let ended = matches!(edit.phase(), Some(GesturePhase::Commit) | None);
                         if let (true, Some(cell)) = (ended, edit.value())
