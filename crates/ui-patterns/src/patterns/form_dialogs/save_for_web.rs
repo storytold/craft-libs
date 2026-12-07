@@ -749,6 +749,12 @@ impl<'a> SaveForWebDialog<'a> {
                             asked.table.push(ColorTableEvent { edit: ColorTableEdit::Shift([r, g, b]), colors: vec![from] });
                         }
                     }
+                    // The settings fell back to another format since Save… named the file (the host stopped offering
+                    // its format): a path named for the old format would not match what is written, so it is asked
+                    // for again in the format the settings now have.
+                    HostAnswer::Path { key, path } if key == SAVE_PATH_KEY && named_for_another(&path, options.format) => {
+                        cx.requests().request_path(save_request(&name, options.format));
+                    }
                     HostAnswer::Path { key, path } if key == SAVE_PATH_KEY => {
                         chosen = Some(path);
                         cx.request_close_as(CloseReason::Activated);
@@ -958,6 +964,14 @@ fn save_request(name: &str, format: WebFormat) -> PathRequest {
     let stem = Path::new(name).file_stem().map_or_else(|| name.to_owned(), |stem| stem.to_string_lossy().into_owned());
     let extension = format.extension();
     PathRequest::save(SAVE_PATH_KEY, format!("{stem}.{extension}"), [PathFilter::new(format.name(), &[extension])])
+}
+
+/// Whether `path`'s extension is another Save for Web format's than `format`'s (a name the user typed with an
+/// extension of no web format is theirs to keep).
+fn named_for_another(path: &Path, format: WebFormat) -> bool {
+    let Some(extension) = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()) else { return false };
+    let of = |f: WebFormat| f.extension() == extension || (f == WebFormat::Jpeg && matches!(extension.as_str(), "jpeg" | "jpe"));
+    !of(format) && WebFormat::ALL.into_iter().any(of)
 }
 
 /// The pan and zoom hint, naming the key the wheel zooms with on this platform.

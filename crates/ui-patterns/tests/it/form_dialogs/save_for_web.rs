@@ -822,3 +822,23 @@ fn the_preview_panes_take_the_height_beside_the_settings() {
         assert!(lower.iter().all(|pane| upper.iter().all(|up| pane.top() >= up.bottom())), "{view}: the second row is below the first");
     }
 }
+
+/// A path whose extension names another format than the settings' (they fell back to another format after Save…
+/// asked for it) is asked for again in the settings' format, so the file written always matches its name. A name with
+/// an extension of no web format, or JPEG's other spellings, is kept.
+#[trial]
+fn a_path_named_for_another_format_is_asked_for_again() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    assert_eq!(current(&host).format, WebFormat::Jpeg);
+    let save = fixture.by_label("Save…").expect("the Save button");
+    fixture.click(&save).idle(4);
+    let request = host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(HostedSaveForWeb::pick_path).expect("Save asks for a path");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").answer_path(request.key.clone(), PathBuf::from("/tmp/poster.png"));
+    fixture.idle(6);
+    let again = host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(HostedSaveForWeb::pick_path).expect("asked again, still open");
+    assert_eq!(again.key, request.key);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").answer_path(again.key.clone(), PathBuf::from("/tmp/poster.JPEG"));
+    fixture.idle(6);
+    let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("a JPEG name finishes the dialog");
+    assert_eq!((result.options.format, result.path), (WebFormat::Jpeg, Some(PathBuf::from("/tmp/poster.JPEG"))));
+}
