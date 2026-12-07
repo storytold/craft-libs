@@ -23,7 +23,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow, RowEvent, ThumbSize, ToggleCell, ToggleFace, ToggleState, TrailingFace, TreeLeaves};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::{FacesCx, IconSpec};
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::StageAccess;
 
 use super::banner::FontPreviewBanner;
@@ -318,6 +318,43 @@ fn filter_bar(ui: &mut egui::Ui, filters: &mut FontFilters, hide_classes: &mut b
     });
 }
 
+/// The toolbar's active filters, below its controls, without changing which optional axes the host offers.
+fn filter_summary(ui: &mut egui::Ui, filters: &FontFilters, sets: &[FamilySet<'_>], words: &FontPickerWords) {
+    let env = Env::of(ui);
+    let sets: Vec<Label> =
+        sets.iter().filter(|set| set.enabled && filters.sets.iter().any(|key| key == set.key)).map(|set| env.view().resolve(&set.label)).collect();
+    if let Some(label) = filtering_label(filters, &sets, words) {
+        Text::new(label).show(ui);
+    }
+}
+
+/// Class first, then toggles in icon order, followed by the optional host axes. Hidden classes still filter.
+fn filtering_label(filters: &FontFilters, sets: &[Label], words: &FontPickerWords) -> Option<Label> {
+    let mut labels = Vec::new();
+    if let Some(class) = filters.class {
+        labels.push(class_label(class, words));
+    }
+    if filters.variable {
+        labels.push(words.filtering_variable.clone());
+    }
+    if filters.favorites {
+        labels.push(words.filtering_favorites.clone());
+    }
+    if filters.similar.is_some() {
+        labels.push(words.filtering_similar.clone());
+    }
+    if let Some(script) = filters.script {
+        labels.push(script_label(script, words));
+    }
+    labels.extend_from_slice(sets);
+    if labels.is_empty() {
+        None
+    } else {
+        let list = labels.iter().map(Label::as_str).collect::<Vec<_>>().join(", ");
+        Some(Label::from(words.filtering.fill(&[("filters", list.as_str())])))
+    }
+}
+
 /// The classes as a collection source: All Classes (key 0), then each class (its position in `FontClass::ALL` plus one).
 struct Classes<'a>(&'a [Label]);
 
@@ -541,6 +578,7 @@ fn filter_area(
         if properties.is_some() {
             property_rows(ui, &mut filters.properties, true, words);
         }
+        filter_summary(ui, filters, sets, words);
     }
 }
 
@@ -1049,3 +1087,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         popup.close(cx);
     }
 }
+
+#[cfg(feature = "suite")]
+#[path = "filtering_label_tests.rs"]
+pub(crate) mod filtering_label_tests;
