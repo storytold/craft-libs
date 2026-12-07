@@ -33,7 +33,8 @@ pub enum StatusMessageLook {
     /// In the body type, a neutral message in the faint ink.
     #[default]
     Body,
-    /// FilmCraft's: in the caption type, a neutral message in the muted ink, quieter than the panels over the bar.
+    /// FilmCraft's: in the caption type, a neutral message in the muted ink, quieter than the panels over the bar; a
+    /// message that is no link can be selected and copied.
     Caption,
 }
 
@@ -108,8 +109,8 @@ impl StatusMessage {
 
     /// Shows the message after a rule (none when it starts the bar): in the type and ink of the app's
     /// [`StatusMessageLook`], or in the colour of its tone, on one line that ends in an ellipsis when it does not fit and
-    /// then shows whole in a tooltip. A message that is no link can be selected and copied whole, so a path or an error
-    /// reaches another app. The status bar's live region announces it. An empty message shows nothing, its rule
+    /// then shows whole in a tooltip. With the `Caption` look, a message that is no link can be selected and copied whole,
+    /// so a path or an error reaches another app. The status bar's live region announces it. An empty message shows nothing, its rule
     /// included.
     pub fn show(&self, ui: &mut Ui) -> Option<Response> {
         if self.text.as_str().is_empty() {
@@ -130,6 +131,19 @@ impl StatusMessage {
                 link = link.automation_key(key.to_string());
             }
             return Some(link.show(ui).response().clone());
+        }
+        if look == StatusMessageLook::Body {
+            let text = Text::new(self.text.clone()).role(look.role()).elide(Elide::End);
+            let text = if self.tone == Tone::Neutral { text.shade(look.shade()) } else { text.tone(self.tone) };
+            let text = match &self.tooltip {
+                Some(tooltip) => text.tooltip(TooltipSpec::new(tooltip.clone())),
+                None => text,
+            };
+            let text = match &self.automation_key {
+                Some(key) => text.automation_key(key.to_string()),
+                None => text,
+            };
+            return Some(text.show(ui));
         }
         let shown = Env::of(ui).view().resolve(&self.text);
         // The message names its node: it is the only label the text has.

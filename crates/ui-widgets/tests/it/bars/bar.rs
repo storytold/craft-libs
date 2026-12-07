@@ -1010,11 +1010,24 @@ fn status_progress_start_holds_while_the_time_left_changes() {
 
 /// A status bar `width` wide showing `message` after a readout.
 fn message_fixture(message: StatusMessage, width: f32) -> Fixture {
+    message_fixture_in(StatusMessageLook::Body, message, width)
+}
+
+/// [`message_fixture`] in an app whose status messages read in `look`.
+fn message_fixture_in(look: StatusMessageLook, message: StatusMessage, width: f32) -> Fixture {
     let mut fixture = Fixture::new(move |ui| {
-        Bar::new("Status", BarKind::Status).show(ui, |ui, _| {
-            Text::new("Doc: 25M/30M").show(ui);
-            message.show(ui);
-        });
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(look);
+            },
+            |ui| {
+                Bar::new("Status", BarKind::Status).show(ui, |ui, _| {
+                    Text::new("Doc: 25M/30M").show(ui);
+                    message.show(ui);
+                });
+            },
+        );
     });
     fixture.room(Vec2::new(width, 80.0)).settle();
     fixture
@@ -1058,12 +1071,20 @@ fn a_status_message_that_starts_the_bar_drops_its_rule_and_its_room() {
     assert!(gap_with_rule > gap_plain + SLACK, "the rule after a readout lost its room: {gap_with_rule} against {gap_plain}");
 }
 
-/// A message too long for its status bar ends in an ellipsis, shows whole in its tooltip, and a press, Select All and
-/// Copy copy it whole; a message with a command is a link, which offers no text to select.
+/// In the Caption look, a message too long for its status bar ends in an ellipsis, shows whole in its tooltip, and a
+/// press, Select All and Copy copy it whole; a message with a command is a link, which offers no text to select. In the
+/// default Body look the message is plain text, as it always was: there is nothing to select.
 #[trial]
 fn a_status_message_selects_and_copies_its_whole_text() {
     const LONG: &str = "Couldn't save /projects/2026/posters/summer-festival/poster-final-v12.indd: the disk is full";
-    let mut fixture = message_fixture(StatusMessage::new(LONG).tone(Tone::Bad), 360.0);
+    let mut plain = message_fixture(StatusMessage::new(LONG).tone(Tone::Bad), 360.0);
+    let at = plain.texts().iter().find(|run| run.text == LONG).map(|run| run.rect).expect("the message is painted");
+    plain.click_at(at.center());
+    plain.key(Key::A, Modifiers::COMMAND);
+    plain.frame(vec![Event::Copy]);
+    assert!(plain.copied().is_empty(), "the default look's message copied {:?}: it is no selectable text", plain.copied());
+
+    let mut fixture = message_fixture_in(StatusMessageLook::Caption, StatusMessage::new(LONG).tone(Tone::Bad), 360.0);
     let cut = fixture.texts().iter().find(|run| run.text == LONG).cloned().expect("the message is painted");
     assert!(cut.elided, "the message fits a 360-point bar: the trial needs it cut");
 
@@ -1077,7 +1098,7 @@ fn a_status_message_selects_and_copies_its_whole_text() {
     fixture.frame(vec![Event::Copy]);
     assert_eq!(fixture.copied(), [LONG], "Select All and Copy did not copy the whole message");
 
-    let mut link = message_fixture(StatusMessage::new("Rendering on the CPU").command(EditCommands::Undo), 900.0);
+    let mut link = message_fixture_in(StatusMessageLook::Caption, StatusMessage::new("Rendering on the CPU").command(EditCommands::Undo), 900.0);
     assert!(link.press_only_stops().is_empty(), "the link form offers text to select");
     let shown = link.texts().iter().find(|run| run.text == "Rendering on the CPU").map(|run| run.rect).expect("the link is painted");
     link.click_at(shown.center());
@@ -1281,7 +1302,11 @@ fn a_neutral_status_message_reads_faint_by_default_and_muted_in_the_caption_look
     fn ink(show: impl Fn(&mut egui::Ui) + 'static) -> craft_ui::style::TextLook {
         let mut fixture = Fixture::new(show);
         fixture.settle();
-        let style = fixture.styles_of(std::any::type_name::<SelectableText<'static>>()).into_iter().next().expect("the text resolved its style");
+        // The default look shows plain text; the Caption look selectable text.
+        let style = [std::any::type_name::<SelectableText<'static>>(), std::any::type_name::<craft_ui::display::Text>()]
+            .into_iter()
+            .find_map(|name| fixture.styles_of(name).into_iter().next())
+            .expect("the text resolved its style");
         style.looks.texts.first().cloned().expect("the text has a text look")
     }
     let message = |look: Option<StatusMessageLook>| {
