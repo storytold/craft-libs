@@ -9,10 +9,10 @@
 
 use super::{DockConfig, FloatingGroupOutput, PanelSpec};
 use crate::runtime::windows::{WindowAction, WindowHost, WindowSpec};
-use crate::runtime::{drag, overlay, pointer};
+use crate::runtime::{drag, memory, overlay, pointer};
 use craft_behavior::dock::{Action, Floating};
 use craft_behavior::placement::{Defaults, monitor_of, place};
-use craft_behavior::{Buttons, GesturePhase, Monitor};
+use craft_behavior::{Buttons, GesturePhase, Monitor, MonitorKey};
 use craft_host::target::{Os, WindowKind};
 use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 
@@ -80,15 +80,22 @@ pub fn in_app(ctx: &Context, desktop: Rect) -> Option<Rect> {
 /// monitors, with the main window's monitor as the home of a window whose position is unknown. A window with no
 /// position, and one never shown in an OS window, opens where its group sits in the main window.
 pub fn restore<P>(ctx: &Context, window: &Floating<P>) -> Rect {
-    restored(ctx, window, None, None).0
+    restored(ctx, window, None, None, None).0
 }
 
 /// [`restore`], for a window that shows at `shown` when its content sets its size (a column with steps), else at
 /// its placement's size: placed for that size, and moved the least that puts it fully in the work area of the monitor
 /// it lands on. With the rect, that work area's height. A window taller than the work area keeps its top there.
 /// With `chosen_at`, the window lands where it would at that size instead, and shows at `shown` there. With the
-/// height, the placement's scale, where the window opens at a saved place.
-fn restored<P>(ctx: &Context, window: &Floating<P>, shown: Option<Vec2>, chosen_at: Option<Vec2>) -> (Rect, Option<f32>, Option<f32>) {
+/// height, the placement's scale, where the window opens at a saved place. `group` is the id of the group that shows
+/// the window, under which a window with no saved place keeps the monitor it wrapped to fit.
+fn restored<P>(
+    ctx: &Context,
+    window: &Floating<P>,
+    shown: Option<Vec2>,
+    chosen_at: Option<Vec2>,
+    group: Option<egui::Id>,
+) -> (Rect, Option<f32>, Option<f32>) {
     let host = WindowHost::of(ctx);
     let monitors = host.monitors();
     let main = host.facts(ViewportId::ROOT);
@@ -142,8 +149,16 @@ fn restored<P>(ctx: &Context, window: &Floating<P>, shown: Option<Vec2>, chosen_
         })
     };
     // On macOS a window with no saved place is measured on each monitor at that monitor's own scale, and is on the one
-    // that shows most of it in desktop points; when none shows it, it is on the nearest at the main window's scale.
-    let at_scale = |scale: f32| Rect::from_min_max(rect.min * scale, rect.max * scale);
+    // that shows most of it in desktop points; when none shows it, it is on the nearest at the main window's scale. A
+    // window that wrapped after it opened at `chosen_at` is measured at that size, and keeps that monitor in later
+    // passes, where it shows at the wrapped size, until it is at a recorded placement.
+    let picked = Rect::from_min_size(rect.min, chosen_at.unwrap_or(size));
+    let at_scale = |scale: f32| Rect::from_min_max(picked.min * scale, picked.max * scale);
+    let kept_id = group.filter(|_| !saved_place).map(wrapped_on_id);
+    let kept = || {
+        let key = memory::with_session(ctx, kept_id?, |kept: &mut Option<MonitorKey>| kept.clone())?;
+        monitors.iter().find(|monitor| monitor.key == key)
+    };
     let shown_on = |monitor: &Monitor| {
         let scale = scale_on(monitor);
         let overlap = at_scale(scale).intersect(monitor.rect_px());
@@ -163,9 +178,13 @@ fn restored<P>(ctx: &Context, window: &Floating<P>, shown: Option<Vec2>, chosen_
             .flatten();
         shown.or_else(|| monitor_of(&monitors, at_scale(if saved_place { placed.scale } else { main_scale * zoom })))
     };
-    let Some(on) = by_key.or_else(under_corner).or_else(most) else {
+    let rewrap = chosen_at.is_some();
+    let Some(on) = by_key.or_else(under_corner).or_else(|| kept().filter(|_| !rewrap)).or_else(most) else {
         return (rect, None, None);
     };
+    if let Some(id) = kept_id.filter(|_| rewrap) {
+        memory::with_session(ctx, id, |kept: &mut Option<MonitorKey>| *kept = Some(on.key.clone()));
+    }
     let scale = scale_on(on);
     let corner = rect.min * scale;
     // The window lays out at its monitor's own scale and the interface zoom: its content's room is the work area in
@@ -202,7 +221,8 @@ pub fn opening<P>(
 }
 
 /// [`opening`] for a window whose content wrapped to show at `shown` after it opened at `chosen_at` (a column with
-/// steps that wraps to fit its monitor's work area): it opens on the monitor it opens on at `chosen_at`, at `shown`.
+/// steps that wraps to fit its monitor's work area): it opens on the monitor it opens on at `chosen_at`, at `shown`,
+/// and stays on that monitor in later passes until it is at a recorded placement.
 #[doc(hidden)]
 pub fn rewrapped<P>(
     ctx: &Context,
@@ -229,10 +249,18 @@ pub fn rewrapped<P>(
         Some(Rect::from_min_size(Pos2::from(at), Vec2::from(native.normal.size)))
     });
     let (rect, room, scale) = match recorded {
-        Some(rect) => (rect, None, None),
-        None => restored(ctx, window, shown, chosen_at),
+        Some(rect) => {
+            memory::with_session(ctx, wrapped_on_id(group), |kept: &mut Option<MonitorKey>| *kept = None);
+            (rect, None, None)
+        }
+        None => restored(ctx, window, shown, chosen_at, Some(group)),
     };
     Opening { rect, spec: Some(spec_for(specs)), waits: false, room, scale: room.and(scale) }
+}
+
+/// The session slot of the monitor that a window with no saved place, shown by the group `group`, wrapped to fit.
+fn wrapped_on_id(group: egui::Id) -> egui::Id {
+    memory::sub(group, "wrapped on monitor")
 }
 
 /// Asks for the pass in which a group that waits to open its OS window ([`Opening::waits`]) opens it: the next one once

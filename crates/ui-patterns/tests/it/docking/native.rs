@@ -1082,6 +1082,30 @@ fn a_native_stepped_palette_off_every_monitor_corner_is_measured_at_each_monitor
     assert_eq!(palette_steps(&dock), Some(1), "the column fits the dense monitor's work area at one step");
 }
 
+/// On macOS a native stepped palette with no saved place that wraps to fit the monitor it opened on stays on that
+/// monitor, even when its wider wrapped column shows more of another one.
+#[trial]
+fn a_native_stepped_palette_that_wraps_stays_on_the_monitor_it_opened_on_on_macos() {
+    let system = Arc::new(FakeSystem::new());
+    let dense = MonitorKey::new("Dense", [3200, 1000]);
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("Main", [1600, 700]), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]),
+        Monitor::new(dense.clone(), [3200, 0], [3200, 1000], 2.0).with_work_px([3200, 0], [3200, 900]),
+    ]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    // The group sits at 1580, -10 on the desktop. Its one-step column shows most of the main monitor, and wraps to fit
+    // the main monitor's 660 points of work area; the wrapped column is wider and shows more of the dense monitor,
+    // whose 450 points of work area are shorter than it.
+    let mut palette = Floating::new(102, column, Rect::from_min_max(Pos2::new(1480.0, -110.0), Pos2::new(1672.0, 890.0)));
+    let mut saved = Placement::new([192.0, 1000.0], 1.0);
+    saved.monitor = Some(dense);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Mac, system, palette, true, 30);
+    let at = opened_palette(&mut dock);
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 660.0));
+    assert!(work.contains_rect(at), "the window stays inside the main monitor's work area: {at:?}, {:?} steps", palette_steps(&dock));
+}
+
 /// A native stepped palette with a grip title row, which draws no rule under the row, opens at its content and title
 /// row's height without the rule, and keeps its one step on a work area that height exactly fills.
 #[trial]
