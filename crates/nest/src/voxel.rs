@@ -7,9 +7,56 @@ use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Vec2};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
 /// A part to pack: its paths and the tight bounds they occupy, in the caller's units.
+///
+/// Build one with [`Part::new`]; the struct can grow fields without a break.
+#[non_exhaustive]
 pub struct Part<'a> {
     pub paths: &'a [BezPath],
     pub bounds: Rect,
+}
+
+impl<'a> Part<'a> {
+    /// A part of `paths`, whose tight bounds are `bounds`.
+    pub fn new(paths: &'a [BezPath], bounds: Rect) -> Self {
+        Self { paths, bounds }
+    }
+}
+
+/// How [`pack`] packs: the cell size, the angles to try and the spacing between parts, all in the
+/// caller's units (angles in degrees).
+///
+/// Start from [`Options::new`] and set what differs from the defaults: a single angle of `0.0`
+/// and no spacing. New options can be added without a break.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Options {
+    /// The side of one voxel cell.
+    pub cell: f64,
+    /// The angles to try for each part, in degrees. A part with no angles is left unplaced.
+    pub angles: Vec<f64>,
+    /// The clear distance kept between solids.
+    pub spacing: f64,
+}
+
+impl Options {
+    /// Options with `cell`-sized voxels, the one angle `0.0` and no spacing.
+    pub fn new(cell: f64) -> Self {
+        Self { cell, angles: vec![0.0], spacing: 0.0 }
+    }
+
+    /// Sets the angles to try, in degrees.
+    #[must_use]
+    pub fn with_angles(mut self, angles: impl Into<Vec<f64>>) -> Self {
+        self.angles = angles.into();
+        self
+    }
+
+    /// Sets the spacing between solids.
+    #[must_use]
+    pub fn with_spacing(mut self, spacing: f64) -> Self {
+        self.spacing = spacing;
+        self
+    }
 }
 
 /// Where one part went.
@@ -58,30 +105,30 @@ struct Angle {
     rot: Affine,
     /// Top-left of the rotated bounds, where the mask's first cell is.
     origin: Point,
-    area: usize,
     inflated: Inflated,
 }
 
 struct Prepared {
     angles: Vec<Angle>,
-    area: usize,
 }
 
-/// Packs `parts` into `area` with `cell`-sized voxels and `spacing` between solids (both in the
+/// Packs `parts` into `area` with the `cell`, `angles` and `spacing` of `options` (in the
 /// caller's units).
 ///
 /// With a `spacing`, every part also keeps `r = ceil(spacing / (2 * cell)) * cell` clear at each
 /// edge of `area`. A caller that needs parts to reach the edges passes `area.inflate(r, r)` and
 /// subtracts `r` from each placement's `x` and `y`, which are from the top-left of the area passed.
 ///
-/// Parts are placed largest first, whatever order they come in.
+/// Parts are placed in the order they come in, so the caller decides which get the room first and
+/// which are left unplaced when the area runs out.
 ///
 /// Returns `None` when there is no usable grid or the work would be too large, so callers can
 /// fall back to the bounding-box skyline: when `cell` is not a positive finite size, when `area`
 /// is not a finite size of at least one cell each way, when the grid is too large, when preparing
 /// the parts' masks would exceed the preparation budget, or when the placement search would exceed
 /// its step limit.
-pub fn pack(parts: &[Part<'_>], angles: &[f64], area: Rect, cell: f64, spacing: f64) -> Option<Outcome> {
+pub fn pack(parts: &[Part<'_>], area: Rect, options: &Options) -> Option<Outcome> {
+    let (cell, spacing, angles) = (options.cell, options.spacing, options.angles.as_slice());
     if cell <= 0.0 || !cell.is_finite() {
         return None;
     }
@@ -105,17 +152,12 @@ pub fn pack(parts: &[Part<'_>], angles: &[f64], area: Rect, cell: f64, spacing: 
         })
         .collect::<Result<_, OverBudget>>()
         .ok()?;
-    let mut order: Vec<usize> = (0..parts.len()).collect();
-    order.sort_by(|&a, &b| {
-        let area = |i: usize| prepared.get(i).and_then(Option::as_ref).map_or(0, |p| p.area);
-        area(b).cmp(&area(a)).then(a.cmp(&b))
-    });
 
     let mut heights = vec![0_i32; cols];
     let mut placed = Vec::new();
     let mut unplaced = Vec::new();
     let mut steps = 0_usize;
-    for index in order {
+    for index in 0..parts.len() {
         let Some(part) = prepared.get(index).and_then(Option::as_ref) else {
             unplaced.push(index);
             continue;
@@ -265,15 +307,13 @@ fn prepare(part: &Part<'_>, angles: &[f64], cell: f64, radius: usize, budget: &m
             return Err(OverBudget);
         }
         *budget -= dilation;
-        let area = solid.area;
         let inflated = inflate(&solid, radius);
-        out.push(Angle { deg, rot, origin: rb.origin(), area, inflated });
+        out.push(Angle { deg, rot, origin: rb.origin(), inflated });
     }
     if out.is_empty() {
         return Ok(None);
     }
-    let area = out.iter().map(|a| a.area).max().unwrap_or(0);
-    Ok(Some(Prepared { angles: out, area }))
+    Ok(Some(Prepared { angles: out }))
 }
 
 fn draw(pixmap: &mut Pixmap, paint: &Paint, path: &BezPath, rb: Rect, cell: f64, transform: Transform) {

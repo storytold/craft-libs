@@ -2,7 +2,7 @@
 //! StencilCraft's page nesting.
 
 use craft_nest::Skyline;
-use craft_nest::voxel::{Part, pack};
+use craft_nest::voxel::{Options, Part, pack};
 use kurbo::{BezPath, Rect, Shape};
 
 /// An L 60 × 60 with 20-wide arms: along the top and down the left side.
@@ -22,14 +22,14 @@ fn l_piece() -> BezPath {
 fn concave_pieces_share_a_gap_their_boxes_cannot() {
     let paths = [l_piece()];
     let bounds = paths[0].bounding_box();
-    let parts = [Part { paths: &paths, bounds }, Part { paths: &paths, bounds }];
+    let parts = [Part::new(&paths, bounds), Part::new(&paths, bounds)];
     let area = Rect::new(0.0, 0.0, 80.0, 100.0);
 
     let mut sky = Skyline::new(area.width(), area.height());
     let boxes_fit = (0..2).all(|_| sky.find(60.0, 60.0).map(|(x, y)| sky.place(x, y, 60.0, 60.0)).is_some());
     assert!(!boxes_fit, "two 60 × 60 boxes do not fit 80 × 100");
 
-    let out = pack(&parts, &[0.0], area, 1.0, 0.0).expect("an 80 × 100 grid of 1 mm cells is within the limits");
+    let out = pack(&parts, area, &Options::new(1.0)).expect("an 80 × 100 grid of 1 mm cells is within the limits");
     assert!(out.unplaced.is_empty(), "both Ls are placed");
     assert_eq!(out.placed.len(), 2);
     for p in &out.placed {
@@ -49,29 +49,29 @@ fn concave_pieces_share_a_gap_their_boxes_cannot() {
 #[test]
 fn a_grid_past_the_cell_limit_is_declined() {
     let paths = [l_piece()];
-    let parts = [Part { paths: &paths, bounds: paths[0].bounding_box() }];
+    let parts = [Part::new(&paths, paths[0].bounding_box())];
     // 10 000 × 10 000 cells is far past the limit: the caller falls back instead of waiting.
-    assert!(pack(&parts, &[0.0], Rect::new(0.0, 0.0, 10_000.0, 10_000.0), 1.0, 0.0).is_none());
+    assert!(pack(&parts, Rect::new(0.0, 0.0, 10_000.0, 10_000.0), &Options::new(1.0)).is_none());
     // So is a cell that is not a size. Without the guard a NaN cell would go on to place the
     // part, and a negative cell on a negative-sized area would give a grid of 80 × 100 cells.
-    assert!(pack(&parts, &[0.0], Rect::new(0.0, 0.0, 80.0, 100.0), f64::NAN, 0.0).is_none());
-    assert!(pack(&parts, &[0.0], Rect::new(0.0, 0.0, -80.0, -100.0), -1.0, 0.0).is_none());
+    assert!(pack(&parts, Rect::new(0.0, 0.0, 80.0, 100.0), &Options::new(f64::NAN)).is_none());
+    assert!(pack(&parts, Rect::new(0.0, 0.0, -80.0, -100.0), &Options::new(-1.0)).is_none());
     // An area that is not a size is declined too, instead of leaving every part unplaced.
-    assert!(pack(&parts, &[0.0], Rect::new(0.0, 0.0, f64::NAN, 100.0), 1.0, 0.0).is_none());
+    assert!(pack(&parts, Rect::new(0.0, 0.0, f64::NAN, 100.0), &Options::new(1.0)).is_none());
 }
 
 #[test]
 fn parts_past_the_preparation_budget_are_declined_not_dropped() {
     let paths = [Rect::new(0.0, 0.0, 80.0, 80.0).to_path(0.1)];
-    let parts: Vec<Part<'_>> = (0..40).map(|_| Part { paths: &paths, bounds: paths[0].bounding_box() }).collect();
+    let parts: Vec<Part<'_>> = (0..40).map(|_| Part::new(&paths, paths[0].bounding_box())).collect();
     // 40 masks of 800 × 800 cells pass the budget, although a few of the squares would fit.
-    assert!(pack(&parts, &[0.0], Rect::new(0.0, 0.0, 280.0, 200.0), 0.1, 0.0).is_none());
+    assert!(pack(&parts, Rect::new(0.0, 0.0, 280.0, 200.0), &Options::new(0.1)).is_none());
 }
 
 fn placed(paths: &[BezPath], area: Rect) -> usize {
     let bounds = paths.iter().filter(|p| p.segments().next().is_some()).map(Shape::bounding_box).reduce(|a, b| a.union(b));
-    let parts = [Part { paths, bounds: bounds.unwrap_or_default() }];
-    pack(&parts, &[0.0], area, 1.0, 0.0).map_or(0, |o| o.placed.len())
+    let parts = [Part::new(paths, bounds.unwrap_or_default())];
+    pack(&parts, area, &Options::new(1.0)).map_or(0, |o| o.placed.len())
 }
 
 #[test]
@@ -100,8 +100,8 @@ fn a_segment_after_a_close_is_kept() {
     tail.line_to((0.0, 30.0));
     let paths = [tail];
     let bounds = paths[0].bounding_box();
-    let parts = [Part { paths: &paths, bounds }, Part { paths: &paths, bounds }];
-    let out = pack(&parts, &[0.0], Rect::new(0.0, 0.0, 10.0, 80.0), 1.0, 0.0).expect("within the limits");
+    let parts = [Part::new(&paths, bounds), Part::new(&paths, bounds)];
+    let out = pack(&parts, Rect::new(0.0, 0.0, 10.0, 80.0), &Options::new(1.0)).expect("within the limits");
     assert_eq!(out.placed.len(), 2);
     let (a, b) = (&out.placed[0], &out.placed[1]);
     // The area is one part wide, so they stack, and the second must clear the first's 30-deep tail.
@@ -127,8 +127,8 @@ fn a_part_drops_into_the_gap_under_another() {
     // Packing by the top of each column instead of its shape would put the J 20 lower, past the
     // area's bottom.
     let (l, j) = ([l_piece()], [j_piece()]);
-    let parts = [Part { paths: &l, bounds: l[0].bounding_box() }, Part { paths: &j, bounds: j[0].bounding_box() }];
-    let out = pack(&parts, &[0.0], Rect::new(0.0, 0.0, 80.0, 60.0), 1.0, 0.0).expect("within the limits");
+    let parts = [Part::new(&l, l[0].bounding_box()), Part::new(&j, j[0].bounding_box())];
+    let out = pack(&parts, Rect::new(0.0, 0.0, 80.0, 60.0), &Options::new(1.0)).expect("within the limits");
     assert!(out.unplaced.is_empty(), "unplaced: {:?}", out.unplaced);
     let jp = out.placed.iter().find(|p| p.index == 1).expect("the J is placed");
     assert_eq!((jp.x, jp.y), (20.0, 0.0));
@@ -138,9 +138,9 @@ fn a_part_drops_into_the_gap_under_another() {
 fn spacing_keeps_parts_apart_and_off_the_edges() {
     let paths = [Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1)];
     let bounds = paths[0].bounding_box();
-    let parts = [Part { paths: &paths, bounds }, Part { paths: &paths, bounds }];
+    let parts = [Part::new(&paths, bounds), Part::new(&paths, bounds)];
     // Spacing 2 at cell 1 grows each square by one cell all round: 12 × 12, two to a 30 × 12 row.
-    let out = pack(&parts, &[0.0], Rect::new(0.0, 0.0, 30.0, 12.0), 1.0, 2.0).expect("within the limits");
+    let out = pack(&parts, Rect::new(0.0, 0.0, 30.0, 12.0), &Options::new(1.0).with_spacing(2.0)).expect("within the limits");
     assert_eq!(out.placed.len(), 2);
     let (a, b) = (&out.placed[0], &out.placed[1]);
     assert_eq!((a.x, a.y, b.y), (1.0, 1.0, 1.0), "one cell clear of the edges");
@@ -152,9 +152,9 @@ fn a_quarter_turn_fits_exactly_and_its_affine_places_it() {
     // A 1 × 6 bar turned a quarter turn is 6 × 1, and must fit a 6 × 1 area exactly, although the
     // rotation leaves rounding noise in its bounds.
     let paths = [Rect::new(10.0, 10.0, 11.0, 16.0).to_path(0.1)];
-    let parts = [Part { paths: &paths, bounds: paths[0].bounding_box() }];
+    let parts = [Part::new(&paths, paths[0].bounding_box())];
     let area = Rect::new(100.0, 200.0, 106.0, 201.0);
-    let out = pack(&parts, &[90.0], area, 1.0, 0.0).expect("within the limits");
+    let out = pack(&parts, area, &Options::new(1.0).with_angles([90.0])).expect("within the limits");
     assert_eq!(out.placed.len(), 1, "unplaced: {:?}", out.unplaced);
     let p = &out.placed[0];
     assert_eq!(p.deg, 90.0);
@@ -164,4 +164,16 @@ fn a_quarter_turn_fits_exactly_and_its_affine_places_it() {
     for (got, want) in [(placed.x0, want.x0), (placed.y0, want.y0), (placed.x1, want.x1), (placed.y1, want.y1)] {
         assert!((got - want).abs() < 1e-9, "{placed:?} is not {want:?}");
     }
+}
+
+#[test]
+fn parts_are_placed_in_the_callers_order_not_largest_first() {
+    // A 2 × 2 and a 10 × 10 for a 10 × 10 area: only one fits. The caller put the small one first,
+    // so it gets the room and the large one is left unplaced.
+    let small = [Rect::new(0.0, 0.0, 2.0, 2.0).to_path(0.1)];
+    let large = [Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1)];
+    let parts = [Part::new(&small, small[0].bounding_box()), Part::new(&large, large[0].bounding_box())];
+    let out = pack(&parts, Rect::new(0.0, 0.0, 10.0, 10.0), &Options::new(1.0)).expect("within the limits");
+    assert_eq!(out.placed.iter().map(|p| p.index).collect::<Vec<_>>(), [0]);
+    assert_eq!(out.unplaced, [1]);
 }
