@@ -29,7 +29,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let names = primary
             && press.clicks == 2
             && props.rename
-            && self.on_name(&key, press.layer)
+            && (!props.rename_on_name_only || self.on_name(&key, press.layer))
             && props.rename_column.is_some()
             && layout.column_at(press.origin, press.offset).and_then(|column| self.header.key_at(column)) == props.rename_column.as_ref()
             && comp.can_rename(&key);
@@ -53,10 +53,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// Keeps where the item `key` painted its name this pass, for a collection with a `rename_column`. A name with no
+    /// Keeps where the item `key` painted its name this pass, for a `rename_on_name_only` collection. A name with no
     /// width (an empty label) counts as none.
     pub(super) fn keep_name(&mut self, comp: &C, key: &C::Key, name: Option<Rect>) {
-        if let Some(name) = name.filter(|name| name.width() > 0.0 && comp.items().rename_column.is_some()) {
+        if let Some(name) = name.filter(|name| name.width() > 0.0 && comp.items().rename_on_name_only) {
             self.drags.names.push((key.clone(), name, self.xf));
         }
     }
