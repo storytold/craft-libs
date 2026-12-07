@@ -10,10 +10,10 @@ pub(crate) mod stories;
 
 use std::sync::Arc;
 
-use super::browser::{BrowserTools, PresetBrowser, TipFn};
+use super::browser::{BrowserBand, BrowserTools, PresetBrowser, TipFn};
 use super::event::{PresetEvent, PresetOutput};
 use super::footer::PresetFooterOptions;
-use super::model::{CellShape, PresetRow, PresetRowMenu};
+use super::model::{CellShape, PresetListStyle, PresetRow, PresetRowMenu};
 use super::source::PresetSource;
 use super::state::{DefaultOpen, PresetState, PresetView};
 use super::words::PresetWords;
@@ -136,7 +136,9 @@ impl<K: Value> Outcome for PresetPickerOutput<K> {
 /// - **Value.** The binding holds the picked preset's key, or none while the value is no preset of `rows`; the field
 ///   then shows `placeholder`, "Custom" by default.
 /// - **State.** `state` is the browser's view settings; bind it with `Bind::bound`.
-/// - **Thumbnails.** Each row's `preview` paints its thumbnail, in the field and in the browser.
+/// - **Thumbnails.** Each row's `preview` paints its thumbnail, in the field and in the browser. When no preset has a
+///   `preview` and the source paints no thumbnails, the browser lists the names with no thumbnail slots, whatever
+///   `view` says.
 /// - **Popover.** A `Popover` container: it hangs from the field, or from a point with [`open_at`](Self::open_at),
 ///   and with [`resizable`](Self::resizable) its edge grips resize it and the size is saved. It opens with the focus
 ///   in the toolbar's search field, so typing filters the presets; without one, on its first stop.
@@ -176,6 +178,10 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// The host's controls at the reading end of the browser's toolbar.
     #[prop(func = "FnMut(&mut Ui)")]
     tools: Option<BrowserTools<'a>>,
+    /// The host's content between the browser's toolbar and its presets, whose events join the browser's (a pick
+    /// there picks as a pick of a preset does).
+    #[prop(func = "FnMut(&mut Ui) -> Vec<PresetEvent<K>>")]
+    band: Option<BrowserBand<'a, K>>,
     /// The id of the browser in the popover, which `PresetBrowser::request_rename` names: a host that starts a rename
     /// from its own control (a menu's Rename) gives one.
     #[prop]
@@ -210,6 +216,10 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// A click on a preset picks it and keeps the popover open; a double click or Enter picks it and closes.
     #[prop(flag)]
     keep_open: bool,
+    /// The popover stays open under a modal layer opened above it (`Popover::stays_under_modal`): a range alert its
+    /// head's field raised shows over it, and it is still open after OK.
+    #[prop(flag)]
+    stays_under_modal: bool,
     /// The browser's footer.
     #[prop]
     footer: Option<PresetFooterOptions<'a>>,
@@ -264,6 +274,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             toolbar: self.toolbar,
             search: self.search,
             tools: self.tools.as_mut().map(|tools| BrowserTools::new(move |ui| tools.show(ui))),
+            band: self.band.as_mut().map(|band| BrowserBand::new(move |ui| band.show(ui))),
             browser_id: self.browser_id,
             row_menu: self.row_menu,
             tip: self.tip.as_deref().map(|tip| Box::new(move |ui: &mut Ui, key: &K| tip(ui, key)) as TipFn<'_, K>),
@@ -274,6 +285,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tooltip: self.tooltip.clone(),
             head: self.head.as_mut().map(|head| PickerHead::new(move |ui, body| (head.0)(ui, body))),
             keep_open: self.keep_open,
+            stays_under_modal: self.stays_under_modal,
             footer: self.footer.clone(),
             thumb_range: self.thumb_range,
             edit_face: self.edit_face,
@@ -306,6 +318,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             toolbar: false,
             search: true,
             tools: None,
+            band: None,
             browser_id: None,
             row_menu: PresetRowMenu::Standard,
             tip: None,
@@ -316,6 +329,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tooltip: None,
             head: None,
             keep_open: false,
+            stays_under_modal: false,
             footer: None,
             thumb_range: TileZoom::Ladder,
             edit_face: false,
@@ -363,6 +377,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             toolbar,
             search,
             mut tools,
+            mut band,
             browser_id,
             row_menu,
             tip,
@@ -373,6 +388,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tooltip,
             mut head,
             keep_open,
+            stays_under_modal,
             footer,
             thumb_range,
             edit_face,
@@ -422,6 +438,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     (popover, Some(edit), edit_requested)
                 }
             };
+            let popover = if stays_under_modal { popover.stays_under_modal() } else { popover };
             let current = match value.reborrow().read(cx) {
                 Some(Mixed::Same(held)) => held,
                 _ => None,
@@ -432,9 +449,14 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 [create_row.clone().map(|label| (label, true)), detach_row.clone().map(|label| (label, false))].into_iter().flatten().collect();
             let action_labels = actions.iter().map(|(label, _)| label.clone());
             let mut browse = |ui: &mut Ui| {
+                // Presets with no picture are known by their names: a grid of them is blank tiles.
+                let pictured =
+                    source.paints_thumbs() || source.rows(ui.ctx(), &Env::of(ui)).iter().any(|row| !row.is_group() && row.preview.is_some());
+                let (view, list_style) = if pictured { (view, PresetListStyle::Zoom) } else { (PresetView::List, PresetListStyle::TextOnly) };
                 let mut browser = PresetBrowser::new(label.clone(), state.reborrowed(), source)
                     .cell_shape(cell_shape)
                     .view_lock(view)
+                    .list_style(list_style)
                     .default_open(default_open)
                     .toolbar(toolbar)
                     .search(search)
@@ -448,6 +470,9 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 }
                 if let Some(tools) = tools.as_mut() {
                     browser = browser.tools(|ui| tools.show(ui));
+                }
+                if let Some(band) = band.as_mut() {
+                    browser = browser.band(|ui| band.show(ui));
                 }
                 if let Some(id) = browser_id {
                     browser = browser.browser_id(id);

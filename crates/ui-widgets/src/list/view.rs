@@ -7,7 +7,8 @@ use super::predicate::{DropTest, RowTest, RowText};
 use super::{ListRow, RowEvent, TreeLeaves};
 use crate::contract::{
     Access, ActivateOn, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnLayout, Common, Component, ContainerProps, Cx,
-    DragPayload, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, Role, RowState, SelectMode, Show as _, Sizing,
+    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, Role, RowState,
+    SelectMode, Show as _, Sizing,
 };
 use crate::fonts::FontRef;
 use crate::primitives::HAlign;
@@ -18,6 +19,7 @@ use craft_behavior::{ColumnKey, DisplayOrder, ItemSource, Metrics, Selection, Si
 use craft_i18n::matcher::{Matcher, Rank};
 use egui::{Rect, Ui};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// How the rows of a list show their labels as document text: the document's font, size and alignment.
@@ -66,6 +68,8 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The selection the caller owns.
     #[prop]
     selection: Option<Bind<'a, Selection<K>>>,
+    /// The host's concrete keyboard lead, read before input and written when the lead moves.
+    keyboard_lead: Option<Bind<'a, Option<K>>>,
     /// The column arrangement the caller owns: the header starts each pass from it and writes each change into it.
     #[prop]
     column_layout: Option<Bind<'a, ColumnLayout>>,
@@ -117,6 +121,25 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
+    /// Binds the host's keyboard lead. An unbound list retains its own lead; a bound `None` clears it.
+    pub fn keyboard_lead(mut self, lead: Bind<'a, Option<K>>) -> Self {
+        self.items = self.items.keyboard_lead(lead.value().cloned().flatten());
+        self.keyboard_lead = Some(lead);
+        self
+    }
+
+    /// Selects an unselected grabbed row at drag start when requested, preserving selection by default.
+    pub fn drag_selection(mut self, selection: DragSelection) -> Self {
+        self.items = self.items.drag_selection(selection);
+        self
+    }
+
+    /// Chooses the dragged rows independently of Delete and stacking actions; defaults to the selection.
+    pub fn drag_scope(mut self, scope: DragScope) -> Self {
+        self.items = self.items.drag_scope(scope);
+        self
+    }
+
     /// A list named `label`, with multiple selection.
     pub fn new(label: impl Into<Label>) -> Self {
         List {
@@ -124,6 +147,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             props: ContainerProps::new().sizing(Sizing::Fill),
             items: CollectionProps::new().select(SelectMode::Multi),
             selection: None,
+            keyboard_lead: None,
             column_layout: None,
             reveal: None,
             tree: false,
@@ -176,7 +200,19 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
         let mut hasher = DefaultHasher::new();
         query.hash(&mut hasher);
         self.items = self.items.rows_stamp(hasher.finish());
-        self.filter = Some(Filter { query: query.to_owned(), texts: Box::new(texts) });
+        self.filter = Some(Filter { query: query.to_owned(), texts: Box::new(texts), count: None });
+        self
+    }
+
+    /// [`filter`](Self::filter), reporting the number of matching non-section rows in `count` when the collection
+    /// reads its items. The count includes matches outside the viewport and excludes a renamed row kept only for
+    /// editing. An empty query counts every non-section row. The caller supplies a fresh count for each show.
+    #[must_use]
+    pub fn filter_counted(mut self, query: &str, texts: impl Fn(&K) -> Vec<Label> + 'a, count: &'a Cell<usize>) -> Self {
+        self = self.filter(query, texts);
+        if let Some(filter) = self.filter.as_mut() {
+            filter.count = Some(count);
+        }
         self
     }
 
@@ -238,8 +274,19 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for List<'_, K> {
         }
     }
 
-    fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
-        cx.collection_response()
+    fn finish(mut self, mut cx: Cx<'_, Self>) -> Self::Output {
+        let out = cx.collection_response();
+        if let Some(binding) = self.keyboard_lead.as_mut()
+            && let Some(key) = out.events.iter().rev().find_map(|event| match event {
+                crate::contract::CollectionEvent::LeadMoved { key, .. } => Some(key.clone()),
+                _ => None,
+            })
+        {
+            let before = binding.value().cloned().flatten();
+            let label = cx.label_arc();
+            binding.reborrow().write(&mut cx, &craft_behavior::EditEvent::set(craft_behavior::Mixed::Same(before), Some(key), label, None));
+        }
+        out
     }
 }
 
@@ -254,16 +301,26 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         &self.items
     }
 
+    fn shows_row_focus(&self) -> bool {
+        true
+    }
+
     fn filtered<'s>(&self, source: &'s dyn ItemSource<K>, env: &Env, kept: Option<&K>) -> Option<Box<dyn ItemSource<K> + 's>> {
         let filter = self.filter.as_ref()?;
         let matcher = Matcher::new(&env.folder(), &filter.query);
         if matcher.is_empty() {
+            if let Some(count) = filter.count {
+                count.set((0..source.len()).filter(|&at| !source.is_section(at)).count());
+            }
             return None;
         }
         let mut matches: Vec<(Rank, usize)> = (0..source.len())
             .filter(|&at| !source.is_section(at))
             .filter_map(|at| filter.rank(&matcher, &source.key(at), env).map(|rank| (rank, at)))
             .collect();
+        if let Some(count) = filter.count {
+            count.set(matches.len());
+        }
         let renamed = kept.and_then(|key| source.index_of(key)).filter(|at| !matches.iter().any(|(_, held)| held == at));
         if self.ranked {
             matches.sort_by_key(|(rank, _)| *rank);
@@ -354,6 +411,7 @@ type KeyTexts<'a, K> = Box<dyn Fn(&K) -> Vec<Label> + 'a>;
 struct Filter<'a, K> {
     query: String,
     texts: KeyTexts<'a, K>,
+    count: Option<&'a Cell<usize>>,
 }
 
 impl<K> Filter<'_, K> {
@@ -425,6 +483,10 @@ impl<K> DisplayOrder<K> for Filtered<'_, K> {
 
     fn has_children(&self, at: usize) -> bool {
         self.source.has_children(self.at[at])
+    }
+
+    fn allows_center_drop(&self, at: usize) -> bool {
+        self.source.allows_center_drop(self.at[at])
     }
 
     fn open(&self, at: usize) -> bool {

@@ -1,16 +1,18 @@
 //! Trials of `IconicColumn`: the letter of a panel without an icon, the names a wide column shows, the grips of its
-//! groups, the resizes of its flyouts, and a flyout that a command leaves open.
+//! groups, the heights and resizes of its flyouts, and a flyout that a command or a popover it opens leaves open.
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
 use super::{CELL, GRIP};
 use crate::buttons::Button;
 use crate::contract::overlay::{self, OpenFilter};
-use crate::contract::{Bind, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Show as _, ShowContainer as _, clicked};
+use crate::dialog::{DialogHost, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use crate::docking::group::GRIP_ABOVE;
 use crate::docking::{
-    DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutResize, GroupAt, GroupDrag, GroupGrip, IconGroupSeparator, IconicColumn, PanelKey,
-    PanelSpec,
+    DockColumn, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutHeight, FlyoutResize, GroupAt, GroupDrag, GroupGrip,
+    IconGroupSeparator, IconicColumn, PanelKey, PanelSpec,
 };
+use crate::popover::Popover;
 use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
 use crate::runtime::drag;
 use crate::runtime::env::{Direction, with_env};
@@ -123,7 +125,7 @@ fn take(layout: &mut Layout<u8>, resize: FlyoutResize<u8>) {
         actions.push(Action::resize_flyout_width(panel, Some(width)));
     }
     if let Some(height) = resize.height {
-        actions.push(Action::resize_group(panel, Some(height)));
+        actions.push(Action::resize_flyout_height(panel, Some(height)));
     }
     if resize.offset.is_some() {
         actions.push(Action::move_flyout_top(panel, resize.offset));
@@ -292,6 +294,101 @@ fn a_key_command_leaves_the_open_flyout_and_the_focus_in_it() {
     }
 }
 
+/// The button inside the popover the flyout's panel opens on the dialog host.
+const STOP_TEXT: &str = "Stop color";
+
+/// A popover on the dialog host, opened at `at`; it finishes with Cancel once it closes.
+struct StopPopover {
+    at: Pos2,
+}
+
+impl StackDialog for StopPopover {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id("stop popover")
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        let mut open = true;
+        let shown = Popover::new("Stop", Bind::bound(&mut open)).at_point(self.at).show(ui, |ui, _| {
+            Button::new(STOP_TEXT).show(ui);
+        });
+        shown.output.closed.map(|_| DialogResult::Cancel)
+    }
+}
+
+/// With Auto-Collapse Iconic Panels on, a popover that a button in the open flyout opens on the dialog host is a child
+/// of the flyout: the flyout stays open while the popover opens, takes the focus and takes a press, and Escape closes
+/// only the popover. A press away from both then closes the flyout. The popover closes only through the host: closing
+/// the flyout leaves it open.
+#[trial]
+fn a_popover_a_flyout_opens_on_the_dialog_host_leaves_the_flyout_open() {
+    let open = Rc::new(Cell::new(None));
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let (seen, hosted) = (Rc::clone(&open), Rc::clone(&host));
+    let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
+    let mut fixture = Fixture::new(move |ui| {
+        let column = Column::new(vec![Group::new(vec![0, 1], 0)]);
+        let mut now = seen.get();
+        IconicColumn::new("Panels", global("iconic column", "popover"), &column, Bind::bound(&mut now), &spec)
+            .within(screen())
+            .auto_collapse(true)
+            .show_flyouts_at(ui, place, |_, at, ui, _| {
+                let GroupAt::Show(rect) = at else { return None };
+                let button = ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| Button::new("Edit stop").show(ui)).inner;
+                if clicked(&button) {
+                    hosted.borrow_mut().open_in(ui.ctx(), StopPopover { at: rect.right_top() });
+                }
+                None
+            });
+        seen.set(now);
+        hosted.borrow_mut().run(ui);
+    });
+    fixture.room(SCREEN).settle();
+    let icon = fixture.by_label("Swatches").expect("the Swatches icon").rect.center();
+    fixture.click_at(icon).settle();
+    assert_eq!(open.get(), Some(1), "the icon opens its flyout");
+
+    let button = fixture.by_label("Edit stop").expect("the flyout's button").rect.center();
+    fixture.click_at(button).settle();
+    assert!(host.borrow().is_open::<StopPopover>(), "the button opens the popover");
+    let inside = fixture.by_label(STOP_TEXT).expect("the popover's button");
+    assert_eq!(fixture.tree().focused_key(), inside.node, "the popover takes the focus");
+    assert_eq!(open.get(), Some(1), "the flyout stays open while the popover opens and takes the focus");
+
+    fixture.click_at(inside.center()).settle();
+    assert!(host.borrow().is_open::<StopPopover>(), "a press inside the popover leaves it open");
+    assert_eq!(open.get(), Some(1), "and is no press outside the flyout");
+
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!host.borrow().is_open::<StopPopover>(), "Escape closes the popover");
+    assert_eq!(open.get(), Some(1), "and leaves the flyout open");
+
+    let away = Pos2::new(SCREEN.x - 10.0, SCREEN.y - 10.0);
+    fixture.click_at(away).settle();
+    assert_eq!(open.get(), None, "a press away from the flyout closes it");
+
+    // One press away closes both the popover and the flyout; the next popover opened from the flyout stays open.
+    fixture.click_at(icon).settle();
+    fixture.click_at(button).settle();
+    assert!(host.borrow().is_open::<StopPopover>(), "the button opens the popover again");
+    fixture.click_at(away).settle();
+    assert!(!host.borrow().is_open::<StopPopover>(), "a press away from both closes the popover");
+    assert_eq!(open.get(), None, "and the flyout");
+    fixture.click_at(icon).settle();
+    fixture.click_at(button).settle();
+    assert!(host.borrow().is_open::<StopPopover>(), "a popover opened after both closed together stays open");
+    assert_eq!(open.get(), Some(1), "and so does its flyout");
+
+    // The app closes the flyout: the popover is the dialog host's, and closes only through it.
+    open.set(None);
+    fixture.settle();
+    assert!(host.borrow().is_open::<StopPopover>(), "closing the flyout leaves the host's popover open");
+    fixture.click_at(away).settle();
+    assert!(!host.borrow().is_open::<StopPopover>(), "a press away closes the popover");
+}
+
 /// The top edge and the free top corner grow the flyout upward on either window edge: the bottom and the column-side
 /// edge stay, the column-side edge has no grip, and the new top is kept as an offset from the icons, so it survives
 /// another group's flyout and reopening.
@@ -309,7 +406,7 @@ fn flyout_top_edge_and_free_top_corner_grow_it_upward() {
         assert!(near(raised.bottom(), before.bottom()), "right={right}: {before:?} -> {raised:?}");
         assert!(near(raised.width(), before.width()), "right={right}: {before:?} -> {raised:?}");
         let group = d.group(1);
-        assert!(group.height.is_some_and(|height| near(height, raised.height())), "{:?} for {raised:?}", group.height);
+        assert!(group.flyout_height.is_some_and(|height| near(height, raised.height())), "{:?} for {raised:?}", group.flyout_height);
         assert!(group.flyout_offset.is_some_and(|offset| near(offset, -30.0)), "{:?}", group.flyout_offset);
         assert_eq!(group.flyout_width, None, "a vertical drag leaves the width following the column");
         assert_eq!(d.group(0).flyout_offset, None, "another group keeps its own placement");
@@ -337,6 +434,35 @@ fn flyout_top_edge_and_free_top_corner_grow_it_upward() {
         d.open("Swatches");
         assert_eq!(d.rect(), grown, "right={right}: reopening gives the same rect");
     }
+}
+
+#[trial]
+fn flyout_height_does_not_follow_the_docked_group_height() {
+    let mut automatic = Flyouts::new(&[&[1]], true, screen());
+    automatic.open("Brushes");
+    let automatic_height = automatic.rect().height();
+
+    let mut d = Flyouts::new(&[&[1]], true, screen());
+    d.apply(Action::resize_group(1, Some(40.0)));
+    d.open("Brushes");
+    let before = d.rect();
+    assert!(near(before.height(), automatic_height));
+
+    d.drag(Pos2::new(before.center().x, before.bottom() - 0.5), Vec2::new(0.0, 60.0));
+    let group = d.group(0);
+    assert!(group.flyout_height.is_some_and(|height| near(height, before.height() + 60.0)));
+    assert_eq!(group.height, Some(40.0));
+
+    let flyout_height = group.flyout_height;
+    d.apply(Action::resize_group(1, Some(300.0)));
+    assert_eq!(d.group(0).flyout_height, flyout_height);
+    assert!(near(d.rect().height(), before.height() + 60.0));
+
+    let mut zero = Flyouts::new(&[&[1]], true, screen());
+    zero.apply(Action::resize_flyout_height(1, Some(0.0)));
+    zero.open("Brushes");
+    let minimum = zero.sizes();
+    assert!(near(zero.rect().height(), minimum.strip + minimum.least));
 }
 
 /// The top grip is the standard one, inside the edge: a press inside it resizes; a press below it reaches the
@@ -394,7 +520,7 @@ fn a_top_edge_drag_down_stops_at_the_minimum_height() {
     let group = d.group(1);
     let icons = d.icon_rect("Swatches").top();
     assert!(group.flyout_offset.is_some_and(|offset| near(offset, small.top() - icons)), "{:?} for {small:?}", group.flyout_offset);
-    assert!(group.height.is_some_and(|height| near(height, small.height())), "{:?} for {small:?}", group.height);
+    assert!(group.flyout_height.is_some_and(|height| near(height, small.height())), "{:?} for {small:?}", group.flyout_height);
     d.open("Brushes");
     d.open("Swatches");
     assert_eq!(d.rect(), small);
@@ -420,6 +546,79 @@ fn a_flyout_with_an_offset_in_a_short_viewport_stays_inside_and_resizes_its_widt
         assert!(near(after.width(), before.width() + 60.0), "{height}: {before:?} -> {after:?}");
         assert!(bounds.contains_rect(after), "{height}: {after:?}");
     }
+}
+
+/// The body height a panel asks for docked in a column, well above what its one-line body measures.
+const DOCKED: f32 = 260.0;
+
+/// A panel with a one-line body that asks for [`DOCKED`] in a dock column, its flyout `height` tall; the other panel
+/// asks for no height.
+fn docked_tall(height: FlyoutHeight) -> impl Fn(&u8) -> PanelSpec {
+    move |panel| match panel {
+        0 => PanelSpec::new("Swatches").heights(DockHeights::new(DOCKED)).flyout_height(height),
+        _ => PanelSpec::new("Brushes"),
+    }
+}
+
+/// What a group with a one-line body measures in the trials: its strip, the body's padding and a line, four strips.
+fn one_line(sizes: &DockSizes) -> f32 {
+    sizes.strip * 4.0
+}
+
+/// The height of the flyout of the [`docked_tall`] panel at `height`, whose group measures [`one_line`], and the dock
+/// sizes it showed in.
+fn flyout_height_of(height: FlyoutHeight) -> (f32, DockSizes) {
+    let shown = Rc::new(Cell::new(None));
+    let (seen, open) = (Rc::clone(&shown), Cell::new(None));
+    let spec = docked_tall(height);
+    let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
+    let mut fixture = Fixture::new(move |ui| {
+        let column = Column::new(vec![Group::new(vec![0], 0)]);
+        let measured = one_line(&StyleCx::with_root(ui.ctx(), DockSizes::style));
+        let mut now = open.get();
+        IconicColumn::new("Panels", global("iconic column", "flyout height"), &column, Bind::bound(&mut now), &spec)
+            .within(screen())
+            .show_flyouts_at(ui, place, |_, at, _, _| match at {
+                GroupAt::Measure(_) => Some(measured),
+                GroupAt::Show(rect) => {
+                    seen.set(Some(rect));
+                    None
+                }
+            });
+        open.set(now);
+    });
+    fixture.room(SCREEN).settle();
+    let icon = fixture.by_label("Swatches").expect("the Swatches icon").rect.center();
+    fixture.click_at(icon).settle();
+    (shown.get().expect("the flyout is open").height(), StyleCx::with_root(fixture.ctx(), DockSizes::style))
+}
+
+/// A panel that asks for a tall docked height opens a flyout at least that tall by default; with
+/// `FlyoutHeight::Content` its flyout is as tall as its one-line body measures, while docked in a column its group
+/// keeps the docked height.
+#[trial]
+fn a_content_tall_flyout_ignores_the_docked_height_that_its_docked_group_keeps() {
+    let (by_default, sizes) = flyout_height_of(FlyoutHeight::Docked);
+    let (docked, measured) = (DOCKED + sizes.strip, one_line(&sizes));
+    assert!(measured < docked && measured > sizes.strip + sizes.least, "the body measures between the least and the docked height");
+    assert!(near(by_default, docked), "by default the flyout takes the docked height: {by_default} for {docked}");
+    let (content, _) = flyout_height_of(FlyoutHeight::Content);
+    assert!(near(content, measured), "a content-tall flyout is as tall as its body measures: {content} for {measured}");
+
+    let rects = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&rects);
+    let spec = docked_tall(FlyoutHeight::Content);
+    let mut fixture = Fixture::new(move |ui| {
+        let column = Column::new(vec![Group::new(vec![0], 0), Group::new(vec![1], 0)]);
+        let mut shown = Vec::new();
+        DockColumn::new("Panels", global("dock column", "flyout height"), &column, &spec).show_groups(ui, |group, rect, _, _| {
+            shown.push((group.panels.first().copied(), rect));
+        });
+        *seen.borrow_mut() = shown;
+    });
+    fixture.room(SCREEN).settle();
+    let group = rects.borrow().iter().find(|(panel, _)| *panel == Some(0)).map(|(_, rect)| *rect).expect("the docked group shows");
+    assert!(near(group.height(), docked), "docked in a column the group keeps its docked height: {group:?} for {docked}");
 }
 
 /// The names of the panels of the tall-body trials, which set no heights.

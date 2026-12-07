@@ -9,7 +9,7 @@ use craft_behavior::{
 use craft_keymap::Mods;
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, EditResponse, Focus as _,
-    MeasureCx, PartsCx, Props as _, Role, SelectMode, ShowCollection as _, request_rename,
+    MeasureCx, PartsCx, Props as _, Role, SelectMode, ShowCollection as _, cancel_rename, request_rename,
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::StyleCx;
@@ -161,6 +161,8 @@ struct Probe<'a> {
     rename: Option<(&'a str, &'a Cell<bool>)>,
     /// The typed Enter the rename field reports, one per `Typing::press`.
     typing: Option<&'a Typing>,
+    section_rename: bool,
+    room_rows: bool,
 }
 
 impl<'a> Probe<'a> {
@@ -174,6 +176,8 @@ impl<'a> Probe<'a> {
             auto: false,
             rename: None,
             typing: None,
+            section_rename: false,
+            room_rows: false,
         }
     }
 
@@ -239,6 +243,21 @@ impl Collection for Probe<'_> {
         if self.auto { SpanLayout::sized(source, width, ROW_H) } else { SpanLayout::new(source, width, ROW_H) }
     }
 
+    fn item_layout_in_room(
+        &self,
+        _: Option<SpanLayout>,
+        source: &dyn ItemSource<usize>,
+        room: Vec2,
+        _: Option<Vec2>,
+        cx: &StyleCx<'_>,
+    ) -> SpanLayout {
+        if self.room_rows { SpanLayout::new(source, room.x, room.y / source.len().max(1) as f32) } else { self.item_layout(source, room.x, cx) }
+    }
+
+    fn can_rename_section(&self, _: &usize) -> bool {
+        self.section_rename
+    }
+
     fn rename_draft(&self, _: &usize) -> Option<String> {
         self.rename.map(|(draft, _)| draft.to_owned())
     }
@@ -277,6 +296,8 @@ struct Sheet<'a> {
     props: ContainerProps,
     items: CollectionProps,
     selection: Option<Bind<'a, CellSelection<usize>>>,
+    scroll: Option<Bind<'a, ScrollPos>>,
+    frozen_rows: u32,
 }
 
 const COLUMNS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
@@ -288,11 +309,20 @@ impl<'a> Sheet<'a> {
             props: ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill),
             items: CollectionProps::new().select(SelectMode::Cells),
             selection: None,
+            scroll: None,
+            frozen_rows: 0,
         }
     }
 
     fn selection(mut self, selection: Bind<'a, CellSelection<usize>>) -> Self {
         self.selection = Some(selection);
+        self
+    }
+
+    /// The first `count` rows stay in view while the others scroll by `scroll`.
+    fn frozen_rows(mut self, count: u32, scroll: Bind<'a, ScrollPos>) -> Self {
+        self.frozen_rows = count;
+        self.scroll = Some(scroll);
         self
     }
 }
@@ -304,6 +334,10 @@ impl Component for Sheet<'_> {
 
     fn style(_: &StyleCx<'_>, _: SheetStyleKey) -> PlainStyle {
         PlainStyle::default()
+    }
+
+    fn scroll(&mut self) -> Option<BindMut<'_, ScrollPos>> {
+        self.scroll.as_mut().map(Bind::reborrow)
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
@@ -328,13 +362,127 @@ impl Collection for Sheet<'_> {
 
     fn item_layout(&self, source: &dyn ItemSource<usize>, _: f32, _: &StyleCx<'_>) -> SheetLayout {
         let columns = COLUMNS.iter().map(|key| (ColumnKey::new(key), CELL_W)).collect();
-        SheetLayout::new(source, ROW_H, columns).frozen(1)
+        SheetLayout::new(source, ROW_H, columns).frozen(1).frozen_rows(self.frozen_rows)
     }
+}
+
+/// A section row scrolled under two frozen rows is not painted there, and the bounds the platform gets for its heading
+/// stay below the frozen rows' band, as an ordinary scrolled row's do.
+#[trial]
+fn a_section_row_scrolled_under_frozen_rows_has_no_bounds_over_them() {
+    let log = Log::new();
+    let mut words = Words::flat(&["Row"; 40]);
+    words.words[4] = "Group";
+    words.sections.push(4);
+    let scroll = Cell::new(ScrollPos { x: 0.0, y: f64::from(2.5 * ROW_H) });
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = scroll.get();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let sheet = Sheet::new().frozen_rows(2, Bind::bound(&mut held)).id_salt("frozen");
+            log.take(sheet.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+        scroll.set(held);
+    };
+    frames.idle(3, &mut show);
+    let band = log.rect(1).max.y;
+    let next = log.rect(5);
+    assert!(next.min.y < band + ROW_H, "the trial scrolls the section row into the frozen rows' band: band ends at {band}, next row {next:?}");
+    let tree = frames.platform_tree();
+    let heading =
+        tree.with_role(Role::HEADING).into_iter().find(|key| tree.name_of(*key) == Some("Group")).unwrap_or_else(|| panic!("the section's heading"));
+    let bounds = tree.bounds_of(heading).unwrap_or_else(|| panic!("the platform gets the bounds of the heading's shown part"));
+    assert!(bounds.min.y >= band - SAME, "the section heading's bounds {bounds:?} stay below the frozen rows' band, which ends at {band}");
 }
 
 fn press(frames: &mut Frames, key: Key, mods: Modifiers, show: &mut impl FnMut(&mut Ui)) {
     frames.frame(vec![input::key_press(key, mods)], &mut *show);
     frames.frame(vec![craft_ui::testing::focus::key_release(key, mods)], &mut *show);
+}
+
+/// Section eligibility preserves its identity and selection exclusion; cancellation withdraws starts and ends a live editor.
+#[trial]
+fn section_renaming_is_opt_in_and_cancellation_allows_a_fresh_request() {
+    let (log, typing) = (Log::new(), Typing::new());
+    let mut words = Words::flat(&["Group", "Item"]);
+    words.sections.push(0);
+    let eligible = Cell::new(false);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let mut list = Probe::new(SelectMode::Multi).id_salt("sections").typing("Group", &typing);
+            list.section_rename = eligible.get();
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    frames.idle(3, &mut show);
+    request_rename(&frames.ctx, log.id(), &0usize);
+    frames.idle(3, &mut show);
+    assert_eq!(typing.shown.get(), 0, "sections do not rename without eligibility");
+    eligible.set(true);
+    request_rename(&frames.ctx, log.id(), &0usize);
+    cancel_rename::<usize>(&frames.ctx, log.id());
+    frames.idle(3, &mut show);
+    assert_eq!(typing.shown.get(), 0, "cancellation also withdraws a pending start");
+    request_rename(&frames.ctx, log.id(), &0usize);
+    frames.idle(3, &mut show);
+    let shown = typing.shown.get();
+    assert!(shown > 0, "the eligible section has an editor");
+    assert!(!log.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Selection { .. })), "renaming a section never selects it");
+    cancel_rename::<usize>(&frames.ctx, log.id());
+    frames.idle(3, &mut show);
+    assert_eq!(typing.shown.get(), shown, "a cancelled editor stays closed");
+    let reasons: Vec<_> = log
+        .events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Rename(EditEvent::Cancel { reason, .. }) => Some(*reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasons, [CancelReason::HostChanged], "host cancellation stays distinct from an Escape key");
+    request_rename(&frames.ctx, log.id(), &0usize);
+    frames.idle(3, &mut show);
+    assert!(typing.shown.get() > shown, "a later request starts a fresh lifecycle");
+    let begins: Vec<_> = log
+        .events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Rename(EditEvent::Begin { id, .. }) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(begins.len(), 2);
+    assert_ne!(begins[0], begins[1], "the fresh editor owns its own gesture");
+}
+
+/// A collection that fits its rows to the room must receive height changes before deciding its extent and scroll range.
+#[trial]
+fn collection_layout_receives_the_current_room_before_scrolling() {
+    let log = Log::new();
+    let room = Cell::new(VIEW);
+    let words = Words::flat(&["One", "Two", "Three"]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, room.get()), |ui| {
+            let mut list = Probe::new(SelectMode::Single).id_salt("room");
+            list.room_rows = true;
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    frames.idle(3, &mut show);
+    let before = log.rect(0);
+    room.set(Vec2::new(VIEW.x * 0.75, VIEW.y * 0.6));
+    frames.idle(3, &mut show);
+    let after = log.rect(0);
+    assert!(after.height() < before.height() && after.width() < before.width(), "both current room dimensions reach the layout");
+    let last = log.rect(words.words.len() - 1);
+    assert!(Rect::from_min_size(ORIGIN, room.get()).expand(SAME).contains_rect(last), "the fitted last row stays in view");
+    frames.frame(vec![pointer::moved(last.center()), pointer::wheel(-VIEW.y)], &mut show);
+    frames.idle(2, &mut show);
+    assert!((log.rect(0).top() - after.top()).abs() <= SAME, "fitting leaves no stale scrolling extent");
 }
 
 /// A key press and release with the focus record cleared first, so it holds only what the key's frames saw.
@@ -781,4 +929,64 @@ fn a_rename_whose_item_leaves_the_source_ends_with_a_removed_cancel() {
     enter.set(true);
     frames.idle(3, &mut show);
     assert_eq!(ends(log), ["begin", "removed"], "nothing more is written after the item left");
+}
+
+/// A body that owns a view rather than a scroll area, as a canvas does.
+#[derive(craft_ui::contract::Component)]
+#[component(container, unregistered)]
+struct ViewBody {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+}
+
+impl Component for ViewBody {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: ViewBodyStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Self::Output {
+        cx.response.clone()
+    }
+}
+
+impl craft_ui::contract::Container for ViewBody {}
+
+/// An ordinary collection inside a canvas-like body leaves the wheel to that view; its shown rows keep
+/// the view owner so nested controls/collections remain in document scope. An explicitly capped list instead
+/// gives its rows its own scroll owner.
+#[trial]
+fn uncapped_collection_rows_keep_the_containing_view_owner() {
+    use craft_ui::contract::ShowContainer as _;
+    let owner: &'static Cell<Option<Id>> = Box::leak(Box::new(Cell::new(None)));
+    let capped = Cell::new(false);
+    let view_id = Cell::new(None);
+    let list_id = Cell::new(None);
+    let words = Words::flat(&["One", "Two"]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let shown = ViewBody { common: Common::new(), props: ContainerProps::new().scroll_owner(true) }.show_at(
+            ui,
+            Rect::from_min_size(ORIGIN, VIEW),
+            |ui, _| {
+                let list = List::new(SelectMode::Single);
+                let list = if capped.get() { list.rows(1, Some(1)) } else { list };
+                let out = list.show_items(ui, &words, &mut |_, _| super::kit::Row::new().record_scroll_owner(owner));
+                list_id.set(Some(out.response.id));
+            },
+        );
+        view_id.set(Some(shown.output.id));
+    };
+    frames.idle(3, &mut show);
+    assert!(view_id.get().is_some() && list_id.get().is_some());
+    assert_ne!(view_id.get(), list_id.get());
+    assert_eq!(owner.get(), view_id.get(), "uncapped rows keep the containing view");
+    capped.set(true);
+    frames.idle(3, &mut show);
+    assert_eq!(owner.get(), list_id.get(), "capped rows use the list's owner");
 }

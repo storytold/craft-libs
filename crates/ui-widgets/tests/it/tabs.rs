@@ -19,6 +19,7 @@ const REST_FRAMES: usize = (craft_ui::contract::tooltip::DELAY * 60.0) as usize 
 
 #[trial]
 fn overflowing_document_tabs_remain_readable_and_list_every_document() {
+    use craft_ui::contract::PopupKind;
     use craft_ui::tabs::{DocumentTab, DocumentTabs};
     let mut reference = Fixture::new(|ui| {
         let tabs = [DocumentTab::new(0, "Document num")];
@@ -39,8 +40,11 @@ fn overflowing_document_tabs_remain_readable_and_list_every_document() {
         shown.iter().all(|tab| tab.width() + 0.5 >= minimum),
         "tabs fit their first 12 characters and close button: {shown:?}, minimum {minimum}"
     );
-    let more = fixture.by_label("More tabs").expect("overflow button").center();
-    fixture.click_at(more).settle();
+    let more = fixture.by_label("More tabs").expect("overflow button");
+    assert_eq!(fixture.tree().has_popup_of(more.node), Some(PopupKind::Menu), "More tabs announces that it opens a menu");
+    assert_eq!(fixture.tree().expanded_of(more.node), Some(false), "More tabs starts collapsed");
+    fixture.click(&more).settle();
+    assert_eq!(fixture.tree().expanded_of(more.node), Some(true), "More tabs is expanded while the menu is open");
     for i in 0..12 {
         let name = format!("Document number {i}, scanned.pdf");
         let tree = fixture.tree();
@@ -204,6 +208,78 @@ fn an_arrow_moves_the_focus_and_enter_shows_the_tab() {
     fixture.key(Key::Enter, Modifiers::NONE);
     fixture.idle(2);
     assert_eq!(shown.get(), 1, "Enter shows the focused tab");
+}
+
+/// The rects of the focus rings in `shapes`: rect strokes and closed outlines at least two points wide.
+fn rings(shapes: &[egui::Shape]) -> Vec<Rect> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.stroke.width >= 2.0 => Some(rect.rect),
+            egui::Shape::Path(path) if path.closed && path.stroke.width >= 2.0 => Some(Rect::from_points(&path.points)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether a ring in `rings` goes around `target` and no other tab: it holds the target and is not much wider.
+fn ringed(rings: &[Rect], target: Rect) -> bool {
+    rings.iter().any(|ring| ring.expand(1.0).contains_rect(target) && ring.width() < target.width() * 1.5)
+}
+
+/// Tab to a strip rings its lead tab, not the whole strip, whether or not a press on a tab takes the focus; an arrow
+/// moves the ring with the lead and leaves the shown tab as it is.
+#[trial]
+fn the_focused_strip_rings_its_lead_tab() {
+    for keeps in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let strip = TabStrip::new("Documents").shown(0);
+            let strip = if keeps { strip.keeps_focus() } else { strip };
+            let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+        });
+        fixture.settle();
+        let rect = |fixture: &Fixture, label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the tab {label}")).rect;
+        let (one, two) = (rect(&fixture, "One"), rect(&fixture, "Two"));
+        let strip = fixture.by_role(Role::TAB_LIST).first().map(|node| node.rect).expect("the strip's node");
+        assert!(rings(&fixture.frame_shapes()).is_empty(), "no ring before the keyboard reaches the strip (keeps_focus {keeps})");
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let shown = rings(&fixture.frame_shapes());
+        assert!(ringed(&shown, one), "Tab rings the lead tab (keeps_focus {keeps}): {shown:?}, tab {one:?}");
+        assert!(!ringed(&shown, two), "the other tabs are not ringed (keeps_focus {keeps}): {shown:?}");
+        assert!(!shown.iter().any(|ring| ring.expand(1.0).contains_rect(strip)), "no ring goes around the strip (keeps_focus {keeps}): {shown:?}");
+        fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+        let moved = rings(&fixture.frame_shapes());
+        assert!(ringed(&moved, two) && !ringed(&moved, one), "the ring follows the lead (keeps_focus {keeps}): {moved:?}");
+    }
+}
+
+/// A focused strip whose lead tab the overflow menu holds rings the strip, so the focus still shows.
+#[trial]
+fn a_focused_strip_whose_lead_tab_is_hidden_rings_the_strip() {
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TabStrip::new("Documents").shown(0).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+    });
+    fixture.room(egui::vec2(600.0, 100.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    let three = fixture.by_label("Three").expect("the tab Three").rect;
+    assert!(ringed(&rings(&fixture.frame_shapes()), three), "the lead tab is ringed while it is shown");
+    fixture.room(egui::vec2(120.0, 100.0)).settle();
+    let strip = fixture.by_role(Role::TAB_LIST).first().map(|node| node.rect).expect("the strip's node");
+    assert!(
+        fixture.by_label("More tabs").is_some() && fixture.by_label("Three").is_none_or(|node| !strip.contains_rect(node.rect)),
+        "the narrow strip sends the lead tab to the overflow menu"
+    );
+    let shown = rings(&fixture.frame_shapes());
+    assert!(
+        shown.iter().any(|ring| ring.expand(1.0).contains_rect(strip)),
+        "the strip is ringed while its lead is hidden: {shown:?}, strip {strip:?}"
+    );
 }
 
 /// A click on a tab's close button closes the tab, and the close button is a node under its tab's node that an
@@ -788,6 +864,41 @@ fn document_tabs_keep_whole_touching_titles_and_an_asterisk_by_default() {
     assert_eq!(stars, 1, "the modified tab shows its asterisk");
 }
 
+/// A semibold document tab's title draws in the font stack's tab-title family when the app embeds the tab-title face,
+/// so its width follows that face; a tab in the default look keeps its label's face. The stand-in face is Abel, a
+/// condensed face, which the stack scales to the semibold face's x-height.
+#[trial]
+fn a_semibold_document_tab_title_draws_in_the_tab_title_face() {
+    use craft_ui::fonts::{EmbeddedFace, I18nScripts, SystemFonts, UiFonts};
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    const TAB: EmbeddedFace = EmbeddedFace {
+        family: "Abel",
+        style: "Regular",
+        scripts: &["Latn"],
+        bytes: include_bytes!("../../../font-subset/tests/data/abel/Abel-Regular.ttf"),
+        index: 0,
+        // craft-fonts-build's `TAB_ROLE`.
+        role: Some("tab"),
+    };
+    let title = "Poster draft one";
+    let width = |look: DocumentTabLook, faces: &'static [EmbeddedFace]| {
+        let mut fixture = Fixture::new(move |ui| {
+            let tabs = [DocumentTab::new(0, title)];
+            let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+        });
+        fixture.root_value(look);
+        fixture.room(egui::vec2(600.0, 100.0)).settle();
+        UiFonts::new(&I18nScripts).craft_faces(faces).languages(&["en"]).ui_language("en").system_fonts(SystemFonts::Off).install(fixture.ctx());
+        fixture.settle();
+        fixture.texts().iter().find(|run| run.text == title).map_or(f32::NAN, |run| run.rect.width())
+    };
+    let (plain, condensed) = (width(DocumentTabLook::Semibold, &[]), width(DocumentTabLook::Semibold, &[TAB]));
+    assert!(plain.is_finite() && condensed.is_finite(), "the title is painted: {plain} {condensed}");
+    assert!(condensed < plain - 2.0, "the semibold tab's title draws in the condensed tab-title face: {plain} vs {condensed}");
+    let (whole, whole_with) = (width(DocumentTabLook::Whole, &[]), width(DocumentTabLook::Whole, &[TAB]));
+    assert!((whole - whole_with).abs() < 0.01, "a default tab's title keeps its face: {whole} vs {whole_with}");
+}
+
 /// Production shows the held tab in the strip and no filename badge by the pointer: while a document tab is dragged, its
 /// name is painted once.
 #[trial]
@@ -1133,6 +1244,392 @@ fn a_menu_end_item_shows_the_menu_chevron() {
     assert!(menu > command + 4.0, "the menu item is wider by its chevron: {menu} against {command}");
 }
 
+#[trial]
+fn alt_down_on_an_overflowing_tab_opens_more_tabs_beside_an_end_menu() {
+    use craft_behavior::IconId;
+    use craft_ui::contract::Entry;
+    use craft_ui::runtime::commands::{CommandRef, EditCommands};
+    use craft_ui::tabs::StripEnd;
+    use craft_ui::testing::access::focused_key;
+
+    let mut fixture = Fixture::new(|ui| {
+        let rows: [Entry<CommandRef>; 1] = [Entry::new(EditCommands::Paste.into(), "Show comments")];
+        let items = [StripEnd::menu("Comments", IconId::new("list").into(), &rows)];
+        let keys: Vec<_> = (0..RIBBON.len()).collect();
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(RIBBON[*key]));
+        let strip = TabStrip::new("Ribbon").kind(TabKind::Ribbon).shown(1).trailing(&items);
+        let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(RIBBON[*key]));
+    });
+    fixture.room(egui::vec2(240.0, 120.0)).settle();
+    let hidden = RIBBON.iter().copied().find(|name| fixture.by_label(name).is_none()).expect("a tab needs the overflow menu");
+    let comments = fixture.by_label("Comments").expect("the trailing menu button");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let tab_focus = fixture.focused_stop().expect("the tab strip has keyboard focus");
+    let menu_has_focus = |fixture: &Fixture| {
+        matches!(
+            fixture.tree().role_of(focused_key(fixture.tree())),
+            Some(Role::MENU | Role::MENU_ITEM | Role::MENU_ITEM_CHECK_BOX | Role::MENU_ITEM_RADIO)
+        )
+    };
+
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(fixture.by_label(hidden).is_some(), "Alt+Down on the tabs opens the overflow menu");
+    assert!(fixture.by_label("Show comments").is_none(), "the trailing menu stays closed");
+    assert!(menu_has_focus(&fixture), "focus enters the overflow menu");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label(hidden).is_none(), "Escape closes the overflow menu");
+    assert_eq!(fixture.focused_stop(), Some(tab_focus), "Escape restores focus to the tabs");
+
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focused_key(fixture.tree()), comments.node, "Tab reaches the trailing menu button");
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(fixture.by_label("Show comments").is_some(), "Alt+Down opens the trailing menu when its button has focus");
+    assert!(menu_has_focus(&fixture), "focus enters the trailing menu");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Show comments").is_none(), "Escape closes the trailing menu");
+    assert_eq!(focused_key(fixture.tree()), comments.node, "Escape restores focus to the trailing menu button");
+}
+
+/// The lead moves a strip reported, in order.
+type Moves = Rc<RefCell<Vec<usize>>>;
+
+/// A strip of `kind` over `names` that lists the keys `listed` holds and shows the tab `shown` holds, applying its
+/// selection changes and its overflow picks to `shown` as a host does; returns the fixture and the lead moves it reports.
+fn host_rig(kind: TabKind, names: &'static [&'static str], listed: Rc<RefCell<Vec<usize>>>, shown: Rc<Cell<usize>>) -> (Fixture, Moves) {
+    host_rig_with(kind, names, listed, shown, None)
+}
+
+/// `host_rig` whose host, when `deferred` is given, records the overflow picks there instead of applying them.
+fn host_rig_with(
+    kind: TabKind,
+    names: &'static [&'static str],
+    listed: Rc<RefCell<Vec<usize>>>,
+    shown: Rc<Cell<usize>>,
+    deferred: Option<Moves>,
+) -> (Fixture, Moves) {
+    let moves = Moves::default();
+    let seen = moves.clone();
+    let fixture = Fixture::new(move |ui| {
+        let keys = listed.borrow().clone();
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(names[*key]));
+        let out = TabStrip::new("Panels").kind(kind).shown(shown.get()).show_items(ui, &source, &mut |key, _| Tab::new(names[*key]));
+        for event in &out.response.events {
+            match event {
+                CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
+                    if let Some(key) = keys.last() {
+                        shown.set(*key);
+                    }
+                }
+                CollectionEvent::LeadMoved { key, .. } => seen.borrow_mut().push(*key),
+                _ => {}
+            }
+        }
+        if let Some(key) = out.picked {
+            match &deferred {
+                Some(picks) => picks.borrow_mut().push(key),
+                None => shown.set(key),
+            }
+        }
+    });
+    (fixture, moves)
+}
+
+/// A tab picked from the overflow menu with the keyboard takes the keyboard and the accessibility focus, as a click
+/// on a tab does: Space then keeps it shown. Escape from the menu leaves the keyboard on the tab it was on.
+#[trial]
+fn a_tab_picked_from_the_overflow_menu_takes_the_keyboard() {
+    use craft_ui::testing::access::focused_key;
+    let (listed, shown) = (Rc::new(RefCell::new((0..PANELS.len()).collect::<Vec<_>>())), Rc::new(Cell::new(1_usize)));
+    let (mut fixture, _) = host_rig(TabKind::Panel, &PANELS, listed, shown.clone());
+    fixture.room(egui::vec2(200.0, 120.0)).settle();
+    assert!(PANELS.iter().any(|name| fixture.by_label(name).is_none()), "a tab needs the overflow menu");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let tab = |fixture: &Fixture, at: usize| fixture.by_label(PANELS[at]).unwrap_or_else(|| panic!("the tab {}", PANELS[at])).node;
+    assert_eq!(focused_key(fixture.tree()), tab(&fixture, 1), "Tab puts the accessibility focus on the shown tab");
+
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(focused_key(fixture.tree()), tab(&fixture, 1), "Escape leaves the accessibility focus on the tab it was on");
+
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let picked = shown.get();
+    assert_ne!(picked, 1, "Enter in the overflow menu shows the tab it picks");
+    assert_eq!(focused_key(fixture.tree()), tab(&fixture, picked), "the picked tab takes the accessibility focus");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(shown.get(), picked, "Space on the strip keeps the picked tab shown");
+}
+
+/// Picking the checked tab in More tabs moves the keyboard back from another tab without changing the shown tab:
+/// Space on the strip keeps the picked tab shown.
+#[trial]
+fn the_shown_tab_picked_from_the_overflow_menu_takes_the_keyboard() {
+    use craft_ui::testing::access::focused_key;
+    let (listed, shown) = (Rc::new(RefCell::new((0..PANELS.len()).collect::<Vec<_>>())), Rc::new(Cell::new(1_usize)));
+    let (mut fixture, moves) = host_rig(TabKind::Document, &PANELS, listed, shown.clone());
+    fixture.room(egui::vec2(240.0, 120.0)).settle();
+    assert!(PANELS.iter().any(|name| fixture.by_label(name).is_none()), "a tab needs the overflow menu");
+    let other = fixture.by_label(PANELS[0]).expect("another visible tab").node;
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    assert_eq!(focused_key(fixture.tree()), other, "the arrow moves the keyboard to another visible tab");
+    assert_eq!(moves.borrow().last(), Some(&0), "the strip reports the arrow's lead move");
+    assert_eq!(shown.get(), 1, "the arrow keeps the shown tab");
+
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    fixture.key(Key::Home, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    let row = focused_key(fixture.tree());
+    assert_eq!(fixture.tree().name_of(row), Some(PANELS[1]), "the keyboard reaches the shown tab's menu row");
+    assert_eq!(fixture.tree().toggled_of(row), Some(craft_behavior::Mixed::Same(true)), "the shown tab's menu row is checked");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(shown.get(), 1, "picking the checked row keeps its tab shown");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(shown.get(), 1, "Space keeps the tab picked from the checked row shown");
+}
+
+/// A host that defers a pick of another overflow tab keeps its shown tab and the keyboard lead the arrows leave.
+#[trial]
+fn a_deferred_overflow_pick_keeps_the_keyboard_lead() {
+    use craft_ui::testing::access::focused_key;
+    let (listed, shown) = (Rc::new(RefCell::new((0..PANELS.len()).collect::<Vec<_>>())), Rc::new(Cell::new(1_usize)));
+    let picks = Moves::default();
+    let (mut fixture, moves) = host_rig_with(TabKind::Document, &PANELS, listed, shown.clone(), Some(picks.clone()));
+    fixture.room(egui::vec2(240.0, 120.0)).settle();
+    assert!(PANELS.iter().any(|name| fixture.by_label(name).is_none()), "a tab needs the overflow menu");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    assert_eq!(moves.borrow().last(), Some(&0), "the arrow moves the lead to another tab");
+    assert_eq!(shown.get(), 1, "the arrow keeps the shown tab");
+    moves.borrow_mut().clear();
+
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    fixture.key(Key::Home, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(fixture.tree().name_of(focused_key(fixture.tree())), Some(PANELS[2]), "the menu focuses a third tab");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*picks.borrow(), [2], "Enter in the menu picks the third tab");
+    assert_eq!(shown.get(), 1, "the host defers the overflow pick");
+    assert!(moves.borrow().is_empty(), "the deferred pick moves no lead: {:?}", moves.borrow());
+    assert_eq!(focused_key(fixture.tree()), fixture.by_label(PANELS[0]).expect("the arrow's tab").node, "focus stays on the arrow's tab");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(shown.get(), 0, "Space shows the tab the arrow leaves as the lead");
+}
+
+/// A tab the host shows before the source lists it takes the keyboard when it enters the source, and again when it
+/// leaves the source and comes back: Space keeps it shown.
+#[trial]
+fn a_shown_tab_takes_the_keyboard_when_the_source_lists_it() {
+    let (listed, shown) = (Rc::new(RefCell::new(vec![0_usize, 1])), Rc::new(Cell::new(0_usize)));
+    let (mut fixture, _) = host_rig(TabKind::Document, &TITLES, listed.clone(), shown.clone());
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+
+    shown.set(2);
+    fixture.frame(Vec::new());
+    assert!(fixture.by_label(TITLES[2]).is_none(), "the shown tab is not listed yet");
+    listed.borrow_mut().push(2);
+    fixture.frame(Vec::new());
+    assert!(fixture.by_label(TITLES[2]).is_some(), "the source lists the shown tab in the next frame");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(shown.get(), 2, "Space keeps the shown tab that enters the source");
+
+    listed.borrow_mut().retain(|&key| key != 2);
+    fixture.frame(Vec::new());
+    listed.borrow_mut().push(2);
+    fixture.frame(Vec::new());
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(shown.get(), 2, "Space keeps the shown tab that leaves the source and comes back");
+}
+
+/// A tab the host shows by other means than the strip (a shortcut or a command) takes the keyboard, from the frame it is
+/// shown in, so Space on the strip keeps it shown; the arrows still move the keyboard alone.
+#[trial]
+fn a_tab_the_host_shows_takes_the_keyboard() {
+    let (listed, shown) = (Rc::new(RefCell::new(vec![0_usize, 1, 2])), Rc::new(Cell::new(0_usize)));
+    let (mut fixture, _) = host_rig(TabKind::Document, &TITLES, listed, shown.clone());
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+
+    // The key comes in the same frame as the host's change.
+    shown.set(2);
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(shown.get(), 2, "Space keeps the tab a command showed");
+
+    fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    assert_eq!(shown.get(), 2, "an arrow shows no other tab");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(shown.get(), 1, "Enter shows the tab the arrow moved to");
+}
+
+/// Hiding the strip preserves the keyboard lead while the host keeps the same tab shown.
+#[trial]
+fn a_hidden_strip_keeps_the_keyboard_lead_when_it_returns() {
+    use craft_ui::testing::access::focused_key;
+    let visible = Rc::new(Cell::new(true));
+    let shown = Rc::new(Cell::new(0_usize));
+    let showing = visible.clone();
+    let now = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        if !showing.get() {
+            return;
+        }
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(TITLES[*key]));
+        let out = TabStrip::new("Documents").kind(TabKind::Document).shown(now.get()).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+        for event in &out.response.events {
+            if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+                && let Some(key) = keys.last()
+            {
+                now.set(*key);
+            }
+        }
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focused_key(fixture.tree()), fixture.by_label(TITLES[0]).expect("the shown tab").node);
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(focused_key(fixture.tree()), fixture.by_label(TITLES[1]).expect("the arrow's tab").node);
+    assert_eq!(shown.get(), 0, "the arrow keeps the shown tab");
+
+    visible.set(false);
+    // Sixty frames exceed the shown slots' three-pass and half-second eviction grace.
+    fixture.idle(60);
+    assert!(fixture.by_label("Documents").is_none(), "the strip is hidden");
+    visible.set(true);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(shown.get(), 1, "Enter shows the tab the arrow moves to before the strip is hidden");
+}
+
+/// A disabled tab the host shows takes the keyboard and accessibility focus once it is enabled; Space keeps it shown.
+#[trial]
+fn a_disabled_tab_the_host_shows_takes_the_keyboard_once_enabled() {
+    use craft_behavior::{DisplayOrder, ItemSource};
+    use craft_ui::testing::access::focused_key;
+    use std::borrow::Cow;
+    struct Source(Rc<Cell<bool>>);
+    impl DisplayOrder<usize> for Source {
+        fn len(&self) -> usize {
+            TITLES.len()
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+        fn enabled(&self, at: usize) -> bool {
+            at != 2 || self.0.get()
+        }
+        fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed(TITLES[at]))
+        }
+    }
+    impl ItemSource<usize> for Source {}
+    let enabled = Rc::new(Cell::new(false));
+    let source = Source(enabled.clone());
+    let shown = Rc::new(Cell::new(0_usize));
+    let now = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TabStrip::new("Documents").kind(TabKind::Document).shown(now.get()).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+        for event in &out.response.events {
+            if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+                && let Some(key) = keys.last()
+            {
+                now.set(*key);
+            }
+        }
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let first = fixture.by_label(TITLES[0]).expect("the first tab").node;
+    assert_eq!(focused_key(fixture.tree()), first, "Tab puts the accessibility focus on the shown tab");
+    shown.set(2);
+    fixture.settle();
+    assert_eq!(focused_key(fixture.tree()), first, "the disabled tab does not take the accessibility focus");
+    enabled.set(true);
+    fixture.settle();
+    let enabled_tab = fixture.by_label(TITLES[2]).expect("the enabled tab").node;
+    assert_eq!(focused_key(fixture.tree()), enabled_tab, "the enabled shown tab takes the accessibility focus");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(shown.get(), 2, "Space keeps the shown tab once it is enabled");
+}
+
+/// A section header the host shows takes the keyboard and accessibility focus once it is a tab; Space keeps it shown.
+#[trial]
+fn a_section_header_the_host_shows_takes_the_keyboard_once_it_is_a_tab() {
+    use craft_behavior::{DisplayOrder, ItemSource};
+    use craft_ui::testing::access::focused_key;
+    use std::borrow::Cow;
+    struct Source(Rc<Cell<bool>>);
+    impl DisplayOrder<usize> for Source {
+        fn len(&self) -> usize {
+            TITLES.len()
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+        fn is_section(&self, at: usize) -> bool {
+            at == 2 && self.0.get()
+        }
+        fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed(TITLES[at]))
+        }
+    }
+    impl ItemSource<usize> for Source {}
+    let header = Rc::new(Cell::new(true));
+    let source = Source(header.clone());
+    let shown = Rc::new(Cell::new(0_usize));
+    let now = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TabStrip::new("Documents").kind(TabKind::Document).shown(now.get()).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+        for event in &out.response.events {
+            if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+                && let Some(key) = keys.last()
+            {
+                now.set(*key);
+            }
+        }
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let first = fixture.by_label(TITLES[0]).expect("the first tab").node;
+    assert_eq!(focused_key(fixture.tree()), first, "Tab puts the accessibility focus on the shown tab");
+    shown.set(2);
+    fixture.settle();
+    assert_eq!(focused_key(fixture.tree()), first, "the section header does not take the accessibility focus");
+    header.set(false);
+    fixture.settle();
+    let tab = fixture.by_label(TITLES[2]).expect("the regular tab").node;
+    assert_eq!(focused_key(fixture.tree()), tab, "the shown key takes the accessibility focus once it is a tab");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(shown.get(), 2, "Space keeps the shown key once it is a tab");
+}
+
+/// When the shown tab closes and the host shows another tab than the one now in its place, that tab takes the
+/// keyboard, so Enter on the strip keeps it shown; the strip reports no keyboard move to the tab in the closed one's
+/// place.
+#[trial]
+fn the_tab_the_host_shows_when_the_shown_tab_closes_takes_the_keyboard() {
+    let (listed, shown) = (Rc::new(RefCell::new(vec![0_usize, 1, 2])), Rc::new(Cell::new(0_usize)));
+    let (mut fixture, moves) = host_rig(TabKind::Document, &TITLES, listed.clone(), shown.clone());
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(shown.get(), 2, "Enter shows the tab the arrows moved to");
+
+    moves.borrow_mut().clear();
+    listed.borrow_mut().retain(|&key| key != 2);
+    shown.set(0);
+    fixture.settle();
+    assert!(!moves.borrow().contains(&1), "no keyboard move to the tab in the closed tab's place is reported: {:?}", moves.borrow());
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(shown.get(), 0, "Enter keeps the tab the host showed when the shown tab closed");
+}
+
 /// A contextual tab the source drops fades out at its slot: while it fades it has no node, a click on its slot
 /// selects nothing and the overflow menu does not list it; once the fade ends it is not painted. A frame of two
 /// passes paints the fade as one does. A contextual tab that comes back is hit from its first frame.
@@ -1238,4 +1735,34 @@ fn a_tab_dropped_on_another_strip_lands_there_even_with_no_tabs() {
         let wanted = others.first().map(|tab| tab.id);
         assert_eq!(over, Some(wanted), "the tab dropped on {wanted:?} lands in the other strip: {:?}", seen.borrow());
     }
+}
+
+/// Large text tabs (a dialog's categories) set their labels in the strong body type and stand further apart than text tabs
+/// of the strip's usual size.
+#[trial]
+fn large_text_tabs_have_bigger_labels_and_a_wider_gap() {
+    let strip = |large: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1];
+            let source = keyed(&keys, |key: &usize| *key);
+            let strip = TabStrip::new("Categories").kind(TabKind::Text).shown(0);
+            let strip = if large { strip.large() } else { strip };
+            let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+        });
+        // A fixture's context is given its fonts without the facts text layout reads of them, so a semibold role
+        // draws in the regular face there and the strong body type paints as wide as the body type. Loading the
+        // suite's fonts as an app does (`fonts::load`) records that the semibold family exists, so the strong
+        // labels paint in Inter SemiBold and the trial can see the stronger type.
+        craft_ui::fonts::load(fixture.ctx(), craft_ui::fonts::deflated_default_definitions());
+        fixture.settle();
+        // Text tabs touch (the strip puts no gap between their rects); the room between them is each tab's tail
+        // after its label, so the gap is measured between the painted labels, from the end of one to the start of
+        // the next.
+        let label = |name: &str| fixture.texts().iter().find(|line| line.text == name).expect("the label is painted").rect;
+        let (first, second) = (label("One"), label("Two"));
+        (second.left() - first.right(), first.width())
+    };
+    let ((gap, width), (large_gap, large_width)) = (strip(false), strip(true));
+    assert!(large_gap > gap, "the large tabs stand further apart: {large_gap} against {gap}");
+    assert!(large_width > width, "the large labels are set larger or stronger: {large_width} against {width}");
 }

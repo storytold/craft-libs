@@ -299,6 +299,30 @@ fn installed_and_removed_fonts_are_seen_without_a_restart() {
     assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), (None, Some("Later".into())));
 }
 
+/// On Windows a font registered from a folder no scan has read is a change, also for an app that lists the font
+/// service's files itself and turns the service off; with the registry off it is not read.
+#[test]
+fn a_font_registered_outside_the_scanned_folders_is_a_change_with_the_font_service_off() {
+    let root = temp("registered");
+    let file = root.join("elsewhere/Registered.ttf");
+    write(&file, font(&spec("Registered Sans", "Regular", 400)));
+    let catalog = |registry: bool| Catalog::new(FontEnv { os: Os::Windows, ..linux_env(&root) }).with_font_service(false).with_registry(registry);
+    crate::registry::REGISTERED.set(Some(Vec::new()));
+    let (on, off) = (catalog(true), catalog(false));
+    on.rescan();
+    off.rescan();
+    assert!(!on.installed_fonts_changed());
+    crate::registry::REGISTERED.set(Some(vec![file.clone()]));
+    assert!(on.installed_fonts_changed(), "a font registered since the scan");
+    assert!(!off.installed_fonts_changed(), "with the registry off its list is not compared");
+    on.rescan();
+    off.rescan();
+    assert_eq!(on.family("registered sans").as_deref(), Some("Registered Sans"));
+    assert!(!on.installed_fonts_changed());
+    assert_eq!(off.family("registered sans"), None, "with the registry off its fonts are not read");
+    crate::registry::REGISTERED.set(None);
+}
+
 #[test]
 fn a_rescan_with_no_changes_keeps_the_generation() {
     let root = temp("rescan-same");
@@ -537,6 +561,30 @@ fn a_confined_folder_follows_only_links_that_stay_inside_it() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A FIFO named like a font, in a scanned folder or named by a lister, is skipped: opening it
+/// would block the scan until something writes to it. A link loop beside it ends too.
+#[cfg(unix)]
+#[test]
+fn the_scan_skips_fifos_and_link_loops() {
+    let root = temp("fifo");
+    let dir = root.join("fonts");
+    write(&dir.join("sub/Real.ttf"), font(&spec("Real Face", "Regular", 400)));
+    let fifo = dir.join("trap.ttf");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success());
+    assert!(made, "mkfifo made the FIFO");
+    std::os::unix::fs::symlink(&dir, dir.join("sub/loop")).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let scan_dir = dir.clone();
+    std::thread::spawn(move || {
+        let cat = Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(move || vec![fifo.clone()]));
+        cat.set_app_dirs(vec![scan_dir]);
+        let _ = tx.send(cat.families().iter().any(|f| f == "Real Face"));
+    });
+    let found = rx.recv_timeout(Duration::from_secs(30)).expect("the scan hung");
+    assert!(found, "the real font beside them was found");
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
 /// A language the typographic family records leave out names the family by its legacy record, so an English-only
 /// typographic family keeps its Japanese legacy name; a language they cover keeps the typographic name.
 #[test]
@@ -586,11 +634,11 @@ fn a_background_scan_that_panics_lets_the_next_call_scan_again() {
     });
     let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(lister));
     // Each call starts a scan only when none is running; the second starts once the failed one has ended.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !cat.is_ready() && std::time::Instant::now() < deadline {
-        cat.scan_in_background();
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    let failed = cat.start_background_scan().expect("the first call starts a scan");
+    assert!(failed.join().is_err(), "the first scan fails");
+    assert!(!cat.is_ready());
+    let again = cat.start_background_scan().expect("a failed scan must not leave the catalog waiting on it");
+    again.join().unwrap();
     assert!(cat.is_ready(), "a failed scan must not leave the catalog waiting on it");
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
@@ -605,13 +653,10 @@ fn adding_fonts_does_not_wait_for_the_installed_fonts() {
     let (entered, scan_entered) = mpsc::channel();
     let (release, scan_released) = mpsc::channel::<()>();
     let scan_released = std::sync::Mutex::new(scan_released);
-    let waited_out = Arc::new(AtomicUsize::new(0));
-    let flag = Arc::clone(&waited_out);
     let lister: Lister = Arc::new(move || {
         let _ = entered.send(());
-        if let Err(mpsc::RecvTimeoutError::Timeout) = scan_released.lock().unwrap().recv_timeout(Duration::from_secs(10)) {
-            flag.fetch_add(1, Ordering::Relaxed);
-        }
+        // The first scan stays here until the test sends on `release`; once it is dropped, scans go straight through.
+        let _ = scan_released.lock().unwrap().recv();
         Vec::new()
     });
     let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(lister));
@@ -619,12 +664,19 @@ fn adding_fonts_does_not_wait_for_the_installed_fonts() {
     assert!(!cat.is_ready(), "adding started no scan");
     cat.scan_in_background();
     scan_entered.recv_timeout(Duration::from_secs(10)).unwrap();
-    cat.add_bytes(font(&spec("App Face", "Regular", 400)), Source::Bundled, &Limits::default()).unwrap();
+    let adding = Arc::clone(&cat);
+    let (added, add_returned) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = added.send(adding.add_bytes(font(&spec("App Face", "Regular", 400)), Source::Bundled, &Limits::default()));
+    });
+    // The scan cannot end before `release` sends, so an add that returns now did not wait for it. The limit only stops a
+    // test whose add waits.
+    let returned = add_returned.recv_timeout(Duration::from_secs(10));
     release.send(()).unwrap();
     // Later scans (the rescans below) go straight through.
     drop(release);
+    returned.expect("the add during the scan returned before the scan did").unwrap();
     assert_eq!(cat.styles("App Face").len(), 1);
-    assert_eq!(waited_out.load(Ordering::Relaxed), 0, "the add during the scan returned before the scan did");
     // The added Bold comes first; the installed file's Bold is another version of it, not another face.
     assert_eq!(cat.resolve("Test Sans", "Bold").map(|(f, _)| f), bold.first().cloned());
     assert_eq!(cat.versions(&bold[0]).len(), 2);
@@ -632,4 +684,75 @@ fn adding_fonts_does_not_wait_for_the_installed_fonts() {
     assert_eq!(cat.remove_added(Source::Bundled), 2);
     assert_eq!(cat.rescan(), with_added - 1, "only the added face no installed file has was counted");
     assert!(cat.versions(&bold[0]).is_empty());
+}
+
+/// An app's own fonts are in its binary: the catalog lists them from those bytes without a copy, and reads their faces
+/// only when a lookup needs them.
+#[test]
+fn static_fonts_are_used_in_place_and_read_on_the_first_lookup() {
+    let root = temp("static");
+    let regular: &'static [u8] = Box::leak(font(&spec("Static Sans", "Regular", 400)).into_boxed_slice());
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let generation = cat.generation();
+    cat.add_static(regular, Source::Bundled).unwrap();
+    assert_eq!(cat.generation(), generation, "adding read no face and built no index");
+    assert!(!cat.is_ready(), "adding started no scan");
+    // The same font added as bytes afterwards is a later version: the static face stays the one listed.
+    cat.add_bytes(regular.to_vec(), Source::Document, &Limits::default()).unwrap();
+    let (face, matched) = cat.resolve("Static Sans", "Regular").unwrap();
+    assert_eq!((face.source, matched), (Source::Bundled, Match::Exact));
+    assert_eq!(cat.versions(&face).len(), 2);
+    let data = cat.face_data(&face).unwrap();
+    assert_eq!(data.bytes().as_ptr(), regular.as_ptr(), "the face uses the static bytes themselves");
+    assert!(data.skrifa().is_some());
+    // `load` gives an owned copy, shared while it is held.
+    let (first, second) = (cat.load(&face).unwrap(), cat.load(&face).unwrap());
+    assert!(Arc::ptr_eq(&first.bytes, &second.bytes));
+    assert_eq!(&*first.bytes, regular);
+
+    // Added after the first scan, a static font is read by the next change check, so caches keyed on the generation
+    // see it.
+    let bold: &'static [u8] = Box::leak(font(&spec("Static Sans", "Bold", 700)).into_boxed_slice());
+    let before = cat.generation();
+    cat.add_static(bold, Source::Bundled).unwrap();
+    assert!(cat.generation() > before);
+    assert_eq!(cat.changes_since(before).changed, ["Static Sans"]);
+    assert_eq!(cat.styles("Static Sans").len(), 2);
+    // No face limit applies: every face of a large collection is listed.
+    let fonts: Vec<Vec<u8>> = (0..300).map(|i| font(&spec(Box::leak(format!("Many {i}").into_boxed_str()), "Regular", 400))).collect();
+    cat.add_static(Box::leak(collection(&fonts).into_boxed_slice()), Source::Bundled).unwrap();
+    assert_eq!(cat.family("many 299").as_deref(), Some("Many 299"));
+
+    // A background scan reads them on its own thread: the lookup after it has nothing left to read.
+    let other = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false));
+    other.add_static(regular, Source::Bundled).unwrap();
+    other.start_background_scan().expect("a scan thread").join().unwrap();
+    let scanned = other.generation();
+    assert_eq!(other.styles("Static Sans").len(), 1);
+    assert_eq!(other.generation(), scanned, "the lookup built no index");
+
+    assert!(matches!(cat.add_static(b"not a font", Source::Bundled), Err(FontFileError::NotAFont)));
+    // A source removed before its static fonts were read takes them along.
+    let late: &'static [u8] = Box::leak(font(&spec("Late Sans", "Regular", 400)).into_boxed_slice());
+    cat.add_static(late, Source::User).unwrap();
+    assert_eq!(cat.remove_added(Source::User), 0);
+    assert_eq!(cat.family("Late Sans"), None);
+}
+
+#[test]
+fn static_faces_do_not_count_toward_the_added_face_limit() {
+    let root = temp("static-limit");
+    let regular: &'static [u8] = Box::leak(font(&spec("Static Sans", "Regular", 400)).into_boxed_slice());
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.add_static(regular, Source::Bundled).unwrap();
+    assert!(cat.resolve("Static Sans", "Regular").is_some());
+
+    let limits = Limits { max_added_faces: 1, ..Limits::default() };
+    cat.add_bytes(regular.to_vec(), Source::Document, &limits).unwrap();
+    assert!(matches!(cat.add_bytes(regular.to_vec(), Source::Document, &limits), Err(FontFileError::TooManyFaces { .. })));
+
+    assert_eq!(cat.remove_added(Source::Bundled), 1);
+    assert!(matches!(cat.add_bytes(regular.to_vec(), Source::Document, &limits), Err(FontFileError::TooManyFaces { .. })));
+    assert_eq!(cat.remove_added(Source::Document), 1);
+    cat.add_bytes(regular.to_vec(), Source::Document, &limits).unwrap();
 }

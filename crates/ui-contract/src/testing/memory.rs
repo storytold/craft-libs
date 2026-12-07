@@ -68,6 +68,22 @@ pub fn records_written(ctx: &Context) -> usize {
     memory::records_written(ctx)
 }
 
+/// How many slot records the registry of `ctx` holds: a fork copies its source's, so the destination can evict and
+/// forget what it was given.
+pub fn slot_records(ctx: &Context) -> usize {
+    memory::slot_records(ctx)
+}
+
+/// How many slot records the registry holds under `id`.
+pub fn slot_records_at(ctx: &Context, id: Id) -> usize {
+    memory::slot_records_at(ctx, id)
+}
+
+/// How many press keys a component retains for its scrub sources.
+pub fn scrub_seen_presses(ctx: &Context, id: Id) -> usize {
+    crate::contract::steps::scrub_seen_presses(ctx, id)
+}
+
 /// Drops the slots the end hook evicted.
 pub fn dispose_evicted(ctx: &Context) {
     memory::dispose_evicted(ctx);
@@ -95,7 +111,7 @@ pub fn register_fact<T: Clone + PartialEq + Debug + crate::runtime::Shift + Send
 
 /// The facts the running viewport's previous pass registered.
 pub fn facts_of_last_pass<T: Clone + Send + Sync + 'static>(ctx: &Context) -> Vec<T> {
-    Facts::of_last_pass(ctx)
+    Facts::with_last_pass(ctx, <[T]>::to_vec)
 }
 
 /// Runs `f` on a child `Ui` of `ui`.

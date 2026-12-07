@@ -12,7 +12,7 @@ use super::super::events::LayerColumn;
 use super::super::row::{EYE, LOCK};
 use super::super::{Groups, LayerRowLook, Session};
 use crate::ui::filter::LayerFilter;
-use crate::ui::tree::{LayerInfo, LayerPart, LayerRowKey, LayerTree, SubRowGroup};
+use crate::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree, SubRowGroup};
 
 /// One displayed row.
 pub(in crate::ui::panel) struct DisplayRow<Id> {
@@ -28,11 +28,14 @@ pub(in crate::ui::panel) struct DisplayRow<Id> {
     pub(super) open: bool,
 }
 
-/// What the display order derives from: the tree's tracked revision, the filter and the groups a reveal opens. A
-/// change of any of them builds the rows again; nothing else does.
+/// What the display order derives from: the tree's tracked source, its [order revision](LayerTree::order_revision),
+/// or its tracked revision when it has none or the filter is active, the filter and the groups a reveal opens. A change
+/// of any of them builds the rows again; nothing else does.
 #[derive(MemoProps)]
 pub(in crate::ui::panel) struct RowsKey<'a, Id> {
-    pub(in crate::ui::panel) tree: Revision,
+    pub(in crate::ui::panel) source: u64,
+    pub(in crate::ui::panel) order: Option<u64>,
+    pub(in crate::ui::panel) tree: Option<Revision>,
     pub(in crate::ui::panel) filter: &'a LayerFilter,
     #[memo_props(hash = "tree ids are plain model ids (LayerTree::Id: PlainData); Hash covers them")]
     pub(in crate::ui::panel) opened: &'a [Id],
@@ -72,7 +75,9 @@ pub(in crate::ui::panel) struct LayerRows<'t, T: LayerTree> {
 impl<'t, T: LayerTree> LayerRows<'t, T> {
     /// The rows for `filter` and `opened`, derived by the body `cx` from the tracked `tree`.
     pub(in crate::ui::panel) fn new(cx: &BodyCx<'_>, tree: &'t Tracked<T>, filter: &LayerFilter, opened: &[T::Id]) -> Self {
-        let key = RowsKey { tree: tree.revision(), filter, opened };
+        let order = tree.order_revision();
+        let tracked = (order.is_none() || filter.active()).then(|| tree.revision());
+        let key = RowsKey { source: tree.source(), order, tree: tracked, filter, opened };
         // The low half of the key's hash tells the list when the order changed.
         let revision = MemoKey::of(&key) as u64;
         let model = cx.derived(&key, || RowsModel::walk(&**tree, filter, opened, revision));
@@ -109,6 +114,12 @@ impl<T: LayerTree> DisplayOrder<LayerRowKey<T::Id>> for LayerRows<'_, T> {
         self.model.rows[at].has_children
     }
 
+    fn allows_center_drop(&self, at: usize) -> bool {
+        let row = &self.model.rows[at];
+        row.has_children
+            || matches!(&row.key, LayerRowKey::Layer(id) if self.tree.info(id).kind == LayerKind::Layer && self.tree.parent(id).is_some())
+    }
+
     fn open(&self, at: usize) -> bool {
         self.model.rows[at].open
     }
@@ -130,10 +141,23 @@ impl<T: LayerTree> ItemSource<LayerRowKey<T::Id>> for LayerRows<'_, T> {
     fn toggled(&self, at: usize, column: &ColumnKey) -> bool {
         match &self.model.rows[at].key {
             LayerRowKey::Layer(id) if *column == EYE => self.tree.info(id).visible,
-            LayerRowKey::Layer(id) if *column == LOCK => self.tree.info(id).locks.any(),
+            LayerRowKey::Layer(id) if *column == LOCK => {
+                let info = self.tree.info(id);
+                info.locks.any() || info.inherited_lock
+            }
             LayerRowKey::Effects(id, index) if *column == EYE => sub_on(self.tree, id, SubRowGroup::Effects, *index),
             LayerRowKey::Filters(id, index) if *column == EYE => sub_on(self.tree, id, SubRowGroup::SmartFilters, *index),
             _ => false,
+        }
+    }
+
+    fn toggle_enabled(&self, at: usize, column: &ColumnKey) -> bool {
+        match &self.model.rows[at].key {
+            LayerRowKey::Layer(id) if *column == LOCK => {
+                let info = self.tree.info(id);
+                !info.inherited_lock || info.locks.any()
+            }
+            _ => true,
         }
     }
 

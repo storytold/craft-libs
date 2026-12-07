@@ -7,7 +7,7 @@ for wasm: opening a port, writing to it and waiting for the device stay with the
 
 | Language | Module | What it writes |
 |---|---|---|
-| HP-GL (the `IN SP PU PD` subset, also valid HP-GL/2) | `hpgl` | `IN;` `SP<n>;` then `PUx,y;` / `PDx,y,…;` per path, `PU;` `SP0;`. 40 units per mm, origin bottom-left, y flipped about the design's bottom edge. One command per line. |
+| HP-GL (the `IN SP PU PD` subset, also valid HP-GL/2) | `hpgl` | `IN;` `SP<n>;` then `PUx,y;` / `PDx,y,…;` per path, `PU;` `SP0;`. 40 units per mm, origin bottom-left, y flipped about the design's bottom edge. One command per line. `VS`, `FS` and `AS` after `SP` when an operation sets them; with an `hpgl::Setup`, the blade offset (`FC`), media feeds (`PG`) and band tiling. |
 | DMPL | `dmpl` | `;:` `EC1` then `Ux,y` / `Dx,y,…` per path, `U0,0`, `@`. 0.001 in units, origin bottom-left. One command per line. Experimental. |
 | GP-GL, plain | `gpgl` | `!<speed>` when set, `M<down>,<right>` / `D<down>,<right>` at 0.1 mm steps, park `M<below>,0`. Each command ends with ETX. |
 | GP-GL, Silhouette dialect | `gpgl::silhouette` | Setup preamble per generation (legacy, Cameo 3, Cameo 4 line), registration marks, `M`/`D` at 0.05 mm units, park `M<below>,0` `SO0`. Each command ends with ETX. Status, firmware-version and tool-setup queries and their reply parsers. |
@@ -29,9 +29,28 @@ let lines = program.transcript();     // one command per line, for a dry run
 ```
 
 Paths are `(x right, y down)` in millimetres from the media's top-left corner. `ToolSettings` has
-force and speed in the device's own steps, passes, line-segment overcut at sharp corners, and the
-blade settings of the Silhouette dialect. The Silhouette encoder also takes a `Setup`: the
-generation, the cutting region, the mat and the media preset.
+force, speed and acceleration in the device's own steps, passes, line-segment overcut at sharp
+corners, and the blade settings. The Silhouette encoder also takes a `Setup`: the generation, the
+cutting region, the mat and the media preset.
+
+`hpgl::encode` writes `VS<speed>;`, `FS<force>;` and `AS<acceleration>;` after each operation's
+`SP` for the values the operation sets, and does not send unset values. A value stays in force on
+the machine until it is set again, so an operation that leaves a value unset cuts with the panel's
+value or the one an earlier operation sent. `hpgl::encode_with` also takes an
+`hpgl::Setup`, whose default adds nothing:
+
+- `blade_offset`: each blade operation's `blade_offset_mm` as `FC<offset>,0;`, in 0.025 mm units.
+  Pens get none.
+- `feed_before_mm` and `feed_after_mm`: `PG<n>;` before the first cut and after the closing `SP0;`,
+  with the feed length in plotter units.
+- `band_mm`: the design is cut in bands of this length, rounded to whole plotter units, along the
+  feed (down) axis, from its top
+  edge, with `PU;` and `PG<band length>;` between two bands. A path that crosses a band edge is split there,
+  and a line that runs along an edge is cut in one band only. Each band is flipped about its own
+  bottom edge, one band length below its top, so the origin moves by the feed from band to band.
+  A design that fits in one band gives the program without bands. A job in more than one band is
+  refused when an operation that leaves a speed, force or acceleration unset cuts in a later band
+  before another operation sets it (`Error::BandSettings`).
 
 A program with registration marks has `registration_wait`: send the first part
 (`Program::split_at_registration`), wait until the device reports the marks found
@@ -44,7 +63,11 @@ short name (`"12x24"`).
 
 Input is not trusted. A job is refused, and nothing encoded, past 64 operations
 (`MAX_OPERATIONS`), 2,000,000 points (`MAX_POINTS`), 10 passes (`MAX_PASSES`) or a 2 mm overcut
-(`MAX_OVERCUT_MM`), or when a coordinate, offset or setting is not finite. A device reply is read
+(`MAX_OVERCUT_MM`), with an acceleration outside 1 to 10 (`MAX_ACCELERATION`), or when a
+coordinate, offset or setting is not finite. The HP-GL encoder also refuses a blade offset outside
+0 to 2 mm when it sends one (`hpgl::MAX_BLADE_OFFSET_MM`), a feed or band length outside 0 to
+10,000 mm (`hpgl::MAX_FEED_MM`), more than 256 bands (`hpgl::MAX_BANDS`), and more than 2,000,000
+points made at band edges. These bounds are the crate's own. A device reply is read
 only up to 256 bytes (`gpgl::silhouette::MAX_REPLY_LEN`) and reports at most 8 tool holders
 (`MAX_TOOL_HOLDERS`). Coordinates past the integer range saturate. Nothing panics.
 
@@ -68,7 +91,13 @@ They were not verified on hardware by this crate's authors.
   The plain encoder assumes the panel's GP-GL step size is 0.1 mm and the Silhouette axis order
   (feed first).
 - HP-GL: the long-published `IN`, `SP`, `PU`, `PD` instructions of the HP-GL and HP-GL/2
-  references.
+  references. `VS` (velocity select, the pen-down speed): the HP 7475A Interfacing and Programming
+  Manual,
+  <https://archive.org/stream/HP7475AInterfacingandProgrammingManual/HP7475AInterfacingandProgrammingManual_djvu.txt>.
+  `FS` (force select), `AS` (acceleration select) and `PG` (page feed) are instruction names of
+  the HP-GL instruction set; how a cutter scales their values, `PG` with a feed length, and `FC`
+  in the GP-GL `FC p,q` form of the GP-GL list above were not checked against a published cutter
+  manual. They are experimental: test on scrap.
 - DMPL: no published manual was found for the `;:`, `EC1`, `U`/`D`, `@` framing. It is
   experimental: test on scrap.
 
@@ -93,5 +122,31 @@ PJL validator; the remaining permissive language-value handling is unchanged.
 
 This module comes from dotCooCoo's VectorCraft `crates/cad/src/hpgl/lex.rs`,
 commit `74ea25cd6c4dffa4cd41f6ee9a76f7afd4225622` (MIT OR Apache-2.0),
-with public visibility for reuse. The drawing interpreter and export policies remain
-in VectorCraft. Existing plotter encoders and their device limits are unchanged.
+with public visibility for reuse. Existing plotter encoders and their device limits are unchanged.
+
+## HP-GL import
+
+`hpgl::read::read` plays an HP-GL or HP-GL/2 file into the shapes it paints, and `hpgl::is_hpgl`
+tells a plot file by its content:
+
+```rust
+let drawing = craft_plotter::hpgl::read::read(bytes)?;
+for shape in &drawing.shapes {
+    // shape.path (kurbo), shape.fill, shape.stroke, shape.pen, shape.ro
+}
+```
+
+Shapes come in paint order, in plotter units (40 to the millimetre, y up), already turned by RO.
+Each keeps the pen that drew it and the RO angle in force, so an importer can put pens on layers
+and turn a plot a driver rotated for its media back upright. Units, layers and clipping are the
+caller's. What the reader leaves out or approximates (labels, symbol marks, raster images, `IW`
+clipping, hatched fills, which come back solid, and anything past its budgets) is listed in
+`Drawing::warnings`. Later pages (after `PG`) are not left out: their shapes are drawn over the
+first page's, in `Drawing::shapes`, with a warning.
+
+The reader (`hpgl/read.rs`, `hpgl/plot.rs`) and its tests are VectorCraft's
+`crates/cad/src/hpgl.rs`, `crates/cad/src/hpgl/plot.rs` and `crates/cad/src/hpgl/tests.rs` by
+dotCooCoo, as of commit `cd1388444831995b6438e98a5699c6b54752e2d8` (MIT OR Apache-2.0), with
+VectorCraft's document types taken out. The state types at the top of `hpgl/plot.rs` (`Stroke`,
+`LinePattern`, `FillRule`, `LineCap`, `LineJoin`) are the ones already here (#2295);
+Adaptive dash information is recorded on the imported `Shape`, keeping existing `LinePattern` literals compatible.
