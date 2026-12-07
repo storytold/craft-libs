@@ -154,6 +154,35 @@ fn selected_warp_anchors_move_together_by_drag_and_arrow() {
 }
 
 #[trial]
+fn warp_marquee_selects_only_enclosed_anchors_without_editing_the_mesh() {
+    let before = WarpMesh::identity(RECT, 3, 3);
+    let mut h = harness(before.clone());
+    let from = h.at_fraction(1.0 / 6.0, 1.0 / 6.0);
+    let to = h.at_fraction(5.0 / 6.0, 5.0 / 6.0);
+    h.fixture.hold(Modifiers::SHIFT);
+    h.drag(to, from);
+    h.fixture.hold(Modifiers::NONE);
+    assert_eq!(h.mesh().points, before.points);
+    assert_eq!(h.count(Seen::Begin), 0);
+
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    let nudged = h.mesh();
+    let delta = nudged.points[33] - before.points[33];
+    assert!(delta.x > 0.0 && delta.y == 0.0);
+    for index in before.anchors() {
+        let expected = if [33, 36, 63, 66].contains(&index) { delta } else { doc_shift(0.0, 0.0) };
+        assert_eq!(nudged.points[index] - before.points[index], expected, "anchor {index}");
+    }
+
+    let start = h.screen(nudged.points[33]);
+    h.drag(start, start + shift(20.0, 10.0));
+    let dragged = h.mesh();
+    for index in [33, 36, 63, 66] {
+        assert_eq!(dragged.points[index] - nudged.points[index], doc_shift(20.0, 10.0));
+    }
+}
+
+#[trial]
 fn the_nearest_point_within_reach_takes_the_press_in_a_turned_flipped_view() {
     let reach = craft_ui::testing::style::tokens(craft_theme::Mode::Light, craft_theme::Contrast::Standard).size.hit.target;
     for (offset, taken) in [(reach - 0.5, true), (reach + 0.5, false)] {

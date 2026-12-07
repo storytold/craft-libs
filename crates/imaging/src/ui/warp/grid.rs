@@ -90,6 +90,7 @@ pub struct WarpGridStyle {
 enum Target {
     Point(usize),
     Surface(f64, f64),
+    Marquee,
     /// A split: the insert happens at the release.
     Split,
 }
@@ -120,6 +121,7 @@ struct Slot {
     dragging: Option<usize>,
     hover: Option<Pos2>,
     preview: Option<SplitAt>,
+    marquee: Option<Rect>,
 }
 
 #[derive(Default)]
@@ -136,7 +138,8 @@ struct Report {
 ///   lines. Anchors always show; a handle and its arm only near the pointer, while its anchor or one of
 ///   its handles is dragged, or while one of its anchor's parts is picked and the grid has the keyboard.
 /// - Pointer: the nearest anchor or handle within the hit reach drags that point; elsewhere on the
-///   surface the press pulls it. Shift-click toggles anchors in the selection; dragging a selected
+///   surface the press pulls it. Shift-click toggles anchors, and Shift-drag from the surface adds
+///   anchors inside the rectangle to the selection. Dragging a selected
 ///   anchor moves that selection. One drag is one gesture; Esc cancels it.
 /// - Split: with a [`split`](Self::split) tool set, a hover over the surface previews the new lines and a
 ///   click inserts them. With no tool, Alt or Ctrl at the press is a quick split chosen by the pointer.
@@ -244,6 +247,8 @@ impl<'a> WarpGrid<'a> {
                     Some(Target::Split)
                 } else if let Some(index) = point {
                     Some(Target::Point(index))
+                } else if press.mods.shift {
+                    Some(Target::Marquee)
                 } else {
                     self.surface_params(mesh, view.to_doc(start.origin)).map(|(s, t)| Target::Surface(s, t))
                 };
@@ -257,7 +262,7 @@ impl<'a> WarpGrid<'a> {
                     }
                     slot.picked = Some(index);
                     slot.dragging = Some(index);
-                } else {
+                } else if !matches!(target, Some(Target::Marquee)) {
                     cx.memory::<Slot>().selected_anchors.clear();
                 }
                 *cx.press_slot::<Press>() = target.map(|target| Press { mesh: mesh.clone(), target, began: false, quick: self.split.is_none() });
@@ -267,7 +272,9 @@ impl<'a> WarpGrid<'a> {
                 // The host replaced the mesh under the press (a split, a style pick). A begun press was cancelled by the
                 // framework (`HostChanged`); this only drops the press.
                 if mesh.us != held.mesh.us || mesh.vs != held.mesh.vs {
-                    cx.memory::<Slot>().dragging = None;
+                    let slot = cx.memory::<Slot>();
+                    slot.dragging = None;
+                    slot.marquee = None;
                     *cx.press_slot::<Press>() = None;
                     return;
                 }
@@ -275,6 +282,10 @@ impl<'a> WarpGrid<'a> {
                 let edit = match held.target {
                     Target::Point(index) => WarpEdit::Point { index, by },
                     Target::Surface(s, t) => WarpEdit::Surface { s, t, by },
+                    Target::Marquee => {
+                        cx.memory::<Slot>().marquee = Some(Rect::from_two_pos(start.origin, pos));
+                        return;
+                    }
                     Target::Split => return,
                 };
                 if !held.began {
@@ -290,9 +301,24 @@ impl<'a> WarpGrid<'a> {
                 self.report.edit = Some(edit);
             }
             PressPhase::Release { start, pos, .. } if start.button == PointerButton::Primary => {
-                cx.memory::<Slot>().dragging = None;
+                let slot = cx.memory::<Slot>();
+                slot.dragging = None;
+                let marquee = slot.marquee.take();
                 let Some(held) = cx.press_slot::<Press>().take() else { return };
                 match held.target {
+                    Target::Marquee if marquee.is_some() && mesh.us == held.mesh.us && mesh.vs == held.mesh.vs => {
+                        let rect = Rect::from_two_pos(start.origin, pos);
+                        let selected = &mut cx.memory::<Slot>().selected_anchors;
+                        for anchor in mesh.anchors().filter(|&index| rect.contains(view.to_screen(mesh.points[index]))) {
+                            if !selected.contains(&anchor) {
+                                selected.push(anchor);
+                            }
+                        }
+                        if let Some(&index) = selected.first() {
+                            cx.memory::<Slot>().picked = Some(index);
+                            cx.focus_part(POINT.at(index as u64));
+                        }
+                    }
                     Target::Split => {
                         if let Some(at) = mesh.split_at(self.preset, self.bounds, self.split, held.quick, view.to_doc(pos)) {
                             let edit = at.edit();
@@ -311,7 +337,9 @@ impl<'a> WarpGrid<'a> {
 
     /// Ends the running press without a result: reports the cancel when the drag began and clears the press slot.
     fn end_press(cx: &mut Cx<'_, Self>) {
-        cx.memory::<Slot>().dragging = None;
+        let slot = cx.memory::<Slot>();
+        slot.dragging = None;
+        slot.marquee = None;
         if cx.press_slot::<Press>().take().is_some_and(|held| held.began) {
             cx.cancel(CancelReason::Escape);
         }
@@ -551,7 +579,8 @@ impl Component for WarpGrid<'_> {
         };
         for anchor in mesh.anchors() {
             let square = PaintShape::Rect(Rect::from_center_size(screen(anchor), Vec2::splat(style.anchor.side)), CornerRadius::ZERO);
-            let fill = if slot.selected_anchors.contains(&anchor) { style.arm } else { look(anchor, &style.anchor.fill) };
+            let selected = slot.selected_anchors.contains(&anchor) || slot.marquee.is_some_and(|rect| rect.contains(screen(anchor)));
+            let fill = if selected { style.arm } else { look(anchor, &style.anchor.fill) };
             draw.fill(&square, fill);
             draw.stroke(&square, StrokeWidth::Thin, style.anchor.stroke);
         }
@@ -559,6 +588,9 @@ impl Component for WarpGrid<'_> {
             let circle = PaintShape::Circle(screen(index), style.end.side / 2.0);
             draw.fill(&circle, look(index, &style.end.fill));
             draw.stroke(&circle, StrokeWidth::Thin, style.end.stroke);
+        }
+        if let Some(rect) = slot.marquee {
+            draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Thin, style.line);
         }
         if let Some(at) = slot.preview {
             for line in at.lines(mesh) {
