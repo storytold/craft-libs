@@ -386,9 +386,11 @@ impl StackDialog for MarkerDialog {
         let mut dialog = FormDialog::new(title, Bind::bound(&mut self.draft))
             .ok_key("apply")
             .outer_gesture(true)
-            .extra_buttons(extras.iter().map(|(_, label, part, enabled)| {
-                FooterButton::new((*label).clone(), DialogRole::Other).key(*part).enabled(*enabled).stays_open(true)
+            // A row of the buttons reads Done, Cancel, then the Review's own buttons in their order, as FilmCraft's.
+            .extra_buttons(extras.iter().zip(2u8..).map(|((_, label, part, enabled), place)| {
+                FooterButton::new((*label).clone(), DialogRole::Other).key(*part).enabled(*enabled).stays_open(true).start_place(place)
             }))
+            .button_places(0, 1)
             .shaped(move |dialog| dialog.button_place(place));
         if review {
             // The Review answers Done, and opens to have its marker named: its Name field takes the focus whatever the
