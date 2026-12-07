@@ -35,10 +35,10 @@ impl<P: Clone> FrameView<'_, P> {
 
     /// Writes the split sizes of `edited`, an edit of the view's layout, into `layout`, the layout the view was made
     /// from. Panels the view left out keep their place; only the docked tree's split sizes change: floating windows
-    /// have no splits.
+    /// have no splits, and the view may show them elsewhere than the layout keeps them.
     pub fn write_back(&self, edited: &Layout<P>, layout: &mut Layout<P>) {
         let Some(paths) = &self.paths else {
-            layout.clone_from(edited);
+            layout.root.clone_from(&edited.root);
             return;
         };
         if let (Some(shown), Some(root)) = (edited.root.as_ref(), layout.root.as_mut()) {

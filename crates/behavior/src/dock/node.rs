@@ -83,8 +83,9 @@ pub struct Floating<P> {
     /// The window's groups, top to bottom, and its collapsed state. Its `width` is unused: the window's width is
     /// `rect`'s.
     pub column: Column<P>,
-    /// The window's expanded area in logical points, in the application's viewport. Saved as
-    /// `[x, y, width, height]`.
+    /// The window's expanded area in logical points: in the application's viewport, or, for a dock that keeps its
+    /// windows in the app window (`DockConfig::native_windows` off), from its float area's top-left corner, so one
+    /// layout shows alike in areas at different places. Saved as `[x, y, width, height]`.
     pub rect: Rect,
     /// Where the window is on the desktop while it is in its own OS window: the record app windows keep too, placed
     /// with [`place`](crate::placement::place).

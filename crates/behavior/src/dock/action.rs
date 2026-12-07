@@ -1,6 +1,6 @@
 //! Where a panel goes ([`DockPlacement`]), where it was ([`Location`]) and the transaction unit ([`Action`]).
 
-use emath::Rect;
+use emath::{Rect, Vec2};
 
 use crate::placement::Placement;
 
@@ -516,6 +516,24 @@ impl<P> Action<P> {
     /// Builds [`Action::Restore`].
     pub fn restore(panel: P, location: Location<P>) -> Self {
         Self::Restore { panel, location }
+    }
+
+    /// The action with the rect of every floating window it names moved by `by`: a new window's (`Float`, a move to
+    /// [`Target::Float`]), a moved one's (`MoveFloating`) and a restored panel's former window (`Restore`). A dock
+    /// whose float rects are kept from its float area's corner converts the actions it measured on screen this way.
+    #[must_use]
+    pub fn translated(mut self, by: Vec2) -> Self {
+        match &mut self {
+            Self::Float { rect, .. } | Self::MoveFloating { rect, .. } => *rect = rect.translate(by),
+            Self::MoveGroup { to, .. } | Self::MoveColumn { to, .. } | Self::MoveWindow { to, .. } | Self::MovePanel { to, .. } => {
+                if let Target::Float { rect, .. } = to {
+                    *rect = rect.translate(by);
+                }
+            }
+            Self::Restore { location, .. } => location.floating = location.floating.map(|rect| rect.translate(by)),
+            _ => {}
+        }
+        self
     }
 }
 
