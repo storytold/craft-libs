@@ -1155,6 +1155,34 @@ fn a_click_where_the_magnetic_outline_began_closes_it() {
     assert!(points.len() >= 3 && points.iter().all(|&p| on_circle(p)), "a click where the outline began closes: {points:?}");
 }
 
+// The close square is ±3 screen points on each screen axis, also on a rotated view: at 45°, 2.5 points off on both
+// axes shows the close badge and a click there closes; 4 points off along the screen's x axis does neither
+// (photocraft#19895).
+#[trial]
+fn the_magnetic_close_square_stays_upright_on_a_rotated_view() {
+    use craft_behavior::CursorBadge;
+    let turned = |room: ScreenRect| same_points(room).rotation(45.0);
+    let tool = MagneticLassoTool::new(Circle { log: Rc::new(Log::default()) });
+    let mut rig = ToolFixture::with_view("Magnetic Lasso", Owned::new(tool, Fake::empty()), turned, |_, _| {});
+    focus(&mut rig);
+    let centre = rig.canvas().center();
+    let off = |dx: f64, dy: f64| (f64::from(centre.x) + dx, f64::from(centre.y) + dy);
+    click(&mut rig, off(0.0, 0.0), NONE);
+    for p in [off(40.0, 0.0), off(40.0, 40.0), off(0.0, 40.0), off(0.0, 10.0)] {
+        drag_to(&mut rig, p, NONE);
+    }
+    drag_to(&mut rig, off(4.0, 0.0), NONE);
+    assert_ne!(pointer_badge(cursor_now(&mut rig)), Some(CursorBadge::Close), "4 screen points off along x");
+    drag_to(&mut rig, off(2.5, 2.5), NONE);
+    assert_eq!(pointer_badge(cursor_now(&mut rig)), Some(CursorBadge::Close), "2.5 screen points off on both axes");
+    rig.fixture().advance(1.0);
+    click(&mut rig, off(4.0, 0.0), NONE);
+    assert!(rig.tool_mut().events().is_empty(), "a click 4 screen points off fastens a point");
+    rig.fixture().advance(1.0);
+    click(&mut rig, off(2.5, 2.5), NONE);
+    assert!(committed_polygon(&rig.tool_mut().events()).len() >= 3, "a click 2.5 screen points off on both axes closes");
+}
+
 // `[` and `]` change the width by 1 within 1..=256 while an outline is open.
 
 // With `pressure_width` on, a pen sample at pressure 0.5 halves the searched width (minus one); a mouse sample never
