@@ -507,31 +507,42 @@ fn cancel_open_press_in(ctx: &Context, viewport: ViewportId, owner: Id, reason: 
 }
 
 /// Gives the held primary press to the part `part` of the root `owner`, as a drag from `origin`: the move band of a
-/// window floated from a torn-off group carries on the press that tore it off (`Overlay::continue_move`). The arena
-/// that holds the press lets it go with no phase; when no arena holds a press, a plain egui widget holds the primary
-/// button (an app's own popup title), and the owner takes the press from egui's pointer state. The owner's next
-/// lifecycle run reports `DragStart`, and the runs after it the press's own `Drag`, `Release` or `Cancel` from their
-/// pass's input, so the handover turns no held button into an event. The press an arena of another root holds can be
-/// handed over when it is a primary press still held (a control's drag, a button held down); a press of another
+/// window floated from a torn-off group carries on the press that tore it off (`Overlay::continue_move`), and a canvas
+/// tool carries on the drag of a canvas control (`ToolHost::hand_over_press`). An arena of another root that holds the
+/// press lets it go with no phase. When the owner's own arena holds it for another target (a member of the owner, as
+/// a canvas control is of its canvas), that target's press ends as a release at `origin` that is no click, so it ends
+/// what it began as on the button's release, and the owner's `DragStart` follows one run later. When no arena holds a
+/// press, a plain egui widget holds the primary button (an app's own popup title), and the owner takes the press from
+/// egui's pointer state. The owner's next lifecycle run reports `DragStart`, and the runs after it the press's own
+/// `Drag`, `Release` or `Cancel` from their pass's input, so the handover turns no held button into an event. A press
+/// can be handed over when it is a primary press still held (a control's drag, a button held down); a press of another
 /// button, or one already released and waiting for its pass, cannot. Nothing happens when the primary button is up,
-/// when another arena holds a press it cannot hand over, or when `owner` holds the press already, and so a rerun of
-/// the pass that asks again takes nothing. Call it before the owner's step 8 (in its parts step) for the press to show in
-/// the same pass.
+/// when an arena holds a press it cannot hand over, or when `owner` holds the press for `part` already, and so a rerun
+/// of the pass that asks again takes nothing. Call it before the owner's step 8 (in its parts step) for the press to
+/// show in the same pass.
 pub fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: Pos2) {
     let read = PassRead::of(ctx);
+    let target = Hit { owner, part: Some(part), sense: Sense::DRAG, local: false };
     let held = PerViewport::<Arenas>::with(ctx, read.viewport, |arenas| {
-        if !arenas.by_root.iter().any(|(root, state)| *root != owner && state.machine.button().is_some()) {
+        if !arenas.by_root.values().any(|state| state.machine.button().is_some()) {
             return Held::ByNoArena;
         }
-        let Some((_, state)) = arenas
+        let Some((root, state)) = arenas
             .by_root
             .iter_mut()
-            .find(|(root, state)| **root != owner && state.machine.button() == Some(PointerButton::Primary) && !state.machine.release_held())
+            .find(|(_, state)| state.machine.button() == Some(PointerButton::Primary) && !state.machine.release_held())
         else {
             return Held::Elsewhere;
         };
+        if state.machine.target().is_some_and(|hit| hit.same(&target)) {
+            return Held::Elsewhere;
+        }
         let Some(start) = state.machine.start() else { return Held::Elsewhere };
-        state.machine = PressMachine::default();
+        if *root == owner {
+            state.machine.let_go(origin);
+        } else {
+            state.machine = PressMachine::default();
+        }
         state.host_cancel = None;
         Held::Taken(start.time)
     });
@@ -544,7 +555,6 @@ pub fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: Pos2) {
         },
         Held::Elsewhere => return,
     };
-    let target = Hit { owner, part: Some(part), sense: Sense::DRAG, local: false };
     with_arena_in(ctx, read.viewport, ArenaId::new(owner), read.pass_nr, |state| {
         state.machine.take_over(target, Sense::DRAG, PressStart::new(origin, PointerButton::Primary, time, 1));
         state.handed = Some((part, read.pass_nr));
@@ -555,9 +565,10 @@ pub fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: Pos2) {
 enum Held {
     /// An arena held the primary press and let it go; the press began at this time.
     Taken(f64),
-    /// No arena but the owner's holds a press.
+    /// No arena holds a press.
     ByNoArena,
-    /// Another arena holds a press it cannot hand over: of another button, or released and waiting for its pass.
+    /// An arena holds a press it cannot hand over: of another button, released and waiting for its pass, or the
+    /// owner's for the part already.
     Elsewhere,
 }
 

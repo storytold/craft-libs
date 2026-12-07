@@ -636,18 +636,36 @@ pub struct PressMachine<T> {
     aside: Option<(T, PressStart)>,
     /// A press [`remove`](Self::remove) ended, with whether it had dragged: the next pass reports its `Cancel`.
     removed: Option<(T, PressStart, bool)>,
+    /// A press [`let_go`](Self::let_go) ended, with where and whether its drag had been reported: the next pass
+    /// reports its `Release`.
+    let_go: Option<(T, PressStart, Pos2, bool)>,
 }
 
 impl<T> Default for PressMachine<T> {
     fn default() -> Self {
-        PressMachine { open: None, aside: None, removed: None }
+        PressMachine { open: None, aside: None, removed: None, let_go: None }
     }
 }
 
 impl<T: Copy> PressMachine<T> {
     /// A machine with no press.
     pub const fn new() -> Self {
-        PressMachine { open: None, aside: None, removed: None }
+        PressMachine { open: None, aside: None, removed: None, let_go: None }
+    }
+
+    /// Ends the open press for its target with its button still down, as a release at `at` that is no click: the press
+    /// goes on as another target's ([`take_over`](Self::take_over)), and the target it leaves ends what it began as on
+    /// the button's release. The next [`step`](Self::step) reports that `Release` once and nothing else; a press taken
+    /// over before it reports its own first phase in the step after, so every target reads one phase per pass. A press
+    /// whose target has heard nothing of it yet, or a silent one, ends unreported.
+    pub fn let_go(&mut self, at: Pos2) {
+        if let Some(open) = self.open.take()
+            && open.reported
+            && !open.silent
+        {
+            self.let_go = Some((open.target, open.start, at, open.drag_reported));
+        }
+        self.aside = None;
     }
 
     /// Ends the open press because its owner was not shown for a pass: it holds the pointer no more, and the next
@@ -688,7 +706,8 @@ impl<T: Copy> PressMachine<T> {
     }
 
     /// Takes over a press whose button is down and went down elsewhere, as a drag of `target` from `start`: the next
-    /// pass reports `DragStart`, and later ones the press's own `Drag`, `Release` or `Cancel` from their input, each
+    /// pass reports `DragStart` (the pass after it when a [`let_go`](Self::let_go) release is still to be reported), and
+    /// later ones the press's own `Drag`, `Release` or `Cancel` from their input, each
     /// with a start that says it was handed over ([`PressStart::handed`]). A press this machine holds already stays as
     /// it is.
     // PLAN: the sheet's Files table has no row for this file; the handover of a held press (decision q346) needs the
@@ -727,6 +746,7 @@ impl<T: Copy> PressMachine<T> {
         let mut released: Option<(T, PressStart, Pos2, bool, bool, bool)> = None;
         let mut cancelled: Option<(T, PressStart, PressCancel, bool, bool)> = None;
         let mut aside: Option<PressAside<T>> = None;
+        let left = self.let_go.take();
         // A press passed in the last pass that no shape took is abandoned; that pass reported its `Down`.
         if let Some(open) = &mut self.open
             && open.passing.is_some()
@@ -859,6 +879,12 @@ impl<T: Copy> PressMachine<T> {
             self.aside = None;
         }
         let quiet = PressStep { aside, ..PressStep::default() };
+        // The target a press was handed away from hears its release before anything else. A cancel in this pass ends
+        // the press that took over before it reported anything, so its new target is owed nothing.
+        if let Some((target, start, at, dragged)) = left {
+            let phase = PressPhase::Release { start, pos: at, click: false };
+            return PressStep { target: Some(target), phase: Some(phase), dragging: dragged, ..quiet };
+        }
         if let Some((target, start, reason, silent, dragged)) = cancelled {
             if silent {
                 return quiet;
