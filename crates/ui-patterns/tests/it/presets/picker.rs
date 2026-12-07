@@ -5,8 +5,10 @@
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
+use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::presets::{PickerField, PresetFns, PresetPicker, PresetRow, PresetSource, PresetState, PresetView};
 use craft_ui::popover::Popover;
+use craft_ui::primitives::FacePaint;
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, last_pass_runs, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::{Cell, RefCell};
@@ -22,6 +24,12 @@ struct Host {
     open: bool,
 }
 
+/// `row` with a blank square picture: presets with pictures open as a grid.
+fn pictured(row: PresetRow<u32>) -> PresetRow<u32> {
+    let key = u64::from(row.key);
+    row.preview_face(ThumbAspect::SQUARE, FacePaint::new(key, |_, _| {}))
+}
+
 #[trial]
 fn a_click_picks_and_closes_and_escape_closes_keeping_the_value() {
     let host = Rc::new(RefCell::new(Host { value: Some(CORAL), state: PresetState::new(), picked: Vec::new(), open: false }));
@@ -32,7 +40,7 @@ fn a_click_picks_and_closes_and_escape_closes_keeping_the_value() {
         PresetFns::new(|_, _| {
             let mut rows = vec![PresetRow::item(CORAL, "Coral", 0), PresetRow::item(TEAL, "Teal", 0)];
             rows.extend((100..130).map(|key| PresetRow::item(key, format!("Preset {key}"), 0)));
-            rows
+            rows.into_iter().map(pictured).collect()
         }),
     );
     let mut fixture = Fixture::new(move |ui| {
@@ -70,6 +78,47 @@ fn a_click_picks_and_closes_and_escape_closes_keeping_the_value() {
     let host = host.borrow();
     assert_eq!((host.value, host.picked.as_slice()), (Some(TEAL), &[TEAL][..]), "the click picks");
     assert!(fixture.by_role(Role::DIALOG).is_empty(), "and closes the popover");
+}
+
+/// A picker whose presets have no pictures opens a list of their names, one under the other, whatever its view: a
+/// grid of them would be blank tiles. Presets with pictures keep the grid, which shows no names.
+#[trial]
+fn presets_without_pictures_open_as_a_list_of_names() {
+    for with_pictures in [false, true] {
+        let rows = PresetSource::new(
+            with_pictures,
+            PresetFns::new(|with_pictures: &bool, _| {
+                let rows = [PresetRow::item(CORAL, "Coral", 0), PresetRow::item(TEAL, "Teal", 0)];
+                rows.into_iter().map(|row| if *with_pictures { pictured(row) } else { row }).collect()
+            }),
+        );
+        let mut value = None;
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = PresetPicker::new("Swatch", Bind::bound(&mut value), &rows, Bind::bound(&mut state))
+                .field(PickerField::Name)
+                .view(PresetView::Grid)
+                .show(ui);
+        });
+        fixture.room(Vec2::new(480.0, 320.0)).settle();
+        let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the field shows");
+        fixture.click(&field);
+        fixture.idle(3);
+        assert!(fixture.by_label("Teal").is_some(), "the popover holds the presets (pictures: {with_pictures})");
+        let painted = |name: &str| fixture.texts().iter().find(|run| run.text == name).map(|run| run.rect);
+        if with_pictures {
+            assert!(painted("Teal").is_none(), "a grid of pictures shows no names under them");
+            continue;
+        }
+        let coral = painted("Coral").expect("the list shows Coral's name");
+        let teal = painted("Teal").expect("the list shows Teal's name");
+        assert!(teal.top() >= coral.bottom(), "the names are rows, one under the other: {coral:?} {teal:?}");
+        assert!((teal.left() - coral.left()).abs() < 1.0, "and start at the same edge: {coral:?} {teal:?}");
+        let teal = fixture.by_label("Teal").expect("the row is named");
+        fixture.click(&teal);
+        fixture.idle(3);
+        assert!(fixture.by_role(Role::DIALOG).is_empty(), "a click on a name picks it and closes the popover");
+    }
 }
 
 #[trial]
