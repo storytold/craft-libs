@@ -20,6 +20,7 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow, ProgressLayout, RowProgress};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::style::GlyphRole;
 use egui::{Response, Ui};
 
 craft_ui::words! {
@@ -140,6 +141,20 @@ pub enum RenderQueueLook {
     /// under it, the status carries the time left and the status's tone, each item is a card lifted off the column, and
     /// the footer's three buttons are plain alike.
     Stacked,
+}
+
+/// How large the cancel glyph at the end of a running job's row (the [`Jobs`](RenderQueueStyle::Jobs) style) is,
+/// app-wide. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum JobCancelGlyph {
+    /// A control's glyph, as the row's other trailing parts.
+    #[default]
+    Control,
+    /// A tool rail's glyph (`size.icon.lg`), resting in the muted ink: FilmCraft's, whose cross stood clearly as a
+    /// button at the bar's end.
+    Large,
 }
 
 /// A queue item's id, the app's.
@@ -385,6 +400,10 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
     } else if running {
         // A job ends its row with a cancel glyph named Cancel.
         let glyph = IconButton::new(IconId::new("close")).label(words.cancel.clone());
+        let glyph = match env.get::<JobCancelGlyph>() {
+            JobCancelGlyph::Large => glyph.glyphs(GlyphRole::ToolRail),
+            _ => glyph,
+        };
         let glyph = match &row_key {
             Some(key) => glyph.automation_key(format!("{key}.cancel")),
             None => glyph,

@@ -20,7 +20,7 @@ use craft_ui::primitives::{Span, TextKey, TextOptions, TextRun};
 use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{Ink, StyleCx, TypeRole};
+use craft_ui::style::{GlyphRole, Ink, StyleCx, TypeRole};
 use craft_ui::text::{FieldLook, FieldStyle};
 use egui::{Rect, Response, Ui, Vec2};
 use std::borrow::Cow;
@@ -43,7 +43,8 @@ pub enum TimecodeLook {
     Standard,
     /// FilmCraft's: Enter commits and gives up the focus, as Escape does; the large field is the large body type with
     /// tabular figures; a panel row's caption names the monitor first ("Program \u{b7} Current Time"); a panel too
-    /// short for its rows shows the rows that fit and hides the rest, with no scroll bar, as production's did.
+    /// short for its rows shows the rows that fit and hides the rest, with no scroll bar, as production's did; the
+    /// panel's "+" is a tool glyph (`size.icon.md`), not a small control's.
     Video,
 }
 
@@ -697,6 +698,9 @@ impl<'a> TimecodePanel<'a> {
             let gap = env.tokens.space.gap.row;
             let add_button = |ui: &mut Ui| {
                 let mut button = IconButton::new(IconId::new("plus")).label(words.add_row.clone()).size(ControlSize::Sm);
+                if env.get::<TimecodeLook>() == TimecodeLook::Video {
+                    button = button.glyphs(GlyphRole::Tool);
+                }
                 if let Some(key) = &key {
                     button = button.automation_key(part_key(key, "addRow"));
                 }
