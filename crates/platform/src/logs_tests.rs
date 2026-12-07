@@ -705,9 +705,75 @@ fn reattaching_an_instance_log_keeps_writing_to_it() {
     let logger = AppLogger::new(NAMES, Filter::parse("info"), false);
     let path = logger.attach_dir(&dir).expect("attach");
     assert!(logger.attach_dir(&dir).is_err(), "the second attach reports the held log");
+    let respelled = dir.join("..").join(dir.file_name().expect("name"));
+    assert!(logger.attach_dir(&respelled).is_err(), "another spelling of the directory reports the held log");
     logger.log(&log::Record::builder().level(log::Level::Info).target("photocraft").args(format_args!("after reattach")).build());
     assert!(read(&path).ends_with("photocraft: after reattach\n"), "records still reach the file");
     drop((primary, logger));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A logger whose instance log is in one directory and that fails to attach the held instance log
+// of another directory switches to standard error only.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_held_instance_log_elsewhere_ends_file_logging() {
+    let (one, two) = (temp_dir("held-elsewhere-a"), temp_dir("held-elsewhere-b"));
+    let primaries = (rotate(&one, NAMES).expect("primary one"), rotate(&two, NAMES).expect("primary two"));
+    let other = rotate(&two, NAMES).expect("instance two");
+    let logger = AppLogger::new(NAMES, Filter::parse("info"), false);
+    logger.attach_dir(&one).expect("attach one");
+    assert!(logger.attach_dir(&two).is_err(), "the other directory's instance log is held");
+    let sink = logger.sink.lock().expect("sink");
+    assert!(sink.file.is_none() && sink.capped, "the logger switches to stderr only");
+    drop(sink);
+    // A later attach to a usable directory writes records again.
+    use log::Log;
+    let three = temp_dir("held-elsewhere-c");
+    let path = logger.attach_dir(&three).expect("attach three");
+    logger.log(&log::Record::builder().level(log::Level::Info).target("photocraft").args(format_args!("after retry")).build());
+    assert!(read(&path).ends_with("photocraft: after retry\n"), "records reach the new file");
+    drop((primaries, other, logger));
+    for dir in [one, two, three] {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// A sink reports that it did not install a file that is already capped.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn attaching_a_capped_file_reports_it() {
+    let dir = temp_dir("attach-capped");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("photocraft-1.log");
+    std::fs::write(&path, cap_note(32)).expect("write");
+    let mut sink = Sink::new(32);
+    assert!(!sink.attach(File::options().read(true).append(true).open(&path).expect("open")), "a capped file is not installed");
+    std::fs::write(&path, "short\n").expect("write");
+    let mut sink = Sink::new(32);
+    assert!(sink.attach(File::options().read(true).append(true).open(&path).expect("open")), "a file with room is installed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A read-only instance log moved aside still gets the current modification time.
+#[cfg(unix)]
+#[test]
+fn a_read_only_log_moved_aside_is_dated_now() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("read-only-archive");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join(NAMES.instance_log(1));
+    std::fs::write(&path, "earlier run\n").expect("write");
+    File::options().write(true).open(&path).expect("open").set_modified(SystemTime::UNIX_EPOCH).expect("age");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).expect("read only");
+    if File::options().write(true).open(&path).is_ok() {
+        // This process bypasses file modes (root), so the read-only case cannot be made here.
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    let archived = retire_instance_log(&dir, NAMES, 1, &path).expect("retire").expect("archived");
+    let modified = std::fs::metadata(&archived).expect("metadata").modified().expect("modified");
+    assert!(modified > SystemTime::UNIX_EPOCH, "the archive is dated now");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

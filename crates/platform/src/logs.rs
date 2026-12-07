@@ -313,7 +313,12 @@ fn retire_instance_log(dir: &Path, names: LogNames, pid: u32, path: &Path) -> st
     if std::fs::rename(path, &free).is_err() {
         copy_aside(path, &free)?;
     }
-    let _ = File::options().write(true).open(&free).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    // A read-only log is opened for reading, which is enough to set the time where the system allows it.
+    let now = std::time::SystemTime::now();
+    let touched = File::options().write(true).open(&free).and_then(|f| f.set_modified(now));
+    if touched.is_err() {
+        let _ = File::open(&free).and_then(|f| f.set_modified(now));
+    }
     Ok(Some(free))
 }
 
@@ -631,8 +636,9 @@ impl Sink {
     /// `log file reached {max_bytes} bytes; later records go to standard error only\n` and nothing
     /// follows it. A file that already ends with that note gets nothing more, and the kept lines
     /// are dropped. A write error drops the file and stops keeping lines (no file will come).
+    /// Returns `false` when the file was not installed because it was already capped.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn attach(&mut self, file: File) {
+    pub fn attach(&mut self, file: File) -> bool {
         // pc: apps/photocraft/src/logging.rs:280
         // A file appended to (a restart's instance log) counts the bytes it already holds.
         self.written = file.metadata().map_or(0, |m| m.len());
@@ -644,8 +650,10 @@ impl Sink {
             self.pending = Vec::new();
             self.dropped = 0;
             self.capped = true;
-            return;
+            return false;
         }
+        // A sink an earlier failed attach switched to standard error only writes to this file.
+        self.capped = false;
         self.file = Some(file);
         for line in std::mem::take(&mut self.pending) {
             self.append(&line);
@@ -655,6 +663,7 @@ impl Sink {
             self.dropped = 0;
             self.append(&note);
         }
+        true
     }
 
     /// No file will come: drop the kept lines and keep none from now on.
@@ -726,17 +735,25 @@ impl AppLogger {
                     self.stderr_only();
                     return Err(format!("{}: instance log is full", path.display()));
                 }
-                sink.attach(file);
+                let attached = sink.attach(file);
                 drop(sink);
+                if !attached {
+                    return Err(format!("{}: instance log is full", path.display()));
+                }
                 let shared = path == dir.join(self.names.file());
                 let restart = (!shared).then(|| dir.join(self.names.restart_marker(std::process::id())));
                 *self.owner.lock().unwrap_or_else(PoisonError::into_inner) = owner.map(|file| HeldLock { file, shared, handed_over: false, restart });
                 Ok(path)
             }
             Err(e) => {
-                // This logger holds the instance log's lock from an earlier attach: it keeps
-                // writing to that file.
-                let attached = self.owner.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|held| !held.shared);
+                // This logger holds this directory's instance log lock from an earlier attach: it
+                // keeps writing to that file.
+                // Directories are compared resolved, so another spelling of the same one matches.
+                let resolved = std::fs::canonicalize(dir).ok();
+                let attached = resolved.is_some()
+                    && self.owner.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|held| {
+                        held.restart.as_deref().and_then(Path::parent).and_then(|held_dir| std::fs::canonicalize(held_dir).ok()) == resolved
+                    });
                 if !(attached && e.kind() == std::io::ErrorKind::WouldBlock) {
                     self.stderr_only();
                 }
