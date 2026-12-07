@@ -275,8 +275,20 @@ fn an_overlapping_press_still_goes_to_the_end_then_the_start_then_a_stop_then_a_
     assert_eq!(z.press(z.at(1.0), Vec2::ZERO), Some(LinePart::End), "the end, where its stop, the line and it all reach");
     assert_eq!(z.press(z.at(0.0), Vec2::ZERO), Some(LinePart::Start), "the start, where its stop and it all reach");
     assert_eq!(z.press(z.at(0.375), Vec2::ZERO), Some(LinePart::Line), "the line where only it reaches");
+    assert_eq!(z.press(z.at(0.25), Vec2::ZERO), Some(LinePart::Line), "on the line, where its midpoint's diamond stands beside it");
     // A midpoint pushed up close to stop 0: its diamond lies inside the stop's zone, and the stop keeps the press.
     let near = GradientStops::new(vec![ColorStop::new(0.0, black()).with_midpoint(0.05), ColorStop::new(0.5, black()), ColorStop::new(1.0, black())]);
     let mut z = zones_with(flat(), 1.0, near);
     assert_eq!(z.press(z.at(0.025), vec2(0.0, -18.0)), Some(LinePart::Stop(0)), "the stop keeps a press its neighbour's diamond also covers");
+}
+
+/// A line with no length on screen keeps taking presses: it has no side facing the top, so its midpoint diamond stands
+/// above it, and nothing panics.
+#[trial]
+fn a_line_that_is_one_point_still_takes_its_presses() {
+    let point = GradientLine::new(Point::new(200.0, 200.0), Point::new(200.0, 200.0));
+    let mut z = zones(point, 1.0);
+    assert_eq!(z.press(point.start, Vec2::ZERO), Some(LinePart::End), "its handles still take the point");
+    let above = z.press(point.start, vec2(0.0, -24.0));
+    assert!(matches!(above, Some(LinePart::Midpoint(_))), "and a press above the point is some midpoint's: {above:?}");
 }
