@@ -1006,6 +1006,42 @@ fn a_rerun_of_the_frame_that_split_an_injected_step_keeps_it_in_flight() {
     assert_rest_carried_alone(&log.borrow());
 }
 
+/// A cancel in the pass of the frame that split an injected step (its Shift arrived, its Tab waits) drops the waiting
+/// Tab: it never arrives, so the focus stays, and nothing stays in flight. What injected input holds is what was
+/// delivered: the Tab never went down, so a release of Tab has nothing to release.
+#[trial]
+fn a_cancel_drops_the_waiting_rest_of_a_partly_held_step_and_keeps_what_it_delivered() {
+    let log: Rc<RefCell<Vec<SplitPass>>> = Rc::default();
+    let cancel = Rc::new(std::cell::Cell::new(false));
+    let (sink, cancelling) = (log.clone(), cancel.clone());
+    let mut show = move |ui: &mut Ui| {
+        two_stops(ui);
+        let ctx = ui.ctx().clone();
+        let host = craft_ui::runtime::windows::WindowHost::of(&ctx);
+        if cancelling.get() {
+            host.cancel_injected();
+        }
+        sink.borrow_mut().push(split_pass(&ctx));
+        host.injected_idle_at_pass_end();
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    log.borrow_mut().clear();
+    cancel.set(true);
+    split_shift_tab(&mut frames, &mut show);
+    cancel.set(false);
+    frames.idle(3, &mut show);
+    {
+        let log = log.borrow();
+        let before = log.first().expect("the split frame ran").focused;
+        assert!(log.iter().all(|pass| pass.focused == before && pass.moves == 0), "neither the Tab nor the move arrives: {log:?}");
+    }
+    let host = craft_ui::runtime::windows::WindowHost::of(&frames.ctx);
+    assert!(host.injected_idle(), "nothing stays queued or in flight");
+    host.inject_release(egui::ViewportId::ROOT, None, craft_ui::runtime::windows::Released::Key(craft_keymap::Key::Tab));
+    assert!(host.injected_idle(), "the Tab never went down, so its release queues nothing");
+}
+
 fn downs(phases: &[PressPhase]) -> usize {
     phases.iter().filter(|phase| matches!(phase, PressPhase::Down { .. })).count()
 }

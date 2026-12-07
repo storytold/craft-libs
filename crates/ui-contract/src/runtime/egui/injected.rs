@@ -920,14 +920,17 @@ pub(crate) fn withdraw(ctx: &Context, viewport: ViewportId) {
 }
 
 /// Drops every queue and step in flight, and the keys held with no event; true when anything was pending. A step in
-/// flight that the one-press rule held back behind the user's press leaves what waits for the next frame, so it never
-/// arrives, and what was held before it is held again. The buttons and keys the delivered steps hold stay held until a
-/// release.
+/// flight that the one-press rule or the key stage held back leaves what waits for the next frame, so it never arrives:
+/// held back whole, what was held before it is held again; held back in part, what is held is what its delivered part
+/// did. The buttons and keys the delivered steps hold stay held until a release.
 pub(crate) fn cancel(ctx: &Context) -> bool {
     let (pending, held_back) = Service::<Injected>::run(ctx, |injected| {
         let pending = injected.lanes.values().any(|lane| lane.flight.is_some() || !lane.queue.is_empty());
-        let held_back: Vec<(ViewportId, Flight)> =
-            injected.lanes.drain().filter_map(|(viewport, lane)| Some((viewport, lane.flight.filter(|flight| flight.held_back)?))).collect();
+        let held_back: Vec<(ViewportId, Flight)> = injected
+            .lanes
+            .drain()
+            .filter_map(|(viewport, lane)| Some((viewport, lane.flight.filter(|flight| flight.held_back || flight.waits)?)))
+            .collect();
         injected.gone = None;
         for held in injected.held.values_mut() {
             held.silent.clear();
@@ -935,12 +938,24 @@ pub(crate) fn cancel(ctx: &Context) -> bool {
         (pending, held_back)
     });
     for (viewport, flight) in held_back {
-        // Only a step whose events still wait never reached egui: what was held before it is held again.
-        if crate::runtime::frame::drop_held(ctx, viewport, &flight.step.events, same_input) {
+        // Only a step whose events still wait never reached egui: what was held before it is held again. Of a step
+        // only part of which arrived, the waiting rest goes, and what it holds is what its delivered part did.
+        let held = if flight.held_back {
+            crate::runtime::frame::drop_held(ctx, viewport, &flight.step.events, same_input).then_some(flight.before)
+        } else {
+            let removed = crate::runtime::frame::drop_held_tail(ctx, viewport, &flight.step.events, same_input);
+            (removed > 0).then(|| {
+                let mut delivered = flight.step.clone();
+                delivered.events.truncate(delivered.events.len().saturating_sub(removed));
+                let mut held = flight.before;
+                held.apply(&delivered);
+                held
+            })
+        };
+        if let Some(mut held) = held {
+            held.silent.clear();
             Service::<Injected>::run(ctx, |injected| {
-                let mut before = flight.before;
-                before.silent.clear();
-                injected.held.insert(viewport, before);
+                injected.held.insert(viewport, held);
             });
         }
     }

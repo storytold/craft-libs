@@ -795,6 +795,12 @@ pub(crate) fn drop_held(ctx: &Context, viewport: ViewportId, events: &[egui::Eve
     PerViewport::<ViewportRecord>::with_existing(ctx, viewport, |record| record.held.remove_last_run(events, same)).unwrap_or(false)
 }
 
+/// Removes the waiting tail of `events`, a step only part of which arrived, from what `viewport` holds for its next
+/// frame, and says how many of the step's events that was: a cancelled step's rest never arrives.
+pub(crate) fn drop_held_tail(ctx: &Context, viewport: ViewportId, events: &[egui::Event], same: fn(&egui::Event, &egui::Event) -> bool) -> usize {
+    PerViewport::<ViewportRecord>::with_existing(ctx, viewport, |record| record.held.remove_last_tail(events, same)).unwrap_or(0)
+}
+
 /// Drops the reportless text-editing AccessKit requests `viewport` holds for its next frame whose target is the node of
 /// `owner` or one of its text runs.
 pub(crate) fn discard_held_text_edits(ctx: &Context, viewport: ViewportId, owner: egui::Id) {
