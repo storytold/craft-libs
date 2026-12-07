@@ -74,7 +74,8 @@ allocation sized by a count in the file. Compressed input is capped at 64 MiB an
 text and reader diagnostics are bounded; and a traversal budget charged for every visit stops
 repeated references from multiplying the reader's work. The reader caps distinct diagnostics at
 1,024; the mapping done by `import` or `import_document` has no such default cap. Use
-`import_with_report_limit` to cap distinct report entries added by the mapper. `src/read/limits_tests.rs` and the hostile sweep in
+`import_with_report_limit` to bound new mapper diagnostics against the total entries already in the report.
+Reader and caller diagnostics already in the report count toward that budget; the mapper limit does not trim them. `src/read/limits_tests.rs` and the hostile sweep in
 `src/read/unit_tests.rs` (craft-testkit's truncations and byte edits over every kind of fixture,
 plain and gzip) cover them; `tests/it/hostile.rs` runs the same mutations through `import`, over
 project XML and over documents.
