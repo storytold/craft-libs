@@ -1,5 +1,6 @@
 //! The editor's one selection, which every panel shows at once, and its back and forward history.
 
+use crate::uses::UseGroup;
 use craft_theme::app_icons::SmallSize;
 use craft_theme::edit::Seed;
 use craft_theme::{AppId, ColorToken, Mode};
@@ -128,11 +129,46 @@ const HISTORY: usize = 100;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PlainData)]
 pub struct Selected {
     now: Selection,
+    outlined: Option<Outlined>,
     back: Vec<Selection>,
     forward: Vec<Selection>,
 }
 
+/// What the preview outlines because Show Uses asked for it: one role, and the one Used by row of it when a row was
+/// chosen. It belongs to the selection it was asked for: every change of the selection ends it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PlainData)]
+#[non_exhaustive]
+pub struct Outlined {
+    /// The role whose places are outlined.
+    pub token: ColorToken,
+    /// The one Used by row whose places are outlined in place of every place of the role.
+    #[plain_data(assume = "a role, a component name, a slot and a state: plain values")]
+    pub group: Option<UseGroup>,
+}
+
+impl Outlined {
+    /// Every place of `token`.
+    pub fn role(token: ColorToken) -> Self {
+        Outlined { token, group: None }
+    }
+
+    /// The places of one Used by row.
+    pub fn group(group: UseGroup) -> Self {
+        Outlined { token: group.token, group: Some(group) }
+    }
+}
+
 impl Selected {
+    /// What Show Uses outlines now.
+    pub fn outlined(&self) -> Option<&Outlined> {
+        self.outlined.as_ref()
+    }
+
+    /// Outlines `outlined` for the current selection, or stops outlining.
+    pub fn outline(&mut self, outlined: Option<Outlined>) {
+        self.outlined = outlined;
+    }
+
     /// The selection.
     pub fn get(&self) -> &Selection {
         &self.now
@@ -144,6 +180,7 @@ impl Selected {
         if selection == self.now {
             return;
         }
+        self.outlined = None;
         let before = std::mem::replace(&mut self.now, selection);
         if before != Selection::None {
             self.back.push(before);
@@ -166,6 +203,7 @@ impl Selected {
     /// Steps back to the selection before; false when there is none.
     pub fn back(&mut self) -> bool {
         let Some(before) = self.back.pop() else { return false };
+        self.outlined = None;
         let now = std::mem::replace(&mut self.now, before);
         if now != Selection::None {
             self.forward.push(now);
@@ -176,6 +214,7 @@ impl Selected {
     /// Steps forward to the selection a step back left; false when there is none.
     pub fn forward(&mut self) -> bool {
         let Some(after) = self.forward.pop() else { return false };
+        self.outlined = None;
         let now = std::mem::replace(&mut self.now, after);
         if now != Selection::None {
             self.back.push(now);

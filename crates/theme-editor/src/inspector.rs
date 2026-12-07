@@ -108,8 +108,6 @@ pub struct Editing<'a> {
     pub icons: Option<&'a IconsContext<'a>>,
     /// What the Used by section shows, from the preview's traced regions.
     pub uses: Option<&'a crate::uses::UsedBy>,
-    /// Whether the preview outlines the selection's places now: the Show Uses toggle shows it.
-    pub highlighting: bool,
     /// The density the shape fields fall back to.
     pub size: craft_theme::Size,
     /// The theme the draft is based on, which the shape view shows the value of.
@@ -141,7 +139,6 @@ impl<'a> Editing<'a> {
             app: None,
             icons: None,
             uses: None,
-            highlighting: false,
             size: craft_theme::Size::default(),
             base: None,
         }
@@ -179,13 +176,6 @@ impl<'a> Editing<'a> {
     #[must_use]
     pub fn uses(mut self, uses: &'a crate::uses::UsedBy) -> Self {
         self.uses = Some(uses);
-        self
-    }
-
-    /// The preview outlines the selection's places now when `highlighting`.
-    #[must_use]
-    pub fn highlighting(mut self, highlighting: bool) -> Self {
-        self.highlighting = highlighting;
         self
     }
 
@@ -327,17 +317,25 @@ fn head(ui: &mut Ui, selected: &Selected, modes: &[Arc<ModeExplained>], editing:
             let _ = IconButton::new(IconId::new("info")).label("Where it shows").tooltip(where_it_shows(token)).show(ui);
         }
         if matches!(selection, Selection::Role(_) | Selection::Issue(_) | Selection::Seed(_)) {
-            show_uses_toggle(ui, editing, out);
+            show_uses_toggle(ui, selected, editing, out);
         }
     });
 }
 
-/// Show Uses: outlines the selection's places in the preview, or stops.
-fn show_uses_toggle(ui: &mut Ui, editing: Option<&Editing<'_>>, out: &mut InspectorOutput) {
+/// Show Uses: outlines the selected role's places in the preview, or stops. A seed has no one role to outline.
+fn show_uses_toggle(ui: &mut Ui, selected: &Selected, editing: Option<&Editing<'_>>, out: &mut InspectorOutput) {
     use crate::uses::ShowUses;
-    let on = editing.is_some_and(|editing| editing.highlighting);
-    let tooltip = if on { "Stop outlining the places in the preview" } else { "Outline the places in the preview" };
-    if clicked(&IconButton::new(IconId::new("eye")).label("Show Uses").tooltip(tooltip).selected(on).enabled(editing.is_some()).show(ui)) {
+    let on = selected.outlined().is_some();
+    let seed = matches!(selected.get(), Selection::Seed(_));
+    let tooltip = if seed {
+        "Show Uses works on one role; pick one of the seed's roles"
+    } else if on {
+        "Stop outlining the places in the preview"
+    } else {
+        "Outline the places in the preview"
+    };
+    let button = IconButton::new(IconId::new("eye")).label("Show Uses").tooltip(tooltip).selected(on).enabled(editing.is_some() && !seed);
+    if clicked(&button.show(ui)) {
         out.show_uses = Some(if on { ShowUses::Off } else { ShowUses::Selection });
     }
 }

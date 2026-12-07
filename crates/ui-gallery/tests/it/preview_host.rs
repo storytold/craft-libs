@@ -4,7 +4,7 @@
 
 use craft_behavior::Mixed;
 use craft_theme::{AppId, AppOverrides, Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeDef, Variant, Variants};
-use craft_theme_editor::{Inspector, RoleUses, Selected, Selection, UseGroup, resolve};
+use craft_theme_editor::{Inspector, Outlined, RoleUses, Selected, Selection, resolve};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{CommandSet as _, Props as _, Show as _, ShowContainer as _, ThemeScope};
 use craft_ui::display::Text;
@@ -67,6 +67,7 @@ fn host_of(state: &Rc<RefCell<PreviewState>>, document: Arc<ThemeDef>, roles: Ve
         let mut state = shown.borrow_mut();
         let sides = sides_of(&state, &document);
         let mut layout = SidesLayout::of(&state);
+        layout.traced = true;
         show_sides(ui, &mut layout, &sides, &Marked::new(&roles, &[], None), &mut shown_scene);
         layout.store(&mut state);
     });
@@ -179,34 +180,61 @@ fn the_mode_segment_and_view_mode_share_one_state() {
     assert_eq!(tree.toggled_of(both.node), Some(Mixed::Same(true)), "the segment shows View › Side by Side");
 }
 
-/// While Show Uses outlines a role, the bar's legend shows its swatch, its code and the place count; its × clears the
-/// outlines and the Used by row they were narrowed to.
+/// While Show Uses outlines a role, the bar's legend shows its swatch, its code and the place count; its × asks to
+/// clear the outlines.
 #[trial]
-fn the_legend_names_the_outlines_and_its_close_clears_them() {
-    let mut look = PreviewState::default();
-    look.uses_of = Some(UseGroup::new(ColorToken::AccentStrong, "Button", "surface.fill", SlotState::Off(craft_theme::State::Rest)));
-    let state = Rc::new(RefCell::new((Preview::CanvasApp, look, None)));
+fn the_legend_names_the_outlines_and_its_close_asks_to_clear_them() {
+    let state = Rc::new(RefCell::new((Preview::CanvasApp, PreviewState::default(), None, false)));
     let shown = Rc::clone(&state);
     let mut fixture = Fixture::new(move |ui| {
-        let (scene, look, app) = &mut *shown.borrow_mut();
+        let (scene, look, app, cleared) = &mut *shown.borrow_mut();
         let mut bar = ContextBar::new(scene, look, app, &[]);
-        if bar.state.uses {
-            let mut legend = Legend::new("accent.strong", Some(craft_theme::Rgba([40, 90, 200, 255])), 3);
-            legend.group = Some("Button \u{203a} surface.fill".to_owned());
-            bar.legend = Some(legend);
-        }
-        bar.show(ui);
+        let mut legend = Legend::new("accent.strong", Some(craft_theme::Rgba([40, 90, 200, 255])), 3);
+        legend.group = Some("Button \u{203a} surface.fill".to_owned());
+        bar.legend = Some(legend);
+        *cleared |= bar.show(ui);
     });
     fixture.room(vec2(1200.0, 120.0)).settle();
     assert!(fixture.by_label("accent.strong").is_some(), "the legend names the role");
     assert!(fixture.by_label("3").is_some(), "and counts its places");
     assert!(fixture.by_label("Colour of accent.strong").is_some(), "with its swatch");
+    assert!(!state.borrow().3, "nothing asked to clear yet");
     let close = fixture.by_label("Clear outlines").expect("the legend's ×");
     fixture.click(&close).settle();
-    let look = &state.borrow().1;
-    assert!(!look.uses, "× turns Show Uses off");
-    assert_eq!(look.uses_of, None, "and drops the Used by row");
-    assert!(fixture.by_label("Clear outlines").is_none(), "the legend is gone");
+    assert!(state.borrow().3, "× asks to clear the outlines");
+}
+
+/// Nothing is outlined until asked for: selecting a role outlines nothing, Show Uses outlines that role, and any
+/// other selection, a step back or the clear ends it.
+#[trial]
+fn outlines_come_on_request_and_end_with_the_selection() {
+    let mut selected = Selected::default();
+    selected.select(Selection::Role(ColorToken::AccentStrong));
+    assert_eq!(selected.outlined(), None, "a selected role is not outlined");
+    selected.outline(Some(Outlined::role(ColorToken::AccentStrong)));
+    selected.select(Selection::Role(ColorToken::AccentStrong));
+    assert!(selected.outlined().is_some(), "selecting the same role again keeps the outlines");
+    selected.select(Selection::Role(ColorToken::SurfacePanel));
+    assert_eq!(selected.outlined(), None, "another role ends them");
+    selected.outline(Some(Outlined::role(ColorToken::SurfacePanel)));
+    assert!(selected.back());
+    assert_eq!(selected.outlined(), None, "stepping back ends them");
+}
+
+/// Show Uses is off for a seed, which has no one role to outline, and on for a role.
+#[trial]
+fn show_uses_is_disabled_for_a_seed() {
+    let enabled = |seed: bool, outlined: bool| {
+        let mut facts = PreviewFacts::new(Some(Variants::Both), false, false);
+        facts.seed = seed;
+        facts.outlined = outlined;
+        let mut states = CommandStates::default();
+        PreviewState::default().states(&mut states, facts);
+        let state = states.get(&ViewCommands::ShowUses.into()).cloned().expect("the Show Uses state");
+        (state.is_enabled(), state.is_checked())
+    };
+    assert_eq!(enabled(true, false), (false, Some(false)), "a seed disables it");
+    assert_eq!(enabled(false, true), (true, Some(true)), "an outlined role checks it");
 }
 
 /// With an app chosen the bar names it and counts the roles it sets itself.
@@ -705,6 +733,31 @@ fn a_pick_reaches_a_floating_window_in_a_side() {
     assert_eq!((seen.picks.get(), seen.clicks.get()), (2, 1), "with the tool off the float's button takes its click");
 }
 
+/// With the pick tool off, Esc in the preview asks to clear the outlines (with the tool on it only ends the tool, as
+/// the trial below shows).
+#[trial]
+fn esc_asks_to_clear_the_outlines_when_not_picking() {
+    let (document, _) = themes();
+    let state = Rc::new(RefCell::new(PreviewState::default()));
+    let escaped = Rc::new(RefCell::new(Vec::new()));
+    let (shown, seen) = (Rc::clone(&state), Rc::clone(&escaped));
+    let doc = Arc::clone(&document);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = shown.borrow_mut();
+        let sides = sides_of(&state, &doc);
+        let mut layout = SidesLayout::of(&state);
+        show_sides(ui, &mut layout, &sides, &Marked::new(&[], &[], None), &mut scene);
+        layout.store(&mut state);
+        if layout.escaped {
+            seen.borrow_mut().push(state.pick);
+        }
+    });
+    fixture.room(vec2(640.0, 240.0)).settle();
+    assert!(escaped.borrow().is_empty(), "no Esc, no request");
+    fixture.frame(vec![input::key_press(Key::Escape, Modifiers::NONE)]).settle();
+    assert!(!escaped.borrow().is_empty(), "Esc with the tool off asks to clear the outlines");
+}
+
 /// Esc ends the tool; after that the scene's button takes its click again.
 #[trial]
 fn esc_ends_the_pick_tool_and_the_scene_takes_input_again() {
@@ -753,7 +806,6 @@ fn idle_frames_with_the_pick_tool_on_run_no_view() {
 fn marking_changed_roles_traces_the_regions_without_highlight_uses() {
     let (document, _) = themes();
     let state = Rc::new(RefCell::new(PreviewState::default()));
-    state.borrow_mut().uses = false;
     let shown = Rc::clone(&state);
     let doc = Arc::clone(&document);
     let mut fixture = Fixture::new(move |ui| {

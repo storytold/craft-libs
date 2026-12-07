@@ -96,8 +96,6 @@ pub struct ThemePanels<'a> {
     app_icons: Vec<AppIconsAction>,
     /// The Show Uses requests of the menus and the Inspector in this pass.
     show_uses: Vec<ShowUses>,
-    /// Whether the preview outlines the selection's places now.
-    highlighting: bool,
     /// The scope commands the Inspector sent in this pass.
     scope: Vec<CommandRef>,
     /// What the Used by section shows.
@@ -121,7 +119,6 @@ impl<'a> ThemePanels<'a> {
             icons: Vec::new(),
             app_icons: Vec::new(),
             show_uses: Vec::new(),
-            highlighting: false,
             scope: Vec::new(),
             uses: UsedBy::default(),
             places: PlaceCounts::default(),
@@ -132,13 +129,6 @@ impl<'a> ThemePanels<'a> {
     #[must_use]
     pub fn places(mut self, places: PlaceCounts) -> Self {
         self.places = places;
-        self
-    }
-
-    /// The Inspector's ◎ shows whether the preview highlights the selection now.
-    #[must_use]
-    pub fn highlighting(mut self, highlighting: bool) -> Self {
-        self.highlighting = highlighting;
         self
     }
 
@@ -259,7 +249,6 @@ impl<'a> ThemePanels<'a> {
                     undo,
                     uses: self.uses.clone(),
                     show_uses: Outbox::new(&mut self.show_uses),
-                    highlighting: self.highlighting,
                     base,
                 };
                 let _ = MemoView::new(id, props, detail_view).show(ui);
@@ -478,8 +467,6 @@ struct DetailProps<'a> {
     app_icons: Outbox<'a, AppIconsAction>,
     uses: UsedBy,
     show_uses: Outbox<'a, ShowUses>,
-    #[memo_props(hash = "a plain flag")]
-    highlighting: bool,
     /// The theme the draft is based on, which the shape view compares with.
     base: &'a Tracked<Option<Arc<ThemeDef>>>,
 }
@@ -510,7 +497,6 @@ fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
         app_icons,
         uses,
         show_uses,
-        highlighting,
         base,
     } = props;
     let mut modes = mode_views(ui.ctx(), subject);
@@ -541,7 +527,6 @@ fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
         .before(before)
         .app(app)
         .uses(&*uses)
-        .highlighting(*highlighting)
         .size(subject.appearance.size)
         .base(base.as_deref());
     // The icon views read the companions; the other kinds never touch them.

@@ -44,8 +44,10 @@ pub struct GalleryDock<'a> {
     pub preview_state: &'a mut PreviewState,
     /// The themes the preview shows: the document's row, then the compared theme's.
     pub rows: (Row, Option<Row>),
-    /// The roles whose places the preview outlines.
-    pub roles: Vec<ColorToken>,
+    /// What Show Uses asked the preview to outline.
+    pub outlined: Option<craft_theme_editor::Outlined>,
+    /// The legend's × or Escape asked to clear the outlines in this pass.
+    pub outlines_cleared: bool,
     /// What Show Uses outlines, which the context bar's legend names while it outlines something.
     pub legend: Option<super::context_bar::Legend>,
     /// The preview's regions trace their components' styles (see `scenes::traces`).

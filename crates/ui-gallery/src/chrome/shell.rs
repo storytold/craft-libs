@@ -9,7 +9,7 @@ use super::options::options_bar;
 use super::persist::Persisted;
 use super::status;
 use super::variants::{VariantsEvent, VariantsIn};
-use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, PreviewState, RecentCommands, Viewer, Workspace};
+use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, RecentCommands, Viewer, Workspace};
 use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_host::{AppInfo, Host};
 use craft_menu::HelpCommand;
@@ -470,32 +470,20 @@ fn preview_marks(ui: &Ui, viewer: &mut Viewer, appearance: craft_theme::Appearan
     (changed, issue)
 }
 
-/// What the context bar's legend names while Show Uses outlines something: the selection's code, a role's colour, the
+/// What the context bar's legend names while Show Uses outlines something: the role's code and colour, the
 /// chosen Used by row, and the places, counted as `RoleUses` counts them. A shown issue's role has its own mark.
 fn legend(
     ctx: &egui::Context,
     panels: &ThemePanels<'_>,
-    selection: &Selection,
-    state: &PreviewState,
+    asked: Option<&craft_theme_editor::Outlined>,
     uses: &RoleUses,
-    roles: &[ColorToken],
     issue: Option<ColorToken>,
 ) -> Option<Legend> {
-    if !state.uses {
-        return None;
-    }
-    let outlined: Vec<ColorToken> = roles.iter().copied().filter(|role| Some(*role) != issue).collect();
-    if outlined.is_empty() {
-        return None;
-    }
-    let (code, color) = match selection {
-        Selection::Seed(seed) => (craft_theme_editor::code::seed_code(*seed).to_owned(), None),
-        _ => {
-            let token = *outlined.first()?;
-            (token.path().to_owned(), panels.role_value(ctx, token))
-        }
-    };
-    let group = state.uses_of.as_ref().filter(|group| outlined.contains(&group.token));
+    let asked = asked?;
+    let outlined: Vec<ColorToken> = [asked.token].into_iter().filter(|role| Some(*role) != issue).collect();
+    let token = *outlined.first()?;
+    let (code, color) = (token.path().to_owned(), panels.role_value(ctx, token));
+    let group = asked.group.as_ref();
     let places = group.map_or_else(|| uses.summary(&outlined).places, |group| uses.group_places(group));
     let mut legend = Legend::new(code, color, places as usize);
     legend.group = group.map(UseGroup::label);
@@ -522,7 +510,9 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let appearance = viewer.shown_appearance(ui.ctx());
     let rows = viewer.preview_rows();
     let (changed, issue) = preview_marks(ui, viewer, appearance);
-    let traced = super::scenes::traces(&viewer.preview_state, viewer.themes.selection.get(), !changed.is_empty() || issue.is_some());
+    let outlined = viewer.themes.selection.outlined().cloned();
+    let traced =
+        super::scenes::traces(&viewer.preview_state, viewer.themes.selection.get(), outlined.is_some(), !changed.is_empty() || issue.is_some());
     let picked = viewer.themes.selection.get().part().copied();
     let document = viewer.themes.sessions.get(viewer.shown()).map(|session| session.draft().id.clone());
     let (state_before, preview_before) = (viewer.preview_state.clone(), viewer.preview);
@@ -585,11 +575,10 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     // reruns no pass.
     let traces: Vec<_> = sides.iter().filter_map(|side| inspect::traces(ui.ctx(), side.region())).collect();
     let uses = RoleUses::derive(ui.ctx(), &traces);
-    let selection = themes.selection.get().clone();
     let panels = ThemePanels::new(themes, &theme, appearance);
     let roles = panels.highlighted_roles(ui.ctx());
-    let legend = legend(ui.ctx(), &panels, &selection, preview_state, &uses, &roles, issue);
-    let panels = panels.uses(uses.used_by(&roles)).places(uses.place_counts().clone()).highlighting(preview_state.uses);
+    let legend = legend(ui.ctx(), &panels, outlined.as_ref(), &uses, issue);
+    let panels = panels.uses(uses.used_by(&roles)).places(uses.place_counts().clone());
     let mut content = GalleryDock {
         browser,
         inspect,
@@ -601,7 +590,8 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         preview,
         preview_state,
         rows,
-        roles,
+        outlined,
+        outlines_cleared: false,
         legend,
         traced,
         picked,
@@ -637,7 +627,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         config,
     )
     .show(ui);
-    let GalleryDock { mut opened, variants_out, theme: panels, scope_app, pick_out, role_out, document_out, .. } = content;
+    let GalleryDock { mut opened, variants_out, theme: panels, scope_app, pick_out, role_out, document_out, outlines_cleared, .. } = content;
     let PanelsOutput { sizes, edits, issue, library, icons, app_icons, show_uses, .. } = panels.into_output();
     // Run once the dock is no longer borrowed: Show Uses brings the Inspector to the front.
     let mut show_uses = show_uses;
@@ -654,6 +644,9 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
             viewer.themes.selection.edit(|selected| selected.select(Selection::Role(token)));
             rerun_for_output(ui.ctx(), "the preview's menu selected a role the panels showed");
         }
+    }
+    if outlines_cleared {
+        viewer.themes.selection.edit(|selected| selected.outline(None));
     }
     if let Some(part) = pick_out {
         viewer.themes.selection.edit(|selected| selected.select(Selection::Part(part)));
