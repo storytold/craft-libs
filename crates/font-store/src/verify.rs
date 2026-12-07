@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use skrifa::raw::FileRef;
 use skrifa::raw::TableProvider;
-use skrifa::string::StringId;
+use skrifa::string::{LocalizedString, StringId};
 use skrifa::{FontRef, MetadataProvider};
 
 use crate::index::{Family, FontFile, squash};
@@ -171,7 +171,8 @@ fn names(font: &FontRef<'_>, id: u16) -> Vec<String> {
 ///    is skipped for what the entry says a variable font covers: weight with a `wght` axis,
 ///    width with a `wdth` axis, the italic flag with an `ital` axis;
 /// 4. when the entry lists style `names` (format 1.3), each one is, exactly, a record of the font's
-///    typographic subfamily name (ID 17), of its subfamily name (ID 2), or of the subfamily name
+///    typographic subfamily name (ID 17), of its subfamily name (ID 2) when ID 17 is absent or its
+///    `english_or_first` record is empty, or of the subfamily name
 ///    of one of its first 256 named instances ([`VerifyError::Names`]). The font may give more
 ///    names than the entry lists, and the entry's order is not compared. This is checked
 ///    whether or not PostScript names are listed.
@@ -229,7 +230,13 @@ fn check_names(file: &FontFile, font: &FontRef<'_>) -> Result<(), VerifyError> {
         return Ok(());
     }
     // Several instances often share one name ID: each distinct ID is read once.
-    let mut ids = HashSet::from([StringId::TYPOGRAPHIC_SUBFAMILY_NAME.to_u16(), StringId::SUBFAMILY_NAME.to_u16()]);
+    let mut ids = HashSet::from([StringId::TYPOGRAPHIC_SUBFAMILY_NAME.to_u16()]);
+    // The subfamily (ID 2) names the style only where the typographic one (its English record, else
+    // its first) is empty or absent, as the index generators choose.
+    let typographic = font.localized_strings(StringId::TYPOGRAPHIC_SUBFAMILY_NAME).english_or_first();
+    if typographic.is_none_or(|s: LocalizedString<'_>| s.chars().next().is_none()) {
+        ids.insert(StringId::SUBFAMILY_NAME.to_u16());
+    }
     ids.extend(font.named_instances().iter().take(MAX_INSTANCES).map(|i| i.subfamily_name_id().to_u16()));
     // Each name the font gives strikes it from those still unmatched, one ID at a time, so what is
     // held is one ID's records and the names of the entry.

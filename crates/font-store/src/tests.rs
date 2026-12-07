@@ -31,6 +31,8 @@ struct Spec<'a> {
     typographic: Option<&'a str>,
     /// The typographic subfamily (ID 17), with `style` as the legacy one (ID 2).
     typographic_style: Option<&'a str>,
+    /// A German ID 17 record, ahead of the English one in the table.
+    typographic_style_german: Option<&'a str>,
     /// `fvar` axes: tag, min, default, max.
     axes: &'a [(&'a [u8; 4], f32, f32, f32)],
     /// One named instance each (with `axes`), its subfamily name the text given.
@@ -52,6 +54,7 @@ impl Default for Spec<'_> {
             postscript: "",
             typographic: None,
             typographic_style: None,
+            typographic_style_german: None,
             axes: &[],
             instances: &[],
         }
@@ -76,7 +79,8 @@ fn font_as(spec: &Spec<'_>) -> Vec<u8> {
     // Instance `i` names ID 300 + i.
     texts.extend(spec.instances.iter().enumerate().map(|(i, t)| (300 + i as u16, t.to_string())));
     let mut records: Vec<NameRecord> = texts.into_iter().map(|(id, text)| NameRecord::new(3, 1, 0x409, NameId::new(id), text.into())).collect();
-    records.sort_by_key(|r| r.name_id);
+    records.extend(spec.typographic_style_german.map(|t| NameRecord::new(3, 1, 0x407, NameId::new(17), t.to_string().into())));
+    records.sort_by_key(|r| (r.language_id, r.name_id));
     let mut builder = FontBuilder::new();
     builder.add_table(&Name::new(records)).unwrap();
     let mut fs_selection = if spec.italic { SelectionFlags::ITALIC } else { SelectionFlags::REGULAR };
@@ -969,10 +973,20 @@ fn an_entrys_style_names_must_be_names_the_font_gives() {
         assert_eq!(check(&bytes, &[], postscript), Ok(()), "an entry without names is held to none");
         assert_eq!(check(&bytes, &["Lumberboy", "Weight 450", "Bold"], postscript), Ok(()));
         assert_eq!(check(&bytes, &["Weight 450"], postscript), Ok(()), "the font may give more names than the entry lists");
-        assert_eq!(check(&bytes, &["Regular"], postscript), Ok(()), "the legacy subfamily");
+        assert!(matches!(check(&bytes, &["Regular"], postscript), Err(VerifyError::Names { .. })), "ID 17 names the style, so ID 2 doesn't");
         assert_eq!(check(&bytes, &["Weight 450", "Bogus"], postscript), Err(VerifyError::Names { listed: "Bogus".into() }));
         assert!(matches!(check(&bytes, &["lumberboy"], postscript), Err(VerifyError::Names { .. })), "exact, not folded");
     }
+    for typographic_style in [None, Some("")] {
+        let legacy = font_as(&Spec { typographic_style, ..spec });
+        assert_eq!(check(&legacy, &["Regular"], true), Ok(()), "without ID 17, ID 2 names the style: {typographic_style:?}");
+    }
+    // The English record decides, not the first one.
+    let german = Spec { typographic_style_german: Some("Fett"), ..spec };
+    let english_empty = font_as(&Spec { typographic_style: Some(""), ..german });
+    assert_eq!(check(&english_empty, &["Regular", "Fett"], true), Ok(()));
+    let german_only = font_as(&Spec { typographic_style: None, ..german });
+    assert!(matches!(check(&german_only, &["Regular"], true), Err(VerifyError::Names { .. })));
     // An instance past the 256th gives no name: the format's builders stop there.
     let many: Vec<String> = (0..257).map(|i| format!("Style {i}")).collect();
     let texts: Vec<&str> = many.iter().map(String::as_str).collect();
