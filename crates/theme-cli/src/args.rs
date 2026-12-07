@@ -1,4 +1,5 @@
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use craft_theme_automation::args::AutomationArgs;
 
 /// ThemeCraft's theme commands for agents and scripts.
 #[derive(Parser, Debug)]
@@ -45,4 +46,25 @@ pub(crate) enum Command {
     },
     /// Print the theme-file JSON Schema
     Schema,
+    /// Serve MCP on stdio
+    Mcp(McpArgs),
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct McpArgs {
+    /// Never use the open window
+    #[arg(long, conflicts_with = "when_closed")]
+    pub headless: bool,
+    /// What to do while agents may use ThemeCraft but it is closed
+    #[arg(long, value_enum, value_name = "MODE")]
+    pub when_closed: Option<WhenClosed>,
+    #[command(flatten)]
+    pub automation: AutomationArgs,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug)]
+pub(crate) enum WhenClosed {
+    Launch,
+    Headless,
+    Error,
 }
