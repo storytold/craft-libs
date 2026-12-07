@@ -113,7 +113,11 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
         None => props,
     };
     let e = effective(doc, props_now);
-    f.extra = extra_of(&e, custom.is_some());
+    // A highlight of none is kept where something under the run's own formatting highlights: its
+    // custom character style, or its paragraph's style or built-in character style.
+    let base = CharProps { style: props.style.clone(), ..Default::default() };
+    let styled = custom.is_some() || doc.styles.resolve_char(para_style, &base).highlight.is_some();
+    f.extra = extra_of(&e, styled);
     // Kerning on or off where it differs from the document's default.
     let kerns = |k: Option<f32>| k.is_some_and(|k| k.is_finite() && k > 0.0);
     let (kern, default) = (kerns(e.kern.or(doc.styles.default_chr.kern)), kerns(doc.styles.default_chr.kern));
@@ -141,8 +145,8 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
 }
 
 /// The formatting in `e` (effective character properties) that only [`Fmt::extra`] holds;
-/// `None` when it sets none of it. `styled`: the run keeps a custom character style, so a highlight
-/// of none is the run clearing the style's highlight and stays.
+/// `None` when it sets none of it. `styled`: a style under the run highlights, so a highlight
+/// of none is the run clearing it and stays.
 fn extra_of(e: &CharProps, styled: bool) -> Option<Box<CharProps>> {
     let set = |v: Option<bool>| v.filter(|b| *b);
     let x = CharProps {

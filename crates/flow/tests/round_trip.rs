@@ -312,3 +312,26 @@ fn a_cleared_highlight_stays_clear_over_a_character_style_that_highlights() {
     let props = back.body[0].as_para().unwrap().props_of_char(0).clone();
     assert_eq!(props.highlight, Some(Highlight::None), "{props:?}");
 }
+
+#[test]
+fn a_cleared_highlight_stays_clear_over_a_paragraph_style_that_highlights() {
+    use craft_flow::{FlowOpts, from_doc_with};
+    use craft_wordmodel::props::{CharProps, Highlight, ParaProps};
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let mut doc = craft_wordmodel::Document::new();
+    std::sync::Arc::make_mut(&mut doc.styles).styles.push(Style {
+        id: "Marked".into(),
+        name: "Marked".into(),
+        kind: StyleKind::Paragraph,
+        chr: CharProps { highlight: Some(Highlight::Yellow), ..Default::default() },
+        ..Default::default()
+    });
+    let cleared = CharProps { highlight: Some(Highlight::None), ..Default::default() };
+    let mut para = craft_wordmodel::Paragraph::with_text("Plain", cleared);
+    para.props = ParaProps { style: Some("Marked".into()), ..Default::default() };
+    doc.body = vec![craft_wordmodel::para_block(para)];
+    let flow = from_doc_with(&doc, FlowOpts { chars: true, ..Default::default() });
+    let back = to_doc(&flow);
+    let props = back.body[0].as_para().unwrap().props_of_char(0).clone();
+    assert_eq!(props.highlight, Some(Highlight::None), "{props:?}");
+}
