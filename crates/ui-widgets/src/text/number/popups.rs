@@ -69,8 +69,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let step = self.step.filter(|_| self.snap_popup_slider);
         let (rule, scale) = (self.rule(), self.scale);
         let (range, step) = if self.whole_only {
-            let first = self.to_shown(*range.start()).max(rule.low).ceil();
-            let last = self.to_shown(*range.end()).min(rule.high).floor();
+            let start = self.to_shown(*range.start());
+            let end = self.to_shown(*range.end());
+            let first = start.min(end).max(rule.low).ceil();
+            let last = start.max(end).min(rule.high).floor();
             if first > last {
                 return;
             }

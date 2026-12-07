@@ -792,7 +792,7 @@ fn a_whole_only_popup_slider_drags_in_whole_units_without_a_step() {
         let host = model.clone();
         let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
             let field = NumberField::new("Opacity", Bind::given(Some(host.get()))).range(0.0..=100.0).popup_slider(0.0..=100.0);
-            let field = if whole_only { field.whole_only() } else { field };
+            let field = field.whole_only(whole_only);
             if let Some(value) = field.show(ui).edit.events.value().copied().flatten() {
                 host.set(value);
             }
@@ -807,7 +807,19 @@ fn a_whole_only_popup_slider_drags_in_whole_units_without_a_step() {
             fractional |= model.get().fract() != 0.0;
         }
         assert!(model.get() > before, "the pointer moved the slider");
-        assert_eq!(fractional, !whole_only);
+        assert_eq!(fractional, !whole_only, "dragging on the chevron uses the same precision as the popup");
+        fixture.release_at(chevron + Vec2::new(37.8, 0.0)).settle();
+
+        fixture.click_at(chevron).settle();
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the click opened the popup");
+        let before = model.get();
+        let mut fractional = false;
+        for share in [0.23, 0.31, 0.41] {
+            fixture.click_at(egui::pos2(slider.rect.left() + share * slider.rect.width(), slider.rect.center().y)).settle();
+            fractional |= model.get().fract() != 0.0;
+        }
+        assert_ne!(model.get(), before, "clicking the track moved the slider");
+        assert_eq!(fractional, !whole_only, "clicking the popup track follows the field's whole-number policy");
     }
 }
 
