@@ -67,3 +67,19 @@ fn a_runs_axis_values_go_into_its_style_override() {
     char_styles(&mut out, &td, 1.0, Some(16.0), &mut |_| {});
     assert_eq!(out["styleOverrideTable"]["3"]["fontVariations"], json!({"wght": 650.0}));
 }
+
+#[test]
+fn a_run_that_picks_another_font_without_axis_values_drops_the_texts() {
+    let bold =
+        o(vec![("fontName", o(vec![("family", s("Inter")), ("style", s("Bold")), ("postscript", s("Inter-Bold"))])), ("styleID", Kv::Uint(4))]);
+    let colour = o(vec![("textCase", Kv::Enum("UPPER")), ("styleID", Kv::Uint(5))]);
+    let td = o(vec![
+        ("characters", s("Hi there")),
+        ("characterStyleIDs", arr(vec![Kv::Uint(0), Kv::Uint(4), Kv::Uint(5)])),
+        ("styleOverrideTable", arr(vec![bold, colour])),
+    ]);
+    let mut out = Obj::new();
+    char_styles(&mut out, &td, 1.0, Some(16.0), &mut |_| {});
+    assert_eq!(out["styleOverrideTable"]["4"]["fontVariations"], json!({}), "another font: its named instance");
+    assert!(out["styleOverrideTable"]["5"].get("fontVariations").is_none(), "the same font: the text's axis values stay");
+}

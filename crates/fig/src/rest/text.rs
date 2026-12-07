@@ -251,6 +251,11 @@ pub(super) fn char_styles(o: &mut Obj, td: &Kv, scale: f64, size: Option<f64>, w
     for e in td.get("styleOverrideTable").map(Kv::list).unwrap_or_default() {
         let Some(sid) = num(e, "styleID") else { continue };
         let mut s = text_style(&View::of_scaled(e, scale), size);
+        // Axis values belong to a font: a run that picks another font and gives none of its own
+        // uses that font's named instance, not the text's axis values.
+        if e.get("fontName").is_some() && !s.contains_key("fontVariations") {
+            s.insert("fontVariations".into(), Value::Object(Obj::new()));
+        }
         if let Some(fills) = e.get("fillPaints") {
             s.insert("fills".into(), Value::Array(fills.list().iter().filter_map(|p| paint(p, warn)).collect()));
         }
