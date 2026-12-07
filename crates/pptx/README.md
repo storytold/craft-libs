@@ -41,6 +41,8 @@ relationships or external links keep the existing plain-media charging policy. O
 definitions also have a 4 MiB per-part and 32 MiB aggregate budget. Internal targets must remain within
 `ppt/{embeddings,media,diagrams,drawings}`; missing, unreadable or unsafe relationships keep the
 preview fallback instead of writing a broken object. Package-absolute targets are accepted.
+Relationship lookup preserves the package resolver's choice: an existing literal-percent name
+is preferred to the percent-decoded candidate, and only the selected path is retained.
 On export, `ShapeKind::Opaque::part_rels` keeps each relationship's original id while internal
 targets are remapped to the retained parts' new names and content types.
 

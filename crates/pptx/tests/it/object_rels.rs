@@ -169,6 +169,39 @@ fn round(bytes: &[u8]) -> Vec<u8> {
     common::export(&common::import(bytes))
 }
 
+/// A literal percent-escaped package entry wins over its decoded spelling, both for the
+/// object's own part and for a relationship in its retained graph.
+#[test]
+fn escaped_targets_preserve_the_package_resolvers_choice() {
+    for (target, entries, expected) in [
+        ("a%20b.bin", vec![("a%20b.bin", b"literal".as_slice()), ("a b.bin", b"decoded".as_slice())], b"literal".as_slice()),
+        ("a%20b.bin", vec![("a%20b.bin", b"literal".as_slice())], b"literal".as_slice()),
+        ("a%20b.bin", vec![("a b.bin", b"decoded".as_slice())], b"decoded".as_slice()),
+        ("plain.bin", vec![("plain.bin", b"plain".as_slice())], b"plain".as_slice()),
+    ] {
+        for direct in [true, false] {
+            let extra: Vec<_> = entries.iter().map(|(name, data)| (format!("ppt/embeddings/{name}"), data.to_vec())).collect();
+            let src = if direct {
+                let mut parts = extra;
+                parts.push(("ppt/media/icon.png".to_string(), png([10, 200, 30])));
+                let slide_rels =
+                    [rel("rIdOle", "oleObject", &format!("../embeddings/{target}")), rel("rIdIcon", "image", "../media/icon.png")].concat();
+                deck(&parts, &ole_frame(3, "Package", "rIdOle", "p:embed"), &slide_rels, "")
+            } else {
+                ole_deck(&[rel("rIdChild", "package", target)], extra)
+            };
+            let first = round(&src);
+            for bytes in [first.clone(), round(&first)] {
+                let pkg = Pkg::new(&bytes);
+                let rid = pkg.ole_rid("Package").expect("object retained");
+                let (_, object, _) = pkg.rel(SLIDE, &rid);
+                let retained = if direct { object } else { pkg.rel(&object, "rIdChild").1 };
+                assert_eq!(pkg.get(&retained), expected, "{target}, direct={direct}");
+            }
+        }
+    }
+}
+
 fn check_objects(bytes: &[u8]) {
     let pkg = Pkg::new(bytes);
     let rid = pkg.ole_rid("Package").expect("the embedded object is kept, not written as its preview");

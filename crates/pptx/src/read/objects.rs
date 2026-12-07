@@ -22,7 +22,7 @@ pub(super) fn capture(imp: &mut Imp, part: &Part, el: &El) -> Option<KeptParts> 
         if rel.external {
             planned.push((id, rel.ty.clone(), rel.target_raw.clone(), Keep::Link));
         } else {
-            let target = kept_target(&part.name, &rel.target_raw)?;
+            let target = kept_target(&part.name, rel)?;
             imp.pkg.get(&target)?;
             let keep = if rel.kind() == "diagramData" { Keep::Data } else { Keep::Part };
             planned.push((id, rel.ty.clone(), target, keep));
@@ -217,7 +217,7 @@ fn walk(imp: &mut Imp, part: &str, g: &mut Graph, depth: usize) -> Option<usize>
         let reach = if r.external {
             Reach::External(r.target_raw.clone())
         } else {
-            let Some(name) = kept_target(part, &r.target_raw) else {
+            let Some(name) = kept_target(part, r) else {
                 log::warn!("pptx: relationship {} of {part} points outside what an object may keep", r.id);
                 return None;
             };
@@ -264,40 +264,38 @@ pub(super) fn safe_rel(id: &str, ty: &str, target: &str) -> bool {
 /// The part an internal relationship of `part` reaches, when an unmodelled object may carry it
 /// along (#1993): a path that stays inside the package and lands in one of the folders embedded
 /// objects keep their parts in. It is relative to `part`'s folder, or to the package root after
-/// one leading `/` (a package-absolute target, as ECMA-376 Part 2 allows). `None` for an empty
-/// target, one with a scheme, query, fragment, backslash or empty segment such as `//` (before or
-/// after percent-decoding), one climbing above the package root, a relationships part, and
-/// anything else: the object then falls back to its preview.
-pub(super) fn kept_target(part: &str, raw: &str) -> Option<String> {
+/// one leading `/` (a package-absolute target, as ECMA-376 Part 2 allows). Like OPC, lookup tries
+/// the as-written path before decoding percent escapes. The selected path must have no scheme,
+/// query, fragment, backslash, empty segment, climb above the root or relationships folder;
+/// otherwise the object falls back to its preview.
+fn kept_target(part: &str, rel: &craft_opc::Rel) -> Option<String> {
     let plain = |s: &str| !s.is_empty() && !s.starts_with('/') && !s.chars().any(|c| c.is_control() || matches!(c, ':' | '\\' | '#' | '?'));
-    let (absolute, rest) = match raw.strip_prefix('/') {
+    let (absolute, rest) = match rel.target_raw.strip_prefix('/') {
         Some(rest) => (true, rest),
-        None => (false, raw),
+        None => (false, rel.target_raw.as_str()),
     };
     if !plain(rest) {
         return None;
     }
-    let decoded = craft_opc::percent_decode(rest);
-    if !plain(&decoded) {
-        return None;
-    }
-    let base = if absolute { String::new() } else { craft_opc::dir_of(part).to_string() };
-    let mut segs: Vec<&str> = base.split('/').filter(|s| !s.is_empty()).collect();
-    for s in decoded.split('/') {
+    // OPC deliberately tolerates malformed paths; opaque objects retain only safe references.
+    let mut depth = if absolute { 0 } else { craft_opc::dir_of(part).split('/').filter(|s| !s.is_empty()).count() };
+    for s in rest.split('/') {
         match s {
             "" => return None,
             "." => {}
-            ".." => {
-                segs.pop()?;
-            }
-            s => segs.push(s),
+            ".." => depth = depth.checked_sub(1)?,
+            _ => depth += 1,
         }
     }
-    let name = segs.join("/");
-    let n = craft_opc::normalize(&name);
+    // Reuse the package resolver's as-written-first choice, including its stored spelling.
+    let name = &rel.target;
+    if !plain(name) || name.split('/').any(|s| matches!(s, "" | "." | "..")) {
+        return None;
+    }
+    let n = craft_opc::normalize(name);
     let mut it = n.split('/');
     let kept_area = it.next() == Some("ppt") && matches!(it.next(), Some("embeddings" | "media" | "diagrams" | "drawings")) && it.next().is_some();
-    (kept_area && !n.split('/').any(|s| s == "_rels")).then_some(name)
+    (kept_area && !n.split('/').any(|s| s == "_rels")).then(|| name.clone())
 }
 
 #[cfg(test)]
