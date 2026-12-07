@@ -17,7 +17,7 @@ use craft_ui::style::SlotState;
 use craft_ui::tabs::{Tab, TabKind};
 use craft_ui::testing::style::root_token_resolves;
 use craft_ui::testing::{Fixture, MemoRun, input, last_frame_memo_runs, trial};
-use craft_ui_gallery::chrome::{ContextBar, Legend, Marked, Menus, SidesLayout, group_places, places, show_sides};
+use craft_ui_gallery::chrome::{ContextBar, Legend, Marked, Menus, SidesLayout, document_tabs, group_places, places, show_sides};
 use craft_ui_gallery::viewer::{Preview, PreviewFacts, PreviewModes, PreviewState, Row, Side, ViewCommands};
 use egui::{Color32, Key, Modifiers, Ui, vec2};
 use std::cell::RefCell;
@@ -551,4 +551,38 @@ fn marking_changed_roles_traces_the_regions_without_highlight_uses() {
     let side = sides_of(&state.borrow(), &document).remove(0);
     let recorded = inspect::recorded(fixture.ctx(), side.region()).expect("the side's region ran");
     assert!(places(&recorded, &[ColorToken::AccentStrong]).count() > 0, "the changed role has places in the traced record");
+}
+
+/// The Preview's document tabs: a tab's click goes to the shell, which shows its document, and a tab's × fires Close
+/// on that tab's document, shown or not.
+#[trial]
+fn a_document_tab_s_click_goes_to_the_shell_and_its_close_fires_close_on_its_document() {
+    use craft_theme::ThemeId;
+    use craft_theme_editor::{SessionKey, ThemeCommands};
+    use craft_ui::tabs::{DocumentTab, DocumentTabsEvent};
+    let (mine, spare) = (SessionKey::Theme(ThemeId::parse_user("mine").unwrap()), SessionKey::Theme(ThemeId::parse_user("spare").unwrap()));
+    let tabs = vec![DocumentTab::new(mine.clone(), "Mine"), DocumentTab::new(spare.clone(), "Spare")];
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (seen, shown) = (Rc::clone(&events), spare.clone());
+    let menus = Rc::new(RefCell::new(Menus::new()));
+    let mut fixture = Fixture::new(move |ui| {
+        // The menu bar puts the File commands in the window.
+        menus.borrow_mut().show(ui);
+        seen.borrow_mut().extend(document_tabs(ui, &tabs, &shown));
+    });
+    fixture.room(vec2(640.0, 120.0)).settle();
+    let _ = take_output(fixture.ctx());
+    let tab = fixture.by_role(Role::TAB).into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some("Mine")).expect("the Mine tab");
+    fixture.click(&tab).settle();
+    assert!(events.borrow().contains(&DocumentTabsEvent::Selected(mine.clone())), "the click goes to the shell");
+    let _ = take_output(fixture.ctx());
+    for (close, document) in [("Close Mine", &mine), ("Close Spare", &spare)] {
+        let button = fixture.by_label(close).expect("each tab has a close button");
+        fixture.click(&button);
+        let fired: Vec<_> = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command).collect();
+        let closes: Vec<_> = fired.iter().filter(|command| ThemeCommands::from_ref(command) == Some(ThemeCommands::Close)).collect();
+        assert_eq!(closes.len(), 1, "{close} fires Close once: {fired:?}");
+        assert_eq!(ThemeCommands::document(closes[0]).as_ref(), Some(document), "on its tab's document");
+        fixture.settle();
+    }
 }

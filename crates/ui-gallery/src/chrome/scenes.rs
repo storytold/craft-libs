@@ -1,6 +1,6 @@
-//! The theme workspaces' preview: the context bar over the shown scene, the scene once per side (each mode shown, for
-//! the document and the compared theme), each side an inspected region under its own theme scope, and the outlines of
-//! the places where the highlighted roles show.
+//! The theme workspaces' preview: the open documents' tabs and the context bar over the shown scene, the scene once per
+//! side (each mode shown, for the document and the compared theme), each side an inspected region under its own theme
+//! scope, and the outlines of the places where the highlighted roles show.
 //!
 //! A side resolves its tokens once per scope: the token cache keeps a scope's tokens while a frame reads them, and the
 //! scope's theme is the same `Arc` until the draft changes. Idle frames run no memoized view: the scenes replay, the
@@ -14,16 +14,18 @@ use crate::viewer::{Preview, PreviewState, Side};
 use craft_behavior::dock::SplitSize;
 use craft_behavior::{Axis, CanvasTransform};
 use craft_theme::ColorToken;
-use craft_theme_editor::{PickedPart, RoleFacts, RoleMenu, UseGroup, copy_role, role_rows_with, show_menu};
+use craft_theme_editor::{PickedPart, RoleFacts, RoleMenu, SessionKey, ThemeCommands, UseGroup, copy_role, role_rows_with, show_menu};
 use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, Show as _, ShowContainer as _, SizeLimits};
 use craft_ui::display::{Mark, MarkLine, PlaceMarks, TargetMark};
 use craft_ui::docking::tree::FrameRules;
 use craft_ui::docking::{SplitArea, SplitFramesCx as _};
 use craft_ui::layout_components::Stack;
 use craft_ui::menu::MenuRow;
+use craft_ui::runtime::commands::{self, FireSource};
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::inspect::{self, Recorded};
 use craft_ui::style::SurfaceKind;
+use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
 use egui::{Rect, Ui, Vec2};
 
 /// The even split two sides go back to on a double click of their divider.
@@ -42,6 +44,7 @@ pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui) {
     let scene = *dock.preview;
     let legend = dock.legend.clone();
     Stack::new().fill().show(ui, |ui, _| {
+        dock.document_out = document_tabs(ui, &dock.documents, &dock.shown_document);
         let compared = dock.preview_state.other.as_ref().map(|id| id.as_str().to_owned());
         let mut bar = ContextBar::new(&mut *dock.preview, &mut *dock.preview_state, &mut dock.scope_app, &dock.apps);
         bar.variants = dock.rows.0.variants;
@@ -57,6 +60,22 @@ pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui) {
         dock.role_out = layout.role_out;
     });
     compare::picker(ui, dock.preview_state, dock.themes, dock.specimens, dock.document.as_ref());
+}
+
+/// The open documents' `tabs` over the Preview, `shown` selected. A tab's close fires Close on its document, as File ›
+/// Close runs on the shown one; the other events are returned for the shell (a tab picked, tabs moved).
+pub fn document_tabs(ui: &mut Ui, tabs: &[DocumentTab<SessionKey>], shown: &SessionKey) -> Vec<DocumentTabsEvent<SessionKey>> {
+    let out = DocumentTabs::new("Documents", tabs).selected(shown.clone()).reorderable(true).show(ui);
+    out.events
+        .into_iter()
+        .filter(|event| match event {
+            DocumentTabsEvent::CloseRequested(document) => {
+                let _ = commands::fire(ui.ctx(), ThemeCommands::close(document), FireSource::Pointer);
+                false
+            }
+            _ => true,
+        })
+        .collect()
 }
 
 /// Whether the preview's regions trace their components' styles: for the outlines (Show Uses) or for what the

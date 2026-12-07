@@ -395,12 +395,16 @@ as a File session. A File may carry a library theme's id and stays a document of
 lists the built-ins, the library and the open Files; the settings keep the shown File as `theme_file`, and a file that
 is missing at the next start gives a note and the default theme.
 
+Each open document has a tab over the Preview, in the order the user gives them by dragging; the settings keep the
+list as `open`. Opening or creating a document adds its tab, a click shows it, and its × closes it as Close does. A
+closed shown document is replaced by the tab after it, else the one before, else the default theme.
+
 | Command (File menu) | Shortcut | Does |
 |---|---|---|
 | New Theme… | Cmd+N | Opens the New Document dialog (Built-in and Library categories); the new theme is a library theme from the chosen theme, under a name the user gives |
 | Open… | Cmd+O | Opens a theme file as above |
 | Open Recent | | The last 10 documents; Clear Menu empties the list |
-| Close | Cmd+W | Closes the session; with changes it asks Save, Don't Save or Cancel |
+| Close | Cmd+W | Closes the session and its tab; with changes it asks Save, Don't Save or Cancel |
 | Save | Cmd+S | Writes the draft with `version` one above the saved one |
 | Save As… | Cmd+Shift+S | Writes the draft as a new theme, in the library or a file; the new theme is shown and the old session returns to its saved state |
 | Save a Copy… | Cmd+Alt+S | Writes the saved theme as a new theme; the open session keeps its draft |

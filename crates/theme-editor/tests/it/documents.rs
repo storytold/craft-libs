@@ -49,6 +49,7 @@ struct Desk {
     documents: ThemeDocuments,
     notes: Vec<String>,
     discarded: Vec<SessionKey>,
+    closed: Vec<SessionKey>,
 }
 
 impl Desk {
@@ -65,6 +66,7 @@ impl Desk {
             documents: ThemeDocuments::new(),
             notes: Vec::new(),
             discarded: Vec::new(),
+            closed: Vec::new(),
         };
         desk.passes(3);
         desk
@@ -76,6 +78,7 @@ impl Desk {
         }
         self.notes.extend(out.notes);
         self.discarded.extend(out.discarded);
+        self.closed.extend(out.closed);
     }
 
     /// One frame: the suite is asked for the pack and app-icon set the shown draft names, the library takes the suite's
@@ -847,7 +850,8 @@ fn theme_info_changes_are_one_undo_step() {
     assert_eq!((draft.name.as_str(), draft.author.as_deref(), draft.variants), ("Mine", None, craft_theme::Variants::DarkOnly));
 }
 
-/// Close of a theme with changes asks first; Don't Save closes it, drops its draft record and shows the default theme.
+/// Close of a theme with changes asks first; Don't Save closes it, drops its draft record and reports it closed, for the
+/// host to show another document.
 #[trial]
 fn close_with_changes_asks_and_dont_save_drops_them() {
     let dir = tempfile::tempdir().unwrap();
@@ -858,9 +862,25 @@ fn close_with_changes_asks_and_dont_save_drops_them() {
     assert!(matches!(desk.documents.take_dialogs().as_slice(), [DocumentDialog::Unsaved(_)]), "the changes are asked about");
     assert_eq!(desk.shown, SessionKey::from(id("mine")), "nothing closes before the answer");
     desk.answer(|documents, cx| documents.close_answered(Some(CloseAnswer::DontSave), cx));
-    assert_eq!(desk.shown, SessionKey::from(ThemeId::suite_default()));
+    assert_eq!(desk.closed, [SessionKey::from(id("mine"))], "the host is told it closed");
     assert!(desk.sessions.get(SessionKey::from(id("mine"))).is_none(), "the session is closed");
     assert!(desk.discarded.contains(&SessionKey::from(id("mine"))), "its draft record goes");
+}
+
+/// Close of a given document closes that one and leaves the shown document open.
+#[trial]
+fn close_of_a_given_document_leaves_the_shown_one() {
+    let dir = tempfile::tempdir().unwrap();
+    store(dir.path()).import(theme_json("mine", "Mine").as_bytes(), false).unwrap();
+    let mut desk = Desk::over(dir.path(), Some("mine"));
+    let builtin = builtins().iter().find(|theme| theme.id != id("mine")).expect("a built-in");
+    desk.sessions.open(craft_theme_editor::ThemeSession::builtin(Arc::new(builtin.clone())));
+    let other = SessionKey::from(&builtin.id);
+    desk.answer(|documents, cx| documents.close(other.clone(), cx));
+    assert_eq!(desk.closed, [other.clone()]);
+    assert!(desk.sessions.get(&other).is_none(), "the given document closes");
+    assert_eq!(desk.shown, SessionKey::from(id("mine")));
+    assert!(desk.sessions.get(&desk.shown).is_some(), "the shown one stays open");
 }
 
 /// Stroke Width's OK writes the pack's width as one step, which one undo takes back; the command needs a pack.

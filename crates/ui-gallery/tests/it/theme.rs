@@ -211,7 +211,7 @@ fn basics_in_front(gallery: &Rc<RefCell<Gallery>>) -> bool {
 }
 
 /// A save that merges another writer's settings keeps this window's own state (its workspace and dock layout, its
-/// preview) and takes the shared recent documents; the window's state goes back to the file.
+/// preview, its document tabs) and takes the shared recent documents; the window's state goes back to the file.
 #[trial]
 fn a_merged_settings_save_keeps_the_window_state_and_takes_the_recent_documents() {
     use craft_ui_gallery::viewer::{PanelId, default_theme, save_layout};
@@ -241,6 +241,7 @@ fn a_merged_settings_save_keeps_the_window_state_and_takes_the_recent_documents(
     let _ = dock.set_visible(PanelId::Basics, false, None, false, PanelId::permissions);
     settings.theme_dock = save_layout(&dock);
     settings.workspace = "components".to_owned();
+    settings.open = vec!["other".to_owned()];
     settings.recent = vec!["other".to_owned(), "mine".to_owned()];
     theirs.set(settings);
     theirs.flush().unwrap();
@@ -255,6 +256,7 @@ fn a_merged_settings_save_keeps_the_window_state_and_takes_the_recent_documents(
         assert!(viewer.recent.contains(&other), "the merge took the other writer's recent documents");
         assert!(viewer.workspace.is_theme(), "the window keeps its workspace");
         assert_eq!(viewer.shown(), &SessionKey::Theme(ThemeId::parse_user("mine").unwrap()), "and its shown document");
+        assert_eq!(viewer.open_documents(), [SessionKey::Theme(ThemeId::parse_user("mine").unwrap())], "and its document tabs");
     }
     assert!(basics_in_front(&gallery), "the window keeps its dock layout");
 
@@ -263,6 +265,7 @@ fn a_merged_settings_save_keeps_the_window_state_and_takes_the_recent_documents(
     let written = written.get();
     assert_eq!(written.workspace, "theme", "the window's workspace goes back to the file");
     assert_eq!(written.preview_modes, "light", "with its preview");
+    assert_eq!(written.open, ["mine"], "and its document tabs");
     let layout = craft_ui_gallery::viewer::load_layout(&written.theme_dock, craft_ui_gallery::viewer::Workspace::Theme, &Catalog::linked());
     assert_eq!(layout.layout().panel_state(&PanelId::Basics), craft_behavior::dock::PanelState::Front, "and its dock layout");
     assert_eq!(written.recent, ["other", "mine"], "beside the shared recent documents");

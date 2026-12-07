@@ -8,13 +8,14 @@ use super::variants::{VariantsEvent, VariantsIn};
 use crate::viewer::{Browser, GalleryCommands, PanelId, Preview, PreviewState, Row};
 use craft_behavior::dock::Permissions;
 use craft_theme::{AppId, ColorToken, ThemeId};
-use craft_theme_editor::{PickedPart, Specimens, ThemeCommands, ThemeList, ThemePanels, WorkspaceCommands};
+use craft_theme_editor::{PickedPart, SessionKey, Specimens, ThemeCommands, ThemeList, ThemePanels, WorkspaceCommands};
 use craft_ui::contract::{BodyCx, Outbox, ShowContainer as _, SizeLimits, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::docking::{DockHeights, DockPanels, PanelSpec, PanelSpecs};
 use craft_ui::layout_components::Stack;
 use craft_ui::menu::PanelRow;
 use craft_ui::shell::ScreenMode;
+use craft_ui::tabs::{DocumentTab, DocumentTabsEvent};
 use craft_window::policy::WindowKind;
 use egui::Ui;
 
@@ -67,6 +68,12 @@ pub struct GalleryDock<'a> {
     pub specimens: &'a mut Specimens,
     /// The document's theme id, which the picker leaves out.
     pub document: Option<ThemeId>,
+    /// The open documents, as the Preview's tabs show them.
+    pub documents: Vec<DocumentTab<SessionKey>>,
+    /// The document the Preview shows.
+    pub shown_document: SessionKey,
+    /// What the Preview's tabs did in this pass, for the shell to apply after the dock ([`super::document_tabs`]).
+    pub document_out: Vec<DocumentTabsEvent<SessionKey>>,
     /// The mock application scene A shows.
     pub app: &'a mut crate::mock::MockState,
     /// The screen mode the scene previews show.

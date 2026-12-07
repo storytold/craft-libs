@@ -89,6 +89,55 @@ fn show_edits_is_saved_and_defaults_off() {
     assert!(!Viewer::new(Catalog::linked(), &GallerySettings::default()).show_edits);
 }
 
+/// The Preview's tabs come back from the settings in their order, theme files and themes alike, with the shown document
+/// among them, and are saved as they came.
+#[trial]
+fn the_open_documents_survive_a_restore_from_settings() {
+    use craft_theme::ThemeId;
+    use craft_theme_editor::SessionKey;
+    let file = std::env::temp_dir().join("ember.json");
+    let mut settings = GallerySettings::default();
+    settings.open = vec![file.to_string_lossy().into_owned(), "mine".to_owned()];
+    let viewer = Viewer::new(Catalog::linked(), &settings);
+    let default = SessionKey::Theme(ThemeId::suite_default());
+    let expected = [SessionKey::File(std::sync::Arc::from(file.as_path())), SessionKey::Theme(ThemeId::parse("mine").unwrap()), default.clone()];
+    assert_eq!(viewer.open_documents(), expected, "the saved tabs, then the shown document");
+    let saved = GallerySettings::of(&viewer);
+    assert_eq!(Viewer::new(Catalog::linked(), &saved).open_documents(), expected, "a second restore gives the same tabs");
+    assert_eq!(Viewer::new(Catalog::linked(), &GallerySettings::default()).open_documents(), [default], "a fresh window has one tab");
+}
+
+/// Showing a document gives it a tab after the others and leaves the tabs as they are when it has one; closing the
+/// shown tab names the tab after it, else the one before, else the default theme; closing another names none.
+#[trial]
+fn shown_documents_get_tabs_and_a_closed_shown_tab_names_its_neighbour() {
+    use craft_theme::ThemeId;
+    use craft_theme_editor::{RootTheme, SessionKey};
+    let mut viewer = Viewer::new(Catalog::linked(), &GallerySettings::default());
+    let default = ThemeId::suite_default();
+    let ids: Vec<ThemeId> = craft_theme::builtins().iter().map(|theme| theme.id.clone()).filter(|id| *id != default).take(2).collect();
+    let [a, b] = [&ids[0], &ids[1]].map(|id| SessionKey::Theme(id.clone()));
+    let show = |viewer: &mut Viewer, key: &SessionKey| {
+        let SessionKey::Theme(id) = key else { unreachable!() };
+        viewer.show(key.clone(), RootTheme::Builtin(id.clone()));
+    };
+    let first = SessionKey::Theme(default);
+    show(&mut viewer, &a);
+    show(&mut viewer, &b);
+    assert_eq!(viewer.open_documents(), [first.clone(), a.clone(), b.clone()], "each shown document gets a tab, in order");
+    show(&mut viewer, &a);
+    assert_eq!((viewer.shown(), viewer.env.theme_id()), (&a, &ids[0]), "a tab's document shows at the root");
+    assert_eq!(viewer.open_documents().len(), 3, "showing a document with a tab adds none");
+    assert_eq!(viewer.close_tab(&first), None, "closing a tab that is not shown changes nothing shown");
+    assert_eq!(viewer.close_tab(&a), Some(b.clone()), "the shown tab's neighbour after it");
+    show(&mut viewer, &b);
+    show(&mut viewer, &a);
+    assert_eq!(viewer.close_tab(&a), Some(b.clone()), "else the one before it");
+    show(&mut viewer, &b);
+    assert_eq!(viewer.close_tab(&b), Some(first), "the last tab gives way to the default theme");
+    assert!(viewer.open_documents().is_empty());
+}
+
 /// A fresh settings file opens the theme workspace; a saved choice of the components workspace stays.
 #[trial]
 fn a_fresh_viewer_opens_in_the_theme_workspace_and_a_saved_choice_stays() {

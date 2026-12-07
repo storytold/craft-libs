@@ -7,8 +7,6 @@ use super::state::{Preview, Workspace};
 use craft_theme_editor::SessionKey;
 use craft_ui::contract::CommandSet;
 use craft_ui::runtime::commands::CommandRef;
-use std::path::PathBuf;
-use std::sync::Arc;
 
 /// The viewer's app-scope commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
@@ -39,21 +37,12 @@ pub enum RecentCommands {
 impl RecentCommands {
     /// The Open Recent item of `document`.
     pub fn open(document: &SessionKey) -> CommandRef {
-        let params = match document {
-            SessionKey::File(path) => serde_json::json!({ "file": path.to_string_lossy() }),
-            SessionKey::Theme(id) => serde_json::json!({ "theme": id.as_str() }),
-            _ => serde_json::Value::Null,
-        };
-        CommandRef::with_params(RecentCommands::Open.id(), params)
+        CommandRef::with_params(RecentCommands::Open.id(), document.params())
     }
 
     /// The document an Open Recent item names.
     pub fn document(command: &CommandRef) -> Option<SessionKey> {
-        if let Some(path) = command.params.get("file").and_then(|file| file.as_str()) {
-            return Some(SessionKey::File(Arc::from(PathBuf::from(path).as_path())));
-        }
-        let id = command.params.get("theme")?.as_str()?;
-        craft_theme::ThemeId::parse(id).ok().map(SessionKey::Theme)
+        SessionKey::from_params(&command.params)
     }
 }
 

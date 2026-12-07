@@ -26,6 +26,7 @@ use craft_ui::runtime::commands::{CommandRef, CommandState, CommandStates, FireS
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::shell::ScreenMode;
 use craft_ui::style::{AppIconSets, IconPacks};
+use craft_ui::tabs::DocumentTab;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -174,7 +175,8 @@ pub struct Viewer {
     pub themes: ThemeWorkspace,
     /// The themes the Theme select offers; rebuilt only when the suite library changed.
     pub theme_list: Tracked<ThemeList>,
-    /// The document the Theme select picked, until the window opens it.
+    /// The document to show next, which the Theme select, a Preview tab or Open Recent picked, until the window opens
+    /// it.
     pub picked_theme: Option<SessionKey>,
     /// The accent the theme workspace's preview resolves under.
     pub accent: AccentAxis,
@@ -214,6 +216,8 @@ pub struct Viewer {
     pub inspect_layers: Tracked<InspectLayers>,
     /// The documents shown last, most recent first: File › Open Recent.
     pub recent: Tracked<Vec<SessionKey>>,
+    /// The documents the Preview's tabs list, in their order; the shown one is among them once it has opened.
+    open: Tracked<Vec<SessionKey>>,
 }
 
 /// How many documents File › Open Recent lists.
@@ -268,6 +272,7 @@ impl Viewer {
             mock: MockState::default(),
             inspect_layers: Tracked::new(InspectLayers::default()),
             recent: Tracked::default(),
+            open: Tracked::default(),
         };
         viewer.restore(settings);
         viewer
@@ -284,6 +289,12 @@ impl Viewer {
         settings.restore_preview(&mut self.preview_state);
         self.scene_mode = settings.scene_mode();
         self.take_shared(settings);
+        // A theme file or library theme the settings name joins the tabs when the window has opened it.
+        let mut open = settings.open();
+        if self.wanted_file.is_none() && self.wanted_theme.is_none() && !open.contains(&self.shown) {
+            open.push(self.shown.clone());
+        }
+        *self.open = open;
         let browser = &mut self.browser;
         browser.filter.edit(|filter| filter.clone_from(&settings.filter));
         let mut open = OpenSet::new();
@@ -304,8 +315,8 @@ impl Viewer {
     }
 
     /// Takes what every ThemeCraft window shares from `settings`, which another process's save merged in: the recent
-    /// documents. The rest is this window's own (its workspace, dock layouts, shown document, selection, preview and
-    /// look), and the window's next save writes it back.
+    /// documents. The rest is this window's own (its workspace, dock layouts, shown document, document tabs, selection,
+    /// preview and look), and the window's next save writes it back.
     pub fn take_shared(&mut self, settings: &GallerySettings) {
         let recent = settings.recent();
         if *self.recent != recent {
@@ -352,6 +363,11 @@ impl Viewer {
     /// its saved theme, the root's, in one step.
     pub fn show(&mut self, key: SessionKey, root: RootTheme) {
         root.apply(&mut self.env);
+        self.add_tab(&key);
+        // A picked part is a place in the preview of the document shown before.
+        if key != self.shown && matches!(self.themes.selection.get(), craft_theme_editor::Selection::Part(_)) {
+            self.themes.selection.edit(|selected| selected.select(craft_theme_editor::Selection::None));
+        }
         if self.recent.first() != Some(&key) {
             self.recent.edit(|recent| {
                 recent.retain(|listed| *listed != key);
@@ -374,6 +390,87 @@ impl Viewer {
         if *self.themes.changes_against != since {
             *self.themes.changes_against = since;
         }
+    }
+
+    /// The documents the Preview's tabs list, in their order.
+    pub fn open_documents(&self) -> &[SessionKey] {
+        &self.open
+    }
+
+    /// Gives the document `key` a tab, after the others, unless it has one.
+    pub fn add_tab(&mut self, key: &SessionKey) {
+        if !self.open.contains(key) {
+            self.open.edit(|open| open.push(key.clone()));
+        }
+    }
+
+    /// Takes the closed document `key` off the tabs. Returns the document to show in its place when it was the shown
+    /// one: the tab after it, else the one before, else the suite's default theme.
+    pub fn close_tab(&mut self, key: &SessionKey) -> Option<SessionKey> {
+        let at = self.open.iter().position(|open| open == key);
+        if let Some(at) = at {
+            self.open.edit(|open| {
+                open.remove(at);
+            });
+        }
+        if *key != self.shown {
+            return None;
+        }
+        let next = at.and_then(|at| self.open.get(at)).or(self.open.last());
+        Some(next.cloned().unwrap_or_else(|| SessionKey::Theme(ThemeId::suite_default())))
+    }
+
+    /// Moves the tabs of `documents` before the tab of `before`, or to the end.
+    pub fn move_tabs(&mut self, documents: &[SessionKey], before: Option<&SessionKey>) {
+        self.open.edit(|open| {
+            open.retain(|document| !documents.contains(document));
+            let at = before.and_then(|before| open.iter().position(|document| document == before)).unwrap_or(open.len());
+            for (n, document) in documents.iter().enumerate() {
+                open.insert(at + n, document.clone());
+            }
+        });
+    }
+
+    /// Takes off the tabs of library themes the library no longer lists, but the shown document's: the library shows
+    /// the default theme in place of a shown one that went. Call it once the library is listed.
+    pub fn drop_unlisted_tabs(&mut self) {
+        let gone = |document: &SessionKey| match document {
+            SessionKey::Theme(id) => self.theme_list.get(id).is_none() && *document != self.shown,
+            _ => false,
+        };
+        if self.open.iter().any(|document| gone(document)) {
+            let kept: Vec<SessionKey> = self.open.iter().filter(|document| !gone(*document)).cloned().collect();
+            *self.open = kept;
+        }
+    }
+
+    /// The name a document goes by in its tab and in Open Recent: its open draft's, else the library's name for it, else
+    /// the file's name.
+    pub fn document_name(&self, document: &SessionKey) -> String {
+        if let Some(session) = self.themes.sessions.get(document) {
+            return session.draft().name.clone();
+        }
+        match document {
+            SessionKey::Theme(id) => self.theme_list.get(id).map_or_else(|| id.as_str().to_owned(), |listed| listed.name.clone()),
+            SessionKey::File(path) => path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned()),
+            _ => String::new(),
+        }
+    }
+
+    /// The Preview's tabs: each open document by name, marked while it has unsaved changes; a theme file's tooltip is
+    /// its path.
+    pub fn document_tabs(&self) -> Vec<DocumentTab<SessionKey>> {
+        self.open
+            .iter()
+            .map(|document| {
+                let dirty = self.themes.sessions.get(document).is_some_and(ThemeSession::is_dirty);
+                let tab = DocumentTab::new(document.clone(), self.document_name(document)).modified(dirty);
+                match document {
+                    SessionKey::File(path) => tab.tooltip(path.display().to_string()),
+                    _ => tab,
+                }
+            })
+            .collect()
     }
 
     /// Takes the document `settings` name after `restore_env` set the root: the theme they name, or the theme file,
@@ -699,15 +796,10 @@ impl Viewer {
         self.preview_state.run(command, "", Some(fired.phase))
     }
 
-    /// Opens the recent document an Open Recent item names: a theme by the Theme select's path, a file that is no longer
-    /// open through the file service.
+    /// Opens the recent document an Open Recent item names, as the Theme select opens one.
     fn open_recent(&mut self, command: &CommandRef) {
-        match RecentCommands::document(command) {
-            Some(SessionKey::File(path)) if self.themes.sessions.get(SessionKey::File(Arc::clone(&path))).is_none() => {
-                self.wanted_file = Some(path.to_path_buf());
-            }
-            Some(document) => self.picked_theme = Some(document),
-            None => {}
+        if let Some(document) = RecentCommands::document(command) {
+            self.picked_theme = Some(document);
         }
     }
 
