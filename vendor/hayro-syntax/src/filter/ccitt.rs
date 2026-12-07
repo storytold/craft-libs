@@ -1,6 +1,6 @@
 use crate::object::Dict;
 use crate::object::dict::keys::{
-    BLACK_IS_1, COLUMNS, ENCODED_BYTE_ALIGN, END_OF_BLOCK, END_OF_LINE, K, ROWS,
+    BLACK_IS_1, COLUMNS, ENCODED_BYTE_ALIGN, END_OF_BLOCK, K, ROWS,
 };
 use crate::object::stream::{FilterResult, ImageColorSpace, ImageData, ImageDecodeParams};
 use alloc::borrow::Cow;
@@ -44,9 +44,12 @@ pub(crate) fn decode(
         columns,
         rows,
         end_of_block,
-        end_of_line: params.get::<bool>(END_OF_LINE).unwrap_or(false),
-        rows_are_byte_aligned: params.get::<bool>(ENCODED_BYTE_ALIGN).unwrap_or(false),
-        encoding: if k < 0 {
+        // The codes in the data decide whether rows are read by end-of-line codes: 0.5 finds them
+        // when the data starts with one, and `/EndOfLine` alone makes it skip byte alignment and
+        // search for codes that byte-aligned rows without them don't hold (only the first row then
+        // decodes). 0.3 ignored the flag.
+        end_of_line: false,
+        rows_are_byte_aligned: params.get::<bool>(ENCODED_BYTE_ALIGN).unwrap_or(false),        encoding: if k < 0 {
             EncodingMode::Group4
         } else if k == 0 {
             EncodingMode::Group3_1D
@@ -194,7 +197,8 @@ pub(crate) fn decode(
 
 /// Calls `run` for each of a decoded row's runs, `columns` pixels in all: a row starts white and
 /// each change (strictly ascending, below `columns`) swaps the colour. Changes out of order and
-/// past the row's end are clamped, and the row is padded in white when it comes up short.
+/// past the row's end are clamped, and a row that comes up short continues its last colour to
+/// `columns` (an odd number of changes ends the row black, as the decoder's contract says).
 pub(crate) fn each_run(changes: &[u32], columns: u32, mut run: impl FnMut(bool, u32)) {
     let mut x = 0;
     let mut white = true;
@@ -247,6 +251,19 @@ mod tests {
         const TWO_ROWS: [u8; 10] = [0x00, 0x1b, 0x60, 0x00, 0x00, 0x00, 0x1b, 0x60, 0x00, 0x00];
         let params = ImageDecodeParams { width: 8, height: 2, ..Default::default() };
         let dict = Dict::from_bytes(b"<< /K 0 /Columns 8 >>").unwrap();
+        let decoded = decode(&TWO_ROWS, &dict, &params, 1 << 20, 1 << 20).unwrap();
+        let row = [0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00];
+        assert_eq!(decoded.data.as_ref(), [row, row].concat());
+    }
+
+    /// `/EndOfLine true` on byte-aligned rows that carry no end-of-line codes must not turn off
+    /// byte alignment: hayro-ccitt 0.5 reads the flag as "look for these codes", and searching for
+    /// them skips the second row. Both rows decode.
+    #[test]
+    fn end_of_line_does_not_hide_aligned_rows_without_codes() {
+        const TWO_ROWS: [u8; 11] = [0xB6, 0xB6, 0x00, 0x10, 0x01, 0x00, 0x10, 0x01, 0x00, 0x10, 0x01];
+        let params = ImageDecodeParams { width: 8, height: 2, ..Default::default() };
+        let dict = Dict::from_bytes(b"<< /K 0 /Columns 8 /EndOfLine true /EncodedByteAlign true >>").unwrap();
         let decoded = decode(&TWO_ROWS, &dict, &params, 1 << 20, 1 << 20).unwrap();
         let row = [0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00];
         assert_eq!(decoded.data.as_ref(), [row, row].concat());

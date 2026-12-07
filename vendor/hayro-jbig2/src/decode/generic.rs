@@ -150,13 +150,23 @@ pub(crate) fn decode_bitmap_mmr(bitmap: &mut Bitmap, data: &[u8]) -> Result<usiz
         }
 
         /// Sets `count` pixels from the current position, black or white. JBIG2 stores a black
-        /// pixel as a 1 bit.
+        /// pixel as a 1 bit. Long black runs fill whole words, as the pixel callbacks this
+        /// replaced did.
         #[inline]
         fn push_run(&mut self, white: bool, count: u32) {
             let end = self.x.saturating_add(count).min(self.bitmap.width);
-            if !white {
-                for x in self.x..end {
-                    self.bitmap.set_pixel(x, self.y, 1);
+            if !white && self.x < end && self.y < self.bitmap.height {
+                let row = (self.y * self.bitmap.stride) as usize;
+                let first = self.x / WORD_BITS;
+                let last = (end - 1) / WORD_BITS;
+                let first_mask = Word::MAX >> (self.x % WORD_BITS);
+                let last_mask = Word::MAX << (WORD_SHIFT - (end - 1) % WORD_BITS);
+                if first == last {
+                    self.bitmap.data[row + first as usize] |= first_mask & last_mask;
+                } else {
+                    self.bitmap.data[row + first as usize] |= first_mask;
+                    self.bitmap.data[row + first as usize + 1..row + last as usize].fill(Word::MAX);
+                    self.bitmap.data[row + last as usize] |= last_mask;
                 }
             }
             self.x = end;

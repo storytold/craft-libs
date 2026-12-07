@@ -678,6 +678,16 @@ mod tests {
         assert_eq!(decode_ccitt(&data, &p, 2).unwrap(), [0xf0, 0xf0]);
     }
 
+    /// `hayro-ccitt` 0.5 takes `/EndOfLine` as "the data holds these codes" and then skips byte
+    /// alignment while looking for them: rows that are byte aligned and hold none lose everything
+    /// after the first. The codes in the data decide, so both rows decode.
+    #[test]
+    fn end_of_line_does_not_hide_aligned_rows_without_codes() {
+        let data = [0xB6, 0xB6, 0x00, 0x10, 0x01, 0x00, 0x10, 0x01, 0x00, 0x10, 0x01];
+        let p = CcittParams { k: 0, columns: 8, end_of_line: true, encoded_byte_align: true, ..CcittParams::default() };
+        assert_eq!(decode_ccitt(&data, &p, 2).unwrap(), [0xf0, 0xf0]);
+    }
+
     proptest::proptest! {
         /// Any bitmap, of noise or of runs, decodes to its own bits, through an independent decoder
         /// and through `decode_ccitt`.
