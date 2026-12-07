@@ -8,6 +8,7 @@ use craft_theme_editor::{Inspector, RoleUses, Selected, Selection, UseGroup, res
 use craft_ui::buttons::Button;
 use craft_ui::contract::{CommandSet as _, Props as _, Show as _, ShowContainer as _, ThemeScope};
 use craft_ui::display::Text;
+use craft_ui::docking::FloatingGroup;
 use craft_ui::layout_components::{Row as Line, Stack};
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::commands::{CommandStates, FireSource};
@@ -609,6 +610,99 @@ fn one_pick_turns_the_tool_off_and_cmd_click_picks_without_it() {
     fixture.hold(Modifiers::NONE);
     assert_eq!((picks.get(), clicks.get()), (1, 0), "Cmd-click picked with the tool off and the button took no click");
     assert!(!state.borrow().pick, "the tool stays off");
+}
+
+/// A float's place in the side: over the deep docked content at the side's top start.
+const FLOAT: egui::Rect = egui::Rect { min: egui::pos2(10.0, 10.0), max: egui::pos2(230.0, 140.0) };
+
+/// Docked content `depth` containers deep that fills the side: deeper than anything in the float over it.
+fn deep(ui: &mut Ui, depth: u32) {
+    Stack::new().fill().show(ui, |ui, _| {
+        if depth > 0 {
+            deep(ui, depth - 1);
+        }
+    });
+}
+
+/// What the floating-window pick host counts: the parts picked, the last one, the float button's clicks and the
+/// float's moves, and the float button's id.
+#[derive(Default)]
+struct FloatSeen {
+    picks: std::cell::Cell<u32>,
+    picked: std::cell::Cell<Option<egui::Id>>,
+    clicks: std::cell::Cell<u32>,
+    moves: std::cell::Cell<u32>,
+    inside: std::cell::Cell<Option<egui::Id>>,
+}
+
+/// The sides with the tool `on` or off and a scene of deep docked content under a floating window that holds the
+/// Button "Inside".
+fn float_pick_host(document: Arc<ThemeDef>, on: bool) -> (Fixture, Rc<RefCell<PreviewState>>, Rc<FloatSeen>) {
+    let state = Rc::new(RefCell::new(PreviewState::default()));
+    state.borrow_mut().pick = on;
+    let seen = Rc::new(FloatSeen::default());
+    let (shown, counted) = (Rc::clone(&state), Rc::clone(&seen));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = shown.borrow_mut();
+        let sides = sides_of(&state, &document);
+        let mut layout = SidesLayout::of(&state);
+        layout.traced = true;
+        let seen = Rc::clone(&counted);
+        let mut scene = move |ui: &mut Ui, _: &Side| {
+            deep(ui, 10);
+            let at = FLOAT.translate(ui.max_rect().min.to_vec2());
+            let group = FloatingGroup::new("Float", at).show_group(ui, |ui, _| {
+                let button = Button::new("Inside").show(ui);
+                seen.inside.set(Some(button.id));
+                if craft_ui::contract::clicked(&button) {
+                    seen.clicks.set(seen.clicks.get() + 1);
+                }
+            });
+            if group.output.placed.is_some() {
+                seen.moves.set(seen.moves.get() + 1);
+            }
+        };
+        show_sides(ui, &mut layout, &sides, &Marked::new(&[], &[], None), &mut scene);
+        if let Some(part) = layout.pick_out {
+            counted.picks.set(counted.picks.get() + 1);
+            counted.picked.set(Some(part.element));
+        }
+        layout.store(&mut state);
+    });
+    fixture.room(vec2(400.0, 240.0)).settle();
+    (fixture, state, seen)
+}
+
+/// The pick reaches a floating window in a side: with the tool on, a click on the float's button picks that button
+/// (not the deeper docked content under it) and presses nothing, and a drag of its title row moves nothing; a Cmd-click
+/// picks it with the tool off; with the tool off the button takes its click again.
+#[trial]
+fn a_pick_reaches_a_floating_window_in_a_side() {
+    let (document, _) = themes();
+    let (mut fixture, state, seen) = float_pick_host(Arc::clone(&document), true);
+    let inside = fixture.by_label("Inside").expect("the float's button");
+    fixture.click(&inside).settle();
+    assert_eq!(seen.picks.get(), 1, "the click picked a part");
+    assert_eq!(seen.picked.get(), seen.inside.get(), "the part is the float's button, over the docked content");
+    assert_eq!(seen.clicks.get(), 0, "the float's button took no click");
+
+    state.borrow_mut().pick = true;
+    fixture.settle();
+    let title = FLOAT.translate(fixture.shown().min.to_vec2()).center_top() + vec2(0.0, 6.0);
+    fixture.drag_at(title, vec2(40.0, 30.0)).settle();
+    assert_eq!(seen.moves.get(), 0, "a drag of the float's title row moves nothing while picking");
+
+    state.borrow_mut().pick = false;
+    fixture.settle();
+    fixture.hold(Modifiers::COMMAND);
+    let inside = fixture.by_label("Inside").expect("the float's button");
+    fixture.click(&inside).settle();
+    fixture.hold(Modifiers::NONE);
+    assert_eq!((seen.picks.get(), seen.clicks.get()), (2, 0), "Cmd-click picked the float's button with the tool off");
+
+    let inside = fixture.by_label("Inside").expect("the float's button");
+    fixture.click(&inside).settle();
+    assert_eq!((seen.picks.get(), seen.clicks.get()), (2, 1), "with the tool off the float's button takes its click");
 }
 
 /// Esc ends the tool; after that the scene's button takes its click again.

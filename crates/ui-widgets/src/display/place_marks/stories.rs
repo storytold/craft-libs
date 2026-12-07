@@ -15,5 +15,5 @@ fn place_marks(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     // A measuring run of the row shows no buttons.
     let Some([picked, uses, changed]) = shown.inner else { return shown.output.into() };
     let marks = vec![Mark::new(picked, MarkLine::Solid), Mark::new(uses, MarkLine::Dashed), Mark::new(changed, MarkLine::Dotted)];
-    PlaceMarks::new(marks).tag((changed, "Button".to_owned())).show_at(ui, shown.output.rect).into()
+    PlaceMarks::new(marks).tag((changed, "Button".to_owned())).show_over(ui, shown.output.rect).into()
 }

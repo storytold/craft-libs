@@ -15,7 +15,7 @@ use craft_behavior::dock::SplitSize;
 use craft_behavior::{Axis, CanvasTransform, Cursor, IconId, PaintedCursor};
 use craft_theme::ColorToken;
 use craft_theme_editor::{PickedPart, RoleFacts, RoleMenu, SessionKey, ThemeCommands, UseGroup, copy_role, role_rows_with, show_menu};
-use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, Show as _, ShowContainer as _, SizeLimits};
+use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, ShowContainer as _, SizeLimits};
 use craft_ui::display::{Mark, MarkLine, PlaceMarks, TargetMark};
 use craft_ui::docking::tree::FrameRules;
 use craft_ui::docking::{SplitArea, SplitFramesCx as _};
@@ -314,7 +314,10 @@ const EYEDROPPER_HOTSPOT: [f32; 2] = [2.0, 22.0];
 
 /// The outlines of a side over its scene: the places of the marked roles, the picked part, and while picking the
 /// element under the pointer with its tag; a target mark on the first place of a shown issue. It reads the side's
-/// record as a value, so a new record runs it and an idle frame replays it.
+/// record as a value, so a new record runs it and an idle frame replays it. The outlines of places on the side's own
+/// layer are drawn there; those of places on a floating window or popup of the scene are drawn on a layer kept right
+/// above it, so they show over it. While picking, the pointer passes through the scene's other layers to the outlines,
+/// so a click on a floating window's control picks it.
 fn marks_view(props: &mut MarksProps<'_>, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     let room = ui.max_rect();
@@ -323,7 +326,7 @@ fn marks_view(props: &mut MarksProps<'_>, ui: &mut Ui) {
     marked.group = props.group;
     let mut marks = marks(&recorded, &marked);
     if let Some(at) = props.picked.and_then(|id| element_at(&recorded, id)) {
-        marks.push(Mark::new(recorded.elements[at].rect, MarkLine::Solid));
+        marks.push(mark_of(&recorded, at, MarkLine::Solid));
     }
     // Cmd/Ctrl picks once without the tool. While picking, the marks' picture takes the pointer.
     let mods = craft_ui::runtime::pointer::mods(&ctx);
@@ -335,8 +338,8 @@ fn marks_view(props: &mut MarksProps<'_>, ui: &mut Ui) {
         let target = hover.and_then(|at| recorded.innermost_at(&ctx, at)).map(|at| if mods.alt { recorded.parent_of(at) } else { at });
         if let Some(at) = target {
             let element = &recorded.elements[at];
-            marks.push(Mark::new(element.rect, MarkLine::Solid));
-            tag = Some((element.rect, element.component.to_owned()));
+            marks.push(mark_of(&recorded, at, MarkLine::Solid));
+            tag = Some((at, element.rect, element.component.to_owned()));
             clicked_on = Some(PickedPart::new(props.region, props.mode, element.id));
         }
     }
@@ -344,16 +347,20 @@ fn marks_view(props: &mut MarksProps<'_>, ui: &mut Ui) {
     if let Some(rect) = first.filter(|_| props.target) {
         TargetMark::new(rect).show_mark(ui);
     }
-    if !marks.is_empty() || picking {
-        let mut outlines = PlaceMarks::new(marks).zoom(props.zoom).picking(picking).cursor(Cursor::from(PaintedCursor::tool(
-            IconId::new("eyedropper"),
-            Vec2::from(EYEDROPPER_HOTSPOT),
-            None,
-        )));
-        if let Some(tag) = tag {
+    let over = recorded.layers();
+    let on = |at: usize| recorded.elements[at].layer;
+    let (own, raised): (Vec<_>, Vec<_>) = marks.into_iter().partition(|(at, _)| on(*at) == recorded.layer);
+    let own_tag = tag.as_ref().filter(|(at, ..)| on(*at) == recorded.layer).map(|(_, rect, text)| (*rect, text.clone()));
+    if !own.is_empty() || picking {
+        let mut outlines = PlaceMarks::new(own.into_iter().map(|(_, mark)| mark).collect())
+            .zoom(props.zoom)
+            .picking(picking)
+            .over(over.clone())
+            .cursor(Cursor::from(PaintedCursor::tool(IconId::new("eyedropper"), Vec2::from(EYEDROPPER_HOTSPOT), None)));
+        if let Some(tag) = own_tag {
             outlines = outlines.tag(tag);
         }
-        let response = outlines.show_at(ui, room);
+        let response = outlines.show_over(ui, room);
         if craft_ui::contract::clicked(&response) {
             if let Some(part) = clicked_on {
                 props.clicked.send(part);
@@ -364,6 +371,20 @@ fn marks_view(props: &mut MarksProps<'_>, ui: &mut Ui) {
                 props.menu.send(chosen);
             }
         }
+    }
+    // The outlines on each floating window or popup, in screen points on a layer kept right above it.
+    for layer in over {
+        let on_layer: Vec<Mark> =
+            raised.iter().filter(|(at, _)| on(*at) == layer).map(|(_, mark)| Mark::new(recorded.to_screen(&ctx, mark.rect), mark.line)).collect();
+        let layer_tag = tag.as_ref().filter(|(at, ..)| on(*at) == layer).map(|(_, rect, text)| (recorded.to_screen(&ctx, *rect), text.clone()));
+        if on_layer.is_empty() && layer_tag.is_none() {
+            continue;
+        }
+        let mut outlines = PlaceMarks::new(on_layer).above(layer).id_salt(("preview.marks.above", layer.id));
+        if let Some(tag) = layer_tag {
+            outlines = outlines.tag(tag);
+        }
+        let _ = outlines.show_over(ui, room);
     }
 }
 
@@ -435,12 +456,16 @@ pub fn group_places<'r>(recorded: &'r Recorded, group: &'r UseGroup) -> impl Ite
     })
 }
 
-/// The outlines of the places of `marked` in `recorded`.
-fn marks(recorded: &Recorded, marked: &Marked<'_>) -> Vec<Mark> {
-    let line =
-        |roles: &[ColorToken], line: MarkLine| places(recorded, roles).map(move |at| Mark::new(recorded.elements[at].rect, line)).collect::<Vec<_>>();
+/// The outline of the element at `at` in `recorded` in `line`, with `at`: the element names the layer it shows on.
+fn mark_of(recorded: &Recorded, at: usize, line: MarkLine) -> (usize, Mark) {
+    (at, Mark::new(recorded.elements[at].rect, line))
+}
+
+/// The outlines of the places of `marked` in `recorded`, each with its element's index.
+fn marks(recorded: &Recorded, marked: &Marked<'_>) -> Vec<(usize, Mark)> {
+    let line = |roles: &[ColorToken], line: MarkLine| places(recorded, roles).map(move |at| mark_of(recorded, at, line)).collect::<Vec<_>>();
     let mut marks = match marked.group {
-        Some(group) => group_places(recorded, group).map(|at| Mark::new(recorded.elements[at].rect, MarkLine::Dashed)).collect(),
+        Some(group) => group_places(recorded, group).map(|at| mark_of(recorded, at, MarkLine::Dashed)).collect(),
         None => line(marked.roles, MarkLine::Dashed),
     };
     marks.extend(line(marked.changed, MarkLine::Dotted));
