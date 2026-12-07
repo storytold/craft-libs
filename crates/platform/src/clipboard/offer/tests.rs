@@ -246,7 +246,8 @@ fn a_read_finds_the_offered_spelling_of_a_type() {
 fn a_bitmap_offered_in_another_type_is_the_first_one_that_decodes() {
     use super::other_bitmap;
     use crate::clipboard::types::ClipboardImage;
-    let offered = ["text/plain", "image/png", "image/svg+xml", "IMAGE/WEBP", "image/jpeg", "image/bmp"].map(String::from);
+    let offered =
+        ["text/plain", "image/png", "image/svg+xml", "image/svg+xml; charset=utf-8", "IMAGE/WEBP", "image/jpeg", "image/bmp"].map(String::from);
     let mut asked = Vec::new();
     let read = |mime: &str| {
         asked.push(mime.to_owned());
@@ -257,6 +258,30 @@ fn a_bitmap_offered_in_another_type_is_the_first_one_that_decodes() {
     let image = other_bitmap(&offered, read, &decode, 1 << 20).expect("read").expect("a picture");
     assert_eq!(image.rgba, vec![9; 4]);
     assert_eq!(asked, ["IMAGE/WEBP", "image/jpeg"]);
+}
+
+// A type whose bytes or pixels are over the limit gives way to a later one that fits; when none
+// fits, the read is too large rather than empty, and a read that fails otherwise stops the search.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_bitmap_over_the_limit_gives_way_to_a_later_one_that_fits() {
+    use super::other_bitmap;
+    use crate::clipboard::types::{ClipboardError, ClipboardImage};
+    let limit = 64;
+    let read = |mime: &str| match mime {
+        "image/tiff" => Err(ClipboardError::TooLarge { limit }),
+        "image/gif" => Err(ClipboardError::Busy),
+        _ => Ok(Some(mime.as_bytes().to_vec())),
+    };
+    let decode: super::Decode = std::sync::Arc::new(|bytes: &[u8]| {
+        let side = if bytes == b"image/webp" { 8 } else { 2 };
+        Some(ClipboardImage { width: side, height: side, rgba: vec![0; (side * side * 4) as usize] })
+    });
+    let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let image = other_bitmap(&names(&["image/tiff", "image/webp", "image/jpeg"]), read, &decode, limit).expect("read").expect("a picture");
+    assert!(image.rgba.len() as u64 <= limit);
+    assert!(matches!(other_bitmap(&names(&["image/tiff", "image/webp"]), read, &decode, limit), Err(ClipboardError::TooLarge { .. })));
+    assert!(matches!(other_bitmap(&names(&["image/gif", "image/jpeg"]), read, &decode, limit), Err(ClipboardError::Busy)));
 }
 
 // A Wayland copy of a bitmap given as pixels only still offers its SVG and PDF: the pixels go on

@@ -221,7 +221,8 @@ pub(super) fn read_gnome_copied_files(offer: &mut Offer, limit: u64) -> Result<O
 /// The bitmap on offer in a format arboard does not read, as `decode` reads it: the first `image/*` type other than
 /// PNG and SVG, in the order the source offers them, that decodes (a screenshot tool or an image viewer may offer
 /// only `image/jpeg`, `image/bmp` or `image/webp`). Each type's read takes at most `limit` bytes, and the pixels
-/// must fit `limit` too. Linux and the BSDs only: arboard asks for PNG alone there.
+/// must fit `limit` too; a type over either limit gives way to the next, and the read is `TooLarge` only when no
+/// later type fits. Linux and the BSDs only: arboard asks for PNG alone there.
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(super) fn read_other_bitmap(offer: &mut Offer, decode: &Decode, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
     let offered = formats(offer);
@@ -236,21 +237,34 @@ pub(super) fn other_bitmap(
     decode: &Decode,
     limit: u64,
 ) -> Result<Option<ClipboardImage>, ClipboardError> {
+    let mut too_large = None;
     for name in offered.iter().filter(|name| other_bitmap_type(name)) {
-        let Some(image) = read(name)?.and_then(|bytes| decode(&bytes)) else { continue };
+        let bytes = match read(name) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => continue,
+            Err(error @ ClipboardError::TooLarge { .. }) => {
+                too_large.get_or_insert(error);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let Some(image) = decode(&bytes) else { continue };
         if image.rgba.len() as u64 > limit {
-            return Err(ClipboardError::TooLarge { limit });
+            too_large.get_or_insert(ClipboardError::TooLarge { limit });
+            continue;
         }
         return Ok(Some(image));
     }
-    Ok(None)
+    too_large.map_or(Ok(None), Err)
 }
 
-/// Whether the offered type `name` is a bitmap [`read_other_bitmap`] reads: `image/*`, not PNG or SVG.
+/// Whether the offered type `name` is a bitmap [`read_other_bitmap`] reads: `image/*`, not SVG (with or without
+/// parameters such as `;charset=utf-8`) and not the bare `image/png` arboard reads.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn other_bitmap_type(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    name.starts_with("image/") && name != PNG && name != SVG
+    let essence = name.split(';').next().unwrap_or_default().trim();
+    essence.starts_with("image/") && name != PNG && essence != SVG
 }
 
 /// Whether the offer holds a bitmap [`read_other_bitmap`] reads. The formats on offer are listed once into `offered`,
