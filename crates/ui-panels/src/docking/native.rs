@@ -151,7 +151,7 @@ fn restored<P>(
     // On macOS a window with no saved place is measured on each monitor at that monitor's own scale, and is on the one
     // that shows most of it in desktop points; when none shows it, it is on the nearest at the main window's scale. A
     // window that wrapped after it opened at `chosen_at` is measured at that size, and keeps that monitor in later
-    // passes, where it shows at the wrapped size, until it is at a recorded placement.
+    // passes and wraps, where it shows at the wrapped size, until it is at a recorded placement.
     let picked = Rect::from_min_size(rect.min, chosen_at.unwrap_or(size));
     let at_scale = |scale: f32| Rect::from_min_max(picked.min * scale, picked.max * scale);
     let kept_id = group.filter(|_| !saved_place).map(wrapped_on_id);
@@ -179,7 +179,7 @@ fn restored<P>(
         shown.or_else(|| monitor_of(&monitors, at_scale(if saved_place { placed.scale } else { main_scale * zoom })))
     };
     let rewrap = chosen_at.is_some();
-    let Some(on) = by_key.or_else(under_corner).or_else(|| kept().filter(|_| !rewrap)).or_else(most) else {
+    let Some(on) = by_key.or_else(under_corner).or_else(kept).or_else(most) else {
         return (rect, None, None);
     };
     if let Some(id) = kept_id.filter(|_| rewrap) {
