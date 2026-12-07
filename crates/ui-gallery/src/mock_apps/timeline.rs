@@ -32,13 +32,15 @@ mod scene {
         TimelineEdit, TimelineView, TransportBar, TransportButton,
     };
     use craft_timeline::{
-        ClipEdit, ClipId, ClipInfo, FrameRate, Marker, MarkerColor, MarkerId, Tick, TimeFormat, TimeRange, TimeView, TimelineModel, TrackId,
-        TrackInfo, TrackKind,
+        ClipEdit, ClipId, ClipInfo, FollowMode, FrameRate, Marker, MarkerColor, MarkerId, Tick, TimeFormat, TimeRange, TimeView, TimelineModel,
+        TrackId, TrackInfo, TrackKind,
     };
     use craft_ui::buttons::ToggleButton;
     use craft_ui::choice::{Checkbox, Segmented};
-    use craft_ui::contract::Entry;
-    use craft_ui::contract::{Bind, ColumnSpec, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, SizeLimits};
+    use craft_ui::contract::{
+        Bind, ColumnSpec, Entry, MemoProps, MemoView, PlainData, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+        SizeLimits, Tracked,
+    };
     use craft_ui::display::Text;
     use craft_ui::docking::tree::FrameRules;
     use craft_ui::docking::{SplitArea, SplitFramesCx as _};
@@ -78,36 +80,92 @@ mod scene {
         TimeRange::from_bounds(secs(from), secs(to))
     }
 
-    #[derive(Clone)]
+    #[derive(Clone, PlainData)]
     struct TrackData {
+        #[plain_data(assume = "a plain value type of the timeline crate")]
         id: TrackId,
+        #[plain_data(assume = "a plain value type of the timeline crate")]
         kind: TrackKind,
         name: &'static str,
         muted: bool,
     }
 
-    #[derive(Clone)]
+    #[derive(Clone, PlainData)]
     struct ClipData {
+        #[plain_data(assume = "a plain value type of the timeline crate")]
         id: ClipId,
+        #[plain_data(assume = "a plain value type of the timeline crate")]
         track: TrackId,
+        #[plain_data(assume = "a plain value type of the timeline crate")]
         range: TimeRange,
         name: &'static str,
         label: u8,
         enabled: bool,
     }
 
-    /// The mock sequence the timeline panel reads: V2 and V1 over A1 and A2, one clip selected and one disabled, a
-    /// marker, In and Out, the playhead.
-    #[derive(Clone)]
+    /// The mock sequence's clips: V2 and V1 over A1 and A2, one clip selected and one disabled, a marker, and the
+    /// timeline panel's header width and divider.
+    #[derive(Clone, PlainData)]
     struct Sequence {
         tracks: Vec<TrackData>,
         clips: Vec<ClipData>,
+        #[plain_data(assume = "a plain value type of the timeline crate")]
         markers: Vec<Marker>,
+        #[plain_data(assume = "a selection of plain ids")]
         selection: Selection<ClipId>,
-        view: TimeView,
-        playhead: Tick,
+        #[plain_data(assume = "a plain value type of the behavior crate")]
         header_width: Option<ColumnWidth>,
         divider: Option<f32>,
+    }
+
+    /// Where the sequence is shown: the playhead and the visible time. Kept apart from the clips, so moving the playhead
+    /// doesn't rerun the views that read only the clips.
+    #[derive(Clone, PartialEq, PlainData)]
+    struct Clock {
+        #[plain_data(assume = "a plain value type of the timeline crate")]
+        playhead: Tick,
+        #[plain_data(assume = "a plain value type of the timeline crate")]
+        view: TimeView,
+        fitted: bool,
+    }
+
+    #[derive(Clone, PlainData)]
+    struct Transport {
+        playing: bool,
+        looping: bool,
+    }
+
+    /// How the project browser shows the media.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PlainData)]
+    enum BrowserView {
+        #[default]
+        Thumbnails,
+        List,
+    }
+
+    #[derive(Clone, PlainData)]
+    struct Browser {
+        view: BrowserView,
+        media: Selection<u64>,
+    }
+
+    #[derive(Clone, PlainData)]
+    struct Effects {
+        scale: f64,
+        rotation: f64,
+        opacity: f64,
+        effect_on: bool,
+        animated: bool,
+        #[plain_data(assume = "a plain value type of the timeline crate")]
+        keys: Vec<KeyframeMark>,
+        #[plain_data(assume = "a selection of plain ids")]
+        key_selection: Selection<KeyframeId>,
+    }
+
+    #[derive(Clone, PlainData)]
+    struct Mixer {
+        faders: [f64; 2],
+        mute: [bool; 2],
     }
 
     impl Sequence {
@@ -139,20 +197,24 @@ mod scene {
                     color: MarkerColor(0),
                 }],
                 selection: Selection::single(ClipId(2)),
-                view: TimeView::new(Tick::ZERO, 24.0),
-                playhead: secs(5.0),
                 header_width: None,
                 divider: None,
             }
         }
 
+        /// Whether the edit changes the clips (not the playhead).
+        fn changes(edit: &TimelineEdit) -> bool {
+            match edit {
+                TimelineEdit::Select { .. } => true,
+                TimelineEdit::HeaderWidth(event) => event.value().is_some(),
+                TimelineEdit::Divider(event) => event.value().is_some(),
+                TimelineEdit::Clip(event) => matches!(event.value(), Some(ClipEdit::Move { .. })),
+                _ => false,
+            }
+        }
+
         fn apply(&mut self, edit: &TimelineEdit) {
             match edit {
-                TimelineEdit::Playhead(event) => {
-                    if let Some(&t) = event.value() {
-                        self.playhead = t.clamp(Tick::ZERO, secs(SEQUENCE_SECONDS));
-                    }
-                }
                 TimelineEdit::Select { change, .. } => self.selection.apply(change.clone()),
                 TimelineEdit::HeaderWidth(event) => self.header_width = event.value().copied(),
                 TimelineEdit::Divider(event) => self.divider = event.value().copied(),
@@ -170,7 +232,14 @@ mod scene {
         }
     }
 
-    impl TimelineModel for Sequence {
+    /// The model the timeline panel reads: the clips, and the playhead and view the panel may move.
+    struct Model<'a> {
+        sequence: &'a Sequence,
+        playhead: Tick,
+        view: TimeView,
+    }
+
+    impl TimelineModel for Model<'_> {
         fn duration(&self) -> Tick {
             secs(SEQUENCE_SECONDS)
         }
@@ -188,7 +257,8 @@ mod scene {
         }
 
         fn tracks(&self) -> Vec<TrackInfo<'_>> {
-            self.tracks
+            self.sequence
+                .tracks
                 .iter()
                 .map(|t| {
                     let audio = t.kind == TrackKind::Audio;
@@ -211,7 +281,8 @@ mod scene {
         }
 
         fn clips(&self, track: TrackId, visible: TimeRange) -> Vec<ClipInfo<'_>> {
-            self.clips
+            self.sequence
+                .clips
                 .iter()
                 .filter(|c| c.track == track && c.range.overlaps(&visible))
                 .map(|c| ClipInfo {
@@ -227,15 +298,15 @@ mod scene {
         }
 
         fn selection(&self) -> &[ClipId] {
-            &self.selection.items
+            &self.sequence.selection.items
         }
 
         fn markers(&self) -> &[Marker] {
-            &self.markers
+            &self.sequence.markers
         }
 
         fn edit_points(&self) -> Vec<Tick> {
-            let mut points: Vec<Tick> = self.clips.iter().flat_map(|c| [c.range.start, c.range.end()]).collect();
+            let mut points: Vec<Tick> = self.sequence.clips.iter().flat_map(|c| [c.range.start, c.range.end()]).collect();
             points.sort();
             points.dedup();
             points
@@ -246,75 +317,58 @@ mod scene {
         }
     }
 
-    /// How the project browser shows the media.
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-    enum BrowserView {
-        #[default]
-        Thumbnails,
-        List,
-    }
-
-    /// The mock project media: name, kind, duration label, offline.
+    /// The mock project media: file name, kind, duration label, offline.
     const MEDIA: [(&str, &str, &str, bool); 6] = [
-        ("Interview A-cam", "Video", "00:12", false),
-        ("City b-roll", "Video", "00:14", false),
-        ("Title card", "Graphic", "00:07", false),
-        ("Logo sting", "Video", "00:06", true),
-        ("Voice-over", "Audio", "00:22", false),
-        ("Music bed", "Audio", "00:28", false),
+        ("A001_interview.mov", "Video", "00:12", false),
+        ("A002_broll.mov", "Video", "00:14", false),
+        ("T001_title.png", "Graphic", "00:07", false),
+        ("T002_sting.mov", "Video", "00:06", true),
+        ("S001_voice.wav", "Audio", "00:22", false),
+        ("S002_music.wav", "Audio", "00:28", false),
     ];
 
-    /// What the scene keeps between frames.
+    /// What the scene keeps between frames: one tracked value per thing a panel reads, so a change reruns only the
+    /// panels that read it, and the split shares.
     #[derive(Clone)]
     pub(super) struct State {
-        sequence: Sequence,
-        fitted: bool,
+        sequence: Tracked<Sequence>,
+        clock: Tracked<Clock>,
+        transport: Tracked<Transport>,
+        browser: Tracked<Browser>,
+        effects: Tracked<Effects>,
+        mixer: Tracked<Mixer>,
         rows: SplitSize,
         top_left: SplitSize,
         top_right: SplitSize,
         bottom: SplitSize,
-        playing: bool,
-        looping: bool,
-        browser_view: BrowserView,
-        media: Selection<u64>,
-        scale: f64,
-        rotation: f64,
-        opacity: f64,
-        effect_on: bool,
-        animated: bool,
-        keys: Vec<KeyframeMark>,
-        key_selection: Selection<KeyframeId>,
-        faders: [f64; 2],
-        mute: [bool; 2],
     }
 
     impl Default for State {
         fn default() -> Self {
             let key = |id: u64, at: f64, interpolation| KeyframeMark::new(KeyframeId::new(id), secs(at), interpolation);
             State {
-                sequence: Sequence::sample(),
-                fitted: false,
+                sequence: Tracked::new(Sequence::sample()),
+                clock: Tracked::new(Clock { playhead: secs(5.0), view: TimeView::new(Tick::ZERO, 24.0), fitted: false }),
+                transport: Tracked::new(Transport { playing: false, looping: false }),
+                browser: Tracked::new(Browser { view: BrowserView::Thumbnails, media: Selection::single(1) }),
+                effects: Tracked::new(Effects {
+                    scale: 100.0,
+                    rotation: 0.0,
+                    opacity: 80.0,
+                    effect_on: true,
+                    animated: true,
+                    keys: vec![
+                        key(1, 1.0, KeyframeInterpolation::Linear),
+                        key(2, 6.0, KeyframeInterpolation::Hold),
+                        key(3, 11.0, KeyframeInterpolation::Bezier),
+                    ],
+                    key_selection: Selection::single(KeyframeId::new(2)),
+                }),
+                mixer: Tracked::new(Mixer { faders: [70.0, 55.0], mute: [false, true] }),
                 rows: SplitSize::Ratio(0.58),
                 top_left: SplitSize::Ratio(0.28),
                 top_right: SplitSize::Ratio(0.62),
                 bottom: SplitSize::Ratio(0.82),
-                playing: false,
-                looping: false,
-                browser_view: BrowserView::Thumbnails,
-                media: Selection::single(1),
-                scale: 100.0,
-                rotation: 0.0,
-                opacity: 80.0,
-                effect_on: true,
-                animated: true,
-                keys: vec![
-                    key(1, 1.0, KeyframeInterpolation::Linear),
-                    key(2, 6.0, KeyframeInterpolation::Hold),
-                    key(3, 11.0, KeyframeInterpolation::Bezier),
-                ],
-                key_selection: Selection::single(KeyframeId::new(2)),
-                faders: [70.0, 55.0],
-                mute: [false, true],
             }
         }
     }
@@ -337,7 +391,8 @@ mod scene {
         }
     }
 
-    /// The scene: the top row of effect controls, viewer and project, the bottom row of timeline and meters.
+    /// The scene: the top row of effect controls, viewer and project, the bottom row of timeline and meters. Each
+    /// panel is a memoized view over the tracked values it reads.
     pub(super) fn body(ui: &mut Ui, state: &mut State) {
         let rect = ui.max_rect();
         let mut rows = state.rows;
@@ -346,14 +401,22 @@ mod scene {
                 let mut left = state.top_left;
                 split(ui, rect, Axis::X, "top-left", &mut left, &mut |ui, at, rect| {
                     if at == 0 {
-                        effect_controls(ui, rect, state);
+                        Panel::new("Effect Controls").titled().framed().show_at(ui, rect, |ui, _| {
+                            let props = EffectsProps { effects: &mut state.effects, clock: &mut state.clock };
+                            let _ = MemoView::new("effects", props, effects_view).show(ui);
+                        });
                     } else {
                         let mut right = state.top_right;
                         split(ui, rect, Axis::X, "top-right", &mut right, &mut |ui, at, rect| {
                             if at == 0 {
-                                viewer(ui, rect, state);
+                                Panel::new("Program").titled().framed().show_at(ui, rect, |ui, _| {
+                                    let props = ProgramProps { clock: &state.clock, transport: &mut state.transport };
+                                    let _ = MemoView::new("program", props, program_view).show(ui);
+                                });
                             } else {
-                                browser(ui, rect, state);
+                                Panel::new("Project").titled().framed().show_at(ui, rect, |ui, _| {
+                                    let _ = MemoView::new("project", ProjectProps { browser: &mut state.browser }, project_view).show(ui);
+                                });
                             }
                         });
                         state.top_right = right;
@@ -364,9 +427,14 @@ mod scene {
                 let mut bottom = state.bottom;
                 split(ui, rect, Axis::X, "bottom", &mut bottom, &mut |ui, at, rect| {
                     if at == 0 {
-                        timeline(ui, rect, state);
+                        Stack::new().fill().show_at(ui, rect, |ui, _| {
+                            let props = TimelineProps { sequence: &mut state.sequence, clock: &mut state.clock, transport: &state.transport };
+                            let _ = MemoView::new("timeline", props, timeline_view).show(ui);
+                        });
                     } else {
-                        meters(ui, rect, state);
+                        Panel::new("Audio Meters").titled().framed().show_at(ui, rect, |ui, _| {
+                            let _ = MemoView::new("meters", MetersProps { mixer: &mut state.mixer }, meters_view).show(ui);
+                        });
                     }
                 });
                 state.bottom = bottom;
@@ -375,149 +443,217 @@ mod scene {
         state.rows = rows;
     }
 
-    fn timeline(ui: &mut Ui, rect: Rect, state: &mut State) {
-        let sequence = &mut state.sequence;
-        if !state.fitted {
-            sequence.view = TimeView::fit(span(0.0, SHOWN_SECONDS), rect.width(), 0.0);
-            state.fitted = true;
+    #[derive(MemoProps)]
+    struct TimelineProps<'a> {
+        sequence: &'a mut Tracked<Sequence>,
+        clock: &'a mut Tracked<Clock>,
+        transport: &'a Tracked<Transport>,
+    }
+
+    /// The timeline panel: it reads the clips, the playhead, the view and whether playback runs.
+    fn timeline_view(props: &mut TimelineProps<'_>, ui: &mut Ui) {
+        if !props.clock.fitted {
+            let view = TimeView::fit(span(0.0, SHOWN_SECONDS), ui.available_width(), 0.0);
+            props.clock.edit(|clock| {
+                clock.view = view;
+                clock.fitted = true;
+            });
         }
-        let (header_width, divider) = (sequence.header_width, sequence.divider);
-        let mut panel = Timeline::new("Timeline", &mut *sequence).follow(craft_timeline::FollowMode::Page, state.playing);
-        if let Some(width) = header_width {
+        let (playhead, view, playing) = (props.clock.playhead, props.clock.view, props.transport.playing);
+        let mut model = Model { sequence: &props.sequence, playhead, view };
+        let mut panel = Timeline::new("Timeline", &mut model).follow(FollowMode::Page, playing);
+        if let Some(width) = props.sequence.header_width {
             panel = panel.header_width(width);
         }
-        if let Some(share) = divider {
+        if let Some(share) = props.sequence.divider {
             panel = panel.divider(share);
         }
-        let out = panel.show_at(ui, rect);
+        let out = panel.show(ui);
+        let panned = model.view;
         for edit in &out.edits {
-            sequence.apply(edit);
-        }
-    }
-
-    fn viewer(ui: &mut Ui, rect: Rect, state: &mut State) {
-        let playhead = state.sequence.playhead.seconds();
-        Panel::new("Program").titled().framed().show_at(ui, rect, |ui, _| {
-            Stack::new().fill().show(ui, |ui, _| {
-                FramePreview::new("Program frame", None).status("Sequence 01 \u{b7} 00:00:05:00").show(ui);
-                let out = TransportBar::new("Program transport", &TransportButton::PROGRAM).playing(state.playing).looping(state.looping).show(ui);
-                match out.pressed {
-                    Some(TransportButton::PlayStop) => state.playing = !state.playing,
-                    Some(TransportButton::Loop) => state.looping = !state.looping,
-                    _ => {}
-                }
-                MediaControls::new("Program position", playhead, SEQUENCE_SECONDS).show(ui);
-            });
-        });
-    }
-
-    fn browser(ui: &mut Ui, rect: Rect, state: &mut State) {
-        Panel::new("Project").titled().framed().show_at(ui, rect, |ui, _| {
-            let views = [Entry::new(BrowserView::Thumbnails, "Thumbnails"), Entry::new(BrowserView::List, "List")];
-            Stack::new().fill().show(ui, |ui, _| {
-                Segmented::new("Browser view", Bind::bound(&mut state.browser_view), &views).show(ui);
-                match state.browser_view {
-                    BrowserView::Thumbnails => {
-                        Row::new().show(ui, |ui, _| {
-                            for (at, (name, _, length, offline)) in MEDIA.iter().enumerate() {
-                                let id = at as u64 + 1;
-                                Tile::new(*name).detail(*length).selected(state.media.items.contains(&id)).enabled(!offline).show(ui);
-                            }
-                        });
+            if let TimelineEdit::Playhead(event) = edit {
+                if let Some(&time) = event.value() {
+                    let time = time.clamp(Tick::ZERO, secs(SEQUENCE_SECONDS));
+                    if time != props.clock.playhead {
+                        props.clock.edit(|clock| clock.playhead = time);
                     }
-                    BrowserView::List => media_list(ui, state),
                 }
-            });
-        });
-    }
-
-    fn media_list(ui: &mut Ui, state: &mut State) {
-        let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)), ColumnSpec::new(KIND, "Type", ColumnWidth::Controls(4.0))];
-        let ids: Vec<u64> = (1..=MEDIA.len() as u64).collect();
-        let source = keyed(&ids, |id| *id).with_text(|id| Cow::Borrowed(MEDIA[*id as usize - 1].0));
-        Table::new("Media", columns)
-            .select(SelectMode::Single)
-            .selection(Bind::bound(&mut state.media))
-            .show_items(ui, &source, &mut |id, icx| ListRow::new(MEDIA[*id as usize - 1].0).cells(icx.cells()));
-    }
-
-    fn effect_controls(ui: &mut Ui, rect: Rect, state: &mut State) {
-        Panel::new("Effect Controls").titled().framed().show_at(ui, rect, |ui, _| {
-            Stack::new().fill().show(ui, |ui, _| {
-                FieldGroup::new("Motion").show(ui, |ui, _| {
-                    SliderField::new("Scale", Bind::bound(&mut state.scale), 0.0..=400.0).show(ui);
-                    SliderField::new("Rotation", Bind::bound(&mut state.rotation), -180.0..=180.0).show(ui);
-                    Field::new("Enabled").show(ui, |ui, _| {
-                        Checkbox::new(Bind::bound(&mut state.effect_on)).label("Motion on").show(ui);
-                    });
-                });
-                FieldGroup::new("Opacity").show(ui, |ui, _| {
-                    SliderField::new("Opacity", Bind::bound(&mut state.opacity), 0.0..=100.0).show(ui);
-                });
-                keyframes(ui, state);
-            });
-        });
-    }
-
-    /// The opacity property's keys: the stopwatch and the navigator on one line, the lane under them in a strip pane
-    /// that shares the sequence's time view, so the keys line up with the timeline panel.
-    fn keyframes(ui: &mut Ui, state: &mut State) {
-        let sequence = &mut state.sequence;
-        let (format, end, playhead) = (sequence.format(), sequence.duration(), sequence.playhead);
-        let before = state.keys.iter().any(|k| k.time < playhead);
-        let after = state.keys.iter().any(|k| k.time > playhead);
-        let at = state.keys.iter().any(|k| k.time == playhead);
-        let mut moved_to = None;
-        Row::new().show(ui, |ui, _| {
-            AnimationToggle::new(Bind::bound(&mut state.animated)).label("Animate opacity").show(ui);
-            let navigator = KeyframeNavigator::new("Opacity keyframes", before, after, at).animated(state.animated).show(ui);
-            if navigator.previous {
-                moved_to = state.keys.iter().rev().find(|k| k.time < playhead).map(|k| k.time);
-            } else if navigator.next {
-                moved_to = state.keys.iter().find(|k| k.time > playhead).map(|k| k.time);
+            } else if Sequence::changes(edit) {
+                props.sequence.edit(|sequence| sequence.apply(edit));
             }
-        });
-        if let Some(time) = moved_to {
-            sequence.playhead = time;
         }
-        let (keys, selection) = (state.keys.clone(), state.key_selection.clone());
-        let lane = TimelineView::new("Keyframe time", Bind::bound(&mut sequence.view), format, end)
-            .strip()
-            .show(ui, |ui, _| KeyframeLane::new("Opacity", &keys, &selection).playhead(playhead).show(ui))
-            .inner;
-        if let Some(lane) = lane {
-            if let Some(change) = lane.select {
-                state.key_selection.apply(change);
-            }
-            if let Some(&delta) = lane.delta.as_ref().and_then(|event| event.landed()) {
-                for key in state.keys.iter_mut().filter(|k| state.key_selection.items.contains(&k.id)) {
-                    key.time = (key.time + delta).max(Tick::ZERO);
-                }
-            }
+        if panned != props.clock.view {
+            props.clock.edit(|clock| clock.view = panned);
         }
     }
 
-    fn meters(ui: &mut Ui, rect: Rect, state: &mut State) {
-        Panel::new("Audio Meters").titled().framed().show_at(ui, rect, |ui, _| {
-            Stack::new().fill().show(ui, |ui, _| {
-                Row::new().show(ui, |ui, _| {
-                    for (side, (level, rms, hold)) in ["Left", "Right"].into_iter().zip(METER_LEVELS) {
-                        LevelMeter::new(format!("Master {side}"), METER_SIZE)
-                            .orientation(MeterOrientation::Vertical)
-                            .level_db(level)
-                            .rms_db(rms)
-                            .hold_db(hold)
-                            .show(ui);
-                    }
-                });
-                for (at, name) in ["A1", "A2"].into_iter().enumerate() {
+    #[derive(MemoProps)]
+    struct ProgramProps<'a> {
+        clock: &'a Tracked<Clock>,
+        transport: &'a mut Tracked<Transport>,
+    }
+
+    /// The viewer: the frame, the transport row and the position controls; it reads the playhead and the transport.
+    fn program_view(props: &mut ProgramProps<'_>, ui: &mut Ui) {
+        let playhead = props.clock.playhead.seconds();
+        let (playing, looping) = (props.transport.playing, props.transport.looping);
+        Stack::new().fill().show(ui, |ui, _| {
+            FramePreview::new("Program frame", None).status("Sequence 01 \u{b7} 00:00:05:00").show(ui);
+            let out = TransportBar::new("Program transport", &TransportButton::PROGRAM).playing(playing).looping(looping).show(ui);
+            match out.pressed {
+                Some(TransportButton::PlayStop) => props.transport.edit(|transport| transport.playing = !playing),
+                Some(TransportButton::Loop) => props.transport.edit(|transport| transport.looping = !looping),
+                _ => {}
+            }
+            MediaControls::new("Program position", playhead, SEQUENCE_SECONDS).show(ui);
+        });
+    }
+
+    #[derive(MemoProps)]
+    struct ProjectProps<'a> {
+        browser: &'a mut Tracked<Browser>,
+    }
+
+    /// The project browser: thumbnails or the list of the media; it reads the view mode and the selected media.
+    fn project_view(props: &mut ProjectProps<'_>, ui: &mut Ui) {
+        let views = [Entry::new(BrowserView::Thumbnails, "Thumbnails"), Entry::new(BrowserView::List, "List")];
+        let (mut mode, mut media) = (props.browser.view, props.browser.media.clone());
+        Stack::new().fill().show(ui, |ui, _| {
+            Segmented::new("Browser view", Bind::bound(&mut mode), &views).show(ui);
+            match mode {
+                BrowserView::Thumbnails => {
                     Row::new().show(ui, |ui, _| {
-                        Text::new(name).show(ui);
-                        ToggleButton::new(format!("Mute {name}"), Bind::bound(&mut state.mute[at])).show(ui);
-                        craft_ui::value_drag::Slider::new(Bind::bound(&mut state.faders[at]), 0.0..=100.0).label(format!("Fader {name}")).show(ui);
+                        for (at, (name, _, length, offline)) in MEDIA.iter().enumerate() {
+                            let id = at as u64 + 1;
+                            Tile::new(*name).detail(*length).selected(media.items.contains(&id)).enabled(!offline).show(ui);
+                        }
                     });
                 }
-            });
+                BrowserView::List => {
+                    let columns =
+                        vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)), ColumnSpec::new(KIND, "Type", ColumnWidth::Controls(4.0))];
+                    let ids: Vec<u64> = (1..=MEDIA.len() as u64).collect();
+                    let source = keyed(&ids, |id| *id).with_text(|id| Cow::Borrowed(MEDIA[*id as usize - 1].0));
+                    Table::new("Media", columns).select(SelectMode::Single).selection(Bind::bound(&mut media)).show_items(
+                        ui,
+                        &source,
+                        &mut |id, icx| ListRow::new(MEDIA[*id as usize - 1].0).cells(icx.cells()),
+                    );
+                }
+            }
         });
+        if mode != props.browser.view {
+            props.browser.edit(|browser| browser.view = mode);
+        }
+        if media != props.browser.media {
+            props.browser.edit(|browser| browser.media = media);
+        }
+    }
+
+    #[derive(MemoProps)]
+    struct EffectsProps<'a> {
+        effects: &'a mut Tracked<Effects>,
+        clock: &'a mut Tracked<Clock>,
+    }
+
+    /// Effect Controls: the motion and opacity fields, and the opacity keys with their navigator and a lane in a strip
+    /// pane over the sequence's time view, so the keys line up in time with the timeline panel. It reads the effect
+    /// values, the playhead and the view.
+    fn effects_view(props: &mut EffectsProps<'_>, ui: &mut Ui) {
+        let mut values: Effects = (**props.effects).clone();
+        let (mut view, mut playhead) = (props.clock.view, props.clock.playhead);
+        let moved_from = playhead;
+        let format = TimeFormat::timecode(RATE).drop_frame(true);
+        Stack::new().fill().show(ui, |ui, _| {
+            FieldGroup::new("Motion").show(ui, |ui, _| {
+                SliderField::new("Scale", Bind::bound(&mut values.scale), 0.0..=400.0).show(ui);
+                SliderField::new("Rotation", Bind::bound(&mut values.rotation), -180.0..=180.0).show(ui);
+                Field::new("Enabled").show(ui, |ui, _| {
+                    Checkbox::new(Bind::bound(&mut values.effect_on)).label("Motion on").show(ui);
+                });
+            });
+            FieldGroup::new("Opacity").show(ui, |ui, _| {
+                SliderField::new("Opacity", Bind::bound(&mut values.opacity), 0.0..=100.0).show(ui);
+            });
+            let before = values.keys.iter().any(|k| k.time < playhead);
+            let after = values.keys.iter().any(|k| k.time > playhead);
+            let at = values.keys.iter().any(|k| k.time == playhead);
+            Row::new().show(ui, |ui, _| {
+                AnimationToggle::new(Bind::bound(&mut values.animated)).label("Animate opacity").show(ui);
+                let navigator = KeyframeNavigator::new("Opacity keyframes", before, after, at).animated(values.animated).show(ui);
+                if navigator.previous {
+                    playhead = values.keys.iter().rev().find(|k| k.time < playhead).map_or(playhead, |k| k.time);
+                } else if navigator.next {
+                    playhead = values.keys.iter().find(|k| k.time > playhead).map_or(playhead, |k| k.time);
+                }
+            });
+            let (keys, selection) = (values.keys.clone(), values.key_selection.clone());
+            let lane = TimelineView::new("Keyframe time", Bind::bound(&mut view), format, secs(SEQUENCE_SECONDS))
+                .strip()
+                .show(ui, |ui, _| KeyframeLane::new("Opacity", &keys, &selection).playhead(playhead).show(ui))
+                .inner;
+            if let Some(lane) = lane {
+                if let Some(change) = lane.select {
+                    values.key_selection.apply(change);
+                }
+                if let Some(&delta) = lane.delta.as_ref().and_then(|event| event.landed()) {
+                    let selected = values.key_selection.items.clone();
+                    for key in values.keys.iter_mut().filter(|k| selected.contains(&k.id)) {
+                        key.time = (key.time + delta).max(Tick::ZERO);
+                    }
+                }
+            }
+        });
+        let changed = values.scale != props.effects.scale
+            || values.rotation != props.effects.rotation
+            || values.opacity != props.effects.opacity
+            || values.effect_on != props.effects.effect_on
+            || values.animated != props.effects.animated
+            || values.keys != props.effects.keys
+            || values.key_selection != props.effects.key_selection;
+        if changed {
+            props.effects.edit(|effects| *effects = values);
+        }
+        if playhead != moved_from {
+            props.clock.edit(|clock| clock.playhead = playhead);
+        }
+        if view != props.clock.view {
+            props.clock.edit(|clock| clock.view = view);
+        }
+    }
+
+    #[derive(MemoProps)]
+    struct MetersProps<'a> {
+        mixer: &'a mut Tracked<Mixer>,
+    }
+
+    /// The meters and the per-track faders and mutes; it reads the mixer.
+    fn meters_view(props: &mut MetersProps<'_>, ui: &mut Ui) {
+        let (mut faders, mut mute) = (props.mixer.faders, props.mixer.mute);
+        Stack::new().fill().show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                for (side, (level, rms, hold)) in ["Left", "Right"].into_iter().zip(METER_LEVELS) {
+                    LevelMeter::new(format!("Master {side}"), METER_SIZE)
+                        .orientation(MeterOrientation::Vertical)
+                        .level_db(level)
+                        .rms_db(rms)
+                        .hold_db(hold)
+                        .show(ui);
+                }
+            });
+            for (at, name) in ["A1", "A2"].into_iter().enumerate() {
+                Row::new().show(ui, |ui, _| {
+                    Text::new(name).show(ui);
+                    ToggleButton::new(format!("Mute {name}"), Bind::bound(&mut mute[at])).show(ui);
+                    craft_ui::value_drag::Slider::new(Bind::bound(&mut faders[at]), 0.0..=100.0).label(format!("Fader {name}")).show(ui);
+                });
+            }
+        });
+        if faders != props.mixer.faders || mute != props.mixer.mute {
+            props.mixer.edit(|mixer| {
+                mixer.faders = faders;
+                mixer.mute = mute;
+            });
+        }
     }
 }
