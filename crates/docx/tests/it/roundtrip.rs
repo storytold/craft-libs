@@ -605,7 +605,7 @@ fn table_style_formatting_round_trips() {
 }
 
 /// #714: every table style part (ECMA-376 §17.7.6 `w:tblStylePr` types) keeps its run
-/// formatting, cell shading, cell borders and horizontal and vertical alignment through a save.
+/// formatting, cell shading, cell borders, alignment and row properties through a save.
 #[test]
 fn every_table_style_part_round_trips() {
     use craft_wordmodel::styles::{PartFormat, TablePart};
@@ -635,6 +635,16 @@ fn every_table_style_part_round_trips() {
             }),
             align: aligns.get(i % 3).copied(),
             v_align: valigns.get(i % 3).copied(),
+            row: Some(RowProps {
+                cant_split: i % 2 == 0,
+                cant_split_off: i % 2 == 1,
+                header: part == TablePart::FirstRow,
+                header_off: part == TablePart::LastRow,
+                align: aligns.get(i % 3).copied(),
+                hidden: part == TablePart::Band2Horz,
+                cell_spacing: (part == TablePart::Band1Horz).then_some(1.0),
+                ..Default::default()
+            }),
         };
         st.set_table_part(part, f);
     }

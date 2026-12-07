@@ -3,7 +3,7 @@ use super::{
     TableStyleParts, VAlign, flag, int, props, tw, u32_of,
 };
 use crate::units::tw_i16;
-use craft_wordmodel::props::PropChange;
+use craft_wordmodel::props::{PropChange, RowProps};
 use std::sync::Arc;
 
 fn numbering_level_index(value: Option<&str>) -> Option<usize> {
@@ -144,11 +144,13 @@ impl Reader<'_> {
                 // file did not declare one, and that synthetic style is not source provenance.
                 normal_is_default = Some(s.attr("w:default").is_none());
             }
-            let name = s.child_val("w:name").map(ui_style_name).unwrap_or_else(|| id.clone());
+            let raw_name = s.child_val("w:name");
+            let name = raw_name.map(ui_style_name).unwrap_or_else(|| id.clone());
             let r = |n: &str| s.child_val(n).filter(|v| !v.is_empty()).map(|v| self.pc.style_id(v));
             let mut st = Style {
                 id: id.clone(),
                 name,
+                omit_name: raw_name.is_none(),
                 kind,
                 based_on: r("w:basedOn").filter(|b| *b != id),
                 next: r("w:next"),
@@ -183,7 +185,7 @@ impl Reader<'_> {
             // Navigation pane and the table of contents, whatever its id (#4696).
             if kind == StyleKind::Paragraph
                 && st.builtin
-                && let Some(level) = s.child_val("w:name").and_then(builtin_heading_level)
+                && let Some(level) = raw_name.and_then(builtin_heading_level)
             {
                 if st.para.outline_level.is_none() {
                     st.para.outline_level = Some(level);
@@ -295,6 +297,8 @@ impl Reader<'_> {
             t.band_size = tp.child_val("w:tblStyleRowBandSize").and_then(u32_of).map(|n| n.min(1000));
             t.col_band_size = tp.child_val("w:tblStyleColBandSize").and_then(u32_of).map(|n| n.min(1000));
         }
+        let row_props = |e: &El| e.child("w:trPr").map(props::trpr).filter(|r| *r != RowProps::default());
+        t.row = row_props(s);
         for c in s.children("w:tblStylePr").take(64) {
             let Some(part) = c.attr("w:type").and_then(TablePart::from_ooxml) else { continue };
             let tc = c.child("w:tcPr");
@@ -309,6 +313,7 @@ impl Reader<'_> {
                     "bottom" => VAlign::Bottom,
                     _ => VAlign::Top,
                 }),
+                row: row_props(c),
             };
             if part == TablePart::WholeTable {
                 // The whole table's paragraph and run properties are the style's own; its
@@ -323,8 +328,12 @@ impl Reader<'_> {
                 if let Some(b) = c.child("w:tblPr").and_then(|p| p.child("w:tblBorders")) {
                     t.borders = Some(self.pc.table_borders(b));
                 }
-                if f.v_align.is_some() {
-                    t.regions.insert(part, PartFormat { v_align: f.v_align, ..PartFormat::default() });
+                if f.v_align.is_some() || f.row.is_some() {
+                    let entry = t.regions.entry(part).or_default();
+                    entry.v_align = f.v_align.or(entry.v_align);
+                    if f.row.is_some() {
+                        entry.row = f.row;
+                    }
                 }
             } else {
                 t.set_part(part, f);

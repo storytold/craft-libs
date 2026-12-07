@@ -115,7 +115,9 @@ fn style_xml(wr: &mut Writer<'_>, w: &mut W, st: &Style, flagged: &[StyleKind]) 
         a.push(("w:customStyle", "1"));
     }
     w.open("w:style", &a);
-    w.val("w:name", &file_style_name(if st.name.is_empty() { &st.id } else { &st.name }));
+    if !st.omit_name || (!st.name.is_empty() && st.name != st.id) {
+        w.val("w:name", &file_style_name(if st.name.is_empty() { &st.id } else { &st.name }));
+    }
     if let Some(b) = &st.based_on {
         w.val("w:basedOn", b);
     }
@@ -141,17 +143,20 @@ fn style_xml(wr: &mut Writer<'_>, w: &mut W, st: &Style, flagged: &[StyleKind]) 
     style_property_xml(wr, w, st);
     if let Some(t) = &st.table {
         table_style_tblpr(w, t);
-        // The conditional formatting parts (ECMA-376 §17.7.6): paragraph and run properties,
-        // then cell borders, shading and vertical alignment. The whole table's text formatting
-        // is the style's own (above).
+        if let Some(r) = t.row.as_ref().filter(|r| props::has_trpr_inner(r)) {
+            props::style_trpr(w, r);
+        }
+        // The conditional formatting parts (ECMA-376 §17.7.6): paragraph, run, table, row, then
+        // cell properties. The whole table's text formatting is the style's own (above).
         for part in TablePart::ALL {
             let f = t.part(part);
             let ppr = ParaProps { align: f.align, ..ParaProps::default() };
             let has_rpr = props::has_rpr(&f.chr);
             // The whole table's borders are its table borders (`w:tblPr` above).
             let borders = f.borders.filter(|_| part != TablePart::WholeTable);
+            let row = f.row.as_ref().filter(|r| props::has_trpr_inner(r));
             let has_tc = f.fill.is_some() || borders.is_some() || f.v_align.is_some();
-            if !has_rpr && !has_tc && f.align.is_none() {
+            if !has_rpr && !has_tc && f.align.is_none() && row.is_none() {
                 continue;
             }
             w.open("w:tblStylePr", &[("w:type", part.ooxml())]);
@@ -164,6 +169,9 @@ fn style_xml(wr: &mut Writer<'_>, w: &mut W, st: &Style, flagged: &[StyleKind]) 
                 w.open("w:rPr", &[]);
                 props::rpr_inner(w, &f.chr);
                 w.close("w:rPr");
+            }
+            if let Some(r) = row {
+                props::style_trpr(w, r);
             }
             if has_tc {
                 w.open("w:tcPr", &[]);

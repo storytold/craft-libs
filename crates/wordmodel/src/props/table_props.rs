@@ -229,6 +229,12 @@ pub struct RowProps {
     pub header: bool,
     /// Don't let the row break across pages.
     pub cant_split: bool,
+    /// When `header` is false, explicitly disable the repeated header from a style (`w:tblHeader`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub header_off: bool,
+    /// When `cant_split` is false, explicitly allow splitting a row (`w:cantSplit`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cant_split_off: bool,
     /// Table properties this row overrides (`w:tblPrEx`, ECMA-376 §17.4.61): width, alignment,
     /// indent, borders, shading, layout and cell margins. `Some` when the file has the element.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -245,9 +251,47 @@ pub struct RowProps {
     pub grid_after: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub w_after: Option<f32>,
+    /// Alignment of the row in the text column (`w:trPr/w:jc`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align: Option<Align>,
+    /// The row is hidden (`w:trPr/w:hidden`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Space between the row's cells, in points (`w:trPr/w:tblCellSpacing`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_spacing: Option<f32>,
     /// Tracked formatting change (`w:trPrChange`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fmt_change: Option<Box<PropChange<RowProps>>>,
+}
+
+impl RowProps {
+    /// Apply the row formatting a derived table style specifies; leave the rest inherited.
+    pub(crate) fn overlay(&mut self, patch: &Self) {
+        if patch.height.is_some() {
+            self.height = patch.height;
+            self.height_rule = patch.height_rule;
+        }
+        if patch.header || patch.header_off {
+            self.header = patch.header;
+            self.header_off = !patch.header;
+        }
+        if patch.cant_split || patch.cant_split_off {
+            self.cant_split = patch.cant_split;
+            self.cant_split_off = !patch.cant_split;
+        }
+        if patch.grid_before > 0 {
+            self.grid_before = patch.grid_before;
+        }
+        self.w_before = patch.w_before.or(self.w_before);
+        if patch.grid_after > 0 {
+            self.grid_after = patch.grid_after;
+        }
+        self.w_after = patch.w_after.or(self.w_after);
+        self.align = patch.align.or(self.align);
+        self.hidden |= patch.hidden;
+        self.cell_spacing = patch.cell_spacing.or(self.cell_spacing);
+    }
 }
 
 fn is_zero(v: &u32) -> bool {
