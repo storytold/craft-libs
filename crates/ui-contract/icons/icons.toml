@@ -38,7 +38,7 @@ stroke_drawings = [
     "adjustment-gradient-map", "adjustment-hue-saturation", "adjustment-invert", "adjustment-levels",
     "adjustment-photo-filter", "adjustment-posterize", "adjustment-selective-color", "adjustment-threshold",
     "adjustment-vibrance",
-    "bandage-sparkle", "brush-replace", "clip-below", "clip-release", "convert-point",
+    "bandage-sparkle", "brush-replace", "bug", "clip-below", "clip-release", "convert-point",
     "crop-overlay-diagonal", "crop-overlay-golden-ratio", "crop-overlay-golden-spiral", "crop-overlay-grid",
     "crop-overlay-thirds", "crop-overlay-triangle", "dash-align-corners", "dash-align-exact",
     "direct-select", "distribute-bottom", "distribute-hcenter", "distribute-horizontal", "distribute-left",
@@ -456,6 +456,11 @@ lucide = "info"
 phosphor = "info"
 carbon = "information"
 tabler = "info-circle"
+
+[[icon]]
+name = "bug"
+directional = false
+phosphor = "bug"
 
 [[icon]]
 name = "warning"
