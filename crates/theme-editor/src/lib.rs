@@ -13,13 +13,13 @@ pub(crate) mod basics;
 pub(crate) mod browser;
 mod changes;
 mod chip;
-pub(crate) mod detail;
+pub mod code;
 mod document;
 pub mod drafts;
 pub(crate) mod editing;
-pub(crate) mod editor;
 mod icon_sheet;
 mod icons;
+pub(crate) mod inspector;
 pub(crate) mod layer;
 mod library;
 mod listing;
@@ -39,15 +39,14 @@ pub use apps::Apps;
 pub use basics::Basics;
 pub use browser::TokenBrowser;
 pub use changes::{Changes, CompanionRow};
-pub use detail::{Editing, TokenDetail};
 pub use document::{
     ConflictChoice, ConflictDialog, DocumentCx, DocumentDialog, DocumentsOutput, NameAnswer, NameDialog, Place, SavesInFlight, ShownDocument,
     ThemeCommands, ThemeDocuments, slug,
 };
 pub use drafts::Drafts;
 pub use editing::{ReadOnly, Refusal};
-pub use editor::TokenEditor;
 pub use icons::{IconRefusal, IconsAction, IconsHost};
+pub use inspector::{Editing, Inspector, InspectorOutput, ModeExplained, Step, blocked_sources, mode_views};
 pub use layer::{AppLayerEditor, parse_sizes};
 pub use library::{DeleteDialog, LibraryAction, LibraryHost, LibraryState};
 pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList, ThemeOrigin};

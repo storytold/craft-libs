@@ -8,16 +8,16 @@ use crate::app_icons::{AppIconRefusal, AppIconsAction, AppIconsPanel, app_rows};
 use crate::apps::Apps;
 use crate::basics::Basics;
 use crate::changes::{Changes, ChangesSubject, CompanionChangesSubject, changed_tokens, changes, companion_changes};
-use crate::detail::Editing;
 use crate::editing::{ReadOnly, Refusal};
 use crate::icon_sheet::IconSheet;
 use crate::icons::{IconRefusal, IconsAction, IconsPanel};
+use crate::inspector::{Editing, Inspector, Step, mode_views};
 use crate::library::{self, LibraryAction};
 use crate::scope::{ModeLink, Scope};
 use crate::selection::{IconSlot, Selected, Selection};
 use crate::session::{SessionEdit, SessionKey};
 use crate::subject::{SuiteApp, ThemeSubject, ThemeWorkspace, explained, library_with_draft};
-use crate::{AppLayerEditor, Problems, ShownAppearance, TokenBrowser, TokenDetail};
+use crate::{AppLayerEditor, Problems, ShownAppearance, TokenBrowser};
 use craft_theme::app_icons::AppIconSetDef;
 use craft_theme::icon_pack::IconPackDef;
 use craft_theme::{AppId, AppSizes, Appearance, ThemeDef, ThemeId};
@@ -126,7 +126,7 @@ impl<'a> ThemePanels<'a> {
             apps,
             ..
         } = &mut *self.workspace;
-        let (app, link): (&Tracked<Option<AppId>>, &Tracked<ModeLink>) = (app, link);
+        let app: &Tracked<Option<AppId>> = app;
         if panel == ThemePanel::Library {
             let props = LibraryProps { state: library, actions: Outbox::new(&mut self.library) };
             let _ = MemoView::new(("craft-theme-editor.panel", panel), props, library_view).show(ui);
@@ -148,7 +148,8 @@ impl<'a> ThemePanels<'a> {
                 // Only a picked colour has an editor to follow a gesture; without one the detail keys on the draft alone.
                 let live = selection.get().role().is_some().then(|| session.live());
                 let read_only = ReadOnly::of(session.source());
-                let props = DetailProps { subject, selection, link, live, read_only, refused, edits: Outbox::new(&mut self.edits) };
+                let props =
+                    DetailProps { subject, selection, link, live, saved: session.saved(), read_only, refused, edits: Outbox::new(&mut self.edits) };
                 let _ = MemoView::new(id, props, detail_view).show(ui);
             }
             ThemePanel::Problems => {
@@ -292,33 +293,40 @@ fn tokens_view(props: &mut TokensProps<'_>, ui: &mut Ui) {
     }
 }
 
-/// What the detail reads.
+/// What the Inspector reads and writes: the selection and its history, the ☀☾ link and the draft's edits.
 #[derive(MemoProps)]
 struct DetailProps<'a> {
     subject: ThemeSubject<'a>,
-    selection: &'a Tracked<Selected>,
-    link: &'a Tracked<ModeLink>,
+    selection: &'a mut Tracked<Selected>,
+    link: &'a mut Tracked<ModeLink>,
     edits: Outbox<'a, SessionEdit>,
     live: Option<&'a Tracked<Option<Arc<ThemeDef>>>>,
+    saved: &'a Tracked<Arc<ThemeDef>>,
     #[memo_props(hash = "a plain enum")]
     read_only: Option<ReadOnly>,
     refused: &'a Tracked<Option<Refusal>>,
 }
 
 fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
-    let DetailProps { subject, selection, link, edits, live, read_only, refused } = props;
-    let explained = explained(ui.ctx(), subject);
+    let DetailProps { subject, selection, link, edits, live, saved, read_only, refused } = props;
+    let modes = mode_views(ui.ctx(), subject);
     let scope = scope_of(subject);
-    let picked = selection.get();
-    let mut detail = TokenDetail::new(&explained).pick(picked);
-    // Only a selected colour has an editor to follow a gesture; a detail without one does not read `live`.
-    if let (Some(_), Some(live)) = (picked.role(), live) {
-        let shown = (**live).as_deref().unwrap_or(subject.theme());
-        let (mode, link, refused) = (subject.appearance.mode, ***link, (***refused).as_ref());
-        detail = detail.editing(Editing { theme: shown, scope: &scope, mode, link, read_only: *read_only, refused });
-    }
-    for edit in detail.show(ui) {
+    let shown = live.and_then(|live| (**live).as_deref()).unwrap_or(subject.theme());
+    let editing = Editing::new(shown, saved, &scope, ***link).read_only(*read_only).refused((***refused).as_ref());
+    let output = Inspector::new(&**selection, &modes).editing(editing).show(ui);
+    for edit in output.edits {
         edits.send(edit);
+    }
+    if let Some(mode_link) = output.link {
+        link.edit(|link| *link = mode_link);
+    }
+    match output.step {
+        Some(Step::Back) => selection.edit(|selected| selected.back()),
+        Some(Step::Forward) => selection.edit(|selected| selected.forward()),
+        None => false,
+    };
+    if let Some(next) = output.select {
+        select(selection, next);
     }
 }
 

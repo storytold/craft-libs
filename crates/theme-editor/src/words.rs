@@ -1,7 +1,7 @@
 //! The words the theme panels use for tokens, sources, sizes and counts.
 
 use craft_theme::edit::{Change, Key, PinSlot, Seed, ShapeField, Value};
-use craft_theme::{AppId, ColorSource, ColorToken, Contrast, Mode, PinLayer, Size, SizeLayer, SizeOrigin, SizeValue, StatusKind};
+use craft_theme::{AppId, ColorToken, Contrast, Mode, Size, SizeLayer, SizeOrigin, SizeValue};
 
 /// The count of a contrast job in words: "3 pairs below minimum" in Standard contrast, "3 pairs fail" in High, which
 /// must meet every minimum; `None` while the job runs.
@@ -57,36 +57,6 @@ pub(crate) fn layer_words(layer: SizeLayer) -> &'static str {
         SizeLayer::SizeSet => "size set",
         SizeLayer::App => "app",
         _ => "other",
-    }
-}
-
-/// Where a pin came from.
-pub(crate) fn pin_words(layer: PinLayer) -> &'static str {
-    match layer {
-        PinLayer::Theme => "theme pin",
-        PinLayer::App => "app pin",
-        PinLayer::ThemeHighContrast => "theme high-contrast pin",
-        PinLayer::AppHighContrast => "app high-contrast pin",
-        _ => "pin",
-    }
-}
-
-fn status_name(kind: StatusKind) -> &'static str {
-    match kind {
-        StatusKind::Good => "good",
-        StatusKind::Warn => "warn",
-        StatusKind::Bad => "bad",
-        StatusKind::Info => "info",
-    }
-}
-
-/// The ramp a colour takes its step from.
-pub(crate) fn ramp_name(source: ColorSource) -> String {
-    match source {
-        ColorSource::Neutral(_) | ColorSource::Anchored(_) | ColorSource::StateVariant { .. } | ColorSource::NeutralAlpha(..) => "neutral".to_owned(),
-        ColorSource::Accent(_) | ColorSource::AccentMix { .. } => "accent".to_owned(),
-        ColorSource::Status(kind, _) | ColorSource::StatusMix { kind, .. } => format!("status {}", status_name(kind)),
-        _ => String::new(),
     }
 }
 

@@ -1,8 +1,8 @@
 //! Stories of the theme panels, over the first built-in theme.
 
 use super::{
-    AppLayerEditor, Apps, Basics, Changes, ModeLink, Modes, Problems, ReadOnly, Scope, Selection, SessionEdit, ThemeSubject, TokenBrowser,
-    TokenDetail, TokenEditor,
+    AppLayerEditor, Apps, Basics, Changes, Editing, Inspector, ModeLink, Modes, Problems, ReadOnly, Scope, Selected, Selection, SessionEdit,
+    ThemeSubject, TokenBrowser, mode_views,
 };
 use crate::editing::LayerHeader;
 use craft_theme::edit::{Change, Edit, PinSlot, Seed, apply, apply_all, diff};
@@ -50,31 +50,42 @@ fn token_browser_with_wordcraft_pins(ui: &mut Ui, data: &mut StoryData) -> Story
     StoryOutput::default()
 }
 
-// A read-only view of the pick: nothing in it takes input.
-#[story(TokenDetail<'static>, covers = [], drive = Drive::Never)]
-fn token_detail(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    TokenDetail::new(&EXPLAINED).show(ui);
+/// The selection the Inspector stories show: a role with a source chain and contrast pairs.
+fn selected_role() -> Selected {
+    let mut selected = Selected::default();
+    selected.select(Selection::Role(ColorToken::SurfacePanel));
+    selected
+}
+
+// A read-only view of the selected role: nothing in it takes input.
+#[story(Inspector<'static>, covers = [], drive = Drive::Never)]
+fn inspector(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let modes = mode_views(ui.ctx(), &subject());
+    let selected = selected_role();
+    Inspector::new(&selected, &modes).show(ui);
     StoryOutput::default()
 }
 
-// The editor of one token: its edits are the story's output, the host applies them.
-#[story(TokenEditor<'static>, covers = [])]
-fn token_editor(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+// The role view over a built-in theme: every control is off.
+#[story(Inspector<'static>, covers = [], drive = Drive::Never)]
+fn inspector_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let modes = mode_views(ui.ctx(), &subject());
+    let selected = selected_role();
     let theme = &builtins()[0];
     let scope = Scope::new(None, appearance().contrast);
-    let origin = EXPLAINED.color(ColorToken::SurfacePanel).expect("every colour token is explained");
-    let _ = TokenEditor::new(ColorToken::SurfacePanel, origin, theme, &scope, appearance().mode, ModeLink::Linked).show(ui);
+    let editing = Editing::new(theme, theme, &scope, ModeLink::Linked).read_only(Some(ReadOnly::Builtin));
+    Inspector::new(&selected, &modes).editing(editing).show(ui);
     StoryOutput::default()
 }
 
-// The same editor over a built-in theme: every control is off and the notice says why.
-#[story(TokenEditor<'static>, covers = [], drive = Drive::Never)]
-fn token_editor_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+// The role view with its controls: the edits are the story's output, the host applies them.
+#[story(Inspector<'static>, covers = [])]
+fn inspector_editing(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let modes = mode_views(ui.ctx(), &subject());
+    let selected = selected_role();
     let theme = &builtins()[0];
     let scope = Scope::new(None, appearance().contrast);
-    let origin = EXPLAINED.color(ColorToken::SurfacePanel).expect("every colour token is explained");
-    let editor = TokenEditor::new(ColorToken::SurfacePanel, origin, theme, &scope, appearance().mode, ModeLink::Linked);
-    let _ = editor.read_only(ReadOnly::Builtin).show(ui);
+    let _ = Inspector::new(&selected, &modes).editing(Editing::new(theme, theme, &scope, ModeLink::Linked)).show(ui);
     StoryOutput::default()
 }
 

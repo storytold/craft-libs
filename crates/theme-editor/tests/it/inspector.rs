@@ -1,0 +1,192 @@
+//! The Inspector's role view: the source field in every mode, the link toggle, the loop guard, a refused edit, a
+//! read-only session and the selection history.
+
+use crate::fixtures::{library_session, two_mode_session};
+use craft_behavior::MotionMode;
+use craft_behavior::edit_history::Step;
+use craft_theme::edit::{self, Edit, Key, PinSlot, Value};
+use craft_theme::graph::DependencyGraph;
+use craft_theme::{Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeId, builtins};
+use craft_theme_editor::code::{SourceInput, SourceKind, parse, source_code};
+use craft_theme_editor::{ModeLink, Selection, SessionEdit, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace, blocked_sources};
+use craft_ui::contract::ShowContainer as _;
+use craft_ui::layout_components::Row;
+use craft_ui::testing::{Fixture, input, trial};
+use egui::Vec2;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+const TOKEN: ColorToken = ColorToken::SurfacePanel;
+const OTHER: ColorToken = ColorToken::SurfaceRaised;
+const BLUE: Rgba = Rgba::rgb(0x33, 0x66, 0x99);
+
+fn appearance(contrast: Contrast) -> Appearance {
+    Appearance { mode: Mode::Dark, contrast, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false }
+}
+
+/// The Detail panel (the Inspector) over `session` with `TOKEN` selected; its edits go to the session as the host
+/// applies them.
+struct Inspector {
+    fixture: Fixture,
+    workspace: Rc<RefCell<ThemeWorkspace>>,
+    theme: ThemeId,
+}
+
+impl Inspector {
+    fn new(session: ThemeSession, contrast: Contrast) -> Inspector {
+        let workspace = Rc::new(RefCell::new(ThemeWorkspace::new()));
+        let theme = workspace.borrow_mut().sessions.open(session).id().clone();
+        workspace.borrow_mut().selection.edit(|selection| selection.select(Selection::Role(TOKEN)));
+        let (shown, id) = (Rc::clone(&workspace), theme.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut workspace = shown.borrow_mut();
+            let mut panels = ThemePanels::new(&mut workspace, &id, appearance(contrast));
+            Row::new().fill().show(ui, |ui, _| panels.show(ui, ThemePanel::Detail));
+            let edits = panels.into_output().edits;
+            workspace.apply(&id, edits);
+        });
+        fixture.room(Vec2::new(500.0, 1200.0)).motion(MotionMode::Reduced).settle();
+        Inspector { fixture, workspace, theme }
+    }
+
+    fn read(&self, key: &Key) -> Option<Value> {
+        let workspace = self.workspace.borrow();
+        edit::read(workspace.sessions.get(&self.theme).expect("the session is open").shown(), key)
+    }
+
+    fn pin(&self, mode: Mode) -> Option<Value> {
+        self.read(&Key::Pin(PinSlot::theme(), mode, TOKEN))
+    }
+
+    fn color(&self, mode: Mode) -> Option<Rgba> {
+        match self.pin(mode) {
+            Some(Value::Pin(entry)) => entry.color,
+            _ => None,
+        }
+    }
+
+    fn click(&mut self, label: &str) {
+        let target = self.fixture.by_label(label).unwrap_or_else(|| panic!("`{label}` is shown"));
+        self.fixture.click(&target);
+    }
+
+    /// Types `text` into the source field of `column` and commits it.
+    fn type_source(&mut self, column: &str, text: &str) {
+        self.click(&format!("Source {column}"));
+        self.fixture
+            .key(egui::Key::A, egui::Modifiers::COMMAND)
+            .frame(vec![input::text(text)])
+            .key(egui::Key::Enter, egui::Modifiers::NONE)
+            .frame(Vec::new())
+            .idle(2);
+    }
+
+    fn selection(&self) -> Selection {
+        self.workspace.borrow().selection.get().clone()
+    }
+
+    fn shows(&self, text: &str) -> bool {
+        self.fixture.texts().iter().any(|painted| painted.text.contains(text))
+    }
+
+    fn undo(&self) -> bool {
+        self.workspace.borrow_mut().sessions.get_mut(&self.theme).expect("open").step(Step::Undo)
+    }
+}
+
+#[trial]
+fn typing_a_code_sets_the_source_in_every_linked_mode_as_one_undo_step() {
+    let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
+    inspector.type_source("☾", "accent-3");
+    assert!(inspector.color(Mode::Light).is_some() && inspector.color(Mode::Dark).is_some(), "both modes hold a pin");
+    assert!(inspector.undo(), "one step");
+    assert!(inspector.pin(Mode::Light).is_none() && inspector.pin(Mode::Dark).is_none(), "the undo removes both");
+}
+
+#[trial]
+fn typing_a_hex_pins_and_the_broken_link_follows_the_source_again() {
+    let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
+    inspector.type_source("☾", "#336699");
+    assert_eq!([Mode::Light, Mode::Dark].map(|mode| inspector.color(mode)), [Some(BLUE); 2], "the hex is the colour in both modes");
+    inspector.click("Source link ☾");
+    assert!(inspector.pin(Mode::Light).is_none() && inspector.pin(Mode::Dark).is_none(), "the pins are gone");
+}
+
+#[trial]
+fn an_unlinked_edit_writes_the_mode_it_is_made_in() {
+    let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
+    inspector.workspace.borrow_mut().link.edit(|link| *link = ModeLink::Unlinked);
+    inspector.fixture.frame(Vec::new()).idle(2);
+    inspector.type_source("☾", "#336699");
+    assert_eq!(inspector.color(Mode::Dark), Some(BLUE));
+    assert_eq!(inspector.pin(Mode::Light), None, "light is unchanged");
+}
+
+#[trial]
+fn a_high_contrast_edit_writes_the_high_contrast_slot_only() {
+    let mut inspector = Inspector::new(two_mode_session(), Contrast::High);
+    inspector.type_source("☾ hc", "#336699");
+    let hc = inspector.read(&Key::Pin(PinSlot::theme_high_contrast(), Mode::Dark, TOKEN));
+    assert!(matches!(hc, Some(Value::Pin(entry)) if entry.color == Some(BLUE)), "high_contrast.dark holds the pin");
+    assert_eq!(inspector.pin(Mode::Dark), None, "pins.dark is unchanged");
+}
+
+#[trial]
+fn a_follower_of_the_role_is_not_offered_or_accepted() {
+    // `surface.raised` follows `TOKEN` in dark; the guard reads that from the dependency graph.
+    let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
+    let follow = Edit::SetReference { slot: PinSlot::theme(), mode: Mode::Dark, token: OTHER, target: TOKEN };
+    inspector.workspace.borrow_mut().apply(&inspector.theme, vec![SessionEdit::set(follow, "Follow")]);
+    inspector.fixture.frame(Vec::new()).idle(2);
+    let shown = inspector.workspace.borrow().sessions.get(&inspector.theme).expect("open").shown().clone();
+    let graphs: Vec<DependencyGraph> = [Mode::Light, Mode::Dark]
+        .map(|mode| DependencyGraph::from_explained(&craft_theme::explain(&shown, Appearance { mode, ..appearance(Contrast::Standard) }, None)))
+        .into();
+    let blocked = blocked_sources(&graphs, TOKEN);
+    assert!(blocked.contains(&OTHER) && blocked.contains(&TOKEN), "the follower and the role itself are blocked");
+    assert!(!blocked.contains(&ColorToken::AccentSolid), "an unrelated role is offered");
+
+    let before = inspector.pin(Mode::Dark);
+    inspector.type_source("☾", OTHER.path());
+    assert_eq!(inspector.pin(Mode::Dark), before, "nothing is written");
+    assert!(inspector.workspace.borrow().sessions.get(&inspector.theme).expect("open").refused().is_none(), "the session was never asked");
+    assert!(inspector.shows("⊘"), "the field says it would loop");
+}
+
+#[trial]
+fn back_returns_to_the_previous_selection() {
+    let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
+    let explained = craft_theme::explain(
+        inspector.workspace.borrow().sessions.get(&inspector.theme).expect("open").shown(),
+        appearance(Contrast::Standard),
+        None,
+    );
+    let code = source_code(explained.color(TOKEN).expect("explained"));
+    assert_eq!(code.kind, SourceKind::Derived);
+    let Some(SourceInput::Step(seed, _)) = parse(&code.code) else { panic!("{} is a step", code.code) };
+    inspector.click(&code.code);
+    assert_eq!(inspector.selection(), Selection::Seed(seed), "the chain's step selects its seed");
+    inspector.click("Back");
+    assert_eq!(inspector.selection(), Selection::Role(TOKEN), "back returns to the role");
+    inspector.click("Forward");
+    assert_eq!(inspector.selection(), Selection::Seed(seed));
+}
+
+#[trial]
+fn a_builtin_session_sends_no_edits() {
+    let mut inspector = Inspector::new(ThemeSession::builtin(Arc::new(builtins()[0].clone())), Contrast::Standard);
+    let before = inspector.pin(Mode::Dark);
+    inspector.type_source("☾", "#336699");
+    inspector.click("Source link ☾");
+    assert_eq!(inspector.pin(Mode::Dark), before);
+}
+
+#[trial]
+fn a_library_session_shows_a_pin_as_a_hex_with_a_broken_link() {
+    let mut inspector = Inspector::new(library_session(), Contrast::Standard);
+    let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: TOKEN, color: BLUE };
+    inspector.workspace.borrow_mut().apply(&inspector.theme, vec![SessionEdit::set(pin, "Pin")]);
+    inspector.fixture.frame(Vec::new()).idle(2);
+    assert!(inspector.shows("#336699"), "the source field shows the pin as a hex");
+}
