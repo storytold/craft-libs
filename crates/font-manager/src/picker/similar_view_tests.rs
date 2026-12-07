@@ -9,7 +9,7 @@ use craft_font_catalog::{Limits, Os, Source};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Room, trial};
-use egui::{Key, Modifiers};
+use egui::{Event, Key, Modifiers};
 
 use super::{Catalog, FilterLayout, FontFilters, FontPicker, FontPickerSettings};
 use crate::FontEnv;
@@ -27,13 +27,13 @@ fn catalog_of(faces: &[&[u8]]) -> Arc<Catalog> {
     catalog
 }
 
-/// A library picker on a field showing Inter over Inter (two styles) and Hack, with `filters` bound so the filter
-/// bar and the class column show; the bound filters stay readable through the returned cell.
-fn rig(filters: FontFilters) -> (Fixture, Rc<RefCell<FontFilters>>) {
+/// A library picker on a field showing `family` over Inter (two styles) and Hack, with `filters` bound so the
+/// filter bar and the class column show; the bound filters stay readable through the returned cell.
+fn rig_on(family: &str, filters: FontFilters) -> (Fixture, Rc<RefCell<FontFilters>>) {
     let catalog = catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR]);
     let held = Rc::new(RefCell::new(filters));
     let bound = Rc::clone(&held);
-    let mut family = "Inter".to_owned();
+    let mut family = family.to_owned();
     let mut settings = FontPickerSettings::default();
     let mut fixture = Fixture::new(move |ui| {
         let mut filters = bound.borrow_mut();
@@ -45,6 +45,10 @@ fn rig(filters: FontFilters) -> (Fixture, Rc<RefCell<FontFilters>>) {
     fixture.in_room(Room::Window).settle();
     fixture.key(Key::Tab, Modifiers::NONE).key(Key::ArrowDown, Modifiers::ALT).settle();
     (fixture, held)
+}
+
+fn rig(filters: FontFilters) -> (Fixture, Rc<RefCell<FontFilters>>) {
+    rig_on("Inter", filters)
 }
 
 /// The same picker in the `Chips` layout, with the similar filter already on.
@@ -116,6 +120,29 @@ fn the_label_names_the_row_the_toggle_took() {
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     click_similar(&mut fixture);
     assert!(painted(&fixture, "Similar to Hack..."), "the label follows the reference");
+}
+
+/// The similar view takes a reference it can name: with an empty field and no row under the lead, the toggle
+/// stays off and no label shows.
+#[trial]
+fn the_similar_toggle_stays_off_without_a_reference_family() {
+    let (mut fixture, filters) = rig_on("", FontFilters::default());
+    click_similar(&mut fixture);
+    assert_eq!(similar_of(&filters), None, "an empty reference keeps the view off");
+    assert!(!fixture.texts().iter().any(|shown| shown.text.starts_with("Similar to")), "no label names nobody");
+}
+
+/// A pointer that left the rows ended its own preview, so the toggle it presses has only the field's family to
+/// take: the hovered row reaches the view through the lead, not through a pointer that has gone.
+#[trial]
+fn a_pointer_that_left_the_rows_falls_back_to_the_field_family() {
+    let (mut fixture, filters) = rig(FontFilters::default());
+    if let Some(hack) = fixture.by_label("Hack") {
+        fixture.frame(vec![Event::PointerMoved(hack.center())]).settle();
+    }
+    click_similar(&mut fixture);
+    assert_eq!(similar_of(&filters).as_deref(), Some("Inter"), "the field's family names the reference");
+    assert!(painted(&fixture, "Similar to Inter..."), "and the label says the same");
 }
 
 /// The similar view lists families, not classes: the class column is collapsed while it is on.
