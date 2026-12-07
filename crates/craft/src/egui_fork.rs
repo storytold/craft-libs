@@ -3,7 +3,13 @@
 /// The egui fork the library is built and tested with. Apps patch egui to exactly this.
 pub const GIT: &str = "https://github.com/storytold/egui.git";
 /// The commit of [`GIT`].
-pub const REV: &str = "079906a4e03f06680c1e971808416a25827c6685";
+pub const REV: &str = "6efc317490d9aaac118cd7a2bc9471b0a2eca96d";
+
+/// The winit fork that egui-winit at [`REV`] is built with. Apps patch winit to exactly this.
+pub const WINIT_GIT: &str = "https://github.com/storytold/winit.git";
+/// The commit of [`WINIT_GIT`]. egui-winit at [`REV`] calls `with_tool_window`, which this commit
+/// adds, so an app that moves the egui pin moves this pin with it.
+pub const WINIT_REV: &str = "3fd7ae64762f82a73b78bd24f453f82c4291067d";
 
 /// The packages the workspace patches to the fork (the `[patch.crates-io]` entries that name [`GIT`]).
 pub const PACKAGES: &[&str] = &[
@@ -23,20 +29,26 @@ pub const PACKAGES: &[&str] = &[
     "epaint_default_fonts",
 ];
 
-/// Checks an app's Cargo.lock: every egui-family package must come from [`GIT`] at [`REV`], and
-/// none from crates.io. Err lists each package and the source it has.
+/// Checks an app's Cargo.lock: every egui-family package must come from [`GIT`] at [`REV`], winit
+/// must come from [`WINIT_GIT`] at [`WINIT_REV`], and none from crates.io. Err lists each package
+/// and the source it has.
 pub fn check_lockfile(lock: &str) -> Result<(), String> {
     let doc: toml::Table = lock.parse().map_err(|e| format!("Cargo.lock does not parse: {e}"))?;
     let expected = format!("git+{GIT}?rev={REV}#{REV}");
+    let expected_winit = format!("git+{WINIT_GIT}?rev={WINIT_REV}#{WINIT_REV}");
     let mut bad = Vec::new();
     let packages = doc.get("package").and_then(|p| p.as_array()).map_or(&[][..], Vec::as_slice);
     for package in packages {
         let Some(name) = package.get("name").and_then(|n| n.as_str()) else { continue };
-        if !PACKAGES.contains(&name) {
+        let wanted = if name == "winit" {
+            &expected_winit
+        } else if PACKAGES.contains(&name) {
+            &expected
+        } else {
             continue;
-        }
+        };
         let source = package.get("source").and_then(|s| s.as_str()).unwrap_or("(a path)");
-        if source != expected {
+        if source != wanted {
             let version = package.get("version").and_then(|v| v.as_str()).unwrap_or("?");
             bad.push(format!("  {name} {version}: {source}"));
         }
@@ -44,5 +56,8 @@ pub fn check_lockfile(lock: &str) -> Result<(), String> {
     if bad.is_empty() {
         return Ok(());
     }
-    Err(format!("egui packages must come from {GIT} at {REV}; patch them in the workspace's [patch.crates-io]:\n{}", bad.join("\n")))
+    Err(format!(
+        "egui packages must come from {GIT} at {REV} and winit from {WINIT_GIT} at {WINIT_REV}; patch them in the workspace's [patch.crates-io]:\n{}",
+        bad.join("\n")
+    ))
 }
