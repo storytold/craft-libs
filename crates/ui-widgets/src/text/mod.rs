@@ -16,15 +16,15 @@ pub(crate) mod zoom_field;
 pub use adorn::{Adornment, Placed, place, reserve};
 pub use alt_text::{AltText, AltTextField, AltTextFieldStyle, AltTextWords};
 pub use chips::{ChipCodec, ChipField, ChipFieldOutput, ChipFieldStyle, ChipWords, PartialChips};
-pub use hex::{HexCodec, HexField};
+pub use hex::{HexCodec, HexField, HexPrefix, HexShorthand};
 pub use linked::{LinkMode, LinkedFields, LinkedFieldsStyle, LinkedLayout, LinkedOutput, LinkedWords, follow_equal, follow_ratio, link_toggle};
 pub use number::{
-    NamedOr, NumberEnter, NumberField, NumberLook, NumberName, NumberOutput, NumberPick, NumberPrecision, NumberStepper, NumberStyle, NumberValue,
-    PresetClick, RangeAlert, StepArrows, UnitPlacement,
+    NamedOr, NumberEnter, NumberField, NumberFit, NumberLook, NumberName, NumberOutput, NumberPick, NumberPrecision, NumberStepper, NumberStyle,
+    NumberValue, PresetClick, RangeAlert, StepArrows, UnitPlacement,
 };
 pub use selectable_text::{SelectableStyle, SelectableText};
 pub use text_field::TextField;
-pub use word_run::{RunWord, WordRun, WordRunOutput, WordRunStyle, WordState};
+pub use word_run::{RunWord, WordRange, WordRun, WordRunOutput, WordRunStyle, WordState};
 pub use words::TextWords;
 pub use zoom_field::{InvalidZoom, ZoomField, ZoomFieldOutput, ZoomScale};
 
@@ -34,6 +34,8 @@ use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceLook};
 use craft_behavior::{Insets, Metrics, PartKey};
 use craft_theme::{ControlSize, Stateful, States};
 use egui::Vec2;
+
+pub use craft_ui_contract::style::FieldLook;
 
 /// The style of a text field: padding and minimum size from the control metrics, and the sizes of the adornments
 /// a field draws beside its text (`adorn::place`).
@@ -75,6 +77,34 @@ impl FieldStyle {
         let off = cx.color(cx.tokens.color.text.disabled);
         let glyph = IconLook::new(control.icon, Stateful::new(ink).off(States::new(ink, ink, ink, off)));
         FieldStyle { surface: cx.field(), metrics, glyph, button: cx.control_of(ControlSize::Sm).height }
+    }
+
+    /// The style with its glyph adornments `side` points square: a select's mark at the icon size.
+    #[must_use]
+    pub(crate) fn glyph_side(mut self, side: f32) -> FieldStyle {
+        self.glyph.side = side;
+        self
+    }
+
+    /// The style for `look`: `Inline` takes [`StyleCx::inline_field`]'s surface (its hover by the app's
+    /// [`InlineHover`](crate::style::InlineHover)), and in a rack of dense rows ([`ControlPlace::Rack`]) it stands as
+    /// its text does, a body line and `space.gap.tight` high and its text half that gap in from each side, as a rack's
+    /// buttons stand a caption line high. The other looks return `self`.
+    ///
+    /// [`ControlPlace::Rack`]: crate::buttons::ControlPlace::Rack
+    #[must_use]
+    pub fn look(mut self, cx: &StyleCx<'_>, look: FieldLook) -> FieldStyle {
+        if look == FieldLook::Inline {
+            self.surface = cx.inline_field();
+            if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::Rack {
+                let tight = cx.tokens.space.gap.tight;
+                self.metrics.min_size.y = cx.tokens.typography.get(crate::style::TypeRole::Body).line_height + tight;
+                // Its text stands half the tight gap in from each side too, so a rack's column of values is as narrow
+                // as they are (a panner's fields beside its pad).
+                (self.metrics.padding.start, self.metrics.padding.end) = (tight / 2.0, tight / 2.0);
+            }
+        }
+        self
     }
 
     /// The style of a field whose `measure` gives its whole width (its widest value or time): the look, padding and

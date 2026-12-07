@@ -858,3 +858,26 @@ fn the_dialog_face_keeps_its_top_and_field_in_place_while_the_query_changes_its_
     assert!((typed.top() - opened.top()).abs() <= 0.5, "the box's top stays put: {typed:?} against {opened:?}");
     assert!((typed_field.top() - opened_field.top()).abs() <= 0.5, "the field stays put: {typed_field:?} against {opened_field:?}");
 }
+
+/// The palette's box takes its width from its own size, `size.palette.width`: an app that shortens its dialogs'
+/// paragraph line (`size.dialog.wrap`, FilmCraft's 300) keeps its palette as wide as it was. Guards against the box
+/// reading the paragraph line, which narrowed the palette with every app that shortened its paragraphs.
+#[trial]
+fn the_palette_width_follows_its_own_size_not_the_paragraph_line() {
+    let width = |overrides: &[(&str, f32)]| {
+        let mut sizes = craft_theme::AppSizes::default();
+        for (path, value) in overrides {
+            sizes.all.insert((*path).to_owned(), craft_theme::SizeValue::Number(*value));
+        }
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = Arc::new(sizes);
+        let Rig { mut fixture, .. } = rig(vec![entry("cut", "Cut"), entry("copy", "Copy")], None, false, |_| ());
+        fixture.root(root).room(Vec2::new(1600.0, 900.0)).settle();
+        fixture.by_role(Role::DIALOG).first().expect("the palette's box shows").rect.width()
+    };
+    let standard = width(&[]);
+    let short_paragraphs = width(&[("size.dialog.wrap", 300.0)]);
+    let wider = width(&[("size.palette.width", 640.0)]);
+    assert!((short_paragraphs - standard).abs() <= 0.5, "a shorter paragraph line leaves the palette's width: {standard} then {short_paragraphs}");
+    assert!(wider > standard + 100.0, "a wider palette size widens the box: {standard} then {wider}");
+}

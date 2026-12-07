@@ -1,4 +1,5 @@
 pub(crate) mod band;
+pub(crate) mod direction;
 pub(crate) mod disabled_access;
 pub(crate) mod editor;
 pub(crate) mod idle;

@@ -115,6 +115,22 @@ fn challenge_authentication_refuses_a_wrong_or_missing_proof() {
     }
 }
 
+// A missing token never causes this policy to create a file.
+#[trial]
+fn given_server_token_never_generates_or_writes() {
+    assert_eq!(given_server_token(Some(&TOKEN.to_uppercase()), None).unwrap(), TOKEN);
+    assert!(given_server_token(Some("bad"), None).is_err());
+    assert!(given_server_token(None, None).is_err());
+    let dir = scratch_dir("given-token");
+    let file = dir.join("token");
+    assert!(given_server_token(None, Some(&file)).is_err());
+    assert!(!file.exists());
+    let created = server_token(None, Some(&file)).unwrap();
+    assert_eq!(given_server_token(None, Some(&file)).unwrap(), created);
+    assert!(given_server_token(Some(TOKEN), Some(&file)).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // Tokens are 64 lower-case hex; a file token is trimmed; both supplied is a conflict.
 #[trial]
 fn server_token_sources_and_validation() {
