@@ -797,6 +797,6 @@ Copyright (c) 2018-present Enkia. The upstream licence text is retained in
 licenses/tokyo-night/LICENSE.txt.
 crates/theme/themes/gruvbox.json (the craft.gruvbox built-in theme) takes its colour values from
 the Gruvbox palette by Pavel Pertsev (morhetz), https://github.com/morhetz/gruvbox at
-ef8864bb42bf244f0295d1c5a403b27e3d139695 (colors/gruvbox.vim). Its README states "MIT/X11" and its
-package.json "license": "MIT"; the repository has no licence file and names no copyright line, so
-there is no licence text to retain.
+ef8864bb42bf244f0295d1c5a403b27e3d139695 (colors/gruvbox.vim), under the MIT License as declared in
+its README ("MIT/X11") and package.json; the upstream repository contains no licence text or
+copyright line, so none is retained.
