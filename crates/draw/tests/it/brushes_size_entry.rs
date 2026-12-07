@@ -86,7 +86,7 @@ fn brushes_size_text_that_is_not_a_number_is_refused_on_enter_and_reported() {
 
 #[trial]
 fn brushes_size_valid_and_leading_number_entries_are_not_reported() {
-    for (typed, kept) in [("120", 120.0), ("5000", 5000.0), ("12abc", 12.0)] {
+    for (typed, kept) in [("120", 120.0), ("5000", 5000.0), ("12abc", 12.0), ("1,234abc", 1234.0)] {
         let (mut fixture, host) = fixture(false);
         enter(&mut fixture, typed);
         let host = host.borrow();
