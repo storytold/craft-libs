@@ -195,11 +195,19 @@ fn at_zoom_0_25_the_stop_disc_shadows_part_of_a_midpoint_diamond_on_a_short_line
     let short = GradientLine::new(Point::new(150.0, 250.0), Point::new(450.0, 250.0));
     let mut z = zones(short, 0.25);
     let mid = z.at(0.25);
-    assert_eq!(z.press(mid, vec2(9.0, -18.0)), Some(LinePart::Stop(1)), "the reviewer's press: the stop's 22 px disc covers the diamond's outer corner");
+    assert_eq!(
+        z.press(mid, vec2(9.0, -18.0)),
+        Some(LinePart::Stop(1)),
+        "the reviewer's press: the stop's 22 px disc covers the diamond's outer corner"
+    );
     assert_eq!(z.press(mid, vec2(8.0, -18.0)), Some(LinePart::Stop(1)), "and the shadow reaches into the diamond's widest row");
     let mut z = zones(short, 1.0);
     let mid = z.at(0.25);
-    assert_eq!(z.press(mid, vec2(8.0, -18.0)), Some(LinePart::Midpoint(0)), "at zoom 1 that press is the midpoint's: the shadow is the zoom, not the shape");
+    assert_eq!(
+        z.press(mid, vec2(8.0, -18.0)),
+        Some(LinePart::Midpoint(0)),
+        "at zoom 1 that press is the midpoint's: the shadow is the zoom, not the shape"
+    );
 }
 
 /// A colour stop no end sits on takes a press 22 screen px around it, along the line and across it.
