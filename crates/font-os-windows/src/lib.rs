@@ -1,10 +1,11 @@
 //! The Win32 calls craft-font-store makes to put its fonts within reach of every app of the user
 //! on Windows 10 1809 and later: the per-user font registry (`HKCU\Software\Microsoft\Windows
 //! NT\CurrentVersion\Fonts`), `AddFontResourceW` and `RemoveFontResourceW` for the running
-//! session, and the `WM_FONTCHANGE` broadcast.
+//! session, and the `WM_FONTCHANGE` broadcast. It also lists the files of the fonts GDI has
+//! loaded ([`gdi_font_files`]).
 //!
-//! This is the one crate in `crates/` that may use `unsafe` (AGENTS.md): the session calls exist
-//! only as unsafe functions. Each one is a small function of its own with `allow(unsafe_code)`.
+//! This is the one crate in `crates/` that may use `unsafe` (AGENTS.md): the session calls and
+//! the DirectWrite (COM) and GDI calls exist only as unsafe functions. Each one is a small function of its own with `allow(unsafe_code)`.
 //! On other systems the calls report that they are unsupported, or do nothing.
 
 use std::io;
@@ -50,6 +51,29 @@ pub fn unregister(name: &str, path: &Path) -> io::Result<()> {
 pub fn broadcast_font_change() {
     imp::broadcast_font_change();
 }
+
+/// The local files of the fonts GDI has loaded, fonts a font service loads from its own folders
+/// included, which DirectWrite's system font collection doesn't always hold. A face's files are remembered
+/// while it stays listed and its files exist; with `refresh` every face is asked for anew. Empty
+/// when DirectWrite or GDI fails, and on other systems.
+pub fn gdi_font_files(refresh: bool) -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        gdi::gdi_font_files(refresh)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = refresh;
+        Vec::new()
+    }
+}
+
+#[cfg(windows)]
+mod gdi;
+
+/// A font file loaded with GDI for this process only, for tests of code that lists GDI's fonts.
+#[cfg(all(windows, feature = "test-support"))]
+pub use gdi::PrivateFont;
 
 #[cfg(windows)]
 mod imp {

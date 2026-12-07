@@ -1576,8 +1576,12 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
         let again = narrowest < column - 0.5 || laid_out || column > rect.width() + 0.5 || wider || kept_again;
         ((inner, rect, again, column), again)
     });
-    // 0 when the first sweep stands, so nothing an earlier run of the pass left is read.
-    found(&ctx, true, key, Vec2::ZERO, Vec2::new(if again { column } else { 0.0 }, 0.0));
+    // 0 when the first sweep stands, so nothing an earlier run of the pass left is read; with nothing left, no record,
+    // so a run in a bounded room records what one in an unbounded room does (which runs no column) and a kept
+    // transcript's hole compares the same (`layout_memory::check_hole`).
+    if again || this_pass(&ctx, false, key).is_some() {
+        found(&ctx, true, key, Vec2::ZERO, Vec2::new(if again { column } else { 0.0 }, 0.0));
+    }
     // The second sweep reads the held children's kinds (`held_kind`); the column's record closes after it.
     let inner = if again {
         sweep(ui, Some(ColumnSweep::Column(id, column)), &mut body)
