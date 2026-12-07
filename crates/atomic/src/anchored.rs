@@ -278,32 +278,6 @@ fn keep_permissions_at(dir: &OwnedFd, name: &OsStr, stage: &File, shown: &Path, 
     rustix::fs::fchmod(stage, mode & mask).map_err(|e| permissions_error(e.into(), path))
 }
 
-#[cfg(test)]
-mod flush_tests {
-    use std::io;
-    use std::path::Path;
-
-    /// A folder flush that fails after the rename is reported as not flushed; one the file system
-    /// can't do counts as flushed.
-    #[test]
-    fn a_failed_folder_flush_is_reported() {
-        let path = Path::new("doc.txt");
-        let e = super::flushed(Err(io::Error::from_raw_os_error(5)), path).unwrap_err();
-        assert!(crate::written_but_not_flushed(&e), "EIO is reported as not flushed: {e}");
-        assert!(super::flushed(Err(io::Error::new(io::ErrorKind::Unsupported, "no")), path).is_ok());
-        assert!(super::flushed(Err(io::Error::new(io::ErrorKind::InvalidInput, "no")), path).is_ok());
-        assert!(super::flushed(Ok(()), path).is_ok());
-    }
-
-    /// A folder that can be flushed is flushed through the open handle.
-    #[test]
-    fn an_open_folder_is_flushed() {
-        use rustix::fs::{Mode, OFlags};
-        let dir = rustix::fs::open(std::env::temp_dir(), OFlags::RDONLY | OFlags::DIRECTORY, Mode::empty()).unwrap();
-        assert!(super::flush_folder(&dir).is_ok());
-    }
-}
-
 #[cfg(target_os = "macos")]
 fn keep_attributes_at(dir: &OwnedFd, name: &OsStr, stage: &File) -> io::Result<()> {
     use std::os::macos::fs::FileTimesExt;
@@ -353,4 +327,30 @@ fn keep_attributes_at(dir: &OwnedFd, name: &OsStr, stage: &File) -> io::Result<(
         let _ = stage.set_times(std::fs::FileTimes::new().set_created(created));
     }
     same_entry()
+}
+
+#[cfg(test)]
+mod flush_tests {
+    use std::io;
+    use std::path::Path;
+
+    /// A folder flush that fails after the rename is reported as not flushed; one the file system
+    /// can't do counts as flushed.
+    #[test]
+    fn a_failed_folder_flush_is_reported() {
+        let path = Path::new("doc.txt");
+        let e = super::flushed(Err(io::Error::from_raw_os_error(5)), path).unwrap_err();
+        assert!(crate::written_but_not_flushed(&e), "EIO is reported as not flushed: {e}");
+        assert!(super::flushed(Err(io::Error::new(io::ErrorKind::Unsupported, "no")), path).is_ok());
+        assert!(super::flushed(Err(io::Error::new(io::ErrorKind::InvalidInput, "no")), path).is_ok());
+        assert!(super::flushed(Ok(()), path).is_ok());
+    }
+
+    /// A folder that can be flushed is flushed through the open handle.
+    #[test]
+    fn an_open_folder_is_flushed() {
+        use rustix::fs::{Mode, OFlags};
+        let dir = rustix::fs::open(std::env::temp_dir(), OFlags::RDONLY | OFlags::DIRECTORY, Mode::empty()).unwrap();
+        assert!(super::flush_folder(&dir).is_ok());
+    }
 }
