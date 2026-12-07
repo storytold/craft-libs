@@ -2,7 +2,7 @@
 
 use super::{
     AppLayerEditor, Basics, Changes, Editing, Inspector, ModeLink, Modes, Problems, ReadOnly, RolesPanel, Scope, Selected, Selection, SessionEdit,
-    ThemeSubject, mode_views,
+    Since, ThemeSubject, mode_views,
 };
 use crate::editing::LayerHeader;
 use craft_theme::edit::{Change, Edit, PinSlot, Seed, apply, apply_all, diff};
@@ -102,7 +102,7 @@ fn inspector_editing(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 // A click on a pair reports its token; the story keeps the pick, as the host does.
 #[story(Problems<'static>, covers = [], drive = Drive::Activate)]
 fn problems(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    if let Some(pick) = Problems::new(&EXPLAINED, &subject()).show(ui).picked {
+    if let Some(pick) = Problems::new(&mode_views(ui.ctx(), &subject()), &subject()).show(ui).picked {
         *data.value("pick", Selection::None) = pick;
     }
     StoryOutput::default()
@@ -193,21 +193,21 @@ static EDITED: LazyLock<Vec<Change>> = LazyLock::new(|| {
 // A Revert on a row or Revert all sends its edit out; the story has no session to take it.
 #[story(Changes<'static>, covers = [], drive = Drive::Activate)]
 fn changes(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let _ = Changes::new(&EDITED).show(ui);
+    let _ = Changes::new(&EDITED, Since::Saved).show(ui);
     StoryOutput::default()
 }
 
 // A built-in theme takes no edits: the buttons are off and the notice says why.
 #[story(Changes<'static>, covers = [])]
 fn changes_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let _ = Changes::new(&EDITED).read_only(ReadOnly::Builtin).show(ui);
+    let _ = Changes::new(&EDITED, Since::Saved).read_only(ReadOnly::Builtin).show(ui);
     StoryOutput::default()
 }
 
 // No differences: the line says so and Revert all is off.
 #[story(Changes<'static>, covers = [])]
 fn changes_none(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let _ = Changes::new(&[]).show(ui);
+    let _ = Changes::new(&[], Since::Saved).show(ui);
     StoryOutput::default()
 }
 

@@ -2,15 +2,16 @@
 //! companion the theme names (its icon pack and app-icon set) and its draft, each with a Revert, and the set of tokens
 //! the diff touches, which the token browser marks.
 
-use super::words::{change_words, value_color, value_text};
+use super::words::{change_code, value_color, value_text};
 use craft_theme::app_icons::{self, AppIconSetDef, AppIconsChange, Drawing};
 use craft_theme::edit::{Change, Key, Value, diff};
 use craft_theme::icon_pack::{self, IconPackDef, PackChange};
 use craft_theme::variant::Tone;
 use craft_theme::{ColorToken, Srgba, ThemeDef};
 use craft_ui::buttons::Button;
+use craft_ui::choice::Segmented;
 use craft_ui::choice::Swatch;
-use craft_ui::contract::{Gap, MemoProps, Pattern, Props, Scroll, Show as _, ShowContainer as _, Tracked, clicked};
+use craft_ui::contract::{Bind, Entry, Gap, MemoProps, Pattern, Props, Scroll, Show as _, ShowContainer as _, Tracked, clicked};
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
@@ -55,6 +56,7 @@ pub(crate) struct CompanionChangesSubject<'a> {
 /// reverts it.
 #[derive(Clone, Debug)]
 pub struct CompanionRow {
+    group: &'static str,
     words: String,
     saved: String,
     draft: String,
@@ -86,12 +88,49 @@ pub(crate) fn changed_tokens(changes: &[Change]) -> HashSet<ColorToken> {
         .collect()
 }
 
-/// The list of changes: the key in words, the saved and the draft value (a colour as a chip with its hex) and Revert on
-/// each row, and Revert all over them. Reverts come back as session edits. A refused revert shows its first error at the
-/// row of its key.
+/// What the Changes panel compares the draft with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::contract::PlainData)]
+#[non_exhaustive]
+pub enum Since {
+    /// The saved theme.
+    #[default]
+    Saved,
+    /// The theme the draft is based on.
+    Base,
+}
+
+/// The draft and the theme it is based on, both tracked.
+#[derive(Clone, Copy, MemoProps)]
+pub(crate) struct BaseSubject<'a> {
+    pub(crate) draft: &'a Tracked<Arc<ThemeDef>>,
+    pub(crate) base: &'a Tracked<Option<Arc<ThemeDef>>>,
+}
+
+/// The differences between the base and the draft, built once per pair of values; empty without a base.
+pub(crate) fn base_changes(ctx: &Context, subject: &BaseSubject<'_>) -> Arc<Vec<Change>> {
+    craft_ui::runtime::derived::derived(ctx, Id::NULL.with("craft-theme-editor.base-changes"), subject, || {
+        subject.base.as_ref().map(|base| diff(base, subject.draft)).unwrap_or_default()
+    })
+}
+
+/// What the Changes panel sent in one pass.
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct ChangesOutput {
+    /// The reverts, in order.
+    pub edits: Vec<SessionEdit>,
+    /// The comparison the user picked.
+    pub since: Option<Since>,
+}
+
+/// The list of changes grouped as Seeds, Roles, Shape, Apps, Icons and App icons: each as its code with the old and the
+/// new value (a colour as a chip with its hex) and ↺ to revert it, and Revert all over them. Reverts come back as
+/// session edits. A refused revert shows its first error at the row of its key.
 #[derive(Pattern, Props)]
 pub struct Changes<'a> {
     changes: &'a [Change],
+    since: Since,
+    has_base: bool,
     /// The differences in the companions the theme names.
     #[prop]
     companion_changes: &'a [CompanionRow],
@@ -104,71 +143,112 @@ pub struct Changes<'a> {
 }
 
 impl<'a> Changes<'a> {
-    /// The panel over `changes`, the differences in a session.
-    pub fn new(changes: &'a [Change]) -> Self {
-        Changes { changes, companion_changes: &[], read_only: None, refused: None }
+    /// The panel over `changes`, the differences in a session, against `since`.
+    pub fn new(changes: &'a [Change], since: Since) -> Self {
+        Changes { changes, since, has_base: false, companion_changes: &[], read_only: None, refused: None }
     }
 
-    /// Shows the panel across the room offered, scrolling. The edits the user made in this pass.
-    pub fn show(self, ui: &mut Ui) -> Vec<SessionEdit> {
-        let Changes { changes, companion_changes, read_only, refused } = self;
-        let mut out = Vec::new();
+    /// The draft has a base to compare with.
+    #[must_use]
+    pub fn has_base(mut self, has_base: bool) -> Self {
+        self.has_base = has_base;
+        self
+    }
+
+    /// Shows the panel across the room offered, scrolling.
+    pub fn show(self, ui: &mut Ui) -> ChangesOutput {
+        let Changes { changes, since, has_base, companion_changes, read_only, refused } = self;
+        let mut out = ChangesOutput::default();
         let enabled = read_only.is_none();
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| {
             if let Some(why) = read_only {
                 Notice::new(Tone::Info, why.notice()).show(ui);
             }
+            let mut picked = since;
+            let entries = [
+                Entry::new(Since::Saved, "saved").description("Since the saved theme"),
+                Entry::new(Since::Base, "\u{2282} base").description("Since the base theme").enabled(has_base),
+            ];
+            Segmented::new("Since", Bind::bound(&mut picked), &entries).show(ui);
+            if picked != since {
+                out.since = Some(picked);
+            }
             let count = changes.len() + companion_changes.len();
-            let line = match count {
-                0 => "No changes".to_owned(),
-                1 => "1 change from the saved theme".to_owned(),
-                n => format!("{n} changes from the saved theme"),
-            };
-            Text::new(line).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-            if clicked(&Button::new("Revert all").enabled(enabled && count > 0).show(ui)) {
-                out.push(SessionEdit::revert_all("Revert all changes"));
+            if since == Since::Saved && clicked(&Button::new("Revert all").enabled(enabled && count > 0).show(ui)) {
+                out.edits.push(SessionEdit::revert_all("Revert all changes"));
             }
-            for (at, change) in changes.iter().enumerate() {
-                change_row(ui, at, change, enabled, refused, &mut out);
+            if since == Since::Base && clicked(&Button::new("Revert all").enabled(enabled && !changes.is_empty()).show(ui)) {
+                out.edits.extend(changes.iter().map(|change| SessionEdit::revert(change.clone(), format!("Revert {}", change_code(change)))));
             }
-            for (at, row) in companion_changes.iter().enumerate() {
-                companion_row(ui, changes.len() + at, row, enabled, &mut out);
+            if count == 0 {
+                Text::new("No changes").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            }
+            for group in GROUPS {
+                let rows: Vec<(usize, &Change)> = changes.iter().enumerate().filter(|(_, change)| group_of_change(&change.key) == *group).collect();
+                let companions: Vec<(usize, &CompanionRow)> = companion_changes.iter().enumerate().filter(|(_, row)| row.group == *group).collect();
+                if rows.is_empty() && companions.is_empty() {
+                    continue;
+                }
+                Text::new(*group).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                for (at, change) in rows {
+                    change_row(ui, at, change, enabled, refused, &mut out.edits);
+                }
+                for (at, row) in companions {
+                    companion_row(ui, changes.len() + at, row, enabled, &mut out.edits);
+                }
             }
         });
         out
     }
 }
 
-/// One change as a field named by its key in words: `saved to draft`, Revert, and the refusal of a revert that was not
-/// valid as its help line.
+/// The groups of the panel, in order.
+const GROUPS: &[&str] = &["Theme", "Seeds", "Roles", "Shape", "Apps", "Icons", "App icons"];
+
+/// The group a change is listed under.
+fn group_of_change(key: &Key) -> &'static str {
+    match key {
+        Key::Name | Key::Author | Key::Description | Key::Variants | Key::ContrastIntent => "Theme",
+        Key::Seed(_) | Key::ModeSeed(..) => "Seeds",
+        Key::Pin(slot, ..) if slot.app.is_some() => "Apps",
+        Key::Pin(..) => "Roles",
+        Key::Shape(_) => "Shape",
+        Key::AppSection(_) | Key::AppControls(_) | Key::AppShape(..) => "Apps",
+        Key::IconPack => "Icons",
+        Key::AppIcons => "App icons",
+    }
+}
+
+/// One change as a field named by its code: `old -> new`, ↺, and the refusal of a revert that was not valid as its help
+/// line.
 fn change_row(ui: &mut Ui, at: usize, change: &Change, enabled: bool, refused: Option<&Refusal>, out: &mut Vec<SessionEdit>) {
-    let words = change_words(change);
-    let mut field = Field::new(words.clone());
+    let code = change_code(change);
+    let mut field = Field::new(code.clone());
     if let Some(help) = refusal_help(refused, |key| *key == change.key) {
         field = field.help(help);
     }
     field.show(ui, |ui, _| {
         Row::new().wrap(true).show(ui, |ui, _| {
-            value(ui, (at, 0), &format!("{words}, saved"), change.saved.as_ref());
-            Text::new("to").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-            value(ui, (at, 1), &format!("{words}, draft"), change.draft.as_ref());
-            let revert = Button::new(format!("Revert {words}")).painted("Revert").id_salt(at).enabled(enabled).show(ui);
+            value(ui, (at, 0), &format!("{code}, old"), change.saved.as_ref());
+            Text::new("\u{2192}").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            value(ui, (at, 1), &format!("{code}, new"), change.draft.as_ref());
+            let revert = Button::new(format!("Revert {code}")).painted("\u{21BA}").id_salt(at).enabled(enabled).show(ui);
             if clicked(&revert) {
-                out.push(SessionEdit::revert(change.clone(), format!("Revert {words}")));
+                out.push(SessionEdit::revert(change.clone(), format!("Revert {code}")));
             }
         });
     });
 }
 
-/// One difference in a companion: `saved to draft` in words, and Revert.
+/// One difference in a companion: `old -> new` and ↺.
 fn companion_row(ui: &mut Ui, at: usize, row: &CompanionRow, enabled: bool, out: &mut Vec<SessionEdit>) {
-    let CompanionRow { words, saved, draft, revert } = row;
+    let CompanionRow { words, saved, draft, revert, .. } = row;
     Field::new(words.clone()).show(ui, |ui, _| {
         Row::new().wrap(true).show(ui, |ui, _| {
             Text::new(saved.clone()).show(ui);
-            Text::new("to").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            Text::new("\u{2192}").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             Text::new(draft.clone()).show(ui);
-            let button = Button::new(format!("Revert {words}")).painted("Revert").id_salt(at).enabled(enabled).show(ui);
+            let button = Button::new(format!("Revert {words}")).painted("\u{21BA}").id_salt(at).enabled(enabled).show(ui);
             if clicked(&button) {
                 out.push(revert.clone());
             }
@@ -189,7 +269,7 @@ fn pack_row(change: &PackChange) -> CompanionRow {
         _ => ("Icon pack".to_owned(), String::new(), String::new()),
     };
     let revert = SessionEdit::pack(change.revert(), format!("Revert {words}"));
-    CompanionRow { words, saved, draft, revert }
+    CompanionRow { group: "Icons", words, saved, draft, revert }
 }
 
 /// An app-icon set difference as a row.
@@ -211,7 +291,7 @@ fn app_icons_row(change: &AppIconsChange) -> CompanionRow {
         _ => ("App icons".to_owned(), String::new(), String::new()),
     };
     let revert = SessionEdit::app_icons(change.revert(), format!("Revert {words}"));
-    CompanionRow { words, saved, draft, revert }
+    CompanionRow { group: "App icons", words, saved, draft, revert }
 }
 
 /// A value: its colour chip when it is a colour, and its text.

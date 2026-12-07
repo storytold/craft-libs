@@ -16,6 +16,7 @@ mod commands;
 mod document;
 pub mod drafts;
 pub(crate) mod editing;
+mod fix_contrast;
 mod icon_sheet;
 mod icons;
 mod info;
@@ -41,7 +42,7 @@ mod words;
 
 pub use app_icons::{AppIconRefusal, AppIconsAction, AppIconsHost};
 pub use basics::{Basics, BasicsOutput};
-pub use changes::{Changes, CompanionRow};
+pub use changes::{Changes, ChangesOutput, CompanionRow, Since};
 pub use commands::WorkspaceCommands;
 pub use document::{
     ConflictChoice, ConflictDialog, DocumentCx, DocumentDialog, DocumentsOutput, NameAnswer, NameDialog, NewThemeDialog, Place, SavesInFlight,
@@ -56,7 +57,7 @@ pub use library::{DeleteAnswer, DeleteDialog, DialogOutcome, LibraryAction, Libr
 pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList, ThemeOrigin};
 pub use new_theme::{NewTheme, ThemeCard};
 pub use panels::{PanelsOutput, ThemePanel, ThemePanels};
-pub use problems::{Problems, ProblemsOutput, ShownAppearance};
+pub use problems::{IssueGroup, Problems, ProblemsOutput, ShownAppearance, issue_groups};
 pub use roles::RolesPanel;
 pub use scope::{ModeLink, Modes, RoleWrite, Scope, role_edit, seed_edit, shape_edit};
 pub use selection::{ContrastPair, IconSlot, PickedPart, Selected, Selection, ShapeKey};
@@ -67,7 +68,7 @@ pub use session::{
 pub use status::{StatusSummary, ThemeStatus};
 pub use subject::{DraftLibrary, ModeExplained, SuiteApp, ThemeSubject, ThemeWorkspace, draft_library, explained, mode_views, mode_views_of};
 pub use thumbnail::{Specimen, Specimens};
-pub use uses::{RoleUses, UsesCache, UsesSummary, highlighted_roles, traces_for};
+pub use uses::{PlaceCounts, RoleUses, UsesCache, UsesSummary, highlighted_roles, traces_for};
 pub use words::{appearance_words, count_words};
 
 /// The stories this crate registers for the integration binary.

@@ -209,6 +209,12 @@ pub struct ThemeWorkspace {
     pub reveal: Tracked<Option<Selection>>,
     /// The app the editor is scoped to: its values show and edits write them. `None` is all apps.
     pub app: Tracked<Option<AppId>>,
+    /// Whether the Fix Contrast dialog is open.
+    pub fix_contrast: Tracked<bool>,
+    /// The theme the open document is based on, as the host's list holds it; the host sets it when it changes.
+    pub base: Tracked<Option<Arc<ThemeDef>>>,
+    /// What the Changes panel compares the draft with.
+    pub changes_against: Tracked<crate::changes::Since>,
     /// Whether edits write every mode of the theme or the one they are made in.
     pub link: Tracked<ModeLink>,
     /// The app's size overrides: the sizes the panels explain with.

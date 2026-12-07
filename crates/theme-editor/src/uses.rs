@@ -44,6 +44,26 @@ pub struct RoleUses {
     by_role: BTreeMap<ColorToken, Vec<Use>>,
 }
 
+/// The number of places each role shows in, for the Issues rows: the roles with no place are absent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlaceCounts(Vec<(ColorToken, u32)>);
+
+impl PlaceCounts {
+    /// The places of `token`: `None` while the records show none.
+    pub fn get(&self, token: ColorToken) -> Option<u32> {
+        self.0.iter().find(|(role, _)| *role == token).map(|(_, places)| *places)
+    }
+}
+
+impl std::hash::Hash for PlaceCounts {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        for (role, places) in &self.0 {
+            role.path().hash(state);
+            places.hash(state);
+        }
+    }
+}
+
 /// The counts the Inspector's Used by line shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, MemoProps)]
 #[non_exhaustive]
@@ -90,6 +110,11 @@ impl RoleUses {
     /// The uses of `token`.
     pub fn of_role(&self, token: ColorToken) -> &[Use] {
         self.by_role.get(&token).map_or(&[], Vec::as_slice)
+    }
+
+    /// The distinct places of every role.
+    pub fn place_counts(&self) -> PlaceCounts {
+        PlaceCounts(self.by_role.keys().map(|role| (*role, self.summary(&[*role]).places)).collect())
     }
 
     /// The counts over the union of `roles`: a place that shows two of them counts once.

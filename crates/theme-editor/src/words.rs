@@ -25,8 +25,14 @@ pub fn appearance_words(app: Option<&AppId>, mode: Mode, contrast: Contrast, siz
     format!("{app}{mode}, {contrast}, {size}")
 }
 
-/// The label of the button that pins a failing pair's foreground to the nearest passing colour.
-pub const NEAREST_PASSING: &str = "Use nearest passing colour";
+/// The label of the button that pins a failing pair's foreground to the nearest passing colour in each mode it fails.
+pub const FIX: &str = "Fix";
+
+/// The name of the button that shows a pair's places in the preview.
+pub const SHOW_IN_PREVIEW: &str = "Show in preview";
+
+/// The label of the undo step that fixes contrast.
+pub const FIX_CONTRAST: &str = "Fix contrast";
 
 /// The token's group as in `ColorTokens`: its first path segment.
 pub(crate) fn group_of(token: ColorToken) -> &'static str {
@@ -112,6 +118,29 @@ pub(crate) fn change_words(change: &Change) -> String {
         Key::AppSection(app) => format!("App {app}"),
         Key::AppControls(app) => format!("Controls ({app})"),
         Key::AppShape(app, field) => format!("{} ({app})", shape_name(*field)),
+    }
+}
+
+/// The code of a change: `accent`, `accent \u{263E}`, `state.selected \u{263E}` (with \u{25D1} for the High-contrast layer and the app's id
+/// for an app's value), `shape.radius`.
+pub(crate) fn change_code(change: &Change) -> String {
+    let glyph = |mode| if mode == Mode::Light { "\u{2600}" } else { "\u{263E}" };
+    match &change.key {
+        Key::Seed(seed) => crate::code::seed_code(*seed).to_owned(),
+        Key::ModeSeed(mode, seed) => format!("{} {}", crate::code::seed_code(*seed), glyph(*mode)),
+        Key::Pin(slot, mode, token) => {
+            let mut code = format!("{} {}", token.path(), glyph(*mode));
+            if slot.high_contrast {
+                code.push_str(" \u{25D1}");
+            }
+            if let Some(app) = &slot.app {
+                code.push_str(&format!(" {app}"));
+            }
+            code
+        }
+        Key::Shape(field) => format!("shape.{}", shape_name(*field).to_lowercase().replace(' ', "-")),
+        Key::AppShape(app, field) => format!("shape.{} {app}", shape_name(*field).to_lowercase().replace(' ', "-")),
+        _ => change_words(change),
     }
 }
 

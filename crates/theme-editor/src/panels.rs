@@ -6,7 +6,9 @@
 use crate::app_icon_sheet::AppIconSheet;
 use crate::app_icons::{AppIconRefusal, AppIconsAction, AppIconsPanel, app_rows};
 use crate::basics::Basics;
-use crate::changes::{Changes, ChangesSubject, CompanionChangesSubject, changed_tokens, changes, companion_changes};
+use crate::changes::{
+    BaseSubject, Changes, ChangesSubject, CompanionChangesSubject, Since, base_changes, changed_tokens, changes, companion_changes,
+};
 use crate::commands::WorkspaceCommands;
 use crate::editing::{ReadOnly, Refusal};
 use crate::icon_sheet::IconSheet;
@@ -14,10 +16,10 @@ use crate::icons::{IconRefusal, IconsAction, IconsPanel};
 use crate::inspector::{AppScope, Before, Editing, IconsContext, Inspector, Step};
 use crate::library::{self, LibraryAction};
 use crate::scope::{ModeLink, Scope};
-use crate::selection::{IconSlot, Selected, Selection};
+use crate::selection::{ContrastPair, IconSlot, Selected, Selection};
 use crate::session::{SessionEdit, SessionKey};
 use crate::subject::{SuiteApp, ThemeSubject, ThemeWorkspace, explained, library_with_draft, mode_views, mode_views_of};
-use crate::uses::{UsesSummary, highlighted_roles};
+use crate::uses::{PlaceCounts, UsesSummary, highlighted_roles};
 use crate::{AppLayerEditor, Problems, RolesPanel, ShownAppearance};
 use craft_theme::app_icons::AppIconSetDef;
 use craft_theme::icon_pack::IconPackDef;
@@ -64,6 +66,8 @@ pub struct PanelsOutput {
     pub edits: Vec<SessionEdit>,
     /// The appearance the Problems table last asked for: the host shows it.
     pub appearance: Option<ShownAppearance>,
+    /// The pair whose places an Issues row asked the preview to show.
+    pub issue: Option<ContrastPair>,
     /// What the Library panel asked for, in order.
     pub library: Vec<LibraryAction>,
     /// What the Icons panel asked for, in order.
@@ -84,6 +88,8 @@ pub struct ThemePanels<'a> {
     edits: Vec<SessionEdit>,
     /// The appearances the Problems table asked for in this pass.
     shown: Vec<ShownAppearance>,
+    /// The pairs the Issues rows asked the preview to show in this pass.
+    issues: Vec<ContrastPair>,
     /// The actions the Library panel sent in this pass.
     library: Vec<LibraryAction>,
     /// The actions the Icons panel sent in this pass.
@@ -94,6 +100,8 @@ pub struct ThemePanels<'a> {
     scope: Vec<CommandRef>,
     /// The counts of the Used by line.
     uses: UsesSummary,
+    /// The places of each role, for the Issues rows.
+    places: PlaceCounts,
 }
 
 impl<'a> ThemePanels<'a> {
@@ -107,12 +115,21 @@ impl<'a> ThemePanels<'a> {
             sizes: Vec::new(),
             edits: Vec::new(),
             shown: Vec::new(),
+            issues: Vec::new(),
             library: Vec::new(),
             icons: Vec::new(),
             app_icons: Vec::new(),
             scope: Vec::new(),
             uses: UsesSummary::default(),
+            places: PlaceCounts::default(),
         }
+    }
+
+    /// The Issues rows show the places of each role in `places`.
+    #[must_use]
+    pub fn places(mut self, places: PlaceCounts) -> Self {
+        self.places = places;
+        self
     }
 
     /// The Inspector's Used by line shows `uses`.
@@ -145,6 +162,9 @@ impl<'a> ThemePanels<'a> {
             selection,
             reveal,
             app,
+            fix_contrast,
+            base,
+            changes_against,
             link,
             sizes,
             library,
@@ -209,9 +229,21 @@ impl<'a> ThemePanels<'a> {
                 let _ = MemoView::new(id, props, detail_view).show(ui);
             }
             ThemePanel::Problems => {
-                let (edits, shown) = (Outbox::new(&mut self.edits), Outbox::new(&mut self.shown));
+                let (edits, shown, issues) = (Outbox::new(&mut self.edits), Outbox::new(&mut self.shown), Outbox::new(&mut self.issues));
                 let read_only = ReadOnly::of(session.source());
-                let _ = MemoView::new(id, ProblemsProps { subject, selection, reveal, edits, shown, read_only, refused }, problems_view).show(ui);
+                let props = ProblemsProps {
+                    subject,
+                    selection,
+                    reveal,
+                    edits,
+                    shown,
+                    issues,
+                    fix_open: fix_contrast,
+                    places: self.places.clone(),
+                    read_only,
+                    refused,
+                };
+                let _ = MemoView::new(id, props, problems_view).show(ui);
             }
             ThemePanel::Changes => {
                 let subject = ChangesSubject { draft: session.draft(), saved: session.saved() };
@@ -223,7 +255,7 @@ impl<'a> ThemePanels<'a> {
                 };
                 let read_only = ReadOnly::of(session.source());
                 let edits = Outbox::new(&mut self.edits);
-                let props = ChangesProps { subject, companions, read_only, refused, edits };
+                let props = ChangesProps { subject, base, against: changes_against, companions, read_only, refused, edits };
                 let _ = MemoView::new(id, props, changes_view).show(ui);
             }
             ThemePanel::AppSizes => {
@@ -308,6 +340,7 @@ impl<'a> ThemePanels<'a> {
             sizes: self.sizes.into_iter().last(),
             edits: self.edits,
             appearance: self.shown.into_iter().last(),
+            issue: self.issues.into_iter().last(),
             library: self.library,
             icons: self.icons,
             app_icons: self.app_icons,
@@ -483,15 +516,26 @@ struct ProblemsProps<'a> {
     reveal: &'a mut Tracked<Option<Selection>>,
     edits: Outbox<'a, SessionEdit>,
     shown: Outbox<'a, ShownAppearance>,
+    issues: Outbox<'a, ContrastPair>,
+    fix_open: &'a mut Tracked<bool>,
+    #[memo_props(hash = "counts per role, hashed by role path")]
+    places: PlaceCounts,
     #[memo_props(hash = "a plain enum")]
     read_only: Option<ReadOnly>,
     refused: &'a Tracked<Option<Refusal>>,
 }
 
 fn problems_view(props: &mut ProblemsProps<'_>, ui: &mut Ui) {
-    let ProblemsProps { subject, selection, reveal, edits, shown, read_only, refused } = props;
-    let explained = explained(ui.ctx(), subject);
-    let out = Problems::new(&explained, subject).read_only(*read_only).refused((***refused).as_ref()).show(ui);
+    let ProblemsProps { subject, selection, reveal, edits, shown, issues, fix_open, places, read_only, refused } = props;
+    let views = mode_views(ui.ctx(), subject);
+    let out =
+        Problems::new(&views, subject).read_only(*read_only).refused((***refused).as_ref()).fix_open(***fix_open).places(places.clone()).show(ui);
+    if out.fix_closed {
+        fix_open.edit(|open| *open = false);
+    }
+    if let Some(pair) = out.show {
+        issues.send(pair);
+    }
     if let Some(picked) = out.picked {
         select(selection, picked.clone());
         reveal.edit(|reveal| *reveal = Some(picked));
@@ -570,6 +614,8 @@ fn basics_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
 #[derive(MemoProps)]
 struct ChangesProps<'a> {
     subject: ChangesSubject<'a>,
+    base: &'a Tracked<Option<Arc<ThemeDef>>>,
+    against: &'a mut Tracked<Since>,
     companions: CompanionChangesSubject<'a>,
     #[memo_props(hash = "a plain enum")]
     read_only: Option<ReadOnly>,
@@ -578,17 +624,27 @@ struct ChangesProps<'a> {
 }
 
 fn changes_view(props: &mut ChangesProps<'_>, ui: &mut Ui) {
-    let ChangesProps { subject, companions, read_only, refused, edits } = props;
-    let diff = changes(ui.ctx(), subject);
+    let ChangesProps { subject, base, against, companions, read_only, refused, edits } = props;
+    // Without a base the saved comparison shows, whatever was picked.
+    let since = if base.is_some() { ***against } else { Since::Saved };
+    let diff = match since {
+        Since::Saved => changes(ui.ctx(), subject),
+        Since::Base => base_changes(ui.ctx(), &BaseSubject { draft: subject.draft, base }),
+    };
     let companion_diff = companion_changes(ui.ctx(), companions);
-    let mut panel = Changes::new(&diff).companion_changes(&companion_diff);
+    let companion_rows: &[_] = if since == Since::Saved { &companion_diff } else { &[] };
+    let mut panel = Changes::new(&diff, since).has_base(base.is_some()).companion_changes(companion_rows);
     if let Some(read_only) = *read_only {
         panel = panel.read_only(read_only);
     }
     if let Some(refusal) = &***refused {
         panel = panel.refused(refusal);
     }
-    for edit in panel.show(ui) {
+    let out = panel.show(ui);
+    if let Some(next) = out.since {
+        against.edit(|since| *since = next);
+    }
+    for edit in out.edits {
         edits.send(edit);
     }
 }

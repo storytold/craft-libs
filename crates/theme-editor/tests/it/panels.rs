@@ -37,6 +37,8 @@ struct Panels {
     theme: ThemeId,
     /// The appearance the panels show: the table's request replaces it.
     shown: Rc<Cell<Appearance>>,
+    /// The pair the last Show in preview button asked for.
+    issue: Rc<RefCell<Option<craft_theme_editor::ContrastPair>>>,
 }
 
 impl Panels {
@@ -51,7 +53,8 @@ impl Panels {
         let shown = Rc::new(Cell::new(appearance_of(contrast)));
         let workspace = Rc::new(RefCell::new(ThemeWorkspace::new()));
         let theme = workspace.borrow_mut().sessions.open(library_session()).id().clone();
-        let (host, id, appearance) = (Rc::clone(&workspace), theme.clone(), Rc::clone(&shown));
+        let issue = Rc::new(RefCell::new(None));
+        let (host, id, appearance, asked) = (Rc::clone(&workspace), theme.clone(), Rc::clone(&shown), Rc::clone(&issue));
         let mut fixture = Fixture::new(move |ui| {
             let mut workspace = host.borrow_mut();
             let mut panels = ThemePanels::new(&mut workspace, &id, appearance.get());
@@ -64,12 +67,15 @@ impl Panels {
             if let Some(asked) = out.appearance {
                 appearance.set(Appearance { mode: asked.mode, contrast: asked.contrast, size: asked.size, ..appearance.get() });
             }
+            if out.issue.is_some() {
+                *asked.borrow_mut() = out.issue;
+            }
             workspace.apply(&id, out.edits);
         });
         let jobs = Arc::new(ManualJobs::new());
         fixture.host(Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs).build()));
         fixture.room(Vec2::new(1200.0, 700.0)).settle();
-        let mut panels = Panels { fixture, workspace, theme, shown };
+        let mut panels = Panels { fixture, workspace, theme, shown, issue };
         panels.finish_sweep();
         panels
     }
@@ -163,7 +169,7 @@ fn the_counts_read_checking_until_their_jobs_land_while_the_list_is_current() {
     panels.edit(SessionEdit::set(dim_text(40), "Text colour"));
     panels.frame();
     assert!(panels.shows(&count_words(None, Contrast::Standard)), "the counts wait for their jobs");
-    assert!(panels.shows("text.normal on "), "the list shows the new failing pair at once");
+    assert!(panels.shows("text.normal / "), "the list shows the new failing pair at once");
     let warnings = appearance_report(&draft(&panels), None, Mode::Dark, Contrast::Standard, Size::Compact).warnings.len();
     panels.finish_sweep();
     let row = appearance_words(None, Mode::Dark, Contrast::Standard, Size::Compact);
@@ -198,12 +204,8 @@ fn the_fix_pins_the_pair_to_a_passing_colour_in_one_undo_step() {
     let appearance = panels.shown.get();
     let check =
         resolve(&before, appearance, None).warnings.into_iter().find(|check| check.fg == ColorToken::TextNormal).expect("the pair fails first");
-    let at = text_center(&panels, &format!("{} on {}", check.fg.path(), check.bg.path()));
-    panels.fixture.click_at(at);
-    panels.fixture.settle();
-    let at = text_center(&panels, "Use nearest passing colour");
-    panels.fixture.click_at(at);
-    panels.fixture.settle();
+    let fix = panels.fixture.by_label(&format!("Fix {} / {}", check.fg.path(), check.bg.path())).expect("the pair has a Fix button");
+    panels.fixture.click(&fix).settle();
     let after = draft(&panels);
     let left = resolve(&after, appearance, None).warnings.into_iter().find(|c| c.fg == check.fg && c.bg == check.bg);
     assert!(left.is_none(), "the pair passes: {left:?}, was {check:?}");
@@ -227,12 +229,8 @@ fn the_fix_writes_the_high_contrast_layer_when_high_is_shown() {
         warnings.iter().find(|check| check.fg == ColorToken::StatusGoodFg && check.bg == ColorToken::StatusGoodBg).copied().unwrap_or_else(|| {
             panic!("the pinned fill fails its pair; warnings: {:?}", warnings.iter().map(|c| (c.fg.path(), c.bg.path())).collect::<Vec<_>>())
         });
-    let at = text_center(&panels, &format!("{} on {}", check.fg.path(), check.bg.path()));
-    panels.fixture.click_at(at);
-    panels.fixture.settle();
-    let at = text_center(&panels, "Use nearest passing colour");
-    panels.fixture.click_at(at);
-    panels.fixture.settle();
+    let fix = panels.fixture.by_label(&format!("Fix {} / {}", check.fg.path(), check.bg.path())).expect("the pair has a Fix button");
+    panels.fixture.click(&fix).settle();
     let after = draft(&panels);
     assert_ne!(
         after.high_contrast.get(Mode::Dark).colors.get(&check.fg),
@@ -257,4 +255,35 @@ fn a_row_of_the_table_shows_its_appearance() {
     panels.fixture.settle();
     let shown = panels.shown.get();
     assert_eq!((shown.contrast, shown.size), (Contrast::High, Size::Comfortable), "the click asks for that appearance");
+}
+
+#[trial]
+fn fix_contrast_writes_the_checked_proposals_as_one_undo_step() {
+    let mut panels = Panels::showing(Contrast::Standard, &[ThemePanel::Problems]);
+    panels.edit(SessionEdit::set(dim_text(40), "Text colour"));
+    panels.finish_sweep();
+    let before = draft(&panels);
+    let appearance = panels.shown.get();
+    assert!(resolve(&before, appearance, None).warnings.iter().any(|check| check.fg == ColorToken::TextNormal), "the pair fails first");
+    *panels.workspace.borrow_mut().fix_contrast = true;
+    panels.fixture.settle();
+    let apply = panels.fixture.by_label("Apply").expect("the dialog has Apply");
+    panels.fixture.click(&apply).settle();
+    let after = draft(&panels);
+    let left: Vec<_> = resolve(&after, appearance, None).warnings.into_iter().filter(|check| check.fg == ColorToken::TextNormal).collect();
+    assert!(left.is_empty(), "the text pairs pass: {left:?}");
+    assert!(!*panels.workspace.borrow().fix_contrast, "Apply closes the dialog");
+    panels.undo();
+    assert_eq!(draft(&panels), before, "one undo restores the draft");
+}
+
+#[trial]
+fn a_pairs_show_button_asks_the_preview_for_its_places() {
+    let mut panels = Panels::showing(Contrast::Standard, &[ThemePanel::Problems]);
+    panels.edit(SessionEdit::set(dim_text(40), "Text colour"));
+    panels.finish_sweep();
+    let show = panels.fixture.by_label("Show in preview: text.normal").expect("the failing text pair has a Show button");
+    panels.fixture.click(&show).settle();
+    let pair = panels.issue.borrow().clone().expect("the click asks for the pair");
+    assert_eq!(pair.fg, ColorToken::TextNormal);
 }

@@ -137,6 +137,29 @@ impl Default for ComponentsPreview {
     }
 }
 
+/// How long Highlight Changes outlines the changed places after an edit.
+pub const CHANGES_FLASH: f64 = 1.5;
+
+/// The last document revision seen and the time the flash after it ends.
+#[derive(Clone, Debug, Default)]
+pub struct ChangesFlash {
+    seen: Option<(craft_theme::ThemeId, u64)>,
+    until: f64,
+}
+
+impl ChangesFlash {
+    /// Takes in the document `id` at `revision` at time `now` (seconds): an edit of the same document starts a flash.
+    /// Returns whether `id` is a document not seen before, and the seconds left of the flash, if one runs.
+    pub fn observe(&mut self, id: &craft_theme::ThemeId, revision: u64, now: f64) -> (bool, Option<f64>) {
+        let opened = self.seen.as_ref().is_none_or(|(seen, _)| seen != id);
+        if self.seen.as_ref().is_some_and(|(seen, at)| seen == id && *at != revision) {
+            self.until = now + CHANGES_FLASH;
+        }
+        self.seen = Some((id.clone(), revision));
+        (opened, (now < self.until).then(|| self.until - now))
+    }
+}
+
 /// The viewer: the options bar's values and the browser.
 #[non_exhaustive]
 pub struct Viewer {
@@ -144,6 +167,10 @@ pub struct Viewer {
     pub env: RootEnv,
     /// What the dock shows.
     pub workspace: Workspace,
+    /// The pair an Issues row asked the preview to show, while it stays the selection.
+    pub issue_shown: Option<craft_theme_editor::ContrastPair>,
+    /// The flash of Highlight Changes after an edit.
+    pub changes_flash: ChangesFlash,
     /// What the theme workspace's preview shows.
     pub preview: Preview,
     /// The look of the theme workspaces' preview and what it compares.
@@ -228,6 +255,8 @@ impl Viewer {
             env: RootEnv::default(),
             workspace: Workspace::default(),
             preview: Preview::default(),
+            issue_shown: None,
+            changes_flash: ChangesFlash::default(),
             preview_state: PreviewState::default(),
             specimens: Specimens::default(),
             scene_mode: ScreenMode::default(),

@@ -16,7 +16,7 @@ use craft_ui::runtime::inspect::{self, Recorded};
 use craft_ui::style::SlotState;
 use craft_ui::testing::style::root_token_resolves;
 use craft_ui::testing::{Fixture, MemoRun, input, last_frame_memo_runs, trial};
-use craft_ui_gallery::chrome::{ContextBar, Menus, SidesLayout, place_count, places, show_sides};
+use craft_ui_gallery::chrome::{ContextBar, Marked, Menus, SidesLayout, place_count, places, show_sides};
 use craft_ui_gallery::viewer::{Preview, PreviewFacts, PreviewModes, PreviewState, Row, Side, ViewCommands};
 use egui::{Color32, Key, Modifiers, Ui, vec2};
 use std::cell::RefCell;
@@ -60,7 +60,7 @@ fn host(state: &Rc<RefCell<PreviewState>>, document: Arc<ThemeDef>, roles: Vec<C
         let mut state = shown.borrow_mut();
         let sides = sides_of(&state, &document);
         let mut layout = SidesLayout::of(&state);
-        show_sides(ui, &mut layout, &sides, &roles, &mut scene);
+        show_sides(ui, &mut layout, &sides, &Marked::new(&roles, &[], None), &mut scene);
         layout.store(&mut state);
     });
     fixture.room(vec2(640.0, 240.0)).settle();
@@ -138,7 +138,7 @@ fn compare_with_base_shows_the_base_while_held() {
         let theme = state.in_place(&draft, Some(&based_on)).unwrap_or_else(|| Arc::clone(&draft));
         let sides = sides_of(&state, &theme);
         let mut layout = SidesLayout::of(&state);
-        show_sides(ui, &mut layout, &sides, &[], &mut scene);
+        show_sides(ui, &mut layout, &sides, &Marked::new(&[], &[], None), &mut scene);
         layout.store(&mut state);
     });
     fixture.room(vec2(640.0, 320.0)).settle();
@@ -210,7 +210,7 @@ fn side_by_side_runs_and_replays_a_memoized_scene_once_per_side() {
         let sides = sides_of(&state, &document);
         let mut layout = SidesLayout::of(&state);
         let count = counted.borrow();
-        show_sides(ui, &mut layout, &sides, &[], &mut |ui, _| {
+        show_sides(ui, &mut layout, &sides, &Marked::new(&[], &[], None), &mut |ui, _| {
             let _ = craft_ui::contract::MemoView::new("scene", CountProps { count: &count }, count_view).show(ui);
         });
         layout.store(&mut state);
@@ -274,7 +274,7 @@ fn pick_host(document: Arc<ThemeDef>) -> PickHost {
             });
         };
         Stack::new().fill().show(ui, |ui, _| {
-            ui.allocate_ui(vec2(640.0, 160.0), |ui| show_sides(ui, &mut layout, &sides, &[], &mut scene));
+            ui.allocate_ui(vec2(640.0, 160.0), |ui| show_sides(ui, &mut layout, &sides, &Marked::new(&[], &[], None), &mut scene));
             let selected = chosen.borrow().clone();
             let out = Inspector::new(&selected, &[]).show(ui);
             if let Some(select) = out.select {
@@ -343,7 +343,7 @@ fn idle_frames_with_the_pick_tool_on_run_no_view() {
         layout.pick = true;
         layout.traced = true;
         let count = counted.borrow();
-        show_sides(ui, &mut layout, &sides, &[], &mut |ui, _| {
+        show_sides(ui, &mut layout, &sides, &Marked::new(&[], &[], None), &mut |ui, _| {
             let _ = craft_ui::contract::MemoView::new("scene", CountProps { count: &count }, count_view).show(ui);
         });
         layout.store(&mut state);
@@ -353,4 +353,42 @@ fn idle_frames_with_the_pick_tool_on_run_no_view() {
     let ran: Vec<_> =
         last_frame_memo_runs(fixture.ctx()).into_iter().filter(|(ty, _, run)| ty.contains("CountProps") && *run == MemoRun::Ran).collect();
     assert!(ran.is_empty(), "an idle frame replays the scene: {ran:?}");
+}
+
+/// Highlight Changes traces the sides' styles by itself: with Uses off, a region marking changed roles still records
+/// the traces its places come from.
+#[trial]
+fn marking_changed_roles_traces_the_regions_without_highlight_uses() {
+    let (document, _) = themes();
+    let state = Rc::new(RefCell::new(PreviewState::default()));
+    state.borrow_mut().uses = false;
+    let shown = Rc::clone(&state);
+    let doc = Arc::clone(&document);
+    let mut fixture = Fixture::new(move |ui| {
+        let state = shown.borrow();
+        let sides = sides_of(&state, &doc);
+        let mut layout = SidesLayout::of(&state);
+        layout.traced = true;
+        show_sides(ui, &mut layout, &sides, &Marked::new(&[], &[ColorToken::AccentStrong], None), &mut scene);
+    });
+    fixture.room(vec2(640.0, 240.0)).settle();
+    let side = sides_of(&state.borrow(), &document).remove(0);
+    let recorded = inspect::recorded(fixture.ctx(), side.region()).expect("the side's region ran");
+    assert!(places(&recorded, &[ColorToken::AccentStrong]).count() > 0, "the changed role has places in the traced record");
+}
+
+/// An edit starts a flash of 1.5 s that ends by time alone; another document's first sight starts none.
+#[trial]
+fn an_edit_flashes_and_the_flash_ends_without_input() {
+    use craft_ui_gallery::viewer::{CHANGES_FLASH, ChangesFlash};
+    let (document, other) = themes();
+    let mut flash = ChangesFlash::default();
+    assert_eq!(flash.observe(&document.id, 1, 10.0), (true, None), "a document first seen does not flash");
+    assert_eq!(flash.observe(&document.id, 1, 10.5), (false, None), "an idle pass does not flash");
+    let (_, left) = flash.observe(&document.id, 2, 11.0);
+    assert_eq!(left, Some(CHANGES_FLASH), "an edit starts the flash");
+    let (_, left) = flash.observe(&document.id, 2, 12.0);
+    assert!(left.is_some_and(|left| (left - 0.5).abs() < 1e-9), "the flash runs on with no new edit: {left:?}");
+    assert_eq!(flash.observe(&document.id, 2, 12.6), (false, None), "it ends with no input");
+    assert_eq!(flash.observe(&other.id, 9, 13.0), (true, None), "switching documents is no edit");
 }
