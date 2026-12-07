@@ -56,4 +56,54 @@ fn a_grid_past_the_cell_limit_is_declined() {
     // part, and a negative cell on a negative-sized area would give a grid of 80 × 100 cells.
     assert!(pack(&parts, &[0.0], Rect::new(0.0, 0.0, 80.0, 100.0), f64::NAN, 0.0).is_none());
     assert!(pack(&parts, &[0.0], Rect::new(0.0, 0.0, -80.0, -100.0), -1.0, 0.0).is_none());
+    // An area that is not a size is declined too, instead of leaving every part unplaced.
+    assert!(pack(&parts, &[0.0], Rect::new(0.0, 0.0, f64::NAN, 100.0), 1.0, 0.0).is_none());
+}
+
+#[test]
+fn parts_past_the_preparation_budget_are_declined_not_dropped() {
+    let paths = [Rect::new(0.0, 0.0, 80.0, 80.0).to_path(0.1)];
+    let parts: Vec<Part<'_>> = (0..40).map(|_| Part { paths: &paths, bounds: paths[0].bounding_box() }).collect();
+    // 40 masks of 800 × 800 cells pass the budget, although a few of the squares would fit.
+    assert!(pack(&parts, &[0.0], Rect::new(0.0, 0.0, 280.0, 200.0), 0.1, 0.0).is_none());
+}
+
+fn placed(paths: &[BezPath], area: Rect) -> usize {
+    let bounds = paths.iter().filter(|p| p.segments().next().is_some()).map(Shape::bounding_box).reduce(|a, b| a.union(b));
+    let parts = [Part { paths, bounds: bounds.unwrap_or_default() }];
+    pack(&parts, &[0.0], area, 1.0, 0.0).map_or(0, |o| o.placed.len())
+}
+
+#[test]
+fn a_straight_open_line_is_placed() {
+    let mut line = BezPath::new();
+    line.move_to((0.0, 0.0));
+    line.line_to((50.0, 0.0));
+    assert_eq!(placed(&[line], Rect::new(0.0, 0.0, 100.0, 100.0)), 1);
+}
+
+#[test]
+fn an_empty_path_does_not_grow_the_part() {
+    // A 10 × 10 square at (50, 50) fits a 15 × 15 area; an empty path beside it adds nothing.
+    let square = Rect::new(50.0, 50.0, 60.0, 60.0).to_path(0.1);
+    assert_eq!(placed(&[square, BezPath::new()], Rect::new(0.0, 0.0, 15.0, 15.0)), 1);
+}
+
+#[test]
+fn a_segment_after_a_close_is_kept() {
+    // A triangle, closed, then a line from its start down to (0, 30) with no new MoveTo.
+    let mut tail = BezPath::new();
+    tail.move_to((0.0, 0.0));
+    tail.line_to((10.0, 0.0));
+    tail.line_to((10.0, 10.0));
+    tail.close_path();
+    tail.line_to((0.0, 30.0));
+    let paths = [tail];
+    let bounds = paths[0].bounding_box();
+    let parts = [Part { paths: &paths, bounds }, Part { paths: &paths, bounds }];
+    let out = pack(&parts, &[0.0], Rect::new(0.0, 0.0, 10.0, 80.0), 1.0, 0.0).expect("within the limits");
+    assert_eq!(out.placed.len(), 2);
+    let (a, b) = (&out.placed[0], &out.placed[1]);
+    // The area is one part wide, so they stack, and the second must clear the first's 30-deep tail.
+    assert!((b.y - a.y).abs() >= 29.0, "the second part overlaps the first's tail: {} and {}", a.y, b.y);
 }

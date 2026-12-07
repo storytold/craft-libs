@@ -62,16 +62,20 @@ struct Prepared {
 /// edge of `area`, so a caller that needs parts to reach the edges must grow `area` by the
 /// spacing on each axis.
 ///
-/// Returns `None` when there is no usable grid, so callers can fall back to the bounding-box
-/// skyline: when `cell` is not a positive finite size, when `area` is narrower or shorter than
-/// one cell, or when the grid is too large to be useful.
+/// Parts are placed largest first, whatever order they come in.
+///
+/// Returns `None` when there is no usable grid or the work would be too large, so callers can
+/// fall back to the bounding-box skyline: when `cell` is not a positive finite size, when `area`
+/// is not a finite size of at least one cell each way, when the grid is too large, when preparing
+/// the parts' masks would exceed the preparation budget, or when the placement search would exceed
+/// its step limit.
 pub fn pack(parts: &[Part<'_>], angles: &[f64], area: Rect, cell: f64, spacing: f64) -> Option<Outcome> {
     if cell <= 0.0 || !cell.is_finite() {
         return None;
     }
     let cols_f = (area.width() / cell + 1e-9).floor();
     let rows_f = (area.height() / cell + 1e-9).floor();
-    if cols_f < 1.0 || rows_f < 1.0 {
+    if !(cols_f >= 1.0 && rows_f >= 1.0) {
         return None;
     }
     if cols_f * rows_f > MAX_CELLS as f64 {
@@ -87,7 +91,8 @@ pub fn pack(parts: &[Part<'_>], angles: &[f64], area: Rect, cell: f64, spacing: 
             let mut budget = part_budget;
             prepare(part, angles, cell, radius, &mut budget)
         })
-        .collect();
+        .collect::<Result<_, OverBudget>>()
+        .ok()?;
     let mut order: Vec<usize> = (0..parts.len()).collect();
     order.sort_by(|&a, &b| {
         let area = |i: usize| prepared.get(i).and_then(Option::as_ref).map_or(0, |p| p.area);
@@ -97,6 +102,7 @@ pub fn pack(parts: &[Part<'_>], angles: &[f64], area: Rect, cell: f64, spacing: 
     let mut heights = vec![0_i32; cols];
     let mut placed = Vec::new();
     let mut unplaced = Vec::new();
+    let mut steps = 0_usize;
     for index in order {
         let Some(part) = prepared.get(index).and_then(Option::as_ref) else {
             unplaced.push(index);
@@ -113,12 +119,20 @@ pub fn pack(parts: &[Part<'_>], angles: &[f64], area: Rect, cell: f64, spacing: 
                 let mut y = 0_i32;
                 let mut fits = true;
                 for c in &inf.columns {
+                    steps += 1;
+                    if steps > MAX_SEARCH_STEPS {
+                        return None;
+                    }
                     let Some(&h) = heights.get(x + c.dx) else {
                         fits = false;
                         break;
                     };
                     y = y.max(h - c.r_min);
-                    if y + inf.h as i32 > rows as i32 {
+                    let top = y + inf.h as i32;
+                    // `y` only grows along the columns, so once this place cannot beat the best
+                    // one there is no need to look at the rest of it.
+                    let beaten = best.is_some_and(|(bt, bx, ..)| top > bt || (top == bt && x >= bx));
+                    if top > rows as i32 || beaten {
                         fits = false;
                         break;
                     }
@@ -155,17 +169,24 @@ const MAX_CELLS: usize = 8_000_000;
 /// Total mask cells, inflated cells and dilation writes allowed across one pack attempt, split
 /// evenly between parts so preparation does not depend on input order.
 const MAX_PREP_CELLS: usize = 64_000_000;
+/// Column checks allowed in the placement search of one pack attempt.
+const MAX_SEARCH_STEPS: usize = 500_000_000;
 
-fn prepare(part: &Part<'_>, angles: &[f64], cell: f64, radius: usize, budget: &mut usize) -> Option<Prepared> {
+/// A part's share of the preparation budget ran out before all its angles were prepared.
+struct OverBudget;
+
+/// `Ok(None)` when no angle gives a mask (an empty part, or one too large for any grid).
+fn prepare(part: &Part<'_>, angles: &[f64], cell: f64, radius: usize, budget: &mut usize) -> Result<Option<Prepared>, OverBudget> {
     if *budget == 0 {
-        return None;
+        return Err(OverBudget);
     }
     let mut out = Vec::new();
     for &deg in angles {
         let rot = Affine::rotate_about(deg.to_radians(), part.bounds.center());
         let mut rotated = Vec::with_capacity(part.paths.len());
         let mut bounds: Option<Rect> = None;
-        for path in part.paths {
+        // A path with no segments draws nothing, and kurbo gives it bounds at the origin.
+        for path in part.paths.iter().filter(|p| p.segments().next().is_some()) {
             let path = rot * path.clone();
             let b = path.bounding_box();
             bounds = Some(bounds.map_or(b, |a| a.union(b)));
@@ -175,9 +196,11 @@ fn prepare(part: &Part<'_>, angles: &[f64], cell: f64, radius: usize, budget: &m
             continue;
         };
         let (pw, ph) = ((rb.width() / cell).ceil(), (rb.height() / cell).ceil());
-        if !(pw >= 1.0 && ph >= 1.0) {
+        if !(pw >= 0.0 && ph >= 0.0) {
             continue;
         }
+        // A straight open path is stroked one cell wide, so it needs at least one cell each way.
+        let (pw, ph) = (pw.max(1.0), ph.max(1.0));
         let Ok(w) = u32::try_from(pw as usize) else {
             continue;
         };
@@ -185,8 +208,11 @@ fn prepare(part: &Part<'_>, angles: &[f64], cell: f64, radius: usize, budget: &m
             continue;
         };
         let cells = (w as usize).saturating_mul(h as usize);
-        if cells > MAX_CELLS || cells > *budget {
+        if cells > MAX_CELLS {
             continue;
+        }
+        if cells > *budget {
+            return Err(OverBudget);
         }
         // Charge rasterisation and extraction before doing the work, so the budget bounds the
         // pixel passes even when a later step rejects this angle.
@@ -209,15 +235,18 @@ fn prepare(part: &Part<'_>, angles: &[f64], cell: f64, radius: usize, budget: &m
         let Some(inflated_cells) = inflated_w.checked_mul(inflated_h) else {
             continue;
         };
-        if inflated_cells > MAX_CELLS || inflated_cells > *budget {
+        if inflated_cells > MAX_CELLS {
             continue;
+        }
+        if inflated_cells > *budget {
+            return Err(OverBudget);
         }
         *budget -= inflated_cells;
         // The dilation pass writes `span * span` cells per solid cell; charge it before inflate.
         let span = rim.saturating_add(1);
         let dilation = solid.area.saturating_mul(span.saturating_mul(span));
         if dilation > *budget {
-            continue;
+            return Err(OverBudget);
         }
         *budget -= dilation;
         let area = solid.area;
@@ -225,10 +254,10 @@ fn prepare(part: &Part<'_>, angles: &[f64], cell: f64, radius: usize, budget: &m
         out.push(Angle { deg, area, inflated });
     }
     if out.is_empty() {
-        return None;
+        return Ok(None);
     }
     let area = out.iter().map(|a| a.area).max().unwrap_or(0);
-    Some(Prepared { angles: out, area })
+    Ok(Some(Prepared { angles: out, area }))
 }
 
 fn draw(pixmap: &mut Pixmap, paint: &Paint, path: &BezPath, rb: Rect, cell: f64, transform: Transform) {
@@ -246,17 +275,29 @@ fn draw(pixmap: &mut Pixmap, paint: &Paint, path: &BezPath, rb: Rect, cell: f64,
         group.clear();
         *closed = false;
     };
+    let mut start = None;
     for el in path.elements() {
         match el {
-            PathEl::MoveTo(_) => {
+            PathEl::MoveTo(p) => {
                 flush(&mut group, &mut group_closed, &mut closed, &mut open);
+                start = Some(*p);
                 group.push(*el);
             }
             PathEl::ClosePath => {
                 group_closed = true;
                 group.push(*el);
+                flush(&mut group, &mut group_closed, &mut closed, &mut open);
             }
-            _ => group.push(*el),
+            _ => {
+                // After a ClosePath with no MoveTo, the next segment starts a new subpath at the
+                // closed one's start, as in kurbo.
+                if group.is_empty()
+                    && let Some(p) = start
+                {
+                    group.push(PathEl::MoveTo(p));
+                }
+                group.push(*el);
+            }
         }
     }
     flush(&mut group, &mut group_closed, &mut closed, &mut open);
@@ -264,7 +305,9 @@ fn draw(pixmap: &mut Pixmap, paint: &Paint, path: &BezPath, rb: Rect, cell: f64,
         pixmap.fill_path(&path, paint, FillRule::Winding, transform, None);
     }
     if let Some(path) = open.finish() {
-        let stroke = Stroke { width: (cell as f32).max(0.1), ..Stroke::default() };
+        // Just over one cell: tiny-skia draws a stroke of one pixel or less as a hairline, which
+        // leaves out horizontal and vertical lines.
+        let stroke = Stroke { width: (cell as f32).max(0.1) * 1.01, ..Stroke::default() };
         pixmap.stroke_path(&path, paint, &stroke, transform, None);
     }
 }
