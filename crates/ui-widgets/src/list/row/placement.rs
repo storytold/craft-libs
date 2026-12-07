@@ -666,7 +666,7 @@ impl ListRow<'_> {
         // A row whose trailing items follow its label stands them a gap past the label's text, while they fit before the
         // end; the label keeps the room up to them.
         let shift = match widths.label_text.filter(|_| self.trailing_after_label && used > 0.0) {
-            Some(text) => (label_end - (label_start + text.max(sizes.min_label))).max(0.0),
+            Some(text) => (label_end - (label_start + text)).max(0.0),
             None => 0.0,
         };
         let label_end = label_end - shift;
