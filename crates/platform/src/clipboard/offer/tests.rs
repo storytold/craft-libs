@@ -278,6 +278,9 @@ fn a_read_finds_the_offered_spelling_of_a_type() {
     assert_eq!(offered_name(&offered, SVG), Some("IMAGE/SVG+XML"));
     assert_eq!(offered_name(&offered, PNG), Some("Image/PNG"));
     assert_eq!(offered_name(&offered, PDF), None);
+    let both = names(&["IMAGE/WEBP", "image/webp"]);
+    assert_eq!(offered_name(&both, "image/webp"), Some("image/webp"));
+    assert_eq!(offered_name(&both, "IMAGE/WEBP"), Some("IMAGE/WEBP"));
 }
 
 // A bitmap arboard can't read (offered as JPEG, BMP, WebP…, not PNG) is read in the source's order
