@@ -6,13 +6,14 @@ use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, any_open};
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
 use craft_ui::dialog::{
-    Alert, ChildDialog, CloseAnswer, CloseScope, Dialog, DialogHost, DialogId, DialogResult, DialogStack, HostedAlert, HostedUnsavedChangesDialog,
+    Alert, ChildDialog, CloseAnswer, CloseScope, Dialog, DialogHost, DialogId, DialogResult, DialogStack, HoldsOk, HostedAlert, HostedUnsavedChangesDialog,
     JobAnswer, JobProgress, Prompt, PromptChoice, PromptKind, RecoveredDocument, RecoveryAnswer, RecoveryChoice, RecoveryDialog, StackDialog,
     StandardPrompt, StartupStage, UnsavedChangesDialog, dialog_id,
 };
 use craft_ui::display::Text;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::{CommandSet as _, EditCommands};
+use craft_ui::runtime::env::Label;
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::windows::{WindowHit, WindowHost};
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -641,7 +642,7 @@ fn save_is_the_unsaved_questions_default_and_dont_save_never_is() {
     for os in [Os::Windows, Os::Linux, Os::Mac] {
         for scope in [CloseScope::Close, CloseScope::Quit] {
             let (host, mut fixture) = unsaved_question(os, scope);
-            let save = fixture.by_label("Save").expect("Save shows");
+            let save = reply(&fixture, |words| &words.unsaved_save);
             let dont_save = fixture.by_label("Don't Save").expect("Don't Save shows");
             let focused = fixture.tree().focused_key();
             assert!(focused == save.node && focused != dont_save.node, "{os:?} {scope:?}: Save has the focus first, not Don't Save");
@@ -1691,4 +1692,217 @@ fn a_dialog_that_finishes_after_its_pass_ran_hands_the_next_keys_to_its_opener()
     assert_eq!(modal_seen.borrow().first(), Some(&false), "the frame after the close sees no modal layer");
     fixture.idle(2);
     assert_eq!(*below.borrow(), "x", "the typing of the frame after the close reached the opener's field");
+}
+
+/// The unsaved question for three documents, opened with its Save held, on a host shown each pass.
+fn held_question() -> (Rc<RefCell<DialogHost>>, Fixture) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").remaining(3)).held_ok());
+    fixture.idle(6);
+    (host, fixture)
+}
+
+/// Runs `with` on the host's open unsaved question.
+fn with_question<T>(host: &Rc<RefCell<DialogHost>>, with: impl FnOnce(&mut HostedUnsavedChangesDialog) -> T) -> T {
+    with(host.borrow_mut().get_mut::<HostedUnsavedChangesDialog>().expect("the question is open"))
+}
+
+/// Whether Save, Don't Save, Cancel and the "Apply to All" box are each reported disabled.
+fn replies_disabled(fixture: &Fixture) -> [bool; 4] {
+    let (words, cancel) = (craft_ui::dialog::DialogWords::default(), craft_ui::runtime::words::CommonWords::default().cancel);
+    [&words.unsaved_save, &words.unsaved_dont_save, &cancel, &words.unsaved_apply_to_all].map(|label| {
+        let target = fixture.by_label(label.as_str()).unwrap_or_else(|| panic!("{} shows", label.as_str()));
+        fixture.tree().is_disabled_key(target.node)
+    })
+}
+
+/// The unsaved question's reply `label` picks from its words, found on screen.
+fn reply(fixture: &Fixture, label: impl FnOnce(&craft_ui::dialog::DialogWords) -> &Label) -> craft_ui::testing::Target {
+    let words = craft_ui::dialog::DialogWords::default();
+    let label = label(&words).as_str();
+    fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows"))
+}
+
+/// Enter and the Don't Save chord answer nothing and file nothing: the question stays open.
+fn keys_answer_nothing(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture, when: &str) {
+    for (key, mods) in [(egui::Key::Enter, Modifiers::NONE), (egui::Key::D, Modifiers::COMMAND)] {
+        fixture.key(key, mods).idle(4);
+        assert!(host.borrow_mut().take::<HostedUnsavedChangesDialog>().is_none(), "{when}: {mods:?}+{key:?} answers nothing");
+        assert!(host.borrow().is_open::<HostedUnsavedChangesDialog>(), "{when}: {mods:?}+{key:?} leaves the question open");
+        assert_eq!(with_question(host, |question| question.take_ok()), None, "{when}: {mods:?}+{key:?} files nothing");
+    }
+}
+
+/// A held Save files its answer for the app and keeps the question open with every answer and the "Apply to All" box
+/// off, so no key answers twice; withdrawing it or refusing it turns them on again, and accepting it closes the
+/// question with Save. A save the dialog did not start (`hold`) turns them off with nothing filed, while Escape still
+/// answers Cancel. Don't Save is not held.
+#[trial]
+fn a_held_save_keeps_the_question_open_with_its_answers_off_until_the_app_answers() {
+    let (host, mut fixture) = held_question();
+    assert_eq!(replies_disabled(&fixture), [false; 4], "a fresh held question has every answer on");
+    let save = reply(&fixture, |words| &words.unsaved_save);
+    fixture.click(&save).idle(4);
+    assert_eq!(with_question(&host, |question| question.take_ok()).map(|answer| answer.answer), Some(CloseAnswer::Save), "Save files its answer");
+    assert_eq!(with_question(&host, |question| question.take_ok()), None, "the filed answer is handed out once");
+    assert!(host.borrow_mut().take::<HostedUnsavedChangesDialog>().is_none(), "a held Save gives the host no result");
+    assert!(host.borrow().is_open::<HostedUnsavedChangesDialog>(), "the question stays open while its Save waits");
+    assert_eq!(replies_disabled(&fixture), [true; 4], "every answer and the box are off while Save waits");
+    keys_answer_nothing(&host, &mut fixture, "while Save waits");
+    with_question(&host, HostedUnsavedChangesDialog::withdraw_ok);
+    fixture.idle(2);
+    assert_eq!(replies_disabled(&fixture), [false; 4], "a withdrawn Save turns every answer on again");
+
+    let (host, mut fixture) = held_question();
+    with_question(&host, |question| question.hold(true));
+    fixture.idle(2);
+    assert_eq!(replies_disabled(&fixture), [true; 4], "a save the dialog did not start turns every answer off");
+    keys_answer_nothing(&host, &mut fixture, "while the app saves");
+    let ctx = fixture.ctx().clone();
+    assert_eq!(with_question(&host, |question| question.confirm(&ctx)), None, "a programmatic OK answers nothing while the app saves");
+    assert_eq!(with_question(&host, |question| question.held_state()), None, "nothing is filed for a save the dialog did not start");
+    with_question(&host, |question| question.hold(false));
+    fixture.idle(2);
+    assert_eq!(replies_disabled(&fixture), [false; 4], "the app's save ended: every answer is on again");
+    with_question(&host, |question| question.hold(true));
+    fixture.idle(2);
+    fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!(unsaved_answer(&host), Some(CloseAnswer::Cancel), "Escape answers Cancel while the answers are off");
+
+    let (host, mut fixture) = held_question();
+    let save = reply(&fixture, |words| &words.unsaved_save);
+    fixture.click(&save).idle(4);
+    let reason = "The disk is full.";
+    with_question(&host, |question| {
+        assert!(question.take_ok().is_some(), "Save filed its answer");
+        question.answer_ok(Err(Label::from(reason)));
+    });
+    fixture.idle(4);
+    assert!(fixture.texts().iter().any(|run| run.text.contains(reason)), "the refusal shows under the message");
+    assert_eq!(replies_disabled(&fixture), [false; 4], "a refused Save turns every answer on again");
+    let save = reply(&fixture, |words| &words.unsaved_save);
+    fixture.click(&save).idle(4);
+    assert_eq!(with_question(&host, |question| question.take_ok()).map(|answer| answer.answer), Some(CloseAnswer::Save), "Save files again");
+    with_question(&host, |question| question.answer_ok(Ok(())));
+    fixture.idle(4);
+    assert!(!host.borrow().is_open::<HostedUnsavedChangesDialog>(), "an accepted Save closes the question");
+    assert_eq!(unsaved_answer(&host), Some(CloseAnswer::Save), "the accepted Save is the question's answer");
+
+    let (host, mut fixture) = held_question();
+    let dont_save = reply(&fixture, |words| &words.unsaved_dont_save);
+    fixture.click(&dont_save).idle(4);
+    assert_eq!(unsaved_answer(&host), Some(CloseAnswer::DontSave), "Don't Save answers at once on a held question");
+}
+
+/// Escape closes a modeless dialog with a footer while the focus is in it; with the focus on a control outside, the
+/// dialog stays open and leaves the Escape to the window.
+#[trial]
+fn escape_closes_a_modeless_dialog_only_while_the_focus_is_in_it() {
+    use craft_ui::buttons::Button;
+    use craft_ui::choice::Checkbox;
+    use craft_ui::runtime::keys::{Intent, with_window_intents};
+    const OUTSIDE: &str = "Outside";
+    const SNAP: &str = "Snap";
+    let open = Rc::new(Cell::new(true));
+    let window_cancels = Rc::new(Cell::new(0_usize));
+    let (shown, cancels) = (Rc::clone(&open), Rc::clone(&window_cancels));
+    let mut fixture = Fixture::new(move |ui| {
+        Button::new(OUTSIDE).show(ui);
+        let mut now = shown.get();
+        Dialog::new("Tool options")
+            .opened(Bind::bound(&mut now))
+            .buttons([FooterButton::new(FOLDER_CANCEL, DialogRole::Cancel)])
+            .modeless()
+            .show(ui, |ui, _| {
+                Checkbox::new(Bind::kept()).label(SNAP).show(ui);
+            });
+        shown.set(now);
+        if with_window_intents(ui.ctx(), false, |intents| intents.take(Intent::Cancel)) {
+            cancels.set(cancels.get() + 1);
+        }
+    });
+    fixture.settle();
+    let outside = fixture.by_label(OUTSIDE).expect("the outside control shows");
+    fixture.click(&outside).idle(2);
+    assert_eq!(fixture.tree().focused_key(), outside.node, "the outside control has the focus");
+    window_cancels.set(0);
+    fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+    assert!(open.get() && !fixture.by_role(Role::DIALOG).is_empty(), "Escape outside the dialog leaves it open");
+    assert!(window_cancels.get() > 0, "the dialog leaves the window its Escape");
+
+    let snap = fixture.by_label(SNAP).expect("the dialog's check box shows");
+    fixture.click(&snap).idle(2);
+    assert_eq!(fixture.tree().focused_key(), snap.node, "the dialog's check box has the focus");
+    window_cancels.set(0);
+    fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+    assert!(!open.get(), "Escape in the dialog closes it");
+    assert_eq!(window_cancels.get(), 0, "the dialog takes the Escape that closes it");
+}
+
+/// The accepting button of [`FolderChoice`].
+const FOLDER_START: &str = "Start";
+/// The cancelling button of [`FolderChoice`] and of the modeless dialog's footer.
+const FOLDER_CANCEL: &str = "Cancel";
+/// The button that opens [`FolderChoice`].
+const FOLDER_OPENER: &str = "Choose Folders…";
+
+/// A hosted dialog with an accepting and a cancelling button and no field.
+struct FolderChoice {
+    open: bool,
+}
+
+impl StackDialog for FolderChoice {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id("folder-choice")
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        let shown = Dialog::new("Sync settings")
+            .opened(Bind::bound(&mut self.open))
+            .buttons([FooterButton::new(FOLDER_START, DialogRole::Accept), FooterButton::new(FOLDER_CANCEL, DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                Text::new("Pick the folders to sync.").show(ui);
+            });
+        shown.output.closed.map(|_| DialogResult::Cancel)
+    }
+}
+
+/// A dialog the host opens from a button's click takes the focus, keeps it inside on Tab, and gives it back to the
+/// button when it closes, by Escape or by its Cancel.
+#[trial]
+fn a_dialog_the_host_opens_returns_the_focus_to_its_opener() {
+    use craft_ui::buttons::Button;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        if craft_ui::contract::clicked(&Button::new(FOLDER_OPENER).show(ui)) {
+            let _ = host.open_unless_open(FolderChoice { open: true });
+        }
+        host.run(ui);
+    });
+    fixture.settle();
+    let opener = fixture.by_label(FOLDER_OPENER).expect("the opener shows");
+    let inside = |fixture: &Fixture| {
+        let focused = fixture.tree().focused_key();
+        [FOLDER_START, FOLDER_CANCEL].iter().filter_map(|label| fixture.by_label(label)).any(|button| button.node == focused)
+    };
+    for by_cancel in [false, true] {
+        fixture.click(&opener).settle();
+        assert!(host.borrow().is_open::<FolderChoice>(), "by_cancel {by_cancel}: the click opens the dialog");
+        assert!(inside(&fixture), "by_cancel {by_cancel}: a control inside the dialog has the focus");
+        fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+        assert!(inside(&fixture), "by_cancel {by_cancel}: Tab keeps the focus inside the dialog");
+        if by_cancel {
+            let cancel = fixture.by_label(FOLDER_CANCEL).expect("Cancel shows");
+            fixture.click(&cancel).settle();
+        } else {
+            fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+        }
+        assert!(!host.borrow().is_open::<FolderChoice>(), "by_cancel {by_cancel}: the dialog closes");
+        assert_eq!(fixture.tree().focused_key(), opener.node, "by_cancel {by_cancel}: the opener has the focus again");
+    }
 }
