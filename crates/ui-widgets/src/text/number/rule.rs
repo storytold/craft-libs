@@ -234,6 +234,12 @@ impl<V: NumberValue> Ruled<V> {
         }
     }
 
+    /// A typed number outside the range in a field whose such entries wait for the commit (`outside_waits`).
+    fn waits(&self, text: &str) -> bool {
+        self.outside_waits
+            && matches!(self.inner.parse(self.unwritten(text), &None), Ok(Some(number)) if !(self.rule.low..=self.rule.high).contains(&number))
+    }
+
     /// `text` without the unit written around it, where it is there. A suffix that is only the end of a longer unit
     /// stays ("30mm" in a field written "30 m" keeps its millimetres).
     fn unwritten<'a>(&self, text: &'a str) -> &'a str {
@@ -310,10 +316,10 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     fn applies_as_typed(&self, text: &str) -> bool {
-        let text = self.unwritten(text);
-        if self.outside_waits && matches!(self.inner.parse(text, &None), Ok(Some(number)) if !(self.rule.low..=self.rule.high).contains(&number)) {
+        if self.waits(text) {
             return false;
         }
+        let text = self.unwritten(text);
         // The `+` an explicit-plus field writes is the number's own sign, so its own text is plain input there, as a
         // negative number's `-` is. An opted-in absolute-plus reader follows the same rule; otherwise `+` stays relative.
         let plain = match text.trim_start().strip_prefix('+') {
@@ -321,6 +327,11 @@ impl<V: NumberValue> Codec for Ruled<V> {
             _ => text,
         };
         !self.snap && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
+    }
+
+    /// A waiting entry stays as typed, so the commit after a Tab or a held press still clamps it and reports the range.
+    fn rewrites(&self, text: &str) -> bool {
+        !self.waits(text)
     }
 
     fn filter(&self, c: char) -> bool {

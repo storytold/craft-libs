@@ -38,6 +38,8 @@ enum Commit {
     Enter,
     /// A press on the button beside the field, which takes the focus.
     FocusLoss,
+    /// Tab, which rewrites the draft and applies nothing, then Enter.
+    TabThenEnter,
 }
 
 /// Types `entry` into a focused zoom field at 100 % over `document` and presses Enter.
@@ -82,6 +84,11 @@ fn commit_from(document: Size, start: f64, clamp: bool, entry: &str, commit: Com
         Commit::FocusLoss => {
             let other = fixture.by_label(OTHER).expect("the button beside the field");
             fixture.click(&other);
+        }
+        Commit::TabThenEnter => {
+            fixture.key(Key::Tab, Modifiers::NONE);
+            fixture.settle();
+            fixture.key(Key::Enter, Modifiers::NONE);
         }
     }
     fixture.settle();
@@ -146,6 +153,20 @@ fn an_entry_committed_by_focus_loss_alerts_as_with_enter() {
         assert!(close(left.zoom, entered.zoom), "{entry}: the same zoom applies: {left:?} {entered:?}");
         assert!(left.invalid.is_some() && left.invalid == entered.invalid, "{entry}: the same alert: {left:?} {entered:?}");
     }
+}
+
+/// A Tab before the commit keeps an entry outside the range as typed, so Enter still applies the nearest end and alerts,
+/// while an entry inside the range commits as it would without the Tab.
+#[trial]
+fn a_tab_before_the_commit_keeps_the_entry_outside_the_range() {
+    for entry in ["13000", "0"] {
+        let tabbed = commit_from(LARGE, 1.0, true, entry, Commit::TabThenEnter);
+        let entered = enter(LARGE, true, entry);
+        assert!(close(tabbed.zoom, entered.zoom), "{entry}: the same zoom applies: {tabbed:?} {entered:?}");
+        assert!(tabbed.invalid.is_some() && tabbed.invalid == entered.invalid, "{entry}: the same alert: {tabbed:?} {entered:?}");
+    }
+    let inside = commit_from(LARGE, 1.0, true, "250", Commit::TabThenEnter);
+    assert!(close(inside.zoom, 250.0) && inside.invalid.is_none(), "{inside:?}");
 }
 
 /// An entry at an end or inside the range is no alert.

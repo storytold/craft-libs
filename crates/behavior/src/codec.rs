@@ -57,6 +57,12 @@ pub trait Codec {
         false
     }
 
+    /// Whether a rewrite (`TypingRun::rewrite`: a Tab or a press that holds the draft) writes `text` in its normal
+    /// form. A draft the commit has more to say about, such as a number past a range it is clamped to, stays as typed.
+    fn rewrites(&self, _text: &str) -> bool {
+        true
+    }
+
     /// Whether the codec takes `c` as typed.
     fn filter(&self, _c: char) -> bool {
         true
@@ -115,6 +121,10 @@ impl<C: Codec + ?Sized> Codec for &C {
 
     fn applies_as_typed(&self, text: &str) -> bool {
         (**self).applies_as_typed(text)
+    }
+
+    fn rewrites(&self, text: &str) -> bool {
+        (**self).rewrites(text)
     }
 
     fn filter(&self, c: char) -> bool {

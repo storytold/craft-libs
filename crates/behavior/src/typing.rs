@@ -161,9 +161,13 @@ impl<C: Codec> TypingRun<C> {
     }
 
     /// Replaces the draft with the codec's normal form of the value it reads (`Codec::normalise`, as a commit
-    /// shows it); whether it read one. The run stays open, so nothing applies.
+    /// shows it); whether it read one. The run stays open, so nothing applies. A draft the codec keeps as typed
+    /// (`Codec::rewrites`) is left as it is.
     pub fn rewrite(&self, run: &mut EditRun<C::Value>) -> bool {
         let Some(draft) = run.draft.as_deref() else { return false };
+        if !self.codec.rewrites(draft) {
+            return false;
+        }
         let Ok(value) = self.codec.parse(draft, &run.start) else { return false };
         let normal = self.codec.normalise(draft, &value);
         run.draft = Some(normal);
