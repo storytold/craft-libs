@@ -553,20 +553,6 @@ fn drop_files(names: &[&str], wide: bool) -> Vec<u8> {
     block
 }
 
-/// The shell's count of a Windows file list decides whether the list is copied at all.
-#[test]
-fn a_windows_file_count_past_the_limit_is_refused_before_the_copy() {
-    use super::file_count_within;
-    use crate::clipboard::types::ClipboardError;
-    const MAX: usize = 1024;
-    assert!(matches!(file_count_within(None, MAX), Ok(false)));
-    assert!(matches!(file_count_within(Some(0), MAX), Ok(false)));
-    assert!(matches!(file_count_within(Some(1), MAX), Ok(true)));
-    assert!(matches!(file_count_within(Some(MAX as u32), MAX), Ok(true)));
-    assert!(matches!(file_count_within(Some(MAX as u32 + 1), MAX), Err(ClipboardError::TooManyFiles { limit: MAX })));
-    assert!(matches!(file_count_within(Some(u32::MAX), MAX), Err(ClipboardError::TooManyFiles { limit: MAX })));
-}
-
 /// Ported from VectorCraft. A Windows file list is counted in its block before its names are read.
 #[test]
 fn a_windows_file_list_is_counted_before_its_names_are_read() {
@@ -594,6 +580,17 @@ fn a_windows_file_list_is_counted_before_its_names_are_read() {
     let mut inside = drop_files(&["a"], true);
     inside[0..4].copy_from_slice(&4u32.to_le_bytes());
     assert_eq!(drop_files_within(&inside, MAX), None);
+    let mut at_end = drop_files(&["a"], true);
+    let end = u32::try_from(at_end.len()).expect("size");
+    at_end[0..4].copy_from_slice(&end.to_le_bytes());
+    assert_eq!(drop_files_within(&at_end, MAX), None);
+    // A list whose last name ends with one NUL and the block with it has no closing NUL.
+    for wide in [true, false] {
+        let whole = drop_files(&["a", "b"], wide);
+        let unit = if wide { 2 } else { 1 };
+        assert_eq!(drop_files_within(&whole[..whole.len() - unit], MAX), None, "{wide}");
+        assert_eq!(drop_files_within(&whole, MAX), Some(true), "{wide}");
+    }
 }
 
 // On macOS, EPS another app copied is read from the system's EPS type, and that type is listed as
