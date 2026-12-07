@@ -69,10 +69,10 @@ pub enum VerifyError {
     #[error("the file is a font collection, and an index entry can't name one of its faces")]
     Collection,
     /// The entry lists a style name that the font doesn't give.
-    #[error("the entry lists the style {found}, which the file doesn't give")]
+    #[error("the entry lists the style {listed}, which the file doesn't give")]
     Names {
         /// The first style name the entry lists that the font doesn't give.
-        found: String,
+        listed: String,
     },
 }
 
@@ -243,7 +243,7 @@ fn check_names(file: &FontFile, font: &FontRef<'_>) -> Result<(), VerifyError> {
         }
     }
     match file.names.iter().find(|n| pending.contains(n.as_str())) {
-        Some(stray) => Err(VerifyError::Names { found: stray.clone() }),
+        Some(stray) => Err(VerifyError::Names { listed: stray.clone() }),
         None => Ok(()),
     }
 }

@@ -970,7 +970,7 @@ fn an_entrys_style_names_must_be_names_the_font_gives() {
         assert_eq!(check(&bytes, &["Lumberboy", "Weight 450", "Bold"], postscript), Ok(()));
         assert_eq!(check(&bytes, &["Weight 450"], postscript), Ok(()), "the font may give more names than the entry lists");
         assert_eq!(check(&bytes, &["Regular"], postscript), Ok(()), "the legacy subfamily");
-        assert_eq!(check(&bytes, &["Weight 450", "Bogus"], postscript), Err(VerifyError::Names { found: "Bogus".into() }));
+        assert_eq!(check(&bytes, &["Weight 450", "Bogus"], postscript), Err(VerifyError::Names { listed: "Bogus".into() }));
         assert!(matches!(check(&bytes, &["lumberboy"], postscript), Err(VerifyError::Names { .. })), "exact, not folded");
     }
     // An instance past the 256th gives no name: the format's builders stop there.
