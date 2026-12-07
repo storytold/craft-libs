@@ -86,15 +86,17 @@ struct StoredSymmetry {
     mode: SymmetryMode,
     center: Point,
     rotation: f64,
+    /// Any number: one that is no whole count inside the mode's range, `-1` or `256` too, reads
+    /// as the default instead of failing the load.
     #[serde(default)]
-    count: Option<u8>,
+    count: Option<f64>,
 }
 
 impl From<StoredSymmetry> for Symmetry {
     fn from(stored: StoredSymmetry) -> Symmetry {
         let StoredSymmetry { mode, center, rotation, count } = stored;
         let count = match (mode.count_range(), count) {
-            (Some(range), Some(count)) if range.contains(&count) => count,
+            (Some(range), Some(count)) => range.clone().find(|&n| f64::from(n) == count).unwrap_or_else(|| mode.default_count()),
             _ => mode.default_count(),
         };
         Symmetry { mode, center, rotation, count }
