@@ -1968,6 +1968,30 @@ fn a_checked_write_fails_when_the_folder_moves_during_the_last_check() {
     assert_eq!(std::fs::read(outside.join("inside/doc.txt")).unwrap(), b"old");
 }
 
+/// A failed checked write removes its temporary file only when that name still holds the file it
+/// created: a file put at the temporary name while the content was written stays.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_failed_checked_write_keeps_a_file_put_at_its_temporary_name() {
+    let (_d, root, _outside) = checked_folders("anchored_cleanup");
+    let inside = root.join("inside");
+    let staged = std::cell::RefCell::new(None);
+    let r = atomic_write_checked(
+        &inside.join("doc.txt"),
+        |_| {
+            let tmp = std::fs::read_dir(&inside).unwrap().map(|e| e.unwrap().path()).find(|p| !p.ends_with("doc.txt")).unwrap();
+            std::fs::write(inside.join("planted"), b"other").unwrap();
+            std::fs::rename(inside.join("planted"), &tmp).unwrap();
+            *staged.borrow_mut() = Some(tmp);
+            Err(io::Error::other("fill failed"))
+        },
+        under(&root),
+    );
+    assert!(r.as_ref().is_err_and(|e| e.to_string().contains("fill failed")), "{r:?}");
+    let tmp = staged.into_inner().unwrap();
+    assert_eq!(std::fs::read(&tmp).unwrap(), b"other", "the file at the temporary name is not removed");
+}
+
 /// A folder on the path replaced by a link to a folder outside after it is checked and opened
 /// does not redirect the write: the file goes into the folder that was opened.
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
