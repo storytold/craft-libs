@@ -935,6 +935,21 @@ pub(crate) fn kept_output(ctx: &Context, id: Id) -> Option<Output> {
     with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.settled.as_ref()?.output.clone()))
 }
 
+/// The bindings the last real run of the memoized view `id` read, and whether it read a framework input, for a
+/// replay that layout memory records in place of the run.
+pub(crate) fn kept_reads(ctx: &Context, id: Id) -> Option<(Vec<BindKey>, bool)> {
+    with(ctx, |store, _, _| {
+        let facts = &store.entries.get(&id)?.settled.as_ref()?.record.facts;
+        let sensed = Input::ALL.into_iter().any(|input| facts.inputs.contains(input) && layout_memory::senses(input));
+        Some((facts.reads.iter().copied().collect(), sensed))
+    })
+}
+
+/// The values edited in the running frame (`note_edit`).
+pub(crate) fn edited_in_frame(ctx: &Context) -> Vec<BindKey> {
+    with(ctx, |store, _, frame| store.changes.edited_in(frame).map(|edited| edited.into_keys().collect()).unwrap_or_default())
+}
+
 /// The serial of the last edit (`note_edit`): a run notes it when it starts.
 pub(crate) fn edits(ctx: &Context) -> u64 {
     with(ctx, |store, _, _| store.changes.serial)
