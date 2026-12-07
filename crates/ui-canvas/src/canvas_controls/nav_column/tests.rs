@@ -1,0 +1,173 @@
+//! The trial of `NavColumn`: a press anywhere on the column stays off the canvas's tool, and a drag on a button reports
+//! its phases from each pass's own input.
+#![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
+
+use super::{NavColumn, NavColumnButton, NavDrag};
+use crate::canvas::testing::tool_fixture::ToolFixture;
+use crate::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer, tool_pass};
+use crate::contract::Show as _;
+use crate::primitives::Draw;
+use crate::testing::pointer::{moved, press, release, secondary};
+use crate::testing::{Fixture, Target, trial};
+use craft_behavior::{CancelReason, GesturePhase, IconId, Proposal};
+use egui::{Key, Modifiers, Pos2, Rect, Vec2};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// The column's distance from the canvas's top and end edges, in points.
+const INSET: f32 = 16.0;
+
+/// A tool that only counts the presses that reach it.
+#[derive(Default)]
+struct Recorder {
+    presses: usize,
+}
+
+impl CanvasTool for Recorder {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        self.presses += 1;
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Freehand("the trial's tool only counts the presses that reach it")
+    }
+}
+
+/// The drags the column reported, each with the index of the pass of its frame that reported it.
+type Seen = Rc<RefCell<Vec<(usize, NavDrag)>>>;
+
+fn node(fixture: &Fixture, name: &str) -> Target {
+    fixture.by_label(name).unwrap_or_else(|| panic!("the column reports a {name} button"))
+}
+
+fn phases(seen: &[(usize, NavDrag)]) -> Vec<GesturePhase> {
+    seen.iter().map(|(_, drag)| drag.phase).collect()
+}
+
+/// The movement the `Update`s of `seen` carry, summed.
+fn travel(seen: &[(usize, NavDrag)]) -> Vec2 {
+    seen.iter().filter(|(_, drag)| drag.phase == GesturePhase::Update).map(|(_, drag)| drag.delta).fold(Vec2::ZERO, |sum, delta| sum + delta)
+}
+
+#[trial]
+fn a_press_anywhere_in_the_column_reaches_no_tool_and_a_drag_reports_its_phases() {
+    let seen = Seen::default();
+    let column = Rc::new(Cell::new(Rect::NOTHING));
+    let rerun = Rc::new(Cell::new(false));
+    let (shown_seen, shown_column, shown_rerun) = (Rc::clone(&seen), Rc::clone(&column), Rc::clone(&rerun));
+    let buttons = vec![
+        NavColumnButton::new(IconId::new("rotate_cw"), "Orbit"),
+        NavColumnButton::new(IconId::new("hand"), "Pan"),
+        NavColumnButton::new(IconId::new("zoom_in"), "Zoom"),
+    ];
+    let mut shown = ToolFixture::with_body("Viewport", Recorder::default(), move |ui, body| {
+        // The body runs once to measure and once to draw; only the drawing run shows the column for real.
+        let drawn = tool_pass(&body.env).is_some();
+        let mut nav = NavColumn::new("Navigation", buttons.as_slice());
+        let size = nav.measure_in(ui, Proposal::Ideal);
+        let at = Rect::from_min_size(Pos2::new(body.rect.right() - INSET - size.x, body.rect.top() + INSET), size);
+        let output = nav.show_at(ui, at);
+        if !drawn {
+            return;
+        }
+        shown_column.set(at);
+        let pass = ui.ctx().current_pass_index();
+        if let Some(drag) = output.drag {
+            shown_seen.borrow_mut().push((pass, drag));
+        }
+        if shown_rerun.get() && pass == 0 {
+            ui.ctx().request_discard("the trial runs the frame's pass twice");
+        }
+    });
+    let take = || std::mem::take(&mut *seen.borrow_mut());
+    shown.fixture().idle(2);
+    let (orbit, pan) = (node(shown.fixture(), "Orbit").rect, node(shown.fixture(), "Pan").rect);
+    let area = column.get();
+    assert!(pan.top() > orbit.bottom(), "a gap stands between the buttons: {orbit:?} {pan:?}");
+    assert!(orbit.top() > area.top(), "padding stands above the first button: {area:?} {orbit:?}");
+
+    // The recording tool counts a press away from the column, so its silence below means something.
+    let away = shown.canvas().rect.left_bottom() + Vec2::new(INSET, -INSET);
+    shown.fixture().frame(vec![moved(away)]).frame(vec![press(away)]).frame(vec![release(away)]).idle(1);
+    assert_eq!(shown.tool().presses, 1, "a press away from the column reaches the tool");
+    shown.forget();
+
+    // A click and a drag in the gap between two buttons, and a click in the padding, stay with the column.
+    let gap = Pos2::new(orbit.center().x, (orbit.bottom() + pan.top()) / 2.0);
+    let padding = Pos2::new(area.center().x, (area.top() + orbit.top()) / 2.0);
+    for at in [gap, padding] {
+        shown.fixture().frame(vec![moved(at)]).frame(vec![press(at)]).frame(vec![release(at)]).idle(1);
+    }
+    shown.fixture().frame(vec![moved(gap)]).frame(vec![press(gap)]).frame(vec![moved(gap + Vec2::new(0.0, 40.0))]);
+    shown.fixture().frame(vec![release(gap + Vec2::new(0.0, 40.0))]).idle(1);
+    assert_eq!(shown.tool().presses, 1, "no press in the column's gaps or padding reaches the tool");
+    assert!(take().is_empty(), "a press off the buttons drags no button");
+
+    // A click on a button, with no drag, reports nothing; neither does a drag with the secondary button.
+    let start = orbit.center();
+    shown.fixture().frame(vec![moved(start)]).frame(vec![press(start)]).frame(vec![release(start)]).idle(1);
+    shown.fixture().frame(vec![secondary(start, true)]).frame(vec![moved(start + Vec2::new(0.0, 40.0))]);
+    shown.fixture().frame(vec![secondary(start + Vec2::new(0.0, 40.0), false)]).idle(1);
+    assert!(take().is_empty(), "a click and a secondary drag on a button report no drag");
+
+    // A drag on a button: Begin where it passes slop, Updates that add up to the travel since, Commit at the release.
+    let began = start + Vec2::new(0.0, 20.0);
+    let path = [began, start + Vec2::new(0.0, 35.0), start + Vec2::new(6.0, 60.0)];
+    shown.fixture().frame(vec![moved(start)]).frame(vec![press(start)]);
+    for at in path {
+        shown.fixture().frame(vec![moved(at)]);
+    }
+    shown.fixture().frame(vec![release(path[2])]).idle(1);
+    let drag = take();
+    let order = phases(&drag);
+    assert_eq!(order.first(), Some(&GesturePhase::Begin), "the drag begins first: {order:?}");
+    assert_eq!(order.last(), Some(&GesturePhase::Commit), "the drag commits last: {order:?}");
+    assert_eq!(order.iter().filter(|phase| **phase == GesturePhase::Begin).count(), 1, "the drag begins once: {order:?}");
+    assert!(order[1..order.len() - 1].iter().all(|phase| *phase == GesturePhase::Update), "updates run between: {order:?}");
+    assert!(drag.iter().all(|(_, drag)| drag.button == 0), "every phase names the pressed button: {drag:?}");
+    assert!((travel(&drag) - (path[2] - began)).length() < 0.5, "the updates add up to the travel: {:?} {drag:?}", path[2] - began);
+    assert_eq!(shown.tool().presses, 1, "a drag on a button never reaches the tool");
+    assert!(shown.gestures().is_empty(), "the tool runs no gesture: {:?}", shown.gestures());
+
+    // A button held still reports nothing; Escape cancels the drag once, and nothing follows it.
+    let start = pan.center();
+    shown.fixture().frame(vec![moved(start)]).frame(vec![press(start)]).frame(vec![moved(start + Vec2::new(0.0, 20.0))]);
+    assert_eq!(phases(&take()), vec![GesturePhase::Begin], "passing slop begins the drag");
+    shown.fixture().idle(3);
+    assert!(take().is_empty(), "a held button that does not move reports nothing");
+    shown.fixture().key(Key::Escape, Modifiers::NONE);
+    shown.fixture().frame(vec![moved(start + Vec2::new(0.0, 50.0))]).frame(vec![release(start + Vec2::new(0.0, 50.0))]).idle(1);
+    shown.fixture().key(Key::Escape, Modifiers::NONE);
+    let after = take();
+    assert_eq!(phases(&after), vec![GesturePhase::Cancel], "Escape cancels the drag once and the release commits nothing: {after:?}");
+    assert!(after.iter().all(|(_, drag)| drag.button == 1 && drag.delta == Vec2::ZERO), "the cancel names its button and moves nothing: {after:?}");
+
+    // A frame of two passes: only its first pass has the frame's input, so the drag begins once and moves once.
+    let start = orbit.center();
+    shown.fixture().frame(vec![moved(start)]).frame(vec![press(start)]);
+    rerun.set(true);
+    shown.fixture().frame(vec![moved(start + Vec2::new(0.0, 20.0))]);
+    assert_eq!(shown.fixture().passes(), 2, "the frame that passes slop runs two passes");
+    let begun = take();
+    assert_eq!(phases(&begun), vec![GesturePhase::Begin], "the press begins its drag in one pass only: {begun:?}");
+    assert_eq!(begun.first().map(|(pass, _)| *pass), Some(0), "the Begin comes from the pass that had the input");
+    let step = Vec2::new(0.0, 15.0);
+    shown.fixture().frame(vec![moved(start + Vec2::new(0.0, 20.0) + step)]);
+    assert_eq!(shown.fixture().passes(), 2, "the moving frame runs two passes");
+    let moved_once = take();
+    assert!(moved_once.iter().all(|(pass, _)| *pass == 0), "the second pass reports nothing: {moved_once:?}");
+    assert!((travel(&moved_once) - step).length() < 0.5, "the frame's movement counts once: {moved_once:?}");
+    rerun.set(false);
+    shown.fixture().frame(vec![release(start + Vec2::new(0.0, 20.0) + step)]).idle(1);
+    assert_eq!(phases(&take()), vec![GesturePhase::Commit], "the release commits");
+    assert_eq!(shown.tool().presses, 1, "no press on the column reached the tool");
+}

@@ -309,7 +309,9 @@ impl Component for IconButton<'_> {
         if self.choice.is_some() {
             access.role(Role::COMBO_BOX);
         }
-        let shown = || self.choice.is_some().then(|| crate::contract::overlay::opened_from(&cx.ctx, cx.response.id));
+        // Every opener reports its popup's open state the one way the overlay keeps it; an explicit `expanded` wins.
+        let opens = self.popup.is_some() || self.choice.is_some();
+        let shown = || opens.then(|| crate::contract::overlay::opened_from(&cx.ctx, cx.response.id));
         if let Some(open) = self.expanded.or_else(shown) {
             access.expanded(open);
         }
