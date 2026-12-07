@@ -4530,6 +4530,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-theme-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "craft-theme",
+ "craft-theme-automation",
+ "craft-theme-store",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-theme-editor"
 version = "0.1.0"
 dependencies = [

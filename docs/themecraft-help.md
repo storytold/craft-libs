@@ -98,3 +98,5 @@ To use a theme in the apps, choose it in Library and use it in apps, or choose T
 - **App icons.** Shows each app's icon. Replace the source drawing, or a drawing for one small size.
 
 Export the icon pack or the app-icon set with File › Export › Icon Set… and App-Icon Set….
+
+Agents can make and edit themes through `themecraft-cli`; see themecraft-mcp.md.

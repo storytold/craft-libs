@@ -79,7 +79,7 @@ the app's pins (`apps.<id>`), then the theme's high-contrast pins, then the app'
   the file. An unknown path inside a pin map is an error.
 - A newer `schema_version` is refused and the file left alone. A file with another `schema`
   (the earlier `craft-theme` format) is skipped by the library and counted, not reported.
-- `craft-theme check <file>... [--json]` reports every error with its path (`dark."surface.panel":
+- `themecraft-cli check <file>... [--json]` reports every error with its path (`dark."surface.panel":
   not a colour`) and every contrast warning per appearance. Exit code 1 for errors, 0 otherwise.
 
 ### Built-in themes
@@ -548,6 +548,10 @@ a confirmation. Packs and sets can be deleted. A refusal (`InUse`, `NotFound`) s
 | `RolesPanel`, `Inspector`, `Basics`, `Problems`, `Changes` | `roles.rs`, `inspector.rs`, `basics.rs`, `problems.rs`, `changes.rs` | The panels' views |
 | `RoleUses` | `uses.rs` | Places of each role in the preview |
 | `ThemeStatus` | `status.rs` | The status bar's summary |
+
+### Agents
+
+Agents make themes through `themecraft-cli` (`run` for scripts, `mcp` for agent tools). Every command is saved to the library at once as the theme's next version, so ThemeCraft and the other apps show it. Setup, commands, ops and error codes: [themecraft-mcp.md](themecraft-mcp.md).
 
 ### Companions of a theme
 
