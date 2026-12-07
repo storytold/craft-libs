@@ -1,0 +1,127 @@
+//! Footage items of older files: the path in the binary alias `Pin /LIST Alas/alas` and the
+//! sequence naming in `pfix` / `sfix` (EffectCraft issue 4503). The layout is the byte description
+//! of that issue, so the files are built here instead of read from the corpus.
+
+use craft_aep::{AepFile, Chunk, ItemKind, Project, parse, write};
+use std::borrow::Cow;
+
+/// An `alas` body: `01 00 00 0d`, the file type, 0, the path length with its NUL as `u16`
+/// little-endian, the NUL-terminated path, `01 1d`.
+fn alias(file_type: [u8; 4], path: &str) -> Vec<u8> {
+    let mut b = vec![0x01, 0x00, 0x00, 0x0d];
+    b.extend_from_slice(&file_type);
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&u16::try_from(path.len() + 1).unwrap().to_le_bytes());
+    b.extend_from_slice(path.as_bytes());
+    b.extend_from_slice(&[0, 0x01, 0x1d]);
+    b
+}
+
+fn put(b: &mut [u8], at: usize, bytes: &[u8]) {
+    b[at..at + bytes.len()].copy_from_slice(bytes);
+}
+
+/// A footage item with an empty name: `sspc` (file type, 64 x 48, numbering `first`, `last`,
+/// `digits`), the given alias chunks and naming chunks, then `opti` with no name.
+fn footage_item(file_type: &[u8; 4], numbering: (u32, u32, u32), alias_and_naming: Vec<Chunk<'static>>) -> Chunk<'static> {
+    let mut sspc = vec![0u8; 212];
+    put(&mut sspc, 22, file_type);
+    put(&mut sspc, 30, &64u32.to_be_bytes());
+    put(&mut sspc, 34, &48u32.to_be_bytes());
+    put(&mut sspc, 172, &numbering.0.to_be_bytes());
+    put(&mut sspc, 176, &numbering.1.to_be_bytes());
+    put(&mut sspc, 180, &numbering.2.to_be_bytes());
+    let mut pin = vec![Chunk::data(*b"sspc", sspc)];
+    pin.extend(alias_and_naming);
+    pin.push(Chunk::data(*b"opti", vec![0u8; 322]));
+    let mut idta = vec![0u8; 60];
+    put(&mut idta, 0, &7u16.to_be_bytes());
+    Chunk::list(*b"Item", vec![Chunk::data(*b"idta", idta), Chunk::data(*b"Utf8", Vec::new()), Chunk::list(*b"Pin ", pin)])
+}
+
+fn old_alias(file_type: [u8; 4], path: &str) -> Chunk<'static> {
+    Chunk::list(*b"Alas", vec![Chunk::data(*b"alas", alias(file_type, path))])
+}
+
+/// The bytes of a file holding these items, written and read back like a real file.
+fn project_bytes(items: Vec<Chunk<'static>>) -> Vec<u8> {
+    let file = AepFile { chunks: vec![Chunk::list(*b"Fold", items)], trailer: Cow::Borrowed(&[]) };
+    write(&file).unwrap()
+}
+
+const STILL: &str = r"\E:\Work\Template\(Footage)\Image\Background_Frame_Plate_000001.png";
+const FOLDER: &str = r"\E:\Work\Template\(Footage)\Background 01";
+
+#[test]
+fn older_alias_gives_the_path_of_a_still() {
+    // The record of the issue: 84 bytes for a 67-character path, length field 0x44.
+    let a = alias(*b"PNGf", STILL);
+    assert_eq!((a.len(), a[12], a[13]), (84, 0x44, 0));
+    let bytes = project_bytes(vec![footage_item(b"png!", (0, 0, 0), vec![old_alias(*b"PNGf", STILL)])]);
+    let file = parse(&bytes).unwrap();
+    let project = Project::new(&file).unwrap();
+    let items = project.all_items();
+    assert_eq!(items[0].kind(), Some(ItemKind::Footage));
+    let f = items[0].footage().unwrap();
+    // The drive letter is not preceded by the backslash Windows wrote.
+    assert_eq!(f.path.as_deref(), Some(r"E:\Work\Template\(Footage)\Image\Background_Frame_Plate_000001.png"));
+    assert!(!f.is_sequence);
+    assert_eq!((f.width, f.height), (64, 48));
+    assert_eq!(items[0].sequence_info(), None);
+    // The item has no name of its own and none in `opti`: the importer names it from the path.
+    assert_eq!((items[0].name(), f.name), (None, None));
+}
+
+#[test]
+fn older_alias_with_file_type_ff_ff_ff_fe_is_a_sequence_named_by_pfix_and_sfix() {
+    let naming = vec![Chunk::data(*b"pfix", b"Background 01_\0".to_vec()), Chunk::data(*b"sfix", b".jpg\0".to_vec())];
+    let mut chunks = vec![old_alias([0xff, 0xff, 0xff, 0xfe], FOLDER)];
+    chunks.extend(naming);
+    let bytes = project_bytes(vec![footage_item(b"JPEG", (0, 599, 5), chunks)]);
+    let file = parse(&bytes).unwrap();
+    let project = Project::new(&file).unwrap();
+    let item = &project.all_items()[0];
+    let f = item.footage().unwrap();
+    assert!(f.is_sequence);
+    // A sequence's path is its folder.
+    assert_eq!(f.path.as_deref(), Some(r"E:\Work\Template\(Footage)\Background 01"));
+    let s = item.sequence_info().unwrap();
+    assert_eq!((s.prefix.as_str(), s.suffix.as_str(), s.start, s.end, s.digits), ("Background 01_", ".jpg", 0, 599, 5));
+    assert_eq!(s.frame_count(), 600);
+    assert_eq!(s.file_name(0), "Background 01_00000.jpg");
+    assert_eq!(s.nth_file_name(599).as_deref(), Some("Background 01_00599.jpg"));
+}
+
+#[test]
+fn older_alias_path_without_a_drive_letter_keeps_its_backslash() {
+    // Only the backslash in front of a drive letter is dropped; a network path stays as stored.
+    let unc = r"\\server\share\clip.mov";
+    let bytes = project_bytes(vec![footage_item(b"MooV", (0, 0, 0), vec![old_alias(*b"MooV", unc)])]);
+    let file = parse(&bytes).unwrap();
+    let project = Project::new(&file).unwrap();
+    assert_eq!(project.all_items()[0].footage().unwrap().path.as_deref(), Some(unc));
+}
+
+#[test]
+fn json_alias_is_preferred_when_both_records_exist() {
+    let json = Chunk::list(*b"Als2", vec![Chunk::data(*b"alas", br#"{"fullpath":"C:\\new\\a.png","target_is_folder":false}"#.to_vec())]);
+    let bytes = project_bytes(vec![footage_item(b"png!", (0, 0, 0), vec![json, old_alias([0xff, 0xff, 0xff, 0xfe], STILL)])]);
+    let file = parse(&bytes).unwrap();
+    let project = Project::new(&file).unwrap();
+    let f = project.all_items()[0].footage().unwrap();
+    assert_eq!(f.path.as_deref(), Some(r"C:\new\a.png"));
+    assert!(!f.is_sequence);
+}
+
+#[test]
+fn truncated_older_alias_gives_no_path() {
+    for len in [0, 8, 13, 14] {
+        let mut a = alias(*b"PNGf", STILL);
+        a.truncate(len);
+        let chunk = Chunk::list(*b"Alas", vec![Chunk::data(*b"alas", a)]);
+        let bytes = project_bytes(vec![footage_item(b"png!", (0, 0, 0), vec![chunk])]);
+        let file = parse(&bytes).unwrap();
+        let project = Project::new(&file).unwrap();
+        assert_eq!(project.all_items()[0].footage().unwrap().path, None, "{len} bytes");
+    }
+}
