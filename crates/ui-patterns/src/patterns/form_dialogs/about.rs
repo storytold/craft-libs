@@ -471,6 +471,13 @@ impl Shown<'_> {
         }
     }
 
+    /// The version line in `shade`: selectable text, so the whole version (a nightly's build and commit too) can be
+    /// selected and copied into a report. It wraps rather than cuts, so none of it is lost on a narrow dialog.
+    fn version(&self, ui: &mut Ui, shade: Shade) {
+        let line = self.words.version.fill(&[("version", self.info.version.as_str())]);
+        SelectableText::new(line.clone(), &line).multiline().shade(shade).id_salt("version").show(ui);
+    }
+
     /// The About tab, laid out as [`AboutLayout`] says.
     fn about(&self, ui: &mut Ui) {
         let (words, info) = (self.words, self.info);
@@ -480,7 +487,7 @@ impl Shown<'_> {
             Stack::new().gap(Gap::Item).show(ui, |ui, _| {
                 Stack::new().show(ui, |ui, _| {
                     Text::new(info.app_name.clone()).role(TypeRole::Heading).show(ui);
-                    Text::new(words.version.fill(&[("version", info.version.as_str())])).show(ui);
+                    self.version(ui, Shade::Normal);
                     Text::new(info.blurb.clone()).show(ui);
                 });
                 Stack::new().show(ui, |ui, _| {
@@ -513,7 +520,7 @@ impl Shown<'_> {
             }
             Stack::new().show(ui, |ui, _| {
                 Text::new(info.blurb.clone()).show(ui);
-                Text::new(words.version.fill(&[("version", info.version.as_str())])).show(ui);
+                self.version(ui, Shade::Normal);
             });
             if let Some(community) = &info.community {
                 Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
@@ -552,7 +559,7 @@ impl Shown<'_> {
 
     /// The About tab in [`AboutLayout::Column`]: every line centred, the blocks set apart by the item gap.
     fn column(&self, ui: &mut Ui, dark: bool) {
-        let (words, info) = (self.words, self.info);
+        let info = self.info;
         let centred = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
             Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| add(ui));
         };
@@ -567,7 +574,7 @@ impl Shown<'_> {
                     Text::new(info.app_name.clone()).role(TypeRole::Heading).show(ui);
                 });
                 centred(ui, &mut |ui| {
-                    Text::new(words.version.fill(&[("version", info.version.as_str())])).shade(Shade::Muted).show(ui);
+                    self.version(ui, Shade::Muted);
                 });
             });
             // Each line of the blurb is centred on its own: wrapped text keeps to the start edge.
@@ -596,14 +603,14 @@ impl Shown<'_> {
     /// The About tab in [`AboutLayout::Column`] with [`AboutColumn::Start`]: blocks from the start edge set apart by the
     /// item gap: the mark; the name, version and blurb; the community button; the links; the built-with line.
     fn column_start(&self, ui: &mut Ui, dark: bool) {
-        let (words, info) = (self.words, self.info);
+        let info = self.info;
         Stack::new().gap(Gap::Item).fill_width().show(ui, |ui, _| {
             if let Some(mark) = &info.mark {
                 Picture::svg(mark.label.clone(), mark.source(dark)).extent(PictureSize::Thumb(ThumbSize::Small)).show(ui);
             }
             Stack::new().show(ui, |ui, _| {
                 Text::new(info.app_name.clone()).role(TypeRole::Heading).show(ui);
-                Text::new(words.version.fill(&[("version", info.version.as_str())])).show(ui);
+                self.version(ui, Shade::Normal);
                 Text::new(info.blurb.clone()).show(ui);
             });
             if let Some(community) = &info.community {

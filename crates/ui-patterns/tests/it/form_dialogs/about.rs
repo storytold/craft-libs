@@ -4,11 +4,12 @@
 use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, StackDialog as _};
 use craft_ui::patterns::form_dialogs::{
-    AboutAppTab, AboutDialog, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, AboutWords, Contributor, Credits, HostedAbout, ModelCredit,
+    AboutAppTab, AboutColumn, AboutDialog, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, AboutWords, Contributor, Credits, HostedAbout,
+    ModelCredit,
 };
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, access, trial};
-use egui::Vec2;
+use egui::{Event, Key, Modifiers, Vec2};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -127,6 +128,34 @@ fn with_open_links_the_dialog_opens_a_link_and_reports_it() {
         "one click opens bob's profile"
     );
     assert_eq!(links.borrow().as_slice(), ["https://github.com/bob".to_owned()], "and reports it");
+}
+
+/// In every layout the version line is selectable text: a press focuses it, and Select All then Copy puts the whole
+/// line on the clipboard, a nightly's build and commit too, so a user can paste it into a report (photocraft#21460).
+#[trial]
+fn every_about_layout_lets_the_whole_version_line_be_selected_and_copied() {
+    const NIGHTLY: &str = "0.25.0-nightly.20261205 (commit 3f9c2a1e8b7d)";
+    let line = format!("Version {NIGHTLY}");
+    let layouts = [
+        (AboutLayout::Centred, AboutColumn::Centred),
+        (AboutLayout::Listed, AboutColumn::Centred),
+        (AboutLayout::Column, AboutColumn::Centred),
+        (AboutLayout::Column, AboutColumn::Start),
+    ];
+    for (layout, column) in layouts {
+        let info = AboutInfo::new("PhotoCraft", "An image editor.", NIGHTLY);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = AboutDialog::new(&info, &CREDITS).layout(layout).column(column).show(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        assert!(fixture.texts().iter().any(|painted| painted.text == line), "{layout:?} {column:?}: the whole version line shows");
+        let version = fixture.by_label(line.as_str()).unwrap_or_else(|| panic!("{layout:?} {column:?}: the version line has a node"));
+        assert_eq!(fixture.tree().role_of(version.node), Some(Role::LABEL), "{layout:?} {column:?}: the version line is read-only text");
+        fixture.click(&version).idle(2);
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.frame(vec![Event::Copy]);
+        assert_eq!(fixture.copied(), std::slice::from_ref(&line), "{layout:?} {column:?}: Copy copies the whole version line");
+    }
 }
 
 // In every layout the tab strip stands apart from the first line of the About tab by more than the gap between two
