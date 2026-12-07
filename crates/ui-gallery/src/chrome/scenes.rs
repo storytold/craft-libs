@@ -40,10 +40,17 @@ pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui) {
         bar.places = places;
         bar.show(ui);
         let mut layout = SidesLayout::of(dock.preview_state);
+        layout.traced = dock.traced;
         show_sides(ui, &mut layout, &sides, &roles, &mut |ui, _| show_scene(dock, ui, scene));
         layout.store(dock.preview_state);
     });
     compare::picker(ui, dock.preview_state, dock.themes, dock.specimens, dock.document.as_ref());
+}
+
+/// Whether the preview's regions trace their components' styles: for the outlines (Highlight Uses) or for what the
+/// selection's views read from the records (the Used by line).
+pub(super) fn traces(state: &PreviewState, selection: &craft_theme_editor::Selection) -> bool {
+    state.uses || craft_theme_editor::traces_for(selection)
 }
 
 /// The scene `scene` shows, under whatever scope its side set.

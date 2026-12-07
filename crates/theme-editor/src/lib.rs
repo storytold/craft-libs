@@ -36,6 +36,7 @@ pub(crate) mod stories;
 mod stroke;
 mod subject;
 mod thumbnail;
+mod uses;
 mod words;
 
 pub use app_icons::{AppIconRefusal, AppIconsAction, AppIconsHost};
@@ -66,6 +67,7 @@ pub use session::{
 pub use status::{StatusSummary, ThemeStatus};
 pub use subject::{DraftLibrary, ModeExplained, SuiteApp, ThemeSubject, ThemeWorkspace, draft_library, explained, mode_views, mode_views_of};
 pub use thumbnail::{Specimen, Specimens};
+pub use uses::{RoleUses, UsesCache, UsesSummary, highlighted_roles, traces_for};
 pub use words::{appearance_words, count_words};
 
 /// The stories this crate registers for the integration binary.

@@ -17,10 +17,11 @@ use crate::scope::{ModeLink, Scope};
 use crate::selection::{IconSlot, Selected, Selection};
 use crate::session::{SessionEdit, SessionKey};
 use crate::subject::{SuiteApp, ThemeSubject, ThemeWorkspace, explained, library_with_draft, mode_views, mode_views_of};
+use crate::uses::{UsesSummary, highlighted_roles};
 use crate::{AppLayerEditor, Problems, RolesPanel, ShownAppearance};
 use craft_theme::app_icons::AppIconSetDef;
 use craft_theme::icon_pack::IconPackDef;
-use craft_theme::{AppId, AppSizes, Appearance, ThemeDef, ThemeId};
+use craft_theme::{AppId, AppSizes, Appearance, ColorToken, ThemeDef, ThemeId};
 use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Tracked};
 use craft_ui::primitives::{AppIconNames, app_icon_names};
 use craft_ui::runtime::commands::CommandRef;
@@ -91,6 +92,8 @@ pub struct ThemePanels<'a> {
     app_icons: Vec<AppIconsAction>,
     /// The scope commands the Inspector sent in this pass.
     scope: Vec<CommandRef>,
+    /// The counts of the Used by line.
+    uses: UsesSummary,
 }
 
 impl<'a> ThemePanels<'a> {
@@ -108,7 +111,31 @@ impl<'a> ThemePanels<'a> {
             icons: Vec::new(),
             app_icons: Vec::new(),
             scope: Vec::new(),
+            uses: UsesSummary::default(),
         }
+    }
+
+    /// The Inspector's Used by line shows `uses`.
+    #[must_use]
+    pub fn uses(mut self, uses: UsesSummary) -> Self {
+        self.uses = uses;
+        self
+    }
+
+    /// The roles the preview highlights for the selection: the role, or the roles a seed drives in the shown mode.
+    pub fn highlighted_roles(&self, ctx: &egui::Context) -> Vec<ColorToken> {
+        let ThemeWorkspace { sessions, selection, app, sizes, .. } = &*self.workspace;
+        let selection = selection.get();
+        let Some(session) = sessions.get(&self.document) else { return Vec::new() };
+        if !matches!(selection, Selection::Seed(_)) {
+            return highlighted_roles(selection, None);
+        }
+        let mut subject = ThemeSubject::new(session.draft(), self.appearance, sizes);
+        if let Some(app) = &**app {
+            subject = subject.app(app);
+        }
+        let modes = mode_views(ctx, &subject);
+        highlighted_roles(selection, modes.first().map(|mode| &mode.graph))
     }
 
     /// Shows the body of `panel`. A body may show more than once in a pass.
@@ -177,6 +204,7 @@ impl<'a> ThemePanels<'a> {
                     app_icons: Outbox::new(&mut self.app_icons),
                     scope: Outbox::new(&mut self.scope),
                     undo,
+                    uses: self.uses,
                 };
                 let _ = MemoView::new(id, props, detail_view).show(ui);
             }
@@ -356,6 +384,7 @@ struct DetailProps<'a> {
     app_icon_refusal: &'a Tracked<Option<AppIconRefusal>>,
     icons: Outbox<'a, IconsAction>,
     app_icons: Outbox<'a, AppIconsAction>,
+    uses: UsesSummary,
 }
 
 fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
@@ -382,6 +411,7 @@ fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
         app_icon_refusal,
         icons,
         app_icons,
+        uses,
     } = props;
     let modes = mode_views(ui.ctx(), subject);
     let scope = scope_of(subject);
@@ -401,7 +431,8 @@ fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
         .zip(themed.as_deref())
         .zip(fallback.as_ref())
         .map(|((id, themed), fallback)| AppScope { app: (***apps).iter().find(|app| &app.id == id).unwrap_or(fallback), themed });
-    let mut editing = Editing::new(shown, saved, &scope, ***link).read_only(*read_only).refused((***refused).as_ref()).before(before).app(app);
+    let mut editing =
+        Editing::new(shown, saved, &scope, ***link).read_only(*read_only).refused((***refused).as_ref()).before(before).app(app).uses(*uses);
     // The icon views read the companions; the other kinds never touch them.
     let context = matches!(selection.get(), Selection::Icon(_) | Selection::AppIcon(..)).then(|| IconsContext {
         theme: Arc::clone(draft),
