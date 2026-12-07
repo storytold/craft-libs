@@ -466,6 +466,94 @@ fn a_named_value_shows_its_row_label_and_the_typed_name_commits_it() {
     assert_eq!(*value.borrow(), NamedOr::Named(Metrics), "the typed name commits the name");
 }
 
+/// The fields [`a_whole_percent_field_takes_a_typed_key_only_if_its_draft_keeps_it`] types into.
+#[derive(Clone, Copy, Debug)]
+enum KeyField {
+    /// Whole-percent typing on the field's own codec.
+    WholePercent,
+    /// Whole-percent typing on a zoom codec that takes no sign.
+    Zoom,
+    /// Whole-percent typing on a zoom codec that takes a minus.
+    SignedZoom,
+    /// Whole-percent typing on a field with a named preset.
+    Named,
+    /// A field with a named preset and no whole-percent typing.
+    NamedOpen,
+}
+
+/// `key` typed over the whole text of a `kind` field showing 25: whether the pass refused it, and the text before and
+/// after.
+fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
+    use craft_behavior::{NumberCodec, Reader};
+    use craft_ui::runtime::frame;
+    use craft_ui::text::NamedOr;
+    let id = std::rc::Rc::new(Cell::new(egui::Id::NULL));
+    let shown_id = id.clone();
+    let mut number = Some(25.0);
+    let mut named = NamedOr::<Metrics>::Number(25.0);
+    let presets = vec![Entry::new(NumberPick::Choice(METRICS_ROW), "Metrics"), Entry::new(NumberPick::Number(50.0), "50")];
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let zoom = |signed: bool| {
+            let codec = NumberCodec::new(Reader::new(), 0).zoom_typing();
+            if signed { codec.signed_zoom() } else { codec }
+        };
+        let plain = NumberField::new("Share", Bind::bound(&mut number)).id_salt("share");
+        let words = NumberField::named("Share", Bind::bound(&mut named)).id_salt("share").presets(&presets);
+        let shown = match kind {
+            KeyField::WholePercent => plain.whole_percent_typing(true).show(ui).response.id,
+            KeyField::Zoom => plain.codec(zoom(false)).whole_percent_typing(true).show(ui).response.id,
+            KeyField::SignedZoom => plain.codec(zoom(true)).whole_percent_typing(true).show(ui).response.id,
+            KeyField::Named => words.whole_percent_typing(true).show(ui).response.id,
+            KeyField::NamedOpen => words.show(ui).response.id,
+        };
+        shown_id.set(shown);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Share").expect("the field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).settle();
+    let before = fixture.tree().value(id.get()).unwrap_or_default().to_owned();
+    frame::take_output(fixture.ctx());
+    fixture.type_text(key).settle();
+    let refused = frame::take_output(fixture.ctx()).refused;
+    (refused, before, fixture.tree().value(id.get()).unwrap_or_default().to_owned())
+}
+
+/// A whole-percent field takes a typed key only if the field's own rule keeps it in the draft too: what it takes
+/// replaces the selection, and what it refuses leaves the text and goes silently, with no refusal for the app to play
+/// an alert for. Over a zoom codec `%` and an unsigned `-` are refused rather than typed over the selection and then
+/// dropped; a signed zoom keeps its `-`; a named preset's letters are refused under whole-percent typing and still
+/// typed without it (photocraft#17610).
+#[trial]
+fn a_whole_percent_field_takes_a_typed_key_only_if_its_draft_keeps_it() {
+    use KeyField::{Named, NamedOpen, SignedZoom, WholePercent, Zoom};
+    let rows: [(KeyField, &str, bool); 13] = [
+        (WholePercent, "7", true),
+        (WholePercent, "-", true),
+        (WholePercent, "%", true),
+        (WholePercent, ".", false),
+        (WholePercent, "a", false),
+        (Zoom, "5", true),
+        (Zoom, "%", false),
+        (Zoom, "-", false),
+        (Zoom, ".", false),
+        (SignedZoom, "-", true),
+        (Named, "5", true),
+        (Named, "m", false),
+        (NamedOpen, "m", true),
+    ];
+    for (kind, key, taken) in rows {
+        let (refused, before, after) = key_over(kind, key);
+        if taken {
+            assert!(!refused, "{kind:?} {key:?}: a taken key is no refusal");
+            assert_eq!(after, key, "{kind:?} {key:?}: the key replaces the selection");
+        } else {
+            assert!(!refused, "{kind:?} {key:?}: the refused key goes without an alert");
+            assert_eq!(after, before, "{kind:?} {key:?}: the refused key leaves the text");
+        }
+    }
+}
+
 /// A value the binding's check calls an error stays: the commit goes through, the field reads invalid and its row shows
 /// the message.
 #[trial]
