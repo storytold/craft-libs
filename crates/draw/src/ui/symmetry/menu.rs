@@ -13,6 +13,7 @@ craft_ui::words! {
     pub struct SymmetryWords {
         button: "symmetry.button" = "Set painting symmetry options";
         off: "symmetry.off" = "Symmetry Off";
+        last_used: "symmetry.lastUsed" = "Last Used Symmetry";
         vertical: "symmetry.vertical" = "Vertical";
         horizontal: "symmetry.horizontal" = "Horizontal";
         dual: "symmetry.dual" = "Dual Axis";
@@ -24,6 +25,8 @@ craft_ui::words! {
         work_path: "symmetry.workPath" = "Work Path";
         selected_path: "symmetry.selectedPath" = "Selected Path";
         transform: "symmetry.transform" = "Transform Symmetry";
+        hide: "symmetry.hide" = "Hide Symmetry";
+        show: "symmetry.show" = "Show Symmetry";
         commit: "symmetry.commit" = "Commit transform";
         cancel: "symmetry.cancel" = "Cancel transform";
         group: "symmetry.group" = "Symmetry";
@@ -76,6 +79,10 @@ pub enum SymmetryCommand {
     SelectedPath,
     /// Transform Symmetry: the app opens a [`SymmetryTransform`](super::SymmetryTransform).
     Transform,
+    /// Last Used Symmetry: the app turns the symmetry Symmetry Off last turned off back on.
+    LastUsed,
+    /// Hide Symmetry or Show Symmetry: the app hides or shows the guides; the symmetry stays on.
+    ToggleHidden,
 }
 
 /// What [`SymmetryMenu`] reports.
@@ -105,6 +112,8 @@ impl Outcome for SymmetryMenuOutput {
 /// [`can_set`](Self::can_set) (no document, or a job running on it).
 /// [`selection_marks(false)`](Self::selection_marks) opts out of value marks. Calling
 /// [`selected_path`](Self::selected_path) replaces the per-path rows with one app-targeted command.
+/// [`last_used`](Self::last_used) adds Last Used Symmetry after Symmetry Off, and [`hidden`](Self::hidden) adds Hide
+/// Symmetry (Show Symmetry while hidden) after Transform Symmetry.
 #[must_use = "show the button with `show`"]
 #[derive(craft_ui::contract::Pattern)]
 pub struct SymmetryMenu<'a> {
@@ -115,12 +124,24 @@ pub struct SymmetryMenu<'a> {
     can_set: bool,
     selection_marks: bool,
     selected_path: Option<bool>,
+    last_used: Option<bool>,
+    hidden: Option<bool>,
 }
 
 impl<'a> SymmetryMenu<'a> {
     /// The button named `label` for the symmetry `current`.
     pub fn new(label: impl Into<Label>, current: &'a SymmetryChoice) -> Self {
-        Self { label: label.into(), current, paths: &[], can_transform: false, can_set: true, selection_marks: true, selected_path: None }
+        Self {
+            label: label.into(),
+            current,
+            paths: &[],
+            can_transform: false,
+            can_set: true,
+            selection_marks: true,
+            selected_path: None,
+            last_used: None,
+            hidden: None,
+        }
     }
 
     /// Whether Off, the mode rows and the path rows are enabled: false with no document or while an
@@ -149,6 +170,20 @@ impl<'a> SymmetryMenu<'a> {
         self
     }
 
+    /// Add Last Used Symmetry after Symmetry Off, enabled when `available` (the app has a symmetry to bring back)
+    /// and with [`can_set`](Self::can_set). Omit this option to leave the row out.
+    pub fn last_used(mut self, available: bool) -> Self {
+        self.last_used = Some(available);
+        self
+    }
+
+    /// Add Hide Symmetry as the last row, named Show Symmetry while `hidden`. It requires an active symmetry and
+    /// [`can_set`](Self::can_set). Omit this option to leave the row out.
+    pub fn hidden(mut self, hidden: bool) -> Self {
+        self.hidden = Some(hidden);
+        self
+    }
+
     /// Whether Transform Symmetry is enabled: a straight symmetry is on and a painting tool is picked with nothing
     /// else being edited. The app decides.
     pub fn can_transform(mut self, can: bool) -> Self {
@@ -164,6 +199,9 @@ impl<'a> SymmetryMenu<'a> {
 
         let mut entries: Vec<Entry<SymmetryCommand>> =
             vec![Entry::new(SymmetryCommand::Off, words.off.clone()).checked(self.selection_marks && is_off).enabled(!is_off && self.can_set)];
+        if let Some(available) = self.last_used {
+            entries.push(Entry::new(SymmetryCommand::LastUsed, words.last_used.clone()).enabled(available && self.can_set));
+        }
         entries.push(Entry::separator());
         for mode in SymmetryMode::ALL {
             let (label, icon) = match mode {
@@ -197,6 +235,10 @@ impl<'a> SymmetryMenu<'a> {
             entries.push(Entry::new(SymmetryCommand::SelectedPath, words.selected_path.clone()).enabled(available && !is_off && self.can_set));
         }
         entries.push(Entry::new(SymmetryCommand::Transform, words.transform.clone()).enabled(self.can_transform));
+        if let Some(hidden) = self.hidden {
+            let label = if hidden { words.show.clone() } else { words.hide.clone() };
+            entries.push(Entry::new(SymmetryCommand::ToggleHidden, label).enabled(!is_off && self.can_set));
+        }
 
         let value = match current {
             SymmetryChoice::Off => None,
