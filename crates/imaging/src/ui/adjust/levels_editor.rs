@@ -8,11 +8,14 @@ use std::ops::RangeInclusive;
 
 use craft_behavior::{Metrics, Mixed, Proposal, Sense, decimals_for_step};
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Outcome, PaintUi, Props as _, Role, Sizing, WordSetCx as _,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Outcome, PaintUi, Props as _, Remember as _, Role, Sizing,
+    WordSetCx as _,
 };
 use craft_ui::display::{Shade, Text};
+use craft_ui::primitives::TextRun;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, DataColor, StyleCx, TypeRole};
+use craft_ui::runtime::focus::FocusRequest;
+use craft_ui::style::{ComponentStyle, DataChannel, DataColor, StyleCx, TypeRole};
 use craft_ui::text::NumberField;
 use craft_ui::value_drag::{Follow, Order, RowOp, RowRules, Thumb, ThumbOp, ThumbRow, TrackFace};
 use egui::{Color32, Rect, Response, Vec2, pos2};
@@ -224,7 +227,6 @@ pub struct LevelsEditorStyle {
     /// The height of a row of fields.
     fields: f32,
     /// The height of the row that prints each thumb's value beside it ([`LevelsFields::OnDemand`]).
-    #[allow(dead_code)] // P3(properties-w2): pp.F7
     value_row: f32,
     /// The width the editor asks for when the parent offers none.
     width: f32,
@@ -272,15 +274,22 @@ impl Outcome for LevelsEditorOutput {
 ///   the [gamma range](Self::gamma_range). The arrows move it the way they point (Right lowers the
 ///   gamma).
 /// - The input ends stay [`min_gap`](Self::min_gap) steps apart; the output ends may cross (output
-///   black above white inverts).
+///   black above white inverts), unless [`outputs`](Self::outputs) is [`LevelsOutputs::KeepSides`]: then each output
+///   thumb stops the same gap short of the other on the side it is on, so an inverted pair stays inverted and an
+///   upright one upright, dragged or typed.
 /// - Each thumb is a Tab stop. A press grabs a thumb where it is, a press off the thumbs moves the
 ///   nearest one there. A double click or Cmd/Ctrl+Backspace sets a thumb's default; Esc cancels a
 ///   drag.
-/// - Each field shows its thumb's value and takes values within the thumb's bounds.
+/// - Each field shows its thumb's value and takes values within the thumb's bounds. With
+///   [`LevelsFields::OnDemand`] the field rows print each thumb's value under it instead; a double click or Enter on
+///   a thumb opens the five fields with the focus in that thumb's field (the pass after: the open state is the
+///   editor's memory), and Enter, Escape or the focus leaving all five closes them. There a double click opens rather
+///   than resets; Cmd/Ctrl+Backspace still resets.
+/// - [`guides`](Self::guides) hands the plot its quarter guides.
 /// - While Alt is held during an input black or white drag, [`LevelsEditorOutput::clipping`] says
 ///   which end, for the host's clipping view; Alt is not the fine scale on those two thumbs.
-/// - A [`locked`](Self::locked) part keeps its thumb where it is and disables its field. Without
-///   [`fields`](Self::fields) the two field rows are neither measured nor shown. With [`transfer`](Self::transfer) the
+/// - A [`locked`](Self::locked) part keeps its thumb where it is and disables its field. With
+///   [`LevelsFields::Never`] the two field rows are neither measured nor shown. With [`transfer`](Self::transfer) the
 ///   plot shades the levels outside the input ends and draws the transfer curve ([`Levels::transfer_at`]) over the bars.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 pub struct LevelsEditor<'a> {
@@ -334,7 +343,28 @@ pub struct LevelsEditor<'a> {
     clip: Option<LevelsClip>,
     /// The width of a levels field and of the gamma field, as the fields measure themselves (`measure`).
     field_widths: [f32; 2],
+    /// The open state `paint` worked out for the next pass, which `finish` stores; `None` when nothing painted or
+    /// the fields are not [`LevelsFields::OnDemand`].
+    next_open: Option<FieldsOpen>,
 }
+
+/// What a [`LevelsFields::OnDemand`] editor keeps between passes: whether its five fields show, and the field a thumb
+/// opened them on, which takes the focus in the first pass they show and in no later one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FieldsOpen {
+    open: bool,
+    /// The field index ([`opened_field`]) that takes the focus.
+    focus: Option<usize>,
+}
+
+/// The index among the five fields (the three input fields, then the two output fields) of the field a thumb opened:
+/// input thumb `i` opens field `i`, output thumb `j` field `3 + j`, the order `LevelsPart` counts.
+fn opened_field(input: Option<usize>, output: Option<usize>) -> Option<usize> {
+    input.or(output.map(|j| INPUT_FIELDS + j))
+}
+
+/// How many of the five fields are input fields.
+const INPUT_FIELDS: usize = 3;
 
 impl<'a> LevelsEditor<'a> {
     /// An editor named `label` ("Levels") of the host's `levels`.
@@ -346,7 +376,7 @@ impl<'a> LevelsEditor<'a> {
             step: 1.0,
             gamma_range: 0.01..=9.99,
             min_gap: 2.0,
-            channel: ChannelColor::default(), // P3(properties-w2): ct.C39
+            channel: ChannelColor::Channel(DataChannel::Luma),
             value: None,
             histogram: None,
             stale: false,
@@ -358,6 +388,7 @@ impl<'a> LevelsEditor<'a> {
             locks: [false; 5],
             clip: None,
             field_widths: [0.0; 2],
+            next_open: None,
         }
         .label(label)
     }
@@ -370,9 +401,23 @@ impl<'a> LevelsEditor<'a> {
         self.locks(locks)
     }
 
-    /// Whether the two field rows show: only `Always` shows them until the other modes have their rows.
-    fn shows_fields(&self) -> bool {
-        self.fields == LevelsFields::Always // P3(properties-w2): pp.F5
+    /// Whether the two field rows take room: the fields, or under `OnDemand` the values that stand in for them.
+    fn has_field_rows(&self) -> bool {
+        self.fields != LevelsFields::Never
+    }
+
+    /// Whether the fields show this pass, `open` being an `OnDemand` editor's remembered state.
+    fn fields_shown(&self, open: bool) -> bool {
+        match self.fields {
+            LevelsFields::Always => true,
+            LevelsFields::Never => false,
+            LevelsFields::OnDemand => open,
+        }
+    }
+
+    /// `thumb`, opening the fields on a double click or Enter under `OnDemand`.
+    fn opening(&self, thumb: Thumb) -> Thumb {
+        if self.fields == LevelsFields::OnDemand { thumb.opens() } else { thumb }
     }
 
     fn is_locked(&self, part: LevelsPart) -> bool {
@@ -439,7 +484,8 @@ impl<'a> LevelsEditor<'a> {
                 .reset(end)
                 .alt_reports()
                 .locked(self.is_locked(LevelsPart::InWhite)),
-        ];
+        ]
+        .map(|thumb| self.opening(thumb));
         let bind = match shown {
             Some(levels) => Bind::given(levels.input()),
             None => Bind::given(Mixed::Mixed),
@@ -450,10 +496,15 @@ impl<'a> LevelsEditor<'a> {
     /// The output row showing `shown`, hanging from a black to channel bar.
     fn output_row<'c>(&self, words: &LevelsWords, shown: Option<Levels>, bar: &'c [DataColor; 2]) -> ThumbRow<'c, 2> {
         let (start, end) = self.ends();
+        let [black, white] = match self.outputs {
+            LevelsOutputs::Cross => [Order::Free; 2],
+            LevelsOutputs::KeepSides => kept_sides(shown, self.min_gap * self.step),
+        };
         let thumbs = [
-            Thumb::new(words.out_black.clone()).face(tones::BLACK).reset(start).locked(self.is_locked(LevelsPart::OutBlack)),
-            Thumb::new(words.out_white.clone()).face(tones::WHITE).reset(end).locked(self.is_locked(LevelsPart::OutWhite)),
-        ];
+            Thumb::new(words.out_black.clone()).face(tones::BLACK).order(black).reset(start).locked(self.is_locked(LevelsPart::OutBlack)),
+            Thumb::new(words.out_white.clone()).face(tones::WHITE).order(white).reset(end).locked(self.is_locked(LevelsPart::OutWhite)),
+        ]
+        .map(|thumb| self.opening(thumb));
         let bind = match shown {
             Some(levels) => Bind::given(levels.output()),
             None => Bind::given(Mixed::Mixed),
@@ -469,7 +520,7 @@ impl<'a> LevelsEditor<'a> {
     /// The histogram plot over `data` for `levels`, with the transfer line through `transfer`
     /// ([`transfer_heights`](Self::transfer_heights)) when [`transfer`](Self::transfer) is set.
     fn plot<'c>(&self, words: &LevelsWords, data: &'c HistogramData, levels: &Levels, transfer: &'c [f32]) -> Histogram<'c> {
-        let mut plot = Histogram::new(words.histogram.clone(), data).height(PlotHeight::Standard).bordered();
+        let mut plot = Histogram::new(words.histogram.clone(), data).height(PlotHeight::Standard).guides(self.guides).bordered();
         if self.stale {
             plot = plot.stale(StaleMark::Mark(Label::Empty));
         }
@@ -492,6 +543,38 @@ impl<'a> LevelsEditor<'a> {
             let field = self.field(labels[i].clone(), values[i], input_range(self, i, placed), step).enabled(!self.is_locked(part));
             if i == 1 { field.fixed_decimals(decimals_for_step(GAMMA_STEP)) } else { field }
         })
+    }
+
+    /// Under closed `OnDemand` fields, each thumb's value in `row` (a field row's rect in the window), as a muted
+    /// caption centred under its thumb at `xs` ([`ThumbRowOutput::xs`](craft_ui::value_drag::ThumbRowOutput)).
+    /// `values` are each thumb's (value, decimals); a value that is not finite prints nothing. The labels stay inside
+    /// the editor, and one with no room beside its neighbour is left out.
+    fn show_values(
+        &self,
+        ui: &mut PaintUi<'_>,
+        cx: &Cx<'_, LevelsEditor<'_>>,
+        key: &'static str,
+        row: Rect,
+        xs: &[f32],
+        values: &[(f64, usize)],
+    ) {
+        let units = cx.env.units();
+        let text = |&(value, decimals): &(f64, usize)| {
+            if value.is_finite() { units.number_ungrouped(value, decimals..=decimals) } else { String::new() }
+        };
+        let texts: Vec<String> = values.iter().map(text).collect();
+        let sizes: Vec<Vec2> = {
+            let draw = ui.draw();
+            texts.iter().map(|text| draw.layout(&TextRun::new(text.as_str()).role(TypeRole::Caption), f32::INFINITY).size()).collect()
+        };
+        let rects = value_rects(row, cx.rect.left(), cx.rect.right(), xs, &sizes, cx.style.metrics.gap);
+        for (i, (text, rect)) in texts.into_iter().zip(rects).enumerate() {
+            if let Some(rect) = rect
+                && !text.is_empty()
+            {
+                ui.child((key, i), rect, Text::new(text).role(TypeRole::Caption).shade(Shade::Muted));
+            }
+        }
     }
 
     /// A field named `label` showing `value`, within `range`.
@@ -517,20 +600,74 @@ struct Rows {
     fields_out: Rect,
 }
 
+/// The height of each of the two field rows under `fields`: a row of fields, none, or under `OnDemand` the taller of a
+/// row of fields and a row of values, which take turns in it.
+// The open state is component memory, which `measure` cannot read: the row is as tall open as closed, so opening the
+// fields moves nothing.
+fn field_row(fields: LevelsFields, style: &LevelsEditorStyle) -> f32 {
+    match fields {
+        LevelsFields::Always => style.fields,
+        LevelsFields::Never => 0.0,
+        LevelsFields::OnDemand => style.fields.max(style.value_row),
+    }
+}
+
 /// The height of everything but the plot, with the gaps between all rows but the plot and the input row, which touch.
 /// The captions and the field rows count only when they show.
-fn fixed_height(captions: bool, fields: bool, style: &LevelsEditorStyle) -> f32 {
+fn fixed_height(captions: bool, fields: LevelsFields, style: &LevelsEditorStyle) -> f32 {
     let caption = if captions { style.caption } else { 0.0 };
-    let field = if fields { style.fields } else { 0.0 };
+    let field = field_row(fields, style);
+    let field_rows = fields != LevelsFields::Never;
     // The plot with the input row, and the output row; then the two captions and the two field rows.
-    let rows = 2.0 + 2.0 * f32::from(u8::from(captions) + u8::from(fields));
+    let rows = 2.0 + 2.0 * f32::from(u8::from(captions) + u8::from(field_rows));
     2.0 * caption + style.row + style.bar_row + 2.0 * field + style.metrics.gap * (rows - 1.0)
 }
 
+/// The orders of the output thumbs under [`LevelsOutputs::KeepSides`]: each stays `gap` short of the other on the side
+/// it is on in `shown`. Output black above white is inverted; an equal, unset or mixed pair counts as upright.
+fn kept_sides(shown: Option<Levels>, gap: f64) -> [Order; 2] {
+    if shown.is_some_and(|levels| levels.out_black > levels.out_white) {
+        [Order::between(Some(1), None, gap), Order::between(None, Some(0), gap)]
+    } else {
+        [Order::between(None, Some(1), gap), Order::between(Some(0), None, gap)]
+    }
+}
+
+/// The rects of value labels of `sizes`, each centred at its `xs` in `row`, kept inside `left..right` and pushed apart
+/// by `gap` in the order of their x. Where they cannot all fit, a label that would still overlap the one before it, or
+/// is wider than the room, has no rect.
+fn value_rects(row: Rect, left: f32, right: f32, xs: &[f32], sizes: &[Vec2], gap: f32) -> Vec<Option<Rect>> {
+    let mut order: Vec<usize> = (0..xs.len()).collect();
+    order.sort_by(|a, b| xs[*a].total_cmp(&xs[*b]));
+    let mut lefts: Vec<f32> = xs.iter().zip(sizes).map(|(x, size)| (x - size.x / 2.0).min(right - size.x).max(left)).collect();
+    let mut end = f32::NEG_INFINITY;
+    for &i in &order {
+        lefts[i] = lefts[i].max(end);
+        end = lefts[i] + sizes[i].x + gap;
+    }
+    let mut start = f32::INFINITY;
+    for &i in order.iter().rev() {
+        lefts[i] = lefts[i].min(right - sizes[i].x).min(start - sizes[i].x).max(left);
+        start = lefts[i] - gap;
+    }
+    let mut rects = vec![None; xs.len()];
+    let mut end = f32::NEG_INFINITY;
+    for &i in &order {
+        let size = sizes[i];
+        if lefts[i] < end || size.x > right - left {
+            continue;
+        }
+        end = lefts[i] + size.x;
+        rects[i] = Some(Rect::from_min_size(pos2(lefts[i], row.top() + (row.height() - size.y).max(0.0) / 2.0), size));
+    }
+    rects
+}
+
 /// The rows in a room of `size`: the plot takes what the other rows leave.
-fn arrange(size: Vec2, captions: bool, fields: bool, style: &LevelsEditorStyle) -> Rows {
+fn arrange(size: Vec2, captions: bool, fields: LevelsFields, style: &LevelsEditorStyle) -> Rows {
     let gap = style.metrics.gap;
     let plot = (size.y - fixed_height(captions, fields, style)).max(0.0);
+    let (field, field_rows) = (field_row(fields, style), fields != LevelsFields::Never);
     let mut y = 0.0;
     let mut row = |height: f32, shown: bool, gap: f32| {
         let rect = Rect::from_min_size(pos2(0.0, y), Vec2::new(size.x, height));
@@ -542,10 +679,10 @@ fn arrange(size: Vec2, captions: bool, fields: bool, style: &LevelsEditorStyle) 
     let caption_in = row(style.caption, captions, gap);
     let plot = row(plot, true, 0.0);
     let input = row(style.row, true, gap);
-    let fields_in = row(style.fields, fields, gap);
+    let fields_in = row(field, field_rows, gap);
     let caption_out = row(style.caption, captions, gap);
     let output = row(style.bar_row, true, gap);
-    let fields_out = row(style.fields, fields, gap);
+    let fields_out = row(field, field_rows, gap);
     Rows { caption_in, plot, input, fields_in, caption_out, output, fields_out }
 }
 
@@ -601,7 +738,7 @@ impl Component for LevelsEditor<'_> {
             row: control.icon,
             bar_row: control.icon + cx.tokens.size.ramp.bar,
             fields: row,
-            value_row: 0.0,
+            value_row: row,
             width: cx.tokens.size.plot.width,
             bar: key.channel.bar(cx),
         }
@@ -620,14 +757,15 @@ impl Component for LevelsEditor<'_> {
         let mut plot = self.plot(&words, self.histogram.unwrap_or(&empty), &base, &transfer);
         let plot = cx.child("plot", &mut plot, Proposal::Width(width)).y;
         let mut widths = [0.0f32; 3];
-        if self.shows_fields() {
+        // An `OnDemand` editor measures its fields closed too, so they open at the size they keep.
+        if self.has_field_rows() {
             let placed = self.input_row(&words, cx.value().copied()).rules().placed(&base.input());
             for (i, field) in self.input_fields(&words, &base, placed).into_iter().enumerate() {
                 widths[i] = cx.child(("in-field", i), &mut field.sizing(Sizing::Content), Proposal::Ideal).x;
             }
         }
         self.field_widths = [widths[0].max(widths[2]), widths[1]];
-        Vec2::new(width, fixed_height(self.captions, self.shows_fields(), cx.style) + plot)
+        Vec2::new(width, fixed_height(self.captions, self.fields, cx.style) + plot)
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, Levels>> {
@@ -643,8 +781,14 @@ impl Component for LevelsEditor<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let words = cx.words::<LevelsWords>();
         let shown = cx.value().copied();
-        let rows = arrange(cx.rect.size(), self.captions, self.shows_fields(), cx.style);
+        let rows = arrange(cx.rect.size(), self.captions, self.fields, cx.style);
         let at = |rect: Rect| rect.translate(cx.rect.min.to_vec2());
+        let on_demand = self.fields == LevelsFields::OnDemand;
+        // Written by the `finish` of the pass before; a later pass of a frame reads the state its first pass left.
+        let state = if on_demand { cx.recall::<FieldsOpen>() } else { FieldsOpen::default() };
+        let open = self.fields_shown(state.open);
+        // The field a thumb opened takes the focus once, in the first pass the fields show.
+        let focus = |i: usize, field: NumberField<'static>| if state.focus == Some(i) { field.request_focus(FocusRequest::Take) } else { field };
         let base = shown.unwrap_or_else(|| Levels::identity(self.range.clone()));
         let in_row = self.input_row(&words, shown);
         let in_rules = in_row.rules();
@@ -664,19 +808,25 @@ impl Component for LevelsEditor<'_> {
         let plot = Rect::from_x_y_ranges(input.travel, at(rows.plot).y_range());
         let transfer = self.transfer_heights(&base);
         ui.child("plot", plot, self.plot(&words, self.histogram.unwrap_or(&empty), &base, &transfer));
-        let typed: Vec<_> = if self.shows_fields() {
+        let typed: Vec<_> = if open {
             let fields = field_rects(rows.fields_in, self.field_widths[0], self.field_widths[1], 3);
             self.input_fields(&words, &base, placed)
                 .into_iter()
                 .enumerate()
-                .map(|(i, field)| ui.child(("in-field", i), at(fields[i]), field))
+                .map(|(i, field)| ui.child(("in-field", i), at(fields[i]), focus(i, field)))
                 .collect()
         } else {
+            if on_demand {
+                let decimals = decimals_for_step(self.step);
+                let gamma = decimals_for_step(GAMMA_STEP);
+                let values = [(base.in_black, decimals), (base.gamma, gamma), (base.in_white, decimals)];
+                self.show_values(ui, cx, "in-value", at(rows.fields_in), &input.xs, &values);
+            }
             Vec::new()
         };
 
         let output = ui.child("output", at(rows.output), self.output_row(&words, shown, &bar));
-        let typed_out: Vec<_> = if self.shows_fields() {
+        let typed_out: Vec<_> = if open {
             let fields = field_rects(rows.fields_out, self.field_widths[0], 0.0, 2);
             let (low, high) = self.ends();
             let out_labels = [words.out_black.clone(), words.out_white.clone()];
@@ -685,12 +835,30 @@ impl Component for LevelsEditor<'_> {
             (0..2)
                 .map(|i| {
                     let field = self.field(out_labels[i].clone(), out_values[i], low..=high, self.step).enabled(!self.is_locked(out_parts[i]));
-                    ui.child(("out-field", i), at(fields[i]), field)
+                    ui.child(("out-field", i), at(fields[i]), focus(INPUT_FIELDS + i, field))
                 })
                 .collect()
         } else {
+            if on_demand {
+                let decimals = decimals_for_step(self.step);
+                let values = [(base.out_black, decimals), (base.out_white, decimals)];
+                self.show_values(ui, cx, "out-value", at(rows.fields_out), &output.xs, &values);
+            }
             Vec::new()
         };
+
+        if on_demand {
+            let any = |test: fn(&EditResponse<Option<f64>>) -> bool| typed.iter().chain(&typed_out).any(|out| test(&out.edit));
+            // A commit or an Escape in a field closes them, as does the focus leaving one for somewhere outside all five.
+            let left = any(|edit| edit.text_lost_focus) && !any(|edit| edit.response.has_focus());
+            let closes = open && (left || any(|edit| edit.submitted || edit.escaped));
+            self.next_open = Some(match opened_field(input.opened, output.opened) {
+                Some(field) => FieldsOpen { open: true, focus: Some(field) },
+                None if closes => FieldsOpen::default(),
+                // Shown open this pass, the fields have had their one focus request.
+                None => FieldsOpen { open: state.open, focus: None },
+            });
+        }
 
         cx.adopt(&input.edit, &base, |value, mine| *mine = mine.with_input(value));
         cx.adopt(&output.edit, &base, |value, mine| *mine = mine.with_output(value));
@@ -715,7 +883,10 @@ impl Component for LevelsEditor<'_> {
         });
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> LevelsEditorOutput {
+    fn finish(self, mut cx: Cx<'_, Self>) -> LevelsEditorOutput {
+        if let Some(next) = self.next_open {
+            *cx.memory::<FieldsOpen>() = next;
+        }
         LevelsEditorOutput { edit: cx.edit_response(), clipping: self.clip }
     }
 }

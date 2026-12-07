@@ -5,20 +5,21 @@
 use super::data::{Blend, ChannelColor, HistogramData, HistogramLook, HistogramScale, LevelRange, Plot, color32};
 use craft_theme::Stroke as StrokeStep;
 use craft_ui::primitives::{ContentPainterCx, Draw};
-use craft_ui::style::{DataChannel, StyleCx};
+use craft_ui::style::{DataChannel, RuleKind, StyleCx};
 use egui::{Color32, CornerRadius, Mesh, Pos2, Rect, Shape, Stroke, StrokeKind, pos2};
 
-/// Quarter rules at ¼, ½ and ¾ across `area`, drawn as the curve graph's quarter grid is; `across` adds the horizontal
-/// rules.
-#[allow(dead_code)] // P3(properties-w2): pp.F9
+/// The quarter grid of a plot: vertical divider rules at ¼, ½ and ¾ of `area`'s width, and with `across` horizontal
+/// ones at the same fractions of its height. The one quarter grid of the histogram guides and the curve graph.
 pub(crate) fn quarter_rules(draw: &Draw<'_>, area: Rect, across: bool) {
-    let _ = (draw, area, across);
-    todo!("pp.F9")
-}
-
-/// The index of `channel` in [`ChannelColor::ALL`].
-fn slot(channel: ChannelColor) -> usize {
-    ChannelColor::ALL.iter().position(|c| *c == channel).unwrap_or(0) // P3(properties-w2): ct.C39
+    for i in 1..4 {
+        let f = i as f32 / 4.0;
+        let x = area.left() + f * area.width();
+        draw.rule(RuleKind::Divider, pos2(x, area.top()), pos2(x, area.bottom()));
+        if across {
+            let y = area.top() + f * area.height();
+            draw.rule(RuleKind::Divider, pos2(area.left(), y), pos2(area.right(), y));
+        }
+    }
 }
 
 /// The colours of the bars, read in a style hook: the data tokens of the channels, the backdrop behind a curve, the
@@ -65,17 +66,16 @@ impl HistogramInks {
 
     /// The tone look's colour for `channel`.
     pub fn tone(&self, channel: ChannelColor) -> Color32 {
-        self.tones[slot(channel)] // P3(properties-w2): ct.C39
+        self.tones[channel.index()]
     }
 
     /// The ribbon colour of `channel` on the scope.
     pub fn ink(&self, channel: ChannelColor) -> Color32 {
-        self.inks[slot(channel)] // P3(properties-w2): ct.C39
+        self.inks[channel.index()]
     }
 
     /// The red, green and blue ribbon colours.
     pub fn ribbons(&self) -> [Color32; 3] {
-        // P3(properties-w2): ct.C39
         [DataChannel::Red, DataChannel::Green, DataChannel::Blue].map(|channel| self.ink(ChannelColor::Channel(channel)))
     }
 

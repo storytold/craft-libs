@@ -23,8 +23,7 @@ pub(crate) fn story_bins(shift: f32) -> Vec<u32> {
 
 fn channels() -> [CurveChannel; 4] {
     [
-        // P3(properties-w2): ct.C39
-        CurveChannel::new("RGB", ChannelColor::default()),
+        CurveChannel::new("RGB", ChannelColor::Channel(DataChannel::Luma)),
         CurveChannel::new("Red", ChannelColor::Channel(DataChannel::Red)),
         CurveChannel::new("Green", ChannelColor::Channel(DataChannel::Green)),
         CurveChannel::new("Blue", ChannelColor::Channel(DataChannel::Blue)),
@@ -44,7 +43,7 @@ fn curve_editor(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             vec![bent(), Curve::smooth(vec![[0.0, 12.0], [128.0, 140.0], [255.0, 255.0]]), Curve::identity(255.0), Curve::identity(255.0)],
         )
         .clone();
-    let histogram = HistogramData::tone(&story_bins(0.0), ChannelColor::default()); // P3(properties-w2): ct.C39
+    let histogram = HistogramData::tone(&story_bins(0.0), ChannelColor::Channel(DataChannel::Luma));
     let (curve, curve_at) = data.value_at("curve", bent());
     let output = CurveEditor::new("Curve", curve_at.bind(curve))
         .channels(&channels())

@@ -22,7 +22,7 @@ use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, StyleColor, Styl
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, step_value};
 use craft_behavior::part::PartRef;
 use craft_behavior::{
-    HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, PressState, Sense, Wheel, wheel_step, wrap_value,
+    HitLevel, HitPriority, Intent, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, PressState, Sense, Wheel, wheel_step, wrap_value,
 };
 use craft_keymap::Mods;
 use craft_theme::{Rgba, Stateful, States};
@@ -857,6 +857,9 @@ pub struct ThumbRowOutput<const N: usize> {
     /// thumb sits at one end of it at the range minimum and at the other at the maximum (the right end under a
     /// right-to-left flow). An editor places a plot or bar over it so the thumbs line up with what they edit.
     pub travel: Rangef,
+    /// Where each thumb's centre sits horizontally, as the row draws it: a following thumb where its function places
+    /// it, mirrored under a right-to-left flow. An editor lines up what it prints per thumb with these.
+    pub xs: [f32; N],
     /// The index of the `opens` thumb a double click or Enter opened this pass; `None` otherwise.
     pub opened: Option<usize>,
 }
@@ -925,6 +928,8 @@ pub struct ThumbRow<'a, const N: usize> {
     /// the thumbs point up at it.
     #[prop]
     track_face: Option<TrackFace<'a>>,
+    /// The `opens` thumb this pass's double click or Enter opened, for [`ThumbRowOutput::opened`].
+    opened: Option<usize>,
 }
 
 /// The values of a row whose binding is mixed as a whole: every part is mixed.
@@ -961,6 +966,7 @@ impl<'a, const N: usize> ThumbRow<'a, N> {
             off_thumbs: OffThumbs::Jump,
             spans: &[],
             track_face: None,
+            opened: None,
         }
     }
 
@@ -1074,7 +1080,9 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 .focusable()
                 .focus_shape(FocusShape::Rect)
                 .value_part();
-            if rules.thumbs[i].reset.is_some() {
+            // An `opens` thumb takes its own double click even with no default: the pipeline would otherwise reset the
+            // whole row.
+            if rules.thumbs[i].reset.is_some() || rules.thumbs[i].opens {
                 part.own_reset();
             }
         }
@@ -1144,11 +1152,18 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             }
         }
         let current = |cx: &Cx<'_, Self>| cx.value().cloned().unwrap_or_else(all_mixed);
+        // Kept apart from `self` while `rules` borrows it; stored on each way out.
+        let mut opened = None;
         if let Some(part) = cx.reset_part().filter(|part| part.key == Thumb::PART)
             && let Some(thumb) = part.index.map(|i| i as usize).filter(|i| *i < N && !rules.thumbs[*i].locked)
-            && let Some(value) = rules.thumbs[thumb].reset
         {
-            cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(value)), &current(&*cx)));
+            // The pipeline hands a double click and the Reset key alike to an `own_reset` part; on an `opens` thumb
+            // the double click opens instead, told apart by the part's own press.
+            if rules.thumbs[thumb].opens && cx.part(part).press.double_pressed() {
+                opened = Some(thumb);
+            } else if let Some(value) = rules.thumbs[thumb].reset {
+                cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(value)), &current(&*cx)));
+            }
         }
         // A running drag is one edit: keys, the wheel and SetValue wait for it.
         let running = cx.gesture().is_some();
@@ -1163,7 +1178,10 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             .and_then(|part| part.index)
             .map(|i| i as usize)
             .filter(|i| *i < N && !rules.thumbs[*i].locked);
-        let Some(thumb) = focused else { return };
+        let Some(thumb) = focused else {
+            self.opened = opened;
+            return;
+        };
         let falling = rules.thumbs[thumb].falling;
         let direction = |mv: NavMove| if falling { against(mv) } else { mv };
         while let Some((mv, mods)) = cx.intents().take_move() {
@@ -1176,6 +1194,11 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             let wheel = if falling { Wheel::new(-wheel.scroll, wheel.mods, wheel.unit, wheel.phase) } else { wheel };
             cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Wheel(wheel, rtl)), &current(&*cx)));
         }
+        // Enter reaches the row only when a thumb opens (`keys`); on any other thumb it stays for the host.
+        if rules.thumbs[thumb].opens && !running && cx.intents().take(Intent::Activate) {
+            opened = Some(thumb);
+        }
+        self.opened = opened;
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
@@ -1254,6 +1277,10 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         let running = cx.gesture().is_some();
         let travel = travel(cx.rect, cx.style.thumb.x);
         let held = running.then(|| cx.memory::<Held>().clone()).and_then(|held| held.thumb.map(|thumb| ThumbHold { thumb, mods: held.mods }));
-        ThumbRowOutput { edit: cx.edit_response(), held, travel, opened: None } // P3(properties-w2): pp.F10
+        let rules = self.rules();
+        let row = cx.value().cloned().unwrap_or_else(all_mixed);
+        let layout = Layout::new(rules, cx.rect, cx.style.thumb, cx.flow.is_rtl(), cx.style.hit, false, self.off_thumbs);
+        let xs = layout.xs(&rules.placed(&row));
+        ThumbRowOutput { edit: cx.edit_response(), held, travel, xs, opened: self.opened }
     }
 }

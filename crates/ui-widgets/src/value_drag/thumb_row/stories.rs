@@ -101,6 +101,19 @@ fn thumb_row_locked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ThumbRow::new(data.bind("locked", Mixed::each([20.0, 80.0, 170.0, 230.0])), LEVELS).step(1.0).thumbs(thumbs).label("Levels").show(ui).into()
 }
 
+/// A row whose second thumb [`opens`](Thumb::opens) and has no default: a double click or Enter on it reports
+/// `opened` for the host to show its exact entry, where the other thumbs reset on a double click.
+#[story(ThumbRow<'static, 4>, covers = [], drive = Drive::Never)]
+fn thumb_row_opens(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let thumbs = [
+        Thumb::new("Black").face(gray(20)).reset(0.0),
+        Thumb::new("Shadows").face(gray(90)).opens(),
+        Thumb::new("Highlights").face(gray(170)).reset(192.0),
+        Thumb::new("White").face(gray(240)).reset(255.0),
+    ];
+    ThumbRow::new(data.bind("opens", Mixed::each([20.0, 80.0, 170.0, 230.0])), LEVELS).step(1.0).thumbs(thumbs).label("Levels").show(ui).into()
+}
+
 #[story(ThumbRow<'static, 4>, covers = [], drive = Drive::Never)]
 fn thumb_row_track_face(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     levels(data.bind("levels", Mixed::each([30.0, 60.0, 190.0, 220.0])))

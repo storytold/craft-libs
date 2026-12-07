@@ -20,7 +20,7 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::style::TypeRole;
+use craft_ui::style::{DataChannel, TypeRole};
 use egui::{Id, Response, Ui};
 
 use super::context::{read_shown, write_shown};
@@ -357,7 +357,7 @@ impl<'a> CurvesPanel<'a> {
             let fallback = Curve::identity(255.0);
             let curve = value.curves.get(channel).unwrap_or(&fallback);
             let tone = channels.as_slice().get(channel);
-            let color = tone.map_or(ChannelColor::default(), ToneChannel::color); // P3(properties-w2): ct.C39
+            let color = tone.map_or(ChannelColor::Channel(DataChannel::Luma), ToneChannel::color);
             let name = tone.map_or(Label::Empty, |c| c.label(&words));
             let data = histograms.get(channel).map(|counts| HistogramData::tone(counts, color));
             let overlays = overlays_for(&channels, channel, &value.curves);

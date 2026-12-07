@@ -6,6 +6,7 @@ use crate::ui::adjust::{ToneChannel, ToneChannels, TonePicker, ToneSpace};
 use crate::ui::curve::Curve;
 use crate::ui::curve::stories::story_bins;
 use crate::ui::histogram::ChannelColor;
+use craft_ui::style::DataChannel;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
@@ -50,7 +51,7 @@ fn curves_panel_pencil(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 #[story(CurvesPanel<'static>, covers = [], drive = Drive::Never, group = "Modes", title = "One isolated mask channel")]
 fn curves_panel_isolated_mask(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let channels = ToneChannels::isolated(ToneChannel::Named { name: "Layer mask".to_owned(), color: ChannelColor::default() }); // P3(properties-w2): ct.C39
+    let channels = ToneChannels::isolated(ToneChannel::Named { name: "Layer mask".to_owned(), color: ChannelColor::Channel(DataChannel::Luma) });
     let (curves, curves_at) = data.value_at("mask", ToneCurves::identity(&channels));
     CurvesPanel::new("Curves", curves_at.bind(curves), channels).histograms(&[counts(0.0)]).show(ui).into()
 }

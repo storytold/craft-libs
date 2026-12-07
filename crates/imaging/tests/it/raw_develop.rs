@@ -23,6 +23,7 @@ use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace as _, Hoste
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::pending::Job;
+use craft_ui::style::DataChannel;
 use craft_ui::testing::windows::{FakeSystem, NoWindows};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use craft_ui_test_kit::windows::Windows;
@@ -105,7 +106,7 @@ impl RawDevelopSource for Source {
             return show(None);
         }
         let bins = [10_u32; 256];
-        let channels = [ScopeChannel::new("rgb", "RGB", ChannelColor::default(), &bins, false)]; // P3(properties-w2): ct.C39
+        let channels = [ScopeChannel::new("rgb", "RGB", ChannelColor::Channel(DataChannel::Luma), &bins, false)];
         show(Some(ScopeFrame::histogram(HistogramSet::new(&channels))));
     }
 

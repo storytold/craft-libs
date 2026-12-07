@@ -6,12 +6,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft_host::{AppInfo, Host};
-use craft_imaging::ui::adjust::{CurvesPanel, Levels, LevelsEditor, LevelsPanel, ToneChannels, ToneCurves, ToneSpace};
+use craft_imaging::ui::adjust::{
+    CurvesPanel, Levels, LevelsEditor, LevelsFields, LevelsOutputs, LevelsPanel, LevelsWords, ToneChannels, ToneCurves, ToneSpace,
+};
 use craft_imaging::ui::curve::Curve;
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::testing::{Fixture, trial};
-use egui::Vec2;
+use egui::{Key, Modifiers, Vec2};
 
 fn grey(v: f32) -> Srgba {
     Srgba { r: v, g: v, b: v, a: 1.0 }
@@ -172,5 +174,120 @@ fn the_levels_fields_hold_their_values_whole() {
                 assert!(text.clip.contains_rect(text.rect), "{value} {:?} lies inside its field's clip {:?}", text.rect, text.clip);
             }
         }
+    }
+}
+
+/// How many nodes are named `label`, a field's name: none while the editor's fields are closed.
+fn named(fixture: &Fixture, label: &str) -> usize {
+    let tree = fixture.tree();
+    tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some(label)).count()
+}
+
+/// The accessible name of a thumb: its row's name, then its own. Its field has the thumb's own name alone.
+fn thumb_name(row: &str, thumb: &str) -> String {
+    format!("{row}, {thumb}")
+}
+
+/// Whether the focus is on the field named `label`.
+fn focus_in_field(fixture: &Fixture, label: &str) -> bool {
+    fixture.tree().name_of(fixture.tree().focused_key()) == Some(label)
+}
+
+/// With the fields on demand, a double click on a thumb or Enter on a focused one opens the five fields with the focus
+/// in that thumb's field. Enter commits and closes them, Escape drops the draft and closes them, and the focus leaving
+/// them closes them. The double click no longer resets the thumb; Cmd/Ctrl+Backspace on it still does. Every frame runs
+/// a second pass, which has no input of its own: it opens and closes nothing a second time.
+#[trial]
+fn on_demand_fields_open_on_a_thumb_double_click_and_close_on_commit_escape_or_blur() {
+    let start = Levels::new(20.0, 1.25, 230.0, 0.0, 255.0);
+    let words = LevelsWords::default();
+    let (in_black, gamma_name, in_white) = (words.in_black.as_str(), words.gamma.as_str(), words.in_white.as_str());
+    let state = Rc::new(RefCell::new(start));
+    let held = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = LevelsEditor::new("Levels", Bind::bound(&mut *held.borrow_mut())).fields(LevelsFields::OnDemand).show(ui);
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial reruns every pass");
+        }
+    });
+    fixture.host(decimal_point()).room(Vec2::new(800.0, 600.0));
+    fixture.settle();
+    let thumb = |fixture: &Fixture, label: &str| {
+        fixture.by_label(&thumb_name(words.input.as_str(), label)).unwrap_or_else(|| panic!("the {label} thumb"))
+    };
+
+    assert_eq!(named(&fixture, in_black), 0, "closed, there is no field");
+    let black = thumb(&fixture, in_black);
+    let printed = fixture.texts().iter().any(|text| {
+        text.text.parse::<f64>() == Ok(start.in_black)
+            && text.rect.top() >= black.rect.bottom()
+            && (text.rect.center().x - black.rect.center().x).abs() <= text.rect.width()
+    });
+    assert!(printed, "closed, the input black value prints under its thumb");
+
+    // A double click opens the fields, focused in the thumb's own, and leaves the value alone.
+    fixture.click(&black).click(&black).settle();
+    assert_eq!(state.borrow().in_black, start.in_black, "a double click on the thumb opens rather than resets");
+    assert!(named(&fixture, in_black) > 0, "the double click opens the fields");
+    assert!(focus_in_field(&fixture, in_black), "the focus is in the input black field");
+
+    // Enter commits the typed value and closes them.
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("40").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(state.borrow().in_black != start.in_black, "Enter commits the typed value");
+    assert_eq!(named(&fixture, in_black), 0, "Enter closes the fields");
+
+    // Enter on a focused thumb opens them; Escape drops the draft and closes them.
+    let gamma = thumb(&fixture, gamma_name);
+    fixture.click(&gamma).key(Key::Enter, Modifiers::NONE).settle();
+    assert!(named(&fixture, gamma_name) > 0, "Enter on a thumb opens the fields");
+    assert!(focus_in_field(&fixture, gamma_name), "the focus is in the gamma field");
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(state.borrow().gamma, start.gamma, "Escape drops the typed draft");
+    assert_eq!(named(&fixture, gamma_name), 0, "Escape closes the fields");
+
+    // The focus leaving the fields closes them.
+    let white = thumb(&fixture, in_white);
+    fixture.click(&white).key(Key::Enter, Modifiers::NONE).settle();
+    assert!(focus_in_field(&fixture, in_white), "Enter on the input white thumb opens its field");
+    let plot = fixture.by_label(words.histogram.as_str()).expect("the plot");
+    fixture.click(&plot).settle();
+    assert_eq!(named(&fixture, in_white), 0, "a click away from the fields closes them");
+
+    // The reset key still resets a thumb that opens.
+    let black = thumb(&fixture, in_black);
+    fixture.click(&black).key(Key::Backspace, Modifiers::COMMAND).settle();
+    assert_eq!(state.borrow().in_black, Levels::identity(0.0..=255.0).in_black, "Cmd/Ctrl+Backspace resets the thumb to its default");
+    assert_eq!(named(&fixture, in_black), 0, "the reset key opens nothing");
+}
+
+/// Outputs that keep their sides stop short of each other on the side each is on: an inverted pair stays inverted and
+/// an upright pair upright, for a drag past the other thumb and for a typed value past it.
+#[trial]
+fn kept_side_outputs_stop_short_of_each_other_upright_or_inverted() {
+    for (out_black, out_white) in [(200.0, 60.0), (60.0, 200.0)] {
+        let inverted = out_black > out_white;
+        let state = Rc::new(RefCell::new(Levels::new(0.0, 1.0, 255.0, out_black, out_white)));
+        let held = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = LevelsEditor::new("Levels", Bind::bound(&mut *held.borrow_mut())).outputs(LevelsOutputs::KeepSides).show(ui);
+        });
+        fixture.host(decimal_point()).room(Vec2::new(800.0, 600.0));
+        fixture.settle();
+        let kept = |state: &RefCell<Levels>| {
+            let levels = *state.borrow();
+            levels.out_black > levels.out_white
+        };
+
+        let words = LevelsWords::default();
+        let thumb = fixture.by_label(&thumb_name(words.output.as_str(), words.out_black.as_str())).expect("the output black thumb");
+        let past = if inverted { -1000.0 } else { 1000.0 };
+        fixture.drag(&thumb, Vec2::new(past, 0.0)).settle();
+        assert!(state.borrow().out_black != out_black, "the drag moves the output black thumb");
+        assert_eq!(kept(&state), inverted, "a drag past the output white thumb stops short of it ({out_black}, {out_white})");
+
+        let field = fixture.by_label(words.out_black.as_str()).expect("the output black field");
+        let typed = if inverted { "0" } else { "255" };
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(kept(&state), inverted, "a typed value past the output white stops short of it ({out_black}, {out_white})");
     }
 }

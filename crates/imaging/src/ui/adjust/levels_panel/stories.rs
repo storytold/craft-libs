@@ -5,6 +5,7 @@ use super::LevelsPanel;
 use crate::ui::adjust::{AdjustContext, Levels, ToneChannel, ToneChannels, TonePicker, ToneSpace};
 use crate::ui::curve::stories::story_bins;
 use crate::ui::histogram::ChannelColor;
+use craft_ui::style::DataChannel;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
@@ -65,6 +66,6 @@ fn levels_panel_gray(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(LevelsPanel<'static>, covers = [], drive = Drive::Never, group = "Channels", title = "One isolated mask channel")]
 fn levels_panel_isolated_mask(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (levels, levels_at) = data.value_at("mask", vec![Levels::identity(0.0..=255.0)]);
-    let channels = ToneChannels::isolated(ToneChannel::Named { name: "Layer mask".to_owned(), color: ChannelColor::default() }); // P3(properties-w2): ct.C39
+    let channels = ToneChannels::isolated(ToneChannel::Named { name: "Layer mask".to_owned(), color: ChannelColor::Channel(DataChannel::Luma) });
     LevelsPanel::new("Levels", levels_at.bind(levels), channels).histograms(&[counts(0.0)]).show(ui).into()
 }

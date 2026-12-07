@@ -12,6 +12,7 @@ use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{HostedWorkspace, stories::hosted};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::pending::Job;
+use craft_ui::style::DataChannel;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use egui::{Color32, ColorImage, Key, Modifiers, Ui};
@@ -76,7 +77,7 @@ impl RawDevelopSource for Pictures {
 
     fn scope(&self, _: bool, _: bool, _: Option<[f64; 2]>, show: &mut dyn FnMut(Option<ScopeFrame<'_>>)) {
         let bins = bins();
-        let channels = [ScopeChannel::new("rgb", "RGB", ChannelColor::default(), &bins, false)]; // P3(properties-w2): ct.C39
+        let channels = [ScopeChannel::new("rgb", "RGB", ChannelColor::Channel(DataChannel::Luma), &bins, false)];
         show(Some(ScopeFrame::histogram(HistogramSet::new(&channels))));
     }
 

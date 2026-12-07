@@ -2,6 +2,7 @@
 
 use super::panel::{COLORS_CHANNEL, ChannelOverlay, HistogramSet, ScopeChannel};
 use crate::ui::histogram::{ChannelColor, HistogramData};
+use craft_ui::style::DataChannel;
 
 /// The channel a key shows: the set's channel with that key, else the composite (the first channel);
 /// [`COLORS_CHANNEL`] only when the set offers Colors, else the composite as well. `None` for an empty set.
@@ -50,10 +51,10 @@ pub(super) struct PlotData {
 }
 
 pub(super) fn plot_data(set: &HistogramSet<'_>, shown: Shown<'_>, colored: bool, colors_name: &str) -> PlotData {
-    let original = |channel: Option<&ScopeChannel<'_>>| channel.map(|channel| HistogramData::tone(channel.bins, ChannelColor::default())); // P3(properties-w2): ct.C39
+    let original = |channel: Option<&ScopeChannel<'_>>| channel.map(|channel| HistogramData::tone(channel.bins, ChannelColor::Channel(DataChannel::Luma)));
     match shown {
         Shown::Channel(channel) => {
-            let ink = if colored { channel.ink } else { ChannelColor::default() }; // P3(properties-w2): ct.C39
+            let ink = if colored { channel.ink } else { ChannelColor::Channel(DataChannel::Luma) };
             PlotData {
                 data: HistogramData::tone(channel.bins, ink),
                 outline: original(set.original.and_then(|original| original.iter().find(|c| c.key == channel.key))),

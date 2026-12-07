@@ -61,7 +61,6 @@ struct Curve {
 fn curves(mode: Mode, shift: f32) -> Vec<Curve> {
     let colours: Vec<(&'static str, &'static str, ChannelColor, f32)> = match mode {
         Mode::Rgb => {
-            // P3(properties-w2): ct.C39
             vec![
                 ("red", "Red", ChannelColor::Channel(DataChannel::Red), 150.0),
                 ("green", "Green", ChannelColor::Channel(DataChannel::Green), 110.0),
@@ -69,11 +68,10 @@ fn curves(mode: Mode, shift: f32) -> Vec<Curve> {
             ]
         }
         Mode::Cmyk => vec![
-            // P3(properties-w2): ct.C39
             ("cyan", "Cyan", ChannelColor::Channel(DataChannel::Cyan), 70.0),
             ("magenta", "Magenta", ChannelColor::Channel(DataChannel::Magenta), 100.0),
             ("yellow", "Yellow", ChannelColor::Channel(DataChannel::Yellow), 130.0),
-            ("black", "Black", ChannelColor::default(), 40.0),
+            ("black", "Black", ChannelColor::Channel(DataChannel::Luma), 40.0),
         ],
     };
     let mut channels: Vec<Curve> = colours
@@ -90,11 +88,11 @@ fn curves(mode: Mode, shift: f32) -> Vec<Curve> {
     let count = channels.len() as u32;
     let composite: Vec<u32> = (0..256).map(|level| channels.iter().map(|c| c.bins[level]).sum::<u32>() / count).collect();
     let (key, label) = if mode == Mode::Rgb { ("rgb", "RGB") } else { ("cmyk", "CMYK") };
-    channels.insert(0, Curve { key, label, ink: ChannelColor::default(), bins: composite, color_channel: false }); // P3(properties-w2): ct.C39
+    channels.insert(0, Curve { key, label, ink: ChannelColor::Channel(DataChannel::Luma), bins: composite, color_channel: false });
     channels.push(Curve {
         key: "luminosity",
         label: "Luminosity",
-        ink: ChannelColor::default(), // P3(properties-w2): ct.C39
+        ink: ChannelColor::Channel(DataChannel::Luma),
         bins: hill(9, (105.0 + shift).clamp(0.0, 255.0), 46.0),
         color_channel: false,
     });
@@ -297,8 +295,7 @@ fn clipping_warnings_on(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let pixels = clipped_pixels(&MockImage::new([IMAGE_SIZE[0] as u32, IMAGE_SIZE[1] as u32]));
     let Some(mask) = ClippingMask::from_rgba(IMAGE_SIZE, &pixels) else { return StoryOutput::default() };
     let curves: Vec<Curve> = [
-        // P3(properties-w2): ct.C39
-        ("rgb", "RGB", ChannelColor::default()),
+        ("rgb", "RGB", ChannelColor::Channel(DataChannel::Luma)),
         ("red", "Red", ChannelColor::Channel(DataChannel::Red)),
         ("green", "Green", ChannelColor::Channel(DataChannel::Green)),
         ("blue", "Blue", ChannelColor::Channel(DataChannel::Blue)),

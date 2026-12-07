@@ -7,7 +7,7 @@ use craft_behavior::{Input, Metrics, Sense};
 use craft_ui::contract::{Common, Component, Cx, DisabledLook, MeasureCx, PaintUi, Props as _, Role};
 use craft_ui::primitives::ContentPainterCx;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, StyleCx};
+use craft_ui::style::{ComponentStyle, DataChannel, StyleCx};
 use egui::{Rect, Response, Vec2};
 
 /// The style of a curve preview.
@@ -41,7 +41,7 @@ pub struct CurvePreview<'a> {
 impl<'a> CurvePreview<'a> {
     /// A preview of `curve` named `label`.
     pub fn new(label: impl Into<Label>, curve: &'a Curve) -> Self {
-        CurvePreview { common: Common::new(), curve, levels: 255.0, color: ChannelColor::default(), sampler: None }.label(label) // P3(properties-w2): ct.C39
+        CurvePreview { common: Common::new(), curve, levels: 255.0, color: ChannelColor::Channel(DataChannel::Luma), sampler: None }.label(label)
     }
 
     /// The greatest level of the curve.

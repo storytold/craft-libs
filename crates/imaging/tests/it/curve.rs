@@ -6,6 +6,7 @@ use craft_imaging::ui::ChannelColor;
 use craft_imaging::ui::curve::{Curve, CurveChannel, CurveEditor};
 use craft_theme::{Contrast, Mode};
 use craft_ui::contract::Bind;
+use craft_ui::style::DataChannel;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::{Fixture, Room, style, trial};
 use egui::{Pos2, Vec2, pos2, vec2};
@@ -47,9 +48,7 @@ pub(crate) fn rig_with(points: &[[f32; 2]], point_keys: bool) -> Rig {
     let kinds = Rc::new(RefCell::new(Vec::new()));
     let app_keys = Rc::new(RefCell::new(Vec::new()));
     let (c, s, k, a) = (shared.clone(), selected.clone(), kinds.clone(), app_keys.clone());
-    // P3(properties-w2): ct.C39
-    let channels =
-        [CurveChannel::new("RGB", ChannelColor::default()), CurveChannel::new("Red", ChannelColor::Channel(craft_ui::style::DataChannel::Red))];
+    let channels = [CurveChannel::new("RGB", ChannelColor::Channel(DataChannel::Luma)), CurveChannel::new("Red", ChannelColor::Channel(DataChannel::Red))];
     let mut fixture = Fixture::new(move |ui| {
         let mut value = c.borrow().clone();
         let mut editor = CurveEditor::new("Curve", Bind::bound(&mut value)).channels(&channels).channel(0).selection(s.get());
@@ -266,7 +265,7 @@ fn an_accent_curve_draws_in_the_accent_apart_from_the_other_channels() {
         style::with_cx(&ctx, &tokens, craft_theme::Variant::SECONDARY, craft_theme::ControlSize::Md, |cx| {
             let accent = ChannelColor::Accent.curve(cx);
             assert_eq!(accent, cx.color(cx.tokens.color.accent.solid), "{theme}: the accent curve is the accent");
-            let neutral = ChannelColor::default().curve(cx); // P3(properties-w2): ct.C39
+            let neutral = ChannelColor::Channel(DataChannel::Luma).curve(cx);
             assert_ne!(accent, neutral, "{theme}: the accent curve is not the neutral one");
         });
     }

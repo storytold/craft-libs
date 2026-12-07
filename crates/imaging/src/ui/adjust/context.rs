@@ -8,10 +8,10 @@ use craft_theme::Srgba;
 use craft_ui::contract::{Bind, CommandSet};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::memory::StageAccess;
+use craft_ui::style::DataChannel;
 
 use super::AdjustWords;
 use crate::ui::histogram::ChannelColor;
-use craft_ui::style::DataChannel; // P3(properties-w2): ct.C39
 
 /// Where an adjustment editor is shown and how its sliders look: one value for every editor.
 ///
@@ -141,7 +141,6 @@ impl ToneChannel {
     // pc: crates/ui-egui/src/dialogs/adjust_editors/curves.rs:69 `hist_color`, :76 `bar_color`.
     pub fn color(&self) -> ChannelColor {
         match self {
-            // P3(properties-w2): ct.C39
             ToneChannel::Red => ChannelColor::Channel(DataChannel::Red),
             ToneChannel::Green => ChannelColor::Channel(DataChannel::Green),
             ToneChannel::Blue => ChannelColor::Channel(DataChannel::Blue),

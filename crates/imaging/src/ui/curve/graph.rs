@@ -3,6 +3,7 @@
 use super::model::{Curve, CurveRules, follow_corners};
 use super::ramp::ToneRamp;
 use super::words::CurveWords;
+use crate::ui::histogram::paint::quarter_rules;
 use crate::ui::histogram::{ChannelColor, HistogramData, HistogramInks, HistogramLook, PlotFrame, paint_bins, paint_frame};
 use craft_behavior::{HitLevel, HitPriority, Input, Metrics, NavMove, PartKey, PointerButton, PressPhase, PressState, Proposal, Sense};
 use craft_keymap::{Chord, Key, Mods};
@@ -14,7 +15,7 @@ use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::access::Name;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
-use craft_ui::style::{ComponentStyle, DataChannel, DataColor, FocusLook, Mix as _, RuleKind, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, DataChannel, DataColor, FocusLook, Mix as _, StyleColor, StyleCx};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 use std::ops::Deref;
 use std::rc::Rc;
@@ -145,11 +146,6 @@ pub struct PlotLook {
     pad: f32,
 }
 
-/// Where a channel colour sits in the per-channel arrays.
-fn slot(color: ChannelColor) -> usize {
-    ChannelColor::ALL.iter().position(|c| *c == color).unwrap_or(0)
-}
-
 /// Share of the plot colour the other channels' curves take on.
 const OTHER_FADE: f32 = 0.2;
 
@@ -179,7 +175,7 @@ impl PlotLook {
     }
 
     pub(super) fn curve(&self, color: ChannelColor) -> StyleColor {
-        self.curves[slot(color)]
+        self.curves[color.index()]
     }
 
     /// The frame, the backdrop, the quarter grid and the diagonal of the plot `plot` (the value area is inset by the pad).
@@ -190,13 +186,7 @@ impl PlotLook {
             paint_bins(painter, area, data, HistogramLook::Backdrop, &self.inks);
         }
         painter.with_draw(|draw| {
-            for i in 1..4 {
-                let f = i as f32 / 4.0;
-                let x = area.left() + f * area.width();
-                let y = area.top() + f * area.height();
-                draw.rule(RuleKind::Divider, pos2(x, area.top()), pos2(x, area.bottom()));
-                draw.rule(RuleKind::Divider, pos2(area.left(), y), pos2(area.right(), y));
-            }
+            quarter_rules(draw, area, true);
             line(draw, [area.left_bottom(), area.right_top()], self.baseline);
         });
     }
@@ -250,7 +240,6 @@ pub struct CurveGraphStyle {
 fn bar_end(color: ChannelColor, cx: &StyleCx<'_>) -> DataColor {
     let data = &cx.tokens.color.data;
     let rgba = match color {
-        // P3(properties-w2): ct.C39
         ChannelColor::Channel(DataChannel::Red) => data.red,
         ChannelColor::Channel(DataChannel::Green) => data.green,
         ChannelColor::Channel(DataChannel::Blue) => data.blue,
@@ -434,7 +423,7 @@ impl<'a> CurveGraph<'a> {
     }
 
     fn color(&self) -> ChannelColor {
-        self.channels.get(self.channel).map_or(ChannelColor::Channel(DataChannel::Luma), CurveChannel::color) // P3(properties-w2): ct.C39
+        self.channels.get(self.channel).map_or(ChannelColor::Channel(DataChannel::Luma), CurveChannel::color)
     }
 
     /// The channels whose curves draw behind the active one: every channel with an overlay curve, unless it is the identity.
@@ -757,7 +746,7 @@ impl Component for CurveGraph<'_> {
                     &draw,
                     &outputs(&self.overlays[i], self.sampler.as_ref(), self.levels),
                     frame.map,
-                    style.look.others[slot(self.channels[i].color)],
+                    style.look.others[self.channels[i].color.index()],
                 );
             }
             if let Some(curve) = curve {
@@ -771,7 +760,7 @@ impl Component for CurveGraph<'_> {
             }
         }
         if self.bars {
-            let stops = [DataColor::new(Color32::from_gray(0)), style.bar_ends[slot(color)]];
+            let stops = [DataColor::new(Color32::from_gray(0)), style.bar_ends[color.index()]];
             ui.child("under", frame.under, ToneRamp::new(&stops));
             ui.child("left", frame.left, ToneRamp::new(&stops).vertical());
         }

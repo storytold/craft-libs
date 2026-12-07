@@ -10,6 +10,7 @@ use crate::ui::histogram::{ChannelColor, HistogramData};
 use craft_theme::Srgba;
 use craft_ui::contract::Bind;
 use craft_ui::dialog::stories::hosted;
+use craft_ui::style::DataChannel;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
@@ -34,7 +35,7 @@ fn brightness_contrast_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
 /// The image's histogram with the marker at the level.
 #[story(ThresholdEditor<'static>, covers = [Default], drive = Drive::Never)]
 fn threshold(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let histogram = HistogramData::tone(&story_bins(0.0), ChannelColor::default()); // P3(properties-w2): ct.C39
+    let histogram = HistogramData::tone(&story_bins(0.0), ChannelColor::Channel(DataChannel::Luma));
     let (level, level_at) = data.value_at("level", 90.0);
     ThresholdEditor::new("Threshold", level_at.bind(level)).histogram(&histogram).show(ui).into()
 }

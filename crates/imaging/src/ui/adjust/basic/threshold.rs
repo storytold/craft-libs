@@ -2,6 +2,7 @@
 
 use craft_ui::contract::{Bind, EditResponse, Pattern, Remember as _, Show as _};
 use craft_ui::runtime::env::Label;
+use craft_ui::style::DataChannel;
 use egui::Ui;
 
 use crate::ui::adjust::sliders::{Run, editor_group, lifted, read, words};
@@ -24,7 +25,7 @@ struct ThresholdMemory {
 /// Threshold: the image's histogram with a line across it at the level, then the Threshold Level row (1..=255, default 128,
 /// whole numbers).
 ///
-/// The histogram is the bordered plot of [`Histogram`] cut at the level; AccessKit names it "Histogram".
+/// The histogram is the bordered plot of [`Histogram`] with an accent cut at the level; AccessKit names it "Histogram".
 /// The row behaves as an [`AdjustSliders`](super::super::AdjustSliders) row.
 #[must_use = "show the editor with `show`"]
 #[derive(Pattern)]
@@ -60,9 +61,9 @@ impl<'a> ThresholdEditor<'a> {
         let mut edit = None;
         let shown = editor_group(ui, label, context, |ui, cx| {
             let now = read(&mut level, cx).unwrap_or(THRESHOLD_DEFAULT).clamp(THRESHOLD_MIN, THRESHOLD_MAX);
-            let empty = HistogramData::tone(&[0u32; THRESHOLD_BINS][..], ChannelColor::default()); // P3(properties-w2): ct.C39
+            let empty = HistogramData::tone(&[0u32; THRESHOLD_BINS][..], ChannelColor::Channel(DataChannel::Luma));
             let data = histogram.unwrap_or(&empty);
-            let _ = Histogram::new(words.histogram.clone(), data).bordered().cut(now as f32).show(ui);
+            let _ = Histogram::new(words.histogram.clone(), data).bordered().cuts(&[(now as f32, ChannelColor::Accent)]).show(ui);
             let row = AdjustField::new("level", words.threshold_level.clone(), THRESHOLD_MIN..=THRESHOLD_MAX, THRESHOLD_DEFAULT);
             let mut run = Run::start(&mut level, context, now, cx.memory::<ThresholdMemory>().began);
             run.slider_row(ui, cx, &row, now, |_, x| x);

@@ -15,6 +15,7 @@ use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::presets::{PickerField, PresetEvent, PresetFns, PresetFooterEvent, PresetPicker, PresetRow, PresetSource, PresetState};
 use craft_ui::primitives::{ContentPainterCx, FacePaint};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::style::DataChannel;
 use egui::{Rect, Response, Ui};
 
 pub use editor::ContourEditorDialog;
@@ -206,7 +207,7 @@ fn paint_thumbnail(painter: &ContentPainterCx<'_>, rect: Rect, curve: &Curve, sa
     // Inset by the curve's half width only, so its ends stay inside the frame.
     let cx = painter.style_cx();
     let look = PlotLook::new(&cx).with_pad(cx.tokens.stroke.medium / 2.0);
-    paint_preview(painter, &look, rect, &outputs, LEVELS, ChannelColor::default()); // P3(properties-w2): ct.C39
+    paint_preview(painter, &look, rect, &outputs, LEVELS, ChannelColor::Channel(DataChannel::Luma));
 }
 
 /// The contour as a curve in levels.

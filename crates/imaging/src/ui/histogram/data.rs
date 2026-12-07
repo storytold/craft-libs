@@ -74,7 +74,7 @@ impl ChannelColor {
     /// The colour of the channel's curve: `text.normal` for a neutral channel, otherwise its data token.
     pub fn curve(self, cx: &StyleCx<'_>) -> StyleColor {
         match self {
-            ChannelColor::Channel(DataChannel::Luma) => cx.color(cx.tokens.color.text.normal), // P3(properties-w2): ct.C39
+            ChannelColor::Channel(DataChannel::Luma) => cx.color(cx.tokens.color.text.normal),
             other => cx.color(other.token(cx)),
         }
     }
@@ -83,7 +83,7 @@ impl ChannelColor {
     /// dark end is black in every theme (image data).
     pub fn bar(self, cx: &StyleCx<'_>) -> Color32 {
         match self {
-            ChannelColor::Channel(DataChannel::Luma) => Color32::from_rgb(u8::MAX, u8::MAX, u8::MAX), // P3(properties-w2): ct.C39
+            ChannelColor::Channel(DataChannel::Luma) => Color32::from_rgb(u8::MAX, u8::MAX, u8::MAX),
             other => other.tone(cx),
         }
     }
@@ -98,7 +98,7 @@ impl ChannelColor {
             ChannelColor::Channel(DataChannel::Magenta) => "magenta",
             ChannelColor::Channel(DataChannel::Yellow) => "yellow",
             ChannelColor::Accent => "accent",
-            ChannelColor::Channel(_) => "neutral", // P3(properties-w2): ct.C39
+            ChannelColor::Channel(_) => "neutral",
         }
     }
 }
@@ -182,7 +182,7 @@ impl HistogramData {
 
     /// Red, green and blue bins, drawn as ribbons. The three slices should have one length.
     pub fn rgb<B: BinCount>(channels: [&[B]; 3]) -> Self {
-        let colors = [DataChannel::Red, DataChannel::Green, DataChannel::Blue].map(ChannelColor::Channel); // P3(properties-w2): ct.C39
+        let colors = [DataChannel::Red, DataChannel::Green, DataChannel::Blue].map(ChannelColor::Channel);
         let channels = channels.iter().zip(colors).map(|(bins, color)| (bins.iter().map(|b| b.height()).collect(), color)).collect();
         Self { plot: Plot::Channels { channels, blend: Blend::Add }, scale: HistogramScale::Peak }
     }

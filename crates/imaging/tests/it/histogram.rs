@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use craft_imaging::ui::histogram::paint::{rgb_heights, rgb_mesh, tone_heights};
 use craft_imaging::ui::histogram::{Blend, ChannelColor, Histogram, HistogramData, HistogramScale, LevelRange};
 use craft_ui::contract::{Bind, Show as _};
+use craft_ui::style::DataChannel;
 use craft_ui::testing::{Frames, pointer, trial};
 use egui::{Color32, Mesh, Pos2, Rect, Ui, Vec2, pos2};
 
@@ -65,7 +66,7 @@ fn a_drag_selects_a_level_range_and_a_click_clears_it() {
     // Few bins, so each slot is many points wide and a drag's ends lie inside slots, not on their edges.
     let bins = 16;
     let counts = vec![1u32; bins];
-    let data = HistogramData::tone(counts.as_slice(), ChannelColor::default()); // P3(properties-w2): ct.C39
+    let data = HistogramData::tone(counts.as_slice(), ChannelColor::Channel(DataChannel::Luma));
     let rect = rect();
     let selection = RefCell::new(None::<LevelRange>);
     let mut show = |ui: &mut Ui| {
