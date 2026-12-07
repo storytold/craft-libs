@@ -489,10 +489,11 @@ impl LiquifyWorkspace {
                 else {
                     return;
                 };
-                if let Some(op) = panel.global {
+                // While OK waits for the app, the filed strokes are what it applies: no edit may follow them.
+                if let Some(op) = panel.global.filter(|_| !ok_waits) {
                     work.edit.record_global(None, op);
                 }
-                if panel.restore_all {
+                if panel.restore_all && !ok_waits {
                     work.edit.restore_all();
                 }
                 if let Some(of) = panel.backdrop_wanted {
@@ -505,8 +506,10 @@ impl LiquifyWorkspace {
                 let mut guard = this.borrow_mut();
                 let work: &mut LiquifyWorkspace = &mut guard;
                 // Before the canvas runs, so an undo during a releasing stroke cancels it instead of undoing.
-                while let Some(step) = cx.take_step(work.edit.history.can_undo(), work.edit.history.can_redo()) {
-                    work.edit.step(Some(&ctx), &mut work.view, step);
+                while let Some(step) = cx.take_step(work.edit.history.can_undo() && !ok_waits, work.edit.history.can_redo() && !ok_waits) {
+                    if !ok_waits {
+                        work.edit.step(Some(&ctx), &mut work.view, step);
+                    }
                 }
                 work.view.canvas.navigate(work.navigation);
                 while let Some((command, _)) = cx.take_command::<ViewCommands>() {
@@ -537,6 +540,7 @@ impl LiquifyWorkspace {
                             LiquifyCommands::Larger => work.edit.settings.brush = work.edit.settings.brush.larger(),
                             LiquifyCommands::Preview => work.set_preview(!work.preview),
                             LiquifyCommands::ShowMask => work.edit.settings.show_mask = !work.edit.settings.show_mask,
+                            LiquifyCommands::InvertMask | LiquifyCommands::ClearMask if ok_waits => {}
                             LiquifyCommands::InvertMask => work.edit.record_global(Some(&mut work.view), LiquifyGlobal::InvertAll),
                             LiquifyCommands::ClearMask => work.edit.record_global(Some(&mut work.view), LiquifyGlobal::MaskNone),
                             _ => {}
@@ -593,6 +597,8 @@ impl LiquifyWorkspace {
                             match work.edit.settings.tool {
                                 LiquifyTool::Hand => canvas.tool(&mut tools.hand).show(ui),
                                 LiquifyTool::Zoom => canvas.tool(&mut tools.zoom).show(ui),
+                                // While OK waits, the canvas only navigates, so no stroke follows the filed ones.
+                                _ if ok_waits => canvas.tool(&mut tools.hand).show(ui),
                                 _ => {
                                     let mut tool = tools.tool(&mut work.edit.settings, &work.edit.cursor_options);
                                     canvas.tool(&mut tool).show(ui)

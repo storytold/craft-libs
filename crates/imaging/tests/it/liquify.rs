@@ -361,3 +361,25 @@ fn a_held_ok_by_enter_or_button_files_the_strokes_until_the_app_answers() {
         assert!(app.borrow().host.get::<HostedWorkspace<LiquifyWorkspace>>().is_none(), "the app's answer closes the workspace");
     }
 }
+
+// While a held OK waits for the app, the filed strokes are what the app applies: a stroke or Undo made then would be
+// lost when the app accepts, so the workspace takes none until the app answers.
+#[trial]
+fn a_held_ok_takes_no_stroke_or_undo_until_the_app_answers() {
+    let workspace = LiquifyWorkspace::new(LiquifyOpen::new(DOCUMENT, "Photo"));
+    let (mut fixture, app) = host_workspace(HostedWorkspace::new(workspace, source()).held_ok());
+    let at = canvas_point(&fixture, by(-40.0, 0.0));
+    drag(&mut fixture, primary, at, at + by(80.0, 0.0));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let steps =
+        |app: &Rc<RefCell<App>>| app.borrow().host.get::<HostedWorkspace<LiquifyWorkspace>>().expect("open").workspace().session().steps().len();
+    assert_eq!(steps(&app), 1, "the stroke before OK");
+    drag(&mut fixture, primary, at, at + by(0.0, 60.0));
+    assert_eq!(steps(&app), 1, "no stroke while OK waits");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(steps(&app), 1, "no Undo while OK waits");
+    app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("open").answer_ok(Err("refused".into()));
+    fixture.settle();
+    drag(&mut fixture, primary, at, at + by(0.0, 60.0));
+    assert!(steps(&app) > 1, "a refused OK takes strokes again");
+}
