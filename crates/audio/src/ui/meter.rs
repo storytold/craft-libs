@@ -239,6 +239,8 @@ impl LevelMeter {
 
 /// The size of [`MeterLook::Video`]'s scale numbers and unit against the caption's, as production's small scale.
 const SCALE_TEXT: f32 = 0.8;
+/// The height of a figure against its type size: the least distance between two scale numbers that do not touch.
+const FIGURE_HEIGHT: f32 = 0.95;
 /// The size of [`MeterLook::Video`]'s readout captions against the caption's.
 const READOUT_TEXT: f32 = 0.86;
 
@@ -335,6 +337,8 @@ pub struct MeterBridgeStyle {
     scale_text: f32,
     /// The size of the video look's readout captions, against the caption's.
     readout_text: f32,
+    /// The least distance between two of the video look's scale numbers: the height of their figures.
+    scale_glyph: f32,
     /// The corners of the video look's readout box: the control radius.
     corner: CornerRadius,
 }
@@ -418,7 +422,13 @@ impl MeterBridge<'_> {
             scale.steps.iter().copied().find(|step| {
                 step.is_finite()
                     && *step > 0.0
-                    && (available_height - scale_line).max(0.0) * *step / (scale.range.end() - scale.range.start()) >= scale_line
+                    && if video {
+                        // The video look's numbers stand centred on their levels, apart while their figures do not
+                        // touch, as production's small scale thinned out.
+                        available_height * *step / (scale.range.end() - scale.range.start()) >= style.scale_glyph
+                    } else {
+                        (available_height - scale_line).max(0.0) * *step / (scale.range.end() - scale.range.start()) >= scale_line
+                    }
                     && available_height >= style.scale_height
             })
         });
@@ -526,6 +536,7 @@ impl Component for MeterBridge<'_> {
             inset: control.gap,
             scale_text: SCALE_TEXT,
             readout_text: READOUT_TEXT,
+            scale_glyph: cx.tokens.typography.caption.size * SCALE_TEXT * FIGURE_HEIGHT,
             corner: UiTokens::corner(cx.tokens.shape.radius.control),
         }
     }

@@ -38,6 +38,16 @@ fn text_shapes(shapes: &[Shape], out: &mut Vec<Rect>) {
     }
 }
 
+fn ink_shapes(shapes: &[Shape], out: &mut Vec<Rect>) {
+    for shape in shapes {
+        match shape {
+            Shape::Vec(shapes) => ink_shapes(shapes, out),
+            Shape::Text(text) if !text.galley.text().trim().is_empty() => out.push(text.visual_bounding_rect()),
+            _ => {}
+        }
+    }
+}
+
 /// As width is lost, units go first, followed by the readout and the scale.
 #[trial]
 fn a_narrowing_bridge_drops_readout_units_then_readout_then_scale() {
@@ -328,7 +338,7 @@ fn a_true_peak_over_its_limit_reads_red_on_the_panel() {
 }
 
 /// In the video look nothing of a bridge overlaps at any size either: its well's inset and its centred scale numbers
-/// stay inside the room.
+/// stay inside the room, and the numbers' figures never touch.
 #[trial]
 fn no_part_of_a_video_bridge_overlaps_at_any_size() {
     let size = Rc::new(Cell::new(vec2(200.0, 400.0)));
@@ -346,8 +356,9 @@ fn no_part_of_a_video_bridge_overlaps_at_any_size() {
                 let room = Rect::from_min_size(pos2(20.0, 20.0), vec2(w as f32, h as f32));
                 size.set(room.size());
                 let shapes = fixture.frame_shapes();
+                // The figures' ink: the scale's numbers stand closer than their line boxes, as production's did.
                 let mut texts = Vec::new();
-                text_shapes(&shapes, &mut texts);
+                ink_shapes(&shapes, &mut texts);
                 let bars: Vec<_> = ["L", "R", "C", "LFE", "Ls", "Rs"]
                     .iter()
                     .take(channels)
@@ -397,4 +408,38 @@ fn a_video_bridge_holds_bars_and_scale_in_one_well_and_shades_its_good_zone() {
     let luma = |color: Color32| u32::from(color.r()) + u32::from(color.g()) + u32::from(color.b());
     assert!(below_warning.len() > 2, "the good zone shades in steps: {below_warning:?}");
     assert!(luma(lowest.1) < luma(top.1), "the floor of the good zone is darker than its top: {:?} {:?}", lowest.1, top.1);
+}
+
+/// The video look's scale numbers stand centred on their levels and need only their figures' height apart, so a short
+/// bridge keeps a denser scale than the standard look's (production's short meter read every 6 dB).
+#[trial]
+fn a_short_video_bridge_keeps_a_denser_scale_than_the_standard_one() {
+    let step = |look: MeterLook, height: f32| {
+        let mut fixture = Fixture::new(move |ui| {
+            MeterBridge::new("Meters", &CHANNELS[..2])
+                .scale(MeterScale { range: -57.0..=0.0, steps: &[3.0, 6.0, 12.0, 24.0], side: ScaleSide::End })
+                .automation_key("meters")
+                .show_at(ui, Rect::from_min_size(pos2(20.0, 20.0), vec2(116.0, height)));
+        });
+        fixture.root_value(look);
+        fixture.room(vec2(200.0, height + 60.0)).settle();
+        let tree = fixture.tree();
+        let numbers: Vec<i32> = tree
+            .find_key("meters.scale")
+            .first()
+            .and_then(|node| tree.name_of(*node).map(str::to_owned))
+            .map(|name| name.split_whitespace().filter_map(|n| n.parse().ok()).collect())
+            .unwrap_or_default();
+        match numbers.as_slice() {
+            [a, b, ..] => a - b,
+            _ => 99,
+        }
+    };
+    let mut denser = false;
+    for height in (80..=320).step_by(20) {
+        let (video, standard) = (step(MeterLook::Video, height as f32), step(MeterLook::Standard, height as f32));
+        assert!(video <= standard, "{height}: the video scale steps {video} dB, the standard {standard}");
+        denser |= video < standard;
+    }
+    assert!(denser, "some short bridge keeps a denser video scale");
 }
