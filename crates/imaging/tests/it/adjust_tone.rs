@@ -174,3 +174,82 @@ fn the_levels_fields_hold_their_values_whole() {
         }
     }
 }
+
+/// The Channel select of a dialog's Curves and Levels panels shows, beside each entry, the key that picks it:
+/// Photoshop's Alt+2 for the composite to Alt+5 for Blue. A panel whose host runs its own channel keys (Properties)
+/// shows the host's commands' keys, and one with neither shows none.
+#[trial]
+fn the_channel_select_shows_the_key_of_each_entry() {
+    use craft_imaging::ui::adjust::{AdjustContext, LevelsPanel};
+    use craft_ui::contract::Role;
+    use craft_ui::runtime::commands::CommandRef;
+
+    const CHANNELS: [&str; 4] = ["RGB", "Red", "Green", "Blue"];
+    const DIALOG_KEYS: [&str; 4] = ["Alt+2", "Alt+3", "Alt+4", "Alt+5"];
+    const HOST_KEYS: [&str; 4] = ["Alt+9", "Alt+7", "Alt+0", "Alt+8"];
+    let host: &'static [CommandRef] = Box::leak(HostChannel::refs().into_boxed_slice());
+    let cases = [
+        (AdjustContext::dialog(true), None, false, DIALOG_KEYS.map(Some)),
+        (AdjustContext::dialog(true), None, true, DIALOG_KEYS.map(Some)),
+        (AdjustContext::properties(false), Some(host), false, HOST_KEYS.map(Some)),
+        (AdjustContext::properties(false), None, false, [None; 4]),
+    ];
+    for (context, keys, levels, expected) in cases {
+        let mut fixture = Fixture::new(move |ui| {
+            if levels {
+                let mut value = vec![Levels::identity(0.0..=255.0); 4];
+                let mut panel = LevelsPanel::new("Levels", Bind::bound(&mut value), rgb()).context(context);
+                if let Some(keys) = keys {
+                    panel = panel.channel_keys(keys);
+                }
+                panel.show(ui);
+            } else {
+                let mut value = ToneCurves::identity(&rgb());
+                let mut panel = CurvesPanel::new("Curves", Bind::bound(&mut value), rgb()).context(context);
+                if let Some(keys) = keys {
+                    panel = panel.channel_keys(keys);
+                }
+                panel.show(ui);
+            }
+        });
+        fixture.os(craft_host::target::Os::Linux);
+        fixture.settle();
+        let select = fixture.by_label("Channel").expect("the Channel select");
+        fixture.click(&select);
+        fixture.settle();
+        let rows = fixture.by_role(Role::LIST_BOX_OPTION);
+        assert_eq!(rows.len(), CHANNELS.len());
+        for ((row, label), key) in rows.iter().zip(CHANNELS).zip(expected) {
+            assert_eq!(fixture.tree().name_of(row.node), Some(label), "the channels are in RGB order");
+            let shown: Vec<_> = fixture
+                .texts()
+                .iter()
+                .filter(|text| row.rect.contains(text.rect.center()))
+                .map(|text| text.text.as_str())
+                .filter(|text| DIALOG_KEYS.contains(text) || HOST_KEYS.contains(text))
+                .collect();
+            assert_eq!(shown.as_slice(), key.as_slice(), "the key beside {label} ({context:?}, host keys {}, levels {levels})", keys.is_some());
+        }
+    }
+}
+
+/// The channel keys a Properties host runs itself, in the application's scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui::contract::CommandSet)]
+#[command(prefix = "trialHostChannel", scope = "app")]
+#[non_exhaustive]
+enum HostChannel {
+    #[command(label = "Composite", default = "Alt+9")]
+    Composite,
+    #[command(label = "First", default = "Alt+7")]
+    First,
+    #[command(label = "Second", default = "Alt+0")]
+    Second,
+    #[command(label = "Third", default = "Alt+8")]
+    Third,
+}
+
+impl HostChannel {
+    fn refs() -> Vec<craft_ui::runtime::commands::CommandRef> {
+        [Self::Composite, Self::First, Self::Second, Self::Third].into_iter().map(Into::into).collect()
+    }
+}

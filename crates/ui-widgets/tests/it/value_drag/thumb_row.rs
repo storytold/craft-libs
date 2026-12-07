@@ -238,3 +238,17 @@ fn a_locked_thumb_takes_no_drag_or_keys() {
     assert_eq!(driven, LOCKED_AT[1], "an arrow key moved the locked thumb");
     assert!(high > LOCKED_AT[2], "an arrow key did not step the focused unlocked thumb: {high}");
 }
+
+/// The wheel over a locked thumb moves the nearest unlocked thumb and takes the focus there, never to the locked one.
+#[trial]
+fn the_wheel_over_a_locked_thumb_moves_the_nearest_unlocked_one() {
+    let (row, mut fixture) = Locked::rig(OffThumbs::Ignore);
+    fixture.key(egui::Key::Tab, Modifiers::NONE).key(egui::Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), Some(2), "Tab did not reach the high thumb");
+    // The locked thumb is nearer the low thumb than the high one.
+    fixture.frame(vec![pointer::moved(row.at(LOCKED_AT[1]))]).frame(vec![pointer::wheel_lines(1.0)]).advance(1.0).settle();
+    let [low, driven, high] = row.values();
+    assert_eq!((driven, high), (LOCKED_AT[1], LOCKED_AT[2]), "the wheel over the locked thumb moved it or the far thumb");
+    assert_ne!(low, LOCKED_AT[0], "the wheel over the locked thumb did not move the nearest unlocked one");
+    assert_eq!(focused(&fixture), Some(0), "the wheel did not focus the thumb it moved");
+}
