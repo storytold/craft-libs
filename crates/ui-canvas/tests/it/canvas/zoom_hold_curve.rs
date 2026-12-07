@@ -123,3 +123,29 @@ fn the_curve_does_not_depend_on_the_frame_rate() {
     let (slow, fast) = (held(24.0), held(144.0));
     assert!((slow / fast - 1.0).abs() < 1e-9, "24 fps x{slow}, 144 fps x{fast}");
 }
+
+/// A stalled pass zooms only a capped step, but the curve keeps wall time: the frame after the stall zooms as much as
+/// the same frame of a hold that never stalled.
+#[trial]
+fn a_stalled_pass_leaves_the_curve_on_wall_time() {
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let at = Pos2::new(311.0, 207.0);
+    let frame = 1.0 / 60.0;
+    // The zoom gained in the frame from 0.8 s to 0.8 s + one frame after passes at `times`, and the zoom before it.
+    let last_frame = |times: &[f64]| {
+        let mut view = CanvasView::new(rect, Point::new(4000.0, 3000.0), 1.0);
+        let mut hold = HoldZoom::press(at, view.to_doc(at), 0.0);
+        for &time in times {
+            hold.advance(&mut view, time, false, DOCUMENT, 1.0, &ZoomScheme::PHOTOSHOP);
+        }
+        let before = view.zoom;
+        hold.advance(&mut view, 0.8 + frame, false, DOCUMENT, 1.0, &ZoomScheme::PHOTOSHOP);
+        (view.zoom / before, before)
+    };
+    let smooth: Vec<f64> = (18..=48).map(|n| n as f64 * frame).collect();
+    let (after_stall, stalled_total) = last_frame(&[0.3, 0.8]);
+    let (unstalled, smooth_total) = last_frame(&smooth);
+    assert!(after_stall > 1.0, "the frame after the stall zooms: x{after_stall}");
+    assert!((after_stall / unstalled - 1.0).abs() < 1e-9, "after the stall x{after_stall}, without x{unstalled}");
+    assert!(stalled_total < smooth_total, "the stall zoomed only a capped step: {stalled_total} against {smooth_total}");
+}

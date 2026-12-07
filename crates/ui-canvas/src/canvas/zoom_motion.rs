@@ -269,8 +269,6 @@ pub struct HoldZoom {
     doc: Point,
     pressed_at: f64,
     last: Option<f64>,
-    /// Seconds since the press on the curve's clock: wall time, each pass's step capped by [`frame_step`].
-    held: f64,
 }
 
 /// The hold curve, measured from 100 % in the reference application: (seconds since the press, doublings since the
@@ -303,7 +301,7 @@ impl HoldZoom {
 
     /// A press at `screen` over document point `doc` at `time`.
     pub fn press(screen: Pos2, doc: Point, time: f64) -> Self {
-        Self { anchor: screen, doc, pressed_at: time, last: None, held: 0.0 }
+        Self { anchor: screen, doc, pressed_at: time, last: None }
     }
 
     /// Advances the hold for the pass at `time`: once past the delay, zooms `view` about the press point (out when
@@ -315,16 +313,15 @@ impl HoldZoom {
                 return false;
             }
             self.last = Some(begin);
-            self.held = Self::DELAY;
         }
+        // The curve runs on wall time; a stalled pass zooms only its capped step, then the curve goes on where it is.
         let dt = frame_step(time - self.last.unwrap_or(time));
         let current = zoom::device(view, pixels_per_point);
-        let next = Self::zoom_after(current, self.held, dt, out, size, scheme);
+        let next = Self::zoom_after(current, time - self.pressed_at, dt, out, size, scheme);
         // At a limit the view stays as it is.
         if (next / current - 1.0).abs() > 1e-12 {
             zoom::anchor(view, self.anchor, self.doc, next, pixels_per_point);
         }
-        self.held += dt;
         self.last = Some(time);
         true
     }
@@ -339,12 +336,12 @@ impl HoldZoom {
         self.last.is_none() && time < self.pressed_at + Self::DELAY
     }
 
-    /// The zoom after a press held `held` seconds holds on for a frame step of `dt` seconds at `zoom`, within the
+    /// The zoom at `zoom` after a frame step of `dt` seconds that ends `held` seconds into the hold, within the
     /// document's range. A non-finite or negative `dt` changes nothing, and `dt` is capped at
     /// [`FRAME_STEP_MAX`](super::FRAME_STEP_MAX).
     pub fn zoom_after(zoom: f64, held: f64, dt: f64, out: bool, size: Size, scheme: &ZoomScheme) -> f64 {
         let dt = frame_step(dt);
-        let step = hold_doublings(held + dt) - hold_doublings(held);
+        let step = hold_doublings(held) - hold_doublings(held - dt);
         let doublings = if out { -step } else { step };
         scheme.clamp(zoom * doublings.exp2(), size)
     }
