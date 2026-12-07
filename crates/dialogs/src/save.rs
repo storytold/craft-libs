@@ -151,11 +151,29 @@ enum Pending<D> {
         file_type: Option<usize>,
         compare: Compare,
     },
-    Writing {
-        key: D,
-        target: SaveTarget,
-        compare: Compare,
-    },
+    Writing(Write<D>),
+}
+
+/// One write a [`SaveFlow`] asked for, from [`SaveFlow::running_write`]. The app reports the write's
+/// result with it ([`SaveFlow::written_id`], [`SaveFlow::failed_id`]), so a result is matched to
+/// its own write even when an earlier write of the same document to the same file is outstanding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WriteId(u64);
+
+/// A write the flow asked for: the document, the file it writes and how the save compares that file.
+#[derive(Debug)]
+struct Write<D> {
+    id: WriteId,
+    key: D,
+    path: PathBuf,
+    target: SaveTarget,
+    compare: Compare,
+}
+
+impl<D: Eq> Write<D> {
+    fn is(&self, key: &D, path: &Path) -> bool {
+        self.key == *key && self.path == path
+    }
 }
 
 /// Save and Save As for an app's documents, one save at a time.
@@ -176,12 +194,15 @@ enum Pending<D> {
 #[derive(Debug)]
 pub struct SaveFlow<D> {
     pending: Option<Pending<D>>,
-    canceled_write: Option<(D, SaveTarget, Compare)>,
+    /// Writes whose saves were canceled before they finished, oldest first.
+    canceled_writes: Vec<Write<D>>,
+    /// The id the next write gets.
+    next_write: u64,
 }
 
 impl<D> Default for SaveFlow<D> {
     fn default() -> Self {
-        Self { pending: None, canceled_write: None }
+        Self { pending: None, canceled_writes: Vec::new(), next_write: 0 }
     }
 }
 
@@ -248,7 +269,7 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
         if document.path.as_deref() == Some(path.as_path()) {
             return Some(self.confirm(watch, document, target, path, file_type, compare));
         }
-        self.pending = Some(Pending::Writing { key: document.key.clone(), target, compare });
+        self.writing(document.key.clone(), path.clone(), target, compare);
         Some(SaveStep::Write { key: document.key, path, target, file_type })
     }
 
@@ -257,7 +278,7 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     // pdfcraft: crates/ui-egui/src/editing/save.rs:141 overwrite_changed_file
     pub fn replace(&mut self) -> SaveStep<D> {
         let Some(Pending::Asking { document, target, path, file_type, compare }) = self.pending.take() else { return SaveStep::Busy };
-        self.pending = Some(Pending::Writing { key: document.key.clone(), target, compare });
+        self.writing(document.key.clone(), path.clone(), target, compare);
         SaveStep::Write { key: document.key, path, target, file_type }
     }
 
@@ -273,7 +294,8 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     /// Cancels the save in progress: [`SaveStep::Cancelled`] for its document; `None` when
     /// nothing was running. A pending pick's ticket is dropped with [`Files::forget`], so its
     /// answer never reaches another save. The app calls it when the changed-on-disk question
-    /// or a format options dialog is cancelled, and when the document closes mid-save.
+    /// or a format options dialog is canceled, and when the document closes mid-save. After
+    /// canceling a write that never started, the app calls [`abandoned`](Self::abandoned) with its id.
     pub fn cancel(&mut self, files: &dyn Files) -> Option<SaveStep<D>> {
         let key = match self.pending.take()? {
             Pending::Picking { document, ticket, .. } => {
@@ -281,8 +303,9 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
                 document.key
             }
             Pending::Asking { document, .. } | Pending::Checking { document, .. } => document.key,
-            Pending::Writing { key, target, compare } => {
-                self.canceled_write = Some((key.clone(), target, compare));
+            Pending::Writing(write) => {
+                let key = write.key.clone();
+                self.canceled_writes.push(write);
                 key
             }
         };
@@ -311,26 +334,84 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
         self.written_comparing(watch, key, path, Compare::Bytes);
     }
 
-    /// [`written`](Self::written) for a write the app started with `compare`. The last canceled
-    /// write keeps its target and comparison: with [`Compare::StampOnly`] from either, the stamp
-    /// alone is recorded.
+    /// [`written`](Self::written) for a write the app started with `compare`. Without the write's id
+    /// the finished write is the one of `key` to `path`, each write keeping its own target and
+    /// comparison: the running write, else the oldest write to `path` whose save was canceled, so a
+    /// canceled write that finishes beside a newer write of the same document to another file leaves
+    /// the newer one running. When no write goes to `path`, the running write of `key` is the one,
+    /// else the oldest canceled write of `key`. Since two writes of `key` to `path` can't be told
+    /// apart, [`Compare::StampOnly`] from the app or from any outstanding write of `key` to `path`
+    /// records the stamp alone. A completion for the running write also removes canceled writes
+    /// of `key` to `path`; [`written_id`](Self::written_id) matches the write exactly.
     pub fn written_comparing(&mut self, watch: &mut FileWatch<D>, key: D, path: &Path, compare: Compare) {
-        let (target, compare) = match &self.pending {
-            Some(Pending::Writing { key: running, target, compare: running_compare }) if *running == key => {
-                let done = (*target, if *running_compare == Compare::StampOnly { Compare::StampOnly } else { compare });
-                self.pending = None;
-                done
-            }
-            _ => match &self.canceled_write {
-                Some((running, target, running_compare)) if *running == key => {
-                    let done = (*target, if *running_compare == Compare::StampOnly { Compare::StampOnly } else { compare });
-                    self.canceled_write = None;
-                    done
-                }
-                // A write with no matching state leaves the save in progress, if any, alone.
-                _ => (SaveTarget::As, compare),
-            },
+        let running = match &self.pending {
+            Some(Pending::Writing(write)) => Some(write),
+            _ => None,
         };
+        let completes_running = running.is_some_and(|write| write.is(&key, path));
+        let stamp_only = compare == Compare::StampOnly
+            || running.into_iter().chain(&self.canceled_writes).any(|write| write.is(&key, path) && write.compare == Compare::StampOnly);
+        let finished = self.take_write(&key, path);
+        if completes_running {
+            self.canceled_writes.retain(|write| !write.is(&key, path));
+        }
+        let compare = if stamp_only { Compare::StampOnly } else { Compare::Bytes };
+        Self::record(watch, key, path, finished.as_ref(), compare);
+    }
+
+    /// The id of the write the last [`SaveStep::Write`] asked for, while it runs; `None` when no
+    /// write runs. The app takes it with the step and reports the write's result with
+    /// [`written_id`](Self::written_id) or [`failed_id`](Self::failed_id).
+    pub fn running_write(&self) -> Option<WriteId> {
+        match &self.pending {
+            Some(Pending::Writing(write)) => Some(write.id),
+            _ => None,
+        }
+    }
+
+    /// The write `id` of `key` to `path` succeeded, as [`written_comparing`](Self::written_comparing)
+    /// says, with the target and comparison of that write alone, whether it is still running or its
+    /// save was canceled. A successful running write removes canceled writes of the same document.
+    /// Other documents' writes stay outstanding. An id the flow no longer holds leaves the watcher
+    /// and the pending save untouched.
+    pub fn written_id(&mut self, watch: &mut FileWatch<D>, id: WriteId, key: D, path: &Path, compare: Compare) {
+        let completes_running = self.running_write() == Some(id);
+        let Some(finished) = self.take_id(id) else { return };
+        if completes_running {
+            self.canceled_writes.retain(|write| write.key != finished.key);
+        }
+        Self::record(watch, key, path, Some(&finished), compare);
+    }
+
+    /// Removes the canceled write `id` that the app never started. The running write and the
+    /// watcher stay unchanged. An id that is not a canceled write has no effect.
+    pub fn abandoned(&mut self, id: WriteId) {
+        self.canceled_writes.retain(|write| write.id != id);
+    }
+
+    /// The write failed; the flow is free again. The app shows [`SAVE_FAILED`]. The running write of
+    /// `key` is the one that failed, else the oldest write of `key` whose save was canceled;
+    /// [`failed_id`](Self::failed_id) names the write.
+    pub fn failed(&mut self, key: &D) {
+        if matches!(&self.pending, Some(Pending::Writing(write)) if write.key == *key) {
+            self.pending = None;
+        } else if let Some(at) = self.canceled_writes.iter().position(|write| write.key == *key) {
+            self.canceled_writes.remove(at);
+        }
+    }
+
+    /// The write `id` failed: [`failed`](Self::failed) for that write alone. Another outstanding
+    /// write, of any document or file, stays as it is.
+    pub fn failed_id(&mut self, id: WriteId) {
+        let _ = self.take_id(id);
+    }
+
+    /// Records the version a finished write left at `path`: with the finished write's target and
+    /// comparison when the flow held it (its [`Compare::StampOnly`] wins over `compare`), else as a
+    /// Save As with `compare`. A Copy records nothing.
+    fn record(watch: &mut FileWatch<D>, key: D, path: &Path, finished: Option<&Write<D>>, compare: Compare) {
+        let target = finished.map_or(SaveTarget::As, |write| write.target);
+        let compare = if finished.is_some_and(|write| write.compare == Compare::StampOnly) { Compare::StampOnly } else { compare };
         match (target, compare) {
             (SaveTarget::Copy, _) => {}
             (_, Compare::Bytes) => watch.known_now(key, path),
@@ -338,13 +419,45 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
         }
     }
 
-    /// The write failed; the flow is free again. The app shows [`SAVE_FAILED`].
-    pub fn failed(&mut self, key: &D) {
-        if matches!(&self.pending, Some(Pending::Writing { key: running, .. }) if running == key) {
-            self.pending = None;
-        } else if self.canceled_write.as_ref().is_some_and(|(running, _, _)| running == key) {
-            self.canceled_write = None;
+    /// Starts the write of `key` to `path` with a new id.
+    fn writing(&mut self, key: D, path: PathBuf, target: SaveTarget, compare: Compare) {
+        let id = WriteId(self.next_write);
+        self.next_write = self.next_write.wrapping_add(1);
+        self.pending = Some(Pending::Writing(Write { id, key, path, target, compare }));
+    }
+
+    /// Removes and gives the write `id`, running or canceled.
+    fn take_id(&mut self, id: WriteId) -> Option<Write<D>> {
+        if matches!(&self.pending, Some(Pending::Writing(write)) if write.id == id) {
+            return match self.pending.take() {
+                Some(Pending::Writing(write)) => Some(write),
+                _ => None,
+            };
         }
+        self.canceled_writes.iter().position(|write| write.id == id).map(|at| self.canceled_writes.remove(at))
+    }
+
+    /// Removes and gives the write of `key` to `path`: the running write, else the oldest canceled
+    /// write to `path`; when no write goes to `path`, the running write of `key`, else its oldest
+    /// canceled write.
+    fn take_write(&mut self, key: &D, path: &Path) -> Option<Write<D>> {
+        let running = |pending: &Option<Pending<D>>, exact: bool| matches!(pending, Some(Pending::Writing(write)) if write.key == *key && (!exact || write.path == path));
+        if running(&self.pending, true) {
+            return match self.pending.take() {
+                Some(Pending::Writing(write)) => Some(write),
+                _ => None,
+            };
+        }
+        if let Some(at) = self.canceled_writes.iter().position(|write| write.is(key, path)) {
+            return Some(self.canceled_writes.remove(at));
+        }
+        if running(&self.pending, false) {
+            return match self.pending.take() {
+                Some(Pending::Writing(write)) => Some(write),
+                _ => None,
+            };
+        }
+        self.canceled_writes.iter().position(|write| write.key == *key).map(|at| self.canceled_writes.remove(at))
     }
 
     /// A save is running: a picker, a comparison of the file on disk, a question or a write.
@@ -400,7 +513,7 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
             self.pending = Some(Pending::Asking { document, target, path: path.clone(), file_type, compare });
             return SaveStep::AskChangedOnDisk { key, path };
         }
-        self.pending = Some(Pending::Writing { key: document.key.clone(), target, compare });
+        self.writing(document.key.clone(), path.clone(), target, compare);
         SaveStep::Write { key: document.key, path, target, file_type }
     }
 
