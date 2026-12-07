@@ -203,6 +203,8 @@ pub struct FormDialog<'a, V: Value + Default> {
     ok_label: Option<Label>,
     /// OK keeps the primary look under `DialogFooterLook::Start` (`accent_ok`).
     accent_ok: bool,
+    /// The start places of OK and Cancel (`button_places`).
+    button_places: Option<(u8, u8)>,
     ok_key: &'static str,
     cancel_label: Option<Label>,
     buttons: FormButtons,
@@ -243,6 +245,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             open: None,
             ok_label: None,
             accent_ok: false,
+            button_places: None,
             ok_key: "ok",
             cancel_label: None,
             buttons: FormButtons::OkCancel,
@@ -306,6 +309,14 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
     /// otherwise look like the others (`FooterButton::accented`). Other footer looks accent it anyway.
     pub fn accent_ok(mut self, on: bool) -> Self {
         self.accent_ok = on;
+        self
+    }
+
+    /// Stands OK at `ok` and Cancel at `cancel` in a footer row that orders by start places (`FooterButton::start_place`,
+    /// `DialogFooterLook::Start` and `End`), the extra buttons at theirs: production FilmCraft's Export Frame (OK,
+    /// Cancel) and voice-over settings (Discard take, Cancel, OK).
+    pub fn button_places(mut self, ok: u8, cancel: u8) -> Self {
+        self.button_places = Some((ok, cancel));
         self
     }
 
@@ -474,6 +485,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             open,
             ok_label,
             accent_ok,
+            button_places,
             ok_key,
             cancel_label,
             buttons,
@@ -527,7 +539,10 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             let label = cancel_label.clone().unwrap_or_else(|| env.words::<FormDialogWords>().close.clone());
             std::iter::once(FooterButton::new(label, DialogRole::Cancel).key("cancel")).chain(extra_buttons.iter().cloned()).collect::<Vec<_>>()
         });
-        let reset = ResetFooter::new(ui, cancel_label, alt_resets).extra(extra_buttons).holding(hold.is_some());
+        let mut reset = ResetFooter::new(ui, cancel_label, alt_resets).extra(extra_buttons).holding(hold.is_some());
+        if let Some((ok, cancel)) = button_places {
+            reset = reset.places(ok, cancel);
+        }
         let footer_pick = reset.clone();
         let mut accept = FooterButton::new(ok_label.unwrap_or_else(|| common.ok.clone()), DialogRole::Accept)
             .key(ok_key)
