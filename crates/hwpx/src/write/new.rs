@@ -400,6 +400,18 @@ pub(crate) fn para_key(rp: &ResolvedPara, font_size: f32) -> ParaKey {
     }
 }
 
+/// Of text sizes and how many characters have each (`weight`), the one a line height is a
+/// percentage of, as the reader picks it: the size of most of the text, or the biggest when that
+/// is much bigger; `mark` without text.
+pub(crate) fn main_size(weight: &[(f32, usize)], mark: f32) -> f32 {
+    let biggest = weight.iter().map(|(s, _)| *s).fold(0.0f32, f32::max);
+    match weight.iter().max_by(|a, b| (a.1, a.0).partial_cmp(&(b.1, b.0)).unwrap_or(std::cmp::Ordering::Equal)) {
+        Some(&(main, _)) if biggest * 5.0 <= main * 6.0 => main,
+        Some(_) => biggest,
+        None => mark,
+    }
+}
+
 /// HWP's number format for a list level's.
 fn num_format(f: NumFormat) -> &'static str {
     match f {
@@ -976,12 +988,7 @@ impl Builder<'_> {
                 None => weight.push((size, n)),
             }
         }
-        let biggest = weight.iter().map(|(s, _)| *s).fold(0.0f32, f32::max);
-        match weight.iter().max_by(|a, b| (a.1, a.0).partial_cmp(&(b.1, b.0)).unwrap_or(std::cmp::Ordering::Equal)) {
-            Some(&(main, _)) if biggest * 5.0 <= main * 6.0 => main,
-            Some(_) => biggest,
-            None => mark,
-        }
+        main_size(&weight, mark)
     }
 
     /// The text of one paragraph of the document as HWPX paragraphs (a page or column break starts a
