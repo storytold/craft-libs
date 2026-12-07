@@ -10,10 +10,13 @@
 //! * [`builtin`] ships sRGB, Display P3, Adobe RGB (1998)-compatible, ProPhoto-compatible,
 //!   linear sRGB, Rec. 2020, Gray 2.2, sGray, Lab D50, a synthetic coated CMYK profile and a
 //!   Coated FOGRA39 profile fitted to Fogra's characterisation data.
+//! * [`measured`] computes CMYK press models from Fogra's FOGRA51 and FOGRA52
+//!   characterization data, which it embeds unmodified.
 //! * [`NamedColors`] reads a named-colour profile's spot colours and converts them into a
 //!   destination profile.
 //! * [`Lut3d`] samples a display transform into a 3D texture for the GPU canvas.
 //! * [`GpuMatrixShaper`] preserves near-black precision for separable RGB display transforms.
+//! * [`proof`] soft-proofs colors on CMYK and RGB devices and simulates color vision deficiencies.
 //!
 //! Implemented from the public ICC.1:2010 (v4.3) and ICC.1:2001-04 (v2) specifications,
 //! CIE 15, and Adobe's published black point compensation paper.
@@ -27,14 +30,18 @@ pub mod convert;
 pub mod curve;
 pub mod gamut;
 mod gpu_matrix_shaper;
+pub mod lab_f32;
 pub mod lut3d;
 pub mod lutfile;
 pub mod math;
+pub mod measured;
 pub mod named;
 mod normalize;
 pub mod palette;
 pub mod pipeline;
+pub mod press_generic;
 pub mod profile;
+pub mod proof;
 pub mod sony_lut;
 pub mod spi1d;
 pub mod synth;
@@ -53,7 +60,7 @@ pub use math::Mat3;
 pub use named::{NamedColor, NamedColors};
 pub use normalize::normalize_for_embedding;
 pub use profile::{ColorSpace, Pcs, Profile, ProfileClass};
-pub use transform::{SampleKind, Transform, TransformOptions, black_point, cached};
+pub use transform::{SampleKind, Transform, TransformOptions, black_point, cached, cached_exact};
 pub use write::profile_id;
 
 /// ICC rendering intent.

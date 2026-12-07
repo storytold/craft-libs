@@ -6,7 +6,7 @@ use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, PanelPlace, Pe
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
 use craft_ui::contract::{Role, ShowContainer as _, SizeLimits};
 use craft_ui::docking::tree::{FrameRules, frames};
-use craft_ui::docking::{DockCommands, DockScene, DockSizes, FloatSpace, actions};
+use craft_ui::docking::{DockCommands, DockGrid, DockScene, DockSizes, FloatSpace, actions};
 use craft_ui::docking::{SplitArea, SplitFramesCx as _};
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::style::{tokens, with_cx};
@@ -183,4 +183,17 @@ fn a_claim_narrower_than_a_pane_keeps_the_resting_layout_of_its_neighbours() {
     let rules = base.dock_claim_width(&claim);
     let revealed = frames(&wide_layout, room, &sizes, &rules, false);
     assert_eq!(canvas_frames(&revealed), canvas_frames(&resting), "the canvas keeps its resting rect while the end dock is revealed");
+}
+
+/// A stepped column that wraps tries only more columns than it has, though the content's height need not fall as its
+/// width grows.
+#[trial]
+fn steps_above_for_height_tries_only_larger_counts() {
+    let grid = DockGrid::new(40.0, 32.0, 6);
+    // Heights at one to six columns, which do not fall steadily as the width grows.
+    let heights = [500.0, 700.0, 1000.0, 400.0, 350.0, 300.0];
+    let height = |width: f32| heights[usize::from(grid.steps_within(width)) - 1];
+    assert_eq!(grid.steps_above_for_height(3, 640.0, height), 4, "a fit at one column does not stop the search");
+    assert_eq!(grid.steps_above_for_height(1, 250.0, height), 6, "the most columns when none fits");
+    assert_eq!(grid.steps_above_for_height(6, 640.0, height), 6, "a column at its most columns keeps them");
 }
