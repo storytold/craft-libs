@@ -223,8 +223,17 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 .inner
                 .flatten();
             if let Some((dial, number)) = edits {
-                push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
-                push_edit(&mut out.edit, style_edit(&number.map(|v| v.unwrap_or(value)), input.style, |v| param(StyleValue::Number(*v))));
+                // A wrapped value stands for the stored one: an edit's value before (and a cancel's) is the stored
+                // style, so undo puts back 200, not −160.
+                let angle_edit = |edit: &EditResponse<f64>| -> EditEvents<LayerStyle> {
+                    edit.events.clone().map(|v| {
+                        let stored = value != raw && v == value;
+                        let after = if stored { None } else { apply_op(&param(StyleValue::Number(v)), input.style) };
+                        after.unwrap_or_else(|| input.style.clone())
+                    })
+                };
+                push_edit(&mut out.edit, angle_edit(&dial));
+                push_edit(&mut out.edit, angle_edit(&number.map(|v| v.unwrap_or(value))));
             }
         }
         FieldKind::Color => {
