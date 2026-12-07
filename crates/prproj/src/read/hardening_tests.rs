@@ -49,3 +49,20 @@ fn a_share_written_with_forward_slashes_uses_the_relative_path_on_posix() {
     assert!(backslashes.as_deref().is_some_and(|p| p.starts_with("/home/editor/Project")), "{backslashes:?}");
     assert_eq!(path(with_share("//server/share/camera.mov")), backslashes);
 }
+
+#[test]
+fn a_path_saved_with_two_relative_paths_has_no_fallback_even_when_one_leads_back_to_it() {
+    // Two media save /edit/camera.mov: one's RelativePath leads back to it, the other's to a backup.
+    let media = |relative: &str| {
+        format!(
+            "<Media><Title>{relative}</Title><ActualMediaFilePath>/edit/camera.mov</ActualMediaFilePath><RelativePath>{relative}</RelativePath></Media>"
+        )
+    };
+    let xml = fixture().replace("</PremiereData>", &format!("{}{}</PremiereData>", media("camera.mov"), media("backup/camera.mov")));
+    let doc = read(xml.as_bytes(), Some("/edit"), &mut Report::default()).unwrap();
+    assert!(!doc.relative_media.contains_key("/edit/camera.mov"), "{:?}", doc.relative_media);
+    // Alone, the backup is still the fallback.
+    let xml = fixture().replace("</PremiereData>", &format!("{}</PremiereData>", media("backup/camera.mov")));
+    let doc = read(xml.as_bytes(), Some("/edit"), &mut Report::default()).unwrap();
+    assert!(doc.relative_media.contains_key("/edit/camera.mov"), "{:?}", doc.relative_media);
+}

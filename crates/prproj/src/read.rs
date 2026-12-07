@@ -704,7 +704,8 @@ pub fn read(bytes: &[u8], base_dir: Option<&str>, report: &mut Report) -> Result
         let occurrences = if count == 1 { "occurrence" } else { "occurrences" };
         warning(report, format!("effect {effect} not rendered ({count} {occurrences}; identifier {identifier})"));
     }
-    let relative_media = objects.relative_media.into_iter().filter_map(|(path, relative)| Some((path, relative?))).collect();
+    let relative_media =
+        objects.relative_media.into_iter().filter_map(|(path, relative)| relative.filter(|r| *r != path).map(|r| (path, r))).collect();
     let saved_media = objects.saved_media.into_iter().filter_map(|(path, saved)| Some((path, saved?))).collect();
     Ok(Document { sequences, relative_media, saved_media, bins, items })
 }
@@ -779,10 +780,9 @@ impl<'a, 'i> Objects<'a, 'i> {
         {
             return Err(error("media title or path is too long"));
         }
-        if let (Some(path), Some(relative)) = (media_path(n, base_dir), relative_media_path(n, base_dir))
-            && path != relative
-        {
-            // One stored path saved with different relative paths has no single fallback.
+        if let (Some(path), Some(relative)) = (media_path(n, base_dir), relative_media_path(n, base_dir)) {
+            // One stored path saved with different relative paths has no single fallback, even when
+            // one of them leads back to the path itself (that one is dropped afterwards).
             match self.relative_media.get(&path) {
                 None => {
                     self.relative_media.insert(path, Some(relative));
