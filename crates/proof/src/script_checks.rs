@@ -46,12 +46,14 @@ pub(crate) fn is_correct(script: &Script, d: &AffixDict, word: &str, opts: &crat
 }
 
 /// Is one word (no hyphens) in the dictionary or the user dictionary, spelled as it is or as the
-/// script's [`Script::variant`]? A word with a zero-width joiner or non-joiner (`પુસ્` U+200D
-/// `તક`) is tried as typed, then without its joiners, as a dictionary that ignores them
-/// (Hunspell's `IGNORE`) would: they choose how a conjunct is drawn, not how the word is spelled.
+/// script's [`Script::variant`] (unless the dictionary forbids the word as typed or without its
+/// joiners)? A word with a zero-width joiner or non-joiner (`પુસ્` U+200D `તક`) is tried as typed,
+/// then without its joiners, as a dictionary that ignores them (Hunspell's `IGNORE`) would: they
+/// choose how a conjunct is drawn, not how the word is spelled.
 fn known(script: &Script, d: &AffixDict, w: &str) -> bool {
     let listed = |w: &str| d.check(w) || crate::in_user_dictionary(&w.to_lowercase());
-    let spelled = |w: &str| listed(w) || script.variant.and_then(|v| v(w)).is_some_and(|v| listed(&v));
+    let typed_forbidden = d.forbids(w);
+    let spelled = |x: &str| listed(x) || (!typed_forbidden && !d.forbids(x) && script.variant.and_then(|v| v(x)).is_some_and(|v| listed(&v)));
     spelled(w) || (w.contains(crate::indic::is_joiner) && spelled(&w.replace(crate::indic::is_joiner, "")))
 }
 

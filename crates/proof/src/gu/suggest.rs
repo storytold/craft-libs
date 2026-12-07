@@ -9,9 +9,23 @@ pub fn suggest(word: &str, max: usize) -> Vec<String> {
     suggest_in(&super::dictionary(), word, max)
 }
 
-/// [`suggest`] against a given dictionary.
+/// [`suggest`] against a given dictionary. A word with a nukta is corrected as written without
+/// it ([`super::without_nukta`]), the spelling dictionaries list, then as typed, for a
+/// dictionary that lists nukta spellings.
 pub fn suggest_in(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
-    crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT)
+    let mut out = Vec::new();
+    if let Some(plain) = super::without_nukta(word) {
+        out = crate::affix_suggest::suggest_in(d, &plain, max, &Tuning::DEFAULT);
+    }
+    for s in crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT) {
+        if out.len() >= max {
+            break;
+        }
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -83,6 +97,20 @@ mod tests {
             let s = suggest(word, 8);
             assert!(s.contains(&want.into()), "{word}: {s:?}");
         }
+    }
+
+    /// A misspelled word with a nukta gets the dictionary's spelling without it.
+    #[test]
+    fn nukta_misspellings_get_the_word_without_nukta() {
+        crate::gu::test_dict::install();
+        for (word, want) in [("ફ\u{0ABC}ળળ", "ફળ"), ("ઝ\u{0ABC}ાડડ", "ઝાડ")] {
+            let s = suggest(word, 8);
+            assert!(s.contains(&want.into()), "{word:?}: {s:?}");
+        }
+        // A dictionary that lists the nukta spelling still offers it.
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nફ\u{0ABC}િઝ\u{0ABC}િક્સ\n", &[]).unwrap();
+        let s = suggest_in(&d, "ફ\u{0ABC}િઝ\u{0ABC}િક્સસ", 8);
+        assert!(s.contains(&"ફ\u{0ABC}િઝ\u{0ABC}િક્સ".into()), "{s:?}");
     }
 
     #[test]
