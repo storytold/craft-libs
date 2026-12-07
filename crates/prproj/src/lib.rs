@@ -8,9 +8,12 @@
 //! [`craft_timeline::time::Tick`]s. Premiere and craft-time count the same ticks per second, so
 //! times carry over without rounding.
 //!
-//! The document is a raw view: no app's effects, generators or value ranges. Mapping it onto an
-//! app's model, and finding media on disk, is the app's job. The reader does no file or network
-//! I/O: it takes bytes and the project's folder, and media paths are strings.
+//! The document is a raw view: no app's effects, generators or value ranges. [`import`] maps it
+//! onto craft-timeline's shared [`interchange::Project`](craft_timeline::interchange::Project), the
+//! model the FCP7 XML, FCPXML and OTIO readers fill, resolving effects and generators through the
+//! app's [`Catalog`](craft_timeline::interchange::Catalog); [`import_document`] does the same for
+//! a document already read. Finding media on disk stays the app's job. Neither does file or
+//! network I/O: they take bytes and the project's folder, and media paths are strings.
 //!
 //! Input is untrusted: a damaged or crafted file gives an [`Error`] or a [`Report`] entry, never
 //! a panic, a hang or an allocation sized by a count in the file. Size, node, track, sequence,
@@ -21,9 +24,13 @@
 //! sources.
 #![warn(missing_docs)]
 
+mod import;
 mod read;
 
+pub use craft_timeline::build::Imported;
+pub use craft_timeline::interchange::ImportOptions;
 pub use craft_timeline::report::{self, Level, Report};
+pub use import::{import, import_document, import_with_report_limit};
 pub use read::{
     ColorComponent, Document, Item, Keyframe, MAX_DOCUMENT_BYTES, MAX_FRAME_PIXELS, MAX_FRAME_SIDE, Marker, MarkerKind, Param, ProjectEntry,
     Sequence, SourceBin, SourceTransition, SubclipRange, SyntheticMedia, Track, Value, level_db, read, read_input,
