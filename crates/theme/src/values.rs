@@ -564,5 +564,13 @@ pub const MOTION_OUTLINE_MS: u32 = 120;
 /// half way); `Standard` reaches 0.878 there and is the closest of the three curves.
 pub const MOTION_OUTLINE_EASING: Easing = Easing::Standard;
 
+/// Duration of a canvas view's zoom step, in milliseconds: the reference application's animated zoom step lands
+/// 170-200 ms after its click or key, the same in and out (photocraft#18683).
+pub const MOTION_ZOOM_STEP_MS: u32 = 185;
+
+/// Easing of a canvas view's zoom step: it speeds up and stops at its zoom, as the reference application's step does
+/// (photocraft#18683).
+pub const MOTION_ZOOM_STEP_EASING: Easing = Easing::Accelerate;
+
 /// How far switched content slides in, in points (WordCraft's ribbon `CONTENT_SWITCH_SLIDE`, 14 points).
 pub const MOTION_SLIDE_PT: u32 = 14;
