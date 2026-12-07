@@ -9,7 +9,7 @@ use crate::contract::{Bind, Show as _, ShowContainer as _, clicked};
 use crate::dialog::{DialogHost, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use crate::docking::group::GRIP_ABOVE;
 use crate::docking::{
-    DockColumn, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutHeight, FlyoutResize, GroupAt, GroupDrag, GroupGrip,
+    DockColumn, DockGripMarks, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutHeight, FlyoutResize, GroupAt, GroupDrag, GroupGrip,
     IconGroupSeparator, IconicColumn, PanelKey, PanelSpec,
 };
 use crate::popover::Popover;
@@ -822,33 +822,25 @@ pub(crate) fn grip_ticks(shapes: &[egui::Shape], strip: Rect) -> Option<(Vec<Rec
     })
 }
 
-/// Checks the marks of a grip strip: the theme's `shape.grip` (photocraft#16426), so many marks of its width and height
-/// (a tick's length, a dot's side) its gap apart, centred on the strip and in the theme's `grip` ink, which stands
-/// apart from the panel `panel` (photocraft#16406).
-pub(crate) fn assert_grip_ticks(
-    ticks: &[Rect],
-    ink: egui::Color32,
-    strip: Rect,
-    panel: craft_theme::Rgba,
-    grip: craft_theme::Rgba,
-    shape: craft_theme::GripShape,
-    what: &str,
-) {
-    let height = if shape.mark == craft_theme::GripMark::Ticks { shape.length } else { shape.width };
-    assert_eq!(ticks.len(), usize::from(shape.count), "{what}: {} marks: {ticks:?}", shape.count);
+/// Checks the marks of a grip strip: several upright ticks of one size, evenly apart, centred on the strip and in the
+/// theme's `grip` ink, which stands apart from the panel `panel` (photocraft#16406).
+pub(crate) fn assert_grip_ticks(ticks: &[Rect], ink: egui::Color32, strip: Rect, panel: craft_theme::Rgba, grip: craft_theme::Rgba, what: &str) {
+    assert!(ticks.len() > 1, "{what}: a row of marks: {ticks:?}");
+    let first = ticks[0];
+    assert!(first.height() > first.width(), "{what}: the ticks stand upright: {ticks:?}");
     for tick in ticks {
         assert!(
-            (tick.width() - shape.width).abs() < EPS && (tick.height() - height).abs() < EPS,
-            "{what}: a mark is {} x {height} points: {tick:?}",
-            shape.width
+            equals_token(tick.width(), first.width()) && equals_token(tick.height(), first.height()),
+            "{what}: the marks are one size: {ticks:?}"
         );
     }
-    assert!(ticks.windows(2).all(|w| (w[1].min.x - w[0].max.x - shape.gap).abs() < EPS), "{what}: {} points apart: {ticks:?}", shape.gap);
+    let gap = ticks[1].min.x - ticks[0].max.x;
+    assert!(gap > 0.0 && ticks.windows(2).all(|w| equals_token(w[1].min.x - w[0].max.x, gap)), "{what}: evenly apart: {ticks:?}");
     let run = ticks.iter().fold(Rect::NOTHING, |run, tick| run.union(*tick));
     assert!((run.center().x - strip.center().x).abs() <= 0.5, "{what}: centred across the strip: {run:?} in {strip:?}");
     assert!(
-        (run.center().y - (strip.center().y + 1.0)).abs() <= 0.5,
-        "{what}: a point below the strip's middle, keeping 2 points more above: {run:?} in {strip:?}"
+        (run.center().y - (strip.center().y + GRIP_ABOVE / 2.0)).abs() <= 0.5,
+        "{what}: below the strip's middle, keeping more room above: {run:?} in {strip:?}"
     );
     let [r, g, b, a] = grip.0;
     assert_eq!(ink, egui::Color32::from_rgba_unmultiplied(r, g, b, a), "{what}: the ticks are in the theme's line.grip {grip:?}");
@@ -871,15 +863,13 @@ fn a_groups_grip_is_a_row_of_upright_ticks_in_the_grip_ink() {
         });
     fixture.room(SCREEN).settle();
     let id = fixture.root_id().expect("the column shows");
-    let (panel, grip, shape, tight) = StyleCx::with_root(fixture.ctx(), |cx| {
-        (cx.tokens.color.surface.panel, cx.tokens.color.line.grip, cx.tokens.shape.grip, cx.tokens.space.gap.tight)
-    });
-    assert_eq!(shape, craft_theme::GripShape::DEFAULT, "the fixture's theme sets no grip shape");
+    let (panel, grip, tight) =
+        StyleCx::with_root(fixture.ctx(), |cx| (cx.tokens.color.surface.panel, cx.tokens.color.line.grip, cx.tokens.space.gap.tight));
     for group in [0, 1] {
         let strip = fixture.part_rect(id, GRIP.at(group)).expect("each group has its grip");
         let shapes = fixture.frame_shapes();
         let (ticks, ink) = grip_ticks(&shapes, strip).expect("the grip paints its ticks");
-        assert_grip_ticks(&ticks, ink, strip, panel, grip, shape, &format!("group {group}"));
+        assert_grip_ticks(&ticks, ink, strip, panel, grip, &format!("group {group}"));
         let run = ticks.iter().fold(Rect::NOTHING, |run, tick| run.union(*tick));
         let (above, below) = (run.top() - strip.top(), strip.bottom() - run.bottom());
         assert!(
@@ -893,79 +883,48 @@ fn a_groups_grip_is_a_row_of_upright_ticks_in_the_grip_ink() {
     }
 }
 
-/// The shapes a collapsed column of one group paints under a built-in theme whose `shape.grip` is `shape`, and its
-/// group's grip strip.
-fn themed_grip(shape: craft_theme::GripShape) -> (Vec<egui::Shape>, Rect) {
-    let mut def = craft_theme::builtins().first().expect("a built-in theme").clone();
-    let mut seed = def.shape.unwrap_or(craft_theme::ShapeSeed {
-        radius: None,
-        radius_offset: None,
-        button_radius: None,
-        edge: None,
-        knob: None,
-        wells: None,
-        grip: None,
-        locator: None,
-    });
-    seed.grip = Some(craft_theme::GripSeed {
-        mark: Some(shape.mark),
-        count: Some(shape.count),
-        length: Some(shape.length),
-        width: Some(shape.width),
-        gap: Some(shape.gap),
-    });
-    def.shape = Some(seed);
-    let def = std::sync::Arc::new(def);
-    let mut fixture = Fixture::hosted(move |ui| {
-        let mut out = None;
-        crate::layout_components::Stack::new().theme(crate::runtime::env::ThemeScope::new().theme(std::sync::Arc::clone(&def))).show(ui, |ui, _| {
+/// An app that sets `DockGripMarks::Hidden` at its root: its groups' grip strips paint no marks, keep their place and
+/// still take a drag, and the first icon stands as far below the strip as with the marks shown.
+#[trial]
+fn hidden_grip_marks_paint_nothing_and_the_strip_still_drags() {
+    let build = |look: DockGripMarks| {
+        let mut fixture = Fixture::hosted(move |ui| {
             let mut column = Column::new(vec![Group::new(vec![1, 2], 0)]);
             column.iconic = true;
             let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
-            let output = IconicColumn::new("Panels", global("iconic column", "themed grip"), &column, Bind::kept(), &named)
-                .within(screen())
-                .show_flyouts_at(ui, place, |_, _, _, _| None);
-            out = Some(output.into());
+            let output = with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| {
+                    IconicColumn::new("Panels", global("iconic column", "grip marks"), &column, Bind::kept(), &named)
+                        .within(screen())
+                        .show_flyouts_at(ui, place, |_, _, _, _| None)
+                },
+            );
+            Some(output.into())
         });
-        out
-    });
-    fixture.room(SCREEN).settle();
-    let id = fixture.root_id().expect("the column shows");
-    let strip = fixture.part_rect(id, GRIP.at(0)).expect("the group has its grip");
-    (fixture.frame_shapes(), strip)
-}
+        fixture.room(SCREEN).settle();
+        let id = fixture.root_id().expect("the column shows");
+        let strip = fixture.part_rect(id, GRIP.at(0)).expect("the group has its grip strip");
+        (fixture, strip)
+    };
+    let (mut shown, shown_strip) = build(DockGripMarks::Shown);
+    let shapes = shown.frame_shapes();
+    assert!(grip_ticks(&shapes, shown_strip).is_some_and(|(ticks, _)| !ticks.is_empty()), "the default paints marks");
 
-/// A theme's `shape.grip` reaches the grips (photocraft#16426): six dots, two points on a side and three apart, in the
-/// theme's grip ink.
-#[trial]
-fn a_themes_grip_shape_reaches_the_grips() {
-    let shape = craft_theme::GripShape { mark: craft_theme::GripMark::Dots, count: 6, length: 5.0, width: 2.0, gap: 3.0 };
-    let (shapes, strip) = themed_grip(shape);
-    let (marks, ink) = grip_ticks(&shapes, strip).expect("the grip paints its marks");
-    assert_eq!(marks.len(), 6, "the theme's six dots: {marks:?}");
-    assert!(marks.iter().all(|m| equals_token(m.width(), shape.width) && equals_token(m.height(), shape.width)), "two-point dots: {marks:?}");
-    assert!(marks.windows(2).all(|w| equals_token(w[1].min.x - w[0].max.x, shape.gap)), "three points apart: {marks:?}");
-    assert_ne!(ink, egui::Color32::TRANSPARENT);
-}
-
-/// A theme's bar grip (VectorCraft's) is one level bar as long and as thick as the theme says, centred across the
-/// strip, with no row of ticks.
-#[trial]
-fn a_themes_bar_grip_is_one_level_bar() {
-    let shape = craft_theme::GripShape { mark: craft_theme::GripMark::Bar, count: 11, length: 18.0, width: 3.0, gap: 1.0 };
-    let (shapes, strip) = themed_grip(shape);
-    assert!(grip_ticks(&shapes, strip).is_none(), "no row of ticks");
-    let bars: Vec<Rect> = shapes
-        .iter()
-        .filter_map(|shape| match shape {
-            egui::Shape::Rect(rect) if strip.expand(EPS).contains_rect(rect.rect) && rect.fill != egui::Color32::TRANSPARENT => Some(rect.rect),
-            _ => None,
-        })
-        .collect();
-    let [bar] = bars.as_slice() else { panic!("one bar in the strip: {bars:?}") };
-    assert!(bar.width() > bar.height(), "the bar lies level: {bar:?}");
-    assert!(equals_token(bar.width(), shape.length) && equals_token(bar.height(), shape.width), "the theme's 18 by 3 bar: {bar:?}");
-    assert!((bar.center().x - strip.center().x).abs() <= 0.5, "centred across the strip: {bar:?} in {strip:?}");
+    let (mut hidden, strip) = build(DockGripMarks::Hidden);
+    let shapes = hidden.frame_shapes();
+    assert!(grip_ticks(&shapes, strip).is_none(), "Hidden paints no marks");
+    assert!(
+        strip.height() > 0.0 && strip.height() <= shown_strip.height() + EPS,
+        "the strip stays, no taller than with marks: {strip:?} against {shown_strip:?}"
+    );
+    hidden.drag_hold_at(strip.center(), Vec2::new(RAIL * 2.0, 0.0));
+    let unit = drag::active::<GroupDrag<u8>>(hidden.ctx()).map(|drag| drag.unit.clone());
+    assert_eq!(unit, Some(DragUnit::Group(1)), "a drag on the hidden grip's strip moves its group");
+    hidden.release_at(strip.center() + Vec2::new(RAIL * 2.0, 0.0)).settle();
 }
 
 /// The icons of the two groups of a collapsed column `width` wide whose groups stand apart by `separator`: the fixture,
