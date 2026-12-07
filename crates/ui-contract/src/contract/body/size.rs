@@ -342,7 +342,7 @@ impl<'b> BodyHooks<'b> {
     /// (a popover) takes its content's width once placed, its padding all round.
     pub(super) fn least_width_of(&self, props: &ContainerProps, env: &Env, tokens: &UiTokens) -> f32 {
         let floor = if props.collection_body { self.layer_floor(props, tokens).min(self.room.x) } else { 0.0 };
-        least_of(&env.tokens, props.least_width).max(floor)
+        least_of(&env.tokens, props.least_width).max(props.least_points).max(floor)
     }
 
     /// The anchor floor of a layer's outer width (`anchor_floor`), as the room it leaves its regions inside the padding;

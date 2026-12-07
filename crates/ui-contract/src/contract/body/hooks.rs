@@ -823,7 +823,7 @@ impl BodyHooks<'_> {
         let start = layout::flow_start(&ctx, env);
         self.after_rule = start == Some(true);
         self.rules = RuleBands::of(props, env, crate::runtime::egui::scale::pixels_per_point(&ctx), start);
-        self.least_width = least_of(&env.tokens, props.least_width);
+        self.least_width = least_of(&env.tokens, props.least_width).max(props.least_points);
         self.most_width = most_of(&env.tokens, props.most_width);
         let quiet = stage.is_peek() || crate::runtime::measure::active(&ctx);
         if !matches!(props.mount, Mount::Inline | Mount::Pane(_))

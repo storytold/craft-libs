@@ -354,6 +354,13 @@ impl Row {
         self
     }
 
+    /// The row is at least `width` points wide, for a width that comes from content, such as a column rows share:
+    /// [`align`](Row::align) places the children in the room they leave.
+    pub fn least_points(mut self, width: f32) -> Self {
+        self.props = self.props.least_points(width);
+        self
+    }
+
     /// The row's line is at least `least` high, as a child of more than one line that high would make it: the
     /// children that fill the line's height take at least it. A row of command groups keeps the height of its
     /// rows of controls while its groups are shorter; a view's row of panels (`LeastHeight::ViewPanels`) keeps a

@@ -998,6 +998,9 @@ pub struct ContainerProps {
     pub least_width: Option<LeastWidth>,
     /// The most width of the content of a container sized from its content, from a size role; wider content is cut to it.
     pub most_width: Option<LeastWidth>,
+    /// The least width of the content in points, for a width that comes from content and no size role names (a column
+    /// that rows share). The wider of it and `least_width` holds.
+    pub least_points: f32,
     /// The least height of an unwrapped `Row` body's line: the line is at least this high, as if a child of more than
     /// one line this high stood in it, so the children that fill the line's height take at least it. Other layouts
     /// ignore it.
@@ -1086,6 +1089,7 @@ impl ContainerProps {
             && self.body_gap == other.body_gap
             && self.least_width == other.least_width
             && self.most_width == other.most_width
+            && self.least_points == other.least_points
             && self.least_height == other.least_height
             && self.wrap_width == other.wrap_width
             && self.child_size == other.child_size
@@ -1123,6 +1127,7 @@ impl ContainerProps {
             body_gap: Gap::Row,
             least_width: None,
             most_width: None,
+            least_points: 0.0,
             least_height: None,
             wrap_width: None,
             edge_rule: false,
@@ -1282,6 +1287,12 @@ impl ContainerProps {
     /// The least width of the content, from a size role.
     pub const fn least_width(mut self, least: LeastWidth) -> Self {
         self.least_width = Some(least);
+        self
+    }
+
+    /// The least width of the content in points ([`least_points`](Self::least_points)).
+    pub const fn least_points(mut self, width: f32) -> Self {
+        self.least_points = width;
         self
     }
 

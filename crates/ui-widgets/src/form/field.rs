@@ -5,13 +5,18 @@ use crate::contract::{
     ShowContainer as _, SideLabel, Sizing,
 };
 use crate::display::{Shade, Text};
+use crate::layout::RowAlign;
 use crate::layout_components::Row;
 use crate::runtime::access::Access;
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, StyleCx, TypeRole};
-use craft_behavior::{Metrics, Sense};
+use craft_behavior::{ColumnKey, Metrics, Proposal, Sense};
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
+
+/// The column of the trailing groups: inside an open column group every field reserves its widest group, so the
+/// controls of all rows end at one edge whether a row has a group or not.
+const TRAILING: ColumnKey = ColumnKey::new("trailing");
 
 /// The text under a field's control.
 #[derive(Clone, Debug, PartialEq)]
@@ -72,10 +77,13 @@ impl<'a> Field<'a> {
     /// A field labelled `label`, beside its control, filling the width offered; among the members of a bar it takes
     /// its content width. `sizing` overrides both.
     pub fn new(label: impl Into<Label>) -> Self {
+        // Every field has the end region, so a row without a trailing group still leaves the room of its column
+        // group's trailing column (`Container::end`). Empty, it takes no width and no gap.
         let props = ContainerProps::new()
             .sizing(Sizing::FillWidth)
             .content_in_bar()
             .footer(FooterRegion::new().gap(Gap::Tight).status())
+            .end(EndRegion::new())
             .label(SideLabel::new());
         Field { common: Common::new(), props, help: None, layout: None, value: None, trailing: None }.label(label)
     }
@@ -99,11 +107,13 @@ impl<'a> Field<'a> {
     }
 
     /// Ends the row with `group` at the line's end, after the control and outside the body, not in the body's fit. Its
-    /// stops follow the control's in Tab order.
+    /// stops follow the control's in Tab order. Inside an open column group (a `FieldGroup`) the fields share one
+    /// trailing width, the widest group's: the group sits at the line's end edge and every row's control ends at one
+    /// edge, a row with a narrower group or none leaving the rest of the width before it. Outside a group the row
+    /// takes the group's own width.
     #[must_use]
     pub fn trailing(mut self, group: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
         self.trailing = Some(Box::new(group));
-        self.props = self.props.end(EndRegion::new());
         self
     }
 
@@ -147,11 +157,24 @@ impl Component for Field<'_> {
 }
 
 impl Container for Field<'_> {
-    /// Shows the trailing group in one `Row`; nothing when no group is set.
+    /// Shows the trailing group in one `Row` as wide as the shared trailing width of the open column group, aligned
+    /// to the row's end, so it ends at the line's end edge in either direction. A field without a group reports no
+    /// width and reserves the shared one with an empty row. Outside a group the row is the group's own width, and
+    /// there is no row when no group is set.
     fn end(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        if let Some(group) = &mut self.trailing {
-            Row::new().show(ui, |ui, _| group(ui, cx));
+        let own = match &mut self.trailing {
+            Some(group) => Row::new().measure_in(ui, Proposal::Ideal, |ui, _| group(ui, cx)).x,
+            None => 0.0,
+        };
+        let shared = crate::layout::ambient_width(ui.ctx(), &TRAILING, own).map_or(own, |width| width.max(own));
+        if self.trailing.is_none() && shared <= 0.0 {
+            return;
         }
+        Row::new().least_points(shared).align(RowAlign::End).show(ui, |ui, _| {
+            if let Some(group) = &mut self.trailing {
+                group(ui, cx);
+            }
+        });
     }
 
     fn footer(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {

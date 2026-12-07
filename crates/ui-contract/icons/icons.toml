@@ -2188,3 +2188,160 @@ lucide = "keyboard"
 phosphor = "keyboard"
 carbon = "keyboard"
 tabler = "keyboard"
+
+[[icon]]
+name = "backspace"
+directional = false
+phosphor = "backspace"
+
+[[icon]]
+name = "parallelogram"
+directional = false
+phosphor = "parallelogram"
+
+[[icon]]
+name = "checkerboard"
+directional = false
+phosphor = "checkerboard"
+
+[[icon]]
+name = "selection_foreground"
+directional = false
+phosphor = "selection-foreground"
+
+[[icon]]
+name = "angle"
+directional = false
+phosphor = "angle"
+
+[[icon]]
+name = "scribble"
+directional = false
+phosphor = "scribble"
+
+[[icon]]
+name = "cube_focus"
+directional = false
+phosphor = "cube-focus"
+
+[[icon]]
+name = "fingerprint"
+directional = false
+phosphor = "fingerprint"
+
+[[icon]]
+name = "pen_nib_straight"
+directional = false
+phosphor = "pen-nib-straight"
+
+[[icon]]
+name = "selection_slash"
+directional = false
+phosphor = "selection-slash"
+
+[[icon]]
+name = "hourglass"
+directional = false
+phosphor = "hourglass"
+
+[[icon]]
+name = "aperture"
+directional = false
+phosphor = "aperture"
+
+[[icon]]
+name = "atom"
+directional = false
+phosphor = "atom"
+
+[[icon]]
+name = "camera"
+directional = false
+phosphor = "camera"
+
+[[icon]]
+name = "sphere"
+directional = false
+phosphor = "sphere"
+
+[[icon]]
+name = "arrows_horizontal"
+directional = false
+phosphor = "arrows-horizontal"
+
+[[icon]]
+name = "robot"
+directional = false
+phosphor = "robot"
+
+[[icon]]
+name = "square_half"
+directional = false
+phosphor = "square-half"
+
+[[icon]]
+name = "bounding_box"
+directional = false
+phosphor = "bounding-box"
+
+[[icon]]
+name = "corners_out"
+directional = false
+phosphor = "corners-out"
+
+[[icon]]
+name = "arrow_line_down"
+directional = false
+phosphor = "arrow-line-down"
+
+[[icon]]
+name = "mountains"
+directional = false
+phosphor = "mountains"
+
+[[icon]]
+name = "video_camera"
+directional = false
+phosphor = "video-camera"
+
+[[icon]]
+name = "function"
+directional = false
+phosphor = "function"
+
+[[icon]]
+name = "list_plus"
+directional = false
+phosphor = "list-plus"
+
+[[icon]]
+name = "random"
+directional = false
+lucide = "dice-5"
+phosphor = "dice-five"
+tabler = "dice-5"
+
+[[icon]]
+name = "anchor"
+directional = false
+phosphor = "anchor"
+
+[[icon]]
+name = "chart_bar"
+directional = false
+phosphor = "chart-bar"
+
+[[icon]]
+name = "scales"
+directional = false
+phosphor = "scales"
+
+[[icon]]
+name = "cube"
+directional = false
+phosphor = "cube"
+
+[[icon]]
+name = "frame_corners"
+directional = false
+phosphor = "frame-corners"
