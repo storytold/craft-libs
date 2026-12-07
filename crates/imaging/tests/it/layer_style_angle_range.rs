@@ -101,3 +101,53 @@ fn the_other_angle_fields_keep_one_turn() {
         assert_eq!(type_angle(&mut fixture, &draft, "-200"), Some(-180.0), "{kind:?}");
     }
 }
+
+/// A shared light angle past Bevel & Emboss's −180..=180 (200, typed on Drop Shadow) shows there as the same angle
+/// inside the range (−160) and is not written back; one step up moves the shared angle one degree, to −159, rather
+/// than settling it at the range's end (180).
+#[trial]
+fn bevel_and_emboss_shows_a_shared_angle_past_its_range_as_the_same_angle_and_steps_one_degree() {
+    use craft_imaging::layer_style::LayerStylePage;
+    let kinds = [EffectKind::DropShadow, EffectKind::BevelEmboss];
+    let specs: Vec<EffectSpec> = kinds.iter().map(|kind| EffectSpec::photoshop(*kind)).collect();
+    let effects = (1..)
+        .map(EffectId)
+        .zip(&specs)
+        .map(|(id, spec)| {
+            let mut params = spec.defaults.clone();
+            params.set("angle", craft_imaging::layer_style::StyleValue::Number(200.0));
+            EffectInstance { id, kind: spec.kind, on: true, params }
+        })
+        .collect();
+    let mut draft = LayerStyleDraft::new(LayerStyle { effects, global_light: 200.0, ..LayerStyle::default() });
+    draft.page = LayerStylePage::Effect(EffectId(2));
+    let draft = Rc::new(RefCell::new(draft));
+    let shown = draft.clone();
+    let channels = ["R", "G", "B"].map(String::from).to_vec();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut draft = shown.borrow_mut();
+        let out = LayerStyleDialog::new("Layer Style", &draft, &channels).specs(&specs).show(ui);
+        out.apply_view(&mut draft);
+        for event in out.edit {
+            if let Some(style) = event.value() {
+                draft.style = style.clone();
+            }
+        }
+    });
+    fixture.room(ROOM).settle();
+    let angles = |draft: &LayerStyleDraft| {
+        let angle = |id| draft.style.effect(EffectId(id)).and_then(|effect| effect.params.number("angle"));
+        (draft.style.global_light, angle(1), angle(2))
+    };
+    assert_eq!(angles(&draft.borrow()), (200.0, Some(200.0), Some(200.0)), "showing the page writes nothing");
+    let field = fixture
+        .by_role(Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| name(fixture.tree(), target.node) == Some("Angle"))
+        .unwrap_or_else(|| panic!("an Angle field"));
+    let shows = fixture.tree().numeric_of(field.node).and_then(|numeric| numeric.value);
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(angles(&draft.borrow()), (-159.0, Some(-159.0), Some(-159.0)), "one step moves the shared angle one degree");
+    assert_eq!(shows, Some(-160.0), "200 shows as the same angle inside −180..=180");
+}
