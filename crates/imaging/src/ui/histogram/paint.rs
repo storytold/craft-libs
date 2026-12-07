@@ -12,7 +12,7 @@ use egui::{Color32, CornerRadius, Mesh, Pos2, Rect, Shape, Stroke, pos2};
 /// scope the ribbons sit on and the outline's width.
 ///
 /// A field of the `ComponentStyle` of every component that paints bins.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, craft_ui::style::StyleColors)]
 #[non_exhaustive]
 pub struct HistogramInks {
     /// The tone look's colour per [`ChannelColor`], in [`ChannelColor::ALL`] order: the data tokens, `text.muted` for
@@ -83,10 +83,11 @@ impl HistogramInks {
 
 /// The frame of a plot: the sunken well and its edge. The histogram, the curve editor and preview and the scope plots
 /// draw the same one.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, craft_ui::style::StyleColors)]
 #[non_exhaustive]
 pub struct PlotFrame {
     /// The sunken surface with square corners: its fill and its edge.
+    #[style(colors)]
     surface: SurfaceStyle,
     /// The ink that hatches the levels the data does not reach.
     edge: Color32,

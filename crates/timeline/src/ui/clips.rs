@@ -127,7 +127,7 @@ impl<'a> ClipContent<'a> {
 }
 
 /// The fills, strokes and sizes of a clip lane, built in the style hook of the row that hosts the lane.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui::style::StyleColors)]
 #[non_exhaustive]
 pub struct ClipLook {
     /// The outline of a selected clip.

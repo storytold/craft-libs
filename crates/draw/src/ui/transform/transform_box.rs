@@ -348,8 +348,10 @@ impl TransformBoxWords {
 pub struct TransformBoxStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(colors)]
     handle: HandleLook,
     /// The handle of the document looks ([`BoxLook::handle_look`]).
+    #[style(colors)]
     document_handle: HandleLook,
     line: StyleColor,
     halo: StyleColor,
@@ -372,6 +374,7 @@ pub struct TransformBoxStyle {
     /// The radius of the rotate handle's knob.
     rotate_knob: f32,
     /// The round widget at a live line's middle: the corner widgets' look.
+    #[style(colors)]
     widget: CornerStyle,
 }
 

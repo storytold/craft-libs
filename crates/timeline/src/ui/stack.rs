@@ -444,6 +444,7 @@ pub struct TrackRowStyle {
     edge: f32,
     sizes: TrackSizes,
     /// The clips' fills and strokes.
+    #[style(colors)]
     clip: ClipLook,
 }
 

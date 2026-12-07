@@ -52,6 +52,7 @@ pub struct ButtonStyle {
     /// The leading and trailing icons.
     #[style(icon)]
     icon: IconLook,
+    #[style(colors)]
     face: FaceLook,
     /// The state overlay a tinted face carries over its fill.
     overlay: Stateful<StyleColor>,

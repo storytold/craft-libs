@@ -52,6 +52,7 @@ const HANDLE: PartKey = PartKey::new("handle");
 pub struct ArtboardOverlayStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(colors)]
     handle: HandleLook,
     /// Between a board's top edge and its name label, as the `Pasteboard` sets it.
     name_gap: f32,

@@ -117,7 +117,7 @@ pub fn db_to_amplitude(db: f32) -> f32 {
 }
 
 /// The lit and unlit colors of one zone of the bar.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, craft_ui::style::StyleColors)]
 #[non_exhaustive]
 pub struct MeterZone {
     /// The part of the zone below the current level.
@@ -159,10 +159,13 @@ pub struct LevelMeterStyle {
     /// The decibel range the bar shows.
     pub scale: MeterScale,
     /// The zone from the floor to `mid_from_db`.
+    #[style(colors)]
     pub low: MeterZone,
     /// The zone from `mid_from_db` to `high_from_db`.
+    #[style(colors)]
     pub mid: MeterZone,
     /// The zone from `high_from_db` to the ceiling.
+    #[style(colors)]
     pub high: MeterZone,
     /// The level, in dB, where the `mid` zone starts.
     pub mid_from_db: f32,

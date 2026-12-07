@@ -16,7 +16,7 @@ use craft_theme::{
 use egui::{Rect, Vec2, pos2};
 
 /// The parts of a button's look that the face paints besides its text and icon looks.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, crate::style::StyleColors)]
 pub(crate) struct FaceLook {
     /// The gap between icon and label.
     pub gap: f32,

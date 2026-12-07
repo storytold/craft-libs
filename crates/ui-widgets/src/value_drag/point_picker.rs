@@ -56,6 +56,7 @@ pub struct PointPickerStyle {
     /// The length of the cross at the point.
     thumb: f32,
     /// The ring at the point.
+    #[style(colors)]
     marker: MarkerLook,
     /// The side of the square that grabs the point.
     hit: f32,

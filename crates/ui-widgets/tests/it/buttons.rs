@@ -1578,3 +1578,25 @@ fn a_menu_button_with_a_choice_reads_as_a_combo_box_valued_by_it() {
     fixture.click_at(align.center()).settle();
     assert_eq!(fixture.tree().expanded_of(align.node), Some(true), "it reports its menu open");
 }
+
+/// A button's style lists its colours by slot and state: the surface fill in every state, and the colours of the face
+/// look nested in it under the face's path.
+#[trial]
+fn a_buttons_style_lists_its_colours_by_slot_and_state() {
+    use craft_theme::{Contrast, Mode, State};
+    use craft_ui::contract::{Component as _, Meta as _};
+    use craft_ui::style::{ComponentStyle as _, SlotState};
+    use craft_ui::testing::style::{tokens, with_cx};
+
+    let slots = with_cx(&egui::Context::default(), &tokens(Mode::Light, Contrast::Standard), Variant::PRIMARY, ControlSize::Md, |cx| {
+        let style = Button::style(cx, Button::new("Save").style_key());
+        let mut slots = Vec::new();
+        style.visit_colors(&mut |slot| slots.push((slot.slot.to_string(), slot.state)));
+        slots
+    });
+    for state in [State::Rest, State::Hover, State::Pressed, State::Disabled] {
+        assert!(slots.contains(&("surface.fill".to_owned(), SlotState::Off(state))), "surface.fill in {state:?}: {slots:?}");
+    }
+    assert!(slots.iter().any(|(slot, _)| slot == "face.muted"), "the nested face's colours: {slots:?}");
+    assert!(slots.iter().any(|(slot, _)| slot == "focus.stroke"), "the focus ring's colour: {slots:?}");
+}

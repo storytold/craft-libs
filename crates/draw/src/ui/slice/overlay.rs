@@ -107,6 +107,7 @@ fn dotted_outline(draw: &Draw<'_>, quad: &[Pos2], clip: Rect, pixels_per_point: 
 pub struct SliceOverlayStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(colors)]
     handle: HandleLook,
     /// The slice colour, unless the app's preference overrides it.
     line: StyleColor,

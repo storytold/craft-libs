@@ -19,6 +19,7 @@ pub struct BlurPinsStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The handles' look; a shape handle is half its side in radius.
+    #[style(colors)]
     pub(super) handle: HandleLook,
     /// How near a press grabs each mark.
     pub(super) reach: PinReach,
@@ -33,6 +34,7 @@ pub struct BlurPinsStyle {
     pub(super) round_corner: f32,
     /// The pins, the ring and the lines: the marker's ring over its halo; a handle is filled with the ring colour and
     /// edged with the halo.
+    #[style(colors)]
     pub(super) marker: MarkerLook,
     /// The ring's amount arc.
     pub(super) amount: StyleColor,

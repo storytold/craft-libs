@@ -65,8 +65,10 @@ pub struct TableSizePickerStyle {
     /// The gap between squares.
     gap: f32,
     /// A square outside the highlighted rectangle: a sunken well.
+    #[style(colors)]
     off: SurfaceStyle,
     /// A square inside it: the well in the selected fill with an accent outline.
+    #[style(colors)]
     on: SurfaceStyle,
 }
 

@@ -43,8 +43,10 @@ pub struct SliderStyle {
     /// The room marks keep.
     space: MarkSpace,
     /// The thumb: the theme's knob.
+    #[style(colors)]
     knob: Stateful<SurfaceStyle>,
     /// The ring round the thumb while a press at the pointer would move it.
+    #[style(colors)]
     ring: ThumbRing,
     /// The size of the drawn thumb.
     thumb: Vec2,

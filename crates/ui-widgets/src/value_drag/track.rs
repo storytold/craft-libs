@@ -568,7 +568,7 @@ impl Press {
 
 /// The ring round a thumb that takes the hover look: the thumb a press at the pointer would move, or the one a drag
 /// moves.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui::style::StyleColors)]
 pub(crate) struct ThumbRing {
     pub color: Stateful<StyleColor>,
     /// The ring's width.

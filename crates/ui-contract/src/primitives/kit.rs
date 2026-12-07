@@ -704,7 +704,7 @@ impl GridInk {
 }
 
 /// What the lines of a grid read from the tokens: the line colour and width, and the dash and gap lengths.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::style::StyleColors)]
 pub struct GridLook {
     color: Color32,
     width: RuleWidth,
