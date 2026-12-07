@@ -689,3 +689,42 @@ fn the_focused_title_shows_the_focus_ring() {
     let first_rect = fixture.part_rect(bar, first).expect("the first title's rect");
     assert!(ringed(fixture, first_rect), "F10 rings the title it focuses");
 }
+
+/// Whether a frame painted any underlined text: a mnemonic underline is a text format's underline.
+fn underlines_text(shapes: &[egui::Shape]) -> bool {
+    shapes.iter().any(|shape| match shape {
+        egui::Shape::Text(text) => !text.underline.is_empty() || text.galley.job.sections.iter().any(|section| !section.format.underline.is_empty()),
+        _ => false,
+    })
+}
+
+/// Regression: a view's own bar with its keyboard off takes no Alt+letter (those stay with the app menu), yet it
+/// underlined its titles' mnemonics while Alt was held, promising a key that opens nothing. A bar that takes the keyboard
+/// still underlines them. The title carries its access key in the accessibility tree on the same terms.
+#[trial]
+fn a_bar_without_the_keyboard_underlines_no_mnemonic_while_alt_is_held() {
+    for keyboard in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let titles = vec![MenuTitle::new("&Scene", |ui| {
+                MenuItem::new("Sphere").show(ui);
+            })];
+            MenuBar::new("View menu", titles).in_view(true).keyboard(keyboard).show(ui);
+        });
+        fixture.os(Os::Linux);
+        fixture.settle();
+        let title = fixture.by_label("Scene").expect("the title is in the access tree");
+        assert_eq!(
+            fixture.tree().access_key_of(title.node).is_some(),
+            keyboard,
+            "keyboard {keyboard}: the title carries its access key only where Alt+letter opens it"
+        );
+        assert!(!underlines_text(&fixture.frame_shapes()), "keyboard {keyboard}: no underline without Alt");
+        fixture.hold(Modifiers::ALT);
+        let shapes = fixture.frame_shapes();
+        assert_eq!(
+            underlines_text(&shapes),
+            keyboard,
+            "keyboard {keyboard}: the mnemonic is underlined while Alt is held only where Alt+letter opens it"
+        );
+    }
+}

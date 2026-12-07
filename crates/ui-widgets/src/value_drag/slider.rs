@@ -63,6 +63,15 @@ struct Held {
     press: Option<Press>,
 }
 
+/// The edit target of the last pass; `seen` is false before the first one. `dead` marks a press that was open when the
+/// target changed, until it ends.
+#[derive(Clone, Default)]
+struct Target {
+    seen: bool,
+    key: Option<egui::IdSalt>,
+    dead: bool,
+}
+
 /// The one zero-origin model grid both input policies land on: rounded to `step` from zero, then clamped to `bounds`.
 /// A step that is not finite and positive selects no grid.
 fn model_grid_landing(value: f64, step: f64, bounds: (f64, f64)) -> Option<f64> {
@@ -105,6 +114,10 @@ pub struct Slider<'a> {
     #[prop]
     thumb: SliderThumb,
     hide_empty_thumb: bool,
+    /// The range's end and its start are the same value (a hue): a host that writes the end back as the start has not
+    /// changed the value under a drag.
+    #[prop(vis = "pub(crate)")]
+    wraps: bool,
     marks: Marks,
     /// The change of one wheel notch where it is coarser than the step (an offset of 0.0001 steps that wants 0.01 a
     /// notch); the step by default. Shift and Alt scale it as they scale the step. A logarithmic track with no step
@@ -120,6 +133,11 @@ pub struct Slider<'a> {
     key_policy: Option<ScalarKeyPolicy>,
     /// A SliderField declares the full real row; its child must not register a competing track-only row.
     scalar_delegate: bool,
+    /// What the value belongs to, from a SliderField's edit target. When the target changes during a drag, the drag
+    /// ends with `CancelReason::HostChanged` and the rest of the press changes nothing, even when the two values are
+    /// equal.
+    #[prop(vis = "pub(crate)")]
+    edit_target: Option<egui::IdSalt>,
     /// Continuous pointer fine/coarse bindings. Keyboard, wheel and accessibility steps are independent.
     #[prop]
     pointer_modifiers: craft_behavior::DragModifiers,
@@ -186,11 +204,13 @@ impl<'a> Slider<'a> {
             fill: true,
             thumb: SliderThumb::Round,
             hide_empty_thumb: false,
+            wraps: false,
             marks: Marks::default(),
             wheel_step: None,
             track_press: TrackPress::OnRelease,
             key_policy: None,
             scalar_delegate: false,
+            edit_target: None,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
             pointer_model_step: None,
             value_text: None,
@@ -354,9 +374,25 @@ impl Component for Slider<'_> {
     /// A host that keeps the value in `f32` writes the proposal back rounded to it: that is the gesture's own value.
     fn same_value(&self, proposed: &f64, host: &f64) -> bool {
         craft_behavior::same_in_f32(*proposed, *host)
+            || (self.wraps && craft_behavior::same_in_f32(*proposed, *self.range.end()) && craft_behavior::same_in_f32(*host, *self.range.start()))
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // A press open when the target changes, or ending in that pass, is dead until it ends: it neither moves nor sets
+        // the value of the new target.
+        let phases = [Self::THUMB, TRACK].map(|key| cx.part(key).press.phase);
+        let pressed = phases.iter().any(PressPhase::is_press);
+        let last = cx.memory::<Target>().clone();
+        let changed = last.seen && last.key != self.edit_target;
+        // A press whose button goes down in this pass starts on the new target.
+        let carried = phases.iter().any(|phase| phase.is_press() && !matches!(phase, PressPhase::Down { .. }));
+        let dead = (changed && carried) || (last.dead && pressed);
+        // Only a press still held carries the mark to the next pass, so the next press starts live.
+        let held = dead && phases.iter().any(PressPhase::button_down);
+        *cx.memory::<Target>() = Target { seen: true, key: self.edit_target, dead: held };
+        if changed {
+            cx.cancel(craft_behavior::CancelReason::HostChanged);
+        }
         let scale = self.track_scale();
         let bounds = (scale.min, scale.max);
         let along = self.along(cx.rect, cx.style, cx.flow);
@@ -382,7 +418,8 @@ impl Component for Slider<'_> {
         };
         // Multi-clicks keep the legacy track path: reset wins on Down, and a later drag
         // can still begin from the reset value through the existing DragStart handling.
-        let follow_track_on_down = self.track_press == TrackPress::OnPress
+        let follow_track_on_down = !dead
+            && self.track_press == TrackPress::OnPress
             && cx.part(TRACK).press.phase.start().is_none_or(|start| start.button != craft_behavior::PointerButton::Primary || start.clicks < 2);
         if follow_track_on_down {
             let press = cx.part(TRACK).press;
@@ -411,7 +448,7 @@ impl Component for Slider<'_> {
             }
         }
         for key in [Self::THUMB, TRACK] {
-            if key == TRACK && follow_track_on_down {
+            if dead || (key == TRACK && follow_track_on_down) {
                 continue;
             }
             let press = cx.part(key).press;

@@ -299,6 +299,30 @@ fn installed_and_removed_fonts_are_seen_without_a_restart() {
     assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), (None, Some("Later".into())));
 }
 
+/// On Windows a font registered from a folder no scan has read is a change, also for an app that lists the font
+/// service's files itself and turns the service off; with the registry off it is not read.
+#[test]
+fn a_font_registered_outside_the_scanned_folders_is_a_change_with_the_font_service_off() {
+    let root = temp("registered");
+    let file = root.join("elsewhere/Registered.ttf");
+    write(&file, font(&spec("Registered Sans", "Regular", 400)));
+    let catalog = |registry: bool| Catalog::new(FontEnv { os: Os::Windows, ..linux_env(&root) }).with_font_service(false).with_registry(registry);
+    crate::registry::REGISTERED.set(Some(Vec::new()));
+    let (on, off) = (catalog(true), catalog(false));
+    on.rescan();
+    off.rescan();
+    assert!(!on.installed_fonts_changed());
+    crate::registry::REGISTERED.set(Some(vec![file.clone()]));
+    assert!(on.installed_fonts_changed(), "a font registered since the scan");
+    assert!(!off.installed_fonts_changed(), "with the registry off its list is not compared");
+    on.rescan();
+    off.rescan();
+    assert_eq!(on.family("registered sans").as_deref(), Some("Registered Sans"));
+    assert!(!on.installed_fonts_changed());
+    assert_eq!(off.family("registered sans"), None, "with the registry off its fonts are not read");
+    crate::registry::REGISTERED.set(None);
+}
+
 #[test]
 fn a_rescan_with_no_changes_keeps_the_generation() {
     let root = temp("rescan-same");
