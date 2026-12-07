@@ -31,6 +31,8 @@ struct Inspector {
     fixture: Fixture,
     workspace: Rc<RefCell<ThemeWorkspace>>,
     theme: ThemeId,
+    /// The Highlight Uses requests the panels sent out.
+    highlights: Rc<RefCell<Vec<bool>>>,
 }
 
 impl Inspector {
@@ -39,15 +41,18 @@ impl Inspector {
         let theme = workspace.borrow_mut().sessions.open(session).id().clone();
         workspace.borrow_mut().selection.edit(|selection| selection.select(Selection::Role(TOKEN)));
         let (shown, id) = (Rc::clone(&workspace), theme.clone());
+        let highlights = Rc::new(RefCell::new(Vec::new()));
+        let asked = Rc::clone(&highlights);
         let mut fixture = Fixture::new(move |ui| {
             let mut workspace = shown.borrow_mut();
             let mut panels = ThemePanels::new(&mut workspace, &id, appearance(contrast));
             Row::new().fill().show(ui, |ui, _| panels.show(ui, ThemePanel::Inspector));
-            let edits = panels.into_output().edits;
-            workspace.apply(&id, edits);
+            let output = panels.into_output();
+            asked.borrow_mut().extend(output.highlight);
+            workspace.apply(&id, output.edits);
         });
         fixture.room(Vec2::new(500.0, 1200.0)).motion(MotionMode::Reduced).settle();
-        Inspector { fixture, workspace, theme }
+        Inspector { fixture, workspace, theme, highlights }
     }
 
     fn read(&self, key: &Key) -> Option<Value> {
@@ -303,4 +308,37 @@ fn in_an_app_scope_each_column_shows_the_app_value_over_the_theme_value_and_its_
     inspector.click("Theme value ☾");
     inspector.fixture.idle(2);
     assert!((*workspace.borrow().app).is_none(), "the theme value's link switches to all apps");
+}
+
+/// ◎ in the head asks the host to highlight the selection's places.
+#[trial]
+fn the_highlight_toggle_asks_the_host_to_outline_the_selection() {
+    let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
+    inspector.click("Highlight Uses");
+    assert_eq!(*inspector.highlights.borrow(), vec![true]);
+}
+
+/// A shape field selection shows its row, the base's value and Used by.
+#[trial]
+fn a_shape_field_selection_shows_the_field_and_the_base() {
+    let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
+    inspector.workspace.borrow_mut().selection.edit(|selection| selection.select(Selection::Shape(craft_theme_editor::ShapeKey::Controls)));
+    inspector.fixture.settle();
+    assert!(inspector.shows("Controls"), "the field's row");
+    assert!(inspector.shows("Base") && inspector.shows("Used by"), "the base and Used by sections");
+}
+
+/// The part a role was followed from decides which mode the Inspector puts first.
+#[trial]
+fn a_role_followed_from_a_part_puts_the_parts_mode_first() {
+    let part = craft_theme_editor::PickedPart::new(egui::Id::new("region"), Mode::Dark, egui::Id::new("element"));
+    let mut selected = craft_theme_editor::Selected::default();
+    selected.select(Selection::Role(TOKEN));
+    assert_eq!(selected.first_mode(), None);
+    selected.select(Selection::Part(part));
+    assert_eq!(selected.first_mode(), Some(Mode::Dark), "the part's own mode");
+    selected.select(Selection::Role(OTHER));
+    assert_eq!(selected.first_mode(), Some(Mode::Dark), "the role followed from it");
+    selected.select(Selection::Role(TOKEN));
+    assert_eq!(selected.first_mode(), None, "a role after a role");
 }

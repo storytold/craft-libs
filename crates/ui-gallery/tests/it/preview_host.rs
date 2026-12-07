@@ -151,6 +151,21 @@ fn the_mode_and_contrast_segments_carry_icons_not_text() {
     }
 }
 
+/// A side's inspected region follows its mode, not its column: the dark side keeps one region whether it is the second
+/// column of side by side or the only one, and the light side's region is not the dark side's.
+#[trial]
+fn a_sides_region_follows_its_mode_not_its_column() {
+    let (document, _) = themes();
+    let region_of = |modes: PreviewModes, mode: Mode| {
+        let mut state = PreviewState::default();
+        state.modes = modes;
+        sides_of(&state, &document).into_iter().find(|side| side.mode == mode).expect("the mode is shown").region()
+    };
+    assert_eq!(region_of(PreviewModes::Both, Mode::Dark), region_of(PreviewModes::Dark, Mode::Dark), "the dark side keeps its region");
+    assert_eq!(region_of(PreviewModes::Both, Mode::Light), region_of(PreviewModes::Light, Mode::Light));
+    assert_ne!(region_of(PreviewModes::Both, Mode::Light), region_of(PreviewModes::Both, Mode::Dark), "the modes have their own regions");
+}
+
 /// Side by side shows the scene in each mode under its own scope; once settled, an idle frame runs no view and
 /// resolves no tokens.
 #[trial]

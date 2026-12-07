@@ -4,6 +4,7 @@
 use super::chip::chip;
 use super::code::{Mark, SourceKind, app_code, app_sets, derived_code, moved_code, reached_code, seed_code, source_code};
 use super::editing::ReadOnly;
+use super::role_menu::{RoleFacts, RoleMenu, copy as copy_role, role_rows, show_menu};
 use super::scope::{ModeLink, Modes, RoleWrite, Scope, role_edit};
 use super::selection::Selection as EditorSelection;
 use super::session::{Compound, SessionEdit};
@@ -24,7 +25,6 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row as Line, Stack};
 use craft_ui::list::{List, ListRow, OpenSet, RowEvent, ThumbSize, TrailingFace, TrailingPart};
 use craft_ui::menu::Menu;
-use craft_ui::runtime::commands::{ClipItem, Commands as _};
 use craft_ui::runtime::focus::FocusRequest;
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::TypeRole;
@@ -84,15 +84,6 @@ enum Pick {
     CollapseAll,
 }
 
-/// An item of a role's context menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PlainData)]
-#[non_exhaustive]
-enum RoleMenu {
-    Toggle,
-    CopyHex,
-    CopyCode,
-}
-
 /// A role in both modes.
 struct Info<'a> {
     token: ColorToken,
@@ -147,6 +138,9 @@ pub struct RolesPanel<'a> {
     /// In an app scope, the app: its icon marks the roles it sets.
     #[prop]
     app: Option<&'a SuiteApp>,
+    /// Where the menu's Highlight rows leave their request for the host to turn Highlight Uses on.
+    #[prop]
+    highlights: Option<&'a RefCell<Vec<bool>>>,
 }
 
 impl<'a> RolesPanel<'a> {
@@ -174,12 +168,13 @@ impl<'a> RolesPanel<'a> {
             read_only: None,
             find: false,
             app: None,
+            highlights: None,
         }
     }
 
     /// Shows the panel; the edits its links made in this pass.
     pub fn show(self, ui: &mut Ui) -> Vec<SessionEdit> {
-        let RolesPanel { modes, theme, saved, scope, mode, link, mut pick, reveal, changed, read_only, find, app: suite_app } = self;
+        let RolesPanel { modes, theme, saved, scope, mode, link, mut pick, reveal, changed, read_only, find, app: suite_app, highlights } = self;
         let shown_mode = theme.variants.mode_for(mode);
         let Some(shown_view) = modes.iter().find(|view| view.mode == shown_mode).or(modes.first()) else { return Vec::new() };
         let shown = &*shown_view.explained;
@@ -290,26 +285,30 @@ impl<'a> RolesPanel<'a> {
                     pick.borrow_mut().write(cx, &now, EditorSelection::Role(token), "Pick role");
                 }
                 let mut menu_target = None;
+                let mut menu_pick = None;
                 if let Some(request) = &out.menu {
                     if let Key::Role(token) = request.key {
                         menu_target = Some(token);
                     }
                 }
-                let entries = menu_target.and_then(|token| by_token.get(&token)).map(|info| {
-                    vec![
-                        Entry::new(RoleMenu::Toggle, if info.by_hand { "Follow Source" } else { "Set by Hand" }).enabled(read_only.is_none()),
-                        Entry::new(RoleMenu::CopyHex, "Copy Hex"),
-                        Entry::new(RoleMenu::CopyCode, "Copy Code"),
-                    ]
-                });
-                if let (Some(token), Some(entries)) = (menu_target, entries) {
-                    let chosen = Menu::context("Role", &out.response).pick(ui, &entries).picked;
-                    match chosen {
-                        Some(RoleMenu::Toggle) => toggled = Some(token),
-                        Some(RoleMenu::CopyHex) => cx.clipboard().put(&[ClipItem::Text(by_token[&token].shown.value.to_hex().into())]),
-                        Some(RoleMenu::CopyCode) => cx.clipboard().put(&[ClipItem::Text(source_code(by_token[&token].shown).code.into())]),
+                if let Some((token, info)) = menu_target.and_then(|token| by_token.get(&token).map(|info| (token, info))) {
+                    let facts = RoleFacts { app: app_code(scope), by_hand: Some(info.by_hand), app_set: info.app_set, editable: read_only.is_none() };
+                    let rows = role_rows(facts);
+                    match show_menu(ui, "Role", &out.response, &rows) {
+                        Some(RoleMenu::Toggle | RoleMenu::SetForApp | RoleMenu::RemoveAppValue) => toggled = Some(token),
+                        Some(RoleMenu::Highlight) => {
+                            if let Some(highlights) = highlights {
+                                highlights.borrow_mut().push(true);
+                            }
+                            menu_pick = Some(token);
+                        }
+                        Some(RoleMenu::ShowUses) => menu_pick = Some(token),
+                        Some(copy) => copy_role(ui.ctx(), copy, info.shown.value, &source_code(info.shown).code),
                         None => {}
                     }
+                }
+                if let Some(token) = menu_pick.filter(|token| Some(*token) != current) {
+                    pick.borrow_mut().write(cx, &now, EditorSelection::Role(token), "Pick role");
                 }
                 if let (Some(token), None) = (toggled, read_only) {
                     if let Some(info) = by_token.get(&token) {

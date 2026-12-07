@@ -7,7 +7,7 @@ use super::catalog::Catalog;
 use super::commands::{GalleryCommands, PanelCommands, RecentCommands, ViewCommands};
 use super::layout::{self, PanelId};
 use super::picks::Cells;
-use super::preview::{PreviewFacts, PreviewState, Row};
+use super::preview::{Against, PreviewFacts, PreviewState, Row};
 use super::settings::GallerySettings;
 use super::tree::{self, TreeKey};
 use crate::chrome::GallerySpecs;
@@ -394,6 +394,8 @@ impl Viewer {
             saved: session.map(ThemeSession::saved),
             draft: session.map(ThemeSession::draft),
             list: &self.theme_list,
+            other: self.preview_state.other.as_ref(),
+            against_base: self.preview_state.against() == Some(Against::Base),
         };
         let sets = craft_ui::runtime::derived::derived(ctx, egui::Id::NULL.with("craft-ui-gallery.shown-sets"), &key, || {
             let themes: Vec<&ThemeDef> = match session {
@@ -403,10 +405,17 @@ impl Viewer {
                     _ => Vec::new(),
                 },
             };
+            // The compared theme and the base shown in place of the document draw their own packs and sets.
+            let compared = self.preview_state.other.as_ref().and_then(|id| self.theme_list.get(id)).map(|listed| &*listed.theme);
+            let base = session
+                .filter(|_| self.preview_state.against() == Some(Against::Base))
+                .and_then(|session| self.theme_list.base(session.draft()))
+                .map(|base| &*base.theme);
+            let themes: Vec<&ThemeDef> = themes.into_iter().chain(compared).chain(base).collect();
             let mut packs: Vec<&IconPackId> = themes.iter().filter_map(|theme| theme.icon_pack.as_ref()).collect();
-            packs.dedup();
+            unique(&mut packs);
             let mut app_icons: Vec<&AppIconSetId> = themes.iter().filter_map(|theme| theme.app_icons.as_ref()).collect();
-            app_icons.dedup();
+            unique(&mut app_icons);
             ShownSets::new(packs, app_icons)
         });
         if !Arc::ptr_eq(&sets, &self.shown_sets) {
@@ -439,6 +448,13 @@ impl Viewer {
         })
     }
 
+    /// `scope` drawing from the library's icon packs and app-icon sets, not the open draft's: a theme shown beside or in
+    /// place of the document names its own.
+    fn library_scope(&self, scope: ThemeScope) -> ThemeScope {
+        let scope = IconPacks::in_scope(scope, Arc::clone(&*self.themes.icon_packs));
+        AppIconSets::in_scope(scope, Arc::clone(&*self.themes.app_icon_sets))
+    }
+
     /// The appearance the theme panels and the status bar show: in the theme workspaces the preview's mode (the first
     /// one shown), contrast and density over the window's other values; elsewhere the window's.
     pub fn shown_appearance(&self, ctx: &egui::Context) -> Appearance {
@@ -466,7 +482,7 @@ impl Viewer {
         let draft = session.draft();
         let base = self.theme_list.base(draft).map(|base| &base.theme);
         let document = match self.preview_state.in_place(session.saved(), base) {
-            Some(theme) => Row::new(accent(ThemeScope::new().theme(Arc::clone(&theme))), &theme),
+            Some(theme) => Row::new(accent(self.library_scope(ThemeScope::new().theme(Arc::clone(&theme)))), &theme),
             None => {
                 let theme = Arc::clone(session.shown());
                 // The draft's pack and set, where they differ from the library's, draw from the draft.
@@ -476,7 +492,7 @@ impl Viewer {
         };
         let other = self.preview_state.other.as_ref().and_then(|id| self.theme_list.get(id)).map(|listed| {
             let theme = Arc::clone(&listed.theme);
-            Row::new(accent(ThemeScope::new().theme(Arc::clone(&theme))), &theme)
+            Row::new(accent(self.library_scope(ThemeScope::new().theme(Arc::clone(&theme)))), &theme)
         });
         (document, other)
     }
@@ -743,6 +759,10 @@ struct ShownThemes<'a> {
     saved: Option<&'a Tracked<Arc<ThemeDef>>>,
     draft: Option<&'a Tracked<Arc<ThemeDef>>>,
     list: &'a Tracked<ThemeList>,
+    #[memo_props(hash = "a theme id")]
+    other: Option<&'a ThemeId>,
+    #[memo_props(hash = "a plain flag")]
+    against_base: bool,
 }
 
 /// Keeps in `held` the collection `session`'s draft draws from ([`draft_library`]), or the `library` itself without a
@@ -760,4 +780,15 @@ fn derive_draft<L: DraftLibrary>(ctx: &egui::Context, session: Option<&ThemeSess
 /// `scope` drawing from the draft collection `held`, where it differs from the `library`'s.
 fn scoped<L: DraftLibrary>(scope: ThemeScope, held: &Arc<L>, library: &Tracked<Arc<L>>) -> ThemeScope {
     if Arc::ptr_eq(held, &**library) { scope } else { L::in_scope(scope, Arc::clone(held)) }
+}
+
+/// `items` without repeats, keeping the first of each in order.
+fn unique<T: PartialEq>(items: &mut Vec<T>) {
+    let mut kept: Vec<T> = Vec::with_capacity(items.len());
+    for item in items.drain(..) {
+        if !kept.contains(&item) {
+            kept.push(item);
+        }
+    }
+    *items = kept;
 }

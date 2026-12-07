@@ -53,6 +53,8 @@ pub struct GalleryDock<'a> {
     pub picked: Option<PickedPart>,
     /// The part the preview's pick tool picked in this pass.
     pub pick_out: Option<PickedPart>,
+    /// The role a row of the picked part's menu chose in this pass, and whether it also turns Highlight Uses on.
+    pub role_out: Option<(ColorToken, bool)>,
     /// The roles whose colour changed, whose places Highlight Changes outlines.
     pub changed: Vec<ColorToken>,
     /// The foreground of the pair an Issues row showed, whose places get a target mark.

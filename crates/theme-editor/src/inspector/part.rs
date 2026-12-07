@@ -1,9 +1,11 @@
 //! The view of a picked part: the elements under the pick, the states its style has, and one colour row per slot with
 //! the role it takes. Parts are read-only: a part's look changes through its roles.
 
-use super::InspectorOutput;
+use super::{Editing, InspectorOutput};
+use crate::basics::field_words;
 use crate::chip::chip;
-use crate::selection::{PickedPart, Selection};
+use crate::role_menu::{RoleFacts, RoleMenu, copy, role_rows, show_menu};
+use crate::selection::{PickedPart, Selection, ShapeKey};
 use craft_behavior::{IconId, keyed};
 use craft_theme::{Mode, Rgba};
 use craft_ui::choice::Segmented;
@@ -11,6 +13,7 @@ use craft_ui::contract::{Bind, CollectionEvent, Entry, Gap, Props as _, SelectMo
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{List, ListRow, RowEvent, ThumbSize, TrailingFace, TrailingPart};
+use craft_ui::menu::MenuRow;
 use craft_ui::runtime::inspect::{self, Recorded};
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::sections::Section;
@@ -89,13 +92,17 @@ fn rgba_of(color: craft_ui::style::StyleColor) -> Rgba {
 }
 
 /// The part view of `part`.
-pub(super) fn part_view(ui: &mut Ui, part: &PickedPart, out: &mut InspectorOutput) {
+pub(super) fn part_view(ui: &mut Ui, part: &PickedPart, editing: Option<&Editing<'_>>, out: &mut InspectorOutput) {
     let Some(resolved) = resolve(ui.ctx(), part) else {
         Text::new("Not in the preview").shade(Shade::Muted).show(ui);
         return;
     };
     elements_section(ui, part, &resolved, out);
-    let (Some(trace), Some(colors)) = (resolved.trace().cloned(), resolved.colors().cloned()) else { return };
+    let (Some(trace), Some(colors)) = (resolved.trace().cloned(), resolved.colors().cloned()) else {
+        shape_section(ui, editing, out);
+        sizes_section(ui, &resolved);
+        return;
+    };
     Stack::new().gap(Gap::Section).show(ui, |ui, cx| {
         let states = states_of(&trace);
         let chosen = cx.memory::<Chosen>();
@@ -114,7 +121,9 @@ pub(super) fn part_view(ui: &mut Ui, part: &PickedPart, out: &mut InspectorOutpu
             now = Some(bound);
         }
         chosen.0 = now;
-        colours_section(ui, part.mode, &trace, &colors, now, out);
+        colours_section(ui, &trace, &colors, now, editing, out);
+        shape_section(ui, editing, out);
+        sizes_section(ui, &resolved);
     });
 }
 
@@ -160,7 +169,14 @@ fn elements_section(ui: &mut Ui, part: &PickedPart, resolved: &Resolved, out: &m
 }
 
 /// One colour row per slot in `state`: the colour, and the role it takes with the link to it.
-fn colours_section(ui: &mut Ui, _mode: Mode, trace: &StyleTrace, colors: &[StyleColor], state: Option<SlotState>, out: &mut InspectorOutput) {
+fn colours_section(
+    ui: &mut Ui,
+    trace: &StyleTrace,
+    colors: &[StyleColor],
+    state: Option<SlotState>,
+    editing: Option<&Editing<'_>>,
+    out: &mut InspectorOutput,
+) {
     let mut rows: Vec<(u64, &craft_ui::style::TraceSlot, StyleColor)> = Vec::new();
     for (slot, &color) in trace.slots.iter().zip(colors) {
         let shown = Some(slot.state) == state
@@ -193,6 +209,38 @@ fn colours_section(ui: &mut Ui, _mode: Mode, trace: &StyleTrace, colors: &[Style
                 _ => row.trailing_named(color.to_hex(), "set by the component, from no single role"),
             }
         });
+        if let Some(request) = &shown.menu {
+            if let Some(&(_, slot, shown_color)) = rows.iter().find(|row| row.0 == request.key) {
+                let role = match slot.source {
+                    SlotSource::Role(token) | SlotSource::Faded(token, _) => Some(token),
+                    _ => None,
+                };
+                let color = rgba_of(shown_color);
+                let menu: Vec<MenuRow<RoleMenu>> = match role {
+                    Some(_) => {
+                        let facts = RoleFacts {
+                            app: editing.and_then(|editing| editing.app).map(|app| app.app.name.as_str()),
+                            by_hand: None,
+                            app_set: false,
+                            editable: editing.is_some_and(|editing| editing.read_only.is_none()),
+                        };
+                        role_rows(facts)
+                    }
+                    None => vec![craft_ui::contract::Entry::new(RoleMenu::CopyHex, "Copy Hex").into()],
+                };
+                match show_menu(ui, "Part colour", &shown.response, &menu) {
+                    Some(RoleMenu::Highlight) => {
+                        out.select = role.map(Selection::Role).or(out.select.take());
+                        out.highlight = Some(true);
+                    }
+                    Some(RoleMenu::ShowUses | RoleMenu::SetForApp | RoleMenu::Toggle | RoleMenu::RemoveAppValue) => {
+                        out.select = role.map(Selection::Role).or(out.select.take());
+                    }
+                    Some(item) => copy(ui.ctx(), item, color, role.map_or("", |token| token.path())),
+                    None => {}
+                }
+            }
+        }
         for event in shown.events {
             if let CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) = event {
                 if part != LINK {
@@ -205,5 +253,64 @@ fn colours_section(ui: &mut Ui, _mode: Mode, trace: &StyleTrace, colors: &[Style
                 }
             }
         }
+    });
+}
+
+/// The theme's shape fields in force, each linking to its field view. The style trace records colours only, so which
+/// field a part draws with is not shown.
+fn shape_section(ui: &mut Ui, editing: Option<&Editing<'_>>, out: &mut InspectorOutput) {
+    let Some(editing) = editing else { return };
+    const FIELDS: [(ShapeKey, &str); 6] = [
+        (ShapeKey::Controls, "Controls"),
+        (ShapeKey::Popups, "Popups"),
+        (ShapeKey::Windows, "Windows"),
+        (ShapeKey::Panels, "Panels"),
+        (ShapeKey::Buttons, "Buttons"),
+        (ShapeKey::Edge, "Edge"),
+    ];
+    let app = editing.scope.app.as_ref();
+    let rows: Vec<(u64, ShapeKey, &str, String)> =
+        FIELDS.iter().enumerate().map(|(at, (key, label))| (at as u64, *key, *label, field_words(editing.theme, app, *key))).collect();
+    Section::fixed("Shape").show(ui, |ui, _| {
+        let source = keyed(&rows, |row| row.0);
+        let mut none = craft_behavior::Selection::default();
+        let list =
+            List::<u64>::new("Part shape").select(SelectMode::Single).natural_height(true).sizing(Sizing::Content).selection(Bind::bound(&mut none));
+        let shown =
+            list.show_items(ui, &source, &mut |key, _| match rows.iter().find(|row| row.0 == *key) {
+                Some((_, _, label, value)) => ListRow::new(*label)
+                    .trailing_named(value.clone(), "set by the theme or the density preset")
+                    .trailing_part(LINK, TrailingFace::Icon(IconId::new("link").into()), "Show the field"),
+                None => ListRow::spacer(),
+            });
+        for event in shown.events {
+            if let CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) = event {
+                if let (true, Some((_, field, _, _))) = (part == LINK, rows.iter().find(|row| row.0 == key)) {
+                    out.select = Some(Selection::Shape(*field));
+                }
+            }
+        }
+    });
+}
+
+/// The measured box of the part: its height and padding in the preview, read-only (the density and the app set them).
+fn sizes_section(ui: &mut Ui, resolved: &Resolved) {
+    let element = &resolved.recorded.elements[resolved.at];
+    let (rect, content) = (element.rect, element.content);
+    let pad = |outer: f32, inner: f32| ((outer - inner) / 2.0).max(0.0);
+    let rows = [
+        ("height", format!("{:.0} pt", rect.height())),
+        ("padding", format!("{:.0} pt", pad(rect.width(), content.width()).max(pad(rect.height(), content.height())))),
+    ];
+    Section::fixed("Sizes").show(ui, |ui, _| {
+        let source = keyed(&rows, |row| row.0);
+        List::<&str>::new("Part sizes").select(SelectMode::None).natural_height(true).sizing(Sizing::Content).show_items(
+            ui,
+            &source,
+            &mut |key, _| match rows.iter().find(|row| row.0 == *key) {
+                Some((name, value)) => ListRow::new(*name).trailing(value.clone()),
+                None => ListRow::spacer(),
+            },
+        );
     });
 }

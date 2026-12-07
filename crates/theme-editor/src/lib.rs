@@ -27,6 +27,7 @@ mod listing;
 mod new_theme;
 mod panels;
 pub(crate) mod problems;
+mod role_menu;
 mod roles;
 mod scope;
 mod selection;
@@ -58,6 +59,7 @@ pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList,
 pub use new_theme::{NewTheme, ThemeCard};
 pub use panels::{PanelsOutput, ThemePanel, ThemePanels};
 pub use problems::{IssueGroup, Problems, ProblemsOutput, issue_groups};
+pub use role_menu::{RoleFacts, RoleMenu, copy as copy_role, role_rows, role_rows_with, show_menu};
 pub use roles::RolesPanel;
 pub use scope::{ModeLink, Modes, RoleWrite, Scope, role_edit, seed_edit, shape_edit};
 pub use selection::{ContrastPair, IconSlot, PickedPart, Selected, Selection, ShapeKey};

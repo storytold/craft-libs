@@ -5,17 +5,18 @@
 use super::words::{change_code, value_color, value_text};
 use craft_behavior::IconId;
 use craft_theme::app_icons::{self, AppIconSetDef, AppIconsChange, Drawing};
-use craft_theme::edit::{Change, Key, Value, diff};
+use craft_theme::edit::{Change, Key, ShapeField, Value, diff};
 use craft_theme::icon_pack::{self, IconPackDef, PackChange};
 use craft_theme::variant::Tone;
 use craft_theme::{ColorToken, Srgba, ThemeDef};
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Segmented;
 use craft_ui::choice::Swatch;
-use craft_ui::contract::{Bind, Entry, Gap, MemoProps, Pattern, Props, Scroll, Show as _, ShowContainer as _, Tracked, clicked};
+use craft_ui::contract::{Bind, Entry, Gap, MemoProps, Pattern, PlainData, Props, Scroll, Show as _, ShowContainer as _, Tracked, clicked};
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::menu::Menu;
 use craft_ui::notices::Notice;
 use craft_ui::style::TypeRole;
 use egui::{Context, Id, Ui};
@@ -23,6 +24,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::editing::{ReadOnly, Refusal, refusal_help};
+use super::selection::{Selection, ShapeKey};
 use super::session::SessionEdit;
 
 /// The two themes the diff reads: the committed draft and the saved theme, both tracked, so a view or a derived value
@@ -130,6 +132,8 @@ pub struct ChangesOutput {
     pub edits: Vec<SessionEdit>,
     /// The comparison the user picked.
     pub since: Option<Since>,
+    /// The selection a row's Show in Inspector asked for.
+    pub select: Option<Selection>,
 }
 
 /// The list of changes grouped as Seeds, Roles, Shape, Apps, Icons and App icons: each as its code with the old and the
@@ -203,7 +207,7 @@ impl<'a> Changes<'a> {
                 }
                 Text::new(*group).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                 for (at, change) in rows {
-                    change_row(ui, at, change, enabled, refused, &mut out.edits);
+                    change_row(ui, at, change, enabled, refused, &mut out);
                 }
                 for (at, row) in companions {
                     companion_row(ui, changes.len() + at, row, enabled, &mut out.edits);
@@ -233,14 +237,14 @@ fn group_of_change(key: &Key) -> &'static str {
 
 /// One change as a field named by its code: `old -> new`, ↺, and the refusal of a revert that was not valid as its help
 /// line.
-fn change_row(ui: &mut Ui, at: usize, change: &Change, enabled: bool, refused: Option<&Refusal>, out: &mut Vec<SessionEdit>) {
+fn change_row(ui: &mut Ui, at: usize, change: &Change, enabled: bool, refused: Option<&Refusal>, out: &mut ChangesOutput) {
     let coded = change_code(change);
     let code = coded.words();
     let mut field = Field::new(code.clone());
     if let Some(help) = refusal_help(refused, |key| *key == change.key) {
         field = field.help(help);
     }
-    field.show(ui, |ui, _| {
+    let shown = field.show(ui, |ui, _| {
         Row::new().wrap(true).show(ui, |ui, _| {
             coded.show(ui);
             value(ui, (at, 0), &format!("{code}, old"), change.saved.as_ref());
@@ -248,10 +252,41 @@ fn change_row(ui: &mut Ui, at: usize, change: &Change, enabled: bool, refused: O
             value(ui, (at, 1), &format!("{code}, new"), change.draft.as_ref());
             let revert = IconButton::new(IconId::new("undo")).label(format!("Revert {code}")).tooltip("Revert").id_salt(at).enabled(enabled).show(ui);
             if clicked(&revert) {
-                out.push(SessionEdit::revert(change.clone(), format!("Revert {code}")));
+                out.edits.push(SessionEdit::revert(change.clone(), format!("Revert {code}")));
             }
         });
     });
+    let target = selection_of(&change.key);
+    let rows =
+        [Entry::new(ChangeMenu::Revert, "Revert").enabled(enabled), Entry::new(ChangeMenu::Show, "Show in Inspector").enabled(target.is_some())];
+    match Menu::context("Change", &shown.output).pick(ui, &rows).picked {
+        Some(ChangeMenu::Revert) => out.edits.push(SessionEdit::revert(change.clone(), format!("Revert {code}"))),
+        Some(ChangeMenu::Show) => out.select = target,
+        None => {}
+    }
+}
+
+/// A row of a change's context menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PlainData)]
+enum ChangeMenu {
+    Revert,
+    Show,
+}
+
+/// What the Inspector shows for the key of a change: its seed, role or shape field; none for the keys it has no view of.
+fn selection_of(key: &Key) -> Option<Selection> {
+    match key {
+        Key::Seed(seed) | Key::ModeSeed(_, seed) => Some(Selection::Seed(*seed)),
+        Key::Pin(_, _, token) => Some(Selection::Role(*token)),
+        Key::Shape(field) | Key::AppShape(_, field) => Some(Selection::Shape(match field {
+            ShapeField::ButtonRadius => ShapeKey::Buttons,
+            ShapeField::Edge => ShapeKey::Edge,
+            ShapeField::Knob => ShapeKey::Knob,
+            ShapeField::Wells => ShapeKey::Wells,
+            _ => ShapeKey::Controls,
+        })),
+        _ => None,
+    }
 }
 
 /// One difference in a companion: `old -> new` and ↺.

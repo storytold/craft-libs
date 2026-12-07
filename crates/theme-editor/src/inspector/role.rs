@@ -5,7 +5,7 @@ use crate::chip::Badge;
 use crate::code::{Mark, SourceInput, SourceKind, app_sets, derived_code, parse, rule_step, source_code, step_code, step_color};
 use crate::editing::{HeldColor, color_edits, session_edits};
 use crate::scope::{ModeLink, Modes, RoleWrite, Scope, role_edit};
-use crate::selection::{Selected, Selection};
+use crate::selection::{ContrastPair, Selected, Selection};
 use crate::session::{Compound, SessionEdit};
 use crate::subject::ModeExplained;
 use craft_behavior::ColumnWidth;
@@ -14,7 +14,7 @@ use craft_color_ui::ui::{ColorPopover, PickedColor};
 use craft_theme::edit::{self, Edit, Key, Seed, Value};
 use craft_theme::variant::Tone;
 use craft_theme::{ColorToken, Explained, Mode, Rgba, ThemeDef};
-use craft_ui::buttons::{IconButton, Link};
+use craft_ui::buttons::{Button, IconButton, Link};
 use craft_ui::choice::Swatch;
 use craft_ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, Outbox, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::Picture;
@@ -121,14 +121,17 @@ pub(super) fn role_view(
     selected: &Selected,
     out: &mut InspectorOutput,
 ) {
-    let _ = selected;
+    let issue = match selected.get() {
+        Selection::Issue(pair) => Some(*pair),
+        _ => None,
+    };
     if modes.iter().all(|column| column.explained.color(token).is_none()) {
         return;
     }
     value_section(ui, token, modes, editing, out);
     from_section(ui, token, modes, editing, out);
     super::used_by::used_by(ui, editing);
-    contrast_section(ui, token, modes, out);
+    contrast_section(ui, token, modes, editing, issue, out);
 }
 
 fn value_section(ui: &mut Ui, token: ColorToken, modes: &[Arc<ModeExplained>], editing: Option<&Editing<'_>>, out: &mut InspectorOutput) {
@@ -500,7 +503,14 @@ fn from_view(props: &mut FromView<'_>, ui: &mut Ui) {
 }
 
 /// The contrast pairs `token` is in, from the first mode, each with its ratio in every mode.
-fn contrast_section(ui: &mut Ui, token: ColorToken, modes: &[Arc<ModeExplained>], out: &mut InspectorOutput) {
+fn contrast_section(
+    ui: &mut Ui,
+    token: ColorToken,
+    modes: &[Arc<ModeExplained>],
+    editing: Option<&Editing<'_>>,
+    issue: Option<ContrastPair>,
+    out: &mut InspectorOutput,
+) {
     let Some(first) = modes.first() else { return };
     let tokens = &first.explained.resolved.tokens;
     let pairs: Vec<_> = first
@@ -513,19 +523,37 @@ fn contrast_section(ui: &mut Ui, token: ColorToken, modes: &[Arc<ModeExplained>]
                 .filter_map(|column| {
                     let report = column.explained.pairs.iter().find(|report| report.pair.fg == fg && report.pair.bg == bg)?;
                     let pair = &report.pair;
-                    Some(Ratio { mode: column.mode, ratio: pair.ratio, minimum: pair.minimum, passes: pair.passes() })
+                    let tokens = &column.explained.resolved.tokens;
+                    Some(Ratio {
+                        mode: column.mode,
+                        ratio: pair.ratio,
+                        minimum: pair.minimum,
+                        passes: pair.passes(),
+                        colors: [tokens.color(fg), tokens.color(bg)],
+                    })
                 })
                 .collect();
-            PairRow { fg, bg, colors: [tokens.color(fg), tokens.color(bg)], ratios }
+            let expanded = issue.is_some_and(|issue| issue.fg == fg && issue.bg == bg);
+            PairRow { fg, bg, colors: [tokens.color(fg), tokens.color(bg)], ratios, expanded }
         })
         .collect();
     if pairs.is_empty() {
         return;
     }
     let mut select = Vec::new();
-    MemoView::new("craft-theme-editor.inspector.contrast", ContrastView { token, pairs, select: Outbox::new(&mut select) }, contrast_view).show(ui);
+    let mut fixes = Vec::new();
+    let editable = editing.is_some_and(|editing| editing.read_only.is_none());
+    let view = ContrastView { token, pairs, editable, select: Outbox::new(&mut select), fixes: Outbox::new(&mut fixes) };
+    MemoView::new("craft-theme-editor.inspector.contrast", view, contrast_view).show(ui);
     if let Some(selection) = select.pop() {
         out.select = Some(selection);
+    }
+    // A fix moves the foreground in one mode only, as one undo step.
+    if let Some(editing) = editing {
+        for (mode, color) in fixes {
+            let edit = role_edit(editing.theme, editing.scope, Modes::One(mode), token, RoleWrite::Color(color));
+            out.edits.push(SessionEdit::set(edit, format!("Fix {} {}", token.path(), Mark::of_mode(mode).word())));
+        }
     }
 }
 
@@ -534,7 +562,11 @@ fn contrast_section(ui: &mut Ui, token: ColorToken, modes: &[Arc<ModeExplained>]
 struct ContrastView<'a> {
     token: ColorToken,
     pairs: Vec<PairRow>,
+    #[memo_props(hash = "a plain flag")]
+    editable: bool,
     select: Outbox<'a, Selection>,
+    /// The mode and the colour a Fix button moves the role to.
+    fixes: Outbox<'a, (Mode, Rgba)>,
 }
 
 /// One pair: its roles, their colours in the first mode, and its ratio in each mode.
@@ -545,6 +577,9 @@ struct PairRow {
     /// The foreground's and the background's colour.
     colors: [Rgba; 2],
     ratios: Vec<Ratio>,
+    /// The pair an Issue selection names: its row shows the colours and minimums.
+    #[memo_props(hash = "a plain flag")]
+    expanded: bool,
 }
 
 /// A pair's contrast in one mode.
@@ -554,12 +589,14 @@ struct Ratio {
     ratio: f64,
     minimum: f64,
     passes: bool,
+    /// The foreground's and the background's colour in this mode.
+    colors: [Rgba; 2],
 }
 
 fn contrast_view(props: &mut ContrastView<'_>, ui: &mut Ui) {
-    let ContrastView { token, pairs, select } = props;
+    let ContrastView { token, pairs, editable, select, fixes } = props;
     Section::fixed("Contrast").show(ui, |ui, _| {
-        for PairRow { fg, bg, colors: [fg_color, bg_color], ratios } in pairs.iter() {
+        for PairRow { fg, bg, colors: [fg_color, bg_color], ratios, expanded } in pairs.iter() {
             let (other, side) = if *fg == *token { (*bg, "on") } else { (*fg, "under") };
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
                 Picture::painter(format!("{} on {}", fg.path(), bg.path()), ThumbAspect::new(3, 2), sample(*fg_color, *bg_color))
@@ -568,15 +605,31 @@ fn contrast_view(props: &mut ContrastView<'_>, ui: &mut Ui) {
                 if clicked(&Link::new(other.path()).id_salt((side, other.path(), "link")).show(ui)) {
                     select.send(Selection::Role(other));
                 }
-                for Ratio { mode, ratio, minimum, passes } in ratios {
+                for Ratio { mode, ratio, minimum, passes, colors: [fg_in, bg_in] } in ratios {
                     Row::new().gap(Gap::Tight).show(ui, |ui, _| {
                         Mark::of_mode(*mode).show(ui);
                         Text::new(format!("{ratio:.1}")).shade(Shade::Muted).show(ui);
                         (if *passes { Mark::Passes } else { Mark::Fails }).show(ui);
                         Text::new(format!("{minimum:.1}")).shade(Shade::Muted).show(ui);
                     });
+                    // Only the foreground moves (P1/P3), so a Fix is offered on the foreground's own view.
+                    if !*passes && *fg == *token {
+                        let label = format!("Fix {}", Mark::of_mode(*mode).word());
+                        let fix = Button::new(label).id_salt((side, other.path(), "fix", *mode == Mode::Dark)).enabled(*editable).show(ui);
+                        if clicked(&fix) {
+                            fixes.send((*mode, craft_theme::ensure_contrast(*fg_in, bg_in.with_alpha(255), *minimum)));
+                        }
+                    }
                 }
             });
+            if *expanded {
+                for Ratio { mode, minimum, colors: [fg_in, bg_in], .. } in ratios {
+                    Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                        Mark::of_mode(*mode).show(ui);
+                        Text::new(format!("{} on {}, minimum {minimum:.1}", fg_in.to_hex(), bg_in.to_hex())).shade(Shade::Muted).show(ui);
+                    });
+                }
+            }
         }
     });
 }

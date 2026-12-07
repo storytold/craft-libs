@@ -285,11 +285,12 @@ pub struct Side {
 impl Side {
     /// The inspected region the side's scene shows in: the pick tool and the highlights read its record.
     pub fn region(&self) -> egui::Id {
-        preview_region(self.row, self.column)
+        preview_region(self.row, self.mode)
     }
 }
 
-/// The inspected region of the side at `row` and `column`.
-pub fn preview_region(row: usize, column: usize) -> egui::Id {
-    egui::Id::NULL.with("gallery.preview.side").with(row).with(column)
+/// The inspected region of the side of theme row `row` showing `mode`. Keyed by mode, not by column, so a pick in one
+/// mode never resolves to the element of another mode's scene when the columns change.
+pub fn preview_region(row: usize, mode: Mode) -> egui::Id {
+    egui::Id::NULL.with("gallery.preview.side").with(row).with(mode == Mode::Dark)
 }

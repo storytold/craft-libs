@@ -107,8 +107,19 @@ impl<'a> Basics<'a> {
     /// Shows the form across the room offered, scrolling. Returns the edits made and what was selected in this pass.
     pub fn show(self, ui: &mut Ui) -> BasicsOutput {
         let Basics { theme, explained, scope, mode, size, read_only, refused, packs, app_icon_sets, saved, link, selected } = self;
-        let form =
-            Form { theme, explained, mode, size, refused, saved, link, selected, editable: read_only.is_none(), app_scope: scope.app.is_some() };
+        let form = Form {
+            theme,
+            explained,
+            mode,
+            size,
+            refused,
+            saved,
+            link,
+            selected,
+            editable: read_only.is_none(),
+            app_scope: scope.app.is_some(),
+            place: "basics",
+        };
         let mut out = BasicsOutput::default();
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| {
             let header = HeaderView { scope: scope.clone(), modes: Modes::of(link, theme.variants.mode_for(mode)), read_only };
@@ -141,6 +152,8 @@ pub(crate) struct Form<'a> {
     pub(crate) editable: bool,
     /// Whether an app is in scope: the seeds belong to the theme, so they take no edit there.
     pub(crate) app_scope: bool,
+    /// Where the form shows, which keeps the ids of its rows apart when two places show the same field.
+    pub(crate) place: &'static str,
 }
 
 /// One tier of the radius offset and the preset radius it moves.
@@ -287,29 +300,48 @@ impl Form<'_> {
     /// plan section 7. A row not set shows the value in force; a row that differs from the saved theme shows the
     /// changed mark and a revert.
     pub(crate) fn shape_section(&self, ui: &mut Ui, out: &mut BasicsOutput, app: Option<&AppId>, title: &str) {
-        let own = own_shape(self.theme, app);
-        let saved_own = self.saved.map(|saved| own_shape(saved, app));
-        let force = self.theme.shape_for(app).unwrap_or(NO_SHAPE);
-        let fixed = force.radius;
-        let offsets = force.radius_offset.unwrap_or_default();
+        let fixed = self.theme.shape_for(app).unwrap_or(NO_SHAPE).radius;
         let mut convert = false;
         Section::fixed(title.to_owned())
             .controls(|ui, _| {
                 convert = fixed.is_some() && Button::new("Use Offsets").enabled(self.editable).show(ui).clicks > 0;
             })
             .show(ui, |ui, _| {
-                FieldGroup::new(title.to_owned()).show(ui, |ui, _| {
-                    for tier in &TIERS {
-                        self.offset_row(ui, out, app, tier, own, saved_own, fixed, offsets);
-                    }
-                    self.buttons_row(ui, out, app, own, saved_own, fixed);
-                    self.edge_row(ui, out, app, own, saved_own, force);
-                    self.knob_row(ui, out, app, own, saved_own, force);
-                    self.wells_row(ui, out, app, own, saved_own, force);
-                });
+                FieldGroup::new(title.to_owned()).show(ui, |ui, _| self.shape_rows(ui, out, app, None));
             });
         if let (true, Some(set)) = (convert, fixed) {
             out.edits.push(SessionEdit::set(self.use_offsets(app, set), "Use Offsets"));
+        }
+    }
+
+    /// The row of the one shape field `key`, as the Shape section shows it: the Inspector's shape view shows it over the
+    /// field's other values.
+    pub(crate) fn shape_field(&self, ui: &mut Ui, out: &mut BasicsOutput, app: Option<&AppId>, key: ShapeKey) {
+        FieldGroup::new("Shape field").show(ui, |ui, _| self.shape_rows(ui, out, app, Some(key)));
+    }
+
+    /// The rows of the shape fields in the order of plan section 7: every one, or only `only`.
+    fn shape_rows(&self, ui: &mut Ui, out: &mut BasicsOutput, app: Option<&AppId>, only: Option<ShapeKey>) {
+        let own = own_shape(self.theme, app);
+        let saved_own = self.saved.map(|saved| own_shape(saved, app));
+        let force = self.theme.shape_for(app).unwrap_or(NO_SHAPE);
+        let fixed = force.radius;
+        let offsets = force.radius_offset.unwrap_or_default();
+        let shown = |key: ShapeKey| only.is_none_or(|only| only == key);
+        for tier in TIERS.iter().filter(|tier| shown(tier.key)) {
+            self.offset_row(ui, out, app, tier, own, saved_own, fixed, offsets);
+        }
+        if shown(ShapeKey::Buttons) {
+            self.buttons_row(ui, out, app, own, saved_own, fixed);
+        }
+        if shown(ShapeKey::Edge) {
+            self.edge_row(ui, out, app, own, saved_own, force);
+        }
+        if shown(ShapeKey::Knob) {
+            self.knob_row(ui, out, app, own, saved_own, force);
+        }
+        if shown(ShapeKey::Wells) {
+            self.wells_row(ui, out, app, own, saved_own, force);
         }
     }
 
@@ -347,7 +379,7 @@ impl Form<'_> {
             .or(help.map(|text| RowHelp::Text(text.into())));
         let mut input = Vec::new();
         let view = ShapeRowView { label, help, changed: revert.is_some(), editable: self.editable, control, input: Outbox::new(&mut input) };
-        MemoView::new(("craft-theme-editor.basics.shape", app.map(AppId::as_str), label), view, shape_row_view).show(ui);
+        MemoView::new(("craft-theme-editor.basics.shape", self.place, app.map(AppId::as_str), label), view, shape_row_view).show(ui);
         let mut picked = false;
         for input in input {
             if matches!(input, ShapeInput::Revert) {
@@ -880,4 +912,25 @@ fn shape_edit(app: Option<&AppId>, value: ShapeValue) -> Edit {
         None => Edit::SetShape(value),
         Some(id) => Edit::SetAppShape { app: id.clone(), value },
     }
+}
+
+/// What `theme` (or `app`'s section of it) sets for the shape field `key`, in words; a field it leaves unset takes the
+/// density preset's value.
+pub(crate) fn field_words(theme: &ThemeDef, app: Option<&AppId>, key: ShapeKey) -> String {
+    let own = own_shape(theme, app);
+    let set = match key {
+        ShapeKey::Buttons => own.button_radius.map(points),
+        ShapeKey::Edge => own.edge.map(|edge| match edge {
+            EdgeSeed::Flat => "flat".to_owned(),
+            EdgeSeed::Bevel { width } => format!("bevel {width}"),
+        }),
+        ShapeKey::Knob => own.knob.map(|knob| format!("{knob:?}").to_lowercase()),
+        ShapeKey::Wells => own.wells.map(|wells| format!("{wells:?}").to_lowercase()),
+        tier => TIERS
+            .iter()
+            .find(|candidate| candidate.key == tier)
+            .and_then(|tier| (tier.get)(&own.radius_offset.unwrap_or_default()))
+            .map(|offset| format!("{offset:+}")),
+    };
+    set.unwrap_or_else(|| "density preset".to_owned())
 }

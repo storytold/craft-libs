@@ -7,6 +7,7 @@ mod icon;
 mod part;
 mod role;
 pub(crate) mod seed;
+mod shape;
 mod used_by;
 
 pub use part::{Resolved, resolve, roles_of};
@@ -107,6 +108,12 @@ pub struct Editing<'a> {
     pub icons: Option<&'a IconsContext<'a>>,
     /// The counts of the Used by line, from the preview's traced regions.
     pub uses: crate::uses::UsesSummary,
+    /// Whether the preview highlights the selection's places now: the ◎ toggles show it.
+    pub highlighting: bool,
+    /// The density the shape fields fall back to.
+    pub size: craft_theme::Size,
+    /// The theme the draft is based on, which the shape view shows the value of.
+    pub base: Option<&'a ThemeDef>,
 }
 
 /// An app scope as the Inspector shows it: the app whose values the columns edit, and the modes explained without the
@@ -134,6 +141,9 @@ impl<'a> Editing<'a> {
             app: None,
             icons: None,
             uses: crate::uses::UsesSummary::default(),
+            highlighting: false,
+            size: craft_theme::Size::default(),
+            base: None,
         }
     }
 
@@ -172,6 +182,27 @@ impl<'a> Editing<'a> {
         self
     }
 
+    /// The preview highlights the selection's places now when `highlighting`.
+    #[must_use]
+    pub fn highlighting(mut self, highlighting: bool) -> Self {
+        self.highlighting = highlighting;
+        self
+    }
+
+    /// The density preset the shape fields fall back to.
+    #[must_use]
+    pub fn size(mut self, size: craft_theme::Size) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// The theme the draft is based on.
+    #[must_use]
+    pub fn base(mut self, base: Option<&'a ThemeDef>) -> Self {
+        self.base = base;
+        self
+    }
+
     /// The last edit was refused.
     #[must_use]
     pub fn refused(mut self, refusal: Option<&'a Refusal>) -> Self {
@@ -190,6 +221,8 @@ pub struct InspectorOutput {
     pub step: Option<Step>,
     /// A code the user followed: the selection to make.
     pub select: Option<Selection>,
+    /// ◎ asked the preview to highlight (true) or stop highlighting (false) the selection's places.
+    pub highlight: Option<bool>,
     /// The ☀☾ link was toggled to this.
     pub link: Option<ModeLink>,
     /// The link of a theme value was followed: the scope becomes all apps.
@@ -247,12 +280,11 @@ impl<'a> Inspector<'a> {
                 }
                 Selection::Seed(seed) => seed::seed_view(ui, *seed, modes, editing.as_ref(), &mut out),
                 Selection::Size(path) => size_view(ui, modes, path),
-                // The views below come with their tasks: shape fields and picked parts. Until then a kind shows its code
-                // in the head alone.
                 Selection::Icon(name) => icon::icon_view(ui, name, editing.as_ref(), &mut out),
                 Selection::AppIcon(app, slot) => app_icon::app_icon_view(ui, app, *slot, editing.as_ref(), &mut out),
-                Selection::Part(picked) => part::part_view(ui, picked, &mut out),
-                Selection::None | Selection::Shape(_) => {}
+                Selection::Part(picked) => part::part_view(ui, picked, editing.as_ref(), &mut out),
+                Selection::Shape(key) => shape::shape_view(ui, *key, modes, editing.as_ref(), &mut out),
+                Selection::None => {}
             }
         });
         out
@@ -284,13 +316,29 @@ fn head(ui: &mut Ui, selected: &Selected, modes: &[Arc<ModeExplained>], editing:
             out.step = Some(Step::Forward);
         }
         Text::new(title(ui.ctx(), selection)).role(TypeRole::Heading).show(ui);
+        let changed = match selection {
+            Selection::Seed(seed) => editing.is_some_and(|editing| seed::changed(editing, modes, *seed)),
+            _ => selection.role().is_some_and(|token| editing.is_some_and(|editing| role::changed(editing, modes, token))),
+        };
+        if changed {
+            crate::code::Mark::Changed.show(ui);
+        }
         if let Some(token) = selection.role() {
-            if editing.is_some_and(|editing| role::changed(editing, modes, token)) {
-                crate::code::Mark::Changed.show(ui);
-            }
             let _ = IconButton::new(IconId::new("info")).label("Where it shows").tooltip(where_it_shows(token)).show(ui);
         }
+        if matches!(selection, Selection::Role(_) | Selection::Issue(_) | Selection::Seed(_)) {
+            highlight_toggle(ui, editing, out);
+        }
     });
+}
+
+/// ◎: outlines the selection's places in the preview, or stops.
+pub(super) fn highlight_toggle(ui: &mut Ui, editing: Option<&Editing<'_>>, out: &mut InspectorOutput) {
+    let on = editing.is_some_and(|editing| editing.highlighting);
+    let label = if on { "Stop highlighting" } else { "Highlight Uses" };
+    if clicked(&IconButton::new(IconId::new("eye")).label(label).tooltip(label).enabled(editing.is_some()).show(ui)) {
+        out.highlight = Some(!on);
+    }
 }
 
 /// The facts of a size: its value, where it is set and its range.

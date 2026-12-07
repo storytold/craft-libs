@@ -72,6 +72,8 @@ pub struct PanelsOutput {
     pub icons: Vec<IconsAction>,
     /// What the App icons panel asked for, in order.
     pub app_icons: Vec<AppIconsAction>,
+    /// Highlight Uses as a menu row or the Inspector's ◎ asked for it: the host sets it.
+    pub highlight: Option<bool>,
 }
 
 /// The theme panels of one pass: the workspace they read and edit (its app is the scope's), the document whose
@@ -92,6 +94,10 @@ pub struct ThemePanels<'a> {
     icons: Vec<IconsAction>,
     /// The actions the App icons panel sent in this pass.
     app_icons: Vec<AppIconsAction>,
+    /// The Highlight Uses requests of the menus and the Inspector in this pass.
+    highlights: Vec<bool>,
+    /// Whether the preview highlights the selection's places now.
+    highlighting: bool,
     /// The scope commands the Inspector sent in this pass.
     scope: Vec<CommandRef>,
     /// The counts of the Used by line.
@@ -114,6 +120,8 @@ impl<'a> ThemePanels<'a> {
             library: Vec::new(),
             icons: Vec::new(),
             app_icons: Vec::new(),
+            highlights: Vec::new(),
+            highlighting: false,
             scope: Vec::new(),
             uses: UsesSummary::default(),
             places: PlaceCounts::default(),
@@ -124,6 +132,13 @@ impl<'a> ThemePanels<'a> {
     #[must_use]
     pub fn places(mut self, places: PlaceCounts) -> Self {
         self.places = places;
+        self
+    }
+
+    /// The Inspector's ◎ shows whether the preview highlights the selection now.
+    #[must_use]
+    pub fn highlighting(mut self, highlighting: bool) -> Self {
+        self.highlighting = highlighting;
         self
     }
 
@@ -189,7 +204,18 @@ impl<'a> ThemePanels<'a> {
             ThemePanel::Roles => {
                 let saved = session.saved();
                 let read_only = ReadOnly::of(session.source());
-                let props = TokensProps { subject, saved, link, selection, reveal, find, edits: Outbox::new(&mut self.edits), read_only, apps };
+                let props = TokensProps {
+                    subject,
+                    saved,
+                    link,
+                    selection,
+                    reveal,
+                    find,
+                    edits: Outbox::new(&mut self.edits),
+                    highlights: Outbox::new(&mut self.highlights),
+                    read_only,
+                    apps,
+                };
                 let _ = MemoView::new(id, props, tokens_view).show(ui);
             }
             ThemePanel::Inspector => {
@@ -221,6 +247,9 @@ impl<'a> ThemePanels<'a> {
                     scope: Outbox::new(&mut self.scope),
                     undo,
                     uses: self.uses,
+                    highlights: Outbox::new(&mut self.highlights),
+                    highlighting: self.highlighting,
+                    base,
                 };
                 let _ = MemoView::new(id, props, detail_view).show(ui);
             }
@@ -250,7 +279,7 @@ impl<'a> ThemePanels<'a> {
                 };
                 let read_only = ReadOnly::of(session.source());
                 let edits = Outbox::new(&mut self.edits);
-                let props = ChangesProps { subject, base, against: changes_against, companions, read_only, refused, edits };
+                let props = ChangesProps { subject, base, against: changes_against, companions, read_only, refused, edits, selection };
                 let _ = MemoView::new(id, props, changes_view).show(ui);
             }
             ThemePanel::AppSizes => {
@@ -343,6 +372,7 @@ impl<'a> ThemePanels<'a> {
             library: self.library,
             icons: self.icons,
             app_icons: self.app_icons,
+            highlight: self.highlights.into_iter().last(),
         }
     }
 }
@@ -358,6 +388,7 @@ struct TokensProps<'a> {
     reveal: &'a mut Tracked<Option<Selection>>,
     find: &'a mut Tracked<bool>,
     edits: Outbox<'a, SessionEdit>,
+    highlights: Outbox<'a, bool>,
     #[memo_props(hash = "a plain enum")]
     read_only: Option<ReadOnly>,
     /// The apps whose icons mark the values an app sets.
@@ -365,7 +396,7 @@ struct TokensProps<'a> {
 }
 
 fn tokens_view(props: &mut TokensProps<'_>, ui: &mut Ui) {
-    let TokensProps { subject, saved, link, selection, reveal, find, edits, read_only, apps } = props;
+    let TokensProps { subject, saved, link, selection, reveal, find, edits, highlights, read_only, apps } = props;
     let modes = mode_views(ui.ctx(), subject);
     let changed = changed_tokens(&changes(ui.ctx(), &ChangesSubject { draft: subject.theme, saved: *saved }));
     let revealed = (***reveal).clone();
@@ -387,8 +418,13 @@ fn tokens_view(props: &mut TokensProps<'_>, ui: &mut Ui) {
     }
     let finding = ***find;
     panel = panel.find(finding);
+    let asked = std::cell::RefCell::new(Vec::new());
+    panel = panel.highlights(&asked);
     for edit in panel.show(ui) {
         edits.send(edit);
+    }
+    for highlight in asked.into_inner() {
+        highlights.send(highlight);
     }
     select(selection, picked);
     if revealed.is_some() {
@@ -430,6 +466,11 @@ struct DetailProps<'a> {
     icons: Outbox<'a, IconsAction>,
     app_icons: Outbox<'a, AppIconsAction>,
     uses: UsesSummary,
+    highlights: Outbox<'a, bool>,
+    #[memo_props(hash = "a plain flag")]
+    highlighting: bool,
+    /// The theme the draft is based on, which the shape view compares with.
+    base: &'a Tracked<Option<Arc<ThemeDef>>>,
 }
 
 fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
@@ -457,8 +498,15 @@ fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
         icons,
         app_icons,
         uses,
+        highlights,
+        highlighting,
+        base,
     } = props;
-    let modes = mode_views(ui.ctx(), subject);
+    let mut modes = mode_views(ui.ctx(), subject);
+    // A part picked in one mode, or a role followed from it, shows that mode's column first.
+    if let Some(first) = selection.first_mode() {
+        modes.sort_by_key(|view| view.mode != first);
+    }
     let scope = scope_of(subject);
     let shown = live.and_then(|live| (**live).as_deref()).unwrap_or(subject.theme());
     // The Edit list of a seed compares with the draft before the latest step.
@@ -476,8 +524,15 @@ fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
         .zip(themed.as_deref())
         .zip(fallback.as_ref())
         .map(|((id, themed), fallback)| AppScope { app: (***apps).iter().find(|app| &app.id == id).unwrap_or(fallback), themed });
-    let mut editing =
-        Editing::new(shown, saved, &scope, ***link).read_only(*read_only).refused((***refused).as_ref()).before(before).app(app).uses(*uses);
+    let mut editing = Editing::new(shown, saved, &scope, ***link)
+        .read_only(*read_only)
+        .refused((***refused).as_ref())
+        .before(before)
+        .app(app)
+        .uses(*uses)
+        .highlighting(*highlighting)
+        .size(subject.appearance.size)
+        .base(base.as_deref());
     // The icon views read the companions; the other kinds never touch them.
     let context = matches!(selection.get(), Selection::Icon(_) | Selection::AppIcon(..)).then(|| IconsContext {
         theme: Arc::clone(draft),
@@ -497,6 +552,9 @@ fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
     let output = Inspector::new(&**selection, &modes).editing(editing).show(ui);
     for edit in output.edits {
         edits.send(edit);
+    }
+    if let Some(highlight) = output.highlight {
+        highlights.send(highlight);
     }
     if output.scope_all {
         commands.send(WorkspaceCommands::scope_all());
@@ -629,10 +687,11 @@ struct ChangesProps<'a> {
     read_only: Option<ReadOnly>,
     refused: &'a Tracked<Option<Refusal>>,
     edits: Outbox<'a, SessionEdit>,
+    selection: &'a mut Tracked<Selected>,
 }
 
 fn changes_view(props: &mut ChangesProps<'_>, ui: &mut Ui) {
-    let ChangesProps { subject, base, against, companions, read_only, refused, edits } = props;
+    let ChangesProps { subject, base, against, companions, read_only, refused, edits, selection } = props;
     // Without a base the saved comparison shows, whatever was picked.
     let since = if base.is_some() { ***against } else { Since::Saved };
     let diff = match since {
@@ -654,6 +713,9 @@ fn changes_view(props: &mut ChangesProps<'_>, ui: &mut Ui) {
     }
     for edit in out.edits {
         edits.send(edit);
+    }
+    if let Some(next) = out.select {
+        select(selection, next);
     }
 }
 

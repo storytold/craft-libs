@@ -505,7 +505,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         let outlined: Vec<ColorToken> = roles.iter().copied().filter(|role| Some(*role) != issue).collect();
         uses.summary(&outlined).places as usize
     });
-    let panels = panels.uses(uses.summary(&roles)).places(uses.place_counts().clone());
+    let panels = panels.uses(uses.summary(&roles)).places(uses.place_counts().clone()).highlighting(preview_state.uses);
     let mut content = GalleryDock {
         browser,
         inspect,
@@ -522,6 +522,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         traced,
         picked,
         pick_out: None,
+        role_out: None,
         changed,
         issue,
         scope_app,
@@ -547,14 +548,22 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         config,
     )
     .show(ui);
-    let GalleryDock { mut opened, variants_out, theme: panels, scope_app, pick_out, .. } = content;
-    let PanelsOutput { sizes, edits, issue, library, icons, app_icons, .. } = panels.into_output();
+    let GalleryDock { mut opened, variants_out, theme: panels, scope_app, pick_out, role_out, .. } = content;
+    let PanelsOutput { sizes, edits, issue, library, icons, app_icons, highlight, .. } = panels.into_output();
+    if let Some(on) = highlight {
+        viewer.preview_state.uses = on;
+    }
     if issue.is_some() {
         viewer.issue_shown = issue;
     }
     viewer.themes.library_actions.extend(library);
     viewer.themes.icon_actions.extend(icons);
     viewer.themes.app_icon_actions.extend(app_icons);
+    if let Some((token, highlight)) = role_out {
+        viewer.themes.selection.edit(|selected| selected.select(Selection::Role(token)));
+        viewer.preview_state.uses |= highlight;
+        rerun_for_output(ui.ctx(), "the preview's menu selected a role the panels showed");
+    }
     if let Some(part) = pick_out {
         viewer.themes.selection.edit(|selected| selected.select(Selection::Part(part)));
         rerun_for_output(ui.ctx(), "the preview picked a part the panels showed");

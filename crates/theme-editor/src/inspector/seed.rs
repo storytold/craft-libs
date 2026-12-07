@@ -45,6 +45,11 @@ fn seed_value(theme: &ThemeDef, mode: Mode, seed: Seed) -> Rgba {
     read(Key::ModeSeed(mode, seed)).or_else(|| read(Key::Seed(seed))).unwrap_or(Rgba::rgb(0, 0, 0))
 }
 
+/// Whether `seed`'s colour in any mode differs from the saved theme's.
+pub(super) fn changed(editing: &Editing<'_>, modes: &[Arc<ModeExplained>], seed: Seed) -> bool {
+    modes.iter().any(|column| seed_value(editing.theme, column.mode, seed) != seed_value(editing.saved, column.mode, seed))
+}
+
 /// What the explanation of the draft before the latest step is keyed on: the subject, whose draft revision stands for
 /// the history's step.
 #[derive(Clone, Copy, MemoProps)]

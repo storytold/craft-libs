@@ -14,15 +14,17 @@ use crate::viewer::{Preview, PreviewState, Side};
 use craft_behavior::dock::SplitSize;
 use craft_behavior::{Axis, CanvasTransform};
 use craft_theme::ColorToken;
-use craft_theme_editor::PickedPart;
+use craft_theme_editor::{PickedPart, RoleFacts, RoleMenu, copy_role, role_rows_with, show_menu};
 use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, Show as _, ShowContainer as _, SizeLimits};
 use craft_ui::display::{Mark, MarkLine, PlaceMarks, TargetMark};
 use craft_ui::docking::tree::FrameRules;
 use craft_ui::docking::{SplitArea, SplitFramesCx as _};
 use craft_ui::layout_components::Stack;
+use craft_ui::menu::MenuRow;
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::inspect::{self, Recorded};
-use craft_ui::style::SurfaceKind;
+use craft_ui::menu::MenuRow;
+use craft_ui::style::{SlotSource, SurfaceKind};
 use egui::{Rect, Ui, Vec2};
 
 /// The even split two sides go back to on a double click of their divider.
@@ -51,6 +53,7 @@ pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui) {
         show_sides(ui, &mut layout, &sides, &marked, &mut |ui, _| show_scene(dock, ui, scene));
         layout.store(dock.preview_state);
         dock.pick_out = layout.pick_out;
+        dock.role_out = layout.role_out;
     });
     compare::picker(ui, dock.preview_state, dock.themes, dock.specimens, dock.document.as_ref());
 }
@@ -95,6 +98,8 @@ pub struct SidesLayout {
     pub picked: Option<PickedPart>,
     /// The part a click picked in this pass.
     pub pick_out: Option<PickedPart>,
+    /// The role a row of the picked part's menu chose, and whether it turns Highlight Uses on.
+    pub role_out: Option<(ColorToken, bool)>,
     /// The light side's share when both modes show.
     pub modes_split: SplitSize,
     /// The document row's share when another theme shows.
@@ -110,6 +115,7 @@ impl SidesLayout {
             pick: state.pick,
             picked: None,
             pick_out: None,
+            role_out: None,
             modes_split: state.modes_split,
             themes_split: state.themes_split,
         }
@@ -151,7 +157,7 @@ pub fn show_sides(ui: &mut Ui, layout: &mut SidesLayout, sides: &[Side], marked:
     // Escape ends the tool: the framework's record of this pass's Escape presses.
     let pick = pick && craft_ui::runtime::keys::escape_places(ui.ctx()).is_empty();
     layout.pick = pick;
-    let mut io = PickIo { tool: pick, picked, out: None, target_shown: false };
+    let mut io = PickIo { tool: pick, picked, out: None, target_shown: false, role: None };
     let io = &mut io;
     Stack::new().fill().show(ui, |ui, _| {
         let rect = ui.max_rect();
@@ -174,6 +180,7 @@ pub fn show_sides(ui: &mut Ui, layout: &mut SidesLayout, sides: &[Side], marked:
     layout.modes_split = modes_split;
     layout.themes_split = themes_split;
     layout.pick_out = io.out;
+    layout.role_out = io.role;
 }
 
 /// Two bodies along `axis` in `rect` with a divider between them, sized by `share`, which a drag of the divider moves.
@@ -219,6 +226,7 @@ fn show_side(
         let _ = if traced { inspect::record_traced(ui, key, run) } else { inspect::record(ui, key, run) };
         // The outlines are drawn outside the side's scope: in the editor's accent, whatever theme the side shows.
         let mut clicked = Vec::new();
+        let mut chosen = Vec::new();
         let (picked, tool) = (io.picked.filter(|part| part.region == key).map(|part| part.element), io.tool);
         Stack::new().fill().id_salt((key, "marks")).show_at(ui, room, |ui, _| {
             let props = MarksProps {
@@ -232,11 +240,13 @@ fn show_side(
                 target: !io.target_shown,
                 zoom,
                 clicked: Outbox::new(&mut clicked),
+                menu: Outbox::new(&mut chosen),
             };
             let _ = MemoView::new("preview.marks", props, marks_view).show(ui);
         });
         io.target_shown = true;
         io.out = clicked.pop().or(io.out);
+        io.role = chosen.pop().or(io.role);
     };
     let stack = Stack::new().fill().id_salt(key);
     let stack = if zoom == 1.0 { stack } else { stack.transform(CanvasTransform::new(zoom, Vec2::ZERO)) };
@@ -262,6 +272,8 @@ struct MarksProps<'a> {
     target: bool,
     zoom: f32,
     clicked: Outbox<'a, PickedPart>,
+    /// The role a row of the picked part's menu chose, and whether it turns Highlight Uses on.
+    menu: Outbox<'a, (ColorToken, bool)>,
 }
 
 /// The outlines of a side over its scene: the places of the marked roles, the picked part, and while picking the
@@ -300,10 +312,51 @@ fn marks_view(props: &mut MarksProps<'_>, ui: &mut Ui) {
         if let Some(tag) = tag {
             outlines = outlines.tag(tag);
         }
-        if craft_ui::contract::clicked(&outlines.show_at(ui, room)) {
+        let response = outlines.show_at(ui, room);
+        if craft_ui::contract::clicked(&response) {
             if let Some(part) = clicked_on {
                 props.clicked.send(part);
             }
+        }
+        if let Some(at) = props.picked.and_then(|id| element_at(&recorded, id)) {
+            if let Some(chosen) = picked_menu(ui, &response, &recorded, at) {
+                props.menu.send(chosen);
+            }
+        }
+    }
+}
+
+/// The context menu of the picked part: one submenu per colour slot that takes a role, labelled with the slot and the
+/// role's code, each holding the rows every role menu has. The role a row chose, and whether it also turns Highlight
+/// Uses on.
+fn picked_menu(ui: &mut Ui, opener: &egui::Response, recorded: &Recorded, at: usize) -> Option<(ColorToken, bool)> {
+    let element = &recorded.elements[at];
+    let (trace, colors) = element.trace.as_ref().zip(element.colors.as_ref())?;
+    let mut rows: Vec<MenuRow<(ColorToken, RoleMenu)>> = Vec::new();
+    let mut hexes: Vec<(ColorToken, craft_theme::Rgba)> = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for (slot, color) in trace.slots.iter().zip(colors.iter()) {
+        let (SlotSource::Role(token) | SlotSource::Faded(token, _)) = slot.source else { continue };
+        if seen.contains(&slot.slot.as_str()) {
+            continue;
+        }
+        seen.push(slot.slot.as_str());
+        hexes.push((token, craft_theme::Rgba(color.egui().to_srgba_unmultiplied())));
+        let facts = RoleFacts { app: None, by_hand: None, app_set: false, editable: false };
+        rows.push(MenuRow::Submenu(format!("{} \u{b7} {}", slot.slot, token.path()).into(), role_rows_with(facts, move |item| (token, item))));
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    let (token, item) = show_menu(ui, "Picked part", opener, &rows)?;
+    match item {
+        RoleMenu::Highlight => Some((token, true)),
+        RoleMenu::ShowUses | RoleMenu::SetForApp | RoleMenu::Toggle | RoleMenu::RemoveAppValue => Some((token, false)),
+        copy => {
+            if let Some((_, color)) = hexes.iter().find(|(role, _)| *role == token) {
+                copy_role(ui.ctx(), copy, *color, token.path());
+            }
+            None
         }
     }
 }
@@ -315,6 +368,8 @@ struct PickIo {
     out: Option<PickedPart>,
     /// A side earlier in drawing order owns the issue's target mark this pass.
     target_shown: bool,
+    role: Option<(ColorToken, bool)>,
+}
 }
 
 /// The component with id `id` in `recorded`.

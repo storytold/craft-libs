@@ -154,6 +154,15 @@ impl Selected {
         self.forward.clear();
     }
 
+    /// The mode the Inspector puts first: the mode of the picked part, or of the part the selection was followed from
+    /// (the one just before it in the history).
+    pub fn first_mode(&self) -> Option<Mode> {
+        match (&self.now, self.back.last()) {
+            (Selection::Part(part), _) | (_, Some(Selection::Part(part))) => Some(part.mode),
+            _ => None,
+        }
+    }
+
     /// Steps back to the selection before; false when there is none.
     pub fn back(&mut self) -> bool {
         let Some(before) = self.back.pop() else { return false };
