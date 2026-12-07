@@ -133,10 +133,11 @@ pub(super) fn key_scale(mods: MoveMods, fine_shows: bool) -> f64 {
     }
 }
 
-/// Whether `text` is a plain number rather than an expression or a relative input, which apply on commit only.
+/// Whether `text` is a plain number rather than an expression, a ratio (`a/b`, `a:b`) or a relative input, which apply
+/// on commit only.
 fn is_plain(text: &str) -> bool {
     let text = text.trim();
-    !text.starts_with(['+', '*', '/']) && text.chars().skip(1).all(|c| !matches!(c, '+' | '-' | '*' | '/' | '(' | ')'))
+    !text.starts_with(['+', '*', '/', ':']) && text.chars().skip(1).all(|c| !matches!(c, '+' | '-' | '*' | '/' | ':' | '(' | ')'))
 }
 
 /// The field's codec with what a committed value is held to: the range, the step grid when typed values snap, and
@@ -230,12 +231,16 @@ impl<V: NumberValue> Ruled<V> {
         }
     }
 
-    /// `text` without the unit written around it, where it is there.
+    /// `text` without the unit written around it, where it is there. A suffix that is only the end of a longer unit
+    /// stays ("30mm" in a field written "30 m" keeps its millimetres).
     fn unwritten<'a>(&self, text: &'a str) -> &'a str {
         let Some((before, after)) = &self.affixes else { return text };
         let text = text.trim();
         let text = text.strip_prefix(before.trim()).unwrap_or(text);
-        text.strip_suffix(after.trim()).unwrap_or(text)
+        match text.strip_suffix(after.trim()) {
+            Some(rest) if !rest.ends_with(char::is_alphabetic) => rest,
+            _ => text,
+        }
     }
 
     /// The name `text` spells, as a value of the field's type.

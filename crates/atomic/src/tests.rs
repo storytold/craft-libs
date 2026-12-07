@@ -1127,8 +1127,15 @@ struct Hooked<'a> {
     linking: Box<dyn Fn(&Path) + 'a>,
     /// Called after each file flush.
     syncing: Box<dyn Fn(&File) + 'a>,
+    /// Called with the name of a file about to be removed.
+    removing: Box<dyn Fn(&Path) + 'a>,
     /// This many more folder flushes work and the next fail.
     dir_flushes_left: Cell<Option<u32>>,
+    /// Every file flush fails once a file is created at this path.
+    fail_syncs_after_creating: Option<PathBuf>,
+    syncs_failing: Cell<bool>,
+    /// The kind of that failed folder flush.
+    dir_flush_error: io::ErrorKind,
     /// Every folder flush fails with `Unsupported`, as on a volume that cannot flush folders.
     unflushable_folders: bool,
 }
@@ -1144,7 +1151,11 @@ impl<'a> Hooked<'a> {
             flushing: Box::new(|_| ()),
             linking: Box::new(|_| ()),
             syncing: Box::new(|_| ()),
+            removing: Box::new(|_| ()),
             dir_flushes_left: Cell::new(None),
+            fail_syncs_after_creating: None,
+            syncs_failing: Cell::new(false),
+            dir_flush_error: io::ErrorKind::StorageFull,
             unflushable_folders: false,
         }
     }
@@ -1159,9 +1170,15 @@ impl AtomicFs for Hooked<'_> {
         let file = self.inner.create_new(path, permissions)?;
         self.log.borrow_mut().push(format!("create {}", path.file_name().unwrap_or_default().to_string_lossy()));
         (self.created)(path, &file);
+        if self.fail_syncs_after_creating.as_deref() == Some(path) {
+            self.syncs_failing.set(true);
+        }
         Ok(file)
     }
     fn sync(&self, file: &File) -> io::Result<()> {
+        if self.syncs_failing.get() {
+            return Err(io::Error::new(io::ErrorKind::StorageFull, "injected: the flush failed"));
+        }
         self.inner.sync(file)?;
         (self.syncing)(file);
         Ok(())
@@ -1177,6 +1194,7 @@ impl AtomicFs for Hooked<'_> {
         self.inner.hard_link(from, to)
     }
     fn remove(&self, path: &Path) -> io::Result<()> {
+        (self.removing)(path);
         self.inner.remove(path)
     }
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
@@ -1187,7 +1205,7 @@ impl AtomicFs for Hooked<'_> {
         }
         if let Some(left) = self.dir_flushes_left.get() {
             if left == 0 {
-                return Err(io::Error::new(io::ErrorKind::StorageFull, "injected: the folder flush failed"));
+                return Err(io::Error::new(self.dir_flush_error, "injected: the folder flush failed"));
             }
             self.dir_flushes_left.set(Some(left - 1));
         }
@@ -1517,17 +1535,204 @@ fn a_file_replaced_during_the_copy_fails_the_save() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_failed_flush_after_creating_the_file_keeps_the_new_content() {
-    let d = TempDir::new("created_unflushed");
-    let p = d.0.join("doc.craft");
-    let fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
-    // The recovery folder's flush works; the flush after the copy fails.
-    fs.dir_flushes_left.set(Some(1));
+    for kind in [io::ErrorKind::StorageFull, io::ErrorKind::PermissionDenied] {
+        let d = TempDir::new("created_unflushed");
+        let p = d.0.join("doc.craft");
+        let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+        // The recovery folder's flush works; the flush after the copy fails.
+        fs.dir_flushes_left.set(Some(1));
+        fs.dir_flush_error = kind;
+        let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+        assert!(!read_only_location(&e), "{kind:?}: {e}");
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+        let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft").collect();
+        let [new] = left.as_slice() else { panic!("the new content: {left:?}") };
+        assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()), "{e}");
+        assert!(written_but_not_flushed(&e), "the file is written, only its folder is not flushed: {e}");
+    }
+}
+
+/// A refused rename to a missing file whose folder is moved away before the flush after the copy:
+/// the file is not at its path, so the save is not reported as written, and the error says where
+/// the file and the new content went.
+#[cfg(unix)]
+#[test]
+fn a_folder_moved_before_the_flush_after_creating_the_file_is_not_reported_as_written() {
+    let d = TempDir::new("created_moved");
+    let folder = d.0.join("in");
+    let moved = d.0.join("moved");
+    std::fs::create_dir(&folder).unwrap();
+    let p = folder.join("doc.craft");
+    let flushes = Cell::new(0);
+    let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+    // The recovery folder's flush works; the folder moves before the flush after the copy.
+    fs.flushing = Box::new(|_| {
+        flushes.set(flushes.get() + 1);
+        if flushes.get() == 2 {
+            std::fs::rename(&folder, &moved).unwrap();
+        }
+    });
     let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}");
+    assert!(!written_but_not_flushed(&e), "the file is not at its path: {e}");
     assert!(!read_only_location(&e), "{e}");
-    assert_eq!(std::fs::read(&p).unwrap(), b"new");
-    let left: Vec<_> = names(&d.0).into_iter().filter(|n| n != "doc.craft").collect();
+    assert!(!p.exists());
+    assert_eq!(std::fs::read(moved.join("doc.craft")).unwrap(), b"new");
+    let left: Vec<_> = names(&moved).into_iter().filter(|n| n != "doc.craft").collect();
     let [new] = left.as_slice() else { panic!("the new content: {left:?}") };
-    assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()), "{e}");
+    assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()) && e.to_string().contains("moved or removed"), "{e}");
+}
+
+/// As above, with the flush after the move failing for another reason: the file is not at its
+/// path, so the save is still not reported as written.
+#[cfg(unix)]
+#[test]
+fn a_folder_moved_before_a_failed_flush_is_not_reported_as_written() {
+    let d = TempDir::new("created_moved_unflushed");
+    let folder = d.0.join("in");
+    let moved = d.0.join("moved");
+    std::fs::create_dir(&folder).unwrap();
+    let p = folder.join("doc.craft");
+    let flushes = Cell::new(0);
+    let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+    fs.dir_flushes_left.set(Some(1));
+    fs.dir_flush_error = io::ErrorKind::PermissionDenied;
+    fs.flushing = Box::new(|_| {
+        flushes.set(flushes.get() + 1);
+        if flushes.get() == 2 {
+            std::fs::rename(&folder, &moved).unwrap();
+        }
+    });
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert!(!written_but_not_flushed(&e), "the file is not at its path: {e}");
+    assert!(e.to_string().contains("moved or removed"), "{e}");
+    assert_eq!(std::fs::read(moved.join("doc.craft")).unwrap(), b"new");
+}
+
+/// As above, with only the file removed and its folder in place: the error names the full path of
+/// the new content, which stays beside the file's path.
+#[cfg(unix)]
+#[test]
+fn a_file_removed_before_a_failed_flush_names_the_new_content() {
+    let d = TempDir::new("created_removed_unflushed");
+    let p = d.0.join("doc.craft");
+    let flushes = Cell::new(0);
+    let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+    fs.dir_flushes_left.set(Some(1));
+    fs.dir_flush_error = io::ErrorKind::PermissionDenied;
+    fs.flushing = Box::new(|_| {
+        flushes.set(flushes.get() + 1);
+        if flushes.get() == 2 {
+            std::fs::remove_file(&p).unwrap();
+        }
+    });
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert!(!written_but_not_flushed(&e), "the file is not at its path: {e}");
+    let text = e.to_string();
+    let kept = text.split("kept in ").nth(1).map(str::trim).unwrap_or_default();
+    assert!(Path::new(kept).starts_with(&d.0), "{e}");
+    assert_eq!(std::fs::read(kept).unwrap(), b"new", "{e}");
+}
+
+/// As above, with a file put where a folder above the destination was: the path no longer reaches
+/// a folder, and the save is not reported as written.
+#[cfg(unix)]
+#[test]
+fn a_folder_above_replaced_by_a_file_before_the_flush_is_not_reported_as_written() {
+    let d = TempDir::new("created_ancestor_file");
+    let above = d.0.join("above");
+    let folder = above.join("in");
+    let moved = d.0.join("moved");
+    std::fs::create_dir_all(&folder).unwrap();
+    let p = folder.join("doc.craft");
+    let flushes = Cell::new(0);
+    let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+    fs.flushing = Box::new(|_| {
+        flushes.set(flushes.get() + 1);
+        if flushes.get() == 2 {
+            std::fs::rename(&above, &moved).unwrap();
+            std::fs::write(&above, b"not a folder").unwrap();
+        }
+    });
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert!(!written_but_not_flushed(&e), "the file is not at its path: {e}");
+    assert!(e.to_string().contains("moved or removed"), "{e}");
+    assert_eq!(std::fs::read(moved.join("in").join("doc.craft")).unwrap(), b"new");
+}
+
+/// As above, with the new content staged in the system's folder: the new content stays there, so
+/// the error names its full path and does not say it went with the folder.
+#[cfg(unix)]
+#[test]
+fn a_folder_moved_before_the_flush_names_new_content_kept_elsewhere() {
+    let d = TempDir::new("created_moved_elsewhere");
+    let folder = d.0.join("in");
+    let moved = d.0.join("moved");
+    std::fs::create_dir(&folder).unwrap();
+    let p = folder.join("doc.craft");
+    let mut fs = Hooked::new(Faulty { refuse_stage_in: Some(folder.clone()), ..Default::default() });
+    fs.flushing = Box::new(|dir| {
+        if dir == folder.as_path() {
+            std::fs::rename(&folder, &moved).unwrap();
+        }
+    });
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}");
+    assert!(!written_but_not_flushed(&e), "the file is not at its path: {e}");
+    assert_eq!(std::fs::read(moved.join("doc.craft")).unwrap(), b"new");
+    assert_eq!(names(&moved), ["doc.craft"]);
+    let text = e.to_string();
+    let kept = text.split("kept in ").nth(1).map(str::trim).unwrap_or_default();
+    assert!(!kept.is_empty(), "{e}");
+    assert_eq!(std::fs::read(kept).unwrap(), b"new", "{e}");
+    assert!(!text.contains("went with the folder;") && !text.contains("the new content ("), "{e}");
+    let _ = std::fs::remove_file(kept);
+}
+
+/// New content staged outside a moved folder is reported gone only when the lookup finds nothing:
+/// a lookup that fails for another reason names the path where the content may still be.
+#[test]
+fn new_content_is_reported_gone_only_when_its_lookup_finds_nothing() {
+    let new = Path::new("stage").join("doc.craft.new");
+    assert!(staged_elsewhere(Ok(()), &new).starts_with("the new content is kept in "));
+    let gone = staged_elsewhere(Err(io::Error::new(io::ErrorKind::NotFound, "injected")), &new);
+    assert!(gone.starts_with("the new content is no longer at "), "{gone}");
+    let unknown = staged_elsewhere(Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected")), &new);
+    assert!(!unknown.contains("no longer at"), "{unknown}");
+    assert!(unknown.contains("could not be checked") && unknown.ends_with(&format!("may still be in {}", new.display())), "{unknown}");
+}
+
+/// File identities on Windows: the name and the open file are the same file only when the volume
+/// serial number and the file index both match.
+#[test]
+fn file_ids_match_only_on_the_same_volume_and_index() {
+    assert!(same_file_id((7, 42), (7, 42)));
+    assert!(!same_file_id((7, 42), (7, 43)), "another file on the same volume");
+    assert!(!same_file_id((7, 42), (8, 42)), "the same index on another volume");
+}
+
+/// A refused rename to a missing file whose copy fails: the file this save created is removed
+/// while this save still holds its lock, so another writer cannot fill it first.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_failed_copy_into_a_created_file_is_removed_under_its_lock() {
+    let d = TempDir::new("created_failed_copy");
+    let p = d.0.join("doc.craft");
+    // Whether another handle could lock the file when its removal started.
+    let free_at_removal = Cell::new(None);
+    let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+    // The flush of the copy into the created file fails.
+    fs.fail_syncs_after_creating = Some(p.clone());
+    fs.removing = Box::new(|path| {
+        if path == p
+            && let Ok(other) = OpenOptions::new().write(true).open(path)
+        {
+            free_at_removal.set(Some(!matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock))));
+        }
+    });
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert_eq!(free_at_removal.get(), Some(false), "the created file is removed while it is locked: {e}");
+    assert!(!p.exists(), "{e}");
 }
 
 /// A refused rename where hard links fail, on a volume that cannot flush folders: the copies made
@@ -1609,6 +1814,18 @@ fn a_callback_permission_error_is_not_a_read_only_location() {
     let d = TempDir::new("callback_denied");
     let p = d.0.join("doc.craft");
     let e = atomic_write_with(&p, |_| Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected: input denied"))).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    assert!(!read_only_location(&e), "{e}");
+    assert!(!e.to_string().contains("not writable"), "{e}");
+}
+
+/// The same for a checked write: a callback's `PermissionDenied` is not the folder's.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_checked_write_callback_permission_error_is_not_a_read_only_location() {
+    let d = TempDir::new("checked_callback_denied");
+    let p = d.0.join("doc.craft");
+    let e = atomic_write_checked(&p, |_| Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected: input denied")), |_| Ok(())).unwrap_err();
     assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
     assert!(!read_only_location(&e), "{e}");
     assert!(!e.to_string().contains("not writable"), "{e}");
@@ -1852,6 +2069,336 @@ fn the_check_gets_the_target_with_folder_links_resolved() {
     assert!(seen[split..].iter().all(|s| Some(s) == want_new.as_ref()), "{seen:?}");
 }
 
+/// Points the folder link `link` at `to` while the stage is flushed, between the two checks.
+#[cfg(unix)]
+struct Repointing {
+    link: PathBuf,
+    to: PathBuf,
+}
+
+#[cfg(unix)]
+impl AtomicFs for Repointing {
+    fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File> {
+        RealFs.create_new(path, permissions)
+    }
+    fn sync(&self, file: &File) -> io::Result<()> {
+        std::fs::remove_file(&self.link)?;
+        std::os::unix::fs::symlink(&self.to, &self.link)?;
+        RealFs.sync(file)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFs.rename(from, to)
+    }
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFs.hard_link(from, to)
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        RealFs.remove(path)
+    }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        RealFs.sync_dir(dir)
+    }
+    fn set_permissions(&self, file: &File, perms: std::fs::Permissions) -> io::Result<()> {
+        RealFs.set_permissions(file, perms)
+    }
+    fn set_group(&self, file: &File, gid: u32) -> io::Result<()> {
+        RealFs.set_group(file, gid)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checked_write_writes_to_the_path_it_checked_when_a_folder_link_moves() {
+    let d = TempDir::new("checked_link_moves");
+    let (checked, other) = (d.0.join("checked"), d.0.join("other"));
+    assert!(std::fs::create_dir(&checked).is_ok() && std::fs::create_dir(&other).is_ok());
+    let link = d.0.join("linked");
+    assert!(std::os::unix::fs::symlink(&checked, &link).is_ok());
+    let want = std::fs::canonicalize(&checked).ok();
+    let seen = std::cell::RefCell::new(Vec::new());
+    let check = |target: &Path| {
+        seen.borrow_mut().push(target.to_path_buf());
+        Ok(())
+    };
+    let fs = Repointing { link: link.clone(), to: other.clone() };
+    let replaced = replace_with_options(&fs, NO_RETRY, &link.join("doc.craft"), WriteOptions::default(), |f| f.write_all(b"new"), Some(&check));
+    assert!(replaced.is_ok(), "{replaced:?}");
+    assert!(std::os::unix::fs::symlink(&checked, d.0.join("linked2")).is_ok());
+    let fs = Repointing { link: d.0.join("linked2"), to: other.clone() };
+    let created =
+        create_with_options(&fs, &d.0.join("linked2").join("new.craft"), NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check));
+    assert!(created.is_ok(), "{created:?}");
+    let seen = seen.into_inner();
+    let allowed = want.map(|w| [w.join("doc.craft"), w.join("new.craft")]);
+    assert!(seen.iter().all(|s| allowed.as_ref().is_some_and(|a| a.contains(s))), "{seen:?}");
+    assert_eq!(std::fs::read(checked.join("doc.craft")).ok(), Some(b"new".to_vec()));
+    assert_eq!(std::fs::read(checked.join("new.craft")).ok(), Some(b"new".to_vec()));
+    assert!(std::fs::read_dir(&other).map(|mut e| e.next().is_none()).unwrap_or(false), "nothing goes to the folder the link moved to");
+    assert_no_temp(&checked);
+    assert_no_temp(&other);
+}
+
+/// Replaces the resolved folder while the stage is flushed. With `plant` set, puts a file named
+/// like the stage in the replacement folder and removes by the path given; otherwise removal goes
+/// to the moved folder.
+#[cfg(unix)]
+struct ReplacingFolder {
+    dir: PathBuf,
+    moved: PathBuf,
+    plant: bool,
+    created: std::cell::RefCell<Vec<PathBuf>>,
+}
+
+#[cfg(unix)]
+impl AtomicFs for ReplacingFolder {
+    fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File> {
+        self.created.borrow_mut().push(path.to_path_buf());
+        RealFs.create_new(path, permissions)
+    }
+    fn sync(&self, file: &File) -> io::Result<()> {
+        std::fs::rename(&self.dir, &self.moved)?;
+        std::fs::create_dir(&self.dir)?;
+        if self.plant {
+            for path in self.created.borrow().iter() {
+                std::fs::write(path, b"someone else's file")?;
+            }
+        }
+        RealFs.sync(file)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFs.rename(from, to)
+    }
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFs.hard_link(from, to)
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        if self.plant {
+            return RealFs.remove(path);
+        }
+        let relative = path.strip_prefix(&self.dir).map_err(io::Error::other)?;
+        RealFs.remove(&self.moved.join(relative))
+    }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        RealFs.sync_dir(dir)
+    }
+    fn set_permissions(&self, file: &File, perms: std::fs::Permissions) -> io::Result<()> {
+        RealFs.set_permissions(file, perms)
+    }
+    fn set_group(&self, file: &File, gid: u32) -> io::Result<()> {
+        RealFs.set_group(file, gid)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checked_write_refuses_a_replacement_of_the_resolved_folder() {
+    for create in [false, true] {
+        let d = TempDir::new("checked_folder_replaced");
+        let dir = d.0.join("checked");
+        assert!(std::fs::create_dir(&dir).is_ok());
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let target = dir.join("doc.craft");
+        if !create {
+            assert!(std::fs::write(&target, ORIGINAL).is_ok());
+        }
+        let fs = ReplacingFolder { dir: dir.clone(), moved: d.0.join("moved"), plant: false, created: Default::default() };
+        let calls = Cell::new(0);
+        let check = |_: &Path| {
+            calls.set(calls.get() + 1);
+            Ok(())
+        };
+        let result = if create {
+            create_with_options(&fs, &target, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check))
+        } else {
+            replace_with_options(&fs, NO_RETRY, &target, WriteOptions::default(), |f| f.write_all(b"new"), Some(&check))
+        };
+        assert!(result.as_ref().is_err_and(|e| e.to_string().contains("the folder moved")), "{create}: {result:?}");
+        assert_eq!(calls.get(), 1);
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        if create {
+            assert!(!fs.moved.join("doc.craft").exists());
+        } else {
+            assert_eq!(std::fs::read(fs.moved.join("doc.craft")).ok(), Some(ORIGINAL.to_vec()));
+        }
+        assert_no_temp(&dir);
+        // The stage moved with its folder, where its path no longer reaches it, so it stays.
+        let moved: Vec<_> = std::fs::read_dir(&fs.moved).unwrap().flatten().map(|e| e.path()).collect();
+        assert_eq!(moved.iter().filter(|p| fs.created.borrow().iter().any(|c| c.file_name() == p.file_name())).count(), 1, "{moved:?}");
+        assert_eq!(moved.len(), if create { 1 } else { 2 }, "{moved:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_checked_write_leaves_a_same_named_file_in_the_replacement_folder() {
+    for create in [false, true] {
+        let d = TempDir::new("checked_folder_planted");
+        let dir = d.0.join("checked");
+        assert!(std::fs::create_dir(&dir).is_ok());
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let target = dir.join("doc.craft");
+        if !create {
+            assert!(std::fs::write(&target, ORIGINAL).is_ok());
+        }
+        let fs = ReplacingFolder { dir: dir.clone(), moved: d.0.join("moved"), plant: true, created: Default::default() };
+        let check = |_: &Path| Ok(());
+        let result = if create {
+            create_with_options(&fs, &target, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check))
+        } else {
+            replace_with_options(&fs, NO_RETRY, &target, WriteOptions::default(), |f| f.write_all(b"new"), Some(&check))
+        };
+        assert!(result.as_ref().is_err_and(|e| e.to_string().contains("the folder moved")), "{create}: {result:?}");
+        let created = fs.created.borrow().clone();
+        assert_eq!(created.len(), 1, "{created:?}");
+        for planted in &created {
+            assert_eq!(std::fs::read(planted).ok(), Some(b"someone else's file".to_vec()), "{create}: {planted:?}");
+        }
+    }
+}
+
+/// Fails the flush numbered `fail_at` (from 0) after replacing the resolved folder and putting a
+/// file at every path created so far, in the replacement folder. With `no_links`, hard links are
+/// unsupported, so a new file is copied.
+#[cfg(unix)]
+struct FailingInReplacement {
+    dir: PathBuf,
+    moved: PathBuf,
+    fail_at: usize,
+    no_links: bool,
+    syncs: Cell<usize>,
+    created: std::cell::RefCell<Vec<PathBuf>>,
+}
+
+#[cfg(unix)]
+impl AtomicFs for FailingInReplacement {
+    fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File> {
+        self.created.borrow_mut().push(path.to_path_buf());
+        RealFs.create_new(path, permissions)
+    }
+    fn sync(&self, file: &File) -> io::Result<()> {
+        let n = self.syncs.get();
+        self.syncs.set(n + 1);
+        if n != self.fail_at {
+            return RealFs.sync(file);
+        }
+        std::fs::rename(&self.dir, &self.moved)?;
+        std::fs::create_dir(&self.dir)?;
+        for path in self.created.borrow().iter() {
+            std::fs::write(path, b"someone else's file")?;
+        }
+        Err(io::Error::other("flush failed"))
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFs.rename(from, to)
+    }
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if self.no_links { Err(io::Error::from(io::ErrorKind::Unsupported)) } else { RealFs.hard_link(from, to) }
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        RealFs.remove(path)
+    }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        RealFs.sync_dir(dir)
+    }
+    fn set_permissions(&self, file: &File, perms: std::fs::Permissions) -> io::Result<()> {
+        RealFs.set_permissions(file, perms)
+    }
+    fn set_group(&self, file: &File, gid: u32) -> io::Result<()> {
+        RealFs.set_group(file, gid)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_checked_write_leaves_files_in_a_replacement_folder() {
+    // (replace, fail at, no hard links): a failed stage flush, and a failed flush of a copy.
+    for (replace, fail_at, no_links) in [(true, 0, false), (false, 0, false), (false, 1, true)] {
+        let d = TempDir::new("checked_failed_planted");
+        let dir = d.0.join("checked");
+        assert!(std::fs::create_dir(&dir).is_ok());
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let target = dir.join("doc.craft");
+        if replace {
+            assert!(std::fs::write(&target, ORIGINAL).is_ok());
+        }
+        let fs =
+            FailingInReplacement { dir: dir.clone(), moved: d.0.join("moved"), fail_at, no_links, syncs: Cell::new(0), created: Default::default() };
+        let check = |_: &Path| Ok(());
+        let result = if replace {
+            replace_with_options(&fs, NO_RETRY, &target, WriteOptions::default(), |f| f.write_all(b"new"), Some(&check))
+        } else {
+            create_with_options(&fs, &target, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check))
+        };
+        assert!(result.is_err(), "{fail_at}: {result:?}");
+        let created = fs.created.borrow().clone();
+        assert_eq!(created.len(), fail_at + 1, "{created:?}");
+        for planted in &created {
+            assert_eq!(std::fs::read(planted).ok(), Some(b"someone else's file".to_vec()), "{fail_at}: {planted:?}");
+        }
+    }
+}
+
+#[test]
+fn a_windows_folder_name_that_windows_trims_is_refused() {
+    let resolved = Path::new("tmp").join("a").join("doc.craft");
+    for folder in ["a ", "a.", "a. "] {
+        let given = Path::new("tmp").join(folder).join("doc.craft");
+        let result = refuse_unsaveable(&resolved, &given, true);
+        assert!(result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::InvalidInput), "{given:?}: {result:?}");
+        assert!(refuse_unsaveable(&resolved, &given, false).is_ok());
+    }
+    let dotted = Path::new(".").join("..").join("a.b").join("doc.craft");
+    assert!(refuse_unsaveable(&dotted, &dotted, true).is_ok());
+    assert!(refuse_unsaveable(&resolved, &resolved, true).is_ok());
+}
+
+#[test]
+fn a_windows_name_is_refused_in_the_given_path_as_well_as_the_resolved_one() {
+    let resolved = Path::new("folder").join("real.craft");
+    for given in ["doc.", "doc ", "doc.craft:stream", "NUL.craft"] {
+        let given = Path::new("folder").join(given);
+        let result = refuse_unsaveable(&resolved, &given, true);
+        assert!(result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::InvalidInput), "{given:?}: {result:?}");
+        let result = refuse_unsaveable(&given, &resolved, true);
+        assert!(result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::InvalidInput), "{given:?}: {result:?}");
+        assert!(refuse_unsaveable(&resolved, &given, false).is_ok());
+    }
+    assert!(refuse_unsaveable(&resolved, &resolved, true).is_ok());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_checked_write_refuses_windows_device_names() {
+    let d = TempDir::new("checked_device_names");
+    let check = |_: &Path| Ok(());
+    for name in ["NUL.txt", "con", "COM1.log", "LPT9", "nUl .txt", "CoM1  .log", "lpt9 .txt", "PRN", "AUX", "COM¹.txt", "LPT³"] {
+        let result = checked_target(Some(&check), d.0.clone(), d.0.join(name), &d.0.join(name));
+        assert!(result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::InvalidInput), "{name}: {result:?}");
+    }
+    for name in ["console.txt", "COM0.log", "COM10.log", "LPT0", "LPT10", "document.NUL"] {
+        assert!(checked_target(Some(&check), d.0.clone(), d.0.join(name), &d.0.join(name)).is_ok(), "{name}");
+    }
+    assert_no_temp(&d.0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checked_write_or_create_refuses_a_path_written_as_a_folder() {
+    let d = TempDir::new("checked_folder_form");
+    let existing = d.0.join("doc.craft");
+    assert!(std::fs::write(&existing, ORIGINAL).is_ok());
+    let allow = |_: &Path| Ok(());
+    for spelled in ["doc.craft/", "doc.craft/.", "new.craft/", "new.craft/."] {
+        let p = PathBuf::from(format!("{}/{spelled}", d.0.display()));
+        let saved = atomic_write_checked(&p, |f| f.write_all(b"new"), allow);
+        let created = write_new_checked(&p, |f| f.write_all(b"new"), allow);
+        assert!(saved.is_err() && created.is_err(), "{spelled}: {saved:?} {created:?}");
+    }
+    assert_eq!(std::fs::read(&existing).ok(), Some(ORIGINAL.to_vec()));
+    assert!(!d.0.join("new.craft").exists());
+    assert_no_temp(&d.0);
+}
+
 #[test]
 fn the_check_runs_for_a_bare_file_name_in_the_current_folder() {
     let seen = std::cell::RefCell::new(Vec::new());
@@ -1966,6 +2513,30 @@ fn a_checked_write_fails_when_the_folder_moves_during_the_last_check() {
     let r = atomic_write_checked(&root.join("inside/doc.txt"), |f| f.write_all(b"new"), check);
     assert!(r.is_err(), "{r:?}");
     assert_eq!(std::fs::read(outside.join("inside/doc.txt")).unwrap(), b"old");
+}
+
+/// A failed checked write removes its temporary file only when that name still holds the file it
+/// created: a file put at the temporary name while the content was written stays.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_failed_checked_write_keeps_a_file_put_at_its_temporary_name() {
+    let (_d, root, _outside) = checked_folders("anchored_cleanup");
+    let inside = root.join("inside");
+    let staged = std::cell::RefCell::new(None);
+    let r = atomic_write_checked(
+        &inside.join("doc.txt"),
+        |_| {
+            let tmp = std::fs::read_dir(&inside).unwrap().map(|e| e.unwrap().path()).find(|p| !p.ends_with("doc.txt")).unwrap();
+            std::fs::write(inside.join("planted"), b"other").unwrap();
+            std::fs::rename(inside.join("planted"), &tmp).unwrap();
+            *staged.borrow_mut() = Some(tmp);
+            Err(io::Error::other("fill failed"))
+        },
+        under(&root),
+    );
+    assert!(r.as_ref().is_err_and(|e| e.to_string().contains("fill failed")), "{r:?}");
+    let tmp = staged.into_inner().unwrap();
+    assert_eq!(std::fs::read(&tmp).unwrap(), b"other", "the file at the temporary name is not removed");
 }
 
 /// A folder on the path replaced by a link to a folder outside after it is checked and opened
@@ -2245,5 +2816,143 @@ fn checked_and_ordinary_writes_handle_write_only_attributes_the_same_way() {
         assert_eq!(std::fs::read(&checked).unwrap(), std::fs::read(&ordinary).unwrap());
         assert_eq!(xattr(&checked, attribute), xattr(&ordinary, attribute));
         assert_no_temp(&d.0);
+    }
+}
+
+/// A checked folder that can no longer be searched while the file is written reports
+/// `PermissionDenied`, which `read_only_location` reads, not "the folder moved".
+#[cfg(unix)]
+#[test]
+fn a_checked_folder_that_cannot_be_searched_keeps_the_error_kind() {
+    use std::os::unix::fs::PermissionsExt;
+    for create in [false, true] {
+        let d = TempDir::new("checked_folder_unsearchable");
+        let outer = d.0.join("outer");
+        let dir = outer.join("checked");
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let target = std::fs::canonicalize(&dir).unwrap().join("doc.craft");
+        let lock = || std::fs::set_permissions(&outer, std::fs::Permissions::from_mode(0o000));
+        let check = |_: &Path| Ok(());
+        let fill = |f: &mut File| {
+            f.write_all(b"new")?;
+            lock()
+        };
+        let result = if create {
+            create_with_options(&RealFs, &target, NewFilePermissions::default(), fill, Some(&check))
+        } else {
+            replace_with_options(&RealFs, NO_RETRY, &target, WriteOptions::default(), fill, Some(&check))
+        };
+        // A process that can still search the folder (root) has nothing to report.
+        let searchable = std::fs::canonicalize(&dir).is_ok();
+        std::fs::set_permissions(&outer, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if searchable {
+            continue;
+        }
+        let error = result.err();
+        assert_eq!(error.as_ref().map(io::Error::kind), Some(io::ErrorKind::PermissionDenied), "{create}: {error:?}");
+        assert!(!target.exists());
+    }
+}
+
+/// Moves `dir` to `moved` right after the file is put in place, before the folder flush.
+#[cfg(unix)]
+struct MovingAfterPlacement {
+    dir: PathBuf,
+    moved: PathBuf,
+}
+
+#[cfg(unix)]
+impl MovingAfterPlacement {
+    fn placed(&self, result: io::Result<()>) -> io::Result<()> {
+        result?;
+        std::fs::rename(&self.dir, &self.moved)
+    }
+}
+
+#[cfg(unix)]
+impl AtomicFs for MovingAfterPlacement {
+    fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File> {
+        RealFs.create_new(path, permissions)
+    }
+    fn sync(&self, file: &File) -> io::Result<()> {
+        RealFs.sync(file)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.placed(RealFs.rename(from, to))
+    }
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.placed(RealFs.hard_link(from, to))
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        RealFs.remove(path)
+    }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        RealFs.sync_dir(dir)
+    }
+    fn set_permissions(&self, file: &File, perms: std::fs::Permissions) -> io::Result<()> {
+        RealFs.set_permissions(file, perms)
+    }
+    fn set_group(&self, file: &File, gid: u32) -> io::Result<()> {
+        RealFs.set_group(file, gid)
+    }
+}
+
+/// A checked write whose folder moves after the file is put in place flushes the folder that
+/// received the file, through the handle it opened, instead of failing on the folder's old path.
+#[cfg(unix)]
+#[test]
+fn a_checked_write_flushes_the_folder_that_received_the_file() {
+    for create in [false, true] {
+        let d = TempDir::new("checked_folder_flushed");
+        let dir = d.0.join("checked");
+        assert!(std::fs::create_dir(&dir).is_ok());
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let target = dir.join("doc.craft");
+        if !create {
+            assert!(std::fs::write(&target, ORIGINAL).is_ok());
+        }
+        let fs = MovingAfterPlacement { dir: dir.clone(), moved: d.0.join("moved") };
+        let check = |_: &Path| Ok(());
+        let result = if create {
+            create_with_options(&fs, &target, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check))
+        } else {
+            replace_with_options(&fs, NO_RETRY, &target, WriteOptions::default(), |f| f.write_all(b"new"), Some(&check))
+        };
+        assert!(result.is_ok(), "{create}: {result:?}");
+        assert_eq!(std::fs::read(fs.moved.join("doc.craft")).ok(), Some(b"new".to_vec()));
+    }
+}
+
+/// On Windows a checked write holds its folder, so the folder cannot be renamed while the file is
+/// written and the write still reaches it.
+#[cfg(windows)]
+#[test]
+fn a_checked_write_keeps_its_folder_in_place_on_windows() {
+    for create in [false, true] {
+        let d = TempDir::new("checked_folder_held");
+        let dir = d.0.join("checked");
+        assert!(std::fs::create_dir(&dir).is_ok());
+        let target = std::fs::canonicalize(&dir).unwrap().join("doc.craft");
+        if !create {
+            assert!(std::fs::write(&target, ORIGINAL).is_ok());
+        }
+        let moved = Cell::new(None);
+        let calls = Cell::new(0);
+        let check = |_: &Path| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                moved.set(Some(std::fs::rename(&dir, d.0.join("moved")).is_ok()));
+            }
+            Ok(())
+        };
+        let result = if create {
+            create_with_options(&RealFs, &target, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check))
+        } else {
+            replace_with_options(&RealFs, NO_RETRY, &target, WriteOptions::default(), |f| f.write_all(b"new"), Some(&check))
+        };
+        assert_eq!(moved.get(), Some(false), "{create}: the folder was renamed");
+        assert!(result.is_ok(), "{create}: {result:?}");
+        assert_eq!(std::fs::read(&target).ok(), Some(b"new".to_vec()));
+        assert_no_temp(&dir);
     }
 }

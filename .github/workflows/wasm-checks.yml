@@ -139,7 +139,7 @@ jobs:
           runner_version=$(python3 -c 'import tomllib; d=tomllib.load(open("Cargo.lock", "rb")); print(next(p["version"] for p in d["package"] if p["name"] == "wasm-bindgen"))')
           echo "version=$runner_version" >> "$GITHUB_OUTPUT"
       - name: Install the matching WASM test runner and cargo-nextest
-        uses: step-security/taiki-e-install-action@v2.87.32
+        uses: step-security/taiki-e-install-action@v2.90.11
         with:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }},cargo-nextest@0.9.150
           fallback: cargo-install
