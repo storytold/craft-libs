@@ -138,3 +138,22 @@ fn a_pen_contact_without_a_force_keeps_its_last_one_and_a_finger_without_force_s
     assert_eq!(moves(&mut frames, vec![touch(4, Move, 70.0, None), moved(at(70.0))]), [None]);
     frames.frame(vec![touch(4, End, 70.0, None), pointer::release(at(70.0))], |_| {});
 }
+
+#[trial]
+fn a_finger_on_another_device_with_a_pens_touch_id_stays_at_no_force() {
+    use egui::TouchPhase::{End, Start};
+    let mut frames = Frames::new();
+    frames.idle(2, |_| {});
+    let seen = RefCell::new(Vec::new());
+    let at = |x: f32| Pos2::new(x, 10.0);
+    let finger = |phase, x| Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(2), phase, pos: at(x), force: None };
+
+    // The pen on device 1 uses touch id 2.
+    frames.frame(vec![touch(2, Start, 10.0, Some(0.6)), moved(at(10.0)), pointer::press(at(10.0))], |_| {});
+    frames.frame(vec![touch(2, End, 10.0, None), pointer::release(at(10.0))], |_| {});
+
+    // A finger on device 0 that the platform also gives touch id 2 senses no force.
+    frames.frame(vec![finger(Start, 20.0), moved(at(20.0)), pointer::press(at(20.0))], |ui| seen.borrow_mut().push(move_pressures(ui.ctx())));
+    assert_eq!(seen.take().concat(), [None], "the finger is not the pen of another device");
+    frames.frame(vec![finger(End, 20.0), pointer::release(at(20.0))], |_| {});
+}
