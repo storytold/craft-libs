@@ -110,7 +110,8 @@ fn a_canceled_gesture_shows_and_binds_the_value_it_began_with() {
 
 /// A gesture's `Begin` comes in the pass of its first proposal that changes the value, together with that proposal's
 /// `Update`; opening a gesture and proposing the value it began with report nothing, and a gesture that never changes
-/// the value reports nothing at all, its commit included.
+/// the value reports only its commit, with the value it began with on both sides (L-117: the commit is the user's
+/// confirmation).
 #[trial]
 fn a_gesture_begins_with_its_first_changing_proposal() {
     let mut frames = Frames::new();
@@ -134,7 +135,11 @@ fn a_gesture_begins_with_its_first_changing_proposal() {
     assert_eq!(value, 6, "the binding took the change");
     assert!(show(Step::Begin, &mut value).is_empty(), "a second gesture opens silently");
     assert!(show(Step::Propose(6), &mut value).is_empty(), "it proposes only the value it began with");
-    assert!(show(Step::Commit, &mut value).is_empty(), "a gesture that changed nothing reports nothing, not even its commit");
+    let unchanged = show(Step::Commit, &mut value);
+    assert!(
+        matches!(unchanged.as_slice(), [EditEvent::Commit { before: Mixed::Same(6), after: 6, .. }]),
+        "a gesture that changed nothing reports only its commit, unchanged: {unchanged:?}"
+    );
 }
 
 /// The note a gesture sets is readable outside the pass while the gesture runs, a refused proposal leaves the last
