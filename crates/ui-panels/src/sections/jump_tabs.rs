@@ -8,7 +8,7 @@ use crate::contract::{
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, StyleCx};
-use crate::tabs::{Tab, TabStrip};
+use crate::tabs::{Tab, TabKind, TabStrip};
 use craft_behavior::{Metrics, ScrollPos, SelectionChange, Sense, keyed};
 use egui::{Response, Ui};
 use std::fmt::Debug;
@@ -107,7 +107,9 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> JumpTabs<'a, K> {
                 _ => in_view.clone(),
             };
             let source = keyed(sections, |section: &JumpSection<K>| section.key.clone());
-            let strip = TabStrip::new(body.label());
+            // Panel tabs: a section cannot be closed, and the tabs shrink before any leaves the row, so every section
+            // keeps a tab in the narrow room of a panel.
+            let strip = TabStrip::new(body.label()).kind(TabKind::Panel);
             let strip = match lit.clone() {
                 Some(key) => strip.shown(key),
                 None => strip,

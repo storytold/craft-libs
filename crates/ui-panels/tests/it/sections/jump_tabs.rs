@@ -74,6 +74,13 @@ fn a_jump_tab_reveals_its_section_and_stays_lit_until_the_view_moves() {
     assert_eq!(seen.lit.get(), Some(0), "at rest the first section is lit");
     let top = named(&fixture, Role::HEADING, "Layout").expect("the first section shows").rect.min.y;
 
+    for node in fixture.by_role(Role::TAB) {
+        eprintln!(
+            "DIAG a_jump_tab_reveals_its_section_and_stays_lit_until_the_view_moves: tab {:?} at {:?}",
+            fixture.tree().name_of(node.node),
+            node.rect
+        );
+    }
     // The click's frames each run two passes; the click reaches only the first pass of its frame.
     let tab = named(&fixture, Role::TAB, "Stroke").expect("the strip has a tab per section");
     seen.rerun.set(true);
@@ -119,6 +126,13 @@ fn a_clicked_tab_whose_section_cannot_reach_the_view_start_stays_lit() {
     }
     assert_eq!(seen.lit.get(), Some(0), "back at the start the first section is lit");
 
+    for node in fixture.by_role(Role::TAB) {
+        eprintln!(
+            "DIAG a_clicked_tab_whose_section_cannot_reach_the_view_start_stays_lit: tab {:?} at {:?}",
+            fixture.tree().name_of(node.node),
+            node.rect
+        );
+    }
     let tab = named(&fixture, Role::TAB, "Stroke").expect("the strip has a tab per section");
     fixture.click(&tab);
     for frame in 0..40 {
