@@ -5,7 +5,7 @@ use crate::menus::menu_item;
 use craft_behavior::Mixed;
 use craft_host::target::Os;
 use craft_settings::{Location, OpenOptions, SettingsStore};
-use craft_theme::{AppSizes, ContrastChoice, Radius, Size, ThemeId};
+use craft_theme::{AppSizes, Contrast, Radius, Size, ThemeId};
 use craft_theme_editor::SessionKey;
 use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::runtime::access::Role;
@@ -171,8 +171,9 @@ fn the_appearances_table_stays_inside_the_problems_panel_and_scrolls_to_its_last
 }
 
 #[trial]
-fn a_click_on_an_appearance_row_of_problems_sets_the_windows_contrast_and_density() {
+fn a_click_on_an_appearance_row_of_problems_sets_the_previews_contrast_and_density() {
     let (gallery, mut fixture) = problems_in_front();
+    let window = gallery.borrow_mut().frame_input().root;
     // A row's name is whole where its text is cut short to fit the column. The theme's own rows come first; the
     // table's share of the panel shows only the first of them, so the row is wheeled into view.
     let (list, list_rect, _) = list_in_group(&fixture, "Appearances");
@@ -183,9 +184,14 @@ fn a_click_on_an_appearance_row_of_problems_sets_the_windows_contrast_and_densit
     .expect("wheeling the table brings the theme's High, Comfortable row into view")
     .center();
     fixture.click_at(row).settle();
-    let input = gallery.borrow_mut().frame_input();
-    assert_eq!(input.root.contrast, ContrastChoice::High, "the window takes the row's contrast");
-    assert_eq!(input.root.density, Size::Comfortable, "and its density");
+    let (contrast, density) = {
+        let shown = gallery.borrow();
+        (shown.viewer().preview_state.contrast, shown.viewer().preview_state.density)
+    };
+    assert_eq!(contrast, Contrast::High, "the preview takes the row's contrast");
+    assert_eq!(density, Size::Comfortable, "and its density");
+    let root = gallery.borrow_mut().frame_input().root;
+    assert_eq!((root.contrast, root.density), (window.contrast, window.density), "the window keeps the user's look");
 }
 
 /// The theme workspace at 1400x900 over a library in `dir`, showing the saved theme `theme` (empty: the default).
@@ -333,6 +339,7 @@ fn edit_menu_undo_and_redo_step_the_draft_and_the_theme_select_marks_it_edited()
     assert_eq!(edited_labels(&gallery.borrow()).len(), 1);
 }
 
+/// The developer bar's Accent axis reaches the scope of the preview's document row, which every side resolves under.
 #[trial]
 fn the_accent_axis_sets_the_preview_accent_and_the_themes_own_restores_it() {
     let (gallery, mut fixture, _tmp) = mine_in("developer");
@@ -345,17 +352,17 @@ fn the_accent_axis_sets_the_preview_accent_and_the_themes_own_restores_it() {
             None => scope.without_accent(),
         }
     };
-    assert_eq!(gallery.borrow().viewer().draft_scope(), Some(scope(&gallery.borrow(), None)), "the theme's own accent by default");
+    assert_eq!(gallery.borrow().viewer().preview_rows().0.scope, scope(&gallery.borrow(), None), "the theme's own accent by default");
     let select = fixture.by_label("Accent").expect("the bar has the Accent axis");
     fixture.click(&select);
     let sample = fixture.by_label("Sample accent").expect("the select offers the sample accent");
     fixture.click(&sample).settle();
-    assert_eq!(gallery.borrow().viewer().draft_scope(), Some(scope(&gallery.borrow(), Some(craft_ui_gallery::viewer::SAMPLE_ACCENT))));
+    assert_eq!(gallery.borrow().viewer().preview_rows().0.scope, scope(&gallery.borrow(), Some(craft_ui_gallery::viewer::SAMPLE_ACCENT)));
     let select = fixture.by_label("Accent").expect("the bar has the Accent axis");
     fixture.click(&select);
     let own = fixture.by_label("Theme's own").expect("the axis offers the theme's own");
     fixture.click(&own).settle();
-    assert_eq!(gallery.borrow().viewer().draft_scope(), Some(scope(&gallery.borrow(), None)), "the theme's own restores it");
+    assert_eq!(gallery.borrow().viewer().preview_rows().0.scope, scope(&gallery.borrow(), None), "the theme's own restores it");
 }
 
 #[trial]
