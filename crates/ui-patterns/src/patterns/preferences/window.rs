@@ -79,7 +79,8 @@ pub struct PreferencesState {
 ///   nothing is saved before OK or Apply. Reset Section resets the shown page's rows in the draft.
 /// - **Buttons.** OK applies and closes, Apply applies and stays (enabled while the draft differs), Cancel drops the
 ///   draft. A failed apply keeps the window open and shows its message in the footer. Enter activates OK and Escape
-///   cancels, once the search text, a field's own gesture and a popup have had them.
+///   cancels, once a field's own gesture and a popup have had them; the search field keeps its text and passes Escape
+///   on to the window.
 /// - **Layout.** [`layout`](PreferencesWindow::layout) passes a [`PreferencesLayout`] to the page:
 ///   [`PreferencesLayout::Cards`] shows one scrolling column of cards with the search's match count, and the window
 ///   opens narrower, as it needs no room for a page list.
