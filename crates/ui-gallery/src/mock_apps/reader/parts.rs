@@ -1,6 +1,8 @@
 //! The reader's three columns, each a memoized view over its own session state.
 
+use craft_behavior::Axis;
 use craft_behavior::Selection;
+use craft_behavior::dock::SplitSize;
 use craft_behavior::kurbo::Rect as DocRect;
 use craft_pages::layout::LayoutOptions;
 use craft_pages::ui::fixtures::{DemoPages, PAPER};
@@ -13,12 +15,15 @@ use craft_text::ui::find::FindBar;
 use craft_theme::Variant;
 use craft_ui::buttons::{Button, ToggleButton};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, MemoView, Pad, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, Entry, Pad, Props as _, Remember as _, Show as _, ShowContainer as _, SizeLimits, Sizing};
+use craft_ui::docking::tree::FrameRules;
+use craft_ui::docking::{SplitArea, SplitFramesCx as _};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
+use craft_ui::runtime::env::Env;
 use craft_ui::style::SurfaceKind;
 use craft_ui::text::TextField;
-use egui::{Rect, Ui, pos2};
+use egui::{Rect, Ui, Vec2};
 
 /// The document's page count.
 const PAGES: usize = 6;
@@ -39,100 +44,123 @@ const FORM_SIZE: (f64, f64) = (240.0, 28.0);
 /// The gap between the form field's controls, page points.
 const FORM_GAP: f64 = 8.0;
 
+/// What the scene keeps between frames: one value for every column, so the toolbar and the page column read the same
+/// Find state.
+#[derive(Clone)]
+struct Scene {
+    find_open: bool,
+    picked: Selection<usize>,
+    page: PageSession,
+    comments: CommentsPanelState,
+    /// The thumbnails' share against the page view and comments.
+    left: SplitSize,
+    /// The page view's share against the comments.
+    right: SplitSize,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        let mut comments = CommentsPanelState::default();
+        comments.selected = Selection::single(ThreadId(2));
+        Scene {
+            find_open: true,
+            picked: Selection::single(FORM_PAGE),
+            page: PageSession::default(),
+            comments,
+            left: SplitSize::Ratio(THUMBS_SHARE),
+            right: SplitSize::Ratio(1.0 - COMMENTS_SHARE / (1.0 - THUMBS_SHARE)),
+        }
+    }
+}
+
+/// Two bodies along `axis` in `rect` with a divider whose drag moves `share`.
+fn split(ui: &mut Ui, rect: Rect, salt: &'static str, share: &mut SplitSize, body: &mut dyn FnMut(&mut Ui, usize, Rect)) {
+    let least = Env::of(ui).tokens.size.control.md * 4.0;
+    let limits = move |_: &usize| SizeLimits::at_least(Vec2::splat(least));
+    let area = SplitArea::pair(salt, Axis::X, (0usize, 1usize), *share, FrameRules::new(&limits), u128::from(least.to_bits()))
+        .id_salt(("reader.scene", salt))
+        .show_at(ui, rect, |ui, frames| {
+            for (at, rect) in frames.group_frames::<usize>() {
+                body(ui, at, rect);
+            }
+        });
+    for event in area.output.pair_size() {
+        if let Some(next) = event.value() {
+            *share = *next;
+        }
+    }
+}
+
 /// Shows the toolbar, then the three columns below it.
 pub(super) fn show(ui: &mut Ui) {
-    Stack::new().fill().show(ui, |ui, _| {
-        toolbar(ui);
+    Stack::new().fill().show(ui, |ui, cx| {
+        let scene = cx.keep::<Scene>();
+        toolbar(ui, &mut scene.find_open);
         let room = ui.available_rect_before_wrap();
-        let (thumbs_width, comments_width) = (room.width() * THUMBS_SHARE, room.width() * COMMENTS_SHARE);
-        let thumbs = Rect::from_min_max(room.min, pos2(room.min.x + thumbs_width, room.max.y));
-        let comments = Rect::from_min_max(pos2(room.max.x - comments_width, room.min.y), room.max);
-        let page = Rect::from_min_max(pos2(thumbs.max.x, room.min.y), pos2(comments.min.x, room.max.y));
-        Stack::new().fill().surface(SurfaceKind::Panel).id_salt("reader.thumbs").show_at(ui, thumbs, |ui, _| {
-            let _ = MemoView::new("reader.thumbs", (), thumbs_view).show(ui);
+        let Scene { find_open, picked, page, comments, left, right } = scene;
+        let mut outer = *left;
+        split(ui, room, "left", &mut outer, &mut |ui, at, rect| {
+            if at == 0 {
+                Stack::new().fill().surface(SurfaceKind::Panel).show_at(ui, rect, |ui, _| thumbs(ui, picked));
+            } else {
+                let mut inner = *right;
+                split(ui, rect, "right", &mut inner, &mut |ui, at, rect| {
+                    if at == 0 {
+                        Stack::new().fill().surface(SurfaceKind::Canvas).show_at(ui, rect, |ui, _| page_column(ui, *find_open, page));
+                    } else {
+                        Stack::new().fill().surface(SurfaceKind::Panel).show_at(ui, rect, |ui, _| comments_column(ui, comments));
+                    }
+                });
+                *right = inner;
+            }
         });
-        Stack::new().fill().surface(SurfaceKind::Canvas).id_salt("reader.page").show_at(ui, page, |ui, _| {
-            let _ = MemoView::new("reader.page", (), page_view).show(ui);
-        });
-        Stack::new().fill().surface(SurfaceKind::Panel).id_salt("reader.comments").show_at(ui, comments, |ui, _| {
-            let _ = MemoView::new("reader.comments", (), comments_view).show(ui);
-        });
+        *left = outer;
     });
 }
 
 /// The tool tabs of Acrobat's top bar and its Share button.
-fn toolbar(ui: &mut Ui) {
-    Stack::new().fill_width().surface(SurfaceKind::Chrome).pad(Pad::Control).show(ui, |ui, cx| {
-        let finding = cx.keep::<Finding>();
+fn toolbar(ui: &mut Ui, find_open: &mut bool) {
+    Stack::new().fill_width().surface(SurfaceKind::Chrome).pad(Pad::Control).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
             for tool in ["All tools", "Edit", "Convert", "E-Sign"] {
                 Button::new(tool).show(ui);
             }
-            ToggleButton::new("Find text", Bind::bound(&mut finding.open)).show(ui);
+            ToggleButton::new("Find text", Bind::bound(&mut *find_open)).show(ui);
             Button::new("Share").variant(Variant::PRIMARY).show(ui);
         });
     });
 }
 
-/// Whether the find bar shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Finding {
-    open: bool,
-}
-
-impl Default for Finding {
-    fn default() -> Self {
-        Finding { open: true }
-    }
-}
-
 /// The page thumbnails: the current page and one more picked.
-fn thumbs_view(_: &mut (), ui: &mut Ui) {
-    Stack::new().fill().show(ui, |ui, cx| {
-        let picked = cx.keep::<Picked>();
-        let pages = DemoPages::new(PAGES);
-        let _ = PageThumbnails::new("Pages", &pages, &mut picked.0, FORM_PAGE, PAPER).show(ui);
-    });
-}
-
-/// The pages picked in the thumbnails.
-#[derive(Clone, Debug, PartialEq)]
-struct Picked(Selection<usize>);
-
-impl Default for Picked {
-    fn default() -> Self {
-        Picked(Selection::single(FORM_PAGE))
-    }
+fn thumbs(ui: &mut Ui, picked: &mut Selection<usize>) {
+    let pages = DemoPages::new(PAGES);
+    let _ = PageThumbnails::new("Pages", &pages, picked, FORM_PAGE, PAPER).show(ui);
 }
 
 /// The find bar over the page view, the find mark and the form field on the current page.
-fn page_view(_: &mut (), ui: &mut Ui) {
-    Stack::new().fill().show(ui, |ui, cx| {
-        let finding = cx.keep::<Finding>().clone();
-        let session = cx.keep::<PageSession>();
-        if finding.open {
-            let mut found = FindMatches::new(0);
-            if let Ok(pattern) = FindPattern::compile(&session.query, &session.options) {
-                found.set_page(0, pattern.find_all(FOUND_TEXT, MAX_COUNT as usize));
-            }
-            FindBar::new(&mut session.query, &mut session.options, &mut found).show(ui);
+fn page_column(ui: &mut Ui, find_open: bool, session: &mut PageSession) {
+    if find_open {
+        let mut found = FindMatches::new(0);
+        if let Ok(pattern) = FindPattern::compile(&session.query, &session.options) {
+            found.set_page(0, pattern.find_all(FOUND_TEXT, MAX_COUNT as usize));
         }
-        let pages = DemoPages::new(PAGES);
-        let PageSession { view, form, .. } = session;
-        let (x0, y0, x1, y1) = FIND_AREA;
-        let areas = [MarkArea::new(FORM_PAGE, DocRect::new(x0, y0, x1, y1), MarkKind::Current)];
-        let _ = PageView::new("Page", &pages, view, PAPER).options(LayoutOptions::ACROBAT).show_with(
-            ui,
-            form,
-            |_, _, _| None,
-            |ui, body, form| {
-                TextMarks::over(body.pages).areas(&areas).show_at(ui, body.rect);
-                if let Some(page) = body.pages.iter().find(|placed| placed.page == FORM_PAGE) {
-                    form_field(ui, page, form);
-                }
-            },
-        );
-    });
+        FindBar::new(&mut session.query, &mut session.options, &mut found).show(ui);
+    }
+    let pages = DemoPages::new(PAGES);
+    let PageSession { view, form, .. } = session;
+    let (x0, y0, x1, y1) = FIND_AREA;
+    let areas = [MarkArea::new(FORM_PAGE, DocRect::new(x0, y0, x1, y1), MarkKind::Current)];
+    let _ = PageView::new("Page", &pages, view, PAPER).options(LayoutOptions::ACROBAT).show_with(
+        ui,
+        form,
+        |_, _, _| None,
+        |ui, body, form| {
+            TextMarks::over(body.pages).areas(&areas).show_at(ui, body.rect);
+            if let Some(page) = body.pages.iter().find(|placed| placed.page == FORM_PAGE) {
+                form_field(ui, page, form);
+            }
+        },
+    );
 }
 
 /// The state of the page column.
@@ -190,24 +218,9 @@ fn form_field(ui: &mut Ui, page: &craft_pages::ui::PlacedPage, form: &mut FormVa
 }
 
 /// The Comments panel over a few threads: one selected, one resolved, one with a reviewer's status, one marked.
-fn comments_view(_: &mut (), ui: &mut Ui) {
-    Stack::new().fill().show(ui, |ui, cx| {
-        let state = cx.keep::<CommentsSession>();
-        let threads = threads();
-        let _ = CommentsPanel::new("Comments", &threads, &mut state.0).now(NOW).show(ui);
-    });
-}
-
-/// The comments panel's state, with the second thread selected so its reply box shows.
-#[derive(Clone, Debug, PartialEq)]
-struct CommentsSession(CommentsPanelState);
-
-impl Default for CommentsSession {
-    fn default() -> Self {
-        let mut state = CommentsPanelState::default();
-        state.selected = Selection::single(ThreadId(2));
-        CommentsSession(state)
-    }
+fn comments_column(ui: &mut Ui, state: &mut CommentsPanelState) {
+    let threads = threads();
+    let _ = CommentsPanel::new("Comments", &threads, state).now(NOW).show(ui);
 }
 
 fn message(author: &str, text: &str, created: i64) -> CommentMessage {
