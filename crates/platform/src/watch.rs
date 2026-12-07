@@ -336,6 +336,28 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
         self.dirty = true;
     }
 
+    /// [`known_as`](Self::known_as) with `digest`, the [`content_digest`] of the bytes the app
+    /// wrote, so the file is not read for a digest. Another app that rewrites the file before the
+    /// app records the version does not leave the version without a digest: after any change of
+    /// stamp, [`check_disk`](Self::check_disk) compares the file's bytes with `digest`, and the
+    /// same bytes are not a difference. Without `stamp` only the earlier version's digest is
+    /// dropped, as with [`known_as`](Self::known_as).
+    pub fn known_as_digest(&mut self, key: K, path: &Path, stamp: Option<FileStamp>, digest: [u8; 32]) {
+        if let Some(stamp) = stamp {
+            self.known.insert(key.clone(), (path.to_path_buf(), stamp));
+            self.basis.insert(key.clone(), (path.to_path_buf(), stamp));
+            self.notes = self.notes.wrapping_add(1);
+            let note = self.notes;
+            self.contents.lock().insert(key.clone(), Slot { note, path: path.to_path_buf(), stamp, digest: Digest::Ready(digest) });
+            self.contents.settled.notify_all();
+        } else {
+            self.contents.remove(&key);
+        }
+        let epoch = self.epochs.entry(key).or_default();
+        *epoch = epoch.wrapping_add(1);
+        self.dirty = true;
+    }
+
     /// Stops tracking `key` (its document closed). A digest still being taken for it is not
     /// recorded.
     pub fn forget(&mut self, key: &K) {
@@ -729,6 +751,12 @@ impl DiskCheck {
             Check::Comparing { answer, path, stamp } => answer.recv().map_or(true, |differs| differs || FileStamp::at(&path) != Some(stamp)),
         }
     }
+}
+
+/// The SHA-256 digest of `bytes`, as [`FileWatch`] takes it of a file's bytes, for
+/// [`FileWatch::known_as_digest`].
+pub fn content_digest(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
 }
 
 /// Where one digest stands.
