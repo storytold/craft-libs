@@ -50,3 +50,31 @@ fn the_events_panel_filters_counts_and_shows_details() {
     fixture.click(&clear).settle();
     assert!(cleared.get(), "the clear request reaches the host");
 }
+
+/// The header's level counts stand the control gap (`space.gap.item`) off the level glyphs on both sides, so each
+/// count reads as its own glyph's, not the next one's ('1⚠1').
+#[trial]
+fn the_level_counts_stand_apart_from_the_next_levels_glyph() {
+    let gap = Rc::new(Cell::new(0.0_f32));
+    let seen = gap.clone();
+    let events = vec![
+        LogEvent::new(1, EventLevel::Info, "Document", "Opened document", 0),
+        LogEvent::new(2, EventLevel::Warning, "Render", "Skipped frame", 0),
+        LogEvent::new(3, EventLevel::Error, "Save", "Save failed", 0),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(craft_ui::runtime::env::Env::of(ui).tokens.space.gap.item);
+        let mut state = EventLogState::default();
+        let mut selection = Selection::<u64>::default();
+        let _ = EventsPanel::new("Events", &events, Bind::bound(&mut state), Bind::bound(&mut selection), |_| "now".into()).show(ui);
+    });
+    fixture.room(egui::Vec2::new(600.0, 300.0)).settle();
+    let mut counts: Vec<egui::Rect> = fixture.texts().iter().filter(|run| run.text == "1").map(|run| run.rect).collect();
+    counts.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    assert_eq!(counts.len(), 3, "three counts: {counts:?}");
+    for pair in counts.windows(2) {
+        let between = pair[1].left() - pair[0].right();
+        // A glyph and a control gap on each side of it.
+        assert!(between >= 2.0 * gap.get() + 10.0, "a count stands {between} from the next count, past a glyph between gaps of {}", gap.get());
+    }
+}

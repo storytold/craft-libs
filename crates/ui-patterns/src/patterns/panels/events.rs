@@ -2,7 +2,7 @@
 
 use crate::bars::{Bar, BarKind};
 use crate::buttons::Button;
-use crate::contract::{Bind, CollectionResponse, EditResponse, Entry, Pad, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use crate::contract::{Bind, CollectionResponse, EditResponse, Entry, Gap, Pad, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use crate::display::{Icon, Shade, Text};
 use crate::layout_components::Stack;
 use crate::list::{EventLevel, EventList, EventLog, EventLogState, EventWords, LogEvent, RowEvent};
@@ -82,7 +82,9 @@ impl<'a> EventsPanel<'a> {
             let before = state.reborrow().read(root).and_then(|held| held.same().cloned()).unwrap_or_default();
             let selected = selection.reborrow().read(root).and_then(|held| held.same().cloned()).unwrap_or_default();
             let counts = EventLog::new(events, &before).counts();
-            let mut bar = Bar::new(label.clone(), BarKind::Tool).tab_stops();
+            // The bar's members stand the control gap apart (`Gap::Item`), not a tool bar's tight one: at the tight gap
+            // each count touches the next level's glyph ('1⚠1'), so a count reads as belonging to either glyph.
+            let mut bar = Bar::new(label.clone(), BarKind::Tool).tab_stops().gap(Gap::Item);
             bar = bar.trailing(|ui, _| {
                 let mut button = Button::new(words.clear_all.clone());
                 if let Some(key) = &key {
