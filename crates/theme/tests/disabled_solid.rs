@@ -10,10 +10,6 @@ const FILL_SEPARATION: f64 = 1.5;
 #[test]
 fn disabled_solid_label_reads_and_the_button_is_not_the_enabled_one() {
     for theme in builtins() {
-        // Classic draws a disabled button with its bevel; its pinned greys are not this look.
-        if theme.name == "Classic" {
-            continue;
-        }
         let modes = match theme.variants {
             Variants::Both => vec![Mode::Light, Mode::Dark],
             Variants::LightOnly => vec![Mode::Light],
