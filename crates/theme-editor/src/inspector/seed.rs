@@ -7,14 +7,14 @@ use crate::editing::{HeldColor, color_edits};
 use crate::scope::{ModeLink, Modes, seed_edit};
 use crate::selection::Selection;
 use crate::subject::{ModeExplained, ThemeSubject};
-use craft_behavior::{ColumnWidth, IconId};
-use craft_color_ui::ui::ColorPopover;
+use craft_behavior::{ColumnWidth, EditEvents, IconId};
+use craft_color_ui::ui::{ColorPopover, PickedColor};
 use craft_theme::edit::{self, Key, Seed, Value};
 use craft_theme::graph::Reached;
 use craft_theme::{ColorToken, Explained, Mode, Rgba, Srgba, ThemeDef, explain_sized};
 use craft_ui::buttons::{IconButton, Link};
 use craft_ui::choice::{Swatch, SwatchTable};
-use craft_ui::contract::{Bind, Gap, MemoProps, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, Gap, MemoProps, MemoView, Outbox, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::runtime::derived::derived;
@@ -102,10 +102,29 @@ pub(super) fn seed_view(ui: &mut Ui, seed: Seed, modes: &[Arc<ModeExplained>], e
     }
     let drives = Drives::of(seed, modes);
     colour_section(ui, seed, modes, editing, out);
-    scale_section(ui, seed, modes, &drives, out);
-    drives_section(ui, &drives, out);
-    if let Some(editing) = editing {
-        edit_section(ui, seed, modes, &drives, editing, out);
+    let mut select = Vec::new();
+    let scale = ScaleView {
+        seed,
+        steps: drives.steps.clone(),
+        columns: modes.iter().map(|column| (column.mode, std::array::from_fn(|at| step_color(&column.explained.ramps, seed, at + 1)))).collect(),
+        select: Outbox::new(&mut select),
+    };
+    MemoView::new("craft-theme-editor.inspector.scale", scale, scale_view).show(ui);
+    let view = DrivesView {
+        count: drives.all.len(),
+        families: drives.families.clone(),
+        steps: drives.steps.clone(),
+        via: drives.via.clone(),
+        select: Outbox::new(&mut select),
+    };
+    MemoView::new("craft-theme-editor.inspector.drives", view, drives_view).show(ui);
+    if let Some(editing) = editing
+        && let Some((mode, rows, (was, is))) = moved(seed, modes, &drives, editing)
+    {
+        MemoView::new("craft-theme-editor.inspector.edit", EditView { mode, rows, was, is, select: Outbox::new(&mut select) }, edit_view).show(ui);
+    }
+    if let Some(selection) = select.pop() {
+        out.select = Some(selection);
     }
 }
 
@@ -126,25 +145,23 @@ fn colour_section(ui: &mut Ui, seed: Seed, modes: &[Arc<ModeExplained>], editing
             let columns: &'static [ColumnWidth] = if modes.len() > 1 { &TWO } else { &ONE };
             Grid::new(columns).gap(Gap::Tight).show(ui, |ui, _| {
                 for column in modes {
-                    let value =
-                        editing.map_or_else(|| step_color(&column.explained.ramps, seed, 1), |editing| seed_value(editing.theme, column.mode, seed));
-                    let label = mode_glyph(column.mode);
-                    Stack::new().gap(Gap::Tight).show(ui, |ui, cx| {
-                        Text::new(label).shade(Shade::Muted).show(ui);
-                        match editing {
-                            Some(editing) if editing.read_only.is_none() => {
-                                let edit_modes = Modes::of(editing.link, column.mode);
-                                let well =
-                                    ColorPopover::new(format!("Seed {label}"), Bind::bound(cx.memory::<HeldColor>().of(value))).wide().show(ui);
-                                out.edits
-                                    .extend(color_edits(&well.events, "Set seed", |color: Rgba| seed_edit(editing.theme, edit_modes, seed, color)));
-                            }
-                            _ => {
-                                Swatch::new(format!("Seed {label}"), srgba(value)).id_salt(("seed", column.mode == Mode::Dark)).show(ui);
-                            }
+                    let mode = column.mode;
+                    let value = editing.map_or_else(|| step_color(&column.explained.ramps, seed, 1), |editing| seed_value(editing.theme, mode, seed));
+                    let mut picked = Vec::new();
+                    let mut view = SeedColumn {
+                        mode,
+                        value,
+                        well: editing.is_some_and(|editing| editing.read_only.is_none()),
+                        picked: Outbox::new(&mut picked),
+                    };
+                    // Shown in place, as the role's columns are (`role::mode_column`).
+                    seed_column(&mut view, ui);
+                    if let Some(editing) = editing {
+                        let edit_modes = Modes::of(editing.link, mode);
+                        for events in picked {
+                            out.edits.extend(color_edits(&events, "Set seed", |color: Rgba| seed_edit(editing.theme, edit_modes, seed, color)));
                         }
-                        Text::new(value.to_hex()).show(ui);
-                    });
+                    }
                 }
             });
         });
@@ -153,54 +170,104 @@ fn colour_section(ui: &mut Ui, seed: Seed, modes: &[Arc<ModeExplained>], editing
     }
 }
 
-fn scale_section(ui: &mut Ui, seed: Seed, modes: &[Arc<ModeExplained>], drives: &Drives, out: &mut InspectorOutput) {
+/// What a mode's column of the seed's colour shows, and where the well's input goes.
+#[derive(MemoProps)]
+struct SeedColumn<'a> {
+    mode: Mode,
+    value: Rgba,
+    /// Whether the colour shows as a well that edits it, else as a swatch.
+    well: bool,
+    picked: Outbox<'a, EditEvents<PickedColor>>,
+}
+
+fn seed_column(props: &mut SeedColumn<'_>, ui: &mut Ui) {
+    let SeedColumn { mode, value, well, picked } = props;
+    let label = mode_glyph(*mode);
+    Stack::new().gap(Gap::Tight).show(ui, |ui, cx| {
+        Text::new(label).shade(Shade::Muted).show(ui);
+        if *well {
+            let shown = ColorPopover::new(format!("Seed {label}"), Bind::bound(cx.memory::<HeldColor>().of(*value))).wide().show(ui);
+            if !shown.events.is_empty() {
+                picked.send(shown.events);
+            }
+        } else {
+            Swatch::new(format!("Seed {label}"), srgba(*value)).id_salt(("seed", *mode == Mode::Dark)).show(ui);
+        }
+        Text::new(value.to_hex()).show(ui);
+    });
+}
+
+/// The seed's scale in each mode, each step named with the roles that take it.
+#[derive(MemoProps)]
+struct ScaleView<'a> {
+    #[memo_props(hash = "a plain enum")]
+    seed: Seed,
+    /// The roles that take each step.
+    steps: BTreeMap<usize, Vec<ColorToken>>,
+    /// Each mode with its 12 steps.
+    columns: Vec<(Mode, [Rgba; STEPS])>,
+    select: Outbox<'a, Selection>,
+}
+
+fn scale_view(props: &mut ScaleView<'_>, ui: &mut Ui) {
+    let ScaleView { seed, steps, columns, select } = props;
     Section::fixed("Scale").show(ui, |ui, _| {
-        for column in modes {
+        for (mode, colors) in columns.iter() {
             let cells: Vec<(Label, Srgba)> = (1..=STEPS)
                 .map(|n| {
-                    let roles: Vec<&str> = drives.steps.get(&n).map(|roles| roles.iter().map(|role| role.path()).collect()).unwrap_or_default();
-                    let name = if roles.is_empty() { step_code(seed, n) } else { format!("{}: {}", step_code(seed, n), roles.join(", ")) };
-                    (Label::from(name), srgba(step_color(&column.explained.ramps, seed, n)))
+                    let roles: Vec<&str> = steps.get(&n).map(|roles| roles.iter().map(|role| role.path()).collect()).unwrap_or_default();
+                    let name = if roles.is_empty() { step_code(*seed, n) } else { format!("{}: {}", step_code(*seed, n), roles.join(", ")) };
+                    (Label::from(name), srgba(colors[n - 1]))
                 })
                 .collect();
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                Text::new(mode_glyph(column.mode)).shade(Shade::Muted).show(ui);
-                let table = SwatchTable::new(format!("Scale {}", mode_glyph(column.mode)), &cells).per_row(STEPS).span(true).tips(true).show_all(ui);
-                let first = table.selected.and_then(|index| drives.steps.get(&(index + 1))).and_then(|roles| roles.first());
-                if let Some(&role) = first {
-                    out.select = Some(Selection::Role(role));
+                Text::new(mode_glyph(*mode)).shade(Shade::Muted).show(ui);
+                let table = SwatchTable::new(format!("Scale {}", mode_glyph(*mode)), &cells).per_row(STEPS).span(true).tips(true).show_all(ui);
+                if let Some(&role) = table.selected.and_then(|index| steps.get(&(index + 1))).and_then(|roles| roles.first()) {
+                    select.send(Selection::Role(role));
                 }
             });
         }
     });
 }
 
-fn drives_section(ui: &mut Ui, drives: &Drives, out: &mut InspectorOutput) {
-    Section::fixed(format!("Drives {} roles", drives.all.len())).show(ui, |ui, _| {
-        let families: Vec<String> = drives.families.iter().map(|(name, count)| format!("{name} {count}")).collect();
+/// The roles the seed drives: the count, the families, and the roles by the step they take and by the role they follow.
+#[derive(MemoProps)]
+struct DrivesView<'a> {
+    count: usize,
+    families: Vec<(&'static str, usize)>,
+    steps: BTreeMap<usize, Vec<ColorToken>>,
+    via: BTreeMap<ColorToken, Vec<ColorToken>>,
+    select: Outbox<'a, Selection>,
+}
+
+fn drives_view(props: &mut DrivesView<'_>, ui: &mut Ui) {
+    let DrivesView { count, families, steps, via, select } = props;
+    Section::fixed(format!("Drives {count} roles")).show(ui, |ui, _| {
+        let families: Vec<String> = families.iter().map(|(name, count)| format!("{name} {count}")).collect();
         Text::new(families.join(" · ")).shade(Shade::Muted).show(ui);
-        for (n, roles) in &drives.steps {
+        for (n, roles) in steps.iter() {
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
                 Text::new(format!("▸ step {n}")).shade(Shade::Muted).show(ui);
-                role_links(ui, ("step", *n), roles, out);
+                role_links(ui, ("step", *n), roles, select);
             });
         }
-        for (through, roles) in &drives.via {
+        for (through, roles) in via.iter() {
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
                 Text::new("▸ via").shade(Shade::Muted).show(ui);
-                role_links(ui, ("via", through.path()), std::slice::from_ref(through), out);
+                role_links(ui, ("via", through.path()), std::slice::from_ref(through), select);
                 Text::new("→").shade(Shade::Muted).show(ui);
-                role_links(ui, ("via-roles", through.path()), roles, out);
+                role_links(ui, ("via-roles", through.path()), roles, select);
             });
         }
     });
 }
 
 /// A link per role, each selecting its role.
-fn role_links(ui: &mut Ui, group: impl std::hash::Hash + std::fmt::Debug + Copy, roles: &[ColorToken], out: &mut InspectorOutput) {
+fn role_links(ui: &mut Ui, group: impl std::hash::Hash + std::fmt::Debug + Copy, roles: &[ColorToken], select: &mut Outbox<'_, Selection>) {
     for role in roles {
         if clicked(&Link::new(role.path()).id_salt((group, role.path())).show(ui)) {
-            out.select = Some(Selection::Role(*role));
+            select.send(Selection::Role(*role));
         }
     }
 }
@@ -235,13 +302,23 @@ fn moved(
     Some((before.mode, rows, (failing(before.explained), failing(&now.explained))))
 }
 
-fn edit_section(ui: &mut Ui, seed: Seed, modes: &[Arc<ModeExplained>], drives: &Drives, editing: &Editing<'_>, out: &mut InspectorOutput) {
-    let Some((mode, rows, (was, is))) = moved(seed, modes, drives, editing) else { return };
+/// The roles the latest step moved, each with its colour before and after, and the failing pairs before and after.
+#[derive(MemoProps)]
+struct EditView<'a> {
+    mode: Mode,
+    rows: Vec<(ColorToken, Rgba, Rgba)>,
+    was: usize,
+    is: usize,
+    select: Outbox<'a, Selection>,
+}
+
+fn edit_view(props: &mut EditView<'_>, ui: &mut Ui) {
+    let EditView { mode, rows, was, is, select } = props;
     Section::fixed("Edit").show(ui, |ui, _| {
-        for &(token, old, new) in &rows {
+        for &(token, old, new) in rows.iter() {
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
                 if clicked(&Link::new(token.path()).id_salt(("edit", token.path())).show(ui)) {
-                    out.select = Some(Selection::Role(token));
+                    select.send(Selection::Role(token));
                 }
                 Swatch::new(format!("{} before", token.path()), srgba(old)).id_salt(("before", token.path())).show(ui);
                 Text::new("→").shade(Shade::Muted).show(ui);
@@ -249,7 +326,7 @@ fn edit_section(ui: &mut Ui, seed: Seed, modes: &[Arc<ModeExplained>], drives: &
             });
         }
         if was != is {
-            Text::new(format!("⚠ {was} → {is} {}", mode_glyph(mode))).tooltip("Contrast issues before and after").show(ui);
+            Text::new(format!("⚠ {was} → {is} {}", mode_glyph(*mode))).tooltip("Contrast issues before and after").show(ui);
         }
     });
 }

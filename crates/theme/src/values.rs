@@ -11,7 +11,7 @@ use Bg::{HaloOver, Token};
 use ColorToken as T;
 
 /// Control derivation selected by an app section, without changing other apps' pinned palettes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, craft_ui_macros::PlainData)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub enum ControlDerivation {
     /// Filled controls share the hover fill and standard contrast preserves pins.
     #[default]
