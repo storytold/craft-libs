@@ -14,6 +14,10 @@ pub(crate) mod stories;
 /// The decimals the zoom range's ends are written with in the message, as the field shows a zoom.
 const MESSAGE_DECIMALS: usize = 2;
 
+/// The slot width, in points, below which [`ZoomField::show_at`] writes the zoom in whole percent: two decimals ("191.07
+/// %") run past a field that narrow (a view rail's).
+const NARROW_SLOT: f32 = 72.0;
+
 /// A zoom field: a `NumberField` over the view's zoom in percent on its [`ZoomScale`] (device pixels unless set),
 /// with the zoom codec and the zoom scheme's range. With no view it shows a disabled empty field. An edit writes the zoom about the view's centre; an empty
 /// commit keeps the view.
@@ -159,7 +163,8 @@ impl ZoomField {
         self.show_in(ui, None)
     }
 
-    /// Shows the field in a caller-allocated rectangle, including narrow slots such as a rail.
+    /// Shows the field in a caller-allocated rectangle, including narrow slots such as a rail. A slot narrower than 72
+    /// points shows the zoom in whole percent; typing still takes decimals.
     pub fn show_at(self, ui: &mut Ui, rect: Rect) -> ZoomFieldOutput {
         self.show_in(ui, Some(rect))
     }
@@ -202,6 +207,9 @@ impl ZoomField {
         let mut codec = env.units().zoom_codec().signed_zoom();
         if self.colon_ratio {
             codec = codec.colon_ratio();
+        }
+        if rect.is_some_and(|rect| rect.width() < NARROW_SLOT) {
+            codec = codec.at_most(0);
         }
         let mut field = NumberField::new(self.label, Bind::given(device.map(|device| scheme.percent(device))))
             .codec(codec)

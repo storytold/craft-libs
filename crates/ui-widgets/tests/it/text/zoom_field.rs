@@ -440,6 +440,41 @@ fn rail_width_zoom_shows_its_whole_value() {
     }
 }
 
+/// A slot narrower than 72 points shows the zoom in whole percent, where its two decimals would run past the field; a
+/// wider slot keeps them.
+#[trial]
+fn a_narrow_slot_shows_the_zoom_in_whole_percent() {
+    let shown = |width: f32| {
+        let mut fixture = Fixture::new(move |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), egui::Sense::hover());
+            let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+            ZoomField::new(ZOOM, Some(CanvasView::new(canvas, Point::new(1000.0, 750.0), 1.9107)), DOCUMENT).show_at(ui, rect);
+        });
+        fixture.settle();
+        fixture.texts().iter().map(|run| run.text.clone()).collect::<Vec<_>>()
+    };
+    let (narrow, wide) = (shown(60.0), shown(120.0));
+    assert!(narrow.iter().any(|text| text == "191") && narrow.iter().all(|text| !text.contains("191.")), "{narrow:?}");
+    assert!(wide.iter().any(|text| text.starts_with("191.07")), "{wide:?}");
+    // The narrow field still takes a typed fraction.
+    let kept = Kept::new();
+    let app = kept.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(60.0, 24.0), egui::Sense::hover());
+        let out = ZoomField::new(ZOOM, Some(app.view.get()), DOCUMENT).show_at(ui, rect);
+        if let Some(view) = out.view.committed() {
+            app.view.set(*view);
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_label(ZOOM).expect("the zoom field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("150.5");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!((kept.zoom() - 150.5).abs() < 0.01, "the typed fraction applies: {}", kept.zoom());
+}
+
 /// A zoom field follows the env's zoom precision as the print preview's row does: whole under `Whole`, with its
 /// fraction under the default.
 #[trial]
