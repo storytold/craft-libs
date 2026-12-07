@@ -333,6 +333,10 @@ impl CanvasTool for SelectToolPass<'_, LassoTool> {
     /// badge, though closing it still replaces the selection. The lasso icon with the button down, and the crosshair
     /// under the precise cursor, as before.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        // The black arrow while dragging the selection outline.
+        if self.tool.inside.as_ref().is_some_and(|drag| drag.kind() == DragKind::Outline) {
+            return PaintedCursor::BlackArrow.into();
+        }
         let tool = &*self.tool;
         // A Mixed outline open with the button up is in straight segments: releasing Alt or the button closes it otherwise.
         let straight = tool.draft.takes_retract() && !cx.precise();
