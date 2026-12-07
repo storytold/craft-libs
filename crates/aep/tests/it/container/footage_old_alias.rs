@@ -125,3 +125,29 @@ fn truncated_older_alias_gives_no_path() {
         assert_eq!(project.all_items()[0].footage().unwrap().path, None, "{len} bytes");
     }
 }
+
+#[test]
+fn json_alias_sequence_names_win_over_older_pfix_and_sfix() {
+    // `Alas` with its `pfix` / `sfix` and `Als2` with the `Utf8` pair, in either order: the folder is
+    // the one of `Als2`, so its naming applies.
+    let json = || Chunk::list(*b"Als2", vec![Chunk::data(*b"alas", br#"{"fullpath":"C:\\new","target_is_folder":true}"#.to_vec())]);
+    let legacy =
+        || vec![old_alias([0xff, 0xff, 0xff, 0xfe], FOLDER), Chunk::data(*b"pfix", b"old_\0".to_vec()), Chunk::data(*b"sfix", b".jpg\0".to_vec())];
+    let utf8 = || vec![Chunk::data(*b"Utf8", b"new_".to_vec()), Chunk::data(*b"Utf8", b".png".to_vec())];
+    let mut alas_first = legacy();
+    alas_first.push(json());
+    alas_first.extend(utf8());
+    let mut als2_first = vec![json()];
+    als2_first.extend(utf8());
+    als2_first.extend(legacy());
+    for (order, chunks) in [("Alas first", alas_first), ("Als2 first", als2_first)] {
+        let bytes = project_bytes(vec![footage_item(b"png!", (1, 3, 3), chunks)]);
+        let file = parse(&bytes).unwrap();
+        let project = Project::new(&file).unwrap();
+        let item = &project.all_items()[0];
+        assert!(item.footage().unwrap().is_sequence, "{order}");
+        let s = item.sequence_info().unwrap();
+        assert_eq!((s.prefix.as_str(), s.suffix.as_str()), ("new_", ".png"), "{order}");
+        assert_eq!(s.file_name(1), "new_001.png", "{order}");
+    }
+}

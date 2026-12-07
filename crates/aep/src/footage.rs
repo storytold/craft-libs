@@ -324,7 +324,9 @@ impl<'f, 'a> Item<'f, 'a> {
         }
         let pin = self.chunk.child_list(b"Pin ")?;
         let sspc = pin.child(b"sspc")?.bytes()?;
-        let after = pin.children().position(|c| c.is_list(b"Als2") || c.is_list(b"Alas"))?;
+        // `Als2` wins over the older `Alas` when a file holds both, as in `footage()`.
+        let als2 = pin.children().position(|c| c.is_list(b"Als2"));
+        let after = als2.or_else(|| pin.children().position(|c| c.is_list(b"Alas")))?;
         let naming = || pin.children().skip(after.saturating_add(1)).take_while(|c| !c.is(b"opti"));
         let (start, end, digits) = (be_u32(sspc, 172)?, be_u32(sspc, 176)?, be_u32(sspc, 180)?);
         // Force alphabetical order: the file list replaces the numbering.
@@ -335,8 +337,9 @@ impl<'f, 'a> Item<'f, 'a> {
             }
             return Some(SequenceInfo { prefix: String::new(), suffix: String::new(), start, end, digits, files });
         }
-        // The older files hold the text around the number in `pfix` and `sfix` (NUL-terminated).
-        let affix = |id: &[u8; 4]| naming().find(|c| c.is(id)).and_then(Node::bytes).map(|b| text(until_nul(b)));
+        // The older files hold the text around the number in `pfix` and `sfix` (NUL-terminated);
+        // they belong to `Alas`, so they are not read when `Als2` is the anchor.
+        let affix = |id: &[u8; 4]| als2.is_none().then(|| naming().find(|c| c.is(id)).and_then(Node::bytes).map(|b| text(until_nul(b)))).flatten();
         let (pfix, sfix) = (affix(b"pfix"), affix(b"sfix"));
         if pfix.is_some() || sfix.is_some() {
             return Some(SequenceInfo { prefix: pfix.unwrap_or_default(), suffix: sfix.unwrap_or_default(), start, end, digits, files: Vec::new() });
