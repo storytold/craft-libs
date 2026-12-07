@@ -152,6 +152,16 @@ pub enum TrackKind {
     Data,
 }
 
+impl TrackKind {
+    fn matches_element(self, number: [u8; 4]) -> bool {
+        match self {
+            Self::Picture => matches!(number[0], 0x05 | 0x15),
+            Self::Sound => matches!(number[0], 0x06 | 0x16),
+            Self::Data => matches!(number[0], 0x07 | 0x17),
+        }
+    }
+}
+
 /// Frame wrapping (one element per edit unit) or clip wrapping (one element for the whole clip).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wrapping {
@@ -187,12 +197,20 @@ pub struct Chunk {
 /// package.
 #[derive(Clone, Debug)]
 pub struct EssenceTrack {
+    /// MXF File Package PackageID (ST 377-1, tag 0x4401), in stored byte order.
+    /// Available across MXF dialects. Missing, wrong-length and all-zero values
+    /// yield `None`; a readable track alone establishes no package identity.
+    pub file_package_uid: Option<[u8; 32]>,
     pub track_id: u32,
     pub track_number: u32,
     pub kind: TrackKind,
     pub name: Option<String>,
     /// Edit rate of the file package track.
     pub edit_rate: Rational,
+    /// Original material track clock, before conversion into file-package edit units.
+    pub material_edit_rate: Option<Rational>,
+    /// Original material source-clip duration, in `material_edit_rate` units.
+    pub material_duration: Option<i64>,
     /// File package track origin (edit units of pre-charge before the zero point).
     pub origin: i64,
     /// Material package source clip start position (edit units after the origin).
@@ -263,11 +281,17 @@ impl EssenceTrack {
         }
         (sr.num as i64 * er.den as i64, sr.den as i64 * er.num as i64)
     }
-    /// Nearest random-access sample at or before stored index `i` (0 for a track without
-    /// picture samples).
+    /// Return the nearest random-access sample at or before stored index `i`.
+    /// If no such sample exists, return the first key sample. If no keys exist, return
+    /// the first nonempty sample, or 0 if no nonempty picture samples exist.
     pub fn sync_before(&self, i: usize) -> usize {
         let i = i.min(self.samples.len().saturating_sub(1));
-        (0..=i).rev().find(|&k| self.samples.get(k).is_some_and(|s| s.key)).unwrap_or(0)
+        (0..=i)
+            .rev()
+            .find(|&k| self.samples.get(k).is_some_and(|s| s.key))
+            .or_else(|| self.samples.iter().position(|s| s.key))
+            .or_else(|| self.samples.iter().position(|s| s.size > 0))
+            .unwrap_or(0)
     }
     /// The stored sample presented at display position `d`.
     pub fn sample_at(&self, d: i64) -> Option<usize> {
@@ -328,6 +352,11 @@ const MAX_META_VALUE: u64 = 64 << 20;
 const MAX_META_TOTAL: u64 = 256 << 20;
 /// Samples (frames x channels) of zero padding `read_pcm` will produce past the stored essence.
 const PCM_PAD_FRAMES_LIMIT: usize = 1 << 24;
+/// Pictures a clip-wrapped element split by a constant EditUnitByteCount may hold
+/// (about 46 hours at 25 frames per second).
+pub(super) const MAX_CLIP_EDIT_UNITS: u64 = 1 << 22;
+/// The start of the warning a picture past [`MAX_CLIP_EDIT_UNITS`] leaves.
+const CLIP_LIMIT_WARNING: &str = "clip-wrapped picture elements in this file split into more than";
 
 /// Read size of a `Window` refill while the KLVs are small.
 const WINDOW_LARGE: usize = 64 << 10;
@@ -370,6 +399,15 @@ impl<S: ByteSource + ?Sized> Window<'_, S> {
     }
 }
 
+/// A private header packet may be skipped only within the declared metadata region,
+/// with room for the standard key that the caller verifies at the returned offset.
+fn opaque_header_end(pos: u64, header: &[u8], limit: Option<u64>, file_len: u64) -> Option<u64> {
+    let limit = limit?.min(file_len);
+    let (size, width) = ber_length(header.get(16..)?)?;
+    let end = pos.checked_add(16 + width as u64)?.checked_add(size)?;
+    (size <= MAX_META_VALUE && end.checked_add(16)? <= limit).then_some(end)
+}
+
 fn walk(src: &(impl ByteSource + ?Sized)) -> Result<WalkResult> {
     walk_within(src, MAX_META_TOTAL)
 }
@@ -383,6 +421,8 @@ pub(super) fn walk_within(src: &(impl ByteSource + ?Sized), mut meta_budget: u64
     let mut win = Window { src, off: 0, buf: Vec::new(), refill: WINDOW_LARGE, small_left: 0 };
     let mut pos = run_in;
     let mut cur_meta: Option<usize> = None;
+    let mut metadata_end = None;
+    let mut reported_opaque = false;
     let mut resync_budget = 64 << 20;
     while pos + 17 <= len {
         let mut hdr_buf = [0u8; 25];
@@ -392,6 +432,16 @@ pub(super) fn walk_within(src: &(impl ByteSource + ?Sized), mut meta_budget: u64
         let hdr = &hdr_buf[..hdr_len];
         let key = Ul(hdr[..16].try_into().unwrap_or([0; 16]));
         if !key.is_smpte() {
+            if let Some(end) = opaque_header_end(pos, hdr, metadata_end.filter(|_| cur_meta.is_some()), len)
+                && win.get(end, 16)?.starts_with(&[0x06, 0x0e, 0x2b, 0x34])
+            {
+                if !reported_opaque {
+                    w.warnings.push(format!("skipped opaque non-SMPTE header packet at byte {pos}"));
+                    reported_opaque = true;
+                }
+                pos = end;
+                continue;
+            }
             // Lost sync (corrupt data): look for the next partition pack.
             match resync(src, pos + 1, len, &mut resync_budget)? {
                 Some(p) => {
@@ -437,10 +487,14 @@ pub(super) fn walk_within(src: &(impl ByteSource + ?Sized), mut meta_budget: u64
                     None => w.warnings.push(format!("short partition pack at byte {pos}")),
                 }
                 cur_meta = None;
+                metadata_end = None;
             }
             KeyClass::Primer => {
                 let v = read_value()?;
                 if let Some(pi) = w.partitions.len().checked_sub(1) {
+                    if cur_meta.is_none() && metadata_end.is_none() {
+                        metadata_end = pos.checked_add(w.partitions[pi].header_byte_count);
+                    }
                     w.metadata.push((pi, Primer::parse(&v), Vec::new()));
                     cur_meta = Some(w.metadata.len() - 1);
                 }
@@ -507,6 +561,14 @@ fn resync(src: &(impl ByteSource + ?Sized), from: u64, len: u64, budget: &mut us
 /// Data definition labels (ST 377-1 Annex / RP 224): 06 0E 2B 34 04 01 01 01 01 03 02 kk tt 00 00 00.
 fn track_kind_of(def: Option<Ul>) -> Option<(bool, TrackKind)> {
     let d = def?;
+    // Legacy AAF DataDefinition AUIDs, encoded in MXF's half-swapped UUID form.
+    // Picture, sound and timecode respectively.
+    match d.0 {
+        [0x80, 0x7d, 0, 0x60, 8, 0x14, 0x3e, 0x6f, 0x6f, 0x3c, 0x8c, 0xe1, 0x6c, 0xef, 0x11, 0xd2] => return Some((false, TrackKind::Picture)),
+        [0x80, 0x7d, 0, 0x60, 8, 0x14, 0x3e, 0x6f, 0x78, 0xe1, 0xeb, 0xe1, 0x6c, 0xef, 0x11, 0xd2] => return Some((false, TrackKind::Sound)),
+        [0x80, 0x7f, 0, 0x60, 8, 0x14, 0x3e, 0x6f, 0x7f, 0x27, 0x5e, 0x81, 0x77, 0xe5, 0x11, 0xd2] => return Some((true, TrackKind::Data)),
+        _ => {}
+    }
     if !d.item_starts_with(&[0x01, 0x03, 0x02]) {
         return None;
     }
@@ -632,11 +694,15 @@ fn sound_info(d: &Set) -> SoundInfo {
 
 /// Resolved track before the sample tables are built.
 struct TrackRef {
+    require_unclaimed_element: bool,
+    file_package_uid: Option<[u8; 32]>,
     track_id: u32,
     track_number: u32,
     kind: TrackKind,
     name: Option<String>,
     edit_rate: Rational,
+    material_edit_rate: Option<Rational>,
+    material_duration: Option<i64>,
     origin: i64,
     start_position: i64,
     duration: Option<i64>,
@@ -647,7 +713,8 @@ struct TrackRef {
 }
 
 fn umid_of(s: &Set, t: u16) -> Option<[u8; 32]> {
-    s.get(t).and_then(|v| v.get(..32)).map(|b| b.try_into().unwrap_or([0; 32]))
+    let uid = <[u8; 32]>::try_from(s.get(t)?).ok()?;
+    (uid != [0; 32]).then_some(uid)
 }
 
 /// Material package tracks → file package tracks with descriptors.
@@ -675,7 +742,7 @@ fn resolve_tracks(md: &Metadata, warnings: &mut Vec<String>) -> (Vec<TrackRef>, 
     let name = material.and_then(|m| m.string(tag::PACKAGE_NAME));
     let mut file_track =
         |pkg: &Set, kind: Option<TrackKind>, id: Option<u32>, start: i64, duration: Option<i64>, name: Option<String>| -> Option<TrackRef> {
-            let umid = umid_of(pkg, tag::PACKAGE_UID).unwrap_or([0; 32]);
+            let umid = umid_of(pkg, tag::PACKAGE_UID);
             for r in pkg.references(tag::PACKAGE_TRACKS) {
                 let Some(t) = md.get(&r) else { continue };
                 let tid = t.u(tag::TRACK_ID).unwrap_or(0) as u32;
@@ -705,8 +772,12 @@ fn resolve_tracks(md: &Metadata, warnings: &mut Vec<String>) -> (Vec<TrackRef>, 
                             .collect()
                     })
                     .unwrap_or_default();
-                let (body_sid, index_sid) = sids.get(&umid).copied().unwrap_or((0, 0));
+                let (body_sid, index_sid) = umid.and_then(|id| sids.get(&id)).copied().unwrap_or((0, 0));
                 return Some(TrackRef {
+                    require_unclaimed_element: false,
+                    file_package_uid: umid,
+                    material_edit_rate: None,
+                    material_duration: None,
                     track_id: tid,
                     track_number: t.u(tag::TRACK_NUMBER).unwrap_or(0) as u32,
                     kind: tk,
@@ -723,6 +794,7 @@ fn resolve_tracks(md: &Metadata, warnings: &mut Vec<String>) -> (Vec<TrackRef>, 
             }
             None
         };
+    let mut unresolved_package = false;
     if let Some(m) = material {
         for r in m.references(tag::PACKAGE_TRACKS) {
             let Some(t) = md.get(&r) else { continue };
@@ -732,8 +804,12 @@ fn resolve_tracks(md: &Metadata, warnings: &mut Vec<String>) -> (Vec<TrackRef>, 
                 continue;
             }
             let Some(clip) = comps.iter().find(|c| c.kind() == Some(st::SOURCE_CLIP)) else { continue };
-            let Some(umid) = umid_of(clip, tag::SOURCE_PACKAGE_ID) else { continue };
+            let Some(umid) = umid_of(clip, tag::SOURCE_PACKAGE_ID) else {
+                unresolved_package = true;
+                continue;
+            };
             let Some(pkg) = file_pkg(&umid) else {
+                unresolved_package = true;
                 warnings.push(format!("material track {} refers to a package not in this file", t.u(tag::TRACK_ID).unwrap_or(0)));
                 continue;
             };
@@ -744,6 +820,8 @@ fn resolve_tracks(md: &Metadata, warnings: &mut Vec<String>) -> (Vec<TrackRef>, 
             if let Some(mut tr) =
                 file_track(pkg, Some(kind), src_track, clip.i(tag::START_POSITION).unwrap_or(0), duration, t.string(tag::TRACK_NAME))
             {
+                tr.material_edit_rate = mrate.is_valid().then_some(mrate);
+                tr.material_duration = duration;
                 if mrate.is_valid() && tr.edit_rate.is_valid() && mrate != tr.edit_rate {
                     let conv =
                         |v: i64| (v as i128 * tr.edit_rate.num as i128 * mrate.den as i128 / (tr.edit_rate.den as i128 * mrate.num as i128)) as i64;
@@ -759,8 +837,10 @@ fn resolve_tracks(md: &Metadata, warnings: &mut Vec<String>) -> (Vec<TrackRef>, 
             }
         }
     }
-    if out.is_empty() {
-        // No usable material package: present the file packages' essence tracks directly.
+    let partial = !out.is_empty();
+    if !partial || unresolved_package {
+        // After partial resolution, recover only directly identifiable, unclaimed local
+        // essence. An unmatched material reference cannot supply its timing or identity.
         for pkg in &sources {
             if pkg.reference(tag::SOURCE_PACKAGE_DESCRIPTOR).is_none() {
                 continue;
@@ -773,13 +853,40 @@ fn resolve_tracks(md: &Metadata, warnings: &mut Vec<String>) -> (Vec<TrackRef>, 
                 if !seen.insert(id) {
                     continue;
                 }
-                if let Some(tr) = file_track(pkg, None, Some(id), 0, None, None) {
+                if let Some(mut tr) = file_track(pkg, None, Some(id), 0, None, None) {
+                    // Without a material reference, only a local container link can
+                    // associate the stored essence with a particular source package.
+                    // Descriptor-only fallback can still read the samples.
+                    if tr.body_sid == 0 {
+                        if partial && tr.file_package_uid.is_some_and(|uid| sids.contains_key(&uid)) {
+                            continue; // Explicit external package alongside resolved tracks.
+                        }
+                        tr.file_package_uid = None;
+                    }
+                    if partial {
+                        if !tr.kind.matches_element(tr.track_number.to_be_bytes()) {
+                            continue;
+                        }
+                        if tr.kind == TrackKind::Picture {
+                            // This duration belongs to the file track, independently of material timing.
+                            tr.duration = components(md, t).0.and_then(|seq| seq.i(tag::DURATION)).filter(|d| *d >= 0);
+                        }
+                        // `open` drops numbers that more than one candidate with stored essence declares.
+                        tr.require_unclaimed_element = true;
+                    }
                     out.push(tr);
                 }
             }
-            if timecode.is_none() {
+            if !partial && timecode.is_none() {
                 timecode = package_timecode(md, pkg);
             }
+        }
+    }
+    // BodySID zero in an explicit link describes external essence. Absent linkage
+    // is distinct from an explicit contradiction.
+    for tr in &mut out {
+        if tr.file_package_uid.and_then(|id| sids.get(&id)).is_some_and(|&(body, _)| body == 0) {
+            tr.file_package_uid = None;
         }
     }
     (out, timecode, name)
@@ -817,6 +924,7 @@ pub fn open(src: &(impl ByteSource + ?Sized)) -> Result<MxfFile> {
         return Err(Error::Invalid("no essence tracks in the header metadata".into()));
     }
     let mut tracks = Vec::new();
+    let mut remaining_clip_edit_units = MAX_CLIP_EDIT_UNITS;
     let mut claimed: Vec<[u8; 4]> = Vec::new();
     let all_numbers: Vec<[u8; 4]> = {
         let mut v: Vec<[u8; 4]> = w.elements.iter().map(|e| e.key.0[12..16].try_into().unwrap_or([0; 4])).collect();
@@ -825,18 +933,43 @@ pub fn open(src: &(impl ByteSource + ?Sized)) -> Result<MxfFile> {
         v.dedup();
         v
     };
-    for r in &refs {
+    let body_of = |e: &Element| {
+        let end = w.partitions.partition_point(|p| p.offset < e.value_offset);
+        w.partitions[..end].last().map(|p| p.body_sid)
+    };
+    // A recovered track needs a stream with a stored payload that one candidate alone can
+    // own. A candidate linked to a body without that payload cannot own it; an unlinked one
+    // could own any body. The payloads are listed only when recovery needs them.
+    let mut stored = std::collections::HashSet::<([u8; 4], Option<u32>)>::new();
+    let mut stored_numbers = std::collections::HashSet::<[u8; 4]>::new();
+    if refs.iter().any(|r| r.require_unclaimed_element) {
+        for e in w.elements.iter().filter(|e| e.size > 0) {
+            let number = e.key.0[12..16].try_into().unwrap_or([0; 4]);
+            stored.insert((number, body_of(e)));
+            stored_numbers.insert(number);
+        }
+    }
+    let can_own = |r: &TrackRef| {
+        let number = r.track_number.to_be_bytes();
+        if r.body_sid == 0 { stored_numbers.contains(&number) } else { stored.contains(&(number, Some(r.body_sid))) }
+    };
+    let mut candidate_numbers = HashMap::<u32, usize>::new();
+    for r in refs.iter().filter(|r| r.require_unclaimed_element && can_own(r)) {
+        *candidate_numbers.entry(r.track_number).or_default() += 1;
+    }
+    for mut r in refs {
+        if r.require_unclaimed_element && (!can_own(&r) || candidate_numbers.get(&r.track_number) != Some(&1)) {
+            continue;
+        }
         let number = r.track_number.to_be_bytes();
         let mut key4 = all_numbers.iter().find(|n| **n == number).copied();
+        if r.require_unclaimed_element && (key4.is_none() || claimed.contains(&number)) {
+            continue;
+        }
         if key4.is_none() {
             // Track number missing or not matching (some OP-Atom writers): the only unclaimed
             // element stream of the right kind.
-            let kind_items: &[u8] = match r.kind {
-                TrackKind::Picture => &[0x05, 0x15],
-                TrackKind::Sound => &[0x06, 0x16],
-                TrackKind::Data => &[0x07, 0x17],
-            };
-            let cands: Vec<[u8; 4]> = all_numbers.iter().filter(|n| kind_items.contains(&n[0]) && !claimed.contains(n)).copied().collect();
+            let cands: Vec<[u8; 4]> = all_numbers.iter().filter(|n| r.kind.matches_element(**n) && !claimed.contains(n)).copied().collect();
             if cands.len() == 1 {
                 key4 = Some(cands[0]);
             }
@@ -845,9 +978,33 @@ pub fn open(src: &(impl ByteSource + ?Sized)) -> Result<MxfFile> {
             warnings.push(format!("no essence in this file for track {} (number {:08x})", r.track_id, r.track_number));
             continue;
         };
+        let mut elements: Vec<Element> = w.elements.iter().filter(|e| e.key.0[12..16] == key4).copied().collect();
+        if r.require_unclaimed_element {
+            elements.retain(|e| e.size > 0 || stored.contains(&(key4, body_of(e))));
+        }
+        if r.body_sid != 0 {
+            let belongs_to_package = |e: &Element| body_of(e) == Some(r.body_sid);
+            if r.require_unclaimed_element {
+                elements.retain(belongs_to_package);
+            } else if !elements.iter().all(belongs_to_package) {
+                // A playable stream number alone cannot authenticate the package.
+                r.file_package_uid = None;
+            }
+        }
+        if elements.is_empty() {
+            continue;
+        }
+        let track = build_track(src, &r, &elements, key4, &w.index, &mut remaining_clip_edit_units, &mut warnings)?;
+        if r.require_unclaimed_element && track.kind == TrackKind::Picture && track.samples.is_empty() {
+            continue;
+        }
         claimed.push(key4);
-        let elements: Vec<Element> = w.elements.iter().filter(|e| e.key.0[12..16] == key4).copied().collect();
-        tracks.push(build_track(src, r, &elements, key4, &w.index, &mut warnings)?);
+        tracks.push(track);
+    }
+    if tracks.iter().all(|t| t.samples.is_empty() && (t.sound_format == SoundFormat::Other || t.stored_sample_frames() == 0))
+        && let Some(limit) = warnings.iter().find(|w| w.starts_with(CLIP_LIMIT_WARNING))
+    {
+        return Err(Error::Unsupported(limit.clone()));
     }
     if tracks.is_empty() {
         return Err(Error::Unsupported("no essence of the material package is stored in this file".into()));
@@ -869,10 +1026,13 @@ pub fn open(src: &(impl ByteSource + ?Sized)) -> Result<MxfFile> {
     })
 }
 
-/// Index entries per stored edit unit for an index SID (all segments when `sid` is 0 or unmatched).
-fn index_entries(index: &[IndexSegment], sid: u32) -> (std::collections::BTreeMap<usize, IndexEntry>, u32) {
+/// Index entries per stored edit unit. Restricted recovery requires both stream IDs.
+fn index_entries(index: &[IndexSegment], sid: u32, required_body: Option<u32>) -> (std::collections::BTreeMap<usize, IndexEntry>, u32) {
     let any = index.iter().any(|s| s.index_sid == sid);
-    let segs: Vec<&IndexSegment> = index.iter().filter(|s| !any || s.index_sid == sid).collect();
+    let segs = index.iter().filter(|s| match required_body {
+        Some(body) => body != 0 && sid != 0 && s.body_sid == body && s.index_sid == sid,
+        None => !any || s.index_sid == sid,
+    });
     // ST 377-1 segments use absolute edit-unit positions, which need not start at zero.
     // Keep positions sparse so even hostile gaps allocate only for real (already parsed) entries.
     let mut out = std::collections::BTreeMap::new();
@@ -896,16 +1056,20 @@ fn build_track(
     elements: &[Element],
     key4: [u8; 4],
     index: &[IndexSegment],
+    remaining_clip_edit_units: &mut u64,
     warnings: &mut Vec<String>,
 ) -> Result<EssenceTrack> {
     let desc = r.descriptor.as_ref();
     let container = desc.and_then(|d| d.ul(tag::ESSENCE_CONTAINER));
     let mut t = EssenceTrack {
+        file_package_uid: r.file_package_uid,
         track_id: r.track_id,
         track_number: u32::from_be_bytes(key4),
         kind: r.kind,
         name: r.name.clone(),
         edit_rate: r.edit_rate,
+        material_edit_rate: r.material_edit_rate,
+        material_duration: r.material_duration,
         origin: r.origin,
         start_position: r.start_position,
         duration: r.duration,
@@ -933,7 +1097,8 @@ fn build_track(
                 codec = Codec::Avc { intra: false };
             }
             // A wrong or missing label: trust the essence bytes.
-            if let Some(first) = elements.first() {
+            let first_nonempty = elements.iter().find(|e| e.size > 0);
+            if let Some(first) = first_nonempty {
                 let head = read_upto(src, first.value_offset, 4096)?;
                 if let Some(sniffed) = sniff_picture(&head) {
                     let agree = std::mem::discriminant(&sniffed) == std::mem::discriminant(&codec);
@@ -943,14 +1108,13 @@ fn build_track(
                 }
             }
             // CinemaDNG §7.1.1.2: a "TIFF" picture element type names DNG pictures
-            if codec == Codec::Unknown
-                && elements.first().is_some_and(|e| e.key.0[12] == 0x15 && e.key.0[14] == super::essence::CINEMADNG_ELEMENT_TYPE)
-            {
+            let first = first_nonempty.or_else(|| elements.first());
+            if codec == Codec::Unknown && first.is_some_and(|e| e.key.0[12] == 0x15 && e.key.0[14] == super::essence::CINEMADNG_ELEMENT_TYPE) {
                 codec = Codec::CinemaDng;
             }
             t.codec = codec;
             t.picture = Some(pi);
-            build_pictures(src, &mut t, elements, index, warnings)?;
+            build_pictures(src, &mut t, elements, index, r.require_unclaimed_element.then_some(r.body_sid), remaining_clip_edit_units, warnings)?;
         }
         TrackKind::Sound => {
             let si = desc.map(|d| sound_info(d)).unwrap_or(SoundInfo { channels: 1, bits: 16, ..Default::default() });
@@ -980,7 +1144,8 @@ fn build_track(
                 t.chunks.push(Chunk { offset: e.value_offset, size: e.size, first_sample: first, samples: n });
                 first += n;
             }
-            t.wrapping = if elements.len() == 1 && r.duration.is_some_and(|d| d > 1) { Wrapping::Clip } else { Wrapping::Frame };
+            let element_count = if r.require_unclaimed_element { elements.iter().filter(|e| e.size > 0).count() } else { elements.len() };
+            t.wrapping = if element_count == 1 && r.duration.is_some_and(|d| d > 1) { Wrapping::Clip } else { Wrapping::Frame };
             t.sound = Some(si);
         }
         TrackKind::Data => {}
@@ -988,20 +1153,77 @@ fn build_track(
     Ok(t)
 }
 
+/// A single KLV can hold a whole clip. Only recover it when every edit unit
+/// can be delimited, or file-track metadata identifies exactly one picture.
+fn has_recovered_boundaries(
+    element: &Element,
+    expected: Option<usize>,
+    entries: &std::collections::BTreeMap<usize, IndexEntry>,
+    unit_bytes: u32,
+) -> bool {
+    if element.truncated || element.size == 0 {
+        return false;
+    }
+    if expected == Some(1) {
+        return u32::try_from(element.size).is_ok();
+    }
+    if unit_bytes > 0 {
+        let width = u64::from(unit_bytes);
+        return element.size.is_multiple_of(width) && expected.is_none_or(|n| n as u64 == element.size / width);
+    }
+    let Some(first) = entries.get(&0) else { return false };
+    if entries.len() < 2 || expected.is_some_and(|n| n != entries.len()) {
+        return false;
+    }
+    let mut previous = 0;
+    for (position, (&edit_unit, entry)) in entries.iter().enumerate().skip(1) {
+        let Some(offset) = entry.stream_offset.checked_sub(first.stream_offset) else { return false };
+        if edit_unit != position || offset <= previous || offset >= element.size || offset - previous > u64::from(u32::MAX) {
+            return false;
+        }
+        previous = offset;
+    }
+    element.size - previous <= u64::from(u32::MAX)
+}
+
 fn build_pictures(
     src: &(impl ByteSource + ?Sized),
     t: &mut EssenceTrack,
     elements: &[Element],
     index: &[IndexSegment],
+    required_body: Option<u32>,
+    remaining_clip_edit_units: &mut u64,
     warnings: &mut Vec<String>,
 ) -> Result<()> {
-    let (entries, eubc) = index_entries(index, t.index_sid);
+    let (entries, eubc) = index_entries(index, t.index_sid, required_body);
     let expected = t.duration.map(|d| d.saturating_add(t.first_edit_unit()).max(0) as usize);
-    let clip = elements.len() == 1 && expected.is_none_or(|n| n > 1) && (eubc > 0 || entries.len() > 1);
-    let mut samples: Vec<Sample> = Vec::new();
-    if clip {
+    let mut candidates = elements.iter().filter(|e| required_body.is_none() || e.size > 0);
+    let mut single_element = candidates.next().filter(|_| candidates.next().is_none());
+    if required_body.is_some()
+        && let Some(element) = single_element
+        && !has_recovered_boundaries(element, expected, &entries, eubc)
+    {
+        if elements.len() == 1 || !elements.iter().any(|e| e.size > 0 && !e.truncated) {
+            warnings.push("recovered picture element has no verified edit-unit boundaries".into());
+            return Ok(());
+        }
+        // Separate frame elements where one slot alone holds a picture keep every slot.
+        single_element = None;
+    }
+    let clip = single_element.filter(|_| expected.is_none_or(|n| n > 1) && (eubc > 0 || entries.len() > 1));
+    if clip.is_some() {
         t.wrapping = Wrapping::Clip;
-        let e = elements[0];
+    }
+    if let Some(e) = clip.filter(|_| eubc > 0) {
+        let n = e.size / u64::from(eubc);
+        if n > *remaining_clip_edit_units {
+            warnings.push(format!("{CLIP_LIMIT_WARNING} {MAX_CLIP_EDIT_UNITS} edit units"));
+            return Ok(());
+        }
+        *remaining_clip_edit_units -= n;
+    }
+    let mut samples: Vec<Sample> = Vec::new();
+    if let Some(e) = clip {
         if eubc > 0 {
             let n = e.size / eubc as u64;
             for i in 0..n {
@@ -1021,20 +1243,25 @@ fn build_pictures(
             }
         }
     } else {
-        for (i, e) in elements.iter().filter(|e| !e.truncated).enumerate() {
-            samples.push(Sample { offset: e.value_offset, size: e.size.min(u32::MAX as u64) as u32, pts: i as i64, key: true, b_picture: false });
+        let frame_elements = if required_body.is_some() { single_element.map_or(elements, std::slice::from_ref) } else { elements };
+        for (i, e) in frame_elements.iter().filter(|e| !e.truncated).enumerate() {
+            let size = e.size.min(u32::MAX as u64) as u32;
+            samples.push(Sample { offset: e.value_offset, size, pts: i as i64, key: size > 0, b_picture: false });
         }
     }
     let n = samples.len();
     // Key frames and B pictures from the index.
-    let flagged = entries.values().any(|e| e.random_access());
+    let first_picture = samples.iter().position(|s| s.size > 0);
+    let flagged = entries.iter().any(|(&i, e)| samples.get(i).is_some_and(|s| s.size > 0) && e.random_access());
     if !t.codec.intra_only() {
+        for (i, s) in samples.iter_mut().enumerate() {
+            s.b_picture = s.size > 0 && entries.get(&i).is_some_and(|e| e.is_b());
+        }
         if flagged {
             t.indexed = true;
             for (i, s) in samples.iter_mut().enumerate() {
                 let e = entries.get(&i).copied();
-                s.key = e.is_some_and(|e| e.random_access()) || i == 0;
-                s.b_picture = e.is_some_and(|e| e.is_b());
+                s.key = s.size > 0 && (e.is_some_and(|e| e.random_access()) || Some(i) == first_picture);
             }
         } else {
             // No index flags: find the random-access pictures in the bitstream.
@@ -1043,7 +1270,7 @@ fn build_pictures(
             }
             for (i, s) in samples.iter_mut().enumerate() {
                 let head = read_upto(src, s.offset, (s.size as usize).min(1024))?;
-                s.key = i == 0 || is_random_access(t.codec, &head);
+                s.key = s.size > 0 && (Some(i) == first_picture || is_random_access(t.codec, &head));
             }
         }
     }
@@ -1221,7 +1448,7 @@ mod index_bounds_tests {
         let entry = IndexEntry { flags: 0x80, stream_offset: 1234, ..Default::default() };
         for start_position in [5, 49_999_999, i64::MAX] {
             let segment = IndexSegment { start_position, entries: vec![entry, entry], ..Default::default() };
-            let (entries, _) = index_entries(&[segment], 0);
+            let (entries, _) = index_entries(&[segment], 0, None);
             let start = usize::try_from(start_position).unwrap();
             assert_eq!(entries.get(&start), Some(&entry));
             assert_eq!(entries.len(), if start_position == i64::MAX { 1 } else { 2 });
@@ -1231,7 +1458,7 @@ mod index_bounds_tests {
     #[test]
     fn negative_preroll_positions_do_not_drop_later_valid_entries() {
         let segment = IndexSegment { start_position: -1, entries: vec![IndexEntry::default(); 3], ..Default::default() };
-        let (entries, _) = index_entries(&[segment], 0);
+        let (entries, _) = index_entries(&[segment], 0, None);
         assert_eq!(entries.keys().copied().collect::<Vec<_>>(), vec![0, 1]);
     }
 }
@@ -1268,11 +1495,14 @@ mod aes3_read_tests {
         }
         let samples = (data.len() as u64 - 4) / 32;
         let track = EssenceTrack {
+            file_package_uid: None,
             track_id: 1,
             track_number: 0,
             kind: TrackKind::Sound,
             name: None,
             edit_rate: Rational::default(),
+            material_edit_rate: None,
+            material_duration: None,
             origin: 0,
             start_position: 0,
             duration: None,

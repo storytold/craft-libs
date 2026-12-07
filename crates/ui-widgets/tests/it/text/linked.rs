@@ -1,0 +1,144 @@
+//! `LinkedFields`: the ratio and equal rules, and a typed edit keeping the gesture's starting ratio.
+
+use craft_behavior::{EditEvent, Mixed};
+use craft_ui::contract::{Bind, Show as _};
+use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::{LinkMode, LinkedFields, LinkedLayout};
+use egui::{Key, Modifiers};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+type Parts = [Mixed<Option<f64>>; 2];
+type Values = Rc<Cell<Parts>>;
+
+/// Both fields shared.
+fn same(width: f64, height: f64) -> Parts {
+    Mixed::each([Some(width), Some(height)])
+}
+
+/// Linked width and height with the link on, the values kept in `values` between frames.
+fn rig(values: &Values) -> Fixture {
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shown.get();
+        LinkedFields::new("Size", Bind::bound(&mut current), Bind::given(true)).captions(["W", "H"]).show(ui);
+        shown.set(current);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture
+}
+
+/// Digits typed one by one into the width scale the height from the values the typing began with, not from the
+/// previous digit.
+#[trial]
+fn typing_into_a_linked_field_keeps_the_starting_ratio() {
+    let values: Values = Rc::new(Cell::new(same(500.0, 400.0)));
+    let mut fixture = rig(&values);
+    fixture.type_text("100");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(values.get(), same(100.0, 80.0));
+}
+
+/// Values and a link the host sets between frames apply as set: a link the host turned on and off again before the
+/// pass that sees it turn on sets no field to the first one's value.
+#[trial]
+fn an_equal_link_turned_off_again_leaves_the_values_alone() {
+    let values: Values = Rc::new(Cell::new(same(20.0, 20.0)));
+    let link = Rc::new(Cell::new(false));
+    let (shown, linked) = (values.clone(), link.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shown.get();
+        LinkedFields::new("Scale", Bind::bound(&mut current), Bind::given(linked.get())).mode(LinkMode::Equal).show(ui);
+        shown.set(current);
+    });
+    fixture.settle();
+    link.set(true);
+    fixture.idle(1);
+    values.set(same(20.0, 60.0));
+    link.set(false);
+    fixture.idle(2);
+    assert_eq!(values.get(), same(20.0, 60.0));
+}
+
+/// Percentage typing keeps the ratio after an unlocked edit, uses opening dimensions as its percentage base,
+/// and commits or cancels the whole pair once even when a frame reruns its pass.
+#[trial]
+fn scales_share_the_current_ratio_gesture_and_restore_both_dimensions_on_cancel() {
+    let opening = [100.0, 200.0];
+    let values: Values = Rc::new(Cell::new(same(opening[0], opening[1])));
+    let link = Rc::new(Cell::new(false));
+    let events = Rc::new(RefCell::new(Vec::<EditEvent<Parts>>::new()));
+    let (shown, linked, seen) = (values.clone(), link.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shown.get();
+        let mut lock = linked.get();
+        let out = LinkedFields::new("Size", Bind::bound(&mut current), Bind::bound(&mut lock))
+            .captions(["Height", "Width"])
+            .layout(LinkedLayout::Column)
+            .range(0.01..=1000.0)
+            .scales(opening, ["Scale Height".into(), "Scale Width".into()])
+            .show(ui);
+        shown.set(current);
+        linked.set(lock);
+        if !out.events.is_empty() {
+            craft_ui::runtime::frame::discard_pass(ui.ctx(), "show both dimension and percentage views after an edit");
+        }
+        seen.borrow_mut().extend(out.events.iter().cloned());
+    });
+    fixture.settle();
+    let width = fixture.by_label("Width").expect("dimension field");
+    fixture.click(&width).key(Key::A, Modifiers::COMMAND).type_text("300").key(Key::Enter, Modifiers::NONE).settle();
+    let unlocked = numbers(values.get());
+    assert!(unlocked[1] > opening[1]);
+    assert_eq!(unlocked[0], opening[0], "unlocked width leaves height alone");
+
+    let toggle = fixture.by_label("Maintain aspect ratio").expect("the shared link");
+    fixture.click(&toggle).settle();
+    assert!(link.get());
+    assert_eq!(numbers(values.get()), unlocked, "locking adopts the current ratio without resizing");
+    events.borrow_mut().clear();
+
+    let scale = fixture.by_label("Scale Width").expect("percentage field");
+    fixture.click(&scale).key(Key::A, Modifiers::COMMAND);
+    for digit in ["3", "0", "0"] {
+        fixture.type_text(digit);
+    }
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let committed = numbers(values.get());
+    let expected_width = opening[1] * 3.0;
+    assert_eq!(committed[1], expected_width);
+    assert_eq!(committed[0], unlocked[0] * expected_width / unlocked[1]);
+    assert_ne!(committed[0] / opening[0], committed[1] / opening[1], "percentages keep their opening bases after the ratio changes");
+    {
+        let events = events.borrow();
+        let began = events.iter().filter(|event| matches!(event, EditEvent::Begin { .. })).count();
+        let commits = events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count();
+        assert_eq!(began, 1, "typing several digits shares one aggregate gesture");
+        assert_eq!(commits, began, "a second pass cannot repeat the commit");
+        for event in events.iter() {
+            if let Some(parts) = event.value() {
+                let proposed = numbers(*parts);
+                assert!((proposed[0] * unlocked[1] - proposed[1] * unlocked[0]).abs() < 1e-6, "each proposal keeps the starting ratio");
+            }
+        }
+    }
+
+    events.borrow_mut().clear();
+    let height_scale = fixture.by_label("Scale Height").expect("other percentage field");
+    fixture.click(&height_scale).key(Key::A, Modifiers::COMMAND).type_text("150");
+    assert_ne!(numbers(values.get()), committed, "the proposed scale previews both dimensions");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(numbers(values.get()), committed, "Escape restores the pair the gesture began with");
+    let events = events.borrow();
+    assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Cancel { .. })).count(), 1);
+    assert!(!events.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "a cancelled scale commits neither dimension");
+}
+
+fn numbers(parts: Parts) -> [f64; 2] {
+    parts.map(|part| match part {
+        Mixed::Same(Some(value)) => value,
+        _ => panic!("both dimensions are shared numbers"),
+    })
+}
