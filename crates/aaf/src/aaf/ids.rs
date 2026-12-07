@@ -240,6 +240,8 @@ pub(crate) mod def {
     pub const INTERP_CONSTANT: Auid = guid(0x5B6C85A5, 0x0EDE, 0x11D3, IP);
     const CD: [u8; 8] = [0x80, 0x9B, 0x00, 0x60, 0x08, 0x14, 0x3E, 0x6F];
     pub const CONTAINER_AAF: Auid = guid(0x4313B571, 0xD8BA, 0x11D2, CD);
+    /// AAF ContainerDef MXF (also found in Media Composer PCM FileDescriptors).
+    pub const CONTAINER_MXF: Auid = super::guid(0x4b464141, 0x000d, 0x4d4f, [6, 14, 43, 52, 1, 1, 1, 255]);
     pub const CONTAINER_EXTERNAL: Auid = guid(0x4313B572, 0xD8BA, 0x11D2, CD);
     /// Type ids of indirect values (SMPTE RP 210 type labels).
     pub const TYPE_RATIONAL: Auid = super::ul([0x06, 0x0E, 0x2B, 0x34, 0x01, 0x04, 0x01, 0x01, 0x03, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]);
