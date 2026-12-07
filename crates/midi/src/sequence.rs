@@ -19,6 +19,9 @@ pub struct Note {
     pub start: i64,
     /// Length in ticks; always > 0.
     pub length: i64,
+    /// Kept in the sequence but not to be played, and left out of an SMF export.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "std::ops::Not::not"))]
+    pub muted: bool,
 }
 
 impl Note {
@@ -120,8 +123,8 @@ impl Sequence {
     /// left sorted.
     pub fn remove_duplicates(&mut self) -> usize {
         let before = self.notes.len() + self.ctrls.len();
-        // Longest first within each (start, pitch, channel) group, then keep the first.
-        self.notes.sort_by(|a, b| (a.start, a.pitch, a.channel, b.length).cmp(&(b.start, b.pitch, b.channel, a.length)));
+        // Sounding then longest first within each (start, pitch, channel) group, then keep the first.
+        self.notes.sort_by(|a, b| (a.start, a.pitch, a.channel, a.muted, b.length).cmp(&(b.start, b.pitch, b.channel, b.muted, a.length)));
         self.notes.dedup_by(|later, kept| later.start == kept.start && later.pitch == kept.pitch && later.channel == kept.channel);
 
         self.ctrls.sort_by_key(|c| c.tick);
