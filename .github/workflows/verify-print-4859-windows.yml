@@ -1,0 +1,23 @@
+name: Verify shared print on Windows
+on:
+  push:
+    branches: [verify/print-4859-winprint-native-992b8392]
+permissions:
+  contents: read
+jobs:
+  windows-print:
+    if: github.repository == 'storytold/craft-libs'
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@fbffb606de3d4809dea44ae6a855c4a65288a533
+    with:
+      os: '["windows-latest"]'
+      select-os: '[]'
+      timeout-minutes: 60
+      tools: ""
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      windows-env: |
+        CRAFT_PRINT_REQUIRE_QUEUE=1
+        CARGO_PROFILE_DEV_DEBUG=0
+      command: |
+        test "$(git show -s --format=%P HEAD)" = 992b8392361bc477e348fcfb14f97a6737e0cb28
+        cargo check --locked -p craft-print --all-targets --all-features
+        cargo test --locked -p craft-print --all-features --lib
