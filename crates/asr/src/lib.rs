@@ -38,6 +38,7 @@ pub mod consent;
 pub mod download;
 pub mod manifest;
 pub mod provider;
+pub mod transcribe;
 
 #[cfg(feature = "candle")]
 mod candle_backend;

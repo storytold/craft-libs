@@ -79,6 +79,9 @@ pub struct TextOptions {
     /// goes on to the enclosing scope. A live filter keeps its query this way. Ignored with `clear_on_escape`, and on a
     /// disabled or read-only part.
     pub keep_on_escape: bool,
+    /// Enter in text the codec does not read ends the edit as leaving the field does: the typing run is cancelled
+    /// (`CancelReason::Refused`) and the part shows its value again. Off, the text stays for the user to correct.
+    pub cancel_rejected_submit: bool,
     /// Monospace text.
     pub mono: bool,
     /// The type role the text is set in; a monospace text takes the mono role's face and size instead.
@@ -189,6 +192,7 @@ impl Default for TextOptions {
             edit_target: None,
             clear_on_escape: false,
             keep_on_escape: false,
+            cancel_rejected_submit: false,
             mono: false,
             role: TypeRole::Body,
             size: None,
