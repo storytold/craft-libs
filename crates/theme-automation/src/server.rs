@@ -23,6 +23,7 @@ use crate::commands::{self, COMMANDS, Effect};
 use crate::error::{Code, CommandError};
 use crate::headless::Headless;
 use crate::host::{Committed, Host, Listed, Loaded, SessionInfo};
+use crate::ops::contrast_code;
 use crate::plan::Planned;
 
 /// Why a served session ended.
@@ -81,10 +82,32 @@ pub enum View {
 struct InspectParams {
     /// Theme id from `theme_list`.
     #[serde(default)]
-    id: Option<String>,
+    theme: Option<String>,
     /// What to show (default `explain`).
     #[serde(default)]
     view: View,
+    /// Contrast level of the `explain` and `contrast` views (default `standard`); the other views ignore it.
+    #[serde(default)]
+    contrast: Option<ContrastChoice>,
+}
+
+/// The contrast levels, as `contrast_code` spells them.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ContrastChoice {
+    /// Standard contrast.
+    Standard,
+    /// High contrast.
+    High,
+}
+
+impl ContrastChoice {
+    fn code(self) -> &'static str {
+        contrast_code(match self {
+            Self::Standard => craft_theme::Contrast::Standard,
+            Self::High => craft_theme::Contrast::High,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -98,7 +121,7 @@ struct ImportParams {
 #[serde(deny_unknown_fields)]
 struct ExportParams {
     /// Theme id from `theme_list`.
-    id: String,
+    theme: String,
     /// File beneath the write root: relative or absolute. An existing file is refused (`exists`) unless `replace`.
     path: String,
     /// Overwrite an existing file (default false).
@@ -309,7 +332,11 @@ impl ThemecraftMcp {
             View::Contrast => "theme.contrast",
             View::Changes => "theme.changes",
         };
-        self.run_tool(move |host| commands::run(host, command, &json!({ "theme": p.id }))).await
+        let mut params = json!({ "theme": p.theme });
+        if let Some(contrast) = p.contrast.filter(|_| matches!(p.view, View::Explain | View::Contrast)) {
+            params["contrast"] = json!(contrast.code());
+        }
+        self.run_tool(move |host| commands::run(host, command, &params)).await
     }
 
     #[tool(description = "Add a theme file from the read roots to the theme library (as a copy with a free id). Needs the library grant.")]
@@ -319,7 +346,7 @@ impl ThemecraftMcp {
 
     #[tool(description = "Write a theme as a file in the write root. An existing file is refused (`exists`) unless `replace` is true.")]
     async fn theme_export(&self, Parameters(p): Parameters<ExportParams>) -> Result<CallToolResult, McpError> {
-        self.run_tool(move |host| commands::run(host, "theme.exportTheme", &json!({ "theme": p.id, "path": p.path, "replace": p.replace }))).await
+        self.run_tool(move |host| commands::run(host, "theme.exportTheme", &json!({ "theme": p.theme, "path": p.path, "replace": p.replace }))).await
     }
 
     #[tool(

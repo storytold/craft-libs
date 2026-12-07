@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use super::{flag, text, theme_id, theme_or_shown};
 use crate::error::{Code, CommandError};
 use crate::host::Host;
-use crate::plan::{fix_proposals, plan, scope_of};
+use crate::plan::{fix_proposals, hand_set, plan, scope_of, touched_seeds};
 
 /// `theme.new`: `base` copied under `name` into the library, as New Theme does.
 pub(super) fn theme_new(host: &mut dyn Host, params: &Map<String, Value>) -> Result<Value, CommandError> {
@@ -24,7 +24,26 @@ pub(super) fn theme_edit(host: &mut dyn Host, params: &Map<String, Value>) -> Re
     let loaded = host.load(&id)?;
     let planned = plan("theme.edit", &Value::Object(params.clone()), &loaded)?;
     let committed = host.commit(&loaded, &planned)?;
-    Ok(json!({ "theme": id.as_str(), "version": committed.version, "changed": committed.changed }))
+    let mut result = json!({ "theme": id.as_str(), "version": committed.version, "changed": committed.changed });
+    // What each touched seed still leaves overridden, counted as the seed row does, in the mode the op names.
+    let after = planned.apply(loaded.theme()).map_err(|e| CommandError::invalid(e.to_string()))?;
+    let mut seeds = Map::new();
+    let mut next = Vec::new();
+    for (seed, mode) in touched_seeds(params.get("ops")) {
+        let count = hand_set(&after, seed, mode).len();
+        let name = craft_theme::code::seed_code(seed);
+        seeds.insert(name.to_owned(), json!({ "overrides": count }));
+        if count > 0 {
+            next.push(json!({ "theme": id.as_str(), "ops": [{ "seed": name, "clear": "overrides" }] }));
+        }
+    }
+    if !seeds.is_empty() {
+        result["seeds"] = Value::Object(seeds);
+    }
+    if !next.is_empty() {
+        result["next"] = json!({ "command": "theme.edit", "send_alone": next });
+    }
+    Ok(result)
 }
 
 /// `theme.fixContrast`: the proposals, counted; with `apply`, written as one change.

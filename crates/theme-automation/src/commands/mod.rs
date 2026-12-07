@@ -51,7 +51,7 @@ pub struct CommandSpec {
     /// The params it takes, for people and agents: `{theme, ops: [...]}`.
     pub params: &'static str,
     /// The param keys it takes; any other key is refused.
-    keys: &'static [&'static str],
+    pub keys: &'static [&'static str],
     run: Run,
 }
 

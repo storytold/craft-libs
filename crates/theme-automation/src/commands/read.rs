@@ -3,7 +3,6 @@
 use craft_theme::code::{self, SourceKind};
 use craft_theme::edit::{Key, Seed, base_diff, read};
 use craft_theme::format::keys::{CONTRAST_INTENT, KNOB, SHAPE_FIELDS, VARIANTS, WELLS, spelling};
-use craft_theme::graph::DependencyGraph;
 use craft_theme::report::{contrast_report, issue_groups};
 use craft_theme::{ColorToken, SUITE_DEFAULT, ThemeDef, ThemeId, builtins, format, where_it_shows};
 use serde_json::{Map, Value, json};
@@ -11,8 +10,8 @@ use serde_json::{Map, Value, json};
 use super::{text, theme_or_shown};
 use crate::error::CommandError;
 use crate::host::Host;
-use crate::ops::{FOLLOW, contrast_code, key_code, value_json};
-use crate::plan::{borrowed, explained_modes, scope_of};
+use crate::ops::{CONTRAST_CODES, FOLLOW, contrast_code, key_code, value_json};
+use crate::plan::{borrowed, explained_modes, hand_set, scope_of};
 
 /// `format.describe`.
 pub(super) fn format_describe(_host: &mut dyn Host, _params: &Map<String, Value>) -> Result<Value, CommandError> {
@@ -54,7 +53,7 @@ pub fn describe() -> Value {
             "follow": FOLLOW,
         },
         "modes": ["light", "dark"],
-        "contrast": ["standard", "high"],
+        "contrast": CONTRAST_CODES,
         "variants": VARIANTS.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
         "contrastIntent": CONTRAST_INTENT.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
         "shape": {
@@ -68,6 +67,7 @@ pub fn describe() -> Value {
             "built-ins are read-only: theme.new copies one, with based_on",
             "seeds first, then roles",
             "a colour set by hand is an override; follow drops it",
+            "a seed edit leaves the overrides under it in place: theme.edit reports overrides N per touched seed, and {seed, clear: \"overrides\"} removes them",
             "no sizes, spacing or per-part values",
             "one theme.edit is one change and one save; a seed clear or a revert goes alone",
         ],
@@ -163,8 +163,6 @@ pub(super) fn theme_explain(host: &mut dyn Host, params: &Map<String, Value>) ->
             row
         })
         .collect();
-    let first = explained.first();
-    let graph = first.map(|(_, explained)| DependencyGraph::from_explained(explained));
     let seeds: Vec<Value> = Seed::ALL
         .iter()
         .map(|&seed| {
@@ -174,7 +172,7 @@ pub(super) fn theme_explain(host: &mut dyn Host, params: &Map<String, Value>) ->
                     row[code::mode_code(*mode)] = value_json(Some(&own));
                 }
             }
-            let overrides: Vec<&str> = graph.as_ref().map(|g| g.hand_set_under(seed).iter().map(|role| role.path()).collect()).unwrap_or_default();
+            let overrides: Vec<&str> = hand_set(theme, seed, None).iter().map(|role| role.path()).collect();
             row["overrides"] = json!(overrides);
             row
         })

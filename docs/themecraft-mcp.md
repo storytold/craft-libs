@@ -68,7 +68,7 @@ Codes are the theme file's own spellings: `accent-9`, `surface.panel`, `light`/`
 
 ## MCP tools and resources
 
-Tools: `agent_folders`, `theme_list`, `theme_inspect`, `theme_import`, `theme_export`, `command_list`, `command_run`, `command_batch`; with the open window also `ui_inspect`, `ui_screenshot`, `control_call`. Read tools carry `readOnlyHint`. Writes go through `command_run` and `command_batch`, never through theme files. Commands that take a path (`theme.exportTheme`, `library.import`) refuse in `command_run` with `use-tool`.
+Tools: `agent_folders`, `theme_list`, `theme_inspect`, `theme_import`, `theme_export`, `command_list`, `command_run`, `command_batch`; with the open window also `ui_inspect`, `ui_screenshot`, `control_call`. Tools and commands name the theme `theme`; `theme_inspect` takes `view` (`file`, `explain`, `contrast`, `changes`) and `contrast` (`standard` or `high`, for `explain` and `contrast`). `theme.edit` reports `seeds.<seed>.overrides` for each seed an op touched and, when it is above 0, a `next` that names the `{seed, clear: "overrides"}` op. Read tools carry `readOnlyHint`. Writes go through `command_run` and `command_batch`, never through theme files. Commands that take a path (`theme.exportTheme`, `library.import`) refuse in `command_run` with `use-tool`.
 
 Resources: `themecraft://theme`, `themecraft://commands`, `themecraft://format`, `themecraft://schema/theme.json`.
 

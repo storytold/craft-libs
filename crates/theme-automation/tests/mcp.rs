@@ -95,8 +95,16 @@ async fn a_batch_makes_edits_checks_and_fixes_a_theme() {
 
     let listed = ok(&call(&client, "theme_list", json!({})).await);
     assert!(listed["themes"].as_array().unwrap().iter().any(|t| t["id"] == "agent-test" && t["origin"] == "library"), "{listed}");
-    let shown = ok(&call(&client, "theme_inspect", json!({ "id": "agent-test", "view": "changes" })).await);
+    let shown = ok(&call(&client, "theme_inspect", json!({ "theme": "agent-test", "view": "changes" })).await);
     assert!(shown.is_object(), "{shown}");
+    let high = ok(&call(&client, "theme_inspect", json!({ "theme": "agent-test", "view": "contrast", "contrast": "high" })).await);
+    assert_eq!(high["contrast"], "high", "{high}");
+    assert!(
+        client
+            .call_tool(CallToolRequestParams::new("theme_inspect").with_arguments(json!({ "id": "agent-test" }).as_object().unwrap().clone()))
+            .await
+            .is_err()
+    );
     client.cancel().await.unwrap();
 }
 
@@ -156,27 +164,27 @@ async fn files_stay_inside_the_roots_and_the_library_needs_its_grant() {
     let client = connect(server(&setup, true)).await;
     let outside = tempfile::tempdir().unwrap();
     let elsewhere = outside.path().join("theme.json").display().to_string();
-    let result = call(&client, "theme_export", json!({ "id": SUITE_DEFAULT, "path": elsewhere })).await;
+    let result = call(&client, "theme_export", json!({ "theme": SUITE_DEFAULT, "path": elsewhere })).await;
     assert_eq!(refusal(&result)["error"], "outside-roots");
     let result = call(&client, "theme_import", json!({ "path": elsewhere })).await;
     assert_eq!(refusal(&result)["error"], "outside-roots");
 
     ok(&call(&client, "command_run", json!({ "id": "theme.new", "params": { "base": SUITE_DEFAULT, "name": "Mine" } })).await);
-    let first = ok(&call(&client, "theme_export", json!({ "id": "mine", "path": "copy.json" })).await);
+    let first = ok(&call(&client, "theme_export", json!({ "theme": "mine", "path": "copy.json" })).await);
     assert!(std::path::Path::new(first["path"].as_str().unwrap()).starts_with(setup.write.path().canonicalize().unwrap()), "{first}");
-    let result = call(&client, "theme_export", json!({ "id": "mine", "path": "copy.json" })).await;
+    let result = call(&client, "theme_export", json!({ "theme": "mine", "path": "copy.json" })).await;
     assert_eq!(refusal(&result)["error"], "exists");
 
-    let again = ok(&call(&client, "theme_export", json!({ "id": "mine", "path": "copy.json", "replace": true })).await);
+    let again = ok(&call(&client, "theme_export", json!({ "theme": "mine", "path": "copy.json", "replace": true })).await);
     assert_eq!(again["path"], first["path"]);
 
     // An exported built-in imports as a new library theme based on it.
-    ok(&call(&client, "theme_export", json!({ "id": SUITE_DEFAULT, "path": "builtin.json" })).await);
+    ok(&call(&client, "theme_export", json!({ "theme": SUITE_DEFAULT, "path": "builtin.json" })).await);
     std::fs::copy(setup.write.path().join("builtin.json"), setup.read.path().join("builtin.json")).unwrap();
     let copy = ok(&call(&client, "theme_import", json!({ "path": "builtin.json" })).await);
     let copy_id = copy["theme"].as_str().unwrap().to_owned();
     assert!(!copy_id.starts_with("craft."), "{copy}");
-    let file = ok(&call(&client, "theme_inspect", json!({ "id": copy_id, "view": "file" })).await);
+    let file = ok(&call(&client, "theme_inspect", json!({ "theme": copy_id, "view": "file" })).await);
     assert_eq!(file["file"]["based_on"]["id"], SUITE_DEFAULT, "{file}");
     let on_disk =
         Store::open(&SuiteDir::at(setup.library.path()), StoreOptions::new("mcp tests")).load_theme(&ThemeId::parse(&copy_id).unwrap()).unwrap();

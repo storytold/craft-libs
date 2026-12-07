@@ -19,7 +19,7 @@ const COMMAND_LIST: &str = "themecraft://commands";
 const FORMAT: &str = "themecraft://format";
 const SCHEMA: &str = "themecraft://schema/theme.json";
 
-const INSTRUCTIONS: &str = "ThemeCraft theme editor. List themes with theme_list; built-ins are read-only, so start with command_run theme.new from one. Discover ids with command_list {\"compact\":true}; theme.edit takes ops (seeds first, then roles). Check with theme_inspect view explain and contrast; theme.fixContrast fixes pairs. themeWorkspace.useInAllApps applies a theme to every Craft app. Edit through tools, never by writing theme files. Paths are relative to the roots; agent_folders tells where. ui_* tools need the open app.";
+const INSTRUCTIONS: &str = "ThemeCraft theme editor. List themes with theme_list; built-ins are read-only, so start with command_run theme.new from one. Discover ids with command_list {\"compact\":true}; theme.edit takes ops (seeds first, then roles). Theme parameters are named `theme` in tools and commands. A seed edit leaves the overrides under it in place: theme.edit reports `overrides` per touched seed and `next` names the clear. Check with theme_inspect view explain and contrast (contrast: standard|high); theme.fixContrast fixes pairs. themeWorkspace.useInAllApps applies a theme to every Craft app. Edit through tools, never by writing theme files. Paths are relative to the roots; agent_folders tells where. ui_* tools need the open app.";
 
 /// Tools that only read.
 const READ: &[&str] = &["agent_folders", "command_list", "theme_inspect", "theme_list"];
