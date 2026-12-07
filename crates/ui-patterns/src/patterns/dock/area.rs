@@ -30,7 +30,7 @@ use crate::runtime::memory::Remember as _;
 use crate::runtime::windows::{ResizeEdge, WindowHost};
 use crate::sections::{HeaderAction, Panel};
 use craft_behavior::dock::{
-    Action, Column, DockEdge, DockError, Group, Layout, Location, Node, PanelPlace, Permissions, SplitSize, Workspace, node_at,
+    Action, Column, DockEdge, DockError, Floating, Group, Layout, Location, Node, PanelPlace, Permissions, SplitSize, Workspace, node_at,
 };
 use craft_behavior::overlay::Side;
 use craft_behavior::{CancelReason, DockSide, EditEvent, EditEvents, Flow, GestureId, GesturePhase, Mixed, Proposal};
@@ -2091,6 +2091,86 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         Some(Rect::from_min_size(Pos2::new(left, top), size))
     }
 
+    /// How the floating `window` of panels with `specs` shows ([`native::opening`]; `group` is its group's id and
+    /// whether it continues a move), with its column's width and, for a column with steps ([`stepped`]), its content's
+    /// height at that width. Such a column shows at its steps' width and its content's height under `chrome`, the
+    /// chrome of an OS window (`DockSizes::window_chrome`), and opens at that size. One that opens taller than its
+    /// monitor's work area wraps to the fewest steps whose content fits it ([`Self::wrap_to_room`]) and is placed at
+    /// their size in the same pass, which may be the last before the window's place is recorded. A window whose saved
+    /// place the work area moved it from records the place it opens at.
+    fn window_opening(
+        &mut self,
+        ui: &mut Ui,
+        body: &mut BodyCx<'_>,
+        window: &Floating<P>,
+        specs: &[PanelSpec],
+        group: (Id, bool),
+        chrome: f32,
+    ) -> (native::Opening, f32, Option<f32>) {
+        let scene = self.scene;
+        let ctx = ui.ctx().clone();
+        let spec_of = |panel: &P| scene.spec(panel).clone();
+        let width = scene.sizes.expanded_width(&window.column, &spec_of);
+        let content = self.stepped_height(ui, body, &window.column, width, true);
+        let shown = content.map(|content| Vec2::new(width, content + chrome));
+        let opening = native::opening(&ctx, scene.config, window, specs, group, shown);
+        let wrapped = window
+            .panels()
+            .next()
+            .and_then(|first| self.wrap_to_room(ui, body, &window.column, first, shown.map(|shown| shown.y), (opening.room, chrome)));
+        let (opening, width, content) = match wrapped {
+            Some(width) => {
+                let content = self.stepped_height(ui, body, &window.column, width, true);
+                let wrapped = content.map(|content| Vec2::new(width, content + chrome));
+                // The window stays on the monitor whose work area it wrapped to fit.
+                (native::rewrapped(&ctx, scene.config, window, specs, group, wrapped, shown), width, content)
+            }
+            None => (opening, width, content),
+        };
+        // A saved place the work area moved the window from, or saved at another scale than the one it opens at, is
+        // recorded as the place it opens at, at that scale, which it keeps.
+        let saved = opening.room.and(window.native.as_ref()).filter(|saved| saved.position().is_some());
+        if let (Some(saved), Some(scale)) = (saved, opening.scale) {
+            let mut at_scale = window.clone();
+            if let Some(native) = at_scale.native.as_mut() {
+                native.scale = scale;
+            }
+            let moved = saved.position().is_some_and(|at| (Pos2::from(at) - opening.rect.min).length() > 0.5);
+            if (moved || saved.scale != scale)
+                && let Some(rect) = native::in_app(&ctx, opening.rect)
+            {
+                self.report.actions.extend(native::dropped(&ctx, &at_scale, rect));
+            }
+        }
+        (opening, width, content)
+    }
+
+    /// Wraps the stepped `column`, whose first panel is `first`, to the fewest steps above its own whose content fits
+    /// `room` (the most steps when none fits), the
+    /// height of its monitor's work area ([`native::Opening::room`]), when its OS window opens `height` tall, more
+    /// than `room`: the window's `chrome` (`DockSizes::window_chrome`) above its content. The width of the steps it
+    /// wraps to. A column that fits keeps its steps, a wrap never lowers them, and without a height or a room nothing
+    /// changes.
+    fn wrap_to_room(
+        &mut self,
+        ui: &mut Ui,
+        body: &mut BodyCx<'_>,
+        column: &Column<P>,
+        first: &P,
+        height: Option<f32>,
+        (room, chrome): (Option<f32>, f32),
+    ) -> Option<f32> {
+        let scene = self.scene;
+        let spec_of = |panel: &P| scene.spec(panel).clone();
+        let (Some(height), Some(room)) = (height, room) else { return None };
+        let (grid, steps) = scene.sizes.stepped(column, &spec_of).filter(|_| height > room + 0.5)?;
+        let to = grid.steps_above_for_height(steps, room - chrome, |width| self.stepped_height(ui, body, column, width, true).unwrap_or(0.0));
+        (to > steps).then(|| {
+            self.report.actions.push(Action::set_column_steps(first.clone(), to));
+            grid.width(to)
+        })
+    }
+
     /// The height of the groups of an expanded stepped column ([`stepped`]) measured at `width`, the width of its
     /// steps: what the column shows under its bar. `None` for any other column.
     ///
@@ -2388,7 +2468,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// width, at its rect's place: a drag of its side sets the most steps that fit the width, one of its top or
     /// bottom the fewest whose content fits the height, and the window keeps its place; a drag of its left side keeps
     /// its right edge. An OS window takes that rect at once ([`native::place`]); the app runs its grips, so the OS
-    /// sizes it no other way.
+    /// sizes it no other way. An OS window that is not yet at a recorded place opens at that size inside the work area
+    /// of its monitor, and one taller than the work area first wraps to the fewest steps whose content fits it.
     fn windows(
         &mut self,
         ui: &mut Ui,
@@ -2411,14 +2492,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let dock = scene.dock.with(("floating", window.id));
             let group_id = dock.with("window");
             let continued = scene.continue_move.filter(|(panel, _)| window.panels().any(|held| held == *panel)).map(|(_, grab)| grab);
-            let opening = native::opening(&ctx, scene.config, window, &specs, group_id, continued.is_some());
             // An OS window lays out at its own monitor's scale, which sizes its chrome; one in the app window at the
-            // main window's.
-            let scale = opening
-                .spec
-                .as_ref()
-                .and_then(|_| WindowHost::of(&ctx).viewport_of(group_id))
-                .and_then(|viewport| native::pixels_per_point(&ctx, viewport));
+            // main window's. A grip title row draws no rule under it.
+            let ruled = !scene.config.floating_grip;
+            let os_scale = WindowHost::of(&ctx).viewport_of(group_id).and_then(|viewport| native::pixels_per_point(&ctx, viewport));
+            let os_chrome = os_scale.map_or(scene.sizes, |scale| scene.sizes.at_scale(scale)).window_chrome_ruled(false, ruled);
+            let (opening, width, content) = self.window_opening(ui, body, window, &specs, (group_id, continued.is_some()), os_chrome);
+            let scale = opening.spec.as_ref().and(os_scale);
             let window_sizes = scale.map_or(scene.sizes, |scale| scene.sizes.at_scale(scale));
             let movable = rights.iter().all(|rights| rights.movable);
             // The title row is the column's bar: its double arrow and Close; the menu opens from a context request on
@@ -2447,11 +2527,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let in_app = opening.spec.as_ref().and_then(|_| native::in_app(&ctx, opening.rect)).unwrap_or(opening.rect);
             let (began_rect, began_edge) = began.map_or((in_app, window.edge), |began| (began.rect, began.edge));
             let edge = began_edge.unwrap_or_else(|| WindowColumn::nearer_edge(began_rect, scene.bounds, scene.rtl));
-            let width = scene.sizes.expanded_width(&window.column, &spec_of);
             let shape = if window.column.iconic {
                 let size = Vec2::new(scene.sizes.width(&window.column, &spec_of), IconicSizes::of(&ctx).icons_height(&window.column));
                 WindowColumn::collapsed(edge, size, scene.sizes.iconic_bounds(&window.column, &spec_of))
-            } else if let Some(content) = self.stepped_height(ui, body, &window.column, width, true) {
+            } else if let Some(content) = content {
                 WindowColumn::fitted(edge, Vec2::new(width, content))
             } else if let Some(strips) = scene.sizes.minimized_height(&window.column) {
                 WindowColumn::minimized(edge, strips)
@@ -2538,9 +2617,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 cross_window::accept_cross_window(&ctx);
                 self.report.actions.push(dropped.action);
             }
-            // The height above the window's body at its scale: the title row, the rule under it, and in the app window
-            // the band over it.
-            let chrome = window_sizes.window_chrome(opening.spec.is_none());
+            // The height above the window's body at its scale: the title row, the rule under it unless the row is a
+            // grip, and in the app window the band over it.
+            let chrome = window_sizes.window_chrome_ruled(opening.spec.is_none(), ruled);
             // A resize of a window whose column has steps: the steps it sets, and the window's rect at them.
             let resized = output
                 .placed

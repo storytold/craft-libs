@@ -28,6 +28,26 @@ fn a_polygon_closes_by_clicking_near_its_start_at_any_zoom() {
 }
 
 #[test]
+fn a_square_reach_closes_on_both_axes_up_to_the_reach() {
+    for zoom in [0.5, 1.0, 2.0] {
+        let unit = 1.0 / zoom;
+        let mut draft = OutlineDraft::new(DraftKind::Polygonal, DraftReach::new(3.0, 1.0).square());
+        for (x, y) in [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0)] {
+            draft.press(at(x * unit, y * unit, zoom), true);
+            draft.release(at(x * unit, y * unit, zoom));
+        }
+        for (x, y) in [(3.0, 0.0), (0.0, 3.0), (3.0, 3.0), (-3.0, -3.0)] {
+            assert!(draft.near_start(at(x * unit, y * unit, zoom)), "({x}, {y}) points off at zoom {zoom}");
+            assert!(matches!(draft.clone().press(at(x * unit, y * unit, zoom), true), Some(DraftEvent::Closed { .. })));
+        }
+        for (x, y) in [(4.0, 0.0), (0.0, -4.0), (3.0, 4.0), (4.0, 3.0)] {
+            assert!(!draft.near_start(at(x * unit, y * unit, zoom)), "({x}, {y}) points off at zoom {zoom}");
+            assert_eq!(draft.clone().press(at(x * unit, y * unit, zoom), true), Some(DraftEvent::Changed));
+        }
+    }
+}
+
+#[test]
 fn a_small_polygon_does_not_close_at_its_last_corner() {
     // A square 4 points wide on screen at either zoom: its corners are nearer the start than the 8-point reach.
     for zoom in [1.0, 2.0] {
