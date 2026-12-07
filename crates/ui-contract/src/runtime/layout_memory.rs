@@ -8,7 +8,10 @@
 //! content: its records serve this pass and its contributions are made again. The real run then asks each component
 //! the calls the transcript holds, at the measuring run's own proposal and room, and compares; a component added,
 //! removed or answering differently drops the kept transcripts of the bodies the real run is inside (up to a boundary)
-//! and asks for the frame's discard pass, so a change shows in its frame.
+//! and asks for the frame's discard pass, so a change shows in its frame. A body inside such a real run that measures
+//! again (its props changed, so its own kept transcript does not serve) compares what it reports to the aggregators
+//! around it (a shared column's widths) with its last measure the same way: a memoized row whose label widens or
+//! narrows its column runs every row of the column in that frame.
 //!
 //! A measuring run can run as a draft (`draft`): its caller sees its result before it hands anything forward for good,
 //! and a draft taken back leaves the pass as it found it.
@@ -113,6 +116,16 @@ enum Item {
     Record(Id, Recorded),
     Contribute(Arc<dyn Contribution>),
     Body(Id, Arc<Transcript>),
+}
+
+impl Item {
+    /// What a contribution it holds reports (`Contribution::report`).
+    fn report(&self) -> Option<(Id, f32)> {
+        match self {
+            Item::Contribute(contribution) => contribution.report(),
+            Item::Record(..) | Item::Body(..) => None,
+        }
+    }
 }
 
 /// The inputs outside a measure that it read (`read_input`), by key: the widest value of each.
@@ -386,6 +399,13 @@ impl Entries {
         for from in changed {
             self.changed(frame, Some(from));
         }
+        for undo in &draft.undo {
+            if let Undo::Kept(body, Some(last), _) = undo
+                && let Some(now) = self.kept.get(body).map(|kept| kept.transcript.clone())
+            {
+                self.remeasured(frame, &last.transcript, &now, tolerance);
+            }
+        }
     }
 
     /// Takes a draft that ended back: the records, kept transcripts and transcript entries are as before it. Returns
@@ -465,6 +485,23 @@ impl Entries {
     /// Whether a probe is open (`probing`).
     fn probing(&self) -> bool {
         self.measuring.iter().any(|open| matches!(open, Open::Probe))
+    }
+
+    /// A body measured again from a real run (its own kept transcript `last` did not serve: its props or room changed)
+    /// while a scope of the real run around it checks a kept transcript: when `now`, the new measure, reports other
+    /// values to the aggregators around it (a shared column's widths) than `last` did, the content around changed, as
+    /// when a real run's report differs from a kept transcript's (`close_content`). The discard pass it asks for
+    /// measures the content around again, and every row of the column reads the new width.
+    fn remeasured(&mut self, frame: u64, last: &Transcript, now: &Transcript, tolerance: f32) {
+        let checked = self.measuring.is_empty() && {
+            let around = self.scopes.iter().rev();
+            let mut reach = true;
+            around.take_while(|scope| std::mem::replace(&mut reach, !scope.boundary)).any(|scope| scope.served.is_some())
+        };
+        if checked && reports_differ(&transcript_reports(last, tolerance), &transcript_reports(now, tolerance), tolerance) {
+            log::debug!(target: sizing::RERUN_LOG, "a body measured again reports other widths than its last measure");
+            self.changed(frame, None);
+        }
     }
 
     /// The innermost real-run scope when it checks a kept transcript.
@@ -1309,6 +1346,7 @@ pub(crate) fn begin_measure(ctx: &Context, body: Id) {
 pub(crate) fn end_measure<K: PartialEq + Send + Sync + 'static>(ctx: &Context, body: Id, key: K) {
     crate::runtime::replay::note_layout_keep(ctx, body);
     let moment = Moment::of(ctx);
+    let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx));
     with(ctx, &moment, |memory| {
         let Some(at) = memory.measuring.iter().rposition(|open| matches!(open, Open::Body { id, .. } if *id == body)) else { return };
         let Open::Body { items, leaves, least, .. } = memory.measuring.remove(at) else { return };
@@ -1317,8 +1355,11 @@ pub(crate) fn end_measure<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
         let last = memory.kept.remove(&body);
         let moved = last.as_ref().and_then(|last| last.moved);
         memory.kept.insert(body, Kept { transcript: transcript.clone(), aliases: Vec::new(), valid: true, moved, touched: moment.frame });
+        // A draft compares when it is kept, as it does its records.
         if let Some(draft) = memory.drafts.last_mut() {
             draft.undo.push(Undo::Kept(body, last, served));
+        } else if let Some(last) = &last {
+            memory.remeasured(moment.frame, &last.transcript, &transcript, tolerance);
         }
         memory.push(Item::Body(body, transcript));
     });
@@ -1451,24 +1492,9 @@ pub(crate) fn close_content(ctx: &Context, regions: &[(Id, Vec2)]) {
     with(ctx, &moment, |memory| {
         let Some(mut scope) = memory.scopes.pop() else { return };
         let Some(served) = &scope.served else { return };
-        let mut made: Vec<(Id, f32)> = served
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Contribute(contribution) => contribution.report(),
-                _ => None,
-            })
-            .collect();
-        let order = |a: &(Id, f32), b: &(Id, f32)| a.0.value().cmp(&b.0.value()).then(a.1.total_cmp(&b.1));
-        // A measuring run may make one report twice (a label decided again after its control reported its minimum).
-        let same = |a: &mut (Id, f32), b: &mut (Id, f32)| a.0 == b.0 && (a.1 - b.1).abs() <= tolerance;
-        made.sort_by(order);
-        made.dedup_by(same);
-        scope.reported.sort_by(order);
-        scope.reported.dedup_by(same);
+        let made = report_set(served.items.iter().filter_map(Item::report).collect(), tolerance);
         // What the real run reported to the aggregators around its rows is what the measuring run did.
-        let reports_differ = made.len() != scope.reported.len()
-            || made.iter().zip(&scope.reported).any(|(was, now)| was.0 != now.0 || (was.1 - now.1).abs() > tolerance);
+        let reports_differ = reports_differ(&made, &report_set(std::mem::take(&mut scope.reported), tolerance), tolerance);
         let removed = reports_differ
             || served
                 .leaves
@@ -1482,6 +1508,34 @@ pub(crate) fn close_content(ctx: &Context, regions: &[(Id, Vec2)]) {
             memory.changed(moment.frame, scope.body);
         }
     });
+}
+
+/// `reports` sorted, each once: a measuring run may make one report twice (a label decided again after its control
+/// reported its minimum).
+fn report_set(mut reports: Vec<(Id, f32)>, tolerance: f32) -> Vec<(Id, f32)> {
+    reports.sort_by(|a, b| a.0.value().cmp(&b.0.value()).then(a.1.total_cmp(&b.1)));
+    reports.dedup_by(|a, b| a.0 == b.0 && (a.1 - b.1).abs() <= tolerance);
+    reports
+}
+
+/// Whether two report sets (`report_set`) differ.
+fn reports_differ(was: &[(Id, f32)], now: &[(Id, f32)], tolerance: f32) -> bool {
+    was.len() != now.len() || was.iter().zip(now).any(|(was, now)| was.0 != now.0 || (was.1 - now.1).abs() > tolerance)
+}
+
+/// What `transcript`'s run and the runs of the bodies nested in it reported to aggregators (`report_set`).
+fn transcript_reports(transcript: &Transcript, tolerance: f32) -> Vec<(Id, f32)> {
+    let mut reports = Vec::new();
+    let mut open = vec![transcript];
+    while let Some(transcript) = open.pop() {
+        for item in &transcript.items {
+            match item {
+                Item::Body(_, inner) => open.push(inner),
+                item => reports.extend(item.report()),
+            }
+        }
+    }
+    report_set(reports, tolerance)
 }
 
 /// Starts a size tween under `id` that readers evaluate at their clock. It asks for no discard pass: the
