@@ -6,12 +6,17 @@
 //! ownership is the selection owner being the window arboard set.
 
 use std::io::Read;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 use wl_clipboard_rs::copy::{self, MimeSource, Options, Source};
 use wl_clipboard_rs::paste::{self, ClipboardType, Seat, get_contents, get_mime_types_ordered};
 
 use super::{Plan, Primary, arboard_write};
-use crate::clipboard::types::{BITMAP, ClipboardError, ClipboardImage, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST};
+use crate::clipboard::reopen::{Asker, Reopen};
+use crate::clipboard::types::{
+    BITMAP, ClipboardError, ClipboardImage, EMF, EPS, GNOME_COPIED_FILES, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST,
+};
 
 /// The Wayland text type the copy's text goes under.
 const UTF8_TEXT: &str = "text/plain;charset=utf-8";
@@ -37,16 +42,20 @@ enum Mark {
     X11(u32),
 }
 
+/// Whether an outage of the X11 connection for `TARGETS` has been logged and not yet followed by
+/// "available again".
+static X11_LOGGED: AtomicBool = AtomicBool::new(false);
+
 /// The cached X11 connection for `TARGETS` and the selection owner, and how the last write
 /// can be recognised.
 pub(super) struct State {
-    x11: Option<x11::Targets>,
+    x11: Reopen<x11::Targets>,
     mark: Mark,
 }
 
 impl State {
     pub(super) fn new() -> Self {
-        Self { x11: None, mark: Mark::Nothing }
+        Self { x11: Reopen::new(&X11_LOGGED).named("the X11 connection for the clipboard's formats"), mark: Mark::Nothing }
     }
 
     /// Nothing this process wrote is on offer any more.
@@ -54,11 +63,15 @@ impl State {
         self.mark = Mark::Nothing;
     }
 
+    /// The connection, opened again after a failure only once its wait is over: the paste probe
+    /// ([`probe_formats`]) waits the growing wait, a Copy or Paste a second at most.
+    fn targets_for(&mut self, asker: Asker) -> Option<&x11::Targets> {
+        let open = || x11::Targets::connect().ok_or_else(|| "no X11 display".to_string());
+        self.x11.get(asker, Instant::now, open, |_| "X11").map(|targets| &*targets)
+    }
+
     fn targets(&mut self) -> Option<&x11::Targets> {
-        if self.x11.is_none() {
-            self.x11 = x11::Targets::connect();
-        }
-        self.x11.as_ref()
+        self.targets_for(Asker::User)
     }
 }
 
@@ -74,8 +87,11 @@ pub(super) fn offered_has(offered: &[String], mime: &str) -> bool {
         MATHML => any(&[MATHML]),
         SVG => any(&[SVG]),
         PDF => any(&[PDF]),
+        EMF => any(&[EMF]),
+        EPS => any(&[EPS]),
         BITMAP | RGBA8 | PNG => any(&[PNG]),
-        URI_LIST => any(&[URI_LIST]),
+        // GNOME Files' own list reads as copied files too.
+        URI_LIST => any(&[URI_LIST, GNOME_COPIED_FILES]),
         _ => false,
     }
 }
@@ -119,10 +135,7 @@ pub(super) fn add_piece(out: &mut Vec<u8>, piece: &[u8], remaining: usize, cap: 
 fn wayland_types() -> Option<Vec<String>> {
     std::env::var_os("WAYLAND_DISPLAY")?;
     match get_mime_types_ordered(ClipboardType::Regular, Seat::Unspecified) {
-        Ok(mut types) => {
-            types.truncate(MAX_TYPES);
-            Some(types)
-        }
+        Ok(types) => Some(limit_types(types)),
         // Nothing is copied.
         Err(paste::Error::NoSeats | paste::Error::ClipboardEmpty | paste::Error::NoMimeType) => Some(Vec::new()),
         Err(error) => {
@@ -130,6 +143,21 @@ fn wayland_types() -> Option<Vec<String>> {
             None
         }
     }
+}
+
+/// The first [`MAX_TYPES`] of a Wayland offer's `types`, followed by the file-list types
+/// ([`URI_LIST`] and [`GNOME_COPIED_FILES`], in any letter case) the offer lists after them.
+pub(super) fn limit_types(mut types: Vec<String>) -> Vec<String> {
+    let later: Vec<String> = types
+        .iter()
+        .skip(MAX_TYPES)
+        .filter(|name| [URI_LIST, GNOME_COPIED_FILES].iter().any(|mime| name.eq_ignore_ascii_case(mime)))
+        .take(2)
+        .cloned()
+        .collect();
+    types.truncate(MAX_TYPES);
+    types.extend(later);
+    types
 }
 
 /// One Wayland MIME type's bytes, at most `limit` of them.
@@ -244,6 +272,34 @@ pub(super) fn offered_name<'a>(offered: &'a [String], mime: &str) -> Option<&'a 
     offered.iter().find(|offer| offer.eq_ignore_ascii_case(mime)).map(String::as_str)
 }
 
+/// The X11 target a list of copied files is read by: the name `offered` lists for `mime`, or
+/// `mime` itself when `cut` is true: the owner's `TARGETS` reply held more atoms than were read.
+pub(super) fn x11_file_list_target<'a>(offered: &'a [String], cut: bool, mime: &'a str) -> Option<&'a str> {
+    offered_name(offered, mime).or_else(|| cut.then_some(mime))
+}
+
+/// Whether an X11 offer may hold a list of copied files: `offered` names one, or `cut` is true.
+pub(super) fn x11_may_hold_file_list(offered: &[String], cut: bool) -> bool {
+    [URI_LIST, GNOME_COPIED_FILES].into_iter().any(|mime| x11_file_list_target(offered, cut, mime).is_some())
+}
+
+/// A list of copied files under `mime`, read as [`encoded`] reads a type. On X11 the type is
+/// also requested when the owner's `TARGETS` list is longer than the part that was read; on
+/// Wayland [`limit_types`] keeps the file-list types of the whole offer.
+pub(super) fn file_list(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    if let Some(types) = wayland_types() {
+        return match offered_name(&types, mime) {
+            Some(name) => wayland_read(name, limit),
+            None => Ok(None),
+        };
+    }
+    let (offered, cut) = state.targets().map(x11::Targets::offered_and_cut).unwrap_or_default();
+    match x11_file_list_target(&offered, cut, mime) {
+        Some(target) => x11::read(target, limit),
+        None => Ok(None),
+    }
+}
+
 /// The bytes of `mime` on offer, read by the name the source offers it under. On X11 that is the
 /// target name; a copy from this process there holds only arboard's targets.
 pub(super) fn encoded(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
@@ -267,9 +323,32 @@ pub(super) fn formats(state: &mut State) -> Vec<String> {
     state.targets().map(x11::Targets::offered).unwrap_or_default()
 }
 
-/// Always `None`: [`encoded`] reads only a type that [`formats`] lists, so that list answers for it.
-pub(super) fn holds_encoded(_state: &mut State, _mime: &str) -> Option<bool> {
-    None
+/// [`formats`] for the paste probe, which retries a failed X11 connection after the growing wait.
+pub(super) fn probe_formats(state: &mut State) -> Vec<String> {
+    if let Some(types) = wayland_types() {
+        return types;
+    }
+    state.targets_for(Asker::Probe).map(x11::Targets::offered).unwrap_or_default()
+}
+
+/// `None` for every type but [`URI_LIST`] on X11: [`encoded`] reads only a type that [`formats`]
+/// lists, so that list answers for it. A list of copied files on X11 is looked up as [`file_list`]
+/// reads it, so one past the targets [`formats`] lists still counts.
+pub(super) fn holds_encoded(state: &mut State, mime: &str) -> Option<bool> {
+    holds_encoded_for(state, mime, Asker::User)
+}
+
+/// [`holds_encoded`] for the paste probe, which retries a failed X11 connection after the growing wait.
+pub(super) fn probe_holds_encoded(state: &mut State, mime: &str) -> Option<bool> {
+    holds_encoded_for(state, mime, Asker::Probe)
+}
+
+fn holds_encoded_for(state: &mut State, mime: &str, asker: Asker) -> Option<bool> {
+    if mime != URI_LIST || wayland_types().is_some() {
+        return None;
+    }
+    let (offered, cut) = state.targets_for(asker).map(x11::Targets::offered_and_cut).unwrap_or_default();
+    Some(x11_may_hold_file_list(&offered, cut))
 }
 
 pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
@@ -357,6 +436,12 @@ mod x11 {
 
         /// The target names the CLIPBOARD owner offers; none when nobody owns it or answers.
         pub(super) fn offered(&self) -> Vec<String> {
+            self.offered_and_cut().0
+        }
+
+        /// [`offered`](Self::offered), and whether the owner's reply held more targets than
+        /// [`MAX_TARGETS`] (the property's `bytes_after`).
+        pub(super) fn offered_and_cut(&self) -> (Vec<String>, bool) {
             self.ask().unwrap_or_default()
         }
 
@@ -366,7 +451,7 @@ mod x11 {
             (reply.owner != NONE).then_some(reply.owner)
         }
 
-        fn ask(&self) -> Option<Vec<String>> {
+        fn ask(&self) -> Option<(Vec<String>, bool)> {
             self.conn.delete_property(self.window, self.property).ok()?;
             self.conn.convert_selection(self.window, self.clipboard, self.targets, self.property, CURRENT_TIME).ok()?;
             self.conn.flush().ok()?;
@@ -381,13 +466,12 @@ mod x11 {
                         // The name requests go out together; their answers are collected after.
                         let cookies: Vec<_> =
                             reply.value32()?.take(MAX_TARGETS as usize).filter_map(|atom| self.conn.get_atom_name(atom).ok()).collect();
-                        return Some(
-                            cookies
-                                .into_iter()
-                                .filter_map(|cookie| cookie.reply().ok())
-                                .filter_map(|name| String::from_utf8(name.name).ok())
-                                .collect(),
-                        );
+                        let names = cookies
+                            .into_iter()
+                            .filter_map(|cookie| cookie.reply().ok())
+                            .filter_map(|name| String::from_utf8(name.name).ok())
+                            .collect();
+                        return Some((names, reply.bytes_after > 0));
                     }
                     Some(_) => {}
                     None => std::thread::sleep(Duration::from_millis(1)),
