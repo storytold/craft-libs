@@ -15,6 +15,87 @@ use std::sync::Arc;
 
 const START: f64 = 10.0;
 
+#[trial]
+fn strict_number_display_clamped_scrubs_start_at_the_visible_bound_and_cancel_to_the_stored_value() {
+    use craft_behavior::{EditEvent, Mixed};
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    for (initial, travel, bounded) in [(1000.0, -10.0, 490.0), (-100.0, 10.0, 11.0)] {
+        for clamp in [false, true] {
+            for cancel in [false, true] {
+                let value = Rc::new(Cell::new(Some(initial)));
+                let events = Rc::new(RefCell::new(Vec::new()));
+                let (shown, seen) = (value.clone(), events.clone());
+                let mut fixture = Fixture::new(move |ui| {
+                    Field::new("Length").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+                        let mut now = shown.get();
+                        let out = NumberField::new("Length", Bind::bound(&mut now))
+                            .range(1.0..=500.0)
+                            .step(1.0)
+                            .clamp_display(clamp)
+                            .scrub_by_label()
+                            .show(ui);
+                        shown.set(now);
+                        seen.borrow_mut().extend(out.edit.events);
+                    });
+                });
+                fixture.settle();
+                let label = fixture.by_role(Role::LABEL).first().expect("the scrub label").center();
+                fixture.drag_hold_at(label, Vec2::new(travel, 0.0)).settle();
+                let expected = if clamp { bounded } else { initial.clamp(1.0, 500.0) };
+                assert_eq!(value.get(), Some(expected), "the first inward movement uses the visible origin only when opted in");
+                if cancel {
+                    fixture.key(Key::Escape, Modifiers::NONE).settle();
+                    assert_eq!(value.get(), Some(initial), "Escape restores the actual stored value");
+                }
+                fixture.release_at(label + Vec2::new(travel, 0.0)).settle();
+                if !cancel {
+                    assert!(
+                        events.borrow().iter().any(|event| matches!(event,
+                            EditEvent::Commit { before: Mixed::Same(Some(before)), after: Some(after), .. }
+                                if *before == initial && *after == expected
+                        )),
+                        "Undo's before value is stored, not the display bound: {:?}",
+                        events.borrow()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[trial]
+fn strict_number_named_presets_honor_the_effective_codec_policy() {
+    use craft_behavior::NumberCodec;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NamedOr;
+    use std::rc::Rc;
+
+    for policy in 0..3 {
+        let value = Rc::new(RefCell::new(NamedOr::Number(5.0)));
+        let shown = value.clone();
+        let presets = vec![Entry::new(NumberPick::Choice(METRICS_ROW), "Metrics")];
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = shown.borrow_mut();
+            let field = NumberField::named("Kerning", Bind::bound(&mut *now)).presets(&presets).numeric_only(policy == 1);
+            let field = if policy == 2 { field.codec(NumberCodec::default().numeric_only()) } else { field };
+            field.show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Kerning").expect("the named number");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("metrics").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(
+            *value.borrow(),
+            if policy == 0 { NamedOr::Named(Metrics) } else { NamedOr::Number(5.0) },
+            "a supplied strict codec cannot reopen preset-name typing"
+        );
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("13").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*value.borrow(), NamedOr::Number(13.0), "all policies still accept numbers");
+    }
+}
+
 /// A number field of a fixed id, driven frame by frame.
 struct Rig {
     frames: Frames,

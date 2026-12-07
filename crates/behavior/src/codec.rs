@@ -318,6 +318,12 @@ impl NumberCodec {
         self
     }
 
+    /// Whether inserted characters use the numeric-only alphabet.
+    #[must_use]
+    pub const fn is_numeric_only(&self) -> bool {
+        self.numeric_only
+    }
+
     /// The same codec with the typing rules of a zoom field: digits, `/` and the decimal separator, `a/b` as the
     /// percentage `a ÷ b × 100`, and a second separator cutting the text.
     pub fn zoom_typing(mut self) -> Self {

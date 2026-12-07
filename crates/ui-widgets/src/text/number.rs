@@ -666,8 +666,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     fn ruled(&self, env: &EnvView<'_>, mixed: bool, names: Vec<(u32, String)>) -> Ruled<V> {
+        let inner = self.number_codec(&env.units());
+        let numeric_only = inner.is_numeric_only();
         Ruled {
-            inner: self.number_codec(&env.units()),
+            inner,
             rule: self.rule(),
             snap: self.snap_typed && !self.round_trip_f32,
             round_trip_f32: self.round_trip_f32,
@@ -676,7 +678,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             whole_only: self.whole_only,
             clamp_display: self.clamp_display,
-            numeric_only: self.numeric_only,
+            numeric_only,
             mixed,
             positive_only: self.positive_only,
             names,
@@ -1017,12 +1019,14 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // moves by a share of it.
         let decimals = self.decimals().max(decimals_for_step(rule.step));
         let scale = self.scale;
+        let shown_rule = rule.clone();
+        let clamp_display = self.clamp_display;
         let exact = self.round_trip_f32;
         let range = self.range.clone();
         let fallback = if exact { in_f32_range(0.0, range.as_ref())? } else { 0.0 };
         let mut scrub = Scrub::new(
             drag,
-            move |value: &V| value.number().unwrap_or(0.0) * scale,
+            move |value: &V| shown_rule.displayed(value.number().unwrap_or(0.0) * scale, clamp_display),
             move |number| {
                 V::of_number(if exact {
                     in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)

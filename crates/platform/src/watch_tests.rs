@@ -185,6 +185,33 @@ fn a_check_answers_at_once_when_it_need_not_read() {
     assert_eq!(none.answer(), Some(true), "no digest to compare with");
 }
 
+// A save the app may not read back records the new version's stamp without a digest: the version
+// is not a change, a later edit by another writer is a difference, and with no digest any change
+// of stamp is a difference unless the app passes the bytes it wrote.
+#[test]
+fn a_stamp_only_version_is_recorded_without_a_digest() {
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let path = file(&dir, "doc.txt", "first");
+    let mut watch = watcher();
+    watch.known_now(1, &path);
+    assert!(watch.wait_for_digest(&1));
+
+    std::fs::write(&path, "saved!").unwrap();
+    watch.known_stamp_only(1, &path);
+    assert!(!watch.wait_for_digest(&1), "no digest is taken, and the earlier one is gone");
+    assert!(!watch.disk_differs(&1, &path, None), "the version written is the one recorded");
+    assert!(!watch.check_disk(&1, &path, None).wait());
+    watch.set([(1, path.clone())]);
+    settle(&mut watch);
+    assert!(watch.take_changes().is_empty(), "the app's own save is not a change");
+
+    // Another length, so the stamp changes on file systems with coarse times too.
+    std::fs::write(&path, "edited text").unwrap();
+    assert!(watch.disk_differs(&1, &path, None), "another writer's edit");
+    assert!(watch.check_disk(&1, &path, None).wait(), "another writer's edit, without the bytes");
+    assert!(!watch.check_disk(&1, &path, Some(std::sync::Arc::new(b"edited text".to_vec()))).wait(), "the bytes the app passes");
+}
+
 // A version read without a stamp (the file was missing when its stamp was taken) drops the digest
 // of the version before it: the document no longer holds those bytes, so their return is a
 // difference.
