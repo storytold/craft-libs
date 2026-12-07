@@ -489,7 +489,7 @@ fn replace_with_options(
 fn sync_written_dir(fs: &dyn AtomicFs, dir: &Path, path: &Path, pinned: Option<(&File, Option<FolderIdentity>)>) -> io::Result<()> {
     #[cfg(unix)]
     let flushed = match pinned {
-        Some((folder, identity)) if folder_identity(dir).ok() != identity => folder.sync_all(),
+        Some((folder, identity)) if folder_identity(dir).ok() != identity => sync_file(folder),
         _ => fs.sync_dir(dir),
     };
     #[cfg(not(unix))]
