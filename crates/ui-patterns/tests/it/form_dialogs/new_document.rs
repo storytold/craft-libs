@@ -680,6 +680,30 @@ fn the_details_column_keeps_compact_values_and_its_buttons_under_it() {
     assert!(dialog.width() > dialog.height(), "the dialog opens wider than tall: {dialog:?}");
 }
 
+/// The details fields line up in columns: Height is as wide as the Width number above it, and Background Contents shares
+/// the Color Mode and Depth columns, its list as wide as Color Mode and its swatch, at its own size, under Depth.
+#[trial]
+fn the_details_fields_line_up_with_the_fields_above_them() {
+    let mut options = DocumentOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} control")).rect;
+    let same = |a: f32, b: f32| (a - b).abs() < 1.0;
+    let (width, height) = (rect("Width"), rect("Height"));
+    assert!(same(height.left(), width.left()) && same(height.right(), width.right()), "Height lines up with the Width number: {width:?} {height:?}");
+    let (mode, depth, background) = (rect("Color Mode"), rect("Depth"), rect("Background Contents"));
+    assert!(background.top() > mode.bottom(), "Background Contents is under Color Mode: {mode:?} {background:?}");
+    assert!(
+        same(background.left(), mode.left()) && same(background.right(), mode.right()),
+        "the list is as wide as Color Mode: {mode:?} {background:?}"
+    );
+    let swatch = rect("Custom background color");
+    assert!(same(swatch.left(), depth.left()), "the swatch stands under Depth: {depth:?} {swatch:?}");
+    assert!(swatch.width() < depth.width(), "the swatch keeps its own size: {depth:?} {swatch:?}");
+}
+
 /// The fields run Document Name, size, Color Mode, Background Contents, then the advanced Color Profile and Pixel Aspect
 /// Ratio; the save icon (no text) sits at the end of the Document Name row.
 #[trial]
