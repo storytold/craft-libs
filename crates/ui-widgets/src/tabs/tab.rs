@@ -112,6 +112,7 @@ struct Sizes {
 struct CloseGlyph {
     side: f32,
     rest: StyleColor,
+    #[style(shown = "hover")]
     hover: StyleColor,
 }
 
@@ -137,9 +138,11 @@ pub struct TabStyle {
     #[style(icon)]
     icon: IconLook,
     /// Under the selected text tab's label: the text colour, the accent under [`TextTabLook::Accent`](super::TextTabLook).
+    #[style(shown = "selected")]
     underline: StyleColor,
     /// The bar along the selected tab's top edge: the accent in high contrast and on a document tab in
     /// [`DocumentTabLook::Semibold`](super::DocumentTabLook::Semibold), none otherwise and on text tabs.
+    #[style(shown = "selected")]
     indicator: Option<StyleColor>,
     /// A divider at the tab's trailing edge.
     divider: bool,

@@ -18,7 +18,7 @@ mod status;
 mod variants;
 
 pub use card::{BodyShown, Card, CardEvents, CardStory, Look, StoryBody};
-pub use context_bar::ContextBar;
+pub use context_bar::{ContextBar, Legend};
 pub use dock::GallerySpecs;
 pub use inspect::{Inspect, Inspected, region_key};
 pub use menus::{MenuLists, Menus, label_of};
@@ -26,5 +26,5 @@ pub use options::options_bar;
 pub use overview::{Spec, SpecStory, overview_card};
 pub use persist::Persisted;
 pub use sampler::{show_components, show_states};
-pub use scenes::{Marked, SidesLayout, places, show_sides};
+pub use scenes::{Marked, SidesLayout, group_places, places, show_sides};
 pub use shell::Gallery;

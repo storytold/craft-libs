@@ -4,19 +4,20 @@
 
 use craft_behavior::Mixed;
 use craft_theme::{Appearance, ColorToken, Contrast, Mode, Size, TextSize, ThemeDef, Variant, Variants};
-use craft_theme_editor::{Inspector, RoleUses, Selected, Selection, resolve};
+use craft_theme_editor::{Inspector, RoleUses, Selected, Selection, UseGroup, resolve};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{CommandSet as _, Props as _, Show as _, ShowContainer as _, ThemeScope};
 use craft_ui::display::Text;
-use craft_ui::layout_components::Stack;
+use craft_ui::layout_components::{Row as Line, Stack};
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::commands::{CommandStates, FireSource};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::inspect::{self, Recorded};
 use craft_ui::style::SlotState;
+use craft_ui::tabs::{Tab, TabKind};
 use craft_ui::testing::style::root_token_resolves;
 use craft_ui::testing::{Fixture, MemoRun, input, last_frame_memo_runs, trial};
-use craft_ui_gallery::chrome::{ContextBar, Marked, Menus, SidesLayout, places, show_sides};
+use craft_ui_gallery::chrome::{ContextBar, Legend, Marked, Menus, SidesLayout, group_places, places, show_sides};
 use craft_ui_gallery::viewer::{Preview, PreviewFacts, PreviewModes, PreviewState, Row, Side, ViewCommands};
 use egui::{Color32, Key, Modifiers, Ui, vec2};
 use std::cell::RefCell;
@@ -55,12 +56,17 @@ fn scene(ui: &mut Ui, _: &Side) {
 
 /// The sides of `state` over `document`, with the places of `roles` outlined, in a fixture of their own.
 fn host(state: &Rc<RefCell<PreviewState>>, document: Arc<ThemeDef>, roles: Vec<ColorToken>) -> Fixture {
+    host_of(state, document, roles, scene)
+}
+
+/// [`host`] over the scene `shown`.
+fn host_of(state: &Rc<RefCell<PreviewState>>, document: Arc<ThemeDef>, roles: Vec<ColorToken>, mut shown_scene: fn(&mut Ui, &Side)) -> Fixture {
     let shown = Rc::clone(state);
     let mut fixture = Fixture::new(move |ui| {
         let mut state = shown.borrow_mut();
         let sides = sides_of(&state, &document);
         let mut layout = SidesLayout::of(&state);
-        show_sides(ui, &mut layout, &sides, &Marked::new(&roles, &[], None), &mut scene);
+        show_sides(ui, &mut layout, &sides, &Marked::new(&roles, &[], None), &mut shown_scene);
         layout.store(&mut state);
     });
     fixture.room(vec2(640.0, 240.0)).settle();
@@ -121,6 +127,36 @@ fn the_mode_segment_and_view_mode_share_one_state() {
         .find(|segment| tree.name_of(segment.node) == Some("Light and dark side by side"))
         .expect("the side by side segment");
     assert_eq!(tree.toggled_of(both.node), Some(Mixed::Same(true)), "the segment shows View › Side by Side");
+}
+
+/// While Show Uses outlines a role, the bar's legend shows its swatch, its code and the place count; its × clears the
+/// outlines and the Used by row they were narrowed to.
+#[trial]
+fn the_legend_names_the_outlines_and_its_close_clears_them() {
+    let mut look = PreviewState::default();
+    look.uses_of = Some(UseGroup::new(ColorToken::AccentStrong, "Button", "surface.fill", SlotState::Off(craft_theme::State::Rest)));
+    let state = Rc::new(RefCell::new((Preview::CanvasApp, look, None)));
+    let shown = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let (scene, look, app) = &mut *shown.borrow_mut();
+        let mut bar = ContextBar::new(scene, look, app, &[]);
+        if bar.state.uses {
+            let mut legend = Legend::new("accent.strong", Some(craft_theme::Rgba([40, 90, 200, 255])), 3);
+            legend.group = Some("Button \u{203a} surface.fill".to_owned());
+            bar.legend = Some(legend);
+        }
+        bar.show(ui);
+    });
+    fixture.room(vec2(1200.0, 120.0)).settle();
+    assert!(fixture.by_label("accent.strong").is_some(), "the legend names the role");
+    assert!(fixture.by_label("3").is_some(), "and counts its places");
+    assert!(fixture.by_label("Colour of accent.strong").is_some(), "with its swatch");
+    let close = fixture.by_label("Clear outlines").expect("the legend's ×");
+    fixture.click(&close).settle();
+    let look = &state.borrow().1;
+    assert!(!look.uses, "× turns Show Uses off");
+    assert_eq!(look.uses_of, None, "and drops the Used by row");
+    assert!(fixture.by_label("Clear outlines").is_none(), "the legend is gone");
 }
 
 /// The Mode and Contrast segments show icons, named by their labels: the segments are found by those names and no
@@ -252,6 +288,62 @@ fn a_highlight_outlines_exactly_the_traced_places_of_a_role() {
     fixture.idle(3);
     let ran: Vec<_> = last_frame_memo_runs(fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).collect();
     assert!(ran.is_empty(), "an idle frame runs no view: {ran:?}");
+}
+
+/// A plain Button and two text tabs, the second selected.
+fn states_scene(ui: &mut Ui, _: &Side) {
+    Stack::new().show(ui, |ui, _| {
+        Button::new("Paste").show(ui);
+        Line::new().show(ui, |ui, _| {
+            Tab::new("Layers").kind(TabKind::Text).show(ui);
+            Tab::new("Paths").kind(TabKind::Text).selected(true).show(ui);
+        });
+    });
+}
+
+/// A component is a place of a role only in the state it is drawn in. A role the plain Button takes only on hover
+/// outlines nothing at rest, counts no place, and is listed as `also on hover`; the focus ring's role has no place
+/// while nothing shows focus; a text tab's underline is a place on the selected tab only, and its Used by row names
+/// the state. The pointer over the Button changes neither the record nor the uses.
+#[trial]
+fn a_role_used_only_on_hover_outlines_nothing_at_rest_and_is_listed() {
+    let (document, _) = themes();
+    let state = Rc::new(RefCell::new(PreviewState::default()));
+    let mut fixture = host_of(&state, Arc::clone(&document), Vec::new(), states_scene);
+    let side = sides_of(&state.borrow(), &document).remove(0);
+    let recorded: Arc<Recorded> = inspect::recorded(fixture.ctx(), side.region()).expect("the side's region ran");
+    let uses = RoleUses::of(&[Arc::clone(recorded.traces())]);
+    let button = recorded.elements.iter().find(|element| element.component == "Button" && element.part.is_none()).expect("the button");
+    let trace = button.trace.as_ref().expect("the region traces");
+    let at_rest: Vec<ColorToken> = trace.shown(button.drawn.unwrap_or_default()).filter_map(|slot| slot.source.role()).collect();
+    let hover_only = trace
+        .slots
+        .iter()
+        .filter(|slot| slot.state == SlotState::Off(craft_theme::State::Hover))
+        .filter_map(|slot| slot.source.role())
+        .find(|token| !at_rest.contains(token) && uses.of_role(*token).iter().all(|used| !used.shown))
+        .expect("a role the plain Button takes only on hover");
+    assert_eq!(places(&recorded, &[hover_only]).count(), 0, "{} outlines nothing at rest", hover_only.path());
+    assert_eq!(uses.summary(&[hover_only]).places, 0, "and counts no place");
+    assert!(!uses.of_role(hover_only).is_empty(), "its use is kept");
+    assert!(uses.also(hover_only).contains(&"hover".to_owned()), "and listed: {:?}", uses.also(hover_only));
+    assert_eq!(places(&recorded, &[ColorToken::LineFocus]).count(), 0, "no focus ring shows");
+    let tabs: Vec<usize> = recorded.elements.iter().enumerate().filter(|(_, e)| e.component == "Tab" && e.part.is_none()).map(|(at, _)| at).collect();
+    assert_eq!(tabs.len(), 2, "two tabs");
+    let underline = uses
+        .groups(ColorToken::TextNormal)
+        .into_iter()
+        .find(|(group, _)| group.component == "Tab" && group.slot == "underline")
+        .expect("the underline is a Used by row of text.normal");
+    assert_eq!(underline.0.label(), "Tab \u{203a} underline \u{b7} selected");
+    assert_eq!(underline.1, 1, "one place");
+    let marked: Vec<usize> = group_places(&recorded, &underline.0).collect();
+    assert_eq!(marked, vec![tabs[1]], "the selected tab only");
+    // The pointer over the Button: no new record, no new uses.
+    let over = fixture.by_label("Paste").expect("the button").center();
+    fixture.frame(vec![craft_ui::testing::pointer::moved(over)]).settle();
+    let again = inspect::recorded(fixture.ctx(), side.region()).expect("the side's region ran");
+    assert!(Arc::ptr_eq(&recorded, &again), "a hover keeps the record");
 }
 
 /// What the trial's memoized scene shows: a count, as an app's tracked state.
@@ -391,7 +483,7 @@ fn the_part_colour_row_menu_selects_its_role() {
     host.fixture.click(&button).settle();
     let at = host.fixture.by_label("surface.fill").expect("the part view's fill row").center();
     host.fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]).settle();
-    assert!(host.fixture.by_label("Highlight").is_some(), "the menu offers Highlight");
+    assert!(host.fixture.by_label("Highlight").is_none(), "one Show Uses row, no Highlight row");
     let show = host.fixture.by_label("Show Uses").expect("the menu offers Show Uses");
     host.fixture.click(&show).settle();
     assert_eq!(*host.selected.borrow().get(), Selection::Role(ColorToken::AccentStrong), "the row's role is selected");

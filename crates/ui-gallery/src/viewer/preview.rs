@@ -6,6 +6,7 @@ use super::appearance::{CONTRASTS, DENSITIES};
 use super::commands::ViewCommands;
 use craft_behavior::dock::SplitSize;
 use craft_theme::{Contrast, ContrastChoice, Mode, Size, ThemeDef, ThemeId, Variants};
+use craft_theme_editor::UseGroup;
 use craft_ui::contract::ThemeScope;
 use craft_ui::runtime::commands::{CommandState, CommandStates, FirePhase};
 use std::sync::Arc;
@@ -73,6 +74,8 @@ pub struct PreviewState {
     pub zoom: usize,
     /// Whether the places of the selection are outlined.
     pub uses: bool,
+    /// The one Used by row whose places are outlined in place of all of the selection's, while it is the selection's.
+    pub uses_of: Option<UseGroup>,
     /// The pick tool is on: hover outlines the element under the pointer and a click selects it.
     pub pick: bool,
     /// Whether the places whose colour differs from the saved theme are outlined.
@@ -95,6 +98,7 @@ impl Default for PreviewState {
             picking: false,
             zoom: FIT,
             uses: true,
+            uses_of: None,
             pick: false,
             changes: false,
             modes_split: EVEN,
@@ -168,7 +172,7 @@ impl PreviewState {
             // While another theme shows, the item is checked and ends the compare.
             ViewCommands::CompareTheme if self.other.is_some() => self.other = None,
             ViewCommands::CompareTheme => self.picking = true,
-            ViewCommands::HighlightUses => self.uses = !self.uses,
+            ViewCommands::ShowUses => self.show_uses(!self.uses),
             ViewCommands::PickTool => self.pick = !self.pick,
             ViewCommands::HighlightChanges => self.changes = !self.changes,
             ViewCommands::ZoomIn => self.zoom = (self.zoom + 1).min(ZOOM_STEPS.len() - 1),
@@ -177,6 +181,12 @@ impl PreviewState {
             _ => return false,
         }
         true
+    }
+
+    /// Outlines the selection's places, or stops; either way every place of the selection, not one Used by row.
+    pub fn show_uses(&mut self, on: bool) {
+        self.uses = on;
+        self.uses_of = None;
     }
 
     fn compare(&mut self, against: Against, key: Option<FirePhase>) {
@@ -209,7 +219,7 @@ impl PreviewState {
         states.set(ViewCommands::BeforeAfter, CommandState::new().enabled(facts.changed).checked(self.against() == Some(Against::Saved)));
         states.set(ViewCommands::CompareBase, CommandState::new().enabled(facts.has_base).checked(self.against() == Some(Against::Base)));
         states.set(ViewCommands::CompareTheme, CommandState::new().checked(self.other.is_some()));
-        states.set(ViewCommands::HighlightUses, CommandState::new().checked(self.uses));
+        states.set(ViewCommands::ShowUses, CommandState::new().checked(self.uses));
         states.set(ViewCommands::PickTool, CommandState::new().checked(self.pick));
         states.set(ViewCommands::HighlightChanges, CommandState::new().enabled(facts.changed).checked(self.changes));
         states.set(ViewCommands::ZoomIn, CommandState::new().enabled(self.zoom + 1 < ZOOM_STEPS.len()));

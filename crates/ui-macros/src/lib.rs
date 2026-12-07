@@ -128,6 +128,11 @@ pub fn derive_component_style(input: TokenStream) -> TokenStream {
 /// (`StyleColor`, `Color32`, `Stroke`, `Shadow`, `SurfaceLook`, `TextLook`, `IconLook`, `FocusLook`, `TrackLook`) and every field
 /// marked `#[style(colors)]`, a nested look that implements `StyleColors` itself; on an enum, the fields of the
 /// variant the value holds. `ComponentStyle`'s derive walks its fields the same way.
+///
+/// The walk gives each colour the state it shows in. A `Stateful` field states its own; the focus ring shows only
+/// while focus is visible; a plain colour that the component paints only in some state declares it with
+/// `#[style(shown = "selected")]`: `hover`, `pressed`, `disabled`, or flags joined by `+` (`selected`, `checked`,
+/// `open`, `focus_visible`, …). Without it a plain colour counts as shown in every state.
 #[proc_macro_derive(StyleColors, attributes(style))]
 pub fn derive_style_colors(input: TokenStream) -> TokenStream {
     expanded(style::derive_colors(input.into()))

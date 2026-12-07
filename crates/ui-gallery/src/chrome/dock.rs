@@ -45,15 +45,15 @@ pub struct GalleryDock<'a> {
     pub rows: (Row, Option<Row>),
     /// The roles whose places the preview outlines.
     pub roles: Vec<ColorToken>,
-    /// The places of the outlined roles in the sides' traces, which the context bar counts while Highlight Uses is on.
-    pub places: Option<usize>,
+    /// What Show Uses outlines, which the context bar's legend names while it outlines something.
+    pub legend: Option<super::context_bar::Legend>,
     /// The preview's regions trace their components' styles (see `scenes::traces`).
     pub traced: bool,
     /// The part the editor has selected, which the preview outlines.
     pub picked: Option<PickedPart>,
     /// The part the preview's pick tool picked in this pass.
     pub pick_out: Option<PickedPart>,
-    /// The role a row of the picked part's menu chose in this pass, and whether it also turns Highlight Uses on.
+    /// The role a row of the picked part's menu chose in this pass, and whether it also turns Show Uses on.
     pub role_out: Option<(ColorToken, bool)>,
     /// The roles whose colour changed, whose places Highlight Changes outlines.
     pub changed: Vec<ColorToken>,

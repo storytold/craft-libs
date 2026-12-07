@@ -6,9 +6,10 @@
 //! is checked against the real style, so a style that branches on colour values never names a role it did not use.
 
 use super::look::{ColorWalk, ComponentStyle, SlotPath, SlotState, StyleColor, StyleColors, SurfaceKind};
+use super::state::StateSet;
 use super::surface::{BandFill, band_color, surface_style};
 use super::tokens::UiTokens;
-use craft_theme::{ColorToken, ColorTokens, Edge, Rgba, Tokens};
+use craft_theme::{ColorToken, ColorTokens, Edge, Flags, Rgba, State, Tokens};
 use egui::Color32;
 use std::sync::Arc;
 
@@ -179,9 +180,86 @@ impl StyleTrace {
         self.slots.iter().find(|s| s.slot == slot && s.state == state)
     }
 
-    /// Whether a slot takes the role `token`'s colour, as it is or faded, in any state: the component is a place where
-    /// the role shows.
+    /// Whether a slot takes the role `token`'s colour, as it is or faded, in any state.
     pub fn names(&self, token: ColorToken) -> bool {
-        self.slots.iter().any(|slot| matches!(slot.source, SlotSource::Role(role) | SlotSource::Faded(role, _) if role == token))
+        self.slots.iter().any(|slot| slot.source.role() == Some(token))
+    }
+
+    /// The slots a component in `drawn` paints, as `Stateful::resolve` picks them: a plain colour always (unless it
+    /// declares a state of its own); while disabled, the disabled look, the on one when the component is on; else the
+    /// first flag look of a slot whose flags are all set, or the on look of the state when the component is on and
+    /// the slot has on looks, or the off look of the state.
+    pub fn shown(&self, drawn: Drawn) -> impl Iterator<Item = &TraceSlot> {
+        self.slots.iter().filter(move |slot| self.drawn_in(slot, drawn))
+    }
+
+    /// Whether a slot the component paints in `drawn` takes the role `token`: the component is a place where the role
+    /// shows.
+    pub fn shows(&self, token: ColorToken, drawn: Drawn) -> bool {
+        self.shown(drawn).any(|slot| slot.source.role() == Some(token))
+    }
+
+    fn drawn_in(&self, slot: &TraceSlot, drawn: Drawn) -> bool {
+        let same = || self.slots.iter().filter(|other| other.slot == slot.slot);
+        let on = drawn.flags.intersects(Flags::ON) && same().any(|other| matches!(other.state, SlotState::On(_)));
+        let disabled = drawn.state == State::Disabled;
+        let flag_look = || {
+            same().find_map(|other| match other.state {
+                SlotState::When(mask) if !mask.is_empty() && drawn.flags.contains(mask) => Some(other.state),
+                _ => None,
+            })
+        };
+        match slot.state {
+            SlotState::Any => true,
+            SlotState::When(_) => !disabled && flag_look() == Some(slot.state),
+            SlotState::Off(state) => state == drawn.state && !on && (disabled || flag_look().is_none()),
+            SlotState::On(state) => state == drawn.state && on && (disabled || flag_look().is_none()),
+        }
+    }
+}
+
+impl SlotSource {
+    /// The role the colour comes from, as it is or faded.
+    pub fn role(self) -> Option<ColorToken> {
+        match self {
+            SlotSource::Role(token) | SlotSource::Faded(token, _) => Some(token),
+            SlotSource::Computed | SlotSource::Fixed => None,
+        }
+    }
+}
+
+/// The state a component is drawn in, as the style trace reads it: disabled, its flags, and pressed while one of its
+/// popups is open. The pointer's hover and press are left out, so what a region records stays as it is while the
+/// pointer moves over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Drawn {
+    /// Rest, pressed while open, or disabled.
+    pub state: State,
+    /// The value flags.
+    pub flags: Flags,
+}
+
+/// At rest with no flags.
+impl Default for Drawn {
+    fn default() -> Self {
+        Drawn { state: State::Rest, flags: Flags::empty() }
+    }
+}
+
+impl Drawn {
+    /// The component in `state` with `flags`, as given.
+    pub const fn new(state: State, flags: Flags) -> Self {
+        Drawn { state, flags }
+    }
+
+    /// The settled part of the state set `set`.
+    pub fn of(set: &StateSet) -> Self {
+        let state = match set.state {
+            State::Hover => State::Rest,
+            State::Pressed if !set.flags.contains(Flags::OPEN) => State::Rest,
+            state => state,
+        };
+        Drawn { state, flags: set.flags }
     }
 }

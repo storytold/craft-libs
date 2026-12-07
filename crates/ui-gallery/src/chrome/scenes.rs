@@ -14,7 +14,7 @@ use crate::viewer::{Preview, PreviewState, Side};
 use craft_behavior::dock::SplitSize;
 use craft_behavior::{Axis, CanvasTransform};
 use craft_theme::ColorToken;
-use craft_theme_editor::{PickedPart, RoleFacts, RoleMenu, copy_role, role_rows_with, show_menu};
+use craft_theme_editor::{PickedPart, RoleFacts, RoleMenu, UseGroup, copy_role, role_rows_with, show_menu};
 use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, Show as _, ShowContainer as _, SizeLimits};
 use craft_ui::display::{Mark, MarkLine, PlaceMarks, TargetMark};
 use craft_ui::docking::tree::FrameRules;
@@ -23,7 +23,7 @@ use craft_ui::layout_components::Stack;
 use craft_ui::menu::MenuRow;
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::inspect::{self, Recorded};
-use craft_ui::style::{SlotSource, SurfaceKind};
+use craft_ui::style::SurfaceKind;
 use egui::{Rect, Ui, Vec2};
 
 /// The even split two sides go back to on a double click of their divider.
@@ -36,15 +36,17 @@ pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui) {
     let roles: Vec<ColorToken> =
         if dock.preview_state.uses { dock.roles.iter().copied().filter(|role| Some(*role) != issue).collect() } else { Vec::new() };
     let changed = dock.changed.clone();
-    let marked = Marked::new(&roles, &changed, issue);
+    let group = dock.preview_state.uses_of.clone().filter(|group| roles.contains(&group.token));
+    let mut marked = Marked::new(&roles, &changed, issue);
+    marked.group = group.as_ref();
     let scene = *dock.preview;
-    let places = dock.places;
+    let legend = dock.legend.clone();
     Stack::new().fill().show(ui, |ui, _| {
         let compared = dock.preview_state.other.as_ref().map(|id| id.as_str().to_owned());
         let mut bar = ContextBar::new(&mut *dock.preview, &mut *dock.preview_state, &mut dock.scope_app, &dock.apps);
         bar.variants = dock.rows.0.variants;
         bar.compared = compared;
-        bar.places = places;
+        bar.legend = legend.clone();
         bar.show(ui);
         let mut layout = SidesLayout::of(dock.preview_state);
         layout.traced = dock.traced;
@@ -57,7 +59,7 @@ pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui) {
     compare::picker(ui, dock.preview_state, dock.themes, dock.specimens, dock.document.as_ref());
 }
 
-/// Whether the preview's regions trace their components' styles: for the outlines (Highlight Uses) or for what the
+/// Whether the preview's regions trace their components' styles: for the outlines (Show Uses) or for what the
 /// selection's views read from the records (the Used by line), or for the outlines of changed places and of a shown
 /// issue (`marked`: Highlight Changes is on or its flash runs, or an Issues row showed a pair).
 pub(super) fn traces(state: &PreviewState, selection: &craft_theme_editor::Selection, marked: bool) -> bool {
@@ -89,7 +91,7 @@ fn show_scene(dock: &mut GalleryDock<'_>, ui: &mut Ui, scene: Preview) {
 pub struct SidesLayout {
     /// The zoom every side shows at.
     pub zoom: f32,
-    /// The regions trace their components' styles (Highlight Uses is on).
+    /// The regions trace their components' styles (Show Uses is on).
     pub traced: bool,
     /// The pick tool is on: the sides take the pointer, outline the element under it and pick it on a click.
     pub pick: bool,
@@ -97,7 +99,7 @@ pub struct SidesLayout {
     pub picked: Option<PickedPart>,
     /// The part a click picked in this pass.
     pub pick_out: Option<PickedPart>,
-    /// The role a row of the picked part's menu chose, and whether it turns Highlight Uses on.
+    /// The role a row of the picked part's menu chose, and whether it turns Show Uses on.
     pub role_out: Option<(ColorToken, bool)>,
     /// The light side's share when both modes show.
     pub modes_split: SplitSize,
@@ -128,13 +130,15 @@ impl SidesLayout {
     }
 }
 
-/// The places the sides outline besides the pick tool's: the roles of Highlight Uses (dashed), the changed roles of
+/// The places the sides outline besides the pick tool's: the roles of Show Uses (dashed), the changed roles of
 /// Highlight Changes (dotted), and the role of a shown issue (solid, with a target mark on its first place).
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct Marked<'a> {
-    /// The roles Highlight Uses outlines.
+    /// The roles Show Uses outlines.
     pub roles: &'a [ColorToken],
+    /// The one Used by row Show Uses outlines in place of every place of `roles`.
+    pub group: Option<&'a UseGroup>,
     /// The roles Highlight Changes outlines.
     pub changed: &'a [ColorToken],
     /// The foreground of the pair an Issues row showed.
@@ -144,7 +148,7 @@ pub struct Marked<'a> {
 impl<'a> Marked<'a> {
     /// The places of `roles` (dashed), `changed` (dotted) and `issue` (solid, with a target mark).
     pub fn new(roles: &'a [ColorToken], changed: &'a [ColorToken], issue: Option<ColorToken>) -> Self {
-        Marked { roles, changed, issue }
+        Marked { roles, group: None, changed, issue }
     }
 }
 
@@ -232,6 +236,7 @@ fn show_side(
                 region: key,
                 mode: side.mode,
                 roles: marked.roles,
+                group: marked.group,
                 changed: marked.changed,
                 issue: marked.issue,
                 picked,
@@ -261,6 +266,8 @@ struct MarksProps<'a> {
     mode: craft_theme::Mode,
     #[memo_props(hash = "plain enums")]
     roles: &'a [ColorToken],
+    #[memo_props(hash = "plain data")]
+    group: Option<&'a UseGroup>,
     #[memo_props(hash = "plain enums")]
     changed: &'a [ColorToken],
     #[memo_props(hash = "a plain enum")]
@@ -271,7 +278,7 @@ struct MarksProps<'a> {
     target: bool,
     zoom: f32,
     clicked: Outbox<'a, PickedPart>,
-    /// The role a row of the picked part's menu chose, and whether it turns Highlight Uses on.
+    /// The role a row of the picked part's menu chose, and whether it turns Show Uses on.
     menu: Outbox<'a, (ColorToken, bool)>,
 }
 
@@ -282,7 +289,8 @@ fn marks_view(props: &mut MarksProps<'_>, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     let room = ui.max_rect();
     let Some(recorded) = inspect::recorded(&ctx, props.region) else { return };
-    let marked = Marked::new(props.roles, props.changed, props.issue);
+    let mut marked = Marked::new(props.roles, props.changed, props.issue);
+    marked.group = props.group;
     let mut marks = marks(&recorded, &marked);
     if let Some(at) = props.picked.and_then(|id| element_at(&recorded, id)) {
         marks.push(Mark::new(recorded.elements[at].rect, MarkLine::Solid));
@@ -326,8 +334,8 @@ fn marks_view(props: &mut MarksProps<'_>, ui: &mut Ui) {
 }
 
 /// The context menu of the picked part: one submenu per colour slot that takes a role, labelled with the slot and the
-/// role's code, each holding the rows every role menu has. The role a row chose, and whether it also turns Highlight
-/// Uses on.
+/// role's code, each holding the rows every role menu has. The role a row chose, and whether it also turns Show Uses
+/// on.
 fn picked_menu(ui: &mut Ui, opener: &egui::Response, recorded: &Recorded, at: usize) -> Option<(ColorToken, bool)> {
     let element = &recorded.elements[at];
     let (trace, colors) = element.trace.as_ref().zip(element.colors.as_ref())?;
@@ -335,7 +343,7 @@ fn picked_menu(ui: &mut Ui, opener: &egui::Response, recorded: &Recorded, at: us
     let mut hexes: Vec<(ColorToken, craft_theme::Rgba)> = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     for (slot, color) in trace.slots.iter().zip(colors.iter()) {
-        let (SlotSource::Role(token) | SlotSource::Faded(token, _)) = slot.source else { continue };
+        let Some(token) = slot.source.role() else { continue };
         if seen.contains(&slot.slot.as_str()) {
             continue;
         }
@@ -349,8 +357,8 @@ fn picked_menu(ui: &mut Ui, opener: &egui::Response, recorded: &Recorded, at: us
     }
     let (token, item) = show_menu(ui, "Picked part", opener, &rows)?;
     match item {
-        RoleMenu::Highlight => Some((token, true)),
-        RoleMenu::ShowUses | RoleMenu::SetForApp | RoleMenu::Toggle | RoleMenu::RemoveAppValue => Some((token, false)),
+        RoleMenu::ShowUses => Some((token, true)),
+        RoleMenu::SetForApp | RoleMenu::Toggle | RoleMenu::RemoveAppValue => Some((token, false)),
         copy => {
             if let Some((_, color)) = hexes.iter().find(|(role, _)| *role == token) {
                 copy_role(ui.ctx(), copy, *color, token.path());
@@ -376,11 +384,20 @@ fn element_at(recorded: &Recorded, id: egui::Id) -> Option<usize> {
 }
 
 /// The places of `recorded` where one of `roles` shows: every component (not its parts, which carry the same trace)
-/// whose style takes a role's colour in any state.
+/// that paints a role's colour in the state it is drawn in (`StyleTrace::shows`), as `RoleUses` counts them.
 pub fn places<'r>(recorded: &'r Recorded, roles: &'r [ColorToken]) -> impl Iterator<Item = usize> + 'r {
     recorded.elements.iter().enumerate().filter_map(move |(at, element)| {
         let trace = element.trace.as_ref().filter(|_| element.part.is_none())?;
-        roles.iter().any(|role| trace.names(*role)).then_some(at)
+        let drawn = element.drawn.unwrap_or_default();
+        roles.iter().any(|role| trace.shows(*role, drawn)).then_some(at)
+    })
+}
+
+/// The places of `recorded` of one Used by row: the components of its type that paint its slot in its state.
+pub fn group_places<'r>(recorded: &'r Recorded, group: &'r UseGroup) -> impl Iterator<Item = usize> + 'r {
+    recorded.elements.iter().enumerate().filter_map(move |(at, element)| {
+        let trace = element.trace.as_ref().filter(|_| element.part.is_none())?;
+        group.shown_by(element.component, trace, element.drawn.unwrap_or_default()).then_some(at)
     })
 }
 
@@ -388,7 +405,10 @@ pub fn places<'r>(recorded: &'r Recorded, roles: &'r [ColorToken]) -> impl Itera
 fn marks(recorded: &Recorded, marked: &Marked<'_>) -> Vec<Mark> {
     let line =
         |roles: &[ColorToken], line: MarkLine| places(recorded, roles).map(move |at| Mark::new(recorded.elements[at].rect, line)).collect::<Vec<_>>();
-    let mut marks = line(marked.roles, MarkLine::Dashed);
+    let mut marks = match marked.group {
+        Some(group) => group_places(recorded, group).map(|at| Mark::new(recorded.elements[at].rect, MarkLine::Dashed)).collect(),
+        None => line(marked.roles, MarkLine::Dashed),
+    };
     marks.extend(line(marked.changed, MarkLine::Dotted));
     if let Some(issue) = marked.issue {
         marks.extend(line(&[issue], MarkLine::Solid));

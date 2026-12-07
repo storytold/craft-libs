@@ -138,7 +138,7 @@ pub(super) fn seed_view(ui: &mut Ui, seed: Seed, modes: &[Arc<ModeExplained>], e
     {
         MemoView::new("craft-theme-editor.inspector.edit", EditView { mode, rows, was, is, select: Outbox::new(&mut select) }, edit_view).show(ui);
     }
-    super::used_by::used_by(ui, editing);
+    super::used_by::used_by(ui, editing, out);
     if let (Some(editing), Some(())) = (editing, drive_all.pop())
         && let Some(first) = modes.first()
     {

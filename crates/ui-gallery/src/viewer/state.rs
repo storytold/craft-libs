@@ -15,7 +15,9 @@ use crate::mock::MockState;
 use craft_behavior::Selection;
 use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_theme::{AccentSeeds, AppIconSetId, AppId, AppSizes, Appearance, IconPackId, ModeChoice, Rgba, ThemeDef, ThemeId, Variants};
-use craft_theme_editor::{DraftLibrary, RootTheme, SessionKey, Specimens, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace, draft_library};
+use craft_theme_editor::{
+    DraftLibrary, RootTheme, SessionKey, ShowUses, Specimens, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace, draft_library,
+};
 use craft_theme_store::ShownSets;
 use craft_ui::contract::{CommandSet as _, Level, MemoProps, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
@@ -584,6 +586,27 @@ impl Viewer {
         let _ = self.dock_mut().set_visible(panel, true, Some(PanelId::Preview), false, PanelId::permissions);
     }
 
+    /// Runs what a Show Uses row, the Inspector's toggle or a Used by row asked: selects the role it names, outlines
+    /// the places (of one Used by row, or of the whole selection), and shows the Inspector's Used by; or stops.
+    pub fn show_uses(&mut self, asked: ShowUses) {
+        let group = match asked {
+            ShowUses::Off => {
+                self.preview_state.show_uses(false);
+                return;
+            }
+            ShowUses::Selection => None,
+            ShowUses::Role(token) => {
+                self.themes.selection.edit(|selected| selected.select(craft_theme_editor::Selection::Role(token)));
+                None
+            }
+            ShowUses::Group(group) => Some(group),
+            _ => return,
+        };
+        self.preview_state.show_uses(true);
+        self.preview_state.uses_of = group;
+        self.show_panel(PanelId::Inspector);
+    }
+
     /// Closes `panel` in the shown workspace; Window > `panel` brings it back.
     pub fn hide_panel(&mut self, panel: PanelId) {
         let _ = self.dock_mut().set_visible(panel, false, None, false, PanelId::permissions);
@@ -641,6 +664,10 @@ impl Viewer {
         // The theme workspaces' preview has its own mode, contrast and density; the window keeps the user's.
         let window_look = matches!(view, ViewCommands::Light | ViewCommands::Dark | ViewCommands::Contrast | ViewCommands::Density);
         if (self.workspace.is_theme() || !window_look) && self.preview_state.run(view, value, None) {
+            // Show Uses also shows the Inspector's Used by.
+            if view == ViewCommands::ShowUses && self.preview_state.uses && self.workspace.is_theme() {
+                self.show_panel(PanelId::Inspector);
+            }
             return true;
         }
         match view {

@@ -8,9 +8,12 @@ use craft_theme::edit::{self, Edit, Key, PinSlot, Seed, Value};
 use craft_theme::graph::DependencyGraph;
 use craft_theme::{AppId, Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeId, builtins};
 use craft_theme_editor::code::{SourceInput, SourceKind, parse, source_code};
-use craft_theme_editor::{ModeLink, Selection, SessionEdit, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace, blocked_sources};
+use craft_theme_editor::{
+    ModeLink, Selection, SessionEdit, ShowUses, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace, UseGroup, UsedBy, blocked_sources,
+};
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::layout_components::Row;
+use craft_ui::style::{Flags, SlotState};
 use craft_ui::testing::{Fixture, MemoRun, input, last_frame_memo_runs, last_pass_memo_runs, trial};
 use egui::Vec2;
 use std::cell::RefCell;
@@ -31,12 +34,17 @@ struct Inspector {
     fixture: Fixture,
     workspace: Rc<RefCell<ThemeWorkspace>>,
     theme: ThemeId,
-    /// The Highlight Uses requests the panels sent out.
-    highlights: Rc<RefCell<Vec<bool>>>,
+    /// The Show Uses requests the panels sent out.
+    highlights: Rc<RefCell<Vec<ShowUses>>>,
 }
 
 impl Inspector {
     fn new(session: ThemeSession, contrast: Contrast) -> Inspector {
+        Inspector::with_uses(session, contrast, UsedBy::default())
+    }
+
+    /// [`Inspector::new`] whose Used by section shows `uses`.
+    fn with_uses(session: ThemeSession, contrast: Contrast, uses: UsedBy) -> Inspector {
         let workspace = Rc::new(RefCell::new(ThemeWorkspace::new()));
         let theme = workspace.borrow_mut().sessions.open(session).id().clone();
         workspace.borrow_mut().selection.edit(|selection| selection.select(Selection::Role(TOKEN)));
@@ -45,10 +53,10 @@ impl Inspector {
         let asked = Rc::clone(&highlights);
         let mut fixture = Fixture::new(move |ui| {
             let mut workspace = shown.borrow_mut();
-            let mut panels = ThemePanels::new(&mut workspace, &id, appearance(contrast));
+            let mut panels = ThemePanels::new(&mut workspace, &id, appearance(contrast)).uses(uses.clone());
             Row::new().fill().show(ui, |ui, _| panels.show(ui, ThemePanel::Inspector));
             let output = panels.into_output();
-            asked.borrow_mut().extend(output.highlight);
+            asked.borrow_mut().extend(output.show_uses);
             workspace.apply(&id, output.edits);
         });
         fixture.room(Vec2::new(500.0, 1200.0)).motion(MotionMode::Reduced).settle();
@@ -310,12 +318,29 @@ fn in_an_app_scope_each_column_shows_the_app_value_over_the_theme_value_and_its_
     assert!((*workspace.borrow().app).is_none(), "the theme value's link switches to all apps");
 }
 
-/// ◎ in the head asks the host to highlight the selection's places.
+/// Show Uses in the head asks the host to outline the selection's places.
 #[trial]
-fn the_highlight_toggle_asks_the_host_to_outline_the_selection() {
+fn the_show_uses_toggle_asks_the_host_to_outline_the_selection() {
     let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
-    inspector.click("Highlight Uses");
-    assert_eq!(*inspector.highlights.borrow(), vec![true]);
+    inspector.click("Show Uses");
+    assert_eq!(*inspector.highlights.borrow(), vec![ShowUses::Selection]);
+}
+
+/// The role view's Used by lists one row per component slot and state with its places, and the states nothing is
+/// drawn in; a row's link asks the host to outline that row's places only.
+#[trial]
+fn a_used_by_row_asks_the_host_to_outline_its_places_only() {
+    let group = UseGroup::new(TOKEN, "Tab", "underline", SlotState::When(Flags::SELECTED));
+    let mut uses = UsedBy::default();
+    uses.summary.places = 3;
+    uses.summary.uses = 3;
+    uses.summary.components = 1;
+    uses.groups = vec![(group.clone(), 3)];
+    uses.also = vec!["hover".to_owned()];
+    let mut inspector = Inspector::with_uses(two_mode_session(), Contrast::Standard, uses);
+    assert!(inspector.shows("also on hover"), "the states nothing is drawn in are listed");
+    inspector.click("Tab \u{203a} underline \u{b7} selected");
+    assert_eq!(*inspector.highlights.borrow(), vec![ShowUses::Group(group)]);
 }
 
 /// A shape field selection shows its row, the base's value and Used by.

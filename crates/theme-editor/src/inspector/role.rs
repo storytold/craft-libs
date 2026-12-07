@@ -130,7 +130,7 @@ pub(super) fn role_view(
     }
     value_section(ui, token, modes, editing, out);
     from_section(ui, token, modes, editing, out);
-    super::used_by::used_by(ui, editing);
+    super::used_by::used_by(ui, editing, out);
     contrast_section(ui, token, modes, editing, issue, out);
 }
 

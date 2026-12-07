@@ -11,9 +11,7 @@ use egui::Response;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PlainData)]
 #[non_exhaustive]
 pub enum RoleMenu {
-    /// Selects the role and outlines its places in the preview.
-    Highlight,
-    /// Selects the role, so the Inspector's Used by lists its places.
+    /// Selects the role, outlines its places in the preview and shows the Inspector's Used by.
     ShowUses,
     /// Sets the role by hand, or makes it follow its source again.
     Toggle,
@@ -57,8 +55,7 @@ pub fn role_rows(facts: RoleFacts<'_>) -> Vec<MenuRow<RoleMenu>> {
 
 /// [`role_rows`] whose rows pick `wrap(row)`, for a menu that holds the rows of several roles.
 pub fn role_rows_with<T: Clone + PartialEq>(facts: RoleFacts<'_>, wrap: impl Fn(RoleMenu) -> T) -> Vec<MenuRow<T>> {
-    let mut rows: Vec<MenuRow<T>> =
-        vec![Entry::new(wrap(RoleMenu::Highlight), "Highlight").into(), Entry::new(wrap(RoleMenu::ShowUses), "Show Uses").into()];
+    let mut rows: Vec<MenuRow<T>> = vec![Entry::new(wrap(RoleMenu::ShowUses), "Show Uses").into()];
     match (facts.app, facts.by_hand) {
         (Some(app), _) if facts.app_set => {
             rows.push(Entry::new(wrap(RoleMenu::RemoveAppValue), format!("Remove {app} Value")).enabled(facts.editable).into());

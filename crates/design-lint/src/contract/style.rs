@@ -139,6 +139,10 @@ fn colors_visited<'f>(cx: &Cx<'_>, owner: &syn::Ident, attrs: &[Attribute], fiel
             let mut walked = false;
             let _ = a.parse_nested_meta(|meta| {
                 walked |= ["colors", "surface", "focus", "text", "icon"].iter().any(|w| meta.path.is_ident(w));
+                // `shown = ".."` declares the state a colour paints in; its value is read past so later marks count.
+                if meta.path.is_ident("shown") {
+                    let _: syn::LitStr = meta.value()?.parse()?;
+                }
                 Ok(())
             });
             walked

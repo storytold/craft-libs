@@ -106,9 +106,9 @@ pub struct Editing<'a> {
     pub app: Option<AppScope<'a>>,
     /// What the icon views read; without it they show nothing.
     pub icons: Option<&'a IconsContext<'a>>,
-    /// The counts of the Used by line, from the preview's traced regions.
-    pub uses: crate::uses::UsesSummary,
-    /// Whether the preview highlights the selection's places now: the ◎ toggles show it.
+    /// What the Used by section shows, from the preview's traced regions.
+    pub uses: Option<&'a crate::uses::UsedBy>,
+    /// Whether the preview outlines the selection's places now: the Show Uses toggle shows it.
     pub highlighting: bool,
     /// The density the shape fields fall back to.
     pub size: craft_theme::Size,
@@ -140,7 +140,7 @@ impl<'a> Editing<'a> {
             before: None,
             app: None,
             icons: None,
-            uses: crate::uses::UsesSummary::default(),
+            uses: None,
             highlighting: false,
             size: craft_theme::Size::default(),
             base: None,
@@ -175,14 +175,14 @@ impl<'a> Editing<'a> {
         self
     }
 
-    /// The Used by line shows `uses`.
+    /// The Used by section shows `uses`.
     #[must_use]
-    pub fn uses(mut self, uses: crate::uses::UsesSummary) -> Self {
-        self.uses = uses;
+    pub fn uses(mut self, uses: &'a crate::uses::UsedBy) -> Self {
+        self.uses = Some(uses);
         self
     }
 
-    /// The preview highlights the selection's places now when `highlighting`.
+    /// The preview outlines the selection's places now when `highlighting`.
     #[must_use]
     pub fn highlighting(mut self, highlighting: bool) -> Self {
         self.highlighting = highlighting;
@@ -221,8 +221,8 @@ pub struct InspectorOutput {
     pub step: Option<Step>,
     /// A code the user followed: the selection to make.
     pub select: Option<Selection>,
-    /// ◎ asked the preview to highlight (true) or stop highlighting (false) the selection's places.
-    pub highlight: Option<bool>,
+    /// The Show Uses toggle or a Used by row asked the preview to outline places, or to stop.
+    pub show_uses: Option<crate::uses::ShowUses>,
     /// The ☀☾ link was toggled to this.
     pub link: Option<ModeLink>,
     /// The link of a theme value was followed: the scope becomes all apps.
@@ -327,17 +327,18 @@ fn head(ui: &mut Ui, selected: &Selected, modes: &[Arc<ModeExplained>], editing:
             let _ = IconButton::new(IconId::new("info")).label("Where it shows").tooltip(where_it_shows(token)).show(ui);
         }
         if matches!(selection, Selection::Role(_) | Selection::Issue(_) | Selection::Seed(_)) {
-            highlight_toggle(ui, editing, out);
+            show_uses_toggle(ui, editing, out);
         }
     });
 }
 
-/// ◎: outlines the selection's places in the preview, or stops.
-pub(super) fn highlight_toggle(ui: &mut Ui, editing: Option<&Editing<'_>>, out: &mut InspectorOutput) {
+/// Show Uses: outlines the selection's places in the preview, or stops.
+fn show_uses_toggle(ui: &mut Ui, editing: Option<&Editing<'_>>, out: &mut InspectorOutput) {
+    use crate::uses::ShowUses;
     let on = editing.is_some_and(|editing| editing.highlighting);
-    let label = if on { "Stop highlighting" } else { "Highlight Uses" };
-    if clicked(&IconButton::new(IconId::new("eye")).label(label).tooltip(label).enabled(editing.is_some()).show(ui)) {
-        out.highlight = Some(!on);
+    let tooltip = if on { "Stop outlining the places in the preview" } else { "Outline the places in the preview" };
+    if clicked(&IconButton::new(IconId::new("eye")).label("Show Uses").tooltip(tooltip).selected(on).enabled(editing.is_some()).show(ui)) {
+        out.show_uses = Some(if on { ShowUses::Off } else { ShowUses::Selection });
     }
 }
 
