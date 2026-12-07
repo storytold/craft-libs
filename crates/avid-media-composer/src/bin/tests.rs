@@ -187,3 +187,13 @@ fn large_object_indexes_are_bounded_and_cancellable() {
     assert!(index(&truncated).is_err());
     assert!(index(&make(MAX_OBJECTS + 1)).unwrap_err().to_string().contains("excessive object count"));
 }
+
+#[test]
+fn an_object_count_beyond_the_table_is_refused() {
+    let source = fixture(ByteOrder::Little);
+    let header = index(&source).unwrap().objects[0].offset;
+    let mut bytes = source[..header].to_vec();
+    // Under the object cap, but there is no table behind the header.
+    bytes[43..47].copy_from_slice(&1_999_999u32.to_le_bytes());
+    assert!(index(&bytes).unwrap_err().to_string().contains("invalid or excessive object count"));
+}

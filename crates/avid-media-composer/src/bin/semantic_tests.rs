@@ -544,3 +544,11 @@ fn endian_id_utf8_and_high_word_timecode_are_independent() {
         }
     }
 }
+
+#[test]
+fn a_byte_left_after_a_semantic_object_is_refused() {
+    let mut b = attributes();
+    assert!(bin(*b"ATTR", &b, ByteOrder::Little).decode(1).is_ok());
+    b.push(0);
+    assert!(bin(*b"ATTR", &b, ByteOrder::Little).decode(1).unwrap_err().to_string().contains("unparsed semantic object bytes"));
+}

@@ -30,7 +30,7 @@ Tests cover:
 - **Exact consumption:** each object must be consumed exactly. Unknown semantic classes and extensions fail explicitly, while unknown objects stay borrowed raw payloads in the index.
 - **Effects:** decoding an effect's fields does not mean its rendering semantics are supported.
 
-SLCT group selectors keep their ordered `alternatives`, per-alternative track properties and raw selection fields. Alternatives are neither sequential edits nor simultaneous effect inputs. They deliberately stay outside generic effect bypass, because the saved active-choice semantics still need paired fixtures. This is evidence preservation, not group-clip playback support. No angle or audio source is inferred from a selector's ordinal.
+SLCT group selectors keep their ordered alternatives in `tracks`, with per-alternative track properties and raw selection fields. Alternatives are neither sequential edits nor simultaneous effect inputs. The saved active-choice semantics still need paired fixtures. This is evidence preservation, not group-clip playback support. No angle or audio source is inferred from a selector's ordinal.
 
 Text and identifiers:
 - MacRoman text is decoded with pinned `encoding_rs`, against Unicode's Apple ROMAN.TXT revision c02 (2005-04-05). UTF-8 locator extensions are validated separately.
