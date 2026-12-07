@@ -414,6 +414,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self
     }
 
+    /// Enter in text that is no number ends the edit as leaving the field does: the edit is cancelled
+    /// (`CancelReason::Refused`) and the field shows its value again, so the host can say the entry was refused.
+    #[must_use]
+    pub fn cancel_rejected_submit(mut self) -> Self {
+        self.options.cancel_rejected_submit = true;
+        self
+    }
+
     /// The whole value is selected when the field takes focus, so typing replaces it, as a value field in a photo
     /// editor's sliders behaves. Focus by key or request selects it at once; a pointer press keeps the caret or range
     /// it makes, and a plain click selects the whole value once it is released, as an address bar does.
