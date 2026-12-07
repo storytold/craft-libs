@@ -1,7 +1,9 @@
 //! FBX: the same scene as ASCII and as every binary layout, textures, limits and hostile files.
 
 use super::hammer;
-use crate::fbx::{BINARY_MAGIC, Document, Prop, Record, is_binary, mesh_bytes, read, read_document, read_document_impl, value_bytes};
+use crate::fbx::{
+    BINARY_MAGIC, Document, PACKED_BOOKKEEPING, Prop, Record, is_binary, mesh_bytes, read, read_document, read_document_impl, value_bytes,
+};
 use crate::{AlphaMode, Corner, Error, Limits, NONE, Scene, mat_mul, no_external, transform_point};
 
 /// A Z-up scene: a Null parent with a mesh child (rotated, scaled, with a geometric offset)
@@ -457,11 +459,15 @@ fn arrays_are_charged_for_the_memory_they_keep() {
 
 #[test]
 fn compressed_arrays_in_several_records_fit_the_limit_their_records_need() {
-    // Two records of one compressed one-element array each need 220 bytes of the limit; the
-    // bookkeeping of an array waiting to be inflated is freed with its record and not charged.
+    // Two records of one compressed one-element array each need 220 bytes of the limit, and the
+    // bookkeeping of the array waiting to be inflated while its record is read. That is given
+    // back once the record is read, so the second record does not pay for the first one's.
     let record = |name: &str| Record { name: name.into(), props: vec![Prop::Ints(vec![1])], children: vec![] };
     let bin = write_binary(&[record("A"), record("B")], 7400, true);
-    assert_eq!(read_document(&bin, &Limits { max_data_bytes: 220, ..Limits::default() }).unwrap().records.len(), 2);
+    let read_at = |bytes: usize| read_document(&bin, &Limits { max_data_bytes: bytes, ..Limits::default() });
+    assert_eq!(read_at(220 + PACKED_BOOKKEEPING).unwrap().records.len(), 2);
+    // The bookkeeping of the array being read is counted, though only that of one record.
+    assert!(matches!(read_at(220), Err(Error::TooLarge(_))));
 }
 
 /// [`ASCII`] with two more Models instancing its geometry: `Copy` with the same two materials,

@@ -333,6 +333,12 @@ struct Packed<'a> {
     left: usize,
 }
 
+/// What a queued compressed array keeps besides its property: its [`Packed`] entry, its entry in
+/// the results of inflating and its entry in the places the values are put in. Charged to the
+/// record budget when the array is queued and given back by [`inflate_deferred`].
+pub(crate) const PACKED_BOOKKEEPING: usize =
+    std::mem::size_of::<Packed<'static>>() + std::mem::size_of::<Option<Result<Prop>>>() + std::mem::size_of::<(usize, Prop)>();
+
 impl Packed<'_> {
     /// The size of the raw buffer the array is inflated into. A stream with more than `want`
     /// bytes fails (`BufError`). Deflate expands at most 1032 times, so a short stream declaring
@@ -422,17 +428,33 @@ fn inflate_all(arrays: &[Packed<'_>], parallel_from: usize, left: usize) -> std:
 /// their places. The result is what inflating each array where it was read gives: the first
 /// array that fails is the error, also when reading failed later in the record, and the budget is
 /// left as it was when that array was read.
-fn inflate_deferred(read: Result<Option<Record>>, deferred: &Deferred<'_>, budget: &Budget, parallel_from: usize) -> Result<Option<Record>> {
+///
+/// What each array's bookkeeping was charged to `records_budget` when it was queued is given back
+/// once the arrays are in place or the error is known.
+fn inflate_deferred(
+    read: Result<Option<Record>>,
+    deferred: &Deferred<'_>,
+    budget: &Budget,
+    records_budget: &Budget,
+    parallel_from: usize,
+) -> Result<Option<Record>> {
     let arrays = deferred.arrays.take();
     deferred.props.set(0);
     if arrays.is_empty() {
         return read;
     }
+    let result = inflate_arrays(read, &arrays, budget, parallel_from);
+    let charged = arrays.len().saturating_mul(PACKED_BOOKKEEPING);
+    records_budget.left.set(records_budget.left.get().saturating_add(charged).min(records_budget.limit));
+    result
+}
+
+fn inflate_arrays(read: Result<Option<Record>>, arrays: &[Packed<'_>], budget: &Budget, parallel_from: usize) -> Result<Option<Record>> {
     let mut record = match read {
         Ok(Some(record)) => record,
         Ok(None) => return Ok(None),
         Err(e) => {
-            for a in &arrays {
+            for a in arrays {
                 if let Err(first) = a.inflate() {
                     budget.left.set(a.left);
                     return Err(first);
@@ -441,7 +463,7 @@ fn inflate_deferred(read: Result<Option<Record>>, deferred: &Deferred<'_>, budge
             return Err(e);
         }
     };
-    let values = match inflate_all(&arrays, parallel_from, budget.left.get()) {
+    let values = match inflate_all(arrays, parallel_from, budget.left.get()) {
         Ok(values) => values,
         Err((i, e)) => {
             budget.left.set(arrays[i].left);
@@ -593,6 +615,7 @@ impl<'a> Bin<'a, '_> {
                     1 => {
                         // Inflated with the record's other arrays once the record is read; the
                         // placeholder is replaced then.
+                        sub.records_budget.take(Some(PACKED_BOOKKEEPING), "its compressed arrays")?;
                         let left = sub.budget.left.get();
                         sub.deferred.arrays.borrow_mut().push(Packed { at, t, want, data, left });
                         Prop::Ints(vec![])
@@ -624,7 +647,7 @@ fn read_binary(bytes: &[u8], budget: &Budget, strict: bool, parallel_from: usize
     let mut closed = false;
     while pos < bytes.len() {
         let read = bin.record(&mut pos, bytes.len(), 0);
-        match inflate_deferred(read, &deferred, budget, parallel_from) {
+        match inflate_deferred(read, &deferred, budget, &records_budget, parallel_from) {
             Ok(Some(n)) => records.push(n),
             Ok(None) => {
                 closed = true;
