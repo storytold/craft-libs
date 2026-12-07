@@ -180,19 +180,8 @@ impl Lazy {
             crate::layout::count_content_fill(&ctx, &env, content_fills);
             let fills = fills.filter(|_| !real);
             let took = place_unit(ui, &env, (shrink, fills, false), id, rect, content_facts.line_extent(size).y);
-            let kept = if real {
-                layout_memory::backstop(&ctx, id, content_facts.line_extent(size));
-                let kept = lazy::replay_settled(&ctx, id, &shift);
-                if let Some(view) = view {
-                    lazy::place(&ctx, &view, id, took, row_bounds(took, row));
-                }
-                kept
-            } else {
-                layout_memory::hand_forward_again(&ctx, &handed);
-                // The kept real run's output, laid out in that run's room and flow: a caller that measures sizes from
-                // the extent this call takes, never from rects in it.
-                lazy::kept_output(&ctx, id)
-            };
+            let placed = view.as_ref().map(|view| (view, took, row_bounds(took, row)));
+            let kept = replay_kept_run(&ctx, (id, real), content_facts.line_extent(size), &shift, &handed, placed);
             #[cfg(feature = "testing")]
             count_memo_run(&ctx, name, id, MemoRun::Replayed, real);
             return Shown::Replayed(kept, shift);
@@ -275,6 +264,35 @@ impl Lazy {
         // The name is read by the count trials only.
         let _ = name;
         Shown::Ran(out)
+    }
+}
+
+/// Replays the kept run of a settled view: notes the reads its kept run made, then, in a real run, backstops its
+/// `line_extent`, replays its record moved by `shift` and places it at `placed`; in a measuring run, hands `handed`
+/// forward again. Returns the kept run's output.
+fn replay_kept_run(
+    ctx: &egui::Context,
+    (id, real): (egui::Id, bool),
+    line_extent: Vec2,
+    shift: &egui::RecordShift,
+    handed: &layout_memory::Handed,
+    placed: Option<(&lazy::View, Rect, Rect)>,
+) -> Option<lazy::Output> {
+    if let Some((reads, sensed)) = lazy::kept_reads(ctx, id) {
+        layout_memory::note_replayed(ctx, &reads, sensed);
+    }
+    if real {
+        layout_memory::backstop(ctx, id, line_extent);
+        let kept = lazy::replay_settled(ctx, id, shift);
+        if let Some((view, took, bounds)) = placed {
+            lazy::place(ctx, view, id, took, bounds);
+        }
+        kept
+    } else {
+        layout_memory::hand_forward_again(ctx, handed);
+        // The kept real run's output, laid out in that run's room and flow: a caller that measures sizes from
+        // the extent this call takes, never from rects in it.
+        lazy::kept_output(ctx, id)
     }
 }
 

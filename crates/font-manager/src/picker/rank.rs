@@ -398,7 +398,11 @@ impl FamilyInfos {
                 if cancel.is_cancelled() {
                     return kind.empty();
                 }
-                // A read that panics delivers the empty read, so its key leaves `waiting` like any other.
+                // This wrapper is kept on purpose. The job queue contains a panic on its lane but drops the job's result, so
+                // a read that panicked would stay in `waiting` for ever and the list would stay on "Font information is
+                // loading." until the next input. The wrapper turns it into the empty read (the family counts as
+                // unreadable) so the key leaves `waiting` like any other. The panic itself is not hidden: the panic hook
+                // still reports it. On WebAssembly a panic aborts, and no wrapper changes that.
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kind.read(&catalog, &face))).unwrap_or_else(|_| kind.empty())
             });
         }
@@ -434,7 +438,8 @@ impl FamilyInfos {
         }
     }
 
-    /// What the family's regular face's outlines show, read on first use; nothing when the face can't be read.
+    /// What the family's regular face's outlines show, read on first use (here, on the calling thread: the headless
+    /// listing); nothing when the face can't be read, which stays cached for this catalog generation.
     pub(super) fn shape(&self, catalog: &Catalog, family: &str) -> Shape {
         if let Some(shape) = lock(&self.shapes).get(family) {
             return *shape;
@@ -756,6 +761,13 @@ fn panose_contrast(panose: [u8; 10]) -> Option<Grade> {
 /// The x-height, contrast, case and figures of a face at its variation location (a named instance's), from its
 /// `OS/2` metrics (with `MVAR`'s deltas) and the outlines of `x`, `H`, `o`, `0` and the Latin letters. `None` when the
 /// face can't be loaded or states no units per em. `seen` gets the bytes the read uses.
+///
+/// The work per family is bounded by count, not by time: at most four glyph outlines for the height, contrast and
+/// figures, and for the case at most 52 more (each small letter with a glyph of its own, and its capital). Each outline
+/// is drawn by skrifa, which reports malformed data as an error. There is no time limit, so a face with unusually
+/// large glyphs costs its outlines' size times that count on one host job lane. A read that fails (the face cannot
+/// be loaded or parsed, or states no units per em) is final for the [`FamilyInfos`] that holds it, which lives for one
+/// catalog generation: the family is left out while an outline property is chosen, and a rescan reads it again.
 fn read_shape(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) -> Option<Shape> {
     let data = face_data(catalog, face, seen)?;
     let font = FontRef::from_index(data.bytes(), data.index()).ok()?;

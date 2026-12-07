@@ -347,7 +347,10 @@ impl Backend for Native {
             if let Some(t) = target {
                 let h = chosen.held;
                 let mods = Mods { cmd: h.command, ctrl: h.control, alt: h.option, shift: h.shift };
-                let event = dispatch.chosen(&t.command, t.chord.as_ref(), t.layout_shortcut, chosen.key_down, mods, t.alternate.as_ref());
+                let event = match dispatch.chosen(&t.command, t.chord.as_ref(), t.layout_shortcut, chosen.key_down, mods, t.alternate.as_ref()) {
+                    Event::Key(chord) if chosen.repeat => Event::Repeat(chord),
+                    event => event,
+                };
                 // The receiver goes away only with the app.
                 let _ = tx.send(event);
             }
