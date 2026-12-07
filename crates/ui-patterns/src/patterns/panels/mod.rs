@@ -16,7 +16,7 @@ pub(crate) mod modifier_keys;
 pub(crate) mod events;
 
 pub use events::{EventsPanel, EventsPanelOutput};
-pub use history::{HistoryEvent, HistoryFooter, HistoryKey, HistoryPanel, HistoryPanelOutput, HistoryRow};
+pub use history::{HistoryEvent, HistoryFooter, HistoryKey, HistoryPanel, HistoryPanelOutput, HistoryRow, RedoStepInk};
 pub use modifier_keys::ModifierKeysPanel;
 
 // CommandPalette and Tour.
