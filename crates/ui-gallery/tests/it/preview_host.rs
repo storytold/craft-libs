@@ -100,7 +100,7 @@ fn a_side_under_an_app_scope_paints_the_apps_values() {
         state.borrow_mut().modes = PreviewModes::Light;
         let (shown, scope_app) = (Rc::clone(&state), app.cloned());
         let doc = Arc::clone(&document);
-        let sides = |state: &PreviewState| {
+        let sides = move |state: &PreviewState| {
             let scope = ThemeScope::new().theme(Arc::clone(&doc));
             let scope = match &scope_app {
                 Some(app) => scope.app(app.clone()),
