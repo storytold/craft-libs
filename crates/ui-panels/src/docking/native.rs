@@ -141,9 +141,27 @@ fn restored<P>(ctx: &Context, window: &Floating<P>, shown: Option<Vec2>, chosen_
             bounds.min.x <= corner.x && corner.x < bounds.max.x && bounds.min.y <= corner.y && corner.y < bounds.max.y
         })
     };
+    // On macOS a window with no saved place is measured on each monitor at that monitor's own scale, and is on the one
+    // that shows most of it in desktop points; when none shows it, it is on the nearest at the main window's scale.
+    let at_scale = |scale: f32| Rect::from_min_max(rect.min * scale, rect.max * scale);
+    let shown_on = |monitor: &Monitor| {
+        let scale = scale_on(monitor);
+        let overlap = at_scale(scale).intersect(monitor.rect_px());
+        overlap.width().max(0.0) * overlap.height().max(0.0) / (scale * scale)
+    };
     let most = || {
-        let scale = if saved_place { placed.scale } else { main_scale * zoom };
-        monitor_of(&monitors, Rect::from_min_max(rect.min * scale, rect.max * scale))
+        let shown = (mac && !saved_place)
+            .then(|| {
+                monitors
+                    .iter()
+                    .filter(|monitor| monitor.size_px.iter().all(|v| *v > 0))
+                    .map(|monitor| (monitor, shown_on(monitor)))
+                    .filter(|(_, area)| *area > 0.0)
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(monitor, _)| monitor)
+            })
+            .flatten();
+        shown.or_else(|| monitor_of(&monitors, at_scale(if saved_place { placed.scale } else { main_scale * zoom })))
     };
     let Some(on) = by_key.or_else(under_corner).or_else(most) else {
         return (rect, None, None);

@@ -1058,6 +1058,30 @@ fn a_native_stepped_palette_with_no_saved_place_opens_on_a_denser_monitor_on_mac
     assert_eq!(palette_steps(&dock), Some(1), "the column fits the dense monitor's work area at one step");
 }
 
+/// On macOS a native stepped palette with no saved place whose top-left corner is on no monitor is on the monitor that
+/// shows most of it at that monitor's own scale: here the denser one, whose work area it fits at one step.
+#[trial]
+fn a_native_stepped_palette_off_every_monitor_corner_is_measured_at_each_monitors_scale_on_macos() {
+    let system = Arc::new(FakeSystem::new());
+    let dense = MonitorKey::new("Dense", [3200, 2800]);
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("Main", [1600, 700]), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]),
+        Monitor::new(dense.clone(), [3200, 0], [3200, 2800], 2.0).with_work_px([3200, 0], [3200, 2720]),
+    ]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    // The main window's inside starts at 100, 100, so the group sits at 1580, -10 on the desktop, and its 40-point
+    // column ends at 1620. That top-left corner is above both monitors. At one scale for the whole rect only the main
+    // monitor shows any of it; at the dense monitor's own scale the column spans 3160 to 3240 pixels and covers more
+    // of the dense monitor.
+    let mut palette = Floating::new(102, column, Rect::from_min_max(Pos2::new(1480.0, -110.0), Pos2::new(1672.0, 890.0)));
+    let mut saved = Placement::new([192.0, 1000.0], 1.0);
+    saved.monitor = Some(dense);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Mac, system, palette, true, 30);
+    opened_palette(&mut dock);
+    assert_eq!(palette_steps(&dock), Some(1), "the column fits the dense monitor's work area at one step");
+}
+
 /// A native stepped palette with a grip title row, which draws no rule under the row, opens at its content and title
 /// row's height without the rule, and keeps its one step on a work area that height exactly fills.
 #[trial]
