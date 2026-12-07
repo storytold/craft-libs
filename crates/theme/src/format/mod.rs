@@ -12,7 +12,7 @@ use super::theme::ThemeDef;
 use crate::IdError;
 
 mod app_sizes;
-mod keys;
+pub mod keys;
 mod parse;
 mod save;
 mod schema;
@@ -32,6 +32,14 @@ pub fn parse_app_sizes(bytes: &[u8]) -> Result<crate::AppSizes, FormatErrors> {
 }
 pub use app_sizes::write_app_sizes;
 pub use schema::schema;
+
+/// One `shape` field's value as a theme file spells it (`"tab"` for `knob`, `{"bevel": {"width": 2}}` for `edge`), read
+/// by the parser's own path; null takes the Size preset's value. Errors carry the field's key as their path.
+pub fn shape_value(field: crate::edit::ShapeField, value: &Value) -> Result<crate::edit::ShapeValue, FormatErrors> {
+    let key = keys::spelling(&keys::SHAPE_FIELDS, field).unwrap_or_default();
+    let mut p = Parser::new();
+    p.at(key, |p| p.shape_value(field, Some(value))).ok_or(FormatErrors(p.errors))
+}
 pub use sizes::{SIZES_SCHEMA, SIZES_SCHEMA_VERSION, SizeSetFile, parse_sizes, sizes_to_file, write_sizes};
 pub use write::write;
 

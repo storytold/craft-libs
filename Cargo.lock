@@ -1936,6 +1936,7 @@ dependencies = [
  "craft-texture",
  "craft-tga",
  "craft-theme",
+ "craft-theme-automation",
  "craft-theme-editor",
  "craft-theme-store",
  "craft-tiff",
@@ -4515,6 +4516,17 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+]
+
+[[package]]
+name = "craft-theme-automation"
+version = "0.1.0"
+dependencies = [
+ "craft-mcp",
+ "craft-theme",
+ "craft-theme-store",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

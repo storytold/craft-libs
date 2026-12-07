@@ -1,5 +1,7 @@
-//! The spellings a theme file uses, one list per concept. The parser, the writer and the JSON Schema all read these.
+//! The spellings a theme file uses, one list per concept. The parser, the writer and the JSON Schema all read these; the
+//! enum tables are public so tools that take a theme value as text (the automation commands) spell it as the file does.
 
+use crate::edit::ShapeField;
 use crate::theme::{ContrastIntent, Variants};
 use crate::tokens::{KnobShape, WellShape};
 use crate::values::ControlDerivation;
@@ -48,19 +50,32 @@ pub(super) const FLAT: &str = "flat";
 pub(super) const BEVEL: &str = "bevel";
 pub(super) const WIDTH: &str = "width";
 
-pub(super) const VARIANTS: [(&str, Variants); 3] = [("both", Variants::Both), ("light", Variants::LightOnly), ("dark", Variants::DarkOnly)];
-pub(super) const CONTRAST_INTENT: [(&str, ContrastIntent); 2] = [("standard", ContrastIntent::Standard), ("low", ContrastIntent::Low)];
-pub(super) const KNOB: [(&str, KnobShape); 2] = [("round", KnobShape::Round), ("tab", KnobShape::Tab)];
-pub(super) const WELLS: [(&str, WellShape); 2] = [("square", WellShape::Square), ("round", WellShape::Round)];
+/// `variants`: which modes a theme has.
+pub const VARIANTS: [(&str, Variants); 3] = [("both", Variants::Both), ("light", Variants::LightOnly), ("dark", Variants::DarkOnly)];
+/// `contrast_intent`: standard, or a theme meant to be low contrast.
+pub const CONTRAST_INTENT: [(&str, ContrastIntent); 2] = [("standard", ContrastIntent::Standard), ("low", ContrastIntent::Low)];
+/// `shape.knob`.
+pub const KNOB: [(&str, KnobShape); 2] = [("round", KnobShape::Round), ("tab", KnobShape::Tab)];
+/// `shape.wells`.
+pub const WELLS: [(&str, WellShape); 2] = [("square", WellShape::Square), ("round", WellShape::Round)];
 /// `apps.<id>.controls`: absent is `Preserve`.
-pub(super) const CONTROLS: [(&str, ControlDerivation); 1] = [("distinct", ControlDerivation::Distinct)];
+pub const CONTROLS: [(&str, ControlDerivation); 1] = [("distinct", ControlDerivation::Distinct)];
+/// The keys of `shape`, in the order a file lists them.
+pub const SHAPE_FIELDS: [(&str, ShapeField); 6] = [
+    ("radius", ShapeField::Radius),
+    ("radius_offset", ShapeField::RadiusOffset),
+    ("button_radius", ShapeField::ButtonRadius),
+    ("edge", ShapeField::Edge),
+    ("knob", ShapeField::Knob),
+    ("wells", ShapeField::Wells),
+];
 
 /// The value a spelling names.
-pub(super) fn lookup<T: Copy>(table: &[(&str, T)], spelling: &str) -> Option<T> {
+pub fn lookup<T: Copy>(table: &[(&str, T)], spelling: &str) -> Option<T> {
     table.iter().find(|(name, _)| *name == spelling).map(|&(_, v)| v)
 }
 
 /// The spelling of a value; every value of a table's type is in it, except the default `CONTROLS` leaves out.
-pub(super) fn spelling<T: Copy + PartialEq>(table: &[(&'static str, T)], value: T) -> Option<&'static str> {
+pub fn spelling<T: Copy + PartialEq>(table: &[(&'static str, T)], value: T) -> Option<&'static str> {
     table.iter().find(|&&(_, v)| v == value).map(|&(name, _)| name)
 }

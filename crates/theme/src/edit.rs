@@ -163,7 +163,8 @@ pub enum ShapeField {
 }
 
 impl ShapeField {
-    const ALL: [ShapeField; 6] =
+    /// Every shape field, in the order a theme file lists them.
+    pub const ALL: [ShapeField; 6] =
         [ShapeField::Radius, ShapeField::RadiusOffset, ShapeField::ButtonRadius, ShapeField::Edge, ShapeField::Knob, ShapeField::Wells];
 
     fn get(self, s: &ShapeSeed) -> ShapeValue {
@@ -191,7 +192,7 @@ impl ShapeValue {
     }
 
     /// The value of `field` left to the Size preset.
-    fn unset(field: ShapeField) -> ShapeValue {
+    pub(crate) fn unset(field: ShapeField) -> ShapeValue {
         match field {
             ShapeField::Radius => ShapeValue::Radius(None),
             ShapeField::RadiusOffset => ShapeValue::RadiusOffset(None),
@@ -213,7 +214,7 @@ impl ShapeValue {
         }
     }
 
-    fn set(self, s: &mut ShapeSeed) {
+    pub(crate) fn set(self, s: &mut ShapeSeed) {
         match self {
             ShapeValue::Radius(v) => s.radius = v,
             ShapeValue::RadiusOffset(v) => s.radius_offset = v,
@@ -225,7 +226,7 @@ impl ShapeValue {
     }
 }
 
-const NO_SHAPE: ShapeSeed = ShapeSeed { radius: None, radius_offset: None, button_radius: None, edge: None, knob: None, wells: None };
+pub(crate) const NO_SHAPE: ShapeSeed = ShapeSeed { radius: None, radius_offset: None, button_radius: None, edge: None, knob: None, wells: None };
 
 /// A theme's name, variants, contrast intent, icon pack or app-icon set.
 #[derive(Clone, Debug, PartialEq)]
