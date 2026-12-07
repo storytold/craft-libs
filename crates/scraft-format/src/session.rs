@@ -408,10 +408,12 @@ impl Default for Session {
 impl Session {
     /// Highest session version this build reads. Newer files get `SessionError::Version`,
     /// not a parse error.
-    pub const FORMAT_VERSION: u32 = 2;
+    pub const FORMAT_VERSION: u32 = 3;
 
-    /// The version a session declares when nothing in it needs a newer reader. Today only
-    /// `Route::Instrument` (an instrument's auxiliary output bus) is unreadable to v1.
+    /// What a `Route::Instrument` needs.
+    const INSTRUMENT_ROUTE_VERSION: u32 = 2;
+
+    /// The version a session declares when nothing in it needs a newer reader.
     const BASE_FORMAT_VERSION: u32 = 1;
 
     pub fn new(name: impl Into<String>, sample_rate: SampleRate) -> Self {
@@ -772,7 +774,21 @@ impl Session {
     /// an enum tag a v1 reader does not know, so a file holding one must declare v2: a v1
     /// reader then refuses it with `SessionError::Version` rather than a generic parse error.
     fn saved_format_version(&self) -> u32 {
-        if self.uses_instrument_routes() { Self::FORMAT_VERSION } else { Self::BASE_FORMAT_VERSION }
+        if self.uses_muted_notes() {
+            Self::FORMAT_VERSION
+        } else if self.uses_instrument_routes() {
+            Self::INSTRUMENT_ROUTE_VERSION
+        } else {
+            Self::BASE_FORMAT_VERSION
+        }
+    }
+
+    /// Any muted MIDI note. An older reader would play it and drop the flag on its next save.
+    fn uses_muted_notes(&self) -> bool {
+        self.tracks.iter().flat_map(|t| &t.playlists).flat_map(|p| &p.clips).any(|c| match &c.content {
+            crate::ClipContent::Midi { sequence } => sequence.notes.iter().any(|n| n.muted),
+            _ => false,
+        })
     }
 
     /// Any `Route::Instrument` on a track's input, output or send.
@@ -1263,7 +1279,7 @@ mod tests {
 
         let text = s.to_json().unwrap();
         let head: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(head["format_version"], serde_json::json!(Session::FORMAT_VERSION), "v2 so a v1 reader refuses by version");
+        assert_eq!(head["format_version"], serde_json::json!(Session::INSTRUMENT_ROUTE_VERSION), "v2 so a v1 reader refuses by version");
         let back = Session::from_json(&text).unwrap();
         assert_eq!(
             back.track(aux_track).map(|t| &t.mixer.input),
@@ -1275,6 +1291,18 @@ mod tests {
         plain.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
         let head: serde_json::Value = serde_json::from_str(&plain.to_json().unwrap()).unwrap();
         assert_eq!(head["format_version"], serde_json::json!(Session::BASE_FORMAT_VERSION), "nothing v2-only stays v1");
+    }
+
+    #[test]
+    fn a_session_with_a_muted_note_declares_the_version_that_keeps_it() {
+        let mut s = Session::default();
+        let track = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
+        let note = craft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 10, muted: true };
+        let sequence = craft_midi::Sequence { notes: vec![note], ..Default::default() };
+        let clip = Clip::midi(s.new_clip_id(), "Keys", 0, 48_000, sequence);
+        s.track_mut(track).unwrap().playlists[0].clips.push(clip);
+        let head: serde_json::Value = serde_json::from_str(&s.to_json().unwrap()).unwrap();
+        assert_eq!(head["format_version"], serde_json::json!(Session::FORMAT_VERSION));
     }
 
     #[test]
@@ -1307,7 +1335,8 @@ mod tests {
             assert_eq!(format(t), want, "{t}");
         }
         let mut v = serde_json::to_value(Session::default()).unwrap();
-        for (ver, want) in [(serde_json::json!(3), 3), (serde_json::json!(1u64 << 40), u32::MAX)] {
+        let newer = Session::FORMAT_VERSION + 1;
+        for (ver, want) in [(serde_json::json!(newer), newer), (serde_json::json!(1u64 << 40), u32::MAX)] {
             v["format_version"] = ver;
             assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(want)));
         }
