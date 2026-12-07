@@ -15,7 +15,7 @@ const CARGO_TOML: &str = include_str!("../templates/common/Cargo.toml.tmpl");
 const CARGO_CONFIG: &str = include_str!("../templates/common/cargo-config.toml");
 const GITIGNORE: &str = include_str!("../templates/common/gitignore");
 const CRAFT_TOML: &str = include_str!("../templates/common/craft.toml");
-const LIB_RS: &str = include_str!("../templates/common/lib.rs");
+const LIB_RS: &str = include_str!("../templates/common/lib.rs.tmpl");
 
 /// The contribution kinds a template can produce.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -50,29 +50,29 @@ impl TemplateKind {
         match self {
             TemplateKind::Command => Fragment {
                 toml: include_str!("../templates/kinds/command.toml"),
-                handlers: include_str!("../templates/kinds/command.rs"),
-                tests: include_str!("../templates/kinds/command.test.rs"),
+                handlers: include_str!("../templates/kinds/command.rs.tmpl"),
+                tests: include_str!("../templates/kinds/command.test.rs.tmpl"),
                 ops: &["host.log"],
                 permissions: &[],
             },
             TemplateKind::Hook => Fragment {
                 toml: include_str!("../templates/kinds/hook.toml"),
-                handlers: include_str!("../templates/kinds/hook.rs"),
-                tests: include_str!("../templates/kinds/hook.test.rs"),
+                handlers: include_str!("../templates/kinds/hook.rs.tmpl"),
+                tests: include_str!("../templates/kinds/hook.test.rs.tmpl"),
                 ops: &["host.log"],
                 permissions: &["commands.observe"],
             },
             TemplateKind::Effect => Fragment {
                 toml: include_str!("../templates/kinds/effect.toml"),
-                handlers: include_str!("../templates/kinds/effect.rs"),
-                tests: include_str!("../templates/kinds/effect.test.rs"),
+                handlers: include_str!("../templates/kinds/effect.rs.tmpl"),
+                tests: include_str!("../templates/kinds/effect.test.rs.tmpl"),
                 ops: &[],
                 permissions: &[],
             },
             TemplateKind::Panel => Fragment {
                 toml: include_str!("../templates/kinds/panel.toml"),
-                handlers: include_str!("../templates/kinds/panel.rs"),
-                tests: include_str!("../templates/kinds/panel.test.rs"),
+                handlers: include_str!("../templates/kinds/panel.rs.tmpl"),
+                tests: include_str!("../templates/kinds/panel.test.rs.tmpl"),
                 ops: &["host.log", "state.get", "state.put"],
                 permissions: &["ui.contribute", "state.local"],
             },
