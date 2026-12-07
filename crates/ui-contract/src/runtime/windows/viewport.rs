@@ -245,13 +245,48 @@ fn hand_focus_back(ctx: &Context, viewport: ViewportId) {
             to
         })
     });
-    // A window that closed gets no focus, and a window minimized again gets none either: the focus would restore it.
-    let to = back.filter(|to| {
-        let facts = reported.iter().find(|(id, _)| id == to).map(|(_, facts)| *facts);
-        facts.is_some_and(|facts| !facts.minimized)
+    // A window that closed gets no focus.
+    let Some((to, facts)) = back.and_then(|to| reported.iter().find(|(id, _)| *id == to).copied()) else { return };
+    // A child window whose own pass has not run in this frame may have been minimized since: it takes the focus back in
+    // its own pass, which reads it now.
+    let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
+    if to != ViewportId::ROOT && PerViewport::<Record>::with(ctx, to, |record| record.facts_frame) != Some(frame) {
+        let due = now + super::FOCUS_HANDOFF_WAIT;
+        shared(ctx, |shared| {
+            shared.focus_return_pending.retain(|(window, _, _)| *window != to);
+            shared.focus_return_pending.push((to, viewport, due));
+        });
+        crate::runtime::egui::repaint::request_of(ctx, to);
+        return;
+    }
+    return_focus(ctx, to, viewport, &facts);
+}
+
+/// The pass of `viewport` runs with its current `facts`: a focus return decided before it ran ([`hand_focus_back`])
+/// gives it the focus now.
+pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
+    let now = crate::runtime::egui::pass::now(ctx);
+    let pending = shared(ctx, |shared| {
+        let at = shared.focus_return_pending.iter().position(|(to, _, _)| *to == viewport)?;
+        Some(shared.focus_return_pending.remove(at))
     });
+    if let Some((_, from, _)) = pending.filter(|(_, _, due)| now <= *due) {
+        return_focus(ctx, viewport, from, facts);
+    }
+}
+
+/// Gives the focus back to `to`, whose current facts are `facts`, from the palette `from`.
+fn return_focus(ctx: &Context, to: ViewportId, from: ViewportId, facts: &viewports::Facts) {
+    // A window minimized again gets no focus: the focus would restore it.
+    if facts.minimized {
+        return;
+    }
     // A Wayland window asks for the user's attention instead of taking the focus: the focus is not given back there.
-    let Some(to) = to.filter(|to| shell_of(ctx, *to).backend != Backend::Wayland) else { return };
+    if shell_of(ctx, to).backend == Backend::Wayland {
+        return;
+    }
+    let now = crate::runtime::egui::pass::now(ctx);
+    let viewport = from;
     if act(ctx, to, WindowAction::Focus) {
         // Until `to` reports the focus, no window may have it, and the app is not away: its palettes keep their level.
         let due = now + super::FOCUS_HANDOFF_WAIT;

@@ -1542,6 +1542,103 @@ fn a_palette_shown_again_on_wayland_asks_no_attention_for_the_main_window() {
     assert_eq!(to_root, 0, "the main window gets no attention request");
 }
 
+/// The root's input can list a child window passes behind the child's own pass (wordcraft#8838). A palette whose own
+/// pass already saw another palette lose the focus does not read that palette's stale listing as a third window that
+/// took the focus: the shown palette still gives the focus back to the main window.
+#[trial]
+fn a_stale_listing_of_another_palette_does_not_end_the_focus_return() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), Arc::new(FakeSystem::new())));
+    let frame = |minimized: bool, root_focused: bool| {
+        windows.root_info(ViewportInfo { minimized: Some(minimized), focused: Some(root_focused), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            // The other palette's pass runs first, so the shown palette's pass reads its own facts.
+            Palette::new("other", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+        })
+    };
+    let focus_to_root = |out: &Out| out.commands.iter().filter(|(id, command)| *id == ViewportId::ROOT && *command == ViewportCommand::Focus).count();
+    let tool = builder_titled(&frame(false, true), "tool").0;
+    for _ in 0..3 {
+        frame(false, true);
+    }
+    for _ in 0..3 {
+        frame(true, false);
+    }
+    let shown = (0..3).any(|_| frame(false, true).commands.contains(&(tool, ViewportCommand::Visible(true))));
+    assert!(shown, "the main window restored: the palettes are shown again");
+    // The root's input still lists every child as focused.
+    windows.child_listed(Some(ViewportInfo { focused: Some(true), minimized: Some(false), ..ViewportInfo::default() }));
+    windows.focus(tool);
+    let back: usize = (0..4).map(|_| focus_to_root(&frame(false, false))).sum();
+    assert_eq!(back, 1, "the shown palette took the focus: the main window gets it back once");
+}
+
+/// A palette in a windowless root, opened before a document window, shown again after the documents are restored.
+/// Returns the windows, the frame, the document window and the palette.
+fn windowless_palette_restored() -> (Windows, impl Fn(&Windows) -> Out, ViewportId, ViewportId) {
+    let windows = Windows::with(
+        InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), Arc::new(FakeSystem::new())).windowless_root(),
+    );
+    let frame = |windows: &Windows| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            Palette::new("doc", Some(WindowSpec::document())).show(ui, |_, _| {});
+        })
+    };
+    let restored = ViewportInfo { minimized: Some(false), ..ViewportInfo::default() };
+    windows.child_info(restored.clone());
+    let first = frame(&windows);
+    let (tool, doc) = (builder_titled(&first, "tool").0, builder_titled(&first, "doc").0);
+    windows.focus(doc);
+    for _ in 0..3 {
+        frame(&windows);
+    }
+    windows.child_info(ViewportInfo { minimized: Some(true), ..ViewportInfo::default() });
+    windows.focus(ViewportId::from_hash_of("no window"));
+    for _ in 0..3 {
+        frame(&windows);
+    }
+    windows.child_info(restored);
+    let shown = (0..3).any(|_| frame(&windows).commands.contains(&(tool, ViewportCommand::Visible(true))));
+    assert!(shown, "the document restored: the palette is shown again");
+    (windows, frame, doc, tool)
+}
+
+/// A windowless root's focus goes back to the document window that had it last, which is resolved when the palette is
+/// shown again: once the palette has the focus, the root's owner is the palette itself.
+#[trial]
+fn a_palette_shown_again_in_a_windowless_root_gives_the_focus_back_to_the_document() {
+    let (windows, frame, doc, tool) = windowless_palette_restored();
+    windows.focus(tool);
+    let out: Vec<Out> = (0..4).map(|_| frame(&windows)).collect();
+    let to = |viewport: ViewportId| {
+        out.iter().flat_map(|out| &out.commands).filter(|(id, command)| *id == viewport && *command == ViewportCommand::Focus).count()
+    };
+    assert_eq!(to(doc), 1, "the shown palette took the focus: the document window gets it back once");
+    assert_eq!(to(tool), 0, "the palette is not focused again");
+}
+
+/// The document window is minimized again in the frame its palette takes the focus, while the root's input still lists
+/// it as restored. The palette's pass runs before the document window's: the document window's own pass decides, and
+/// it is not given the focus, which would restore it.
+#[trial]
+fn a_document_minimized_before_its_pass_gets_no_focus_back() {
+    let (windows, frame, doc, tool) = windowless_palette_restored();
+    windows.child_listed(Some(ViewportInfo { minimized: Some(false), focused: Some(false), ..ViewportInfo::default() }));
+    windows.child_info(ViewportInfo { minimized: Some(true), ..ViewportInfo::default() });
+    windows.focus(tool);
+    let restores: usize = (0..4)
+        .map(|_| {
+            frame(&windows)
+                .commands
+                .iter()
+                .filter(|(id, command)| *id == doc && matches!(command, ViewportCommand::Focus | ViewportCommand::Minimized(false)))
+                .count()
+        })
+        .sum();
+    assert_eq!(restores, 0, "the document window minimized again gets no focus");
+}
+
 /// A tool window asks for the Windows tool-window style, and a document window, a tool window with a taskbar entry
 /// and a tool window whose spec turns into a document window's do not.
 #[trial]
