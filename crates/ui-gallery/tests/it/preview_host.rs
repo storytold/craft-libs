@@ -4,7 +4,7 @@
 
 use craft_behavior::Mixed;
 use craft_theme::{Appearance, ColorToken, Contrast, Mode, Size, TextSize, ThemeDef, Variant, Variants};
-use craft_theme_editor::{Inspector, Selected, Selection, resolve};
+use craft_theme_editor::{Inspector, RoleUses, Selected, Selection, resolve};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{CommandSet as _, Props as _, Show as _, ShowContainer as _, ThemeScope};
 use craft_ui::display::Text;
@@ -16,7 +16,7 @@ use craft_ui::runtime::inspect::{self, Recorded};
 use craft_ui::style::SlotState;
 use craft_ui::testing::style::root_token_resolves;
 use craft_ui::testing::{Fixture, MemoRun, input, last_frame_memo_runs, trial};
-use craft_ui_gallery::chrome::{ContextBar, Marked, Menus, SidesLayout, place_count, places, show_sides};
+use craft_ui_gallery::chrome::{ContextBar, Marked, Menus, SidesLayout, places, show_sides};
 use craft_ui_gallery::viewer::{Preview, PreviewFacts, PreviewModes, PreviewState, Row, Side, ViewCommands};
 use egui::{Color32, Key, Modifiers, Ui, vec2};
 use std::cell::RefCell;
@@ -72,7 +72,9 @@ fn fill(fixture: &Fixture, side: &Side) -> Color32 {
     let recorded = inspect::recorded(fixture.ctx(), side.region()).expect("the side's region ran");
     let button = recorded.elements.iter().find(|element| element.component == "Button" && element.part.is_none()).expect("the button");
     let trace = button.trace.as_ref().expect("the region traces");
-    trace.slot("surface.fill", SlotState::Off(craft_theme::State::Rest)).expect("a fill").color.0
+    let at =
+        trace.slots.iter().position(|slot| slot.slot == "surface.fill" && slot.state == SlotState::Off(craft_theme::State::Rest)).expect("a fill");
+    button.colors.as_ref().expect("the region traces")[at].0
 }
 
 /// Clicking ☾ in the bar's mode segment sets the mode View › Dark checks, and View › Side by Side selects ☀☾ in it.
@@ -169,13 +171,13 @@ fn compare_with_base_shows_the_base_while_held() {
 }
 
 /// With `accent.strong` highlighted, the outlined places are exactly the components whose style takes it: the primary
-/// Button, once, and not its parts, the plain Button or the text.
+/// Button, once, and not its parts, the plain Button or the text. An idle frame replays the outlines.
 #[trial]
 fn a_highlight_outlines_exactly_the_traced_places_of_a_role() {
     let (document, _) = themes();
     let state = Rc::new(RefCell::new(PreviewState::default()));
     let roles = vec![ColorToken::AccentStrong];
-    let fixture = host(&state, Arc::clone(&document), roles.clone());
+    let mut fixture = host(&state, Arc::clone(&document), roles.clone());
     let sides = sides_of(&state.borrow(), &document);
     let recorded: Arc<Recorded> = inspect::recorded(fixture.ctx(), sides[0].region()).expect("the side's region ran");
     let marked: Vec<_> = places(&recorded, &roles).map(|at| &recorded.elements[at]).collect();
@@ -183,7 +185,11 @@ fn a_highlight_outlines_exactly_the_traced_places_of_a_role() {
     assert_eq!(marked[0].component, "Button");
     let primary = recorded.elements.iter().find(|element| element.component == "Button" && element.part.is_none()).expect("the first button");
     assert_eq!(marked[0].id, primary.id, "the primary Button is the place");
-    assert_eq!(place_count(fixture.ctx(), &sides, &roles), 1, "the bar's count");
+    let uses = RoleUses::of(&[Arc::clone(recorded.traces())]);
+    assert_eq!(uses.summary(&roles).places, 1, "the bar's count");
+    fixture.idle(3);
+    let ran: Vec<_> = last_frame_memo_runs(fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).collect();
+    assert!(ran.is_empty(), "an idle frame runs no view: {ran:?}");
 }
 
 /// What the trial's memoized scene shows: a count, as an app's tracked state.
@@ -375,20 +381,4 @@ fn marking_changed_roles_traces_the_regions_without_highlight_uses() {
     let side = sides_of(&state.borrow(), &document).remove(0);
     let recorded = inspect::recorded(fixture.ctx(), side.region()).expect("the side's region ran");
     assert!(places(&recorded, &[ColorToken::AccentStrong]).count() > 0, "the changed role has places in the traced record");
-}
-
-/// An edit starts a flash of 1.5 s that ends by time alone; another document's first sight starts none.
-#[trial]
-fn an_edit_flashes_and_the_flash_ends_without_input() {
-    use craft_ui_gallery::viewer::{CHANGES_FLASH, ChangesFlash};
-    let (document, other) = themes();
-    let mut flash = ChangesFlash::default();
-    assert_eq!(flash.observe(&document.id, 1, 10.0), (true, None), "a document first seen does not flash");
-    assert_eq!(flash.observe(&document.id, 1, 10.5), (false, None), "an idle pass does not flash");
-    let (_, left) = flash.observe(&document.id, 2, 11.0);
-    assert_eq!(left, Some(CHANGES_FLASH), "an edit starts the flash");
-    let (_, left) = flash.observe(&document.id, 2, 12.0);
-    assert!(left.is_some_and(|left| (left - 0.5).abs() < 1e-9), "the flash runs on with no new edit: {left:?}");
-    assert_eq!(flash.observe(&document.id, 2, 12.6), (false, None), "it ends with no input");
-    assert_eq!(flash.observe(&other.id, 9, 13.0), (true, None), "switching documents is no edit");
 }

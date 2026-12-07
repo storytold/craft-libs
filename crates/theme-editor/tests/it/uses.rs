@@ -4,12 +4,12 @@
 use craft_theme::edit::Seed;
 use craft_theme::graph::DependencyGraph;
 use craft_theme::{ColorToken, Variant, Variants, explain};
-use craft_theme_editor::{RoleUses, Selection, UsesCache, highlighted_roles};
+use craft_theme_editor::{RoleUses, Selection, highlighted_roles};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _, ThemeScope};
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
-use craft_ui::runtime::inspect::{self, Recorded};
+use craft_ui::runtime::inspect::{self, RegionTraces};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Ui, vec2};
 use std::cell::RefCell;
@@ -28,18 +28,17 @@ fn both() -> Vec<craft_theme::ThemeDef> {
     craft_theme::builtins().iter().filter(|theme| theme.variants == Variants::Both).cloned().collect()
 }
 
-/// A traced region of the scene under `theme`, its uses read each frame.
+/// A traced region of the scene under `theme`, its uses read each frame before the region shows, as a host reads them.
 fn host(theme: &Rc<RefCell<Arc<craft_theme::ThemeDef>>>, seen: &Rc<RefCell<Option<Arc<RoleUses>>>>) -> Fixture {
     let (theme, seen) = (Rc::clone(theme), Rc::clone(seen));
-    let mut cache = UsesCache::default();
     let mut fixture = Fixture::new(move |ui| {
         let scope = ThemeScope::new().theme(Arc::clone(&theme.borrow()));
         let key = Id::NULL.with("uses.region");
+        let traces: Vec<Arc<RegionTraces>> = inspect::traces(ui.ctx(), key).into_iter().collect();
+        *seen.borrow_mut() = Some(RoleUses::derive(ui.ctx(), &traces));
         Stack::new().fill().theme(scope).show(ui, |ui, _| {
             let _ = inspect::record_traced(ui, key, scene);
         });
-        let records: Vec<Arc<Recorded>> = inspect::recorded(ui.ctx(), key).into_iter().collect();
-        *seen.borrow_mut() = Some(cache.update(&records));
     });
     fixture.room(vec2(400.0, 200.0)).settle();
     fixture
@@ -87,13 +86,15 @@ fn a_seed_counts_the_places_of_every_role_it_drives() {
     assert!(highlighted_roles(&Selection::Seed(Seed::Accent), None).is_empty());
 }
 
-/// Another theme makes new records with other colours but the same uses: no uses are built, and the same value is kept.
+/// Another theme makes new records with other colours but the same traces, read before the region shows: the frame
+/// runs one pass, builds no uses, and keeps the same value.
 #[trial]
-fn a_value_edit_builds_no_new_uses() {
+fn a_value_edit_runs_one_pass_and_builds_no_new_uses() {
     let (theme, seen) = state();
     let mut fixture = host(&theme, &seen);
     let first = seen.borrow().clone().expect("uses");
     *theme.borrow_mut() = Arc::new(both().remove(1));
     fixture.frame(Vec::new());
-    assert!(Arc::ptr_eq(&first, seen.borrow().as_ref().expect("uses")), "the same uses are kept");
+    assert_eq!(fixture.passes(), 1, "nothing read before the region was edited by it");
+    assert!(Arc::ptr_eq(&first, seen.borrow().as_ref().expect("uses")), "no uses were built: the same value is kept");
 }

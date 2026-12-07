@@ -68,7 +68,7 @@ pub use session::{
 pub use status::{StatusSummary, ThemeStatus};
 pub use subject::{DraftLibrary, ModeExplained, SuiteApp, ThemeSubject, ThemeWorkspace, draft_library, explained, mode_views, mode_views_of};
 pub use thumbnail::{Specimen, Specimens};
-pub use uses::{PlaceCounts, RoleUses, UsesCache, UsesSummary, highlighted_roles, traces_for};
+pub use uses::{PlaceCounts, RoleUses, UsesSummary, highlighted_roles, traces_for};
 pub use words::{appearance_words, count_words};
 
 /// The stories this crate registers for the integration binary.

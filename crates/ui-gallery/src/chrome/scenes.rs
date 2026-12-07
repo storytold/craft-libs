@@ -4,7 +4,7 @@
 //!
 //! A side resolves its tokens once per scope: the token cache keeps a scope's tokens while a frame reads them, and the
 //! scope's theme is the same `Arc` until the draft changes. Idle frames run no memoized view: the scenes replay, the
-//! regions keep their records, and the outlines are drawn again from those records.
+//! regions keep their records, and each side's outlines are a memoized view that reads its record and replays.
 
 use super::compare;
 use super::context_bar::ContextBar;
@@ -15,14 +15,14 @@ use craft_behavior::dock::SplitSize;
 use craft_behavior::{Axis, CanvasTransform};
 use craft_theme::ColorToken;
 use craft_theme_editor::PickedPart;
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SizeLimits};
+use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, Show as _, ShowContainer as _, SizeLimits};
 use craft_ui::display::{Mark, MarkLine, PlaceMarks, TargetMark};
 use craft_ui::docking::tree::FrameRules;
 use craft_ui::docking::{SplitArea, SplitFramesCx as _};
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::inspect::{self, Recorded};
-use egui::{Context, Rect, Ui, Vec2};
+use egui::{Rect, Ui, Vec2};
 
 /// The even split two sides go back to on a double click of their divider.
 const EVEN: SplitSize = SplitSize::Ratio(0.5);
@@ -36,8 +36,8 @@ pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui) {
     let changed = dock.changed.clone();
     let marked = Marked::new(&roles, &changed, issue);
     let scene = *dock.preview;
+    let places = dock.places;
     Stack::new().fill().show(ui, |ui, _| {
-        let places = dock.preview_state.uses.then(|| place_count(ui.ctx(), &sides, &roles));
         let compared = dock.preview_state.other.as_ref().map(|id| id.as_str().to_owned());
         let mut bar = ContextBar::new(&mut *dock.preview, &mut *dock.preview_state, &mut dock.scope_app, &dock.apps);
         bar.variants = dock.rows.0.variants;
@@ -215,49 +215,92 @@ fn show_side(
         let run = |ui: &mut Ui| {
             Stack::new().fill().theme(side.scope.clone()).show_at(ui, room, |ui, _| scene(ui, side));
         };
-        let (_, recorded) = if traced { inspect::record_traced(ui, key, run) } else { inspect::record(ui, key, run) };
-        let mut marks = recorded.as_ref().map(|recorded| marks(recorded, marked)).unwrap_or_default();
-        let mut tag = None;
-        let (mut picking, mut clicked_on) = (false, None);
-        if let Some(recorded) = &recorded {
-            if let Some(part) = io.picked.filter(|part| part.region == key) {
-                if let Some(at) = element_at(recorded, part.element) {
-                    marks.push(Mark::new(recorded.elements[at].rect, MarkLine::Solid));
-                }
-            }
-            // Cmd/Ctrl picks once without the tool. While picking, the marks' picture takes the pointer.
-            if io.tool || ui.input(|input| input.modifiers.command) {
-                picking = true;
-                let outward = ui.input(|input| input.modifiers.alt);
-                let hover = craft_ui::runtime::pointer::hover_point_in(ui.ctx(), recorded.to_screen(ui.ctx(), room));
-                let target = hover.and_then(|at| recorded.innermost_at(ui.ctx(), at)).map(|at| if outward { recorded.parent_of(at) } else { at });
-                if let Some(at) = target {
-                    let element = &recorded.elements[at];
-                    marks.push(Mark::new(element.rect, MarkLine::Solid));
-                    tag = Some((element.rect, element.component.to_owned()));
-                    clicked_on = Some(PickedPart::new(key, side.mode, element.id));
-                }
-            }
-        }
+        let _ = if traced { inspect::record_traced(ui, key, run) } else { inspect::record(ui, key, run) };
         // The outlines are drawn outside the side's scope: in the editor's accent, whatever theme the side shows.
-        let first =
-            recorded.as_ref().zip(marked.issue).and_then(|(recorded, role)| places(recorded, &[role]).next().map(|at| recorded.elements[at].rect));
-        if let Some(rect) = first {
-            TargetMark::new(rect).show_mark(ui);
-        }
-        if !marks.is_empty() || picking {
-            let mut outlines = PlaceMarks::new(marks).zoom(zoom).picking(picking);
-            if let Some(tag) = tag {
-                outlines = outlines.tag(tag);
-            }
-            if craft_ui::contract::clicked(&outlines.show_at(ui, room)) {
-                io.out = clicked_on.or(io.out);
-            }
-        }
+        let mut clicked = Vec::new();
+        let (picked, tool) = (io.picked.filter(|part| part.region == key).map(|part| part.element), io.tool);
+        Stack::new().fill().id_salt((key, "marks")).show_at(ui, room, |ui, _| {
+            let props = MarksProps {
+                region: key,
+                mode: side.mode,
+                roles: marked.roles,
+                changed: marked.changed,
+                issue: marked.issue,
+                picked,
+                tool,
+                zoom,
+                clicked: Outbox::new(&mut clicked),
+            };
+            let _ = MemoView::new("preview.marks", props, marks_view).show(ui);
+        });
+        io.out = clicked.pop().or(io.out);
     };
     let stack = Stack::new().fill().id_salt(key);
     let stack = if zoom == 1.0 { stack } else { stack.transform(CanvasTransform::new(zoom, Vec2::ZERO)) };
     stack.show_at(ui, rect, |ui, _| body(ui));
+}
+
+/// What a side's outlines read: its region, whose record the view reads, the roles to outline, the picked part and the
+/// pick tool.
+#[derive(MemoProps)]
+struct MarksProps<'a> {
+    region: egui::Id,
+    #[memo_props(hash = "a plain enum")]
+    mode: craft_theme::Mode,
+    #[memo_props(hash = "plain enums")]
+    roles: &'a [ColorToken],
+    #[memo_props(hash = "plain enums")]
+    changed: &'a [ColorToken],
+    #[memo_props(hash = "a plain enum")]
+    issue: Option<ColorToken>,
+    picked: Option<egui::Id>,
+    tool: bool,
+    zoom: f32,
+    clicked: Outbox<'a, PickedPart>,
+}
+
+/// The outlines of a side over its scene: the places of the marked roles, the picked part, and while picking the
+/// element under the pointer with its tag; a target mark on the first place of a shown issue. It reads the side's
+/// record as a value, so a new record runs it and an idle frame replays it.
+fn marks_view(props: &mut MarksProps<'_>, ui: &mut Ui) {
+    let ctx = ui.ctx().clone();
+    let room = ui.max_rect();
+    let Some(recorded) = inspect::recorded(&ctx, props.region) else { return };
+    let marked = Marked::new(props.roles, props.changed, props.issue);
+    let mut marks = marks(&recorded, &marked);
+    if let Some(at) = props.picked.and_then(|id| element_at(&recorded, id)) {
+        marks.push(Mark::new(recorded.elements[at].rect, MarkLine::Solid));
+    }
+    // Cmd/Ctrl picks once without the tool. While picking, the marks' picture takes the pointer.
+    let mods = craft_ui::runtime::pointer::mods(&ctx);
+    let picking = props.tool || mods.cmd;
+    let mut tag = None;
+    let mut clicked_on = None;
+    if picking {
+        let hover = craft_ui::runtime::pointer::hover_point_in(&ctx, recorded.to_screen(&ctx, room));
+        let target = hover.and_then(|at| recorded.innermost_at(&ctx, at)).map(|at| if mods.alt { recorded.parent_of(at) } else { at });
+        if let Some(at) = target {
+            let element = &recorded.elements[at];
+            marks.push(Mark::new(element.rect, MarkLine::Solid));
+            tag = Some((element.rect, element.component.to_owned()));
+            clicked_on = Some(PickedPart::new(props.region, props.mode, element.id));
+        }
+    }
+    let first = props.issue.and_then(|role| places(&recorded, &[role]).next().map(|at| recorded.elements[at].rect));
+    if let Some(rect) = first {
+        TargetMark::new(rect).show_mark(ui);
+    }
+    if !marks.is_empty() || picking {
+        let mut outlines = PlaceMarks::new(marks).zoom(props.zoom).picking(picking);
+        if let Some(tag) = tag {
+            outlines = outlines.tag(tag);
+        }
+        if craft_ui::contract::clicked(&outlines.show_at(ui, room)) {
+            if let Some(part) = clicked_on {
+                props.clicked.send(part);
+            }
+        }
+    }
 }
 
 /// What the sides' pick tool reads and writes in one pass.
@@ -291,10 +334,4 @@ fn marks(recorded: &Recorded, marked: &Marked<'_>) -> Vec<Mark> {
         marks.extend(line(&[issue], MarkLine::Solid));
     }
     marks
-}
-
-/// How many places of `roles` the sides' regions showed, read as a value: a bar shown before the sides gets the count
-/// of this pass's records.
-pub fn place_count(ctx: &Context, sides: &[Side], roles: &[ColorToken]) -> usize {
-    sides.iter().filter_map(|side| inspect::recorded(ctx, side.region())).map(|recorded| places(&recorded, roles).count()).sum()
 }

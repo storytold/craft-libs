@@ -45,6 +45,8 @@ pub struct GalleryDock<'a> {
     pub rows: (Row, Option<Row>),
     /// The roles whose places the preview outlines.
     pub roles: Vec<ColorToken>,
+    /// The places of the outlined roles in the sides' traces, which the context bar counts while Highlight Uses is on.
+    pub places: Option<usize>,
     /// The preview's regions trace their components' styles (see `scenes::traces`).
     pub traced: bool,
     /// The part the editor has selected, which the preview outlines.

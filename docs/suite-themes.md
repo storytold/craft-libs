@@ -526,7 +526,7 @@ a confirmation. Packs and sets can be deleted. A refusal (`InUse`, `NotFound`) s
 | `WorkspaceCommands` | `commands.rs` | Edit, Theme-menu and Changes commands |
 | `Selection`, `Scope` | `selection.rs`, `scope.rs` | The shared selection; where edits write |
 | `RolesPanel`, `Inspector`, `Basics`, `Problems`, `Changes` | `roles.rs`, `inspector.rs`, `basics.rs`, `problems.rs`, `changes.rs` | The panels' views |
-| `RoleUses`, `UsesCache` | `uses.rs` | Places of each role in the preview |
+| `RoleUses` | `uses.rs` | Places of each role in the preview |
 | `ThemeStatus` | `status.rs` | The status bar's summary |
 
 ### Companions of a theme

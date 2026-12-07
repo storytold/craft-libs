@@ -287,6 +287,20 @@ struct Doc {
     icons: Option<Arc<AppIconSetDef>>,
 }
 
+impl Doc {
+    /// Whether `other` holds the same drafts: the session writes a draft only with a value that differs.
+    fn same(&self, other: &Doc) -> bool {
+        fn same<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+            match (a, b) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+        }
+        Arc::ptr_eq(&self.theme, &other.theme) && same(&self.pack, &other.pack) && same(&self.icons, &other.icons)
+    }
+}
+
 /// The editing session of one document: a theme and the library icon pack and app-icon set it names.
 ///
 /// - The draft is the committed value: Commit, Set, Revert, undo and redo write it, each once. A gesture's Updates
@@ -315,6 +329,8 @@ pub struct ThemeSession {
     /// The last edit the session refused, until a later edit is taken.
     refused: Tracked<Option<Refusal>>,
     status: Tracked<SessionStatus>,
+    /// An edit or an undo or redo step changed the drafts since [`take_edited`](Self::take_edited) last ran.
+    edited: bool,
 }
 
 impl ThemeSession {
@@ -334,6 +350,7 @@ impl ThemeSession {
             gesture: None,
             refused: Tracked::new(None),
             status: Tracked::default(),
+            edited: false,
         };
         session.settle();
         session
@@ -532,6 +549,7 @@ impl ThemeSession {
         if self.is_read_only() {
             return Err(EditRefused::ReadOnly);
         }
+        let before = self.doc();
         match edit {
             SessionEdit::Begin { id, label } => {
                 self.end_live();
@@ -585,7 +603,14 @@ impl ThemeSession {
         }
         // A gesture's Begin and Cancel change the history alone.
         self.settle();
+        self.edited |= !self.doc().same(&before);
         Ok(())
+    }
+
+    /// Whether an edit or an undo or redo step changed the drafts since the last call: the session's edit event, which
+    /// a host takes once per pass. Saves, reloads and the library's companions are not edits.
+    pub fn take_edited(&mut self) -> bool {
+        std::mem::take(&mut self.edited)
     }
 
     /// A new, empty companion of kind `K` that the theme names, as one undo step.
@@ -672,9 +697,11 @@ impl ThemeSession {
         if !self.history.step(&mut now, step) {
             return false;
         }
+        let before = self.doc();
         self.gesture = None;
         self.end_live();
         self.write_doc(now);
+        self.edited |= !self.doc().same(&before);
         true
     }
 

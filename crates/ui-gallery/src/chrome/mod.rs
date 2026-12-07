@@ -26,5 +26,5 @@ pub use options::options_bar;
 pub use overview::{Spec, SpecStory, overview_card};
 pub use persist::Persisted;
 pub use sampler::{show_components, show_states};
-pub use scenes::{Marked, SidesLayout, place_count, places, show_sides};
+pub use scenes::{Marked, SidesLayout, places, show_sides};
 pub use shell::Gallery;

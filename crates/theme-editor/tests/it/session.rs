@@ -46,6 +46,20 @@ fn a_drag_is_one_step_and_leaves_no_live_value() {
     assert!(!session.can_undo(), "and only one");
 }
 
+/// The session's edit event: a drag reports once, at its commit, an undo reports too, and each is taken once.
+#[trial]
+fn a_commit_and_an_undo_each_report_one_edit() {
+    let mut session = library_session();
+    begin(&mut session);
+    update(&mut session, 10).unwrap();
+    assert!(!session.take_edited(), "an update changes no draft");
+    session.edit(SessionEdit::commit(DRAG)).unwrap();
+    assert!(session.take_edited(), "the commit is an edit");
+    assert!(!session.take_edited(), "taken once");
+    assert!(session.step(Step::Undo));
+    assert!(session.take_edited(), "an undo is an edit");
+}
+
 #[trial]
 fn a_cancelled_drag_leaves_the_draft_and_no_step() {
     let mut session = library_session();

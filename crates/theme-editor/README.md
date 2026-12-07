@@ -18,7 +18,7 @@ The document model, file formats and the library are described in [docs/suite-th
 | `Drafts` | Draft records written on a timer and restored at the next start |
 | `ThemePanels`, `ThemePanel` | The panels, shown by the host; they read the session and send edits out (`PanelsOutput`) |
 | `Basics`, `RolesPanel`, `Inspector`, `Problems`, `Changes`, `AppLayerEditor` | Panel views: seeds, shape and sizes; the role tree with source codes; the selection's view (role, seed, part, icon, app icon, size); contrast issues grouped by pair with Show and the Fix Contrast dialog; the draft against the saved theme or its base (`Since`); the app layer |
-| `RoleUses`, `UsesCache`, `UsesSummary` | Where each role shows in the preview, from the regions' style traces; the Used by counts and the highlighted roles of a selection (`highlighted_roles`, `traces_for`) |
+| `RoleUses`, `UsesSummary` | Where each role shows in the preview, derived from the regions' traces and kept while they stay; the Used by counts and the highlighted roles of a selection (`highlighted_roles`, `traces_for`) |
 | `ThemeStatus`, `StatusSummary` | The status bar's base, changes and issues |
 | `code` | The short codes of a source (`neutral-6`, `surface.panel`, `#3A3A3A`) every panel formats through |
 | `LibraryHost`, `LibraryState` | The Library panel's actions (open, use in apps, delete) and the state it shows |

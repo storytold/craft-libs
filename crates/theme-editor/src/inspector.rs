@@ -262,9 +262,7 @@ impl<'a> Inspector<'a> {
 /// The code the head shows for `selection`.
 fn title(ctx: &egui::Context, selection: &Selection) -> String {
     match selection {
-        Selection::Part(part) => {
-            part::resolve(ctx, part).map_or_else(|| "part".to_owned(), |resolved| resolved.recorded.elements[resolved.at].component.to_owned())
-        }
+        Selection::Part(part) => part::component_of(ctx, part).unwrap_or("part").to_owned(),
         Selection::None => "—".to_owned(),
         Selection::Seed(seed) => crate::code::seed_code(*seed).to_owned(),
         Selection::Role(token) => token.path().to_owned(),
