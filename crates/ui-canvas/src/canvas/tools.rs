@@ -68,6 +68,74 @@ pub enum ScrollBounds {
     Fitted,
 }
 
+/// Points along each edge of a canvas's view that chrome drawn over it covers, such as a document window's scroll
+/// bars along the bottom and right edges. Fitting and the Overscroll-off clamp keep the document in the part they
+/// leave; the view's rect stays the whole canvas, so the pasteboard and the picture still draw under the chrome.
+/// Default: nothing covered.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct CoveredEdges {
+    /// Points covered along the left edge.
+    pub left: f32,
+    /// Points covered along the top edge.
+    pub top: f32,
+    /// Points covered along the right edge.
+    pub right: f32,
+    /// Points covered along the bottom edge.
+    pub bottom: f32,
+}
+
+impl CoveredEdges {
+    /// `left`, `top`, `right` and `bottom` points covered.
+    pub const fn new(left: f32, top: f32, right: f32, bottom: f32) -> Self {
+        CoveredEdges { left, top, right, bottom }
+    }
+
+    /// The part of `rect` they leave, or `rect` itself when an edge is negative or not finite or they would leave no
+    /// area.
+    pub fn uncovered(&self, rect: egui::Rect) -> egui::Rect {
+        let edges = [self.left, self.top, self.right, self.bottom];
+        if edges.iter().any(|e| !e.is_finite() || *e < 0.0) {
+            return rect;
+        }
+        let inner = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + self.left, rect.top() + self.top),
+            egui::pos2(rect.right() - self.right, rect.bottom() - self.bottom),
+        );
+        if inner.width() > 0.0 && inner.height() > 0.0 { inner } else { rect }
+    }
+}
+
+/// Runs `f` on `view` as if its rect were the part `covered` leaves, then gives the view back its whole rect, moved so
+/// the document stays where `f` put it on screen.
+pub(crate) fn in_uncovered(view: &mut CanvasView, covered: CoveredEdges, f: impl FnOnce(&mut CanvasView)) {
+    let whole = view.rect;
+    let mut inner = uncovered_view(view, covered);
+    if inner.rect == whole {
+        f(view);
+        return;
+    }
+    f(&mut inner);
+    *view = with_whole_rect(&inner, whole);
+}
+
+/// `view` as if its rect were the part `covered` leaves, showing the document where `view` does: its centre is the
+/// document point shown at that part's centre.
+pub(crate) fn uncovered_view(view: &CanvasView, covered: CoveredEdges) -> CanvasView {
+    let mut inner = *view;
+    inner.rect = covered.uncovered(view.rect);
+    inner.center += view.unmap_vec(inner.rect.center() - view.rect.center());
+    inner
+}
+
+/// [`uncovered_view`] undone: `inner` given back its `whole` rect, showing the document where `inner` does.
+pub(crate) fn with_whole_rect(inner: &CanvasView, whole: egui::Rect) -> CanvasView {
+    let mut view = *inner;
+    view.rect = whole;
+    view.center -= inner.unmap_vec(inner.rect.center() - whole.center());
+    view
+}
+
 /// What the view commands act on: the document's size and the facts some commands need. The app gives it to
 /// [`Canvas::document`](super::Canvas::document); a command whose fact is absent is disabled
 /// ([`ViewCommands::available`]). Fit Layers reads the layers' bounds from [`LayerBounds`] instead, which only the
@@ -92,6 +160,9 @@ pub struct ViewTarget {
     pub fit: ViewFit,
     /// How far a view with Overscroll off scrolls past the document's edges. Default: [`ScrollBounds::Document`].
     pub scroll: ScrollBounds,
+    /// The view's edges that chrome drawn over the canvas covers, which fitting and the Overscroll-off clamp keep the
+    /// document clear of. Default: none.
+    pub covered: CoveredEdges,
     /// The room editor fitting leaves around the document at each side, in points: the theme's `space.inset.fit` in a
     /// canvas.
     pub(crate) fit_margin: f64,
@@ -118,10 +189,19 @@ impl ViewTarget {
             fit_ceiling: 1.0,
             fit: ViewFit::Editor,
             scroll: ScrollBounds::Document,
+            covered: CoveredEdges::default(),
             fit_margin: FIT_MARGIN,
             fit_margin_override: None,
             extent: None,
         }
+    }
+
+    /// The view's edges that chrome drawn over the canvas covers (a document window's scroll bars): fitting and the
+    /// Overscroll-off clamp centre the document in what they leave.
+    #[must_use]
+    pub fn covered(mut self, covered: CoveredEdges) -> Self {
+        self.covered = covered;
+        self
     }
 
     /// How far a view with Overscroll off scrolls past the document's edges.
@@ -310,15 +390,17 @@ impl ViewCommands {
                 };
                 if target.is_unbounded() {
                     if let Some(extent) = with_area(target.extent) {
-                        zoom::fit_rect_up_to(view, extent, size, pixels_per_point, ceiling, Vec2::new(margin, margin), scheme);
+                        in_uncovered(view, target.covered, |view| {
+                            zoom::fit_rect_up_to(view, extent, size, pixels_per_point, ceiling, Vec2::new(margin, margin), scheme);
+                        });
                     }
                 } else {
-                    zoom::fit_up_to(view, size, pixels_per_point, ceiling, margin, scheme);
+                    in_uncovered(view, target.covered, |view| zoom::fit_up_to(view, size, pixels_per_point, ceiling, margin, scheme));
                 }
             }
             // A document with no edges has nothing for Fill Screen to cover: its size is a placeholder of zero.
             ViewCommands::FillScreen if target.is_unbounded() => {}
-            ViewCommands::FillScreen => zoom::fill(view, size, pixels_per_point, scheme),
+            ViewCommands::FillScreen => in_uncovered(view, target.covered, |view| zoom::fill(view, size, pixels_per_point, scheme)),
             ViewCommands::ActualPixels => zoom_about_centre(view, scheme.hundred),
             ViewCommands::TwoHundredPercent => zoom_about_centre(view, 2.0 * scheme.hundred),
             // A document with no edges has no print size and no artboard.
@@ -330,7 +412,7 @@ impl ViewCommands {
             }
             ViewCommands::FitArtboard => {
                 if let Some(board) = with_area(target.artboard) {
-                    zoom::fit_rect(view, board, size, pixels_per_point, ARTBOARD_MARGIN, scheme);
+                    in_uncovered(view, target.covered, |view| zoom::fit_rect(view, board, size, pixels_per_point, ARTBOARD_MARGIN, scheme));
                 }
             }
             ViewCommands::FitLayers => {
@@ -338,7 +420,9 @@ impl ViewCommands {
                     // A graph's layers are capped by the fit ceiling: the scheme's greatest zoom would let one node
                     // fill the canvas.
                     let ceiling = if target.is_unbounded() { target.fit_ceiling } else { scheme.max_device() };
-                    zoom::fit_rect_up_to(view, bounds, size, pixels_per_point, ceiling, LAYERS_MARGIN, scheme);
+                    in_uncovered(view, target.covered, |view| {
+                        zoom::fit_rect_up_to(view, bounds, size, pixels_per_point, ceiling, LAYERS_MARGIN, scheme);
+                    });
                 }
             }
             ViewCommands::RotateClockwise => view.rotation = normalized_angle(view.rotation + ViewTurn::screen_delta(ROTATE_STEP_DEG, view.flip_x)),
@@ -386,6 +470,10 @@ pub enum ViewRequest {
     Command(ViewCommands),
     /// The app placing the view (a new or cropped document's fit, a new arrangement's fits): the view jumps there.
     Place(ViewCommands),
+    /// The app opening a document: Fit on Screen, then the greatest Zoom In / Zoom Out rung not above that fit and not
+    /// above 100 %, never below the document's least zoom ([`ZoomScheme::rung_at_or_below`]). The view jumps there.
+    /// Its command is [`ViewCommands::FitOnScreen`].
+    Open,
 }
 
 impl ViewRequest {
@@ -393,7 +481,30 @@ impl ViewRequest {
     pub fn command(self) -> ViewCommands {
         match self {
             ViewRequest::Command(command) | ViewRequest::Place(command) => command,
+            ViewRequest::Open => ViewCommands::FitOnScreen,
         }
+    }
+
+    /// Applies the request to `view` for `target`, as [`ViewCommands::apply`] does. Returns whether the view changed.
+    pub fn apply(
+        self,
+        view: &mut CanvasView,
+        target: &ViewTarget,
+        layers: Option<LayerBounds<'_>>,
+        pixels_per_point: f32,
+        scheme: &ZoomScheme,
+    ) -> bool {
+        let before = *view;
+        let fitted = self.command().apply(view, target, layers, pixels_per_point, scheme);
+        if self != ViewRequest::Open || target.is_unbounded() {
+            return fitted;
+        }
+        in_uncovered(view, target.covered, |view| {
+            let fit = zoom::device(view, pixels_per_point);
+            let device = scheme.rung_at_or_below(fit.min(scheme.hundred), target.document);
+            zoom::about(view, view.rect.center(), device, false, pixels_per_point);
+        });
+        *view != before
     }
 }
 
@@ -599,11 +710,12 @@ impl CanvasTool for HandTool {
 
 /// The Zoom tool: a click steps the ladder about the clicked point (Alt: out; Zoom Clicked Point to Center centres
 /// it), a press held still zooms continuously ([`HoldZoom`], Animated Zoom only), a drag scrubs or draws a zoom
-/// rectangle ([`ZoomDrag`], Scrubby Zoom; Shift at the release snaps a scrub to the nearest rung), which Space moves
-/// while held. Space held since the press (Cmd+Space lends the tool) sizes the rectangle until it is let go. The cursor
-/// is the magnifier, with a minus while the tool zooms out. At a zoom limit the view stays put. The tool reads the document's size from
-/// the canvas's [`CanvasSpace`](super::CanvasSpace) (the size given to [`Canvas::document`](super::Canvas::document));
-/// on a canvas given no document it does nothing.
+/// rectangle ([`ZoomDrag`], Scrubby Zoom, once the pointer is [`ZoomDrag::START`] points away; Shift at the release
+/// snaps a scrub to the nearest rung), which Space moves while held. Space held since the press (Cmd+Space lends the
+/// tool) sizes the rectangle until it is let go. The cursor is the magnifier, with a minus while the tool zooms out. At a
+/// zoom limit the view stays put. The tool reads the document's size from the canvas's
+/// [`CanvasSpace`](super::CanvasSpace) (the size given to [`Canvas::document`](super::Canvas::document)); on a canvas
+/// given no document it does nothing.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ZoomTool {
@@ -619,7 +731,8 @@ pub struct ZoomTool {
     press: Option<(CanvasView, f64, Pos2)>,
     /// The pointer at the last drag sample.
     last: Pos2,
-    /// The host called `drag` in this press: the pointer moved past the arena's slop.
+    /// The press is a drag: the host called `drag` (the pointer moved past the arena's slop) and, for a scrub, the
+    /// pointer reached [`ZoomDrag::START`].
     dragged: bool,
     /// Space moves the rectangle while held: it was up at the press, or let go since.
     space_moves: bool,
@@ -714,6 +827,9 @@ fn click_step(
     let (minimum, maximum) = (scheme.min(size), scheme.max_device());
     let valid_floor = match scheme.floor {
         craft_behavior::ZoomFloor::ShorterSide(value) | craft_behavior::ZoomFloor::Fixed(value) => value.is_finite() && value > 0.0,
+        craft_behavior::ZoomFloor::ShorterSideWithin { pixels, least, most, .. } => {
+            [pixels, least, most].iter().all(|value| value.is_finite() && *value > 0.0)
+        }
         _ => false,
     };
     if !pixels_per_point.is_finite()
@@ -796,9 +912,11 @@ impl CanvasTool for ZoomTool {
             drag.shift(&view, pointer.pos - self.last);
         }
         self.last = pointer.pos;
-        self.dragged = true;
+        // A scrub starts only once the pointer is far enough from the press; short of that the press is still a click
+        // or a hold.
+        self.dragged |= self.drag.as_ref().is_some_and(|drag| drag.starts(pointer.pos));
         // A hold that has not started zooming is a drag now.
-        if self.hold.as_ref().is_some_and(|hold| !hold.zooming()) {
+        if self.dragged && self.hold.as_ref().is_some_and(|hold| !hold.zooming()) {
             self.hold = None;
         }
         self.advance(pointer.pos, pointer.mods, pointer.time, cx);
@@ -816,7 +934,9 @@ impl CanvasTool for ZoomTool {
         if hold.is_some_and(|hold| hold.zooming()) {
             return;
         }
-        if !self.dragged {
+        // A release that reaches a scrub's start with no drag pass in between (the last move came with it) is a scrub.
+        let scrubs = drag.rect().is_none() && drag.starts(pointer.pos);
+        if !self.dragged && !scrubs {
             // A click steps from the view the press found.
             let step = click_step(&start, anchor, out, size, &self.options, ppp, &scheme);
             let report = step.is_some();
@@ -835,6 +955,8 @@ impl CanvasTool for ZoomTool {
         }
         let mut view = space.view;
         let mut drag = drag;
+        // Shift held at the release fills the view with the rectangle.
+        drag.fill(pointer.mods.shift);
         drag.drag(&mut view, pointer.pos, size, ppp, &scheme);
         // Shift at the release puts a scrub on the nearest rung.
         if pointer.mods.shift {
