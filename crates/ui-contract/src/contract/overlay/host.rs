@@ -203,7 +203,8 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         tier,
         at: placed.at,
         size: layer.size.and(size),
-        interactable: overlay.rank != Rank::Tooltip && !layer.exiting,
+        // An invisible layer takes no press: it would run a member no one sees or keep it from what lies below.
+        interactable: overlay.rank != Rank::Tooltip && !layer.exiting && overlay.opacity > 0.0,
         root: None,
     };
     // A popup's or a modal's layer, and any layer while it fades out, has a root node, made before its `Area` shows so
@@ -427,7 +428,7 @@ fn show_in_popup(
         tier,
         at: window.min,
         size: layer.size.map(|size| Vec2::new(size.x.max(min_width), size.y)),
-        interactable: overlay.rank != Rank::Tooltip && !layer.exiting,
+        interactable: overlay.rank != Rank::Tooltip && !layer.exiting && overlay.opacity > 0.0,
         root: None,
     };
     // The layer's root node, made before its `Area` shows, as in `host`.

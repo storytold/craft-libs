@@ -637,6 +637,21 @@ fn a_task_bar_at_half_opacity_fades_its_surface_too() {
     assert!(half < full, "the surface fades with the bar: {half} at half opacity, {full} at full");
 }
 
+/// A bar faded out to nothing takes no press: a click where its More button is leaves the menu closed.
+#[trial]
+fn a_task_bar_at_no_opacity_takes_no_press() {
+    let opens = |opacity: f32| {
+        let scene = scene();
+        let mut fixture = fixture_with(&scene, move |bar| bar.opacity(opacity));
+        fixture.settle();
+        let more = fixture.by_label("More options").expect("the bar has its More button");
+        fixture.click_at(more.rect.center()).settle();
+        fixture.by_label("Hide bar").is_some()
+    };
+    assert!(opens(1.0), "a click on the shown bar's More button opens its menu");
+    assert!(!opens(0.0), "a click where the invisible bar's More button is opens nothing");
+}
+
 /// A task bar with the accent edge is outlined in `accent.border` on the floating surface's rounded corners, in place of
 /// the surface's own line border; the default bar shows no accent outline.
 #[trial]
