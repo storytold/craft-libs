@@ -207,6 +207,8 @@ pub struct ThemeWorkspace {
     pub sizes: Tracked<AppSizes>,
     /// What the Library panel shows; the host refreshes it ([`LibraryHost::refresh`](crate::LibraryHost::refresh)).
     pub library: Tracked<crate::library::LibraryState>,
+    /// Which level of the Library the panel shows.
+    pub library_level: Tracked<crate::library::LibraryLevel>,
     /// What the Library panel asked for since the host last took it ([`LibraryHost::run`](crate::LibraryHost::run)).
     pub library_actions: Vec<crate::library::LibraryAction>,
     /// The library icon packs the host loaded, as the root draws from them; the host sets it when they change.

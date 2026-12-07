@@ -1,19 +1,27 @@
-//! The Library panel: the suite library's themes, icon packs and app-icon sets with what each can do (Open, Use in
-//! apps, Delete), the library's file problems, and the notices of a suite choice another app blocked.
+//! The Library panel: three tiles (Themes, Icon sets, App-icon sets) to drill into, each level listing its files with
+//! what each can do (Open, Use in All Apps, Delete), the library's file problems, and the notices of a suite choice
+//! another app blocked. A theme shows the thumbnail of its two modes, its base and a mark for the suite's choice.
 //!
 //! The panel reads a [`LibraryState`] the host keeps current and sends [`LibraryAction`]s out. The host's
 //! [`LibraryHost`] runs them on the suite client: Delete asks for confirmation on the window's dialog host, then sends
 //! the store operation and shows the store's refusal at the item's row.
 
+use crate::code::base_code;
+use crate::listing::{ThemeList, ThemeOrigin};
+use crate::thumbnail::{Specimen, Specimens};
 use craft_behavior::{IconId, keyed};
 use craft_theme::{AppIconSetId, IconPackId, SuiteChoice, ThemeId, Variants};
 use craft_theme_store::{AppIconsEntry, FileId, Op, PackEntry, SelectionChange, Snapshot, StoreError, SuiteClient};
-use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, CollectionEvent, Outbox, PlainData, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Tracked};
+use craft_ui::bars::BreadcrumbBar;
+use craft_ui::buttons::{Button, IconButton};
+use craft_ui::contract::{
+    ActivateOn, Bind, CollectionEvent, Entry, Outbox, PlainData, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Tracked,
+};
 use craft_ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, Prompt, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
-use craft_ui::layout_components::Stack;
-use craft_ui::list::{List, ListRow, RowEvent, TrailingFace, TrailingPart};
+use craft_ui::layout_components::{Row, Stack};
+use craft_ui::list::{List, ListRow, RowEvent, ThumbSize, TrailingFace, TrailingPart};
 use craft_ui::sections::{DialogRole, FooterButton, Section};
 use craft_ui::style::TypeRole;
 use egui::Ui;
@@ -49,17 +57,69 @@ pub struct LibraryState {
     refused: Vec<(FileId, String)>,
     conflict: bool,
     failure: Option<String>,
+    #[plain_data(assume = "thumbnails are shared and replaced whole")]
+    specimens: Specimens,
+    #[plain_data(assume = "rows of ids, names and shared thumbnails")]
+    themes: Vec<ThemeRow>,
+}
+
+/// A library theme of the Themes level.
+#[derive(Clone, Debug)]
+struct ThemeRow {
+    id: ThemeId,
+    name: String,
+    /// The code of the theme's base (`⊂ artcraft`).
+    base: Option<String>,
+    specimen: Option<Arc<Specimen>>,
+}
+
+/// Which level of the Library the panel shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PlainData)]
+#[non_exhaustive]
+pub enum LibraryLevel {
+    /// The three tiles.
+    #[default]
+    Top,
+    /// The library's themes.
+    Themes,
+    /// The library's icon packs.
+    IconSets,
+    /// The library's app-icon sets.
+    AppIconSets,
+}
+
+impl LibraryLevel {
+    const ALL: [LibraryLevel; 3] = [LibraryLevel::Themes, LibraryLevel::IconSets, LibraryLevel::AppIconSets];
+
+    fn title(self) -> &'static str {
+        match self {
+            LibraryLevel::Top => "Library",
+            LibraryLevel::Themes => "Themes",
+            LibraryLevel::IconSets => "Icon sets",
+            LibraryLevel::AppIconSets => "App-icon sets",
+        }
+    }
+
+    fn tip(self) -> &'static str {
+        match self {
+            LibraryLevel::Top => "",
+            LibraryLevel::Themes => "Theme files of the suite library",
+            LibraryLevel::IconSets => "Icon packs of the suite library",
+            LibraryLevel::AppIconSets => "App-icon sets of the suite library",
+        }
+    }
+
+    /// The breadcrumb value of the level.
+    fn at(self) -> u8 {
+        self as u8
+    }
+
+    fn of(at: u8) -> LibraryLevel {
+        [LibraryLevel::Top, LibraryLevel::Themes, LibraryLevel::IconSets, LibraryLevel::AppIconSets].get(usize::from(at)).copied().unwrap_or_default()
+    }
 }
 
 impl LibraryState {
-    fn same_as(&self, other: &LibraryState) -> bool {
-        self.snapshot.as_ref().map(|s| s.generation) == other.snapshot.as_ref().map(|s| s.generation)
-            && self.shown == other.shown
-            && self.refused == other.refused
-            && self.conflict == other.conflict
-            && self.failure == other.failure
-    }
-
     /// The library's icon packs, as the last snapshot lists them.
     pub(crate) fn packs(&self) -> &[PackEntry] {
         self.snapshot.as_ref().map_or(&[], |snapshot| &snapshot.packs)
@@ -109,23 +169,6 @@ const OPEN: TrailingPart = TrailingPart::new(0);
 const USE: TrailingPart = TrailingPart::new(1);
 const DELETE: TrailingPart = TrailingPart::new(2);
 
-/// The panel's text for a part's name.
-const IN_SUITE: &str = "in suite";
-
-fn themes_of(state: &LibraryState, snapshot: &Snapshot) -> Vec<Item> {
-    let chosen = [&state.shown.theme_light, &state.shown.theme_dark];
-    snapshot
-        .index
-        .iter()
-        .map(|entry| Item {
-            id: FileId::Theme(entry.id.clone()),
-            name: entry.name.clone(),
-            detail: variants_words(entry.theme.variants).to_owned(),
-            in_suite: chosen.iter().any(|slot| slot.as_ref() == Some(&entry.id)),
-        })
-        .collect()
-}
-
 fn packs_of(snapshot: &Snapshot) -> Vec<Item> {
     snapshot
         .packs
@@ -152,16 +195,20 @@ fn sets_of(snapshot: &Snapshot) -> Vec<Item> {
         .collect()
 }
 
-fn variants_words(variants: Variants) -> &'static str {
-    match variants {
-        Variants::Both => "light and dark",
-        Variants::LightOnly => "light",
-        Variants::DarkOnly => "dark",
+/// The marks of the modes the suite takes `id` for.
+fn suite_marks(shown: &SuiteChoice, id: &ThemeId) -> String {
+    let mut marks = String::new();
+    if shown.theme_light.as_ref() == Some(id) {
+        marks.push('☀');
     }
+    if shown.theme_dark.as_ref() == Some(id) {
+        marks.push('☾');
+    }
+    marks
 }
 
-/// The panel's body: the notices, the three lists and the file problems, scrolling vertically.
-pub(crate) fn show(ui: &mut Ui, state: &Tracked<LibraryState>, actions: &mut Outbox<'_, LibraryAction>) {
+/// The panel's body: the notices, then the tiles or the level drilled into, scrolling vertically.
+pub(crate) fn show(ui: &mut Ui, state: &Tracked<LibraryState>, level: &mut Tracked<LibraryLevel>, actions: &mut Outbox<'_, LibraryAction>) {
     let state: &LibraryState = state;
     let Some(snapshot) = state.snapshot.as_deref() else {
         Text::new("The library is not listed yet").shade(Shade::Faint).show(ui);
@@ -169,9 +216,17 @@ pub(crate) fn show(ui: &mut Ui, state: &Tracked<LibraryState>, actions: &mut Out
     };
     Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
         notices(ui, state, actions);
-        list(ui, "Themes", themes_of(state, snapshot), true, state, actions);
-        list(ui, "Icon packs", packs_of(snapshot), false, state, actions);
-        list(ui, "App icon sets", sets_of(snapshot), false, state, actions);
+        let shown = **level;
+        if shown == LibraryLevel::Top {
+            tiles(ui, state, snapshot, level);
+        } else {
+            header(ui, shown, level);
+            match shown {
+                LibraryLevel::Themes => themes(ui, state, actions),
+                LibraryLevel::IconSets => files(ui, shown.title(), packs_of(snapshot), state, actions),
+                _ => files(ui, shown.title(), sets_of(snapshot), state, actions),
+            }
+        }
         if !snapshot.problems.is_empty() {
             Section::new("File problems").show(ui, |ui, _| {
                 for problem in &snapshot.problems {
@@ -180,6 +235,125 @@ pub(crate) fn show(ui: &mut Ui, state: &Tracked<LibraryState>, actions: &mut Out
             });
         }
     });
+}
+
+/// The three tiles, each with how many files it holds and a tip; a click drills in.
+fn tiles(ui: &mut Ui, state: &LibraryState, snapshot: &Snapshot, level: &mut Tracked<LibraryLevel>) {
+    let counts = [state.themes.len(), snapshot.packs.len(), snapshot.app_icon_sets.len()];
+    let rows: Vec<u64> = (0..LibraryLevel::ALL.len() as u64).collect();
+    let source = keyed(&rows, |at: &u64| *at);
+    let events = List::<u64>::new("Library")
+        .natural_height(true)
+        .select(SelectMode::None)
+        .activate(ActivateOn::Click)
+        .show_items(ui, &source, &mut |key, _| {
+            let tile = LibraryLevel::ALL[*key as usize];
+            ListRow::new(tile.title()).trailing(counts[*key as usize].to_string()).trailing_icon(IconId::new("info"), tile.tip())
+        })
+        .events;
+    for event in events {
+        if let CollectionEvent::Activate(key) = event {
+            **level = LibraryLevel::ALL[key as usize];
+        }
+    }
+}
+
+/// Back and the crumbs `Library > <level>`.
+fn header(ui: &mut Ui, shown: LibraryLevel, level: &mut Tracked<LibraryLevel>) {
+    let crumbs = [Entry::new(LibraryLevel::Top.at(), LibraryLevel::Top.title()), Entry::new(shown.at(), shown.title())];
+    Row::new().fill_width().show(ui, |ui, _| {
+        if IconButton::new(IconId::new("chevron_left")).label("Back").tooltip("Back").show(ui).clicks > 0 {
+            **level = LibraryLevel::Top;
+        }
+        if let Some(at) = BreadcrumbBar::new("Library", &crumbs).show(ui).picked {
+            **level = LibraryLevel::of(at);
+        }
+    });
+}
+
+/// The library's themes: thumbnail, name, base and the suite's marks; a click opens the theme.
+fn themes(ui: &mut Ui, state: &LibraryState, actions: &mut Outbox<'_, LibraryAction>) {
+    if state.themes.is_empty() {
+        Text::new("None in the library").shade(Shade::Faint).show(ui);
+        return;
+    }
+    let rows: Vec<u64> = (0..state.themes.len() as u64).collect();
+    let source = keyed(&rows, |at: &u64| *at);
+    let events = List::<u64>::new("Themes")
+        .natural_height(true)
+        .select(SelectMode::None)
+        .activate(ActivateOn::Click)
+        .show_items(ui, &source, &mut |key, _| {
+            let theme = &state.themes[*key as usize];
+            let marks = suite_marks(&state.shown, &theme.id);
+            let detail =
+                [theme.base.clone().unwrap_or_default(), marks].iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join(" ");
+            let specimen = theme.specimen.clone();
+            let row = ListRow::new(theme.name.clone())
+                .thumb(ThumbSize::Medium, move |cx, rect| {
+                    if let Some(specimen) = &specimen {
+                        specimen.paint(cx, rect);
+                    }
+                })
+                .trailing(detail)
+                .trailing_part(OPEN, TrailingFace::Icon(IconId::new("open").into()), format!("Open {}", theme.name))
+                .trailing_part(USE, TrailingFace::Strong("Use".into()), format!("Use {} in All Apps", theme.name))
+                .trailing_part(DELETE, TrailingFace::Icon(IconId::new("trash").into()), format!("Delete {}", theme.name));
+            below_refusal(row, state, &FileId::Theme(theme.id.clone()))
+        })
+        .events;
+    for event in events {
+        match event {
+            CollectionEvent::Activate(key) => actions.send(LibraryAction::Open(state.themes[key as usize].id.clone())),
+            CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) => {
+                let id = state.themes[key as usize].id.clone();
+                match part {
+                    OPEN => actions.send(LibraryAction::Open(id)),
+                    USE => actions.send(LibraryAction::Use(id)),
+                    DELETE => actions.send(LibraryAction::Delete(FileId::Theme(id))),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The store's refusal of the file's delete, under its row.
+fn below_refusal<'a>(row: ListRow<'a>, state: &'a LibraryState, id: &FileId) -> ListRow<'a> {
+    match state.refusal(id) {
+        Some(reason) => row.below(Text::new(reason.to_owned()).role(TypeRole::Caption).shade(Shade::Muted), |_| {}),
+        None => row,
+    }
+}
+
+/// The icon packs or app-icon sets of the library.
+fn files(ui: &mut Ui, title: &'static str, items: Vec<Item>, state: &LibraryState, actions: &mut Outbox<'_, LibraryAction>) {
+    if items.is_empty() {
+        Text::new("None in the library").shade(Shade::Faint).show(ui);
+        return;
+    }
+    let rows: Vec<u64> = (0..items.len() as u64).collect();
+    let source = keyed(&rows, |at: &u64| *at);
+    let events = List::<u64>::new(title)
+        .natural_height(true)
+        .select(SelectMode::None)
+        .show_items(ui, &source, &mut |key, _| {
+            let item = &items[*key as usize];
+            let detail = if item.in_suite { format!("{}, in suite", item.detail) } else { item.detail.clone() };
+            let row = ListRow::new(item.name.clone()).trailing(detail).trailing_part(
+                DELETE,
+                TrailingFace::Icon(IconId::new("trash").into()),
+                format!("Delete {}", item.name),
+            );
+            below_refusal(row, state, &item.id)
+        })
+        .events;
+    for event in events {
+        if let CollectionEvent::Item(key, RowEvent::Trailing { part: DELETE, .. }) = event {
+            actions.send(LibraryAction::Delete(items[key as usize].id.clone()));
+        }
+    }
 }
 
 fn notices(ui: &mut Ui, state: &LibraryState, actions: &mut Outbox<'_, LibraryAction>) {
@@ -200,78 +374,73 @@ fn notices(ui: &mut Ui, state: &LibraryState, actions: &mut Outbox<'_, LibraryAc
     }
 }
 
-fn list(ui: &mut Ui, title: &'static str, items: Vec<Item>, themes: bool, state: &LibraryState, actions: &mut Outbox<'_, LibraryAction>) {
-    Section::new(title).show(ui, |ui, _| {
-        if items.is_empty() {
-            Text::new("None in the library").shade(Shade::Faint).show(ui);
-            return;
-        }
-        let rows: Vec<u64> = (0..items.len() as u64).collect();
-        let source = keyed(&rows, |at: &u64| *at);
-        let events = List::<u64>::new(title)
-            .natural_height(true)
-            .select(SelectMode::None)
-            .show_items(ui, &source, &mut |key, _| {
-                let item = &items[*key as usize];
-                let mut row = ListRow::new(item.name.clone()).trailing(if item.in_suite {
-                    format!("{}, {IN_SUITE}", item.detail)
-                } else {
-                    item.detail.clone()
-                });
-                if themes {
-                    row = row.trailing_part(OPEN, TrailingFace::Icon(IconId::new("open").into()), format!("Open {}", item.name)).trailing_part(
-                        USE,
-                        TrailingFace::Strong("Use".into()),
-                        format!("Use {} in apps", item.name),
-                    );
-                }
-                row = row.trailing_part(DELETE, TrailingFace::Icon(IconId::new("trash").into()), format!("Delete {}", item.name));
-                match state.refusal(&item.id) {
-                    Some(reason) => row.below(Text::new(reason.to_owned()).role(TypeRole::Caption).shade(Shade::Muted), |_| {}),
-                    None => row,
-                }
-            })
-            .events;
-        for event in events {
-            let CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) = event else { continue };
-            let item = &items[key as usize];
-            let id = item.id.clone();
-            match (part, id) {
-                (OPEN, FileId::Theme(id)) => actions.send(LibraryAction::Open(id)),
-                (USE, FileId::Theme(id)) => actions.send(LibraryAction::Use(id)),
-                (DELETE, id) => actions.send(LibraryAction::Delete(id)),
-                _ => {}
-            }
-        }
-    });
+/// Whether the theme a delete is about has unsaved changes in an open document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Unsaved {
+    /// No open document holds changes to it.
+    No,
+    /// An open document other than the shown one holds changes.
+    Hidden,
+    /// The shown document holds changes; the question offers Save As… first.
+    Shown,
+}
+
+/// What the delete question was answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DeleteAnswer {
+    /// Delete the file.
+    Delete,
+    /// Keep the file and save the shown document's changes under a new name first.
+    SaveAs,
 }
 
 /// The question Delete asks before it sends the operation.
 pub struct DeleteDialog {
     id: DialogId,
     name: String,
+    unsaved: Unsaved,
     open: bool,
 }
 
-/// The answers, in the order given to the prompt.
-const DELETE_ANSWERS: [(&str, DialogRole); 2] = [("Delete", DialogRole::Destructive), ("Cancel", DialogRole::Cancel)];
+impl DeleteDialog {
+    /// The answers in footer order and what each means; the last is Cancel.
+    fn answers(&self) -> Vec<(&'static str, DialogRole, Option<DeleteAnswer>)> {
+        let mut answers = Vec::new();
+        match self.unsaved {
+            Unsaved::Shown => {
+                answers.push(("Save As…", DialogRole::Alternative, Some(DeleteAnswer::SaveAs)));
+                answers.push(("Delete Anyway", DialogRole::Destructive, Some(DeleteAnswer::Delete)));
+            }
+            _ => answers.push(("Delete", DialogRole::Destructive, Some(DeleteAnswer::Delete))),
+        }
+        answers.push(("Cancel", DialogRole::Cancel, None));
+        answers
+    }
+
+    fn message(&self) -> String {
+        match self.unsaved {
+            Unsaved::No => format!("Delete “{}” from the library? The file is removed.", self.name),
+            _ => format!("“{}” has unsaved changes. Delete it from the library anyway? The file is removed and the changes are lost.", self.name),
+        }
+    }
+}
 
 impl StackDialog for DeleteDialog {
-    type Result = ();
+    type Result = DeleteAnswer;
 
     fn id(&self) -> DialogId {
         self.id
     }
 
-    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
-        let answers = DELETE_ANSWERS.map(|(label, role)| FooterButton::new(label, role));
-        let shown = Prompt::new("Delete from the library", format!("Delete “{}” from the library? The file is removed.", self.name))
-            .answers(answers)
-            .opened(Bind::bound(&mut self.open))
-            .show(ui);
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<DeleteAnswer>> {
+        let answers = self.answers();
+        let buttons: Vec<FooterButton> = answers.iter().map(|(label, role, _)| FooterButton::new(*label, *role)).collect();
+        let shown = Prompt::new("Delete from the library", self.message()).answers(buttons).opened(Bind::bound(&mut self.open)).show(ui);
         match (shown.picked, shown.closed) {
-            (Some(0), _) => Some(DialogResult::Ok(())),
-            (Some(_), _) | (None, Some(_)) => Some(DialogResult::Cancel),
+            (Some(at), _) => Some(answers[at].2.map_or(DialogResult::Cancel, DialogResult::Ok)),
+            (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
     }
@@ -279,6 +448,16 @@ impl StackDialog for DeleteDialog {
     fn key(&self) -> Option<&str> {
         Some("theme.library.delete")
     }
+}
+
+/// What the dialog host's answers asked the window for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DialogOutcome {
+    /// A delete was sent: the library state shows it is gone or refused once the store answers.
+    pub sent: bool,
+    /// Save As… was picked: the window runs [`ThemeCommands::SaveAs`](crate::ThemeCommands::SaveAs) on the shown document.
+    pub save_as: bool,
 }
 
 /// The host's side of the Library panel: runs the panel's actions on the suite client, asks the delete question on
@@ -300,7 +479,7 @@ impl LibraryHost {
     }
 
     /// Runs `action`. Returns the theme an Open asks the host to show.
-    pub fn run(&mut self, action: LibraryAction, client: &mut SuiteClient) -> Option<ThemeId> {
+    pub fn run(&mut self, action: LibraryAction, client: &mut SuiteClient, unsaved: &dyn Fn(&ThemeId) -> Unsaved) -> Option<ThemeId> {
         match action {
             LibraryAction::Open(id) => return Some(id),
             LibraryAction::Use(id) => {
@@ -315,7 +494,11 @@ impl LibraryHost {
             }
             LibraryAction::Delete(id) => {
                 let name = name_of(client.snapshot(), &id);
-                self.asked = Some(DeleteDialog { id: dialog_id("theme.library.delete"), name, open: true });
+                let unsaved = match &id {
+                    FileId::Theme(theme) => unsaved(theme),
+                    _ => Unsaved::No,
+                };
+                self.asked = Some(DeleteDialog { id: dialog_id("theme.library.delete"), name, unsaved, open: true });
                 self.confirming = Some(id);
             }
             LibraryAction::ApplyMine => client.apply_mine(),
@@ -326,41 +509,54 @@ impl LibraryHost {
     }
 
     /// Opens the delete question asked for on `host` and sends the delete when it is confirmed.
-    pub fn on_dialog_host(&mut self, host: &mut DialogHost, client: &SuiteClient) {
+    pub fn on_dialog_host(&mut self, host: &mut DialogHost, client: &SuiteClient) -> DialogOutcome {
+        let mut outcome = DialogOutcome::default();
         if let Some(dialog) = self.asked.take() {
             host.open(dialog);
         }
         if let Some(result) = host.take::<DeleteDialog>() {
-            let Some(id) = self.confirming.take() else { return };
-            if result.ok().is_some() {
-                self.refused.retain(|(held, _)| *held != id);
-                let op = match &id {
-                    FileId::Theme(id) => Op::Delete(id.clone()),
-                    FileId::IconPack(id) => Op::DeletePack(id.clone()),
-                    FileId::AppIcons(id) => Op::DeleteAppIcons(id.clone()),
-                    _ => return,
-                };
-                let request = client.watch().request(op);
-                self.deleting.insert(request, id);
+            let Some(id) = self.confirming.take() else { return outcome };
+            match result.ok() {
+                Some(DeleteAnswer::SaveAs) => outcome.save_as = true,
+                Some(DeleteAnswer::Delete) => {
+                    self.refused.retain(|(held, _)| *held != id);
+                    let op = match &id {
+                        FileId::Theme(id) => Op::Delete(id.clone()),
+                        FileId::IconPack(id) => Op::DeletePack(id.clone()),
+                        FileId::AppIcons(id) => Op::DeleteAppIcons(id.clone()),
+                        _ => return outcome,
+                    };
+                    let request = client.watch().request(op);
+                    self.deleting.insert(request, id);
+                    outcome.sent = true;
+                }
+                None => {}
             }
         }
+        outcome
     }
 
-    /// Takes the results of the deletes in flight: an error is kept as the refusal shown at the item's row.
-    pub fn poll(&mut self, client: &SuiteClient) {
+    /// Takes the results of the deletes in flight: an error is kept as the refusal shown at the item's row. Whether any
+    /// result was taken.
+    pub fn poll(&mut self, client: &SuiteClient) -> bool {
+        let mut took = false;
         let snapshot = client.snapshot();
         let requests: Vec<u64> = self.deleting.keys().copied().collect();
         for request in requests {
             let Some(result) = snapshot.result(request) else { continue };
             let Some(id) = self.deleting.remove(&request) else { continue };
+            took = true;
             if let Err(error) = result {
                 self.refused.push((id, refusal_words(error)));
             }
         }
+        took
     }
 
-    /// Makes `state` show the client's latest snapshot, choice and notices; it changes only when they differ.
-    pub fn refresh(&mut self, state: &mut Tracked<LibraryState>, client: &SuiteClient) {
+    /// Makes `state` show the client's latest snapshot, choice and notices, and the thumbnails and bases of the
+    /// library themes of `list`. The window calls it when the store synced, an action ran or a delete was sent or
+    /// answered, not every frame.
+    pub fn refresh(&mut self, state: &mut Tracked<LibraryState>, client: &SuiteClient, list: &ThemeList) {
         let snapshot = Arc::clone(client.snapshot());
         let present = |id: &FileId| match id {
             FileId::Theme(id) => snapshot.index.iter().any(|entry| entry.id == *id),
@@ -369,16 +565,26 @@ impl LibraryHost {
             _ => false,
         };
         self.refused.retain(|(id, _)| present(id));
-        let next = LibraryState {
+        let specimens = Specimens::of_list(list, &state.specimens);
+        let themes = list
+            .iter()
+            .filter(|listed| matches!(listed.origin, ThemeOrigin::Library(_)))
+            .map(|listed| ThemeRow {
+                id: listed.id.clone(),
+                name: listed.name.clone(),
+                base: listed.theme.based_on.as_ref().map(|base| base_code(base.id.as_str())),
+                specimen: specimens.get(listed.id.as_str()).cloned(),
+            })
+            .collect();
+        **state = LibraryState {
             shown: client.shown(),
             refused: self.refused.clone(),
             conflict: client.conflict().is_some(),
             failure: client.failure().map(|(_, error)| error.to_string()),
             snapshot: Some(snapshot),
+            specimens,
+            themes,
         };
-        if !state.same_as(&next) {
-            **state = next;
-        }
     }
 }
 

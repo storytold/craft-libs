@@ -9,6 +9,7 @@ use crate::session::{SessionEdit, SessionKey};
 use crate::subject::ThemeWorkspace;
 use craft_theme::edit::{Edit, Key, Meta, Value, read};
 use craft_theme::{AppId, Mode, ThemeDef, Variants, resolve};
+use craft_theme_store::FileId;
 use craft_ui::contract::CommandSet;
 use craft_ui::runtime::commands::{CommandRef, CommandState, CommandStates};
 
@@ -41,6 +42,9 @@ pub enum WorkspaceCommands {
     /// Makes the shown library theme the suite's choice for the modes it has.
     #[command(label = "Use in All Apps")]
     UseInAllApps,
+    /// Deletes the shown library theme from the library, after a confirmation.
+    #[command(label = "Delete")]
+    DeleteFromLibrary,
 }
 
 impl WorkspaceCommands {
@@ -88,6 +92,7 @@ impl ThemeWorkspace {
         let in_library = matches!(shown, SessionKey::Theme(id) if matches!(list.get(id).map(|listed| listed.origin), Some(ThemeOrigin::Library(_))));
         let saved = session.is_some_and(|session| !session.is_dirty());
         states.set(WorkspaceCommands::UseInAllApps, CommandState::new().enabled(in_library && saved));
+        states.set(WorkspaceCommands::DeleteFromLibrary, CommandState::new().enabled(in_library));
     }
 
     /// Runs `command` on the document `shown`: the scope and the library action change the workspace, the others edit
@@ -111,6 +116,11 @@ impl ThemeWorkspace {
             WorkspaceCommands::UseInAllApps => {
                 if let SessionKey::Theme(id) = shown {
                     self.library_actions.push(LibraryAction::Use(id.clone()));
+                }
+            }
+            WorkspaceCommands::DeleteFromLibrary => {
+                if let SessionKey::Theme(id) = shown {
+                    self.library_actions.push(LibraryAction::Delete(FileId::Theme(id.clone())));
                 }
             }
         }

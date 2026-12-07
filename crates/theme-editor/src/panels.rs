@@ -119,6 +119,7 @@ impl<'a> ThemePanels<'a> {
             link,
             sizes,
             library,
+            library_level,
             icon_packs,
             icon_refusal,
             app_icon_sets,
@@ -128,7 +129,7 @@ impl<'a> ThemePanels<'a> {
         } = &mut *self.workspace;
         let app: &Tracked<Option<AppId>> = app;
         if panel == ThemePanel::Library {
-            let props = LibraryProps { state: library, actions: Outbox::new(&mut self.library) };
+            let props = LibraryProps { state: library, level: library_level, actions: Outbox::new(&mut self.library) };
             let _ = MemoView::new(("craft-theme-editor.panel", panel), props, library_view).show(ui);
             return;
         }
@@ -516,12 +517,13 @@ fn changes_view(props: &mut ChangesProps<'_>, ui: &mut Ui) {
 #[derive(MemoProps)]
 struct LibraryProps<'a> {
     state: &'a Tracked<crate::library::LibraryState>,
+    level: &'a mut Tracked<crate::library::LibraryLevel>,
     actions: Outbox<'a, LibraryAction>,
 }
 
 fn library_view(props: &mut LibraryProps<'_>, ui: &mut Ui) {
-    let LibraryProps { state, actions } = props;
-    library::show(ui, state, actions);
+    let LibraryProps { state, level, actions } = props;
+    library::show(ui, state, level, actions);
 }
 
 /// What the Icons panel reads: the drafts and the saved pack, the library listing and packs, the registered app icon

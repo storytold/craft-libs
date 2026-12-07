@@ -7,7 +7,7 @@ use super::scenes;
 use super::variants::{VariantsEvent, VariantsIn};
 use crate::viewer::{Browser, ComponentsPreview, GalleryCommands, PanelId, Preview};
 use craft_behavior::dock::Permissions;
-use craft_theme_editor::{ThemeList, ThemePanels};
+use craft_theme_editor::{ThemeCommands, ThemeList, ThemePanels, WorkspaceCommands};
 use craft_ui::contract::{BodyCx, Outbox, ShowContainer as _, SizeLimits, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::docking::{DockHeights, DockPanels, PanelSpec, PanelSpecs};
@@ -147,6 +147,12 @@ impl DockPanels<PanelId> for GalleryDock<'_> {
             PanelId::Properties | PanelId::Inspect | PanelId::Tokens => {
                 vec![PanelRow::Command(GalleryCommands::ResetStories.into()), PanelRow::Command(GalleryCommands::ResetLayout.into())]
             }
+            PanelId::Library => vec![
+                PanelRow::Command(ThemeCommands::New.into()),
+                PanelRow::Command(ThemeCommands::Open.into()),
+                PanelRow::Command(WorkspaceCommands::DeleteFromLibrary.into()),
+                PanelRow::Command(WorkspaceCommands::UseInAllApps.into()),
+            ],
             _ => Vec::new(),
         }
     }
