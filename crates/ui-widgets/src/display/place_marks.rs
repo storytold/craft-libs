@@ -1,0 +1,162 @@
+//! `PlaceMarks`: outlines over places in a picture of the interface (a theme editor's preview), each in a line kind
+//! that says why it is marked, with an optional tag naming one place.
+
+use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role};
+use crate::primitives::{Dashes, DataWidth, Draw, PaintShape, TextRun};
+use crate::style::{ComponentStyle, StyleColor, StyleCx, TypeRole};
+use craft_behavior::{Metrics, Sense};
+use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
+
+/// How a place is outlined: each kind is one reason a place is marked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MarkLine {
+    /// A solid line: the place picked.
+    #[default]
+    Solid,
+    /// Dashes: a place where the selection shows.
+    Dashed,
+    /// Dots: a place that changed.
+    Dotted,
+}
+
+/// One outlined place: its rect, in the points of the `Ui` the marks are shown in, and its line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Mark {
+    /// The place.
+    pub rect: Rect,
+    /// How it is outlined.
+    pub line: MarkLine,
+}
+
+impl Mark {
+    /// The place `rect` outlined with `line`.
+    pub fn new(rect: Rect, line: MarkLine) -> Self {
+        Mark { rect, line }
+    }
+}
+
+/// A dot's gap, as a share of the line's width: round dots with room between them.
+const DOT_GAP: f32 = 2.0;
+/// The tag's padding around its text, as a share of the caption's height.
+const TAG_PAD: f32 = 0.25;
+
+/// The colours and widths of [`PlaceMarks`].
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub struct PlaceMarksStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    line: StyleColor,
+    tag_text: StyleColor,
+    /// The outline's width: `stroke.medium`.
+    width: f32,
+    /// The dash pattern of `Dashed`: the theme's.
+    dash: f32,
+    dash_gap: f32,
+}
+
+/// Outlines over places, drawn where it is shown with `show_at` (the rect of the picture the places are in) and cut to
+/// that rect. It takes no input. Shown outside the picture's own theme scope, it draws in the interface's accent, so a
+/// mark reads the same over every theme the picture shows.
+///
+/// A picture shown zoomed passes its zoom: the marks are drawn in the zoomed picture's points, and the lines keep their
+/// width on screen.
+#[derive(crate::contract::Component, crate::contract::Props)]
+pub struct PlaceMarks {
+    #[common]
+    common: Common,
+    marks: Vec<Mark>,
+    /// The place the tag names, with its text: a component's name over the place under the pointer.
+    #[prop]
+    tag: Option<(Rect, String)>,
+    /// The zoom the picture is shown at; 1 by default.
+    #[prop(quantity = "a scale factor")]
+    zoom: f32,
+}
+
+impl PlaceMarks {
+    /// Outlines over `marks`.
+    pub fn new(marks: Vec<Mark>) -> Self {
+        PlaceMarks { common: Common::new(), marks, tag: None, zoom: 1.0 }
+    }
+}
+
+impl Component for PlaceMarks {
+    const ROLE: Role = Role::None;
+    const PARTS: bool = false;
+    const STOPS: bool = false;
+    const INPUT: craft_behavior::Input = craft_behavior::Input::Display;
+    const SHOWS_LABEL: bool = false;
+    const OVERLAYS: bool = false;
+    type Style = PlaceMarksStyle;
+    type Output = Response;
+
+    fn style(cx: &StyleCx<'_>, _: PlaceMarksStyleKey) -> PlaceMarksStyle {
+        let (color, stroke) = (&cx.tokens.color, &cx.tokens.stroke);
+        PlaceMarksStyle {
+            metrics: Metrics::new(),
+            line: cx.color(color.accent.solid),
+            tag_text: cx.color(color.text.on_accent),
+            width: stroke.medium,
+            dash: stroke.dash,
+            dash_gap: stroke.dash_gap,
+        }
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::ZERO
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        ui.draw().clipped(cx.content_rect, |draw| self.draw(draw, cx));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl PlaceMarks {
+    fn draw(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>) {
+        let style = cx.style;
+        let zoom = if self.zoom > 0.0 { self.zoom } else { 1.0 };
+        let width = style.width / zoom;
+        for mark in &self.marks {
+            // The line runs just inside the place, so neighbouring places' outlines never cover each other.
+            let rect = mark.rect.shrink(width / 2.0);
+            match mark.line {
+                MarkLine::Solid => draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), DataWidth::points(width), style.line),
+                MarkLine::Dashed => {
+                    draw.dashed(&outline(rect), Dashes::new(style.dash / zoom, style.dash_gap / zoom), DataWidth::points(width), style.line)
+                }
+                MarkLine::Dotted => draw.dashed(&outline(rect), Dashes::new(width, width * DOT_GAP), DataWidth::points(width), style.line),
+            }
+        }
+        if let Some((place, text)) = &self.tag {
+            draw.stroke(&PaintShape::Rect(place.shrink(width / 2.0), CornerRadius::ZERO), DataWidth::points(width), style.line);
+            let layout = draw.layout(&TextRun::new(text.clone()).role(TypeRole::Caption).color(style.tag_text), f32::INFINITY);
+            let pad = layout.size().y * TAG_PAD;
+            let size = layout.size() + Vec2::splat(2.0 * pad);
+            // Above the place's top start, or inside it where the picture's top edge leaves no room.
+            let top = if place.top() - size.y >= cx.content_rect.top() { place.top() - size.y } else { place.top() };
+            let start = if cx.env.direction().is_rtl() { place.right() - size.x } else { place.left() };
+            let tag = Rect::from_min_size(Pos2::new(start, top), size);
+            draw.fill(&PaintShape::Rect(tag, CornerRadius::ZERO), style.line);
+            draw.galley(tag.min + Vec2::splat(pad), &layout);
+        }
+    }
+}
+
+/// The closed path round `rect`, for a dashed stroke.
+fn outline(rect: Rect) -> [Pos2; 5] {
+    [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()]
+}

@@ -1,4 +1,4 @@
-//! Display and status components: `AppIcon`, `Badge`, `Kbd`, `Progress`, `Spinner`, `TargetMark`, `Text`, `Icon`, `Picture` and `Divider`.
+//! Display and status components: `AppIcon`, `Badge`, `Kbd`, `Progress`, `Spinner`, `PlaceMarks`, `TargetMark`, `Text`, `Icon`, `Picture` and `Divider`.
 //!
 //! None of them takes input or a Tab stop. A tooltip, or a label no text paints, gives the root a hover sense so the
 //! tooltip can show.
@@ -10,6 +10,7 @@ pub(crate) mod icon;
 pub(crate) mod inspect_overlay;
 pub(crate) mod kbd;
 pub(crate) mod picture;
+pub(crate) mod place_marks;
 pub(crate) mod progress;
 pub(crate) mod spinner;
 pub(crate) mod target_mark;
@@ -23,6 +24,7 @@ pub use icon::{Icon, IconStyle};
 pub use inspect_overlay::{InspectLayers, InspectOverlay, InspectOverlayStyle};
 pub use kbd::{ChordWrite, Kbd, KbdStyle};
 pub use picture::{Picture, PictureSize, PictureStyle};
+pub use place_marks::{Mark, MarkLine, PlaceMarks, PlaceMarksStyle};
 pub use progress::{Progress, ProgressStyle};
 pub use spinner::{Spinner, SpinnerSize, SpinnerStyle};
 pub use target_mark::{TargetMark, TargetMarkStyle};

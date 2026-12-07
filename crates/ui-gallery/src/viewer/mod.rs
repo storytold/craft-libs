@@ -5,6 +5,7 @@ mod catalog;
 mod commands;
 mod layout;
 mod picks;
+mod preview;
 mod settings;
 mod state;
 mod tree;
@@ -17,6 +18,7 @@ pub use layout::{
     save as save_layout,
 };
 pub use picks::{CardState, Cells, DialogState, by_level, entry_of, levels};
+pub use preview::{Against, PreviewFacts, PreviewModes, PreviewState, Row, Side, ZOOM_STEPS, preview_region};
 pub use settings::{GallerySettings, SCENE_MODES};
 pub(crate) use settings::{preview_name, workspace_name};
 pub use state::{AccentAxis, Browser, ComponentsPreview, Preview, SAMPLE_ACCENT, Viewer, Workspace};

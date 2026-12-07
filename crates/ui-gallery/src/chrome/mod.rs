@@ -1,6 +1,8 @@
 //! The viewer's chrome: the options bar, the dock of panels and the window that holds them.
 
 mod card;
+mod compare;
+mod context_bar;
 mod describe;
 mod dock;
 mod inspect;
@@ -15,10 +17,12 @@ mod status;
 mod variants;
 
 pub use card::{BodyShown, Card, CardEvents, CardStory, Look, StoryBody};
+pub use context_bar::ContextBar;
 pub use dock::GallerySpecs;
 pub use inspect::{Inspect, Inspected, region_key};
 pub use menus::{MenuLists, Menus};
 pub use options::options_bar;
 pub use overview::{Spec, SpecStory, overview_card};
 pub use persist::Persisted;
+pub use scenes::{SidesLayout, place_count, places, show_sides};
 pub use shell::Gallery;

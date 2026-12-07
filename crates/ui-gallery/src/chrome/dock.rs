@@ -5,9 +5,10 @@ use super::overview::{self, Centre};
 use super::panels;
 use super::scenes;
 use super::variants::{VariantsEvent, VariantsIn};
-use crate::viewer::{Browser, ComponentsPreview, GalleryCommands, PanelId, Preview};
+use crate::viewer::{Browser, ComponentsPreview, GalleryCommands, PanelId, Preview, PreviewState, Row};
 use craft_behavior::dock::Permissions;
-use craft_theme_editor::{ThemeCommands, ThemeList, ThemePanels, WorkspaceCommands};
+use craft_theme::{AppId, ColorToken, ThemeId};
+use craft_theme_editor::{Specimens, ThemeCommands, ThemeList, ThemePanels, WorkspaceCommands};
 use craft_ui::contract::{BodyCx, Outbox, ShowContainer as _, SizeLimits, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::docking::{DockHeights, DockPanels, PanelSpec, PanelSpecs};
@@ -33,11 +34,25 @@ pub struct GalleryDock<'a> {
     pub theme: ThemePanels<'a>,
     /// The themes the Variants view offers.
     pub themes: &'a Tracked<ThemeList>,
-    /// The open draft's scope: what the preview and the centre resolve their tokens from, while the root holds the
-    /// saved theme.
+    /// The open draft's scope: what the components centre resolves its tokens from, while the root holds the saved
+    /// theme.
     pub scope: Option<ThemeScope>,
     /// What the theme workspace's preview shows.
-    pub preview: Preview,
+    pub preview: &'a mut Preview,
+    /// The preview's look and comparisons.
+    pub preview_state: &'a mut PreviewState,
+    /// The themes the preview shows: the document's row, then the compared theme's.
+    pub rows: (Row, Option<Row>),
+    /// The roles whose places the preview outlines.
+    pub roles: Vec<ColorToken>,
+    /// The app scope the context bar shows; the shell takes a change after the dock.
+    pub scope_app: Option<AppId>,
+    /// The apps the scope offers.
+    pub apps: Vec<AppId>,
+    /// The thumbnails the Compare with Theme picker shows.
+    pub specimens: &'a mut Specimens,
+    /// The document's theme id, which the picker leaves out.
+    pub document: Option<ThemeId>,
     /// The mock application scene A shows.
     pub app: &'a mut crate::mock::MockState,
     /// The screen mode the scene previews show.
@@ -125,13 +140,13 @@ impl PanelSpecs<PanelId> for GallerySpecs {
 impl DockPanels<PanelId> for GalleryDock<'_> {
     fn body(&mut self, panel: &PanelId, ui: &mut Ui, _: &mut BodyCx<'_>) {
         let scope = self.scope.clone();
-        match (panel, self.preview) {
-            (PanelId::Preview, preview) => in_scope(ui, scope, |ui| scenes::show(self, ui, preview)),
-            (PanelId::Components, _) => panels::components(ui, self.browser, &mut self.opened),
-            (PanelId::Stories, _) => panels::stories(ui, self.browser),
-            (PanelId::Properties, _) => panels::properties(ui, self.browser),
-            (PanelId::Inspect, _) => inspect::panel(ui, self.browser, &self.inspect, self.layers),
-            (PanelId::Overview | PanelId::Component(_), _) => in_scope(ui, scope, |ui| self.centre_body(ui, panel)),
+        match panel {
+            PanelId::Preview => scenes::show(self, ui),
+            PanelId::Components => panels::components(ui, self.browser, &mut self.opened),
+            PanelId::Stories => panels::stories(ui, self.browser),
+            PanelId::Properties => panels::properties(ui, self.browser),
+            PanelId::Inspect => inspect::panel(ui, self.browser, &self.inspect, self.layers),
+            PanelId::Overview | PanelId::Component(_) => in_scope(ui, scope, |ui| self.centre_body(ui, panel)),
             _ => {
                 if let Some(panel) = panels::theme_panel(panel) {
                     self.theme.show(ui, panel);

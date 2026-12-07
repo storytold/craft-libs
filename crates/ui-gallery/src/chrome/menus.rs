@@ -113,7 +113,7 @@ struct NativeKey<'a> {
 }
 
 /// The label a command set gives `command`.
-fn label_of<C: CommandSet>(command: C) -> String {
+pub(super) fn label_of<C: CommandSet>(command: C) -> String {
     let id = command.id();
     C::defs().ok().and_then(|defs| defs.into_iter().find(|def| def.command.id == id).map(|def| def.label)).unwrap_or_else(|| id.to_owned())
 }
@@ -180,10 +180,22 @@ fn model(lists: &MenuLists) -> MenuBar {
         "View",
         vec![
             Node::submenu("Scene", ViewCommands::SCENES.into_iter().map(|(command, _)| radio(command, label_of(command))).collect()),
-            Node::submenu("Mode", vec![radio(ViewCommands::Light, "Light"), radio(ViewCommands::Dark, "Dark")]),
+            Node::submenu(
+                "Mode",
+                vec![radio(ViewCommands::Light, "Light"), radio(ViewCommands::Dark, "Dark"), radio(ViewCommands::SideBySide, "Side by Side")],
+            ),
             choices(ViewCommands::Contrast, "Contrast"),
             choices(ViewCommands::Density, "Density"),
             choices(ViewCommands::TextSize, "Text Size"),
+            Node::Separator,
+            Item::new(ViewCommands::BeforeAfter, label_of(ViewCommands::BeforeAfter)).check(false).into(),
+            Item::new(ViewCommands::CompareBase, label_of(ViewCommands::CompareBase)).check(false).into(),
+            Item::new(ViewCommands::CompareTheme, label_of(ViewCommands::CompareTheme)).check(false).into(),
+            Item::new(ViewCommands::HighlightUses, label_of(ViewCommands::HighlightUses)).check(false).into(),
+            Node::Separator,
+            item(ViewCommands::ZoomIn),
+            item(ViewCommands::ZoomOut),
+            item(ViewCommands::ZoomFit),
             Node::Separator,
             Node::submenu("Workspace", ViewCommands::WORKSPACES.into_iter().map(|(command, _)| radio(command, label_of(command))).collect()),
         ],

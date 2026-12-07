@@ -1,0 +1,186 @@
+//! The theme workspaces' preview host, over the context bar or the sides alone with a small scene: the bar and the View
+//! commands share one state, each side resolves under its own scope, a held key shows the base in place of the
+//! document, and the highlight outlines the traced places of a role.
+
+use craft_behavior::Mixed;
+use craft_theme::{Appearance, ColorToken, Contrast, Mode, Size, TextSize, ThemeDef, Variant, Variants};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{CommandSet as _, Props as _, Show as _, ShowContainer as _, ThemeScope};
+use craft_ui::display::Text;
+use craft_ui::layout_components::Stack;
+use craft_ui::runtime::access::Role;
+use craft_ui::runtime::commands::{CommandStates, FireSource};
+use craft_ui::runtime::frame::take_output;
+use craft_ui::runtime::inspect::{self, Recorded};
+use craft_ui::style::SlotState;
+use craft_ui::testing::style::root_token_resolves;
+use craft_ui::testing::{Fixture, MemoRun, input, last_frame_memo_runs, trial};
+use craft_ui_gallery::chrome::{ContextBar, Menus, SidesLayout, place_count, places, show_sides};
+use craft_ui_gallery::viewer::{Preview, PreviewFacts, PreviewModes, PreviewState, Row, Side, ViewCommands};
+use egui::{Color32, Key, Modifiers, Ui, vec2};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// Two built-in themes with both modes and different accents: the document and its base.
+fn themes() -> (Arc<ThemeDef>, Arc<ThemeDef>) {
+    let both: Vec<&ThemeDef> = craft_theme::builtins().iter().filter(|theme| theme.variants == Variants::Both).collect();
+    let document = both[0];
+    let accent = |theme: &ThemeDef| colour(theme, Mode::Light, ColorToken::AccentStrong);
+    let base = both.iter().find(|theme| accent(theme) != accent(document)).expect("a built-in with another accent");
+    (Arc::new(document.clone()), Arc::new((*base).clone()))
+}
+
+/// `token`'s colour in `theme` and `mode`, as a side resolves it.
+fn colour(theme: &ThemeDef, mode: Mode, token: ColorToken) -> Color32 {
+    let appearance = Appearance { mode, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+    let [r, g, b, a] = craft_theme::resolve(theme, appearance, None).tokens.color(token).0;
+    Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+/// The sides of `state` over `document`.
+fn sides_of(state: &PreviewState, document: &Arc<ThemeDef>) -> Vec<Side> {
+    state.sides(Row::new(ThemeScope::new().theme(Arc::clone(document)), document), None)
+}
+
+/// A primary Button, a plain one and a text: the scene of the trials.
+fn scene(ui: &mut Ui, _: &Side) {
+    Stack::new().show(ui, |ui, _| {
+        Button::new("Copy").variant(Variant::PRIMARY).show(ui);
+        Button::new("Paste").show(ui);
+        Text::new("Clipboard").show(ui);
+    });
+}
+
+/// The sides of `state` over `document`, with the places of `roles` outlined, in a fixture of their own.
+fn host(state: &Rc<RefCell<PreviewState>>, document: Arc<ThemeDef>, roles: Vec<ColorToken>) -> Fixture {
+    let shown = Rc::clone(state);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = shown.borrow_mut();
+        let sides = sides_of(&state, &document);
+        let mut layout = SidesLayout::of(&state);
+        show_sides(ui, &mut layout, &sides, &roles, &mut scene);
+        layout.store(&mut state);
+    });
+    fixture.room(vec2(640.0, 240.0)).settle();
+    fixture
+}
+
+/// The primary Button's rest fill in the record of `side`.
+fn fill(fixture: &Fixture, side: &Side) -> Color32 {
+    let recorded = inspect::recorded(fixture.ctx(), side.region()).expect("the side's region ran");
+    let button = recorded.elements.iter().find(|element| element.component == "Button" && element.part.is_none()).expect("the button");
+    let trace = button.trace.as_ref().expect("the region traces");
+    trace.slot("surface.fill", SlotState::Off(craft_theme::State::Rest)).expect("a fill").color.0
+}
+
+/// Clicking ☾ in the bar's mode segment sets the mode View › Dark checks, and View › Side by Side selects ☀☾ in it.
+#[trial]
+fn the_mode_segment_and_view_mode_share_one_state() {
+    let state = Rc::new(RefCell::new((Preview::CanvasApp, PreviewState::default(), None)));
+    let shown = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let (scene, look, app) = &mut *shown.borrow_mut();
+        ContextBar::new(scene, look, app, &[]).show(ui);
+    });
+    fixture.room(vec2(900.0, 120.0)).settle();
+    let dark = fixture.by_label("\u{263E}").expect("the dark segment");
+    fixture.click(&dark).settle();
+    assert_eq!(state.borrow().1.modes, PreviewModes::Dark, "the segment sets the preview's modes");
+    let mut states = CommandStates::default();
+    state.borrow().1.states(&mut states, PreviewFacts::new(Some(Variants::Both), false, false));
+    assert_eq!(states.get(&ViewCommands::Dark.into()).and_then(|state| state.is_checked()), Some(true), "View › Dark is checked");
+    assert!(state.borrow_mut().1.run(ViewCommands::SideBySide, "", None));
+    fixture.settle();
+    let tree = fixture.tree();
+    let both = fixture
+        .by_role(Role::RADIO_BUTTON)
+        .into_iter()
+        .find(|segment| tree.name_of(segment.node) == Some("\u{2600}\u{263E}"))
+        .expect("the side by side segment");
+    assert_eq!(tree.toggled_of(both.node), Some(Mixed::Same(true)), "the segment shows View › Side by Side");
+}
+
+/// Side by side shows the scene in each mode under its own scope; once settled, an idle frame runs no view and
+/// resolves no tokens.
+#[trial]
+fn side_by_side_shows_two_scopes_and_an_idle_frame_resolves_nothing() {
+    let (document, _) = themes();
+    let state = Rc::new(RefCell::new(PreviewState::default()));
+    state.borrow_mut().modes = PreviewModes::Both;
+    let mut fixture = host(&state, Arc::clone(&document), Vec::new());
+    let sides = sides_of(&state.borrow(), &document);
+    assert_eq!(sides.len(), 2, "a side per mode");
+    for side in &sides {
+        assert_eq!(fill(&fixture, side), colour(&document, side.mode, ColorToken::AccentStrong), "the {:?} side resolves its mode", side.mode);
+    }
+    let resolves = root_token_resolves(fixture.ctx());
+    fixture.idle(3);
+    assert_eq!(root_token_resolves(fixture.ctx()), resolves, "idle frames resolve no tokens");
+    let ran: Vec<_> = last_frame_memo_runs(fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).collect();
+    assert!(ran.is_empty(), "an idle frame runs no view: {ran:?}");
+}
+
+/// While Shift+\ is held the document's side shows the base theme; its release brings the document back, and the same
+/// command from a menu keeps the base until it runs again.
+#[trial]
+fn compare_with_base_shows_the_base_while_held() {
+    let (document, base) = themes();
+    let state = Rc::new(RefCell::new(PreviewState::default()));
+    let shown = Rc::clone(&state);
+    let (draft, based_on) = (Arc::clone(&document), Arc::clone(&base));
+    let menus = Rc::new(RefCell::new(Menus::new()));
+    let mut fixture = Fixture::new(move |ui| {
+        // The menu bar puts the View commands and their keys in the window.
+        menus.borrow_mut().show(ui);
+        let mut state = shown.borrow_mut();
+        let theme = state.in_place(&draft, Some(&based_on)).unwrap_or_else(|| Arc::clone(&draft));
+        let sides = sides_of(&state, &theme);
+        let mut layout = SidesLayout::of(&state);
+        show_sides(ui, &mut layout, &sides, &[], &mut scene);
+        layout.store(&mut state);
+    });
+    fixture.room(vec2(640.0, 320.0)).settle();
+    let side = sides_of(&state.borrow(), &document).remove(0);
+    let (draft_fill, base_fill) = (colour(&document, Mode::Light, ColorToken::AccentStrong), colour(&base, Mode::Light, ColorToken::AccentStrong));
+    assert_eq!(fill(&fixture, &side), draft_fill, "the document shows");
+    // What the shell does with fired commands: a key's press and release hold the comparison.
+    let run = |fixture: &Fixture, state: &Rc<RefCell<PreviewState>>| {
+        for fired in take_output(fixture.ctx()).fired {
+            let Some(command) = ViewCommands::from_ref(&fired.command) else { continue };
+            let key = (fired.source == FireSource::Key).then_some(fired.phase);
+            state.borrow_mut().run(command, "", key);
+        }
+    };
+    let _ = take_output(fixture.ctx());
+    fixture.frame(vec![input::key_press(Key::Backslash, Modifiers::SHIFT)]);
+    run(&fixture, &state);
+    fixture.settle();
+    assert_eq!(fill(&fixture, &side), base_fill, "the base shows while the key is held");
+    let release = egui::Event::Key { key: Key::Backslash, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::SHIFT };
+    fixture.frame(vec![release]);
+    run(&fixture, &state);
+    fixture.settle();
+    assert_eq!(fill(&fixture, &side), draft_fill, "the release brings the document back");
+    assert!(state.borrow_mut().run(ViewCommands::CompareBase, "", None));
+    fixture.settle();
+    assert_eq!(fill(&fixture, &side), base_fill, "the menu keeps the base");
+}
+
+/// With `accent.strong` highlighted, the outlined places are exactly the components whose style takes it: the primary
+/// Button, once, and not its parts, the plain Button or the text.
+#[trial]
+fn a_highlight_outlines_exactly_the_traced_places_of_a_role() {
+    let (document, _) = themes();
+    let state = Rc::new(RefCell::new(PreviewState::default()));
+    let roles = vec![ColorToken::AccentStrong];
+    let fixture = host(&state, Arc::clone(&document), roles.clone());
+    let sides = sides_of(&state.borrow(), &document);
+    let recorded: Arc<Recorded> = inspect::recorded(fixture.ctx(), sides[0].region()).expect("the side's region ran");
+    let marked: Vec<_> = places(&recorded, &roles).map(|at| &recorded.elements[at]).collect();
+    assert_eq!(marked.len(), 1, "one place: {:?}", marked.iter().map(|element| element.component).collect::<Vec<_>>());
+    assert_eq!(marked[0].component, "Button");
+    let primary = recorded.elements.iter().find(|element| element.component == "Button" && element.part.is_none()).expect("the first button");
+    assert_eq!(marked[0].id, primary.id, "the primary Button is the place");
+    assert_eq!(place_count(fixture.ctx(), &sides, &roles), 1, "the bar's count");
+}

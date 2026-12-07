@@ -128,4 +128,10 @@ impl StyleTrace {
     pub fn slot(&self, slot: &str, state: SlotState) -> Option<&TraceSlot> {
         self.slots.iter().find(|s| s.slot == slot && s.state == state)
     }
+
+    /// Whether a slot takes the role `token`'s colour, as it is or faded, in any state: the component is a place where
+    /// the role shows.
+    pub fn names(&self, token: ColorToken) -> bool {
+        self.slots.iter().any(|slot| matches!(slot.source, SlotSource::Role(role) | SlotSource::Faded(role, _) if role == token))
+    }
 }

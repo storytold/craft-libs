@@ -7,19 +7,20 @@ use super::catalog::Catalog;
 use super::commands::{GalleryCommands, PanelCommands, RecentCommands, ViewCommands};
 use super::layout::{self, PanelId};
 use super::picks::Cells;
+use super::preview::{PreviewFacts, PreviewState, Row};
 use super::settings::GallerySettings;
 use super::tree::{self, TreeKey};
 use crate::chrome::GallerySpecs;
 use crate::mock::MockState;
 use craft_behavior::Selection;
 use craft_behavior::dock::{PanelState, Workspace as Dock};
-use craft_theme::{AccentSeeds, AppIconSetId, AppId, AppSizes, IconPackId, ModeChoice, Rgba, ThemeDef, ThemeId, Variants};
-use craft_theme_editor::{DraftLibrary, RootTheme, SessionKey, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace, draft_library};
+use craft_theme::{AccentSeeds, AppIconSetId, AppId, AppSizes, Appearance, IconPackId, ModeChoice, Rgba, ThemeDef, ThemeId, Variants};
+use craft_theme_editor::{DraftLibrary, RootTheme, SessionKey, Specimens, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace, draft_library};
 use craft_theme_store::ShownSets;
 use craft_ui::contract::{CommandSet as _, Level, MemoProps, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::list::OpenSet;
-use craft_ui::runtime::commands::{CommandRef, CommandState, CommandStates};
+use craft_ui::runtime::commands::{CommandRef, CommandState, CommandStates, FireSource, Fired};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::shell::ScreenMode;
 use craft_ui::style::{AppIconSets, IconPacks};
@@ -133,6 +134,10 @@ pub struct Viewer {
     pub workspace: Workspace,
     /// What the theme workspace's preview shows.
     pub preview: Preview,
+    /// The look of the theme workspaces' preview and what it compares.
+    pub preview_state: PreviewState,
+    /// The thumbnails of the Compare with Theme picker, kept while their themes are the same.
+    pub specimens: Specimens,
     /// The screen mode the scene previews show.
     pub scene_mode: ScreenMode,
     /// What the Components preview shows.
@@ -211,6 +216,8 @@ impl Viewer {
             env: RootEnv::default(),
             workspace: Workspace::default(),
             preview: Preview::default(),
+            preview_state: PreviewState::default(),
+            specimens: Specimens::default(),
             scene_mode: ScreenMode::default(),
             components: ComponentsPreview::default(),
             variants: None,
@@ -250,6 +257,7 @@ impl Viewer {
         self.show_edits = settings.show_edits;
         self.workspace = settings.workspace();
         self.preview = settings.preview();
+        settings.restore_preview(&mut self.preview_state);
         self.scene_mode = settings.scene_mode();
         let recent = settings.recent();
         if *self.recent != recent {
@@ -385,23 +393,57 @@ impl Viewer {
         std::mem::take(&mut self.shown_sets_moved).then(|| (*self.shown_sets).clone())
     }
 
-    /// The scope the preview and the components centre resolve their tokens under: the open draft, while the session is
-    /// editable and the root does not hold it. A read-only session shows the saved theme, which the root resolves.
+    /// The scope the components centre resolves its tokens under: the open draft, while the session is editable and the
+    /// root does not hold it. A read-only session shows the saved theme, which the root resolves.
     pub fn draft_scope(&self) -> Option<ThemeScope> {
-        let draft = self.themes.sessions.get(&self.shown).filter(|session| self.root_draft.is_none() && !session.is_read_only()).map(|session| {
+        self.themes.sessions.get(&self.shown).filter(|session| self.root_draft.is_none() && !session.is_read_only()).map(|session| {
             let scope = ThemeScope::new().theme(Arc::clone(session.shown()));
             // The draft's pack and set, where they differ from the library's, draw from the draft.
             let scope = scoped(scope, &self.draft_packs, &self.themes.icon_packs);
             scoped(scope, &self.draft_app_icon_sets, &self.themes.app_icon_sets)
-        });
-        if !self.workspace.is_theme() {
-            return draft;
+        })
+    }
+
+    /// The appearance the theme panels and the status bar show: in the theme workspaces the preview's mode (the first
+    /// one shown), contrast and density over the window's other values; elsewhere the window's.
+    pub fn shown_appearance(&self, ctx: &egui::Context) -> Appearance {
+        let mut appearance = self.env.appearance(ctx);
+        if self.workspace.is_theme() {
+            let variants = self.themes.sessions.get(&self.shown).map_or(Variants::Both, |session| session.draft().variants);
+            appearance.mode = self.preview_state.shown_mode(variants);
+            appearance.contrast = self.preview_state.contrast;
+            appearance.size = self.preview_state.density;
         }
-        let scope = draft.unwrap_or_default();
-        Some(match self.accent {
+        appearance
+    }
+
+    /// The themes the preview shows, each as the row of its sides: the document (the saved theme or the base in its
+    /// place while the preview compares), then the compared theme.
+    pub fn preview_rows(&self) -> (Row, Option<Row>) {
+        let accent = |scope: ThemeScope| match self.accent {
             AccentAxis::Own => scope.without_accent(),
             AccentAxis::Sample => scope.accent(SAMPLE_ACCENT),
-        })
+        };
+        // Without a document the preview shows the root's theme.
+        let Some(session) = self.themes.sessions.get(&self.shown) else {
+            return (Row { scope: accent(ThemeScope::new()), variants: Variants::Both }, None);
+        };
+        let draft = session.draft();
+        let base = self.theme_list.base(draft).map(|base| &base.theme);
+        let document = match self.preview_state.in_place(session.saved(), base) {
+            Some(theme) => Row::new(accent(ThemeScope::new().theme(Arc::clone(&theme))), &theme),
+            None => {
+                let theme = Arc::clone(session.shown());
+                // The draft's pack and set, where they differ from the library's, draw from the draft.
+                let scope = scoped(ThemeScope::new().theme(Arc::clone(&theme)), &self.draft_packs, &self.themes.icon_packs);
+                Row::new(accent(scoped(scope, &self.draft_app_icon_sets, &self.themes.app_icon_sets)), &theme)
+            }
+        };
+        let other = self.preview_state.other.as_ref().and_then(|id| self.theme_list.get(id)).map(|listed| {
+            let theme = Arc::clone(&listed.theme);
+            Row::new(accent(ThemeScope::new().theme(Arc::clone(&theme))), &theme)
+        });
+        (document, other)
     }
 
     /// Puts at the root what the theme and the toggle say: the open draft while the theme workspace shows edits in the
@@ -534,6 +576,11 @@ impl Viewer {
         }
         let Some(view) = ViewCommands::from_ref(command) else { return false };
         let value = command.params.get("value").and_then(|value| value.as_str()).unwrap_or_default();
+        // The theme workspaces' preview has its own mode, contrast and density; the window keeps the user's.
+        let window_look = matches!(view, ViewCommands::Light | ViewCommands::Dark | ViewCommands::Contrast | ViewCommands::Density);
+        if (self.workspace.is_theme() || !window_look) && self.preview_state.run(view, value, None) {
+            return true;
+        }
         match view {
             ViewCommands::Light => self.env.mode = ModeChoice::Light,
             ViewCommands::Dark => self.env.mode = ModeChoice::Dark,
@@ -552,6 +599,17 @@ impl Viewer {
         true
     }
 
+    /// Runs a key's press or release of Before and After or Compare with Base: the comparison shows while the key is
+    /// held. False for every other fired command, which runs as any command does.
+    pub fn hold_preview(&mut self, fired: &Fired) -> bool {
+        let held = matches!(ViewCommands::from_ref(&fired.command), Some(ViewCommands::BeforeAfter | ViewCommands::CompareBase));
+        if !held || fired.source != FireSource::Key {
+            return false;
+        }
+        let command = ViewCommands::from_ref(&fired.command).expect("a View command");
+        self.preview_state.run(command, "", Some(fired.phase))
+    }
+
     /// Opens the recent document an Open Recent item names: a theme by the Theme select's path, a file that is no longer
     /// open through the file service.
     fn open_recent(&mut self, command: &CommandRef) {
@@ -567,19 +625,33 @@ impl Viewer {
     /// The states of the View and Open Recent commands: the value each radio item stands for is checked, and a mode
     /// the shown theme lacks is off.
     pub fn menu_states(&self, states: &mut CommandStates) {
-        let variants = self.themes.sessions.get(&self.shown).map(|session| session.draft().variants);
-        let has = |mode: Variants| variants.is_none_or(|variants| variants == Variants::Both || variants == mode);
-        states.set(ViewCommands::Light, CommandState::new().enabled(has(Variants::LightOnly)).checked(self.env.mode == ModeChoice::Light));
-        states.set(ViewCommands::Dark, CommandState::new().enabled(has(Variants::DarkOnly)).checked(self.env.mode == ModeChoice::Dark));
-        let names = [
-            (ViewCommands::Contrast, CONTRASTS.name(self.env.contrast)),
-            (ViewCommands::Density, DENSITIES.name(self.env.density)),
-            (ViewCommands::TextSize, TEXT_SIZES.name(self.env.text_size)),
-        ];
-        for (command, shown) in names {
-            for (name, _) in ViewCommands::choices(command) {
-                states.set(ViewCommands::choice(command, name), CommandState::new().checked(name == shown));
+        let session = self.themes.sessions.get(&self.shown);
+        let variants = session.map(|session| session.draft().variants);
+        if self.workspace.is_theme() {
+            let facts = PreviewFacts {
+                variants,
+                changed: session.is_some_and(|session| session.status().dirty),
+                has_base: session.is_some_and(|session| self.theme_list.base(session.draft()).is_some()),
+            };
+            self.preview_state.states(states, facts);
+        } else {
+            let has = |mode: Variants| variants.is_none_or(|variants| variants == Variants::Both || variants == mode);
+            states.set(ViewCommands::Light, CommandState::new().enabled(has(Variants::LightOnly)).checked(self.env.mode == ModeChoice::Light));
+            states.set(ViewCommands::Dark, CommandState::new().enabled(has(Variants::DarkOnly)).checked(self.env.mode == ModeChoice::Dark));
+            for (command, shown) in
+                [(ViewCommands::Contrast, CONTRASTS.name(self.env.contrast)), (ViewCommands::Density, DENSITIES.name(self.env.density))]
+            {
+                for (name, _) in ViewCommands::choices(command) {
+                    states.set(ViewCommands::choice(command, name), CommandState::new().checked(name == shown));
+                }
             }
+            for command in ViewCommands::PREVIEW {
+                states.set(command, CommandState::new().enabled(false));
+            }
+        }
+        for (name, _) in ViewCommands::choices(ViewCommands::TextSize) {
+            let shown = TEXT_SIZES.name(self.env.text_size);
+            states.set(ViewCommands::choice(ViewCommands::TextSize, name), CommandState::new().checked(name == shown));
         }
         for (command, preview) in ViewCommands::SCENES {
             states.set(command, CommandState::new().enabled(self.workspace.is_theme()).checked(self.preview == preview));

@@ -3,9 +3,10 @@
 use super::appearance::{CONTRASTS, DENSITIES, DIRECTIONS, MODES, MOTIONS, SCALES, SETS, TEXT_SIZES, theme_named};
 use super::catalog::Catalog;
 use super::layout;
+use super::preview::{PreviewModes, PreviewState};
 use super::state::{Preview, Viewer, Workspace};
 use craft_settings::Settings;
-use craft_theme::ThemeId;
+use craft_theme::{Contrast, ThemeId};
 use craft_theme_editor::SessionKey;
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::shell::ScreenMode;
@@ -46,6 +47,12 @@ pub struct GallerySettings {
     pub preview: String,
     /// The screen mode the scene previews show: `standard`, `focus` or `immersive`.
     pub scene_mode: String,
+    /// The modes the theme workspaces' preview shows: `light`, `dark` or `both`.
+    pub preview_modes: String,
+    /// The preview's contrast: `standard` or `high`.
+    pub preview_contrast: String,
+    /// The preview's density: `compact` or `comfortable`.
+    pub preview_density: String,
     /// Whether the theme workspace shows the open draft in the editor's chrome too.
     pub show_edits: bool,
     /// The slug of the level the Overview shows; empty when none is chosen.
@@ -102,6 +109,9 @@ impl GallerySettings {
             workspace: workspace_name(viewer.workspace).to_owned(),
             preview: preview_name(viewer.preview).to_owned(),
             scene_mode: scene_mode_name(viewer.scene_mode).to_owned(),
+            preview_modes: PREVIEW_MODES.iter().find(|(modes, _)| *modes == viewer.preview_state.modes).map_or("", |(_, name)| name).to_owned(),
+            preview_contrast: if viewer.preview_state.contrast == Contrast::High { "high" } else { "standard" }.to_owned(),
+            preview_density: DENSITIES.name(viewer.preview_state.density).to_owned(),
             show_edits: viewer.show_edits,
             level: (*browser.level).clone(),
             stories: browser.story_of.iter().map(|(component, story)| ((*component).to_owned(), (*story).to_owned())).collect(),
@@ -179,6 +189,19 @@ impl GallerySettings {
             .unwrap_or_default()
     }
 
+    /// Sets the preview's look these settings name on `state`; a field with an unknown name keeps its value.
+    pub fn restore_preview(&self, state: &mut PreviewState) {
+        if let Some((modes, _)) = PREVIEW_MODES.iter().find(|(_, name)| *name == self.preview_modes) {
+            state.modes = *modes;
+        }
+        match self.preview_contrast.as_str() {
+            "high" => state.contrast = Contrast::High,
+            "standard" => state.contrast = Contrast::Standard,
+            _ => {}
+        }
+        state.density = DENSITIES.parse(&self.preview_density).unwrap_or(state.density);
+    }
+
     /// The scene mode these settings show; Standard when the name is unknown.
     pub fn scene_mode(&self) -> ScreenMode {
         SCENE_MODES.into_iter().find(|mode| scene_mode_name(*mode) == self.scene_mode).unwrap_or_default()
@@ -204,6 +227,9 @@ pub(crate) fn workspace_name(workspace: Workspace) -> &'static str {
         Workspace::Developer => "developer",
     }
 }
+
+/// The preview's modes with the names they are saved under.
+const PREVIEW_MODES: [(PreviewModes, &str); 3] = [(PreviewModes::Light, "light"), (PreviewModes::Dark, "dark"), (PreviewModes::Both, "both")];
 
 /// The screen modes the scene previews switch between.
 pub const SCENE_MODES: [ScreenMode; 3] = [ScreenMode::Standard, ScreenMode::Focus, ScreenMode::Immersive];

@@ -8,6 +8,7 @@ pub(crate) mod mock;
 pub(crate) mod overview;
 pub(crate) mod panels;
 pub(crate) mod preview;
+pub(crate) mod preview_host;
 pub(crate) mod registry;
 pub(crate) mod scenes;
 pub(crate) mod theme;
