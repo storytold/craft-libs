@@ -690,6 +690,10 @@ pub struct AppLogger {
     /// The lock marking the attached file as in use (see [`rotate`]); held until exit.
     #[cfg(not(target_arch = "wasm32"))]
     owner: Mutex<Option<HeldLock>>,
+    /// Held for the whole of [`Self::attach_dir`], so one attach's cleanup cannot drop the file
+    /// or lock another attach installed.
+    #[cfg(not(target_arch = "wasm32"))]
+    attaching: Mutex<()>,
 }
 
 /// The lock an [`AppLogger`] took with its file.
@@ -717,6 +721,8 @@ impl AppLogger {
             sink: Mutex::new(Sink::new(MAX_FILE_BYTES)),
             #[cfg(not(target_arch = "wasm32"))]
             owner: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            attaching: Mutex::new(()),
         }
     }
 
@@ -726,6 +732,7 @@ impl AppLogger {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn attach_dir(&self, dir: &Path) -> Result<PathBuf, String> {
         // pc: apps/photocraft/src/logging.rs:328 with filmcraft: apps/filmcraft/src/logging.rs:244 (stderr_only on error)
+        let _attaching = self.attaching.lock().unwrap_or_else(PoisonError::into_inner);
         match rotate(dir, self.names) {
             Ok(LogFile { path, file, owner, append_fallback }) => {
                 let mut sink = self.sink.lock().unwrap_or_else(PoisonError::into_inner);
@@ -733,11 +740,14 @@ impl AppLogger {
                 if append_fallback && fallback_is_full(&file, len, &sink) {
                     drop(sink);
                     self.stderr_only();
+                    self.release_lock();
                     return Err(format!("{}: instance log is full", path.display()));
                 }
                 let attached = sink.attach(file);
                 drop(sink);
                 if !attached {
+                    self.stderr_only();
+                    self.release_lock();
                     return Err(format!("{}: instance log is full", path.display()));
                 }
                 let shared = path == dir.join(self.names.file());
@@ -756,10 +766,17 @@ impl AppLogger {
                     });
                 if !(attached && e.kind() == std::io::ErrorKind::WouldBlock) {
                     self.stderr_only();
+                    self.release_lock();
                 }
                 Err(format!("{}: {e}", dir.display()))
             }
         }
+    }
+
+    /// Drop the lock taken with the closed file, so a later attach of its directory can take it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn release_lock(&self) {
+        *self.owner.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// No log file this run (no directory, or it can't be used): stop keeping records for one.

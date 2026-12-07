@@ -727,8 +727,13 @@ fn a_held_instance_log_elsewhere_ends_file_logging() {
     let sink = logger.sink.lock().expect("sink");
     assert!(sink.file.is_none() && sink.capped, "the logger switches to stderr only");
     drop(sink);
-    // A later attach to a usable directory writes records again.
+    // The failed attach releases the first directory's instance lock, so attaching that
+    // directory again writes records there.
     use log::Log;
+    let again = logger.attach_dir(&one).expect("attach one again");
+    logger.log(&log::Record::builder().level(log::Level::Info).target("photocraft").args(format_args!("back in one")).build());
+    assert!(read(&again).ends_with("photocraft: back in one\n"), "records reach the first directory's file again");
+    // A later attach to a usable directory writes records again.
     let three = temp_dir("held-elsewhere-c");
     let path = logger.attach_dir(&three).expect("attach three");
     logger.log(&log::Record::builder().level(log::Level::Info).target("photocraft").args(format_args!("after retry")).build());
