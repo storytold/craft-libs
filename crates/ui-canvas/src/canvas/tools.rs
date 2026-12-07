@@ -459,6 +459,10 @@ pub enum ViewRequest {
     Command(ViewCommands),
     /// The app placing the view (a new or cropped document's fit, a new arrangement's fits): the view jumps there.
     Place(ViewCommands),
+    /// The app opening a document: Fit on Screen, then the greatest Zoom In / Zoom Out rung not above that fit and not
+    /// above 100 %, never below the document's least zoom ([`ZoomScheme::rung_at_or_below`]). The view jumps there.
+    /// Its command is [`ViewCommands::FitOnScreen`].
+    Open,
 }
 
 impl ViewRequest {
@@ -466,7 +470,30 @@ impl ViewRequest {
     pub fn command(self) -> ViewCommands {
         match self {
             ViewRequest::Command(command) | ViewRequest::Place(command) => command,
+            ViewRequest::Open => ViewCommands::FitOnScreen,
         }
+    }
+
+    /// Applies the request to `view` for `target`, as [`ViewCommands::apply`] does. Returns whether the view changed.
+    pub fn apply(
+        self,
+        view: &mut CanvasView,
+        target: &ViewTarget,
+        layers: Option<LayerBounds<'_>>,
+        pixels_per_point: f32,
+        scheme: &ZoomScheme,
+    ) -> bool {
+        let before = *view;
+        let fitted = self.command().apply(view, target, layers, pixels_per_point, scheme);
+        if self != ViewRequest::Open || target.is_unbounded() {
+            return fitted;
+        }
+        in_uncovered(view, target.covered, |view| {
+            let fit = zoom::device(view, pixels_per_point);
+            let device = scheme.rung_at_or_below(fit.min(scheme.hundred), target.document);
+            zoom::about(view, view.rect.center(), device, false, pixels_per_point);
+        });
+        *view != before
     }
 }
 
@@ -787,6 +814,9 @@ fn click_step(
     let (minimum, maximum) = (scheme.min(size), scheme.max_device());
     let valid_floor = match scheme.floor {
         craft_behavior::ZoomFloor::ShorterSide(value) | craft_behavior::ZoomFloor::Fixed(value) => value.is_finite() && value > 0.0,
+        craft_behavior::ZoomFloor::ShorterSideWithin { pixels, least, most } => {
+            [pixels, least, most].iter().all(|value| value.is_finite() && *value > 0.0)
+        }
         _ => false,
     };
     if !pixels_per_point.is_finite()

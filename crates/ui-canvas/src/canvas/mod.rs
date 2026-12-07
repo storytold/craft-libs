@@ -475,10 +475,10 @@ impl<'a> Canvas<'a> {
         for request in queued {
             let command = request.command();
             rotation_reset |= command == ViewCommands::ResetRotation;
-            let changed = command.apply(&mut next, &document, self.layer_bounds, pixels_per_point, &scheme);
+            let changed = request.apply(&mut next, &document, self.layer_bounds, pixels_per_point, &scheme);
             match request {
                 ViewRequest::Command(_) => zoomed |= changed && command.zooms(),
-                ViewRequest::Place(_) => placed |= changed,
+                ViewRequest::Place(_) | ViewRequest::Open => placed |= changed,
             }
         }
         let mut fired = false;

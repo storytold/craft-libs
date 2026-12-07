@@ -96,3 +96,24 @@ fn a_scheme_steps_and_clamps_in_its_own_units_about_its_hundred() {
     assert!(near(doubled.step(2.0, 1, small), 4.0), "the rung after the scheme's 100 % is the next rung times it");
     assert!(near(photoshop.clamp(f64::NAN, small), 1.0) && near(doubled.clamp(f64::NAN, small), 2.0), "a non-finite zoom is 100 %");
 }
+
+#[test]
+fn the_least_zoom_stays_between_its_limits_and_a_document_opens_on_a_rung_below_its_fit() {
+    let photoshop = ZoomScheme::PHOTOSHOP;
+    let least = |w: f64, h: f64| photoshop.min(Size::new(w, h));
+    let (tiny, small, huge) = (least(1.0, 1.0), least(10.0, 10.0), least(10_000.0, 10_000.0));
+    assert!(tiny < 1.0 && near(tiny, least(2.0, 2.0)) && near(tiny, least(1.0, 100.0)), "a tiny document still zooms out below 100 %: {tiny}");
+    assert!(small > least(20.0, 20.0) && small < tiny, "between the limits the shorter side decides");
+    assert!(huge > 0.0 && near(huge, least(30_000.0, 3_000.0)), "a huge document stops at a fixed least zoom: {huge}");
+    let one = Size::new(1.0, 1.0);
+    assert!(near(photoshop.step(photoshop.step(1.0, -1, one), -1, one), tiny), "zoom out reaches the cap");
+
+    let big = Size::new(3000.0, 2000.0);
+    for fit in [0.4505, 0.30033, 0.0901, 0.9864] {
+        let open = photoshop.rung_at_or_below(fit, big);
+        assert!(open <= fit && photoshop.step(open, 1, big) > fit, "{fit} opens on the greatest rung not above it: {open}");
+    }
+    assert!(near(photoshop.rung_at_or_below(0.99999, big), 1.0), "a fit a hair below a rung counts as on it");
+    let raised = Size::new(300_000.0, 10.0);
+    assert!(near(photoshop.rung_at_or_below(photoshop.min(raised), raised), photoshop.min(raised)), "a fit at the least zoom opens there");
+}
