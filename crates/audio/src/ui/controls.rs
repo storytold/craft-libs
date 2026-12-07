@@ -138,6 +138,9 @@ pub struct PanKnob<'a> {
     /// The dial's tooltip: how the knob is driven, in the host's words.
     #[prop(into)]
     tooltip: Option<Tooltip>,
+    /// The decimals the readout writes, zeros included ("0.0"), and a typed value keeps: whole numbers by default.
+    #[prop]
+    decimals: usize,
 }
 
 impl<'a> PanKnob<'a> {
@@ -152,6 +155,7 @@ impl<'a> PanKnob<'a> {
             captions: ("L".into(), "R".into()),
             value_field: true,
             tooltip: None,
+            decimals: 0,
         }
     }
 
@@ -173,7 +177,8 @@ impl<'a> PanKnob<'a> {
         let mut value = self.value;
         let shown = value.value().copied();
         let env = Env::of(ui);
-        let word = shown.map(|value| env.format().number(value, 0));
+        let decimals = self.decimals.min(3);
+        let word = shown.map(|value| env.format().number(value, decimals));
         // The knob and its value stand centred over each other, as a strip's pan readout sits under its knob.
         let stack = Stack::new().show(ui, |ui, _| {
             let row = Row::new().ltr_axis().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
@@ -206,12 +211,9 @@ impl<'a> PanKnob<'a> {
                             Some(key) => field.automation_key(key.clone()),
                             None => field,
                         };
+                        let field = field.range(self.range.clone()).look(FieldLook::Inline).step(1.0).commit_decimals(decimals).max_decimals(decimals);
+                        let field = if decimals > 0 { field.fixed_decimals(decimals) } else { field };
                         field
-                            .range(self.range.clone())
-                            .look(FieldLook::Inline)
-                            .step(1.0)
-                            .commit_decimals(0)
-                            .max_decimals(0)
                             .show(ui)
                             .edit
                             .events
