@@ -144,7 +144,9 @@ fn posted_slot() -> egui::Id {
 
 #[derive(Debug, Default)]
 struct Delivery {
-    notices: Vec<PostedNotice>,
+    /// The queued notices in posting order, each under the id `enqueue` returned for it.
+    notices: Vec<(NoticeId, PostedNotice)>,
+    /// The id the next queued notice gets; shared by every sender clone, so ids stay unique across threads.
     next_id: u64,
     wake: Option<craft_host::Wake>,
 }
@@ -203,9 +205,10 @@ impl NoticeCenter {
     pub fn enqueue(&self, notice: PostedNotice) -> NoticeId {
         let (id, wake) = {
             let mut pending = self.pending.0.lock().unwrap_or_else(|error| error.into_inner());
-            pending.notices.push(notice);
-            pending.next_id += 1; // P3(chrome-w1): ch.F4
-            (NoticeId(pending.next_id), pending.wake.clone())
+            let id = NoticeId(pending.next_id);
+            pending.next_id = pending.next_id.wrapping_add(1);
+            pending.notices.push((id, notice));
+            (id, pending.wake.clone())
         };
         if let Some(wake) = wake {
             wake.wake();
@@ -302,10 +305,12 @@ impl NoticeCenter {
             let mut pending = self.pending.0.lock().unwrap_or_else(|error| error.into_inner());
             std::mem::take(&mut pending.notices)
         };
-        for notice in notices {
-            let _ = self.deliver(&ctx, &notice, &silenced);
-        }
-        NoticeCenterOutput { response: ui.response(), ends, delivered: Vec::new() } // P3(chrome-w1): ch.F4
+        // The queue is taken in this pass, so a second pass of the frame lists only notices queued since.
+        let delivered = notices
+            .into_iter()
+            .filter_map(|(id, notice)| self.deliver(&ctx, &notice, &silenced).map(|toast| (id, toast)))
+            .collect();
+        NoticeCenterOutput { response: ui.response(), ends, delivered }
     }
 }
 

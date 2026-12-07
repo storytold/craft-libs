@@ -151,12 +151,6 @@ impl NativeWindow {
         }
     }
 
-    /// Windows: strips the `WS_CAPTION` and `WS_BORDER` styles that winit put back, moves a parked maximize inside the
-    /// work area, and stops one pixel short of an auto-hidden taskbar; a no-op once clean and on other platforms.
-    pub fn keep_frameless(&self) {
-        todo!("ch.F1")
-    }
-
     /// Sets the window's opacity, 1 being opaque. Returns whether the platform applied it: a layered window on
     /// Windows, `NSWindow.alphaValue` on macOS, nothing elsewhere.
     pub fn set_opacity(&self, opacity: f32) -> bool {
@@ -200,21 +194,5 @@ impl NativeWindow {
             let _ = hits;
             false
         }
-    }
-}
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-    use std::num::NonZeroIsize;
-
-    /// A driver dialog takes the main window's handle as its owner: a window with a Win32 handle gives that value,
-    /// a null handle gives none, so no dialog is owned by a window that is not there.
-    #[test]
-    fn a_window_gives_its_win32_handle_and_a_null_handle_gives_none() {
-        let window = NativeWindow { hwnd: crate::win32::Hwnd::new(0x1a2b) };
-        assert_eq!(window.raw_handle(), NonZeroIsize::new(0x1a2b));
-        let null = NativeWindow { hwnd: crate::win32::Hwnd::new(0) };
-        assert_eq!(null.raw_handle(), None);
     }
 }

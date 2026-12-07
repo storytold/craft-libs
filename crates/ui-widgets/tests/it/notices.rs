@@ -3,14 +3,15 @@
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Politeness, Props as _, Show as _};
-use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeLayout, PostedNotice, ToastStack};
+use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeId, NoticeLayout, PostedNotice, ToastStack};
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::runtime::memory::set_saved_value;
+use craft_ui::runtime::toast::ToastId;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Rect, Vec2};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// An announced notice is a live region whose name follows its message, so a message that changes while it shows is
@@ -348,18 +349,25 @@ fn a_centred_notice_spaces_its_parts_by_the_stack_and_section_gaps() {
     assert!(action.min.y - message.max.y >= section - 0.5, "message {message:?} and action {action:?} are a section gap apart");
 }
 
-/// Background senders share the shown center, which applies the policy at delivery and consumes each post once.
+/// Background senders share the shown center, which applies the policy at delivery and consumes each post once. The
+/// id `enqueue` returns is reported once with the toast it produced, which is the toast its ends name; a silenced
+/// notice produces no toast and is never reported.
 #[trial]
 fn context_free_notices_wait_for_show_and_use_the_silenced_keys_at_delivery() {
     let center = NoticeCenter::new();
     let sender = center.clone();
     let deliver = Rc::new(Cell::new(false));
-    let actions = Rc::new(Cell::new(0_usize));
-    let (shown, ended) = (deliver.clone(), actions.clone());
+    let actions = Rc::new(RefCell::new(Vec::<ToastId>::new()));
+    let reported = Rc::new(RefCell::new(Vec::<(NoticeId, ToastId)>::new()));
+    let (shown, ended, listed) = (deliver.clone(), actions.clone(), reported.clone());
     let mut fixture = Fixture::new(move |ui| {
         if shown.get() {
             let output = center.clone().show(ui);
-            ended.set(ended.get() + output.ends.iter().filter(|end| matches!(end, NoticeEnd::Action(_))).count());
+            ended.borrow_mut().extend(output.ends.iter().filter_map(|end| match end {
+                NoticeEnd::Action(id) => Some(*id),
+                _ => None,
+            }));
+            listed.borrow_mut().extend(output.delivered.iter().copied());
         }
         ToastStack::show(ui, &WindowKey::main(), ui.max_rect());
         if ui.ctx().current_pass_index() == 0 {
@@ -372,10 +380,12 @@ fn context_free_notices_wait_for_show_and_use_the_silenced_keys_at_delivery() {
     let suppressed = "Background format reminder";
     let action = "Review export";
     let key = "background-format";
-    sender.enqueue(PostedNotice::new(delivered).action(action).sticky());
-    sender.enqueue(PostedNotice::new(suppressed).dismiss_key(key.to_owned()).sticky());
+    let first = sender.enqueue(PostedNotice::new(delivered).action(action).sticky());
+    let second = sender.enqueue(PostedNotice::new(suppressed).dismiss_key(key.to_owned()).sticky());
+    assert_ne!(first, second, "each queued notice has its own id");
     fixture.settle();
     assert!(!fixture.texts().iter().any(|text| text.text == delivered || text.text == suppressed));
+    assert!(reported.borrow().is_empty(), "nothing is delivered before the center shows");
 
     // The preference changes after enqueueing, before the center can deliver either notice.
     set_saved_value(fixture.ctx(), &NoticeCenter::SILENCED, vec![key.to_owned()]);
@@ -383,13 +393,21 @@ fn context_free_notices_wait_for_show_and_use_the_silenced_keys_at_delivery() {
     fixture.settle();
     assert_eq!(fixture.texts().iter().filter(|text| text.text == delivered).count(), 1);
     assert!(!fixture.texts().iter().any(|text| text.text == suppressed));
+    let toast = {
+        let reported = reported.borrow();
+        let ids: Vec<ToastId> = reported.iter().filter(|(id, _)| *id == first).map(|&(_, toast)| toast).collect();
+        assert_eq!(ids.len(), 1, "the delivered notice is reported once across both passes: {reported:?}");
+        assert!(!reported.iter().any(|(id, _)| *id == second), "the silenced notice produced no toast: {reported:?}");
+        ids[0]
+    };
     let review = fixture.by_label(action).expect("the delivered notice's action");
     fixture.click(&review).settle();
-    assert_eq!(actions.get(), 1);
+    assert_eq!(*actions.borrow(), vec![toast], "the action ends the toast reported for the first notice");
     assert!(!fixture.texts().iter().any(|text| text.text == delivered));
 
     set_saved_value(fixture.ctx(), &NoticeCenter::SILENCED, Vec::<String>::new());
     fixture.settle();
     assert!(!fixture.texts().iter().any(|text| text.text == delivered || text.text == suppressed));
-    assert_eq!(actions.get(), 1);
+    assert_eq!(actions.borrow().len(), 1);
+    assert!(!reported.borrow().iter().any(|(id, _)| *id == second), "a consumed post is never delivered later");
 }

@@ -62,8 +62,6 @@
 mod borderless;
 pub mod capture;
 pub mod desktop;
-#[cfg(any(windows, test))]
-mod frameless;
 mod layout;
 mod list;
 mod lock_state;

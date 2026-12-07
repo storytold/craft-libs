@@ -28,13 +28,6 @@ impl Hwnd {
         self.0
     }
 
-    /// Strips the caption and border styles, keeps a maximize inside the work area, and stops short of an auto-hidden
-    /// taskbar.
-    #[allow(dead_code)] // P3(chrome-w1): ch.F2
-    pub(crate) fn keep_frameless(&self) {
-        todo!("ch.F2")
-    }
-
     fn of(window: &w::HWND) -> Self {
         Hwnd(window.ptr() as isize)
     }
