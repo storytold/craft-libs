@@ -1095,7 +1095,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let text = placed.text;
         // The look's alignment, face and role were set by `settle`.
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
-        self.options.commit_before_step = self.commit_typed && (self.popup_slider.is_some() || self.presets.is_some());
+        self.options.commit_before_step = self.commit_typed;
         self.options.refuse_keys = self.whole_percent_typing;
         self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
         let shown = cx.value();

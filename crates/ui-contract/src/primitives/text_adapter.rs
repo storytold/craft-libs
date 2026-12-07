@@ -883,10 +883,11 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
                         .take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down | NavMove::PageUp | NavMove::PageDown))
                         .is_some()))
     };
-    // A wheel notch on the component steps it as an Arrow key does, so it applies the draft first too; the share with
-    // no scroll that ends a wheel run steps nothing and leaves the draft.
+    // On a part that opts in (`commit_before_step`), a wheel notch on the component applies the draft first too, as an
+    // Arrow key does; the share with no scroll that ends a wheel run steps nothing and leaves the draft. Elsewhere the
+    // wheel steps the applied value under an open draft (photocraft#17612).
     let wheel_steps = || {
-        (input.options.steps_value || input.options.commit_before_step)
+        input.options.commit_before_step
             && wheel::peek(ctx, input.id).is_some_and(|share| share.scroll != egui::Vec2::ZERO || share.lines != egui::Vec2::ZERO)
     };
     let stepped = shown.focused

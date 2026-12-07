@@ -155,7 +155,7 @@ fn the_eye_menu_reads_the_visibility_the_layer_has_at_the_pick() {
         .iter()
         .filter_map(|event| match event {
             LayersEvent::Toggle(toggle) => match &toggle.edit {
-                EditEvent::Set { before, after, .. } => Some((before.clone(), *after)),
+                EditEvent::Set { before, after, .. } => Some((*before, *after)),
                 _ => None,
             },
             _ => None,
