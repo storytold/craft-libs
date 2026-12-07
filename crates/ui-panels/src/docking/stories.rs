@@ -15,7 +15,7 @@ use crate::menu::{Menu, PanelRow};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{Env, Message};
 use crate::tabs::PanelTabLook;
-use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
+use crate::testing::{Drive, Fixture, StoryData, StoryOutput, stage, story};
 use craft_behavior::dock::{Layout, Node, SplitSize};
 use craft_behavior::{Axis, IconId, Mixed};
 use craft_theme::Srgba;
@@ -43,11 +43,13 @@ fn titles(panels: &[usize]) -> Vec<PanelTitle> {
     panels.iter().map(|panel| title_of(*panel)).collect()
 }
 
-/// The story's split area over `bind`, whose layout and rules the story data's `revision` covers.
+/// The story's split area over `bind`, whose layout and rules the story data's `revision` covers, on the story's stage:
+/// the area fills both axes, so a story shows it at a rect rather than in a flow that sizes from its content.
 fn dock(ui: &mut Ui, bind: Bind<'_, Layout<usize>>, shown: &Layout<usize>, revision: u128) -> StoryOutput {
     let limits = |_: &usize| SizeLimits::default();
     let rules = FrameRules::new(&limits);
-    let area = SplitArea::new("Panels", bind, rules, revision).show(ui, |ui, body| {
+    let room = stage(ui);
+    let area = SplitArea::new("Panels", bind, rules, revision).show_at(ui, room, |ui, body| {
         for (anchor, rect) in body.group_frames::<usize>() {
             let Some(Node::Tabs { panels, .. }) = shown.place(&anchor).and_then(|place| shown.node_of(&place)) else { continue };
             let panels = titles(panels);
@@ -83,14 +85,18 @@ fn a_pair_sized_in_points(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let least = Env::of(ui).tokens.size.control.md;
     let limits = move |_: &usize| SizeLimits::at_least(Vec2::splat(least));
     // The rules read only `least`: it is their revision.
-    let area =
-        SplitArea::pair("Pair", Axis::X, (LAYERS, CHANNELS), size, FrameRules::new(&limits), u128::from(least.to_bits())).show(ui, |ui, body| {
+    let room = stage(ui);
+    let area = SplitArea::pair("Pair", Axis::X, (LAYERS, CHANNELS), size, FrameRules::new(&limits), u128::from(least.to_bits())).show_at(
+        ui,
+        room,
+        |ui, body| {
             for (anchor, rect) in body.group_frames::<usize>() {
                 let panels = titles(&[anchor]);
                 let active = panels[0].key;
                 DockGroup::new(anchor, Titles::from_content(panels), active).show_at(ui, rect, |_, _| ());
             }
-        });
+        },
+    );
     for event in area.output.pair_size() {
         if let Some(next) = event.value() {
             *data.value("size", PAIR_DEFAULT) = *next;
@@ -123,9 +129,10 @@ fn a_pair_with_a_fold(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let least = Env::of(ui).tokens.size.control.md;
     let limits = move |_: &usize| SizeLimits::at_least(Vec2::splat(least));
     // The rules read only `least`: it is their revision.
+    let room = stage(ui);
     let area = SplitArea::pair("Pair", Axis::X, (LAYERS, CHANNELS), size, FrameRules::new(&limits), u128::from(least.to_bits()))
         .fold_second(folded, "Channels")
-        .show(ui, |ui, body| {
+        .show_at(ui, room, |ui, body| {
             for (anchor, rect) in body.group_frames::<usize>() {
                 let panels = titles(&[anchor]);
                 let active = panels[0].key;
