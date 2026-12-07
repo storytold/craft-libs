@@ -53,6 +53,50 @@ fn outline_soft_brush(fixture: &mut Fixture) {
     }
 }
 
+fn brush_is_outlined(fixture: &Fixture, label: &str) -> bool {
+    fixture.by_label(label).is_some_and(|target| fixture.tree().selected_of(target.node) == Some(true))
+}
+
+fn assert_collection_delete_restores_without_announcement(
+    fixture: &mut Fixture,
+    include_soft: &Cell<bool>,
+    picks: &RefCell<Vec<BrushPick<u32>>>,
+    view: PresetView,
+) {
+    include_soft.set(true);
+    fixture.settle();
+    outline_soft_brush(fixture);
+    assert!(brush_is_outlined(fixture, "Soft Round"), "{view:?}: the restored context target is outlined");
+    let collection_role = if view == PresetView::Grid { Role::LIST_BOX } else { Role::LIST };
+    let collection = fixture
+        .by_role(collection_role)
+        .into_iter()
+        .find(|target| name(fixture.tree(), target.node) == Some("Brushes"))
+        .expect("the brush collection");
+    fixture.access(AccessActionKind::Focus, &collection).settle();
+    let collection_stop = focus::focused_rec(fixture.ctx()).expect("the collection has a registered focus stop").stop;
+    assert_eq!(NodeKey::of(collection_stop.root), collection.node, "{view:?}: the collection owns keyboard focus");
+    assert!(collection_stop.role.deletes, "{view:?}: the collection owns Delete");
+
+    let before_delete = picks.borrow().len();
+    fixture.key(Key::Delete, Modifiers::NONE);
+    let deletes: Vec<_> = picks.borrow()[before_delete..]
+        .iter()
+        .filter_map(|pick| match pick {
+            BrushPick::List(PresetEvent::Delete(key)) => Some(*key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deletes, [1], "{view:?}: Delete targets the outlined brush");
+    let _ = frame::take_output(fixture.ctx());
+    include_soft.set(false);
+    fixture.frame(Vec::new());
+    assert!(fixture.by_label("Soft Round").is_none(), "the deleted brush is gone in {view:?}");
+    assert!(brush_is_outlined(fixture, "Hard Round"), "{view:?}: the focused collection restores the loaded brush");
+    assert_eq!(fixture.focused(), Some(collection_stop.root), "{view:?}: the collection keeps keyboard focus");
+    assert!(frame::take_output(fixture.ctx()).announcements.is_empty(), "{view:?}: collection focus needs no extra announcement");
+}
+
 #[trial]
 fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush() {
     for view in [PresetView::Grid, PresetView::List] {
@@ -71,8 +115,7 @@ fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush()
         fixture.room(Vec2::new(480.0, 480.0));
         fixture.settle();
 
-        let selected = |fixture: &Fixture, label| fixture.by_label(label).is_some_and(|target| fixture.tree().selected_of(target.node) == Some(true));
-        assert!(selected(&fixture, "Hard Round"), "the loaded brush starts outlined in {view:?}");
+        assert!(brush_is_outlined(&fixture, "Hard Round"), "the loaded brush starts outlined in {view:?}");
 
         let search = fixture.by_label("Search").expect("the panel has a search field");
         for query in ["Hard", "general", "qzxv"] {
@@ -84,14 +127,14 @@ fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush()
             assert_eq!(fixture.by_label("Brush Library").is_some(), query != "qzxv");
             assert_eq!(fixture.by_label("General Brushes").is_some(), query != "qzxv");
             assert_eq!(fixture.by_label("Hard Round").is_some(), query == "Hard");
-            assert!(!selected(&fixture, "Hard Round"), "editing clears the outline in {view:?}");
+            assert!(!brush_is_outlined(&fixture, "Hard Round"), "editing clears the outline in {view:?}");
         }
 
         fixture.click(&search).key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
-        assert!(!selected(&fixture, "Hard Round"), "clearing the search does not reload the selection in {view:?}");
+        assert!(!brush_is_outlined(&fixture, "Hard Round"), "clearing the search does not reload the selection in {view:?}");
         outline_soft_brush(&mut fixture);
-        assert!(selected(&fixture, "Soft Round"), "the menu target has the outline in {view:?}");
-        assert!(!selected(&fixture, "Hard Round"));
+        assert!(brush_is_outlined(&fixture, "Soft Round"), "the menu target has the outline in {view:?}");
+        assert!(!brush_is_outlined(&fixture, "Hard Round"));
 
         let size = fixture
             .by_role(Role::SPIN_BUTTON)
@@ -103,13 +146,13 @@ fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush()
         let size_stop = focus::focused_rec(fixture.ctx()).expect("Size has a registered focus stop").stop;
         assert!(size_stop.text, "{view:?}: Size owns text input");
         assert_eq!(fixture.focused(), Some(size_stop.root), "{view:?}: the Size text widget has keyboard focus");
-        assert!(selected(&fixture, "Soft Round"), "focusing Size keeps the temporary outline");
+        assert!(brush_is_outlined(&fixture, "Soft Round"), "focusing Size keeps the temporary outline");
         let _ = frame::take_output(fixture.ctx());
 
         include_soft.set(false);
         fixture.frame(Vec::new());
         assert!(fixture.by_label("Soft Round").is_none(), "the context target is gone in {view:?}");
-        assert!(selected(&fixture, "Hard Round"), "deleting the context target re-outlines the loaded brush in {view:?}");
+        assert!(brush_is_outlined(&fixture, "Hard Round"), "deleting the context target re-outlines the loaded brush in {view:?}");
         assert_eq!(fixture.focused_stop(), Some((size_stop.id, size_stop.part)), "{view:?}: the Size text stop keeps focus");
         assert_eq!(fixture.focused(), Some(size_stop.root), "{view:?}: the Size text widget keeps keyboard focus");
         assert_eq!(fixture.tree().focused_key(), size.node, "{view:?}: the Size field keeps accessible focus");
@@ -129,38 +172,7 @@ fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush()
         fixture.frame(Vec::new());
         assert!(frame::take_output(fixture.ctx()).announcements.is_empty(), "an unchanged selection stays silent");
 
-        include_soft.set(true);
-        fixture.settle();
-        outline_soft_brush(&mut fixture);
-        assert!(selected(&fixture, "Soft Round"), "{view:?}: the restored context target is outlined");
-        let collection_role = if view == PresetView::Grid { Role::LIST_BOX } else { Role::LIST };
-        let collection = fixture
-            .by_role(collection_role)
-            .into_iter()
-            .find(|target| name(fixture.tree(), target.node) == Some("Brushes"))
-            .expect("the brush collection");
-        fixture.access(AccessActionKind::Focus, &collection).settle();
-        let collection_stop = focus::focused_rec(fixture.ctx()).expect("the collection has a registered focus stop").stop;
-        assert_eq!(NodeKey::of(collection_stop.root), collection.node, "{view:?}: the collection owns keyboard focus");
-        assert!(collection_stop.role.deletes, "{view:?}: the collection owns Delete");
-
-        let before_delete = picks.borrow().len();
-        fixture.key(Key::Delete, Modifiers::NONE);
-        let deletes: Vec<_> = picks.borrow()[before_delete..]
-            .iter()
-            .filter_map(|pick| match pick {
-                BrushPick::List(PresetEvent::Delete(key)) => Some(*key),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(deletes, [1], "{view:?}: Delete targets the outlined brush");
-        let _ = frame::take_output(fixture.ctx());
-        include_soft.set(false);
-        fixture.frame(Vec::new());
-        assert!(fixture.by_label("Soft Round").is_none(), "the deleted brush is gone in {view:?}");
-        assert!(selected(&fixture, "Hard Round"), "{view:?}: the focused collection restores the loaded brush");
-        assert_eq!(fixture.focused(), Some(collection_stop.root), "{view:?}: the collection keeps keyboard focus");
-        assert!(frame::take_output(fixture.ctx()).announcements.is_empty(), "{view:?}: collection focus needs no extra announcement");
+        assert_collection_delete_restores_without_announcement(&mut fixture, &include_soft, &picks, view);
         assert!(!picks.borrow().iter().any(|pick| matches!(pick, BrushPick::Select(_) | BrushPick::Activate(_))));
     }
 }
