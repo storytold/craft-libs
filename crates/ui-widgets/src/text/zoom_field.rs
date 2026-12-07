@@ -189,8 +189,16 @@ impl ZoomField {
         let scheme = env.view().get::<ZoomScheme>();
         let document = self.document;
         let device = self.zoom.map(|zoom| zoom * f64::from(pixels_per_point));
-        // The document's zoom range widened to the current zoom, so the field never pulls the zoom back.
-        let range = device.map(|device| scheme.percent_range(device, document));
+        // The document's zoom range widened to the current zoom, so the field never pulls the zoom back. With
+        // `clamp_out_of_range` the field takes the range an entry is applied in (the `scheme.clamp` below) instead, so a
+        // typed entry outside it is held, reported and named with that range however it commits.
+        let range = device.map(|device| {
+            if self.clamp_out_of_range {
+                scheme.percent(scheme.min(document))..=scheme.percent(scheme.max_device())
+            } else {
+                scheme.percent_range(device, document)
+            }
+        });
         let mut codec = env.units().zoom_codec().signed_zoom();
         if self.colon_ratio {
             codec = codec.colon_ratio();
@@ -219,17 +227,8 @@ impl ZoomField {
             Some(rect) => field.show_at(ui, rect),
             None => field.show(ui),
         };
-        // The field's range is widened to the current zoom, but an entry applies within the document's own range (the
-        // `scheme.clamp` below), so with `clamp_out_of_range` that range decides the alert and is the one it names.
-        let applied = scheme.percent(scheme.min(document))..=scheme.percent(scheme.max_device());
-        let outside = |percent: f64| {
-            let slack = 1e-9 * percent.abs().max(1.0);
-            percent < applied.start() - slack || percent > applied.end() + slack
-        };
-        let typed_outside = shown.typed && shown.edit.events.value().copied().flatten().is_some_and(outside);
-        let clamped = self.clamp_out_of_range && (shown.out_of_range.is_some() || typed_outside);
-        let bounds = if self.clamp_out_of_range { range.map(|_| applied) } else { range };
-        let invalid_zoom = bounds.filter(|_| shown.cut || clamped).map(|range| InvalidZoom {
+        let clamped = self.clamp_out_of_range && shown.out_of_range.is_some();
+        let invalid_zoom = range.filter(|_| shown.cut || clamped).map(|range| InvalidZoom {
             low: *range.start(),
             high: *range.end(),
             number: self.clamp_out_of_range,
