@@ -2363,7 +2363,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let width = output.width.map(|width| width - inset);
             ColumnWork { iconic: output.iconic, picked: output.picked, resized: Vec::new(), width, flyout: output.flyout }
         } else {
-            if !in_window && scene.rail_beside(column) {
+            // A column with its rail beside it collapses by the rail's double arrow; its own bar shows none, so two
+            // arrows never stand side by side, and keeps the collapse in its menu.
+            let railed = !in_window && scene.rail_beside(column);
+            if railed {
                 // The rail keeps to the dock's window edge and the expanded column shows inward of it.
                 let rail = scene.sizes.iconic_width(column, &spec).min(cell.width());
                 let at_left = (edge == DockEdge::Start) != scene.rtl;
@@ -2386,6 +2389,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .edge(edge)
                 .bar(bar)
                 .arrow(self.arrow_of(column))
+                .rail_arrow(railed)
                 .within(within)
                 .auto_collapse(scene.auto_collapse)
                 .tab_look(scene.config.tab_look);

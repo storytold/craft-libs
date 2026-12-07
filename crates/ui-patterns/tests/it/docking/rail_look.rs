@@ -2,7 +2,7 @@
 //! keep the look around the dock, as the other dock-only rail settings do.
 
 use craft_behavior::Axis;
-use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
+use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace, node_at};
 use craft_ui::buttons::ActiveLook;
 use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Show as _, Tracked};
 use craft_ui::display::Text;
@@ -89,4 +89,57 @@ fn the_inverted_rail_look_marks_the_docked_rail_and_leaves_a_floating_windows_ic
     let mut fixture = dock(Rc::clone(&inverse));
     fixture.room(Vec2::new(900.0, 500.0)).settle();
     assert!(!opened_on(&mut fixture, "Beta", inverse.get()), "the floating window's open icon keeps the dock's look");
+}
+
+/// A rail dock at the end holding Alpha, expanded beside its rail of icons.
+fn railed(held: Rc<RefCell<Arc<Workspace<u32>>>>) -> Fixture {
+    let specs = Tracked::new(Sides);
+    Fixture::new(move |ui| {
+        let mut workspace = Arc::clone(&held.borrow());
+        let config = DockConfig::default().iconic_mode(IconicMode::Rail);
+        let out = DockArea::new("Rail beside", Bind::given(Arc::clone(&workspace)), &specs, &mut Sides, config).show(ui);
+        for action in out.actions {
+            drop(Arc::make_mut(&mut workspace).apply(action, false, |_: &u32| Permissions::ALL));
+        }
+        *held.borrow_mut() = workspace;
+    })
+}
+
+/// An expanded column with its rail beside it shows one double arrow, the rail's, and it collapses the column; the
+/// column's own bar shows none, so two arrows never stand side by side.
+#[trial]
+fn a_column_with_its_rail_beside_it_shows_one_collapse_arrow() {
+    let side = Column::new(vec![Group::new(vec![10], 0)]);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![side]));
+    let held = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), vec![])))));
+    let mut fixture = railed(held.clone());
+    fixture.room(Vec2::new(900.0, 600.0)).settle();
+    let collapse = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .filter(|button| craft_ui::testing::access::name(tree, button.node) == Some("Collapse column to icons"))
+            .collect::<Vec<_>>()
+    };
+    let arrows = collapse(&fixture);
+    assert_eq!(arrows.len(), 1, "one double arrow collapses the column: {:?}", arrows.iter().map(|arrow| arrow.rect).collect::<Vec<_>>());
+    // The column's own bar, inward of the rail on the arrow's line, still offers the collapse in its menu.
+    let bar = egui::Pos2::new(arrows[0].rect.left() - 60.0, arrows[0].rect.center().y);
+    let button = |pressed| egui::Event::PointerButton { pos: bar, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+    fixture.frame(vec![egui::Event::PointerMoved(bar)]).frame(vec![button(true)]).frame(vec![button(false)]).idle(1);
+    let tree = fixture.tree();
+    let offered =
+        fixture.by_role(Role::MENU_ITEM).into_iter().any(|row| craft_ui::testing::access::name(tree, row.node) == Some("Collapse column to icons"));
+    assert!(offered, "the column's menu still offers the collapse");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    fixture.click(&arrows[0]).settle();
+    let workspace = Arc::clone(&held.borrow());
+    let layout = workspace.layout();
+    let path = layout.dock_path(DockEdge::End).expect("the layout has an end dock");
+    let iconic = match node_at(layout.root.as_ref().expect("a root"), &path) {
+        Some(Node::Dock { columns, .. }) => columns[0].iconic,
+        other => panic!("{other:?}"),
+    };
+    assert!(iconic, "the arrow collapses the column to icons");
 }

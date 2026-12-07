@@ -206,6 +206,10 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     /// What the double arrow of the column's own bar does ([`ColumnArrow::of`]).
     #[prop]
     arrow: ColumnArrow,
+    /// The column's rail stands beside it with the double arrow (`IconicMode::Rail`): its own bar shows none, so two
+    /// never stand side by side, and its menu still offers what the arrow does.
+    #[prop]
+    rail_arrow: bool,
     /// The rect the dock may grow within, which bounds how wide its inner edge can make the column.
     #[prop]
     within: Rect,
@@ -227,6 +231,12 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
 }
 
 impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
+    /// Whether the column's own bar shows its double arrow: one that does something, unless the rail beside it
+    /// carries it ([`rail_arrow`](Self::rail_arrow)).
+    fn chevron(&self) -> bool {
+        self.arrow.shown() && !self.rail_arrow
+    }
+
     /// A column named `label` of the dock `dock`, over `column`; `spec` reads each panel's limits and heights.
     pub fn new(label: impl Into<Label>, dock: Id, column: &'a Column<P>, spec: &'a dyn Fn(&P) -> PanelSpec) -> Self {
         let props = ContainerProps::new().sizing(Sizing::Fill).pad(Pad::None);
@@ -240,6 +250,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             edge: DockEdge::Start,
             bar: ColumnBar::Own,
             arrow: ColumnArrow::Collapse,
+            rail_arrow: false,
             within: Rect::NOTHING,
             card: None,
             tab_look: PanelTabLook::Plain,
@@ -513,7 +524,7 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let sizes = cx.style.sizes;
         let plan = column_plan(self.column, self.spec, self.inner(rect, cx.flow.is_rtl(), &sizes), self.bar, &sizes, |_, _| None);
-        if self.bar == ColumnBar::Own && self.arrow.shown() {
+        if self.bar == ColumnBar::Own && self.chevron() {
             let (chevron, _) = bar_slots(plan.bar, self.edge, cx.flow.is_rtl());
             let name = self.arrow.name(&cx.words::<DockWords>(), true);
             let _ = cx.part(CHEVRON, chevron).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(name);
@@ -532,7 +543,7 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         let sizes = cx.style.sizes;
         let (rect, rtl, ctx) = (cx.rect, cx.flow.is_rtl(), cx.core.ctx.clone());
         let own = self.bar == ColumnBar::Own;
-        self.collapse = own && self.arrow.shown() && cx.part_activated(CHEVRON).is_some();
+        self.collapse = own && self.chevron() && cx.part_activated(CHEVRON).is_some();
         let Some(base) = self.laid.take() else { return };
         let inner = self.inner(rect, rtl, &sizes);
         let mut plan = column_plan(self.column, self.spec, inner, self.bar, &sizes, |key, divider| divider::pointer(cx, DIVIDER, key, divider));
@@ -570,7 +581,7 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         let card = self.inner(cx.rect, cx.flow.is_rtl(), &cx.style.sizes);
         let bar = (self.bar == ColumnBar::Own).then_some(plan.bar);
         paint_card(ui, cx.rect, card, &cx.style.card, &cx.style.card_bar, bar, self.tab_look);
-        if self.bar == ColumnBar::Own && self.arrow.shown() {
+        if self.bar == ColumnBar::Own && self.chevron() {
             paint_chevron(ui, self.edge, self.arrow, true, cx.flow.is_rtl(), &cx.words::<DockWords>());
         }
     }
@@ -607,7 +618,7 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         if self.bar == ColumnBar::Own {
             let edge = self.edge_divider(cx.rect, &sizes);
             divider::describe(access, EDGE, 0, &edge, words.resize.as_str(), sizes.step);
-            if self.arrow.shown() {
+            if self.chevron() {
                 describe_chevron(access, &self.arrow.name(&words, true));
             }
         }
