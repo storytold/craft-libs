@@ -151,6 +151,7 @@ impl<D> ArrangeSpace<D> {
 
     /// Consolidate All to Tabs joins the active pane first, then the remaining panes. The host
     /// supplies floating groups in current back-to-front order before running the command.
+    /// Grouped floating tabs or a missing active pane use ordinary consolidation.
     #[must_use]
     pub fn consolidate_in_pane_order(mut self) -> Self {
         self.consolidate_in_pane_order = true;

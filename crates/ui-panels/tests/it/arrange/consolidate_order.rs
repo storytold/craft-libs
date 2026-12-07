@@ -53,6 +53,35 @@ fn consolidating_four_and_six_up_walks_down_each_column() {
 }
 
 #[trial]
+fn tiling_then_consolidating_reads_the_actual_tile_columns() {
+    for (docs, active, expected) in [(&[1, 2, 3, 4][..], 1, &[1, 3, 2, 4][..]), (&[1, 2, 3, 4, 5][..], 4, &[4, 1, 2, 5, 3][..])] {
+        let mut tiled = windows(&[docs], &[], None);
+        let space = ArrangeSpace::new(AREA, AREA.size() * 0.5, 24.0, Some(active));
+        assert_eq!(arrange(&mut tiled, ArrangeCommands::Tile, &space), Arranged::Windows);
+        assert_eq!(tiled.arrangement, Some(Arrangement::Tile));
+        assert_eq!(tiled.docked.len(), docs.len());
+        assert!(tiled.docked.iter().zip(docs).all(|(pane, doc)| pane.documents.as_slice() == std::slice::from_ref(doc)));
+        check(tiled, active, expected);
+    }
+}
+
+#[trial]
+fn grouped_floating_tabs_and_an_absent_active_pane_keep_ordinary_order() {
+    let mut grouped = windows(&[&[1, 2]], &[], None);
+    grouped.floating.push((DocumentGroup::new(1, vec![3, 4]), AREA));
+    check(grouped, 3, &[1, 2, 3, 4]);
+
+    for active in [None, Some(99)] {
+        let mut tiled = windows(&[&[1], &[2], &[3], &[4]], &[], Some(Arrangement::Tile));
+        let mut ordinary = tiled.clone();
+        let space = ArrangeSpace::new(AREA, AREA.size() * 0.5, 24.0, active);
+        arrange(&mut ordinary, ArrangeCommands::ConsolidateAllToTabs, &space);
+        arrange(&mut tiled, ArrangeCommands::ConsolidateAllToTabs, &space.consolidate_in_pane_order());
+        assert_eq!(tiled, ordinary);
+    }
+}
+
+#[trial]
 fn consolidating_floating_tabs_uses_the_hosts_back_to_front_order() {
     for (stack, active, tabs) in [
         ([2, 3, 4, 5, 6, 1], 1, [1, 2, 3, 4, 5, 6]),

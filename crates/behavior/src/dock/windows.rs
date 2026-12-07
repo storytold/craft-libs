@@ -6,7 +6,11 @@ use std::hash::Hash;
 
 use emath::{Rect, Vec2};
 
-use super::{action::Action, arrange::Arrangement, layout::Layout};
+use super::{
+    action::Action,
+    arrange::{Arrangement, tile_columns},
+    layout::Layout,
+};
 use crate::placement::cascade_rects;
 
 /// A document group: the documents in one tab strip, one of them shown.
@@ -156,8 +160,9 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
     }
 
     /// Join whole panes with the active pane first. Grids are read down each column; floating
-    /// panes use the host's back-to-front order. Preserve the ordinary ordering for custom
-    /// split layouts, repeated documents and mixtures of several docked and floating panes.
+    /// panes use the host's back-to-front order. Fall back to ordinary consolidation for custom
+    /// splits, repeated documents, grouped floating tabs, mixtures of multiple docked and floating
+    /// panes, or when the active document is missing or belongs to no pane.
     pub fn consolidate_in_pane_order(&mut self, active: Option<&D>) {
         let custom_split = self.docked.len() > 1 && self.arrangement.is_none();
         let mixed_layout = self.docked.len() > 1 && self.floating.len() > 1;
@@ -169,6 +174,7 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
         }
 
         let columns = match self.arrangement {
+            Some(Arrangement::Tile) => tile_columns(self.docked.len()),
             Some(Arrangement::FourUp) => 2,
             Some(Arrangement::SixUp) => 3,
             _ => 1,
