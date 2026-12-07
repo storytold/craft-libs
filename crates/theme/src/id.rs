@@ -9,6 +9,11 @@ pub const RESERVED_PREFIX: &str = "craft.";
 
 const MAX_LEN: usize = 64;
 
+/// The form [`check_form`] accepts, as a regular expression: the one every id type shares.
+pub(crate) fn form_pattern() -> String {
+    format!("^[a-z0-9][a-z0-9._-]{{1,{}}}$", MAX_LEN - 1)
+}
+
 /// A theme's stable identity: `[a-z0-9][a-z0-9._-]{1,63}`.
 ///
 /// Renaming a theme keeps its id. Selections and per-app choices refer to themes only by id.

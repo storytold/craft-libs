@@ -4,16 +4,20 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
+use super::keys::{
+    ACCENT, BEVEL, CONTRAST_INTENT, CONTROLS, FLAT, FULL, KNOB, NEUTRAL, PILL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, STATUS, STATUS_KEYS, VARIANTS, WELLS,
+    WIDTH, lookup,
+};
 use super::{
-    APP_ICONS, EDGE, Embedded, ErrorKind, FormatError, FormatErrors, ICON_PACK, KNOB, LENGTH, MAX_SHARED_THEME_BYTES, MAX_THEME_BYTES, OFFSET,
-    SCHEMA, SCHEMA_VERSION, ThemeFile, WELLS,
+    APP_ICONS, EDGE, Embedded, ErrorKind, FormatError, FormatErrors, ICON_PACK, KNOB_EXPECTED, LENGTH, MAX_SHARED_THEME_BYTES, MAX_THEME_BYTES,
+    OFFSET, SCHEMA, SCHEMA_VERSION, ThemeFile, WELLS_EXPECTED,
 };
 use crate::color::Rgba;
 use crate::scale::Radius;
 use crate::theme::{
     AppOverrides, BasedOn, ContrastIntent, EdgeSeed, ModePins, ModeSeeds, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants,
 };
-use crate::tokens::{ColorToken, KnobShape, RadiusSet, Status, WellShape};
+use crate::tokens::{ColorToken, RadiusSet, Status};
 use crate::{AppIconSetId, AppId, IconPackId, IdError, ThemeId, app_icons, icon_pack};
 
 /// Parses and validates a theme file. Unknown keys are allowed anywhere except in colour maps, and
@@ -195,10 +199,8 @@ impl Parser {
         let based_on = self.based_on(raw);
         let author = self.text(raw, "author");
         let description = self.text(raw, "description");
-        let variants =
-            self.choice(raw, "variants", Variants::Both, &[("both", Variants::Both), ("light", Variants::LightOnly), ("dark", Variants::DarkOnly)]);
-        let contrast_intent =
-            self.choice(raw, "contrast_intent", ContrastIntent::Standard, &[("standard", ContrastIntent::Standard), ("low", ContrastIntent::Low)]);
+        let variants = self.choice(raw, "variants", Variants::Both, &VARIANTS);
+        let contrast_intent = self.choice(raw, "contrast_intent", ContrastIntent::Standard, &CONTRAST_INTENT);
         let icon_pack = self.set_id(raw, "icon_pack", IconPackId::parse, ICON_PACK);
         let app_icons = self.set_id(raw, "app_icons", AppIconSetId::parse, APP_ICONS);
         let seeds = self.seeds(raw);
@@ -327,14 +329,11 @@ impl Parser {
     }
 
     fn seed_values(&mut self, seeds: &Map<String, Value>) -> Option<Seeds> {
-        let neutral = self.colour_at(seeds, "neutral");
-        let accent = self.colour_at(seeds, "accent");
-        let status = self.required_object(seeds, "status").and_then(|st| {
-            self.at("status", |p| {
-                let good = p.colour_at(st, "good");
-                let warn = p.colour_at(st, "warn");
-                let bad = p.colour_at(st, "bad");
-                let info = p.colour_at(st, "info");
+        let neutral = self.colour_at(seeds, NEUTRAL);
+        let accent = self.colour_at(seeds, ACCENT);
+        let status = self.required_object(seeds, STATUS).and_then(|st| {
+            self.at(STATUS, |p| {
+                let [good, warn, bad, info] = STATUS_KEYS.map(|k| p.colour_at(st, k));
                 Some(Status { good: good?, warn: warn?, bad: bad?, info: info? })
             })
         });
@@ -373,19 +372,17 @@ impl Parser {
             });
             let knob = p.at("knob", |p| match shape.get("knob") {
                 None | Some(Value::Null) => Some(None),
-                Some(Value::String(s)) if s == "round" => Some(Some(KnobShape::Round)),
-                Some(Value::String(s)) if s == "tab" => Some(Some(KnobShape::Tab)),
+                Some(Value::String(s)) if lookup(&KNOB, s).is_some() => Some(lookup(&KNOB, s)),
                 Some(_) => {
-                    p.fail(ErrorKind::BadValue { expected: KNOB });
+                    p.fail(ErrorKind::BadValue { expected: KNOB_EXPECTED });
                     None
                 }
             });
             let wells = p.at("wells", |p| match shape.get("wells") {
                 None | Some(Value::Null) => Some(None),
-                Some(Value::String(s)) if s == "square" => Some(Some(WellShape::Square)),
-                Some(Value::String(s)) if s == "round" => Some(Some(WellShape::Round)),
+                Some(Value::String(s)) if lookup(&WELLS, s).is_some() => Some(lookup(&WELLS, s)),
                 Some(_) => {
-                    p.fail(ErrorKind::BadValue { expected: WELLS });
+                    p.fail(ErrorKind::BadValue { expected: WELLS_EXPECTED });
                     None
                 }
             });
@@ -411,10 +408,10 @@ impl Parser {
                 Some(v) => p.length(v),
             })
         };
-        let (control, surface, window, panel, button) = (get("control"), get("surface"), get("window"), get("panel"), get("button"));
-        let pill = match r.get("pill") {
+        let [control, surface, window, panel, button] = RADIUS_KEYS.map(&mut get);
+        let pill = match r.get(PILL) {
             None | Some(Value::Null) => Radius::Full.px(),
-            Some(v) => self.at("pill", |p| p.length(v))?,
+            Some(v) => self.at(PILL, |p| p.length(v))?,
         };
         Some(RadiusSet { sm: 0.0, control: control?, surface: surface?, window: window?, panel: panel?, button: button?, pill })
     }
@@ -425,7 +422,7 @@ impl Parser {
             None | Some(Value::Null) => Some(None),
             Some(v) => self.at(key, |p| p.offset(v)).map(Some),
         };
-        let (control, surface, window, panel) = (get("control"), get("surface"), get("window"), get("panel"));
+        let [control, surface, window, panel] = RADIUS_OFFSET_KEYS.map(&mut get);
         Some(RadiusOffset { control: control?, surface: surface?, window: window?, panel: panel? })
     }
 
@@ -441,7 +438,7 @@ impl Parser {
     /// A length in logical pixels: a number of 0 or more, or `"full"`.
     fn length(&mut self, v: &Value) -> Option<f32> {
         let out = match v {
-            Value::String(s) if s == "full" => Some(Radius::Full.px()),
+            Value::String(s) if s == FULL => Some(Radius::Full.px()),
             Value::Number(n) => n.as_f64().filter(|x| x.is_finite() && *x >= 0.0).map(|x| x as f32),
             _ => None,
         };
@@ -454,8 +451,8 @@ impl Parser {
     /// `"flat"` or `{ "bevel": { "width": n } }`.
     fn edge(&mut self, v: &Value) -> Option<EdgeSeed> {
         let width = match v {
-            Value::String(s) if s == "flat" => return Some(EdgeSeed::Flat),
-            Value::Object(o) => o.get("bevel").and_then(|b| b.get("width")).and_then(Value::as_f64).filter(|w| w.is_finite() && *w > 0.0),
+            Value::String(s) if s == FLAT => return Some(EdgeSeed::Flat),
+            Value::Object(o) => o.get(BEVEL).and_then(|b| b.get(WIDTH)).and_then(Value::as_f64).filter(|w| w.is_finite() && *w > 0.0),
             _ => None,
         };
         if width.is_none() {
@@ -497,15 +494,12 @@ impl Parser {
                         p.fail(ErrorKind::NoSuchMode);
                         return None;
                     }
-                    let neutral = p.optional_colour(seeds, "neutral");
-                    let accent = p.optional_colour(seeds, "accent");
-                    let status = match p.optional_object(seeds, "status") {
+                    let neutral = p.optional_colour(seeds, NEUTRAL);
+                    let accent = p.optional_colour(seeds, ACCENT);
+                    let status = match p.optional_object(seeds, STATUS) {
                         None => Some(Status { good: None, warn: None, bad: None, info: None }),
-                        Some(st) => p.at("status", |p| {
-                            let good = p.optional_colour(st, "good");
-                            let warn = p.optional_colour(st, "warn");
-                            let bad = p.optional_colour(st, "bad");
-                            let info = p.optional_colour(st, "info");
+                        Some(st) => p.at(STATUS, |p| {
+                            let [good, warn, bad, info] = STATUS_KEYS.map(|k| p.optional_colour(st, k));
                             Some(Status { good: good?, warn: warn?, bad: bad?, info: info? })
                         }),
                     };
@@ -597,12 +591,7 @@ impl Parser {
                         None => Some(ModePins::default()),
                     };
                     let shape = p.shape(app);
-                    let controls = p.choice(
-                        app,
-                        "controls",
-                        crate::values::ControlDerivation::Preserve,
-                        &[("distinct", crate::values::ControlDerivation::Distinct)],
-                    );
+                    let controls = p.choice(app, "controls", crate::values::ControlDerivation::Preserve, &CONTROLS);
                     match (pins, high_contrast, shape) {
                         (Some(pins), Some(high_contrast), Some(shape)) => {
                             out.insert(id, AppOverrides { controls, pins, high_contrast, shape });

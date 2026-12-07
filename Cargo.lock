@@ -4509,6 +4509,7 @@ dependencies = [
  "craft-tracked",
  "craft-ui-macros",
  "ecolor",
+ "jsonschema",
  "log",
  "proptest",
  "serde",

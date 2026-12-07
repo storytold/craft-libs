@@ -12,7 +12,9 @@ use super::theme::ThemeDef;
 use crate::IdError;
 
 mod app_sizes;
+mod keys;
 mod parse;
+mod schema;
 mod sizes;
 mod validate;
 mod write;
@@ -28,6 +30,7 @@ pub fn parse_app_sizes(bytes: &[u8]) -> Result<crate::AppSizes, FormatErrors> {
     app_sizes::parse(bytes)
 }
 pub use app_sizes::write_app_sizes;
+pub use schema::schema;
 pub use sizes::{SIZES_SCHEMA, SIZES_SCHEMA_VERSION, SizeSetFile, parse_sizes, sizes_to_file, write_sizes};
 pub use write::write;
 
@@ -46,9 +49,9 @@ pub const MAX_SHARED_THEME_BYTES: usize = MAX_THEME_BYTES + crate::icon_pack::MA
 const LENGTH: &str = "a length: a number of 0 or more, or \"full\"";
 /// The expected form of an edge, in [`ErrorKind::BadValue`].
 const OFFSET: &str = "a number";
-const KNOB: &str = "\"round\" or \"tab\"";
+const KNOB_EXPECTED: &str = "\"round\" or \"tab\"";
 /// What `shape.wells` takes.
-const WELLS: &str = "\"square\" or \"round\"";
+const WELLS_EXPECTED: &str = "\"square\" or \"round\"";
 /// What `icon_pack` takes.
 const ICON_PACK: &str = "an icon pack id: 2 to 64 of a-z, 0-9, '.', '_' or '-', starting with a-z or 0-9";
 /// What `app_icons` takes.
