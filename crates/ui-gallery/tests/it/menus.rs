@@ -34,7 +34,7 @@ fn fired(fixture: &Fixture) -> Vec<CommandRef> {
 }
 
 /// On Linux the menus are in the window: View › Mode › Dark fires Dark, Ctrl+Alt+1 fires Light, and Help › ThemeCraft
-/// Help runs the help-center command.
+/// Help runs the help-center command and Help › About the about command (the dialog itself is the shell's).
 #[trial]
 fn the_window_menu_bar_fires_view_commands() {
     let menus = Rc::new(RefCell::new(Menus::new()));
@@ -54,4 +54,9 @@ fn the_window_menu_bar_fires_view_commands() {
     let row = menu_item(&fixture, "ThemeCraft Help");
     fixture.click(&row).settle();
     assert_eq!(fired(&fixture), [CommandRef::from(HelpCommand::HelpCenter.command_id())], "the Help row ran the help-center command");
+    let help = menu_item(&fixture, "Help");
+    fixture.click(&help).settle();
+    let about = menu_item(&fixture, "About ThemeCraft");
+    fixture.click(&about).settle();
+    assert_eq!(fired(&fixture), [CommandRef::from(HelpCommand::About.command_id())], "the About row ran the about command");
 }

@@ -8,6 +8,7 @@ use craft_menu::{HelpLabels, HelpMenu, Item, ItemRole, ItemState, LayoutOptions,
 use craft_theme::AppId;
 use craft_theme_editor::{ThemeCommands, WorkspaceCommands};
 use craft_ui::contract::{CommandSet, MemoProps, Revision, Tracked};
+use craft_ui::patterns::form_dialogs::{AboutInfo, AboutLink};
 use craft_ui::runtime::commands::{CommandRef, CommandStates, EditCommands, QuitCommand};
 use egui::Ui;
 
@@ -17,10 +18,19 @@ const APP_NAME: &str = "ThemeCraft";
 /// The page ThemeCraft Help opens. It resolves once the editor lands upstream.
 const HELP_URL: &str = "https://github.com/storytold/craft-libs/blob/main/docs/themecraft-help.md";
 
+const REPOSITORY_URL: &str = "https://github.com/storytold/craft-libs";
+
 /// The Help menu's rows. Keyboard Shortcuts… is left out: craft-menu's `ShortcutsDialog` edits an app-owned `Keymap`
 /// (`ShortcutsDialog::new(&mut Keymap)`), which the gallery does not keep.
 fn help_menu() -> HelpMenu {
     HelpMenu::new(APP_NAME).help_center(HELP_URL)
+}
+
+/// What Help › About shows: the app's name and version and a link to the repository.
+pub(super) fn about_info() -> AboutInfo {
+    let mut info = AboutInfo::new(APP_NAME, "The theme editor of the Craft suite.", env!("CARGO_PKG_VERSION"));
+    info.links.push(AboutLink::new("craft-libs on GitHub", REPOSITORY_URL));
+    info
 }
 
 /// The URL the Help row `command` opens, `None` for any other command.

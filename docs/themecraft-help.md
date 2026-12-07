@@ -42,7 +42,7 @@ Next to each role is an icon:
 - A link icon: the role follows its source (`neutral-6`). It moves when the seed moves.
 - A broken-link icon: you set the role by hand (`#3A3A3A`). It stays where you put it.
 
-To make a role follow again, use the revert arrow (↺) in the Inspector.
+To make a role follow again, click its broken-link icon (tooltip `Follow neutral-6`). The revert arrow (↺) in the Inspector puts a mode back to its saved value.
 
 **Scope.** Theme › Scope sets who your edit applies to: All Apps, or one app. An app's own values are kept apart. Theme › Remove App Values deletes them. The contrast control picks Standard or High Contrast values.
 
@@ -92,7 +92,7 @@ To use a theme in the apps, choose it in Library and use it in apps, or choose T
 
 ## Icons and app icons
 
-- **Icons.** Shows how much of the icon pack is replaced and the stroke width. Select an icon, then use Replace… or drop an SVG file on it. ↺ restores the original.
+- **Icons.** Shows how much of the icon pack is replaced and the stroke width. Select an icon, then use Replace… or drop an SVG file on it. ↺ puts the icon back as saved.
 - **App icons.** Shows each app's icon. Replace the source drawing, or a drawing for one small size.
 
 Export the icon pack or the app-icon set with File › Export › Icon Set… and App-Icon Set….

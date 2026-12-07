@@ -3,7 +3,7 @@
 use super::card::Look;
 use super::dock::GalleryDock;
 use super::inspect::Inspect;
-use super::menus::{MenuLists, Menus, help_url};
+use super::menus::{MenuLists, Menus, about_info, help_url};
 use super::options::options_bar;
 use super::persist::Persisted;
 use super::status;
@@ -11,6 +11,7 @@ use super::variants::{VariantsEvent, VariantsIn};
 use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, PreviewModes, RecentCommands, Viewer, Workspace};
 use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_host::{AppInfo, Host};
+use craft_menu::HelpCommand;
 use craft_settings::Settings;
 use craft_theme::{AppId, AppSizes, ColorToken, Mode, ThemeId};
 use craft_theme_editor::{
@@ -22,6 +23,7 @@ use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Bind, BodyCx, CommandSet as _, MemoProps, Revision, Tracked};
 use craft_ui::docking::DockConfig;
 use craft_ui::patterns::dock::DockArea;
+use craft_ui::patterns::form_dialogs::{Credits, HostedAbout};
 use craft_ui::popover::DropVeil;
 use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::commands::{ClipItem, ClipboardHandle, CommandInput, CommandRef, CommandState, CommandStates, EditCommands, QuitCommand};
@@ -83,6 +85,8 @@ pub struct Gallery {
     copied: Option<String>,
     /// Edit › Copy ran with no text part taking it: `logic` copies the selected value.
     copy_value: bool,
+    /// Help › About ran; `logic` opens the dialog on the window's dialog host.
+    show_about: bool,
 }
 
 /// What the window's shell slots work on: the viewer and the menu bar.
@@ -148,6 +152,7 @@ impl Gallery {
             menus: Menus::new(),
             copied: None,
             copy_value: false,
+            show_about: false,
         }
     }
 
@@ -666,6 +671,8 @@ impl Gallery {
         } else if EditCommands::from_ref(command) == Some(EditCommands::Copy) {
             // No text part took the copy: `logic` copies the selected value's hex, in the mode shown.
             self.copy_value = true;
+        } else if HelpCommand::from_command(command) == Some(HelpCommand::About) {
+            self.show_about = true;
         } else if let Some(url) = help_url(command) {
             self.viewer.open_url = Some(url);
         } else if self.viewer.run_menu(command) {
@@ -824,6 +831,12 @@ impl ShellApp for Gallery {
             #[cfg(all(not(target_arch = "wasm32"), feature = "dialogs"))]
             if let Some(panels) = self.panels.as_mut() {
                 panels.pump_with(host, None::<&eframe::Frame>);
+            }
+            if std::mem::take(&mut self.show_about) {
+                host.open(HostedAbout::new(about_info(), Credits::default()));
+            }
+            if let Some(url) = host.get_mut::<HostedAbout>().and_then(HostedAbout::take_link) {
+                self.viewer.open_url = Some(url);
             }
             outcome = self.library_host.on_dialog_host(host, &self.suite);
             self.documents_step(|documents, cx| documents.on_dialog_host(host, ctx, cx))
