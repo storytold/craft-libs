@@ -494,6 +494,48 @@ fn data_labels(w: &mut Writer, c: &Chart, show: bool) {
 
 const AX_CAT: u32 = 50_001;
 const AX_VAL: u32 = 50_002;
+const AX_SCATTER_X: u32 = 50_003;
+const AX_SCATTER_Y: u32 = 50_004;
+
+fn axis_bounds(w: &mut Writer, min: Option<f64>, max: Option<f64>) {
+    for (name, bound) in [("c:max", max), ("c:min", min)] {
+        if let Some(bound) = bound.filter(|v| v.is_finite()) {
+            w.tag(name).attr("val", bound).empty();
+        }
+    }
+}
+
+fn scatter_overlay_axes(w: &mut Writer, c: &Chart) {
+    // The overlay needs two numeric axes. The horizontal one is hidden because
+    // the category plot already supplies the visible horizontal scale.
+    for (id, cross, pos, min, max, deleted) in
+        [(AX_SCATTER_X, AX_SCATTER_Y, "b", c.x_min, c.x_max, true), (AX_SCATTER_Y, AX_SCATTER_X, "r", c.y2_min, c.y2_max, false)]
+    {
+        w.open("c:valAx", &[]);
+        w.tag("c:axId").attr("val", id).empty();
+        w.open("c:scaling", &[]);
+        w.tag("c:orientation").attr("val", "minMax").empty();
+        axis_bounds(w, min, max);
+        w.close();
+        w.tag("c:delete").attr("val", u8::from(deleted)).empty();
+        w.tag("c:axPos").attr("val", pos).empty();
+        if id == AX_SCATTER_Y
+            && let Some(format) = &c.y2_format
+        {
+            w.tag("c:numFmt").attr("formatCode", format.as_str()).attr("sourceLinked", 0).empty();
+        }
+        w.tag("c:tickLblPos").attr("val", tick_labels(c.y2_hidden, deleted)).empty();
+        w.tag("c:crossAx").attr("val", cross).empty();
+        w.tag("c:crosses").attr("val", if id == AX_SCATTER_Y { "max" } else { "autoZero" }).empty();
+        w.tag("c:crossBetween").attr("val", "midCat").empty();
+        if id == AX_SCATTER_Y
+            && let Some(major) = c.y2_major.filter(|v| v.is_finite() && *v > 0.0)
+        {
+            w.tag("c:majorUnit").attr("val", major).empty();
+        }
+        w.close();
+    }
+}
 
 /// `c:tickLblPos` for an axis: `none` when only its labels are hidden; a deleted axis says so
 /// with `c:delete` instead.
@@ -501,19 +543,14 @@ fn tick_labels(hidden: bool, deleted: bool) -> &'static str {
     if hidden && !deleted { "none" } else { "nextTo" }
 }
 
-fn axes(w: &mut Writer, c: &Chart, g: Group) {
-    let horizontal = c.kind.horizontal() && g == Group::Bar;
+fn axes(w: &mut Writer, c: &Chart, g: Group, horizontal: bool) {
     let (cat_pos, val_pos) = if horizontal { ("l", "b") } else { ("b", "l") };
     if g == Group::Scatter || g == Group::Bubble {
         w.open("c:valAx", &[]);
         w.tag("c:axId").attr("val", AX_CAT).empty();
         w.open("c:scaling", &[]);
         w.tag("c:orientation").attr("val", "minMax").empty();
-        for (name, bound) in [("c:max", c.x_max), ("c:min", c.x_min)] {
-            if let Some(bound) = bound.filter(|v| v.is_finite()) {
-                w.tag(name).attr("val", bound).empty();
-            }
-        }
+        axis_bounds(w, c.x_min, c.x_max);
         w.close();
         w.tag("c:delete").attr("val", u8::from(c.cat_deleted)).empty();
         w.tag("c:axPos").attr("val", "b").empty();
@@ -593,7 +630,7 @@ fn axes(w: &mut Writer, c: &Chart, g: Group) {
     w.tag("c:tickLblPos").attr("val", tick_labels(c.y_hidden, c.y_deleted)).empty();
     tx_pr(w, c);
     w.tag("c:crossAx").attr("val", AX_CAT).empty();
-    w.tag("c:crosses").attr("val", "autoZero").empty();
+    w.tag("c:crosses").attr("val", if c.kind == ChartType::Combo && horizontal && c.cat_reversed { "max" } else { "autoZero" }).empty();
     w.tag("c:crossBetween").attr("val", if g == Group::Area || g == Group::Scatter { "midCat" } else { "between" }).empty();
     w.close();
 }
@@ -616,7 +653,7 @@ fn series_points(c: &Chart, s: &Series, g: Group) -> usize {
     }
 }
 
-fn plot_groups(w: &mut Writer, c: &Chart, kind: ChartType, list: &[(usize, &Series)]) {
+fn plot_groups(w: &mut Writer, c: &Chart, kind: ChartType, list: &[(usize, &Series)], axes: (u32, u32)) {
     let g = group_of(kind);
     // Apply the cache budget before splitting scatter series so style changes cannot reset it.
     // Always write the first series; each of its caches is cut at MAX_CACHE_POINTS.
@@ -635,14 +672,14 @@ fn plot_groups(w: &mut Writer, c: &Chart, kind: ChartType, list: &[(usize, &Seri
     if g == Group::Scatter && !list.is_empty() {
         // Scatter style applies to the whole group. Split at style changes to preserve series order.
         for run in list.chunk_by(|(_, a), (_, b)| a.scatter_lines == b.scatter_lines) {
-            plot_group(w, c, kind, g, run);
+            plot_group(w, c, kind, g, run, axes);
         }
     } else {
-        plot_group(w, c, kind, g, list);
+        plot_group(w, c, kind, g, list, axes);
     }
 }
 
-fn plot_group(w: &mut Writer, c: &Chart, kind: ChartType, g: Group, list: &[(usize, &Series)]) {
+fn plot_group(w: &mut Writer, c: &Chart, kind: ChartType, g: Group, list: &[(usize, &Series)], axes: (u32, u32)) {
     let grouping = if kind.percent() {
         "percentStacked"
     } else if kind.stacked() {
@@ -723,8 +760,8 @@ fn plot_group(w: &mut Writer, c: &Chart, kind: ChartType, g: Group, list: &[(usi
         _ => {}
     }
     if !matches!(g, Group::Pie | Group::Doughnut) {
-        w.tag("c:axId").attr("val", AX_CAT).empty();
-        w.tag("c:axId").attr("val", AX_VAL).empty();
+        w.tag("c:axId").attr("val", axes.0).empty();
+        w.tag("c:axId").attr("val", axes.1).empty();
     }
     w.close();
 }
@@ -825,29 +862,30 @@ pub fn chart_xml(c: &Chart) -> (Vec<u8>, bool) {
         k => k,
     };
     if c.kind == ChartType::Combo {
-        // One plot group per series type, sharing the axes.
-        let mut kinds: Vec<ChartType> = vec![];
+        let combo_kind = |s: &Series| {
+            let kind = s.kind.unwrap_or(main);
+            if matches!(group_of(kind), Group::Pie | Group::Doughnut | Group::Bubble) { ChartType::Column } else { kind }
+        };
+        let mut kinds = Vec::new();
         for s in &c.series {
-            let k = s.kind.unwrap_or(main);
-            let k = if matches!(group_of(k), Group::Pie | Group::Doughnut | Group::Scatter | Group::Bubble) { ChartType::Column } else { k };
-            if !kinds.contains(&k) {
-                kinds.push(k);
+            let kind = combo_kind(s);
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
             }
         }
-        for k in kinds {
-            let list: Vec<(usize, &Series)> = indexed
-                .iter()
-                .filter(|(_, s)| {
-                    let sk = s.kind.unwrap_or(main);
-                    let sk =
-                        if matches!(group_of(sk), Group::Pie | Group::Doughnut | Group::Scatter | Group::Bubble) { ChartType::Column } else { sk };
-                    sk == k
-                })
-                .copied()
-                .collect();
-            plot_groups(&mut w, c, k, &list);
+        // Category plots share the primary axes. A scatter overlay has its own numeric pair.
+        let scatter_overlay = kinds.len() > 1 && kinds.contains(&ChartType::Scatter);
+        for &kind in &kinds {
+            let list: Vec<_> = indexed.iter().filter(|(_, s)| combo_kind(s) == kind).copied().collect();
+            let ids = if scatter_overlay && kind == ChartType::Scatter { (AX_SCATTER_X, AX_SCATTER_Y) } else { (AX_CAT, AX_VAL) };
+            plot_groups(&mut w, c, kind, &list, ids);
         }
-        axes(&mut w, c, Group::Bar);
+        let group = if kinds == [ChartType::Scatter] { Group::Scatter } else { Group::Bar };
+        let horizontal = scatter_overlay && kinds.iter().find(|&&kind| kind != ChartType::Scatter).is_some_and(|kind| kind.horizontal());
+        axes(&mut w, c, group, horizontal);
+        if scatter_overlay {
+            scatter_overlay_axes(&mut w, c);
+        }
     } else {
         if !matches!(
             c.kind,
@@ -872,10 +910,10 @@ pub fn chart_xml(c: &Chart) -> (Vec<u8>, bool) {
         ) {
             log::warn!("pptx: {} chart written as a column chart", c.kind.label());
         }
-        plot_groups(&mut w, c, main, &indexed);
+        plot_groups(&mut w, c, main, &indexed, (AX_CAT, AX_VAL));
         let g = group_of(main);
         if !matches!(g, Group::Pie | Group::Doughnut) {
-            axes(&mut w, c, g);
+            axes(&mut w, c, g, main.horizontal() && g == Group::Bar);
         }
     }
     if let Some(dt) = &c.data_table {

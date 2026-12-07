@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::style::{ColorRef, Fill, Line};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChartType {
     #[default]
@@ -591,54 +591,103 @@ impl From<StoredChart> for Chart {
         let source = raw.as_deref().filter(|_| !chart.verbatim);
         let mut original = source.filter(|_| needs_bounds || needs_line_settings).and_then(|raw| read::read_chart_model(raw.as_bytes(), false));
 
-        if all_legacy && original.is_some() {
-            // Recover markers and axis assignments too when the stored model agrees with
-            // the old reader. This lets the writer keep the full XML of an unedited chart.
-            let kept = std::mem::take(&mut chart.kept);
-            if source.and_then(|raw| read::read_chart_model(raw.as_bytes(), true)).is_some_and(|legacy| chart == legacy)
-                && let Some(mut original) = original.take()
-            {
-                original.raw = raw;
-                original.kept = kept;
-                return original;
-            }
-            chart.kept = kept;
+        let legacy = source.filter(|_| all_legacy && original.is_some()).and_then(|raw| read::read_chart_model(raw.as_bytes(), true));
+        let kept = std::mem::take(&mut chart.kept);
+        if legacy.as_ref() == Some(&chart)
+            && let Some(mut original) = original.take()
+        {
+            // An unedited chart can still reuse the full XML.
+            original.raw = raw;
+            original.kept = kept;
+            return original;
         }
+        chart.kept = kept;
+
         chart.x_min = x_min.resolve(|| original.as_ref().and_then(|c| c.x_min));
         chart.x_max = x_max.resolve(|| original.as_ref().and_then(|c| c.x_max));
-        if needs_line_settings {
-            // Index unique candidates by name, by value formula, and by both in case
-            // the individual keys are ambiguous.
-            let mut source_series = std::collections::HashMap::new();
-            if let Some(original) = &original {
-                for s in original.series.iter().filter(|s| s.kind.unwrap_or(original.kind) == ChartType::Scatter) {
-                    let name = Some(s.name.as_str());
-                    let mut record = |key| {
-                        source_series.entry(key).and_modify(|candidate| *candidate = None).or_insert(Some(s));
-                    };
-                    record((name, None));
-                    if let Some(formula) = s.refs.values.as_deref() {
-                        record((None, Some(formula)));
-                        record((name, Some(formula)));
-                    }
-                }
+        if let (Some(legacy), Some(original)) = (&legacy, &original) {
+            // Migrate values that still agree with the old reader. Keep stored edits
+            // independently so an unrelated change does not prevent repairing the axes.
+            macro_rules! migrate_axes {
+                ($($field:ident),+ $(,)?) => {
+                    $(if chart.$field == legacy.$field {
+                        chart.$field.clone_from(&original.$field);
+                    })+
+                };
             }
-            let find = |name, formula| source_series.get(&(name, formula)).copied().flatten();
-            for (s, missing) in chart.series.iter_mut().zip(missing_lines) {
-                if missing && s.kind.unwrap_or(chart.kind) == ChartType::Scatter {
-                    let name = Some(s.name.as_str());
-                    let formula = s.refs.values.as_deref();
-                    let previous = formula.and_then(|formula| find(None, Some(formula)).or_else(|| find(name, Some(formula)))).or_else(|| {
-                        find(name, None)
-                            .filter(|previous| formula.zip(previous.refs.values.as_deref()).is_none_or(|(stored, original)| stored == original))
-                    });
-                    s.scatter_lines =
-                        scatter_line_override(s.line.as_ref()).or_else(|| previous.map(|previous| previous.scatter_lines)).unwrap_or(true);
-                }
-            }
+            migrate_axes!(
+                gridlines,
+                minor_gridlines,
+                axis_titles,
+                y_min,
+                y_max,
+                y_major,
+                y_log_base,
+                y_format,
+                y_hidden,
+                y_deleted,
+                cat_reversed,
+                cat_hidden,
+                cat_deleted,
+                y2_min,
+                y2_max,
+                y2_major,
+                y2_format,
+                y2_hidden,
+            );
+        }
+        if needs_line_settings || legacy.is_some() {
+            migrate_series(&mut chart, missing_lines, legacy.as_ref(), original.as_ref());
         }
         chart.raw = raw;
         chart
+    }
+}
+
+fn migrate_series(chart: &mut Chart, missing_lines: Vec<bool>, legacy: Option<&Chart>, original: Option<&Chart>) {
+    // Index unique candidates by name, by value formula, and by both in case
+    // the individual keys are ambiguous.
+    let mut source_series = std::collections::HashMap::new();
+    if let Some(original) = original {
+        for (index, s) in original.series.iter().enumerate() {
+            let kind = original.series_kind(s);
+            let name = Some(s.name.as_str());
+            let mut record = |name, formula| {
+                source_series.entry((kind, name, formula)).and_modify(|candidate| *candidate = None).or_insert(Some(index));
+            };
+            record(name, None);
+            if let Some(formula) = s.refs.values.as_deref() {
+                record(None, Some(formula));
+                record(name, Some(formula));
+            }
+        }
+    }
+    let find = |kind, name, formula| source_series.get(&(kind, name, formula)).copied().flatten();
+    let kind = chart.kind;
+    for (s, missing) in chart.series.iter_mut().zip(missing_lines) {
+        let series_kind = if kind == ChartType::Combo { s.kind.unwrap_or(ChartType::Column) } else { kind };
+        let name = Some(s.name.as_str());
+        let formula = s.refs.values.as_deref();
+        let original_series = |index: usize| original.and_then(|chart| chart.series.get(index));
+        let index =
+            formula.and_then(|formula| find(series_kind, None, Some(formula)).or_else(|| find(series_kind, name, Some(formula)))).or_else(|| {
+                find(series_kind, name, None).filter(|&index| {
+                    let old_formula = original_series(index).and_then(|old| old.refs.values.as_deref());
+                    formula.zip(old_formula).is_none_or(|(stored, original)| stored == original)
+                })
+            });
+        let previous = index.and_then(original_series);
+        if let Some((old, current)) = index.and_then(|index| legacy?.series.get(index)).zip(previous) {
+            if s.secondary_axis == old.secondary_axis {
+                s.secondary_axis = current.secondary_axis;
+            }
+            if s.marker == old.marker {
+                s.marker.clone_from(&current.marker);
+            }
+        }
+        if missing && series_kind == ChartType::Scatter {
+            s.scatter_lines = scatter_line_override(s.line.as_ref()).or_else(|| previous.map(|previous| previous.scatter_lines)).unwrap_or(true);
+        }
     }
 }
 

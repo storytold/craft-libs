@@ -238,7 +238,7 @@ fn chart_within(root: &El, mut budget: usize, legacy: bool) -> Option<Chart> {
             }
         }
     }
-    let (val_ax, cat_ax) = read_axes(&mut c, pa, &primary_val);
+    let (val_ax, cat_ax) = read_axes(&mut c, pa, &primary_val, legacy);
     read_text_styles(&mut c, root, ch, val_ax, cat_ax);
     Some(c)
 }
@@ -490,7 +490,7 @@ fn data_ref(e: &El) -> Option<String> {
 
 /// Axis scaling, titles, number formats and visibility. Returns the primary value axis and the
 /// category axis.
-fn read_axes<'a>(c: &mut Chart, pa: &'a El, primary_val: &Option<String>) -> (Option<&'a El>, Option<&'a El>) {
+fn read_axes<'a>(c: &mut Chart, pa: &'a El, primary_val: &Option<String>, legacy: bool) -> (Option<&'a El>, Option<&'a El>) {
     let vertical = |a: &&El| matches!(a.child(Local("axPos")).and_then(|c| c.attr_local("val")), Some("l" | "r"));
     let by_id = |id: &Option<String>| {
         pa.children(Local("valAx")).find(|a| id.is_some() && a.child(Local("axId")).and_then(|c| c.attr_local("val")) == id.as_deref())
@@ -543,6 +543,8 @@ fn read_axes<'a>(c: &mut Chart, pa: &'a El, primary_val: &Option<String>) -> (Op
     let cross = val_ax.and_then(|v| v.child(Local("crossAx")).and_then(|c| c.attr_local("val")));
     let is_cat = |a: &&El| matches!(a.local(), "catAx" | "dateAx") || (a.is(Local("valAx")) && !vertical(a));
     let cat_ax = cross
+        // Legacy readers chose the first category axis regardless of the crossing.
+        .filter(|_| !legacy)
         .and_then(|id| pa.elements().filter(is_cat).find(|a| a.child(Local("axId")).and_then(|c| c.attr_local("val")) == Some(id)))
         .or_else(|| pa.child(Local("catAx")))
         .or_else(|| pa.child(Local("dateAx")))
@@ -801,8 +803,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn unchanged_legacy_reversed_bar_scatter_keeps_its_original_xml() {
+    fn legacy_reversed_bar_scatter() -> serde_json::Value {
         let mut legacy = read_chart_model(REVERSED_BAR_SCATTER, true).unwrap();
         assert!(legacy.series[0].secondary_axis);
         legacy.raw = Some(std::str::from_utf8(REVERSED_BAR_SCATTER).unwrap().to_owned());
@@ -812,14 +813,46 @@ mod tests {
         for series in stored["series"].as_array_mut().unwrap() {
             series.as_object_mut().unwrap().remove("scatterLines");
         }
+        stored
+    }
 
-        let restored: Chart = serde_json::from_value(stored).unwrap();
+    #[test]
+    fn unchanged_legacy_reversed_bar_scatter_keeps_its_original_xml() {
+        let restored: Chart = serde_json::from_value(legacy_reversed_bar_scatter()).unwrap();
         let (xml, kept) = crate::chart::write::chart_xml(&restored);
-        assert!(kept, "rebuilding the unedited chart would discard its scatter overlay");
+        assert!(kept, "rebuilding the unedited chart would discard unmodelled XML");
         let back = read_chart_xml(&xml).unwrap();
         assert!(!back.series[0].secondary_axis);
         assert!(back.series[1].scatter_lines);
         assert_eq!(back.series[1].marker.as_deref(), Some("none"));
+    }
+
+    #[test]
+    fn edited_legacy_range_chart_keeps_its_scatter_overlay_when_rebuilt() {
+        let source = read_chart_xml(REVERSED_BAR_SCATTER).unwrap();
+        let mut stored = legacy_reversed_bar_scatter();
+        let title = "Revised forecast";
+        let new_max = source.x_max.unwrap() * 2.0;
+        stored["title"] = serde_json::json!(title);
+        stored["yMax"] = serde_json::json!(new_max);
+        let restored: Chart = serde_json::from_value(stored).unwrap();
+        let (xml, kept) = crate::chart::write::chart_xml(&restored);
+        assert!(!kept, "the stored edits require a rebuild");
+
+        for chart in [restored, read_chart_xml(&xml).unwrap()] {
+            assert_eq!(chart.title.as_deref(), Some(title));
+            assert_eq!((chart.y_min, chart.y_max), (source.y_min, Some(new_max)));
+            assert_eq!((chart.y2_min, chart.y2_max), (source.y2_min, source.y2_max));
+            assert_eq!((chart.x_min, chart.x_max), (source.x_min, source.x_max));
+            assert!(chart.cat_reversed);
+            let bars = chart.series.iter().find(|s| s.kind == Some(ChartType::StackedBar)).unwrap();
+            let scatter = chart.series.iter().find(|s| s.kind == Some(ChartType::Scatter)).unwrap();
+            assert!(!bars.secondary_axis);
+            assert!(scatter.secondary_axis);
+            assert_eq!(scatter.x_values, source.series[1].x_values);
+            assert!(scatter.scatter_lines);
+            assert_eq!(scatter.marker.as_deref(), Some("none"));
+        }
     }
 
     use super::*;
