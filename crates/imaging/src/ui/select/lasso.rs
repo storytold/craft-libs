@@ -305,16 +305,22 @@ impl CanvasTool for SelectToolPass<'_, LassoTool> {
         button == PointerButton::Primary || (button == PointerButton::Secondary && self.tool.draft.takes_retract())
     }
 
+    /// Between straight-segment clicks (Alt latched, the button up) the Polygonal Lasso's icon, as the reference
+    /// application measured (photocraft#19881); there an outline latched New over a selection shows the Intersect
+    /// badge, though closing it still replaces the selection. The lasso icon with the button down, and the crosshair
+    /// under the precise cursor, as before.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
-        let shown = LassoCursor {
-            icon: ToolIcon::Lasso,
-            draft: &tool.draft,
-            operation: tool.operation,
-            bar: tool.bar,
-            inside: tool.inside.as_ref(),
-            rule: PressRule::Drags,
+        // A Mixed outline open with the button up is in straight segments: releasing Alt or the button closes it otherwise.
+        let straight = tool.draft.takes_retract() && !cx.precise();
+        let (icon, operation) = if straight {
+            let badged =
+                if tool.operation == SelectionOperation::New && self.probe.has_selection() { SelectionOperation::Intersect } else { tool.operation };
+            (ToolIcon::PolygonalLasso, badged)
+        } else {
+            (ToolIcon::Lasso, tool.operation)
         };
+        let shown = LassoCursor { icon, draft: &tool.draft, operation, bar: tool.bar, inside: tool.inside.as_ref(), rule: PressRule::Drags };
         cursor(&shown, self.probe, cx)
     }
 
