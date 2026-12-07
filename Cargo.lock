@@ -1755,6 +1755,7 @@ dependencies = [
  "craft-audio",
  "craft-audio-dsp",
  "craft-automation",
+ "craft-avid-media-composer",
  "craft-behavior",
  "craft-ber",
  "craft-browse",
@@ -1874,6 +1875,7 @@ dependencies = [
  "craft-metafile",
  "craft-midi",
  "craft-mime",
+ "craft-nest",
  "craft-nightly",
  "craft-odf",
  "craft-ods",
@@ -1905,6 +1907,7 @@ dependencies = [
  "craft-print",
  "craft-proof",
  "craft-proto",
+ "craft-prproj",
  "craft-ps",
  "craft-psd",
  "craft-pst",
@@ -1984,7 +1987,9 @@ version = "0.1.0"
 dependencies = [
  "craft-audio",
  "craft-cfb",
+ "craft-media",
  "craft-timeline",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -2076,10 +2081,14 @@ dependencies = [
  "candle-core",
  "candle-nn",
  "candle-transformers",
+ "craft-testkit",
+ "craft-time",
+ "rayon",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "tempfile",
+ "thiserror 2.0.21",
  "tokenizers",
  "ureq",
 ]
@@ -2097,15 +2106,20 @@ name = "craft-atomic"
 version = "0.1.0"
 dependencies = [
  "rustix 1.1.6",
+ "winapi-util",
 ]
 
 [[package]]
 name = "craft-audio"
 version = "0.1.0"
 dependencies = [
+ "craft-behavior",
  "craft-media",
  "craft-media-testkit",
+ "craft-theme",
+ "craft-ui",
  "craft-xml",
+ "egui",
  "log",
  "proptest",
  "rayon",
@@ -2148,6 +2162,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-avid-media-composer"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-behavior"
 version = "0.1.0"
 dependencies = [
@@ -2178,6 +2203,7 @@ dependencies = [
  "craft-docpath",
  "craft-host",
  "craft-i18n",
+ "craft-keymap",
  "craft-platform",
  "craft-settings",
  "craft-theme",
@@ -2990,6 +3016,8 @@ dependencies = [
 name = "craft-gpu"
 version = "0.1.0"
 dependencies = [
+ "craft-atomic",
+ "eframe",
  "egui-wgpu",
  "log",
  "pollster 1.0.1",
@@ -2997,6 +3025,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "windows-registry",
 ]
 
 [[package]]
@@ -3099,6 +3128,7 @@ dependencies = [
  "serde",
  "toml",
  "web-time",
+ "winit",
 ]
 
 [[package]]
@@ -3222,6 +3252,7 @@ name = "craft-imaging"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-color",
  "craft-color-ui",
  "craft-host",
  "craft-i18n",
@@ -3537,6 +3568,7 @@ dependencies = [
  "craft-xml",
  "craft-zip",
  "miniz_oxide 0.9.1",
+ "rayon",
  "serde_json",
 ]
 
@@ -3595,6 +3627,14 @@ dependencies = [
  "craft-testkit",
  "encoding_rs",
  "proptest",
+]
+
+[[package]]
+name = "craft-nest"
+version = "0.1.0"
+dependencies = [
+ "kurbo",
+ "tiny-skia",
 ]
 
 [[package]]
@@ -3911,6 +3951,7 @@ dependencies = [
  "craft-png",
  "craft-testkit",
  "craft-theme",
+ "craft-win32",
  "fmv-macos-events",
  "futures-lite",
  "image",
@@ -4067,6 +4108,20 @@ dependencies = [
  "log",
  "proptest",
  "zeroize",
+]
+
+[[package]]
+name = "craft-prproj"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "craft-testkit",
+ "craft-timeline",
+ "flate2",
+ "roxmltree 0.21.2",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4467,6 +4522,8 @@ dependencies = [
 name = "craft-tablet"
 version = "0.1.0"
 dependencies = [
+ "craft-wayland",
+ "raw-window-handle",
  "x11rb",
 ]
 
@@ -4760,6 +4817,7 @@ dependencies = [
 name = "craft-ui-gallery"
 version = "0.1.0"
 dependencies = [
+ "craft-audio",
  "craft-automation",
  "craft-behavior",
  "craft-browse",
@@ -4834,6 +4892,7 @@ dependencies = [
  "craft-i18n",
  "craft-keymap",
  "craft-pdf 0.1.0",
+ "craft-platform",
  "craft-theme",
  "craft-ui-macros",
  "craft-ui-panels",
@@ -4864,6 +4923,7 @@ dependencies = [
  "craft-window",
  "eframe",
  "egui",
+ "log",
  "raw-window-handle",
  "serde",
  "serde_json",
@@ -5001,8 +5061,11 @@ name = "craft-wayland"
 version = "0.1.0"
 dependencies = [
  "raw-window-handle",
+ "rustix 1.1.6",
  "wayland-backend",
  "wayland-client",
+ "wayland-protocols",
+ "wayland-server",
 ]
 
 [[package]]
@@ -5041,6 +5104,7 @@ dependencies = [
 name = "craft-win32"
 version = "0.1.0"
 dependencies = [
+ "windows-sys 0.61.2",
  "winsafe",
 ]
 
@@ -6428,12 +6492,14 @@ checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
 name = "feature-root"
 version = "0.1.0"
 dependencies = [
+ "craft-audio",
  "craft-automation",
  "craft-browse",
  "craft-color-ui",
  "craft-dialogs",
  "craft-draw",
  "craft-font-manager",
+ "craft-gpu",
  "craft-imaging",
  "craft-layers",
  "craft-menu",
@@ -14030,6 +14096,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-scanner",
+ "wayland-server",
 ]
 
 [[package]]
@@ -15317,23 +15384,3 @@ dependencies = [
  "syn 3.0.6",
  "winnow",
 ]
-
-[[patch.unused]]
-name = "egui_demo_lib"
-version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
-
-[[patch.unused]]
-name = "egui_extras"
-version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
-
-[[patch.unused]]
-name = "egui_inspection"
-version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
-
-[[patch.unused]]
-name = "egui_system_font_provider"
-version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
