@@ -49,15 +49,6 @@ fn a_start_elided_field_keeps_the_end_of_its_text_until_it_is_edited() {
     let value = Rc::new(RefCell::new(PATH.to_owned()));
     let (mut fixture, id) = elided(&value);
 
-    for shape in fixture.frame_shapes() {
-        if let Shape::Text(text) = shape {
-            eprintln!(
-                "DIAG a_start_elided_field_keeps_the_end_of_its_text_until_it_is_edited: painted {:?} width {}",
-                text.galley.job.text,
-                text.visual_bounding_rect().width()
-            );
-        }
-    }
     let rest = value_lines(&mut fixture);
     assert!(!rest.is_empty(), "the field at rest paints the end of its value");
     assert!(rest.iter().all(|(line, _)| line != PATH && line.len() < PATH.len()), "the line at rest is cut: {rest:?}");
