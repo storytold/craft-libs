@@ -3,6 +3,7 @@
 use std::ops::RangeInclusive;
 
 use craft_behavior::Axis;
+use craft_theme::variant::Tone;
 use craft_ui::contract::{Bind, EditResponse, Gap, Pattern, Props, Show as _, ShowContainer as _, Sizing, Tooltip};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout::RowAlign;
@@ -141,6 +142,10 @@ pub struct PanKnob<'a> {
     /// The decimals the readout writes, zeros included ("0.0"), and a typed value keeps: whole numbers by default.
     #[prop]
     decimals: usize,
+    /// The tone the two end captions take, in place of the text's own ink: FilmCraft's Clip Mixer wrote its L and R in
+    /// the accent.
+    #[prop]
+    captions_tone: Option<Tone>,
 }
 
 impl<'a> PanKnob<'a> {
@@ -156,6 +161,7 @@ impl<'a> PanKnob<'a> {
             value_field: true,
             tooltip: None,
             decimals: 0,
+            captions_tone: None,
         }
     }
 
@@ -182,7 +188,7 @@ impl<'a> PanKnob<'a> {
         // The knob and its value stand centred over each other, as a strip's pan readout sits under its knob.
         let stack = Stack::new().show(ui, |ui, _| {
             let row = Row::new().ltr_axis().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
-                Text::new(self.captions.0.clone()).show(ui);
+                caption(self.captions.0.clone(), self.captions_tone).show(ui);
                 let mut dial = AngleDial::new(value.reborrowed().reset(0.0))
                     .label(self.label.clone())
                     .range(self.range.clone())
@@ -198,7 +204,7 @@ impl<'a> PanKnob<'a> {
                     dial = dial.tooltip(tooltip.clone());
                 }
                 let edit = dial.show(ui);
-                Text::new(self.captions.1.clone()).show(ui);
+                caption(self.captions.1.clone(), self.captions_tone).show(ui);
                 edit
             });
             let typed = if self.value_field {
@@ -225,6 +231,14 @@ impl<'a> PanKnob<'a> {
         });
         let (edit, typed) = stack.inner.unwrap_or((None, None));
         PanKnobOutput { edit: edit.unwrap_or_else(|| EditResponse::lifted(stack.output, Default::default(), None)), typed }
+    }
+}
+
+/// An end caption of a pan knob, in `tone` when it has one.
+fn caption(text: Label, tone: Option<Tone>) -> Text {
+    match tone {
+        Some(tone) => Text::new(text).tone(tone),
+        None => Text::new(text),
     }
 }
 

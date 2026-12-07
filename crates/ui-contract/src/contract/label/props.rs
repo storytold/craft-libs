@@ -184,6 +184,10 @@ pub enum CaptionInk {
     /// `text.normal`, the ink of the values beside it: VectorCraft's field labels ("X:", "Angle:", "Opacity"), as
     /// production drew them.
     Normal,
+    /// `text.faint`, quieter than the muted ink, so a readout's captions stand back from its values: FilmCraft's Info
+    /// panel, as production drew it. A theme whose faint ink falls below text contrast on chrome, background, panel,
+    /// dialog or popup surfaces keeps `text.muted`.
+    Faint,
 }
 
 /// The ink of the text after a check box, a radio or a switch. An app sets it for the controls it wraps (`with_env`);

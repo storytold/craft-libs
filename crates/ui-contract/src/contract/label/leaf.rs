@@ -179,7 +179,12 @@ impl Component for LabelLeaf {
             // A caption reads as secondary; a check box's or a radio's text after it is the control's own.
             name: {
                 let text = &cx.tokens.color.text;
-                let caption = if cx.env::<CaptionInk>() == CaptionInk::Normal { text.normal } else { text.muted };
+                let caption = match cx.env::<CaptionInk>() {
+                    CaptionInk::Normal => text.normal,
+                    // The faint ink only where it still reads as text on every surface a label sits on, as `AfterInk::Muted`.
+                    CaptionInk::Faint if legible_on_surfaces(cx, text.faint) => text.faint,
+                    _ => text.muted,
+                };
                 // The label stays clickable, so the muted ink must still pass text contrast on every surface a label sits on;
                 // in a theme where it would not, the label keeps the full ink.
                 let min = craft_theme::text_contrast_min(cx.contrast());
@@ -465,6 +470,14 @@ pub(super) fn colon(env: &Env, input: &LabelIn<'_>) -> Option<String> {
 }
 
 /// `text` in `ink`, or in the run's own ink without one.
+/// Whether `ink` passes text contrast on every surface a label sits on: chrome, background, panel, dialog and popup.
+fn legible_on_surfaces(cx: &StyleCx<'_>, ink: craft_theme::Rgba) -> bool {
+    let min = craft_theme::text_contrast_min(cx.contrast());
+    [SurfaceKind::Chrome, SurfaceKind::Background, SurfaceKind::Panel, SurfaceKind::Dialog, SurfaceKind::Popup]
+        .iter()
+        .all(|&kind| craft_theme::contrast_ratio(ink, craft_theme::Rgba::from(cx.surface(kind).fill)) >= min)
+}
+
 fn inked(text: &str, ink: Option<StyleColor>) -> TextRun<'_> {
     ink.map_or_else(|| TextRun::new(text), |ink| TextRun::new(text).color(ink))
 }

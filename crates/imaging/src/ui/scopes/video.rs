@@ -5,7 +5,7 @@ use craft_theme::variant::Tone;
 use craft_ui::contract::{Common, Component, Cx, Input, MeasureCx, Pad, PaintUi, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
-use craft_ui::primitives::{PaintShape, StrokePlace, StrokeWidth};
+use craft_ui::primitives::{PaintShape, StrokePlace, StrokeWidth, TextRun};
 use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx, SurfaceKind, TypeRole};
@@ -27,9 +27,10 @@ pub enum ScopeCells {
     /// Each cell a framed card, its name above the plot.
     #[default]
     Framed,
-    /// Each plot fills its cell edge to edge, its name a muted caption over the plot's top start corner, as an
-    /// editor's scopes panel shows them (FilmCraft's). The histogram stands on the level graticule as the waveform and
-    /// parade do, its numbers at both sides.
+    /// Each plot fills its cell edge to edge, its name a faint caption over the plot's top start corner, as an
+    /// editor's scopes panel shows them (FilmCraft's). The cells stand in one dark field, set apart by a hairline in the
+    /// border ink. The histogram stands on the level graticule as the waveform and parade do, its numbers at both
+    /// sides.
     Plot,
 }
 
@@ -200,13 +201,18 @@ impl<'a> VideoScopes<'a> {
                 if let Some(status) = &self.status {
                     // One field with the status, no cells and no captions.
                     if look == ScopeCells::Plot {
-                        let _ = ScopeWell { common: Common::new() }.show_at(ui, cx.rect);
+                        let _ = ScopeWell { common: Common::new(), edges: Vec::new() }.show_at(ui, cx.rect);
                     }
                     no_data(ui, look, status, cx.rect);
                     return;
                 }
                 if self.shown.is_empty() {
                     Text::new(words.no_scopes.clone()).show(ui);
+                }
+                // Under `Plot` the whole area is one dark field: the gaps between the cells read as part of it, and a
+                // hairline sets each cell apart.
+                if look == ScopeCells::Plot && !self.shown.is_empty() {
+                    let _ = ScopeWell { common: Common::new(), edges: Vec::new() }.show_at(ui, cx.rect);
                 }
                 for (&kind, rect) in self.shown.iter().zip(cells.iter().copied()) {
                     let (name, key, level) = match kind {
@@ -231,10 +237,6 @@ impl<'a> VideoScopes<'a> {
                         cell = cell.automation_key(part_key(owner, &format!("view.{key}")));
                     }
                     cell.show_at(ui, rect, |ui, cx| {
-                        // Under `Plot` the whole cell is the scope's well, so the cells read as one dark field.
-                        if look == ScopeCells::Plot {
-                            let _ = ScopeWell { common: Common::new() }.show_at(ui, rect);
-                        }
                         let plot_rect = match look {
                             ScopeCells::Framed => {
                                 let title = Text::new(name.clone()).role(TypeRole::Caption).show(ui);
@@ -302,9 +304,14 @@ impl<'a> VideoScopes<'a> {
                             }
                         }
                         if look == ScopeCells::Plot && !captioned {
-                            Text::new(name.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                            // Small and dim over the plot's top start corner, as the level plots name themselves.
+                            let _ = ScopeName { common: Common::new(), name: name.clone() }.show_at(ui, cx.rect);
                         }
                     });
+                }
+                // Over the plots, which fill their cells: each cell's edge.
+                if look == ScopeCells::Plot && self.shown.len() > 1 {
+                    let _ = ScopeWell { common: Common::new(), edges: cells.clone() }.show_at(ui, cx.rect);
                 }
             })
             .output
@@ -325,28 +332,31 @@ fn no_data(ui: &mut egui::Ui, look: ScopeCells, text: &Label, room: Rect) {
     }
 }
 
-/// A scope cell's well under [`ScopeCells::Plot`]: the cell filled square with the scopes' data well colour. Not
-/// interactive, and no node of its own.
+/// The scopes' well under [`ScopeCells::Plot`]: the area filled square with the scopes' data well colour, or, with
+/// `edges`, those cells' edges stroked at a hairline in the border ink. Not interactive, and no node of its own.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(sample = ScopeWell::sample)]
 struct ScopeWell {
     #[common]
     common: Common,
+    /// The cells whose edges it strokes in place of the fill.
+    edges: Vec<Rect>,
 }
 
 impl ScopeWell {
     /// A cell's well.
     fn sample() -> Self {
-        ScopeWell { common: Common::new() }
+        ScopeWell { common: Common::new(), edges: Vec::new() }
     }
 }
 
-/// The fill of a [`ScopeWell`].
+/// The fill and edge of a [`ScopeWell`].
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 struct ScopeWellStyle {
     #[style(metrics)]
     metrics: Metrics,
     well: StyleColor,
+    edge: StyleColor,
 }
 
 impl Component for ScopeWell {
@@ -359,7 +369,7 @@ impl Component for ScopeWell {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: ScopeWellStyleKey) -> ScopeWellStyle {
-        ScopeWellStyle { metrics: Metrics::new(), well: cx.color(cx.tokens.color.data.scope) }
+        ScopeWellStyle { metrics: Metrics::new(), well: cx.color(cx.tokens.color.data.scope), edge: cx.color(cx.tokens.color.line.border) }
     }
 
     fn sense(&self) -> Sense {
@@ -371,7 +381,79 @@ impl Component for ScopeWell {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        ui.draw().fill(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), cx.style.well);
+        if self.edges.is_empty() {
+            ui.draw().fill(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), cx.style.well);
+        }
+        for cell in &self.edges {
+            ui.draw().stroke_placed(&PaintShape::Rect(*cell, CornerRadius::ZERO), StrokePlace::Inside, StrokeWidth::Hairline, cx.style.edge);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// A scope's name under [`ScopeCells::Plot`], over the top start corner of `rect`: the caption at a smaller size in the
+/// faint ink faded, as production's dim 9 px names. Not interactive, and no node of its own: the cell is named.
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+#[component(sample = ScopeName::sample)]
+struct ScopeName {
+    #[common]
+    common: Common,
+    name: Label,
+}
+
+impl ScopeName {
+    /// A vectorscope's name.
+    fn sample() -> Self {
+        ScopeName { common: Common::new(), name: "Vectorscope YUV".into() }
+    }
+}
+
+/// The ink and size of a [`ScopeName`].
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+struct ScopeNameStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    ink: StyleColor,
+    size: f32,
+}
+
+impl Component for ScopeName {
+    const ROLE: Role = Role::None;
+    const INPUT: Input = Input::Display;
+    const PARTS: bool = false;
+    const STOPS: bool = false;
+    const OVERLAYS: bool = false;
+    type Style = ScopeNameStyle;
+    type Output = Response;
+
+    fn style(cx: &StyleCx<'_>, _: ScopeNameStyleKey) -> ScopeNameStyle {
+        ScopeNameStyle {
+            metrics: Metrics::new(),
+            ink: cx.color(cx.tokens.color.text.faint.faded(super::levels::NAME_ALPHA)),
+            size: super::levels::NAME_SIZE,
+        }
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> egui::Vec2 {
+        egui::Vec2::ZERO
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let name = cx.env.resolve(&self.name).as_str().to_owned();
+        // Not cut with an ellipsis: the cell, named by it, holds the whole name for assistive technology; a cell too
+        // narrow shows what fits.
+        let run = TextRun::new(name).role(TypeRole::Caption).size_scale(cx.style.size).color(cx.style.ink);
+        let draw = ui.draw();
+        // One line at the rect's top: the run's own height, so the name stands in the corner, not the middle.
+        let height = draw.layout(&run, cx.rect.width()).size().y.min(cx.rect.height());
+        draw.text(egui::Rect::from_min_size(cx.rect.min, egui::vec2(cx.rect.width(), height)), &run);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

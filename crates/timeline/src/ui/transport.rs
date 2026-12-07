@@ -291,6 +291,8 @@ const TRANSPORT_MORE: PartKey = PartKey::new("more");
 struct TransportItemsStyle {
     #[style(metrics)]
     metrics: Metrics,
+    /// The gap between two buttons once the roomy one leaves some out: the media look's.
+    tight: f32,
 }
 
 struct TransportEntry {
@@ -329,10 +331,10 @@ struct TransportItems {
     look: TransportLook,
 }
 
-/// An icon button's face in `look`: at the tool glyph size in the media look.
+/// An icon button's face in `look`: at the transport glyph size in the media look.
 fn icon_face(icon: IconId, label: impl Into<Label>, look: TransportLook) -> IconButton<'static> {
     let face = IconButton::new(icon).label(label);
-    if look == TransportLook::Media { face.glyphs(GlyphRole::Tool) } else { face }
+    if look == TransportLook::Media { face.glyphs(GlyphRole::Transport) } else { face }
 }
 
 /// The face of a toggle entry: its icon alone, named by its label; Record says what it switches, so an app that lights
@@ -345,8 +347,8 @@ fn toggle_face(entry: &TransportEntry, on: bool, look: TransportLook) -> ToggleB
             _ => face,
         };
     }
-    // The media glyphs stand at the tool size, as a command strip's.
-    let face = face.glyphs(GlyphRole::Tool);
+    // The media glyphs stand at the transport size, larger than a command strip's.
+    let face = face.glyphs(GlyphRole::Transport);
     match entry.button {
         TransportButton::Record => face.meaning(SwitchMeaning::Record),
         // Pressed while playing, Play-Stop already shows Pause: its glyph is not lit as well.
@@ -385,7 +387,10 @@ impl Component for TransportItems {
     type Output = TransportItemsOutput;
 
     fn style(cx: &StyleCx<'_>, _: TransportItemsStyleKey) -> TransportItemsStyle {
-        TransportItemsStyle { metrics: Metrics::new().gap(cx.tokens.space.gap.inline) }
+        // The media look sets its buttons a control's padding apart while every one fits, and closes them up to the tight
+        // gap before any goes into More.
+        let gap = if cx.env::<TransportLook>() == TransportLook::Media { cx.tokens.space.pad.control } else { cx.tokens.space.gap.inline };
+        TransportItemsStyle { metrics: Metrics::new().gap(gap), tight: cx.tokens.space.gap.tight }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -414,11 +419,13 @@ impl Component for TransportItems {
             .zip(&sizes)
             .map(|(entry, size)| FitItem::new(size.x, 0, if entry.button == TransportButton::PlayStop { FitKeep::Pinned } else { FitKeep::Free }))
             .collect();
+        let natural = sizes.iter().map(|size| size.x).sum::<f32>() + cx.gap() * sizes.len().saturating_sub(1) as f32;
+        let gap = if self.look == TransportLook::Media && natural > rect.width() { cx.style.tight.min(cx.gap()) } else { cx.gap() };
         let (shown, overflow) = match self.look {
             // Every button stays in the row, as the bar's own members would; the bar scrolls.
             TransportLook::Standard => ((0..items.len()).collect(), Vec::new()),
             _ => {
-                let fit = fit_items(&items, rect.width(), cx.gap(), cx.gap(), more.x);
+                let fit = fit_items(&items, rect.width(), gap, gap, more.x);
                 (fit.shown, fit.overflow)
             }
         };
@@ -426,7 +433,7 @@ impl Component for TransportItems {
         self.shown.clear();
         for at in shown {
             if !self.shown.is_empty() {
-                x += cx.gap();
+                x += gap;
             }
             let left = if cx.flow.is_rtl() { rect.max.x - x - sizes[at].x } else { rect.min.x + x };
             let cell = Rect::from_min_size(pos2(left, rect.center().y - sizes[at].y / 2.0), sizes[at]);
@@ -439,7 +446,7 @@ impl Component for TransportItems {
             None
         } else {
             if !self.shown.is_empty() {
-                x += cx.gap();
+                x += gap;
             }
             let left = if cx.flow.is_rtl() { rect.max.x - x - more.x } else { rect.min.x + x };
             let cell = Rect::from_min_size(pos2(left, rect.center().y - more.y / 2.0), more);

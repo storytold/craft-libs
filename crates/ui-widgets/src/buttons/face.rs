@@ -452,6 +452,7 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
     let (side, rest) = match cx.glyph_role() {
         GlyphRole::Tool | GlyphRole::Header => (icon.md, None),
         GlyphRole::ToolRail => (icon.lg, Some(text.muted)),
+        GlyphRole::Transport => ((icon.md + icon.lg) / 2.0, Some(text.faint)),
         GlyphRole::PanelRail => (cx.glyph(), Some(text.faint)),
         GlyphRole::Compact | GlyphRole::Lead => (icon.glyph_sm, None),
         _ => (cx.glyph(), None),
@@ -463,6 +464,8 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
         GlyphRole::Lead => side,
         // A header's quick action stands its glyph and a control's padding on each side.
         GlyphRole::Header => side + 2.0 * cx.tokens.space.pad.control,
+        // A transport's button is a header action's square, its larger glyph filling more of it.
+        GlyphRole::Transport => icon.md + 2.0 * cx.tokens.space.pad.control,
         _ => super::row_height(cx, cx.control().height),
     };
     // A header's quick action is a tight gap wider than high, so neighbours an item apart stand 38 points apart
