@@ -272,6 +272,8 @@ pub struct ParamDialogOutput {
     pub preview_step: Option<PagerStep>,
     /// The picture point at the centre of the view the preview pane drew this pass; `None` without a preview.
     pub(crate) preview_centre: Option<Pos2>,
+    /// The part of the picture the preview pane showed this pass (`PreviewOutput::visible`); `None` without a preview.
+    pub(crate) preview_visible: Option<Rect>,
 }
 
 impl Outcome for ParamDialogOutput {
@@ -941,6 +943,7 @@ impl<'a> ParamDialog<'a> {
             help_link,
             preview_step: shown_preview.step,
             preview_centre: shown_preview.centre,
+            preview_visible: shown_preview.visible,
         }
     }
 }
@@ -1389,6 +1392,8 @@ struct ShownPreview {
     centre: Option<Pos2>,
     /// The step a press on the pager made.
     step: Option<PagerStep>,
+    /// The part of the picture the pane showed.
+    visible: Option<Rect>,
 }
 
 /// Where the zoom row stands: over the preview pane, under it or nowhere.
@@ -1432,7 +1437,7 @@ fn show_thumbnail_preview(
                 Text::new(note.clone()).show(ui);
             }
         });
-        shown = ShownPreview { clicked: pane.clicked, centre: picture.map(|size| pane.shown.centre(size)), step };
+        shown = ShownPreview { clicked: pane.clicked, centre: picture.map(|size| pane.shown.centre(size)), step, visible: pane.visible };
     });
     shown
 }
@@ -1469,7 +1474,7 @@ fn show_preview(
         .as_ref()
         .and_then(|pager| Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| pager.clone().show(ui)).inner.flatten());
     live.view = above.or(below).and_then(|zoom| zoom.view).or(pane.view).unwrap_or(pane.shown.clone());
-    ShownPreview { clicked: pane.clicked, centre: picture.map(|size| pane.shown.centre(size)), step }
+    ShownPreview { clicked: pane.clicked, centre: picture.map(|size| pane.shown.centre(size)), step, visible: pane.visible }
 }
 
 /// Builds the dialog over the host-owned values of a [`HostedParamDialog`] for one pass.
@@ -1568,6 +1573,7 @@ struct HeldPresets {
 struct ShownState {
     comparing: bool,
     centre: Option<Pos2>,
+    visible: Option<Rect>,
 }
 
 /// What a [`HostedParamDialog`]'s host says about rows `build` makes, by row key: the label, and whether the row shows.
@@ -2014,6 +2020,13 @@ impl HostedParamDialog {
         self.shown.centre
     }
 
+    /// The part of the picture the preview pane showed in the last pass, in the picture's units from its top-left
+    /// corner; `None` before the pane has shown a picture. A host with a large picture can build only this part (and
+    /// a margin, so a pan rarely outruns it).
+    pub fn preview_visible(&self) -> Option<Rect> {
+        self.shown.visible
+    }
+
     /// Shows `color` as the live preview of the colour row `key` from the next pass on; `None` ends it. The dialog's
     /// values are left as they are.
     pub fn preview_color(&mut self, key: &str, color: Option<craft_theme::Srgba>) {
@@ -2241,7 +2254,7 @@ impl StackDialog for HostedParamDialog {
         if let Some(step) = shown.preview_step {
             self.requests.request_preview_step(step);
         }
-        self.shown = ShownState { comparing: shown.comparing, centre: shown.preview_centre };
+        self.shown = ShownState { comparing: shown.comparing, centre: shown.preview_centre, visible: shown.preview_visible };
         self.preset_events.extend(shown.presets);
         if !measuring && (shown.closed.is_some() || shown.result.is_some()) {
             self.observe_close_values(ui.ctx());
