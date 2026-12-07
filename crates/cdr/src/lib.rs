@@ -1,8 +1,9 @@
 //! Reader for `.cdr` drawings of versions 1 to 27 (`.cdr`, and `.cdt` templates): the `WL` files
 //! of versions 1 and 2, the RIFF chunk tree of versions 3 on with its compressed lists, the ZIP
 //! packages of versions 14 on with their data streams, then pages, layers, guidelines, groups,
-//! curves, rectangles, ellipses, arcs and polygons with uniform fills and outlines, and bitmaps
-//! from version 6 with their transparency masks. It also reads
+//! curves, rectangles, ellipses, arcs and polygons with uniform fills and outlines, bitmaps
+//! from version 6 with their transparency masks, and the artistic and paragraph text of versions
+//! 7 to 15. It also reads
 //! `.cmx` exchange files with 32-bit coordinates ([`read_cmx`]): their pages, layers, groups and
 //! curves with uniform fills and outlines. [`preview()`] gives the picture a `.cdr` file keeps of its
 //! drawing, without reading the drawing.
@@ -37,6 +38,7 @@ mod styles;
 pub mod synth;
 #[cfg(any(test, feature = "synth"))]
 pub mod synth_cmx;
+mod text;
 mod wl;
 mod write;
 mod zip;

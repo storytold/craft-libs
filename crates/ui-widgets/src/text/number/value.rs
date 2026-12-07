@@ -137,6 +137,12 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     /// A typed value committed outside the range and was clamped, in the pass it committed (Enter, Tab, focus loss);
     /// never for arrow, wheel, scrub or accessibility steps.
     pub out_of_range: Option<RangeAlert>,
+    /// A keystroke that left the text outside the range and changed the value the field wrote, in the pass it was
+    /// typed while the field was still being edited and before any commit; `None` in the pass the text commits, where
+    /// [`Self::out_of_range`] reports it, and for a later keystroke that proposes the same held value again. The field
+    /// wrote the range's end into its value either way, so a host that applies only in-range keystrokes as they are
+    /// typed leaves its own value where the last in-range keystroke left it.
+    pub live_out_of_range: Option<RangeAlert>,
     /// The committed text held more than the codec reads, in the pass it committed.
     pub cut: bool,
     /// The field's link label was clicked in this pass (`Cx::link_activated`); false unless its side label is a link.
@@ -161,6 +167,15 @@ pub struct RangeAlert {
     pub unit_kind: Option<UnitKind>,
     /// The decimals the field shows, which the range's ends are written at.
     pub decimals: RangeInclusive<usize>,
+}
+
+impl RangeAlert {
+    /// The alert of a field that holds values to `range`, for `typed` kept as `kept`: no unit, the ends written with
+    /// no decimals. A host reporting an entry the field does not report itself (empty text) sets the other fields as
+    /// the field words its range.
+    pub fn new(typed: f64, kept: f64, range: RangeInclusive<f64>) -> Self {
+        RangeAlert { typed, kept, range, whole: false, unit: None, unit_kind: None, decimals: 0..=0 }
+    }
 }
 
 impl<V: NumberValue> Deref for NumberOutput<V> {

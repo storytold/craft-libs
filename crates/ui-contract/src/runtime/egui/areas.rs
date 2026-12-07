@@ -251,6 +251,14 @@ pub(crate) fn show_body_layer<R>(ctx: &Context, body_layer: BodyLayer, body: imp
     inner
 }
 
+/// Runs `body` once: in the body layer `layer` when there is one (`show_body_layer`), else in `ui`.
+pub(crate) fn show_in_body_layer(ctx: &Context, ui: &mut egui::Ui, layer: Option<BodyLayer>, body: &mut dyn FnMut(&mut egui::Ui)) {
+    match layer {
+        Some(layer) => show_body_layer(ctx, layer, body),
+        None => body(ui),
+    }
+}
+
 /// The transform of a body zoomed by `scale` about its top left `at` and moved by `offset`.
 pub(crate) fn body_transform(at: Pos2, scale: f32, offset: Vec2) -> TSTransform {
     TSTransform::new(at.to_vec2() * (1.0 - scale) + offset, scale)

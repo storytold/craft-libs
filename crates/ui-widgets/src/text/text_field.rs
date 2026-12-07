@@ -97,6 +97,11 @@ pub struct TextField<'a, C: Codec + Clone + 'static = PlainText> {
     /// `TypeRole::Mono` for a monospace field (`TextField::mono`).
     #[style_key]
     face: TypeRole,
+    /// Writes into `out`, in the pass the draft commits, the number typed when the codec held it to its range
+    /// ([`ParseNote::held`](craft_behavior::ParseNote::held)): the host shows the reference's "Closest value inserted"
+    /// alert. `out` is left alone in every other pass.
+    #[prop(name = "held_into")]
+    held: Option<&'a mut Option<f64>>,
     reports_empty_backspace: bool,
     empty_backspace: bool,
 }
@@ -150,6 +155,7 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
             caret: None,
             max_lines: None,
             width_chars: None,
+            held: None,
             reports_empty_backspace: false,
             empty_backspace: false,
         }
@@ -600,6 +606,11 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
     fn finish(mut self, mut cx: Cx<'_, Self>) -> EditResponse<C::Value> {
         let mut response = cx.edit_response();
         response.empty_backspace = self.empty_backspace;
+        if let Some(out) = self.held.as_mut()
+            && let Some(held) = cx.text(&text_part::<C::Value>()).and_then(|outcome| outcome.committed).and_then(|note| note.held)
+        {
+            **out = Some(held);
+        }
         if let (Some(bind), Some(at)) = (self.caret.as_mut(), response.caret) {
             let before = bind.reborrow().read(&mut cx);
             if before != Some(Mixed::Same(at)) {
