@@ -297,14 +297,16 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
                 band.push(projection.project(uc, w0, z1));
                 band.append(&mut arc(std::f64::consts::FRAC_PI_2, 0.0, w0, 6));
                 mesh.push(Face::Polygon { points: band, fill: side_fill, stroke: None, depth: projection.depth(uc, w0, z1) });
-                // Bottom edge, up the right silhouette, then the near half of the top rim.
-                let mut body = vec![projection.project(u0, w0, z0), projection.project(u1, w0, z0)];
+                // The near half of the base rim, up the right silhouette, then the near half of
+                // the top rim. Both rims share the silhouette's mid-depth, so the body stays a
+                // cylinder instead of flaring out to the front plane's corners.
+                let mut body = arc(-std::f64::consts::PI, 0.0, w0, 24);
                 body.extend(arc(0.0, -std::f64::consts::PI, w1, 24));
                 mesh.push(Face::Polygon {
                     points: body,
                     fill: front,
                     stroke: Some(([255, 255, 255, 255], 0.75)),
-                    depth: projection.depth(uc, w0, z0),
+                    depth: projection.depth(uc, w0, zc),
                 });
             } else {
                 mesh.push(Face::Polygon {
