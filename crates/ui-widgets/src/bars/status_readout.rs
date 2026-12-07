@@ -189,12 +189,14 @@ pub struct StatusReadout<'a> {
     item: StatusItem,
     values: &'a StatusValues,
     tips: Vec<(StatusItem, Label)>,
+    clamp_out_of_range: bool,
+    colon_ratio: bool,
 }
 
 impl<'a> StatusReadout<'a> {
     /// A readout of `zoom` over a document of `document` units that shows `item` from `values`.
     pub fn new(zoom: Bind<'a, f64>, document: Size, item: StatusItem, values: &'a StatusValues) -> Self {
-        StatusReadout { zoom, document, item, values, tips: Vec::new() }
+        StatusReadout { zoom, document, item, values, tips: Vec::new(), clamp_out_of_range: false, colon_ratio: false }
     }
 
     /// A tooltip for the info text while `item` is the one shown.
@@ -205,12 +207,28 @@ impl<'a> StatusReadout<'a> {
         self
     }
 
+    /// The zoom field's [`ZoomField::clamp_out_of_range`]: an entry outside the zoom range applies the nearest end and
+    /// is reported in [`StatusReadoutOutput::invalid_zoom`].
+    #[must_use]
+    pub fn clamp_out_of_range(mut self, on: bool) -> Self {
+        self.clamp_out_of_range = on;
+        self
+    }
+
+    /// The zoom field's [`ZoomField::colon_ratio`]: typing takes `:`, and `a:b` is the zoom `a ÷ b × 100` %.
+    #[must_use]
+    pub fn colon_ratio(mut self, on: bool) -> Self {
+        self.colon_ratio = on;
+        self
+    }
+
     /// Shows the readout in a row: the zoom field, which scrubs the zoom, the info text and the menu button.
     pub fn show(mut self, ui: &mut Ui) -> StatusReadoutOutput {
         let env = Env::of(ui);
         let words = env.words::<BarWords>();
         let text = self.item.text(self.values, &words, &env, ui.ctx());
         let document = self.document;
+        let (clamp_out_of_range, colon_ratio) = (self.clamp_out_of_range, self.colon_ratio);
         let mut events = EditEvents::new();
         let mut invalid_zoom = None;
         let shown = Row::new().show(ui, |ui, cx| {
@@ -218,9 +236,14 @@ impl<'a> StatusReadout<'a> {
                 Some(Mixed::Same(current)) => Some(current),
                 _ => None,
             };
-            let field = Field::new(words.readout_zoom.clone())
-                .side(SideLabel::new().kind(LabelKind::Hidden))
-                .show(ui, |ui, _| ZoomField::of_zoom(words.readout_zoom.clone(), current, document).scrub(true).status_bar().show_zoom(ui));
+            let field = Field::new(words.readout_zoom.clone()).side(SideLabel::new().kind(LabelKind::Hidden)).show(ui, |ui, _| {
+                ZoomField::of_zoom(words.readout_zoom.clone(), current, document)
+                    .scrub(true)
+                    .status_bar()
+                    .clamp_out_of_range(clamp_out_of_range)
+                    .colon_ratio(colon_ratio)
+                    .show_zoom(ui)
+            });
             let field = field.inner.map(|zoom| {
                 invalid_zoom = zoom.invalid_zoom;
                 events = zoom.zoom;
