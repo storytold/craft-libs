@@ -478,7 +478,7 @@ pub(crate) fn ambient_room(ctx: &Context) -> Option<f32> {
 }
 
 /// Reports that a row of the innermost open frame, in a content-sized column, sits after `columns` (in order from the
-/// start edge: a label column, or a menu row's mark and icon columns) and reaches `past` beyond the last of them: for
+/// start edge: a label column, or a menu row's lead column) and reaches `past` beyond the last of them: for
 /// a labelled row the gap and its control. The group's extent sums the columns' widest widths before `past`. Nothing
 /// happens where no group is open or a barrier is, or outside a measuring run: only a group's measuring run reads the
 /// reaches (`close`, `close_through`).
