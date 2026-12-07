@@ -184,7 +184,7 @@ fn first_pause(voiced: &[bool], pitch: &mut Pitch, a: usize, b: usize) -> Option
         }
         let before = k.checked_sub(1).and_then(|p| dips.get(p)).map_or(a + first_voice, |d| d.1);
         let after = dips.get(k + 1).map_or(a + last_voice + 1, |d| d.0);
-        if pitch.any(before, s) && pitch.any(e, after) {
+        if pitch.any_rev(before, s) && pitch.any(e, after) {
             return Some((s, e));
         }
     }
@@ -221,8 +221,15 @@ fn split_at_pauses(voiced: &[bool], pitch: &mut Pitch, words: &mut [Word], frame
                 {
                     let (pa, pb) = frames_of(prev, frame_ticks, voiced.len());
                     let prev_voice = voiced.get(pa..pb.min(scrap)).and_then(|f| f.iter().rposition(|&v| v)).map(|p| pa + p);
-                    if prev_voice.is_some_and(|v| scrap.saturating_sub(v) <= MIN_PAUSE_FRAMES) {
-                        prev.end = tick(ps).max(prev.start);
+                    if let Some(v) = prev_voice {
+                        // A gap under LONG_PAUSE_FRAMES separates the scrap only when it is a
+                        // voiced dip (pass 1's rule); a stop's closure before an unvoiced release
+                        // is not a pause, so the previous word still takes its release.
+                        let gap = scrap.saturating_sub(v + 1);
+                        let separated = gap >= LONG_PAUSE_FRAMES || (gap >= MIN_PAUSE_FRAMES && pitch.any_rev(pa, v + 1) && pitch.any(scrap, ps));
+                        if !separated {
+                            prev.end = tick(ps).max(prev.start);
+                        }
                     }
                 }
                 if let Some(w) = words.get_mut(i) {
@@ -319,9 +326,14 @@ impl<'a> Pitch<'a> {
         p >= VOICED
     }
 
-    /// Some frame in `[a, b)` is voiced (at most [`PITCH_SCAN`] frames are looked at).
+    /// Some frame in `[a, b)` is voiced, scanning forward from `a` (at most [`PITCH_SCAN`] frames).
     fn any(&mut self, a: usize, b: usize) -> bool {
         (a..b).take(PITCH_SCAN).any(|f| self.voiced(f))
+    }
+
+    /// Some frame in `[a, b)` is voiced, scanning backward from `b` (at most [`PITCH_SCAN`] frames).
+    fn any_rev(&mut self, a: usize, b: usize) -> bool {
+        (a..b).rev().take(PITCH_SCAN).any(|f| self.voiced(f))
     }
 }
 
@@ -734,6 +746,31 @@ mod tests {
         let mut w = vec![word("mark", 0.0, 0.61)];
         tighten_words(&a, &mut w);
         assert_eq!(bounds(&w), [(0.0, 0.61)]);
+    }
+
+    #[test]
+    fn a_stop_release_scrap_across_a_closure_goes_to_the_previous_word() {
+        // "mark" sounds 0.0–0.4, a 150 ms closure, then its 40 ms unvoiced release 0.55–0.59 was
+        // mis-assigned to "cute" (which sounds 0.9–1.3): the closure is under LONG_PAUSE_FRAMES
+        // and the release is unvoiced, so "mark" takes the release instead of both words dropping it
+        let mut a = audio(1.5, &[(0.0, 0.4), (0.9, 1.3)]);
+        add_noise(&mut a, 0.55, 0.59, -30.0);
+        let mut w = vec![word("mark", 0.0, 0.55), word("cute", 0.55, 1.3)];
+        tighten_words(&a, &mut w);
+        assert_eq!(bounds(&w), [(0.0, 0.59), (0.9, 1.3)]);
+    }
+
+    #[test]
+    fn a_120_ms_voiced_dip_after_a_long_unpitched_lead_still_splits() {
+        // 5.2 s of loud unpitched noise (> PITCH_SCAN), then voiced speech 5.2–5.6, a 120 ms dip,
+        // then voiced speech 5.72–6.1 (with enough trailing silence for the noise floor): scanning
+        // backwards from the dip finds the voiced speech immediately before it even though the
+        // span starts more than 5 s earlier
+        let mut a = audio(8.0, &[(5.2, 5.6), (5.72, 6.1)]);
+        add_noise(&mut a, 0.0, 5.2, -14.0);
+        let mut w = vec![word("hello", 0.0, 5.9), word("world", 5.9, 6.1)];
+        tighten_words(&a, &mut w);
+        assert_eq!(bounds(&w), [(0.0, 5.6), (5.72, 6.1)]);
     }
 
     #[test]
