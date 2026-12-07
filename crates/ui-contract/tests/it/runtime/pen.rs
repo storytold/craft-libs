@@ -242,34 +242,92 @@ fn a_pen_contact_without_a_force_keeps_its_last_one_and_a_finger_without_force_s
     frames.frame(vec![touch(4, End, 70.0, None), pointer::release(at(70.0))], |_| {});
 }
 
+/// The touch channel carries pens as well as fingers. Only the explicit host fact verifies the device.
+#[trial]
+fn touch_channel_contacts_preserve_explicit_origins_and_keep_unknown_contacts_unknown() {
+    for origin in [None, Some(PointerKind::Pen), Some(PointerKind::Touch), Some(PointerKind::Mouse)] {
+        let source = PenSource::default();
+        let mut frames = Frames::uninstalled();
+        craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
+        frames.idle(2, |_| {});
+        source.set_with_verified_kind(None, origin);
+        let seen = RefCell::new(Vec::new());
+        frames.frame(vec![touch(1, egui::TouchPhase::Start, 10.0, Some(0.4)), moved(Pos2::new(10.0, 10.0))], |ui| {
+            with_pass_pointer(ui.ctx(), |pass| {
+                if pass.events.iter().any(|event| matches!(event, PointerEvent::Moved { .. })) {
+                    let frame = pass.frame.as_ref().unwrap();
+                    seen.borrow_mut().push((frame.verified_kind, frame.kind, frame.sample.map(|sample| sample.pressure)));
+                }
+            });
+        });
+        assert_eq!(&*seen.borrow(), &[(origin, PointerKind::Touch, Some(0.4))], "verified origin {origin:?}; legacy kind/pressure stay unchanged");
+    }
+}
+
 std::thread_local! {
     static MEMO_ORIGINS: RefCell<Vec<Option<PointerKind>>> = const { RefCell::new(Vec::new()) };
 }
 
-fn record_memo_origin(_: &mut u32, ui: &mut egui::Ui) {
-    MEMO_ORIGINS.with(|seen| seen.borrow_mut().push(craft_ui::runtime::pointer::frame(ui.ctx()).verified_kind));
-    ui.label("Origin");
+#[derive(craft_ui::contract::MemoProps)]
+struct OriginReader;
+
+fn record_memo_origin(_: &mut OriginReader, ui: &mut egui::Ui) {
+    use craft_ui::contract::{Props as _, Show as _};
+    use craft_ui_test_kit::contract::{Probe, Seen};
+    // The audit may execute a replay to compare its output. Count only actual runs, as the framework does.
+    let origin = craft_ui::runtime::pointer::frame(ui.ctx()).verified_kind;
+    if !craft_ui::testing::in_audit_run(ui.ctx()) {
+        MEMO_ORIGINS.with(|seen| seen.borrow_mut().push(origin));
+    }
+    let seen = RefCell::new(Seen::default());
+    Probe::new(&seen).id_salt("origin-content").show(ui);
+}
+
+fn origin_memo_runs(frames: &Frames) -> Vec<craft_ui::testing::MemoRun> {
+    craft_ui::testing::last_frame_memo_runs(&frames.ctx)
+        .into_iter()
+        .filter(|(name, _, _)| name.ends_with("::OriginReader"))
+        .map(|(_, _, run)| run)
+        .collect()
 }
 
 /// A change in origin is observable even when the pointer has not moved or changed buttons.
 #[trial]
 fn clearing_a_verified_origin_invalidates_its_memoized_reader_once() {
-    use craft_ui::contract::{MemoView, Show as _};
+    use craft_ui::contract::MemoView;
+    use craft_ui::testing::MemoRun;
     let source = PenSource::default();
     let mut frames = Frames::uninstalled();
     craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
     MEMO_ORIGINS.with(|seen| seen.borrow_mut().clear());
+    let room = egui::Rect::from_min_size(Pos2::new(100.0, 100.0), egui::vec2(200.0, 40.0));
+    let at = Pos2::new(10.0, 10.0);
+    assert!(!room.contains(at), "pointer input stays outside the memoized content");
     let show = |ui: &mut egui::Ui| {
-        MemoView::new("origin-reader", 0u32, record_memo_origin).show(ui);
+        craft_ui::testing::layout::in_region(ui, room, |ui| {
+            MemoView::new("origin-reader", OriginReader, record_memo_origin).show(ui);
+        });
     };
     frames.idle(3, show);
-    source.set_with_verified_kind(None, Some(PointerKind::Mouse));
-    frames.frame(vec![moved(Pos2::new(10.0, 10.0))], show);
-    MEMO_ORIGINS.with(|seen| assert!(seen.borrow().contains(&Some(PointerKind::Mouse)), "the memoized reader saw the verified frame"));
+    frames.frame(vec![moved(at)], show);
     frames.idle(2, show);
+    let runs = origin_memo_runs(&frames);
+    assert!(!runs.is_empty() && runs.iter().all(|run| *run == MemoRun::Replayed), "the fixture replays before origin changes: {runs:?}");
+
+    source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+    frames.frame(vec![moved(at)], show);
+    assert!(origin_memo_runs(&frames).contains(&MemoRun::Ran), "a verified origin runs the reader at the same pointer position");
+    MEMO_ORIGINS.with(|seen| assert_eq!(seen.borrow().last(), Some(&Some(PointerKind::Mouse)), "the memoized reader saw the verified frame"));
+    frames.frame(vec![], show);
+    assert!(origin_memo_runs(&frames).contains(&MemoRun::Ran), "clearing origin invalidates the reader instead of auditing a stale replay");
     MEMO_ORIGINS.with(|seen| assert_eq!(seen.borrow().last(), Some(&None), "clearing origin must not replay the verified frame"));
+    frames.idle(2, show);
     let settled = MEMO_ORIGINS.with(|seen| seen.borrow().len());
-    frames.idle(3, show);
+    for _ in 0..3 {
+        frames.frame(vec![], show);
+        let runs = origin_memo_runs(&frames);
+        assert!(!runs.is_empty() && runs.iter().all(|run| *run == MemoRun::Replayed), "unchanged unknown origin replays: {runs:?}");
+    }
     MEMO_ORIGINS.with(|seen| assert_eq!(seen.borrow().len(), settled, "unchanged unknown origin keeps replaying"));
 }
 #[trial]

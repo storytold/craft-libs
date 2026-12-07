@@ -443,10 +443,11 @@ pub(crate) fn button_of(button: egui::PointerButton) -> PointerButton {
 }
 
 /// The verified origin of the pass, independently of the legacy fallback pointer kind.
-fn verified_pointer_kind(tablet: Option<&PenPass>, injected_step: bool, injected_pen: Option<PointerSample>, touched: bool) -> Option<PointerKind> {
+/// Touch-channel contacts can be pens too (`TouchForce`), so that channel supplies no verified device kind.
+/// Preserve the host's explicit evidence; injected input still cannot inherit it.
+fn verified_pointer_kind(tablet: Option<&PenPass>, injected_step: bool, injected_pen: Option<PointerSample>) -> Option<PointerKind> {
     match tablet {
         _ if injected_step => injected_pen.map(|_| PointerKind::Pen),
-        _ if touched => Some(PointerKind::Touch),
         Some(tablet) => tablet.verified_kind,
         None => None,
     }
@@ -600,7 +601,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         };
         // Mouse is the legacy fallback kind, including when a tablet hook is unavailable.
         // Only an explicit platform fact establishes a mouse for device-specific behavior.
-        let verified_kind = verified_pointer_kind(tablet.as_ref(), injected_step, injected_pen, touched);
+        let verified_kind = verified_pointer_kind(tablet.as_ref(), injected_step, injected_pen);
         for (nr, &at) in moves.iter().enumerate() {
             let paired = match &tablet {
                 _ if touched => touch_sample,
