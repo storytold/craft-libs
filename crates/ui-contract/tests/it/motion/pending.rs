@@ -119,3 +119,25 @@ fn a_measuring_run_leaves_a_landed_result_for_the_next_real_pass() {
     assert_eq!(polled(&mut frames, false, &attempts, false), Pending::Ready(7));
     assert_eq!(attempts.load(Ordering::Relaxed), 1, "submitted once");
 }
+
+/// The queue of pending jobs and a job's progress live in the context's memory and hold the context only while jobs
+/// are queued or running, so a context whose job landed is freed when the app drops it.
+#[trial]
+fn a_context_whose_pending_job_landed_is_freed_when_dropped() {
+    let jobs = Arc::new(ManualJobs::new());
+    let seen = RefCell::new(Vec::new());
+    let mut frames = Frames::new();
+    frames.host(host_over(jobs.clone()));
+    let mark = Arc::new(());
+    let watch = Arc::downgrade(&mark);
+    frames.ctx.data_mut(|data| data.insert_temp(egui::Id::unique("freed watch"), mark));
+    let mut show = |ui: &mut egui::Ui| {
+        Thumbnail { common: Common::new(), seen: &seen }.show(ui);
+    };
+    frames.idle(2, &mut show);
+    jobs.run_all();
+    frames.idle(2, &mut show);
+    assert_eq!(seen.borrow().last(), Some(&Pending::Ready(7)), "the result landed");
+    drop((frames, jobs));
+    assert!(watch.upgrade().is_none(), "the context is freed");
+}

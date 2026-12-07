@@ -1,12 +1,13 @@
 //! Background results (14): one result per key in runtime memory, produced by a job on a `host::queue::JobQueue` per context.
 
 use crate::runtime::egui::memory::Service;
-use crate::runtime::egui::{pass, repaint};
+use crate::runtime::egui::pass;
+use crate::runtime::egui::repaint::JobWake;
 use crate::runtime::env::Env;
 use crate::runtime::frame;
 use crate::runtime::memory::{self, MemoryStage};
+use craft_host::Jobs;
 use craft_host::queue::{Cancel, JobQueue, Priority, QueueOptions};
-use craft_host::{Jobs, Wake};
 use egui::{Context, Id, IdMap, ViewportId};
 use std::any::TypeId;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -44,7 +45,7 @@ impl<T, E> Default for Pending<T, E> {
 #[derive(Clone)]
 pub struct Progress {
     bits: Arc<AtomicU32>,
-    ctx: Context,
+    wake: JobWake,
 }
 
 /// The stored bits of "no report yet": a NaN, which a report never writes.
@@ -54,7 +55,7 @@ impl Progress {
     /// Reports `fraction` (0 to 1) done.
     pub fn report(&self, fraction: f32) {
         self.bits.store(fraction.clamp(0.0, 1.0).to_bits(), Ordering::Release);
-        repaint::request(&self.ctx);
+        self.wake.fire();
     }
 
     fn get(&self) -> Option<f32> {
@@ -191,8 +192,9 @@ struct Tracked {
     dispose: fn(&Context, Id),
 }
 
-/// The queue that runs a context's pending jobs, with the `Jobs` it spawns lanes on.
-type Queue = (Arc<dyn Jobs>, Arc<JobQueue<Id, ()>>);
+/// The queue that runs a context's pending jobs, with the `Jobs` it spawns lanes on and its wake, which the jobs'
+/// progress reports call too.
+type Queue = (Arc<dyn Jobs>, Arc<JobQueue<Id, ()>>, JobWake);
 
 /// The context's queue and the slots it runs for. The queue is rebuilt when the host's `Jobs` changes.
 #[derive(Default)]
@@ -201,17 +203,30 @@ struct PendingState {
     tracked: IdMap<Tracked>,
 }
 
-fn queue_of(ctx: &Context, jobs: &Arc<dyn Jobs>) -> Arc<JobQueue<Id, ()>> {
-    Service::<PendingState>::run(ctx, |state| match &state.queue {
-        Some((current, queue)) if Arc::ptr_eq(current, jobs) => queue.clone(),
+/// The context's queue on `jobs` and its wake, armed for `ctx`.
+fn queue_of(ctx: &Context, jobs: &Arc<dyn Jobs>) -> (Arc<JobQueue<Id, ()>>, JobWake) {
+    let (queue, wake) = Service::<PendingState>::run(ctx, |state| match &state.queue {
+        Some((current, queue, wake)) if Arc::ptr_eq(current, jobs) => (queue.clone(), wake.clone()),
         _ => {
-            let wake_ctx = ctx.clone();
-            let wake = Wake::new(move || repaint::request(&wake_ctx));
-            let queue = Arc::new(JobQueue::new(jobs.clone(), wake, QueueOptions { name: "craft-pending", ..QueueOptions::default() }));
-            state.queue = Some((jobs.clone(), queue.clone()));
-            queue
+            let wake = JobWake::default();
+            let queue = Arc::new(JobQueue::new(jobs.clone(), wake.wake(), QueueOptions { name: "craft-pending", ..QueueOptions::default() }));
+            state.queue = Some((jobs.clone(), queue.clone(), wake.clone()));
+            (queue, wake)
         }
-    })
+    });
+    wake.arm(ctx);
+    (queue, wake)
+}
+
+/// Arms the wake of `ctx`'s queue while its jobs are queued or running, and disarms it otherwise.
+fn arm_while_busy(ctx: &Context) {
+    let queue = Service::<PendingState>::run(ctx, |state| state.queue.as_ref().map(|(_, queue, wake)| (queue.clone(), wake.clone())));
+    if let Some((queue, wake)) = queue {
+        wake.arm_while(ctx, || {
+            let counts = queue.counts();
+            counts.queued + counts.running > 0
+        });
+    }
 }
 
 /// Finishes the jobs of every pending result on `ctx` now: the waiting ones run on the calling thread, and the call
@@ -220,7 +235,7 @@ fn queue_of(ctx: &Context, jobs: &Arc<dyn Jobs>) -> Arc<JobQueue<Id, ()>> {
 /// workspaces' previews included: an app that must reply with a finished preview (automation's `waitPreview`) runs
 /// the pass that asks for it, then this, then one pass more.
 pub fn finish_jobs(ctx: &Context, timeout: Duration) -> bool {
-    let queue = Service::<PendingState>::run(ctx, |state| state.queue.as_ref().map(|(_, queue)| queue.clone()));
+    let queue = Service::<PendingState>::run(ctx, |state| state.queue.as_ref().map(|(_, queue, _)| queue.clone()));
     queue.is_none_or(|queue| queue.finish(timeout))
 }
 
@@ -292,9 +307,10 @@ fn sweep(ctx: &Context) {
                 }
             }
         });
-        (dropped, state.queue.as_ref().map(|(_, queue)| queue.clone()))
+        (dropped, state.queue.as_ref().map(|(_, queue, _)| queue.clone()))
     });
     let Some(queue) = queue else { return };
+    arm_while_busy(ctx);
     while queue.try_recv().is_some() {}
     if dropped.is_empty() {
         return;
@@ -327,11 +343,11 @@ pub(crate) fn poll<T: Clone + Send + Sync + 'static, E: Clone + Send + Sync + 's
         && let Some(host) = &host
     {
         let Job { priority, run } = start();
-        let progress = Progress { bits: Arc::new(AtomicU32::new(NO_REPORT)), ctx: ctx.clone() };
+        let (queue, wake) = queue_of(&ctx, host.jobs_shared());
+        let progress = Progress { bits: Arc::new(AtomicU32::new(NO_REPORT)), wake };
         let shared = Arc::new(Shared { landing: Mutex::new(Landing::Running), progress: progress.clone() });
         let cancel = Cancel::new();
         let (mut delivery, token) = (Delivery(shared.clone(), false), cancel.clone());
-        let queue = queue_of(&ctx, host.jobs_shared());
         slot.started = Some(Started { shared, _owner: Arc::new(CancelOnDrop(cancel)) });
         queue.submit(id, priority, move |queued| {
             if queued.is_cancelled() || token.is_cancelled() {
@@ -346,6 +362,10 @@ pub(crate) fn poll<T: Clone + Send + Sync + 'static, E: Clone + Send + Sync + 's
     if let Some(started) = &slot.started
         && matches!(slot.shown, Pending::Loading { .. })
     {
+        // Before the read: a job that lands after it wakes the context, and one that landed before is read now.
+        if !sizing {
+            arm_while_busy(&ctx);
+        }
         match started.shared.read(!sizing) {
             Landed::Result(Ok(value)) => {
                 slot.lost = 0;
@@ -365,7 +385,7 @@ pub(crate) fn poll<T: Clone + Send + Sync + 'static, E: Clone + Send + Sync + 's
             Landed::Waiting | Landed::Lost => {
                 slot.shown = Pending::Loading { progress: started.shared.progress.get() };
                 if !sizing && let Some(host) = &host {
-                    queue_of(&ctx, host.jobs_shared()).resume();
+                    queue_of(&ctx, host.jobs_shared()).0.resume();
                 }
             }
         }

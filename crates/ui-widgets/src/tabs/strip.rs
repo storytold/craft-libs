@@ -271,12 +271,13 @@ pub struct StripLayout {
     left: Vec<f32>,
     wide: Vec<f32>,
     report: Arc<Mutex<Report>>,
-    /// A measuring run computes the fit and leaves the report to the real pass (`measure::effect`).
-    ctx: egui::Context,
+    /// The layout was made in a measuring run, which computes the fit and leaves the report to the real pass
+    /// (`measure::effect`).
+    measuring: bool,
 }
 
 impl StripLayout {
-    fn new(count: usize, size: Vec2, tab_gap: f32, fitting: Fitting, report: Arc<Mutex<Report>>, ctx: egui::Context) -> Self {
+    fn new(count: usize, size: Vec2, tab_gap: f32, fitting: Fitting, report: Arc<Mutex<Report>>, measuring: bool) -> Self {
         let (width, height) = (size.x, size.y);
         let each = if count == 0 { 0.0 } else { width / count as f32 };
         let mut layout = StripLayout {
@@ -292,7 +293,7 @@ impl StripLayout {
             left: Vec::new(),
             wide: Vec::new(),
             report,
-            ctx,
+            measuring,
         };
         layout.refit();
         layout
@@ -339,7 +340,7 @@ impl StripLayout {
     fn refit(&mut self) {
         let count = self.ideal.len();
         let (ends_room, ends) = self.fit_ends();
-        let StripLayout { ideal, min, width, height, tab_gap, even, fitting, shown, left, wide, report, ctx, .. } = self;
+        let StripLayout { ideal, min, width, height, tab_gap, even, fitting, shown, left, wide, report, measuring, .. } = self;
         let tab_gap = *tab_gap;
         let widest = if *even { ideal.iter().copied().fold(0.0, f32::max) } else { 0.0 };
         let Fitting { selected, mode, align, kept, ghosts, departed, .. } = &*fitting;
@@ -411,7 +412,7 @@ impl StripLayout {
                 _ => None,
             })
             .collect();
-        if !crate::runtime::measure::active(ctx) {
+        if !*measuring {
             *report.lock().unwrap_or_else(PoisonError::into_inner) =
                 Report { hidden, tabs_start, tabs_end: at, overflow: fit.overflow_width, placed, ends, ends_room, ghosts: slots };
         }
@@ -1234,7 +1235,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
             departed,
         };
         let gap = tab_gap(self.kind, self.width, look, cx.tokens);
-        let mut layout = StripLayout::new(count, Vec2::new(width, cx.tokens.size.bar.tab), gap, fitting, self.report.clone(), cx.frame_ctx().clone());
+        let measuring = crate::runtime::measure::active(cx.frame_ctx());
+        let mut layout = StripLayout::new(count, Vec2::new(width, cx.tokens.size.bar.tab), gap, fitting, self.report.clone(), measuring);
         if even(self.kind, self.width) {
             // Every tab takes the widest measured width, so a tab not yet measured counts for nothing (not the even
             // share of the row a natural strip starts from).

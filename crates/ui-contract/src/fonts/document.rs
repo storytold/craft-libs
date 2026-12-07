@@ -23,13 +23,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use craft_host::Wake;
 use craft_host::queue::{JobQueue, Priority, QueueOptions};
 use egui::epaint::text::{Blob, FontTweak, VariationCoords};
 use egui::{Context, FontData};
 
 use super::FontRef;
-use crate::runtime::egui::{fonts as egui_fonts, memory, pass, repaint};
+use crate::runtime::egui::repaint::JobWake;
+use crate::runtime::egui::{fonts as egui_fonts, memory, pass};
 use crate::runtime::env::Env;
 use crate::runtime::{frame, replay};
 
@@ -127,6 +127,8 @@ struct Registered {
 struct Queue {
     lanes: usize,
     queue: Arc<JobQueue<String, Option<FaceBytes>>>,
+    /// The queue's wake, armed while loads are queued or running.
+    wake: JobWake,
 }
 
 /// The context's document faces, by family name.
@@ -243,18 +245,19 @@ enum Known {
     New,
 }
 
-/// The queue of `ctx`'s catalog loads: made on first use on the context's jobs (`Env::jobs_of`) and kept
-/// for the context's life, as `TextureLoader::in_context` keeps its own.
+/// The queue of `ctx`'s catalog loads, with its wake armed for `ctx`: made on first use on the context's jobs
+/// (`Env::jobs_of`) and kept for the context's life, as `TextureLoader::in_context` keeps its own.
 fn queue_of(ctx: &Context, registry: &mut Registry) -> Arc<JobQueue<String, Option<FaceBytes>>> {
     if let Some(queue) = &registry.queue {
+        queue.wake.arm(ctx);
         return Arc::clone(&queue.queue);
     }
     let jobs = Env::jobs_of(ctx);
-    let wake_ctx = ctx.clone();
-    let wake = Wake::new(move || repaint::request(&wake_ctx));
+    let wake = JobWake::default();
     let lanes = QueueOptions::default_lanes();
-    let queue = Arc::new(JobQueue::new(jobs, wake, QueueOptions { lanes, name: "craft-document-faces", ..QueueOptions::default() }));
-    registry.queue = Some(Queue { lanes, queue: Arc::clone(&queue) });
+    let queue = Arc::new(JobQueue::new(jobs, wake.wake(), QueueOptions { lanes, name: "craft-document-faces", ..QueueOptions::default() }));
+    wake.arm(ctx);
+    registry.queue = Some(Queue { lanes, queue: Arc::clone(&queue), wake });
     queue
 }
 
@@ -264,6 +267,12 @@ fn begin_pass(ctx: &Context) {
     let now = pass::root_frame_nr(ctx);
     let inline = memory::with::<Registry, _>(ctx, |registry| {
         registry.frame = now;
+        if let Some(queue) = &registry.queue {
+            queue.wake.arm_while(ctx, || {
+                let counts = queue.queue.counts();
+                counts.queued + counts.running > 0
+            });
+        }
         registry.queue.as_ref().filter(|queue| queue.lanes == 0).map(|queue| Arc::clone(&queue.queue))
     });
     // Without lanes (wasm32) one load runs per pass, here.
