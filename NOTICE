@@ -795,3 +795,7 @@ values from the Tokyo Night theme, https://github.com/enkia/tokyo-night-vscode-t
 7c0f11eaef322f293621ca7befe462214b7ea468 (README.md and themes/*.json), under the MIT License:
 Copyright (c) 2018-present Enkia. The upstream licence text is retained in
 licenses/tokyo-night/LICENSE.txt.
+crates/theme/themes/dracula.json (the craft.dracula built-in theme) takes its colour values
+from the Dracula palette, https://github.com/dracula/dracula-theme at
+8d33e5492b56740c4857c5ebe7c5d5ab4040caf1 (README.md), under the MIT License: Copyright (c) 2023
+Dracula Theme. The upstream licence text is retained in licenses/dracula/LICENSE.txt.
