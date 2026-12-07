@@ -44,6 +44,11 @@ craft_ui::words! {
 /// The id of the standard delete action, which Delete in the list runs.
 const DELETE: &str = "delete";
 
+/// Whether the last committed rename was refused because another entry has the name, kept in the open dialog's memory
+/// until the next edit.
+#[derive(Clone, Copy, Default)]
+struct NameTaken(bool);
+
 /// One row.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -468,7 +473,8 @@ fn is_enabled(action: &ListManagerAction, entries: &[ListManagerEntry], folder: 
 ///   memory, which each open starts from the `name` prop.
 /// - Rename: with `renames`, F2 on an entry of that kind edits its name in the row. A commit puts the name in the name
 ///   box, reports a choice whose action is [`ListManagerChoice::RENAME`] and leaves the dialog open; Escape reports
-///   nothing.
+///   nothing. A commit to a name another entry has (by the name box's rule: case and accents ignored) reports nothing
+///   and shows [`ListManagerWords::name_taken`] until the next edit of a name.
 #[must_use = "show the dialog with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
 pub struct ListManager<'a> {
@@ -617,6 +623,11 @@ impl<'a> ListManager<'a> {
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
+        // The body copies its remembered refusal here in every run; the dialog reads it after the body ran.
+        let refused = Rc::new(Cell::new(false));
+        let shown_refused = Rc::clone(&refused);
+        let name_taken = words.name_taken.clone();
+        dialog = dialog.refusal(move || shown_refused.get().then(|| name_taken.clone()));
 
         let folder = env.folder();
         let activated = Cell::new(None::<usize>);
@@ -629,6 +640,7 @@ impl<'a> ListManager<'a> {
             let text = RefCell::new(opened);
             let mut field = field.borrow_mut();
             let mut extra = field.as_mut().map(|(_, bind)| text_of(bind, cx));
+            let taken = Cell::new(cx.memory::<NameTaken>().0);
             Stack::new()
                 .header(|ui, _| {
                     let mut text = text.borrow_mut();
@@ -717,9 +729,15 @@ impl<'a> ListManager<'a> {
                                 let delete = actions.iter().position(|action| action.id == DELETE);
                                 activated.set(delete.filter(|at| is_enabled(&actions[*at], entries, &folder, &text, name_check)));
                             }
+                            CollectionEvent::Rename(EditEvent::Begin { .. } | EditEvent::Update { .. }) => taken.set(false),
                             CollectionEvent::Rename(EditEvent::Commit { after: rename, .. }) => {
                                 let name = rename.name.trim();
-                                if !name.is_empty() {
+                                // The entry's own name, in other letters, is no clash.
+                                let clash = entries.iter().enumerate().any(|(at, entry)| at != rename.key && is_named(entry, &folder, name));
+                                if clash {
+                                    taken.set(true);
+                                } else if !name.is_empty() {
+                                    taken.set(false);
                                     *text = name.to_owned();
                                     *renamed.borrow_mut() = Some((rename.key, text.clone()));
                                 }
@@ -730,9 +748,12 @@ impl<'a> ListManager<'a> {
                 });
             let text = text.into_inner();
             if text != before {
+                taken.set(false);
                 let event = EditEvent::set(Mixed::Same(before), text.clone(), Arc::from(name_label.as_str()), None);
                 let _ = bind.reborrow().write(cx, &event);
             }
+            cx.memory::<NameTaken>().0 = taken.get();
+            refused.set(taken.get());
             typed.borrow_mut().clone_from(&text);
             if let Some((label, bind)) = field.as_mut()
                 && let Some(extra) = extra

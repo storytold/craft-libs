@@ -50,7 +50,8 @@ impl Outcome for FlyoutOutput {
 }
 
 /// A popup beside an iconic column, on the side of the canvas, whose top left the caller places. Escape closes it; with
-/// Auto-Collapse Iconic Panels a press outside it and the focus leaving it close it too. Its body is measured at the
+/// Auto-Collapse Iconic Panels a press outside it and the focus leaving it close it too, and a primary press that
+/// closes it reaches nothing below (a secondary or middle press goes on to the widget there). Its body is measured at the
 /// flyout's width first: the flyout is as tall as the body measures, at most the height of `within`, and at least its
 /// `size`'s height, and the body then shows in the rect that takes. A flyout that fits below its top stays there; one
 /// taller than the room below its top moves up by what it overflows and no further, its bottom on `within`'s (the
@@ -87,7 +88,8 @@ pub struct Flyout {
 
 impl Flyout {
     /// A flyout at least `size` that opens on the side `opens` of its column, in reading order (`Side::Start` or
-    /// `Side::End`), closing on a press outside it and when the focus leaves it if `auto_collapse`.
+    /// `Side::End`), closing on a press outside it and when the focus leaves it if `auto_collapse`. The primary press
+    /// that closes it reaches nothing below; without `auto_collapse` a press outside goes on to the widget there.
     pub fn new(opens: Side, size: Vec2, auto_collapse: bool) -> Self {
         let props = ContainerProps::new().surface(SurfaceKind::Popup).pad(Pad::None).sizing(Sizing::Content);
         Flyout { common: Common::new(), props, opens, size, auto_collapse, within: Rect::EVERYTHING, least: Vec2::ZERO, docked: false, placed: None }

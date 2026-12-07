@@ -208,7 +208,8 @@ pub struct IconicColumnStyle {
 /// opens the flyout of its panel beside the column, switches it to that panel or closes it; one flyout is open at a
 /// time. A drag of an icon starts a move of its panel, a drag of the grip on top of a group a move of the group, a
 /// drag of the bar beside its button a move of the column; each starts through the drag session. Escape closes the
-/// flyout; with `auto_collapse` a press outside it and the focus leaving it do too.
+/// flyout; with `auto_collapse` a press outside it and the focus leaving it do too, and a primary press that closes it
+/// reaches nothing below it.
 ///
 /// The open flyout is the bound `Option<P>` of [`new`](IconicColumn::new), owned by the host like the layout: a click
 /// on an icon, Escape and auto-collapse write it, and the host opens a panel (the Window menu) by writing it. The

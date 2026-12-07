@@ -79,7 +79,9 @@ pub struct PreferencesState {
 ///   nothing is saved before OK or Apply. Reset Section resets the shown page's rows in the draft.
 /// - **Buttons.** OK applies and closes, Apply applies and stays (enabled while the draft differs), Cancel drops the
 ///   draft. A failed apply keeps the window open and shows its message in the footer. Enter activates OK and Escape
-///   cancels, once the search text, a field's own gesture and a popup have had them.
+///   cancels, once the search text, a field's own gesture and a popup have had them. While
+///   [`PreferencesDraft::ok_blocked`] gives a reason, OK, Enter and Apply are disabled and the footer shows the reason
+///   (a failed apply's message takes its place while it shows).
 /// - **Layout.** [`layout`](PreferencesWindow::layout) passes a [`PreferencesLayout`] to the page:
 ///   [`PreferencesLayout::Cards`] shows one scrolling column of cards with the search's match count, and the window
 ///   opens narrower, as it needs no room for a page list.
@@ -246,12 +248,14 @@ impl<'a> PreferencesWindow<'a> {
         let common = env.words::<CommonWords>();
 
         let nested = host.nested_open();
-        let can_ok = host.can_ok() && !nested;
-        let differs = host.differs() && !nested;
+        // Read before the host moves into the session: the footer shows it, and OK, Enter and Apply follow it.
+        let blocked = host.ok_blocked();
+        let can_ok = blocked.is_none() && !nested;
+        let differs = host.differs() && blocked.is_none() && !nested;
         let title = title.unwrap_or_else(|| words.title.clone());
         let mut ok = FooterButton::new(common.ok.clone(), DialogRole::Accept).enabled(can_ok);
-        if !can_ok {
-            ok = ok.disabled_reason(words.cannot_ok.clone());
+        if let Some(reason) = blocked.clone().or_else(|| nested.then(|| words.cannot_ok.clone())) {
+            ok = ok.disabled_reason(reason);
         }
         let classic = layout == PreferencesLayout::Classic;
         let live = matches!(mode, PreferencesMode::Live | PreferencesMode::LiveCancel);
@@ -346,6 +350,8 @@ impl<'a> PreferencesWindow<'a> {
                 let message = session.borrow().work.error.clone();
                 if let Some(message) = message {
                     Notice::new(Tone::Bad, Label::from(message)).layout(NoticeLayout::Inline).show(ui);
+                } else if let Some(reason) = &blocked {
+                    Notice::new(Tone::Bad, reason.clone()).layout(NoticeLayout::Inline).show(ui);
                 }
             })
             .opened(Bind::bound(&mut open))
@@ -364,8 +370,9 @@ impl<'a> PreferencesWindow<'a> {
                     pick_color = Some(request);
                 }
                 session.host.nested(ui);
-                // Each pass applies its own edits; a successful apply clears differs before any second pass.
-                if live && session.work.error.is_none() && session.host.differs() {
+                // Each pass applies its own edits; a successful apply clears differs before any second pass. The block
+                // is read again here, as this pass's edits can raise or clear it.
+                if live && session.work.error.is_none() && session.host.differs() && session.host.ok_blocked().is_none() {
                     session.apply(cx);
                 }
                 if page_steps {

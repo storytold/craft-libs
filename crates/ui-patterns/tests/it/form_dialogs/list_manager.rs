@@ -232,6 +232,66 @@ fn a_committed_rename_reports_entry_and_name_and_escape_keeps_it() {
     assert_eq!(renames(), 1, "an entry of another kind does not rename");
 }
 
+// A rename to a name another entry has, also in other letters (the manager's name rule folds case), is refused and
+// says why until the next edit; a rename to the entry's own name in other letters, or to a free name, reports.
+#[trial]
+fn a_rename_to_a_name_another_entry_has_is_refused_until_the_next_edit() {
+    let rows = Rc::new(RefCell::new(vec![ListManagerEntry::new("a", "Alpha").kind(1), ListManagerEntry::new("b", "Bravo").kind(1)]));
+    let choices = Rc::new(RefCell::new(Vec::<ListManagerChoice>::new()));
+    let (held, seen) = (Rc::clone(&rows), Rc::clone(&choices));
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = held.borrow().clone();
+        let actions = vec![ListManagerAction::run(&Env::of(ui).words::<ListManagerWords>())];
+        let out = ListManager::new("Macros", "Macro name:", entries, actions).renames(1).opened(Bind::given(true)).show(ui);
+        if let Some(choice) = out.choice {
+            if choice.is_rename() {
+                for entry in held.borrow_mut().iter_mut().filter(|entry| Some(&entry.id) == choice.entry.as_ref()) {
+                    entry.name.clone_from(&choice.name);
+                }
+            }
+            seen.borrow_mut().push(choice);
+        }
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let taken = ListManagerWords::default().name_taken.as_str().to_owned();
+    let painted = |fixture: &Fixture| fixture.texts().iter().any(|run| run.text == taken);
+    let renames = || choices.borrow().iter().filter(|choice| choice.is_rename()).cloned().collect::<Vec<_>>();
+    let edit = |fixture: &mut Fixture, row: &str, name: &str| {
+        let target = fixture.by_label(row).unwrap_or_else(|| panic!("the list shows {row}"));
+        fixture.click(&target).idle(4);
+        fixture.key(Key::F2, Modifiers::NONE).idle(4);
+        fixture.key(Key::A, Modifiers::COMMAND).idle(2);
+        fixture.type_text(name).idle(2);
+    };
+
+    edit(&mut fixture, "Alpha", "Bravo");
+    fixture.key(Key::Enter, Modifiers::NONE).idle(6);
+    assert!(renames().is_empty(), "a taken name reports no rename: {:?}", renames());
+    assert!(painted(&fixture), "the dialog says the name is taken");
+    assert_eq!(rows.borrow()[0].name, "Alpha", "the entry keeps its name");
+
+    edit(&mut fixture, "Alpha", "bravo");
+    assert!(!painted(&fixture), "the next edit takes the refusal away");
+    fixture.key(Key::Enter, Modifiers::NONE).idle(6);
+    assert!(renames().is_empty(), "the taken name in other letters reports no rename: {:?}", renames());
+    assert!(painted(&fixture), "the dialog says the name is taken again");
+
+    edit(&mut fixture, "Alpha", "ALPHA");
+    fixture.key(Key::Enter, Modifiers::NONE).idle(6);
+    {
+        let seen = renames();
+        let [choice] = seen.as_slice() else { panic!("one rename for the entry's own name, got {seen:?}") };
+        assert_eq!((choice.entry.as_deref(), choice.name.as_str()), (Some("a"), "ALPHA"), "its own name in other letters renames it");
+    }
+    assert!(!painted(&fixture), "an accepted rename shows no refusal");
+
+    edit(&mut fixture, "ALPHA", "Charlie");
+    fixture.key(Key::Enter, Modifiers::NONE).idle(6);
+    assert_eq!(renames().last().map(|choice| choice.name.clone()), Some("Charlie".to_owned()), "a free name renames");
+    assert_eq!(renames().len(), 2, "each accepted rename reports once");
+    assert!(!painted(&fixture), "a free name shows no refusal");
+}
+
 // On the dialog host an action that keeps the list open reaches the host once through `take_choice`, new entries show
 // in the open dialog, and an action that closes it is the dialog's answer.
 #[trial]

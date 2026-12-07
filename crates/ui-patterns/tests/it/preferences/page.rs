@@ -10,7 +10,7 @@ use craft_ui::patterns::preferences::{
     GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesPage, PreferencesState, PreferencesWindow,
     PreferencesWords, RowKind, RowSpec,
 };
-use craft_ui::runtime::env::{Env, UnitKind};
+use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
@@ -319,6 +319,129 @@ fn the_search_shows_how_many_settings_match() {
     let search = fixture.by_label("Search settings").expect("the search field");
     fixture.click(&search).type_text("snap").settle();
     assert!(fixture.texts().iter().any(|t| t.text == "1 match"), "{:?}", fixture.texts().iter().map(|t| &t.text).collect::<Vec<_>>());
+}
+
+/// The reason [`Blocking`] gives while the trial blocks it.
+const BLOCKED: &str = "Two settings clash.";
+/// The message of an Apply [`Blocking`] refuses.
+const REFUSED: &str = "The name can't be applied.";
+
+/// One text row over a draft whose `ok_blocked` and Apply refusal the trial switches; every `apply` call is counted.
+struct Blocking {
+    name: String,
+    saved: String,
+    blocked: Rc<Cell<bool>>,
+    refuse: Rc<Cell<bool>>,
+    applies: Rc<Cell<usize>>,
+}
+
+impl PreferencesModel for Blocking {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        vec![PageSpec::new("general", "General", vec![RowSpec::new("general.name", "Name", RowKind::Text(&self.name))])]
+    }
+    fn set(&mut self, _: &str, value: PrefValue) {
+        if let PrefValue::Text(text) = value {
+            self.name = text;
+        }
+    }
+    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn reset_page(&mut self, _: &str) {}
+}
+
+impl PreferencesDraft for Blocking {
+    fn differs(&self) -> bool {
+        self.name != self.saved
+    }
+    fn ok_blocked(&self) -> Option<Label> {
+        self.blocked.get().then_some(Label::Static(BLOCKED))
+    }
+    fn apply(&mut self) -> Result<(), String> {
+        self.applies.set(self.applies.get() + 1);
+        if self.refuse.get() {
+            return Err(REFUSED.to_owned());
+        }
+        self.saved.clone_from(&self.name);
+        Ok(())
+    }
+    fn cancel(&mut self) {
+        self.name.clone_from(&self.saved);
+    }
+}
+
+/// Guards Enter running `apply` past a disabled OK: while the host blocks the draft, OK and Apply are disabled, the
+/// footer shows the host's reason and Enter in the page neither applies nor closes; a failed Apply's message takes the
+/// reason's place while it shows; unblocked, Enter applies once and closes.
+#[trial]
+fn a_blocked_draft_disables_ok_and_shows_its_reason_in_the_footer() {
+    let (blocked, refuse, applies) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+    let closed = Rc::new(Cell::new(false));
+    let mut model = Blocking {
+        name: "Poster".to_owned(),
+        saved: "Poster".to_owned(),
+        blocked: Rc::clone(&blocked),
+        refuse: Rc::clone(&refuse),
+        applies: Rc::clone(&applies),
+    };
+    let ended = Rc::clone(&closed);
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        if ended.get() {
+            return;
+        }
+        let out = PreferencesWindow::new(Bind::bound(&mut state)).embedded().show(ui, &mut model);
+        ended.set(out.closed.is_some());
+    });
+    fixture.room(Vec2::new(1280.0, 900.0)).settle();
+    let (ok, apply) = (CommonWords::default().ok.as_str().to_owned(), PreferencesWords::default().apply.as_str().to_owned());
+    let disabled = |fixture: &Fixture, label: &str| {
+        let button = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} button"));
+        fixture.tree().is_disabled_key(button.node)
+    };
+    let painted = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|run| run.text == text);
+    let focus_name = |fixture: &mut Fixture| {
+        let field = fixture.by_label("Name").expect("the name row's field");
+        fixture.click(&field).settle();
+    };
+    // Every Enter goes from the name field, which leaves it to the dialog's default button: the unblocked ones apply,
+    // so the blocked one reaches the same place.
+    let enter_in_name = |fixture: &mut Fixture| {
+        focus_name(fixture);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+    };
+
+    focus_name(&mut fixture);
+    fixture.type_text(" draft").settle();
+    blocked.set(true);
+    fixture.settle();
+    assert!(disabled(&fixture, &ok), "a blocked draft disables OK");
+    assert!(disabled(&fixture, &apply), "a blocked draft disables Apply");
+    assert!(painted(&fixture, BLOCKED), "the footer shows the host's reason");
+    enter_in_name(&mut fixture);
+    assert_eq!(applies.get(), 0, "Enter does not apply a blocked draft");
+    assert!(!closed.get(), "Enter does not close the window while OK is blocked");
+
+    blocked.set(false);
+    refuse.set(true);
+    fixture.settle();
+    assert!(!painted(&fixture, BLOCKED), "an unblocked draft shows no reason");
+    enter_in_name(&mut fixture);
+    assert_eq!(applies.get(), 1, "unblocked, Enter applies");
+    assert!(!closed.get() && painted(&fixture, REFUSED), "a refused Apply keeps the window open with its message");
+    blocked.set(true);
+    fixture.settle();
+    assert!(painted(&fixture, REFUSED) && !painted(&fixture, BLOCKED), "the failed Apply's message takes the reason's place");
+
+    blocked.set(false);
+    refuse.set(false);
+    fixture.settle();
+    enter_in_name(&mut fixture);
+    assert_eq!(applies.get(), 2, "Enter applies once");
+    assert!(closed.get(), "an applied OK closes the window");
 }
 
 /// A text row with a placeholder shows it while the field is empty; one without shows none.

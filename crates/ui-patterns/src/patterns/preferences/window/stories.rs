@@ -4,8 +4,9 @@ use super::{PreferencesLayout, PreferencesMode, PreferencesState, PreferencesWin
 use crate::buttons::Button;
 use crate::contract::{Bind, Entry, Show as _, clicked};
 use crate::patterns::preferences::{GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, RowKind, RowSpec};
-use crate::runtime::env::{LengthUnits, UnitKind};
+use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
+use craft_behavior::IconId;
 use craft_theme::Rgba;
 use egui::Ui;
 
@@ -55,6 +56,8 @@ struct Demo {
     saved: Values,
     draft: Values,
     refuse: bool,
+    /// The draft may not be committed: OK and Apply are disabled with the host's reason.
+    blocked: bool,
 }
 
 impl PreferencesModel for Demo {
@@ -70,7 +73,8 @@ impl PreferencesModel for Demo {
                     RowSpec::new("general.language", "Language", RowKind::choice(&draft.language, languages)).help("Applies at next launch."),
                     RowSpec::new("general.name", "Name", RowKind::Text(&draft.name)),
                 ],
-            ),
+            )
+            .icon(IconId::new("globe")),
             PageSpec::new(
                 "canvas",
                 "Canvas",
@@ -88,7 +92,8 @@ impl PreferencesModel for Demo {
                     RowSpec::new("canvas.fade", "Preview fade", RowKind::int(draft.fade, 0..=2000).counting(UnitKind::Milliseconds)),
                 ],
             )
-            .footnote("Canvas settings apply to new documents."),
+            .footnote("Canvas settings apply to new documents.")
+            .icon(IconId::new("file")),
             // The host draws the page's own part (nothing here); the group under it is drawn and searched as rows.
             PageSpec::custom("plugins", "Plug-ins").group(GroupSpec::new(
                 Some("Loading"),
@@ -148,6 +153,10 @@ impl PreferencesDraft for Demo {
         self.draft != self.saved
     }
 
+    fn ok_blocked(&self) -> Option<Label> {
+        self.blocked.then_some(Label::Static("Two settings use the same shortcut."))
+    }
+
     fn apply(&mut self) -> Result<(), String> {
         if self.refuse {
             return Err("The brush size can't be applied.".to_owned());
@@ -204,6 +213,12 @@ fn preferences_window_with_error(ui: &mut Ui, data: &mut StoryData) -> StoryOutp
     let state =
         PreferencesState { selected: "canvas".to_owned(), error: Some("The brush size can't be applied.".to_owned()), ..PreferencesState::default() };
     window(ui, data, state, Demo { refuse: true, ..Demo::default() })
+}
+
+/// A draft the host will not commit: OK and Apply are disabled and the footer shows the host's reason.
+#[story(PreferencesWindow<'static>, covers = [], drive = Drive::Never)]
+fn preferences_window_with_a_blocked_draft(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    window(ui, data, PreferencesState::default(), Demo { blocked: true, ..Demo::default() })
 }
 
 /// The cards layout: one scrolling column of cards, short choices as segments.

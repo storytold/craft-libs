@@ -53,9 +53,9 @@ pub struct PageSpec<'a> {
 impl<'a> PageSpec<'a> {
     /// Sets the icon the page list row draws before the title.
     #[must_use]
-    pub fn icon(self, icon: IconId) -> Self {
-        let _ = icon;
-        todo!("ch.F6")
+    pub fn icon(mut self, icon: IconId) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     /// Whether the page offers Reset Section (default true).
@@ -400,13 +400,12 @@ pub trait PreferencesModel {
 pub trait PreferencesDraft: PreferencesModel {
     /// Whether the draft differs from the saved settings: enables Apply.
     fn differs(&self) -> bool;
-    /// `Some(reason)` disables OK and Apply, and shows `reason` as OK's disabled reason and an inline notice.
+    /// `Some(reason)` disables OK (and Enter) and Apply, and shows `reason` as OK's disabled reason and as an inline
+    /// notice in the footer while no failed Apply's message shows there. The live modes
+    /// ([`PreferencesMode`](super::PreferencesMode)) do not apply a blocked draft either; they apply it once nothing
+    /// blocks it.
     fn ok_blocked(&self) -> Option<Label> {
         None
-    }
-    /// Whether OK may close the window.
-    fn can_ok(&self) -> bool {
-        true
     }
     /// Commits the draft. `Err` keeps it and the window open and shows the message.
     fn apply(&mut self) -> Result<(), String>;
