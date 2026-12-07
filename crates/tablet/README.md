@@ -16,7 +16,9 @@ surface is the window's and its id, the position in the surface's logical coordi
 and the stylus buttons held. Once it runs, the compositor stops moving the app's pointer with the pen on every surface
 of the connection, so the app takes the pen's position, contact and buttons from these events. Client-side
 decorations that the windowing library draws on subsurfaces of its own then do not respond to the pen. Dropping the
-returned `WaylandPen` stops the reader.
+returned `WaylandPen` stops the reader. Each update carries the tool's protocol id, so an app can follow two tools at
+once. The Wayland reader is behind the `wayland` feature, which links libwayland-client; without it
+`spawn_wayland_pen` returns `Error::Unavailable` and the X reader builds without Wayland development files.
 
 Linux only: elsewhere `spawn`, `spawn_pen` and `spawn_wayland_pen` return `Error::Unsupported`.
 

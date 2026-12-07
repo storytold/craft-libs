@@ -25,7 +25,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 pub mod pen;
 pub mod wayland;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "wayland"))]
 mod wayland_reader;
 #[cfg(target_os = "linux")]
 mod x11;
@@ -101,15 +101,16 @@ pub fn spawn_pen(
 /// A running native Wayland pen reader. Dropping it stops the reader thread and waits for it to end.
 #[derive(Debug)]
 pub struct WaylandPen {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
     _tablet: craft_wayland::Tablet,
 }
 
 /// Starts reading the pen of the native Wayland `window` in a thread named `thread_name`, through the tablet v2
 /// protocol on the window's own connection.
 ///
-/// `on_update` gets `Some(event)` at the end of each frame of a tool over one of the app's surfaces
-/// ([`PenEvent::on_window`] tells whether it is `window`'s), and `None` once when the tool leaves proximity.
+/// `on_update` gets the tool's protocol id and `Some(event)` at the end of each frame of a tool over one of the app's
+/// surfaces ([`PenEvent::on_window`] tells whether it is `window`'s), and the id with `None` once when the tool leaves
+/// proximity. The id is the same for every update of one tool, so an app can follow two tools at once.
 /// `on_closed` runs once, on the reader thread, when the reader ends: the connection failed, `on_update` panicked, or
 /// the [`WaylandPen`] was dropped. Neither may wait on the thread that drops the [`WaylandPen`].
 ///
@@ -119,19 +120,25 @@ pub struct WaylandPen {
 /// `window` alive until it stops; drop the [`WaylandPen`] when the window closes.
 ///
 /// Returns an error and starts nothing for a window that is not a native Wayland window, or when the compositor does
-/// not offer the tablet protocol; a pen then keeps working as the compositor's pointer.
+/// not offer the tablet protocol; a pen then keeps working as the compositor's pointer. Without the `wayland` feature
+/// it returns [`Error::Unavailable`] on Linux.
 pub fn spawn_wayland_pen<W>(
     thread_name: &str,
     window: Arc<W>,
-    on_update: impl FnMut(Option<PenEvent>) + Send + 'static,
+    on_update: impl FnMut(u32, Option<PenEvent>) + Send + 'static,
     on_closed: impl FnOnce() + Send + 'static,
 ) -> Result<WaylandPen, Error>
 where
     W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
 {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
     {
         wayland_reader::spawn(thread_name, window, on_update, on_closed).map(|tablet| WaylandPen { _tablet: tablet })
+    }
+    #[cfg(all(target_os = "linux", not(feature = "wayland")))]
+    {
+        let _ = (thread_name, window, on_update, on_closed);
+        Err(Error::Unavailable("craft-tablet was built without its `wayland` feature".to_owned()))
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -140,7 +147,7 @@ where
     }
 }
 
-#[cfg(all(test, not(target_os = "linux")))]
+#[cfg(all(test, any(not(target_os = "linux"), not(feature = "wayland"))))]
 mod tests {
     use raw_window_handle::{DisplayHandle, HandleError, WindowHandle};
 
@@ -160,8 +167,16 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn the_wayland_reader_is_unsupported_off_linux() {
-        assert_eq!(spawn_wayland_pen("test-tablet", Arc::new(NoWindow), |_| {}, || {}).err(), Some(Error::Unsupported));
+        assert_eq!(spawn_wayland_pen("test-tablet", Arc::new(NoWindow), |_, _| {}, || {}).err(), Some(Error::Unsupported));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_wayland_reader_needs_its_feature() {
+        let started = spawn_wayland_pen("test-tablet", Arc::new(NoWindow), |_, _| {}, || {});
+        assert!(matches!(&started, Err(Error::Unavailable(reason)) if reason.contains("`wayland` feature")), "{started:?}");
     }
 }

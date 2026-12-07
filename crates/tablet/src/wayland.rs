@@ -186,8 +186,9 @@ impl Tool {
         }
     }
 
-    /// The end of a frame: `Some(Some(event))` while the tool is over the window, `Some(None)` once when it has left,
-    /// and `None` when it is elsewhere and there is nothing to report.
+    /// The end of a frame: `Some(Some(event))` while the tool is in proximity of any of the app's surfaces, with
+    /// [`PenEvent::on_window`] set when that surface is the reader's window; `Some(None)` once when it has left
+    /// proximity; and `None` when it is not near any of the app's surfaces and there is nothing to report.
     pub fn frame(&mut self) -> Option<Option<PenEvent>> {
         if self.leaving {
             self.leaving = false;

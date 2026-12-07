@@ -4969,6 +4969,7 @@ name = "craft-wayland"
 version = "0.1.0"
 dependencies = [
  "raw-window-handle",
+ "rustix 1.1.6",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",

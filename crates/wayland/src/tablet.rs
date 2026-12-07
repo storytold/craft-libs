@@ -21,8 +21,12 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
+use wayland_backend::client::WaylandError;
 use wayland_backend::sys::client::{Backend, ObjectId};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_display::WlDisplay;
@@ -262,6 +266,7 @@ where
         on_event: Box::new(on_event),
         stopping: false,
         panicked: false,
+        synced: false,
     };
     queue.roundtrip(&mut reader).map_err(|e| format!("Wayland roundtrip failed: {e}"))?;
     if !reader.globals.iter().any(|(_, interface, _)| interface == ZwpTabletManagerV2::interface().name) {
@@ -283,7 +288,7 @@ where
             let (queue, mut reader, registry) = (queue, reader, registry);
             // The tablet seats are bound here, so a thread that fails to start leaves none bound.
             reader.bind_globals(&registry, &queue.handle());
-            run(queue, reader, registry, &thread_stop);
+            run(queue, reader, registry, &connection.display(), &thread_stop);
             drop(clear_waker);
             drop(connection);
             drop(window);
@@ -318,23 +323,89 @@ impl Drop for ClearWaker<'_> {
 
 /// Dispatches the queue until the connection fails, `stop` is set or `on_event` panics, then drops every object made
 /// from the connection.
-fn run(mut queue: EventQueue<Reader>, mut reader: Reader, registry: WlRegistry, stop: &AtomicBool) {
+fn run(mut queue: EventQueue<Reader>, mut reader: Reader, registry: WlRegistry, display: &WlDisplay, stop: &AtomicBool) {
     while !stop.load(Ordering::SeqCst) && !reader.panicked {
-        if queue.blocking_dispatch(&mut reader).is_err() {
+        if !dispatch_once(&mut queue, &mut reader) {
             break;
         }
     }
     // The window's connection stays open after the reader stops, so the compositor's objects are destroyed here:
     // otherwise its tablet seats would stay bound and keep the pen from moving the pointer. A roundtrip first takes in
     // the tablets, tools and pads announced but not yet dispatched, without reporting their events.
+    // The roundtrip and the final flush wait through a full socket, for up to `SHUTDOWN_WAIT` each.
     reader.stopping = true;
-    let _ = queue.roundtrip(&mut reader);
+    display.sync(&queue.handle(), ShutdownSync);
+    let deadline = Instant::now() + SHUTDOWN_WAIT;
+    while !reader.synced && Instant::now() < deadline {
+        if !dispatch_once(&mut queue, &mut reader) {
+            break;
+        }
+    }
     reader.destroy_all();
-    let _ = queue.flush();
+    let deadline = Instant::now() + SHUTDOWN_WAIT;
+    while Instant::now() < deadline && flush_or_wait(&queue, display) {}
     drop(reader);
     drop(registry);
     drop(queue);
 }
+
+/// How long [`dispatch_once`] waits on the socket before the reader checks its stop flag again.
+const POLL_INTERVAL: Timespec = Timespec { tv_sec: 0, tv_nsec: 50_000_000 };
+
+/// Dispatches the events that have arrived, sends the requests queued so far, and waits up to [`POLL_INTERVAL`] for
+/// more events. `false` when the connection failed.
+///
+/// A socket too full to take the queued requests (`WouldBlock`) is not a failure: the requests stay queued, the wait
+/// also ends when the socket can take them, and the next call sends them. The bounded wait lets the reader see its
+/// stop flag even when the wake-up that [`Tablet`]'s drop sends cannot reach the compositor.
+fn dispatch_once(queue: &mut EventQueue<Reader>, reader: &mut Reader) -> bool {
+    if queue.dispatch_pending(reader).is_err() {
+        return false;
+    }
+    let flushed = match queue.flush() {
+        Ok(()) => true,
+        Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => false,
+        Err(_) => return false,
+    };
+    // `None`: events arrived meanwhile, and the next call dispatches them.
+    let Some(guard) = queue.prepare_read() else { return true };
+    #[cfg(test)]
+    tests::WAITS.fetch_add(1, Ordering::SeqCst);
+    let wanted = if flushed { PollFlags::IN } else { PollFlags::IN | PollFlags::OUT };
+    let fd = guard.connection_fd();
+    let mut fds = [PollFd::new(&fd, wanted)];
+    match poll(&mut fds, Some(&POLL_INTERVAL)) {
+        Ok(_) | Err(Errno::INTR) => {}
+        Err(_) => return false,
+    }
+    if !fds[0].revents().intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP) {
+        return true;
+    }
+    match guard.read() {
+        Ok(_) => true,
+        Err(WaylandError::Io(e)) => e.kind() == std::io::ErrorKind::WouldBlock,
+        Err(_) => false,
+    }
+}
+
+/// How long the shutdown's roundtrip and its final flush each wait at most.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
+
+/// Sends the requests queued so far. `true` when the socket was full and the caller should try again: it then waits
+/// up to [`POLL_INTERVAL`] for the socket to take more.
+fn flush_or_wait(queue: &EventQueue<Reader>, display: &WlDisplay) -> bool {
+    match queue.flush() {
+        Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+        Ok(()) | Err(_) => return false,
+    }
+    let Some(backend) = display.backend().upgrade() else { return false };
+    let fd = backend.poll_fd();
+    let mut fds = [PollFd::new(&fd, PollFlags::OUT)];
+    !matches!(poll(&mut fds, Some(&POLL_INTERVAL)), Err(e) if e != Errno::INTR)
+}
+
+/// The user data of the shutdown's `wl_display.sync`, whose answer sets [`Reader::synced`].
+struct ShutdownSync;
 
 /// The `wl_seat` version whose `release` request destroys the seat on the compositor's side.
 const SEAT_RELEASE_SINCE: u32 = 5;
@@ -364,6 +435,8 @@ struct Reader {
     stopping: bool,
     /// `on_event` panicked: the reader stops and reports nothing more.
     panicked: bool,
+    /// The compositor answered the shutdown's `wl_display.sync`.
+    synced: bool,
 }
 
 impl Reader {
@@ -421,11 +494,16 @@ impl Dispatch<WlRegistry, ()> for Reader {
             wl_registry::Event::Global { name, interface, version } => {
                 if state.manager.is_none() {
                     state.globals.push((name, interface, version));
-                } else if interface == WlSeat::interface().name {
+                } else if interface == WlSeat::interface().name && !state.stopping {
+                    // A seat bound while stopping would announce its tablets after the shutdown's roundtrip, too late
+                    // for `destroy_all`.
                     state.add_seat(registry, name, version, qh);
                 }
             }
             wl_registry::Event::GlobalRemove { name } => {
+                // A global removed before `bind_globals` runs must not be bound: the compositor answers a bind of a
+                // removed global with a protocol error, which closes the window's connection.
+                state.globals.retain(|(global, _, _)| *global != name);
                 if let Some((seat, tablet_seat)) = state.seats.remove(&name) {
                     tablet_seat.destroy();
                     if seat.version() >= SEAT_RELEASE_SINCE {
@@ -440,6 +518,12 @@ impl Dispatch<WlRegistry, ()> for Reader {
 
 impl Dispatch<WlCallback, ()> for Reader {
     fn event(_: &mut Self, _: &WlCallback, _: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+impl Dispatch<WlCallback, ShutdownSync> for Reader {
+    fn event(state: &mut Self, _: &WlCallback, _: wl_callback::Event, _: &ShutdownSync, _: &Connection, _: &QueueHandle<Self>) {
+        state.synced = true;
+    }
 }
 
 impl Dispatch<WlSeat, ()> for Reader {
@@ -631,6 +715,10 @@ fn capability_of(capability: zwp_tablet_tool_v2::Capability) -> Option<Capabilit
 mod tests {
     use super::*;
     use raw_window_handle::{DisplayHandle, HandleError, WindowHandle};
+
+    /// How many times a reader in this process has started its wait on the socket. nextest runs each test in a
+    /// process of its own.
+    pub(super) static WAITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     /// A window whose handles are not Wayland's: a web display and no window handle.
     struct NotWayland;
@@ -924,9 +1012,13 @@ mod tests {
         );
         let Ok(Some(tablet)) = started else { panic!("the reader did not start: {started:?}") };
         let mut got = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while got.iter().filter(|e| matches!(e, TabletEvent::Frame { .. })).count() < 2 {
-            let Ok(event) = received.recv() else { panic!("the reader stopped early after {got:?}") };
-            got.push(event);
+            match received.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                Ok(event) => got.push(event),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("no second frame within 30 s after {got:?}"),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("the reader stopped early after {got:?}"),
+            }
         }
         let Some(&TabletEvent::Type { tool, .. }) = got.first() else { panic!("{got:?}") };
         let expected = [
@@ -984,6 +1076,51 @@ mod tests {
         drop(tablet);
         window.roundtrip();
         assert!(destroyed.lock().unwrap_or_else(PoisonError::into_inner).contains(&"zwp_tablet_seat_v2"), "the shutdown ran");
+        stop_server.store(true, Ordering::SeqCst);
+        let _ = compositor.join();
+    }
+
+    #[test]
+    fn a_reader_stops_when_dropped_even_if_its_wake_up_never_reaches_the_compositor() {
+        let Ok((server_end, client_end)) = std::os::unix::net::UnixStream::pair() else { panic!("no socket pair") };
+        let stop_server = Arc::new(AtomicBool::new(false));
+        let compositor = server::start(server_end, true, Arc::clone(&stop_server), server::Destroyed::default());
+        let window = Arc::new(TestWindow::connect(client_end));
+        let (events, received) = std::sync::mpsc::channel();
+        let started = spawn_tablet(
+            "test-tablet",
+            Arc::clone(&window),
+            move |event| {
+                let _ = events.send(event);
+            },
+            || {},
+        );
+        let Ok(Some(tablet)) = started else { panic!("the reader did not start: {started:?}") };
+        // The compositor has sent everything it will send, so the reader is waiting on the socket.
+        let mut frames = 0;
+        while frames < 2 {
+            match received.recv() {
+                Ok(TabletEvent::Frame { .. }) => frames += 1,
+                Ok(_) => {}
+                Err(_) => panic!("the reader stopped early"),
+            }
+        }
+        // The reader starts a new wait on the socket after the last frame.
+        let seen = WAITS.load(Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while WAITS.load(Ordering::SeqCst) == seen {
+            assert!(Instant::now() < deadline, "the reader never started a wait of its own on the socket");
+            std::thread::yield_now();
+        }
+        // No wake-up is sent, as when the drop's flush finds the socket full.
+        *tablet.wake.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        let (dropped, dropped_received) = std::sync::mpsc::channel();
+        let dropper = std::thread::spawn(move || {
+            drop(tablet);
+            let _ = dropped.send(());
+        });
+        assert_eq!(dropped_received.recv_timeout(std::time::Duration::from_secs(30)), Ok(()), "the drop waits on the reader forever");
+        let _ = dropper.join();
         stop_server.store(true, Ordering::SeqCst);
         let _ = compositor.join();
     }

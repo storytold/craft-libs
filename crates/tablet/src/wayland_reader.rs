@@ -13,7 +13,7 @@ use crate::wayland::{PenEvent, Tool, ToolAxis, ToolKind};
 pub(crate) fn spawn<W>(
     thread_name: &str,
     window: Arc<W>,
-    mut on_update: impl FnMut(Option<PenEvent>) + Send + 'static,
+    mut on_update: impl FnMut(u32, Option<PenEvent>) + Send + 'static,
     on_closed: impl FnOnce() + Send + 'static,
 ) -> Result<craft_wayland::Tablet, Error>
 where
@@ -21,8 +21,8 @@ where
 {
     let mut tools: HashMap<u32, Tool> = HashMap::new();
     let on_event = move |event: TabletEvent| {
-        if let Some(update) = handle(&mut tools, event) {
-            on_update(update);
+        if let Some((tool, update)) = handle(&mut tools, event) {
+            on_update(tool, update);
         }
     };
     match craft_wayland::spawn_tablet(thread_name, window, on_event, on_closed) {
@@ -32,8 +32,8 @@ where
     }
 }
 
-/// Applies one event to its tool; `Some` at the end of a frame that has something to report.
-fn handle(tools: &mut HashMap<u32, Tool>, event: TabletEvent) -> Option<Option<PenEvent>> {
+/// Applies one event to its tool; `Some` with the tool's id at the end of a frame that has something to report.
+fn handle(tools: &mut HashMap<u32, Tool>, event: TabletEvent) -> Option<(u32, Option<PenEvent>)> {
     match event {
         TabletEvent::Type { tool, kind } => {
             tools.entry(tool).or_default().set_kind(if kind == ToolType::Eraser { ToolKind::Eraser } else { ToolKind::Tip });
@@ -58,12 +58,12 @@ fn handle(tools: &mut HashMap<u32, Tool>, event: TabletEvent) -> Option<Option<P
         TabletEvent::Rotation { tool, degrees } => tools.entry(tool).or_default().rotation(degrees),
         TabletEvent::Slider { tool, position } => tools.entry(tool).or_default().slider(position),
         TabletEvent::Button { tool, button, pressed } => tools.entry(tool).or_default().button(button, pressed),
-        TabletEvent::Frame { tool } => return tools.entry(tool).or_default().frame(),
+        TabletEvent::Frame { tool } => return tools.entry(tool).or_default().frame().map(|update| (tool, update)),
         TabletEvent::Removed { tool } => {
             // A tool removed while over the window ends the pen.
             let mut removed = tools.remove(&tool)?;
             removed.proximity_out();
-            return removed.frame().filter(Option::is_none);
+            return removed.frame().filter(Option::is_none).map(|update| (tool, update));
         }
     }
     None
@@ -86,9 +86,24 @@ mod tests {
         for event in events {
             assert_eq!(handle(&mut tools, event), None, "{event:?} is not the end of a frame");
         }
-        let Some(Some(pen)) = handle(&mut tools, TabletEvent::Frame { tool: 7 }) else { panic!("expected a pen event") };
+        let Some((7, Some(pen))) = handle(&mut tools, TabletEvent::Frame { tool: 7 }) else { panic!("expected a pen event of tool 7") };
         assert_eq!((pen.sample.eraser, pen.sample.pressure, pen.position), (true, 1.0, Some([3.0, 4.0])));
         assert_eq!(handle(&mut tools, TabletEvent::Frame { tool: 9 }), None, "another tool that is not near reports nothing");
+    }
+
+    #[test]
+    fn two_tools_report_and_leave_under_their_own_ids() {
+        let mut tools = HashMap::new();
+        for tool in [7, 8] {
+            handle(&mut tools, TabletEvent::ProximityIn { tool, surface: 3, on_window: true });
+            handle(&mut tools, TabletEvent::Down { tool });
+        }
+        let Some((8, Some(pen))) = handle(&mut tools, TabletEvent::Frame { tool: 8 }) else { panic!("expected a pen event of tool 8") };
+        assert!(pen.down);
+        handle(&mut tools, TabletEvent::ProximityOut { tool: 7 });
+        assert_eq!(handle(&mut tools, TabletEvent::Frame { tool: 7 }), Some((7, None)), "the exit names the tool that left");
+        let Some((8, Some(still))) = handle(&mut tools, TabletEvent::Frame { tool: 8 }) else { panic!("tool 8 is still near") };
+        assert!(still.down, "the other tool keeps its stroke");
     }
 
     #[test]
@@ -96,7 +111,7 @@ mod tests {
         let mut tools = HashMap::new();
         handle(&mut tools, TabletEvent::ProximityIn { tool: 7, surface: 3, on_window: true });
         handle(&mut tools, TabletEvent::Frame { tool: 7 });
-        assert_eq!(handle(&mut tools, TabletEvent::Removed { tool: 7 }), Some(None));
+        assert_eq!(handle(&mut tools, TabletEvent::Removed { tool: 7 }), Some((7, None)));
         assert!(tools.is_empty());
         assert_eq!(handle(&mut tools, TabletEvent::Removed { tool: 8 }), None, "a tool the reader never saw");
     }
@@ -115,7 +130,7 @@ mod tests {
                 Ok(DisplayHandle::web())
             }
         }
-        let started = spawn("test-tablet", Arc::new(NotWayland), |_| {}, || {});
+        let started = spawn("test-tablet", Arc::new(NotWayland), |_, _| {}, || {});
         assert!(matches!(started, Err(Error::Unavailable(_))), "{started:?}");
     }
 }
