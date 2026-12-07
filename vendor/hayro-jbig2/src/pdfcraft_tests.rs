@@ -210,65 +210,6 @@ fn empty_class_jbig2_dictionary(classes: u32, height: u32) -> Vec<u8> {
     dictionary
 }
 
-/// A Huffman-coded symbol dictionary of `symbols` white symbols of width 1 and `height` rows, none
-/// exported, for `height` from 76 up.
-fn narrow_jbig2_dictionary(symbols: u32, height: u32) -> Vec<u8> {
-    let mut bits = Bits::default();
-    bits.put(0b11111, 5); // height class delta, the upper line of table B.4
-    bits.put(height - 76, 32);
-    bits.put(0b10, 2); // width delta 1 (B.2)
-    for _ in 1..symbols {
-        bits.put(0, 1); // width delta 0 (B.2)
-    }
-    bits.put(0b111111, 6); // end of the class (B.2)
-    let rows = height.div_ceil(8) + 1; // an MMR-coded white bitmap: one bit a row
-    bits.table_b1(rows); // BMSIZE (B.1)
-    bits.align();
-    for _ in 0..rows {
-        bits.put(0xFF, 8);
-    }
-    bits.table_b1(symbols); // the first export run, not exported, is all of them
-    let mut dictionary = vec![0x00, 0x01]; // Huffman, tables B.4, B.2, B.1, B.1
-    dictionary.extend_from_slice(&0u32.to_be_bytes()); // exported
-    dictionary.extend_from_slice(&symbols.to_be_bytes()); // new
-    dictionary.extend_from_slice(&bits.bytes);
-    dictionary
-}
-
-/// A Huffman-coded symbol dictionary of one white symbol of `width` columns in each height class
-/// of `heights` (rising), none exported: wide symbols hold many pixels in few retained words.
-fn wide_jbig2_dictionary(width: u32, heights: &[u32]) -> Vec<u8> {
-    let mut bits = Bits::default();
-    let mut previous = 0;
-    for &height in heights {
-        match height - previous {
-            // Height class delta (table B.4): 1, or the upper line.
-            1 => bits.put(0, 1),
-            delta => {
-                bits.put(0b11111, 5);
-                bits.put(delta - 76, 32);
-            }
-        }
-        previous = height;
-        bits.put(0b111110, 6); // width delta, the upper line of table B.2
-        bits.put(width - 75, 32);
-        bits.put(0b111111, 6); // end of the class (B.2)
-        let rows = height.div_ceil(8) + 1; // an MMR-coded white bitmap: one bit a row
-        bits.table_b1(rows); // BMSIZE (B.1)
-        bits.align();
-        for _ in 0..rows {
-            bits.put(0xFF, 8);
-        }
-    }
-    let symbols = u32::try_from(heights.len()).unwrap();
-    bits.table_b1(symbols); // the first export run, not exported, is all of them
-    let mut dictionary = vec![0x00, 0x01]; // Huffman, tables B.4, B.2, B.1, B.1
-    dictionary.extend_from_slice(&0u32.to_be_bytes()); // exported
-    dictionary.extend_from_slice(&symbols.to_be_bytes()); // new
-    dictionary.extend_from_slice(&bits.bytes);
-    dictionary
-}
-
 /// An intermediate generic region, white, every row typical: it decodes in a few bytes however
 /// large it is.
 fn jbig2_white_region(width: u32, height: u32) -> Vec<u8> {

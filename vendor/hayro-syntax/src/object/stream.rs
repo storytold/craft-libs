@@ -699,7 +699,7 @@ mod tests {
     }
 
     /// PdfCraft patch (36): the bytes of the stream read from `data`, or `None`.
-    fn read_data(data: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    fn read_data(data: &[u8]) -> Option<Vec<u8>> {
         Reader::new(data).read_with_context::<Stream<'_>>(&ReaderContext::dummy()).map(|s| s.data.to_vec())
     }
 

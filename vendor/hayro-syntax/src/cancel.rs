@@ -167,9 +167,9 @@ impl<R: std::io::Read> std::io::Read for Input<'_, R> {
 }
 
 #[cfg(test)]
-pub(crate) fn stop_at(n: usize) -> (Control, alloc::sync::Arc<core::sync::atomic::AtomicUsize>) {
+pub(crate) fn stop_at(n: usize) -> (Control, Arc<core::sync::atomic::AtomicUsize>) {
     use core::sync::atomic::{AtomicUsize, Ordering};
-    let polls = alloc::sync::Arc::new(AtomicUsize::new(0));
+    let polls = Arc::new(AtomicUsize::new(0));
     let counter = polls.clone();
     let cancel = Cancellation::new(move || counter.fetch_add(1, Ordering::Relaxed) + 1 == n);
     (Control::new(&cancel), polls)
