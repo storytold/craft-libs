@@ -2,7 +2,8 @@
 //! a VORBIS_COMMENT naming the encoder, then fixed-size frames. Each channel of each frame is coded
 //! as constant, verbatim, a fixed polynomial predictor or linear prediction, whichever is smallest,
 //! with partitioned Rice codes; of the linear prediction orders, only the one whose Levinson–Durbin
-//! error promises the fewest bits is coded (the best three at level 8). Stereo frames also try
+//! error promises the fewest bits is coded (level 8 codes more, so that it never loses to a lower
+//! level; see [`Effort`]). Stereo frames also try
 //! left/side, side/right and mid/side. The STREAMINFO sizes and MD5 are only known at the end:
 //! [`Encoder::streaminfo`] is written over [`STREAMINFO_OFFSET`] once [`Encoder::finish`] has run.
 //!
@@ -306,19 +307,20 @@ mod tests {
     }
 
     /// Coding only the best estimated linear prediction orders makes files at most 0.1% larger
-    /// than coding every order, at each level that searches orders; they still decode to the clip,
-    /// and level 8 stays the smallest level.
+    /// than coding every order, at each level that searches orders, and they still decode to the
+    /// clip. Level 8 is no larger than any lower level.
     #[test]
     fn estimated_orders_cost_at_most_a_tenth_of_a_percent() {
         let clip = clip();
         let mut sizes = Vec::new();
-        for level in 3..=8 {
+        for level in 0..=8 {
             let file = encode(&clip, level, false);
             let every = encode(&clip, level, true).len();
             assert!(file.len() * 1000 <= every * 1001, "level {level}: {} bytes, {every} coding every order", file.len());
             assert_eq!(crate::flac::decode(&file).unwrap().channels, clip, "level {level}");
             sizes.push(file.len());
         }
-        assert!(sizes[5] <= sizes[4], "level 8 is larger than level 7: sizes of levels 3-8 {sizes:?}");
+        let smallest = sizes.iter().copied().min();
+        assert_eq!(sizes.last().copied(), smallest, "level 8 is not the smallest: sizes of levels 0-8 {sizes:?}");
     }
 }

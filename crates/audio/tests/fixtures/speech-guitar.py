@@ -25,7 +25,7 @@ SECONDS = 2.0
 N = int(RATE * SECONDS)
 rng = random.Random(5426)
 
-# Formant targets (Hz) F1-F5 and bandwidths, per sound.
+# Formant targets (Hz) F1-F5 per sound; one set of bandwidths serves all sounds.
 VOWELS = {
     "a": (750, 1220, 2600, 3300, 4200),
     "e": (480, 1900, 2550, 3350, 4200),

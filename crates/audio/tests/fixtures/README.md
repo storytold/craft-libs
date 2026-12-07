@@ -1,5 +1,6 @@
 Tiny fixtures for `tests/audio/decode_extensions.rs`: one per container or codec that
-`DECODE_EXTENSIONS` names and the crate cannot write itself. All are a 0.1 s mono 440 Hz sine
+`DECODE_EXTENSIONS` names and the crate cannot write itself. Except for `speech-guitar.flac`
+(described at the end, a FLAC clip for the encoder's own tests), all are a 0.1 s mono 440 Hz sine
 from ffmpeg's `sine` generator (`F="-y -f lavfi -i sine=frequency=440:duration=0.1 -ac 1"`).
 
 From SoundCraft (`crates/audio-io/tests/fixtures`), made with ffmpeg 8.0:
