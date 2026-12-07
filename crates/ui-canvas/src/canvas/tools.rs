@@ -836,8 +836,15 @@ impl CanvasTool for ZoomTool {
         let mut view = space.view;
         let mut drag = drag;
         drag.drag(&mut view, pointer.pos, size, ppp, &scheme);
-        // Shift held at the release fills the view with the rectangle instead of fitting it; zooming out wins.
-        let how = match (out, pointer.mods.shift) {
+        // Shift held at the release fills the view with a rectangle on the document instead of fitting it; one that
+        // runs onto the pasteboard keeps the fit, and zooming out wins.
+        let on_document = drag.rect().is_some_and(|rect| {
+            [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].into_iter().all(|corner| {
+                let at = view.to_doc(corner);
+                (0.0..=size.width).contains(&at.x) && (0.0..=size.height).contains(&at.y)
+            })
+        });
+        let how = match (out, pointer.mods.shift && on_document) {
             (true, _) => RectZoom::Out,
             (false, true) => RectZoom::Fill,
             (false, false) => RectZoom::Fit,

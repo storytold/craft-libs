@@ -86,3 +86,24 @@ fn shift_leaves_zooming_out_and_scrubbing_alone() {
     };
     assert_eq!(scrub(Modifiers::SHIFT), scrub(Modifiers::NONE), "Shift changes no scrub");
 }
+
+#[trial]
+fn a_shift_rectangle_that_runs_onto_the_pasteboard_keeps_the_fit() {
+    // At a quarter zoom the 1200 x 900 document shows as 300 x 225 points about the view's centre, with pasteboard
+    // around it.
+    let small = |room: egui::Rect| CanvasView::new(room, craft_behavior::kurbo::Point::new(600.0, 450.0), 0.25);
+    let zoom = |held: Modifiers, (a, b): (Vec2, Vec2)| {
+        let mut rig = Rig::new(tool(false, false), small);
+        let centre = rig.centre();
+        let (a, b) = (centre + a, centre + b);
+        rig.fixture.hold(held);
+        rig.press(a);
+        rig.drag_to(a, b, 6, FRAME);
+        rig.release(b, FRAME);
+        rig.view()
+    };
+    let inside = (Vec2::new(-100.0, -20.0), Vec2::new(100.0, 20.0));
+    let across = (Vec2::new(-100.0, -20.0), Vec2::new(200.0, 20.0));
+    assert!(zoom(Modifiers::SHIFT, inside).zoom > zoom(Modifiers::NONE, inside).zoom, "a rectangle on the document fills");
+    assert_eq!(zoom(Modifiers::SHIFT, across), zoom(Modifiers::NONE, across), "a rectangle onto the pasteboard fits, Shift or not");
+}
