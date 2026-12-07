@@ -652,7 +652,7 @@ fn patterns_from_embedded(packs: &[&EmbeddedPack], errors: &mut Vec<(String, Str
             if text.is_empty() {
                 continue;
             }
-            let read = if name == NONSTANDARD { Patterns::from_huhyphn(text) } else { Patterns::parse_checked(text) };
+            let read = if name == NONSTANDARD { Patterns::from_huhyphn(text) } else { Ok(Patterns::parse(text)) };
             match read.and_then(|p| if p.is_empty() { Err("no patterns".into()) } else { Ok(p) }) {
                 Ok(patterns) => return Some(patterns),
                 Err(error) => {
@@ -683,11 +683,13 @@ fn remember_patterns(s: &mut State, lang: ProofLang, found: Option<Arc<Patterns>
     s.hyphenation_bytes = s.hyphenation_bytes.saturating_add(bytes);
 }
 
-/// Read installed UTF-8 patterns in the format selected by the pack filename.
+/// Read installed UTF-8 patterns (at most the dictionary cap): `hyphenation.nonstandard` with the
+/// Libhyphen reader, `hyphenation.pat` as TeX or plain Liang patterns, as before, whatever its
+/// first line says.
 fn load_patterns(path: &Path) -> Result<Patterns, String> {
     let bytes = read_capped(path, crate::hunspell::MAX_FILE)?;
     let text = String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8", path.display()))?;
-    let read = if path.file_name().is_some_and(|name| name == NONSTANDARD) { Patterns::from_huhyphn(&text) } else { Patterns::parse_checked(&text) };
+    let read = if path.file_name().is_some_and(|name| name == NONSTANDARD) { Patterns::from_huhyphn(&text) } else { Ok(Patterns::parse(&text)) };
     let p = read.map_err(|e| format!("{}: {e}", path.display()))?;
     if p.is_empty() {
         return Err(format!("{}: no patterns", path.display()));
@@ -792,12 +794,42 @@ mod tests {
     /// Regression: malformed pack patterns keep their line number.
     #[test]
     fn malformed_pack_patterns_keep_their_line_number() {
-        let path = std::env::temp_dir().join(format!("craft-proof-pattern-error-{}.pat", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NONSTANDARD);
         std::fs::write(&path, "UTF-8\nas5szony/sz=,0,1\n").unwrap();
         let error = load_patterns(&path).unwrap_err();
-        std::fs::remove_file(&path).unwrap();
         assert!(error.contains("line 2"), "{error}");
         assert!(error.contains("invalid start"), "{error}");
+    }
+
+    /// A legacy pack whose `hyphenation.pat` starts with a `UTF-8` line keeps the TeX reader,
+    /// installed or embedded; only an explicit `hyphenation.nonstandard` brings replacement rules.
+    /// Both pattern files are invented for this test.
+    #[test]
+    fn legacy_utf8_pattern_packs_keep_tex_reading_and_nonstandard_stays_explicit() {
+        const LEGACY: &str = "UTF-8\n% written before nonstandard patterns\nba1na 1na\n\\hyphenation{\nna-na\n}\n";
+        const INVENTED_NONSTANDARD: &str = "UTF-8\n% invented test records\n1ka\nas5sza/sz=,2,1\n";
+        let banana: Vec<char> = "banana".chars().collect();
+        let kassza: Vec<char> = "kassza".chars().collect();
+        let read_as_tex = |p: &Patterns| {
+            assert!(!p.has_nonstandard());
+            assert_eq!(p.points(&banana), Some(vec![2, 4]));
+            assert_eq!(p.exception("nana"), Some(&[2][..]));
+        };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(HYPHENATION), LEGACY).unwrap();
+        let mut errors = Vec::new();
+        read_as_tex(&patterns_from_directory(dir.path(), &mut errors).unwrap());
+        let embedded = EmbeddedPack { locale: "hu", aff: b"", dic: b"", patterns: LEGACY, nonstandard: "" };
+        read_as_tex(&patterns_from_embedded(&[&embedded], &mut errors).unwrap());
+        assert!(errors.is_empty(), "{errors:?}");
+
+        let expected = Some(vec![crate::patterns::Opportunity { at: 3, suffix: "z".into() }]);
+        std::fs::write(dir.path().join(NONSTANDARD), INVENTED_NONSTANDARD).unwrap();
+        assert_eq!(patterns_from_directory(dir.path(), &mut errors).unwrap().opportunities(&kassza), expected);
+        let embedded = EmbeddedPack { nonstandard: INVENTED_NONSTANDARD, ..embedded };
+        assert_eq!(patterns_from_embedded(&[&embedded], &mut errors).unwrap().opportunities(&kassza), expected);
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     /// #5208 review: until Language packs are published, the default build embeds the

@@ -242,9 +242,9 @@ mod tests {
     /// Regression: utf8 bom keeps inserted letter rules and line errors.
     #[test]
     fn utf8_bom_keeps_inserted_letter_rules_and_line_errors() {
-        let p = Patterns::parse_checked("\u{feff}UTF-8\nas5szon2y/sz=,2,1\n").unwrap();
+        let p = Patterns::from_huhyphn("\u{feff}UTF-8\nas5szon2y/sz=,2,1\n").unwrap();
         assert_eq!(p.opportunities(&"asszony".chars().collect::<Vec<_>>()).unwrap(), vec![Opportunity { at: 2, suffix: "z".into() }]);
-        let e = Patterns::parse_checked("\u{feff}UTF-8\nas5szony/sz=,0,1").unwrap_err();
+        let e = Patterns::from_huhyphn("\u{feff}UTF-8\nas5szony/sz=,0,1").unwrap_err();
         assert!(e.contains("line 2"), "{e}");
     }
     /// Regression: inserted letters are not ordinary points.
@@ -288,7 +288,9 @@ mod tests {
     /// Broken upstream records do not disable neighbouring valid rules or change source bytes.
     #[test]
     fn malformed_upstream_records_are_skipped_and_reported() {
-        let text = "UTF-8\nas5szon2y/sz=,2,1\n.mas5száz8s3zok1ni/sz=3,1,1,14\ngic5csetek/cs=,3,1 ,1,9\nkön5nyen/ny=,3,1\n";
+        // Invented records with the two malformed shapes: a digit in the replacement plus extra
+        // fields, and a stray space before repeated fields.
+        let text = "UTF-8\nas5szon2y/sz=,2,1\n.kos5szo8s3zal1te/sz=3,1,1,12\npac5csolat/cs=,3,1 ,1,8\ntán5nyal/ny=,3,1\n";
         let original = text.as_bytes().to_vec();
         let mut warnings = Vec::new();
         let p = Patterns::read_huhyphn(text, |w| warnings.push(w.to_owned())).unwrap();

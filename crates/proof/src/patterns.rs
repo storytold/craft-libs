@@ -135,25 +135,10 @@ impl Patterns {
     /// start of a line). A whole TeX pattern file works as is: `\patterns{…}` holds patterns and
     /// `\hyphenation{…}` exception words written with their hyphens (`ni-gdy`), and other
     /// commands' arguments (`\message{…}`) are skipped; outside any block, a token with a hyphen
-    /// is an exception and anything else a pattern.
+    /// is an exception and anything else a pattern. A file is always read this way, even when its
+    /// first line is a `UTF-8` charset line; Libhyphen replacement rules are read only by
+    /// [`Patterns::from_huhyphn`].
     pub fn parse(text: &str) -> Patterns {
-        Self::parse_checked(text).unwrap_or_else(|e| {
-            log::warn!("hyphenation patterns: {e}");
-            Self::default()
-        })
-    }
-
-    /// Parse patterns, retaining line-numbered errors for malformed Libhyphen replacements.
-    pub fn parse_checked(text: &str) -> Result<Patterns, String> {
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        if text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with(['%', '#'])) == Some("UTF-8") {
-            return Self::from_huhyphn(text);
-        }
-        Ok(Self::parse_tex(text))
-    }
-
-    /// Compile TeX patterns and exceptions without changing the source data.
-    fn parse_tex(text: &str) -> Patterns {
         let mut p = Patterns::default();
         let mut block = Block::Patterns;
         for line in text.lines() {
@@ -389,5 +374,15 @@ mod tests {
         let w: Vec<char> = "abcdefghijklmn".chars().collect();
         assert_eq!(p.values(&w).unwrap()[13], 5);
         assert!(p.to_tex().contains(&".ab4cdefghijklm5n".to_string()));
+    }
+
+    /// A TeX file with a `UTF-8` charset line keeps the TeX reader: several patterns on a line,
+    /// exception blocks, and no replacement rules.
+    #[test]
+    fn utf8_headed_tex_files_keep_the_tex_reader() {
+        let p = Patterns::parse("UTF-8\n% written before nonstandard patterns\nba1na 1na\n\\hyphenation{\nna-na\n}\n");
+        assert!(!p.has_nonstandard());
+        assert_eq!(p.points(&"banana".chars().collect::<Vec<_>>()), Some(vec![2, 4]));
+        assert_eq!(p.exception("nana"), Some(&[2][..]));
     }
 }
