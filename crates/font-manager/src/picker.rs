@@ -1423,11 +1423,16 @@ impl Component for FontPicker<'_> {
         let host = self.host_name();
         let current = host.as_deref().or(cx.value().map(String::as_str)).unwrap_or("");
         let compact = self.compact || cx.env.get::<ControlPlace>() == ControlPlace::Ribbon || cx.env.get::<InBar>().0;
+        // At its least (a row or a value column too narrow for the whole name), the field is as a text field and a combo
+        // box at theirs: only its adornments count, and it shows the start of the name in the room it is given, so a
+        // row keeps its label beside it and a property row keeps it in its value column.
+        let least = cx.proposal == craft_behavior::Proposal::Min;
         let widest = if compact {
             let height = cx.field_text(&TextRun::new(if current.is_empty() { " " } else { current })).y;
             Vec2::new(cx.tokens.size.length.short, height)
         } else {
-            [NAME_SAMPLE, current].into_iter().map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max)
+            let widest = [NAME_SAMPLE, current].into_iter().map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max);
+            if least { Vec2::new(0.0, widest.y) } else { widest }
         };
         let name = cx.words::<FontPickerWords>().list.clone();
         let has_note = self.missing_face(current).is_some();

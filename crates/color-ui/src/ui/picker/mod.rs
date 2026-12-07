@@ -18,6 +18,7 @@ pub(crate) mod screen_pick;
 pub(crate) mod shift_step_tests;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+mod system_panel;
 #[cfg(all(test, feature = "screen-testing"))]
 pub(crate) mod test_rig;
 pub(crate) mod value;
@@ -38,6 +39,7 @@ use super::{AreaMode, ColorWarning};
 pub(crate) use channel::channel_name;
 pub use channel::{ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, TrackRamp};
 pub(crate) use full::TWO_COLUMNS;
+pub use system_panel::{PanelSession, SystemPanel};
 pub use value::ColorConstraint;
 use value::Rules;
 
@@ -87,6 +89,9 @@ pub enum ColorPickerLayout {
     /// over Only Web Colors; beside them the compare block with its warnings column and the actions cell (the dialog's
     /// buttons), over two field groups, every model's channels at once with radios choosing what the area shows.
     Full,
+    /// The swatch, the hex row and a "Choose Color…" button in one row, which opens the system colour panel (see
+    /// [`SystemPanel`]). With no support or after an error it draws the Compact layout plus an error line.
+    SystemPanel,
 }
 
 /// The screen-pick button's press, for the host that samples the screen.
@@ -133,6 +138,8 @@ pub struct ColorPickerOutput {
     pub events: EditEvents<PickedColor>,
     /// The screen-pick button's press this pass.
     pub screen_pick: Option<ScreenPickGesture>,
+    /// The Choose Color press this pass.
+    pub choose: bool,
     /// Input a field committed in this pass that was held to its range: the host shows the range alert.
     pub held: Option<HeldInput>,
     /// The compare block's current half was activated this pass.
@@ -185,6 +192,8 @@ craft_ui::words! {
         sample_screen: "colorPicker.sampleScreen" = "Sample color from the screen";
         /// The channel rows' group name.
         channels: "colorPicker.channels" = "Channels";
+        /// Opens the system colour panel.
+        choose_color: "colorPicker.chooseColor" = "Choose Color…";
     }
 }
 
@@ -214,6 +223,7 @@ const SAME_AS_EMITTED: f32 = 1e-4;
 /// What the children of one pass reported.
 #[derive(Default)]
 struct Collected {
+    choose: bool,
     /// The children's edits as edits of the colour shown, in the order they were made.
     edits: EditEvents<PickedColor>,
     /// Colours the compare swatch and the warning chips set.
@@ -227,6 +237,8 @@ struct Collected {
     web_pick: Option<bool>,
     /// The picker held no colour when the pass began: its edits begin from Mixed.
     empty: bool,
+    /// The hex field holds text that is no colour.
+    hex_unparsed: bool,
     /// Input a field committed held to its range.
     held: Option<HeldInput>,
 }
@@ -336,6 +348,9 @@ impl Pass<'_> {
 pub struct ColorPicker<'a> {
     label: Label,
     value: Bind<'a, PickedColor>,
+    /// A stable script name for the picker and its parts.
+    #[prop(into)]
+    automation_key: Option<Arc<str>>,
     /// The layout; Compact by default.
     #[prop]
     layout: ColorPickerLayout,
@@ -347,6 +362,14 @@ pub struct ColorPicker<'a> {
     /// shows its check box; the Compact layout has none, the host sets it.
     #[prop]
     web_colors: Option<Bind<'a, bool>>,
+    /// The `SystemPanel` layout's session slot, held by the host: a plain field, not a prop (the slot holds a
+    /// main-thread session).
+    system_panel: Option<&'a mut SystemPanel>,
+    /// Whether the system panel is offered, where the host holds the panel itself and lends no slot (`system_panel`):
+    /// the `SystemPanel` layout shows Choose Color while it is, and a press reports [`ColorPickerOutput::choose`] for
+    /// the host to open its panel.
+    #[prop]
+    hosted_panel: Option<bool>,
     /// Compact only: whether the picker edits the alpha, with an "Opacity" row and eight hex digits.
     #[prop]
     alpha: bool,
@@ -360,6 +383,18 @@ pub struct ColorPicker<'a> {
     /// Disables the screen-pick button while the host samples.
     #[prop]
     eyedropper_busy: bool,
+    /// Incomplete hex digits stay in the hex field when it loses the focus, marked invalid, and the colour stays the
+    /// last valid one typed, instead of the field putting back the colour it started from.
+    #[prop]
+    keeps_incomplete_hex: bool,
+    /// A line in the bad tone under the hex field while its text is no colour ("Enter six hex digits, for example
+    /// FF80C0."), as FilmCraft's colour editor said; without it the reason shows only as the field's tooltip.
+    #[prop(into)]
+    incomplete_hex_note: Option<Label>,
+    /// The picker's first show leaves the keyboard focus where it is instead of on the hex field with its text
+    /// selected: FilmCraft's colour editors opened with nothing focused.
+    #[prop]
+    hex_unfocused: bool,
     /// The Full layout's compare block: the colour being edited over this one, the colour the host started from; a
     /// click on it sets it again, with the model values it carries. Without it the block shows the colour at the
     /// picker's first show.
@@ -395,14 +430,20 @@ impl<'a> ColorPicker<'a> {
         ColorPicker {
             label: label.into(),
             value,
+            automation_key: None,
             layout: ColorPickerLayout::default(),
             models: None,
             mode: None,
             web_colors: None,
+            system_panel: None,
+            hosted_panel: None,
             alpha: false,
             dynamic_tracks: true,
             eyedropper: false,
             eyedropper_busy: false,
+            keeps_incomplete_hex: false,
+            incomplete_hex_note: None,
+            hex_unfocused: false,
             compare: None,
             compare_none: false,
             warnings: Vec::new(),
@@ -451,11 +492,18 @@ impl<'a> ColorPicker<'a> {
 }
 
 impl<'a> ColorPicker<'a> {
+    /// The session slot of the `SystemPanel` layout, held by the host.
+    pub fn system_panel(mut self, slot: &'a mut SystemPanel) -> Self {
+        self.system_panel = Some(slot);
+        self
+    }
+
     /// Shows the picker.
     pub fn show(self, ui: &mut Ui) -> ColorPickerOutput {
         let ColorPicker {
             label,
             mut value,
+            automation_key,
             layout,
             models,
             mut mode,
@@ -464,15 +512,36 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks,
             eyedropper,
             eyedropper_busy,
+            keeps_incomplete_hex,
+            incomplete_hex_note,
+            hex_unfocused,
             compare,
             compare_none,
             warnings,
             constrain,
             sampled,
             mut shown_model,
+            system_panel,
+            hosted_panel,
             focus_lab_lightness,
             lab_values_as_shown,
         } = self;
+        // A host that holds the panel itself says whether it is offered; a lent slot opens the platform's panel or a
+        // scripted one.
+        let available = match hosted_panel {
+            Some(offered) => offered,
+            None => craft_window::color_panel::available() || system_panel.as_ref().is_some_and(|slot| slot.scripted),
+        };
+        let panel_error = if layout == ColorPickerLayout::SystemPanel {
+            system_panel
+                .as_ref()
+                .and_then(|slot| slot.error.clone())
+                .or_else(|| (!available).then(|| craft_window::color_panel::SystemPanelError::Unsupported.to_string()))
+        } else {
+            None
+        };
+        let layout =
+            if layout == ColorPickerLayout::SystemPanel && (!available || panel_error.is_some()) { ColorPickerLayout::Compact } else { layout };
         let full = layout == ColorPickerLayout::Full;
         let models: Vec<&'a dyn ColorModel> = models
             .unwrap_or_else(|| builtin_models().into_iter().filter(|m| if full { m.default_on().full } else { m.default_on().compact }).collect());
@@ -486,6 +555,12 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks,
             eyedropper,
             eyedropper_busy,
+            keeps_incomplete_hex,
+            incomplete_hex_note,
+            hex_unfocused,
+            key: automation_key.as_ref().map(|key| key.to_string()),
+            retry_panel: layout == ColorPickerLayout::Compact && available && panel_error.is_some(),
+            panel_error: panel_error.map(Label::from),
         };
         let mut run = Run {
             name: Arc::from(label.as_str()),
@@ -504,16 +579,22 @@ impl<'a> ColorPicker<'a> {
             latest: PickedColor::rgb(Srgba::BLACK),
             empty: false,
             events: EditEvents::new(),
+            system_panel,
         };
-        let shown = Stack::new().label(label).show(ui, |ui, body| run.show(ui, body));
-        let (events, screen_pick, held, restored) = shown.inner.unwrap_or_default();
-        ColorPickerOutput { response: shown.output, events, screen_pick, held, restored }
+        let mut stack = Stack::new().label(label);
+        if let Some(key) = automation_key {
+            stack = stack.automation_key(key);
+        }
+        let shown = stack.show(ui, |ui, body| run.show(ui, body));
+        let (events, screen_pick, choose, held, restored) = shown.inner.unwrap_or_default();
+        ColorPickerOutput { response: shown.output, events, screen_pick, choose, held, restored }
     }
 }
 
 /// One pass of the picker: its body settles the rules, shows the children and applies each child's output to the
 /// bound colour in the same pass.
 struct Run<'s, 'a> {
+    system_panel: Option<&'s mut SystemPanel>,
     /// The picker's name, the label of the edits it makes itself.
     name: Arc<str>,
     full: bool,
@@ -539,7 +620,34 @@ struct Run<'s, 'a> {
 }
 
 impl<'a> Run<'_, 'a> {
-    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, Option<HeldInput>, bool) {
+    fn poll_panel(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, rules: &Rules<'_>) {
+        // Each pass polls its own reading; AppKit does not wake egui while its panel changes.
+        let mut panel_color = None;
+        if let Some(slot) = self.system_panel.as_mut() {
+            match slot.poll(ui.ctx()) {
+                Some(Ok(state)) => {
+                    if !state.open && (state.color.is_none() || ui.input(|input| input.focused)) {
+                        slot.close();
+                    }
+                    if let Some([r, g, b]) = state.color {
+                        panel_color = Some(craft_theme::Rgba([r, g, b, self.latest.color.to_rgba().0[3]]).into());
+                    }
+                }
+                Some(Err(error)) => {
+                    slot.error = Some(error);
+                    slot.close();
+                    ui.ctx().request_repaint();
+                }
+                None => {}
+            }
+        }
+        if let Some(color) = panel_color {
+            let next = self.latest.with_color(color, rules);
+            self.set(body, next);
+        }
+    }
+
+    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, bool, Option<HeldInput>, bool) {
         let memo = body.memory::<Memo>().clone();
         let held_mode = self.mode.as_ref().and_then(|held| held.read(&mut *body)).and_then(|held| held.same().copied());
         let mut mode = held_mode.unwrap_or(memo.mode);
@@ -565,7 +673,7 @@ impl<'a> Run<'_, 'a> {
         let held_model = self.shown_model.as_ref().and_then(|held| held.read(&mut *body)).and_then(|held| held.same().copied()).flatten();
         let wanted = if self.shown_model.is_some() { held_model } else { memo.model };
         let model = wanted.filter(|id| self.models.iter().any(|m| m.id() == *id)).or_else(|| self.models.first().map(|m| m.id()));
-        let initial_focus = first_show && body.resolved.enabled;
+        let initial_focus = first_show && body.resolved.enabled && !self.parts.hex_unfocused;
         let lab_lightness_first = self.full && self.focus_lab_lightness && self.models.iter().any(|model| model.id() == LabModel.id());
         let held = self.value.read(&mut *body).and_then(|held| held.same().copied());
         // A host that stores the colour alone gives back neither the model values (the hue of a grey) nor, through its
@@ -593,6 +701,7 @@ impl<'a> Run<'_, 'a> {
         let empty = held.is_none();
         self.empty = empty;
         self.latest = held.unwrap_or(PickedColor::rgb(Srgba::BLACK));
+        self.poll_panel(ui, body, &rules);
         if let Some(color) = self.sampled {
             let next = self.latest.with_color(color.with_alpha(self.latest.color.a), &rules);
             self.set(body, next);
@@ -613,11 +722,31 @@ impl<'a> Run<'_, 'a> {
         let mut got = Collected { empty, ..Collected::default() };
         self.parts.run(ui, &pass, &mut got);
 
+        let before_children = self.latest.color.to_rgba();
         for edit in got.edits {
             self.land(body, edit);
         }
         for picked in got.clicks {
             self.set(body, picked.through(&rules));
+        }
+        if self.latest.color.to_rgba() != before_children
+            && let Some(slot) = self.system_panel.as_mut().filter(|slot| slot.is_open())
+        {
+            let [r, g, b, _] = self.latest.color.to_rgba().0;
+            if let Err(error) = slot.set([r, g, b]) {
+                if !matches!(slot.poll(ui.ctx()), Some(Ok(state)) if !state.open && state.color.is_none()) {
+                    slot.error = Some(error);
+                }
+                slot.close();
+                ui.ctx().request_repaint();
+            }
+        }
+        if got.choose
+            && let Some(slot) = self.system_panel.as_mut()
+        {
+            let [r, g, b, _] = self.latest.color.to_rgba().0;
+            let _ = slot.open([r, g, b]);
+            ui.ctx().request_repaint();
         }
         if let Some(next) = got.mode_pick.filter(|next| *next != mode) {
             self.write_mode(body, mode, next);
@@ -649,7 +778,7 @@ impl<'a> Run<'_, 'a> {
                 None => body.memory::<Memo>().model = Some(next),
             }
         }
-        (std::mem::take(&mut self.events), got.screen_pick, got.held, got.restored)
+        (std::mem::take(&mut self.events), got.screen_pick, got.choose, got.held, got.restored)
     }
 
     /// Lands `event`, an edit of the colour: a gesture's end takes the colour it began from, the binding takes the
