@@ -1012,6 +1012,124 @@ fn a_native_stepped_palette_on_a_denser_monitor_fits_its_work_area_there() {
     assert_eq!(palette_steps(&dock), Some(2), "the column wraps to fit the dense monitor's work area");
 }
 
+/// A native stepped palette whose placement has no saved place but names a denser monitor opens where its group sits
+/// in the main window, on the main window's monitor: the group's place is in the main window's points, at its scale.
+#[trial]
+fn a_native_stepped_palette_with_no_saved_place_opens_at_the_main_windows_scale() {
+    let system = Arc::new(FakeSystem::new());
+    let dense = MonitorKey::new("Dense", [3200, 2800]);
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("Main", [1600, 700]), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]),
+        Monitor::new(dense.clone(), [1600, 0], [3200, 2800], 2.0).with_work_px([1600, 0], [3200, 2720]),
+    ]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    // The group sits at x 1000 on the main monitor; at the dense monitor's scale that would be past its right edge.
+    // 30 rows at one step are taller than the main monitor's 660 points of work area and shorter than the dense one's.
+    let mut palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(900.0, 40.0), Vec2::new(192.0, 240.0)));
+    let mut saved = Placement::new([192.0, 240.0], 2.0);
+    saved.monitor = Some(dense);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 30);
+    let at = opened_palette(&mut dock);
+    assert_eq!(palette_steps(&dock), Some(2), "the column wraps to fit the main monitor's work area");
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 660.0));
+    assert!(work.contains_rect(at), "the window is inside the main monitor's work area: {at:?}");
+}
+
+/// On macOS a window's points are desktop points shared by every monitor, so a native stepped palette with no saved
+/// place, whose group sits on a denser monitor beside the main window's, opens on that monitor and fits its work area.
+#[trial]
+fn a_native_stepped_palette_with_no_saved_place_opens_on_a_denser_monitor_on_macos() {
+    let system = Arc::new(FakeSystem::new());
+    let main = MonitorKey::new("Main", [1600, 700]);
+    system.set_monitors(vec![
+        Monitor::new(main.clone(), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]),
+        Monitor::new(MonitorKey::new("Dense", [3200, 2800]), [3200, 0], [3200, 2800], 2.0).with_work_px([3200, 0], [3200, 2720]),
+    ]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    // The group sits at x 1700, on the dense monitor, which starts at 1600 points and 3200 of its own pixels. 30 rows
+    // at one step are taller than the main monitor's 660 points of work area and shorter than the dense one's 1360.
+    let mut palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(1600.0, 40.0), Vec2::new(192.0, 240.0)));
+    let mut saved = Placement::new([192.0, 240.0], 1.0);
+    saved.monitor = Some(main);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Mac, system, palette, true, 30);
+    opened_palette(&mut dock);
+    assert_eq!(palette_steps(&dock), Some(1), "the column fits the dense monitor's work area at one step");
+}
+
+/// On macOS a native stepped palette with no saved place whose top-left corner is on no monitor is on the monitor that
+/// shows most of it at that monitor's own scale: here the denser one, whose work area it fits at one step.
+#[trial]
+fn a_native_stepped_palette_off_every_monitor_corner_is_measured_at_each_monitors_scale_on_macos() {
+    let system = Arc::new(FakeSystem::new());
+    let dense = MonitorKey::new("Dense", [3200, 2800]);
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("Main", [1600, 700]), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]),
+        Monitor::new(dense.clone(), [3200, 0], [3200, 2800], 2.0).with_work_px([3200, 0], [3200, 2720]),
+    ]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    // The main window's inside starts at 100, 100, so the group sits at 1580, -10 on the desktop, and its 40-point
+    // column ends at 1620. That top-left corner is above both monitors. At one scale for the whole rect only the main
+    // monitor shows any of it; at the dense monitor's own scale the column spans 3160 to 3240 pixels and covers more
+    // of the dense monitor.
+    let mut palette = Floating::new(102, column, Rect::from_min_max(Pos2::new(1480.0, -110.0), Pos2::new(1672.0, 890.0)));
+    let mut saved = Placement::new([192.0, 1000.0], 1.0);
+    saved.monitor = Some(dense);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Mac, system, palette, true, 30);
+    opened_palette(&mut dock);
+    assert_eq!(palette_steps(&dock), Some(1), "the column fits the dense monitor's work area at one step");
+}
+
+/// On macOS a native stepped palette with no saved place that wraps to fit the monitor it opened on stays on that
+/// monitor, even when its wider wrapped column shows more of another one.
+#[trial]
+fn a_native_stepped_palette_that_wraps_stays_on_the_monitor_it_opened_on_on_macos() {
+    let system = Arc::new(FakeSystem::new());
+    let dense = MonitorKey::new("Dense", [3200, 1000]);
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("Main", [1600, 700]), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]),
+        Monitor::new(dense.clone(), [3200, 0], [3200, 1000], 2.0).with_work_px([3200, 0], [3200, 900]),
+    ]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    // The group sits at 1580, -10 on the desktop. Its one-step column shows most of the main monitor, and wraps to fit
+    // the main monitor's 660 points of work area; the wrapped column is wider and shows more of the dense monitor,
+    // whose 450 points of work area are shorter than it.
+    let mut palette = Floating::new(102, column, Rect::from_min_max(Pos2::new(1480.0, -110.0), Pos2::new(1672.0, 890.0)));
+    let mut saved = Placement::new([192.0, 1000.0], 1.0);
+    saved.monitor = Some(dense);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Mac, system, palette, true, 30);
+    let at = opened_palette(&mut dock);
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 660.0));
+    assert!(work.contains_rect(at), "the window stays inside the main monitor's work area: {at:?}, {:?} steps", palette_steps(&dock));
+}
+
+/// On macOS a native stepped palette with no saved place that wrapped to fit the monitor it opened on, and whose
+/// content then grows before its place is recorded, wraps again for that monitor and stays on it.
+#[trial]
+fn a_native_stepped_palette_that_wraps_again_stays_on_the_monitor_it_wrapped_for_on_macos() {
+    let system = Arc::new(FakeSystem::new());
+    let dense = MonitorKey::new("Dense", [3200, 1000]);
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("Main", [1600, 700]), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]),
+        Monitor::new(dense.clone(), [3200, 0], [3200, 1000], 2.0).with_work_px([3200, 0], [3200, 900]),
+    ]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    let mut palette = Floating::new(102, column, Rect::from_min_max(Pos2::new(1480.0, -110.0), Pos2::new(1672.0, 890.0)));
+    let mut saved = Placement::new([192.0, 1000.0], 1.0);
+    saved.monitor = Some(dense);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Mac, system, palette, true, 30);
+    // The first pass wraps the column for the main monitor; the content then grows, and the next pass wraps it again.
+    dock.frame(vec![]);
+    dock.cells = 60;
+    let at = opened_palette(&mut dock);
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 660.0));
+    assert!(work.contains_rect(at), "the window stays inside the main monitor's work area: {at:?}, {:?} steps", palette_steps(&dock));
+}
+
 /// A native stepped palette with a grip title row, which draws no rule under the row, opens at its content and title
 /// row's height without the rule, and keeps its one step on a work area that height exactly fills.
 #[trial]
@@ -1473,7 +1591,7 @@ fn dragging_a_collapsed_native_palette_by_its_title_row_docks_it_on_macos() {
 fn dragging_the_group_grip_of_a_collapsed_native_palette_docks_it_on_macos() {
     let system = Arc::new(FakeSystem::new());
     let (mut dock, mut window) = collapsed_appkit_palette(&system);
-    let grip = palette_button(&dock, "Move").center();
+    let grip = palette_button(&dock, "Move tab group").center();
     let (pressed, docked) = appkit_drag_over_group(&mut dock, &system, &mut window, grip);
     assert!(!pressed.contains(&ViewportCommand::StartDrag), "the grip does not move the window: {pressed:?}");
     assert!(drag::mark(&dock.windows.ctx).is_some(), "the group under the pointer shows the drop mark");

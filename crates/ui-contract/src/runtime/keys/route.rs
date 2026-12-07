@@ -22,6 +22,7 @@ use std::sync::Arc;
 pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let os = crate::runtime::windows::os_of(ctx);
     let target = focus::focused_rec(ctx);
+    let after_discard = !crate::runtime::egui::pass::first_of_frame(ctx);
     let (batch, nodes, captures, held_claims, alt_claims, fired_claims, hover_keys, scalar_rows) = current(ctx, |stage| {
         stage.routed.clear();
         stage.fired.clear();
@@ -32,7 +33,13 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         let held_claims = std::mem::take(&mut stage.claims);
         stage.last_claims.clone_from(&held_claims);
         stage.last_open_edits = std::mem::take(&mut stage.open_edits);
-        stage.last_nodes = std::mem::take(&mut stage.nodes);
+        // A request names a node of the access tree a shown pass left, and a pass egui discarded shows nothing: what it
+        // registered need not be what it would have shown, so the nodes requests reach stay the last shown pass's (as a
+        // memoized view's kept record does, `lazy::ran`).
+        let registered = std::mem::take(&mut stage.nodes);
+        if !after_discard {
+            stage.last_nodes = registered;
+        }
         let alt_claims = std::mem::take(&mut stage.alt_claims);
         let fired = std::mem::take(&mut stage.fired_claims);
         (
@@ -111,7 +118,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 let route = press_route(ctx, os, rec, press, driven.or(field_list));
                 apply_press(ctx, rec, press, route, &mut routed, &mut activated)
             };
-            stamp(&mut routed, Source { place: press.place, shift: press.mods.shift });
+            stamp(&mut routed, Source { place: press.place, shift: press.mods.shift, mods: press.mods });
         }
         // The focused stop reads its typing from egui's input when it is a text field (its egui text widget) or an app's
         // own widget; any other taker reads the text as an intent only, and the text leaves egui's input.
@@ -136,7 +143,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             for (to, intent) in route {
                 push(&mut routed, Some(to), intent, false);
             }
-            stamp(&mut routed, Source { place: typed.place, shift: false });
+            stamp(&mut routed, Source { place: typed.place, shift: false, mods: Mods::NONE });
         }
     } else {
         // With nothing focused, a plain Enter submits to the window, as an unfocused Escape cancels: a tool's pending
@@ -179,7 +186,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let mut clips = batch.clips.clone();
     clips.dedup_by_key(|(command, _)| *command);
     for (command, place) in clips {
-        let source = Some(Source { place, shift: false });
+        let source = Some(Source { place, shift: false, mods: Mods::NONE });
         routed.entry(focused).or_default().items.push(Item { intent: Intent::Edit(command), horizontal: false, source, reported: None });
     }
     let queued = current(ctx, |stage| std::mem::take(&mut stage.queued_edits));
@@ -206,7 +213,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         if !claims_escape && target.as_ref().is_some_and(|rec| focus::leave_row(ctx, rec.stop.key()).is_some()) {
             continue;
         }
-        let source = Some(Source { place: escape.place, shift: false });
+        let source = Some(Source { place: escape.place, shift: false, mods: escape.mods });
         routed.entry(focused).or_default().items.push(Item { intent: Intent::Cancel, horizontal: false, source, reported: None });
         cancel_mods = Some(escape.mods);
     }
@@ -350,7 +357,7 @@ fn route_releases(releases: &[Released], until: Option<usize>, focused: Option<I
     let Some(focused) = focused.filter(|_| count > 0) else { return count };
     let items = &mut routed.entry(Some(focused)).or_default().items;
     for release in releases.iter().take(count) {
-        let source = Some(Source { place: release.place, shift: false });
+        let source = Some(Source { place: release.place, shift: false, mods: Mods::NONE });
         items.push(Item { intent: Intent::release(release.key, release.pointer), horizontal: false, source, reported: None });
     }
     count
@@ -529,9 +536,9 @@ fn holds_press(owner: KeyOwner, target: Option<&StopRec>, press: &Press, taken: 
         // A plain Tab routing left untaken is a scoped command's (`press_route`).
         focus::KeepKeys::Tab => press.key == Key::Tab && (taken || !press.mods.is_none()),
         focus::KeepKeys::InlineArrows => matches!(press.key, Key::Left | Key::Right),
-        focus::KeepKeys::BlockArrows => matches!(press.key, Key::Left | Key::Right | Key::Up | Key::Down),
+        focus::KeepKeys::BlockArrows => is_arrow(press.key),
         _ => false,
-    };
+    } && (!is_arrow(press.key) || keys.keeps_arrow_mods(press.mods));
     (widget && (taken || typed || kept)) || (open && text && typed)
 }
 
@@ -660,7 +667,8 @@ pub(crate) fn layout_of(ctx: &Context) -> Layout {
 /// Takes the shortcut events the key stage left to the app this pass, for the dispatcher at H7.
 ///
 /// A press of a chord a chrome command is rebound to fires that command here: it toggles the running viewport's panels
-/// and goes no further.
+/// and goes no further. A bare Tab never does: the panels' Tab is the nav leg's, behind `tab_toggles_now`, and a bare Tab
+/// reaches this list only when the focused stop kept it, so the press is the stop's.
 pub(crate) fn take_shortcuts(ctx: &Context) -> Shortcuts {
     let mut shortcuts = current(ctx, |stage| std::mem::take(&mut stage.shortcuts));
     let viewport = crate::runtime::egui::pass::current_viewport(ctx);
@@ -668,7 +676,8 @@ pub(crate) fn take_shortcuts(ctx: &Context) -> Shortcuts {
         .keys
         .iter()
         .map(|shortcut| {
-            let toggle = (shortcut.phase == FirePhase::Press).then(|| chrome_toggle_of(ctx, &shortcut.input)).flatten();
+            let fires = shortcut.phase == FirePhase::Press && !bare_tab(&shortcut.input);
+            let toggle = fires.then(|| chrome_toggle_of(ctx, &shortcut.input)).flatten();
             toggle.inspect(|toggle| request_chrome_toggle(ctx, viewport, *toggle)).is_none()
         })
         .collect();
@@ -676,6 +685,12 @@ pub(crate) fn take_shortcuts(ctx: &Context) -> Shortcuts {
     let mut stays = kept.iter().copied();
     shortcuts.keys.retain(|_| stays.next().unwrap_or(true));
     shortcuts
+}
+
+/// Tab with no modifier but Shift.
+fn bare_tab(input: &KeyInput) -> bool {
+    let Mods { cmd, ctrl, alt, .. } = input.mods;
+    !(cmd || ctrl || alt) && (input.typed == Some(Key::Tab) || input.physical == Some(Key::Tab))
 }
 
 /// Records that the shortcut dispatcher fired a command for the press `input` in the running pass, or holds it for a
@@ -992,21 +1007,31 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
             let caret = caret_move(mv, stop.keys.owner);
             let leaves_row = !caret && is_vertical(mv) && focus::is_row_child(ctx, stop);
             let kept = caret || (stop.part.is_none() && stop.keys.keep.keeps_arrow(mv));
+            // A stop that keeps the arrows keeps only those pressed with the modifiers it declares (`nudge_mods`): any
+            // other arrow is the shortcuts', ahead of the stop, its roving group and the scroll owner (Cmd+Right past
+            // a timeline's time area to the app's nudge).
+            // The arrow key, not its move, decides: on macOS Cmd+Left and Cmd+Right are line moves (Start, End), which
+            // no stop keeps as arrows, yet a divider must still leave them to the shortcuts.
+            let undeclared = is_arrow(press.key) && keeps_arrow_key(stop.keys.keep, press.key) && !stop.keys.keeps_arrow_mods(press.mods);
             // A stop that does not act on its moves leaves a move key a scoped command around it binds to that
             // command, ahead of its roving group and the scroll owner; the document canvas leaves a bound page key.
-            if (!leaves_row && !kept && !stop.role.moves && commands::binds_scoped(ctx, &chord)) || page_key_runs(ctx, rec, press) {
+            if undeclared || (!leaves_row && !kept && !stop.role.moves && commands::binds_scoped(ctx, &chord)) || page_key_runs(ctx, rec, press) {
                 PressRoute::Free
             } else {
                 PressRoute::Move(mv, mods)
             }
         }
         Some(Intent::Activate) => PressRoute::Activate,
-        // A collection that activates on Enter opens its lead with any modifier held (in a new tab or window, say); the
-        // component reads the modifiers. Fields and dialogs keep SubmitForce.
+        // A collection or focused part that activates on Enter accepts modifiers (in a new tab or window, say); the
+        // component reads them. Fields and dialogs keep SubmitForce.
         // A chord that a scoped command of the focused chain binds (Cmd+Enter of a panel's Load as Selection) is that
         // command's, not the stop's activation.
-        Some(Intent::SubmitForce) if press.key == Key::Enter && stop.role.space && stop.keys.activate.enter() => {
-            if commands::binds_scoped(ctx, &chord) { PressRoute::Free } else { PressRoute::Activate }
+        Some(Intent::SubmitForce) if press.key == Key::Enter && (stop.role.space || stop.part.is_some()) && stop.keys.activate.enter() => {
+            if commands::binds_scoped(ctx, &chord) {
+                PressRoute::Free
+            } else {
+                PressRoute::Activate
+            }
         }
         Some(Intent::Close) => match driven {
             Some(Driven { layer: Some(layer), .. }) => PressRoute::Close(layer),
@@ -1038,6 +1063,21 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
         None if stop.role.nudge => nudge_of(press).map_or(PressRoute::Free, PressRoute::Nudge),
         None => PressRoute::Free,
     }
+}
+
+/// Whether a stop that keeps `keep` keeps the arrow `key` itself, whatever move the key maps to on this platform.
+fn keeps_arrow_key(keep: focus::KeepKeys, key: Key) -> bool {
+    match key {
+        Key::Left => keep.keeps_arrow(craft_behavior::NavMove::Back),
+        Key::Right => keep.keeps_arrow(craft_behavior::NavMove::Forward),
+        Key::Up => keep.keeps_arrow(craft_behavior::NavMove::Up),
+        Key::Down => keep.keeps_arrow(craft_behavior::NavMove::Down),
+        _ => false,
+    }
+}
+
+fn is_arrow(key: Key) -> bool {
+    matches!(key, Key::Left | Key::Right | Key::Up | Key::Down)
 }
 
 fn is_vertical(mv: NavMove) -> bool {
@@ -1193,9 +1233,19 @@ fn route_access(
                 }
             }
         }
+        // A focusable row of a collection reaches the collection as a request for that row too: its click picks the row it
+        // names, not the collection's lead. Its click is also the item's own activation, as a pointer click on the row is.
+        ActionKind::Click | ActionKind::ShowContextMenu if node.part.is_some_and(|part| part.key == super::ITEM_NODE) => {
+            push(routed, owner, Intent::Access(request.request(node.part)), false);
+            if let (ActionKind::Click, Some(item)) = (request.kind(), node.item) {
+                push(routed, Some(item), Intent::Activate, false);
+            }
+        }
         ActionKind::Click if node.part.is_some() && (!node.focusable || stopless_part(ctx, &node)) => {
             push(routed, owner, Intent::Access(request.request(node.part)), false);
         }
+        // A part's context menu is that part's, whether it holds a stop or not (`Cx::part_context_menu`).
+        ActionKind::ShowContextMenu if node.part.is_some() => push(routed, owner, Intent::Access(request.request(node.part)), false),
         ActionKind::Click => match focus::stop_rec(ctx, (node.owner, node.part)).filter(|rec| rec.stop.group.is_some()) {
             Some(rec) => route_activate(ctx, &rec, routed, activated),
             None => push(routed, owner, Intent::Activate, false),
@@ -1231,7 +1281,7 @@ fn route_access_at(
     route_access(ctx, request, nodes, routed, activated, scalar_rows, press_captured);
     for (owner, routed) in routed.iter_mut() {
         for item in routed.items.iter_mut().skip(starts.get(owner).copied().unwrap_or(0)) {
-            item.source = Some(Source { place: *place, shift: false });
+            item.source = Some(Source { place: *place, shift: false, mods: Mods::NONE });
             item.reported.clone_from(&request.1);
         }
     }

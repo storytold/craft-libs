@@ -100,8 +100,19 @@ fn text_key(text: &str) -> Option<Key> {
 }
 
 /// The chord a clipboard event of `command` stands for with `mods` held: Cmd and the command's key, with the modifiers
-/// held beside Cmd (Cmd+Shift+V pastes in place).
+/// held beside Cmd (Cmd+Shift+V pastes in place). With Shift and neither Cmd nor Ctrl held, the platform sent the event
+/// for the Windows clipboard keys: a Cut is Shift+Delete and a Paste is Shift+Insert, so their own bindings run.
 fn clip_chord(command: EditCommand, mods: Mods) -> (Key, KeyInput) {
+    if mods.shift && !mods.cmd && !mods.ctrl {
+        let key = match command {
+            EditCommand::Cut => Some(Key::Delete),
+            EditCommand::Paste => Some(Key::Insert),
+            _ => None,
+        };
+        if let Some(key) = key {
+            return (key, KeyInput::new(mods).with_typed(key));
+        }
+    }
     let key = match command {
         EditCommand::Cut => Key::X,
         EditCommand::Paste => Key::V,
@@ -777,6 +788,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     let tab_in_egui = record.tab_in_egui || focus::tab_has_no_stop(ctx, viewport);
     let latest_pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos());
     let (batch, visible, later, split) = with(ctx, viewport, |stage| {
+        let primary_drag_escape = stage
+            .primary_drag_escape
+            .take()
+            .is_some_and(|owner| press_captured && !record.foreign && [record.focused, record.root].contains(&Some(owner)));
         let claims = stage_claims(&record, target_canvas.as_ref(), stage);
         let edits = |command| !record.host && keys.is_some_and(|keys| keys.edits.contains(command));
         stage.layout.set_latin(input.keyboard_layout_is_latin);
@@ -813,6 +828,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         let mut later = Vec::new();
         let mut split = None;
         let mut released = false;
+        let mut primary_released = false;
         stage.keyed = false;
         stage.stirred = false;
         stage.textless_paste = false;
@@ -838,8 +854,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             }
             // Sensing commits a release during the pass, after the key stage. Let it finish before a later Escape;
             // otherwise Escape would cancel a gesture that the user had already released.
-            let escape_after_release =
-                released && matches!(&read, KeyEvent::Press { key, input, .. } if matches!(strip.use_of(*key, input), PressUse::Escape));
+            let escape_after_release = released
+                && matches!(&read, KeyEvent::Press { key, input, .. } if matches!(strip.use_of(*key, input), PressUse::Escape)
+                    || (primary_released && primary_drag_escape && *key == Key::Escape && input.mods.is_none()));
             if !later.is_empty() || escape_after_release || strip.ends_pass(ctx, viewport, &batch, &read) {
                 split.get_or_insert(batch.place);
                 later.push(arrived.clone());
@@ -849,6 +866,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                 batch.events.push((batch.place, arrived.event.clone()));
             }
             released |= matches!(arrived.event, egui::Event::PointerButton { pressed: false, .. });
+            primary_released |= matches!(arrived.event, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. });
             if let egui::Event::PointerButton { pressed: true, pos, .. } = arrived.event {
                 batch.pointer_presses.push((batch.place, pos));
             }

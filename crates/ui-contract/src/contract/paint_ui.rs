@@ -73,7 +73,9 @@ impl PaintUi<'_> {
     }
 
     /// Shows the selection part `part` (`PartsCx::selectable_text`): `run` in `rect`, painted as `Draw::text`
-    /// paints it, with the selection behind its characters; a line wider than `rect` is cut at its edge. A part step 7 did not declare (a face, an inert
+    /// paints it, with the selection behind its characters; a line wider than `rect` is cut at its edge. A run that
+    /// elides (shown so while nothing selects in it; the part declares the whole line) records its full text as
+    /// `Draw::text` does, the tooltip and name while it is cut. A part step 7 did not declare (a face, an inert
     /// component) paints as plain text.
     pub fn selectable_text(&mut self, part: impl Into<PartRef>, rect: Rect, run: &TextRun<'_>) {
         let part = part.into();
@@ -82,7 +84,14 @@ impl PaintUi<'_> {
             return;
         }
         let (layout, at) = self.draw().place_text(rect, run);
-        self.record.borrow_mut().baseline.get_or_insert(at.y + layout.first_baseline);
+        {
+            let mut record = self.record.borrow_mut();
+            record.baseline.get_or_insert(at.y + layout.first_baseline);
+            if layout.elided && record.elided.is_none() {
+                record.elided = Some(layout.full().to_owned());
+            }
+        }
+        crate::primitives::text::note_painted(self.ui.ctx(), &layout);
         let widget = super::text::selection_id(self.id, part);
         let ink = crate::style::ink_color(&self.env.tokens, self.ink);
         text_adapter::show_selectable(
@@ -92,11 +101,12 @@ impl PaintUi<'_> {
     }
 
     /// The content-paint API for painting `part`: as [`draw`](Self::draw), and when the part was declared
-    /// [`inactive`](super::PartBuilder::inactive) its data colours use the theme's disabled fill.
+    /// [`inactive`](super::PartBuilder::inactive) its data colours use the theme's disabled fill. A run it cuts is the
+    /// part's, so the cut text is not the component's tooltip.
     pub fn draw_part(&self, part: impl Into<PartRef>) -> Draw<'_> {
         let part = part.into();
         let inactive = self.results.get(&(part.key, part.index)).is_some_and(|result| result.inactive);
-        let draw = self.draw();
+        let draw = self.draw().for_part();
         if inactive { draw.data(DataMode::Inactive) } else { draw }
     }
 

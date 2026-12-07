@@ -62,6 +62,49 @@ pub enum FieldLook {
     Inline,
 }
 
+/// What an [`Inline`](FieldLook::Inline) field shows under the pointer before it takes focus. An app sets it once at its
+/// root (`RootEnv::values`); the default is `Fill`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum InlineHover {
+    /// The hover fill under the pointer.
+    #[default]
+    Fill,
+    /// No fill until the field takes focus, so it stays text under the pointer; its own ink, cursor and drag still
+    /// answer the pointer. FilmCraft's hot numbers.
+    Plain,
+}
+
+/// What a canvas handle ([`StyleCx::handle`](crate::style::StyleCx::handle): a path's anchors, a transform box's
+/// handles) shows under the pointer and while pressed. An app sets it once at its root (`RootEnv::values`); the default
+/// is `Tint`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum HandleHover {
+    /// The accent's hover and pressed fills.
+    #[default]
+    Tint,
+    /// The resting fill: the handle keeps its look and the pointer's cursor alone answers it. FilmCraft's mask
+    /// vertices and transform handles.
+    Plain,
+}
+
+/// How a disabled solid button (primary, danger) looks. An app sets it once at its root (`RootEnv::values`); the
+/// default is `Dimmed`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DisabledSolidLook {
+    /// Its solid colour dimmed, so it keeps its tone and stays unlike the enabled button.
+    #[default]
+    Dimmed,
+    /// The disabled filled neutral button's fill and label, as a disabled button beside it: FilmCraft's disabled
+    /// primary buttons.
+    Neutral,
+}
+
 /// The surface a container or part sits on, which picks fill, edge, shadow and ink.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -327,6 +370,54 @@ pub enum TrackFill {
     Muted,
     /// `accent.solid` on a `line.outline` groove: VectorCraft's.
     Accent,
+    /// The `line.control_edge` groove alone, the thumb the one mark of the value: FilmCraft's.
+    Plain,
+}
+
+/// What a modal layer with a scrim (`Backdrop::Scrim`) paints over the window behind it. An app sets it once at its
+/// root (`RootEnv::values`); the default dims the window. Either way the layer takes the presses below it and the
+/// commands the modal rule blocks do not fire there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ModalBackdrop {
+    /// The `surface.scrim` colour over the window; the controls whose commands the modal blocks show disabled.
+    #[default]
+    Dim,
+    /// Nothing: the window behind stays as it is, the dialog standing on its own shadow, and its controls keep their
+    /// look though the modal blocks them (a current tool stays lit): FilmCraft's.
+    Clear,
+    /// Black at this alpha (0 to 255) over the window, whatever the theme's scrim: FilmCraft's Preferences, which dimmed
+    /// the window as egui's modal did (black at 100). A dialog sets it around itself (`with_env`) over a root
+    /// [`Clear`](Self::Clear), so the controls behind keep their look as they do there.
+    Shade(u8),
+}
+
+/// How a scroll bar whose thumb ends zoom (a `ScrollSpan` with `resize_ends`, as a timeline's zoom bar) shows those
+/// ends. An app sets it once at its root (`RootEnv::values`); the default is the plain thumb.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ZoomEnds {
+    /// The thumb alone: its ends zoom without a mark.
+    #[default]
+    Plain,
+    /// A round grip at each end of the thumb, ringed in the text ink on the track's fill: FilmCraft's zoom bars.
+    Grips,
+}
+
+/// How a floating scroll bar ([`ScrollBarKind::Floating`](super::ScrollBarKind)), a scroll area's, shows while the
+/// pointer is away from it. An app sets it once at its root (`RootEnv::values`); the default is the thin line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ScrollBarRest {
+    /// A thin dim thumb along the track's outer edge on a clear track; the bar takes its whole thickness under the
+    /// pointer.
+    #[default]
+    Thin,
+    /// The thumb at the bar's whole thickness on a tinted track in every state: FilmCraft's.
+    Solid,
 }
 
 /// A value track: a groove with the part a value fills over it, and the marks and ticks along it. A slider, a

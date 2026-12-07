@@ -81,10 +81,21 @@ impl BodyHooks<'_> {
             None | Some(SurfaceKind::Frame) => core.ink,
             Some(kind) => kind.ink(),
         };
+        // A unit of a row given its width, counted in no room (`mount_room`).
+        let counted = matches!(scoped.shrink, Some(crate::layout::Shrink::Count(_))) && !scoped.content.0;
         scoped.start_room();
+        // A container that sized an axis itself (a rect it was shown at, a fixed layer, a role's width) bounds the room
+        // along it for every region: a child that fills its header's or footer's width takes the band, never the view
+        // of a body further out that scrolls. One measured in a room unbounded along an axis it does not scroll (a
+        // row's probe for its units' leasts, a row's counting sweep) leaves that axis unbounded, so its children never
+        // take a width from an infinite rect.
+        let unbounded_x = scoped.unbounded.0 || counted;
+        scoped.unbounded = (unbounded_x && !self.room.x.is_finite(), scoped.unbounded.1 && !self.room.y.is_finite());
+        // Its room height is a y-scrolling view's share, handed on until a container sets a height of its own.
+        scoped.room_from_scroll_y = self.scroll_room;
         // An inside label and a filling cell are their control's alone: a container shows neither to what it holds.
         scoped.inside_label = None;
-        scoped.cell_fills = false;
+        scoped.cell_fills = crate::runtime::env::CellFill::Own;
         // Along a width the container takes from its content, its regions measure at their content widths: a child
         // that fills takes what it needs, not the whole room. A container given its width (a rect, a column's width it
         // passes on, or the width its column settled on) lays its regions out across it in both runs: its bands are as
@@ -106,7 +117,15 @@ impl BodyHooks<'_> {
         }
         // A container given its width (a resized dialog) leaves its paragraphs the room it has.
         if let Some(wrap) = props.wrap_width.filter(|_| !self.wide()) {
-            scoped.measure = Some(wrap.points(scoped.tokens.tokens()));
+            scoped.measure = Some(wrap.points(scoped.tokens.tokens())).filter(|points| points.is_finite());
+        }
+        // A container whose content is at least a size role wide (a wide dialog's credit tab) lays its paragraphs and
+        // wrapping rows across that width when it is longer than the line it inherits, in the same pass it widens. A
+        // container that sets its own wrap width keeps to it.
+        if props.wrap_width.is_none()
+            && let (Some(measure), Some(least)) = (scoped.measure, props.least_width)
+        {
+            scoped.measure = Some(measure.max(least.points(scoped.tokens.tokens())));
         }
     }
 
@@ -158,16 +177,14 @@ impl BodyHooks<'_> {
                 if real && !self.held && !self.passes { self.wanted_width(props).map_or(room.x, |wanted| wanted.min(room.x)) } else { room.x };
             (offered - beside - label_width).max(0.0)
         });
+        scoped.shown_least = (content_column && self.least_width > 0.0).then(|| (self.least_width - beside - label_width).max(0.0));
         if scroll.is_some() || props.scroll_owner {
             scoped.scroll_owner = Some(ScrollOwner { id, view: scroll.is_none() });
         }
-        // A container that sized an axis itself (a rect it was shown at, a fixed layer) bounds the room along it; one
-        // measured in a room unbounded along an axis it does not scroll (a row's probe for its units' leasts) leaves
-        // that axis unbounded, so its children never take a width from an infinite rect.
-        let (x, y) = (scoped.unbounded.0 && !self.room.x.is_finite(), scoped.unbounded.1 && !self.room.y.is_finite());
-        scoped.unbounded = match scroll {
-            Some(scroll) => (scroll.horizontal_on() || x, scroll.vertical_on() || y),
-            None => (x, y),
-        };
+        // The regions' env bounds the axes the container sized itself (`scope_regions`); the body is unbounded along the
+        // axes it scrolls.
+        if let Some(scroll) = scroll {
+            scoped.unbounded = (scroll.horizontal_on() || scoped.unbounded.0, scroll.vertical_on() || scoped.unbounded.1);
+        }
     }
 }

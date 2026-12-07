@@ -32,6 +32,8 @@ pub use craft_audio as audio;
 pub use craft_audio_dsp as audio_dsp;
 #[cfg(feature = "automation")]
 pub use craft_automation as automation;
+#[cfg(feature = "avid-media-composer")]
+pub use craft_avid_media_composer as avid_media_composer;
 pub use craft_behavior as behavior;
 #[cfg(feature = "ber")]
 pub use craft_ber as ber;
@@ -267,6 +269,8 @@ pub use craft_metafile as metafile;
 pub use craft_midi as midi;
 #[cfg(feature = "mime")]
 pub use craft_mime as mime;
+#[cfg(feature = "nest")]
+pub use craft_nest as nest;
 #[cfg(feature = "nightly")]
 pub use craft_nightly as nightly;
 #[cfg(feature = "odf")]
@@ -329,6 +333,8 @@ pub use craft_print as print;
 pub use craft_proof as proof;
 #[cfg(feature = "proto")]
 pub use craft_proto as proto;
+#[cfg(feature = "prproj")]
+pub use craft_prproj as prproj;
 #[cfg(feature = "ps")]
 pub use craft_ps as ps;
 #[cfg(feature = "psd")]

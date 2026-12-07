@@ -261,6 +261,7 @@ fn hosted_forms_answer_ok_with_their_values() {
     fixture.click(&website).idle(4);
     let link = host.borrow_mut().get_mut::<HostedAbout>().and_then(HostedAbout::take_link);
     assert_eq!(link.as_deref(), Some("https://example.org"), "the link waits for the app");
+    assert!(fixture.opened().is_empty(), "the dialog opens nothing itself");
 
     // PatternFillDialog and CreateShapeDialog live in craft-draw, which depends on this crate; their automation is
     // driven in craft-draw's tests/it (shape_drag.rs, pattern_fill.rs).
