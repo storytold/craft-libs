@@ -16,7 +16,7 @@ use craft_behavior::Selection;
 use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_theme::{AccentSeeds, AppIconSetId, AppId, AppSizes, Appearance, IconPackId, ModeChoice, Rgba, ThemeDef, ThemeId, Variants};
 use craft_theme_editor::{
-    DraftLibrary, RootTheme, SessionKey, ShowUses, Specimens, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace, draft_library,
+    DraftLibrary, Outlined, RootTheme, SessionKey, ShowUses, Specimens, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace, draft_library,
 };
 use craft_theme_store::ShownSets;
 use craft_ui::contract::{CommandSet as _, Level, MemoProps, ThemeScope, Tracked};
@@ -718,23 +718,30 @@ impl Viewer {
     }
 
     /// Runs what a Show Uses row, the Inspector's toggle or a Used by row asked: selects the role it names, outlines
-    /// the places (of one Used by row, or of the whole selection), and shows the Inspector's Used by; or stops.
+    /// its places (of one Used by row, or of the whole role), and shows the Inspector's Used by; or stops. A seed has
+    /// no one role to outline.
     pub fn show_uses(&mut self, asked: ShowUses) {
-        let group = match asked {
+        let selection = &mut self.themes.selection;
+        let outlined = match asked {
             ShowUses::Off => {
-                self.preview_state.show_uses(false);
+                selection.edit(|selected| selected.outline(None));
                 return;
             }
-            ShowUses::Selection => None,
+            ShowUses::Selection => match selection.get() {
+                craft_theme_editor::Selection::Seed(_) => return,
+                selected => match selected.role() {
+                    Some(token) => Outlined::role(token),
+                    None => return,
+                },
+            },
             ShowUses::Role(token) => {
-                self.themes.selection.edit(|selected| selected.select(craft_theme_editor::Selection::Role(token)));
-                None
+                selection.edit(|selected| selected.select(craft_theme_editor::Selection::Role(token)));
+                Outlined::role(token)
             }
-            ShowUses::Group(group) => Some(group),
+            ShowUses::Group(group) => Outlined::group(group),
             _ => return,
         };
-        self.preview_state.show_uses(true);
-        self.preview_state.uses_of = group;
+        selection.edit(|selected| selected.outline(Some(outlined)));
         self.show_panel(PanelId::Inspector);
     }
 
@@ -791,14 +798,19 @@ impl Viewer {
             return true;
         }
         let Some(view) = ViewCommands::from_ref(command) else { return false };
+        if view == ViewCommands::PreviewInEditor {
+            self.show_edits = !self.show_edits;
+            return true;
+        }
+        if view == ViewCommands::ShowUses {
+            let on = self.themes.selection.outlined().is_some();
+            self.show_uses(if on { ShowUses::Off } else { ShowUses::Selection });
+            return true;
+        }
         let value = command.params.get("value").and_then(|value| value.as_str()).unwrap_or_default();
         // The theme workspaces' preview has its own mode, contrast and density; the window keeps the user's.
         let window_look = matches!(view, ViewCommands::Light | ViewCommands::Dark | ViewCommands::Contrast | ViewCommands::Density);
         if (self.workspace.is_theme() || !window_look) && self.preview_state.run(view, value, None) {
-            // Show Uses also shows the Inspector's Used by.
-            if view == ViewCommands::ShowUses && self.preview_state.uses && self.workspace.is_theme() {
-                self.show_panel(PanelId::Inspector);
-            }
             return true;
         }
         match view {
@@ -842,11 +854,22 @@ impl Viewer {
     pub fn menu_states(&self, states: &mut CommandStates) {
         let session = self.themes.sessions.get(&self.shown);
         let variants = session.map(|session| session.draft().variants);
+        let wear = CommandState::new().checked(self.show_edits);
+        states.set(
+            ViewCommands::PreviewInEditor,
+            if session.is_some_and(ThemeSession::is_read_only) {
+                wear.hint("Preview the current theme in ThemeCraft itself. Built-in themes show unchanged; save a copy to edit")
+            } else {
+                wear.hint("Preview the current theme in ThemeCraft itself")
+            },
+        );
         if self.workspace.is_theme() {
             let facts = PreviewFacts {
                 variants,
                 changed: session.is_some_and(|session| session.status().dirty),
                 has_base: session.is_some_and(|session| self.theme_list.base(session.draft()).is_some()),
+                outlined: self.themes.selection.outlined().is_some(),
+                seed: matches!(self.themes.selection.get(), craft_theme_editor::Selection::Seed(_)),
             };
             self.preview_state.states(states, facts);
         } else {

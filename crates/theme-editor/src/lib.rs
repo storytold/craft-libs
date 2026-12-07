@@ -63,7 +63,7 @@ pub use problems::{IssueGroup, Problems, ProblemsOutput, issue_groups};
 pub use role_menu::{RoleFacts, RoleMenu, copy as copy_role, role_rows, role_rows_with, show_menu};
 pub use roles::RolesPanel;
 pub use scope::{ModeLink, Modes, RoleWrite, Scope, role_edit, seed_edit, shape_edit};
-pub use selection::{ContrastPair, IconSlot, PickedPart, Selected, Selection, ShapeKey};
+pub use selection::{ContrastPair, IconSlot, Outlined, PickedPart, Selected, Selection, ShapeKey};
 pub use session::{
     Companion, CompanionEdit, CompanionFile, CompanionSource, Compound, EditRefused, SessionEdit, SessionKey, SessionStatus, Sessions, ThemeSession,
     ThemeSource,

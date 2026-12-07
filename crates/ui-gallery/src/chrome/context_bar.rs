@@ -92,8 +92,8 @@ impl<'a> ContextBar<'a> {
         ContextBar { scene, state, app, apps, suite: &[], app_roles: None, variants: Variants::Both, compared: None, legend: None, pick: false }
     }
 
-    /// Shows the bar.
-    pub fn show(self, ui: &mut Ui) {
+    /// Shows the bar; whether the legend's × asked to clear the outlines.
+    pub fn show(self, ui: &mut Ui) -> bool {
         let ContextBar { scene, state, app, apps, suite, app_roles, variants, compared, legend, pick } = self;
         let scenes = ViewCommands::SCENES.map(|(command, preview)| Entry::new(preview, super::menus::label_of(command)));
         let both = variants == Variants::Both;
@@ -146,9 +146,8 @@ impl<'a> ContextBar<'a> {
                 ToggleButton::command(ViewCommands::BeforeAfter).icon(IconId::new("contrast")).icon_only().show(ui);
                 ToggleButton::command(ViewCommands::ShowUses).icon(IconId::new("eye")).icon_only().show(ui);
                 ToggleButton::command(ViewCommands::HighlightChanges).icon(IconId::new(Mark::Changed.icon_name())).icon_only().show(ui);
+                ToggleButton::command(ViewCommands::PreviewInEditor).icon(IconId::new("palette")).icon_only().show(ui);
             });
-        if cleared {
-            state.show_uses(false);
-        }
+        cleared
     }
 }

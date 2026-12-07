@@ -52,7 +52,8 @@ To make a role follow again, click its broken-link icon (tooltip `Follow neutral
 
 - **Pick tool.** Press `I` or click the eyedropper in the context bar (Theme › Pick Tool). The pointer becomes an eyedropper and the bar says what to do. Click a part of the preview: the Inspector shows the roles that part uses, and the tool turns off. `Esc` turns it off without a pick. `Cmd`/`Ctrl`-click a part picks once without turning the tool on.
 - **Used by.** A role or seed shows how many places in the current scene paint it. A role lists one row per part and state, `Tab › underline · selected  3`; click a row to outline only those places. Uses in states nothing is drawn in now are listed as `also on hover · pressed` and not outlined.
-- **Show Uses.** View › Show Uses (`Cmd+Shift+H`), the eye in the context bar or the Inspector, or Show Uses in a role's context menu outlines the places and shows the Inspector's Used by. While outlines show, the context bar names what they mark: the colour, its code and the number of places. Its × clears them.
+- **Preview Current Theme in ThemeCraft.** View › Preview Current Theme in ThemeCraft (the palette in the context bar) makes ThemeCraft's own windows and panels wear the theme you are editing; a built-in theme shows unchanged until you save a copy.
+- **Show Uses.** Outlines are off until you ask: View › Show Uses (`Cmd+Shift+H`), the eye in the context bar or the Inspector, Show Uses in a role's context menu, or a Used by row outline the places of that one role (or of that row) and show the Inspector's Used by. It is off for a seed; pick one of its roles. The context bar names what the outlines mark: the colour, its code and the number of places. Its ×, Esc in the preview, or selecting anything else clears them.
 - **Show.** In Issues, the eye button outlines the places of one pair.
 
 ## Contrast issues

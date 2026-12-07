@@ -35,10 +35,9 @@ const EVEN: SplitSize = SplitSize::Ratio(0.5);
 pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui) {
     let sides = dock.preview_state.sides(dock.rows.0.clone(), dock.rows.1.clone());
     let issue = dock.issue;
-    let roles: Vec<ColorToken> =
-        if dock.preview_state.uses { dock.roles.iter().copied().filter(|role| Some(*role) != issue).collect() } else { Vec::new() };
+    let roles: Vec<ColorToken> = dock.outlined.iter().map(|outlined| outlined.token).filter(|role| Some(*role) != issue).collect();
     let changed = dock.changed.clone();
-    let group = dock.preview_state.uses_of.clone().filter(|group| roles.contains(&group.token));
+    let group = dock.outlined.as_ref().and_then(|outlined| outlined.group.clone()).filter(|group| roles.contains(&group.token));
     let mut marked = Marked::new(&roles, &changed, issue);
     marked.group = group.as_ref();
     let scene = *dock.preview;
@@ -54,12 +53,13 @@ pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui) {
         bar.compared = compared;
         bar.legend = legend.clone();
         bar.pick = picking;
-        bar.show(ui);
+        let cleared = bar.show(ui);
         let mut layout = SidesLayout::of(dock.preview_state);
         layout.traced = dock.traced;
         layout.picked = dock.picked;
         show_sides(ui, &mut layout, &sides, &marked, &mut |ui, _| show_scene(dock, ui, scene));
         layout.store(dock.preview_state);
+        dock.outlines_cleared = cleared || layout.escaped;
         dock.pick_out = layout.pick_out;
         dock.role_out = layout.role_out;
     });
@@ -85,8 +85,8 @@ pub fn document_tabs(ui: &mut Ui, tabs: &[DocumentTab<SessionKey>], shown: &Sess
 /// Whether the preview's regions trace their components' styles: for the outlines (Show Uses) or for what the
 /// selection's views read from the records (the Used by line), or for the outlines of changed places and of a shown
 /// issue (`marked`: Highlight Changes is on or its flash runs, or an Issues row showed a pair).
-pub(super) fn traces(state: &PreviewState, selection: &craft_theme_editor::Selection, marked: bool) -> bool {
-    state.uses || state.pick || state.changes || marked || craft_theme_editor::traces_for(selection)
+pub(super) fn traces(state: &PreviewState, selection: &craft_theme_editor::Selection, outlined: bool, marked: bool) -> bool {
+    outlined || state.pick || state.changes || marked || craft_theme_editor::traces_for(selection)
 }
 
 /// The scene `scene` shows, under whatever scope its side set.
@@ -118,6 +118,8 @@ pub struct SidesLayout {
     pub traced: bool,
     /// The pick tool is on: the sides take the pointer, outline the element under it and pick it on a click.
     pub pick: bool,
+    /// Escape was pressed while the pick tool was off: it ends the outlines Show Uses asked for.
+    pub escaped: bool,
     /// The part the editor has selected, outlined where it shows.
     pub picked: Option<PickedPart>,
     /// The part a click picked in this pass.
@@ -135,8 +137,9 @@ impl SidesLayout {
     pub fn of(state: &PreviewState) -> Self {
         SidesLayout {
             zoom: state.zoom(),
-            traced: state.uses,
+            traced: false,
             pick: state.pick,
+            escaped: false,
             picked: None,
             pick_out: None,
             role_out: None,
@@ -181,7 +184,9 @@ pub fn show_sides(ui: &mut Ui, layout: &mut SidesLayout, sides: &[Side], marked:
     let rows = sides.iter().map(|side| side.row + 1).max().unwrap_or(0);
     let SidesLayout { zoom, traced, pick, picked, mut modes_split, mut themes_split, .. } = *layout;
     // Escape ends the tool: the framework's record of this pass's Escape presses.
-    let pick = pick && craft_ui::runtime::keys::escape_places(ui.ctx()).is_empty();
+    let escape = !craft_ui::runtime::keys::escape_places(ui.ctx()).is_empty();
+    layout.escaped = escape && !pick;
+    let pick = pick && !escape;
     layout.pick = pick;
     let mut io = PickIo { tool: pick, picked, out: None, target_shown: false, role: None };
     let io = &mut io;

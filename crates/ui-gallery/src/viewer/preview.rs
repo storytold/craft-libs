@@ -6,7 +6,6 @@ use super::appearance::{CONTRASTS, DENSITIES};
 use super::commands::ViewCommands;
 use craft_behavior::dock::SplitSize;
 use craft_theme::{Contrast, ContrastChoice, Mode, Size, ThemeDef, ThemeId, Variants};
-use craft_theme_editor::UseGroup;
 use craft_ui::contract::ThemeScope;
 use craft_ui::runtime::commands::{CommandState, CommandStates, FirePhase};
 use std::sync::Arc;
@@ -72,10 +71,6 @@ pub struct PreviewState {
     pub picking: bool,
     /// The step of [`ZOOM_STEPS`] the preview shows at.
     pub zoom: usize,
-    /// Whether the places of the selection are outlined.
-    pub uses: bool,
-    /// The one Used by row whose places are outlined in place of all of the selection's, while it is the selection's.
-    pub uses_of: Option<UseGroup>,
     /// The pick tool is on: hover outlines the element under the pointer and a click selects it.
     pub pick: bool,
     /// Whether the places whose colour differs from the saved theme are outlined.
@@ -97,8 +92,6 @@ impl Default for PreviewState {
             other: None,
             picking: false,
             zoom: FIT,
-            uses: true,
-            uses_of: None,
             pick: false,
             changes: false,
             modes_split: EVEN,
@@ -117,12 +110,16 @@ pub struct PreviewFacts {
     pub changed: bool,
     /// The document's base theme is listed.
     pub has_base: bool,
+    /// Show Uses outlines the selected role.
+    pub outlined: bool,
+    /// A seed is selected: Show Uses works on one role.
+    pub seed: bool,
 }
 
 impl PreviewFacts {
     /// The facts of a document with `variants` (`None` without one), `changed` since saved, whose base `has_base`.
     pub fn new(variants: Option<Variants>, changed: bool, has_base: bool) -> Self {
-        PreviewFacts { variants, changed, has_base }
+        PreviewFacts { variants, changed, has_base, outlined: false, seed: false }
     }
 }
 
@@ -172,7 +169,6 @@ impl PreviewState {
             // While another theme shows, the item is checked and ends the compare.
             ViewCommands::CompareTheme if self.other.is_some() => self.other = None,
             ViewCommands::CompareTheme => self.picking = true,
-            ViewCommands::ShowUses => self.show_uses(!self.uses),
             ViewCommands::PickTool => self.pick = !self.pick,
             ViewCommands::HighlightChanges => self.changes = !self.changes,
             ViewCommands::ZoomIn => self.zoom = (self.zoom + 1).min(ZOOM_STEPS.len() - 1),
@@ -181,12 +177,6 @@ impl PreviewState {
             _ => return false,
         }
         true
-    }
-
-    /// Outlines the selection's places, or stops; either way every place of the selection, not one Used by row.
-    pub fn show_uses(&mut self, on: bool) {
-        self.uses = on;
-        self.uses_of = None;
     }
 
     fn compare(&mut self, against: Against, key: Option<FirePhase>) {
@@ -219,7 +209,11 @@ impl PreviewState {
         states.set(ViewCommands::BeforeAfter, CommandState::new().enabled(facts.changed).checked(self.against() == Some(Against::Saved)));
         states.set(ViewCommands::CompareBase, CommandState::new().enabled(facts.has_base).checked(self.against() == Some(Against::Base)));
         states.set(ViewCommands::CompareTheme, CommandState::new().checked(self.other.is_some()));
-        states.set(ViewCommands::ShowUses, CommandState::new().checked(self.uses));
+        let show_uses = CommandState::new().checked(facts.outlined).enabled(!facts.seed);
+        states.set(
+            ViewCommands::ShowUses,
+            if facts.seed { show_uses.hint("Show Uses works on one role; pick one of the seed's roles") } else { show_uses },
+        );
         states.set(ViewCommands::PickTool, CommandState::new().checked(self.pick));
         states.set(ViewCommands::HighlightChanges, CommandState::new().enabled(facts.changed).checked(self.changes));
         states.set(ViewCommands::ZoomIn, CommandState::new().enabled(self.zoom + 1 < ZOOM_STEPS.len()));
@@ -237,7 +231,7 @@ impl PreviewState {
             against(self.latched),
             against(self.held),
             u8::from(self.other.is_some()),
-            u8::from(self.uses) | u8::from(self.changes) << 1,
+            u8::from(self.changes),
             u8::from(self.pick),
             self.zoom as u8,
         ]

@@ -112,6 +112,10 @@ pub enum ViewCommands {
     /// Outline the places whose colour differs from the saved theme.
     #[command(label = "Highlight Changes", kind = "toggle", default = "Cmd+Alt+H")]
     HighlightChanges,
+    /// ThemeCraft's own chrome wears the theme being edited: the open draft is the root theme, so every edit shows in the
+    /// editor itself.
+    #[command(label = "Preview Current Theme in ThemeCraft", kind = "toggle", icon = "palette")]
+    PreviewInEditor,
     /// Show the preview larger.
     #[command(label = "Zoom In", default = "Cmd+=")]
     ZoomIn,
