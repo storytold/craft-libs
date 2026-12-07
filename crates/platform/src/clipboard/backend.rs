@@ -212,9 +212,10 @@ pub struct SystemClipboard {
     owner: [u8; 16],
 }
 
-/// The app's decoder for encoded bitmaps ([`SystemClipboard::decoder`]).
+/// The app's decoder for encoded bitmaps ([`SystemClipboard::decoder`]), shared with the backend a deferred read
+/// opens.
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
-pub(crate) type Decode = Box<dyn Fn(&[u8]) -> Option<ClipboardImage> + Send>;
+pub(crate) type Decode = std::sync::Arc<dyn Fn(&[u8]) -> Option<ClipboardImage> + Send + Sync>;
 
 /// A token no other process or `SystemClipboard` shares: random hasher keys, the process id and
 /// the time.
@@ -246,8 +247,8 @@ impl SystemClipboard {
     /// BSDs it also decodes a bitmap another program offers in a type other than PNG (`image/jpeg`, `image/bmp`…) for
     /// [`read_image`](ClipboardBackend::read_image); it returns `None` for bytes it can't read, and should bound what
     /// it allocates, since the bytes come from another program.
-    pub fn decoder(mut self, decode: impl Fn(&[u8]) -> Option<ClipboardImage> + Send + 'static) -> Self {
-        self.decode = Some(Box::new(decode));
+    pub fn decoder(mut self, decode: impl Fn(&[u8]) -> Option<ClipboardImage> + Send + Sync + 'static) -> Self {
+        self.decode = Some(std::sync::Arc::new(decode));
         self
     }
 
@@ -259,6 +260,18 @@ impl SystemClipboard {
     fn open(&mut self) -> Result<&mut arboard::Clipboard, ClipboardError> {
         let open = || arboard::Clipboard::new().map_err(|error| error.to_string());
         self.handle.get(Asker::User, Instant::now, open, |_| "arboard").ok_or(ClipboardError::Unavailable)
+    }
+
+    /// Whether `mime` asks for a bitmap and the offer holds one only the decoder reads (Linux and the BSDs: a type other
+    /// than PNG, which arboard reads). `offered` caches the formats on offer as [`offer::holds`] does; `probe` lists
+    /// them as the paste probe does.
+    fn holds_decoded_bitmap(&mut self, mime: &str, offered: &mut Option<Vec<String>>, probe: bool) -> bool {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if self.decode.is_some() && matches!(mime, BITMAP | RGBA8) {
+            return offer::holds_other_bitmap(&mut self.offer, offered, probe);
+        }
+        let _ = (mime, offered, probe);
+        false
     }
 
     /// The copied files from the URI list on Linux and the BSDs, or arboard on Windows and macOS.
@@ -397,11 +410,15 @@ impl ClipboardBackend for SystemClipboard {
     // vectorcraft: crates/ui-egui/src/sysclip.rs:29 SystemClipboard::has
     fn has(&mut self, mimes: &[&str]) -> bool {
         let mut offered = None;
-        mimes.iter().any(|&mime| offer::holds(&mut self.offer, mime, &mut offered))
+        mimes.iter().any(|&mime| offer::holds(&mut self.offer, mime, &mut offered) || self.holds_decoded_bitmap(mime, &mut offered, false))
     }
 
     fn has_in_background(&mut self, mimes: &[&str]) -> bool {
-        offer::has(&mut self.offer, mimes)
+        if offer::has(&mut self.offer, mimes) {
+            return true;
+        }
+        let mut offered = None;
+        mimes.iter().any(|&mime| self.holds_decoded_bitmap(mime, &mut offered, true))
     }
 
     // arboard's get_image decodes the whole bitmap and copies it, and an RTF, SVG, PDF or PNG read waits for the source
@@ -411,6 +428,7 @@ impl ClipboardBackend for SystemClipboard {
     fn try_read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<TryLaterRead>, ClipboardError> {
         // The list of formats on offer, asked for once per call: an X11 owner that doesn't answer costs one wait.
         let mut offered = None;
+        let decode = self.decode.clone();
         read_later_deferring_bitmaps(
             self,
             mimes,
@@ -422,9 +440,9 @@ impl ClipboardBackend for SystemClipboard {
                     return Ok(true);
                 }
                 clipboard.open()?;
-                Ok(offer::holds(&mut clipboard.offer, mime, &mut offered))
+                Ok(offer::holds(&mut clipboard.offer, mime, &mut offered) || clipboard.holds_decoded_bitmap(mime, &mut offered, false))
             },
-            SystemClipboard::new,
+            move || SystemClipboard { decode, ..SystemClipboard::new() },
         )
     }
 

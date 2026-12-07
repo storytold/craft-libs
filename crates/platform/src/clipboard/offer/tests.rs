@@ -252,7 +252,8 @@ fn a_bitmap_offered_in_another_type_is_the_first_one_that_decodes() {
         asked.push(mime.to_owned());
         Ok(Some(mime.as_bytes().to_vec()))
     };
-    let decode: super::Decode = Box::new(|bytes: &[u8]| (bytes == b"image/jpeg").then(|| ClipboardImage { width: 1, height: 1, rgba: vec![9; 4] }));
+    let decode: super::Decode =
+        std::sync::Arc::new(|bytes: &[u8]| (bytes == b"image/jpeg").then(|| ClipboardImage { width: 1, height: 1, rgba: vec![9; 4] }));
     let image = other_bitmap(&offered, read, &decode, 1 << 20).expect("read").expect("a picture");
     assert_eq!(image.rgba, vec![9; 4]);
     assert_eq!(asked, ["IMAGE/WEBP", "image/jpeg"]);

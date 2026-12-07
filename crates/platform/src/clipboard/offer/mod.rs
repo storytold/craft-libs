@@ -236,11 +236,7 @@ pub(super) fn other_bitmap(
     decode: &Decode,
     limit: u64,
 ) -> Result<Option<ClipboardImage>, ClipboardError> {
-    let other = |name: &&String| {
-        let name = name.to_ascii_lowercase();
-        name.starts_with("image/") && name != PNG && name != SVG
-    };
-    for name in offered.iter().filter(other) {
+    for name in offered.iter().filter(|name| other_bitmap_type(name)) {
         let Some(image) = read(name)?.and_then(|bytes| decode(&bytes)) else { continue };
         if image.rgba.len() as u64 > limit {
             return Err(ClipboardError::TooLarge { limit });
@@ -248,6 +244,21 @@ pub(super) fn other_bitmap(
         return Ok(Some(image));
     }
     Ok(None)
+}
+
+/// Whether the offered type `name` is a bitmap [`read_other_bitmap`] reads: `image/*`, not PNG or SVG.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn other_bitmap_type(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with("image/") && name != PNG && name != SVG
+}
+
+/// Whether the offer holds a bitmap [`read_other_bitmap`] reads. The formats on offer are listed once into `offered`,
+/// as [`holds`] lists them, or as the paste probe lists them when `probe` is true.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn holds_other_bitmap(offer: &mut Offer, offered: &mut Option<Vec<String>>, probe: bool) -> bool {
+    let list = |offer: &mut Offer| if probe { platform::probe_formats(&mut offer.state) } else { formats(offer) };
+    offered.get_or_insert_with(|| list(offer)).iter().any(|name| other_bitmap_type(name))
 }
 
 /// The MIME names of the formats on offer.
