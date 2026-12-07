@@ -418,6 +418,8 @@ struct AltTrack {
     /// The modifiers of the last `Modifiers` event, `None` before the first.
     last: Option<Mods>,
     other_key: bool,
+    /// The window lost the focus and has not got it back: an Alt held now went down in another window.
+    away: bool,
     /// The right Alt key is down: text typed with it (AltGr) teaches the layout nothing.
     right: bool,
 }
