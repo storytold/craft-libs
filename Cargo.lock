@@ -1842,6 +1842,7 @@ dependencies = [
  "craft-metafile",
  "craft-midi",
  "craft-mime",
+ "craft-nest",
  "craft-nightly",
  "craft-odf",
  "craft-ods",
@@ -3560,6 +3561,14 @@ dependencies = [
  "craft-testkit",
  "encoding_rs",
  "proptest",
+]
+
+[[package]]
+name = "craft-nest"
+version = "0.1.0"
+dependencies = [
+ "kurbo",
+ "tiny-skia",
 ]
 
 [[package]]
