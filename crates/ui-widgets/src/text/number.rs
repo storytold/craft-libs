@@ -1139,6 +1139,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             };
             self.step_by(cx, notches, scale);
         }
+        // The text moved its caret with the Left and Right key presses left above; taking them here keeps them from a
+        // fallback collection around the field.
+        while cx.intents().take_move_where(|mv, _| matches!(mv, NavMove::Forward | NavMove::Back)).is_some() {}
         if let Some(wheel) = cx.take_wheel() {
             let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
             let origin = if self.round_trip_f32 { from } else { 0.0 };
