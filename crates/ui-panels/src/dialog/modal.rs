@@ -204,6 +204,13 @@ impl<'a> Dialog<'a> {
     #[must_use]
     pub fn fills_os_window(mut self) -> Self {
         self.props.pad = Pad::None;
+        self.os_title()
+    }
+
+    /// Where the dialog stands in an OS window of its own with the OS's frame, the OS title bar, with its close
+    /// button, stands for the title row (`HeaderRegion::os_title`). As a layer it keeps the title row.
+    #[must_use]
+    pub fn os_title(mut self) -> Self {
         self.props.header = self.props.header.map(|header| header.os_title(true));
         self
     }

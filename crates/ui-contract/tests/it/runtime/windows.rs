@@ -1675,6 +1675,7 @@ fn a_full_window_viewport_fills_the_main_window_without_viewports_and_opens_its_
     let out = out.expect("the frames ran");
     let (_, builder) = builder_titled(&out, "Workspace");
     assert_eq!(builder.resizable, Some(true), "the user sizes the workspace's window");
+    assert_eq!((builder.minimize_button, builder.maximize_button), (Some(false), Some(false)), "a dialog is never minimized or zoomed");
 
     let without = ShellInfo::default().caps(Caps::native(Os::Linux).difference(Caps::VIEWPORTS));
     let windows = Windows::with(InstallSpec::new(without, Arc::new(FakeSystem::new())));

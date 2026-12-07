@@ -914,11 +914,16 @@ fn wheel_lines(unit: MouseWheelUnit, delta: Vec2, line: f32, page: f32) -> Vec2 
 /// Removes the events a modal layer in another viewport blocks: button and key presses, wheel, text, clipboard and
 /// touch. Pointer moves and releases stay, so the pointer position stays right and no press or key sticks down. The
 /// events `keep` admits stay too (the canvas the modal leaves open, `runtime::sampler`); `pointer` is where the pointer
-/// stood before `events`. Returns whether anything went, whether a pointer press did or was kept, and whether a wheel
-/// event went.
-pub(crate) fn drop_under_modal(events: &mut Vec<Arrived>, keep: Option<&crate::runtime::sampler::Hole>, pointer: Option<Pos2>) -> (bool, bool, bool) {
+/// stood before `events`. Returns whether anything went, whether a pointer press did or was kept, whether a pointer
+/// press went, and whether a wheel event went.
+pub(crate) fn drop_under_modal(
+    events: &mut Vec<Arrived>,
+    keep: Option<&crate::runtime::sampler::Hole>,
+    pointer: Option<Pos2>,
+) -> (bool, bool, bool, bool) {
     let before = events.len();
     let mut press = false;
+    let mut refused = false;
     let mut wheel = false;
     let mut at = pointer;
     events.retain(|Arrived { event, .. }| {
@@ -940,9 +945,10 @@ pub(crate) fn drop_under_modal(events: &mut Vec<Arrived>, keep: Option<&crate::r
         press |= matches!(event, Event::PointerButton { pressed: true, .. });
         let admitted = !blocked || keep.is_some_and(|hole| hole.admits(event, at));
         wheel |= !admitted && matches!(event, Event::MouseWheel { .. });
+        refused |= !admitted && matches!(event, Event::PointerButton { pressed: true, .. });
         admitted
     });
-    (events.len() != before, press, wheel)
+    (events.len() != before, press, refused, wheel)
 }
 
 /// Adds a release of `button` at `pos` after the events of `input`; it carries no modifiers.

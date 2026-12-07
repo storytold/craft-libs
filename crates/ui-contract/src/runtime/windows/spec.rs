@@ -59,6 +59,11 @@ impl WindowLevel {
             WindowLevel::Palette if app.away || lowered => egui::WindowLevel::Normal,
             WindowLevel::Palette => egui::WindowLevel::AlwaysOnTop,
         };
+        // A modal in a window of its own stands above the app's other windows while the app is active, so a press on a
+        // blocked window, or the app coming back to the front, leaves the modal in front (#6023). The main window is
+        // left to the one-off raise: its level is set only by commands, and would stay on top once the modal closed.
+        let own_window = app.modal == Some(viewport) && viewport != ViewportId::ROOT;
+        let level = if own_window && !app.away { egui::WindowLevel::AlwaysOnTop } else { level };
         Standing { level, shown: !(palette && app.minimized && os != Os::Mac), lowered }
     }
 }
@@ -269,5 +274,24 @@ pub(super) fn frame_of(chrome: WindowChrome, captions: Option<Captions>) -> Fram
                 .unwrap_or_else(|| Captions { family: CaptionFamily::Generic, layout: craft_window::Layout { left: Vec::new(), right: Vec::new() } }),
         ),
         _ => Frame::Native,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_modals_window_stands_above_the_others_while_the_app_is_active() {
+        let (modal, other) = (ViewportId::from_hash_of("modal"), ViewportId::from_hash_of("other"));
+        let active = AppState { away: false, modal: Some(modal), minimized: false };
+        let away = AppState { away: true, ..active };
+        for level in [WindowLevel::Normal, WindowLevel::Palette] {
+            assert_eq!(level.standing(modal, active, Os::Mac).level, egui::WindowLevel::AlwaysOnTop);
+            assert_ne!(level.standing(modal, away, Os::Mac).level, egui::WindowLevel::AlwaysOnTop);
+            assert_ne!(level.standing(other, active, Os::Mac).level, egui::WindowLevel::AlwaysOnTop);
+        }
+        let in_main = AppState { modal: Some(ViewportId::ROOT), ..active };
+        assert_eq!(WindowLevel::Normal.standing(ViewportId::ROOT, in_main, Os::Mac).level, egui::WindowLevel::Normal);
     }
 }

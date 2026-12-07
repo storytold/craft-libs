@@ -129,6 +129,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         max_size: open.limits.1.or(opened.then_some(Vec2::INFINITY)),
         level: standing.level,
         resizable: open.resizable,
+        // A dialog is closed, never minimized or zoomed: a minimized modal would come back with the window it blocks.
+        min_max_buttons: spec.kind != WindowKind::Dialog,
         taskbar: spec.taskbar,
         // A tool window without a taskbar entry also stays out of Alt-Tab on Windows.
         tool_window,

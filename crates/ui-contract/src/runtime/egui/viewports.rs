@@ -35,6 +35,8 @@ pub(crate) struct Spec<'a> {
     pub level: WindowLevel,
     /// Whether the user can resize the window.
     pub resizable: bool,
+    /// Whether the OS offers to minimize and maximize (zoom) the window.
+    pub min_max_buttons: bool,
     /// Whether the window has a taskbar or Dock entry.
     pub taskbar: bool,
     /// Whether the window has the Windows tool-window style (no taskbar or Alt-Tab entry); other platforms ignore it.
@@ -69,6 +71,9 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
     }
     if spec.x11_type != X11WindowType::Normal {
         builder = builder.with_window_type(spec.x11_type);
+    }
+    if !spec.min_max_buttons {
+        builder = builder.with_minimize_button(false).with_maximize_button(false);
     }
     if spec.hidden {
         builder = builder.with_visible(false);

@@ -238,3 +238,15 @@ pub fn set_opacity(title: &str, opacity: f32) -> bool {
         false
     }
 }
+
+/// Sounds the system alert, as a click on a window an app-modal window blocks does: `NSBeep` on macOS, the default
+/// message beep on Windows. Does nothing elsewhere.
+pub fn beep() {
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    objc2_app_kit::NSBeep();
+    #[cfg(windows)]
+    {
+        // A failed beep leaves nothing to undo.
+        let _ = winsafe::MessageBeep(winsafe::co::MBP::OK);
+    }
+}

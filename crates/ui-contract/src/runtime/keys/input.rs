@@ -734,14 +734,14 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                 }
             }
         });
-        let (removed, press, wheel) = raw_input::drop_under_modal(events, hole.as_ref(), pointer);
+        let (removed, press, refused, wheel) = raw_input::drop_under_modal(events, hole.as_ref(), pointer);
         // The wheel turn the modal holds here stays marked once it closes.
         if wheel {
             let now = input.time.unwrap_or_else(|| ctx.input_for(viewport, |state| state.time + f64::from(input.predicted_dt)));
             crate::runtime::wheel::note_held_by_modal(ctx, viewport, now);
         }
         if press {
-            overlay::note_dropped_press(ctx, viewport);
+            overlay::note_dropped_press(ctx, viewport, refused);
         }
         with(ctx, viewport, |stage| {
             stage.keyed = false;
