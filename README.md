@@ -15,8 +15,8 @@ If any libraries grow beyond Craft App usage, eg. RAW format support, they may b
 
 A Cargo workspace (edition 2024, resolver 3). Each library is a crate under `crates/<name>`, named
 `craft-<name>`, with `version`, `edition`, `license` and `repository` inherited from the workspace
-(`license.workspace = true`, and so on) and `[lints] workspace = true`. Register each crate in
-`[workspace.dependencies]` in the root `Cargo.toml`.
+(`license.workspace = true`, and so on) and `[lints] workspace = true`. A crate that another
+member depends on is registered in `[workspace.dependencies]` in the root `Cargo.toml`.
 
 ## Use a released version
 
