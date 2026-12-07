@@ -13,6 +13,20 @@ use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, ZoomScheme};
 use egui::{Context, Id, Pos2, Rect, Vec2};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// One ease a tool asked for ([`ToolContext::ease_view`](super::ToolContext::ease_view)): no other ease has the same
+/// token, so the tool tells its own ease from one that replaced it toward the same view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EaseToken(u64);
+
+impl EaseToken {
+    /// A token no ease had before.
+    pub(crate) fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        EaseToken(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
 
 /// How far the app's view may differ from the zoom anchor, in document units, before the anchor is dropped.
 const ANCHOR_TOLERANCE: f64 = 0.01;
@@ -40,6 +54,8 @@ struct Run {
     goal: Option<(f64, Point)>,
     /// The view drawn last pass: where an ease restarts from.
     shown: CanvasView,
+    /// The token of the tool's ease this is, if a tool asked for it.
+    token: Option<EaseToken>,
 }
 
 impl ZoomAnimation {
@@ -54,7 +70,7 @@ impl ZoomAnimation {
     pub fn begin(&mut self, from: &CanvasView, anchor: Option<(Point, Pos2)>, progress: f32) {
         let from = self.run.map_or(*from, |run| run.shown);
         self.generation = self.generation.wrapping_add(1);
-        self.run = Some(Run { from, anchor, base: progress, goal: None, shown: from });
+        self.run = Some(Run { from, anchor, base: progress, goal: None, shown: from, token: None });
     }
 
     /// The view to draw this pass for the app's `target`, at the owner's `progress`. A target the anchor no longer
@@ -103,6 +119,18 @@ impl ZoomAnimation {
         }
     }
 
+    /// Names the ease just begun with a tool's `token`.
+    pub(crate) fn own(&mut self, token: Option<EaseToken>) {
+        if let Some(run) = self.run.as_mut() {
+            run.token = token;
+        }
+    }
+
+    /// While a tool's ease runs, its token.
+    pub(crate) fn token(&self) -> Option<EaseToken> {
+        self.run.and_then(|run| run.token)
+    }
+
     /// Whether a zoom is easing.
     pub fn running(&self) -> bool {
         self.run.is_some()
@@ -123,7 +151,7 @@ impl ZoomAnimation {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Steer {
     /// Ease from `from` (the view drawn when the change was asked for) to the canvas's next view, keeping the anchor.
-    Ease { from: CanvasView, anchor: Option<(Point, Pos2)> },
+    Ease { from: CanvasView, anchor: Option<(Point, Pos2)>, token: Option<EaseToken> },
     /// The view jumped (a tool's pan): the ease stops at the next view.
     Stop,
 }
