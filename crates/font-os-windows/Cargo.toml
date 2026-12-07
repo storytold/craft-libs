@@ -38,6 +38,8 @@ tempfile = "3"
 unsafe_code = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(craft_pdf_unicode_fixtures)"] }
 
+[lints.cargo]
+
 [lints.clippy]
 cognitive_complexity = "deny"
 too_many_arguments = "deny"
