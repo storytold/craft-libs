@@ -900,6 +900,8 @@ pub(crate) struct Counts {
     triangles: usize,
     /// Object and group lines.
     objects: usize,
+    /// Material, material library and smoothing lines.
+    changes: usize,
 }
 
 impl Counts {
@@ -909,11 +911,12 @@ impl Counts {
             faces: self.faces.saturating_add(other.faces),
             triangles: self.triangles.saturating_add(other.triangles),
             objects: self.objects.saturating_add(other.objects),
+            changes: self.changes.saturating_add(other.changes),
         }
     }
 }
 
-fn count_lines(text: &str, first: bool, limits: &Limits) -> Counts {
+fn count_lines(text: &str, first: bool, limits: &Limits, options: &ReadOptions) -> Counts {
     let mut counts = Counts::default();
     // A line over the limit ends the count; the read stops at the same line.
     let _ = logical_lines(text, first, limits, |line| {
@@ -927,6 +930,10 @@ fn count_lines(text: &str, first: bool, limits: &Limits) -> Counts {
                 counts.triangles = counts.triangles.saturating_add(words.count().saturating_sub(2));
             }
             Some("o" | "g") => counts.objects += 1,
+            // Only the lines the read passes on: the others are not kept.
+            Some("usemtl") => counts.changes += 1,
+            Some("mtllib") if !options.ignore_material_libraries => counts.changes += 1,
+            Some("s") if !options.groups_as_objects => counts.changes += 1,
             _ => {}
         }
         Ok(())
@@ -938,22 +945,24 @@ fn count_lines(text: &str, first: bool, limits: &Limits) -> Counts {
 /// pass. Every stretch keeps its faces until they are joined, so a file whose faces may give more
 /// triangles than the limit is read in one pass, which stops where the limit trips. Objects of a
 /// face or two (an object or group line for every two faces) are also read in one pass: joining
-/// them costs more than it saves.
-pub(crate) fn plan<'t>(text: &'t str, size: usize, limits: &Limits) -> Option<(Vec<&'t str>, Vec<Counts>)> {
+/// them costs more than it saves. Every stretch also keeps a copy of each material, library and
+/// smoothing line, so a file with more of those lines than its faces can give triangles is read in
+/// one pass, which keeps none. The copies then stay under the triangle limit.
+pub(crate) fn plan<'t>(text: &'t str, size: usize, limits: &Limits, options: &ReadOptions) -> Option<(Vec<&'t str>, Vec<Counts>)> {
     let stretches = split(text, size);
     if stretches.len() < 2 {
         return None;
     }
-    let counts = each(&stretches, |i, s| count_lines(s, i == 0, limits));
+    let counts = each(&stretches, |i, s| count_lines(s, i == 0, limits, options));
     let total = counts.iter().fold(Counts::default(), Counts::and);
-    let one_pass = total.triangles > limits.max_triangles || total.objects.saturating_mul(2) > total.faces;
+    let one_pass = total.triangles > limits.max_triangles || total.objects.saturating_mul(2) > total.faces || total.changes > total.triangles;
     (!one_pass).then_some((stretches, counts))
 }
 
 /// Reads stretches of the file on several threads, then puts their entries, faces and changes
 /// together in file order on this one.
 fn read_stretches(text: &str, size: usize, limits: &Limits, resolve: Resolver, options: &ReadOptions) -> Result<Scene> {
-    let Some((stretches, counts)) = plan(text, size, limits) else {
+    let Some((stretches, counts)) = plan(text, size, limits, options) else {
         return read_whole(text, limits, resolve, options);
     };
     // Where each stretch's entries start in the file's numbering, which negative and
