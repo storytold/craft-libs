@@ -193,3 +193,164 @@ fn changing_a_slider_fields_edit_target_clears_the_old_draft_with_equal_values()
         assert_eq!((values[0].get(), values[1].get()), (20.0, 13.0), "the next value goes to the new target ({layout:?})");
     }
 }
+
+/// A slider field over two targets, shown stacked, whose drags a trial holds open; the target is the index into the
+/// values, and the slider's edit events are kept.
+struct TargetDrag {
+    fixture: Fixture,
+    target: std::rc::Rc<std::cell::Cell<usize>>,
+    values: std::rc::Rc<[std::cell::Cell<f64>; 2]>,
+    events: std::rc::Rc<std::cell::RefCell<Vec<craft_behavior::EditEvent<f64>>>>,
+}
+
+impl TargetDrag {
+    fn new() -> Self {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        let target = Rc::new(Cell::new(0));
+        let values = Rc::new([Cell::new(20.0), Cell::new(20.0)]);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (shown_target, shown_values, shown_events) = (target.clone(), values.clone(), events.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let model = &shown_values[current];
+            let mut value = model.get();
+            let output =
+                SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).layout(SliderFieldLayout::Stacked).edit_target(current).show(ui);
+            model.set(value);
+            shown_events.borrow_mut().extend(output.edit.events);
+        });
+        fixture.motion(craft_behavior::MotionMode::Off).settle();
+        TargetDrag { fixture, target, values, events }
+    }
+
+    /// The left quarter of the slider's track.
+    fn start(&self) -> egui::Pos2 {
+        let tree = self.fixture.tree();
+        let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some("Size") && tree.role_of(*key) == Some(Role::SLIDER));
+        let slider = key.and_then(|key| self.fixture.target(key)).unwrap_or_else(|| panic!("no slider in the slider field"));
+        egui::Pos2::new(slider.rect.left() + slider.rect.width() / 4.0, slider.rect.center().y)
+    }
+}
+
+/// A slider field whose edit target changes during a drag on its slider cancels the drag with `HostChanged`, even when
+/// the new target holds the value the drag reached: the rest of the press changes neither target.
+#[trial]
+fn changing_a_slider_fields_edit_target_cancels_a_slider_drag_with_equal_values() {
+    use craft_behavior::{CancelReason, EditEvent};
+
+    let mut rig = TargetDrag::new();
+    let from = rig.start();
+    rig.fixture.drag_hold_at(from, egui::Vec2::new(40.0, 0.0));
+    let dragged = rig.values[0].get();
+    assert_ne!(dragged, 20.0, "the drag moves the first target");
+
+    rig.values[1].set(dragged);
+    rig.target.set(1);
+    rig.fixture.frame(vec![craft_ui::testing::pointer::moved(from + egui::Vec2::new(80.0, 0.0))]);
+    rig.fixture.release_at(from + egui::Vec2::new(80.0, 0.0));
+    assert_eq!((rig.values[0].get(), rig.values[1].get()), (dragged, dragged), "the rest of the press changes nothing");
+    let events = rig.events.borrow();
+    assert!(
+        events.iter().any(|event| matches!(event, EditEvent::Cancel { reason: CancelReason::HostChanged, .. })),
+        "the drag ends with HostChanged: {events:?}"
+    );
+    assert!(!events.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "nothing commits: {events:?}");
+}
+
+/// An edit target that changes in the frame of the release leaves both targets as they were: the release does not
+/// commit the drag's position to the new target.
+#[trial]
+fn an_edit_target_changed_at_the_release_does_not_commit_the_drag_to_the_new_target() {
+    let mut rig = TargetDrag::new();
+    let from = rig.start();
+    rig.fixture.drag_hold_at(from, egui::Vec2::new(40.0, 0.0));
+    let dragged = rig.values[0].get();
+    rig.values[1].set(dragged);
+    rig.target.set(1);
+    rig.fixture.release_at(from + egui::Vec2::new(80.0, 0.0));
+    assert_eq!((rig.values[0].get(), rig.values[1].get()), (dragged, dragged), "the release changes neither target");
+}
+
+/// A press on the track that has not yet become a drag when the edit target changes neither drags nor sets the new
+/// target, whether it ends as a click or moves on into a drag.
+#[trial]
+fn an_edit_target_changed_under_a_held_track_press_ends_that_press() {
+    for by in [egui::Vec2::ZERO, egui::Vec2::new(80.0, 0.0)] {
+        let mut rig = TargetDrag::new();
+        let at = rig.start() + egui::Vec2::new(40.0, 0.0);
+        rig.fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+        rig.fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+        rig.target.set(1);
+        rig.fixture.frame(Vec::new());
+        for step in 1..=4 {
+            rig.fixture.frame(vec![craft_ui::testing::pointer::moved(at + by * (step as f32 / 4.0))]);
+        }
+        rig.fixture.release_at(at + by);
+        assert_eq!((rig.values[0].get(), rig.values[1].get()), (20.0, 20.0), "the press changes neither target (by {by:?})");
+
+        // The next press on the new target works as usual.
+        rig.fixture.drag_at(at, egui::Vec2::new(40.0, 0.0));
+        assert_ne!(rig.values[1].get(), 20.0, "a new press drags the new target (by {by:?})");
+    }
+}
+
+/// A press that starts in the frame right after the release of a press the target change ended drags the new target.
+#[trial]
+fn a_press_right_after_a_canceled_one_drags_the_new_target() {
+    use craft_ui::testing::pointer::{moved, press, release};
+
+    let mut rig = TargetDrag::new();
+    let from = rig.start();
+    rig.fixture.drag_hold_at(from, egui::Vec2::new(40.0, 0.0));
+    let dragged = rig.values[0].get();
+    rig.values[1].set(dragged);
+    rig.target.set(1);
+    rig.fixture.frame(Vec::new());
+    let at = from + egui::Vec2::new(40.0, 0.0);
+    rig.fixture.frame(vec![release(at)]);
+    rig.fixture.frame(vec![press(at)]);
+    for step in 1..=4 {
+        rig.fixture.frame(vec![moved(at + egui::Vec2::new(10.0 * step as f32, 0.0))]);
+    }
+    rig.fixture.release_at(at + egui::Vec2::new(40.0, 0.0));
+    assert_eq!(rig.values[0].get(), dragged, "the first target keeps the value of the canceled drag");
+    assert!(rig.values[1].get() > dragged, "the new press drags the new target past {dragged}");
+}
+
+/// A press whose button goes down in the frame the edit target changes drags the new target.
+#[trial]
+fn a_press_that_starts_with_the_target_change_drags_the_new_target() {
+    use craft_ui::testing::pointer::{moved, press};
+
+    let mut rig = TargetDrag::new();
+    let at = rig.start();
+    rig.fixture.frame(vec![moved(at)]);
+    rig.target.set(1);
+    rig.fixture.frame(vec![press(at)]);
+    for step in 1..=4 {
+        rig.fixture.frame(vec![moved(at + egui::Vec2::new(10.0 * step as f32, 0.0))]);
+    }
+    rig.fixture.release_at(at + egui::Vec2::new(40.0, 0.0));
+    assert_eq!(rig.values[0].get(), 20.0, "the first target stays");
+    assert_ne!(rig.values[1].get(), 20.0, "the press drags the new target");
+}
+
+/// A drag on a slider field's slider whose edit target stays the same runs to its release and commits once.
+#[trial]
+fn a_slider_drag_with_an_unchanged_edit_target_continues() {
+    use craft_behavior::EditEvent;
+
+    let mut rig = TargetDrag::new();
+    let from = rig.start();
+    rig.fixture.drag_hold_at(from, egui::Vec2::new(40.0, 0.0));
+    let held = rig.values[0].get();
+    rig.fixture.frame(vec![craft_ui::testing::pointer::moved(from + egui::Vec2::new(80.0, 0.0))]);
+    rig.fixture.release_at(from + egui::Vec2::new(80.0, 0.0));
+    assert!(rig.values[0].get() > held, "the drag goes on past {held}");
+    assert_eq!(rig.values[1].get(), 20.0, "the other target stays");
+    let events = rig.events.borrow();
+    assert!(!events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "nothing cancels: {events:?}");
+    assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1, "one commit: {events:?}");
+}

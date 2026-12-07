@@ -59,6 +59,8 @@ pub(crate) struct State {
     device_ended: Option<Ended>,
     /// The wheel ease each owner holds.
     eases: egui::IdMap<WheelEase>,
+    /// Counts the gestures opened; a momentum run that resumes a device-ended swipe keeps the swipe's number.
+    serial: u64,
 }
 
 impl Default for State {
@@ -85,6 +87,7 @@ impl Default for State {
             cancellations: IdMap::default(),
             device_ended: None,
             eases: IdMap::default(),
+            serial: 0,
         }
     }
 }
@@ -285,6 +288,9 @@ impl State {
             return None;
         }
         let swipe = self.device_ended.filter(|ended| source == WheelSource::Momentum && now - ended.at < GESTURE_GAP);
+        if swipe.is_none() {
+            self.serial = self.serial.wrapping_add(1);
+        }
         self.stand_in = self.stand_in.filter(|(owner, _)| swipe.is_some_and(|ended| ended.owner == *owner));
         (self.gathered, self.zoom_gathered, self.moved, self.held) =
             swipe.map_or((Vec2::ZERO, Vec2::ZERO, false, Mods::NONE), |ended| (ended.gathered, ended.zoom_gathered, ended.moved, ended.held));
@@ -630,6 +636,22 @@ pub(crate) fn reaches(ctx: &Context, takers: &[Id]) -> bool {
             state.shares.iter().any(|(owner, _)| takers.contains(owner))
                 || state.eases.iter().any(|(owner, ease)| ease.owes() && takers.contains(owner))
         })
+}
+
+/// The number of the gesture `id` owns, open or device-ended within [`GESTURE_GAP`] so that momentum can resume it;
+/// `None` when `id` owns neither.
+pub(crate) fn owned_gesture(ctx: &Context, id: Id) -> Option<u64> {
+    let now = crate::runtime::frame::clock(ctx);
+    PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
+        let open = state.gesture.owner == Some(id) && state.gesture.last.is_finite();
+        let ended = state.device_ended.is_some_and(|ended| ended.owner == id && now - ended.at < GESTURE_GAP);
+        (open || ended).then_some(state.serial)
+    })
+}
+
+/// The number of the last gesture opened.
+pub(crate) fn gesture_serial(ctx: &Context) -> u64 {
+    PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| state.serial)
 }
 
 /// The component's share of this pass's wheel, left in place.

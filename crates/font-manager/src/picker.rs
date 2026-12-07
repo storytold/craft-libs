@@ -42,7 +42,7 @@ pub use rank::FamilyInfos;
 use rank::{Info, shown_name};
 #[doc(hidden)]
 #[cfg(feature = "screen-testing")]
-pub use rank::{rankings, replaced_reads_hold};
+pub use rank::{rankings, replaced_reads_hold, table_reads};
 
 #[cfg(feature = "suite")]
 #[path = "picker/tooltip_texts_tests.rs"]

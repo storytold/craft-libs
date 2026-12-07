@@ -2,9 +2,9 @@
 //! docking the whole window by dragging its title row. A context menu opened in a palette places its popup window as
 //! it places the menu in the main window; the palette's own menus keep their place and take the arrow keys in theirs.
 
-use craft_behavior::Intent;
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, Workspace};
 use craft_behavior::placement::Placement;
+use craft_behavior::{Intent, Monitor, MonitorKey};
 use craft_host::target::{Backend, Caps, Os, ShellInfo};
 use craft_ui::buttons::Button;
 use craft_ui::contract::Role;
@@ -17,7 +17,7 @@ use craft_ui::pickers::Select;
 use craft_ui::popover::DropVeil;
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandSet as _, EditCommands, FirePhase, Scope};
-use craft_ui::runtime::env::RootEnv;
+use craft_ui::runtime::env::{RootEnv, Scale};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::{drag, keys};
 use craft_ui::testing::access::{AccessTree, focused_key};
@@ -280,15 +280,28 @@ fn tools_grid() -> DockGrid {
     DockGrid::new(40.0, 32.0, 6)
 }
 
-/// A palette whose content lays out in a grid (a toolbar): its column has steps and its window fits its content.
-struct SteppedPalette;
+/// A palette whose content lays out in a grid (a toolbar): its column has steps and its window fits its content. With
+/// `cells`, the content is that many tool cells in as many grid columns as its width holds, so fewer steps make it
+/// taller; without, two lines of text.
+struct SteppedPalette {
+    cells: usize,
+}
 
 impl DockPanels<u32> for SteppedPalette {
     fn body(&mut self, panel: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
-        if *panel == 1 {
+        if *panel != 1 {
+            return;
+        }
+        if self.cells == 0 {
             Text::new("One").show(ui);
             Text::new("Two").show(ui);
+            return;
         }
+        // The body is the grid's width less the column's insets: one cell per step.
+        let step = tools_grid().width(2) - tools_grid().width(1);
+        let columns = (ui.available_width() / step).round().max(1.0) as usize;
+        let rows = self.cells.div_ceil(columns);
+        ui.allocate_space(Vec2::new(ui.available_width(), rows as f32 * step));
     }
 }
 
@@ -311,6 +324,10 @@ struct NativeDock {
     auto_collapse: bool,
     /// The panel the next frame asks the dock to raise (`DockArea::raise`).
     raise: Option<u32>,
+    /// The tool cells of a stepped palette ([`SteppedPalette`]).
+    cells: usize,
+    /// Whether the floating windows have a grip title row (`DockConfig::floating_grip`).
+    grip: bool,
 }
 
 impl NativeDock {
@@ -326,13 +343,22 @@ impl NativeDock {
     }
 
     fn with(os: Os, system: Arc<FakeSystem>, palette: Floating<u32>, stepped: bool) -> Self {
+        let mut dock = Self::unopened(os, system, palette, stepped, 0);
+        dock.windows.child_info(info(true, FLOAT_AT));
+        for _ in 0..3 {
+            dock.frame(vec![]);
+        }
+        dock
+    }
+
+    /// The dock before its first frame, with a stepped palette of `cells` tool cells when `stepped`.
+    fn unopened(os: Os, system: Arc<FakeSystem>, palette: Floating<u32>, stepped: bool, cells: usize) -> Self {
         let shell = ShellInfo::default().os(os).caps(Caps::native(os));
         let windows = Windows::with(InstallSpec::new(shell, system));
         windows.root_info(info(true, MAIN_AT));
-        windows.child_info(info(true, FLOAT_AT));
         let workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![2], 0)), vec![palette])));
         let specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, stepped });
-        let mut dock = NativeDock {
+        NativeDock {
             windows,
             workspace,
             stepped,
@@ -343,11 +369,9 @@ impl NativeDock {
             palette_shapes: Vec::new(),
             auto_collapse: false,
             raise: None,
-        };
-        for _ in 0..3 {
-            dock.frame(vec![]);
+            cells,
+            grip: false,
         }
-        dock
     }
 
     /// One frame with `child` events for the palette's window: the dock's actions and the palette's window commands.
@@ -359,12 +383,14 @@ impl NativeDock {
     fn frame_with(&mut self, root: Vec<Event>, child: Vec<Event>) -> (Vec<Action<u32>>, Vec<ViewportCommand>) {
         let mut actions = Vec::new();
         let workspace = &mut self.workspace;
-        let (mut palettes, mut stepped) = (Palettes, SteppedPalette);
+        let (mut palettes, mut stepped) = (Palettes, SteppedPalette { cells: self.cells });
         let panels: &mut dyn DockPanels<u32> = if self.stepped { &mut stepped } else { &mut palettes };
         let specs = &self.specs;
         let raise = self.raise.take();
+        let grip = self.grip;
         let out = self.windows.frame(root, child, |ui| {
-            let mut area = DockArea::new("Native dock", Bind::bound(workspace), specs, &mut *panels, DockConfig::default());
+            let config = DockConfig::default().floating_grip(grip);
+            let mut area = DockArea::new("Native dock", Bind::bound(workspace), specs, &mut *panels, config);
             if let Some(panel) = raise {
                 area = area.raise(panel);
             }
@@ -716,6 +742,433 @@ fn a_native_stepped_palette_resizes_in_whole_steps_that_the_app_runs() {
         assert!((at.right() - right).abs() <= 0.5, "{os:?}: the right edge stays: {right} then {at:?}");
         assert!(!sent.iter().any(|command| matches!(command, ViewportCommand::BeginResize(_))), "{os:?}: the OS never resizes the window");
     }
+}
+
+/// A native stepped palette (a toolbar) opens at its content's size fully inside the work area of its monitor, whatever
+/// size its rect in the dock model has: one whose content fits the work area moves up into it and keeps its steps, and
+/// one taller than the work area wraps to the fewest steps whose content fits it, and opens inside it at their width.
+/// At an interface zoom the work area holds fewer points.
+#[trial]
+fn a_native_stepped_palette_opens_inside_its_monitors_work_area() {
+    // 15 cells are 15 rows at one step, which fit the work area; 30 cells are too many rows for it at one step and fit
+    // it at two, whose width passes the work area's right edge from where one step fits. At a zoom of 2 the 15 rows no
+    // longer fit, and 8 rows at two steps do.
+    let cases = [(15, Pos2::new(40.0, 400.0), 1.0, 1), (30, Pos2::new(1440.0, 40.0), 1.0, 2), (15, Pos2::new(40.0, 40.0), 2.0, 2)];
+    for (cells, corner, zoom, steps) in cases {
+        let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 660.0) / zoom);
+        let system = Arc::new(FakeSystem::new());
+        let monitor = Monitor::new(MonitorKey::new("Display", [1600, 700]), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]);
+        system.set_monitors(vec![monitor]);
+        let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+        let palette = Floating::new(102, column, Rect::from_min_size(corner, Vec2::new(192.0, 240.0)));
+        let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, cells);
+        dock.windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        let at = opened_palette(&mut dock);
+        assert_eq!(palette_steps(&dock), Some(steps), "{cells} cells at zoom {zoom}: the steps");
+        assert!(at.height() > 240.0, "{cells} cells at zoom {zoom}: the window is its content's height, not its rect's: {at:?}");
+        assert!(work.contains_rect(at), "{cells} cells at zoom {zoom}: the window is inside the work area {work:?}: {at:?}");
+    }
+}
+
+/// A native stepped palette saved at a place where it hangs below the work area of its monitor (a layout saved before
+/// its content grew) opens inside the work area, and its new place is recorded. One that wraps to more steps opens
+/// inside the work area at their width, from a saved place where one step fits.
+#[trial]
+fn a_native_stepped_palette_saved_below_the_work_area_opens_inside_it() {
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 660.0));
+    for (cells, saved_at, steps) in [(15, [900, 400], 1), (30, [1560, 40], 2)] {
+        let system = Arc::new(FakeSystem::new());
+        let key = MonitorKey::new("Display", [1600, 700]);
+        system.set_monitors(vec![Monitor::new(key.clone(), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660])]);
+        let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+        let mut palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(192.0, 240.0)));
+        let mut saved = Placement::new([40.0, 240.0], 1.0);
+        saved.position_px = Some(saved_at);
+        saved.monitor = Some(key);
+        palette.native = Some(saved);
+        let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, cells);
+        let at = opened_palette(&mut dock);
+        assert_eq!(palette_steps(&dock), Some(steps), "{cells} cells: the steps");
+        assert!(at.height() > 240.0, "{cells} cells: the window is its content's height: {at:?}");
+        assert!(work.contains_rect(at), "{cells} cells: the window is inside the work area: {at:?}");
+        let recorded = dock.workspace.layout().floating[0].native.clone().expect("the model records the window");
+        assert_eq!(recorded.position(), Some([at.min.x, at.min.y]), "{cells} cells: the model records where the window opened");
+    }
+}
+
+/// At an interface zoom too, a native stepped palette saved below the work area of its monitor opens inside it and its
+/// new place is recorded: the saved place and the place it opens at are both at the placement's scale.
+#[trial]
+fn a_native_stepped_palette_saved_below_the_work_area_records_its_new_place_at_an_interface_zoom() {
+    let zoom = 2.0;
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 660.0));
+    let system = Arc::new(FakeSystem::new());
+    let key = MonitorKey::new("Display", [1600, 700]);
+    system.set_monitors(vec![Monitor::new(key.clone(), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660])]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    let mut palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(192.0, 240.0)));
+    let mut saved = Placement::new([40.0, 240.0], 1.0);
+    // The work area moves the window to half its saved place, so a saved place taken in other units than the place it
+    // opens at would match it.
+    saved.position_px = Some([3040, 428]);
+    saved.monitor = Some(key);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 5);
+    dock.windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+    // The pass that opens the window records its new place, before the OS reports where it put it.
+    let (opening, _) = dock.frame(vec![]);
+    let opened = opening.iter().find_map(|action| match action {
+        Action::SetNative { placement: Some(placement), .. } => placement.position(),
+        _ => None,
+    });
+    let at = opened_palette(&mut dock);
+    assert!(work.contains_rect(at), "the window is inside the work area {work:?}: {at:?}");
+    assert_eq!(opened, Some([at.min.x, at.min.y]), "the opening pass records where the window opened: {opening:?}");
+}
+
+/// A native stepped palette saved at a place where it fits the work area at an interface zoom keeps that place: the
+/// work area moves only a window whose pixels pass its edges.
+#[trial]
+fn a_native_stepped_palette_saved_inside_the_work_area_keeps_its_place_at_an_interface_zoom() {
+    let saved_at = [1500, 80];
+    let system = Arc::new(FakeSystem::new());
+    let key = MonitorKey::new("Display", [1600, 700]);
+    system.set_monitors(vec![Monitor::new(key.clone(), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660])]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    let mut palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(192.0, 240.0)));
+    let mut saved = Placement::new([40.0, 240.0], 1.0);
+    saved.position_px = Some(saved_at);
+    saved.monitor = Some(key);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 5);
+    dock.windows.root_env(RootEnv::new().scale(Scale::new(2.0)));
+    let mut moves = Vec::new();
+    for _ in 0..4 {
+        let (actions, _) = dock.frame(vec![]);
+        moves.extend(actions.into_iter().filter(|action| matches!(action, Action::SetNative { .. })));
+        let at = dock.builder.as_ref().and_then(|builder| Some(Rect::from_min_size(builder.position?, builder.inner_size?)));
+        dock.windows.child_info(info(true, at.unwrap_or(Rect::NOTHING)));
+    }
+    let recorded = dock.workspace.layout().floating[0].native.as_ref().and_then(|native| native.position_px);
+    assert_eq!(recorded, Some(saved_at), "the saved place is kept: {moves:?}");
+}
+
+/// A native stepped palette saved on one monitor, near its foot, stays on that monitor's work area when most of its
+/// content's height would hang onto the monitor below.
+#[trial]
+fn a_native_stepped_palette_stays_on_its_saved_monitor() {
+    let system = Arc::new(FakeSystem::new());
+    let (upper, lower) = (MonitorKey::new("Upper", [1600, 700]), MonitorKey::new("Lower", [1600, 700]));
+    system.set_monitors(vec![
+        Monitor::new(upper.clone(), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]),
+        Monitor::new(lower, [0, 700], [1600, 700], 1.0).with_work_px([0, 700], [1600, 660]),
+    ]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    let mut palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(192.0, 240.0)));
+    let mut saved = Placement::new([40.0, 240.0], 1.0);
+    saved.position_px = Some([100, 600]);
+    saved.monitor = Some(upper);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 15);
+    let at = opened_palette(&mut dock);
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 660.0));
+    assert!(work.contains_rect(at), "the window is inside its saved monitor's work area: {at:?}");
+}
+
+/// A native stepped palette saved near the right edge of its monitor, which wraps to more steps to fit that monitor's
+/// work area, opens inside that work area at their width, even when more of its title bar at that width would be on a
+/// shorter monitor to the right.
+#[trial]
+fn a_native_stepped_palette_that_wraps_stays_on_its_saved_monitor() {
+    let system = Arc::new(FakeSystem::new());
+    let (left, right) = (MonitorKey::new("Left", [1600, 700]), MonitorKey::new("Right", [1600, 440]));
+    system.set_monitors(vec![
+        Monitor::new(left.clone(), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]),
+        Monitor::new(right, [1600, 0], [1600, 440], 1.0).with_work_px([1600, 0], [1600, 400]),
+    ]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    let mut palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(192.0, 240.0)));
+    let mut saved = Placement::new([40.0, 240.0], 1.0);
+    saved.position_px = Some([1560, 40]);
+    saved.monitor = Some(left);
+    palette.native = Some(saved);
+    // 64 rows at one step are taller than the left monitor's 660 points of work area and fit it at four steps, whose
+    // title bar shows 40 pixels on the left monitor and 96 on the right one.
+    let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 64);
+    let at = opened_palette(&mut dock);
+    assert_eq!(palette_steps(&dock), Some(4), "the column wraps to fit the left monitor's work area");
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 660.0));
+    assert!(work.contains_rect(at), "the window is inside its saved monitor's work area: {at:?}");
+}
+
+/// A native stepped palette that wraps to more steps keeps its saved place where it fits the work area at their size,
+/// though it would not fit there at one step.
+#[trial]
+fn a_native_stepped_palette_that_wraps_keeps_its_saved_place_where_it_fits() {
+    let system = Arc::new(FakeSystem::new());
+    let key = MonitorKey::new("Display", [1600, 700]);
+    system.set_monitors(vec![Monitor::new(key.clone(), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660])]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    let mut palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(192.0, 240.0)));
+    let mut saved = Placement::new([40.0, 240.0], 1.0);
+    saved.position_px = Some([100, 40]);
+    saved.monitor = Some(key);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 64);
+    let at = opened_palette(&mut dock);
+    assert_eq!(palette_steps(&dock), Some(4), "the column wraps to fit the work area");
+    assert!(at.height() < 620.0, "the window fits the work area below its saved place: {at:?}");
+    assert_eq!(at.min, Pos2::new(100.0, 40.0), "the window keeps its saved place: {at:?}");
+}
+
+/// A native stepped palette that wraps to more steps, saved below its monitor at another scale, opens inside that
+/// monitor's work area in the points of the monitor's current scale.
+#[trial]
+fn a_native_stepped_palette_that_wraps_opens_on_screen_after_a_scale_change() {
+    let system = Arc::new(FakeSystem::new());
+    let key = MonitorKey::new("Display", [3840, 2160]);
+    system.set_monitors(vec![Monitor::new(key.clone(), [0, 0], [3840, 2160], 2.0).with_work_px([0, 0], [3840, 2080])]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    let mut palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(192.0, 240.0)));
+    let mut saved = Placement::new([40.0, 240.0], 1.0);
+    saved.position_px = Some([3000, 3000]);
+    saved.monitor = Some(key);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 128);
+    let (opening, _) = dock.frame(vec![]);
+    let recorded = opening.iter().find_map(|action| match action {
+        Action::SetNative { placement: Some(placement), .. } => Some((placement.position_px, placement.scale)),
+        _ => None,
+    });
+    let at = opened_palette(&mut dock);
+    assert!(palette_steps(&dock).is_some_and(|steps| steps > 1), "the column wraps to fit the work area");
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1040.0));
+    assert!(work.contains_rect(at), "the window is inside the work area in the monitor's points: {at:?}");
+    let pixels = [(at.min.x * 2.0).round() as i32, (at.min.y * 2.0).round() as i32];
+    assert_eq!(recorded, Some((Some(pixels), 2.0)), "the opening pass records its place in the monitor's pixels: {opening:?}");
+}
+
+/// A native stepped palette with no saved place opens where its group sits in the main window, on the monitor there,
+/// when the main window spans two monitors.
+#[trial]
+fn a_native_stepped_palette_opens_on_the_monitor_under_its_group() {
+    let system = Arc::new(FakeSystem::new());
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("Upper", [1600, 700]), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]),
+        Monitor::new(MonitorKey::new("Lower", [1600, 700]), [0, 700], [1600, 700], 1.0).with_work_px([0, 700], [1600, 660]),
+    ]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    let palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(40.0, 650.0), Vec2::new(192.0, 240.0)));
+    let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 15);
+    // Most of the main window is on the upper monitor; the group's place in it is on the lower one.
+    dock.windows.root_info(info(true, Rect::from_min_max(Pos2::new(100.0, 100.0), Pos2::new(900.0, 900.0))));
+    let at = opened_palette(&mut dock);
+    let lower = Rect::from_min_size(Pos2::new(0.0, 700.0), Vec2::new(1600.0, 660.0));
+    assert!(lower.contains_rect(at), "the window is inside the lower monitor's work area: {at:?}");
+    assert_eq!(at.min, Pos2::new(140.0, 750.0), "the window opens where its group sits: {at:?}");
+}
+
+/// A native stepped palette with no saved place, whose group sits on a short upper monitor, wraps once, to fit that
+/// monitor's work area, even when most of its content at one step overlaps the taller monitor below.
+#[trial]
+fn a_native_stepped_palette_wraps_once_on_the_monitor_its_group_sits_on() {
+    let system = Arc::new(FakeSystem::new());
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("Upper", [1600, 700]), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]),
+        Monitor::new(MonitorKey::new("Lower", [1600, 1400]), [0, 700], [1600, 1400], 1.0).with_work_px([0, 700], [1600, 1360]),
+    ]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    let palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(192.0, 240.0)));
+    let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 64);
+    let mut wraps = Vec::new();
+    for _ in 0..8 {
+        let (actions, _) = dock.frame(vec![]);
+        wraps.extend(actions.iter().filter(|action| matches!(action, Action::SetColumnSteps { .. })).cloned());
+        let at = dock.builder.as_ref().and_then(|builder| Some(Rect::from_min_size(builder.position?, builder.inner_size?)));
+        dock.windows.child_info(info(true, at.unwrap_or(Rect::NOTHING)));
+    }
+    assert_eq!(wraps.len(), 1, "the column wraps once: {wraps:?}");
+    assert_eq!(palette_steps(&dock), Some(4), "the column wraps to fit the upper monitor's work area");
+    let at = opened_palette(&mut dock);
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 660.0));
+    assert!(work.contains_rect(at), "the window is inside the upper monitor's work area: {at:?}");
+}
+
+/// A native stepped palette that opens on a monitor of another scale than the main window's fits that monitor's work
+/// area in its own points: at a scale of 2 the work area holds half as many.
+#[trial]
+fn a_native_stepped_palette_on_a_denser_monitor_fits_its_work_area_there() {
+    let system = Arc::new(FakeSystem::new());
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("Main", [1600, 700]), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]),
+        Monitor::new(MonitorKey::new("Dense", [3200, 1400]), [1600, 0], [3200, 1400], 2.0).with_work_px([1600, 0], [3200, 1320]),
+    ]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    // Where the group sits, right of the main window, is on the dense monitor. 30 rows at one step are taller than
+    // its 660 points of work area and shorter than its 1320 pixels.
+    let palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(1540.0, 40.0), Vec2::new(192.0, 240.0)));
+    let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 30);
+    opened_palette(&mut dock);
+    assert_eq!(palette_steps(&dock), Some(2), "the column wraps to fit the dense monitor's work area");
+}
+
+/// A native stepped palette whose placement has no saved place but names a denser monitor opens where its group sits
+/// in the main window, on the main window's monitor: the group's place is in the main window's points, at its scale.
+#[trial]
+fn a_native_stepped_palette_with_no_saved_place_opens_at_the_main_windows_scale() {
+    let system = Arc::new(FakeSystem::new());
+    let dense = MonitorKey::new("Dense", [3200, 2800]);
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("Main", [1600, 700]), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]),
+        Monitor::new(dense.clone(), [1600, 0], [3200, 2800], 2.0).with_work_px([1600, 0], [3200, 2720]),
+    ]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    // The group sits at x 1000 on the main monitor; at the dense monitor's scale that would be past its right edge.
+    // 30 rows at one step are taller than the main monitor's 660 points of work area and shorter than the dense one's.
+    let mut palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(900.0, 40.0), Vec2::new(192.0, 240.0)));
+    let mut saved = Placement::new([192.0, 240.0], 2.0);
+    saved.monitor = Some(dense);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 30);
+    let at = opened_palette(&mut dock);
+    assert_eq!(palette_steps(&dock), Some(2), "the column wraps to fit the main monitor's work area");
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 660.0));
+    assert!(work.contains_rect(at), "the window is inside the main monitor's work area: {at:?}");
+}
+
+/// On macOS a window's points are desktop points shared by every monitor, so a native stepped palette with no saved
+/// place, whose group sits on a denser monitor beside the main window's, opens on that monitor and fits its work area.
+#[trial]
+fn a_native_stepped_palette_with_no_saved_place_opens_on_a_denser_monitor_on_macos() {
+    let system = Arc::new(FakeSystem::new());
+    let main = MonitorKey::new("Main", [1600, 700]);
+    system.set_monitors(vec![
+        Monitor::new(main.clone(), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]),
+        Monitor::new(MonitorKey::new("Dense", [3200, 2800]), [3200, 0], [3200, 2800], 2.0).with_work_px([3200, 0], [3200, 2720]),
+    ]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    // The group sits at x 1700, on the dense monitor, which starts at 1600 points and 3200 of its own pixels. 30 rows
+    // at one step are taller than the main monitor's 660 points of work area and shorter than the dense one's 1360.
+    let mut palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(1600.0, 40.0), Vec2::new(192.0, 240.0)));
+    let mut saved = Placement::new([192.0, 240.0], 1.0);
+    saved.monitor = Some(main);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Mac, system, palette, true, 30);
+    opened_palette(&mut dock);
+    assert_eq!(palette_steps(&dock), Some(1), "the column fits the dense monitor's work area at one step");
+}
+
+/// On macOS a native stepped palette with no saved place whose top-left corner is on no monitor is on the monitor that
+/// shows most of it at that monitor's own scale: here the denser one, whose work area it fits at one step.
+#[trial]
+fn a_native_stepped_palette_off_every_monitor_corner_is_measured_at_each_monitors_scale_on_macos() {
+    let system = Arc::new(FakeSystem::new());
+    let dense = MonitorKey::new("Dense", [3200, 2800]);
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("Main", [1600, 700]), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]),
+        Monitor::new(dense.clone(), [3200, 0], [3200, 2800], 2.0).with_work_px([3200, 0], [3200, 2720]),
+    ]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    // The main window's inside starts at 100, 100, so the group sits at 1580, -10 on the desktop, and its 40-point
+    // column ends at 1620. That top-left corner is above both monitors. At one scale for the whole rect only the main
+    // monitor shows any of it; at the dense monitor's own scale the column spans 3160 to 3240 pixels and covers more
+    // of the dense monitor.
+    let mut palette = Floating::new(102, column, Rect::from_min_max(Pos2::new(1480.0, -110.0), Pos2::new(1672.0, 890.0)));
+    let mut saved = Placement::new([192.0, 1000.0], 1.0);
+    saved.monitor = Some(dense);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Mac, system, palette, true, 30);
+    opened_palette(&mut dock);
+    assert_eq!(palette_steps(&dock), Some(1), "the column fits the dense monitor's work area at one step");
+}
+
+/// On macOS a native stepped palette with no saved place that wraps to fit the monitor it opened on stays on that
+/// monitor, even when its wider wrapped column shows more of another one.
+#[trial]
+fn a_native_stepped_palette_that_wraps_stays_on_the_monitor_it_opened_on_on_macos() {
+    let system = Arc::new(FakeSystem::new());
+    let dense = MonitorKey::new("Dense", [3200, 1000]);
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("Main", [1600, 700]), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]),
+        Monitor::new(dense.clone(), [3200, 0], [3200, 1000], 2.0).with_work_px([3200, 0], [3200, 900]),
+    ]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    // The group sits at 1580, -10 on the desktop. Its one-step column shows most of the main monitor, and wraps to fit
+    // the main monitor's 660 points of work area; the wrapped column is wider and shows more of the dense monitor,
+    // whose 450 points of work area are shorter than it.
+    let mut palette = Floating::new(102, column, Rect::from_min_max(Pos2::new(1480.0, -110.0), Pos2::new(1672.0, 890.0)));
+    let mut saved = Placement::new([192.0, 1000.0], 1.0);
+    saved.monitor = Some(dense);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Mac, system, palette, true, 30);
+    let at = opened_palette(&mut dock);
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 660.0));
+    assert!(work.contains_rect(at), "the window stays inside the main monitor's work area: {at:?}, {:?} steps", palette_steps(&dock));
+}
+
+/// On macOS a native stepped palette with no saved place that wrapped to fit the monitor it opened on, and whose
+/// content then grows before its place is recorded, wraps again for that monitor and stays on it.
+#[trial]
+fn a_native_stepped_palette_that_wraps_again_stays_on_the_monitor_it_wrapped_for_on_macos() {
+    let system = Arc::new(FakeSystem::new());
+    let dense = MonitorKey::new("Dense", [3200, 1000]);
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("Main", [1600, 700]), [0, 0], [1600, 700], 1.0).with_work_px([0, 0], [1600, 660]),
+        Monitor::new(dense.clone(), [3200, 0], [3200, 1000], 2.0).with_work_px([3200, 0], [3200, 900]),
+    ]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    let mut palette = Floating::new(102, column, Rect::from_min_max(Pos2::new(1480.0, -110.0), Pos2::new(1672.0, 890.0)));
+    let mut saved = Placement::new([192.0, 1000.0], 1.0);
+    saved.monitor = Some(dense);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Mac, system, palette, true, 30);
+    // The first pass wraps the column for the main monitor; the content then grows, and the next pass wraps it again.
+    dock.frame(vec![]);
+    dock.cells = 60;
+    let at = opened_palette(&mut dock);
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 660.0));
+    assert!(work.contains_rect(at), "the window stays inside the main monitor's work area: {at:?}, {:?} steps", palette_steps(&dock));
+}
+
+/// A native stepped palette with a grip title row, which draws no rule under the row, opens at its content and title
+/// row's height without the rule, and keeps its one step on a work area that height exactly fills.
+#[trial]
+fn a_native_stepped_palette_with_a_grip_title_row_fits_a_work_area_without_the_rule() {
+    let open = |grip: bool, work_height: u32| {
+        let system = Arc::new(FakeSystem::new());
+        let monitor = Monitor::new(MonitorKey::new("Display", [1600, 2000]), [0, 0], [1600, 2000], 1.0).with_work_px([0, 0], [1600, work_height]);
+        system.set_monitors(vec![monitor]);
+        let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+        let palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(40.0, 0.0), Vec2::new(192.0, 240.0)));
+        let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 15);
+        dock.grip = grip;
+        let at = opened_palette(&mut dock);
+        (at, palette_steps(&dock))
+    };
+    let (ruled, _) = open(false, 1960);
+    let (grip, _) = open(true, 1960);
+    assert!(grip.height() < ruled.height(), "the grip window leaves out the rule's height: {grip:?} and {ruled:?}");
+    let (fitted, steps) = open(true, grip.height().round() as u32);
+    assert_eq!(steps, Some(1), "a work area the grip window exactly fills keeps its one step: {fitted:?}");
+}
+
+/// Frames of `dock` until its palette's window settles, with the window where the app opened it and then sent it, as
+/// the OS puts it: the window's rect.
+fn opened_palette(dock: &mut NativeDock) -> Rect {
+    let mut at = None;
+    for _ in 0..8 {
+        let (_, commands) = dock.frame(vec![]);
+        // The window opens where the builder puts it; after that only the app's commands move it.
+        if at.is_none()
+            && let Some(builder) = dock.builder.as_ref()
+            && let (Some(position), Some(size)) = (builder.position, builder.inner_size)
+        {
+            at = Some(Rect::from_min_size(position, size));
+        }
+        let at = at.insert(placed_by(&commands, at.unwrap_or(Rect::NOTHING)));
+        dock.windows.child_info(info(true, *at));
+    }
+    at.unwrap_or(Rect::NOTHING)
 }
 
 fn placing(commands: &[ViewportCommand]) -> Vec<&ViewportCommand> {
@@ -1281,6 +1734,9 @@ fn a_click_on_an_icon_of_a_collapsed_native_palette_opens_its_flyout_in_an_os_wi
     assert_eq!(builder.window_level, Some(egui::WindowLevel::AlwaysOnTop), "the popup stands as a palette of the active app");
     assert_eq!(builder.taskbar, Some(false), "the popup has no taskbar entry");
     assert_ne!(builder.active, Some(false), "the flyout takes the focus");
+    assert_eq!(builder.transparent, Some(true), "the popup's window is transparent outside the flyout's rounded frame");
+    let palette_builder = &out.builders.iter().find(|(viewport, _)| *viewport == palette).expect("the palette shows").1;
+    assert_eq!(palette_builder.transparent, Some(false), "the palette's own window is opaque");
     assert_eq!(nodes(tree_of_viewport(&out, palette)), strip, "the palette's window shows none of the flyout");
     assert!(!tree_of_viewport(&out, popup).keys().is_empty(), "the popup window shows the flyout");
     let runs = |probe: &mut BodyProbe, dock: &mut NativeDock, at: &mut Rect| {
@@ -1369,6 +1825,7 @@ fn a_tooltip_from_a_native_palette_opens_in_a_popup_os_window() {
     let builder = &out.builders.iter().find(|(viewport, _)| *viewport == tip).expect("the popup shows").1;
     assert_eq!(builder.active, Some(false), "the tooltip's window takes no focus");
     assert_eq!(builder.mouse_passthrough, Some(true), "the pointer passes through the tooltip's window");
+    assert_eq!(builder.transparent, Some(true), "the tooltip's window is transparent outside its rounded frame");
     let rect = window_rect(&dock, tip);
     assert!(rect.min.y >= at.min.y + arrow.max.y - 0.5, "the tooltip stands below the arrow: {rect:?}, arrow {arrow:?} in {at:?}");
     assert!(rect.width() > at.width() && rect.height() < rect.width(), "the tooltip's text runs on one line, wider than the strip: {rect:?}");
