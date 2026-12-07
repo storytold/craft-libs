@@ -4,11 +4,14 @@
 #   run      one leg builds and runs every test: each macOS and Windows leg, and the Linux leg when
 #            the selection reaches no replay-audit crate
 #   archive  the Linux build job (gate.yml `archive-command`) builds once and writes one nextest
-#            archive per shard: 1 every selected test outside the replay audit's crates and the
-#            crates shard 2 also takes, 2 those crates, 3 the default-feature crates, 4
-#            craft-image-codecs without TIFF
-#   shard    a Linux shard leg runs its archive ($GATE_SHARD); shard 2 runs it plainly, then the
-#            audit crates' tests again with the audit on
+#            archive per shard: shards 1 to $plain_legs the same archive of every selected test
+#            outside the replay audit's crates, then one of the audit crates, one of the
+#            default-feature crates and one of craft-image-codecs without TIFF
+#   shard    a Linux shard leg runs its archive ($GATE_SHARD): shards 1 to $plain_legs each run one
+#            nextest hash partition of it, and the audit crates' shard runs it plainly, then again
+#            with the audit on
+#   shards   prints how many Linux shard legs the selection needs (gate.yml `test-shards`): 0 when
+#            it reaches no replay-audit crate, as the Linux leg then runs `run`
 #   doctest  the doctests, in the build job after the archives (`after-archive-command`)
 #   audit    prints whether the selection reaches a replay-audit crate (`true` or `false`)
 #   codecs   prints whether the selection reaches craft-image-codecs (`true` or `false`)
@@ -40,15 +43,45 @@ no_tiff=(-p craft-image-codecs --no-default-features --features dds,dicom,dpx,ex
 audit_packages=(craft-ui-contract craft-ui-widgets craft-ui-panels craft-ui-patterns craft-ui-shell craft-ui-gallery craft-menu)
 audit_crates=$(printf ' | package(%s)' "${audit_packages[@]}")
 audit_crates=${audit_crates:3}
-# Crates outside the audit whose tests shard 2 runs too (plainly only), so that shards 1 and 2 end
-# together: shard 1 holds the other UI crates and every non-UI test.
-shard_2_packages=(craft-draw)
-shard_2_crates=$audit_crates$(printf ' | package(%s)' "${shard_2_packages[@]}")
 filter=${CRAFT_TEST_FILTER:-all()}
-# Shard 1 leaves the audit crates and shard 2's own to shard 2, which runs them plainly and then
-# the audit crates with the audit on.
-plain_filter="($filter) & !($shard_2_crates)"
-shard_2_filter="($filter) & ($shard_2_crates)"
+# Every selected test outside the audit crates runs in one of the first `plain_legs` shards, split by
+# nextest's hash partition, which puts each test in exactly one of them. The audit crates' shard
+# runs their tests plainly and then with the audit on; the last two run the default-feature crates
+# and craft-image-codecs without TIFF.
+plain_legs=2
+audit_shard=$((plain_legs + 1))
+default_shard=$((plain_legs + 2))
+no_tiff_shard=$((plain_legs + 3))
+plain_filter="($filter) & !($audit_crates)"
+audit_filter="($filter) & ($audit_crates)"
+
+reaches_audit() {
+  case "${CRAFT_TESTS:-all}" in
+    none) echo false ;;
+    all) echo true ;;
+    *)
+      local reached=false package
+      for package in "${audit_packages[@]}"; do
+        if [[ " ${CRAFT_TEST_SKIP:-} " != *" $package "* ]]; then reached=true; fi
+      done
+      echo "$reached"
+      ;;
+  esac
+}
+
+reaches_codecs() {
+  case "${CRAFT_TESTS:-all}" in
+    none) echo false ;;
+    all) echo true ;;
+    *)
+      if [[ " ${CRAFT_TEST_SKIP:-} " == *" craft-image-codecs "* ]]; then
+        echo false
+      else
+        echo true
+      fi
+      ;;
+  esac
+}
 
 doctests() {
   # Whole-workspace: `cargo test -p <selected>` would resolve features over the selected crates
@@ -75,64 +108,64 @@ case "${1:-}" in
     fi
     ;;
   archive)
-    for shard in 1 2 3; do mkdir -p "$NEXTEST_ARCHIVE_DIR/$shard"; done
-    # The examples' two packages join the one build here, so their tests are in shard 1's archive.
+    for shard in $(seq 1 "$default_shard"); do mkdir -p "$NEXTEST_ARCHIVE_DIR/$shard"; done
+    # The examples' two packages join the one build here, so their tests are in the plain archive.
     cargo nextest archive "${all_features[@]}" "${targets[@]}" --example stubicc --example h264_h264enc_bench \
       -E "$plain_filter" --archive-file "$NEXTEST_ARCHIVE_DIR/1/$NEXTEST_ARCHIVE_NAME"
-    # The same build, so nothing compiles again; only shard 2's crates' binaries.
+    # Every plain shard gets the same archive and runs its own partition of it.
+    for shard in $(seq 2 "$plain_legs"); do
+      ln "$NEXTEST_ARCHIVE_DIR/1/$NEXTEST_ARCHIVE_NAME" "$NEXTEST_ARCHIVE_DIR/$shard/$NEXTEST_ARCHIVE_NAME"
+    done
+    # The same build, so nothing compiles again; only the audit crates' binaries.
     cargo nextest archive "${all_features[@]}" "${targets[@]}" --example stubicc --example h264_h264enc_bench \
-      -E "$shard_2_filter" --archive-file "$NEXTEST_ARCHIVE_DIR/2/$NEXTEST_ARCHIVE_NAME"
+      -E "$audit_filter" --archive-file "$NEXTEST_ARCHIVE_DIR/$audit_shard/$NEXTEST_ARCHIVE_NAME"
     cargo nextest archive "${default_features[@]}" "${targets[@]}" \
-      -E "$filter" --archive-file "$NEXTEST_ARCHIVE_DIR/3/$NEXTEST_ARCHIVE_NAME"
+      -E "$filter" --archive-file "$NEXTEST_ARCHIVE_DIR/$default_shard/$NEXTEST_ARCHIVE_NAME"
     if [ "${CRAFT_IMAGE_CODECS:-}" != false ]; then
-      mkdir -p "$NEXTEST_ARCHIVE_DIR/4"
+      mkdir -p "$NEXTEST_ARCHIVE_DIR/$no_tiff_shard"
       cargo nextest archive "${no_tiff[@]}" "${targets[@]}" \
-        -E "$filter" --archive-file "$NEXTEST_ARCHIVE_DIR/4/$NEXTEST_ARCHIVE_NAME"
+        -E "$filter" --archive-file "$NEXTEST_ARCHIVE_DIR/$no_tiff_shard/$NEXTEST_ARCHIVE_NAME"
     fi
     ;;
   shard)
     run=(cargo nextest run --archive-file "$NEXTEST_ARCHIVE_FILE" --workspace-remap . --profile ci --no-tests=warn)
-    case "${GATE_SHARD:-}" in
-      1 | 3 | 4) "${run[@]}" ;;
-      2) "${run[@]}"; CRAFT_UI_AUDIT_REPLAY=1 "${run[@]}" -E "$audit_crates" ;;
-      *) echo "unknown shard: '${GATE_SHARD:-}'" >&2; exit 2 ;;
-    esac
+    shard=${GATE_SHARD:-}
+    if [[ "$shard" =~ ^[1-9][0-9]*$ ]] && [ "$shard" -le "$plain_legs" ]; then
+      "${run[@]}" --partition "hash:$shard/$plain_legs"
+    elif [ "$shard" = "$audit_shard" ]; then
+      "${run[@]}"
+      CRAFT_UI_AUDIT_REPLAY=1 "${run[@]}" -E "$audit_crates"
+    elif [ "$shard" = "$default_shard" ] || [ "$shard" = "$no_tiff_shard" ]; then
+      "${run[@]}"
+    else
+      echo "unknown shard: '$shard'" >&2
+      exit 2
+    fi
+    ;;
+  shards)
+    if [ "$(reaches_audit)" != true ]; then
+      echo 0
+    elif [ "$(reaches_codecs)" = true ]; then
+      echo "$no_tiff_shard"
+    else
+      echo "$default_shard"
+    fi
     ;;
   doctest)
     doctests
     ;;
   audit)
-    case "${CRAFT_TESTS:-all}" in
-      none) echo false ;;
-      all) echo true ;;
-      *)
-        reached=false
-        for package in "${audit_packages[@]}"; do
-          if [[ " ${CRAFT_TEST_SKIP:-} " != *" $package "* ]]; then reached=true; fi
-        done
-        echo "$reached"
-        ;;
-    esac
+    reaches_audit
     ;;
   codecs)
-    case "${CRAFT_TESTS:-all}" in
-      none) echo false ;;
-      all) echo true ;;
-      *)
-        if [[ " ${CRAFT_TEST_SKIP:-} " == *" craft-image-codecs "* ]]; then
-          echo false
-        else
-          echo true
-        fi
-        ;;
-    esac
+    reaches_codecs
     ;;
   full)
     cargo nextest run "${all_features[@]}" --no-tests=warn "${targets[@]}"
     cargo nextest run "${examples[@]}" --all-features --locked --profile ci "${config[@]}" --no-tests=warn
     ;;
   *)
-    echo "usage: $0 run|archive|shard|doctest|audit|codecs|full" >&2
+    echo "usage: $0 run|archive|shard|shards|doctest|audit|codecs|full" >&2
     exit 2
     ;;
 esac

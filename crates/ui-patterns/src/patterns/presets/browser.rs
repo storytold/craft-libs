@@ -418,6 +418,15 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// accessible name on rows whose visible label is empty.
     #[prop]
     allow_empty_inline_rename: bool,
+    /// Delete and Backspace on the presets report `PresetEvent::Delete` (on by default). Off, the keys go on to the
+    /// app, as in a panel whose presets are deleted only by its menu and buttons; the row menu's Delete still reports.
+    #[prop]
+    delete_keys: bool,
+    /// A double click on a name renames it in place: a preset's or a group's label in the list, a group's header in
+    /// the grid. A double click elsewhere on a list row applies the preset or opens the group, on the release. Off by
+    /// default.
+    #[prop]
+    label_double_click_rename: bool,
     /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`).
     #[prop(func = "Fn(&K) -> Vec<Entry<String>>")]
     row_items: Option<RowItems<'a, K>>,
@@ -467,7 +476,7 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     #[prop(quantity = "room the host's panel offers, in points")]
     room_height: Option<f32>,
     /// The columns of tiles the grid asks for where it takes its width from its content (a popover): its width holds
-    /// this many tiles. 0 asks for none.
+    /// this many tiles. 0 asks for one tile's width.
     #[prop]
     columns: u16,
     /// What the browser shows when `rows` is empty, in place of the default words.
@@ -502,6 +511,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             band: None,
             row_menu: PresetRowMenu::Standard,
             allow_empty_inline_rename: false,
+            delete_keys: true,
+            label_double_click_rename: false,
             row_items: None,
             drags: false,
             group_heads: GroupHeads::Titled,
@@ -866,6 +877,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             mut band,
             row_menu,
             allow_empty_inline_rename,
+            delete_keys,
+            label_double_click_rename,
             row_items,
             drags,
             group_heads,
@@ -992,6 +1005,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 actions: &actions,
                 row_menu,
                 allow_empty_inline_rename,
+                delete_keys,
+                label_double_click_rename,
                 drags,
                 group_heads,
                 host: (tip_painter.is_some() || row_items.is_some() || !drops.is_empty() || !payloads.is_empty()).then(|| {
@@ -1123,6 +1138,8 @@ struct ListProps<'p, 'a, K: 'static> {
     actions: &'p [Label],
     row_menu: PresetRowMenu,
     allow_empty_inline_rename: bool,
+    delete_keys: bool,
+    label_double_click_rename: bool,
     drags: bool,
     group_heads: GroupHeads,
     /// The host's closures; `None` without any, so the view keys on its plain props alone.
@@ -1165,10 +1182,13 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         select,
         drags,
         group_heads,
+        delete_keys,
+        label_double_click_rename,
         ..
     } = &*props;
     let (list_id, view, zoom, cell_shape, tile_size, columns, max_rows, reorder, drop_zone, row_menu, select, drags, group_heads) =
         (*list_id, *view, *zoom, *cell_shape, *tile_size, *columns, *max_rows, *reorder, *drop_zone, *row_menu, *select, *drags, *group_heads);
+    let (delete_keys, label_double_click_rename) = (*delete_keys, *label_double_click_rename);
     let label = label.clone();
     let actions = props.actions;
     let (tip_painter, row_items, drops, payloads) =
@@ -1255,12 +1275,15 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .tail(&tail)
             .group_heads(group_heads)
             .rename(true)
-            .deletable(true)
+            .deletable(delete_keys)
             .rows_stamp(stamp)
             .can_rename(rename_row)
             .can_drag(can_drag)
             .accepts(accepts)
             .card_columns(usize::from(columns));
+        if label_double_click_rename {
+            grid = grid.can_rename_groups();
+        }
         if reorder.is_some() {
             grid = grid.reorder(ReorderRule::new());
         }
@@ -1323,7 +1346,8 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .arrows_select(false)
             .selection(Bind::given(shown_selection))
             .rename(true)
-            .deletable(true)
+            .label_double_click_rename(label_double_click_rename)
+            .deletable(delete_keys)
             .rows_stamp(stamp)
             .can_rename(rename_row)
             .can_drag(can_drag)
@@ -1425,6 +1449,14 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             GridEvent::GroupMenu { group, .. } => {
                 if let Some(&at) = grid_group_row(&shown, rows, group) {
                     menu_target = Some(rows[at].key.clone());
+                }
+            }
+            GridEvent::GroupRenamed { group, title, .. } => {
+                if let Some(&at) = grid_group_row(&shown, rows, group)
+                    && source.can_rename(&rows[at].key)
+                    && let Some(text) = inline_name(&rows[at].label, &title, false)
+                {
+                    events.push(PresetEvent::Rename { key: rows[at].key.clone(), text: text.to_owned() });
                 }
             }
             _ => {}
