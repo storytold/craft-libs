@@ -553,6 +553,25 @@ fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
     }
 }
 
+/// An IME deletion alone is no composition (a mobile keyboard's backspace can arrive as one): typing that shares its
+/// pass is still filtered, so ".5" typed after "55" in the same pass drops the separator and reads 555, which the
+/// field holds at 100 %.
+#[trial]
+fn whole_percent_typing_filters_text_typed_beside_an_ime_deletion() {
+    let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, true, 0.42);
+    let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("55");
+    fixture.settle();
+    fixture.frame(vec![Event::Ime(ImeEvent::DeleteSurrounding { before_chars: 0, after_chars: 0 }), Event::Text(".5".to_owned())]);
+    fixture.settle();
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    let opacity = host.borrow().values.opacity;
+    assert!((opacity - 1.0).abs() < 1e-9, "the separator typed beside a deletion is dropped (555 holds at 100 %): {opacity}");
+}
+
 /// The Opacity field takes the document key the host gives it (photocraft#17611): asking for the keyboard there
 /// focuses it with its whole value selected, so typed digits replace the value rather than add to it.
 #[trial]

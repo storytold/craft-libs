@@ -65,8 +65,9 @@ impl Preedit {
 #[derive(Clone, Default)]
 pub(crate) struct TextState {
     pub edit_target: Option<egui::IdSalt>,
-    /// The IME engine gave this pass edits for the part (a composition started, changed or ended in it), so the typed
-    /// text of the pass may be the composition's own payload (the web host can deliver it as typed text).
+    /// A composition started, changed or ended in this pass (the IME engine gave the part a preedit or a commit), so
+    /// the typed text of the pass may be the composition's own payload (the web host can deliver it as typed text). A
+    /// deletion alone is no composition.
     pub ime_this_pass: bool,
     pub draft: Option<String>,
     /// The value when the run began (a `K::Value`).
@@ -460,7 +461,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
         changed = true;
     }
     let edits = ime::take(ctx, widget, input.read_only);
-    state.ime_this_pass = !edits.is_empty();
+    state.ime_this_pass = edits.iter().any(|edit| matches!(edit, EditorInput::Preedit { .. } | EditorInput::ImeCommit));
     if !input.focused {
         return changed;
     }
