@@ -262,10 +262,14 @@ pub fn set_unified_toolbar(title: &str) -> bool {
         for window in NSApplication::sharedApplication(mtm).windows().iter() {
             if window.title().isEqualToString(&title) {
                 found = true;
-                // A toolbar the window already has is kept, but takes the unified style too.
-                if window.toolbar().is_none() {
-                    window.setToolbar(Some(&NSToolbar::new(mtm)));
-                }
+                // A toolbar the window already has is kept, but is shown and takes the unified style too: a hidden
+                // one leaves the title bar at its standard height.
+                let toolbar = window.toolbar().unwrap_or_else(|| {
+                    let toolbar = NSToolbar::new(mtm);
+                    window.setToolbar(Some(&toolbar));
+                    toolbar
+                });
+                toolbar.setVisible(true);
                 window.setToolbarStyle(NSWindowToolbarStyle::Unified);
                 // The app's bar draws its own separator.
                 window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
