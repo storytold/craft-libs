@@ -393,6 +393,10 @@ impl HudRig {
     }
 
     fn with_edge_crossing(start: Srgba, edge_crossing: bool) -> Self {
+        Self::with_host(start, edge_crossing, false)
+    }
+
+    fn with_host(start: Srgba, edge_crossing: bool, commit_only: bool) -> Self {
         let (held, color) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(start)));
         let (events, closed) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
         let (h, c, e, x) = (held.clone(), color.clone(), events.clone(), closed.clone());
@@ -401,8 +405,10 @@ impl HudRig {
             let hud = if edge_crossing { hud.with_edge_crossing() } else { hud };
             let out = hud.show(ui);
             for event in out.events {
-                if let EditEvent::Update { value, .. } = &event {
-                    c.set(*value);
+                match &event {
+                    EditEvent::Update { value, .. } if !commit_only => c.set(*value),
+                    EditEvent::Commit { after, .. } => c.set(*after),
+                    _ => {}
                 }
                 e.borrow_mut().push(event);
             }
@@ -429,6 +435,40 @@ impl HudRig {
         let values = HsbModel.from_srgb(self.color.get()).values;
         [values[0], values[1], values[2]]
     }
+}
+
+#[trial]
+fn color_hud_keeps_earlier_picks_when_the_host_applies_only_the_commit() {
+    let start = Srgba::rgb(0.4, 0.6, 0.8);
+    let mut rig = HudRig::with_host(start, true, true);
+    let area = rig.fixture.by_label(AreaMode::Hue.name()).expect("the area").rect;
+    let strip = rig.fixture.by_label("Hue").expect("the strip").rect;
+
+    rig.move_to(strip.center());
+    let hue = rig
+        .events
+        .borrow()
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            EditEvent::Update { value, .. } => Some(HsbModel.from_srgb(*value).values[0]),
+            _ => None,
+        })
+        .expect("the strip proposes a hue");
+    assert!(!within(hue, HsbModel.from_srgb(start).values[0]), "the strip changes the starting hue");
+
+    rig.move_to(area.center());
+    assert_eq!(rig.color.get(), start, "the host waits for the commit");
+    rig.held.set(false);
+    rig.fixture.idle(2);
+
+    assert_eq!(rig.count(|event| matches!(event, EditEvent::Commit { .. })), 1);
+    let [committed_hue, saturation, brightness] = rig.hsb();
+    assert!(within(committed_hue, hue), "the square keeps the strip's earlier hue: {committed_hue} vs {hue}");
+    assert!(
+        (saturation - 50.0).abs() < 3.0 && (brightness - 50.0).abs() < 3.0,
+        "the square supplies saturation and brightness: {saturation}, {brightness}"
+    );
 }
 
 #[trial]

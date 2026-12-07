@@ -197,9 +197,11 @@ struct PickPath {
 }
 
 impl PickPath {
-    fn shown(&mut self, at: Pos2, pass: u64) {
-        if !self.open.is_some_and(|(anchor, last)| anchor == at && (last..=last.saturating_add(1)).contains(&pass)) {
-            self.restart(at);
+    fn shown(&mut self, at: Pos2, pass: u64, running: bool) {
+        match self.open {
+            Some((anchor, last)) if anchor == at && (last..=last.saturating_add(1)).contains(&pass) => {}
+            None if !running => self.restart(at),
+            _ => self.forget_pointer(),
         }
         self.open = Some((at, pass));
     }
@@ -214,9 +216,9 @@ impl PickPath {
         self.sampled = None;
     }
 
-    fn values_for(&mut self, bound: Srgba, defaults: ModelValues) -> ModelValues {
+    fn values_for(&mut self, current: Srgba, defaults: ModelValues) -> ModelValues {
         match self.sampled {
-            Some((previous, values)) if previous == bound => values,
+            Some((previous, values)) if previous == current => values,
             _ => {
                 self.sampled = None;
                 defaults
@@ -338,9 +340,7 @@ impl Component for HudPick<'_> {
         if self.edge_crossing && matches!(phase, Some(GesturePhase::Commit | GesturePhase::Cancel)) {
             return;
         }
-        // The running gesture can still show its last proposal while the host has changed the bound colour.
-        let bound = if self.edge_crossing { self.color.value().or_else(|| cx.value()) } else { cx.value() };
-        let current = bound.copied().unwrap_or(BLACK);
+        let current = cx.value().copied().unwrap_or(BLACK);
         let model = MODE.model();
         let stored = model.from_srgb(current);
         let (picked, path) = if self.edge_crossing {
@@ -349,7 +349,7 @@ impl Component for HudPick<'_> {
             let strip = strip.shrink2(vec2(cx.style.strip_inset, 0.0));
             let ppp = ctx.pixels_per_point();
             let path = cx.core.memory.shown::<PickPath>(cx.core.id);
-            path.shown(self.at, frame.pass_nr);
+            path.shown(self.at, frame.pass_nr, running);
             let mut values = path.values_for(current, stored);
             let picked = pointer::with_pass_pointer(&ctx, |pass| {
                 if pass.focus_lost {
@@ -412,8 +412,13 @@ impl Component for HudPick<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<Srgba> {
         let edit = cx.edit_response();
-        if self.edge_crossing && (!self.live || edit.events.ended().is_some()) {
-            *cx.core.memory.shown::<PickPath>(cx.core.id) = PickPath::default();
+        if self.edge_crossing {
+            let path = cx.core.memory.shown::<PickPath>(cx.core.id);
+            if !self.live {
+                *path = PickPath::default();
+            } else if edit.events.ended().is_some() {
+                path.forget_pointer();
+            }
         }
         edit
     }
@@ -494,18 +499,31 @@ pub(crate) mod tests {
     }
 
     #[trial]
-    fn an_absent_pass_or_pointer_loss_retires_the_previous_sample() {
-        let mut path = PickPath::default();
-        path.shown(CENTER, 1);
-        assert_eq!(path.previous, Some(CENTER));
-        path.previous = Some(BAR.center());
-        path.shown(CENTER, 2);
-        assert_eq!(path.previous, Some(BAR.center()));
-        path.shown(CENTER, 4);
-        assert_eq!(path.previous, Some(CENTER), "same-position reopen starts a new path");
-        path.forget_pointer();
-        path.shown(CENTER, 5);
-        assert_eq!(path.previous, None, "the next entry cannot draw a segment from a lost pointer");
+    fn a_skipped_pass_or_cancellation_cannot_invent_a_square_exit() {
+        let outside = pos2(1200.0, 400.0);
+        for skipped in [true, false] {
+            let mut path = PickPath::default();
+            let mut values = start();
+            path.shown(CENTER, 1, false);
+            assert!(pick_sample(AREA, BAR, 1.0, path.previous, outside, &mut values), "a fresh opening can sample from the press");
+
+            let inside = pos2(940.0, 500.0);
+            path.previous = Some(inside);
+            path.shown(CENTER, 2, true);
+            assert_eq!(path.previous, Some(inside), "a continuous gesture keeps its last pointer");
+            path.sampled = Some((BLACK, values));
+            let (next_pass, running) = if skipped {
+                (4, true)
+            } else {
+                path.forget_pointer();
+                (3, false)
+            };
+            path.shown(CENTER, next_pass, running);
+            let mut values = start();
+            assert!(!pick_sample(AREA, BAR, 1.0, path.previous, outside, &mut values));
+            assert_eq!(values, start(), "there was no observed departure from the square");
+            assert!(path.sampled.is_none());
+        }
     }
 
     #[trial]
