@@ -292,7 +292,7 @@ impl<'a> RolesPanel<'a> {
                     }
                 }
                 if let Some((token, info)) = menu_target.and_then(|token| by_token.get(&token).map(|info| (token, info))) {
-                    let facts = RoleFacts { app: app_code(scope), by_hand: Some(info.by_hand), app_set: info.app_set, editable: read_only.is_none() };
+                    let facts = RoleFacts::new(app_code(scope), Some(info.by_hand), info.app_set, read_only.is_none());
                     let rows = role_rows(facts);
                     match show_menu(ui, "Role", &out.response, &rows) {
                         Some(RoleMenu::Toggle | RoleMenu::SetForApp | RoleMenu::RemoveAppValue) => toggled = Some(token),

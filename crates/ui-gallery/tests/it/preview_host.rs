@@ -381,6 +381,22 @@ fn picking_a_primary_button_selects_its_part_and_the_part_view_names_its_fill() 
     assert!(matches!(host.selected.borrow().get(), Selection::Role(_)), "the link selects a role");
 }
 
+/// A secondary click on a part's colour row opens the role menu; Show Uses selects the role.
+#[trial]
+fn the_part_colour_row_menu_selects_its_role() {
+    use craft_ui::testing::pointer;
+    let (document, _) = themes();
+    let mut host = pick_host(document);
+    let button = host.fixture.by_label("Copy").expect("the button");
+    host.fixture.click(&button).settle();
+    let at = host.fixture.by_label("surface.fill").expect("the part view's fill row").center();
+    host.fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]).settle();
+    assert!(host.fixture.by_label("Highlight").is_some(), "the menu offers Highlight");
+    let show = host.fixture.by_label("Show Uses").expect("the menu offers Show Uses");
+    host.fixture.click(&show).settle();
+    assert_eq!(*host.selected.borrow().get(), Selection::Role(ColorToken::AccentStrong), "the row's role is selected");
+}
+
 /// Esc ends the tool; after that the scene's button takes its click again.
 #[trial]
 fn esc_ends_the_pick_tool_and_the_scene_takes_input_again() {

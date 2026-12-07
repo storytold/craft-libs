@@ -29,6 +29,7 @@ pub enum RoleMenu {
 
 /// What decides the rows of a role's menu.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct RoleFacts<'a> {
     /// The scope's app, when the scope is an app's.
     pub app: Option<&'a str>,
@@ -39,6 +40,14 @@ pub struct RoleFacts<'a> {
     pub app_set: bool,
     /// Whether the theme takes edits.
     pub editable: bool,
+}
+
+impl<'a> RoleFacts<'a> {
+    /// The facts of a role in `app`'s scope (`None` in all apps), set by hand or not in all apps (`None` where the role
+    /// cannot be edited), set by the app, in a theme that takes edits when `editable`.
+    pub fn new(app: Option<&'a str>, by_hand: Option<bool>, app_set: bool, editable: bool) -> Self {
+        RoleFacts { app, by_hand, app_set, editable }
+    }
 }
 
 /// The rows of the menu of a role.

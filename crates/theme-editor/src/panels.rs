@@ -405,6 +405,7 @@ fn tokens_view(props: &mut TokensProps<'_>, ui: &mut Ui) {
     let saved_def: &ThemeDef = saved;
     let app =
         subject.app.map(|id| (***apps).iter().find(|app| &app.id == id).cloned().unwrap_or_else(|| SuiteApp::new(id.clone(), id.as_str(), None)));
+    let asked = std::cell::RefCell::new(Vec::new());
     let mut panel =
         RolesPanel::new(&modes, subject.theme(), saved_def, &scope, subject.appearance.mode, ***link, Bind::bound(&mut picked)).changed(&changed);
     if let Some(read_only) = *read_only {
@@ -418,7 +419,6 @@ fn tokens_view(props: &mut TokensProps<'_>, ui: &mut Ui) {
     }
     let finding = ***find;
     panel = panel.find(finding);
-    let asked = std::cell::RefCell::new(Vec::new());
     panel = panel.highlights(&asked);
     for edit in panel.show(ui) {
         edits.send(edit);

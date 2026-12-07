@@ -5,7 +5,7 @@ use super::{Editing, InspectorOutput};
 use crate::basics::{BasicsOutput, Form, field_words};
 use crate::selection::ShapeKey;
 use crate::subject::ModeExplained;
-use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Shade, Text};
 use craft_ui::sections::Section;
 use egui::Ui;

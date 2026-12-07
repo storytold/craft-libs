@@ -23,7 +23,6 @@ use craft_ui::layout_components::Stack;
 use craft_ui::menu::MenuRow;
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::inspect::{self, Recorded};
-use craft_ui::menu::MenuRow;
 use craft_ui::style::{SlotSource, SurfaceKind};
 use egui::{Rect, Ui, Vec2};
 
@@ -342,7 +341,7 @@ fn picked_menu(ui: &mut Ui, opener: &egui::Response, recorded: &Recorded, at: us
         }
         seen.push(slot.slot.as_str());
         hexes.push((token, craft_theme::Rgba(color.egui().to_srgba_unmultiplied())));
-        let facts = RoleFacts { app: None, by_hand: None, app_set: false, editable: false };
+        let facts = RoleFacts::new(None, None, false, false);
         rows.push(MenuRow::Submenu(format!("{} \u{b7} {}", slot.slot, token.path()).into(), role_rows_with(facts, move |item| (token, item))));
     }
     if rows.is_empty() {
@@ -369,7 +368,6 @@ struct PickIo {
     /// A side earlier in drawing order owns the issue's target mark this pass.
     target_shown: bool,
     role: Option<(ColorToken, bool)>,
-}
 }
 
 /// The component with id `id` in `recorded`.

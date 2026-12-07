@@ -331,7 +331,7 @@ fn a_shape_field_selection_shows_the_field_and_the_base() {
 /// The part a role was followed from decides which mode the Inspector puts first.
 #[trial]
 fn a_role_followed_from_a_part_puts_the_parts_mode_first() {
-    let part = craft_theme_editor::PickedPart::new(egui::Id::new("region"), Mode::Dark, egui::Id::new("element"));
+    let part = craft_theme_editor::PickedPart::new(egui::Id::NULL.with("region"), Mode::Dark, egui::Id::NULL.with("element"));
     let mut selected = craft_theme_editor::Selected::default();
     selected.select(Selection::Role(TOKEN));
     assert_eq!(selected.first_mode(), None);
@@ -341,4 +341,20 @@ fn a_role_followed_from_a_part_puts_the_parts_mode_first() {
     assert_eq!(selected.first_mode(), Some(Mode::Dark), "the role followed from it");
     selected.select(Selection::Role(TOKEN));
     assert_eq!(selected.first_mode(), None, "a role after a role");
+}
+
+/// A failing dark pair of the selected foreground has a Fix for dark: it moves the foreground in dark only.
+#[trial]
+fn fix_in_the_contrast_section_moves_the_foreground_in_one_mode_only() {
+    let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
+    let dim = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::TextNormal, color: Rgba::rgb(40, 40, 44) };
+    inspector.workspace.borrow_mut().apply(&inspector.theme, vec![SessionEdit::set(dim, "Text colour")]);
+    inspector.workspace.borrow_mut().selection.edit(|selection| selection.select(Selection::Role(ColorToken::TextNormal)));
+    inspector.fixture.settle();
+    let key = |mode| Key::Pin(PinSlot::theme(), mode, ColorToken::TextNormal);
+    let before = inspector.read(&key(Mode::Dark));
+    let light = inspector.read(&key(Mode::Light));
+    inspector.click("Fix dark");
+    assert_ne!(inspector.read(&key(Mode::Dark)), before, "the dark colour moved");
+    assert_eq!(inspector.read(&key(Mode::Light)), light, "the light colour is untouched");
 }

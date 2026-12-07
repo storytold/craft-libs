@@ -7,7 +7,7 @@ use crate::chip::chip;
 use crate::role_menu::{RoleFacts, RoleMenu, copy, role_rows, show_menu};
 use crate::selection::{PickedPart, Selection, ShapeKey};
 use craft_behavior::{IconId, keyed};
-use craft_theme::{Mode, Rgba};
+use craft_theme::Rgba;
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, CollectionEvent, Entry, Gap, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Shade, Text};
@@ -218,12 +218,12 @@ fn colours_section(
                 let color = rgba_of(shown_color);
                 let menu: Vec<MenuRow<RoleMenu>> = match role {
                     Some(_) => {
-                        let facts = RoleFacts {
-                            app: editing.and_then(|editing| editing.app).map(|app| app.app.name.as_str()),
-                            by_hand: None,
-                            app_set: false,
-                            editable: editing.is_some_and(|editing| editing.read_only.is_none()),
-                        };
+                        let facts = RoleFacts::new(
+                            editing.and_then(|editing| editing.app).map(|app| app.app.name.as_str()),
+                            None,
+                            false,
+                            editing.is_some_and(|editing| editing.read_only.is_none()),
+                        );
                         role_rows(facts)
                     }
                     None => vec![craft_ui::contract::Entry::new(RoleMenu::CopyHex, "Copy Hex").into()],
