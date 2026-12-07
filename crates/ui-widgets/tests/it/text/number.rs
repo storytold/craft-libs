@@ -520,9 +520,10 @@ fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
 }
 
 /// A whole-percent field takes a typed key only if the field's own rule keeps it in the draft too: what it takes
-/// replaces the selection, and what it refuses leaves the text and signals the refusal. Over a zoom codec `%` and an
-/// unsigned `-` are refused rather than typed over the selection and then dropped; a signed zoom keeps its `-`; a named
-/// preset's letters are refused under whole-percent typing and still typed without it (photocraft#17610).
+/// replaces the selection, and what it refuses leaves the text and goes silently, with no refusal for the app to play
+/// an alert for. Over a zoom codec `%` and an unsigned `-` are refused rather than typed over the selection and then
+/// dropped; a signed zoom keeps its `-`; a named preset's letters are refused under whole-percent typing and still
+/// typed without it (photocraft#17610).
 #[trial]
 fn a_whole_percent_field_takes_a_typed_key_only_if_its_draft_keeps_it() {
     use KeyField::{Named, NamedOpen, SignedZoom, WholePercent, Zoom};
@@ -547,7 +548,7 @@ fn a_whole_percent_field_takes_a_typed_key_only_if_its_draft_keeps_it() {
             assert!(!refused, "{kind:?} {key:?}: a taken key is no refusal");
             assert_eq!(after, key, "{kind:?} {key:?}: the key replaces the selection");
         } else {
-            assert!(refused, "{kind:?} {key:?}: the refused key signals it");
+            assert!(!refused, "{kind:?} {key:?}: the refused key goes without an alert");
             assert_eq!(after, before, "{kind:?} {key:?}: the refused key leaves the text");
         }
     }
