@@ -211,15 +211,10 @@ impl<'a> PanKnob<'a> {
                             Some(key) => field.automation_key(key.clone()),
                             None => field,
                         };
-                        let field = field.range(self.range.clone()).look(FieldLook::Inline).step(1.0).commit_decimals(decimals).max_decimals(decimals);
+                        let field =
+                            field.range(self.range.clone()).look(FieldLook::Inline).step(1.0).commit_decimals(decimals).max_decimals(decimals);
                         let field = if decimals > 0 { field.fixed_decimals(decimals) } else { field };
-                        field
-                            .show(ui)
-                            .edit
-                            .events
-                            .committed()
-                            .copied()
-                            .flatten()
+                        field.show(ui).edit.events.committed().copied().flatten()
                     })
                     .inner
                     .flatten()
