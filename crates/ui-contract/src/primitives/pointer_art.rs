@@ -401,13 +401,15 @@ fn ring_widths(pen: &Pen, weight: OutlineWeight) -> [f32; 2] {
     [halo, halo / OutlineWeight::ExtraBold.hairlines()]
 }
 
-/// Rings of a brush tip at `weight`, as offsets from the pointer, centred on the rings' lines.
+/// Rings of a brush tip at `weight`, as offsets from the pointer, centred on the rings' lines. A ring of two points is
+/// a single stroke and stays open: egui cannot stroke a closed line of two points, whose two edges cancel.
 pub(crate) fn outline(pen: &Pen, rings: &[Vec<Pos2>], weight: OutlineWeight) {
     let [halo, line] = ring_widths(pen, weight);
     for ring in rings.iter().filter(|ring| ring.len() >= 2) {
         let points: Vec<Vec2> = ring.iter().map(|p| p.to_vec2()).collect();
-        pen.push(Mark::Path(points.clone(), true, Stroke::new(halo, pen.halo)));
-        pen.push(Mark::Path(points, true, Stroke::new(line, pen.fill)));
+        let closed = points.len() > 2;
+        pen.push(Mark::Path(points.clone(), closed, Stroke::new(halo, pen.halo)));
+        pen.push(Mark::Path(points, closed, Stroke::new(line, pen.fill)));
     }
 }
 

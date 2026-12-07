@@ -785,6 +785,39 @@ fn a_tip_outline_shows_only_inside_its_region() {
     assert!(seen.image.is_some() && seen.shapes == 0, "an outline with no region is the window's image");
 }
 
+/// #21267 (PhotoCraft): where the window takes no image (Wayland at a scale other than 1), a pointer drawn as
+/// two-point strokes, such as a crosshair's arms, is painted with width, not as zero-width lines.
+#[trial]
+fn a_two_point_stroke_painted_at_the_pointer_has_width() {
+    const ARM: f32 = 8.0;
+    let mut frames = frames(linux().backend(Backend::Wayland), 1.35);
+    let arm = vec![Pos2::new(-ARM, 0.0), Pos2::new(ARM, 0.0)];
+    for cursor in [PaintedCursor::outline(vec![arm.clone()]), PaintedCursor::strokes(vec![arm])] {
+        frames.frame_in_viewport(ViewportId::ROOT, vec![moved(AT)], |ui| {
+            cursor::request(ui.ctx(), Cursor::Painted(cursor.clone()), CursorPriority::Tool);
+        });
+        let mut paint = frames.take_paint().expect("the frames record their paint");
+        paint.textures_delta.clear();
+        assert!(frames.cursor_image().is_none(), "{cursor:?}: the pointer is painted, not the window's image");
+        let area: f32 = frames
+            .ctx
+            .tessellate(paint.shapes, paint.pixels_per_point)
+            .iter()
+            .filter_map(|clipped| match &clipped.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => Some(mesh),
+                egui::epaint::Primitive::Callback(_) => None,
+            })
+            .flat_map(|mesh| {
+                mesh.indices.as_chunks::<3>().0.iter().map(|t| {
+                    let [a, b, c] = t.map(|i| mesh.vertices[i as usize].pos);
+                    ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
+                })
+            })
+            .sum();
+        assert!(area > 2.0 * ARM * 0.5, "{cursor:?}: the stroke covers more than half a point across its length, not {area}");
+    }
+}
+
 /// Frames on `shell` on a display of `native` device pixels per point, at an interface zoom of `zoom`, with painted
 /// pointers following the zoom or not (`RootEnv::cursor_follows_zoom`).
 fn zoomed(shell: ShellInfo, native: f32, zoom: f32, follows: bool) -> Frames {
