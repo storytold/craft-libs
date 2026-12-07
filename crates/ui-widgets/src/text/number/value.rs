@@ -139,6 +139,9 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     pub out_of_range: Option<RangeAlert>,
     /// The committed text held more than the codec reads, in the pass it committed.
     pub cut: bool,
+    /// Typed text committed in this pass (Enter, Tab, focus loss); never for arrow, wheel, scrub or accessibility
+    /// steps.
+    pub typed: bool,
     /// The field's link label was clicked in this pass (`Cx::link_activated`); false unless its side label is a link.
     pub link: bool,
 }

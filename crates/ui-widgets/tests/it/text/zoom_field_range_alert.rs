@@ -5,6 +5,9 @@
 use craft_behavior::CanvasView;
 use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::{Point, Size};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{InvalidZoom, ZoomField};
@@ -18,12 +21,23 @@ const LARGE: Size = Size::new(2000.0, 1500.0);
 /// The field's label.
 const ZOOM: &str = "Zoom";
 
+/// The label of the button beside the field.
+const OTHER: &str = "Other";
+
 /// What an entry left: the zoom in percent after Enter, the range reported and its message.
 #[derive(Debug)]
 struct After {
     zoom: f64,
     invalid: Option<InvalidZoom>,
     message: Option<String>,
+}
+
+/// How a typed entry commits.
+#[derive(Clone, Copy)]
+enum Commit {
+    Enter,
+    /// A press on the button beside the field, which takes the focus.
+    FocusLoss,
 }
 
 /// Types `entry` into a focused zoom field at 100 % over `document` and presses Enter.
@@ -33,6 +47,11 @@ fn enter(document: Size, clamp: bool, entry: &str) -> After {
 
 /// Types `entry` into a focused zoom field at the zoom `start` (1.0 is 100 %) over `document` and presses Enter.
 fn enter_from(document: Size, start: f64, clamp: bool, entry: &str) -> After {
+    commit_from(document, start, clamp, entry, Commit::Enter)
+}
+
+/// Types `entry` into a focused zoom field at the zoom `start` over `document` and commits it as `commit` says.
+fn commit_from(document: Size, start: f64, clamp: bool, entry: &str, commit: Commit) -> After {
     let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
     let view = Rc::new(Cell::new(CanvasView::new(canvas, Point::new(document.width / 2.0, document.height / 2.0), start)));
     let pixels_per_point = Rc::new(Cell::new(1.0f32));
@@ -40,20 +59,31 @@ fn enter_from(document: Size, start: f64, clamp: bool, entry: &str) -> After {
     let (app, scale, seen) = (view.clone(), pixels_per_point.clone(), reported.clone());
     let mut fixture = Fixture::new(move |ui| {
         scale.set(Env::of(ui).scale.0);
-        let out = ZoomField::new(ZOOM, Some(app.get()), document).clamp_out_of_range(clamp).show(ui);
-        if let Some(landed) = out.view.landed() {
-            app.set(*landed);
-        }
-        if let Some(invalid) = out.invalid_zoom {
-            let message = invalid.message(&Env::of(ui));
-            *seen.borrow_mut() = Some((invalid, message));
-        }
+        Row::new().show(ui, |ui, _| {
+            let out = ZoomField::new(ZOOM, Some(app.get()), document).clamp_out_of_range(clamp).show(ui);
+            if let Some(landed) = out.view.landed() {
+                app.set(*landed);
+            }
+            if let Some(invalid) = out.invalid_zoom {
+                let message = invalid.message(&Env::of(ui));
+                *seen.borrow_mut() = Some((invalid, message));
+            }
+            let _ = Button::new(OTHER).show(ui);
+        });
     });
     fixture.settle();
     fixture.key(Key::Tab, Modifiers::NONE);
     fixture.key(Key::A, Modifiers::COMMAND);
     fixture.type_text(entry);
-    fixture.key(Key::Enter, Modifiers::NONE);
+    match commit {
+        Commit::Enter => {
+            fixture.key(Key::Enter, Modifiers::NONE);
+        }
+        Commit::FocusLoss => {
+            let other = fixture.by_label(OTHER).expect("the button beside the field");
+            fixture.click(&other);
+        }
+    }
     fixture.settle();
     let (invalid, message) = reported.borrow_mut().take().unzip();
     After { zoom: zoom::device(&view.get(), pixels_per_point.get()) * 100.0, invalid, message }
@@ -104,6 +134,18 @@ fn below_the_range_the_alert_names_the_end_the_zoom_applies() {
     }
     let inside = enter_from(small, 0.1, true, "50");
     assert!(close(inside.zoom, 50.0) && inside.invalid.is_none(), "{inside:?}");
+}
+
+/// An entry committed by leaving the field alerts as one committed with Enter does.
+#[trial]
+fn an_entry_committed_by_focus_loss_alerts_as_with_enter() {
+    let small = Size::new(10.0, 10.0);
+    for (start, entry) in [(0.1, "15"), (1.0, "99999")] {
+        let left = commit_from(small, start, true, entry, Commit::FocusLoss);
+        let entered = enter_from(small, start, true, entry);
+        assert!(close(left.zoom, entered.zoom), "{entry}: the same zoom applies: {left:?} {entered:?}");
+        assert!(left.invalid.is_some() && left.invalid == entered.invalid, "{entry}: the same alert: {left:?} {entered:?}");
+    }
 }
 
 /// An entry at an end or inside the range is no alert.

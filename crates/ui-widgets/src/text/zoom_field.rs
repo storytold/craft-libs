@@ -226,7 +226,7 @@ impl ZoomField {
             let slack = 1e-9 * percent.abs().max(1.0);
             percent < applied.start() - slack || percent > applied.end() + slack
         };
-        let typed_outside = shown.edit.submitted && shown.edit.events.value().copied().flatten().is_some_and(outside);
+        let typed_outside = shown.typed && shown.edit.events.value().copied().flatten().is_some_and(outside);
         let clamped = self.clamp_out_of_range && (shown.out_of_range.is_some() || typed_outside);
         let bounds = if self.clamp_out_of_range { range.map(|_| applied) } else { range };
         let invalid_zoom = bounds.filter(|_| shown.cut || clamped).map(|range| InvalidZoom {
