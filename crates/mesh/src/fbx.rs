@@ -7,6 +7,8 @@
 //! - **Binary**: the `Kaydara FBX Binary` header and version, node records with 32-bit (before
 //!   7.5) or 64-bit offsets, every property type (`Y C I F D L S R` and the `f d l i b` arrays,
 //!   zlib-compressed or not). Object names `Name\0\x01Class` become `Class::Name` as in ASCII.
+//!   The compressed arrays of a top-level record are inflated together, on several threads when
+//!   they are large enough (one after another in the web build).
 //! - **ASCII**: `Key: value, value { children }` with `;` comments and `*N { a: … }` arrays.
 //! - **Scene**: `Geometry` meshes (`Vertices`, `PolygonVertexIndex` polygons kept whole, the
 //!   first `LayerElementNormal`, `LayerElementUV` and `LayerElementMaterial` with every mapping
@@ -48,7 +50,8 @@
 //! the bytes of its strings. Neither form is charged for record names or for the overhead of
 //! records and their containers, so the reader keeps those even with a budget of 0.
 
-use std::cell::Cell;
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use crate::{
@@ -67,6 +70,10 @@ pub const BINARY_MAGIC: &[u8] = b"Kaydara FBX Binary  \0\x1a\0";
 pub const MAX_DEPTH: usize = 64;
 /// Largest decoded array accepted, in bytes as the file stores it.
 pub const MAX_ARRAY_BYTES: usize = 1 << 30;
+/// Compressed bytes in the arrays of one top-level record from which they are inflated on
+/// several threads, when the record has two or more compressed arrays; below it the threads cost
+/// more than they save.
+const PARALLEL_INFLATE_BYTES: usize = 1 << 16;
 
 /// What is left of the memory one file may keep.
 struct Budget {
@@ -206,6 +213,22 @@ impl Record {
         out
     }
 
+    /// [`Record::floats`], borrowed when the record holds just one float array (a binary file).
+    fn floats_ref(&self) -> Cow<'_, [f64]> {
+        match &self.props[..] {
+            [Prop::Floats(v)] if self.children.is_empty() => Cow::Borrowed(v),
+            _ => Cow::Owned(self.floats()),
+        }
+    }
+
+    /// [`Record::ints`], borrowed when the record holds just one integer array (a binary file).
+    fn ints_ref(&self) -> Cow<'_, [i64]> {
+        match &self.props[..] {
+            [Prop::Ints(v)] if self.children.is_empty() => Cow::Borrowed(v),
+            _ => Cow::Owned(self.ints()),
+        }
+    }
+
     /// The record's array as integers (see [`Record::floats`]).
     pub fn ints(&self) -> Vec<i64> {
         if let Some(a) = self.child("a") {
@@ -241,18 +264,20 @@ pub fn is_binary(bytes: &[u8]) -> bool {
 
 /// Read an FBX file (binary or ASCII) into its records.
 pub fn read_document(bytes: &[u8], limits: &Limits) -> Result<Document> {
-    read_document_impl(bytes, limits, false)
+    read_document_impl(bytes, limits, false, PARALLEL_INFLATE_BYTES)
 }
 
 /// Read records strictly, checking ASCII delimiters and the binary closing record.
 pub fn read_document_strict(bytes: &[u8], limits: &Limits) -> Result<Document> {
-    read_document_impl(bytes, limits, true)
+    read_document_impl(bytes, limits, true, PARALLEL_INFLATE_BYTES)
 }
 
-fn read_document_impl(bytes: &[u8], limits: &Limits, strict: bool) -> Result<Document> {
+/// `parallel_from`: the compressed bytes in one top-level record's arrays from which they are
+/// inflated on several threads.
+pub(crate) fn read_document_impl(bytes: &[u8], limits: &Limits, strict: bool, parallel_from: usize) -> Result<Document> {
     let budget = Budget::new(limits.max_data_bytes);
     let (version, records) = if is_binary(bytes) {
-        read_binary(bytes, &budget, strict)?
+        read_binary(bytes, &budget, strict, parallel_from)?
     } else {
         let text = match std::str::from_utf8(bytes) {
             Ok(text) => std::borrow::Cow::Borrowed(text),
@@ -277,18 +302,197 @@ pub fn read(bytes: &[u8], limits: &Limits, resolve: Resolver) -> Result<Scene> {
 // ---------------------------------------------------------------------------------------------
 // Binary
 
-struct Bin<'a> {
+struct Bin<'a, 'j> {
     d: &'a [u8],
     /// 64-bit record offsets (version 7500 and later).
     wide: bool,
     budget: &'a Budget,
     records_budget: &'a Budget,
+    deferred: &'j Deferred<'a>,
 }
 
-impl Bin<'_> {
-    fn take(&self, pos: &mut usize, n: usize) -> Result<&[u8]> {
+/// The compressed arrays of the top-level record being read. They are inflated once the record
+/// is read ([`inflate_deferred`]), so that they can be inflated together on several threads.
+#[derive(Default)]
+struct Deferred<'a> {
+    arrays: RefCell<Vec<Packed<'a>>>,
+    /// Properties read so far in the record: the place of the next one.
+    props: Cell<usize>,
+}
+
+/// A zlib-compressed array property, until it is inflated.
+struct Packed<'a> {
+    /// The property's place in the record ([`Deferred::props`]).
+    at: usize,
+    /// The array type (`f d l i b`).
+    t: u8,
+    /// Its bytes once inflated.
+    want: usize,
+    data: &'a [u8],
+    /// What the budget had left after this array was charged.
+    left: usize,
+}
+
+/// What a queued compressed array keeps besides its property: its [`Packed`] entry, its entry in
+/// the results of inflating and its entry in the places the values are put in. Charged to the
+/// record budget when the array is queued and given back by [`inflate_deferred`].
+pub(crate) const PACKED_BOOKKEEPING: usize =
+    std::mem::size_of::<Packed<'static>>() + std::mem::size_of::<Option<Result<Prop>>>() + std::mem::size_of::<(usize, Prop)>();
+
+impl Packed<'_> {
+    /// The size of the raw buffer the array is inflated into. A stream with more than `want`
+    /// bytes fails (`BufError`). Deflate expands at most 1032 times, so a short stream declaring
+    /// a large array does not reserve its declared size. An empty array still gets one byte of
+    /// room: given no room, zlib-rs inflates into a one-byte scratch buffer and returns Ok and
+    /// nothing for a stream of one byte.
+    fn room(&self) -> usize {
+        self.want.min(self.data.len().saturating_mul(1032)).max(1)
+    }
+
+    fn inflate(&self) -> Result<Prop> {
+        let mut inflated = vec![0u8; self.room()];
+        let (raw, mut status) = zlib_rs::decompress_slice(&mut inflated, self.data, zlib_rs::InflateConfig::default());
+        if raw.len() > self.want {
+            status = zlib_rs::ReturnCode::BufError;
+        }
+        if status != zlib_rs::ReturnCode::Ok {
+            return Err(malformed(KIND, format!("array zlib: {status:?}")));
+        }
+        Ok(array(self.t, raw.get(..self.want).ok_or_else(|| malformed(KIND, "array shorter than its length"))?))
+    }
+}
+
+/// The elements of an array of type `t` (`f d l i b`) from its bytes, widened to f64/i64.
+fn array(t: u8, raw: &[u8]) -> Prop {
+    let (c4, c8) = (raw.as_chunks::<4>().0, raw.as_chunks::<8>().0);
+    match t {
+        b'f' => Prop::Floats(c4.iter().map(|c| f64::from(f32::from_le_bytes(*c))).collect()),
+        b'd' => Prop::Floats(c8.iter().map(|c| f64::from_le_bytes(*c)).collect()),
+        b'l' => Prop::Ints(c8.iter().map(|c| i64::from_le_bytes(*c)).collect()),
+        b'i' => Prop::Ints(c4.iter().map(|c| i64::from(i32::from_le_bytes(*c))).collect()),
+        _ => Prop::Ints(raw.iter().map(|b| i64::from(*b != 0)).collect()),
+    }
+}
+
+/// Inflate every array, on several threads when there are two or more, they are `parallel_from`
+/// compressed bytes or more, and the raw buffers of all of them fit in `left` (the budget that is
+/// left, because every thread holds its raw buffer while the others run); a single array is
+/// inflated on this thread. The values keep the arrays' order. Inflating stops at a failing array;
+/// the error is the first by order, with the array's index.
+fn inflate_all(arrays: &[Packed<'_>], parallel_from: usize, left: usize) -> std::result::Result<Vec<Prop>, (usize, crate::Error)> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let raw = arrays.iter().fold(0usize, |sum, a| sum.saturating_add(a.room()));
+        if arrays.len() > 1 && arrays.iter().map(|a| a.data.len()).sum::<usize>() >= parallel_from && raw <= left {
+            // The lowest index that failed so far; a later array is not inflated. An array before
+            // it still is, so the first failure by order is always found.
+            let failed = AtomicUsize::new(usize::MAX);
+            let results: Vec<Option<Result<Prop>>> = arrays
+                .par_iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    if failed.load(Ordering::Relaxed) < i {
+                        return None;
+                    }
+                    let value = a.inflate();
+                    if value.is_err() {
+                        failed.fetch_min(i, Ordering::Relaxed);
+                    }
+                    Some(value)
+                })
+                .collect();
+            let mut values = Vec::with_capacity(arrays.len());
+            for (i, value) in results.into_iter().enumerate() {
+                match value {
+                    Some(Ok(value)) => values.push(value),
+                    Some(Err(e)) => return Err((i, e)),
+                    // Skipped only after a failure at a lower index, which is found first.
+                    None => break,
+                }
+            }
+            return Ok(values);
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (parallel_from, left);
+    let mut values = Vec::with_capacity(arrays.len());
+    for (i, a) in arrays.iter().enumerate() {
+        values.push(a.inflate().map_err(|e| (i, e))?);
+    }
+    Ok(values)
+}
+
+/// Inflate the compressed arrays of the top-level record just read (`read`) and put them in
+/// their places. The result is what inflating each array where it was read gives: the first
+/// array that fails is the error, also when reading failed later in the record, and the budget is
+/// left as it was when that array was read.
+///
+/// What each array's bookkeeping was charged to `records_budget` when it was queued is given back
+/// once the arrays are in place or the error is known.
+fn inflate_deferred(
+    read: Result<Option<Record>>,
+    deferred: &Deferred<'_>,
+    budget: &Budget,
+    records_budget: &Budget,
+    parallel_from: usize,
+) -> Result<Option<Record>> {
+    let arrays = deferred.arrays.take();
+    deferred.props.set(0);
+    if arrays.is_empty() {
+        return read;
+    }
+    let result = inflate_arrays(read, &arrays, budget, parallel_from);
+    let charged = arrays.len().saturating_mul(PACKED_BOOKKEEPING);
+    records_budget.left.set(records_budget.left.get().saturating_add(charged).min(records_budget.limit));
+    result
+}
+
+fn inflate_arrays(read: Result<Option<Record>>, arrays: &[Packed<'_>], budget: &Budget, parallel_from: usize) -> Result<Option<Record>> {
+    let mut record = match read {
+        Ok(Some(record)) => record,
+        Ok(None) => return Ok(None),
+        Err(e) => {
+            for a in arrays {
+                if let Err(first) = a.inflate() {
+                    budget.left.set(a.left);
+                    return Err(first);
+                }
+            }
+            return Err(e);
+        }
+    };
+    let values = match inflate_all(arrays, parallel_from, budget.left.get()) {
+        Ok(values) => values,
+        Err((i, e)) => {
+            budget.left.set(arrays[i].left);
+            return Err(e);
+        }
+    };
+    let values: Vec<(usize, Prop)> = arrays.iter().map(|a| a.at).zip(values).collect();
+    put_arrays(&mut record, &mut 0, &mut values.into_iter().peekable());
+    Ok(Some(record))
+}
+
+/// Put inflated arrays in their places; `at` counts the properties in the order they were read.
+fn put_arrays(record: &mut Record, at: &mut usize, values: &mut std::iter::Peekable<std::vec::IntoIter<(usize, Prop)>>) {
+    for p in &mut record.props {
+        if let Some((_, value)) = values.next_if(|(i, _)| *i == *at) {
+            *p = value;
+        }
+        *at += 1;
+    }
+    for c in &mut record.children {
+        put_arrays(c, at, values);
+    }
+}
+
+impl<'a> Bin<'a, '_> {
+    fn take(&self, pos: &mut usize, n: usize) -> Result<&'a [u8]> {
         let end = pos.checked_add(n).ok_or_else(|| malformed(KIND, "offset overflow"))?;
-        let s = self.d.get(*pos..end).ok_or_else(|| malformed(KIND, format!("truncated at byte {pos}")))?;
+        let d: &'a [u8] = self.d;
+        let s = d.get(*pos..end).ok_or_else(|| malformed(KIND, format!("truncated at byte {pos}")))?;
         *pos = end;
         Ok(s)
     }
@@ -370,7 +574,10 @@ impl Bin<'_> {
             wide: self.wide,
             budget: self.budget,
             records_budget: self.records_budget,
+            deferred: self.deferred,
         };
+        let at = self.deferred.props.get();
+        self.deferred.props.set(at + 1);
         let t = sub.arr::<1>(pos)?[0];
         Ok(match t {
             b'Y' => Prop::Int(i64::from(i16::from_le_bytes(sub.arr(pos)?))),
@@ -403,25 +610,17 @@ impl Bin<'_> {
                 // is charged for what is kept, not for the bytes in the file.
                 sub.budget.take(len.checked_mul(8), "an array")?;
                 let data = sub.take(pos, clen)?;
-                let inflated;
-                let raw = match enc {
-                    0 => data,
+                match enc {
+                    0 => array(t, data.get(..want).ok_or_else(|| malformed(KIND, "array shorter than its length"))?),
                     1 => {
-                        // The status only: the error's Debug form prints what was decompressed.
-                        inflated = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, want)
-                            .map_err(|e| malformed(KIND, format!("array zlib: {:?}", e.status)))?;
-                        inflated.as_slice()
+                        // Inflated with the record's other arrays once the record is read; the
+                        // placeholder is replaced then.
+                        sub.records_budget.take(Some(PACKED_BOOKKEEPING), "its compressed arrays")?;
+                        let left = sub.budget.left.get();
+                        sub.deferred.arrays.borrow_mut().push(Packed { at, t, want, data, left });
+                        Prop::Ints(vec![])
                     }
                     e => return Err(malformed(KIND, format!("unknown array encoding {e}"))),
-                };
-                let raw = raw.get(..want).ok_or_else(|| malformed(KIND, "array shorter than its length"))?;
-                let (c4, c8) = (raw.as_chunks::<4>().0, raw.as_chunks::<8>().0);
-                match t {
-                    b'f' => Prop::Floats(c4.iter().map(|c| f64::from(f32::from_le_bytes(*c))).collect()),
-                    b'd' => Prop::Floats(c8.iter().map(|c| f64::from_le_bytes(*c)).collect()),
-                    b'l' => Prop::Ints(c8.iter().map(|c| i64::from_le_bytes(*c)).collect()),
-                    b'i' => Prop::Ints(c4.iter().map(|c| i64::from(i32::from_le_bytes(*c))).collect()),
-                    _ => Prop::Ints(raw.iter().map(|b| i64::from(*b != 0)).collect()),
                 }
             }
             t => return Err(malformed(KIND, format!("unknown property type 0x{t:02x}"))),
@@ -438,15 +637,17 @@ fn object_name(b: &[u8]) -> String {
     }
 }
 
-fn read_binary(bytes: &[u8], budget: &Budget, strict: bool) -> Result<(u32, Vec<Record>)> {
+fn read_binary(bytes: &[u8], budget: &Budget, strict: bool, parallel_from: usize) -> Result<(u32, Vec<Record>)> {
     let mut pos = BINARY_MAGIC.len();
     let records_budget = Budget::new(budget.limit);
-    let version = Bin { d: bytes, wide: false, budget, records_budget: &records_budget }.u32(&mut pos)?;
-    let bin = Bin { d: bytes, wide: version >= 7500, budget, records_budget: &records_budget };
+    let deferred = Deferred::default();
+    let version = Bin { d: bytes, wide: false, budget, records_budget: &records_budget, deferred: &deferred }.u32(&mut pos)?;
+    let bin = Bin { d: bytes, wide: version >= 7500, budget, records_budget: &records_budget, deferred: &deferred };
     let mut records = vec![];
     let mut closed = false;
     while pos < bytes.len() {
-        match bin.record(&mut pos, bytes.len(), 0) {
+        let read = bin.record(&mut pos, bytes.len(), 0);
+        match inflate_deferred(read, &deferred, budget, &records_budget, parallel_from) {
             Ok(Some(n)) => records.push(n),
             Ok(None) => {
                 closed = true;
@@ -1215,17 +1416,17 @@ enum Mapping {
 }
 
 /// How a geometry layer element (normals, UVs) is indexed.
-struct Layer {
+struct Layer<'a> {
     mapping: Mapping,
-    index: Option<Vec<i64>>,
+    index: Option<Cow<'a, [i64]>>,
     /// Entries in the element's array.
     len: usize,
 }
 
-impl Layer {
+impl<'a> Layer<'a> {
     /// The layer and its flat array of `width` numbers per entry.
-    fn of(geom: &Record, element: &str, data: &str, index: &[&str], width: usize) -> Option<(Layer, Vec<f64>)> {
-        let e = geom.children_named(element).min_by_key(|e| e.props.first().and_then(Prop::as_i64) != Some(0))?;
+    fn of(geom: &'a Record, element: &str, data: &str, index: &[&str], width: usize) -> Option<(Layer<'a>, Cow<'a, [f64]>)> {
+        let e = geom.children.iter().filter(|c| c.name == element).min_by_key(|e| e.props.first().and_then(Prop::as_i64) != Some(0))?;
         let mapping = match e.child("MappingInformationType").and_then(|m| m.str_at(0)).unwrap_or("ByPolygonVertex") {
             "ByPolygonVertex" => Mapping::PolygonVertex,
             "ByVertex" | "ByVertice" | "ByControlPoint" => Mapping::Vertex,
@@ -1234,14 +1435,14 @@ impl Layer {
             _ => return None,
         };
         let reference = e.child("ReferenceInformationType").and_then(|m| m.str_at(0)).unwrap_or("Direct");
-        let index = if matches!(reference, "IndexToDirect" | "Index") { Some(index.iter().find_map(|n| e.child(n))?.ints()) } else { None };
-        let data = e.child(data)?.floats();
+        let index = if matches!(reference, "IndexToDirect" | "Index") { Some(index.iter().find_map(|n| e.child(n))?.ints_ref()) } else { None };
+        let data = e.child(data)?.floats_ref();
         Some((Layer { mapping, index, len: data.len() / width }, data))
     }
 
     /// The entry for corner `pv` of the geometry, at vertex `v` of polygon `poly`; [`NONE`] when
     /// the file has none there.
-    fn at(layer: Option<&Layer>, pv: usize, v: usize, poly: usize) -> u32 {
+    fn at(layer: Option<&Layer<'_>>, pv: usize, v: usize, poly: usize) -> u32 {
         let entry = |l: &Layer| {
             let i = match l.mapping {
                 Mapping::PolygonVertex => pv,
@@ -1485,7 +1686,7 @@ impl<'a> Build<'a, '_> {
         let pool = |what: &str, n: usize| {
             if n > limits.max_vertices { Err(too_large(KIND, format!("more than {} {what}", limits.max_vertices))) } else { Ok(()) }
         };
-        let mut positions: Vec<[f64; 3]> = vertices.floats().as_chunks::<3>().0.iter().map(|c| c.map(finite)).collect();
+        let mut positions: Vec<[f64; 3]> = vertices.floats_ref().as_chunks::<3>().0.iter().map(|c| c.map(finite)).collect();
         pool("vertices", positions.len())?;
         let original_positions = positions.len();
         let normals = Layer::of(geom, "LayerElementNormal", "Normals", &["NormalsIndex", "NormalIndex"], 3);
@@ -1508,7 +1709,7 @@ impl<'a> Build<'a, '_> {
                 "AllSame" => Mapping::AllSame,
                 _ => return None,
             };
-            Some((by, e.child("Materials")?.ints()))
+            Some((by, e.child("Materials")?.ints_ref()))
         });
         let (normal_layer, uv_layer) = (normals.as_ref().map(|l| &l.0), uvs.as_ref().map(|l| &l.0));
 
@@ -1516,7 +1717,7 @@ impl<'a> Build<'a, '_> {
         let mut part_of: HashMap<Option<usize>, usize> = HashMap::new();
         let mut face: Vec<Corner> = vec![];
         let (mut broken, mut poly) = (false, 0usize);
-        let polygon_indices = pvi.ints();
+        let polygon_indices = pvi.ints_ref();
         let index_count = polygon_indices.len();
         let mut poly_start = 0usize;
         for (pv, raw) in polygon_indices.iter().copied().enumerate() {
@@ -1579,10 +1780,12 @@ impl<'a> Build<'a, '_> {
             if !last {
                 continue;
             }
-            let (corners, p_index, was_broken) = (std::mem::take(&mut face), poly, std::mem::take(&mut broken));
+            // `face` is emptied for the next polygon on every path below; it keeps its allocation.
+            let (corners, p_index, was_broken) = (&mut face, poly, std::mem::take(&mut broken));
             let first_pv = std::mem::replace(&mut poly_start, pv + 1);
             poly += 1;
             if was_broken || corners.len() < 3 {
+                corners.clear();
                 self.skipped += 1;
                 continue;
             }
@@ -1622,9 +1825,12 @@ impl<'a> Build<'a, '_> {
                     parts.len() - 1
                 }
             };
-            let Some(part) = parts.get_mut(at) else { continue };
+            let Some(part) = parts.get_mut(at) else {
+                corners.clear();
+                continue;
+            };
             part.face_sizes.push(corners.len() as u32);
-            part.corners.extend(corners);
+            part.corners.append(corners);
         }
         if parts.is_empty() {
             return Ok(None);
