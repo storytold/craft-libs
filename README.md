@@ -479,9 +479,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   dropped (best effort). Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
   strategies and geometry assertions (Hausdorff closeness); that feature alone pulls in `craft-geom`,
   `kurbo` and `proptest`, and the kernel crates take it from integration tests only. Not published.
-- [`craft-text`](crates/text/README.md): text processing below the composer. Its `hyphen` module finds
-  hyphenation points, with a bundled US English dictionary and patterns and optional hypher patterns
-  for 47 more languages (one cargo feature each). With `ui`, the canvas text editor, Character and
+- [`craft-text`](crates/text/README.md): text processing below the composer: line breaking, bidi and
+  segmentation (hyphenation is craft-proof's). With `ui`, the canvas text editor, Character and
   Paragraph controls, text style panels and Check Spelling dialog, and the paged-text controls
   (ruler, Tabs, Paragraph, Columns and Hyperlink dialogs, notes editor, find); `spell` and `find`
   (regex) are features.
