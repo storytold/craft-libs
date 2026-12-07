@@ -222,13 +222,17 @@ pub(super) fn recent_body(
     desktop_home: bool,
 ) {
     let words = page.words;
+    let file_of = |path: &PathBuf| files.iter().find(|file| &file.path == path);
+    let opens = |path: &PathBuf| file_of(path).is_none_or(|file| file.unavailable.is_none());
+    let open_state = |lead: Option<&PathBuf>| commands::CommandState::new().enabled(lead.is_none_or(opens));
     let mut lead = cx.keep::<Leads>().recent.clone().filter(|path| files.iter().any(|file| &file.path == path));
     // One rule for the menu row, the palette and the keys: where the platform cannot reveal a file, the command is disabled.
     cx.publish(StartRecentCommands::Reveal, commands::CommandState::new().enabled(craft_platform::open::CAN_REVEAL));
+    cx.publish(StartRecentCommands::Open, open_state(lead.as_ref()));
     while let Some((command, _)) = cx.take_command::<StartRecentCommands>() {
         let action = match (command, lead.clone()) {
             (StartRecentCommands::Clear, _) => Some(StartAction::ClearRecent),
-            (StartRecentCommands::Open, Some(path)) => Some(StartAction::OpenRecent(path)),
+            (StartRecentCommands::Open, Some(path)) if opens(&path) => Some(StartAction::OpenRecent(path)),
             (StartRecentCommands::Remove, Some(path)) => Some(StartAction::RemoveRecent(path)),
             (StartRecentCommands::Reveal, Some(path)) => Some(StartAction::RevealRecent(path)),
             _ => None,
@@ -252,7 +256,6 @@ pub(super) fn recent_body(
         }
         return;
     }
-    let file_of = |path: &PathBuf| files.iter().find(|file| &file.path == path);
     let source = keyed(files, |file: &RecentFile| file.path.clone()).with_text(|file| Cow::Borrowed(file.name.as_str()));
     let (response, (opened, removed)) = if current == RecentView::Grid {
         let grid = page.grid::<PathBuf>(page.recent_title(), true);
@@ -264,9 +267,11 @@ pub(super) fn recent_body(
         };
         let out = grid.show_items(ui, &source, &mut |path, _| {
             let Some(file) = file_of(path) else { return Tile::new(Label::Empty) };
-            page.tile(&file.name, page.recent_detail(file), ThumbKey::Recent(file.path.clone()))
+            let tile = page
+                .tile(&file.name, page.recent_detail(file), ThumbKey::Recent(file.path.clone()))
                 .action(IconId::new("close"), StartRecentCommands::Remove)
-                .tooltip(file.path.display().to_string())
+                .tooltip(file.path.display().to_string());
+            if file.unavailable.is_some() { tile.dimmed() } else { tile }
         });
         let corner: Vec<PathBuf> = out
             .response
@@ -291,10 +296,17 @@ pub(super) fn recent_body(
             .natural_height(true)
             .show_items(ui, &source, &mut |path, _| {
                 let Some(file) = file_of(path) else { return ListRow::new(Label::Empty) };
-                let row = ListRow::new(Label::from(file.name.clone())).detail(folder_of(&file.path)).tooltip(file.path.display().to_string());
+                let place = file.location.clone().unwrap_or_else(|| folder_of(&file.path));
+                let row = ListRow::new(Label::from(file.name.clone())).detail(place.clone()).tooltip(file.path.display().to_string());
                 let row = match page.recent_rows {
                     RecentRows::TwoLines => row,
                     RecentRows::OneLine => row.ink(RowInk::Accent).detail_after(),
+                };
+                // An unavailable file is muted in either row shape. A row's trailing text is not part of its
+                // accessible name, so the reason joins it here.
+                let row = match &file.unavailable {
+                    Some(reason) => row.ink(RowInk::Muted).accessible_name(format!("{}, {place}, {reason}", file.name)),
+                    None => row,
                 };
                 let detail = page.recent_detail(file);
                 let (face, name) =
@@ -328,7 +340,9 @@ pub(super) fn recent_body(
         removed.extend(part);
         (out.response, (opened, removed))
     };
-    for path in opened {
+    // The events may have moved the lead: the menu below belongs to the new one.
+    cx.publish(StartRecentCommands::Open, open_state(lead.as_ref()));
+    for path in opened.into_iter().filter(opens) {
         page.push(StartAction::OpenRecent(path));
     }
     for path in removed {

@@ -353,6 +353,50 @@ fn a_recent_file_is_removed_from_its_card_or_row_and_the_menu_clears_them_all() 
     assert_eq!(*log.borrow(), vec![StartAction::ClearRecent], "the menu's Clear asks to clear the list");
 }
 
+#[trial]
+fn an_unavailable_recent_file_says_why_and_can_be_removed_but_not_opened() {
+    for view in [RecentView::Grid, RecentView::List] {
+        let gone = PathBuf::from("/tmp/work/Flyer.psd");
+        let files = vec![
+            RecentFile::new("/tmp/work/Poster.psd", "Poster.psd"),
+            RecentFile::new(gone.clone(), "Flyer.psd").note("2 pages").unavailable("Moved or deleted"),
+        ];
+        let (mut fixture, log) = recent_screen(files, view);
+        let name = match view {
+            RecentView::Grid => "Flyer.psd, Moved or deleted",
+            _ => "Flyer.psd, /tmp/work, Moved or deleted",
+        };
+
+        // Poster has the lead when the menu of the other file opens.
+        let poster = if view == RecentView::Grid { "Poster.psd" } else { "Poster.psd, /tmp/work" };
+        let poster = target(&fixture, poster);
+        fixture.click(&poster).idle(2);
+        assert!(log.borrow().contains(&StartAction::OpenRecent("/tmp/work/Poster.psd".into())), "{view:?}: the other file opens");
+        log.borrow_mut().clear();
+        let at = target(&fixture, name).center();
+        fixture.frame(vec![moved(at)]).frame(vec![secondary(at, true)]).frame(vec![secondary(at, false)]).idle(3);
+        let open = fixture.by_role(Role::MENU_ITEM).into_iter().next().expect("the menu offers Open");
+        assert!(fixture.tree().is_disabled_key(open.node), "{view:?}: the menu's Open is disabled");
+        fixture.click(&open).idle(2);
+        fixture.key(Key::Escape, Modifiers::NONE).idle(3);
+
+        let item = target(&fixture, name);
+        fixture.click(&item).idle(2);
+        fixture.key(Key::Enter, Modifiers::NONE).idle(2);
+        assert!(log.borrow().is_empty(), "{view:?}: neither the menu, a click nor Enter opens the file: {:?}", log.borrow());
+        fixture.key(Key::Delete, Modifiers::NONE).idle(2);
+        assert_eq!(*log.borrow(), vec![StartAction::RemoveRecent(gone)], "{view:?}: Delete on the focused file removes it");
+    }
+}
+
+/// The app's own words for where a file is stand in its row's name and second line, in place of the folder.
+#[trial]
+fn a_recent_row_shows_the_apps_location_in_place_of_the_folder() {
+    let files = vec![RecentFile::new("/tmp/work/Flyer.psd", "Flyer.psd").location("Shared with me")];
+    let (fixture, _) = recent_screen(files, RecentView::List);
+    target(&fixture, "Flyer.psd, Shared with me");
+}
+
 /// In the list, a long name and a long folder path are cut short and end before the row's trailing detail, which shows
 /// whole.
 #[trial]
