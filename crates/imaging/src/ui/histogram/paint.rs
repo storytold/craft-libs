@@ -310,7 +310,10 @@ pub fn outline_shapes(rect: Rect, data: &HistogramData, bins: &[f32], channel: C
             normalized(bins, tone_top(current, data.scale), data.scale),
             if channel == ChannelColor::Neutral { inks.outline_neutral } else { inks.tone(channel) },
         ),
-        Plot::Channels { .. } => (tone_heights(bins, data.scale), inks.ink(channel)),
+        Plot::Channels { .. } => {
+            let scale = if data.scale == HistogramScale::ClipSpikes { HistogramScale::Peak } else { data.scale };
+            (tone_heights(bins, scale), inks.ink(channel))
+        }
     };
     vec![Shape::line(outline(rect, &heights), Stroke::new(inks.line, color))]
 }

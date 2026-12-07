@@ -3,9 +3,11 @@
 
 use std::cell::RefCell;
 
-use craft_imaging::ui::histogram::paint::{rgb_heights, rgb_mesh, tone_heights};
-use craft_imaging::ui::histogram::{Blend, ChannelColor, Histogram, HistogramData, HistogramScale, LevelRange};
+use craft_imaging::ui::histogram::paint::{HistogramInks, outline_shapes, plot_shapes, rgb_heights, rgb_mesh, tone_heights};
+use craft_imaging::ui::histogram::{Blend, ChannelColor, Histogram, HistogramData, HistogramLook, HistogramScale, LevelRange};
 use craft_ui::contract::{Bind, Show as _};
+use craft_ui::runtime::env::Env;
+use craft_ui::style::StyleCx;
 use craft_ui::testing::{Frames, pointer, trial};
 use egui::{Color32, Mesh, Pos2, Rect, Ui, Vec2, pos2};
 
@@ -81,6 +83,25 @@ fn six_unequal_bins_keep_the_peak_scale() {
     bins[6] = 1.0;
     let denser = tone_heights(&bins, HistogramScale::ClipSpikes);
     assert!(denser[5] > 0.25, "seven occupied bins use the sixth-ranked count");
+}
+
+#[trial]
+fn channels_outline_and_ribbon_both_keep_the_peak_scale_with_clip_spikes() {
+    let mut counts = vec![100_u32; 256];
+    counts[128] = 100_000;
+    let bins: Vec<f32> = counts.iter().map(|&count| count as f32).collect();
+    let channels = [(&counts[..], ChannelColor::Red)];
+    let peak = HistogramData::channels(&channels).scale(HistogramScale::Peak);
+    let clipped = HistogramData::channels(&channels).scale(HistogramScale::ClipSpikes);
+    assert_ne!(tone_heights(&bins, HistogramScale::Peak), tone_heights(&bins, HistogramScale::ClipSpikes));
+
+    let rect = rect();
+    Frames::new().idle(1, |ui: &mut Ui| {
+        let env = Env::of(ui);
+        let inks = HistogramInks::new(&StyleCx::of_env(ui.ctx(), &env));
+        assert_eq!(outline_shapes(rect, &clipped, &bins, ChannelColor::Red, &inks), outline_shapes(rect, &peak, &bins, ChannelColor::Red, &inks),);
+        assert_eq!(plot_shapes(rect, &clipped, HistogramLook::Rgb, &inks), plot_shapes(rect, &peak, HistogramLook::Rgb, &inks));
+    });
 }
 
 #[trial]
