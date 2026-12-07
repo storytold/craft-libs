@@ -1802,6 +1802,7 @@ fn escape_closes_a_modeless_dialog_only_while_the_focus_is_in_it() {
     use craft_ui::buttons::Button;
     use craft_ui::choice::Checkbox;
     use craft_ui::runtime::keys::{Intent, with_window_intents};
+    use craft_ui::testing::focus::AccessActionKind;
     const OUTSIDE: &str = "Outside";
     const SNAP: &str = "Snap";
     let open = Rc::new(Cell::new(true));
@@ -1823,8 +1824,10 @@ fn escape_closes_a_modeless_dialog_only_while_the_focus_is_in_it() {
         }
     });
     fixture.settle();
+    // A press on a button or a check box moves no focus (their sense holds no `TAKE_FOCUS`): the focus is given as
+    // assistive technology and the keyboard give it.
     let outside = fixture.by_label(OUTSIDE).expect("the outside control shows");
-    fixture.click(&outside).idle(2);
+    fixture.access(AccessActionKind::Focus, &outside).idle(2);
     assert_eq!(fixture.tree().focused_key(), outside.node, "the outside control has the focus");
     window_cancels.set(0);
     fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
@@ -1832,7 +1835,7 @@ fn escape_closes_a_modeless_dialog_only_while_the_focus_is_in_it() {
     assert!(window_cancels.get() > 0, "the dialog leaves the window its Escape");
 
     let snap = fixture.by_label(SNAP).expect("the dialog's check box shows");
-    fixture.click(&snap).idle(2);
+    fixture.access(AccessActionKind::Focus, &snap).idle(2);
     assert_eq!(fixture.tree().focused_key(), snap.node, "the dialog's check box has the focus");
     window_cancels.set(0);
     fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
