@@ -128,6 +128,10 @@ fn mel_filters_cached(n_mels: usize) -> std::borrow::Cow<'static, [f32]> {
             static F80: OnceLock<Vec<f32>> = OnceLock::new();
             std::borrow::Cow::Borrowed(F80.get_or_init(|| mel_filters(80)))
         }
+        128 => {
+            static F128: OnceLock<Vec<f32>> = OnceLock::new();
+            std::borrow::Cow::Borrowed(F128.get_or_init(|| mel_filters(128)))
+        }
         _ => std::borrow::Cow::Owned(mel_filters(n_mels)),
     }
 }
