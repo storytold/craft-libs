@@ -51,7 +51,8 @@ Not yet: writing HWP 5.0 (a new file, or edits saved back into the file read).
 Where the format document and real files disagree, the comment in the source says what the files
 showed. Those comparisons were made before this crate existed, in WordCraft, and are listed with
 their dates in WordCraft's [clean-room
-record](https://github.com/WhyEichiO/wordcraft-hwp-hwpx-ViewerEditor/blob/f68cfa0b4b948e07173e23703d4260d268f361a6/docs/hwp/cleanroom.md).
+record](https://github.com/storytold/wordcraft/pull/6915)
+(`docs/hwp/cleanroom.md` at `f68cfa0b`).
 This crate adds no new ones.
 
 No other HWP or HWPX implementation was read. Test files are written record by record in the
