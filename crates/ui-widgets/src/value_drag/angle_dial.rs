@@ -113,6 +113,9 @@ pub struct AngleDial<'a> {
     /// into the range modulo its span. By default only a range of exactly one turn wraps.
     #[prop]
     wrap: Option<bool>,
+    /// For a one-turn range, wrap out-of-range values for display and interaction, retaining the original binding
+    /// for host change detection and edit history.
+    #[prop]
     normalize_display: bool,
 }
 
@@ -128,13 +131,6 @@ impl<'a> AngleDial<'a> {
             wrap: None,
             normalize_display: false,
         }
-    }
-
-    /// For a one-turn range, wrap out-of-range values for display and interaction, retaining the original binding
-    /// for host change detection and edit history.
-    pub fn normalize_display(mut self, normalize: bool) -> Self {
-        self.normalize_display = normalize;
-        self
     }
 
     fn display_value(&self, value: f64) -> f64 {

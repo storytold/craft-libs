@@ -1,13 +1,13 @@
 //! The effect page: one field per entry of the effect's [`EffectSpec`], drawn by kind.
 
-use craft_behavior::{EditEvent, EditEvents, Mixed, NumberCodec};
+use craft_behavior::{EditEvent, EditEvents, GestureId, Mixed, NumberCodec};
 use craft_color_ui::gradient::GradientStops;
 use craft_color_ui::ui::gradient::GradientEditor;
 use craft_theme::variant::Tone;
 use craft_theme::{Srgba, TypeRole};
 use craft_ui::buttons::Button;
 use craft_ui::choice::{Checkbox, Swatch};
-use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft_ui::layout::RowAlign;
@@ -32,6 +32,68 @@ use crate::layer_style::{
 const WHOLE: usize = 0;
 /// The angle dial's range, in degrees.
 const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
+
+#[derive(Clone, Default)]
+struct PatternAngleHistory {
+    normalized_start: Option<GestureId>,
+}
+
+impl PatternAngleHistory {
+    fn take_start(&mut self, id: GestureId) -> bool {
+        if self.normalized_start != Some(id) {
+            return false;
+        }
+        self.normalized_start = None;
+        true
+    }
+
+    /// Normalize settled full turns and keep the successor history step continuous. Live proposals need
+    /// their original value so they round-trip while the gesture is held.
+    fn normalize(&mut self, events: EditEvents<f64>) -> EditEvents<f64> {
+        let mut previous_normalized = false;
+        events
+            .into_iter()
+            .map(|mut event| {
+                let update_baseline = std::mem::take(&mut previous_normalized);
+                match &mut event {
+                    EditEvent::Begin { id, before, .. } if update_baseline => {
+                        *before = Mixed::Same(0.0);
+                        self.normalized_start = Some(*id);
+                    }
+                    EditEvent::Set { before, after, .. } => {
+                        if update_baseline {
+                            *before = Mixed::Same(0.0);
+                        }
+                        previous_normalized = normalize_full_turn(after);
+                    }
+                    EditEvent::Commit { id, before, after, .. } => {
+                        if self.take_start(*id) {
+                            *before = Mixed::Same(0.0);
+                        }
+                        previous_normalized = normalize_full_turn(after);
+                    }
+                    EditEvent::Cancel { id, before, .. } => {
+                        if self.take_start(*id)
+                            && let Some(before) = before
+                        {
+                            *before = Mixed::Same(0.0);
+                        }
+                    }
+                    _ => {}
+                }
+                event
+            })
+            .collect()
+    }
+}
+
+fn normalize_full_turn(value: &mut f64) -> bool {
+    if value.abs() != 360.0 {
+        return false;
+    }
+    *value = 0.0;
+    true
+}
 
 /// What a part of the dialog did to the style: the operation an event replays on the style it started from.
 #[derive(Clone, Debug)]
@@ -206,8 +268,8 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             let value = shown.number(key).unwrap_or(0.0);
             let edits = Field::new(label.clone())
                 .id_salt(key)
-                .show(ui, |ui, _| {
-                    Row::new()
+                .show(ui, |ui, cx| {
+                    let edits = Row::new()
                         .show(ui, |ui, _| {
                             let dial = AngleDial::new(Bind::given(value)).normalize_display(pattern).label(label.clone()).id_salt("dial").show(ui);
                             let number = NumberField::new(label.clone(), Bind::given(Some(value)))
@@ -219,41 +281,19 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                                 .edit;
                             (dial, number)
                         })
-                        .inner
+                        .inner;
+                    edits.map(|(dial, number)| {
+                        let mut number = number.map(|v| v.unwrap_or(value));
+                        if pattern {
+                            number.events = cx.memory::<PatternAngleHistory>().normalize(number.events);
+                        }
+                        (dial, number)
+                    })
                 })
                 .inner
                 .flatten();
             if let Some((dial, number)) = edits {
                 push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
-                let mut number = number.map(|v| v.unwrap_or(value));
-                if pattern {
-                    // A live proposal must round-trip while the scrub is held.
-                    let mut previous_normalized = None;
-                    number.events = number
-                        .events
-                        .into_iter()
-                        .map(|mut event| {
-                            let before_from_previous = previous_normalized.take();
-                            match &mut event {
-                                EditEvent::Set { before, after, .. } => {
-                                    if let Some(previous) = before_from_previous {
-                                        *before = Mixed::Same(previous);
-                                    }
-                                    if after.abs() == 360.0 {
-                                        *after = 0.0;
-                                        previous_normalized = Some(*after);
-                                    }
-                                }
-                                EditEvent::Commit { after, .. } if after.abs() == 360.0 => {
-                                    *after = 0.0;
-                                    previous_normalized = Some(*after);
-                                }
-                                _ => {}
-                            }
-                            event
-                        })
-                        .collect();
-                }
                 push_edit(&mut out.edit, style_edit(&number, input.style, |v| param(StyleValue::Number(*v))));
             }
         }
@@ -426,4 +466,49 @@ fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s E
                 || anti_alias.as_deref().is_some_and(|k| wrong(k, |v| matches!(v, StyleValue::Bool(_))))
         }
     })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use craft_behavior::CancelReason;
+    use craft_ui::testing::trial;
+
+    #[trial]
+    fn wheel_restart_keeps_the_normalized_baseline_across_passes() {
+        let old = GestureId::new(1);
+        let next = GestureId::new(2);
+        for terminal in [
+            EditEvent::commit(next, Mixed::Same(360.0), 359.0),
+            EditEvent::cancel(next, CancelReason::Escape, Some(Mixed::Same(360.0))),
+            EditEvent::cancel(next, CancelReason::HostChanged, None),
+        ] {
+            let mut history = PatternAngleHistory::default();
+            let events = history.normalize(
+                [
+                    EditEvent::commit(old, Mixed::Same(359.0), 360.0),
+                    EditEvent::begin(next, Mixed::Same(360.0), "Angle".into(), None),
+                    EditEvent::update(next, 359.0),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            let first_pass: Vec<_> = events.into_iter().collect();
+            assert!(matches!(&first_pass[0], EditEvent::Commit { after: 0.0, .. }));
+            assert!(matches!(&first_pass[1], EditEvent::Begin { before: Mixed::Same(0.0), .. }));
+            assert!(matches!(&first_pass[2], EditEvent::Update { value: 359.0, .. }));
+
+            let expected = match &terminal {
+                EditEvent::Cancel { before: None, .. } => None,
+                _ => Some(Mixed::Same(0.0)),
+            };
+            let result = history.normalize(std::iter::once(terminal).collect());
+            let baseline = match result.into_iter().next().expect("the gesture closes") {
+                EditEvent::Commit { before, .. } => Some(before),
+                EditEvent::Cancel { before, .. } => before,
+                _ => panic!("the gesture neither committed nor cancelled"),
+            };
+            assert_eq!(baseline, expected);
+        }
+    }
 }
