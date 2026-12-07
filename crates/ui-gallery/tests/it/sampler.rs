@@ -67,7 +67,7 @@ fn traced(scene: fn(&mut Ui)) -> Arc<Recorded> {
     let kept: Rc<RefCell<Option<Arc<Recorded>>>> = Rc::default();
     let into = Rc::clone(&kept);
     let mut fixture = Fixture::new(move |ui| {
-        let (_, recorded) = inspect::record_traced(ui, Id::new("sampler"), scene);
+        let (_, recorded) = inspect::record_traced(ui, Id::NULL.with("sampler"), scene);
         *into.borrow_mut() = recorded;
     });
     fixture.room(vec2(1100.0, 800.0)).settle();

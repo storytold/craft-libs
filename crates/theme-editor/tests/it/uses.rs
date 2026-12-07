@@ -34,7 +34,7 @@ fn host(theme: &Rc<RefCell<Arc<craft_theme::ThemeDef>>>, seen: &Rc<RefCell<Optio
     let mut cache = UsesCache::default();
     let mut fixture = Fixture::new(move |ui| {
         let scope = ThemeScope::new().theme(Arc::clone(&theme.borrow()));
-        let key = Id::new("uses.region");
+        let key = Id::NULL.with("uses.region");
         Stack::new().fill().theme(scope).show(ui, |ui, _| {
             let _ = inspect::record_traced(ui, key, scene);
         });

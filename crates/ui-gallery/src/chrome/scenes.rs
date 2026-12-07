@@ -10,7 +10,7 @@ use super::compare;
 use super::context_bar::ContextBar;
 use super::dock::GalleryDock;
 use crate::mock::EditorMock;
-use crate::viewer::{PanelId, Preview, PreviewState, Side};
+use crate::viewer::{Preview, PreviewState, Side};
 use craft_behavior::dock::SplitSize;
 use craft_behavior::{Axis, CanvasTransform};
 use craft_theme::ColorToken;

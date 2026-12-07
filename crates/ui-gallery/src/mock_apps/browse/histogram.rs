@@ -1,7 +1,7 @@
 //! The histogram plot: a mock drawing of a photo's tone distribution from the theme's histogram roles.
 
 use craft_theme::{ColorToken, Srgba};
-use craft_ui::contract::{Props as _, Show as _};
+use craft_ui::contract::Show as _;
 use craft_ui::display::{Picture, PictureSize};
 use craft_ui::list::ThumbAspect;
 use craft_ui::primitives::ContentPainterCx;

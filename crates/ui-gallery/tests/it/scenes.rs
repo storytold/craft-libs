@@ -1,14 +1,13 @@
 //! The theme workspace's preview scenes: the Preview select, the Components preview, the shell-mode switch and the
 //! parts of scene A.
 
-use craft_behavior::dock::PanelState;
 use craft_settings::{Location, OpenOptions, SettingsStore};
 use craft_ui::runtime::access::Role;
 use craft_ui::shell::ScreenMode;
-use craft_ui::testing::{Fixture, MemoRun, app_fixture, last_frame_memo_runs, pointer, trial};
+use craft_ui::testing::{Fixture, MemoRun, app_fixture, last_frame_memo_runs, trial};
 use craft_ui_gallery::chrome::{Gallery, Persisted};
 use craft_ui_gallery::mock::Panel;
-use craft_ui_gallery::viewer::{Catalog, GallerySettings, PanelId, Preview, Workspace};
+use craft_ui_gallery::viewer::{Catalog, GallerySettings, Preview};
 use egui::Vec2;
 use std::cell::RefCell;
 use std::rc::Rc;
