@@ -12,7 +12,7 @@ use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, PreviewM
 use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_host::{AppInfo, Host};
 use craft_settings::Settings;
-use craft_theme::{AppId, AppSizes, ColorToken, Mode, ThemeId};
+use craft_theme::{AppId, AppSizes, Mode, ThemeId};
 use craft_theme_editor::{
     AppIconsHost, DialogOutcome, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RootTheme, SavesInFlight, SessionKey,
     SessionStatus, ShownDocument, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeWorkspace, Unsaved,
@@ -29,6 +29,7 @@ use craft_ui::runtime::derived::derived;
 use craft_ui::runtime::drag::OsFile;
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::runtime::frame::{self, FrameInput, FrameOutput};
+use craft_ui::runtime::inspect;
 use craft_ui::runtime::toast::{self, Toast};
 use craft_ui::shell::app::ShellApp;
 use craft_ui::shell::embed::CloseDecision;
@@ -382,7 +383,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     }
     let appearance = viewer.shown_appearance(ui.ctx());
     let rows = viewer.preview_rows();
-    let roles: Vec<ColorToken> = viewer.themes.selection.get().role().into_iter().collect();
+    let traced = super::scenes::traces(&viewer.preview_state, viewer.themes.selection.get());
     let document = viewer.themes.sessions.get(viewer.shown()).map(|session| session.draft().id.clone());
     let (state_before, preview_before) = (viewer.preview_state.clone(), viewer.preview);
     let scope_app = (*viewer.themes.app).clone();
@@ -429,18 +430,25 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         ..Look::default()
     };
     let variants_in = (*variants).zip(variants_tab.clone()).map(|(axis, tab)| (tab, VariantsIn::new(axis, window)));
+    let sides = preview_state.sides(rows.0.clone(), rows.1.clone());
+    let records: Vec<_> = sides.iter().filter_map(|side| inspect::recorded(ui.ctx(), side.region())).collect();
+    let uses = themes.uses.update(&records);
+    let panels = ThemePanels::new(themes, &theme, appearance);
+    let roles = panels.highlighted_roles(ui.ctx());
+    let panels = panels.uses(uses.summary(&roles));
     let mut content = GalleryDock {
         browser,
         inspect,
         layers: inspect_layers,
         variants: variants_in,
-        theme: ThemePanels::new(themes, &theme, appearance),
+        theme: panels,
         themes: theme_list,
         scope,
         preview,
         preview_state,
         rows,
         roles,
+        traced,
         scope_app,
         apps: apps.clone(),
         specimens,

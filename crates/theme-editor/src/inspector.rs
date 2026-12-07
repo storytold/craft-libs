@@ -6,6 +6,7 @@ mod app_icon;
 mod icon;
 mod role;
 pub(crate) mod seed;
+mod used_by;
 
 use crate::app_icons::{AppIconRefusal, AppIconsAction};
 use crate::editing::{ReadOnly, Refusal};
@@ -101,6 +102,8 @@ pub struct Editing<'a> {
     pub app: Option<AppScope<'a>>,
     /// What the icon views read; without it they show nothing.
     pub icons: Option<&'a IconsContext<'a>>,
+    /// The counts of the Used by line, from the preview's traced regions.
+    pub uses: crate::uses::UsesSummary,
 }
 
 /// An app scope as the Inspector shows it: the app whose values the columns edit, and the modes explained without the
@@ -117,7 +120,18 @@ pub struct AppScope<'a> {
 impl<'a> Editing<'a> {
     /// Edits go to `theme` in `scope`; ↺ restores from `saved`.
     pub fn new(theme: &'a ThemeDef, saved: &'a ThemeDef, scope: &'a Scope, link: ModeLink) -> Self {
-        Editing { theme, saved, scope, link, read_only: None, refused: None, before: None, app: None, icons: None }
+        Editing {
+            theme,
+            saved,
+            scope,
+            link,
+            read_only: None,
+            refused: None,
+            before: None,
+            app: None,
+            icons: None,
+            uses: crate::uses::UsesSummary::default(),
+        }
     }
 
     /// The theme takes no edits, for `reason`.
@@ -145,6 +159,13 @@ impl<'a> Editing<'a> {
     #[must_use]
     pub fn icons(mut self, icons: &'a IconsContext<'a>) -> Self {
         self.icons = Some(icons);
+        self
+    }
+
+    /// The Used by line shows `uses`.
+    #[must_use]
+    pub fn uses(mut self, uses: crate::uses::UsesSummary) -> Self {
+        self.uses = uses;
         self
     }
 
