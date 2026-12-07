@@ -516,19 +516,26 @@ impl<'b> BodyHooks<'b> {
         });
         let taken = measured.unwrap_or(0.0);
         let cut = if taken > 0.0 { taken + self.end_gap + self.rules.end } else { 0.0 };
+        // Keep the full line for measuring. In the real run, space left after the measured body
+        // and the end region belongs after the actions. When the body overflows, it scrolls as before.
+        let spare = if real && taken > 0.0 && props.end.is_some_and(|end| end.after_body) {
+            self.measured_body.map_or(0.0, |size| (body.width() - size.x - cut).max(0.0))
+        } else {
+            0.0
+        };
         let end_bottom = if full { footer_top + across_h } else { footer_top };
         // The line's own edges before the first measure: a line of unbounded room (a content-sized container measured
         // in an unbounded flow) has no finite width to take from its other edge.
         let (end_left, end_right) = match measured {
             None => (left, right),
-            Some(end_w) if rtl => (left, left + end_w),
-            Some(end_w) => (right - end_w, right),
+            Some(end_w) if rtl => (left + spare, left + spare + end_w),
+            Some(end_w) => (right - spare - end_w, right - spare),
         };
         let mut end = Rect::from_min_max(Pos2::new(end_left, top), Pos2::new(end_right, end_bottom.max(top)));
         if rtl {
-            body.min.x = (body.min.x + cut).min(body.max.x);
+            body.min.x = (body.min.x + cut + spare).min(body.max.x);
         } else {
-            body.max.x = (body.max.x - cut).max(body.min.x);
+            body.max.x = (body.max.x - cut - spare).max(body.min.x);
         }
         let footer = match props.footer.map(|footer| footer.place) {
             Some(FooterPlace::EndTop) if in_end => {

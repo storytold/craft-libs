@@ -10,7 +10,7 @@ use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::IconButton;
 use craft_ui::canvas::RulerText;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, BodyCx, Entry, Outcome, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, BodyCx, Entry, Gap, Outcome, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Divider;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 use egui::{Response, Ui};
@@ -83,6 +83,7 @@ impl<W> Outcome for TransformBarOutput<W> {
 ///   phase).
 /// - Warp phase: the app's [`warp_fields`](Self::warp_fields) group in place of the fields; then cancel, commit, Reset
 ///   warp, a rule and the switch.
+/// - With [`actions_after_fields`](Self::actions_after_fields), the Warp controls precede Cancel and Commit in both phases.
 /// - [`groups`](Self::groups) narrows the strip. The switch is hidden for content that cannot warp (Content-Aware
 ///   Scale, masks, channels, Quick Mask): the session's `BoxAllow::warp`.
 /// - Every control is an ordinary focusable control. The bar never changes the session: it reports
@@ -96,6 +97,7 @@ pub struct TransformBar<'a, W> {
     session: &'a TransformSession<W>,
     settings: Bind<'a, TransformSettings>,
     groups: TransformGroups,
+    actions_after_fields: bool,
     warp_fields: Option<BarSlot<'a>>,
     after_fields: Option<BarSlot<'a>>,
     extra: Option<BarSlot<'a>>,
@@ -112,6 +114,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
             session,
             settings,
             groups: TransformGroups::ALL,
+            actions_after_fields: false,
             warp_fields: None,
             after_fields: None,
             extra: None,
@@ -123,6 +126,13 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
     /// Which groups of the fields show; all by default.
     pub fn groups(mut self, groups: TransformGroups) -> Self {
         self.groups = groups;
+        self
+    }
+
+    /// Places the Warp controls and action buttons after the fields when they fit, ending with Cancel and Commit.
+    /// In a narrow bar the fields scroll while those controls stay visible at the end.
+    pub fn actions_after_fields(mut self) -> Self {
+        self.actions_after_fields = true;
         self
     }
 
@@ -159,7 +169,18 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
 
     /// Shows the bar.
     pub fn show(self, ui: &mut Ui) -> TransformBarOutput<W> {
-        let TransformBar { label, session, mut settings, groups, mut warp_fields, mut after_fields, mut extra, units, size_units } = self;
+        let TransformBar {
+            label,
+            session,
+            mut settings,
+            groups,
+            actions_after_fields,
+            mut warp_fields,
+            mut after_fields,
+            mut extra,
+            units,
+            size_units,
+        } = self;
         let env = Env::of(ui);
         let words = env.words::<TransformBarWords>();
         let points = env.units().points_per_inch();
@@ -171,19 +192,26 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
         let mut unit_picked = None;
         let mut switched = false;
         let warp_allowed = session.allows().warp;
-        // Reset warp and the mode switch stay in view after commit and cancel while the fields scroll.
+        // Reset Warp and the mode switch stay in view with Cancel and Commit while the fields scroll.
         let trailing = |ui: &mut Ui, _: &mut BodyCx<'_>| {
             if warping {
                 let reset = IconButton::new(IconId::new("undo")).label(words.reset_warp.clone()).show(ui);
                 reset_warp = clicked(&reset);
             }
             if warp_allowed {
-                Divider::vertical().show(ui);
+                if !actions_after_fields {
+                    Divider::vertical().show(ui);
+                }
                 let switch = IconButton::new(IconId::new("grid")).label(words.switch_warp.clone()).selected(warping).show(ui);
                 switched = clicked(&switch);
             }
+            if actions_after_fields && (warping || warp_allowed) {
+                Divider::vertical().show(ui);
+            }
         };
-        let shown = Bar::new(label.clone(), BarKind::Options).commit_cancel(commit.clone(), cancel.clone()).trailing(trailing).show(ui, |ui, cx| {
+        let bar = Bar::new(label.clone(), BarKind::Options).commit_cancel(commit.clone(), cancel.clone()).trailing(trailing);
+        let bar = if actions_after_fields { bar.trailing_before_actions().end_after_body(Gap::Section) } else { bar };
+        let shown = bar.show(ui, |ui, cx| {
             let current = match settings.reborrow().read(cx) {
                 Some(Mixed::Same(held)) => held,
                 _ => TransformSettings::default(),

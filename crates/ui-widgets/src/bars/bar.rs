@@ -154,6 +154,7 @@ pub struct Bar<'a> {
     committed: bool,
     cancelled: bool,
     trailing: Option<TrailingFn<'a>>,
+    trailing_before_actions: bool,
 }
 
 impl<'a> Bar<'a> {
@@ -207,6 +208,7 @@ impl<'a> Bar<'a> {
             committed: false,
             cancelled: false,
             trailing: None,
+            trailing_before_actions: false,
         }
         .label(label)
     }
@@ -299,7 +301,7 @@ impl<'a> Bar<'a> {
     }
 
     /// Ends the bar with a group of controls that stays at the reading end, outside the scroll, while the members
-    /// before it scroll. The group sits after the cancel and commit buttons and gets the bar's body context, so it can
+    /// before it scroll. By default the group sits after the cancel and commit buttons. It gets the bar's body context, so it can
     /// read and write the state the body reads. In a measuring run it runs before the body. The group joins the body's
     /// fit: on a bar too short for the body's members, the group's members that carry a `fit_rank` (a `Row` given one)
     /// leave first, lowest rank first, before any member of the body narrows or leaves, as a status bar drops its
@@ -308,6 +310,21 @@ impl<'a> Bar<'a> {
     pub fn trailing(mut self, group: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
         self.trailing = Some(Box::new(group));
         self.props = self.props.end(EndRegion::new().gap(Gap::Stack).fit(true));
+        self
+    }
+
+    /// Places the trailing controls before Cancel and Commit, all outside the scroll.
+    #[must_use]
+    pub fn trailing_before_actions(mut self) -> Self {
+        self.trailing_before_actions = true;
+        self
+    }
+
+    /// Places an existing end group after the body when it fits, with `gap` between the
+    /// two groups. Call after [`commit_cancel`](Self::commit_cancel) or [`trailing`](Self::trailing).
+    #[must_use]
+    pub fn end_after_body(mut self, gap: Gap) -> Self {
+        self.props.end = self.props.end.map(|end| end.after_body(true).gap(gap));
         self
     }
 }
@@ -394,17 +411,25 @@ impl Component for Bar<'_> {
 }
 
 impl Container for Bar<'_> {
-    /// The cancel button and the commit button, then the trailing group, on one row as the body's members are, so a
-    /// rule in the group is as tall as the row.
+    /// Places the controls and action buttons on the body's row so a divider is as tall as that row.
     fn end(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let (commit_cancel, trailing) = (&self.commit_cancel, &mut self.trailing);
+        let trailing_before_actions = self.trailing_before_actions;
         Row::new().show(ui, |ui, _| {
+            let mut show_trailing = |ui: &mut Ui| {
+                if let Some(group) = trailing {
+                    group(ui, cx);
+                }
+            };
+            if trailing_before_actions {
+                show_trailing(ui);
+            }
             if let Some((commit, cancel)) = commit_cancel {
                 IconButton::command(IconId::new("ban"), BarCommands::Cancel).label(cancel.clone()).show(ui);
                 IconButton::command(IconId::new("check"), BarCommands::Commit).label(commit.clone()).show(ui);
             }
-            if let Some(group) = trailing {
-                group(ui, cx);
+            if !trailing_before_actions {
+                show_trailing(ui);
             }
         });
     }

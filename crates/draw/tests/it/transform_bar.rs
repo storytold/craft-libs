@@ -1,8 +1,9 @@
 //! Host controls follow the transform fields without moving the existing bar members.
 use craft_behavior::kurbo::Rect;
 use craft_draw::ui::transform::{BarSlot, TransformBar, TransformEdit, TransformGroups, TransformSession, TransformSettings};
+use craft_ui::bars::{Bar, BarKind};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Props as _, Show as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::testing::{Fixture, trial};
 
@@ -71,4 +72,80 @@ fn transform_bar_without_a_host_slot_keeps_the_default_strip_and_existing_extra(
     assert!(skew_v.rect.right() <= interpolation.rect.left());
     assert!(interpolation.rect.right() <= reference.rect.left());
     assert!(reference.rect.right() <= extra.rect.left());
+}
+
+const WARP_SWITCH: &str = "Switch between free transform and warp modes";
+
+fn action_bar(adjacent: bool, warping: bool, width: f32) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        Bar::new("Options", BarKind::Options)
+            .trailing(|ui, _| {
+                Text::new("Window controls").show(ui);
+            })
+            .show(ui, |ui, _| {
+                Text::new("Current tool").show(ui);
+                let mut session = TransformSession::<()>::new(Rect::new(0.0, 0.0, 200.0, 100.0));
+                if warping {
+                    let _ = session.apply(TransformEdit::Warp(()), 0.0);
+                }
+                let bar = TransformBar::new("Transform", &session, Bind::given(TransformSettings::default()))
+                    .extra(BarSlot::new(|ui| {
+                        Text::new("Box option").show(ui);
+                    }))
+                    .warp_fields(BarSlot::new(|ui| {
+                        Text::new("Warp option").show(ui);
+                    }));
+                let bar = if adjacent { bar.actions_after_fields() } else { bar };
+                bar.show(ui);
+            });
+    });
+    fixture.window(egui::vec2(width, 400.0)).settle();
+    fixture
+}
+
+#[trial]
+fn transform_bar_adjacent_actions_stay_next_to_the_fields_on_wide_windows() {
+    for (warping, field, cancel, commit) in
+        [(false, "Box option", "Cancel transform", "Commit transform"), (true, "Warp option", "Cancel warp", "Commit warp")]
+    {
+        let wide = action_bar(true, warping, 2200.0);
+        let wider = action_bar(true, warping, 2600.0);
+        let pinned = action_bar(false, warping, 2600.0);
+        let field = wide.by_label(field).expect("last option").rect;
+        let switch = wide.by_label(WARP_SWITCH).expect("Warp switch").rect;
+        let cancel_button = wide.by_label(cancel).expect("cancel button").rect;
+        let commit_button = wide.by_label(commit).expect("commit button").rect;
+        let first = if warping {
+            let reset = wide.by_label("Reset warp").expect("reset button").rect;
+            assert!(reset.right() <= switch.left());
+            reset
+        } else {
+            switch
+        };
+        assert!(field.right() <= first.left() && switch.right() <= cancel_button.left() && cancel_button.right() <= commit_button.left());
+        let group_gap = first.left() - field.right();
+        let button_gap = commit_button.left() - cancel_button.right();
+        assert!(group_gap > button_gap, "leave more space between groups than between the action buttons");
+        assert!(group_gap < 2.0 * first.width(), "the end group is detached from the fields: {field:?}, {first:?}");
+        assert!(switch.right() < cancel_button.left(), "separate Warp from the action buttons");
+        assert!(wider.by_label(cancel).unwrap().rect.left() < cancel_button.left() + cancel_button.width());
+        let pinned_commit = pinned.by_label(commit).expect("default commit button").rect;
+        let pinned_switch = pinned.by_label(WARP_SWITCH).expect("default Warp switch").rect;
+        assert!(pinned_commit.left() > commit_button.right() + commit_button.width(), "the default bar still pins the buttons");
+        assert!(pinned_commit.right() <= pinned_switch.left(), "the default bar still ends with the Warp switch");
+    }
+}
+
+#[trial]
+fn transform_bar_adjacent_actions_stay_visible_when_the_fields_overflow() {
+    let width = 540.0;
+    let fixture = action_bar(true, false, width);
+    let switch = fixture.by_label(WARP_SWITCH).expect("Warp switch").rect;
+    let cancel = fixture.by_label("Cancel transform").expect("cancel button").rect;
+    let commit = fixture.by_label("Commit transform").expect("commit button").rect;
+    let window_controls = fixture.by_label("Window controls").expect("outer bar end").rect;
+    assert!(switch.left() > 0.0 && switch.right() <= cancel.left());
+    assert!(cancel.right() <= commit.left() && commit.right() <= window_controls.left());
+    assert!(window_controls.right() <= width);
+    assert!(commit.right() > width / 2.0, "actions should stay at the end when fields overflow");
 }
