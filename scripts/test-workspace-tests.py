@@ -71,19 +71,27 @@ def lint(os_name, fail="", source=None):
 
 
 # Stand-ins for the programs the test steps start: each prints its arguments (cargo without its
-# name, as above), and cargo fails with 17 on the command named in $FAIL.
+# name, as above), and cargo fails with 17 on the command named in $FAIL. `nextest archive` writes
+# an empty file at its --archive-file path.
 FAKE_CARGO = """#!/usr/bin/env bash
 line="$*"
 if [ -n "${CRAFT_UI_AUDIT_REPLAY:-}" ]; then line="AUDIT $line"; fi
 printf '%s\\n' "$line"
 if [ -n "${FAIL:-}" ] && [ "$line" = "$FAIL" ]; then exit 17; fi
+if [ "${1:-} ${2:-}" = "nextest archive" ]; then
+  while [ $# -gt 0 ]; do
+    if [ "$1" = --archive-file ]; then : > "$2"; fi
+    shift
+  done
+fi
 """
 FAKE_POWERSHELL = """#!/usr/bin/env bash
 echo powershell.exe
 """
 
 
-def step(name, os_name="Linux", fail="", tests="all", test_filter="all()", **env):
+def step(name, os_name="Linux", fail="", tests="all", test_filter="all()", inspect=None, **env):
+    # `inspect`, when given, is called with the archive directory before it is removed.
     with tempfile.TemporaryDirectory() as tmp:
         for program, text in (("cargo", FAKE_CARGO), ("powershell.exe", FAKE_POWERSHELL)):
             path = Path(tmp) / program
@@ -98,6 +106,8 @@ def step(name, os_name="Linux", fail="", tests="all", test_filter="all()", **env
             text=True, capture_output=True, check=False, cwd=ROOT,
         )
         made = sorted(p.name for p in archives.iterdir()) if archives.exists() else []
+        if inspect is not None:
+            inspect(archives)
         return result, made
 
 
@@ -116,7 +126,10 @@ EXAMPLES = "--example stubicc --example h264_h264enc_bench"
 AUDIT_PACKAGES = ("craft-ui-contract", "craft-ui-widgets", "craft-ui-panels", "craft-ui-patterns",
                   "craft-ui-shell", "craft-ui-gallery", "craft-menu")
 AUDIT = " | ".join(f"package({name})" for name in AUDIT_PACKAGES)
-SHARD_2 = AUDIT + " | package(craft-draw)"
+# The shards: two hash partitions of every test outside the audit crates, the audit crates, the
+# default-feature crates and craft-image-codecs without TIFF.
+PLAIN_LEGS = 2
+AUDIT_SHARD, DEFAULT_SHARD, NO_TIFF_SHARD = PLAIN_LEGS + 1, PLAIN_LEGS + 2, PLAIN_LEGS + 3
 DOCTESTS = f"test --workspace --doc --all-features --locked {CONFIG}"
 
 
@@ -133,13 +146,19 @@ def run_commands(test_filter="all()"):
 
 def archive_commands(directory, test_filter="all()"):
     return [
-        f"nextest archive {ALL} {TARGETS} {EXAMPLES} -E ({test_filter}) & !({SHARD_2}) "
+        f"nextest archive {ALL} {TARGETS} {EXAMPLES} -E ({test_filter}) & !({AUDIT}) "
         f"--archive-file {directory}/1/a.tar.zst",
-        f"nextest archive {ALL} {TARGETS} {EXAMPLES} -E ({test_filter}) & ({SHARD_2}) "
-        f"--archive-file {directory}/2/a.tar.zst",
-        f"nextest archive {DEFAULT} {TARGETS} -E {test_filter} --archive-file {directory}/3/a.tar.zst",
-        f"nextest archive {NO_TIFF} {TARGETS} -E {test_filter} --archive-file {directory}/4/a.tar.zst",
+        f"nextest archive {ALL} {TARGETS} {EXAMPLES} -E ({test_filter}) & ({AUDIT}) "
+        f"--archive-file {directory}/{AUDIT_SHARD}/a.tar.zst",
+        f"nextest archive {DEFAULT} {TARGETS} -E {test_filter} --archive-file {directory}/{DEFAULT_SHARD}/a.tar.zst",
+        f"nextest archive {NO_TIFF} {TARGETS} -E {test_filter} --archive-file {directory}/{NO_TIFF_SHARD}/a.tar.zst",
     ]
+
+
+def plain_archives_are_one_file(archives):
+    # Every plain shard's archive is the file the first plain archive command wrote.
+    first = archives / "1" / "a.tar.zst"
+    return all((archives / str(k) / "a.tar.zst").samefile(first) for k in range(2, PLAIN_LEGS + 1))
 
 
 def archive_dir(result):
@@ -185,7 +204,7 @@ class WorkspaceTests(unittest.TestCase):
         selected = "package(=craft-ui-widgets)"
         result, made = step("archive", tests="some", test_filter=selected, CRAFT_IMAGE_CODECS="false")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(made, ["1", "2", "3"])
+        self.assertEqual(made, [str(k) for k in range(1, DEFAULT_SHARD + 1)])
         self.assertEqual(result.stdout.splitlines(), archive_commands(archive_dir(result), selected)[:-1])
 
     def test_a_selection_filters_every_nextest_run_and_none_runs_nothing(self):
@@ -200,11 +219,15 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_the_build_job_writes_one_archive_per_shard_from_one_build(self):
         selected = "package(=craft-ui-widgets) | package(=craft-svg)"
-        result, made = step("archive", tests="some", test_filter=selected)
+        linked = []
+        result, made = step("archive", tests="some", test_filter=selected,
+                            inspect=lambda archives: linked.append(plain_archives_are_one_file(archives)))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(made, ["1", "2", "3", "4"])
+        self.assertEqual(made, [str(k) for k in range(1, NO_TIFF_SHARD + 1)])
         self.assertEqual(result.stdout.splitlines(), archive_commands(archive_dir(result), selected))
-        # The audit's archive is the same build as shard 1's: only the filter and the file differ.
+        # The plain shards share one archive, which they partition between them.
+        self.assertEqual(linked, [True])
+        # The audit's archive is the same build as the plain one's: only the filter and the file differ.
         first, audit = (re.sub(r" -E .* --archive-file .*", "", line) for line in result.stdout.splitlines()[:2])
         self.assertEqual(first, audit)
         result, _ = step("doctest")
@@ -221,18 +244,38 @@ class WorkspaceTests(unittest.TestCase):
             with self.subTest(command=line):
                 self.assertIn(CONFIG, line)
 
-    def test_each_shard_runs_its_archive_and_shard_2_also_audits(self):
+    def test_each_shard_runs_its_archive_and_the_audit_shard_also_audits(self):
         expected = "nextest run --archive-file /a/b.tar.zst --workspace-remap . --profile ci --no-tests=warn"
-        # Shard 2 audits only the audit crates of its archive.
-        for shard, lines in (("1", [expected]), ("2", [expected, f"AUDIT {expected} -E {AUDIT}"]), ("3", [expected]),
-                             ("4", [expected])):
+        # Each plain shard runs its own partition, together all of them; the audit shard audits only
+        # the audit crates of its archive.
+        cases = [(str(k), [f"{expected} --partition hash:{k}/{PLAIN_LEGS}"]) for k in range(1, PLAIN_LEGS + 1)]
+        cases += [(str(AUDIT_SHARD), [expected, f"AUDIT {expected} -E {AUDIT}"]), (str(DEFAULT_SHARD), [expected]),
+                  (str(NO_TIFF_SHARD), [expected])]
+        for shard, lines in cases:
             with self.subTest(shard=shard):
                 result, _ = step("shard", GATE_SHARD=shard, NEXTEST_ARCHIVE_FILE="/a/b.tar.zst")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), lines)
-        result, _ = step("shard", GATE_SHARD="5", NEXTEST_ARCHIVE_FILE="/a/b.tar.zst")
-        self.assertEqual(result.returncode, 2)
-        self.assertEqual(result.stdout, "")
+        for shard in (str(NO_TIFF_SHARD + 1), "0", "01", "", "1x"):
+            with self.subTest(shard=shard):
+                result, _ = step("shard", GATE_SHARD=shard, NEXTEST_ARCHIVE_FILE="/a/b.tar.zst")
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+
+    def test_shards_gives_one_leg_per_archive_and_none_without_the_audit(self):
+        everything_but = " ".join(AUDIT_PACKAGES)
+        for tests, skip, expected in (("none", "", 0), ("all", "", NO_TIFF_SHARD),
+                                      ("some", "craft-image-codecs", DEFAULT_SHARD),
+                                      ("some", everything_but, 0)):
+            with self.subTest(tests=tests, skip=skip):
+                result, _ = step("shards", tests=tests, CRAFT_TEST_SKIP=skip)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), str(expected))
+        # The build job writes exactly that many archives.
+        for codecs, count in (("true", NO_TIFF_SHARD), ("false", DEFAULT_SHARD)):
+            with self.subTest(codecs=codecs):
+                _, made = step("archive", CRAFT_IMAGE_CODECS=codecs)
+                self.assertEqual(len(made), count)
 
     def test_the_audit_runs_when_the_selection_reaches_an_audit_crate(self):
         everything_but = " ".join(AUDIT_PACKAGES)
@@ -356,8 +399,10 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotIn("windows-command", source)
         # Only the Linux leg splits into a build job and shards, and only for the audit.
         self.assertEqual(source.count("test-shards:"), 1)
-        self.assertIn("test-shards: ${{ needs.platforms.outputs.audit == 'true' && "
-                      "(needs.platforms.outputs.codecs == 'true' && 4 || 3) || 0 }}", source)
+        # The script that writes the archives and runs the shards also gives their count.
+        self.assertIn("test-shards: ${{ fromJSON(needs.platforms.outputs.shards) }}\n", source)
+        self.assertIn("      shards: ${{ steps.audit.outputs.shards }}\n", source)
+        self.assertIn('          echo "shards=$(bash scripts/ci-workspace-tests.sh shards)" >> "$GITHUB_OUTPUT"\n', source)
         # The Linux leg's entry, which keeps workspace crates, is named after every profile override;
         # the macOS and Windows legs' dependency-only entries after the settings that reach a
         # dependency (test_profile_overrides_name_only_workspace_members).

@@ -367,14 +367,20 @@ pub fn atomic_write_custom(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, b
 }
 
 /// [`atomic_write_with`] with `check`, which is called with the file that will be written (the
-/// file a symbolic link names, in its folder with the folder's links resolved again at each call;
-/// a folder that cannot be resolved is returned as an error) before the
+/// file a symbolic link names, in its folder with the folder's links resolved once, before the
+/// first call; the write uses that path throughout. Where the folder is not opened (below), the
+/// write fails with "the folder moved" when the folder no longer resolves to itself or its Unix
+/// device and inode change at a later call, and on Windows the folder is held open without delete
+/// sharing so it cannot be moved. A folder that cannot be resolved, a path
+/// written as a folder, and on Windows a file name that ends with a dot or a space, contains
+/// `:`, or uses a reserved device name (case-insensitive, including extensions and spaces before
+/// the extension), are returned as errors) before the
 /// temporary file is created, and again after the temporary file is filled and flushed, right
 /// before each attempt to rename it over that file (a held file retries the rename on Windows).
 /// An error from `check` is returned as it is (except for a folder that moved, below) and `path`
 /// is left unchanged. Removing the temporary file is best effort: if that removal fails, the
-/// temporary file stays beside `path`. Use it to stop a save that was canceled while it was
-/// written, or to ask again whether the file may still be written.
+/// temporary file stays in the staging folder. Use it to stop a save that was canceled while it
+/// was written, or to ask again whether the file may still be written.
 ///
 /// On Linux, Android, FreeBSD and Apple platforms the folder that holds the file is opened once,
 /// and `check` gets the path that open folder has. The temporary file, the rename and the folder
@@ -418,48 +424,51 @@ fn replace_with_options(
     let new_permissions = options.new_file_permissions;
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
-    run_check(check, &dir, &target)?;
+    let (dir, target, identity) = checked_target(check, dir, target, path)?;
+    let pin = pin_folder(check, &dir)?;
+    run_check(check, &dir, &target, identity)?;
     let existing = std::fs::metadata(&target).ok();
     let existed = existing.is_some();
     if existing.as_ref().is_some_and(|m| m.is_file()) {
         check_writable(&target).map_err(|e| read_only_error(e, path))?;
     }
 
-    let tmp = match stage(fs, &dir, &name, path, existing.as_ref().map(|m| (target.as_path(), m)), options, fill)? {
+    let tmp = match stage(fs, (&dir, identity), &name, path, existing.as_ref().map(|m| (target.as_path(), m)), options, fill)? {
         (tmp, None) => tmp,
         (tmp, Some(refused)) => {
-            if let Err(e) = run_check(check, &dir, &target) {
-                let _ = fs.remove(&tmp);
+            // The stage is in the system's temporary folder, outside `dir`.
+            if let Err(e) = run_check(check, &dir, &target, identity) {
+                remove_stage(fs, &dir, &tmp, None);
                 return Err(e);
             }
             let dest = Destination { target: &target, dir: &dir, path, before: existing.as_ref() };
-            return write_over(fs, &tmp, dest, NewFilePermissions::Private, refused);
+            return write_over(fs, &tmp.path, dest, NewFilePermissions::Private, refused);
         }
     };
 
     // Checked before every rename attempt, retries included; a refusal is never retried.
     let refused = std::cell::Cell::new(None);
-    let renamed = retry_rename(retry, || match run_check(check, &dir, &target) {
-        Ok(()) => fs.rename(&tmp, &target),
+    let renamed = retry_rename(retry, || match run_check(check, &dir, &target, identity) {
+        Ok(()) => fs.rename(&tmp.path, &target),
         Err(e) => {
             refused.set(Some(e));
             Ok(())
         }
     });
     if let Some(e) = refused.take() {
-        let _ = fs.remove(&tmp);
+        remove_stage(fs, &dir, &tmp, identity);
         return Err(e);
     }
     if let Err(e) = renamed {
         if options.copy_when_refused && copy_may_follow(&e) {
-            if let Err(e) = run_check(check, &dir, &target) {
-                let _ = fs.remove(&tmp);
+            if let Err(e) = run_check(check, &dir, &target, identity) {
+                remove_stage(fs, &dir, &tmp, identity);
                 return Err(e);
             }
             let dest = Destination { target: &target, dir: &dir, path, before: existing.as_ref() };
-            return write_over(fs, &tmp, dest, new_permissions, rename_error(e, path, existed));
+            return write_over(fs, &tmp.path, dest, new_permissions, rename_error(e, path, existed));
         }
-        let _ = fs.remove(&tmp);
+        remove_stage(fs, &dir, &tmp, identity);
         return Err(rename_error(e, path, existed));
     }
     #[cfg(windows)]
@@ -467,14 +476,28 @@ fn replace_with_options(
         restore_kept_attributes(&target, replaced);
     }
 
-    sync_written_dir(fs, &dir, path)
+    // A checked write reports the file it wrote, which a moved folder link no longer names.
+    sync_written_dir(fs, &dir, if check.is_some() { &target } else { path }, pin.as_ref().map(|p| (p, identity)))
 }
 
 /// Flush `dir` after `path` was put in place in it. A folder that can't be flushed on this file
 /// system (`Unsupported`, `InvalidInput`) counts as flushed; any other failure is reported, with
-/// the file already written.
-fn sync_written_dir(fs: &dyn AtomicFs, dir: &Path, path: &Path) -> io::Result<()> {
-    match fs.sync_dir(dir) {
+/// the file already written. With `pinned` (a checked write's [`pin_folder`] handle and the
+/// folder's identity), a Unix `dir` that no longer names the folder the file was put in (moved,
+/// removed or replaced) is flushed through the handle instead, so a folder moved after the
+/// placement is still flushed.
+fn sync_written_dir(fs: &dyn AtomicFs, dir: &Path, path: &Path, pinned: Option<(&File, Option<FolderIdentity>)>) -> io::Result<()> {
+    #[cfg(unix)]
+    let flushed = match pinned {
+        Some((folder, identity)) if folder_identity(dir).ok() != identity => sync_file(folder),
+        _ => fs.sync_dir(dir),
+    };
+    #[cfg(not(unix))]
+    let flushed = {
+        let _ = pinned;
+        fs.sync_dir(dir)
+    };
+    match flushed {
         Err(e) if !matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => Err(written_error(e, path)),
         _ => Ok(()),
     }
@@ -506,15 +529,124 @@ fn split(target: &Path, path: &Path) -> io::Result<(PathBuf, String)> {
 /// A caller's check on the file about to be put in place.
 type Check<'a> = &'a dyn Fn(&Path) -> io::Result<()>;
 
-/// Calls a caller's check, when there is one, with the target in its folder with the folder's
-/// links resolved at the time of the call. The target's file name is passed as it is, never in
-/// its lossy UTF-8 form. A folder that cannot be resolved is an error.
-fn run_check(check: Option<Check<'_>>, dir: &Path, target: &Path) -> io::Result<()> {
-    match (check, target.file_name()) {
-        (Some(check), Some(name)) => check(&std::fs::canonicalize(dir)?.join(name)),
-        (Some(_), None) => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", target.display()))),
-        (None, _) => Ok(()),
+#[cfg(unix)]
+type FolderIdentity = (u64, u64);
+#[cfg(not(unix))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FolderIdentity;
+
+/// The device and inode of `_dir` on Unix; elsewhere a placeholder that always compares equal.
+fn folder_identity(_dir: &Path) -> io::Result<FolderIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = std::fs::metadata(_dir)?;
+        Ok((metadata.dev(), metadata.ino()))
     }
+    #[cfg(not(unix))]
+    {
+        Ok(FolderIdentity)
+    }
+}
+
+/// For a checked write, an open handle to the resolved `dir`, held until the write returns. On
+/// Windows it is opened without delete sharing, so the folder cannot be renamed, moved or removed
+/// while the file is written: no replacement folder takes its path, and the placement and the
+/// cleanup act on the folder the check approved. A Windows folder that cannot be opened this way
+/// is an error. On Unix the folder flush goes through the handle when `dir` no longer names the
+/// folder ([`sync_written_dir`]); a folder that cannot be opened there (no read permission) gives
+/// `None`, as an unchecked write does.
+fn pin_folder(check: Option<Check<'_>>, dir: &Path) -> io::Result<Option<File>> {
+    if check.is_none() {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ | FILE_SHARE_WRITE without FILE_SHARE_DELETE; FILE_FLAG_BACKUP_SEMANTICS
+        // opens a folder.
+        // Read access: a handle without data access does not enforce its share mode.
+        OpenOptions::new().read(true).share_mode(0x1 | 0x2).custom_flags(0x0200_0000).open(dir).map(Some)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(File::open(dir).ok())
+    }
+}
+
+/// For a checked write, the folder with its links resolved and the target in it, so the stage,
+/// the rename, the cleanup and the folder flush use the path the check gets. The target's file
+/// name is kept as it is, never in its lossy UTF-8 form. A folder that cannot be resolved is an
+/// error. An unchecked write keeps `dir` and `target` as they are.
+fn checked_target(check: Option<Check<'_>>, dir: PathBuf, target: PathBuf, given: &Path) -> io::Result<(PathBuf, PathBuf, Option<FolderIdentity>)> {
+    if check.is_none() {
+        return Ok((dir, target, None));
+    }
+    // `file_name` drops a trailing `/` or `/.`, which would turn a folder path into a file path.
+    let spelled = target.as_os_str().as_encoded_bytes();
+    let folder_form = |sep: &[u8]| spelled.ends_with(sep) || spelled.ends_with(&[sep, b"."].concat());
+    if folder_form(b"/") || (cfg!(windows) && folder_form(b"\\")) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", target.display())));
+    }
+    let name = target.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", target.display())))?;
+    refuse_unsaveable(&target, given, cfg!(windows))?;
+    let dir = std::fs::canonicalize(&dir)?;
+    let identity = folder_identity(&dir)?;
+    let target = dir.join(name);
+    Ok((dir, target, Some(identity)))
+}
+
+/// With `windows` set, refuses a file name that a verbatim path would keep as it is, in the
+/// resolved `target` and in the caller's `given` path: a trailing dot or space, `:` and reserved
+/// device names. Windows drops a trailing dot or space when it resolves the given path, so the
+/// given name can reach a link whose resolved name passes. A folder name in either path that
+/// ends with a dot or a space is refused too, since resolving it would name a different folder.
+fn refuse_unsaveable(target: &Path, given: &Path, windows: bool) -> io::Result<()> {
+    if !windows {
+        return Ok(());
+    }
+    let trimmed = |p: &Path| {
+        p.parent().into_iter().flat_map(Path::components).any(|c| match c {
+            std::path::Component::Normal(n) => n.as_encoded_bytes().ends_with(b".") || n.as_encoded_bytes().ends_with(b" "),
+            _ => false,
+        })
+    };
+    if trimmed(target) || trimmed(given) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a folder name Windows can save in", given.display())));
+    }
+    for name in [target.file_name(), given.file_name()].into_iter().flatten() {
+        // `:` starts a stream or a drive-relative path.
+        let bytes = name.as_encoded_bytes();
+        let upper = name.to_string_lossy().to_ascii_uppercase();
+        let stem = upper.split('.').next().unwrap_or_default().trim_end_matches(' ');
+        let device = matches!(stem, "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+            || matches!(
+                stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")),
+                Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+            );
+        if bytes.ends_with(b".") || bytes.ends_with(b" ") || bytes.contains(&b':') || device {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file name Windows can save", given.display())));
+        }
+    }
+    Ok(())
+}
+
+/// Calls a caller's check, when there is one, with `target` from [`checked_target`]. When `dir`
+/// no longer resolves to itself or its Unix device and inode change, the write is refused. A
+/// folder that is gone is reported as moved; any other error resolving it (a folder that can no
+/// longer be searched) is returned with its kind.
+fn run_check(check: Option<Check<'_>>, dir: &Path, target: &Path, identity: Option<FolderIdentity>) -> io::Result<()> {
+    let Some(check) = check else {
+        return Ok(());
+    };
+    let resolved = match std::fs::canonicalize(dir) {
+        Err(e) if !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Err(e),
+        resolved => resolved.ok(),
+    };
+    if resolved.as_deref() != Some(dir) || folder_identity(dir).ok() != identity {
+        return Err(io::Error::other(format!("{}: the folder moved", dir.display())));
+    }
+    check(target)
 }
 
 /// Give `perms` the replaced file's group, or drop its group bits when the stage cannot join
@@ -536,7 +668,7 @@ fn adopt_group(fs: &dyn AtomicFs, file: &File, stage_gid: u32, replaced_gid: u32
 
 mod acl;
 
-/// Create a temporary file in `dir`, fill it with `fill`, give it the permissions and group of
+/// Create a temporary file in `dir` (with its `folder` identity from [`checked_target`]), fill it with `fill`, give it the permissions and group of
 /// the file it replaces (`replaced`: its resolved path and `metadata`, Unix), install its Linux
 /// access ACL before restoring its mode, keep its other attributes ([`keep_attributes`]) and
 /// flush it. Permission restoration is skipped when the mode already matches after `fill`; the
@@ -544,7 +676,7 @@ mod acl;
 /// in the replaced file's group, so they never open the file to a group that was not granted
 /// them. A name something already has (a leftover file, a link, a folder) is skipped, never
 /// opened, so nothing planted there receives or redirects the write. When any step fails, the
-/// temporary file is removed.
+/// temporary file is removed as [`remove_stage`] removes it.
 ///
 /// With `options.copy_when_refused`, a `dir` that refuses the temporary file for a reason other
 /// than a missing folder or a full volume gets it in the system's temporary folder instead. That
@@ -552,13 +684,13 @@ mod acl;
 /// then the error `dir` gave, and the caller copies the stage into the file.
 fn stage(
     fs: &dyn AtomicFs,
-    dir: &Path,
+    (dir, folder): (&Path, Option<FolderIdentity>),
     name: &str,
     path: &Path,
     replaced: Option<(&Path, &std::fs::Metadata)>,
     options: WriteOptions,
     fill: impl FnOnce(&mut File) -> io::Result<()>,
-) -> io::Result<(PathBuf, Option<io::Error>)> {
+) -> io::Result<(Stage, Option<io::Error>)> {
     let new_permissions = options.new_file_permissions;
     let existed = replaced.is_some();
     // Windows files carry only a read-only flag, and a read-only file can't be replaced.
@@ -583,6 +715,7 @@ fn stage(
                 None => return Err(write_error(e, path, dir, existed)),
             },
         };
+        let staged = file_identity(file.metadata().ok().as_ref());
         // A stage in the system's folder is never renamed into place: it keeps its owner-only mode,
         // and when it replaces a file, one the callback widened is made owner-only again.
         let private_again = refused.is_some() && existed;
@@ -630,12 +763,49 @@ fn stage(
             reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
         )]
         drop(file);
+        let stage = Stage { path: tmp, identity: staged };
         if written.is_err() {
-            let _ = fs.remove(&tmp);
+            // A stage in the system's temporary folder is not in `dir`.
+            remove_stage(fs, dir, &stage, if refused.is_some() { None } else { folder });
         }
-        return written.map(|()| (tmp, refused));
+        return written.map(|()| (stage, refused));
     }
     Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{}: could not create a temporary file", dir.display())))
+}
+
+/// A flushed temporary file: its path and, on Unix, its device and inode.
+struct Stage {
+    path: PathBuf,
+    identity: Option<FolderIdentity>,
+}
+
+/// The device and inode in `metadata` on Unix; elsewhere the placeholder, when there is metadata.
+fn file_identity(metadata: Option<&std::fs::Metadata>) -> Option<FolderIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        metadata.map(|_| FolderIdentity)
+    }
+}
+
+/// Removes `stage` only while its path still names the file [`stage`] created: on Unix the same
+/// device and inode, and for a checked write (`folder` set) only while `dir` still resolves to
+/// itself with the same identity. A stage in a folder that was moved or replaced stays where it
+/// is, so a file of the same name in the replacement folder is never removed. Windows has no
+/// identity here; there a checked write holds the folder with [`pin_folder`], so it cannot be
+/// replaced.
+fn remove_stage(fs: &dyn AtomicFs, dir: &Path, stage: &Stage, folder: Option<FolderIdentity>) {
+    if file_identity(std::fs::symlink_metadata(&stage.path).ok().as_ref()) != stage.identity {
+        return;
+    }
+    if folder.is_some() && (std::fs::canonicalize(dir).ok().as_deref() != Some(dir) || folder_identity(dir).ok() != folder) {
+        return;
+    }
+    let _ = fs.remove(&stage.path);
 }
 
 /// Clear the group and other permission bits of `file` (Unix), when it has any. Elsewhere nothing
@@ -780,7 +950,7 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
             );
             return Err(io::Error::new(e.kind(), RecoveryError(why)));
         }
-        return match fill_new(fs, &new, to, target, new_permissions, true) {
+        return match fill_new(fs, &new, to, target, new_permissions, true, None) {
             // The new content stays until the name of the file is flushed.
             Ok(()) => match sync_recovery_folder(fs, target) {
                 Ok(()) => {
@@ -872,7 +1042,7 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
             if kept {
                 let _ = fs.remove(&old);
             }
-            sync_written_dir(fs, dir, path)
+            sync_written_dir(fs, dir, path, None)
         }
         Err(e) => {
             let was = if kept { format!(", the file as it was in {}", old.display()) } else { String::new() };
@@ -1006,7 +1176,7 @@ fn keep_new(fs: &dyn AtomicFs, tmp: &Path, private: bool) -> PathBuf {
     let copied = if private {
         File::open(tmp).and_then(|mut from| keep_old(fs, &mut from, &new))
     } else {
-        fs.create_new(&new, NewFilePermissions::Private).and_then(|to| fill_new(fs, tmp, to, &new, NewFilePermissions::Private, false))
+        fs.create_new(&new, NewFilePermissions::Private).and_then(|to| fill_new(fs, tmp, to, &new, NewFilePermissions::Private, false, None))
     };
     if copied.is_ok() {
         let _ = fs.remove(tmp);
@@ -1312,23 +1482,25 @@ fn create_with_options(
 ) -> io::Result<()> {
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
-    run_check(check, &dir, &target)?;
+    let (dir, target, identity) = checked_target(check, dir, target, path)?;
+    let pin = pin_folder(check, &dir)?;
+    run_check(check, &dir, &target, identity)?;
     if target.exists() {
         return Err(write_error(io::Error::from(io::ErrorKind::AlreadyExists), path, &dir, true));
     }
 
     let options = WriteOptions::default().with_new_file_permissions(new_permissions);
-    let (tmp, _) = stage(fs, &dir, &name, path, None, options, fill)?;
-    if let Err(e) = run_check(check, &dir, &target) {
-        let _ = fs.remove(&tmp);
+    let (tmp, _) = stage(fs, (&dir, identity), &name, path, None, options, fill)?;
+    if let Err(e) = run_check(check, &dir, &target, identity) {
+        remove_stage(fs, &dir, &tmp, identity);
         return Err(e);
     }
 
     // Where hard links fail, the copy creates the file: checked again right before it.
     let mut refused = None;
-    let placed = match fs.hard_link(&tmp, &target) {
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => match run_check(check, &dir, &target) {
-            Ok(()) => copy_new(fs, &tmp, &target, new_permissions),
+    let placed = match fs.hard_link(&tmp.path, &target) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => match run_check(check, &dir, &target, identity) {
+            Ok(()) => copy_new(fs, &tmp.path, &dir, &target, new_permissions, identity),
             Err(e) => {
                 refused = Some(e);
                 Ok(())
@@ -1336,7 +1508,7 @@ fn create_with_options(
         },
         linked => linked,
     };
-    let _ = fs.remove(&tmp);
+    remove_stage(fs, &dir, &tmp, identity);
     if let Some(e) = refused {
         return Err(e);
     }
@@ -1346,25 +1518,44 @@ fn create_with_options(
         return Err(write_error(e, path, &dir, existed));
     }
 
-    sync_written_dir(fs, &dir, path)
+    // As in `replace_with_options`, a checked write reports the file it wrote.
+    sync_written_dir(fs, &dir, if check.is_some() { &target } else { path }, pin.as_ref().map(|p| (p, identity)))
 }
 
 /// Copy `tmp` into `target`, which must not exist yet, and flush it. A partly written `target` is
-/// removed.
-fn copy_new(fs: &dyn AtomicFs, tmp: &Path, target: &Path, permissions: NewFilePermissions) -> io::Result<()> {
+/// removed as [`remove_stage`] removes a stage, so a file at `target` in a replacement of `dir`
+/// stays.
+fn copy_new(
+    fs: &dyn AtomicFs,
+    tmp: &Path,
+    dir: &Path,
+    target: &Path,
+    permissions: NewFilePermissions,
+    folder: Option<FolderIdentity>,
+) -> io::Result<()> {
     let to = fs.create_new(target, permissions)?;
-    fill_new(fs, tmp, to, target, permissions, false)
+    fill_new(fs, tmp, to, target, permissions, false, Some((dir, folder)))
 }
 
 /// The rest of [`copy_new`]: copy `tmp` into `to`, the file just created at `target`, and flush
-/// it. A partly written `target` is removed.
+/// it. A partly written `target` is removed; with `guard` (the folder holding `target` and its
+/// identity from [`checked_target`]) only as [`remove_stage`] removes a stage.
 ///
 /// With `shared`, other programs may give `target`'s name to another file meanwhile: after the
 /// flush `to` must still be the file at that name, and a failed `target` is removed only while it
 /// still is. Another file at the name is left as it is.
-fn fill_new(fs: &dyn AtomicFs, tmp: &Path, mut to: File, target: &Path, permissions: NewFilePermissions, shared: bool) -> io::Result<()> {
+fn fill_new(
+    fs: &dyn AtomicFs,
+    tmp: &Path,
+    mut to: File,
+    target: &Path,
+    permissions: NewFilePermissions,
+    shared: bool,
+    guard: Option<(&Path, Option<FolderIdentity>)>,
+) -> io::Result<()> {
     #[cfg(not(unix))]
     let _ = permissions;
+    let created = Stage { path: target.to_path_buf(), identity: file_identity(to.metadata().ok().as_ref()) };
     let copied = File::open(tmp).and_then(|mut from| {
         #[cfg(unix)]
         let final_permissions = {
@@ -1404,7 +1595,12 @@ fn fill_new(fs: &dyn AtomicFs, tmp: &Path, mut to: File, target: &Path, permissi
     match copied {
         Err(e) if !ours => Err(io::Error::new(e.kind(), format!("{e}; another file now has the name and is left as it is"))),
         Err(e) => {
-            let _ = fs.remove(target);
+            match guard {
+                Some((dir, folder)) => remove_stage(fs, dir, &created, folder),
+                None => {
+                    let _ = fs.remove(target);
+                }
+            }
             Err(e)
         }
         Ok(()) => Ok(()),
