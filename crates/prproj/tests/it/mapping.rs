@@ -355,6 +355,35 @@ fn track_state_captions_and_overlaps_are_carried_or_reported() {
 }
 
 #[test]
+fn a_clip_moved_off_its_track_keeps_that_track_s_mute() {
+    // V1 is muted and V2 is not; each has a clip overlapping another. Before, the clip moved off V1
+    // landed on V2's index (enabled), and V2's state then applied to it; V3, declared muted after
+    // V2's clips moved up, disabled them.
+    let mut v1 = track("video", 0, vec![clip("v1", 0, 4), clip("v1 over", 1, 3)]);
+    v1.muted = true;
+    let v2 = track("video", 1, vec![clip("v2", 0, 4), clip("v2 over", 1, 3)]);
+    let mut v3 = track("video", 2, vec![clip("v3", 6, 8)]);
+    v3.muted = true;
+    let (imported, report) = run(&document(vec![sequence("s", vec![v1, v2, v3])]));
+    let seq = timeline(&imported, "Sequence s");
+    let enabled = |name: &str| {
+        let track = seq.video_tracks.iter().find(|t| t.items.iter().any(|i| i.name == name)).unwrap();
+        let item = track.items.iter().find(|i| i.name == name).unwrap();
+        track.enabled && item.enabled
+    };
+    assert!(!enabled("v1"));
+    assert!(!enabled("v1 over"), "a clip moved off a muted track stays muted");
+    assert!(enabled("v2"));
+    assert!(enabled("v2 over"), "a later muted track does not mute a clip moved off an unmuted track");
+    assert!(!enabled("v3"));
+    for name in ["v1 over", "v2 over"] {
+        let at = seq.video_tracks.iter().position(|t| t.items.iter().any(|i| i.name == name)).unwrap();
+        assert!(at > 2, "{name} moves above every declared track");
+    }
+    assert!(report.mentions("overlaps"));
+}
+
+#[test]
 fn a_missing_frame_rate_is_reported_and_the_work_area_is_kept() {
     let mut seq = sequence("s", vec![track("video", 0, vec![clip("a", 0, 2)])]);
     seq.frame_rate = None;

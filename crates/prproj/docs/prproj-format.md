@@ -192,7 +192,7 @@ used throughout: ticks, frame pixels from the top left, percent, degrees, dB.
 | `Sequence.work_out` | the sequence item's `ext` | When set |
 | `Track` video, audio | `Track` | Name when stored, `locked`, `enabled = !muted`; every sequence keeps a video and an audio track |
 | `Track` caption | not carried | Reported; `import_document` callers read it from the document |
-| `Item` | `TrackItem` | Exact ticks, `speed`, `enabled = !disabled`, one link id per link group; an overlapping clip moves to the next free track, with a warning |
+| `Item` | `TrackItem` | Exact ticks, `speed`, `enabled = !disabled`, one link id per link group; an overlapping clip moves, with a warning, to a spill track above every declared track of its kind; a spill track holds only clips from tracks with the same mute and lock state and takes that state, so a moved clip stays muted or audible as its own track was |
 | `Item.media_markers`, `ProjectEntry.markers` | `MediaClip.markers` | When the media has none yet |
 | `Marker` | `Marker` | Kind as is; colour `Label::Green` with the exact colour in `ext` |
 | `motion` / `motion_keys` | `fx::MOTION` `position`, `scale`, `rotation` | Position × frame size; set when animated or away from centre, 100 %, 0°; reported once when the catalog has no Motion (likewise Volume and Channel Volume) |

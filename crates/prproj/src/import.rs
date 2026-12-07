@@ -16,7 +16,7 @@ use craft_timeline::fx;
 use craft_timeline::interchange::{
     Bin, BinEntry, BinId, ClipId, EffectKind, Ext, Generator, ImportOptions, Interpolation, ItemId, ItemKind, Keyframe as TlKeyframe, Label,
     Marker as TlMarker, MarkerId, MarkerKind as TlMarkerKind, MediaKind, Param as TlParam, ParamValue, Sequence as TlSequence, SequenceSettings,
-    TrackItem, TrackKind, Transition, TransitionAlign, TransitionId, Vec2,
+    Track, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId, Vec2,
 };
 use craft_timeline::path::file_name;
 use craft_timeline::report::Report;
@@ -101,6 +101,27 @@ fn top_level(document: &Document) -> Vec<&Sequence> {
         .collect();
     let top: Vec<&Sequence> = document.sequences.iter().filter(|s| !nested.contains(s.object_uid.as_str())).collect();
     if top.is_empty() { document.sequences.iter().collect() } else { top }
+}
+
+/// The clips of one source track: each with the track it landed on (none until a spill track
+/// takes it, or when the track limit refused it), in the source track's order.
+type Landed<'d> = (TrackKind, Vec<(Option<usize>, ClipId, &'d Item)>);
+
+/// A clip that overlapped another on its own track, waiting for a spill track.
+struct Spill {
+    kind: TrackKind,
+    /// The source track's (enabled, locked).
+    state: (bool, bool),
+    /// The source track's index.
+    from: usize,
+    clip: TrackItem,
+    /// Where its landing is recorded: the source track's entry and the clip's slot in it.
+    at: (usize, usize),
+}
+
+/// Whether a clip overlaps any item already on a track.
+fn overlaps(track: &Track, clip: &TrackItem) -> bool {
+    track.items.iter().any(|o| o.start < clip.end() && clip.start < o.end())
 }
 
 struct Imp<'d, 'c, 'r> {
@@ -212,6 +233,8 @@ impl<'d> Imp<'d, '_, '_> {
         let mut seq = TlSequence::new(settings.clone());
         seq.markers = self.markers(&s.markers);
         let mut links: HashMap<&str, u64> = HashMap::new();
+        let mut spills: Vec<Spill> = Vec::new();
+        let mut landed: Vec<Landed<'d>> = Vec::new();
         for track in &s.tracks {
             let kind = match track.kind.as_str() {
                 "video" => TrackKind::Video,
@@ -240,46 +263,43 @@ impl<'d> Imp<'d, '_, '_> {
             }
             t.locked = track.locked;
             t.enabled = !track.muted;
+            let state = (t.enabled, t.locked);
+            let source = landed.len();
+            let mut on_track: Vec<(Option<usize>, ClipId, &'d Item)> = Vec::new();
             let mut sorted_preferred_transitions = false;
-            let mut landed: Vec<(usize, ClipId, &'d Item)> = Vec::new();
             for item in &track.items {
                 let Some(clip) = self.clip(&settings, kind, item, &mut links) else { continue };
                 let clip_id = clip.id;
                 // The preferred track already exists. Its items are sorted and nonoverlapping,
                 // so a clip after the last item can be appended without a scan or an item sort.
                 let preferred = &mut seq.tracks_mut(kind)[track.index];
-                let placed = if preferred.items.last().is_none_or(|last| last.end() <= clip.start) {
+                if preferred.items.last().is_none_or(|last| last.end() <= clip.start) {
                     if !sorted_preferred_transitions {
-                        // Builder::place also sorts transitions already on the destination track.
-                        // No transitions are added while placing this source track's clips.
+                        // The insert branch below sorts the track's transitions too; sort them here
+                        // as well so both branches leave the same order. No transitions are added
+                        // while placing this source track's clips.
                         preferred.transitions.sort_by_key(|transition| transition.start);
                         sorted_preferred_transitions = true;
                     }
                     preferred.items.push(clip);
-                    Some(track.index)
+                    on_track.push((Some(track.index), clip_id, item));
+                } else if !overlaps(preferred, &clip) {
+                    preferred.items.push(clip);
+                    preferred.sort();
+                    on_track.push((Some(track.index), clip_id, item));
                 } else {
-                    self.b.place(&mut seq, kind, track.index, clip)
-                };
-                match placed {
-                    Some(i) => {
-                        if i != track.index {
-                            self.warn(format!(
-                                "clip \"{}\" in sequence \"{}\" overlaps another clip on track {}; moved to track {}",
-                                item.label,
-                                s.name,
-                                track.index.saturating_add(1),
-                                i + 1
-                            ));
-                        }
-                        landed.push((i, clip_id, item));
-                    }
-                    None => {
-                        self.warn(format!("clip \"{}\" in sequence \"{}\" could not be placed under the track limit; skipped", item.label, s.name))
-                    }
+                    // Placed once every declared track exists, so no declared track's state reaches it.
+                    spills.push(Spill { kind, state, from: track.index, clip, at: (source, on_track.len()) });
+                    on_track.push((None, clip_id, item));
                 }
             }
+            landed.push((kind, on_track));
+        }
+        self.spill(s, &mut seq, spills, &mut landed);
+        for (kind, on_track) in landed {
             let mut shared: HashMap<String, (usize, TransitionId)> = HashMap::new();
-            for (i, clip_id, item) in landed {
+            for (i, clip_id, item) in on_track {
+                let Some(i) = i else { continue };
                 for t in &item.transitions {
                     self.transition(&mut seq, kind, (i, clip_id, item), t, &mut shared);
                 }
@@ -289,6 +309,49 @@ impl<'d> Imp<'d, '_, '_> {
             self.b.ensure_tracks(&mut seq, kind, 1);
         }
         self.b.put_sequence(id, seq);
+    }
+
+    /// Place the clips that overlapped a clip on their own track. They go on spill tracks above
+    /// every declared track of their kind, each spill track holding clips from tracks with the same
+    /// mute and lock state, so a moved clip keeps its track's state and no declared track's state
+    /// is applied to it.
+    fn spill(&mut self, s: &Sequence, seq: &mut TlSequence, spills: Vec<Spill>, landed: &mut [Landed<'d>]) {
+        let declared = [seq.tracks(TrackKind::Video).len(), seq.tracks(TrackKind::Audio).len()];
+        for Spill { kind, state, from, clip, at: (source, slot) } in spills {
+            let mut i = declared[usize::from(kind == TrackKind::Audio)];
+            let placed = loop {
+                if let Some(t) = seq.tracks_mut(kind).get_mut(i) {
+                    if (t.enabled, t.locked) == state && !overlaps(t, &clip) {
+                        t.items.push(clip);
+                        t.sort();
+                        break Some(i);
+                    }
+                    i += 1;
+                    continue;
+                }
+                if !self.b.ensure_tracks(seq, kind, i + 1) {
+                    break None;
+                }
+                let t = &mut seq.tracks_mut(kind)[i];
+                (t.enabled, t.locked) = state;
+                t.items.push(clip);
+                break Some(i);
+            };
+            let Some(entry) = landed.get_mut(source).and_then(|(_, on_track)| on_track.get_mut(slot)) else { continue };
+            let label = &entry.2.label;
+            match placed {
+                Some(i) => {
+                    self.warn(format!(
+                        "clip \"{label}\" in sequence \"{}\" overlaps another clip on track {}; moved to track {}",
+                        s.name,
+                        from.saturating_add(1),
+                        i + 1
+                    ));
+                    entry.0 = Some(i);
+                }
+                None => self.warn(format!("clip \"{label}\" in sequence \"{}\" could not be placed under the track limit; skipped", s.name)),
+            }
+        }
     }
 
     /// A clip, or none when its source cannot be found.
