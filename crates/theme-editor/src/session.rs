@@ -10,7 +10,7 @@ use companion::{Drafted, Kind, PackKind, SetKind};
 use craft_behavior::edit_history::Step;
 use craft_behavior::{CancelReason, EditEvent, EditHistory, GestureId, Mixed};
 use craft_theme::app_icons::{AppIconSetDef, AppIconsEdit};
-use craft_theme::edit::{Change, Edit, apply};
+use craft_theme::edit::{Change, Edit, Key, apply_all};
 use craft_theme::format::{self, FormatErrors, ThemeFile};
 use craft_theme::icon_pack::{IconPackDef, PackEdit};
 use craft_theme::{ThemeDef, ThemeId};
@@ -107,7 +107,7 @@ pub enum SessionEdit {
         /// The gesture.
         id: GestureId,
         /// The proposed edit.
-        edit: Edit,
+        edit: Compound,
     },
     /// The gesture ended with its last proposal: one undo step.
     #[non_exhaustive]
@@ -127,7 +127,7 @@ pub enum SessionEdit {
     #[non_exhaustive]
     Set {
         /// The edit.
-        edit: Edit,
+        edit: Compound,
         /// The undo step's name.
         label: Arc<str>,
     },
@@ -165,6 +165,35 @@ pub enum SessionEdit {
     },
 }
 
+/// The theme edits one change makes, applied in order and validated together as one undo step: a token in both modes,
+/// a value and the app section it adds. A refused compound writes nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Compound(Vec<Edit>);
+
+impl Compound {
+    /// The edits, in order.
+    pub fn edits(&self) -> &[Edit] {
+        &self.0
+    }
+
+    /// The values the edits write.
+    pub fn keys(&self) -> Vec<Key> {
+        self.0.iter().map(Edit::key).collect()
+    }
+}
+
+impl From<Edit> for Compound {
+    fn from(edit: Edit) -> Self {
+        Compound(vec![edit])
+    }
+}
+
+impl From<Vec<Edit>> for Compound {
+    fn from(edits: Vec<Edit>) -> Self {
+        Compound(edits)
+    }
+}
+
 impl SessionEdit {
     /// Gesture `id` began; `label` names its undo step.
     pub fn begin(id: GestureId, label: impl Into<Arc<str>>) -> Self {
@@ -172,8 +201,8 @@ impl SessionEdit {
     }
 
     /// Gesture `id` proposes `edit`.
-    pub fn update(id: GestureId, edit: Edit) -> Self {
-        SessionEdit::Update { id, edit }
+    pub fn update(id: GestureId, edit: impl Into<Compound>) -> Self {
+        SessionEdit::Update { id, edit: edit.into() }
     }
 
     /// Gesture `id` ended with its last proposal.
@@ -187,8 +216,8 @@ impl SessionEdit {
     }
 
     /// `edit` as one undo step named `label`.
-    pub fn set(edit: Edit, label: impl Into<Arc<str>>) -> Self {
-        SessionEdit::Set { edit, label: label.into() }
+    pub fn set(edit: impl Into<Compound>, label: impl Into<Arc<str>>) -> Self {
+        SessionEdit::Set { edit: edit.into(), label: label.into() }
     }
 
     /// The draft set back to the saved theme, as one undo step named `label`.
@@ -511,7 +540,7 @@ impl ThemeSession {
             }
             SessionEdit::Update { id, edit } => {
                 if self.gesture == Some(id) {
-                    let proposed = apply(&self.draft, &edit).map_err(EditRefused::Invalid)?;
+                    let proposed = apply_all(&self.draft, edit.edits()).map_err(EditRefused::Invalid)?;
                     *self.live = Some(Arc::new(proposed));
                 }
             }
@@ -536,7 +565,7 @@ impl ThemeSession {
                 }
             }
             SessionEdit::Set { edit, label } => {
-                let after = apply(&self.draft, &edit).map_err(EditRefused::Invalid)?;
+                let after = apply_all(&self.draft, edit.edits()).map_err(EditRefused::Invalid)?;
                 self.replace(Doc { theme: Arc::new(after), ..self.doc() }, label);
             }
             SessionEdit::RevertAll { label } => {

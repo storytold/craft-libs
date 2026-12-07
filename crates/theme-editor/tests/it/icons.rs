@@ -5,7 +5,7 @@ use crate::fixtures::{DiskFiles, THEME, library_session, stamped};
 use craft_host::{AppInfo, Host, Picked};
 use craft_theme::icon_pack::PackEdit;
 use craft_theme::{Appearance, Contrast, Mode, Size, TextSize, ThemeId};
-use craft_theme_editor::{IconsAction, IconsHost, SessionEdit, SessionKey, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace};
+use craft_theme_editor::{IconsAction, IconsHost, Selection, SessionEdit, SessionKey, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
@@ -71,7 +71,7 @@ impl Panel {
         let mut workspace = self.workspace.borrow_mut();
         let key = SessionKey::Theme(self.theme.clone());
         workspace.apply(key, vec![SessionEdit::new_pack("New pack")]);
-        *workspace.icon = Some(name.to_owned());
+        workspace.selection.edit(|selection| selection.select(Selection::Icon(name.to_owned())));
         drop(workspace);
         self.fixture.settle();
     }

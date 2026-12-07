@@ -88,6 +88,14 @@ impl ThemeList {
         self.entries.iter().find(|listed| listed.id == *id)
     }
 
+    /// The theme `theme` was copied from (its `based_on`), as the list holds it now: a built-in or a library theme. The
+    /// listed version may be newer than the one copied. `None` for a theme with no base, a base the list lacks, or a
+    /// base that is the theme itself.
+    pub fn base(&self, theme: &ThemeDef) -> Option<&ListedTheme> {
+        let base = theme.based_on.as_ref().filter(|base| base.id != theme.id)?;
+        self.get(&base.id)
+    }
+
     /// The listed theme `id` names; the suite default when the list has none.
     pub fn get_or_default(&self, id: &ThemeId) -> &ListedTheme {
         self.get(id).or_else(|| self.get(&ThemeId::suite_default())).unwrap_or(&self.entries[0])

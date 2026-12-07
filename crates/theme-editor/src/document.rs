@@ -20,7 +20,7 @@ use crate::listing::{RootTheme, ThemeLibrary, ThemeList};
 use crate::session::{Companion, CompanionFile, CompanionSource, SessionKey, Sessions, ThemeSession, ThemeSource};
 use craft_host::{Files, PickId, PickRequest, Picked, WriteIntent};
 use craft_theme::format::{self, ThemeFile};
-use craft_theme::{AppIconSetId, IconPackId, ModePins, ModeSeeds, ThemeDef, ThemeId, Variants, app_icons, builtins, icon_pack};
+use craft_theme::{AppIconSetId, BasedOn, IconPackId, ModePins, ModeSeeds, ThemeDef, ThemeId, Variants, app_icons, builtins, icon_pack};
 use craft_theme_store::{FileStamp, Op, OpOutput, StoreError, SuiteClient};
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, CommandSet, Entry, PlainData, Show as _, ShowContainer as _, Tracked};
@@ -647,6 +647,8 @@ impl ThemeDocuments {
                 Some(session) => {
                     let save_as = matches!(naming, Naming::SaveAs(_));
                     let mut theme = if save_as { (***session.draft()).clone() } else { (***session.saved()).clone() };
+                    // A copy is based on the theme it was copied from, even when that theme has a base of its own.
+                    theme.based_on = Some(BasedOn { id: session.saved().id.clone(), version: session.saved().version });
                     theme.id = id;
                     theme.name = answer.name.trim().to_owned();
                     theme.version = 1;

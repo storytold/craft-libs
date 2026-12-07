@@ -1,0 +1,153 @@
+//! The editor's one selection, which every panel shows at once, and its back and forward history.
+
+use craft_theme::app_icons::SmallSize;
+use craft_theme::edit::Seed;
+use craft_theme::{AppId, ColorToken};
+use craft_ui::contract::PlainData;
+
+/// One shape field, as the Basics panel lists them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PlainData)]
+#[non_exhaustive]
+pub enum ShapeKey {
+    /// The radius offset of controls.
+    Controls,
+    /// The radius offset of popups.
+    Popups,
+    /// The radius offset of windows.
+    Windows,
+    /// The radius offset of panels.
+    Panels,
+    /// The button radius.
+    Buttons,
+    /// The edge style.
+    Edge,
+    /// The slider knob shape.
+    Knob,
+    /// The well shape.
+    Wells,
+}
+
+/// Which drawing of an app's icon: the source the others derive from, or a small size's own drawing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PlainData)]
+#[non_exhaustive]
+pub enum IconSlot {
+    /// The source drawing.
+    Source,
+    /// The drawing of one small size.
+    Small(SmallSize),
+}
+
+/// A contrast pair of the suite's rules: a foreground role on a background role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PlainData)]
+#[non_exhaustive]
+pub struct ContrastPair {
+    /// The foreground.
+    pub fg: ColorToken,
+    /// The background.
+    pub bg: ColorToken,
+}
+
+impl ContrastPair {
+    /// `fg` on `bg`.
+    pub fn new(fg: ColorToken, bg: ColorToken) -> Self {
+        ContrastPair { fg, bg }
+    }
+}
+
+/// What the editor has selected.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PlainData)]
+#[non_exhaustive]
+pub enum Selection {
+    /// Nothing.
+    #[default]
+    None,
+    /// A seed.
+    Seed(Seed),
+    /// A colour role.
+    Role(ColorToken),
+    /// A shape field.
+    Shape(ShapeKey),
+    /// A size, read-only, by its path such as `size.control.md`.
+    Size(String),
+    /// An icon of the theme's pack, by its name.
+    Icon(String),
+    /// A drawing of an app's icon in the theme's app-icon set.
+    AppIcon(AppId, IconSlot),
+    /// A contrast pair; the Inspector shows its foreground.
+    Issue(ContrastPair),
+}
+
+impl Selection {
+    /// The colour role the selection shows: a role, or a contrast pair's foreground.
+    pub fn role(&self) -> Option<ColorToken> {
+        match self {
+            Selection::Role(token) => Some(*token),
+            Selection::Issue(pair) => Some(pair.fg),
+            _ => None,
+        }
+    }
+}
+
+/// The most entries back or forward the history keeps.
+const HISTORY: usize = 100;
+
+/// The selection and the ones before and after it, which the Inspector's ◀ ▶ step through.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PlainData)]
+pub struct Selected {
+    now: Selection,
+    back: Vec<Selection>,
+    forward: Vec<Selection>,
+}
+
+impl Selected {
+    /// The selection.
+    pub fn get(&self) -> &Selection {
+        &self.now
+    }
+
+    /// Selects `selection`: the current one goes into the back history and the forward history is dropped. Selecting
+    /// the current one again changes nothing; nothing selected is not kept in the history.
+    pub fn select(&mut self, selection: Selection) {
+        if selection == self.now {
+            return;
+        }
+        let before = std::mem::replace(&mut self.now, selection);
+        if before != Selection::None {
+            self.back.push(before);
+            if self.back.len() > HISTORY {
+                self.back.remove(0);
+            }
+        }
+        self.forward.clear();
+    }
+
+    /// Steps back to the selection before; false when there is none.
+    pub fn back(&mut self) -> bool {
+        let Some(before) = self.back.pop() else { return false };
+        let now = std::mem::replace(&mut self.now, before);
+        if now != Selection::None {
+            self.forward.push(now);
+        }
+        true
+    }
+
+    /// Steps forward to the selection a step back left; false when there is none.
+    pub fn forward(&mut self) -> bool {
+        let Some(after) = self.forward.pop() else { return false };
+        let now = std::mem::replace(&mut self.now, after);
+        if now != Selection::None {
+            self.back.push(now);
+        }
+        true
+    }
+
+    /// There is a selection to step back to.
+    pub fn can_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    /// There is a selection to step forward to.
+    pub fn can_forward(&self) -> bool {
+        !self.forward.is_empty()
+    }
+}

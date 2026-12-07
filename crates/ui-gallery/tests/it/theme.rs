@@ -211,11 +211,11 @@ fn the_app_axis_follows_the_apps_panel_and_returns_to_all_apps_when_its_section_
     fixture.click(&select).settle();
     let option = fixture.by_label("photocraft").expect("the select offers the app");
     fixture.click(&option).settle();
-    assert!(gallery.borrow().viewer().app.is_some(), "the axis names the app");
+    assert!(gallery.borrow().viewer().themes.app.is_some(), "the axis names the app");
     let remove = fixture.by_label("Remove photocraft").expect("the Remove button is in the tree");
     fixture.click(&remove).settle();
     assert!(apps(&gallery.borrow()).is_empty(), "the section is gone");
-    assert!(gallery.borrow().viewer().app.is_none(), "the axis is back at All apps");
+    assert!(gallery.borrow().viewer().themes.app.is_none(), "the axis is back at All apps");
 }
 
 /// The theme workspace at 1400x900 over a library in `dir`, showing the saved theme `theme` (empty: the default).

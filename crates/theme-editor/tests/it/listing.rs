@@ -133,3 +133,28 @@ fn reopening_a_clean_session_takes_the_files_newer_version() {
     let after = host.sessions.get(&id("alpha")).and_then(|session| session.stamp()).expect("A is editable");
     assert_ne!(after, before, "the session took the newer file");
 }
+
+/// A theme's base is the listed theme its `based_on` names, built-in or library; a base the list lacks or the theme
+/// itself is none.
+#[trial]
+fn the_base_resolves_to_the_listed_theme() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut owner = store(tmp.path());
+    let based_on = |id: &str, base: &str| theme_json(id).replacen('{', &format!(r#"{{"based_on":{{"id":"{base}","version":1}},"#), 1);
+    owner.import(theme_json("mine").as_bytes(), false).unwrap();
+    owner.import(based_on("copy", "mine").as_bytes(), false).unwrap();
+    owner.import(based_on("builtin-copy", ThemeId::suite_default().as_str()).as_bytes(), false).unwrap();
+    owner.import(based_on("orphan", "gone").as_bytes(), false).unwrap();
+    owner.import(based_on("itself", "itself").as_bytes(), false).unwrap();
+    let mut host = Host::over(tmp.path(), None);
+    host.sync();
+    let base = |theme: &str| {
+        let listed = host.list.get(&id(theme)).unwrap_or_else(|| panic!("`{theme}` is listed"));
+        host.list.base(&listed.theme).map(|base| base.id.clone())
+    };
+    assert_eq!(base("copy"), Some(id("mine")), "a library base");
+    assert_eq!(base("builtin-copy"), Some(ThemeId::suite_default()), "a built-in base");
+    assert_eq!(base("mine"), None, "no base");
+    assert_eq!(base("orphan"), None, "a base the list lacks");
+    assert_eq!(base("itself"), None, "the theme itself");
+}

@@ -9,7 +9,7 @@ use craft_theme::app_icons::{self, AppIconSetDef, AppIconsEdit, Drawing};
 use craft_theme::edit::{Edit, Meta};
 use craft_theme::format;
 use craft_theme::icon_pack::PackEdit;
-use craft_theme::{AppIconSetId, AppId, ThemeId};
+use craft_theme::{AppIconSetId, AppId, BasedOn, ThemeId, builtins};
 use craft_theme_editor::{
     ConflictChoice, DocumentCx, DocumentDialog, DocumentsOutput, EditRefused, Held, NameAnswer, Place, SessionEdit, SessionKey, Sessions,
     ThemeCommands, ThemeDocuments, ThemeLibrary, ThemeList,
@@ -175,7 +175,7 @@ fn save_of_a_library_theme_writes_the_next_version() {
 }
 
 /// Save As of a built-in into the library makes `<slug>`; a second one under the same name makes `<slug>-2`. Each is
-/// shown and editable.
+/// shown and editable, and based on the built-in.
 #[trial]
 fn save_as_into_the_library_takes_the_slug_then_a_free_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -192,6 +192,10 @@ fn save_as_into_the_library_takes_the_slug_then_a_free_one() {
         assert!(!session.is_read_only());
         assert_eq!((session.saved().name.as_str(), session.saved().version), ("My Theme", 1));
         assert!(library_file(dir.path(), expected).exists());
+        let copied = builtins().iter().find(|theme| theme.id == builtin).expect("the suite default is built in");
+        let based_on = Some(BasedOn { id: builtin.clone(), version: copied.version });
+        assert_eq!(session.saved().based_on, based_on, "the copy is based on the theme it was copied from");
+        assert_eq!(desk.list.base(session.saved()).map(|base| &base.id), Some(&builtin), "the base resolves to the built-in");
     }
 }
 

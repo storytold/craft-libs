@@ -26,6 +26,8 @@ mod listing;
 mod panels;
 pub(crate) mod problems;
 mod rows;
+mod scope;
+mod selection;
 mod session;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -43,7 +45,7 @@ pub use document::{
     ThemeCommands, ThemeDocuments, slug,
 };
 pub use drafts::Drafts;
-pub use editing::{EditLayer, ReadOnly, Refusal};
+pub use editing::{ReadOnly, Refusal};
 pub use editor::TokenEditor;
 pub use icons::{IconRefusal, IconsAction, IconsHost};
 pub use layer::{AppLayerEditor, parse_sizes};
@@ -52,11 +54,13 @@ pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList,
 pub use panels::{PanelsOutput, ThemePanel, ThemePanels};
 pub use problems::{Problems, ProblemsOutput, ShownAppearance};
 pub use rows::Row;
+pub use scope::{ModeLink, Modes, RoleWrite, Scope, role_edit, seed_edit, shape_edit};
+pub use selection::{ContrastPair, IconSlot, Selected, Selection, ShapeKey};
 pub use session::{
-    Companion, CompanionEdit, CompanionFile, CompanionSource, EditRefused, SessionEdit, SessionKey, SessionStatus, Sessions, ThemeSession,
+    Companion, CompanionEdit, CompanionFile, CompanionSource, Compound, EditRefused, SessionEdit, SessionKey, SessionStatus, Sessions, ThemeSession,
     ThemeSource,
 };
-pub use subject::{DraftLibrary, Pick, SuiteApp, ThemeSubject, ThemeWorkspace, draft_library, explained};
+pub use subject::{DraftLibrary, SuiteApp, ThemeSubject, ThemeWorkspace, draft_library, explained};
 pub use words::{appearance_words, count_words};
 
 /// The stories this crate registers for the integration binary.

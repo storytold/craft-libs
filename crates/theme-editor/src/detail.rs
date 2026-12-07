@@ -2,13 +2,14 @@
 //! ramp it steps through.
 
 use super::chip::chip;
-use super::editing::{EditLayer, ReadOnly, Refusal};
+use super::editing::{ReadOnly, Refusal};
 use super::editor::TokenEditor;
+use super::scope::{ModeLink, Scope};
+use super::selection::Selection;
 use super::session::SessionEdit;
-use super::subject::Pick;
 use super::words::{layer_words, pin_words, ramp_name, value_words};
 use craft_behavior::keyed;
-use craft_theme::{ColorOrigin, ColorToken, Explained, Rgba, SizeOrigin, ThemeDef};
+use craft_theme::{ColorOrigin, ColorToken, Explained, Mode, Rgba, SizeOrigin, ThemeDef};
 use craft_ui::contract::{Gap, Pattern, Props, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
@@ -61,19 +62,23 @@ pub struct TokenDetail<'a> {
     explained: &'a Explained,
     /// The row to describe; without one the detail says to select a row.
     #[prop]
-    pick: Option<&'a Pick>,
+    pick: Option<&'a Selection>,
     /// What the colour editor above the value needs; without it the detail is read-only.
     editing: Option<Editing<'a>>,
 }
 
-/// The layer a detail edits, in the theme as the pass shows it.
+/// Where a detail's edits go, in the theme as the pass shows it.
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct Editing<'a> {
     /// The draft, or the live value while a gesture runs.
     pub theme: &'a ThemeDef,
-    /// The layer the edits write to.
-    pub layer: &'a EditLayer,
+    /// The pin map the edits write.
+    pub scope: &'a Scope,
+    /// The mode shown: the editor shows its pins, and an unlinked edit writes it.
+    pub mode: Mode,
+    /// Whether edits write every mode.
+    pub link: ModeLink,
     /// Set for a theme that cannot be edited.
     pub read_only: Option<ReadOnly>,
     /// The refusal of the last edit, when it is this theme's.
@@ -86,7 +91,7 @@ impl<'a> TokenDetail<'a> {
         TokenDetail { explained, pick: None, editing: None }
     }
 
-    /// Shows the colour editor of the picked token in `editing`'s layer.
+    /// Shows the colour editor of the picked token in `editing`'s scope.
     #[must_use]
     pub fn editing(mut self, editing: Editing<'a>) -> Self {
         self.editing = Some(editing);
@@ -98,19 +103,24 @@ impl<'a> TokenDetail<'a> {
         let TokenDetail { explained, pick, editing } = self;
         let mut edits = Vec::new();
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| match pick {
-            None => {
+            None | Some(Selection::None) => {
                 Text::new("Select a row to see its facts, contrast pairs and ramp.").shade(Shade::Muted).show(ui);
             }
-            Some(Pick::Size(path)) => match explained.sizes.iter().find(|origin| origin.path == *path) {
+            Some(Selection::Size(path)) => match explained.sizes.iter().find(|origin| origin.path == *path) {
                 Some(origin) => size(ui, origin),
                 None => {
                     Text::new("This size is not in the explanation.").shade(Shade::Muted).show(ui);
                 }
             },
-            Some(Pick::Token(token)) => match explained.color(*token) {
-                Some(origin) => edits = color(ui, explained, *token, origin, editing),
+            Some(picked) => match picked.role() {
+                Some(token) => match explained.color(token) {
+                    Some(origin) => edits = color(ui, explained, token, origin, editing),
+                    None => {
+                        Text::new("This colour is not in the explanation.").shade(Shade::Muted).show(ui);
+                    }
+                },
                 None => {
-                    Text::new("This colour is not in the explanation.").shade(Shade::Muted).show(ui);
+                    Text::new("Select a row to see its facts, contrast pairs and ramp.").shade(Shade::Muted).show(ui);
                 }
             },
         });
@@ -134,8 +144,8 @@ fn size(ui: &mut Ui, origin: &SizeOrigin) {
 fn color(ui: &mut Ui, explained: &Explained, token: ColorToken, origin: &ColorOrigin, editing: Option<Editing<'_>>) -> Vec<SessionEdit> {
     heading(ui, token.path().to_owned());
     let edits = match editing {
-        Some(Editing { theme, layer, read_only, refused }) => {
-            let mut editor = TokenEditor::new(token, origin, theme, layer);
+        Some(Editing { theme, scope, mode, link, read_only, refused }) => {
+            let mut editor = TokenEditor::new(token, origin, theme, scope, mode, link);
             if let Some(read_only) = read_only {
                 editor = editor.read_only(read_only);
             }

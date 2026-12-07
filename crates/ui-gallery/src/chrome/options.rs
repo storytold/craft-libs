@@ -106,7 +106,8 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
     let has_target = viewer.browser.target_story().is_some();
     let workspace = viewer.workspace;
     let mut more = None;
-    let Viewer { env, more_open, variants, preview, scene_mode, workspace: shown, picked_theme, show_edits, app, accent, .. } = viewer;
+    let Viewer { env, more_open, variants, preview, scene_mode, workspace: shown, picked_theme, show_edits, themes: theme_workspace, accent, .. } =
+        viewer;
     let bar = Bar::new("Appearance", BarKind::Options).trailing(|ui, _| {
         IconButton::command(IconId::new("undo"), GalleryCommands::ResetLayout).show(ui);
         choose(ui, "Workspace", shown, &workspaces);
@@ -144,7 +145,11 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
                 });
                 Row::new().show(ui, |ui, _| {
                     pick(ui, "Preview", preview, &previews);
-                    pick(ui, "App", app, &apps);
+                    let mut app = (*theme_workspace.app).clone();
+                    pick(ui, "App", &mut app, &apps);
+                    if app != *theme_workspace.app {
+                        *theme_workspace.app = app;
+                    }
                     pick(ui, "Accent", accent, &accents);
                     if *preview == Preview::CanvasApp {
                         Select::new("Shell mode", Bind::bound(&mut *scene_mode), &scene_modes).sizing(Sizing::Content).show(ui);

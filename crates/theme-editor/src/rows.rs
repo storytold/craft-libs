@@ -1,7 +1,7 @@
 //! The rows of the token browser: group headings with the tokens and sizes under them, and the
 //! filters that keep some of them.
 
-use super::subject::Pick;
+use super::selection::Selection;
 use super::words::{group_of, size_group};
 use craft_behavior::{DisplayOrder, ItemSource};
 use craft_theme::{ColorToken, Explained, SizeOrigin};
@@ -21,20 +21,20 @@ pub enum Row {
 }
 
 impl Row {
-    /// The row a pick selects, when the explanation lists it.
-    pub(crate) fn of(pick: &Pick, explained: &Explained) -> Option<Row> {
-        match pick {
-            Pick::Token(token) => Some(Row::Token(*token)),
-            Pick::Size(path) => explained.sizes.iter().position(|origin| origin.path == *path).map(Row::Size),
+    /// The row of `selection`, when the explanation lists it: a role (a contrast pair's foreground) or a size.
+    pub(crate) fn of(selection: &Selection, explained: &Explained) -> Option<Row> {
+        match selection {
+            Selection::Size(path) => explained.sizes.iter().position(|origin| origin.path == *path).map(Row::Size),
+            other => other.role().map(Row::Token),
         }
     }
 
-    /// The pick selecting the row makes; a group heading picks nothing.
-    pub(crate) fn pick(self, explained: &Explained) -> Option<Pick> {
+    /// The selection the row makes; a group heading selects nothing.
+    pub(crate) fn pick(self, explained: &Explained) -> Option<Selection> {
         match self {
             Row::Group(_) => None,
-            Row::Token(token) => Some(Pick::Token(token)),
-            Row::Size(at) => explained.sizes.get(at).map(|origin| Pick::Size(origin.path.clone())),
+            Row::Token(token) => Some(Selection::Role(token)),
+            Row::Size(at) => explained.sizes.get(at).map(|origin| Selection::Size(origin.path.clone())),
         }
     }
 
