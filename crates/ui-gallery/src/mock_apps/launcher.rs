@@ -82,8 +82,8 @@ pub fn show(ui: &mut Ui, apps: &[SuiteApp]) {
     Stack::new().fill().show(ui, |ui, cx| {
         let state = cx.keep::<Tracked<Launcher>>();
         let selected = selected_in(&rows, state);
-        let page = PageProps { app: selected, key: selected.map(key_of) };
         Row::new().fill().gap(Gap::Section).pad(Pad::Regular).show(ui, |ui, _| {
+            let page = PageProps { app: selected, key: selected.map(key_of) };
             let props = LauncherProps { apps: &rows, keys: rows.iter().map(key_of).collect(), state };
             let _ = MemoView::new("gallery.scene.launcher.tiles", props, launcher_view).show(ui);
             let _ = MemoView::new("gallery.scene.launcher.page", page, page_view).show(ui);

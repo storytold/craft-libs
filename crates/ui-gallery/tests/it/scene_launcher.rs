@@ -1,6 +1,6 @@
 //! Scene G, the launcher and start page.
 
-use craft_theme::app_icons::AppId;
+use craft_theme::AppId;
 use craft_theme_editor::SuiteApp;
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, trial};
 use craft_ui_gallery::mock_apps::launcher;
