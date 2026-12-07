@@ -14,7 +14,8 @@
 //!
 //! Input is untrusted: a damaged or crafted file gives an [`Error`] or a [`Report`] entry, never
 //! a panic, a hang or an allocation sized by a count in the file. Size, node, track, sequence,
-//! item, nesting and traversal limits are documented on [`read`].
+//! item, nesting and traversal limits are listed in the crate's
+//! [format notes](https://github.com/storytold/craft-libs/blob/main/crates/prproj/docs/prproj-format.md#limits).
 //!
 //! Moved from FilmCraft (storytold/filmcraft#2312 and #4504); see the README for its origin and
 //! clean-room notes.

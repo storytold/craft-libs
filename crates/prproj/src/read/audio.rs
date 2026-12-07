@@ -47,7 +47,7 @@ pub(super) fn read<'a, 'i>(
             (false, Some("2")) => "channel_volume.right",
             (_, Some("0")) => {
                 if value(p, "CurrentValue").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) || value(p, "Keyframes").is_some() {
-                    warning(report, "intrinsic audio mute/bypass automation retained in provenance, not imported");
+                    warning(report, "intrinsic audio mute/bypass automation not imported");
                 }
                 continue;
             }
@@ -126,7 +126,7 @@ pub(super) fn fader_muted<'a, 'i>(
     // With automation, `CurrentValue` can be a later value than the one the sequence starts with.
     let muted = if automated { start.or(current) } else { current.or(start) }.is_some_and(is_true);
     if automated {
-        warning(report, format!("{context}: track mute automation retained in provenance, not imported; the starting value is used"));
+        warning(report, format!("{context}: track mute automation not imported; the starting value is used"));
     }
     Ok(muted)
 }

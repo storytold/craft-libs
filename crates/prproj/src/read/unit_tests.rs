@@ -203,8 +203,7 @@ fn repeated_effect_warnings_keep_late_media_diagnostics_visible() {
     // The late clip's media stays unresolved; reporting that is the app's, when it finds no file.
     let late = &tree.sequences[0].tracks[0].items[2000];
     assert_eq!((late.label.as_str(), late.media_path.as_deref()), ("Unresolved media clip", None));
-    let effects: Vec<_> =
-        report.entries.iter().filter(|entry| entry.message.contains("effect Example effect retained in provenance, not rendered")).collect();
+    let effects: Vec<_> = report.entries.iter().filter(|entry| entry.message.contains("effect Example effect not rendered")).collect();
     assert_eq!(effects.len(), 1);
     assert!(effects[0].message.contains("2000"));
     assert!(!report.mentions("further import diagnostics omitted"));

@@ -108,9 +108,6 @@ pub(super) fn read<'a, 'i>(
         }
         effect.params.insert(key.into(), param);
     }
-    warning(
-        report,
-        "Lumetri scalar controls imported; opaque LUTs, curves, wheels and HSL data retained in provenance, not imported; renderer parity is not guaranteed",
-    );
+    warning(report, "Lumetri scalar controls imported; opaque LUTs, curves, wheels and HSL data not imported; renderer parity is not guaranteed");
     Ok(effect)
 }

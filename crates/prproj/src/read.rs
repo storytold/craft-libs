@@ -693,7 +693,7 @@ pub fn read(bytes: &[u8], base_dir: Option<&str>, report: &mut Report) -> Result
     }
     for ((effect, identifier), count) in unsupported_effects {
         let occurrences = if count == 1 { "occurrence" } else { "occurrences" };
-        warning(report, format!("effect {effect} retained in provenance, not rendered ({count} {occurrences}; identifier {identifier})"));
+        warning(report, format!("effect {effect} not rendered ({count} {occurrences}; identifier {identifier})"));
     }
     let relative_media = objects.relative_media.into_iter().filter_map(|(path, relative)| Some((path, relative?))).collect();
     let saved_media = objects.saved_media.into_iter().filter_map(|(path, saved)| Some((path, saved?))).collect();
@@ -809,7 +809,7 @@ fn link_groups<'a>(root: Node<'a, '_>, work_left: &mut usize) -> Result<BTreeMap
     for group in root.children().filter(|n| n.has_tag_name("Link")) {
         spend(work_left, group)?;
         let Some(id) = group.attribute("ObjectID") else { continue };
-        // This shared identifier is copied into each linked item's provenance.
+        // This shared identifier is copied into each linked item's `link`.
         if id.len() > 4096 {
             return Err(error("link group identifier is too long"));
         }
@@ -1201,10 +1201,7 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
         let is_shape = matches!(match_name, Some("AE.ADBE Shape" | "ADBE Shape"));
         parts.graphic |= is_text || is_shape;
         if is_shape {
-            warning(
-                self.report,
-                format!("{label}: native shape retained as a graphic canvas; opaque path/appearance data is retained in provenance, not rendered"),
-            );
+            warning(self.report, format!("{label}: native shape retained as a graphic canvas; opaque path/appearance data is not rendered"));
         }
         if is_text {
             self.source_text(c, label, &mut parts.text)?;
