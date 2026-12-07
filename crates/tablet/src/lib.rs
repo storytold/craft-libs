@@ -1,6 +1,16 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
-//! Pen tablet input on X11 and Xwayland, which winit reports as a plain mouse, and on native Wayland, where winit
-//! binds no tablet protocol.
+//! Pen tablet input that the windowing layer (winit 0.30) drops: on X11 and Xwayland, which winit reports as a plain
+//! mouse, on native Wayland, where winit binds no tablet protocol, and on macOS and Windows, where winit drops the pen's
+//! pressure, tilt, rotation, barrel button or eraser end.
+//!
+//! - **macOS** (`macos::Monitor`): an AppKit local event monitor reads the tablet fields of each `NSEvent` before
+//!   winit sees the event, so every pointer event the UI handles already has its pen sample ([`appkit`] maps them).
+//! - **Windows Ink** (`windows_ink::Monitor`): thread-local message hooks read the barrel button and the eraser end
+//!   from `GetPointerPenInfo` ([`windows_ink`] keeps them).
+//! - **WinTab** (`wintab`, feature `wintab`): with Windows Ink disabled for the tablet, a WinTab 1.4 system context on
+//!   the app's window supplies pressure, tilt, rotation and the eraser end, polled once per frame.
+//!
+//! The `unsafe` platform calls those need live in `craft-appkit` and `craft-win32`; this crate has none.
 //!
 //! [`spawn_pen`] opens a second, pure-Rust X connection (x11rb's `RustConnection`, no libxcb),
 //! selects XInput2 raw events on the root window and reports the pen's pressure, tilt, barrel
@@ -16,17 +26,25 @@
 //! sample, since the compositor then stops moving the window's pointer with the pen.
 //!
 //! [`pen`] is the pure mapping from XInput2 valuators to samples, [`xi`] the one to pressure
-//! alone, and [`wayland`] the one from tablet v2 tool events to pen events; all three build everywhere. The readers
-//! are Linux only: elsewhere [`spawn`], [`spawn_pen`] and [`spawn_wayland_pen`] return [`Error::Unsupported`].
+//! alone, [`wayland`] the one from tablet v2 tool events to pen events, [`appkit`] the one from `NSEvent` fields and
+//! [`windows_ink`] the one from pointer messages; all of them build everywhere. [`spawn`], [`spawn_pen`] and
+//! [`spawn_wayland_pen`] are Linux only: elsewhere they return [`Error::Unsupported`].
 
 use std::sync::Arc;
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
+pub mod appkit;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod pen;
+mod w3c;
 pub mod wayland;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 mod wayland_reader;
+pub mod windows_ink;
+#[cfg(all(windows, feature = "wintab"))]
+pub mod wintab;
 #[cfg(target_os = "linux")]
 mod x11;
 pub mod xi;
@@ -47,7 +65,7 @@ pub enum Error {
     /// Not Linux: there is no X server or Wayland compositor to read.
     Unsupported,
     /// No X server, no XInput 2.1, not a Wayland window, no tablet protocol from the compositor, or the reader thread
-    /// could not start.
+    /// could not start; on macOS and Windows, not the main thread, a platform call failed, or no WinTab digitizer.
     Unavailable(String),
 }
 
