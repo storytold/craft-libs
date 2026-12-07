@@ -500,7 +500,7 @@ fn uses_craft_jpeg(bytes: &[u8]) -> bool {
     }
 }
 
-fn craft_jpeg_error(e: craft_jpeg::Error) -> CodecError {
+pub(crate) fn craft_jpeg_error(e: craft_jpeg::Error) -> CodecError {
     match e {
         craft_jpeg::Error::Malformed(m) => err(m),
         craft_jpeg::Error::Unsupported(m) => CodecError::unsupported(F, m),
@@ -528,7 +528,12 @@ fn decode_craft_jpeg(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>,
     lim.max_pixels = limits.max_pixels;
     lim.max_alloc = limits.max_alloc;
     let d = craft_jpeg::decode(bytes, &lim, adobe_transform).map_err(craft_jpeg_error)?;
-    let layout = match d.components {
+    Ok((craft_image(d.width, d.height, d.components, d.samples, adobe_marker)?, d.damaged))
+}
+
+/// craft-jpeg's samples as an [`Image`]: gray, RGB or CMYK by `components`.
+pub(crate) fn craft_image(width: u32, height: u32, components: u8, samples: craft_jpeg::Samples, adobe_marker: bool) -> Result<Image, CodecError> {
+    let layout = match components {
         1 => ChannelLayout::Gray,
         3 => ChannelLayout::Rgb,
         4 => ChannelLayout::Cmyk,
@@ -538,17 +543,16 @@ fn decode_craft_jpeg(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>,
     // regardless of whether the file actually has an Adobe marker. Unmarked four-component
     // streams are also found with direct ink samples, so restore those when using this backend.
     let restore_unmarked_cmyk = !adobe_marker && matches!(layout, ChannelLayout::Cmyk);
-    let img = match d.samples {
+    match samples {
         craft_jpeg::Samples::U8(mut px) => {
             undo_craft_cmyk_inversion_u8(&mut px, restore_unmarked_cmyk);
-            Image::from_raw(d.width, d.height, layout, SampleType::U8, px)?
+            Image::from_raw(width, height, layout, SampleType::U8, px)
         }
         craft_jpeg::Samples::U16(mut px) => {
             undo_craft_cmyk_inversion_u16(&mut px, restore_unmarked_cmyk);
-            Image::from_u16(d.width, d.height, layout, &px)?
+            Image::from_u16(width, height, layout, &px)
         }
-    };
-    Ok((img, d.damaged))
+    }
 }
 
 /// Most pixels one byte of a JPEG may account for. Every 8×8 block of a frame needs at least a

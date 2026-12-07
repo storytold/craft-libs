@@ -38,6 +38,7 @@ mod options;
 pub mod orientation;
 pub mod png_probe;
 pub mod raw_metadata;
+pub mod reduce;
 pub mod resolution;
 pub mod resolution_probe;
 pub mod source_settings;
