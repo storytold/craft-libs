@@ -472,6 +472,10 @@ pub enum DialogFooterLook {
     /// the buttons fix (the unsaved question reads Cancel, Don't Save, Save), and the accepting button in the look of
     /// the others (a destructive one keeps the danger look).
     Start,
+    /// FilmCraft's other dialogs (Sequence Settings, Add Tracks): the row at the end edge in the order of a
+    /// [`DialogFooterLook::Start`] row (Cancel first and the accepting button last, or the buttons' start places), the
+    /// same on every OS, and the accepting button in the primary look.
+    End,
 }
 
 impl DialogRole {
@@ -604,8 +608,8 @@ impl FooterButton {
         }
     }
 
-    /// Stands the button at `place` in a [`DialogFooterLook::Start`] row, counted from the start edge. A Start row whose
-    /// buttons all have a start place stands them by it (production FilmCraft's Link Media: Offline All, Offline,
+    /// Stands the button at `place` in a [`DialogFooterLook::Start`] or [`DialogFooterLook::End`] row, counted from the
+    /// start edge. Such a row whose buttons all have a start place stands them by it (production FilmCraft's Link Media: Offline All, Offline,
     /// Cancel, Locate…, Link); otherwise it goes by the roles. Other looks and columns ignore it.
     #[must_use]
     pub const fn start_place(mut self, place: u8) -> Self {
@@ -810,7 +814,7 @@ enum Content {
 /// rank of the roles, whatever the fixed places.
 fn button_order(buttons: &[FooterButton], roles: &[DialogRole], windows: bool, column: bool, look: DialogFooterLook) -> Vec<usize> {
     let mut order = display_order(roles, windows, column);
-    if !column && look == DialogFooterLook::Start {
+    if !column && matches!(look, DialogFooterLook::Start | DialogFooterLook::End) {
         if buttons.iter().all(|button| button.start_place.is_some()) {
             order.sort_by_key(|&at| buttons.get(at).and_then(|button| button.start_place));
         } else {
@@ -1049,7 +1053,7 @@ impl FooterBar {
                         let button = &buttons[at];
                         let variant = match button.role {
                             DialogRole::Accept if look == DialogButtonLook::Pill => crate::buttons::PILL_ACCEPT,
-                            DialogRole::Accept if footer_look == DialogFooterLook::Platform || button.accented => Variant::PRIMARY,
+                            DialogRole::Accept if footer_look != DialogFooterLook::Start || button.accented => Variant::PRIMARY,
                             DialogRole::Destructive => Variant::DANGER,
                             // Production shows Cancel and Don't Save as plain text beside the accented answer.
                             DialogRole::Cancel | DialogRole::Alternate if look == DialogButtonLook::Quiet => Variant::GHOST,
