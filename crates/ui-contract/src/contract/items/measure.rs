@@ -387,19 +387,9 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// sharing a view retains that owner for nested rows. The content step adds
     /// the app values its body gives (the row-hook contract on `ItemCx`).
     pub(super) fn rows_env(comp: &C, env: &Env, id: Id, size: craft_theme::ControlSize, own: Option<SurfaceKind>) -> Env {
-        let (child_size, child_glyphs) = (comp.props(Internal::new()).child_size, comp.props(Internal::new()).child_glyphs);
-        let owner = row_scroll_owner(comp.items(), env, id);
-        env.derive(|scoped| {
-            scoped.scroll_owner = owner;
-            scoped.arena = Some(ArenaId::new(id));
-            scoped.size = child_size.unwrap_or(size);
-            if let Some(role) = child_glyphs {
-                scoped.glyphs = role;
-            }
-            scoped.surface = SurfaceKind::under(own, scoped.surface);
-            scoped.row_line = None;
-            scoped.first_line = None;
-        })
+        let props = comp.props(Internal::new());
+        let size = props.child_size.unwrap_or(size);
+        rows_env_of(env, (id, row_scroll_owner(comp.items(), env, id)), (size, props.child_glyphs), own)
     }
 
     /// The state of the row `at` its measure reads, from `known` (the row-hook contract on `ItemCx`): selected, lead,
@@ -443,6 +433,27 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             Known { placed: self.selection.placed(&*self.source), lead: self.lead.key.clone(), renaming: self.renaming.key.clone(), current }
         }
     }
+}
+
+/// The env of `ItemsHooks::rows_env` for the collection `id` whose rows' scroll owner is `owner`, at the child size and
+/// glyph role the props give, on the surface `own`.
+fn rows_env_of(
+    env: &Env,
+    (id, owner): (Id, Option<ScrollOwner>),
+    (size, glyphs): (craft_theme::ControlSize, Option<crate::style::GlyphRole>),
+    own: Option<SurfaceKind>,
+) -> Env {
+    env.derive(|scoped| {
+        scoped.scroll_owner = owner;
+        scoped.arena = Some(ArenaId::new(id));
+        scoped.size = size;
+        if let Some(role) = glyphs {
+            scoped.glyphs = role;
+        }
+        scoped.surface = SurfaceKind::under(own, scoped.surface);
+        scoped.row_line = None;
+        scoped.first_line = None;
+    })
 }
 
 /// Where the measure of the largest row of the collection `id` records the length of its rows side by side.

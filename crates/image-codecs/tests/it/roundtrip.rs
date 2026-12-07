@@ -143,6 +143,206 @@ mod dds {
 mod qoi {
     cases!(Format::Qoi);
 
+    #[test]
+    fn linear_colour_survives_qoi_roundtrip() {
+        use craft_image_codecs::cicp::Cicp;
+
+        let expected = Cicp { primaries: 2, transfer: Cicp::TRANSFER_LINEAR, matrix: 0, full_range: true };
+
+        for layout in [ChannelLayout::Rgb, ChannelLayout::Rgba] {
+            let original = decode(&colour_fixture(layout, 1)).unwrap();
+
+            assert_eq!(original.cicp, Some(expected));
+            assert!(original.icc.is_none());
+
+            // Exercise both the borrowed and converted encoding paths.
+            for sample in [SampleType::U8, SampleType::U16] {
+                let input = original.convert(layout, sample);
+
+                let encoded = encode(&input, Format::Qoi, &EncodeOptions::default()).unwrap();
+
+                assert_eq!(encoded[13], 1, "{layout:?}/{sample:?}",);
+
+                let back = decode(&encoded).unwrap();
+
+                assert_eq!(back.cicp, Some(expected));
+                assert_eq!(back.data(), original.data());
+                assert_eq!(back.layout(), layout);
+                assert!(back.icc.is_none());
+
+                println!("QOI_ROUNDTRIP_OK | {layout:?}/{sample:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn linear_grayscale_qoi_expands_channels_without_changing_transfer() {
+        use craft_image_codecs::cicp::Cicp;
+
+        let linear = Cicp { primaries: 2, transfer: Cicp::TRANSFER_LINEAR, matrix: 0, full_range: true };
+        for (src, dst, pixels) in
+            [(ChannelLayout::Gray, ChannelLayout::Rgb, &[128, 128, 128][..]), (ChannelLayout::GrayA, ChannelLayout::Rgba, &[128, 128, 128, 127][..])]
+        {
+            let input = [128, 127];
+            let mut image = Image::from_u8(1, 1, src, input[..src.channels()].to_vec()).unwrap();
+            image.cicp = Some(linear);
+            let back = decode(&encode(&image, Format::Qoi, &EncodeOptions::default()).unwrap()).unwrap();
+            assert_eq!(back.cicp, Some(linear));
+            assert_eq!(back.layout(), dst);
+            assert_eq!(back.data(), pixels);
+
+            image.icc = Some(sample_icc(3000));
+            let back = decode(&encode(&image, Format::Qoi, &EncodeOptions::default()).unwrap()).unwrap();
+            assert_eq!(back.cicp, None, "a source profile takes precedence");
+        }
+    }
+
+    #[test]
+    fn qoi_flag_respects_colour_metadata_precedence() {
+        use craft_image_codecs::cicp::Cicp;
+
+        let linear = Cicp { primaries: 1, transfer: Cicp::TRANSFER_LINEAR, matrix: 0, full_range: true };
+
+        let mut image = Image::from_u8(1, 1, ChannelLayout::Rgba, vec![128, 64, 192, 127]).unwrap();
+
+        let opts = EncodeOptions::default();
+        let default = encode(&image, Format::Qoi, &opts).unwrap();
+
+        let cases = [
+            ("nonlinear transfer", Cicp { transfer: 13, ..linear }, false),
+            ("nonidentity matrix", Cicp { matrix: 9, ..linear }, false),
+            ("limited range", Cicp { full_range: false, ..linear }, false),
+            ("ICC precedence", linear, true),
+        ];
+
+        for (name, cicp, has_icc) in cases {
+            image.cicp = Some(cicp);
+
+            // Reuse the suite's synthetic ICC fixture.
+            // This tests precedence, not ICC colour conversion.
+            image.icc = has_icc.then(|| sample_icc(3000));
+
+            let before = image.clone();
+
+            let encoded = encode(&image, Format::Qoi, &opts).unwrap();
+
+            assert_eq!(encoded, default, "{name} must not override default encoding",);
+
+            assert_eq!(image, before, "encoding must not modify source metadata",);
+
+            println!("QOI_METADATA_POLICY_OK | {name}");
+        }
+    }
+
+    // Original synthetic fixture from the QOI format specification:
+    // https://qoiformat.org/qoi-specification.pdf
+    // Identical pixels with independently selected colour-space bytes.
+    fn colour_fixture(layout: ChannelLayout, colorspace: u8) -> Vec<u8> {
+        let mut bytes = b"qoif".to_vec();
+
+        bytes.extend_from_slice(&1u32.to_be_bytes());
+        bytes.extend_from_slice(&1u32.to_be_bytes());
+
+        match layout {
+            ChannelLayout::Rgb => {
+                bytes.extend_from_slice(&[3, colorspace]);
+                bytes.extend_from_slice(&[0xfe, 128, 64, 192]);
+            }
+            ChannelLayout::Rgba => {
+                bytes.extend_from_slice(&[4, colorspace]);
+                bytes.extend_from_slice(&[0xff, 128, 64, 192, 127]);
+            }
+            _ => unreachable!(),
+        }
+
+        bytes.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
+        bytes
+    }
+
+    #[test]
+    fn qoi_colour_probe_pixels_unchanged() {
+        for layout in [ChannelLayout::Rgb, ChannelLayout::Rgba] {
+            for colorspace in [0, 1] {
+                let image = decode(&colour_fixture(layout, colorspace)).unwrap();
+
+                assert_eq!(image.dimensions(), (1, 1));
+                assert_eq!(image.layout(), layout);
+                assert_eq!(image.sample_type(), SampleType::U8);
+
+                let expected = [128, 64, 192, 127];
+
+                assert_eq!(image.data(), &expected[..layout.channels()],);
+
+                println!(
+                    "QOI_PIXELS_OK | {layout:?} \
+                     colorspace={colorspace} pixels={:?}",
+                    image.data(),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn qoi_colour_probe_decode_linear_metadata() {
+        let mut observed = Vec::new();
+
+        for layout in [ChannelLayout::Rgb, ChannelLayout::Rgba] {
+            let srgb = decode(&colour_fixture(layout, 0)).unwrap();
+
+            let linear = decode(&colour_fixture(layout, 1)).unwrap();
+
+            assert_eq!(srgb.data(), linear.data());
+            assert!(srgb.icc.is_none());
+            assert!(linear.icc.is_none());
+
+            println!(
+                "QOI_DECODE_METADATA | {layout:?} \
+                 srgb={:?} linear={:?}",
+                srgb.cicp, linear.cicp,
+            );
+
+            observed.push(linear.cicp.map(|c| c.transfer) == Some(8) && srgb.cicp.is_none_or(|c| c.transfer == 13));
+        }
+
+        assert!(observed.into_iter().all(|correct| correct), "QOI_LINEAR_DECODE: linear transfer metadata was lost",);
+    }
+
+    #[test]
+    fn qoi_colour_probe_encode_linear_metadata() {
+        use craft_image_codecs::cicp::Cicp;
+
+        let mut observed = Vec::new();
+
+        for layout in [ChannelLayout::Rgb, ChannelLayout::Rgba] {
+            let pixels = [128, 64, 192, 127];
+
+            let mut image = Image::from_u8(1, 1, layout, pixels[..layout.channels()].to_vec()).unwrap();
+
+            let default = encode(&image, Format::Qoi, &EncodeOptions::default()).unwrap();
+
+            assert_eq!(default[13], 0);
+
+            for primaries in [1, 2] {
+                image.cicp = Some(Cicp { primaries, transfer: Cicp::TRANSFER_LINEAR, matrix: 0, full_range: true });
+
+                let encoded = encode(&image, Format::Qoi, &EncodeOptions::default()).unwrap();
+
+                println!(
+                    "QOI_ENCODE_METADATA | {layout:?} \
+                     primaries={primaries} flag={}",
+                    encoded[13],
+                );
+
+                let back = decode(&encoded).unwrap();
+                assert_eq!(back.data(), image.data());
+
+                observed.push(encoded[13] == 1);
+            }
+        }
+
+        assert!(observed.into_iter().all(|correct| correct), "QOI_LINEAR_ENCODE: linear samples labelled as sRGB",);
+    }
+
     /// Borrowed input must produce the same bytes as the previous DynamicImage writer.
     #[test]
     fn encoded_bytes_match_dynamic_image() {

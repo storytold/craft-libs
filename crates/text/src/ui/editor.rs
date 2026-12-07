@@ -384,6 +384,13 @@ pub trait TextEditorHost {
         None
     }
 
+    /// Whether unmodified Page Up/Down move the caret to the text boundaries (the default).
+    /// A host may opt out while keeping the selection, text and composition unchanged. Modified
+    /// Page keys and command-driven navigation retain their existing behavior.
+    fn plain_page_keys_move_caret(&self) -> bool {
+        true
+    }
+
     /// The next caret stop of `stop` from `offset` toward the text's end (`forward`) or start, for the app's own word
     /// or paragraph rules. `None` (the default): a word move goes to the next [`word_boundary`], and a paragraph move
     /// is a line move.

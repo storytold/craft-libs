@@ -116,6 +116,8 @@ pub use props::{Common, Props, Resolved, Tooltip, TooltipAt, TooltipSpec, Toolti
 pub use registry::{CollectionEntry, ContainerEntry, Exemption, LeafEntry, PatternKind, PatternProbe, Probe, Registration, ShowEntry};
 pub use sampler::{CanvasGesture, Sampler};
 pub use settle::SettleCx;
+#[doc(hidden)]
+pub use steps::scrub_press_blocked as edit_target_press_blocked;
 pub use text::{EDIT_MENU, drafts_parse, retire_drafts, with_draft_owner};
 pub use values::{Bind, BindCheck, BindMut, EditResponse, Hover, ItemOutput, NoValue, Outcome, Validity, ValueOf, clicked, pressed, response_of};
 
@@ -668,6 +670,13 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 
     /// A one-shot request to scroll an item into view.
     fn reveal(&self) -> Option<&Self::Key> {
+        None
+    }
+
+    /// A one-shot request to move the lead to an item, taken before the pass's keys act on the lead. It does not scroll
+    /// and reports no lead move. A disabled item or a section header is not taken. The bound keyboard lead, when the
+    /// collection has one, takes precedence.
+    fn lead_to(&self) -> Option<&Self::Key> {
         None
     }
 
