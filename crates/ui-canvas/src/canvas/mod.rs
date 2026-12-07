@@ -545,13 +545,13 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    fn apply_page_key(&self, view: &mut CanvasView, key: PageKey, document: Size) -> bool {
+    fn apply_page_key(&self, view: &mut CanvasView, key: PageKey, document: Size, bounds: Option<ViewTarget>) -> bool {
         let before = *view;
         let moved = key.apply(view, document);
         if matches!(key, PageKey::Start | PageKey::End) {
             // Ordinary Home/End can coincide with an explicit limit placement for a fitting image.
             // Clamp before storing them; the idle clamp cannot recover which command produced that view.
-            *view = clamped_scroll_bounds(*view, self.scroll_bounds, &self.navigation);
+            *view = clamped_scroll_bounds(*view, bounds, &self.navigation);
             return *view != before;
         }
         if matches!(key, PageKey::Scroll(_)) {
@@ -694,7 +694,7 @@ impl<'a> Canvas<'a> {
             if to_body {
                 keys.page = Some((step, mods));
             } else if let (Some(document), Some(key)) = (self.document_size(), PageKey::of(step, mods, area.size())) {
-                let paged = self.apply_page_key(&mut view, key, document);
+                let paged = self.apply_page_key(&mut view, key, document, self.scroll_bounds(cx));
                 jumped |= paged;
                 navigated |= paged;
             }
