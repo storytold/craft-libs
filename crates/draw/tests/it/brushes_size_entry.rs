@@ -8,6 +8,9 @@ use craft_ui::value_drag::SliderScale;
 use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+
+use craft_host::{AppInfo, Host as AppHost};
 
 #[derive(Default)]
 struct Host {
@@ -45,6 +48,10 @@ fn fixture(linear: bool) -> (Fixture, Rc<RefCell<Host>>) {
         clamped.extend(out.size_out_of_range.map(|alert| (alert.typed, alert.kept)));
         *rejected += usize::from(out.size_rejected);
     });
+    // English digit groups and decimal point, whatever the system's region: "1,234abc" reads 1234.
+    let (i18n, _) = craft_i18n::I18n::from_owned(Vec::new(), &[]);
+    i18n.set_format(craft_i18n::Format::from_tag("en"));
+    fixture.host(Arc::new(AppHost::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build()));
     fixture.room(Vec2::new(480.0, 400.0)).settle();
     (fixture, host)
 }
