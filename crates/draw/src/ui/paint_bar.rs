@@ -9,8 +9,8 @@ use craft_theme::Srgba;
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::choice::{Checkbox, Swatch, SwatchFill, SwatchImage};
 use craft_ui::contract::{
-    Bind, BodyCx, EditResponse, Entry, FieldLayout, Gap, LabelKind, PopupKind, Props as _, Remember as _, Show as _, ShowContainer as _, SideLabel,
-    Trigger, clicked,
+    Bind, BodyCx, Entry, FieldLayout, Gap, LabelKind, PopupKind, Props as _, Remember as _, Show as _, ShowContainer as _, SideLabel, Trigger,
+    clicked,
 };
 use craft_ui::display::Divider;
 use craft_ui::form::Field;
@@ -246,10 +246,8 @@ struct AngleCollected {
     events: EditEvents<Option<f64>>,
     alert: Option<RangeAlert>,
     invalid: Option<RangeAlert>,
-    /// An edit ended on text that does not parse: its alert names the angle the edit restores.
-    unparsed_end: bool,
-    /// The angle the gesture still open after the pass started from, which its cancel restores.
-    open_start: Option<f64>,
+    /// The field let go of text that is no number: Enter or leaving it ends the edit refused.
+    rejected: bool,
 }
 
 /// The alert of an Angle entry the field does not report itself, worded as the field words its range; the angle is
@@ -260,47 +258,6 @@ fn angle_alert(kept: f64) -> RangeAlert {
     alert.unit_kind = Some(UnitKind::Degrees);
     alert.decimals = UnitKind::Degrees.decimals();
     alert
-}
-
-/// Whether an edit ended on text that does not parse: Enter in such text lets the field go, so it shows the last valid
-/// value again as leaving it does, and leaving it ends the edit too. Escape abandons the edit without a report.
-fn unparsed_end<T>(ui: &Ui, edit: &EditResponse<T>) -> bool {
-    let id = edit.response.id.with("unparsed_end");
-    let was_unparsed = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    let entered = edit.unparsed && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    // The text part's own egui widget holds key focus, not the component, so the focus egui holds inside it goes.
-    if entered && craft_ui::runtime::focus::has(ui.ctx(), edit.response.id) {
-        ui.memory_mut(|m| {
-            if let Some(widget) = m.focused() {
-                m.surrender_focus(widget);
-            }
-        });
-    }
-    // An Enter reports the end itself, so the focus it gives up reports nothing more.
-    ui.data_mut(|d| d.insert_temp(id, edit.unparsed && !entered));
-    !edit.escaped && (entered || (was_unparsed && edit.text_lost_focus))
-}
-
-/// The value the field's gesture still open after this pass started from, kept in memory from its `Begin` until it
-/// ends.
-fn open_start(ui: &Ui, edit: &EditResponse<Option<f64>>) -> Option<f64> {
-    let id = edit.response.id.with("open_start");
-    let mut start = ui.data(|d| d.get_temp::<f64>(id));
-    for event in &edit.events {
-        match event {
-            EditEvent::Begin { before: Mixed::Same(before), .. } => start = *before,
-            EditEvent::Commit { .. } | EditEvent::Cancel { .. } | EditEvent::Set { .. } => start = None,
-            _ => {}
-        }
-    }
-    ui.data_mut(|d| {
-        if let Some(start) = start {
-            d.insert_temp(id, start);
-        } else {
-            d.remove::<f64>(id);
-        }
-    });
-    start
 }
 
 /// Whether the smoothing options popover is open.
@@ -532,14 +489,12 @@ impl<M: Value> Pass<'_, M> {
                 .whole_only(checked)
                 .tooltip(words.angle_tip.clone())
                 .scrub_by_label();
-            let field = if checked { field.truncate_typed() } else { field }.show(ui);
+            let field = if checked { field.truncate_typed().cancel_rejected_submit() } else { field }.show(ui);
             let mut sink = collected.borrow_mut();
             for event in field.edit.events.clone() {
                 sink.events.push(event);
             }
-            if checked {
-                sink.open_start = open_start(ui, &field.edit);
-            }
+            sink.rejected |= field.edit.rejected;
             match field.out_of_range {
                 // A whole-only field reports a typed fraction like a number past its range; inside it, the Brush's
                 // Angle takes it for text it does not take.
@@ -547,11 +502,9 @@ impl<M: Value> Pass<'_, M> {
                 Some(alert) => sink.alert = Some(alert),
                 None => {}
             }
-            if checked && unparsed_end(ui, &field.edit) {
-                sink.unparsed_end = true;
-            }
         });
-        let AngleCollected { events, alert, invalid, unparsed_end, open_start } = collected.into_inner();
+        let AngleCollected { events, alert, invalid, rejected } = collected.into_inner();
+        let unparsed_end = checked && rejected;
         // The Brush's Angle committed empty keeps the angle, with the range alert.
         let blank = |event: &EditEvent<Option<f64>>| matches!(event, EditEvent::Commit { after: None, .. } | EditEvent::Set { after: None, .. });
         let committed_blank = checked && events.iter().any(blank);
@@ -571,14 +524,13 @@ impl<M: Value> Pass<'_, M> {
                 v.angle = degrees;
             }
         });
-        // The alerts the field does not report name the angle kept once the events applied. A rejected edit restores the
-        // angle it started from, not the number typed before: a leave's cancel has already applied it, an Enter's comes
-        // in a later pass.
+        // The alerts the field does not report name the angle kept once the events applied: a refused edit's cancel
+        // restores the angle it started from, not a number typed before.
         let alert = alert.or_else(|| committed_blank.then(|| angle_alert(self.values.angle)));
         if alert.is_some() {
             self.out_of_range = alert;
         }
-        let invalid = invalid.or_else(|| unparsed_end.then(|| angle_alert(open_start.unwrap_or(self.values.angle))));
+        let invalid = invalid.or_else(|| unparsed_end.then(|| angle_alert(self.values.angle)));
         if invalid.is_some() {
             self.invalid_entry = invalid;
         }
