@@ -391,27 +391,32 @@ impl HoldZoom {
 }
 
 /// A Zoom tool drag. With Scrubby Zoom on (Photoshop's default) the drag zooms continuously, right in and left out,
-/// [`DOUBLING`](Self::DOUBLING) points per doubling past a slower [`SLOW_START`](Self::SLOW_START), about the press
-/// point; at a zoom limit it counts on from the limit, and [`snap`](Self::snap) puts it on the nearest rung. Off, it
-/// draws a rectangle, which Space moves as a marquee ([`shift`](Self::shift)), and the release zooms to fit it (Alt:
-/// out, so the view steps one rung out about the press point). Whether a press is a drag or a click is the host's call (`drag` reached the tool or not), not the drag's.
+/// [`DOUBLING`](Self::DOUBLING) points per doubling, about the press point. The scrub starts at the first move
+/// [`START`](Self::START) points from the press on either axis; that move zooms nothing and later moves count from its
+/// horizontal offset. At a zoom limit it counts on from the limit, and [`snap`](Self::snap) puts it on the nearest
+/// rung. Off, it draws a rectangle, which Space moves as a marquee ([`shift`](Self::shift)), and the release zooms to
+/// fit it (Alt: out, so the view steps one rung out about the press point). Whether a press is a drag or a click is the
+/// host's call (`drag` reached the tool or not) and, for a scrub, [`starts`](Self::starts).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ZoomDrag {
     anchor: Pos2,
     doc: Point,
     zoom0: f64,
+    /// The horizontal offset of the move that started the scrub; `None` until a move reaches [`START`](Self::START).
+    scrub_start: Option<f32>,
     scrub_limit: Option<(f32, f64)>,
     left_first_scrub_limit: bool,
     corner: Option<Pos2>,
+    fill: bool,
 }
 
 impl ZoomDrag {
     /// Horizontal drag in screen points that doubles (or halves) the zoom.
     pub const DOUBLING: f32 = 50.0;
 
-    /// The first stretch of a scrub from the press, in screen points, which zooms at half the rate: a short drag zooms
-    /// a little, and a long one lags the plain rate by half this stretch.
-    pub const SLOW_START: f32 = 24.0;
+    /// How far from the press, in screen points on either axis, a move must reach to start a scrub. Moves short of it
+    /// leave the zoom, so the press is still a click or a press-and-hold zoom.
+    pub const START: f32 = 12.0;
 
     /// A drag pressed at `screen` on `view`. `scrubby` is the Zoom tool's Scrubby Zoom option.
     pub fn begin(view: &CanvasView, screen: Pos2, scrubby: bool, pixels_per_point: f32) -> Self {
@@ -419,9 +424,11 @@ impl ZoomDrag {
             anchor: screen,
             doc: view.to_doc(screen),
             zoom0: zoom::device(view, pixels_per_point),
+            scrub_start: None,
             scrub_limit: None,
             left_first_scrub_limit: false,
             corner: (!scrubby).then_some(screen),
+            fill: false,
         }
     }
 
@@ -431,10 +438,18 @@ impl ZoomDrag {
         match self.corner.as_mut() {
             Some(corner) => *corner = pointer,
             None => {
-                // From the press the scrub starts slow; from a limit it counts on at the plain rate.
+                if !self.starts(pointer) {
+                    return;
+                }
+                // The move that starts the scrub zooms nothing, also from a zoom outside the document's range.
+                let Some(start) = self.scrub_start else {
+                    self.scrub_start = Some(pointer.x - self.anchor.x);
+                    return;
+                };
+                // From the start the scrub counts the offset past it; from a limit it counts on from the limit.
                 let next = match self.scrub_limit {
                     Some((origin_x, limit)) => scheme.clamp(limit * Self::doublings(pointer.x - origin_x).exp2(), size),
-                    None => Self::scrub_zoom(self.zoom0, pointer.x - self.anchor.x, size, scheme),
+                    None => Self::scrub_zoom(self.zoom0, pointer.x - self.anchor.x - start, size, scheme),
                 };
                 if !self.left_first_scrub_limit && pointer.x.is_finite() {
                     match self.scrub_limit {
@@ -463,8 +478,15 @@ impl ZoomDrag {
         }
     }
 
-    /// The button came up: a rectangle zooms `view` to fit it, or with `out` steps the zoom out about the press point;
-    /// a scrub has nothing left to do. A rectangle narrower or shorter than `least` points is too small to zoom to:
+    /// Whether the release fills the view with the rectangle instead of fitting it (Shift held at the release): its
+    /// shorter side, not its longer one, meets the view's edges and the rest of it is cut off. Only a rectangle that lies
+    /// on the document fills; one that runs onto the pasteboard still fits, and `out` at the release wins.
+    pub fn fill(&mut self, fill: bool) {
+        self.fill = fill;
+    }
+
+    /// The button came up: a rectangle zooms `view` to fit it (or to fill the view, see [`fill`](Self::fill)), or with
+    /// `out` steps the zoom out about the press point; a scrub has nothing left to do. A rectangle narrower or shorter than `least` points is too small to zoom to:
     /// the view stays.
     pub fn release(self, view: &mut CanvasView, out: bool, size: Size, pixels_per_point: f32, least: f32, scheme: &ZoomScheme) {
         let Some(corner) = self.corner else { return };
@@ -478,8 +500,13 @@ impl ZoomDrag {
             zoom::anchor(view, self.anchor, self.doc, next, pixels_per_point);
             return;
         }
+        let on_document = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].into_iter().all(|at| {
+            let at = view.to_doc(at);
+            (0.0..=size.width).contains(&at.x) && (0.0..=size.height).contains(&at.y)
+        });
         // The ratio of two screen lengths scales the zoom in any unit.
-        let k = f64::from((view.rect.width() / rect.width()).min(view.rect.height() / rect.height()));
+        let (across, down) = (view.rect.width() / rect.width(), view.rect.height() / rect.height());
+        let k = f64::from(if self.fill && on_document { across.max(down) } else { across.min(down) });
         let next = scheme.clamp(current * k, size);
         let target = view.to_doc(rect.center());
         let middle = view.rect.center();
@@ -509,16 +536,25 @@ impl ZoomDrag {
         }
     }
 
+    /// Whether the pointer at `pointer` has made this a drag: a rectangle at any move the host passes on, a scrub once a
+    /// move has reached [`START`](Self::START) points from the press on either axis (the larger of the two offsets).
+    pub fn starts(&self, pointer: Pos2) -> bool {
+        if self.corner.is_some() || self.scrub_start.is_some() {
+            return true;
+        }
+        let offset = (pointer - self.anchor).abs();
+        offset.is_finite() && offset.x.max(offset.y) >= Self::START
+    }
+
     /// The zoom rectangle on screen while it is drawn (Scrubby Zoom off).
     pub fn rect(&self) -> Option<Rect> {
         self.corner.map(|corner| Rect::from_two_pos(self.anchor, corner))
     }
 
-    /// The scrubby zoom for a horizontal drag of `dx` points from a press at `zoom0`, within the document's range: the
-    /// first [`SLOW_START`](Self::SLOW_START) points at half the rate, then one doubling per [`DOUBLING`](Self::DOUBLING).
+    /// The scrubby zoom for a horizontal drag of `dx` points past the scrub's start from a press at `zoom0`, within the
+    /// document's range: one doubling per [`DOUBLING`](Self::DOUBLING).
     pub fn scrub_zoom(zoom0: f64, dx: f32, size: Size, scheme: &ZoomScheme) -> f64 {
-        let slow = dx.abs().min(Self::SLOW_START) / 2.0;
-        scheme.clamp(zoom0 * Self::doublings(dx - slow.copysign(dx)).exp2(), size)
+        scheme.clamp(zoom0 * Self::doublings(dx).exp2(), size)
     }
 
     /// The doublings in `dx` points at the plain rate. 40 doublings already span far more than the zoom range; the bound
