@@ -37,6 +37,10 @@ crates/cms/tests/data/FOGRA39.txt: FOGRA39 characterisation data, distributed un
   the data are distributed unmodified and Fogra is identified as the source. The designation
   FOGRAxx may be used solely to identify the respective reference data. Such use does not
   imply certification, approval or endorsement by Fogra."
+crates/cms/data/FOGRA51.txt, crates/cms/data/FOGRA52.txt: FOGRA51 and FOGRA52 characterisation
+  data, distributed unmodified, under the same Fogra terms as FOGRA39.txt above.
+  Source: Fogra (Fogra Forschungsinstitut für Medientechnologien e.V.), www.fogra.org, from
+  https://fogra.org/fileadmin/files/7_downloads/Charakterisierungsdaten/F51-52.zip
 crates/text/assets/hyphen/en-us.dic: public domain, derived from the Moby Hyphenator II list by
   Grady Ward (Project Gutenberg eBook #3204).
 crates/proof/data/en-words.dic: public domain, the words of the Moby Hyphenator II list by Grady
@@ -259,6 +263,11 @@ The mesh operations in crates/mesh-ops are moved from:
   3133062968b8a1566eda12a357cb06062db16687.
   https://github.com/storytold/materialcraft
   Copyright (c) 2026 ArtCraft Team and the MaterialCraft contributors.
+- EffectCraft, crates/model (src/triangulate.rs, extrude.rs, prim.rs and tests.rs; the
+  polygon triangulation, outline extrusion and shapes, and their tests), revision
+  fae7ad76412f29b104a4f070373020f70bd9b479.
+  https://github.com/storytold/effectcraft
+  Copyright (c) 2026 ArtCraft Team and the EffectCraft contributors.
   All licensed MIT OR Apache-2.0.
 
 The image-based lighting in crates/pbr (craft-pbr) is adapted from:
