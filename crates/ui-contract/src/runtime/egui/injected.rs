@@ -46,7 +46,6 @@ pub(crate) fn key_press(key: egui::Key, modifiers: Modifiers) -> Event {
 }
 
 /// The auto-repeat of a held `key`.
-#[cfg(feature = "testing")]
 pub(crate) fn key_repeat(key: egui::Key, modifiers: Modifiers) -> Event {
     Event::Key { key, physical_key: Some(key), pressed: true, repeat: true, modifiers }
 }
