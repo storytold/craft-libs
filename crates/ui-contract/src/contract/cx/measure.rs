@@ -186,8 +186,10 @@ impl<C: Component> MeasureCx<'_, C> {
         body: &mut dyn FnMut(&mut Ui, &mut crate::contract::BodyCx<'_>) -> R,
         proposal: Proposal,
     ) -> Vec2 {
-        let _ = (&key, &container, &body, &proposal);
-        todo!("ot.F9")
+        // The id and env are the ones `PaintUi::container` shows the container under, so the measure memo keys the
+        // measurement where the shown run reads it.
+        let id = self.id.with(key);
+        crate::contract::run::measure_container(container, self.ui, proposal, body, Some(id), Some(&self.under()))
     }
 
     /// Measures a child as `PaintUi::labelled` will show it with `side`: under the inside label `side` gives it

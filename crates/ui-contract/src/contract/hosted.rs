@@ -60,6 +60,13 @@ where
     pub fn new(container: C, body: B, output: F) -> Self {
         HostingBody { container, body, output, shown: true }
     }
+
+    /// Keeps the slot as large as the container measures and shows nothing in it.
+    #[must_use]
+    pub fn hidden(mut self) -> Self {
+        self.shown = false;
+        self
+    }
 }
 
 impl<H: Component, C, B, F, R> Hosted<H> for HostingBody<C, B, F>
@@ -69,17 +76,17 @@ where
     F: FnOnce(Inner<C::Output, R>),
 {
     fn measure(&mut self, cx: &MeasureCx<'_, H>, key: HostedKey, proposal: Proposal) -> Vec2 {
-        let _ = (cx, key, proposal, &mut self.container, &mut self.body, self.shown);
-        todo!("ot.F10")
+        cx.container(key, &mut self.container, &mut self.body, proposal)
     }
 
     fn show(self: Box<Self>, ui: &mut PaintUi<'_>, key: HostedKey, rect: Rect) {
-        let _ = (ui, key, rect, self.output);
-        todo!("ot.F10")
+        if self.shown {
+            (self.output)(ui.container(key, rect, self.container, self.body));
+        }
     }
 
     fn role(&self) -> Role {
-        todo!("ot.F10")
+        C::ROLE
     }
 }
 
