@@ -16,7 +16,7 @@ use std::ops::{Range, RangeInclusive};
 pub(crate) const GROOVE: PartKey = PartKey::new("groove");
 
 /// How wide a tab knob is, in its heights: the old Classic slider thumb, 10 by 16.
-const TAB_WIDTH_IN_HEIGHTS: f32 = 0.625;
+pub const TAB_WIDTH_IN_HEIGHTS: f32 = 0.625;
 
 /// The size of a thumb on a value track, from the theme's knob shape: a round knob is the control's glyph across; a
 /// tab is the control's icon side tall and narrower than that.

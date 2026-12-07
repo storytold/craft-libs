@@ -2,13 +2,14 @@
 //! edited as the session's edits. Name, variants and contrast intent belong to Theme Info.
 
 use crate::editing::{HeldColor, LayerHeader, ReadOnly, Refusal, color_edits, refusal_message, session_edits};
-use crate::scope::{ModeLink, Modes, Scope, seed_edit};
+use crate::role_menu::show_menu;
+use crate::scope::{ModeLink, Modes, Scope, drive_all, seed_edit};
 use crate::selection::{Selection, ShapeKey};
 use crate::shape_glyph::ShapeGlyph;
 use crate::session::SessionEdit;
 use craft_behavior::{EditEvents, IconId};
 use craft_color_ui::ui::{ColorPopover, PickedColor};
-use craft_theme::edit::{Edit, Key, Meta, Seed, ShapeField, ShapeValue, Value, read};
+use craft_theme::edit::{Edit, Key, Meta, PinSlot, Seed, ShapeField, ShapeValue, Value, read};
 use craft_theme::graph::DependencyGraph;
 use craft_theme::variant::Tone;
 use craft_theme::{
@@ -22,6 +23,7 @@ use craft_ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, Outbox, Pattern,
 use craft_ui::display::{Icon, Shade, Text};
 use craft_ui::form::{Field, FieldGroup, Help};
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::menu::MenuRow;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::{IconSet, IconSpec};
 use craft_ui::runtime::env::Label;
@@ -279,6 +281,10 @@ impl Form<'_> {
                                 out.edits.extend(color_edits(&events, &label, |color| seed_edit(theme, modes, seed, color)));
                             }
                             SeedInput::Selected => out.select = Some(Selection::Seed(seed)),
+                            SeedInput::DriveAll => {
+                                let roles = graph.hand_set_under(seed);
+                                out.edits.extend(drive_all(theme, &PinSlot::theme(), modes, seed, &roles));
+                            }
                         }
                     }
                 }
@@ -641,7 +647,13 @@ enum SeedInput {
     Picked(EditEvents<PickedColor>),
     /// The row's button was clicked.
     Selected,
+    /// Let the seed drive all: its menu row was picked.
+    DriveAll,
 }
+
+/// The row of a seed's context menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DriveAllRow;
 
 fn seed_row(props: &mut SeedRow<'_>, ui: &mut Ui) {
     let SeedRow { seed, color, steps, failing, drives, by_hand, on, changed, editable, locked, input } = props;
@@ -659,8 +671,15 @@ fn seed_row(props: &mut SeedRow<'_>, ui: &mut Ui) {
                 Icon::new(IconId::new("lock").into()).tooltip(crate::words::SEEDS_LOCKED).show(ui);
             }
             let tip = crate::words::seed_tip(*seed);
-            if ToggleButton::new(format!("{name} seed"), Bind::given(*on)).painted(name).tooltip(tip).show(ui).clicks > 0 {
+            let button = ToggleButton::new(format!("{name} seed"), Bind::given(*on)).painted(name).tooltip(tip).show(ui);
+            if button.clicks > 0 {
                 input.send(SeedInput::Selected);
+            }
+            if !by_hand.is_empty() {
+                let rows = [MenuRow::Entry(Entry::new(DriveAllRow, crate::words::drive_all(*seed)).enabled(*editable))];
+                if show_menu(ui, &format!("{name} seed menu"), &button.response, &rows).is_some() {
+                    input.send(SeedInput::DriveAll);
+                }
             }
             if *changed {
                 Icon::new(IconId::new("circle").into()).tone(Tone::Accent).show(ui);

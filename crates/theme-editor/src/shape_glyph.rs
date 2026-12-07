@@ -4,16 +4,13 @@
 
 use craft_ui::primitives::Glyph;
 use craft_ui::style::UiTokens;
+use craft_ui::value_drag::TAB_WIDTH_IN_HEIGHTS;
 use egui::{Color32, CornerRadius, Painter, Rect, Stroke, StrokeKind, Vec2, vec2};
 
-/// How wide a tab thumb is, in its heights: a slider's tab thumb is 10 by 16.
-const TAB_WIDTH_IN_HEIGHTS: f32 = 0.625;
 /// How far a glyph stays inside its square, as a share of the side.
 const INSET: f32 = 0.12;
 /// How much of the ink fills a picture's face.
 const FACE: f32 = 0.35;
-/// The corner of a square well and of a thumb's tab, as a share of the side.
-const CORNER: f32 = 0.18;
 /// How far the inner edge of a bevel stands inside the outer one, as a share of the side.
 const BEVEL: f32 = 0.14;
 
@@ -44,16 +41,18 @@ impl Glyph for ShapeGlyph {
         let size = rect.size();
         let edge = Stroke::new(tokens.stroke.thin, color);
         let face = color.gamma_multiply(FACE);
-        let corner = CornerRadius::from(side * CORNER);
+        // A square well's corners are the theme's `radius.sm` at the well's size (`icon.lg`); a tab thumb is a pill.
+        let well = UiTokens::corner(tokens.shape.radius.sm * side / tokens.size.icon.lg);
+        let tab_corner = UiTokens::corner(tokens.shape.radius.pill.min(size.y * TAB_WIDTH_IN_HEIGHTS / 2.0));
         match self {
             ShapeGlyph::KnobRound | ShapeGlyph::WellRound => {
                 painter.circle(rect.center(), size.x / 2.0, face, edge);
             }
             ShapeGlyph::KnobTab => {
                 let tab = Rect::from_center_size(rect.center(), vec2(size.y * TAB_WIDTH_IN_HEIGHTS, size.y));
-                painter.rect(tab, corner, face, edge, StrokeKind::Inside);
+                painter.rect(tab, tab_corner, face, edge, StrokeKind::Inside);
             }
-            ShapeGlyph::WellSquare => painter.rect(rect, corner, face, edge, StrokeKind::Inside),
+            ShapeGlyph::WellSquare => painter.rect(rect, well, face, edge, StrokeKind::Inside),
             ShapeGlyph::EdgeFlat => painter.rect(rect, CornerRadius::ZERO, face, edge, StrokeKind::Inside),
             ShapeGlyph::EdgeBevel => {
                 painter.rect(rect, CornerRadius::ZERO, face, edge, StrokeKind::Inside);

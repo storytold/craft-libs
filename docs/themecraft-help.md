@@ -33,7 +33,7 @@ The bar over the preview picks the scene, the mode (Light, Dark or side by side)
 
 ## Change a colour
 
-1. Click a seed in Basics, or a role in Roles. The Inspector shows it. Editing a seed in Basics selects it too. The Seed inspector lists the roles it drives and, under a broken-link icon, the roles set by hand that it would drive; a seed whose roles are all set by hand changes nothing until they follow it again.
+1. Click a seed in Basics, or a role in Roles. The Inspector shows it. Editing a seed in Basics selects it too. The Seed inspector lists the roles it drives and, under a broken-link icon, the roles set by hand that it would drive; a seed whose roles are all set by hand changes nothing until they follow it again. **Let {seed} drive all** (the seed row's context menu, and the Inspector's by-hand list) removes those pins in one undo step.
 2. Change the colour there. Every role that depends on it moves too.
 3. Undo with Edit › Undo (`Cmd+Z`).
 

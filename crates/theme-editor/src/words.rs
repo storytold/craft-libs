@@ -195,6 +195,11 @@ pub(crate) fn seed_tip(seed: Seed) -> &'static str {
     }
 }
 
+/// The label of the action that unpins every role a seed would drive.
+pub(crate) fn drive_all(seed: Seed) -> String {
+    format!("Let {} drive all", crate::code::seed_code(seed))
+}
+
 /// The text of a seed's drive count: the roles it moves and those set by hand.
 pub(crate) fn drives_line(drives: usize, by_hand: usize) -> String {
     if by_hand == 0 { format!("drives {drives}") } else { format!("drives {drives} · {by_hand} by hand") }
