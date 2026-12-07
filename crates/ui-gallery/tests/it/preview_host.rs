@@ -114,6 +114,7 @@ fn a_side_under_an_app_scope_paints_the_apps_values() {
             let mut state = shown.borrow_mut();
             let sides = sides(&state);
             let mut layout = SidesLayout::of(&state);
+            layout.traced = true;
             show_sides(ui, &mut layout, &sides, &Marked::new(&[], &[], None), &mut scene);
             layout.store(&mut state);
         });
@@ -333,6 +334,7 @@ fn compare_with_base_shows_the_base_while_held() {
         let theme = state.in_place(&draft, Some(&based_on)).unwrap_or_else(|| Arc::clone(&draft));
         let sides = sides_of(&state, &theme);
         let mut layout = SidesLayout::of(&state);
+        layout.traced = true;
         show_sides(ui, &mut layout, &sides, &Marked::new(&[], &[], None), &mut scene);
         layout.store(&mut state);
     });

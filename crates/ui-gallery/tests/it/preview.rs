@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
-const TOGGLE: &str = "Show edits in the editor too";
+const TOGGLE: &str = "Preview Current Theme in ThemeCraft";
 
 fn theme_json(id: &str) -> String {
     format!(

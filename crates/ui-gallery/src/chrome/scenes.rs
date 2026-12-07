@@ -263,23 +263,33 @@ fn show_side(
         let mut clicked = Vec::new();
         let mut chosen = Vec::new();
         let (picked, tool) = (io.picked.filter(|part| part.region == key).map(|part| part.element), io.tool);
-        Stack::new().fill().id_salt((key, "marks")).show_at(ui, room, |ui, _| {
-            let props = MarksProps {
-                region: key,
-                mode: side.mode,
-                roles: marked.roles,
-                group: marked.group,
-                changed: marked.changed,
-                issue: marked.issue,
-                picked,
-                tool,
-                target: !io.target_shown,
-                zoom,
-                clicked: Outbox::new(&mut clicked),
-                menu: Outbox::new(&mut chosen),
-            };
-            let _ = MemoView::new("preview.marks", props, marks_view).show(ui);
-        });
+        // Nothing to outline and no pick possible: no marks view at all, so an idle side has none to run. Cmd or Ctrl
+        // held picks once without the tool.
+        let marking = !marked.roles.is_empty()
+            || !marked.changed.is_empty()
+            || marked.issue.is_some()
+            || picked.is_some()
+            || tool
+            || craft_ui::runtime::pointer::mods(ui.ctx()).cmd;
+        if marking {
+            Stack::new().fill().id_salt((key, "marks")).show_at(ui, room, |ui, _| {
+                let props = MarksProps {
+                    region: key,
+                    mode: side.mode,
+                    roles: marked.roles,
+                    group: marked.group,
+                    changed: marked.changed,
+                    issue: marked.issue,
+                    picked,
+                    tool,
+                    target: !io.target_shown,
+                    zoom,
+                    clicked: Outbox::new(&mut clicked),
+                    menu: Outbox::new(&mut chosen),
+                };
+                let _ = MemoView::new("preview.marks", props, marks_view).show(ui);
+            });
+        }
         io.target_shown = true;
         io.out = clicked.pop().or(io.out);
         io.role = chosen.pop().or(io.role);

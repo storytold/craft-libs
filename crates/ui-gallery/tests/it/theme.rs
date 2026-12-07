@@ -435,8 +435,18 @@ fn a_saved_theme_layout_without_the_newer_panels_loads_with_them() {
 /// the dock, and apart from its neighbours.
 #[trial]
 fn every_bar_member_is_shown_whole_at_1280() {
-    const LABELS: [&str; 10] =
-        ["Theme", "Light", "Dark", "System", "More appearance settings", "App", "Accent", "Shell mode", "Show edits in the editor too", "Components"];
+    const LABELS: [&str; 10] = [
+        "Theme",
+        "Light",
+        "Dark",
+        "System",
+        "More appearance settings",
+        "App",
+        "Accent",
+        "Shell mode",
+        "Preview Current Theme in ThemeCraft",
+        "Components",
+    ];
     let (_gallery, mut fixture, _tmp) = mine_in("developer");
     let members = |fixture: &Fixture| -> Vec<egui::Rect> {
         LABELS.iter().map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is in the tree")).rect).collect()

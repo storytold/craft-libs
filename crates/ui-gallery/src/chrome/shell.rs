@@ -648,7 +648,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
             rerun_for_output(ui.ctx(), "the preview's menu selected a role the panels showed");
         }
     }
-    if outlines_cleared {
+    if outlines_cleared && viewer.themes.selection.outlined().is_some() {
         viewer.themes.selection.edit(|selected| selected.outline(None));
     }
     if let Some(part) = pick_out {
