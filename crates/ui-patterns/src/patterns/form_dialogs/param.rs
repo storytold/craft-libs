@@ -621,6 +621,7 @@ pub(crate) struct RowOptions {
     /// The radio option or Bool row this row stands under ([`Param::under_option`], [`Param::under_row`]).
     under_option: Option<String>,
     not_remembered: bool,
+    remember_text: bool,
     /// The lines a multi-line text row shows.
     lines: Option<usize>,
     /// The most characters a text row takes ([`Param::max_chars`]).
@@ -1551,6 +1552,18 @@ impl Param {
     pub fn multiline(mut self, lines: usize) -> Self {
         self.options.get_or_insert_default().lines = Some(lines);
         self
+    }
+
+    /// Includes a text row in this form's remembered values. Text is otherwise excluded, so document-specific
+    /// names and paths do not leak into unrelated openings. `not_remembered` still takes precedence.
+    #[must_use]
+    pub fn remember_text(mut self) -> Self {
+        self.options.get_or_insert_default().remember_text = true;
+        self
+    }
+
+    pub(crate) fn remembers_text(&self) -> bool {
+        self.option().remember_text && matches!(self.kind, ParamKind::Text { .. })
     }
 
     /// Leaves the row out of the remembered values: a choice that refers to something in the document (a depth
