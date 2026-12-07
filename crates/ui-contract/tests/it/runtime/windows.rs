@@ -1422,6 +1422,33 @@ fn a_palette_shown_again_after_a_restore_gives_the_focus_back_to_the_main_window
     windows.focus(tool);
     let back: usize = (0..4).map(|_| focus_to_root(&frame(&windows, false, false))).sum();
     assert_eq!(back, 0, "a palette the user focuses well after the restore keeps the focus");
+
+    // The main window is minimized again: in the frame that reports it, and in the frame that hides the palette, the
+    // palette reporting the focus gives none back, which would restore the main window.
+    let restores = |out: &Out| {
+        focus_to_root(out)
+            + out.commands.iter().filter(|(id, command)| *id == ViewportId::ROOT && *command == ViewportCommand::Minimized(false)).count()
+    };
+    for late in [false, true] {
+        let (windows, frame, tool) = restored();
+        let mut back = 0;
+        if late {
+            back += restores(&frame(&windows, true, false));
+        }
+        windows.focus(tool);
+        back += (0..4).map(|_| restores(&frame(&windows, true, false))).sum::<usize>();
+        assert_eq!(back, 0, "the main window minimized again as the palette took the focus: the palette gives none back (late: {late})");
+    }
+
+    let (windows, frame, tool) = restored();
+    windows.focus(tool);
+    assert_eq!(focus_to_root(&frame(&windows, false, false)), 1, "the shown palette took the focus: the main window gets it back");
+    // The palette gives the focus up before the main window reports it: the app is not away, and the palette stays on top.
+    windows.focus(ViewportId::from_hash_of("no window"));
+    for _ in 0..3 {
+        let level = builder_titled(&frame(&windows, false, false), "tool").1.window_level;
+        assert_eq!(level, Some(egui::WindowLevel::AlwaysOnTop), "the focus is on its way to the main window");
+    }
 }
 
 /// A tool window asks for the Windows tool-window style, and a document window, a tool window with a taskbar entry

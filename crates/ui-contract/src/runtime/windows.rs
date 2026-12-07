@@ -141,9 +141,9 @@ pub(crate) struct Shared {
     /// The pass time until which a closed popup window's focus is on its way to the window it was opened from
     /// ([`FOCUS_HANDOFF_WAIT`]); cleared once a window of the app reports the focus.
     focus_handoff: Option<f64>,
-    /// The popup windows that opened to take the OS focus, each with the pass time until which the focus is on its way
-    /// to it ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window reports the focus, closes or is no longer shown,
-    /// or its wait is over.
+    /// The popup windows that opened to take the OS focus, and the windows a palette shown again hands the focus back
+    /// to, each with the pass time until which the focus is on its way to it ([`FOCUS_HANDOFF_WAIT`]); each is dropped
+    /// once its window reports the focus, closes or is no longer shown, or its wait is over.
     focus_opening: Vec<(ViewportId, f64)>,
 }
 

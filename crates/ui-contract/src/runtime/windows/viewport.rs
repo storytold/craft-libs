@@ -3,13 +3,13 @@
 use super::host::monitors;
 use super::native::{WindowAction, act, keep_borderless, route_hit_test};
 use super::placement::{record_placement, saved_placement};
-use super::shell::{app_id, base_shell, os_of, refresh};
+use super::shell::{app_id, base_shell, os_of, refresh, shell_of};
 use super::spec::{WindowLevel, WindowSpec, frame_of_spec};
 use super::{Record, refuse_close_under_modal, shared};
 use crate::runtime::egui::viewports;
 use crate::runtime::frame::PerViewport;
 use craft_behavior::placement::{Defaults, place};
-use craft_host::target::{Os, WindowChrome, WindowKind};
+use craft_host::target::{Backend, Os, WindowChrome, WindowKind};
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2, ViewportId};
 
 /// What a viewport mount asks for.
@@ -181,7 +181,13 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         });
         return;
     }
-    hand_focus_back(ctx, viewport);
+    // A palette hidden again before its focus came back gives none back: the focus would restore the minimized main
+    // window.
+    if hidden {
+        PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back = None);
+    } else {
+        hand_focus_back(ctx, viewport);
+    }
     // The window's pass read where it is now: a palette moved onto a popup or off it is decided again in the next frame.
     if yields_to_root_layers(ctx, viewport) != yields {
         ctx.request_repaint();
@@ -223,8 +229,27 @@ fn hand_focus_back(ctx: &Context, viewport: ViewportId) {
             to
         })
     });
-    if let Some(to) = back {
-        act(ctx, to, WindowAction::Focus);
+    // A windowless root's focus goes to the document window `act` sends it to. A window minimized again gets no focus:
+    // the focus would restore it.
+    let to = back.map(|to| crate::runtime::egui::root::target(ctx, to)).filter(|to| {
+        let facts = if *to == ViewportId::ROOT {
+            viewports::reported(ctx).into_iter().find(|(id, _)| id == to).map(|(_, facts)| facts)
+        } else {
+            PerViewport::<Record>::with(ctx, *to, |record| record.facts)
+        };
+        !facts.is_some_and(|facts| facts.minimized)
+    });
+    // A Wayland window asks for the user's attention instead of taking the focus: no focus is on its way there.
+    if let Some(to) = to
+        && act(ctx, to, WindowAction::Focus)
+        && shell_of(ctx, to).backend != Backend::Wayland
+    {
+        // Until `to` reports the focus, no window may have it, and the app is not away: its palettes keep their level.
+        let due = now + super::FOCUS_HANDOFF_WAIT;
+        shared(ctx, |shared| {
+            shared.focus_opening.retain(|(window, _)| *window != to);
+            shared.focus_opening.push((to, due));
+        });
     }
 }
 
