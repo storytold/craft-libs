@@ -341,6 +341,14 @@ impl<'a> Bar<'a> {
         self
     }
 
+    /// Applies the kind's padding to `edges` only: a bar of several rows set in a container that gives it a pad of its
+    /// own above and under it (a media bin's header) keeps the kind's padding at its ends alone.
+    #[must_use]
+    pub fn pad_edges(mut self, edges: PadEdges) -> Self {
+        self.props = self.props.pad_edges(edges);
+        self
+    }
+
     /// Paints `kind` behind the bar instead of the chrome: a bar that floats on its own, as a canvas's task bar does,
     /// is a floating surface with its corners and shadow. The over-picture look keeps its scrim.
     #[must_use]

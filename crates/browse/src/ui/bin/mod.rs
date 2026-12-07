@@ -36,8 +36,9 @@ use craft_theme::{Srgba, TypeRole};
 use craft_ui::bars::{Bar, BarKind, BreadcrumbBar};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
-    Bind, BodyCx, ColumnEvent, ColumnSort, ColumnSpec, CommandSet, Commands as _, ContextMenuRequest, DragPayload, DragSelection, Entry, ListDrag,
-    NoValue, OpenChange, Outcome, Pattern, Props as _, ReorderMove, RowAlign, Show as _, ShowContainer as _, Sizing, clicked,
+    Bind, BodyCx, ColumnEvent, ColumnSort, ColumnSpec, CommandSet, Commands as _, ContextMenuRequest, DragPayload, DragSelection, Entry, Gap,
+    ListDrag, NoValue, OpenChange, Outcome, Pad, PadEdges, Pattern, Props as _, ReorderMove, RowAlign, Show as _, ShowContainer as _, Sizing,
+    clicked,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -47,6 +48,7 @@ use craft_ui::runtime::commands::CommandRef;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::sections::{DropAction, FooterAction};
+use craft_ui::style::SurfaceKind;
 use craft_ui::text::TextField;
 use craft_ui::tile_grid::{TileBadge, TileStatus, TileZoom, ZoomStep};
 use egui::{Id, Pos2, Response, Ui, Vec2};
@@ -69,6 +71,20 @@ const ZOOM_DEFAULT: f64 = 1.0;
 const ZOOM_MIN: f64 = 0.5;
 const ZOOM_MAX: f64 = 4.0;
 const ZOOM_STEP: f64 = 0.25;
+
+/// How tightly a [`MediaBin`] sets its header and footer round its view, app-wide. An app sets it once at its root
+/// (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum MediaBinChrome {
+    /// The header a tool bar padded on every edge, the view and the footer the body's gap apart.
+    #[default]
+    Standard,
+    /// FilmCraft's: the header's rows a tight pad under the panel's top and over the view, and the footer against the
+    /// view, so the view keeps the rows a video editor's Project panel showed.
+    Tight,
+}
 
 /// The header's rows: the title, then the search.
 const TWO_ROWS: NonZeroU8 = NonZeroU8::MIN.saturating_add(1);
@@ -949,43 +965,61 @@ where
             };
             let crumbs = crumbs_of(model, local.shown.as_ref(), root_label.as_ref().unwrap_or(&words.root));
             let shown = local.shown.clone();
-            let _ = Bar::new(Label::Empty, BarKind::Tool).rows(TWO_ROWS).show(ui, |ui, _| {
-                Row::new().fill_width().show(ui, |ui, _| {
-                    // The suite's one glyph for going up to the parent folder, as the file browsers draw it.
-                    let up = IconButton::new(IconId::new("arrow_up")).label(words.up.clone()).enabled(shown.is_some());
-                    let up = if let Some(key) = key(prefix.as_deref(), "up") { up.automation_key(key) } else { up };
-                    let up = up.show(ui);
-                    if clicked(&up) {
-                        let to = shown.as_ref().and_then(|key| model.parent(key));
-                        local.apply(&BinEvent::Navigate(to.clone()));
-                        events.push(BinEvent::Navigate(to));
-                    }
-                    let breadcrumb = BreadcrumbBar::new(words.path.clone(), &crumbs);
-                    let breadcrumb = if let Some(key) = key(prefix.as_deref(), "breadcrumb") { breadcrumb.automation_key(key) } else { breadcrumb };
-                    if let Some(target) = breadcrumb.show(ui).picked {
-                        local.apply(&BinEvent::Navigate(target.clone()));
-                        events.push(BinEvent::Navigate(target));
-                    }
-                });
-                // The field at the field length with the host's search actions after it, the count at the end edge.
-                Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
-                        let typed = local.search.clone();
-                        let search =
-                            TextField::search(words.search.clone(), Bind::bound(&mut local.search)).placeholder(words.search.clone()).drives(list_id);
-                        let search = if let Some(key) = key(prefix.as_deref(), "search") { search.automation_key(key) } else { search };
-                        search.show(ui);
-                        if local.search != typed {
-                            events.push(BinEvent::Search(local.search.clone()));
+            let tight = env.get::<MediaBinChrome>() == MediaBinChrome::Tight;
+            let mut show_header = |ui: &mut Ui| {
+                let header_bar = Bar::new(Label::Empty, BarKind::Tool).rows(TWO_ROWS);
+                let header_bar = if tight { header_bar.pad_edges(PadEdges::Inline) } else { header_bar };
+                let _ = header_bar.show(ui, |ui, _| {
+                    Row::new().fill_width().show(ui, |ui, _| {
+                        // The suite's one glyph for going up to the parent folder, as the file browsers draw it.
+                        let up = IconButton::new(IconId::new("arrow_up")).label(words.up.clone()).enabled(shown.is_some());
+                        let up = if let Some(key) = key(prefix.as_deref(), "up") { up.automation_key(key) } else { up };
+                        let up = up.show(ui);
+                        if clicked(&up) {
+                            let to = shown.as_ref().and_then(|key| model.parent(key));
+                            local.apply(&BinEvent::Navigate(to.clone()));
+                            events.push(BinEvent::Navigate(to));
                         }
-                        for (icon, command) in &search_actions {
-                            IconButton::command(icon.clone(), command.clone()).show(ui);
+                        let breadcrumb = BreadcrumbBar::new(words.path.clone(), &crumbs);
+                        let breadcrumb =
+                            if let Some(key) = key(prefix.as_deref(), "breadcrumb") { breadcrumb.automation_key(key) } else { breadcrumb };
+                        if let Some(target) = breadcrumb.show(ui).picked {
+                            local.apply(&BinEvent::Navigate(target.clone()));
+                            events.push(BinEvent::Navigate(target));
                         }
                     });
-                    // The count keeps one line: the search field narrows first.
-                    Text::new(count_text.clone()).sample(count_text.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+                    // The field at the field length with the host's search actions after it, the count at the end edge.
+                    Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                        Row::new().show(ui, |ui, _| {
+                            let typed = local.search.clone();
+                            let search = TextField::search(words.search.clone(), Bind::bound(&mut local.search))
+                                .placeholder(words.search.clone())
+                                .drives(list_id);
+                            let search = if let Some(key) = key(prefix.as_deref(), "search") { search.automation_key(key) } else { search };
+                            search.show(ui);
+                            if local.search != typed {
+                                events.push(BinEvent::Search(local.search.clone()));
+                            }
+                            for (icon, command) in &search_actions {
+                                IconButton::command(icon.clone(), command.clone()).show(ui);
+                            }
+                        });
+                        // The count keeps one line: the search field narrows first.
+                        Text::new(count_text.clone()).sample(count_text.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+                    });
                 });
-            });
+            };
+            if tight {
+                // The header's rows stand a tight pad under the panel's top and over the view, its kind's pad at its ends.
+                let _ = Stack::new()
+                    .pad(Pad::Tight)
+                    .pad_edges(PadEdges::Block)
+                    .surface(SurfaceKind::Chrome)
+                    .fill_width()
+                    .show(ui, |ui, _| show_header(ui));
+            } else {
+                show_header(ui);
+            }
             if let Some(header) = header.borrow_mut().as_mut() {
                 header(ui);
             }
@@ -1102,6 +1136,8 @@ where
         };
 
         let stack = Stack::new().fill().command_scope(MediaBinCommand::SCOPE).footer(footer_region);
+        // The tight chrome sets the footer, which draws its own rule, against the view.
+        let stack = if Env::of(ui).get::<MediaBinChrome>() == MediaBinChrome::Tight { stack.footer_gap(Gap::None) } else { stack };
         let shown = stack.show(ui, body);
         let (response, mut events, menu) = shown.inner.unwrap_or_else(|| (shown.output.clone(), Vec::new(), None));
         events.extend(footer_events.take());

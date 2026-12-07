@@ -632,3 +632,27 @@ fn bins_keep_name_order_under_a_column_they_have_no_value_in() {
     let by_name = sorted_rows("name", true);
     assert_eq!(&by_name[..3], ["Footage", "Empty", "Audio"], "sorted by name, the bins follow the direction: {by_name:?}");
 }
+
+/// The search field's rect and the List view's first row's rect under `chrome`.
+fn chrome_rects(chrome: craft_browse::ui::MediaBinChrome) -> (egui::Rect, egui::Rect) {
+    let mut state = BinState::<u32>::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = MediaBin::new("Project", Bind::bound(&mut state), &Project).show(ui);
+    });
+    fixture.root_value(chrome).room(vec2(600.0, 700.0)).settle();
+    let search = fixture.by_label("Search").expect("the search field").rect;
+    let first = fixture.by_label("Footage").expect("the first bin's row").rect;
+    (search, first)
+}
+
+/// The tight chrome (FilmCraft's) sets the header's rows nearer the panel's top and the view under them, so the view
+/// starts higher than under the standard chrome.
+#[trial]
+fn the_tight_chrome_sets_the_header_and_the_view_higher() {
+    use craft_browse::ui::MediaBinChrome;
+    let (standard_search, standard_row) = chrome_rects(MediaBinChrome::Standard);
+    let (tight_search, tight_row) = chrome_rects(MediaBinChrome::Tight);
+    assert!(tight_search.top() < standard_search.top(), "the search row rises: {tight_search:?} against {standard_search:?}");
+    assert!(tight_row.top() < standard_row.top(), "the view's first row rises: {tight_row:?} against {standard_row:?}");
+    assert!((tight_search.left() - standard_search.left()).abs() < 0.5, "the header keeps its side padding");
+}
