@@ -818,9 +818,10 @@ fn split_at<O: Copy + PartialEq>(
         .flatten();
     // A new gesture that starts over a vertical scroll region does not scroll the view under it sideways (a swipe over
     // a list). A plain wheel over a sideways strip still scrolls the page around it, and Shift's sideways wheel keeps
-    // its taker. This comes before the one-view rule, so the vertical share it keeps can go on to the page.
+    // its taker, whether Shift turned it here or the device sends it sideways already. This comes before the one-view
+    // rule, so the vertical share it keeps can go on to the page.
     let list_inside = |owner: O| under.iter().take_while(|t| t.owner != owner).any(|t| t.scrolls && t.vertical && !t.horizontal && free(t));
-    let horizontal = horizontal.filter(|owner| held.is_some() || shifted || !list_inside(*owner));
+    let horizontal = horizontal.filter(|owner| held.is_some() || wheel.mods.shift || !list_inside(*owner));
     // One gesture scrolls one view: the running gesture's owner keeps it and an axis it does not take goes nowhere, and
     // a new gesture whose axes would go to two views goes to the inner one alone. A sideways drift of the fingers over
     // a list does not scroll the view under it.
@@ -901,6 +902,9 @@ mod tests {
         assert!(sideways.is_empty(), "a sideways-only event of the list's gesture scrolls nothing");
         let fresh = split(&[canvas, list], at, wheel(-5.0, 0.0), WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0);
         assert!(fresh.is_empty(), "a new sideways-only gesture over the list scrolls nothing");
+        let shift = Wheel { mods: Mods::SHIFT, ..wheel(-5.0, 0.0) };
+        let device_sideways = split(&[canvas, list], at, shift, WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0);
+        assert_eq!(owners(device_sideways), [(1, Vec2::new(-5.0, 0.0))], "Shift's sideways wheel from the device scrolls the canvas");
         let beside = split(&[canvas, list], pos2(250.0, 250.0), wheel(-5.0, 0.0), WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0);
         assert_eq!(owners(beside), [(1, Vec2::new(-5.0, 0.0))], "a new sideways gesture beside the list scrolls the canvas");
     }
