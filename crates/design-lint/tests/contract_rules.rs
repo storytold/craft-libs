@@ -31,7 +31,7 @@ fn rules_at(src: &str, path: &str, scope: &StaticScope) -> Vec<&'static str> {
 }
 
 /// Reject fixtures: file and the rules it must trigger (all of them, nothing else).
-const REJECT: [(&str, &[&str]); 20] = [
+const REJECT: [(&str, &[&str]); 21] = [
     ("behavior-pipeline-only.rs", &["behavior/pipeline-only"]),
     ("props-reserved-setter.rs", &["props/reserved-setter"]),
     ("props-hand-setter.rs", &["props/hand-setter"]),
@@ -45,6 +45,7 @@ const REJECT: [(&str, &[&str]); 20] = [
     ("style-token-read.rs", &["style/token-read"]),
     ("style-instance-setter.rs", &["style/instance-setter"]),
     ("style-to-egui.rs", &["style/to-egui"]),
+    ("style-colors-visited.rs", &["style/colors-visited"]),
     ("contract-entry.rs", &["contract/entry"]),
     ("contract-shadow.rs", &["contract/shadow"]),
     ("contract-widget.rs", &["contract/widget"]),

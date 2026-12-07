@@ -15,10 +15,13 @@ pub struct BezierStyle {
     /// The halo under a segment the hover mark shows.
     pub(crate) halo: StyleColor,
     /// An anchor: a hollow square.
+    #[style(colors)]
     pub(crate) anchor: HandleLook,
     /// The end of a direction handle.
+    #[style(colors)]
     pub(crate) control: HandleLook,
     /// The anchor or handle end under the pointer, which a click would take.
+    #[style(colors)]
     pub(crate) close: HandleLook,
     pub(crate) focus: FocusLook,
     /// The width of an outline.

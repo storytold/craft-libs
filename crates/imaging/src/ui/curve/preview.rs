@@ -16,6 +16,7 @@ use egui::{Rect, Response, Vec2};
 pub struct CurvePreviewStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(colors)]
     look: PlotLook,
     /// The side of the preview.
     side: f32,

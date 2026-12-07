@@ -188,6 +188,7 @@ fn ring(rect: egui::Rect) -> PaintShape {
 pub struct AnnotationOverlayStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(colors)]
     handle: HandleLook,
     line: StyleColor,
     text_size: f32,

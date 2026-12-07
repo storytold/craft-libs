@@ -27,6 +27,7 @@ pub struct NodeStyle {
     #[style(surface)]
     surface: SurfaceLook,
     role: TypeRole,
+    #[style(colors)]
     handle: HandleLook,
     /// How far from a port's centre a press or drop still reaches it.
     reach: f32,

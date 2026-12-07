@@ -113,6 +113,7 @@ pub(crate) struct ShortcutTableStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// A group header: a heading row, which places the disclosure the table declares.
+    #[style(colors)]
     header: ListRowStyle,
 }
 

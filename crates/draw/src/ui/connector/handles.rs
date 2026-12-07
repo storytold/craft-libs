@@ -34,6 +34,7 @@ const BEND: PartKey = PartKey::new("bend");
 pub struct ConnectorHandlesStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(colors)]
     look: ConnectorLook,
     /// How far from a site or a side of a target an end still glues to it.
     reach: f32,

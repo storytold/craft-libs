@@ -533,6 +533,7 @@ pub struct GalleryStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// A framed gallery's fill, edge and corner radius.
+    #[style(colors)]
     frame: SurfaceStyle,
     /// The room inside a frame.
     inset: f32,

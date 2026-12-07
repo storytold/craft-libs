@@ -1,10 +1,12 @@
-//! `#[derive(ComponentStyle)]`: the trait from field attributes.
+//! `#[derive(ComponentStyle)]`: the trait from field attributes, and `#[derive(StyleColors)]`: the colour walker of a
+//! look nested in a style.
 
 use crate::util::{named_fields, ui_crate, wrapped};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::punctuated::Punctuated;
-use syn::{Attribute, DeriveInput, Expr, Field, Ident, Token};
+use syn::visit::Visit;
+use syn::{Attribute, DeriveInput, Expr, Field, Ident, Token, Type};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -13,6 +15,118 @@ enum Part {
     Metrics,
     Text,
     Icon,
+    /// A nested look that implements `StyleColors`.
+    Colors,
+}
+
+/// The colour and look types a style field is walked for without a mark: a field whose type names one of them, through
+/// `Option`, `Stateful`, arrays or tuples, holds colours.
+const COLOR_TYPES: [&str; 9] = ["StyleColor", "Color32", "Stroke", "Shadow", "SurfaceLook", "TextLook", "IconLook", "FocusLook", "TrackLook"];
+
+/// Whether `ty` names one of [`COLOR_TYPES`] anywhere in it.
+fn names_color(ty: &Type) -> bool {
+    struct Find(bool);
+    impl<'ast> Visit<'ast> for Find {
+        fn visit_path_segment(&mut self, segment: &'ast syn::PathSegment) {
+            self.0 |= COLOR_TYPES.iter().any(|name| segment.ident == name);
+            syn::visit::visit_path_segment(self, segment);
+        }
+    }
+    let mut find = Find(false);
+    find.visit_type(ty);
+    find.0
+}
+
+/// Whether the derive walks `field`: its type names a colour or look type, or it is marked `#[style(colors)]`.
+fn walked(field: &Field, part: Option<Part>) -> bool {
+    part == Some(Part::Colors) || names_color(&field.ty)
+}
+
+/// The part of a field of a `StyleColors` type: only `#[style(colors)]` is accepted.
+fn colors_part(field: &Field) -> syn::Result<Option<Part>> {
+    let part = part_of(field)?;
+    if part.is_some_and(|part| part != Part::Colors) {
+        return Err(syn::Error::new_spanned(field, "a `StyleColors` field takes only `#[style(colors)]`"));
+    }
+    Ok(part)
+}
+
+/// The calls that walk each named field holding colours, under the path `at` and the state `state` of the generated
+/// `visit_colors_at`.
+fn color_walks(k: &TokenStream, fields: &[(&Field, Option<Part>)]) -> Vec<TokenStream> {
+    fields
+        .iter()
+        .filter(|(field, part)| walked(field, *part))
+        .filter_map(|(field, _)| {
+            let member = field.ident.as_ref()?;
+            let name = member.to_string();
+            Some(quote!(#k::style::StyleColors::visit_colors_at(&self.#member, &at.field(#name), state, out);))
+        })
+        .collect()
+}
+
+/// The match arms of an enum's walk: a named field sits under its name, the one field of a tuple variant at the
+/// enum's own path, a field of a longer tuple variant under its index.
+fn variant_walks(k: &TokenStream, data: &syn::DataEnum) -> syn::Result<Vec<TokenStream>> {
+    let mut arms = Vec::new();
+    for variant in &data.variants {
+        let name = &variant.ident;
+        let mut walks = Vec::new();
+        let pattern = match &variant.fields {
+            syn::Fields::Named(fields) => {
+                let mut binds = Vec::new();
+                for field in &fields.named {
+                    let Some(member) = field.ident.as_ref() else { continue };
+                    if walked(field, colors_part(field)?) {
+                        let text = member.to_string();
+                        binds.push(quote!(#member));
+                        walks.push(quote!(#k::style::StyleColors::visit_colors_at(#member, &at.field(#text), state, out);));
+                    }
+                }
+                quote!(Self::#name { #(#binds,)* .. })
+            }
+            syn::Fields::Unnamed(fields) => {
+                let one = fields.unnamed.len() == 1;
+                let mut binds = Vec::new();
+                for (index, field) in fields.unnamed.iter().enumerate() {
+                    if walked(field, colors_part(field)?) {
+                        let bind = quote::format_ident!("field_{index}");
+                        binds.push(quote!(#bind));
+                        walks.push(if one {
+                            quote!(#k::style::StyleColors::visit_colors_at(#bind, at, state, out);)
+                        } else {
+                            quote!(#k::style::StyleColors::visit_colors_at(#bind, &at.index(#index), state, out);)
+                        });
+                    } else {
+                        binds.push(quote!(_));
+                    }
+                }
+                quote!(Self::#name(#(#binds),*))
+            }
+            syn::Fields::Unit => quote!(Self::#name),
+        };
+        arms.push(quote!(#pattern => { #(#walks)* }));
+    }
+    Ok(arms)
+}
+
+/// `impl StyleColors` whose walk is `body`.
+fn style_colors_impl(k: &TokenStream, input: &DeriveInput, body: TokenStream) -> TokenStream {
+    let ident = &input.ident;
+    let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
+    quote! {
+        impl #impl_generics #k::style::StyleColors for #ident #type_generics #where_clause {
+            #[allow(unused_variables)]
+            fn visit_colors_at(
+                &self,
+                at: &#k::style::SlotPath<'_>,
+                state: #k::style::SlotState,
+                out: &mut dyn ::core::ops::FnMut(#k::style::ColorSlot<'_>),
+            ) {
+                #body
+            }
+        }
+    }
 }
 
 fn part_of(field: &Field) -> syn::Result<Option<Part>> {
@@ -29,10 +143,12 @@ fn part_of(field: &Field) -> syn::Result<Option<Part>> {
                 Part::Text
             } else if meta.path.is_ident("icon") {
                 Part::Icon
+            } else if meta.path.is_ident("colors") {
+                Part::Colors
             } else {
-                return Err(
-                    meta.error("a field is `#[style(surface)]`, `#[style(focus)]`, `#[style(metrics)]`, `#[style(text)]` or `#[style(icon)]`")
-                );
+                return Err(meta.error(
+                    "a field is `#[style(surface)]`, `#[style(focus)]`, `#[style(metrics)]`, `#[style(text)]`, `#[style(icon)]` or `#[style(colors)]`",
+                ));
             };
             if part.replace(found).is_some() {
                 return Err(meta.error("a field carries one `#[style(..)]` part"));
@@ -83,8 +199,11 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
     let fields = named_fields(&input, "ComponentStyle")?;
     let (mut surface, mut focus, mut metrics): (Option<&Field>, Option<&Field>, Option<&Field>) = (None, None, None);
     let (mut texts, mut icons): (Vec<&Field>, Vec<&Field>) = (Vec::new(), Vec::new());
+    let mut parts = Vec::with_capacity(fields.len());
     for field in &fields {
-        let slot = match part_of(field)? {
+        let part = part_of(field)?;
+        parts.push((field, part));
+        let slot = match part {
             Some(Part::Text) => {
                 texts.push(field);
                 continue;
@@ -96,7 +215,7 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
             Some(Part::Surface) => &mut surface,
             Some(Part::Focus) => &mut focus,
             Some(Part::Metrics) => &mut metrics,
-            None => continue,
+            Some(Part::Colors) | None => continue,
         };
         if slot.replace(field).is_some() {
             return Err(syn::Error::new_spanned(field, "at most one field carries each `#[style(..)]` part"));
@@ -125,8 +244,12 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
         let list = Punctuated::<Expr, Token![,]>::from_iter(list);
         quote!(const VARIANTS: &'static [#k::style::Variant] = &[#list];)
     });
+    let walks = color_walks(&k, &parts);
+    let colors = style_colors_impl(&k, &input, quote!(#(#walks)*));
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
     Ok(quote! {
+        #colors
+
         impl #impl_generics #k::style::ComponentStyle for #ident #type_generics #where_clause {
             #variants
             #surface
@@ -137,6 +260,29 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
             fn metrics(&self) -> #k::style::Metrics {
                 self.#metrics_field
             }
+
+            fn visit_colors(&self, out: &mut dyn ::core::ops::FnMut(#k::style::ColorSlot<'_>)) {
+                #k::style::StyleColors::visit_colors_at(self, &#k::style::SlotPath::ROOT, #k::style::SlotState::Any, out);
+            }
         }
     })
+}
+
+/// `#[derive(StyleColors)]`: walks every field that holds colours, as `ComponentStyle`'s derive does; on an enum, the
+/// fields of the variant the value holds.
+pub(crate) fn derive_colors(input: TokenStream) -> syn::Result<TokenStream> {
+    let k = ui_crate();
+    let input: DeriveInput = syn::parse2(input)?;
+    if let syn::Data::Enum(data) = &input.data {
+        let arms = variant_walks(&k, data)?;
+        let body = if arms.is_empty() { quote!() } else { quote!(match self { #(#arms)* }) };
+        return Ok(style_colors_impl(&k, &input, body));
+    }
+    let fields = named_fields(&input, "StyleColors")?;
+    let mut parts = Vec::with_capacity(fields.len());
+    for field in &fields {
+        parts.push((field, colors_part(field)?));
+    }
+    let walks = color_walks(&k, &parts);
+    Ok(style_colors_impl(&k, &input, quote!(#(#walks)*)))
 }

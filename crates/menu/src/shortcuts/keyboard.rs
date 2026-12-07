@@ -336,6 +336,7 @@ pub(crate) struct PaneStyle {
     fills: [StyleColor; 4],
     inks: [StyleColor; 4],
     /// The raised plate of every cap, with its edge, so a cap whose fill is the dialog's own still reads as a key.
+    #[style(colors)]
     plate: SurfaceStyle,
     /// A modifier cap that is on.
     on_fill: StyleColor,

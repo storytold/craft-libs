@@ -34,6 +34,44 @@ pub struct TypeFacts {
     pub component_style: bool,
     /// The `type Style = ..` of its `impl Component`.
     pub style_type: Option<String>,
+    /// A field names a style colour or look type ([`COLOR_TYPES`]), or a type that holds one; crate-wide facts
+    /// follow the named types, a single file's facts see only the colour and look types.
+    pub holds_color: bool,
+}
+
+/// The colour and look types `ComponentStyle`'s and `StyleColors`' derives walk without a mark.
+pub(crate) const COLOR_TYPES: [&str; 9] =
+    ["StyleColor", "Color32", "Stroke", "Shadow", "SurfaceLook", "TextLook", "IconLook", "FocusLook", "TrackLook"];
+
+/// A colour from data, never from tokens: a field of it holds no style colour.
+pub(crate) const DATA_COLOR: &str = "DataColor";
+
+/// Every identifier of a path segment in `ty`, generic arguments included.
+pub(crate) fn type_idents(ty: &syn::Type) -> Vec<String> {
+    struct Idents(Vec<String>);
+    impl<'ast> syn::visit::Visit<'ast> for Idents {
+        fn visit_path_segment(&mut self, segment: &'ast syn::PathSegment) {
+            self.0.push(segment.ident.to_string());
+            syn::visit::visit_path_segment(self, segment);
+        }
+    }
+    let mut idents = Idents(Vec::new());
+    syn::visit::Visit::visit_type(&mut idents, ty);
+    idents.0
+}
+
+/// Whether `ty` names one of [`COLOR_TYPES`].
+pub(crate) fn names_color(ty: &syn::Type) -> bool {
+    type_idents(ty).iter().any(|i| COLOR_TYPES.contains(&i.as_str()))
+}
+
+/// The types of a struct's fields or of every enum variant's fields.
+pub(crate) fn field_types(item: &Item) -> Vec<&syn::Type> {
+    match item {
+        Item::Struct(s) => s.fields.iter().map(|f| &f.ty).collect(),
+        Item::Enum(e) => e.variants.iter().flat_map(|v| v.fields.iter().map(|f| &f.ty)).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The facts of the type names a file mentions.
@@ -152,6 +190,7 @@ pub(crate) fn definition(item: &Item) -> Option<(String, TypeFacts)> {
         overlay_attr: attrs.iter().any(|a| attr_names(a, "component", "overlay")),
         component_style: derived.iter().any(|d| d == "ComponentStyle"),
         style_type: None,
+        holds_color: *ident != DATA_COLOR && field_types(item).into_iter().any(names_color),
     };
     Some((ident.to_string(), facts))
 }

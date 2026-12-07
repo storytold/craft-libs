@@ -34,6 +34,7 @@ pub(crate) struct CommentRowStyle {
     highlight: StyleColor,
     bar: StyleColor,
     /// The surface of a balloon card: the raised surface with square corners.
+    #[style(colors)]
     card: SurfaceStyle,
     avatar: StyleColor,
     avatar_ink: StyleColor,

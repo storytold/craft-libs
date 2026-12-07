@@ -11,7 +11,7 @@ use syn::Item;
 
 use crate::resolve::{Index, Module};
 
-use super::types::{TypeFacts, Types, add_impl, definition, registered_idents, self_name};
+use super::types::{TypeFacts, Types, add_impl, definition, field_types, registered_idents, self_name, type_idents};
 
 type Key = (String, Vec<String>, String);
 
@@ -30,6 +30,7 @@ pub(crate) fn build(index: &Index, rel: &dyn Fn(&Path) -> PathBuf) -> BTreeMap<P
             }
         }
     }
+    held_colors(index, &mut defs);
     for (krate, tree) in &index.trees {
         for module in tree.modules.values() {
             for item in index.items(module) {
@@ -64,4 +65,43 @@ pub(crate) fn build(index: &Index, rel: &dyn Fn(&Path) -> PathBuf) -> BTreeMap<P
         }
     }
     files
+}
+
+/// Marks every type that holds a colour through a field of a type that holds one, until nothing changes. A type's
+/// own colour fields are marked by [`definition`].
+fn held_colors(index: &Index, defs: &mut HashMap<Key, TypeFacts>) {
+    let mut named: Vec<(Key, Vec<Key>)> = Vec::new();
+    for (krate, tree) in &index.trees {
+        for module in tree.modules.values() {
+            for item in index.items(module) {
+                let Some((name, _)) = definition(item) else { continue };
+                let fields: Vec<Key> = field_types(item)
+                    .into_iter()
+                    .flat_map(type_idents)
+                    .filter(|ident| *ident != name)
+                    .filter_map(|ident| key_of(index, krate, module, &ident))
+                    .collect();
+                if !fields.is_empty() {
+                    named.push(((krate.clone(), module.path.clone(), name), fields));
+                }
+            }
+        }
+    }
+    loop {
+        let found: Vec<&Key> = named
+            .iter()
+            .filter(|(key, fields)| {
+                defs.get(key).is_some_and(|f| !f.holds_color) && fields.iter().any(|field| defs.get(field).is_some_and(|f| f.holds_color))
+            })
+            .map(|(key, _)| key)
+            .collect();
+        if found.is_empty() {
+            break;
+        }
+        for key in found {
+            if let Some(facts) = defs.get_mut(key) {
+                facts.holds_color = true;
+            }
+        }
+    }
 }

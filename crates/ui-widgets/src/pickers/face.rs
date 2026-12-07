@@ -35,6 +35,7 @@ pub struct SelectFaceStyle {
     /// The gap between the thumbnail and its caption: `gap.tight`.
     caption_gap: f32,
     /// The field look the chevron is placed by.
+    #[style(colors)]
     field: FieldStyle,
 }
 

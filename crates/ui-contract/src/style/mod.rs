@@ -24,7 +24,7 @@ pub use craft_behavior::{ControlMetrics, Insets, Metrics};
 pub use craft_theme::GroupValues;
 pub use craft_theme::LetterCase;
 pub use craft_theme::{FlagMask, Flags, Mix, Resolve, State, StateMix, Stateful, States, TokenGroup, Tokens, TypeRole, Variant};
-pub use craft_ui_macros::{ComponentStyle, TokenGroup};
+pub use craft_ui_macros::{ComponentStyle, StyleColors, TokenGroup};
 pub(crate) use cx::control_metrics;
 pub use cx::{GlyphRole, StyleCx, VariantParts};
 pub(crate) use icon_packs::PackIcon;
@@ -32,7 +32,8 @@ pub use icon_packs::{IconPack, IconPacks, Icons};
 pub use key::{EnvKey, Ink, StyleKey};
 pub(crate) use look::StyleView;
 pub use look::{
-    ComponentStyle, Corners, DataColor, FieldLook, FocusLook, IconLook, StyleColor, SurfaceKind, SurfaceLook, TextLook, TrackFill, TrackLook,
+    ColorSlot, ComponentStyle, Corners, DataColor, FieldLook, FocusLook, IconLook, SlotPath, SlotState, StyleColor, StyleColors, SurfaceKind,
+    SurfaceLook, TextLook, TrackFill, TrackLook,
 };
 pub use paint::{
     AutoScrollMarkLook, HandleLook, MarkerLook, ResetMarkLook, ResizeLineLook, RuleKind, RuleLook, RuleWidth, ScrollBarKind, ScrollBarLook,
