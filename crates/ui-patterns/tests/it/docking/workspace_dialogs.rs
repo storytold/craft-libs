@@ -178,6 +178,25 @@ fn inline_switcher_actions_sit_under_the_names_and_close_the_list_when_run() {
     assert!(fixture.by_label("Review").is_none(), "running a row closes the list");
 }
 
+// With inline actions wider than the names, each name's row spans the list as the command rows do, so the current
+// workspace's pick fills its row.
+#[trial]
+fn inline_switcher_names_span_the_list_as_its_command_rows_do() {
+    let set = workspaces();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = WorkspaceSwitcher::new(&set).actions(SwitcherActions::Inline).show(ui);
+    });
+    fixture.settle();
+    let select = fixture.by_label("Choose a workspace").expect("the switcher");
+    fixture.click(&select).settle();
+    let reset = fixture.by_label("Reset Workspace").expect("the command rows").rect;
+    let current = fixture.by_label("Mine").expect("the current workspace's row").rect;
+    assert!(
+        (current.left() - reset.left()).abs() <= 1.0 && (current.right() - reset.right()).abs() <= 1.0,
+        "the name's row spans the list: {current:?} against {reset:?}"
+    );
+}
+
 /// Whether the buttons Rename, Delete and Restore Original are enabled.
 fn offered(fixture: &Fixture) -> [bool; 3] {
     ["Rename", "Delete", "Restore Original"].map(|label| !disabled(fixture, label))
