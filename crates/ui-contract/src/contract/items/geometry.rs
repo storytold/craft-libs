@@ -29,14 +29,18 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         self.row_parts.iter().find(|(hash, ..)| part.index == Some(*hash)).map(|&(_, at, _)| at)
     }
 
-    /// Whether the scroll bar shows over the rows' rect `view`: the rows scroll and run past its height.
-    pub(super) fn shows_bar(&self, view: Rect) -> bool {
-        self.scrolls && !self.in_view && self.max_offset(view.height()) > self.min_offset(view.height())
-    }
-
-    /// The rows' rect `view` less the scroll bar's track while the bar shows.
-    pub(super) fn clear_of_bar(&self, view: Rect, thickness: f32, rtl: bool) -> Rect {
-        clear_of_bar(view, self.shows_bar(view), thickness, rtl)
+    /// The rect `area` less the scroll bar's lane: the header's cells and the rows lie in it, the bar's track in the
+    /// lane beside them. The lane is at the end edge of the area, its left edge under right-to-left.
+    pub(super) fn clear_of_lane(&self, area: Rect, rtl: bool) -> Rect {
+        if self.lane <= 0.0 {
+            return area;
+        }
+        let lane = self.lane.min(area.width());
+        if rtl {
+            Rect::from_min_max(Pos2::new(area.min.x + lane, area.min.y), area.max)
+        } else {
+            Rect::from_min_max(area.min, Pos2::new(area.max.x - lane, area.max.y))
+        }
     }
 
     /// The rows' offset is in the layout's coordinates: 0 puts the first row at the view's top. The scroll range runs
@@ -175,19 +179,6 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let edges = section.edges.iter().map(|&x| edge(x)).collect();
             craft_behavior::GridSection::new(self.to_screen(layout, view, section.rect, rtl), section.columns.clone(), edges)
         }))
-    }
-}
-
-/// The rows' rect `view` less the scroll bar's track of `thickness` while the bar `shows`.
-pub(super) fn clear_of_bar(view: Rect, shows: bool, thickness: f32, rtl: bool) -> Rect {
-    if !shows {
-        return view;
-    }
-    let track = bar_track(view, thickness, rtl);
-    if rtl {
-        Rect::from_min_max(Pos2::new(track.max.x, view.min.y), view.max)
-    } else {
-        Rect::from_min_max(view.min, Pos2::new(track.min.x, view.max.y))
     }
 }
 
