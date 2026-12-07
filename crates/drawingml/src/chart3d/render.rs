@@ -74,29 +74,49 @@ fn valid(face: &Face) -> bool {
     }
 }
 
+/// The screen-space offset from the front plane to the back plane (`d = 1`) for a chart drawn
+/// into a plot of `width` × `height` points. The offset is oblique (rotation turns it right and
+/// elevation lifts it) and its length stays between 0.18 and 0.25 of the plot's shorter side, so
+/// depth stays visible without the back wall or a short bar's cap swallowing the plot.
+pub fn depth_offset(view: &View3D, width: f64, height: f64) -> [f64; 2] {
+    let side = width.min(height);
+    if !(side.is_finite() && side > 0.0) {
+        return [0.0, 0.0];
+    }
+    let scale = (f64::from(view.depth_percent) / 100.0).clamp(0.8, 1.15);
+    let extent = (0.20 * side * scale).clamp(0.18 * side, 0.25 * side);
+    let sin_y = f64::from(view.rot_y).to_radians().sin();
+    let sin_x = f64::from(view.rot_x).to_radians().sin().abs() * 0.5;
+    let norm = (sin_y * sin_y + sin_x * sin_x).sqrt();
+    if norm < 1e-9 {
+        return [0.0, 0.0];
+    }
+    [extent * sin_y / norm, -extent * sin_x / norm]
+}
+
 /// The plot's front plane maps 1:1 to the rectangle (category slots and values line up with the
 /// axis labels); series depth is a screen-space offset up/right, so rotation stays visible without
-/// shrinking the category pitch.
+/// shrinking the category pitch. Callers that need the receding walls inside a fixed frame reserve
+/// [`depth_offset`] on the far sides before laying out the front plane.
 #[derive(Clone, Copy, Debug)]
 pub struct Projection {
-    plot: Rect,
-    sin_y: f64,
-    sin_x: f64,
-    depth_scale: f64,
+    front: Rect,
+    offset: [f64; 2],
 }
 
 impl Projection {
-    pub fn new(view: &View3D, plot: Rect) -> Self {
-        let ry = f64::from(view.rot_y).to_radians();
-        let rx = f64::from(view.rot_x).to_radians();
-        Self { plot, sin_y: ry.sin(), sin_x: rx.sin(), depth_scale: (f64::from(view.depth_percent) / 100.0).clamp(0.2, 2.0) }
+    pub fn new(view: &View3D, front: Rect) -> Self {
+        Self { front, offset: depth_offset(view, front.w, front.h) }
     }
 
     pub fn project(&self, u: f64, v: f64, d: f64) -> Point {
-        let depth = d * self.depth_scale;
-        let dx = depth * self.plot.w * 0.42 * self.sin_y;
-        let dy = -depth * self.plot.h * 0.22 * self.sin_x.abs();
-        [self.plot.x + u * self.plot.w + dx, self.plot.y + (1.0 - v) * self.plot.h + dy]
+        let [dx, dy] = self.offset;
+        [self.front.x + u * self.front.w + d * dx, self.front.y + (1.0 - v) * self.front.h + d * dy]
+    }
+
+    /// The front-to-back offset in points, `d = 1`.
+    pub fn offset(&self) -> [f64; 2] {
+        self.offset
     }
 
     /// Larger values are farther from the viewer.
@@ -104,9 +124,9 @@ impl Projection {
         d
     }
 
-    /// How much of the plot the depth axis covers for this view (Excel's `c:depthPercent`).
-    pub fn depth_extent(&self, _view: &View3D) -> f64 {
-        0.72 * self.depth_scale * 0.8
+    /// How much of the depth axis a series can use (Excel's `c:depthPercent`).
+    pub fn depth_extent(&self, view: &View3D) -> f64 {
+        0.72 * (f64::from(view.depth_percent) / 100.0).clamp(0.6, 1.2)
     }
 }
 
@@ -252,29 +272,52 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
                 continue;
             }
             // Box/cone bodies share the front-face outline; a cylinder gets an elliptical top.
-            mesh.push(Face::Polygon {
-                points: vec![
-                    projection.project(u1, w0, z0),
-                    projection.project(u1, w1, z0),
-                    projection.project(u1, w1, z1),
-                    projection.project(u1, w0, z1),
-                ],
-                fill: side_fill,
-                stroke: None,
-                depth: projection.depth(u1, w1, z1),
-            });
             if spec.shape == BarShape::Cylinder {
                 let uc = (u0 + u1) / 2.0;
                 let zc = (z0 + z1) / 2.0;
                 let (ru, rz) = ((u1 - u0) / 2.0, (z1 - z0) / 2.0);
-                let top: Vec<Point> = (0..=24)
-                    .map(|k| {
-                        let a = std::f64::consts::TAU * k as f64 / 24.0;
-                        projection.project(uc + ru * a.cos(), w1, zc + rz * a.sin())
-                    })
-                    .collect();
-                mesh.push(Face::Polygon { points: top, fill: top_fill, stroke: None, depth: projection.depth(uc, w1, z1) });
+                let arc = |from: f64, to: f64, w: f64, n: usize| -> Vec<Point> {
+                    (0..=n)
+                        .map(|k| {
+                            let a = from + (to - from) * k as f64 / n as f64;
+                            projection.project(uc + ru * a.cos(), w, zc + rz * a.sin())
+                        })
+                        .collect()
+                };
+                // The full top ellipse sits behind the body; the body's curved top edge covers its
+                // near half, so the cap reads as one continuous rim instead of a floating disc.
+                mesh.push(Face::Polygon {
+                    points: arc(0.0, std::f64::consts::TAU, w1, 24),
+                    fill: top_fill,
+                    stroke: None,
+                    depth: projection.depth(uc, w1, z1),
+                });
+                // The right/back sliver of the curved wall, from the right silhouette to the back.
+                let mut band = arc(0.0, std::f64::consts::FRAC_PI_2, w1, 6);
+                band.push(projection.project(uc, w0, z1));
+                band.append(&mut arc(std::f64::consts::FRAC_PI_2, 0.0, w0, 6));
+                mesh.push(Face::Polygon { points: band, fill: side_fill, stroke: None, depth: projection.depth(uc, w0, z1) });
+                // Bottom edge, up the right silhouette, then the near half of the top rim.
+                let mut body = vec![projection.project(u0, w0, z0), projection.project(u1, w0, z0)];
+                body.extend(arc(0.0, -std::f64::consts::PI, w1, 24));
+                mesh.push(Face::Polygon {
+                    points: body,
+                    fill: front,
+                    stroke: Some(([255, 255, 255, 255], 0.75)),
+                    depth: projection.depth(uc, w0, z0),
+                });
             } else {
+                mesh.push(Face::Polygon {
+                    points: vec![
+                        projection.project(u1, w0, z0),
+                        projection.project(u1, w1, z0),
+                        projection.project(u1, w1, z1),
+                        projection.project(u1, w0, z1),
+                    ],
+                    fill: side_fill,
+                    stroke: None,
+                    depth: projection.depth(u1, w1, z1),
+                });
                 mesh.push(Face::Polygon {
                     points: vec![
                         projection.project(u0, w1, z0),
@@ -287,19 +330,22 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
                     depth: projection.depth(u0, w1, z1),
                 });
             }
-            // Front face sits at the front of the series slot and is stroked.
-            mesh.push(Face::Polygon {
-                points: vec![
-                    projection.project(u0, w0, z0),
-                    projection.project(u1, w0, z0),
-                    projection.project(u1, w1, z0),
-                    projection.project(u0, w1, z0),
-                ],
-                fill: front,
-                stroke: Some(([255, 255, 255, 255], 0.75)),
-                depth: projection.depth(u0, w0, z0),
-            });
-            if spec.shading.has_bevel() {
+            // The box's front face sits at the front of the series slot and is stroked; the
+            // cylinder's body already is its front face.
+            if spec.shape != BarShape::Cylinder {
+                mesh.push(Face::Polygon {
+                    points: vec![
+                        projection.project(u0, w0, z0),
+                        projection.project(u1, w0, z0),
+                        projection.project(u1, w1, z0),
+                        projection.project(u0, w1, z0),
+                    ],
+                    fill: front,
+                    stroke: Some(([255, 255, 255, 255], 0.75)),
+                    depth: projection.depth(u0, w0, z0),
+                });
+            }
+            if spec.shading.has_bevel() && spec.shape != BarShape::Cylinder {
                 let (iu, iw) = ((u1 - u0) * 0.16, (w1 - w0) * 0.16);
                 mesh.push(Face::Polygon {
                     points: vec![
@@ -315,6 +361,53 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
             }
         }
     }
+    mesh.finish()
+}
+
+/// The visible back wall, side wall and floor (or ceiling) of a 3-D plot, in paint order. `plot`
+/// is the front plane; every wall recedes by [`Projection::offset`], so the returned mesh fits in
+/// the rectangle expanded by that offset. Callers reserve that space before laying out the axes.
+pub fn wall_faces(plot: Rect, view: &View3D, base: Rgba) -> Mesh {
+    let projection = Projection::new(view, plot);
+    let [dx, dy] = projection.offset();
+    let mut mesh = Mesh::default();
+    mesh.push(Face::Polygon {
+        points: vec![
+            projection.project(0.0, 0.0, 1.0),
+            projection.project(1.0, 0.0, 1.0),
+            projection.project(1.0, 1.0, 1.0),
+            projection.project(0.0, 1.0, 1.0),
+        ],
+        fill: shade(base, 0.97),
+        stroke: None,
+        depth: 1.0,
+    });
+    // The side wall the receding back plane exposes: left when depth runs right, else the right.
+    let u = if dx >= 0.0 { 0.0 } else { 1.0 };
+    mesh.push(Face::Polygon {
+        points: vec![
+            projection.project(u, 0.0, 0.0),
+            projection.project(u, 0.0, 1.0),
+            projection.project(u, 1.0, 1.0),
+            projection.project(u, 1.0, 0.0),
+        ],
+        fill: shade(base, 0.90),
+        stroke: None,
+        depth: 0.9,
+    });
+    // A positive elevation looks down onto the floor; a negative one sees the ceiling.
+    let v = if dy <= 0.0 { 0.0 } else { 1.0 };
+    mesh.push(Face::Polygon {
+        points: vec![
+            projection.project(0.0, v, 0.0),
+            projection.project(1.0, v, 0.0),
+            projection.project(1.0, v, 1.0),
+            projection.project(0.0, v, 1.0),
+        ],
+        fill: shade(base, 0.94),
+        stroke: None,
+        depth: 0.8,
+    });
     mesh.finish()
 }
 
@@ -363,12 +456,7 @@ pub fn area_faces(plot: Rect, view: &View3D, spans: &[Vec<(f64, f64)>], colors: 
             points.push(projection.project((j as f64 + 0.5) / n as f64, base, d));
         }
         let fill = mix(shading.color(colors[si], FaceKind::Front), [255, 255, 255, 255], 0.05);
-        mesh.push(Face::Polygon {
-            points,
-            fill,
-            stroke: Some((shade(colors[si], 0.8), 1.0)),
-            depth: projection.depth(0.0, 0.0, d),
-        });
+        mesh.push(Face::Polygon { points, fill, stroke: Some((shade(colors[si], 0.8), 1.0)), depth: projection.depth(0.0, 0.0, d) });
     }
     mesh.finish()
 }
@@ -485,12 +573,23 @@ mod tests {
         let plot = Rect::new(10.0, 20.0, 400.0, 300.0);
         let mut view = View3D::default();
         let proj = Projection::new(&view, plot);
+        // The front plane is the caller's rectangle exactly: category slots and values line up
+        // with the axis labels.
+        let [x0, y1] = proj.project(0.0, 0.0, 0.0);
+        let [x1, y0] = proj.project(1.0, 1.0, 0.0);
+        assert!((x0 - plot.x).abs() < 1e-9 && (x1 - (plot.x + plot.w)).abs() < 1e-9);
+        assert!((y1 - (plot.y + plot.h)).abs() < 1e-9 && (y0 - plot.y).abs() < 1e-9);
+        // The oblique depth is visible but bounded to 0.18–0.25 of the shorter side.
+        let [dx, dy] = proj.offset();
+        let reach = (dx * dx + dy * dy).sqrt();
+        let side = plot.w.min(plot.h);
+        assert!(reach >= 0.18 * side - 1e-6 && reach <= 0.25 * side + 1e-6, "{reach} of {side}");
         for u in [0.0, 0.5, 1.0] {
             for v in [0.0, 0.5, 1.0] {
                 for d in [0.0, 0.5, 1.0] {
                     let p = proj.project(u, v, d);
-                    assert!(p[0] >= plot.x - 1.0 && p[0] <= plot.x + plot.w * 1.6, "{p:?}");
-                    assert!(p[1] >= plot.y - plot.h * 0.3 && p[1] <= plot.y + plot.h + 1.0, "{p:?}");
+                    assert!(p[0] >= plot.x - 1.0 && p[0] <= plot.x + plot.w + dx.abs() + 1.0, "{p:?}");
+                    assert!(p[1] >= plot.y - dy.abs() - 1.0 && p[1] <= plot.y + plot.h + dy.abs() + 1.0, "{p:?}");
                 }
             }
         }
@@ -498,6 +597,43 @@ mod tests {
         view.rot_y = 60;
         let after = Projection::new(&view, plot).project(0.5, 0.5, 0.5);
         assert_ne!(before, after);
+    }
+
+    #[test]
+    fn walls_fill_the_recessed_box() {
+        let plot = Rect::new(10.0, 20.0, 400.0, 300.0);
+        let view = View3D::default();
+        let mesh = wall_faces(plot, &view, [250, 250, 250, 255]);
+        assert_eq!(mesh.faces.len(), 3, "back, side and floor");
+        let [dx, dy] = Projection::new(&view, plot).offset();
+        for face in &mesh.faces {
+            let Face::Polygon { points, .. } = face else { panic!("walls are polygons") };
+            for p in points {
+                assert!(p[0] >= plot.x - 1e-6 && p[0] <= plot.x + plot.w + dx.abs() + 1e-6, "{p:?}");
+                assert!(p[1] >= plot.y - dy.abs() - 1e-6 && p[1] <= plot.y + plot.h + 1e-6, "{p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn cylinder_cap_joins_the_front_body() {
+        let view = View3D::default();
+        let spans = vec![vec![(0.0, 0.6)]];
+        let mesh = bar_faces(&Bars {
+            plot: Rect::new(0.0, 0.0, 400.0, 300.0),
+            view: &view,
+            shading: Shading::new(None, None),
+            spans: &spans,
+            colors: &colored_series(),
+            horizontal: false,
+            shape: BarShape::Cylinder,
+        });
+        assert_eq!(mesh.faces.len(), 3, "cap, side band and body");
+        // The body's top edge is the near half of the cap's rim, not a detached rectangle.
+        let Face::Polygon { points: body, .. } = &mesh.faces[2] else { panic!() };
+        let Face::Polygon { points: cap, .. } = &mesh.faces[0] else { panic!() };
+        let near = cap.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+        assert!(body[2..].iter().any(|p| (p[1] - near).abs() < 1e-6));
     }
 
     #[test]
@@ -543,7 +679,10 @@ mod tests {
         let flat = Shading::new(None, None);
         let metal = Shading::new(Some(&Shape3D { material: Some("legacyMetal".into()), ..Shape3D::default() }), None);
         assert_ne!(flat.color(base, FaceKind::Side), metal.color(base, FaceKind::Side));
-        let harsh = Shading::new(None, Some(&Scene3D { light: LightRig { rig: "harsh".into(), direction: "tl".into(), rotation: None }, ..Scene3D::default() }));
+        let harsh = Shading::new(
+            None,
+            Some(&Scene3D { light: LightRig { rig: "harsh".into(), direction: "tl".into(), rotation: None }, ..Scene3D::default() }),
+        );
         assert!(harsh.color(base, FaceKind::Top)[0] >= flat.color(base, FaceKind::Top)[0]);
     }
 }
