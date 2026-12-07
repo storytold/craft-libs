@@ -228,23 +228,26 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 let mut number = number.map(|v| v.unwrap_or(value));
                 if pattern {
                     // A live proposal must round-trip while the scrub is held.
-                    let mut previous_set = None;
+                    let mut previous_normalized = None;
                     number.events = number
                         .events
                         .into_iter()
                         .map(|mut event| {
-                            let before_from_previous_set = previous_set.take();
+                            let before_from_previous = previous_normalized.take();
                             match &mut event {
                                 EditEvent::Set { before, after, .. } => {
-                                    if let Some(previous) = before_from_previous_set {
+                                    if let Some(previous) = before_from_previous {
                                         *before = Mixed::Same(previous);
                                     }
                                     if after.abs() == 360.0 {
                                         *after = 0.0;
-                                        previous_set = Some(*after);
+                                        previous_normalized = Some(*after);
                                     }
                                 }
-                                EditEvent::Commit { after, .. } if after.abs() == 360.0 => *after = 0.0,
+                                EditEvent::Commit { after, .. } if after.abs() == 360.0 => {
+                                    *after = 0.0;
+                                    previous_normalized = Some(*after);
+                                }
                                 _ => {}
                             }
                             event
