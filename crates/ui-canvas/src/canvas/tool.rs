@@ -487,7 +487,8 @@ impl<'a> ToolContext<'a> {
         }
     }
 
-    /// [`set_view`](Self::set_view) for a change that eases to `view` ([`ZoomAnimation`](super::ZoomAnimation)),
+    /// [`set_view`](Self::set_view) for a change that eases to `view` as a zoom step
+    /// ([`ZoomAnimation`](super::ZoomAnimation), [`spec::ZOOM_STEP`](crate::runtime::motion::spec::ZOOM_STEP)),
     /// keeping `anchor` (a document point and the screen point it stays at) fixed on the way. Returns the ease's
     /// token: [`CanvasSpace::ease_token`](super::CanvasSpace::ease_token) is it in the passes this ease runs, and no
     /// longer once another ease replaced it or it ended.

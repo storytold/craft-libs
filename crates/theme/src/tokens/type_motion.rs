@@ -166,6 +166,8 @@ pub struct MotionTokens {
     pub caret: Motion,
     /// A selection outline gliding to its new cells (`motion.outline`).
     pub outline: Motion,
+    /// A canvas view stepping to its next zoom: a Zoom tool click, Zoom In, Zoom Out or 100% (`motion.zoom_step`).
+    pub zoom_step: Motion,
     /// How far content that a switch brings in (a ribbon's group row on a tab change) travels as it slides into place,
     /// in whole points (`motion.slide`). Whole points keep the group `Eq` and `Hash`; reduced motion zeroes the time,
     /// not the distance.

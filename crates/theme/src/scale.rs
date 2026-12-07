@@ -179,6 +179,8 @@ pub enum Easing {
     Enter,
     /// Elements leaving: starts slowly, ends fast.
     Exit,
+    /// A view stepping to its next zoom: speeds up from rest and stops at its end, a sine's first quarter.
+    Accelerate,
 }
 
 impl Easing {
@@ -188,6 +190,7 @@ impl Easing {
             Easing::Standard => [0.2, 0.0, 0.0, 1.0],
             Easing::Enter => [0.0, 0.0, 0.0, 1.0],
             Easing::Exit => [0.3, 0.0, 1.0, 1.0],
+            Easing::Accelerate => [0.12, 0.0, 0.39, 0.0],
         }
     }
 

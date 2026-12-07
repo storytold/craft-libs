@@ -65,4 +65,6 @@ pub(crate) mod birds_eye_view;
 #[path = "../../../src/canvas/zoom_motion_alt_release_tests.rs"]
 pub(crate) mod zoom_motion_alt_release;
 pub(crate) mod zoom_motion_scrub_clamp;
+#[path = "../../../src/canvas/zoom_motion_step_easing_tests.rs"]
+pub(crate) mod zoom_motion_step_easing;
 pub(crate) mod zoom_wheel_pref_ctrl;

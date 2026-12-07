@@ -115,7 +115,7 @@ use crate::runtime::frame;
 use crate::runtime::lock_keys;
 use crate::runtime::measure;
 use crate::runtime::memory::{global, with_session};
-use crate::runtime::motion::{Animate as _, spec};
+use crate::runtime::motion::Animate as _;
 use crate::runtime::overlay::{self, OpenFilter};
 use crate::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::geometry::crop::normalized_angle;
@@ -317,13 +317,19 @@ struct ShownFocus {
     owed: bool,
 }
 
+/// Whether `command` steps the zoom as the Zoom tool's click does (Zoom In, Zoom Out, 100%), so it eases as one.
+fn zoom_step(command: ViewCommands) -> bool {
+    matches!(command, ViewCommands::ZoomIn | ViewCommands::ZoomOut | ViewCommands::ActualPixels)
+}
+
 /// How a pass's view commands move the view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CommandMotion {
     /// No command zoomed or placed it (a turn).
     Keep,
-    /// A command zoomed it: the zoom eases under Animated Zoom.
-    Ease,
+    /// A command zoomed it: the zoom eases under Animated Zoom, as a zoom `step` when every command that zoomed it was
+    /// Zoom In, Zoom Out or 100%.
+    Ease { step: bool },
     /// The app placed it: the view jumps.
     Jump,
 }
@@ -438,7 +444,7 @@ impl<'a> Canvas<'a> {
     /// or when the wheel or a pan moves the view in the same pass, the view jumps.
     #[must_use]
     pub fn ease_from(mut self, from: CanvasView, anchor: Option<(Point, Pos2)>) -> Self {
-        self.ease = Some(Steer::Ease { from, anchor, token: None });
+        self.ease = Some(Steer::Ease { from, anchor, token: None, step: false });
         self
     }
 
@@ -472,6 +478,8 @@ impl<'a> Canvas<'a> {
         }
         let (view, document) = target?;
         let (mut next, mut zoomed, mut placed) = (view, false, false);
+        // A command that zoomed other than by a step (Fit on Screen, Fill Screen, 200%, Print Size) eases as it did.
+        let mut leaped = false;
         let mut rotation_reset = false;
         let queued = if measure::active(&cx.core.ctx) { &[][..] } else { self.queued };
         for request in queued {
@@ -479,7 +487,10 @@ impl<'a> Canvas<'a> {
             rotation_reset |= command == ViewCommands::ResetRotation;
             let changed = command.apply(&mut next, &document, self.layer_bounds, pixels_per_point, &scheme);
             match request {
-                ViewRequest::Command(_) => zoomed |= changed && command.zooms(),
+                ViewRequest::Command(_) => {
+                    zoomed |= changed && command.zooms();
+                    leaped |= changed && command.zooms() && !zoom_step(command);
+                }
                 ViewRequest::Place(_) => placed |= changed,
             }
         }
@@ -489,11 +500,12 @@ impl<'a> Canvas<'a> {
             let changed = command.apply(&mut next, &document, self.layer_bounds, pixels_per_point, &scheme);
             fired |= changed;
             zoomed |= changed && command.zooms();
+            leaped |= changed && command.zooms() && !zoom_step(command);
         }
         let motion = if placed {
             CommandMotion::Jump
         } else if zoomed {
-            CommandMotion::Ease
+            CommandMotion::Ease { step: !leaped }
         } else {
             CommandMotion::Keep
         };
@@ -704,11 +716,11 @@ impl<'a> Canvas<'a> {
             halt |= command_changed;
             stop_zoom_ease |= command_changed;
             match motion {
-                CommandMotion::Ease if self.navigation.animated_zoom => {
+                CommandMotion::Ease { step } if self.navigation.animated_zoom => {
                     // A zoom that keeps the centre eases about it; one that moves the centre (Fit on Screen) eases
                     // freely.
                     let anchor = (next.center == before.center).then_some((before.center, before.rect.center()));
-                    steer = Some(Steer::Ease { from: before, anchor, token: None });
+                    steer = Some(Steer::Ease { from: before, anchor, token: None, step });
                 }
                 CommandMotion::Jump => steer = Some(Steer::Stop),
                 _ => {}
@@ -730,13 +742,14 @@ impl<'a> Canvas<'a> {
         if target != at_start {
             cx.mark_wheel_moved();
         }
-        let mut progress = cx.anim("zoom", motion.animation.target(), spec::MOVE);
+        let mut progress = cx.anim("zoom", motion.animation.target(), motion.animation.spec());
         match steer {
-            Some(Steer::Ease { mut from, anchor, token }) => {
+            Some(Steer::Ease { mut from, anchor, token, step }) => {
                 from.rect = target.rect;
                 motion.animation.begin(&from, anchor, progress);
                 motion.animation.own(token);
-                progress = cx.anim("zoom", motion.animation.target(), spec::MOVE);
+                motion.animation.as_step(step);
+                progress = cx.anim("zoom", motion.animation.target(), motion.animation.spec());
             }
             Some(Steer::Stop) => motion.animation.stop(),
             None => {}
