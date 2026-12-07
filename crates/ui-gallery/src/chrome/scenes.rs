@@ -53,6 +53,12 @@ fn show_scene(dock: &mut GalleryDock<'_>, ui: &mut Ui, scene: Preview) {
             EditorMock::new("Preview", &mut *dock.app).screen_mode(Bind::bound(&mut *dock.scene_mode)).show(ui);
         }
         Preview::Components => dock.centre_body(ui, &PanelId::Preview),
+        Preview::Timeline => crate::mock_apps::timeline::show(ui),
+        Preview::Ribbon => crate::mock_apps::ribbon::show(ui),
+        Preview::Browse => crate::mock_apps::browse::show(ui),
+        Preview::NodeGraph => crate::mock_apps::node_graph::show(ui),
+        Preview::Reader => crate::mock_apps::reader::show(ui),
+        Preview::Launcher => crate::mock_apps::launcher::show(ui),
         Preview::Icons => dock.theme.icon_sheet(ui),
         Preview::AppIcons => dock.theme.app_icon_sheet(ui),
     }

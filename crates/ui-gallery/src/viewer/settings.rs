@@ -2,6 +2,7 @@
 
 use super::appearance::{CONTRASTS, DENSITIES, DIRECTIONS, MODES, MOTIONS, SCALES, SETS, TEXT_SIZES, theme_named};
 use super::catalog::Catalog;
+use super::commands::ViewCommands;
 use super::layout;
 use super::preview::{PreviewModes, PreviewState};
 use super::state::{Preview, Viewer, Workspace};
@@ -183,10 +184,7 @@ impl GallerySettings {
 
     /// The preview these settings show; the app when the name is unknown.
     pub fn preview(&self) -> Preview {
-        [Preview::Components, Preview::Icons, Preview::AppIcons]
-            .into_iter()
-            .find(|preview| self.preview == preview_name(*preview))
-            .unwrap_or_default()
+        ViewCommands::SCENES.into_iter().map(|(_, preview)| preview).find(|preview| self.preview == preview_name(*preview)).unwrap_or_default()
     }
 
     /// Sets the preview's look these settings name on `state`; a field with an unknown name keeps its value.
@@ -246,6 +244,12 @@ pub(crate) fn preview_name(preview: Preview) -> &'static str {
     match preview {
         Preview::CanvasApp => "app",
         Preview::Components => "components",
+        Preview::Timeline => "timeline",
+        Preview::Ribbon => "ribbon",
+        Preview::Browse => "browse",
+        Preview::NodeGraph => "node-graph",
+        Preview::Reader => "reader",
+        Preview::Launcher => "launcher",
         Preview::Icons => "icons",
         Preview::AppIcons => "app-icons",
     }

@@ -86,6 +86,18 @@ pub enum Preview {
     CanvasApp,
     /// The Controls level's overview.
     Components,
+    /// Scene B, full-frame panels with a timeline (FilmCraft, EffectCraft, SoundCraft): viewer, project browser, tracks, effect controls.
+    Timeline,
+    /// Scene C, the ribbon document (WordCraft, GridCraft, DeckCraft): ribbon tabs and groups, a page, a sheet, a slide strip.
+    Ribbon,
+    /// Scene D, module and browse (LightCraft): module switcher, thumbnail grid, filmstrip, adjustment panels.
+    Browse,
+    /// Scene E, the node graph (MaterialCraft): nodes, ports, wires, a minimap, property and preview panels.
+    NodeGraph,
+    /// Scene F, the reader (PdfCraft): page thumbnails, page view, find bar, comments, a form field.
+    Reader,
+    /// Scene G, the launcher and start page: app tiles, recent list, sign-in area, search.
+    Launcher,
     /// The icon sheet: every catalog and app icon at the sizes apps draw them, in each ink, as the draft draws them.
     Icons,
     /// The app icon sheet: each app's icon at the sizes an OS shows it and in its places, as the draft draws it.

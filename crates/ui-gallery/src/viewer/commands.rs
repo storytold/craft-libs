@@ -68,6 +68,24 @@ pub enum ViewCommands {
     /// Scene A, the canvas application with docked panels.
     #[command(label = "Canvas with Docked Panels", default = "Cmd+3")]
     SceneCanvas,
+    /// Scene B, full-frame panels with a timeline (FilmCraft, EffectCraft, SoundCraft): viewer, project browser, tracks, effect controls.
+    #[command(label = "Full-Frame Panels with Timeline")]
+    SceneTimeline,
+    /// Scene C, the ribbon document (WordCraft, GridCraft, DeckCraft): ribbon tabs and groups, a page, a sheet, a slide strip.
+    #[command(label = "Ribbon Document")]
+    SceneRibbon,
+    /// Scene D, module and browse (LightCraft): module switcher, thumbnail grid, filmstrip, adjustment panels.
+    #[command(label = "Module and Browse")]
+    SceneBrowse,
+    /// Scene E, the node graph (MaterialCraft): nodes, ports, wires, a minimap, property and preview panels.
+    #[command(label = "Node Graph")]
+    SceneNodeGraph,
+    /// Scene F, the reader (PdfCraft): page thumbnails, page view, find bar, comments, a form field.
+    #[command(label = "Reader")]
+    SceneReader,
+    /// Scene G, the launcher and start page: app tiles, recent list, sign-in area, search.
+    #[command(label = "Launcher and Start Page")]
+    SceneLauncher,
     /// The icon sheet.
     #[command(label = "Icons")]
     SceneIcons,
@@ -126,9 +144,15 @@ pub enum ViewCommands {
 
 impl ViewCommands {
     /// The scene items, in menu order, with the preview each shows.
-    pub const SCENES: [(ViewCommands, Preview); 4] = [
+    pub const SCENES: [(ViewCommands, Preview); 10] = [
         (ViewCommands::SceneComponents, Preview::Components),
         (ViewCommands::SceneCanvas, Preview::CanvasApp),
+        (ViewCommands::SceneTimeline, Preview::Timeline),
+        (ViewCommands::SceneRibbon, Preview::Ribbon),
+        (ViewCommands::SceneBrowse, Preview::Browse),
+        (ViewCommands::SceneNodeGraph, Preview::NodeGraph),
+        (ViewCommands::SceneReader, Preview::Reader),
+        (ViewCommands::SceneLauncher, Preview::Launcher),
         (ViewCommands::SceneIcons, Preview::Icons),
         (ViewCommands::SceneAppIcons, Preview::AppIcons),
     ];

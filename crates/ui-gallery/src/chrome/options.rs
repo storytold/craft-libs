@@ -3,7 +3,7 @@
 
 use crate::viewer::{
     AccentAxis, CONTRASTS, DENSITIES, DIRECTIONS, GalleryCommands, MODES, MOTIONS, Preview, SCALES, SCENE_MODES, SETS, TEXT_SIZES, VariantAxis,
-    Viewer, Workspace,
+    ViewCommands, Viewer, Workspace,
 };
 use craft_behavior::{IconId, Value};
 use craft_ui::bars::{Bar, BarKind};
@@ -75,12 +75,7 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
     let (modes, themes) = (MODES.entries(), viewer.theme_list.select_entries(&viewer.themes.sessions));
     let document = viewer.shown().clone();
     let (previews, workspaces) = (
-        [
-            Entry::new(Preview::CanvasApp, "Canvas app"),
-            Entry::new(Preview::Components, "Components"),
-            Entry::new(Preview::Icons, "Icons"),
-            Entry::new(Preview::AppIcons, "App icons"),
-        ],
+        ViewCommands::SCENES.map(|(command, preview)| Entry::new(preview, super::menus::label_of(command))),
         [Entry::new(Workspace::Components, "Components"), Entry::new(Workspace::Theme, "Theme"), Entry::new(Workspace::Developer, "Developer")],
     );
     let apps: Vec<Entry<Option<craft_theme::AppId>>> = std::iter::once(Entry::new(None, "All apps"))
