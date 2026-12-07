@@ -90,12 +90,6 @@ fn a_press_handed_to_the_canvas_continues_as_the_selected_tools_drag() {
     fixture.move_to(corner + step * 3.0);
     let handed = crop.borrow().rect;
     fixture.move_to(corner + step * 4.0).move_to(corner + step * 5.0);
-    let (diag_pressing, diag_gesture) = (pressing(&mut fixture), in_gesture(&mut fixture));
-    let diag_calls = fixture.tool().calls.clone();
-    let diag_moved = crop.borrow().rect != handed;
-    eprintln!(
-        "DIAG a_press_handed_to_the_canvas_continues_as_the_selected_tools_drag: pressing={diag_pressing} in_gesture={diag_gesture} calls={diag_calls:?} crop_moved={diag_moved}"
-    );
     assert!(!pressing(&mut fixture), "the control holds no press after the handover");
     assert!(in_gesture(&mut fixture), "the tool holds the press");
     fixture.release_at(corner + step * 5.0);
