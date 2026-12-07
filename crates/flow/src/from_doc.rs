@@ -1170,7 +1170,8 @@ fn with_cell_text(doc: &Document, blocks: &Blocks, styled: &StyledCell, margins:
     }
     blocks
         .iter()
-        .map(|b| match &**b {
+        .enumerate()
+        .map(|(index, b)| match &**b {
             Block::Para(p) => {
                 let mut p = p.clone();
                 let pstyle = p.props.style.clone();
@@ -1195,8 +1196,9 @@ fn with_cell_text(doc: &Document, blocks: &Blocks, styled: &StyledCell, margins:
                 }
                 if margins {
                     let resolved = doc.styles.resolve_para(&p.props);
-                    p.props.space_before = Some(resolved.space_before);
-                    p.props.space_after = Some(resolved.space_after);
+                    // Word suppresses automatic spacing at the first and last blocks of each cell.
+                    p.props.space_before = Some(if resolved.before_auto && index == 0 { 0.0 } else { resolved.space_before });
+                    p.props.space_after = Some(if resolved.after_auto && index + 1 == blocks.len() { 0.0 } else { resolved.space_after });
                 }
                 Arc::new(Block::Para(p))
             }

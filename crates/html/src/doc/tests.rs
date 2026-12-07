@@ -2214,6 +2214,37 @@ fn clipboard_table_margins_follow_the_source_defaults() {
     assert_eq!(cell.props.space_after, Some(0.0), "Table Grid overrides the document's default after spacing");
 }
 
+#[test]
+fn clipboard_automatic_spacing_is_zero_at_cell_boundaries() {
+    use craft_wordmodel::resolve::AUTO_SPACING;
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+
+    let mut automatic = Paragraph::with_text("Automatic spacing", CharProps::default());
+    automatic.props.space_before_auto = Some(true);
+    automatic.props.space_after_auto = Some(true);
+    let mut explicit = Paragraph::with_text("Explicit spacing", CharProps::default());
+    explicit.props.space_before = Some(5.0);
+    explicit.props.space_after = Some(9.0);
+    let mut table = Table::new(1, 3, 240.0);
+    let cells = &mut table.rows[0].cells;
+    cells[0].blocks = vec![para_block(automatic.clone())];
+    cells[1].blocks = vec![para_block(automatic.clone()), para_block(automatic)];
+    cells[2].blocks = vec![para_block(explicit)];
+    let mut doc = Document::new();
+    doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+
+    let imported = import(&export_fragment(&doc));
+    let Block::Table(table) = &*imported.body[0] else { panic!("the clipboard keeps the table") };
+    let spacing = |cell: usize, block: usize| {
+        let Block::Para(p) = &*table.rows[0].cells[cell].blocks[block] else { panic!("the clipboard keeps the paragraph") };
+        (p.props.space_before, p.props.space_after)
+    };
+    assert_eq!(spacing(0, 0), (Some(0.0), Some(0.0)));
+    assert_eq!(spacing(1, 0), (Some(0.0), Some(AUTO_SPACING)));
+    assert_eq!(spacing(1, 1), (Some(AUTO_SPACING), Some(0.0)));
+    assert_eq!(spacing(2, 0), (Some(5.0), Some(9.0)));
+}
+
 /// A list item's further paragraph keeps its alignment and page break in the fragment, without
 /// spacing or indents, as the item itself.
 #[test]
