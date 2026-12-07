@@ -217,3 +217,143 @@ fn rotation_keeps_previous_logs_and_a_running_instance_log() {
     assert!(rotate(&blocked, NAMES).is_err());
     let _ = std::fs::remove_file(&blocked);
 }
+
+// RUST_LOG is user input: the longest matching directive decides, `a` covers `a::b` but not
+// `ab`, `a*` covers every target starting with `a`, unknown levels and empty parts are skipped,
+// and a hostile spec never panics and leaves the default.
+#[test]
+fn filter_directives_pick_the_most_specific_match_and_hostile_specs_fall_back() {
+    for spec in ["warn,a=info,a::b=trace,c*=debug,d=bogus,,=error,e=,zz", "zz , a::b=trace ,a=info,warn, c*=debug"] {
+        let filter = Filter::parse(spec);
+        assert_eq!(filter.level_for("a::b::c"), LevelFilter::Trace, "{spec}: the longer directive wins");
+        assert_eq!(filter.level_for("a::x"), LevelFilter::Info, "{spec}");
+        assert_eq!(filter.level_for("a"), LevelFilter::Info, "{spec}");
+        assert_eq!(filter.level_for("ab"), LevelFilter::Warn, "{spec}: `a` does not match `ab`");
+        assert_eq!(filter.level_for("a::bc"), LevelFilter::Info, "{spec}: `a::b` does not match `a::bc`");
+        assert_eq!((filter.level_for("c"), filter.level_for("cat::x")), (LevelFilter::Debug, LevelFilter::Debug), "{spec}");
+        assert_eq!(filter.level_for("zz::q"), LevelFilter::Trace, "{spec}: a bare target turns everything on");
+        assert!(filter.level_for("a::b") > filter.level_for("a") && filter.level_for("a") > filter.level_for("other"), "{spec}");
+        assert_eq!(filter.max(), LevelFilter::Trace, "{spec}");
+    }
+    let skipped = Filter::parse("warn,d=bogus,e=,=error");
+    assert_eq!((skipped.level_for("d"), skipped.level_for("e"), skipped.level_for("")), (LevelFilter::Warn, LevelFilter::Warn, LevelFilter::Warn));
+    let default = Filter::parse("");
+    for hostile in ["", "=", ",,", "x=bogus", " = , = ", "=trace"] {
+        let filter = Filter::parse(hostile);
+        assert_eq!(filter, default, "{hostile:?}");
+        assert_eq!((filter.level_for("x"), filter.max()), (LevelFilter::Error, LevelFilter::Error), "{hostile:?}");
+    }
+}
+
+// The date comes from hand-written civil-from-days arithmetic, which nothing else checks and
+// whose mistakes look plausible: leap days, a century year without one, the epoch (and a clock
+// before it), and the milliseconds of the instant.
+#[test]
+fn timestamps_are_utc_with_milliseconds_across_leap_days() {
+    use std::time::Duration;
+    let at = |millis: u64| timestamp(web_time::UNIX_EPOCH + Duration::from_millis(millis));
+    // 2024-02-29T00:00:00Z is 1_709_164_800 s after the epoch.
+    assert_eq!(at(1_709_164_800_250), "2024-02-29T00:00:00.250Z");
+    assert_eq!(at(1_709_251_199_999), "2024-02-29T23:59:59.999Z");
+    assert_eq!(at(1_709_251_200_000), "2024-03-01T00:00:00.000Z", "the day after a leap day is 1 March");
+    // 2000 is divisible by 400 and has a 29 February; 2100 is a century year that has none.
+    assert_eq!(at(951_782_400_000), "2000-02-29T00:00:00.000Z");
+    assert_eq!(at(4_107_542_399_000), "2100-02-28T23:59:59.000Z");
+    assert_eq!(at(4_107_542_400_000), "2100-03-01T00:00:00.000Z", "2100 has no 29 February");
+    assert_eq!(at(0), "1970-01-01T00:00:00.000Z");
+    assert_eq!(at(1), "1970-01-01T00:00:00.001Z");
+    let before = web_time::UNIX_EPOCH.checked_sub(Duration::from_secs(5)).unwrap();
+    assert_eq!(timestamp(before), "1970-01-01T00:00:00.000Z", "a clock before the epoch reads as the epoch");
+}
+
+// Lines logged before the file opens reach it in order, a flood before then keeps its first
+// MAX_PENDING lines plus one note that the rest were dropped, and a runaway log stops at its size
+// cap with one note and adds nothing after it.
+#[test]
+fn a_sink_keeps_early_lines_bounded_and_stops_at_its_size_cap() {
+    let dir = temp_dir("sink");
+    std::fs::create_dir_all(&dir).unwrap();
+    let early = dir.join("early.log");
+    let mut sink = Sink::new(MAX_FILE_BYTES);
+    let extra = 3;
+    for i in 0..MAX_PENDING + extra {
+        sink.write(&format!("line {i}\n"));
+    }
+    sink.attach(std::fs::File::create(&early).unwrap());
+    sink.write("after\n");
+    let text = read(&early);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), MAX_PENDING + 2, "the kept lines, one note, the line after attaching");
+    let kept: Vec<String> = (0..MAX_PENDING).map(|i| format!("line {i}")).collect();
+    assert_eq!(lines[..MAX_PENDING], kept[..]);
+    assert_eq!(lines.iter().filter(|line| line.contains("dropped")).count(), 1);
+    assert!(lines[MAX_PENDING].starts_with(&format!("{extra} ")), "{}", lines[MAX_PENDING]);
+    assert_eq!(lines[MAX_PENDING + 1], "after");
+
+    let capped = dir.join("capped.log");
+    let line = "0123456789\n";
+    let max_bytes = u64::try_from(line.len() * 3 / 2).unwrap();
+    let mut sink = Sink::new(max_bytes);
+    sink.attach(std::fs::File::create(&capped).unwrap());
+    sink.write(line);
+    sink.write(line);
+    let at_cap = read(&capped);
+    let lines: Vec<&str> = at_cap.lines().collect();
+    assert_eq!(lines.len(), 2, "{at_cap}");
+    assert_eq!(lines[0], line.trim_end());
+    assert!(lines[1].contains(&max_bytes.to_string()), "one note naming the cap: {at_cap}");
+    for _ in 0..3 {
+        sink.write(line);
+    }
+    assert_eq!(read(&capped), at_cap, "nothing follows the note");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// An attachment failure must report the path, stop buffering for a file, and leave stderr usable.
+#[test]
+fn attaching_to_an_unusable_directory_reports_an_error_and_keeps_logging() {
+    use log::Log;
+
+    const CHILD: &str = "CRAFT_LOG_ATTACH_TRIAL_CHILD";
+    const MESSAGE: &str = "logging survives an unusable directory";
+    if std::env::var_os(CHILD).is_none() {
+        // A child process makes the real stderr write observable without replacing the logger's sink.
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", "logs::logs_tests::attaching_to_an_unusable_directory_reports_an_error_and_keeps_logging", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .expect("child trial ran");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(MESSAGE), "later records still reach standard error");
+        return;
+    }
+    let blocked = temp_dir("unusable");
+    std::fs::write(&blocked, "not a directory").expect("block the log directory");
+    let logger = AppLogger::new(NAMES, Filter::parse("info"), true);
+    logger.log(&log::Record::builder().level(log::Level::Info).target("craft_logs_trial").args(format_args!("early record")).build());
+    let error = logger.attach_dir(&blocked).expect_err("a file cannot be a log directory");
+    assert!(error.starts_with(&format!("{}:", blocked.display())), "{error}");
+    logger.log(&log::Record::builder().level(log::Level::Error).target("craft_logs_trial").args(format_args!("{MESSAGE}")).build());
+    let sink = logger.sink.lock().expect("sink");
+    assert!(sink.file.is_none() && sink.pending.is_empty(), "no records wait for a file that cannot open");
+    drop(sink);
+    std::fs::remove_file(blocked).expect("remove the blocked path");
+}
+
+#[test]
+fn a_poisoned_sink_still_logs() {
+    use log::Log;
+    let dir = temp_dir("poison");
+    let logger = std::sync::Arc::new(AppLogger::new(NAMES, Filter::parse("info"), false));
+    let l = std::sync::Arc::clone(&logger);
+    let _ = std::thread::spawn(move || {
+        let _guard = l.sink.lock().expect("lock");
+        panic!("poison the sink");
+    })
+    .join();
+    assert!(logger.sink.is_poisoned());
+    let path = logger.attach_dir(&dir).expect("attach");
+    logger.log(&log::Record::builder().level(log::Level::Warn).target("photocraft").args(format_args!("after the poison")).build());
+    assert!(read(&path).contains("photocraft: after the poison"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

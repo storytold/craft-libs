@@ -3,6 +3,7 @@
 // draw-shape
 pub(crate) mod add_beside;
 pub(crate) mod corner;
+pub(crate) mod presses;
 pub(crate) mod shape_cells;
 
 // draw-gradient-b
@@ -24,6 +25,7 @@ pub(crate) mod bezier;
 pub(crate) mod pen;
 
 // draw-crop-b
+pub(crate) mod crop_orientation_shared;
 pub(crate) mod crop_size;
 pub(crate) mod crop_tool;
 pub(crate) mod perspective_crop;
@@ -34,7 +36,6 @@ pub(crate) mod artboard;
 // draw-bars
 pub(crate) mod measure;
 pub(crate) mod slice;
-pub(crate) mod slice_divide;
 
 // draw-stroke
 pub(crate) mod stroke_button;
@@ -44,6 +45,7 @@ pub(crate) mod stroke_editor;
 pub(crate) mod brush_presets;
 pub(crate) mod brush_size;
 pub(crate) mod paint_bar;
+pub(crate) mod tip_ellipse;
 
 // draw-transform-a
 pub(crate) mod transform_box;

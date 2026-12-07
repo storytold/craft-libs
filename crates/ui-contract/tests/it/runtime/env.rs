@@ -68,3 +68,48 @@ fn the_hit_reach_is_one_read_in_a_scope_and_from_the_context() {
         assert_eq!(Env::root_hit_reach(ui.ctx()), reach);
     });
 }
+
+/// A read-only zoom text follows the env's zoom precision: whole under `Whole`, with its fraction by default.
+#[trial]
+fn zoom_percent_follows_the_zoom_precision() {
+    use craft_ui::runtime::env::ZoomPrecision;
+    let mut frames = Frames::new();
+    frames.frame(vec![], |ui| {
+        let fractional = Env::of(ui).units().zoom_percent(94.15);
+        let whole = with_env(
+            ui,
+            |o| {
+                o.values.set(ZoomPrecision::Whole);
+            },
+            |ui| Env::of(ui).units().zoom_percent(94.15),
+        );
+        assert!(fractional.contains('.') || fractional.contains(','), "the default keeps a fraction: {fractional}");
+        assert!(!whole.contains('.') && !whole.contains(','), "whole has no decimal mark: {whole}");
+    });
+}
+
+/// The units of a scope are built once: every read of them shares the readers built so far, and a scope that sets its
+/// point size reads units of its own.
+#[trial]
+fn a_scopes_units_build_each_reader_once() {
+    use craft_ui::runtime::env::{PointSize, UnitKind};
+    use craft_ui::testing::unit_reader_builds;
+    let mut frames = Frames::new();
+    frames.frame(vec![], |ui| {
+        let before = unit_reader_builds();
+        for _ in 0..8 {
+            let _ = Env::of(ui).units().reader(Some(UnitKind::Points));
+        }
+        assert_eq!(unit_reader_builds() - before, 1, "eight reads of the scope's units built one points reader");
+        let root = Env::of(ui).units().points_per_inch();
+        let traditional = with_env(
+            ui,
+            |o| {
+                o.values.set(PointSize::Traditional);
+            },
+            |ui| Env::of(ui).units().points_per_inch(),
+        );
+        assert_ne!(root, traditional, "a scope that sets the point size reads its own units, not its parent's");
+        assert_eq!(Env::of(ui).units().points_per_inch(), root);
+    });
+}

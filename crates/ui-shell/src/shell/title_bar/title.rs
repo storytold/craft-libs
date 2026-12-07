@@ -20,19 +20,39 @@ use egui::{Rect, Ui, Vec2, vec2};
 pub struct Title {
     text: String,
     unsaved: bool,
+    /// How the title marks unsaved changes.
+    mark: UnsavedMark,
     /// The tooltip of a title that is a button; `None` for a title that is text.
     action: Option<Label>,
+}
+
+/// How a title marks a document with unsaved changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UnsavedMark {
+    /// An asterisk after the title ("Landscape.psd *").
+    #[default]
+    Asterisk,
+    /// The word after a dash ("Northern Lights — Edited"), as a document window on macOS reads.
+    Edited,
 }
 
 impl Title {
     /// A title for a document with no unsaved changes.
     pub fn new(text: impl Into<String>) -> Self {
-        Title { text: text.into(), unsaved: false, action: None }
+        Title { text: text.into(), unsaved: false, mark: UnsavedMark::Asterisk, action: None }
     }
 
     /// A title for a document with unsaved changes.
     pub fn unsaved(text: impl Into<String>) -> Self {
-        Title { text: text.into(), unsaved: true, action: None }
+        Title { text: text.into(), unsaved: true, mark: UnsavedMark::Asterisk, action: None }
+    }
+
+    /// How the title marks unsaved changes; the asterisk unless set.
+    #[must_use]
+    pub fn mark(mut self, mark: UnsavedMark) -> Self {
+        self.mark = mark;
+        self
     }
 
     /// Makes the title a focusable button named by the shown title, with `tooltip`; the bar reports its activation in
@@ -43,9 +63,14 @@ impl Title {
         self
     }
 
-    /// The text shown: the title, followed by an asterisk while the document has unsaved changes.
+    /// The text shown: the title, followed by its mark while the document has unsaved changes.
     pub fn shown(&self, words: &ShellWords) -> String {
-        if self.unsaved { words.unsaved_title.fill(&[("title", self.text.as_str())]) } else { self.text.clone() }
+        let template = match (self.unsaved, self.mark) {
+            (false, _) => return self.text.clone(),
+            (true, UnsavedMark::Edited) => &words.edited_title,
+            (true, _) => &words.unsaved_title,
+        };
+        template.fill(&[("title", self.text.as_str())])
     }
 
     /// Whether the document has unsaved changes.
@@ -110,7 +135,9 @@ impl Arrangement for Gap {
         let room_start = self.body_width - room.width();
         let (from, width) = Title::span(self.centre - room_start - self.margin, free, size.x);
         out.push(Rect::from_min_size(room.min + vec2(self.margin + from, (room.height() - size.y) / 2.0), vec2(width, size.y)));
-        vec2(room.width(), size.y)
+        // The title takes no width of its own: it lies in what the leading content leaves, so a member that fills the
+        // row (a document tab strip) takes the free width and the title the rest, if any.
+        vec2(0.0, size.y)
     }
 }
 

@@ -1,18 +1,15 @@
 //! [`LassoTool`]: the freehand Lasso with Alt-latched straight segments, and the pieces the Polygonal Lasso shares.
 
 use craft_behavior::geometry::{ConstrainStyle, DraftEvent, DraftKind, DraftPoint, DraftReach, OutlineDraft, SelectionOperation};
-use craft_behavior::{CancelReason, Cursor, PaintedCursor, PointerButton};
+use craft_behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerButton, PointerGlyph};
 use craft_keymap::{Key, Mods};
 use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::primitives::{Draw, PaintShape, StrokeWidth, ToolIcon};
-use egui::{Pos2, Vec2};
+use egui::Pos2;
 use kurbo::Rect;
 
-use super::drag::{InsideDrag, PressRule, cursor_over, drag_kind, moved_selection_snap};
+use super::drag::{InsideDrag, PressRule, SelectSnap, cursor_over, drag_kind, moved_selection_snap};
 use super::{DragKind, Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectWords, SelectionProbe, SelectionShape};
-
-/// Where a lasso cursor's icon touches the document: the icon's own origin.
-const ICON_HOTSPOT: Vec2 = Vec2::ZERO;
 
 /// The reach of an outline's closing presses in this pass: a press within the slop of the first vertex or of the last
 /// closes.
@@ -54,8 +51,10 @@ pub(super) struct LassoCursor<'a> {
     pub(super) rule: PressRule,
 }
 
-/// The lasso icon with the operation's badge: the latched one while an outline is open, else the live modifiers';
-/// Cmd is the Move tool's, so it shows none. Over the selection, the cursors of [`cursor_over`].
+/// The arrow with its tip on the point the outline starts from, the lasso icon below and right of it and the
+/// operation's badge beside the icon: the latched one while an outline is open, else the live modifiers';
+/// Cmd is the Move tool's, so it shows none. Under the canvas's precise cursor, the crosshair with the badge. Over the
+/// selection, the cursors of [`cursor_over`].
 pub(super) fn cursor(shown: &LassoCursor<'_>, probe: &dyn SelectionProbe, cx: &ToolContext<'_>) -> Cursor {
     let LassoCursor { icon, draft, operation, bar, inside, rule } = shown;
     if !draft.is_open()
@@ -69,9 +68,14 @@ pub(super) fn cursor(shown: &LassoCursor<'_>, probe: &dyn SelectionProbe, cx: &T
     } else if cx.mods.cmd {
         None
     } else {
-        SelectionOperation::resolve(*bar, cx.mods, probe.has_selection()).badge()
+        SelectionOperation::hover_badge(*bar, cx.mods, probe.has_selection())
     };
-    PaintedCursor::tool(icon.icon(), ICON_HOTSPOT, badge).into()
+    // Under the canvas's precise cursor (Other Cursors > Precise, swapped by Caps Lock) the pointer is the crosshair,
+    // its centre the point the outline takes, with the operation's badge.
+    if cx.precise() {
+        return badge.map_or(CursorIcon::Crosshair.into(), |badge| PaintedCursor::badged(CursorIcon::Crosshair, badge).into());
+    }
+    PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, icon.icon(), badge).into()
 }
 
 /// The outline as marching ants and, between straight segments, the rubber band: the one painter of an
@@ -203,6 +207,8 @@ pub struct LassoTool {
     mods: craft_keymap::Mods,
     inside: Option<InsideDrag>,
     report: Report,
+    /// What a dragged selection snaps to.
+    snap: SelectSnap,
 }
 
 impl Default for LassoTool {
@@ -222,12 +228,20 @@ impl LassoTool {
             mods: craft_keymap::Mods::NONE,
             inside: None,
             report: Report::default(),
+            snap: SelectSnap::ALL,
         }
     }
 
     /// The options bar's operation for outlines begun from now on.
     pub fn operation(&mut self, bar: SelectionOperation) -> &mut Self {
         self.bar = bar;
+        self
+    }
+
+    /// The targets a dragged selection snaps to ([`SelectSnap::moved`]; the tool draws no snapped corners); every kind
+    /// by default, [`SelectSnap::PHOTOSHOP`] for Photoshop's.
+    pub fn snapping(&mut self, snap: SelectSnap) -> &mut Self {
+        self.snap = snap;
         self
     }
 
@@ -335,8 +349,9 @@ impl CanvasTool for SelectToolPass<'_, LassoTool> {
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let (tool, probe) = (&mut *self.tool, self.probe);
         let Some(place) = Place::of(cx) else { return };
+        let moved = tool.snap.moved;
         if let Some(inside) = tool.inside.as_mut() {
-            if let Some(event) = inside.drag(place.doc(pointer.pos), pointer.mods, place.zoom(), &mut |rect| moved_selection_snap(cx, rect)) {
+            if let Some(event) = inside.drag(place.doc(pointer.pos), pointer.mods, place.zoom(), &mut |rect| moved_selection_snap(cx, rect, moved)) {
                 tool.report.push(event);
             }
             return;
@@ -352,8 +367,9 @@ impl CanvasTool for SelectToolPass<'_, LassoTool> {
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let (tool, probe) = (&mut *self.tool, self.probe);
         let Some(place) = Place::of(cx) else { return };
+        let moved = tool.snap.moved;
         if let Some(inside) = tool.inside.take() {
-            tool.report.push(inside.end(place.doc(pointer.pos), pointer.mods, place.zoom(), &mut |rect| moved_selection_snap(cx, rect)));
+            tool.report.push(inside.end(place.doc(pointer.pos), pointer.mods, place.zoom(), &mut |rect| moved_selection_snap(cx, rect, moved)));
             return;
         }
         if cx.held(Key::Space) {

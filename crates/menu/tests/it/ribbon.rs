@@ -8,15 +8,21 @@ use std::sync::Arc;
 
 use craft_behavior::{IconId, MotionMode};
 use craft_keymap::CommandRef;
-use craft_menu::{GroupLevel, GroupWidths, Ribbon, RibbonGroup, RibbonMenuRequest, RibbonRow, RibbonTab, plan};
+use craft_menu::ribbon::{GroupWords, RibbonFit, RibbonLook, RibbonWords};
+use craft_menu::{
+    Gallery, GalleryFace, GalleryItem, GalleryMore, GroupLevel, GroupWidths, Ribbon, RibbonGroup, RibbonMenuRequest, RibbonRow, RibbonTab, plan,
+};
 use craft_ui::buttons::{Arrangement, Button, SplitButton};
-use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Role, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::menu::MenuItem;
-use craft_ui::runtime::env::{Direction, Env};
+use craft_ui::primitives::ContentPainterCx;
+use craft_ui::runtime::env::{Direction, Env, Label};
 use craft_ui::runtime::inspect::{Element, Recorded};
+use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, is_measuring, last_pass_measuring_runs, trial};
+use craft_ui::text::NumberField;
 use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Ui, vec2};
 
 /// How collapsed a level is: 0 full, 1 compact, 2 collapsed.
@@ -125,6 +131,190 @@ fn groups_with_the_same_title_keep_their_own_level() {
     assert!(fixture.by_label("Only").is_some(), "the narrow group stays whole after the groups swap places");
 }
 
+/// Under the scrolling fit a row too narrow for its groups keeps every group whole, labels and all, and scrolls
+/// instead: the room that collapses the wide group under the default fit leaves it open, wider than the room.
+#[trial]
+fn the_scrolling_fit_keeps_every_group_whole_and_scrolls() {
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let look = RibbonLook::default().fit(RibbonFit::Scroll);
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+            group(row, "wide", "Group", &WIDE);
+            group(row, "narrow", "Other", &["Only"]);
+        });
+    });
+    fixture.room(vec2(420.0, 300.0));
+    fixture.settle();
+    let first = fixture.by_label("Alpha1").expect("the wide group keeps its first button");
+    let last = fixture.by_label("Alpha12").expect("the wide group keeps its last button");
+    assert!(last.rect.right() - first.rect.left() > 420.0, "the open group is wider than the room, so the row scrolls");
+    assert!(fixture.by_label("Scroll ribbon right").is_some(), "the end chevron reaches the groups past the room");
+}
+
+/// A scrolling row that overflows ends on a whole group: no label shows under the end chevron or cut by the row's
+/// edge, and the groups before it still show.
+#[trial]
+fn an_overflowing_scrolling_row_ends_on_a_whole_group_clear_of_the_chevron() {
+    const GROUPS: [(&str, [&str; 3]); 5] = [
+        ("one", ["One1", "One2", "One3"]),
+        ("two", ["Two1", "Two2", "Two3"]),
+        ("three", ["Three1", "Three2", "Three3"]),
+        ("four", ["Four1", "Four2", "Four3"]),
+        ("five", ["Five1", "Five2", "Five3"]),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let look = RibbonLook::default().fit(RibbonFit::Scroll);
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+            for (key, labels) in &GROUPS {
+                group(row, key, key, labels);
+            }
+        });
+    });
+    fixture.room(vec2(420.0, 300.0));
+    fixture.settle();
+    let chevron = fixture.by_label("Scroll ribbon right").expect("the row overflows the room").rect;
+    let labels: Vec<_> = GROUPS.iter().flat_map(|(_, labels)| labels.iter().copied()).collect();
+    let shown: Vec<_> = fixture
+        .texts()
+        .iter()
+        .filter(|run| labels.contains(&run.text.as_str()))
+        .filter(|run| run.rect.intersect(run.clip).width() > 0.0)
+        .cloned()
+        .collect();
+    assert!(shown.iter().any(|run| run.text == "One1"), "the first group shows");
+    for run in &shown {
+        assert!(run.rect.right() <= chevron.left() + 0.5, "{} shows clear of the end chevron", run.text);
+        assert!(run.rect.right() <= run.clip.right() + 0.5, "{} shows whole, not cut by the row's edge", run.text);
+    }
+}
+
+/// Five three-button groups in a scrolling row.
+const FIVE: [(&str, [&str; 3]); 5] = [
+    ("one", ["One1", "One2", "One3"]),
+    ("two", ["Two1", "Two2", "Two3"]),
+    ("three", ["Three1", "Three2", "Three3"]),
+    ("four", ["Four1", "Four2", "Four3"]),
+    ("five", ["Five1", "Five2", "Five3"]),
+];
+
+fn five_groups() -> Fixture {
+    Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let look = RibbonLook::default().fit(RibbonFit::Scroll);
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+            for (key, labels) in &FIVE {
+                group(row, key, key, labels);
+            }
+        });
+    })
+}
+
+/// Whether the label `text` paints inside its clip.
+fn painted(fixture: &Fixture, text: &str) -> bool {
+    fixture.texts().iter().any(|run| run.text == text && run.rect.intersect(run.clip).width() > 0.0)
+}
+
+/// Steps the row with its end chevron until the chevron goes, at most ten steps.
+fn scroll_to_end(fixture: &mut Fixture) {
+    for _ in 0..10 {
+        let Some(chevron) = fixture.by_label("Scroll ribbon right") else { return };
+        fixture.click(&chevron).settle();
+    }
+}
+
+/// Scrolled to its end, the row shows its last group: no end chevron is left, so none keeps its slot.
+#[trial]
+fn a_scrolling_row_scrolled_to_its_end_shows_its_last_group() {
+    let mut fixture = five_groups();
+    fixture.room(vec2(420.0, 300.0));
+    fixture.settle();
+    scroll_to_end(&mut fixture);
+    assert!(fixture.by_label("Scroll ribbon right").is_none(), "the end chevron goes at the row's end");
+    assert!(painted(&fixture, "Five3"), "the last group shows at the row's end");
+}
+
+/// A gallery's More list hangs from its More button, below the ribbon row, clear of a taller control beside the
+/// gallery, not from the gallery's own shorter rect.
+#[trial]
+fn a_gallerys_more_list_hangs_below_the_whole_ribbon_row() {
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let look = RibbonLook::default().row(22).fit(RibbonFit::Scroll);
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+            row.group(RibbonGroup::new("styles", "Styles", IconId::new("list").into()), |ui| {
+                let paint = |_: &ContentPainterCx, _: egui::Rect| {};
+                let items: Vec<GalleryItem<'_, usize>> =
+                    (0..6).map(|at| GalleryItem { key: at, label: Label::from(format!("Tile {at}")), face: GalleryFace::Paint(&paint) }).collect();
+                let mut body = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+                    Button::new("Inside").show(ui);
+                };
+                Gallery::new("Styles", &items, None).tiles(3, 3).more(GalleryMore::Body(&mut body)).show(ui);
+            });
+            row.group(RibbonGroup::new("tall", "Tall", IconId::new("list").into()), |ui| {
+                Stack::new().show(ui, |ui, _| {
+                    for label in ["First", "Second", "Third", "Fourth"] {
+                        Button::new(label).show(ui);
+                    }
+                });
+            });
+        });
+    });
+    fixture.room(vec2(800.0, 400.0));
+    fixture.settle();
+    let more = fixture.by_label("More").expect("the gallery shows its More button");
+    fixture.click(&more).settle();
+    let inside = fixture.by_label("Inside").expect("More opens the list").rect;
+    let fourth = fixture.by_label("Fourth").expect("the tall group shows").rect;
+    assert!(inside.top() >= fourth.bottom(), "the list starts below the tallest control in the row");
+    assert!(inside.left() >= more.rect.left(), "the list hangs from the More button, not from the gallery's start");
+}
+
+/// A row wider than its room stands as high as the same row in a room it fits: its overflow shows as the edge
+/// chevrons, and no scroll bar takes height under the groups, so what follows the ribbon stays put on every tab.
+#[trial]
+fn an_overflowing_row_keeps_the_height_of_one_that_fits() {
+    let below = Rc::new(Cell::new(f32::NAN));
+    let seen = below.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let look = RibbonLook::default().fit(RibbonFit::Scroll);
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+            group(row, "wide", "Group", &WIDE);
+        });
+        seen.set(ui.cursor().top());
+    });
+    fixture.room(vec2(2000.0, 300.0));
+    fixture.settle();
+    assert!(fixture.by_label("Scroll ribbon right").is_none(), "the wide room fits the row");
+    let fits = below.get();
+    fixture.room(vec2(420.0, 300.0));
+    fixture.settle();
+    assert!(fixture.by_label("Scroll ribbon right").is_some(), "the narrow room overflows the row");
+    assert_eq!(below.get(), fits, "what follows the overflowing ribbon starts where it did when the row fit");
+}
+
+/// Under a look that sets the row height, a field in the ribbon stands as high as a one-line button, so a group of
+/// fields stacked three high fills the same body as three buttons and keeps the ribbon one height.
+#[trial]
+fn a_ribbon_field_takes_the_looks_row_height() {
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let look = RibbonLook::default().row(22).fit(RibbonFit::Scroll);
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+            row.group(RibbonGroup::new("timing", "Timing", IconId::new("list").into()), |ui| {
+                Button::new("Start").show(ui);
+                NumberField::new("Duration", Bind::given(Some(0.5))).show(ui);
+            });
+        });
+    });
+    fixture.room(vec2(800.0, 300.0));
+    fixture.settle();
+    let button = fixture.by_label("Start").expect("the button shows").rect;
+    let field = fixture.by_label("Duration").expect("the field shows").rect;
+    assert_eq!(field.height(), button.height(), "the field takes the ribbon's row height, as the button does");
+}
+
 /// A collapsed group opens a popover; a menu opened from a split button inside it and a pick from that menu leave
 /// the popover open, and a press outside closes it.
 #[trial]
@@ -214,7 +404,8 @@ fn slide(direction: Direction, motion: MotionMode, from: usize, to: usize) -> (f
     assert_eq!(shown.get(), to, "the click on the tab showed it");
     let title = ["Alpha", "Beta", "Gamma"][to];
     let first = group_x(&controls, title);
-    fixture.idle(120);
+    // The slide is a tween on the frame clock: two seconds of clock bring it to rest in the frames a settle runs.
+    fixture.advance(2.0).settle();
     let rest = group_x(&controls, title);
     (first, rest)
 }
@@ -373,6 +564,181 @@ fn a_groups_title_sits_under_its_body_and_the_group_ends_with_it() {
     }
 }
 
+/// Omitting painted titles frees their line while retaining group names. A launcher has its own end strip, so it
+/// cannot cover even the last full-height control, in either reading direction.
+#[trial]
+fn an_untitled_ribbon_draws_no_group_titles_and_keeps_their_names() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let untitled = Rc::new(Cell::new(false));
+        let flag = untitled.clone();
+        let title_line = Rc::new(Cell::new(0.0_f32));
+        let metric = title_line.clone();
+        let launcher_name = Rc::new(RefCell::new(Label::Empty));
+        let name = launcher_name.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let env = Env::of(ui);
+            metric.set(env.tokens.typography.caption.line_height);
+            *name.borrow_mut() = Label::from(env.words::<GroupWords>().launcher.fill(&[("title", "Launched")]));
+            let tabs = [RibbonTab::new(0_usize, "Home")];
+            let look = RibbonLook::new(30, 17).row(22);
+            let look = if flag.get() { look.untitled() } else { look };
+            Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+                row.group(RibbonGroup::new("plain", "Plain", IconId::new("list").into()), |ui| {
+                    Button::new("First action").show(ui);
+                });
+                row.group(RibbonGroup::new("launched", "Launched", IconId::new("list").into()).launcher(CommandRef::new("group.dialog")), |ui| {
+                    Button::new("Final action").sizing(Sizing::FillHeight).show(ui);
+                });
+            });
+        });
+        fixture.direction(direction).room(vec2(900.0, 700.0)).motion(MotionMode::Reduced).settle();
+        let titled = fixture.by_label("Plain").expect("the titled group").rect;
+        untitled.set(true);
+        fixture.settle();
+        let plain = fixture.by_label("Plain").expect("the untitled group retains its name").rect;
+        let group = fixture.by_label("Launched").expect("the launcher group retains its name").rect;
+        assert!(titled.height() > plain.height(), "omitting titles frees their line");
+        assert!((titled.height() - plain.height() - title_line.get()).abs() < 0.5, "the freed height is the title line, rather than content height");
+        assert!(fixture.texts().iter().all(|run| run.text != "Plain" && run.text != "Launched"), "group titles are not painted");
+        let launcher = fixture.by_label(launcher_name.borrow().as_str()).expect("the named launcher").rect;
+        let control = fixture.by_label("Final action").expect("the final full-height control").rect;
+        assert!(group.contains_rect(launcher), "the launcher stays within the group");
+        assert!(control.height() > launcher.height(), "the final control occupies the content height");
+        let overlap = control.intersect(launcher);
+        assert!(overlap.width() <= 0.0 || overlap.height() <= 0.0, "the reserved strip prevents overlap");
+        assert!((launcher.bottom() - group.bottom()).abs() < 0.5, "the launcher sits at the foot");
+        if direction.is_rtl() {
+            assert!(launcher.right() <= control.left(), "the launcher strip is at the left under right-to-left");
+            assert!(launcher.center().x < group.center().x, "the launcher occupies the end corner");
+        } else {
+            assert!(launcher.left() >= control.right(), "the launcher strip follows the final control");
+            assert!(launcher.center().x > group.center().x, "the launcher occupies the end corner");
+        }
+    }
+}
+
+/// A card body is a raised card that stands in from the ribbon's sides, below its tab strip, and holds every group:
+/// painted over the whole row, it met the window's edges and read as a flat band. The card has no edge, as the old
+/// ribbon's card had none.
+#[trial]
+fn a_card_body_stands_in_from_the_ribbons_edges_and_holds_its_groups() {
+    fn fills(shapes: &[egui::Shape], out: &mut Vec<(egui::Rect, egui::Color32)>, edges: &mut Vec<egui::Rect>) {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Vec(inner) => fills(inner, out, edges),
+                egui::Shape::Rect(rect) => {
+                    out.push((rect.rect, rect.fill));
+                    if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 {
+                        edges.push(rect.rect);
+                    }
+                }
+                egui::Shape::Path(path) if path.stroke.width > 0.0 => edges.push(path.visual_bounding_rect()),
+                _ => {}
+            }
+        }
+    }
+
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let seen = Rc::new(Cell::new((egui::Rect::NOTHING, egui::Color32::TRANSPARENT)));
+        let held = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let [r, g, b, a] = Env::of(ui).tokens.tokens().color.surface.raised.0;
+            held.set((ui.max_rect(), egui::Color32::from_rgba_unmultiplied(r, g, b, a)));
+            let tabs = [RibbonTab::new(0_usize, "Home")];
+            let look = RibbonLook::new(30, 17).row(22).body(craft_menu::ribbon::RibbonBody::Card);
+            Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+                group(row, "first", "First", &["One"]);
+                group(row, "second", "Second", &["Two"]);
+            });
+        });
+        fixture.direction(direction).room(vec2(900.0, 400.0)).motion(MotionMode::Reduced).settle();
+        let (room, raised) = seen.get();
+        let (mut painted, mut edges) = (Vec::new(), Vec::new());
+        fills(&fixture.frame_shapes(), &mut painted, &mut edges);
+        let groups = fixture.by_label("First").expect("the first group").rect.union(fixture.by_label("Second").expect("the second group").rect);
+        let card = painted
+            .iter()
+            .filter(|(rect, fill)| *fill == raised && rect.contains_rect(groups))
+            .map(|(rect, _)| *rect)
+            .next()
+            .unwrap_or_else(|| panic!("a raised card holds the groups {groups:?}: {painted:?}"));
+        let tab = fixture.by_label("Home").expect("the tab").rect;
+        assert!(card.left() > room.left() && card.right() < room.right(), "the card stands in from both sides of {room:?}: {card:?}");
+        assert!(card.top() >= tab.bottom(), "the card sits below the tab strip {tab:?}: {card:?}");
+        let framed = edges.iter().find(|edge| edge.expand(1.0).contains_rect(card) && card.expand(1.0).contains_rect(**edge));
+        assert!(framed.is_none(), "the card {card:?} has no edge: {framed:?}");
+    }
+}
+
+/// Each tab keeps its own offset, including while hidden. The query includes a pending chevron jump before
+/// layout applies it, and rerunning the input frame does not apply the click again.
+#[trial]
+fn a_tab_keeps_its_own_group_row_scroll_offset_when_it_is_picked_again() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum Tab {
+        One,
+        Two,
+    }
+
+    let selected = Rc::new(Cell::new(Tab::One));
+    let shown = selected.clone();
+    let pending = Rc::new(Cell::new(0.0_f64));
+    let seen = pending.clone();
+    let rerun = Rc::new(Cell::new(false));
+    let discard = rerun.clone();
+    let forward_name = Rc::new(RefCell::new(Label::Empty));
+    let name = forward_name.clone();
+    let id = Id::unique("ribbon.scroll_trial");
+    let mut fixture = Fixture::new(move |ui| {
+        if discard.take() {
+            ui.ctx().request_discard("the ribbon input frame runs twice");
+        }
+        *name.borrow_mut() = Env::of(ui).words::<RibbonWords>().scroll_right.clone();
+        let tab = shown.get();
+        let before = Ribbon::<Tab>::scroll_position(ui.ctx(), id, &tab);
+        let tabs = [RibbonTab::new(Tab::One, "One"), RibbonTab::new(Tab::Two, "Two")];
+        let out = Ribbon::new("Ribbon", &tabs, Bind::given(tab)).id(id).show(ui, |row, _| {
+            for (key, title) in ["First group", "Second group", "Third group", "Fourth group", "Fifth group", "Sixth group"].into_iter().enumerate() {
+                row.group(RibbonGroup::new(key, title, IconId::new("list").into()), |ui| {
+                    for label in WIDE {
+                        Button::new(label).arrangement(Arrangement::Stacked).show(ui);
+                    }
+                });
+            }
+        });
+        let after = Ribbon::<Tab>::scroll_position(ui.ctx(), id, &tab);
+        seen.set(seen.get().max(after.x - before.x));
+        if let Some(next) = out.shown {
+            shown.set(next);
+        }
+    });
+    assert_eq!(Ribbon::<Tab>::scroll_position(fixture.ctx(), id, &Tab::One), craft_behavior::ScrollPos::default(), "an unshown row has no offset");
+    fixture.room(vec2(300.0, 300.0)).motion(MotionMode::Reduced).settle();
+    let start = fixture.by_label("First group").expect("the first tab's first group").rect.left();
+    let zero = Ribbon::<Tab>::scroll_position(fixture.ctx(), id, &Tab::One);
+    let forward = fixture.by_label(forward_name.borrow().as_str()).expect("overflow exposes the forward chevron");
+    rerun.set(true);
+    fixture.click(&forward).settle();
+    let scrolled = fixture.by_label("First group").expect("the scrolled first group").rect.left();
+    let offset = Ribbon::<Tab>::scroll_position(fixture.ctx(), id, &Tab::One);
+    assert!(scrolled < start, "the chevron moves the first row");
+    assert!(offset.x > zero.x, "the query follows the actual scroll state");
+    assert!(pending.get() > 0.0, "the query includes a jump before the next pass places the row");
+
+    let second = fixture.by_label("Two").expect("the second tab");
+    fixture.click(&second).settle();
+    let second_start = fixture.by_label("First group").expect("the second tab's first group").rect.left();
+    assert!((second_start - start).abs() < 0.5, "the second tab starts independently of the first");
+    assert_eq!(Ribbon::<Tab>::scroll_position(fixture.ctx(), id, &Tab::Two), zero, "the second tab owns an untouched offset");
+    assert_eq!(Ribbon::<Tab>::scroll_position(fixture.ctx(), id, &Tab::One), offset, "the query retains a hidden tab's offset");
+
+    let first = fixture.by_label("One").expect("the first tab");
+    fixture.click(&first).settle();
+    let restored = fixture.by_label("First group").expect("the restored first group").rect.left();
+    assert!((restored - scrolled).abs() < 0.5, "returning to the first tab restores its position");
+    assert_eq!(Ribbon::<Tab>::scroll_position(fixture.ctx(), id, &Tab::One), offset, "the query follows the restored tab");
+}
+
 /// Presses and releases the secondary button at `at`, a frame each.
 fn right_click(fixture: &mut Fixture, at: Pos2) {
     let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
@@ -433,6 +799,35 @@ fn a_right_click_on_a_control_opens_the_ribbons_menu_with_its_command() {
     right_click(&mut fixture, tab.rect.center());
     assert!(fixture.by_label(MENU_ROW).is_some(), "a right click on a tab opens the menu");
     assert!(menus.borrow().iter().all(Option::is_none) && !menus.borrow().is_empty(), "a tab's request carries no command: {:?}", menus.borrow());
+}
+
+/// A ribbon with a context menu declares it on the node of every control it answers for (one with a bound command),
+/// so automation and assistive technology can ask for it; a control with no command, which the menu does not answer
+/// for, offers none, and a settled row keeps the offer.
+#[trial]
+fn a_ribbon_control_with_a_command_offers_its_context_menu() {
+    let ids = Rc::new(RefCell::new([Id::NULL; 2]));
+    let at = ids.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let mut body = |ui: &mut Ui, _: &RibbonMenuRequest, _: &mut BodyCx<'_>| {
+            MenuItem::new(MENU_ROW).show(ui);
+        };
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).context_menu(&mut body).show(ui, |row, _| {
+            row.group(RibbonGroup::new("insert", "Insert", IconId::new("list").into()), |ui| {
+                let bound = Button::new("Pictures").command(CommandRef::new("insert.picture")).arrangement(Arrangement::Stacked).show(ui);
+                let unbound = Button::new("Plain").show(ui);
+                *at.borrow_mut() = [bound.response.id, unbound.response.id];
+            });
+        });
+    });
+    fixture.room(vec2(600.0, 300.0));
+    fixture.settle();
+    let [bound, unbound] = *ids.borrow();
+    assert!(fixture.tree().declares(bound, Declared::ContextMenu), "the control with a command offers the ribbon's menu");
+    assert!(!fixture.tree().declares(unbound, Declared::ContextMenu), "a control the menu does not answer for offers none");
+    fixture.idle(3);
+    assert!(fixture.tree().declares(bound, Declared::ContextMenu), "the settled row keeps the offer");
 }
 
 /// What a ribbon of a one-button group, a group of three rows and a group of one stacked button shows in its first

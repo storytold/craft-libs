@@ -2,6 +2,7 @@
 
 pub(crate) mod bounds;
 pub(crate) mod controls;
+pub(crate) mod disabled_actions;
 pub(crate) mod face_record;
 pub(crate) mod face_state;
 pub(crate) mod focus;

@@ -7,11 +7,11 @@ use super::title_row::{HeaderAction, HeaderStrength, MenuRows, TitleRow};
 use super::words::SectionWords;
 use crate::contract::overlay::Popup;
 use crate::contract::{
-    Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, DragBand, Gap, HeaderRegion, NoValue, Outcome, Pointer as _,
-    Props as _, REORDER_BAND, Role, SaveKey, Show as _, Sizing, WordSetCx as _, reorder,
+    Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, DragBand, Gap, HeaderRegion, NoValue, Outcome, Pad,
+    Pointer as _, Props as _, REORDER_BAND, Role, SaveKey, Show as _, Sizing, WordSetCx as _, reorder,
 };
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleCx};
+use crate::style::{BandFill, ComponentStyle, StyleCx, SurfaceKind};
 use craft_behavior::{Metrics, PointerButton, PressPhase, Sense};
 use egui::{Id, Response, Ui};
 
@@ -158,12 +158,25 @@ impl<'a> Section<'a> {
         self.props.header = Some(header);
     }
 
-    /// The header's weight: `Section` by default, under a rule; `Caption` for a quiet heading over a group of
-    /// controls, with no rule.
+    /// The header's weight: `Section` by default, under a rule; `Caption`, `Subheading`, `Quiet` or `Overline` for a
+    /// heading over a group of controls, with no rule; `Band` on a canvas-filled band across the section's width, its
+    /// content inset by the control padding.
     #[must_use]
     pub fn strength(mut self, strength: HeaderStrength) -> Self {
         self.strength = strength;
-        self.update_header(|header| header.rule_above(strength != HeaderStrength::Caption));
+        let band = strength == HeaderStrength::Band;
+        self.update_header(|mut header| {
+            header.fill = band.then_some(BandFill::Surface(SurfaceKind::Canvas));
+            header.inset = if band { Pad::Control } else { Pad::None };
+            header.rule_above(strength.ruled())
+        });
+        self
+    }
+
+    /// The header carries no rule above it: a page heading rather than a boundary between panel sections.
+    #[must_use]
+    pub fn quiet_header(mut self) -> Self {
+        self.update_header(|header| header.rule_above(false));
         self
     }
 

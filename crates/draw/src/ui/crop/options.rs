@@ -24,7 +24,7 @@ pub const FIELD_MAX: f64 = 1e9;
 pub const LENGTH_MIN: f64 = 0.01;
 
 /// What the frame's proportions follow.
-#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize, craft_ui::contract::PlainData)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum CropRatio {
@@ -55,7 +55,7 @@ impl CropRatio {
 }
 
 /// The resolution field's unit.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, craft_ui::contract::PlainData)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum ResolutionUnit {
@@ -68,7 +68,7 @@ pub enum ResolutionUnit {
 
 /// A length with the unit it was entered in: the W and H of W × H × Resolution mode keep what the user typed ("2 in"
 /// stays in inches when the document resizes).
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize, craft_ui::contract::PlainData)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct CropLength {
@@ -97,7 +97,7 @@ impl CropLength {
 
 /// The W, H and Resolution fields of W × H × Resolution mode. Unset W and H are `None`; the resolution is typed text
 /// ("300"), empty when unset. Perspective Crop's options bar uses the same fields.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize, craft_ui::contract::PlainData)]
 #[serde(default, rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct CropSizeFields {
@@ -112,7 +112,7 @@ pub struct CropSizeFields {
 }
 
 /// What the area a turned or extending crop uncovers is filled with.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, craft_ui::contract::PlainData)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum CropFill {
@@ -229,7 +229,7 @@ pub const CROP_SIZES: [CropSizePreset; 8] = [
 /// options bar edits it in place, the tool reads it each pass and reports key changes (O, ⇧O, H,
 /// P, I, X) as [`CropEvent::Settings`](super::CropEvent::Settings). Every field defaults on its
 /// own, so older settings load.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, craft_ui::contract::PlainData)]
 #[serde(default, rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct CropSettings {
@@ -250,7 +250,8 @@ pub struct CropSettings {
     pub guide: CropGuide,
     /// When the guide shows.
     pub guide_show: GuideShow,
-    /// Which orientation of the guide to draw, counting from 0.
+    /// The orientation counter Triangle and Golden Spiral share (below `CropGuide::ORIENTATIONS`); each guide draws
+    /// it modulo its own count.
     pub guide_orientation: u8,
     /// The gear menu's options: Classic Mode, Show Cropped Area, Auto Center Preview and the
     /// shield.
@@ -499,25 +500,21 @@ impl CropSettings {
         }
     }
 
-    /// O: the next overlay, at its first orientation.
+    /// O: the next overlay; the orientation counter Triangle and Golden Spiral share stays as it is.
     pub fn cycle_guide(&mut self) {
         // pc: crates/ui-egui/src/tools/crop_overlay.rs:247 `cycle`.
         self.guide = self.guide.next();
-        self.guide_orientation = 0;
     }
 
-    /// ⇧O: the overlay's next orientation (nothing for an overlay with one).
+    /// ⇧O: counts the shared orientation counter on (nothing for an overlay with one orientation).
     pub fn cycle_orientation(&mut self) {
         // pc: crates/ui-egui/src/tools/crop_overlay.rs:261 `cycle_orientation`.
         self.guide_orientation = self.guide.next_orientation(self.guide_orientation);
     }
 
-    /// Picks overlay `guide`; another overlay starts at its first orientation.
+    /// Picks overlay `guide`; the shared orientation counter stays as it is.
     pub fn set_guide(&mut self, guide: CropGuide) {
         // pc: crates/ui-egui/src/tools/crop_overlay.rs:253 `set_overlay`.
-        if self.guide != guide {
-            self.guide_orientation = 0;
-        }
         self.guide = guide;
     }
 

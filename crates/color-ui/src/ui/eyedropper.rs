@@ -61,7 +61,7 @@ craft_ui::words! {
 }
 
 /// How many pixels around the pointer the eyedropper averages: Photoshop's Sample Size list.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, craft_ui::contract::PlainData)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum SampleSize {
@@ -115,7 +115,7 @@ impl SampleSize {
 }
 
 /// Which layers the eyedropper reads: Photoshop's Sample list.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, craft_ui::contract::PlainData)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum SampleSource {
@@ -172,7 +172,7 @@ impl SampleSource {
 }
 
 /// The Eyedropper's options bar values.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, craft_ui::contract::PlainData)]
 #[serde(default, rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct EyedropperOptions {
@@ -260,6 +260,16 @@ pub struct EyedropperPick {
     pub background: bool,
 }
 
+/// The sampling ring while the button is held: its centre on screen and the sampled colour it shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct EyedropperRing {
+    /// The pointer at the sample, on screen.
+    pub center: Pos2,
+    /// The sampled colour: the upper half of the ring.
+    pub color: Srgba,
+}
+
 /// The pipette icon's tip, in the icon's own 24-unit box.
 pub(super) const HOTSPOT: [f32; 2] = [2.0, 22.0];
 /// The ring's outer radius in points.
@@ -274,7 +284,7 @@ const RING_SEGMENTS: usize = 48;
 pub struct EyedropperTool<'a> {
     options: EyedropperOptions,
     sample: Box<dyn FnMut([f64; 2], SampleSize, SampleSource) -> Option<Srgba> + 'a>,
-    held: Option<(Pos2, Srgba)>,
+    held: Option<EyedropperRing>,
     picked: Option<EyedropperPick>,
     foreground: Srgba,
 }
@@ -293,6 +303,19 @@ impl<'a> EyedropperTool<'a> {
         self
     }
 
+    /// The ring a previous tool held: an app that builds the tool anew each pass hands back what
+    /// [`ring`](Self::ring) gave the last pass, so a pass with no pointer input still paints the ring.
+    #[must_use]
+    pub fn held(mut self, ring: Option<EyedropperRing>) -> Self {
+        self.held = ring;
+        self
+    }
+
+    /// The ring while the button is held over the document; `None` once it is up or the gesture is cancelled.
+    pub fn ring(&self) -> Option<EyedropperRing> {
+        self.held
+    }
+
     /// The newest pick, once.
     pub fn take(&mut self) -> Option<EyedropperPick> {
         self.picked.take()
@@ -303,7 +326,7 @@ impl<'a> EyedropperTool<'a> {
         let Point { x, y } = space.view.to_doc(pointer.pos);
         match (self.sample)([x, y], self.options.size, self.options.source) {
             Some(color) => {
-                self.held = Some((pointer.pos, color));
+                self.held = Some(EyedropperRing { center: pointer.pos, color });
                 self.picked = Some(EyedropperPick { color, background: pointer.mods.alt });
             }
             None => self.held = None,
@@ -351,7 +374,7 @@ impl CanvasTool for EyedropperTool<'_> {
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
-        let (true, Some((center, new)), Some(style)) = (self.options.show_ring, self.held, cx.style()) else { return };
+        let (true, Some(EyedropperRing { center, color: new }), Some(style)) = (self.options.show_ring, self.held, cx.style()) else { return };
         let tokens = style.tokens;
         let inner = RING_OUTER_RADIUS - 2.0 * RING_BAND;
         band(draw, center, (inner, inner + RING_BAND), (PI, TAU), new);

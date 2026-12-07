@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use craft_behavior::geometry::Constraint;
+use craft_behavior::geometry::{Constraint, SnapKind, SnapKinds};
 use craft_behavior::kurbo::Point;
 use craft_behavior::{CancelReason, Cursor, CursorIcon, EditEvent, GestureId, IconId, Mixed, PaintedCursor, PointerGlyph};
 use craft_theme::variant::Tone;
@@ -130,6 +130,27 @@ fn boxed(anchor: Point, to: Point) -> PerspectiveQuad {
     (x1 > x0 && y1 > y0).then_some([Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)])
 }
 
+/// Where a box drag pressed at `press` starts. While the canvas snaps to the document bounds
+/// ([`ToolContext::snaps_to_document_bounds`]), a press beyond a document corner (outside on both axes) starts at that
+/// corner, and one within the snap distance of an edge starts on the nearest edge ([`ToolContext::snap_of`]). Any other
+/// press, and every press on a document whose size is negative or not finite, starts where it was. Clicked corners
+/// don't come here: they keep their place.
+fn drag_start(press: Point, cx: &ToolContext<'_>) -> Point {
+    let size = cx.space().and_then(|space| space.document());
+    // A size that is negative or not finite has no bounds to start on (and would make `clamp` panic): no snap at all.
+    if size.is_some_and(|size| !(size.width.is_finite() && size.height.is_finite() && size.width >= 0.0 && size.height >= 0.0)) {
+        return press;
+    }
+    if let Some(size) = size
+        && cx.snaps_to_document_bounds()
+        && !(0.0..=size.width).contains(&press.x)
+        && !(0.0..=size.height).contains(&press.y)
+    {
+        return Point::new(press.x.clamp(0.0, size.width), press.y.clamp(0.0, size.height));
+    }
+    cx.snap_of(press, SnapKinds::only(SnapKind::Bounds))
+}
+
 /// What the host hands the perspective crop pass each frame.
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
@@ -206,7 +227,8 @@ impl CanvasTool for PerspectiveCropPass<'_> {
             self.tool.events.push(PerspectiveCropEvent::Edit(EditEvent::begin(press.id, Mixed::Same(press.before), label, None)));
         }
         if press.began {
-            let (a, b) = Constraint::Free.corners(press.anchor, space.view.to_doc(pointer.pos), pointer.mods.shift, pointer.mods.alt);
+            // The snapped start shapes the box from its first move, so the drag shows where its release puts it.
+            let (a, b) = Constraint::Free.corners(drag_start(press.anchor, cx), space.view.to_doc(pointer.pos), pointer.mods.shift, pointer.mods.alt);
             self.tool.quad = boxed(a, b);
             if self.tool.quad.is_some() {
                 // A drag that makes no box keeps the corners clicked so far.

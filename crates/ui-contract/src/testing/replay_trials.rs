@@ -27,6 +27,29 @@ fn a_repaint_from_a_job_thread_leaves_the_running_pass_s_records_alone() {
     assert_eq!(joined, Some(true), "the job thread's repaint request returns");
 }
 
+// The same for a timed wake (the control server's `WindowHost::repaint_in`): it reads no pass state either. Reading the
+// pass clock there took the state from the UI thread, and a pass that started meanwhile ran on an empty one, with no
+// command sets: every command showed its id as its label, and a tool rail lost its icons.
+#[trial]
+fn a_timed_repaint_from_a_job_thread_reads_no_pass_state() {
+    let mut frames = Frames::new();
+    let mut unbound = None;
+    frames.frame(Vec::new(), |ui| {
+        let ctx = ui.ctx().clone();
+        replay::open(&ctx);
+        let worker = ctx.clone();
+        unbound = std::thread::spawn(move || {
+            let before = crate::runtime::pass_state::unbound_reads();
+            repaint::request_after(&worker, egui::ViewportId::ROOT, 0.5);
+            crate::runtime::pass_state::unbound_reads() - before
+        })
+        .join()
+        .ok();
+        let _record = replay::close(&ctx, fixture::layer_of(ui));
+    });
+    assert_eq!(unbound, Some(0), "the job thread's timed repaint request returns and reads no pass state");
+}
+
 /// Records one frame's run of `run` in `frames`.
 fn record(frames: &mut Frames, mut run: impl FnMut(&egui::Context)) -> replay::Record {
     let mut record = None;
@@ -120,9 +143,37 @@ fn replayed_focus_stops_keep_their_own_target() {
         let ctx = ui.ctx();
         let from = focus::stop_count(ctx);
         focus::replay(ctx, &recorded.focus);
-        assert_eq!(focus::first_stop_inside(ctx, parent, from), Some(focus::FocusTarget::Id(child)));
-        assert_eq!(focus::first_stop_inside(ctx, child, from), None);
+        assert_eq!(focus::first_stop_inside(ctx, parent, from, None), Some(focus::FocusTarget::Id(child)));
+        assert_eq!(focus::first_stop_inside(ctx, child, from, None), None);
     });
+}
+
+// The app's own egui widgets drawn inside a recorded view are stops of its transcript, and none drawn before it; the
+// replay registers each once, where the view shows, after the widgets drawn before it.
+#[trial]
+fn a_recorded_view_holds_the_app_s_widgets_drawn_in_it_and_its_replay_registers_them_once() {
+    let mut frames = Frames::new();
+    let [before, inside] = [fixture::named_id("app before"), fixture::named_id("app inside")];
+    let rect = |x: f32| Rect::from_min_size(Pos2::new(x, 100.0), Vec2::new(80.0, 30.0));
+    let mut recorded = None;
+    frames.frame(Vec::new(), |ui| {
+        let ctx = ui.ctx().clone();
+        fixture::host_button(ui, before, rect(20.0));
+        replay::open(&ctx);
+        fixture::host_button(ui, inside, rect(120.0));
+        recorded = Some(replay::close(&ctx, fixture::layer_of(ui)));
+    });
+    let recorded = recorded.expect("the frame ran");
+    assert_eq!(recorded.focus.stop_ids().collect::<Vec<_>>(), [inside], "the transcript holds the widget drawn in the view alone");
+    let mut order = Vec::new();
+    frames.frame(Vec::new(), |ui| {
+        let ctx = ui.ctx();
+        fixture::host_button(ui, before, rect(20.0));
+        focus::replay(ctx, &recorded.focus);
+        focus::stop_count(ctx);
+        order = focus::tab_order(ctx, |_| true).into_iter().map(|(id, _)| id).collect();
+    });
+    assert_eq!(order, [before, inside], "the replay registers the view's widget once, after the one drawn before it");
 }
 
 /// Records `stops` run inside a record, with `entering` the first-pass flag of the layer scope it pushes, inside the
@@ -232,4 +283,23 @@ fn a_scope_keeps_the_opener_of_the_pass_it_appeared_in() {
     }
     assert_eq!(focused[1], Some((stop, None)), "focus moved into the popup after its first pass");
     assert_eq!(openers, vec![Some(None); 3], "the popup keeps the opener of its first pass");
+}
+
+/// A recorded icon keeps its uploaded texture through cache eviction, until its paint record is dropped.
+#[trial]
+fn recorded_icon_texture_survives_cache_eviction_until_the_record_drops() {
+    use crate::primitives::TextureCache;
+    use egui::{Color32, ColorImage};
+
+    let mut frames = Frames::new();
+    frames.frame(Vec::new(), |ui| {
+        let ctx = ui.ctx();
+        replay::open(ctx);
+        let id = TextureCache::texture(ctx, "recorded", || ColorImage::filled([2, 2], Color32::default()));
+        let record = replay::close(ctx, fixture::layer_of(ui));
+        TextureCache::clear(ctx);
+        assert!(ctx.tex_manager().read().meta(id).is_some());
+        drop(record);
+        assert!(ctx.tex_manager().read().meta(id).is_none());
+    });
 }

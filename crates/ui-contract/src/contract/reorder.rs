@@ -2,9 +2,50 @@
 //! and the stacking keys' move. A collection's row drag and a section stack both use them.
 
 use crate::runtime::drag::DropMark;
+use crate::runtime::egui::pass;
+use crate::runtime::frame::{PerViewport, Stamped};
 use crate::runtime::keys::Intents;
 use craft_behavior::{Axis, Intent, NavOutline, keys};
-use egui::{Pos2, Rect};
+use egui::{Context, Pos2, Rect};
+
+/// Rows per second the view scrolls at when the pointer is a full edge band beyond the view's edge.
+pub(crate) const EDGE_ROWS_PER_SECOND: f32 = 4.0;
+
+/// The signed scroll step, in the view's units, of a drag whose pointer is `at` from the view's top edge in a `view`
+/// tall view of `row` tall rows: the band is `row.min(view / 2.0)`, the step grows with the depth into it (past the
+/// edge it is the full rate), and `dt` is the frame's time. Zero outside both bands, and linear in `dt`, so a step of
+/// `dt = 1.0` tells whether the pointer is in a band.
+pub(crate) fn edge_step(view: f32, row: f32, at: f32, dt: f32) -> f32 {
+    let band = row.min(view / 2.0);
+    if band <= 0.0 {
+        return 0.0;
+    }
+    let (depth, direction) = if at < band { ((band - at) / band, -1.0) } else { ((at - (view - band)) / band, 1.0) };
+    if depth <= 0.0 {
+        return 0.0;
+    }
+    direction * depth.min(1.0) * EDGE_ROWS_PER_SECOND * row * dt
+}
+
+/// Whether a scroller under the pointer took the drag's edge step in this pass.
+#[derive(Default)]
+pub(crate) struct EdgeStepTaken(bool);
+
+fn with_edge_step<R>(ctx: &Context, f: impl FnOnce(&mut EdgeStepTaken) -> R) -> R {
+    let viewport = pass::current_viewport(ctx);
+    PerViewport::<Stamped<EdgeStepTaken>>::with_pass(ctx, viewport, pass::pass_nr(ctx, viewport), |taken, _| taken.0 = false, f)
+}
+
+/// Whether a scroller took this pass's drag edge step. A collection takes it before the body around it settles, so the
+/// innermost scroller under the pointer is the only one that steps.
+pub(crate) fn edge_step_taken(ctx: &Context) -> bool {
+    with_edge_step(ctx, |taken| taken.0)
+}
+
+/// Marks this pass's drag edge step as taken.
+pub(crate) fn mark_edge_step(ctx: &Context) {
+    with_edge_step(ctx, |taken| taken.0 = true);
+}
 
 /// The gap a drop would land in.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,8 +118,8 @@ pub fn take_move_item(intents: &mut Intents) -> Option<ItemMove> {
 }
 
 /// The share of a group row's height, at its top and at its bottom, where a drop lands before or after the row; the
-/// middle drops into the group.
-const GROUP_EDGE: f32 = 0.25;
+/// middle drops into the group. A list that takes a payload both between and onto rows splits every row so.
+pub(crate) const GROUP_EDGE: f32 = 0.25;
 
 /// Where a drop in a tree lands: before row `insert` of the display order, inside the group row `parent` (`None` at the
 /// top level).
@@ -99,6 +140,31 @@ pub fn parent_of(outline: &dyn NavOutline, at: usize) -> Option<usize> {
     if depth == 0 { None } else { (0..at).rev().find(|&row| outline.depth(row) < depth) }
 }
 
+fn tree_line(row: Rect, rtl: bool, step: f32, depth: usize, y: f32) -> DropMark {
+    let reach = depth as f32 * step;
+    let (from, to) = if rtl { (row.min.x, row.max.x - reach) } else { (row.min.x + reach, row.max.x) };
+    DropMark::line(Pos2::new(from, y), Pos2::new(to, y))
+}
+
+/// The nearest legal gap between complete sibling subtrees of `grabbed`, clamped to its parent's run.
+/// Geometry comes from the layout so the preview and release resolve the same gap even outside the run.
+pub fn sibling_gap_at(outline: &dyn NavOutline, grabbed: usize, row_rect: impl Fn(usize) -> Rect, rtl: bool, step: f32, at: Pos2) -> Option<TreeGap> {
+    let parent = parent_of(outline, grabbed);
+    let depth = outline.depth(grabbed);
+    let start = parent.map_or(0, |row| row + 1);
+    let end =
+        parent.map_or(outline.len(), |row| (start..outline.len()).find(|&below| outline.depth(below) <= outline.depth(row)).unwrap_or(outline.len()));
+    let siblings: Vec<usize> = (start..end).filter(|&row| outline.depth(row) == depth && parent_of(outline, row) == parent).collect();
+    let first = *siblings.first()?;
+    let mut gaps = vec![(first, row_rect(first).top())];
+    for row in siblings {
+        let after = (row + 1..end).find(|&below| outline.depth(below) <= depth).unwrap_or(end);
+        gaps.push((after, row_rect(after - 1).bottom()));
+    }
+    let (insert, y) = gaps.into_iter().min_by(|a, b| (a.1 - at.y).abs().total_cmp(&(b.1 - at.y).abs()))?;
+    Some(TreeGap { insert, parent, mark: tree_line(row_rect(first), rtl, step, depth, y) })
+}
+
 /// The row that holds a row of `depth` placed right below row `above`: the nearest row from `above` upward that is
 /// shallower than `depth`.
 fn holder_below(outline: &dyn NavOutline, above: usize, depth: usize) -> Option<usize> {
@@ -114,11 +180,7 @@ pub fn tree_gap_at(outline: &dyn NavOutline, over: usize, row: Rect, rtl: bool, 
     let depth = outline.depth(over);
     let edge = if holds { GROUP_EDGE } else { 0.5 };
     let from_top = if row.height() > 0.0 { (at.y - row.min.y) / row.height() } else { 0.0 };
-    let line = |y: f32, depth: usize| {
-        let reach = depth as f32 * step;
-        let (from, to) = if rtl { (row.min.x, row.max.x - reach) } else { (row.min.x + reach, row.max.x) };
-        DropMark::line(Pos2::new(from, y), Pos2::new(to, y))
-    };
+    let line = |y: f32, depth: usize| tree_line(row, rtl, step, depth, y);
     if holds && from_top >= edge && from_top < 1.0 - edge {
         return TreeGap { insert: over + 1, parent: Some(over), mark: DropMark::Into(row) };
     }

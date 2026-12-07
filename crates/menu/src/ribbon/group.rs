@@ -5,22 +5,24 @@ use std::hash::Hash;
 use craft_behavior::IconId;
 use craft_keymap::CommandRef;
 use craft_ui::buttons::{Arrangement, Button, ControlPlace, IconButton};
-use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
+use craft_ui::contract::MemoProps;
+use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, scroll_extent};
 use craft_ui::display::{Divider, Shade, Text};
 use craft_ui::layout::{RowAlign, levelled_unit};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::popover::Popover;
 use craft_ui::primitives::IconSpec;
-use craft_ui::runtime::env::{Env, Label, with_env};
+use craft_ui::runtime::env::{Env, EnvValue, Label, with_env};
 use craft_ui::runtime::memory::key_salt;
 use craft_ui::style::TypeRole;
 use egui::{Id, Pos2, Rect, Ui, Vec2};
 
-use super::{GroupLevel, RibbonLook, RibbonRow};
+use super::{GroupLevel, RibbonFit, RibbonLook, RibbonRow};
 
 craft_ui::words! {
     /// The words of a ribbon group.
-    struct GroupWords {
+    pub struct GroupWords {
+        /// The launcher name, qualified by its group's title.
         launcher: template "ribbon.launcher" = "{title} settings";
     }
 }
@@ -60,12 +62,26 @@ impl<'a> RibbonGroup<'a> {
     /// sits at the foot of the row.
     fn open(&self, ui: &mut Ui, add: &mut dyn FnMut(&mut Ui), room: &TitleRoom) {
         let line = if room.line.is_finite() { room.line.max(0.0) } else { 0.0 };
-        let side = if self.launcher.is_some() { line } else { 0.0 };
+        let side = match (self.launcher.is_some(), room.icons.untitled) {
+            (false, _) => 0.0,
+            (true, true) => room.launcher_side,
+            (true, false) => line,
+        };
         let mut title = Rect::NOTHING;
         let shown = Stack::new().gap(Gap::None).sizing(Sizing::FillHeight).show(ui, |ui, _| {
             // A look that sets the row height (`RibbonLook::row`) packs its columns as close as its rows: a tight gap
             // apart, as the old ribbon packed them.
             let columns = if room.icons.row > 0 { Gap::Tight } else { Gap::Row };
+            if room.icons.untitled {
+                Row::new().gap(Gap::None).sizing(Sizing::FillHeight).show(ui, |ui, _| {
+                    Row::new().gap(columns).sizing(Sizing::FillHeight).show(ui, |ui, _| add(ui));
+                    // The strip participates in measurement as well as placement, keeping full-height controls clear.
+                    if side > 0.0 {
+                        craft_ui::layout::place_in_flow(ui, Vec2::new(side, side));
+                    }
+                });
+                return;
+            }
             Row::new().gap(columns).show(ui, |ui, _| add(ui));
             // The room between the content and the title.
             Stack::new().sizing(Sizing::FillHeight).show(ui, |_, _| {});
@@ -85,15 +101,16 @@ impl<'a> RibbonGroup<'a> {
                 .rect;
         });
         let group = shown.output.rect;
-        // The dialog launcher: a square as high as the title line, at the group's end edge on that line, as the old
-        // ribbon placed it. It shows at its place, not in the flow, so it never makes its group's title line taller.
+        // The launcher shares the title metric without increasing the title line. Without titles, its reserved strip
+        // keeps the bottom square free of content.
         if let Some(command) = &self.launcher
             && group.is_finite()
-            && title.is_finite()
+            && (room.icons.untitled || title.is_finite())
         {
             let rtl = Env::of(ui).direction.is_rtl();
             let x = if rtl { group.min.x } else { group.max.x - side };
-            let at = Rect::from_min_size(Pos2::new(x, title.center().y - side / 2.0), Vec2::splat(side));
+            let y = if room.icons.untitled { group.max.y - side } else { title.center().y - side / 2.0 };
+            let at = Rect::from_min_size(Pos2::new(x, y), Vec2::splat(side));
             let words = Env::of(ui).words::<GroupWords>();
             let name = words.launcher.fill(&[("title", self.title.as_str())]);
             // The launcher keeps the framework's glyph side: the ribbon's icon sides are its buttons', not this square's.
@@ -160,11 +177,18 @@ impl<'a> RibbonGroup<'a> {
 #[derive(Clone, Debug)]
 struct TitleRoom {
     line: f32,
+    /// The caption metric supplies the launcher square even without a title line.
+    launcher_side: f32,
     /// The icon sides the group's buttons take.
     icons: RibbonLook,
     /// The dialog launcher's icon (`Ribbon::launcher_icon`).
     launcher: IconId,
 }
+
+/// The bottom edge of the ribbon row a control stands in, which a gallery's list hangs below, clear of every control
+/// in the row; `None` outside a ribbon.
+#[derive(Clone, Copy, Debug, Default, PartialEq, EnvValue, MemoProps)]
+pub(crate) struct RowBottom(pub(crate) Option<f32>);
 
 impl RibbonRow<'_> {
     /// Adds `group` to the row, at the level the row's fit gives it; `add` fills its content.
@@ -177,8 +201,28 @@ impl RibbonRow<'_> {
     pub fn group(&mut self, group: RibbonGroup<'_>, mut add: impl FnMut(&mut Ui)) -> &mut Self {
         let id = self.base.with(("ribbon.group", group.key));
         let mut shown = None;
-        let room = TitleRoom { line: self.title_line, icons: self.icons, launcher: self.launcher.clone() };
-        levelled_unit(self.ui, id, LEVELS.len(), |ui, at| {
+        let room = TitleRoom { line: self.title_line, launcher_side: self.launcher_side, icons: self.icons, launcher: self.launcher.clone() };
+        // A scrolling fit offers the row the full level alone, so no group gives up its labels for room.
+        let levels = match self.icons.fit {
+            RibbonFit::Scroll => 1,
+            _ => LEVELS.len(),
+        };
+        // A scrolling row shows whole groups only: a group that does not lie wholly inside the view, short of the edge
+        // chevrons' slots when groups run past that edge (as the chevrons show), is not drawn and takes no pointer. The
+        // body's room is unbounded along the row, so the groups' run is the first group's start edge to the end the
+        // content's extent reaches.
+        let (body, view, chevron) = (self.ui.max_rect(), self.ui.clip_rect(), self.chevron);
+        let rtl = Env::of(self.ui).direction.is_rtl();
+        let extent = scroll_extent(self.ui.ctx(), self.owner).x;
+        let first = self.groups.first().copied();
+        levelled_unit(self.ui, id, levels, |ui, at| {
+            let unit = ui.max_rect();
+            let first = first.unwrap_or(unit);
+            let (start, end) = if rtl { (body.max.x - extent, first.max.x) } else { (first.min.x, body.min.x + extent) };
+            let slots = (if start < view.min.x - 0.5 { chevron } else { 0.0 }, if end > view.max.x + 0.5 { chevron } else { 0.0 });
+            if unit.min.x < view.min.x + slots.0 - 0.5 || unit.max.x > view.max.x - slots.1 + 0.5 {
+                ui.set_clip_rect(Rect::NOTHING);
+            }
             let level = LEVELS.get(at).copied().unwrap_or(GroupLevel::Collapsed);
             // A ribbon's controls take the ribbon's look: flat buttons, fields as long as the ribbon's.
             let rect = with_env(
@@ -187,6 +231,7 @@ impl RibbonRow<'_> {
                     overrides.values.set(level);
                     overrides.values.set(ControlPlace::Ribbon);
                     overrides.values.set(room.icons);
+                    overrides.values.set(RowBottom(Some(view.max.y)));
                 },
                 |ui| group.unit(ui, id, &mut add, level, &room),
             );

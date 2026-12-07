@@ -7,7 +7,7 @@ use craft_ui::contract::{
 };
 use craft_ui::style::StyleCx;
 use craft_ui_test_kit::contract::PlainStyle;
-use egui::{Rect, Response, Ui, Vec2};
+use egui::{Id, Rect, Response, Ui, Vec2};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 
@@ -127,11 +127,17 @@ pub struct Row {
     #[common]
     common: Common,
     seen: Option<&'static Cell<Rect>>,
+    scroll_owner: Option<&'static Cell<Option<Id>>>,
 }
 
 impl Row {
     pub fn new() -> Self {
-        Row { common: Common::new(), seen: None }
+        Row { common: Common::new(), seen: None, scroll_owner: None }
+    }
+
+    pub fn record_scroll_owner(mut self, owner: &'static Cell<Option<Id>>) -> Self {
+        self.scroll_owner = Some(owner);
+        self
     }
 }
 
@@ -148,6 +154,9 @@ impl Component for Row {
         if let Some(seen) = self.seen {
             seen.set(cx.rect);
         }
+        if let Some(owner) = self.scroll_owner {
+            owner.set(craft_ui::testing::layout::scroll_owner(&cx.env));
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> RowOut {
@@ -155,7 +164,7 @@ impl Component for Row {
     }
 }
 
-/// A list of rows at the control height, with the collection props and selection the trial gives.
+/// A list of rows at the control height, or as tall as the source's size hints say, with the collection props and selection the trial gives.
 #[derive(craft_ui::contract::Component)]
 #[component(collection)]
 pub struct List<'a> {
@@ -166,6 +175,7 @@ pub struct List<'a> {
     items: CollectionProps,
     selection: Option<Bind<'a, Selection<usize>>>,
     tree: bool,
+    sized: bool,
     on_empty: Option<&'a Cell<Rect>>,
     drops: Vec<DropKind<'a, usize>>,
 }
@@ -178,6 +188,7 @@ impl<'a> List<'a> {
             items: CollectionProps::new().select(select),
             selection: None,
             tree: false,
+            sized: false,
             on_empty: None,
             drops: Vec::new(),
         }
@@ -197,6 +208,12 @@ impl<'a> List<'a> {
 
     pub fn reorder(mut self) -> Self {
         self.items = self.items.reorder(craft_ui::contract::ReorderRule::new());
+        self
+    }
+
+    /// Reordering, where a drag with `keys` held copies.
+    pub fn reorder_copying(mut self, keys: craft_behavior::CopyKeys) -> Self {
+        self.items = self.items.reorder(craft_ui::contract::ReorderRule::new().copy_with(keys));
         self
     }
 
@@ -251,8 +268,26 @@ impl<'a> List<'a> {
         self
     }
 
+    /// Deletable and renamable, taking `keys` under the pointer too.
+    pub fn hover_keys(mut self, keys: craft_ui::contract::HoverKeys) -> Self {
+        self.items = self.items.deletable(true).rename(true).hover_keys(keys);
+        self
+    }
+
+    /// The host's current item.
+    pub fn current(mut self, key: usize) -> Self {
+        self.items = self.items.current(Some(key));
+        self
+    }
+
     pub fn tree(mut self) -> Self {
         self.tree = true;
+        self
+    }
+
+    /// Rows take the heights the source's size hints give.
+    pub fn sized(mut self) -> Self {
+        self.sized = true;
         self
     }
 }
@@ -287,7 +322,7 @@ impl Collection for List<'_> {
     }
 
     fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, _: &StyleCx<'_>) -> SpanLayout {
-        let layout = SpanLayout::new(source, width, ROW_H);
+        let layout = if self.sized { SpanLayout::sized(source, width, ROW_H) } else { SpanLayout::new(source, width, ROW_H) };
         if self.tree { layout.tree() } else { layout }
     }
 

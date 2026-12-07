@@ -66,13 +66,14 @@ pub enum WindowAction {
 }
 
 /// What a double click on a window's free move band (its title bar, or the strip a modal leaves over it) asks of the
-/// window in `frame`: an integrated frame maximizes or restores; a macOS inset frame follows the system setting
-/// `setting`; a native frame is the OS's.
+/// window in `frame`: an integrated or macOS inset frame follows the system setting `setting` (zoom, the default,
+/// maximizes or restores; GNOME's setting comes from `craft_window::desktop::double_click`); a native frame is the
+/// OS's.
 pub fn double_click_action(frame: &Frame, setting: DoubleClick, maximized: bool) -> Option<WindowAction> {
     match (frame, setting) {
         (Frame::Native, _) => None,
-        (Frame::Integrated(_), _) | (Frame::Inset(_), DoubleClick::Zoom) => Some(WindowAction::SetMaximized(!maximized)),
-        (Frame::Inset(_), DoubleClick::Minimize) => Some(WindowAction::Minimize),
+        (Frame::Integrated(_) | Frame::Inset(_), DoubleClick::Zoom) => Some(WindowAction::SetMaximized(!maximized)),
+        (Frame::Integrated(_) | Frame::Inset(_), DoubleClick::Minimize) => Some(WindowAction::Minimize),
         _ => None,
     }
 }
@@ -81,6 +82,9 @@ pub fn double_click_action(frame: &Frame, setting: DoubleClick, maximized: bool)
 /// window's state; a root `Close` reaches the app's close decision and the platform quit in [`logic`]. Returns
 /// whether a command went out.
 pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
+    // A windowless root has no window: what is asked of it goes to the document that has the focus. A close is the
+    // root's own, which ends the app.
+    let viewport = if matches!(action, WindowAction::Close) { viewport } else { crate::runtime::egui::root::target(ctx, viewport) };
     if let WindowAction::SetOpacity(opacity) = action {
         return set_opacity(ctx, viewport, opacity);
     }

@@ -10,8 +10,8 @@ use craft_behavior::PixelSize;
 use craft_behavior::geometry::selection_op::SelectionOperation;
 use craft_behavior::kurbo::Rect;
 use craft_imaging::ui::fill::{
-    ContentAwareFillWorkspace, FillAreaEdit, FillEvent, FillLimit, FillLimits, FillOpen, FillOverlay, FillPreviewRequest, FillSession, FillSettings,
-    FillSource, FillStrokeEvent, SamplingPlane, SamplingStroke,
+    ColorAdaptation, ContentAwareFillWorkspace, FillAreaEdit, FillEvent, FillLimit, FillLimits, FillOpen, FillOutputTo, FillOverlay,
+    FillPreviewRequest, FillSession, FillSettings, FillSource, FillStrokeEvent, RotationAdaptation, SamplingMode, SamplingPlane, SamplingStroke,
 };
 use craft_imaging::ui::select_mask::EditMode;
 use craft_imaging::ui::wide_angle::PreviewDone;
@@ -297,6 +297,42 @@ fn fill_remembers_its_settings_at_every_close() {
     assert!(rig.host.borrow_mut().cancel::<Hosted>(&ctx), "the host cancels the workspace");
     let stored = saved_value::<Option<FillSettings>>(&ctx, &REMEMBERED);
     assert!(stored.is_some_and(|settings| settings.opacity == 40.0), "a cancel from the host stores the settings");
+}
+
+/// The four Fill Settings open as the opening has them each time, while Sampling, Output To and the overlay come back
+/// (storytold/photocraft#14193): the stored entry holds them, as one from before they were left out does.
+#[trial]
+fn fill_settings_open_at_their_defaults_each_time() {
+    let remembered =
+        || ContentAwareFillWorkspace::new(FillOpen::new([LAYER.width, LAYER.height], "Layer 1", FillLimits::new(10, 1000))).remember(REMEMBERED);
+    let mut rig = Rig::over(remembered());
+    rig.with(|work| {
+        let settings = work.settings_mut();
+        (settings.color_adaptation, settings.rotation, settings.scale, settings.mirror) =
+            (ColorAdaptation::High, RotationAdaptation::Medium, true, true);
+        (settings.sampling, settings.output, settings.opacity) = (SamplingMode::Rectangular, FillOutputTo::CurrentLayer, 10.0);
+    });
+    let ctx = rig.fixture.ctx().clone();
+    assert!(rig.host.borrow_mut().cancel::<Hosted>(&ctx), "the host cancels the workspace");
+    let stored = saved_value::<Option<FillSettings>>(&ctx, &REMEMBERED).expect("the close stores the settings");
+    assert_ne!(stored.color_adaptation, ColorAdaptation::default(), "the entry holds a changed Fill Setting");
+
+    let _ = rig.host.borrow_mut().take::<Hosted>();
+    let source: Arc<dyn FillSource> = Arc::new(Source);
+    rig.host.borrow_mut().open(HostedWorkspace::new(remembered(), source));
+    rig.fixture.idle(3);
+    let opened = rig.with(|work| work.settings().clone());
+    let defaults = FillSettings::default();
+    assert_eq!(
+        (opened.color_adaptation, opened.rotation, opened.scale, opened.mirror),
+        (defaults.color_adaptation, defaults.rotation, defaults.scale, defaults.mirror),
+        "the Fill Settings open at their defaults"
+    );
+    assert_eq!(
+        (opened.sampling, opened.output, opened.opacity),
+        (SamplingMode::Rectangular, FillOutputTo::CurrentLayer, 10.0),
+        "the rest comes back"
+    );
 }
 
 /// The automation keys `expand` and `contract` edit the fill area by that many pixels, like the bar's buttons; a

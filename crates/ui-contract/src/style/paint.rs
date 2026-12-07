@@ -1,4 +1,5 @@
-//! What the small painters (rules, handles, colour markers, scroll bars, the reset mark) draw, read from tokens.
+//! What the small painters (rules, handles, colour markers, scroll bars, the reset mark, the auto-scroll mark) draw,
+//! read from tokens.
 
 use super::tokens::UiTokens;
 use craft_theme::{Rgba, Stateful};
@@ -26,7 +27,7 @@ pub struct RuleLook {
 }
 
 /// The width of a rule.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum RuleWidth {
     /// One physical pixel at every scale.
@@ -114,7 +115,7 @@ pub fn resize_line_look(tokens: &UiTokens) -> ResizeLineLook {
 pub struct HandleLook {
     /// The side or diameter.
     pub side: f32,
-    /// The fill per state.
+    /// The fill per state; `Flags::SELECTED` opts into the attached handle's solid accent fill.
     pub fill: Stateful<StyleColor>,
     /// The stroke colour.
     pub stroke: StyleColor,
@@ -124,12 +125,14 @@ pub struct HandleLook {
 
 pub(crate) fn handle_look(tokens: &UiTokens) -> HandleLook {
     let c = &tokens.color;
-    let fill = Stateful::new(style_color(c.overlay.handle_fill)).off(craft_theme::States::new(
-        style_color(c.overlay.handle_fill),
-        style_color(c.accent.hover),
-        style_color(c.accent.pressed),
-        style_color(c.state.disabled_fill),
-    ));
+    let fill = Stateful::new(style_color(c.overlay.handle_fill))
+        .off(craft_theme::States::new(
+            style_color(c.overlay.handle_fill),
+            style_color(c.accent.hover),
+            style_color(c.accent.pressed),
+            style_color(c.state.disabled_fill),
+        ))
+        .when(craft_theme::Flags::SELECTED, style_color(c.accent.solid));
     HandleLook { side: tokens.size.handle.md, fill, stroke: style_color(c.overlay.handle_stroke), stroke_width: tokens.stroke.thin }
 }
 
@@ -229,7 +232,10 @@ pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> Scro
         )),
     };
     let hover = style_color(c.state.hover);
-    let (thickness, thin) = (tokens.size.handle.sm, tokens.stroke.thick);
+    let (thickness, thin) = match kind {
+        ScrollBarKind::Floating => (tokens.size.handle.sm, tokens.stroke.thick),
+        ScrollBarKind::Docked => (tokens.size.icon.md, tokens.size.icon.md),
+    };
     let (track, rest) = match kind {
         ScrollBarKind::Floating => (Stateful::new(clear).off(craft_theme::States::new(clear, hover, hover, clear)), thin),
         ScrollBarKind::Docked => {
@@ -260,6 +266,22 @@ pub struct ResetMarkLook {
     pub diameter: f32,
 }
 
+/// The auto-scroll mark's colours and sizes: a ring on the panel fill, a dot and two arrowheads in text ink.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct AutoScrollMarkLook {
+    /// The ring colour.
+    pub ring: StyleColor,
+    /// The fill inside the ring.
+    pub fill: StyleColor,
+    /// The ink of the dot and the arrowheads.
+    pub ink: StyleColor,
+    /// The ring's line width.
+    pub ring_width: f32,
+    /// The mark's diameter.
+    pub diameter: f32,
+}
+
 /// The state layer: the theme's hover and press fills, clear at rest and while disabled. An opaque state fill takes
 /// the place of the rest fill of a part without a surface of its own.
 pub(crate) fn state_layer_look(tokens: &UiTokens) -> Stateful<StyleColor> {
@@ -276,6 +298,17 @@ pub(crate) fn reset_mark_look(tokens: &UiTokens) -> ResetMarkLook {
     }
 }
 
+pub(crate) fn auto_scroll_mark_look(tokens: &UiTokens) -> AutoScrollMarkLook {
+    let c = &tokens.color;
+    AutoScrollMarkLook {
+        ring: style_color(c.text.normal),
+        fill: style_color(c.surface.panel),
+        ink: style_color(c.text.normal),
+        ring_width: tokens.stroke.thin,
+        diameter: tokens.size.icon.lg,
+    }
+}
+
 /// The colour of `ink` in `tokens`.
 #[doc(hidden)]
 pub fn ink_color(tokens: &UiTokens, ink: super::key::Ink) -> Color32 {
@@ -284,6 +317,7 @@ pub fn ink_color(tokens: &UiTokens, ink: super::key::Ink) -> Color32 {
         super::key::Ink::OnPanel => text.normal,
         super::key::Ink::OnDark => text.on_strong,
         super::key::Ink::Accent => tokens.color.accent.text,
+        super::key::Ink::Muted => text.muted,
     })
 }
 

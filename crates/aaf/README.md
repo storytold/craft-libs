@@ -9,9 +9,15 @@ composition model.
 | `aaf` | `read`, `write`, `sniff`: AAF Edit Protocol in structured storage (`craft-cfb`). |
 | `omf` | `read`, `write`, `sniff`: OMF Interchange 2.0 in a Bento container. Sound only. |
 
-No file I/O: documents are bytes and media references are strings. An application maps its own
+The caller supplies the input bytes or a seekable AAF reader. Media references are strings. An application maps its own
 timeline onto `model` once and gets both formats. Embedded audio is PCM in the model; the WAVE and
 AIFF wrappers the formats use come from `craft-audio`.
+
+For large embedded AAFs, open `aaf::preview::Preview` with a seekable input and inspect
+`document()` for compositions, tracks and edits. Follow nested composition references to the
+file source. `is_embedded(source)` identifies deferred media and `pcm(source)` describes
+supported packed PCM. `copy_pcm(source, first_frame, frame_count, sink)` streams the selected
+interleaved file frames before editorial processing. Keep the input stable while using the preview.
 
 ## Specifications
 

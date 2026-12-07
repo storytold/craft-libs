@@ -73,8 +73,14 @@ impl Snap {
 
     /// `position` across a guide running `along`, snapped.
     pub fn apply(&self, along: Axis, position: f64, mods: Mods) -> f64 {
+        self.apply_of(along, position, mods, craft_behavior::geometry::SnapKinds::ALL)
+    }
+
+    /// [`apply`](Self::apply) to the targets of a kind in `kinds` only. As in `apply`, a target's span does not limit
+    /// it.
+    pub fn apply_of(&self, along: Axis, position: f64, mods: Mods, kinds: craft_behavior::geometry::SnapKinds) -> f64 {
         let snapped = match self.reach(mods, false) {
-            Some(tolerance) => self.targets.nearest(along, position, tolerance).map_or(position, |target| target.position),
+            Some(tolerance) => self.targets.nearest_of(along, position, tolerance, kinds).map_or(position, |target| target.position),
             None => position,
         };
         self.rounded(snapped)
@@ -99,6 +105,21 @@ impl Snap {
     pub fn rect_of(&self, rect: craft_behavior::kurbo::Rect, mods: Mods, kinds: craft_behavior::geometry::SnapKinds) -> (Vec2, Vec<SnapLine>) {
         match self.reach(mods, false) {
             Some(tolerance) => self.targets.snap_rect_of(rect, tolerance, kinds),
+            None => (Vec2::ZERO, Vec::new()),
+        }
+    }
+
+    /// [`rect_of`](Self::rect_of) by the rect's edges only, to the lines that run along an axis in `along`
+    /// ([`SnapTargets::snap_rect_edges_of`]).
+    pub fn rect_edges_of(
+        &self,
+        rect: craft_behavior::kurbo::Rect,
+        mods: Mods,
+        kinds: craft_behavior::geometry::SnapKinds,
+        along: &[Axis],
+    ) -> (Vec2, Vec<SnapLine>) {
+        match self.reach(mods, false) {
+            Some(tolerance) => self.targets.snap_rect_edges_of(rect, tolerance, kinds, along),
             None => (Vec2::ZERO, Vec::new()),
         }
     }

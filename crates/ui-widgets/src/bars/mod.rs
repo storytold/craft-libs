@@ -13,11 +13,11 @@ pub(crate) mod stories;
 mod words;
 
 pub use align::{AlignAction, AlignBar, AlignBarOutput};
-pub use bar::{Bar, BarCommands, BarKind, BarOutput, BarStyle};
+pub use bar::{Bar, BarBackgroundPress, BarCommands, BarEdge, BarKind, BarLook, BarOutput, BarStyle};
 pub use breadcrumb::{BreadcrumbBar, BreadcrumbBarStyle, BreadcrumbOutput, path_crumbs};
 pub use constraint_fields::{ConstraintFields, ConstraintFieldsOutput};
 pub use craft_behavior::fit::FitKeep;
-pub use items::{BarItem, BarItems, BarItemsStyle, ItemDisplay, MoreMenu};
+pub use items::{BarItem, BarItems, BarItemsOutput, BarItemsStyle, ItemDisplay, MoreMenu};
 pub use lead::{BarHome, BarTool, BarToolOutput};
 pub use status::{StatusMessage, StatusProgress, StatusProgressOutput};
 pub use status_readout::{StatusItem, StatusReadout, StatusReadoutOutput, StatusValues};
