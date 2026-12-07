@@ -248,6 +248,7 @@ pub struct PaintBar<'a, M: Value> {
     eraser_mode: Option<&'a mut EraserMode>,
     modes: &'a [Entry<M>],
     opacity_leading_plus_absolute: bool,
+    erase_to_history_enabled: bool,
 }
 
 /// What [`PaintBar::show`] reports.
@@ -270,7 +271,7 @@ pub struct PaintBarOutput<M> {
 impl<'a, M: Value> PaintBar<'a, M> {
     /// The bar of `tool` over `values`.
     pub fn new(tool: PaintTool, values: &'a mut PaintValues<M>) -> Self {
-        PaintBar { tool, values, eraser_mode: None, modes: &[], opacity_leading_plus_absolute: false }
+        PaintBar { tool, values, eraser_mode: None, modes: &[], opacity_leading_plus_absolute: false, erase_to_history_enabled: true }
     }
 
     /// Reads a leading `+` in Opacity as an absolute sign. Other fields and callers retain relative input.
@@ -285,6 +286,13 @@ impl<'a, M: Value> PaintBar<'a, M> {
         self
     }
 
+    /// Whether Erase to History can be chosen. When disabled it is shown unchecked, while
+    /// the host's stored flag stays in `PaintValues` and reappears when the option is enabled.
+    pub fn erase_to_history_enabled(mut self, enabled: bool) -> Self {
+        self.erase_to_history_enabled = enabled;
+        self
+    }
+
     /// The blend modes the Mode list offers.
     pub fn modes(mut self, modes: &'a [Entry<M>]) -> Self {
         self.modes = modes;
@@ -293,7 +301,7 @@ impl<'a, M: Value> PaintBar<'a, M> {
 
     /// Shows the members.
     pub fn show(self, ui: &mut Ui) -> PaintBarOutput<M> {
-        let PaintBar { tool, values, mut eraser_mode, modes, opacity_leading_plus_absolute } = self;
+        let PaintBar { tool, values, mut eraser_mode, modes, opacity_leading_plus_absolute, erase_to_history_enabled } = self;
         let words = Env::of(ui).words::<PaintBarWords>();
         let eraser = if tool == PaintTool::Eraser { eraser_mode.as_deref().copied().unwrap_or_default() } else { EraserMode::Brush };
         // The Block eraser has no brush engine behind it; the Pencil eraser has no soft edge and no flow.
@@ -336,7 +344,9 @@ impl<'a, M: Value> PaintBar<'a, M> {
                 pass.check(ui, &words.auto_erase, true, Some(&words.auto_erase_tip), pass.values.auto_erase, |v, x| v.auto_erase = x);
             }
             if tool == PaintTool::Eraser {
-                pass.check(ui, &words.erase_to_history, true, None, pass.values.erase_to_history, |v, x| v.erase_to_history = x);
+                // Availability changes presentation, not the host's saved choice.
+                let checked = erase_to_history_enabled && pass.values.erase_to_history;
+                pass.check(ui, &words.erase_to_history, erase_to_history_enabled, None, checked, |v, x| v.erase_to_history = x);
             }
             Divider::vertical().show(ui);
             pass.toggle(ui, PRESSURE, &words.pressure_size, sized, pass.values.pressure_size, |v, x| v.pressure_size = x);
