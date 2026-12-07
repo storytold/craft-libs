@@ -253,6 +253,35 @@ fn a_midpoint_takes_a_press_in_the_diamond_left_of_a_vertical_line() {
     assert_eq!(z.press(mid, vec2(18.0, 0.0)), None, "right of the line there is no diamond");
 }
 
+/// A deliberate tie, not an accident: with the perpendicular exactly horizontal the rule takes the left, so an
+/// exactly vertical line puts its midpoint diamond LEFT even though the perpendicular faces neither the top nor the
+/// bottom. Pinned so a later change cannot silently move it.
+#[trial]
+fn an_exactly_vertical_line_ties_its_midpoint_diamond_to_the_left() {
+    let line = GradientLine::new(Point::new(300.0, 80.0), Point::new(300.0, 320.0));
+    let mut z = zones(line, 1.0);
+    let mid = z.at(0.25);
+    assert_eq!(z.press(mid, vec2(-18.0, 0.0)), Some(LinePart::Midpoint(0)), "the tie side is the left");
+    assert_eq!(z.press(mid, vec2(18.0, 0.0)), None, "and not the right");
+}
+
+/// Away from the tie, the perpendicular faces the top of the screen: an exactly vertical line tilted by 0.01 px
+/// puts its diamond on whichever side faces the top, so the tilt's side, not the left, wins. Pinned next to the
+/// tie above so the two cannot be confused.
+#[trial]
+fn a_near_vertical_line_puts_its_midpoint_diamond_on_the_top_facing_side() {
+    for tilt in [0.01, -0.01] {
+        let line = GradientLine::new(Point::new(300.0, 80.0), Point::new(300.0 + tilt, 320.0));
+        let mut z = zones(line, 1.0);
+        let mid = z.at(0.25);
+        // For a line drawn top to bottom the top-facing perpendicular leans to the tilt's side: up = (unit.y, -unit.x)
+        // with unit.x of the same sign as the tilt, no flip.
+        let side = if tilt > 0.0 { 18.0 } else { -18.0 };
+        assert_eq!(z.press(mid, vec2(side, 0.0)), Some(LinePart::Midpoint(0)), "tilt {tilt}: the diamond is on the top-facing side");
+        assert_eq!(z.press(mid, vec2(-side, 0.0)), None, "tilt {tilt}: the other side has no diamond");
+    }
+}
+
 /// The diamond stands to the upper right of a 45 degree line running from the top left to the bottom right.
 #[trial]
 fn a_midpoint_takes_a_press_in_the_diamond_right_of_a_turned_line() {
