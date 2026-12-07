@@ -66,3 +66,18 @@ fn a_path_saved_with_two_relative_paths_has_no_fallback_even_when_one_leads_back
     let doc = read(xml.as_bytes(), Some("/edit"), &mut Report::default()).unwrap();
     assert!(doc.relative_media.contains_key("/edit/camera.mov"), "{:?}", doc.relative_media);
 }
+
+#[test]
+fn media_without_a_path_makes_its_title_ambiguous() {
+    // The fixture's cut finds its media only by the title camera.mov.
+    let (plain, report) = read_test(fixture().as_bytes()).unwrap();
+    assert!(first_item(&plain).media_path.is_some() && !report.mentions("ambiguous"));
+    let pathless = "<Media><Title>camera.mov</Title></Media>";
+    for xml in
+        [fixture().replace("</PremiereData>", &format!("{pathless}</PremiereData>")), fixture().replace("<Media>", &format!("{pathless}<Media>"))]
+    {
+        let (doc, report) = read_test(xml.as_bytes()).unwrap();
+        assert!(first_item(&doc).media_path.is_none(), "{:?}", first_item(&doc).media_path);
+        assert!(report.mentions("ambiguous"));
+    }
+}

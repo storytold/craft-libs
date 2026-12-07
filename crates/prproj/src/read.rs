@@ -723,8 +723,10 @@ struct Objects<'a, 'i> {
     relative_media: BTreeMap<String, Option<String>>,
     /// A resolved media path's saved spelling, when they differ; `None` when several lead to it.
     saved_media: BTreeMap<String, Option<String>>,
-    /// Media titles naming different paths.
+    /// Media titles naming different paths, or a path and media without one.
     ambiguous: BTreeSet<String>,
+    /// Titles of media without a file path (generated, or saved without one).
+    pathless: BTreeSet<String>,
 }
 
 impl<'a, 'i> Objects<'a, 'i> {
@@ -739,6 +741,7 @@ impl<'a, 'i> Objects<'a, 'i> {
             relative_media: BTreeMap::new(),
             saved_media: BTreeMap::new(),
             ambiguous: BTreeSet::new(),
+            pathless: BTreeSet::new(),
         };
         let mut sequence_count = 0usize;
         for n in root.children().filter(Node::is_element) {
@@ -806,11 +809,23 @@ impl<'a, 'i> Objects<'a, 'i> {
                 Some(_) => {}
             }
         }
-        if let (Some(title), Some(path)) = (child_text(n, "Title"), media_path(n, base_dir)) {
-            if self.media.get(title.as_ref()).is_some_and(|p| p != &path) {
-                self.ambiguous.insert(title.to_string());
+        // A title shared with media that has no path does not name one source either; only media
+        // with a path can be a title's fallback.
+        if let Some(title) = child_text(n, "Title") {
+            match media_path(n, base_dir) {
+                Some(path) => {
+                    if self.pathless.contains(title.as_ref()) || self.media.get(title.as_ref()).is_some_and(|p| p != &path) {
+                        self.ambiguous.insert(title.to_string());
+                    }
+                    self.media.insert(title.into_owned(), path);
+                }
+                None => {
+                    if self.media.contains_key(title.as_ref()) {
+                        self.ambiguous.insert(title.to_string());
+                    }
+                    self.pathless.insert(title.into_owned());
+                }
             }
-            self.media.insert(title.to_string(), path);
         }
         Ok(())
     }
