@@ -142,7 +142,7 @@ pub struct FooterHost<'s, 'a> {
 /// close action.
 #[doc(hidden)]
 pub fn header(ui: &mut Ui, cx: &mut BodyCx<'_>, actions: &[HeaderAction], note: Option<&Label>, icon: Option<&craft_behavior::IconId>) {
-    let mut row = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL);
+    let mut row = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL).framed_actions(true);
     if let Some(icon) = icon {
         row = row.icon(IconSpec::svg(icon.clone())).icon_ink(Ink::Accent);
     }

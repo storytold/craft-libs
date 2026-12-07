@@ -13,7 +13,7 @@ use crate::contract::{
     clicked,
 };
 use crate::display::{Shade, Text};
-use crate::list::{List, ListRow, RowEvent, ThumbAspect, ThumbSize, TrailingFace};
+use crate::list::{List, ListRow, RowEvent, RowInk, ThumbAspect, ThumbSize, TrailingFace};
 use crate::menu::{Menu, MenuItem};
 use crate::notices::{Notice, NoticeLayout};
 use crate::primitives::{IconSpec, ThumbSource, Thumbnails};
@@ -40,6 +40,18 @@ pub enum RecentRemove {
     Always,
 }
 
+/// How a recent file's row of a list draws the file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RecentRows {
+    /// Two lines: the name, with the folder under it in the caption role, and the picture when there are thumbnails.
+    #[default]
+    TwoLines,
+    /// One line: the icon, the name in the accent ink and the folder after it on the same line in the detail's look.
+    /// The row shows no picture, so a list of them stays one control row per file.
+    OneLine,
+}
+
 /// The recent files as rows, with the commands of a recent file and its context menu. The files arrive in the order
 /// the app wants them shown; the list does not sort.
 #[must_use = "show the list with `show`"]
@@ -54,6 +66,8 @@ pub struct RecentList<'a> {
     thumbnails: Option<ThumbHost<'a>>,
     picture: (u16, u16),
     remove: RecentRemove,
+    rows: RecentRows,
+    icon: Option<IconId>,
     heading_sections: bool,
 }
 
@@ -70,6 +84,8 @@ impl<'a> RecentList<'a> {
             thumbnails: None,
             picture: (PICTURE_WIDE, PICTURE_HIGH),
             remove: RecentRemove::default(),
+            rows: RecentRows::default(),
+            icon: None,
             heading_sections: false,
         }
     }
@@ -77,6 +93,18 @@ impl<'a> RecentList<'a> {
     /// When a row shows its remove button (default `RecentRemove::Revealed`).
     pub fn remove(mut self, remove: RecentRemove) -> Self {
         self.remove = remove;
+        self
+    }
+
+    /// How a row draws its file (default `RecentRows::TwoLines`).
+    pub fn rows(mut self, rows: RecentRows) -> Self {
+        self.rows = rows;
+        self
+    }
+
+    /// The icon of a row that shows no picture, a catalogue name, in place of `file`.
+    pub fn icon(mut self, icon: IconId) -> Self {
+        self.icon = Some(icon);
         self
     }
 
@@ -135,7 +163,7 @@ impl<'a> RecentList<'a> {
 
     /// Shows the rows in their own section and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> StartOutput {
-        let RecentList { recent, heading, controls, max_recent, empty, now, thumbnails, picture, remove, heading_sections } = self;
+        let RecentList { recent, heading, controls, max_recent, empty, now, thumbnails, picture, remove, rows, icon, heading_sections } = self;
         let env = Env::of(ui);
         let words = env.words::<ShellWords>();
         let actions = RefCell::new(Vec::new());
@@ -157,11 +185,13 @@ impl<'a> RecentList<'a> {
             open_label: None,
             heading_sections,
             remove,
+            recent_title: heading.as_ref(),
+            recent_rows: rows,
+            recent_icon: icon.as_ref(),
         };
         let files: Vec<RecentFile> = recent.iter().take(max_recent).cloned().collect();
         let empty = empty.unwrap_or_else(|| words.no_recent.clone());
-        let section =
-            page.section(heading.unwrap_or_else(|| words.recent.clone())).header_gap(Gap::Section).command_scope(StartRecentCommands::SCOPE);
+        let section = page.section(page.recent_title()).header_gap(Gap::Section).command_scope(StartRecentCommands::SCOPE);
         let section = match controls {
             Some(controls) => section.controls(controls),
             None => section,
@@ -225,7 +255,7 @@ pub(super) fn recent_body(
     let file_of = |path: &PathBuf| files.iter().find(|file| &file.path == path);
     let source = keyed(files, |file: &RecentFile| file.path.clone()).with_text(|file| Cow::Borrowed(file.name.as_str()));
     let (response, (opened, removed)) = if current == RecentView::Grid {
-        let grid = page.grid::<PathBuf>(words.recent.clone(), true);
+        let grid = page.grid::<PathBuf>(page.recent_title(), true);
         // An app that set its own picture shape keeps it; the 3:2 Home picture is for the default 16:9.
         let grid = match (desktop_home, page.picture == (PICTURE_WIDE, PICTURE_HIGH)) {
             (true, true) => grid.aspect(HOME_RECENT_PICTURE_ASPECT).regular_card_padding(),
@@ -252,7 +282,8 @@ pub(super) fn recent_body(
         removed.extend(corner);
         (out.response.response, (opened, removed))
     } else {
-        let out = List::<PathBuf>::new(words.recent.clone())
+        let icon = page.recent_icon.cloned().unwrap_or_else(|| IconId::new("file"));
+        let out = List::<PathBuf>::new(page.recent_title())
             .select(SelectMode::Single)
             .deletable(true)
             .activate(ActivateOn::Click)
@@ -261,6 +292,10 @@ pub(super) fn recent_body(
             .show_items(ui, &source, &mut |path, _| {
                 let Some(file) = file_of(path) else { return ListRow::new(Label::Empty) };
                 let row = ListRow::new(Label::from(file.name.clone())).detail(folder_of(&file.path)).tooltip(file.path.display().to_string());
+                let row = match page.recent_rows {
+                    RecentRows::TwoLines => row,
+                    RecentRows::OneLine => row.ink(RowInk::Accent).detail_after(),
+                };
                 let detail = page.recent_detail(file);
                 let (face, name) =
                     (TrailingFace::Icon(IconSpec::svg(IconId::new("close"))), words.remove_recent.fill(&[("name", file.name.as_str())]));
@@ -270,14 +305,14 @@ pub(super) fn recent_body(
                     RecentRemove::Revealed => with_detail(row, detail).trailing_part_revealed(REMOVE, face, name),
                     RecentRemove::Always => with_detail(row.trailing_part(REMOVE, face, name), detail),
                 };
-                match page.thumbnails {
-                    Some((thumbnails, source)) => {
-                        let key = ThumbKey::Recent(file.path.clone());
+                match (page.thumbnails, page.recent_rows) {
+                    (Some((thumbnails, source)), RecentRows::TwoLines) => {
+                        let (key, icon) = (ThumbKey::Recent(file.path.clone()), icon.clone());
                         row.thumb_aspect(ThumbSize::Medium, ThumbAspect::new(page.picture.0, page.picture.1), move |cx, rect| {
-                            paint_thumb(cx, rect, thumbnails, source, &key, page.paper);
+                            paint_thumb(cx, rect, thumbnails, source, &key, page.paper, &icon);
                         })
                     }
-                    None => row.icon(IconSpec::svg(IconId::new("file"))),
+                    _ => row.icon(IconSpec::svg(icon.clone())),
                 }
             });
         // The revealed remove part reports `RowEvent::Trailing`, which `read_events` does not read.

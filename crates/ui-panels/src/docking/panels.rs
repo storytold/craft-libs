@@ -106,6 +106,20 @@ pub trait DockPanels<P> {
         None
     }
 
+    /// Whether the host's view of the docked group holding `panels`, with tab `active` selected
+    /// ([`group_view`](Self::group_view)), shows apart from the docked tree: the tree reserves the group's rect and
+    /// reports it, and the area shows the view there after the tree, outside the tree's memoized view. A view whose
+    /// content follows the pointer or reads the pointer frame (a canvas: its tool cursor, rulers and readouts) then runs
+    /// on its own on a pointer move, while the tree and every column, tab row and body in it replay; shown in the tree,
+    /// its pointer facts are the tree's too, and a move over it runs the whole tree. The tree's key and its columns'
+    /// keys leave the versions of such a group's panels out: they show nothing of them. A group in a floating window
+    /// shows in its window either way. Answer `true` only where `group_view` supplies the view for these panels and
+    /// this tab (returns `Some`): the tree shows neither the group's tabs nor its bodies for a group shown apart, so a
+    /// `None` there leaves the group empty. The default, `false`, shows the view in the tree.
+    fn group_view_apart(&self, _panels: &[P], _active: usize) -> bool {
+        false
+    }
+
     /// Shows the host's controls in the header of the group holding `panels`, whose tab `active` is selected,
     /// before its tab strip (the default shows none). It does not run for a group whose `group_view` took it.
     fn group_header(&mut self, _panels: &[P], _active: usize, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}

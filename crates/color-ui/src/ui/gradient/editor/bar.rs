@@ -122,6 +122,9 @@ struct Held {
     drag: Option<Drag>,
     /// The selection before the press, restored when the press is cancelled.
     before: Option<StopRef>,
+    /// The press asked for a stop's color (a double click): moving the pointer before its release does not move the
+    /// stop.
+    requested: bool,
 }
 
 /// The marker a press captured.
@@ -540,13 +543,16 @@ impl<P: Clone + Send + Sync + 'static> GradientBar<'_, P> {
                 cx.memory::<Held>().before = self.selected_marker;
                 self.choose(Some(marker));
                 cx.focus_part(part);
-                if press.double_pressed()
-                    && let StopRef::Color(i) = marker
-                {
+                let requested = match marker {
+                    StopRef::Color(i) if press.double_pressed() => Some(i),
+                    _ => None,
+                };
+                if let Some(i) = requested {
                     self.color_requested = Some((i, geo.color_square(stops, i)));
                 }
+                cx.memory::<Held>().requested = requested.is_some();
             }
-            PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
+            PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary && !cx.memory::<Held>().requested => {
                 let drag = Drag {
                     marker,
                     base: stops.clone(),

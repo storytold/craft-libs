@@ -59,6 +59,8 @@ pub(crate) struct State {
     device_ended: Option<Ended>,
     /// The wheel ease each owner holds.
     eases: egui::IdMap<WheelEase>,
+    /// Counts the gestures opened; a momentum run that resumes a device-ended swipe keeps the swipe's number.
+    serial: u64,
 }
 
 impl Default for State {
@@ -85,6 +87,7 @@ impl Default for State {
             cancellations: IdMap::default(),
             device_ended: None,
             eases: IdMap::default(),
+            serial: 0,
         }
     }
 }
@@ -285,6 +288,9 @@ impl State {
             return None;
         }
         let swipe = self.device_ended.filter(|ended| source == WheelSource::Momentum && now - ended.at < GESTURE_GAP);
+        if swipe.is_none() {
+            self.serial = self.serial.wrapping_add(1);
+        }
         self.stand_in = self.stand_in.filter(|(owner, _)| swipe.is_some_and(|ended| ended.owner == *owner));
         (self.gathered, self.zoom_gathered, self.moved, self.held) =
             swipe.map_or((Vec2::ZERO, Vec2::ZERO, false, Mods::NONE), |ended| (ended.gathered, ended.zoom_gathered, ended.moved, ended.held));
@@ -401,7 +407,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
     let wheel_before_press = input::wheel_before_press(ctx);
     // A Ctrl+wheel the input layer folded into a pinch is wheel input too, for a modal's hold on the turn.
     let pinched = ctx.input(|input| input.raw.events.iter().any(|event| matches!(event, egui::Event::Zoom(_))));
-    let zoom_lines = input::zoom_wheel_lines(ctx);
+    let (zoom_lines, zoom_fine) = input::zoom_wheel_lines(ctx);
     let now = crate::runtime::frame::clock(ctx);
     let focused = focus::focused_stop(ctx).map(|(owner, _)| owner);
     // A text field the app drew itself holds key focus: it reads its own wheel.
@@ -430,6 +436,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
     let wheel_like = wheel_in.is_some()
         || pinched
         || zoom_lines != Vec2::ZERO
+        || zoom_fine
         || frame.as_ref().is_some_and(|frame| frame.multi_touch.is_some() || frame.zoom != 1.0 || frame.rotation != 0.0);
     let under = hover.filter(|_| wheel_like).and_then(|at| crate::runtime::overlay::layer_under(ctx, at));
     let wake = PerViewport::<State>::with(ctx, viewport, |state| {
@@ -503,6 +510,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
             let moves = scroll != Vec2::ZERO
                 || zoom != 1.0
                 || zoom_lines != Vec2::ZERO
+                || zoom_fine
                 || touch_zoom != 1.0
                 || frame.rotation != 0.0
                 || touch_rotation != 0.0
@@ -515,6 +523,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                     .source(source)
                     .zoom(zoom)
                     .zoom_lines(zoom_lines)
+                    .zoom_fine(zoom_fine)
                     .touch_zoom(touch_zoom)
                     .rotation(frame.rotation)
                     .touch_rotation(touch_rotation)
@@ -627,6 +636,22 @@ pub(crate) fn reaches(ctx: &Context, takers: &[Id]) -> bool {
             state.shares.iter().any(|(owner, _)| takers.contains(owner))
                 || state.eases.iter().any(|(owner, ease)| ease.owes() && takers.contains(owner))
         })
+}
+
+/// The number of the gesture `id` owns, open or device-ended within [`GESTURE_GAP`] so that momentum can resume it;
+/// `None` when `id` owns neither.
+pub(crate) fn owned_gesture(ctx: &Context, id: Id) -> Option<u64> {
+    let now = crate::runtime::frame::clock(ctx);
+    PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
+        let open = state.gesture.owner == Some(id) && state.gesture.last.is_finite();
+        let ended = state.device_ended.is_some_and(|ended| ended.owner == id && now - ended.at < GESTURE_GAP);
+        (open || ended).then_some(state.serial)
+    })
+}
+
+/// The number of the last gesture opened.
+pub(crate) fn gesture_serial(ctx: &Context) -> u64 {
+    PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| state.serial)
 }
 
 /// The component's share of this pass's wheel, left in place.

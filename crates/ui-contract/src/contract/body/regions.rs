@@ -2,8 +2,9 @@
 
 use super::BodyHooks;
 use super::scroll::scroll_of;
+use super::view::ContainerView;
 use crate::contract::cx::BodyCx;
-use crate::contract::{Container, ContainerProps, FooterPlace, Gap, HeaderParts, LeastWidth, Mount, Pad, PadEdges, SectionRhythm, Sizing};
+use crate::contract::{ContainerProps, FooterPlace, Gap, HeaderParts, LeastWidth, Mount, Pad, PadEdges, SectionRhythm, Sizing};
 use crate::layout::{ColumnGroup, Columns, Reached};
 use crate::primitives::{RectSide, Rule};
 use crate::runtime::access::{self};
@@ -161,6 +162,10 @@ pub(super) fn least_of(tokens: &UiTokens, least: Option<LeastWidth>) -> f32 {
     least.map_or(0.0, |least| least.points(tokens.tokens()))
 }
 
+pub(super) fn most_of(tokens: &UiTokens, most: Option<LeastWidth>) -> f32 {
+    most.map_or(f32::INFINITY, |most| most.points(tokens.tokens()))
+}
+
 pub(super) fn rect_of(parts: [f32; 4]) -> Rect {
     Rect::from_min_max(Pos2::new(parts[0], parts[1]), Pos2::new(parts[2], parts[3]))
 }
@@ -299,9 +304,9 @@ impl BodyHooks<'_> {
 impl<'b> BodyHooks<'b> {
     /// The header region (B1): the trailing controls take the end edge first (in call order, as a box at the edge)
     /// and the header fills what they leave. Records the header's size and returns the close it asked for.
-    pub(super) fn header_region<C: Container>(
+    pub(super) fn header_region(
         &mut self,
-        comp: &mut C,
+        comp: &mut dyn ContainerView,
         ui: &mut Ui,
         bcx: &mut BodyCx<'_>,
         frame: &RegionFrame<'_>,
@@ -326,7 +331,7 @@ impl<'b> BodyHooks<'b> {
             let builder = UiBuilder::new().max_rect(room).layout(layout).scope_id(sub(id, "controls"));
             let mut controls_ui = frame.open(ui, builder, Vec2::splat(gap_of(&frame.env.tokens, Gap::Item)));
             let installed = Env::install_for(&controls_ui, frame.env.clone());
-            comp.controls(&mut controls_ui, bcx);
+            comp.fill_controls(&mut controls_ui, bcx);
             Env::restore(&ctx, installed);
             controls = controls_ui.min_rect().size();
             self.controls_size = Some(controls);
@@ -341,7 +346,7 @@ impl<'b> BodyHooks<'b> {
         }
         let mut header_ui = frame.region(ui, "header", header_rect);
         let installed = Env::install_for(&header_ui, frame.env.clone());
-        comp.header(&mut header_ui, bcx);
+        comp.fill_header(&mut header_ui, bcx);
         Env::restore(&ctx, installed);
         let mut took = self.region_size(&header_ui);
         if controls.x > 0.0 {
@@ -352,14 +357,6 @@ impl<'b> BodyHooks<'b> {
         took.x += 2.0 * inset + slot(parts.start) + slot(parts.end);
         self.header_size = Some(took);
         bcx.close_requested()
-    }
-
-    /// The room the container's own header parts take this pass (`Container::header_parts`). The faces it measures
-    /// are a question about the parts, not content of the body around: no transcript keeps or checks them.
-    pub(super) fn header_parts<C: Container>(comp: &C, ui: &Ui, env: &Env, cx: &crate::contract::Cx<'_, C>) -> HeaderParts {
-        let input = crate::contract::steps::MeasureIn { ui, env, proposal: craft_behavior::Proposal::Ideal, room: None };
-        let measure = crate::contract::steps::measure_cx::<C>(&input, cx.style, cx.core.resolved, cx.shown.as_deref());
-        crate::runtime::layout_memory::boundary(ui.ctx(), true, || comp.header_parts(&measure))
     }
 
     /// The header's line inside its inset, less the slots of the container's own header parts at its two edges: the
@@ -391,9 +388,9 @@ impl<'b> BodyHooks<'b> {
     /// without one it is centred, and a full-height region starts at its top. Records the region's size and returns
     /// the close it asked for.
     #[allow(clippy::too_many_arguments, reason = "the region's own rect and line beside what every region gets")]
-    pub(super) fn end_region<C: Container>(
+    pub(super) fn end_region(
         &mut self,
-        comp: &mut C,
+        comp: &mut dyn ContainerView,
         ui: &mut Ui,
         bcx: &mut BodyCx<'_>,
         frame: &RegionFrame<'_>,
@@ -410,7 +407,7 @@ impl<'b> BodyHooks<'b> {
             None => frame.env.clone(),
         };
         let installed = Env::install_for(&end_ui, env);
-        comp.end(&mut end_ui, bcx);
+        comp.fill_end(&mut end_ui, bcx);
         Env::restore(ui.ctx(), installed);
         self.end_size = Some(self.region_size(&end_ui));
         bcx.close_requested()

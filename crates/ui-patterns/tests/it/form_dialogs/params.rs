@@ -1,7 +1,7 @@
 //! The parameter model: the spec-string parser, kinds, defaults and fit rules, and the rows' predicates, read-only
 //! text and tooltips.
 
-use craft_behavior::{EditEvent, GesturePhase};
+use craft_behavior::{EditEvent, GesturePhase, IconId};
 use craft_ui::contract::{Bind, LabelScheme, Role};
 use craft_ui::dialog::DialogHost;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
@@ -10,12 +10,14 @@ use craft_ui::patterns::form_dialogs::{
     set_param_field,
 };
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
+use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Label, Scale, UnitKind};
+use craft_ui::runtime::memory::SaveKey;
 use craft_ui::testing::relations::{above, left_of};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberLook;
 use craft_ui::value_drag::SliderScale;
-use egui::{Key, Modifiers, Vec2};
+use egui::{Color32, Key, Modifiers, Rect, Shape, Vec2};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -324,6 +326,22 @@ fn a_hidden_caption_keeps_the_controls_name() {
     assert!(!paints("Width") && !paints("Range"), "hidden captions use no paint");
 }
 
+#[trial]
+fn a_choice_caption_icon_leaves_room_before_its_named_control() {
+    let presets = vec![("arc".into(), "Arc".into()), ("flag".into(), "Flag".into())];
+    let style = Param::new("style", "Style", ParamKind::choice(presets, None));
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let plain = rows(vec![style.clone()], &values);
+    let decorated = rows(vec![style.caption_icon(IconId::new("text_warp"))], &values);
+
+    let caption_left =
+        |fixture: &Fixture| fixture.texts().iter().find(|text| text.text.trim_end_matches(':') == "Style").expect("the visible caption").rect.left();
+    assert!(caption_left(&decorated) > caption_left(&plain), "the icon occupies space before the caption");
+    let choices = decorated.by_role(Role::COMBO_BOX);
+    assert_eq!(choices.len(), 1);
+    assert_eq!(decorated.tree().name_of(choices[0].node), Some("Style"));
+}
+
 /// The opt-in range keeps its numeric value and only opens its slider from the field's arrow.
 #[trial]
 fn a_popup_slider_opens_from_a_typed_range_row() {
@@ -394,6 +412,75 @@ fn a_range_row_moves_and_snaps_by_its_step() {
     assert_eq!(gain().step(0.0), gain(), "a zero step is ignored");
     assert_eq!(gain().step(f64::NAN), gain(), "a step that is no number is ignored");
     assert_eq!(Param::new("on", "On", ParamKind::bool(false)).step(0.5), Param::new("on", "On", ParamKind::bool(false)), "other kinds are unchanged");
+}
+
+const CHOICE_TINT: craft_theme::Srgba = craft_theme::Srgba::rgb(0.7, 0.2, 0.4);
+
+fn choice_icons_form(fields: &mut DialogFields) -> ParamDialog<'_> {
+    let kind = ParamKind::choice(
+        [("plain", "Plain"), ("tinted", "Tinted"), ("none", "None"), ("mixed", "Mixed"), ("locked", "Unavailable")]
+            .map(|(id, label)| (id.into(), label.into()))
+            .into(),
+        Some("plain".into()),
+    );
+    let row = Param::new("tone", "Tone", kind)
+        .option_icon("tinted", IconSpec::swatch(CHOICE_TINT))
+        .option_icon("none", IconSpec::no_color_swatch())
+        .option_icon("mixed", IconSpec::empty_swatch())
+        .option_icon("locked", IconSpec::swatch(CHOICE_TINT))
+        .disabled_option("locked", "This tone is unavailable");
+    ParamDialog::new("choice-icons", "Choice icons", vec![row]).values(Bind::bound(fields)).remember(SaveKey::new("trial.choice-icons"))
+}
+
+/// Choice icons describe options without changing what the hosted form accepts or remembers.
+#[trial]
+fn choice_icons_paint_their_options_and_keep_the_selected_choice() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let ctx = fixture.ctx().clone();
+    let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "choice-icons", DialogFields::new(), choice_icons_form));
+    assert!(host.borrow_mut().set_json_field(&ctx, id, "tone", json!("locked")).is_err());
+    fixture.settle();
+    let choice = fixture.by_label("Tone").expect("the choice");
+    fixture.click(&choice).settle();
+    let tinted = fixture.by_label("Tinted").expect("the tinted option");
+    let none = fixture.by_label("None").expect("the no-colour option");
+    let mixed = fixture.by_label("Mixed").expect("the mixed-colour option");
+    let unavailable = fixture.by_label("Unavailable").expect("the disabled option");
+    assert!(fixture.tree().is_disabled_key(unavailable.node));
+    assert_eq!(fixture.tree().description_of(unavailable.node), Some("This tone is unavailable"));
+
+    let shapes = fixture.frame_shapes();
+    assert!(
+        shapes
+            .iter()
+            .any(|shape| matches!(shape, Shape::Rect(chip) if tinted.rect.contains(chip.rect.center()) && chip.fill == Color32::from(CHOICE_TINT)))
+    );
+    assert!(swatch_mark(&shapes, none.rect, true), "the no-colour option has a diagonal");
+    assert!(swatch_mark(&shapes, mixed.rect, false), "the mixed option keeps its dash");
+    assert!(!swatch_mark(&shapes, mixed.rect, true));
+
+    fixture.click(&tinted).settle();
+    let ok = fixture.by_label("OK").expect("OK");
+    fixture.click(&ok).settle();
+    let result = host.borrow_mut().take_by_id::<HostedParamDialog>(id).and_then(craft_ui::dialog::DialogResult::ok).expect("accepted");
+    assert_eq!(result.fields.text("tone"), Some("tinted"));
+    result.remember(&ctx);
+    let reopened = host.borrow_mut().open(HostedParamDialog::new(&ctx, "choice-icons", DialogFields::new(), choice_icons_form));
+    assert_eq!(host.borrow().get_by_id::<HostedParamDialog>(reopened).expect("reopened").fields().text("tone"), Some("tinted"));
+}
+
+fn swatch_mark(shapes: &[Shape], within: Rect, diagonal: bool) -> bool {
+    shapes.iter().any(|shape| {
+        let points = match shape {
+            Shape::LineSegment { points, .. } => points.as_slice(),
+            Shape::Path(path) => path.points.as_slice(),
+            _ => return false,
+        };
+        let [a, b] = points else { return false };
+        within.contains(*a) && within.contains(*b) && (a.x - b.x).abs() > 1.0 && ((a.y - b.y).abs() > 1.0) == diagonal
+    })
 }
 
 // A row with `visible_when` is there only while its condition holds, and one with `enabled_when` takes input only
@@ -1712,4 +1799,238 @@ fn a_short_slider_row_is_as_wide_as_its_content() {
     assert!(long > 300.0, "an unmarked slider fills the row: {long}");
     assert!(short < 120.0 && short > 40.0, "a short slider is about a short field long: {short}");
     assert!(narrow <= wide, "the short row's number field ({narrow}) is no wider than the unmarked one's ({wide})");
+}
+
+/// The Contents rows of a dialog whose choice has a colour option, as a fill dialog's "Color…".
+fn filling_params() -> Vec<Param> {
+    let options = vec![("plain".to_owned(), Label::from("Plain")), ("color".to_owned(), Label::from("Color…"))];
+    vec![Param::new("contents", "Contents", ParamKind::choice(options, Some("plain".into()))).option_picks_color("color", "color", "Fill Color")]
+}
+
+fn filling(fields: &mut DialogFields) -> ParamDialog<'_> {
+    ParamDialog::new("fill", "Fill", filling_params()).values(Bind::bound(fields))
+}
+
+/// Opens the Contents list and picks `option` in it.
+fn pick_contents(fixture: &mut Fixture, option: &str) {
+    let contents = fixture.by_label("Contents").expect("the Contents select");
+    fixture.click(&contents).idle(4);
+    let row = fixture
+        .by_role(Role::LIST_BOX_OPTION)
+        .into_iter()
+        .find(|row| fixture.tree().name_of(row.node) == Some(option))
+        .expect("the option in the open list");
+    fixture.click(&row).idle(4);
+}
+
+// A colour option asks for the picker on every pick, also while it is the chosen one, and the answer lands under its
+// key with no row of its own; picking another option asks nothing.
+#[trial]
+fn a_choice_rows_colour_option_asks_for_the_picker_on_every_pick() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1200.0, 900.0));
+    let mut opening = DialogFields::new();
+    opening.set("color", FieldValue::Color([0.2, 0.8, 0.4]));
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "fill", opening, filling));
+    fixture.idle(6);
+    assert!(fixture.by_label("Fill Color").is_none(), "the colour has no row of its own");
+
+    pick_contents(&mut fixture, "Color…");
+    let (named, request) = host.borrow_mut().take_color_request().expect("picking the colour option asks for the picker");
+    assert_eq!((named, request.key.as_str()), (id, "color"), "the request names the dialog and the option's key");
+    assert_eq!(request.title.map(|title| title.as_str().to_owned()).as_deref(), Some("Fill Color"));
+    assert_eq!(request.color.map(|color| color.to_rgb_array()), Some([0.2, 0.8, 0.4]), "the picker opens at the held colour");
+    assert_eq!(on_fields(&host, |fields| fields.text("contents").map(str::to_owned)).as_deref(), Some("color"), "the pick chooses the option");
+
+    host.borrow_mut().answer_color(id, "color", craft_theme::Srgba::new(1.0, 0.0, 0.0, 1.0));
+    fixture.idle(4);
+    assert_eq!(on_fields(&host, |fields| fields.color("color")), Some([1.0, 0.0, 0.0]), "the answer is written under the option's key");
+
+    pick_contents(&mut fixture, "Color…");
+    let (_, again) = host.borrow_mut().take_color_request().expect("picking the chosen colour option asks again");
+    assert_eq!(again.color.map(|color| color.to_rgb_array()), Some([1.0, 0.0, 0.0]), "it opens at the answered colour");
+
+    pick_contents(&mut fixture, "Plain");
+    assert!(host.borrow_mut().take_color_request().is_none(), "another option asks for no picker");
+}
+
+// Automation chooses the colour option without a picker and sets its colour as `[r, g, b]`, and a remembering dialog
+// keeps the colour with the choice.
+#[trial]
+fn automation_sets_a_colour_options_colour_and_the_dialog_remembers_it() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "fill", DialogFields::new(), filling));
+    fixture.idle(6);
+    let ctx = fixture.ctx().clone();
+    host.borrow_mut().set_json_field(&ctx, id, "contents", json!("color")).expect("automation chooses the option");
+    fixture.idle(4);
+    assert!(host.borrow_mut().take_color_request().is_none(), "choosing it through automation asks for no picker");
+    host.borrow_mut().set_json_field(&ctx, id, "color", json!([0.0, 0.0, 1.0])).expect("automation sets the colour");
+    assert!(host.borrow_mut().set_json_field(&ctx, id, "color", json!("blue")).is_err(), "a value that is no colour is refused");
+    assert_eq!(on_fields(&host, |fields| fields.color("color")), Some([0.0, 0.0, 1.0]));
+
+    let mut fields = DialogFields::new();
+    fields.set("contents", "color");
+    fields.set("color", FieldValue::Color([0.0, 0.0, 1.0]));
+    assert_eq!(ParamDialog::remembered(&filling_params(), &fields).color("color"), Some([0.0, 0.0, 1.0]), "the colour is kept with the choice");
+}
+
+// The picker opens at the colour the row's reset rules leave: a choice that resets the colour key asks at black once it
+// moves onto the colour option, and a repeat pick (no change, no reset) asks at the colour held.
+#[trial]
+fn a_colour_options_picker_opens_at_the_colour_the_resets_leave() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1200.0, 900.0));
+    let mut opening = DialogFields::new();
+    opening.set("color", FieldValue::Color([0.2, 0.8, 0.4]));
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "fill", opening, |fields| {
+        let params = filling_params().into_iter().map(|param| param.resets(["color"])).collect::<Vec<_>>();
+        ParamDialog::new("fill", "Fill", params).values(Bind::bound(fields))
+    }));
+    fixture.idle(6);
+    pick_contents(&mut fixture, "Color…");
+    let (_, request) = host.borrow_mut().take_color_request().expect("picking the colour option asks for the picker");
+    assert_eq!(request.color.map(|color| color.to_rgb_array()), Some([0.0, 0.0, 0.0]), "the reset colour is gone, so the picker opens at black");
+
+    host.borrow_mut().answer_color(id, "color", craft_theme::Srgba::new(1.0, 0.0, 0.0, 1.0));
+    fixture.idle(4);
+    pick_contents(&mut fixture, "Color…");
+    let (_, again) = host.borrow_mut().take_color_request().expect("a repeat pick asks again");
+    assert_eq!(again.color.map(|color| color.to_rgb_array()), Some([1.0, 0.0, 0.0]), "a repeat pick resets nothing");
+}
+
+/// PhotoCraft #13716: text persistence is opt-in and uses the same typed filter as other values.
+#[trial]
+fn remembered_text_is_opt_in_and_explicit_exclusion_wins() {
+    let params = vec![
+        Param::new("path", "Path", ParamKind::text("default")).remember_text(),
+        Param::new("ordinary", "Ordinary", ParamKind::text("default")),
+        Param::new("excluded", "Excluded", ParamKind::text("default")).remember_text().not_remembered(),
+    ];
+    let mut values = DialogFields::new();
+    for key in ["path", "ordinary", "excluded"] {
+        values.set(key, "saved");
+    }
+    let kept = ParamDialog::remembered(&params, &values);
+    assert_eq!(kept.text("path"), Some("saved"));
+    assert!(kept.get("ordinary").is_none() && kept.get("excluded").is_none());
+}
+
+#[trial]
+fn remembered_text_ignores_wrong_types_and_preserves_empty_and_unicode_text() {
+    let params = vec![Param::new("path", "Path", ParamKind::text("default")).remember_text()];
+    for value in [FieldValue::Bool(true), FieldValue::Number(2.0)] {
+        let mut values = DialogFields::new();
+        values.set("path", value);
+        assert!(ParamDialog::remembered(&params, &values).get("path").is_none());
+    }
+    for text in ["", "folder/subfolder", "folder/δ.pcdroplet"] {
+        let mut values = DialogFields::new();
+        values.set("path", text);
+        assert_eq!(ParamDialog::remembered(&params, &values).text("path"), Some(text));
+    }
+}
+
+#[trial]
+fn wrong_typed_remembered_text_and_choices_open_at_defaults() {
+    let params = vec![
+        Param::new("path", "Path", ParamKind::text("default-path")).remember_text(),
+        Param::new("format", "Format", ParamKind::choice(vec![("same".into(), "Same".into())], Some("same".into()))),
+        Param::new("flag", "Flag", ParamKind::bool(false)),
+    ];
+    let mut corrupt = DialogFields::new();
+    corrupt.set("path", true);
+    corrupt.set("format", "missing");
+    corrupt.set("flag", "true");
+    let mut opened = ParamDialog::remembered(&params, &corrupt);
+    open_fields(&params, &mut opened);
+    assert_eq!(opened.text("path"), Some("default-path"));
+    assert_eq!(opened.text("format"), Some("same"));
+    assert_eq!(opened.bool("flag"), Some(false));
+}
+
+fn choice_enter_policy_dialog(submit: bool) -> (Fixture, Rc<RefCell<DialogHost>>, craft_ui::dialog::DialogId) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "choice-enter-policy", DialogFields::new(), move |fields| {
+        let choices = [("zero", "Unavailable"), ("one", "One"), ("two", "Two"), ("three", "Three")]
+            .into_iter()
+            .map(|(key, label)| (key.to_owned(), label.into()))
+            .collect();
+        let rows = vec![
+            Param::new("preset", "Preset", ParamKind::choice(choices, Some("one".into()))).disabled_options(["zero"]).choice_submits_on_enter(submit),
+        ];
+        ParamDialog::new("choice-enter-policy", "Choose a preset", rows)
+            .values(Bind::bound(fields))
+            .shaped(|dialog| dialog.initial_focus(craft_ui::runtime::focus::Initial::First))
+    }));
+    fixture.settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().expect("the Preset field").node;
+    assert_eq!(fixture.tree().focused_key(), field, "the choice owns real focus");
+    (fixture, host, id)
+}
+
+#[trial]
+fn choice_enter_policy_default_keeps_enter_on_the_list() {
+    let (mut fixture, host, id) = choice_enter_policy_dialog(false);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "a default choice still opens its list on Enter");
+    assert!(host.borrow().is_open::<HostedParamDialog>());
+    assert!(host.borrow_mut().take_by_id::<HostedParamDialog>(id).is_none(), "the dialog has not submitted");
+}
+
+#[trial]
+fn choice_enter_policy_closed_enter_submits_once_after_a_popup_pick() {
+    let (mut fixture, host, id) = choice_enter_policy_dialog(true);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().text("preset"), Some("two"));
+    fixture.key(Key::End, Modifiers::NONE).settle();
+    assert_eq!(host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().text("preset"), Some("three"));
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert!(!fixture.by_role(Role::LIST_BOX).is_empty());
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "popup Enter picks its row");
+    assert!(host.borrow().is_open::<HostedParamDialog>(), "popup Enter does not submit the dialog");
+    assert_eq!(host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().text("preset"), Some("two"));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!host.borrow().is_open::<HostedParamDialog>(), "closed-field Enter submits its enclosing dialog");
+    let accepted = host.borrow_mut().take_by_id::<HostedParamDialog>(id).and_then(craft_ui::dialog::DialogResult::ok).expect("accepted once");
+    assert_eq!(accepted.fields.text("preset"), Some("two"));
+    assert!(host.borrow_mut().take_by_id::<HostedParamDialog>(id).is_none(), "the same Enter has only one completion");
+}
+
+#[trial]
+fn choice_enter_policy_preserves_popup_escape_and_defers_closed_enter() {
+    let mut cancelled = Vec::new();
+    for submit in [false, true] {
+        let (mut fixture, host, id) = choice_enter_policy_dialog(submit);
+        fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+        assert!(!fixture.by_role(Role::LIST_BOX).is_empty());
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(fixture.by_role(Role::LIST_BOX).is_empty());
+        assert!(host.borrow().is_open::<HostedParamDialog>(), "popup Escape does not submit the form");
+        let fields = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().clone();
+        cancelled.push(fields.clone());
+        if submit {
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            let accepted = host
+                .borrow_mut()
+                .take_by_id::<HostedParamDialog>(id)
+                .and_then(craft_ui::dialog::DialogResult::ok)
+                .expect("closed Enter accepts after the popup has cancelled");
+            assert_eq!(accepted.fields, fields, "the submit changes no fields");
+            assert!(host.borrow_mut().take_by_id::<HostedParamDialog>(id).is_none(), "there is one completion");
+        }
+    }
+    // The new activation policy must preserve the form row's existing Escape writeback semantics.
+    assert_eq!(cancelled[0], cancelled[1]);
 }

@@ -166,6 +166,21 @@ pub enum CaptionInk {
     Normal,
 }
 
+/// The ink of the text after a check box, a radio or a switch. An app sets it for the controls it wraps (`with_env`);
+/// the default is the full ink. A disabled control's text stays the disabled ink either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum AfterInk {
+    /// `text.normal`.
+    #[default]
+    Normal,
+    /// `text.muted`, the theme's secondary text ink: the label after a control that reads as secondary (an app sets it per control, for example while the control is off).
+    /// The label stays clickable, so a theme whose muted ink falls below text contrast on chrome, background, panel,
+    /// dialog or popup surfaces keeps `text.normal`.
+    Muted,
+}
+
 /// Whether the beside captions of a [`LabelScheme::Inline`] form share one column. Off (the default), each caption is
 /// as wide as its own text and its control follows it at once. On, the captions keep to the row start in one column as
 /// wide as the widest, so the controls after them line up (production's Rotate Pages dialog: Direction:, Pages: and

@@ -3,7 +3,8 @@
 
 use craft_keymap::keymap::Problem;
 use craft_theme::variant::Tone;
-use craft_ui::contract::{BodyCx, Props as _, Show as _, ShowContainer as _};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{BodyCx, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
@@ -11,6 +12,7 @@ use craft_ui::runtime::access::Politeness;
 use craft_ui::sections::Section;
 use egui::Ui;
 
+use crate::shortcuts::CellEdit;
 use crate::shortcuts::rows::Filter;
 use crate::shortcuts::state::{Answer, DialogState, Env, Prompt, binding_error};
 use crate::shortcuts::words::{ShortcutWords, around_chord};
@@ -18,9 +20,62 @@ use crate::shortcuts::words::{ShortcutWords, around_chord};
 /// The bars for one pass.
 pub(super) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut DialogState) {
     prompt(ui, env, state);
+    pending(ui, env, state);
     conflict_bar(ui, env, state);
     message(ui, env, state);
+    instructions(ui, env, state);
     info(ui, env, state);
+}
+
+/// [`CellEdit::Pending`]: the warning on the chord waiting in a shortcut cell, with Accept and Go to Conflict when it
+/// is taken from another command and Undo Changes, then Accept, which can be pressed while a cell is being edited.
+fn pending(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
+    enum Action {
+        TakeAndGo,
+        Drop,
+    }
+
+    if env.options.cell_edit != CellEdit::Pending || !env.options.editable || state.modal() {
+        return;
+    }
+    let words = env.text.words();
+    if let Some(p) = state.pending.clone()
+        && let Some(text) = &p.text
+    {
+        let text = around_chord(env.text.rtl(), text, &p.chord);
+        let mut notice =
+            Notice::new(Tone::Warn, text).id_salt(("shortcuts.pending", p.chord.as_str())).layout(NoticeLayout::Inline).announce(Politeness::Polite);
+        let mut actions = Vec::new();
+        if !p.holders.is_empty() {
+            notice = notice.action(NoticeAction::new(words.accept_and_go_to_conflict.clone()));
+            actions.push(Action::TakeAndGo);
+        }
+        notice = notice.action(NoticeAction::new(words.undo_changes.clone()));
+        actions.push(Action::Drop);
+        match notice.show(ui).action.and_then(|at| actions.get(at)) {
+            Some(Action::TakeAndGo) => state.accept_pending_and_go(env),
+            Some(Action::Drop) => state.drop_pending(),
+            None => {}
+        }
+    }
+    let accept = Button::new(words.accept.clone())
+        .id_salt("shortcuts.accept")
+        .enabled(state.cell_open())
+        .tooltip(words.give_this_command_the_pressed_shortcut.clone())
+        .show(ui);
+    if clicked(&accept) {
+        state.accept_pending(env);
+    }
+}
+
+/// [`Options::instructions`](crate::shortcuts::Options::instructions) while no shortcut cell is being edited.
+fn instructions(ui: &mut Ui, env: &Env<'_>, state: &DialogState) {
+    if let Some(text) = &env.options.instructions
+        && !state.cell_open()
+        && !state.modal()
+    {
+        Text::new(text.clone()).shade(Shade::Muted).show(ui);
+    }
 }
 
 /// The question being asked, with its answers: Save, Don't Save and Cancel, or the confirmation and Cancel.

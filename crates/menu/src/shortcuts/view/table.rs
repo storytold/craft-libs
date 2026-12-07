@@ -306,6 +306,9 @@ pub(crate) struct RowEnv<'r> {
     /// The cell the recorder replaces: the row's command, the chip it replaces (`None` adds one) and the text it
     /// shows.
     recording: Option<(&'r Target, String)>,
+    /// The recorder records now. False while a chord waits in a cell whose recording ended: the cell shows the chord
+    /// and does not take key focus back.
+    focus: bool,
     /// The recording cell has not been shown yet: it takes key focus in the pass it first is.
     start: bool,
     words: &'r crate::shortcuts::words::ShortcutWords,
@@ -563,7 +566,8 @@ impl CommandRow<'_> {
             if *recording_here {
                 let label = words.label_press_keys.fill(&[("label", &line.label)]);
                 let start = self.env.start;
-                let out: RecorderOutput = ChordRecorder::new(label, true, shown).child(ui, ("record", line.key.as_str()), rect);
+                let recorder = ChordRecorder::new(label, true, shown).take_focus(self.env.focus);
+                let out: RecorderOutput = recorder.child(ui, ("record", line.key.as_str()), rect);
                 if !out.chords.is_empty() {
                     act = Some(RowAct::Chords(out.chords));
                 } else if out.response.lost_focus() {
@@ -645,7 +649,10 @@ pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogS
     let shown = recording_text(env, state);
     let start = state.recording.as_ref().is_some_and(|recording| !recording.started);
     let holds = env.holds.as_deref().is_some_and(|setting| setting.on);
-    let row_env = RowEnv { editable, holds, recording: state.recording.as_ref().map(|recording| (&recording.target, shown.clone())), start, words };
+    // A chord waiting in a cell keeps the cell open after its recording ended.
+    let target = state.recording.as_ref().map(|recording| &recording.target).or(state.pending.as_ref().map(|pending| &pending.target));
+    let focus = state.recording.is_some();
+    let row_env = RowEnv { editable, holds, recording: target.map(|target| (target, shown.clone())), focus, start, words };
     let mut columns = vec![
         ColumnSpec::new(COMMAND, words.command.clone(), ColumnWidth::fill(1.0)),
         ColumnSpec::new(SHORTCUT, words.shortcut.clone(), ColumnWidth::Content).at_most(SHORTCUT_MOST),
@@ -676,6 +683,7 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
         match event {
             CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                 if let Some(Line::Row(row)) = keys.last().and_then(|key| lines.get(*key)) {
+                    state.leave_for(env, &row.command);
                     state.select_row(&row.command);
                 }
             }
@@ -725,9 +733,16 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
                         state.use_default(env, &row.command);
                     }
                     RowAct::Chords(chords) => {
+                        // Keys in a cell whose chord waits there after its recording ended: it records again.
+                        state.reopen_pending();
                         state.feed(env, &chords, now);
                     }
-                    RowAct::Stopped => state.stop_recording(),
+                    // A cell left for Accept, OK or another row keeps a press still waiting out the double-press
+                    // window as its chord.
+                    RowAct::Stopped => {
+                        state.stop_pending_recording(env);
+                        state.stop_recording();
+                    }
                     RowAct::Started => {
                         if let Some(recording) = state.recording.as_mut() {
                             recording.started = true;

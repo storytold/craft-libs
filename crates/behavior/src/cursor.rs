@@ -113,6 +113,48 @@ pub enum CountMark {
     Delete,
 }
 
+/// The colours of a brush tip's ring ([`PaintedCursor::Circle`], [`PaintedCursor::Outline`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RingTone {
+    /// The theme's cursor colours.
+    #[default]
+    Themed,
+    /// A black core with a faint light halo: for a light backdrop.
+    Dark,
+    /// A white core with a faint dark halo: for a dark backdrop.
+    Light,
+}
+
+/// How thick a brush tip's ring is drawn, in hairlines (the theme's thin stroke) across: 1, 2, 2.5 and 3. The ring
+/// keeps its two tones (a light line on a dark halo) at every weight; [`ExtraBold`](Self::ExtraBold) is a hairline
+/// light line on a halo a hairline wider on each side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum OutlineWeight {
+    /// One hairline.
+    Thin,
+    /// Two hairlines.
+    Normal,
+    /// Two and a half hairlines: as wide as Normal along the axes, heavier on the diagonals.
+    Bold,
+    /// Three hairlines.
+    #[default]
+    ExtraBold,
+}
+
+impl OutlineWeight {
+    /// The width of the ring in hairlines.
+    pub const fn hairlines(self) -> f32 {
+        match self {
+            OutlineWeight::Thin => 1.0,
+            OutlineWeight::Normal => 2.0,
+            OutlineWeight::Bold => 2.5,
+            OutlineWeight::ExtraBold => 3.0,
+        }
+    }
+}
+
 /// A cursor the overlay host paints. Geometry is in screen points around the pointer (a tool scales its brush
 /// radius by the zoom it set); colours come from semantic tokens the overlay host picks.
 #[derive(Clone, Debug, PartialEq)]
@@ -120,28 +162,59 @@ pub enum CountMark {
 pub enum PaintedCursor {
     /// A crosshair.
     Crosshair,
+    /// The precise painting crosshair: four short arms that leave an empty gap round a one-pixel dot on the hotspot.
+    PreciseCrosshair,
     /// A circle of `radius` points: a round brush tip at this zoom.
     #[non_exhaustive]
     Circle {
-        /// The radius.
+        /// The radius of the ring's centre line at [`OutlineWeight::ExtraBold`]. A thinner ring keeps that ring's
+        /// outer edge and is thinner inside it, so the circle looks as large at every weight.
         radius: f32,
+        /// How thick the ring is drawn.
+        weight: OutlineWeight,
         /// A crosshair of [`CENTRE_ARM`](PaintedCursor::CENTRE_ARM) arms on the pointer.
         centre: bool,
         /// A mark centred on the pointer.
         badge: Option<CursorBadge>,
+        /// The colours of the ring and its centre mark.
+        tone: RingTone,
     },
     /// App shapes, as closed rings around the pointer: a shaped brush tip.
     #[non_exhaustive]
     Outline {
         /// The rings.
         rings: Vec<Vec<Pos2>>,
+        /// How thick the rings are drawn.
+        weight: OutlineWeight,
         /// A crosshair of [`CENTRE_ARM`](PaintedCursor::CENTRE_ARM) arms on the pointer.
         centre: bool,
         /// A mark centred on the pointer.
         badge: Option<CursorBadge>,
+        /// The colours of the rings and their centre mark.
+        tone: RingTone,
     },
-    /// An open hand.
+    /// A tool's own pointer drawn as strokes around the pointer, in points, as an outline's rings are drawn. A
+    /// pointer of a fixed size, not a brush tip: it takes the window's tool cursor size as the other pointers do.
+    #[non_exhaustive]
+    Strokes {
+        /// The strokes.
+        strokes: Vec<Vec<Pos2>>,
+    },
+    /// An open hand, closed into a fist while the primary or middle button is down.
     Hand,
+    /// A closed hand: the fist, whatever button is down.
+    Grabbing,
+    /// The move pointer: four arrowheads out from the hotspot, up, down, left and right.
+    Move,
+    /// The resize pointer: a double-headed arrow through the hotspot.
+    #[non_exhaustive]
+    Resize {
+        /// The screen direction the arrow runs along (either way round): [`Vec2::X`] for a left or right edge,
+        /// [`Vec2::Y`] for a top or bottom edge, a diagonal for a corner. A zero or non-finite one runs along x.
+        dir: Vec2,
+    },
+    /// A circle with a slash through it, centered on the hotspot: the action under the pointer is not allowed.
+    NotAllowed,
     /// A magnifier.
     #[non_exhaustive]
     Zoom {
@@ -230,14 +303,19 @@ impl PaintedCursor {
     /// The arm of the centre mark of a circle or an outline, in points.
     pub const CENTRE_ARM: f32 = 3.0;
 
-    /// A circle of `radius` points, with no centre mark and no badge.
+    /// A circle of `radius` points, [`OutlineWeight::ExtraBold`], with no centre mark and no badge.
     pub const fn circle(radius: f32) -> Self {
-        PaintedCursor::Circle { radius, centre: false, badge: None }
+        PaintedCursor::Circle { radius, weight: OutlineWeight::ExtraBold, centre: false, badge: None, tone: RingTone::Themed }
     }
 
-    /// App shapes as closed rings, with no centre mark and no badge.
+    /// App shapes as closed rings, [`OutlineWeight::ExtraBold`], with no centre mark and no badge.
     pub fn outline(rings: Vec<Vec<Pos2>>) -> Self {
-        PaintedCursor::Outline { rings, centre: false, badge: None }
+        PaintedCursor::Outline { rings, weight: OutlineWeight::ExtraBold, centre: false, badge: None, tone: RingTone::Themed }
+    }
+
+    /// A tool's own pointer drawn as `strokes` ([`PaintedCursor::Strokes`]).
+    pub fn strokes(strokes: Vec<Vec<Pos2>>) -> Self {
+        PaintedCursor::Strokes { strokes }
     }
 
     /// A circle or an outline with the centre mark when `centre` and `badge` centred on the pointer; any other cursor
@@ -245,8 +323,28 @@ impl PaintedCursor {
     #[must_use]
     pub fn marked(self, centre: bool, badge: Option<CursorBadge>) -> Self {
         match self {
-            PaintedCursor::Circle { radius, .. } => PaintedCursor::Circle { radius, centre, badge },
-            PaintedCursor::Outline { rings, .. } => PaintedCursor::Outline { rings, centre, badge },
+            PaintedCursor::Circle { radius, weight, tone, .. } => PaintedCursor::Circle { radius, weight, centre, badge, tone },
+            PaintedCursor::Outline { rings, weight, tone, .. } => PaintedCursor::Outline { rings, weight, centre, badge, tone },
+            other => other,
+        }
+    }
+
+    /// A circle or an outline in the colours of `tone`; any other cursor unchanged.
+    #[must_use]
+    pub fn toned(self, tone: RingTone) -> Self {
+        match self {
+            PaintedCursor::Circle { radius, weight, centre, badge, .. } => PaintedCursor::Circle { radius, weight, centre, badge, tone },
+            PaintedCursor::Outline { rings, weight, centre, badge, .. } => PaintedCursor::Outline { rings, weight, centre, badge, tone },
+            other => other,
+        }
+    }
+
+    /// A circle or an outline drawn at `weight`; any other cursor unchanged.
+    #[must_use]
+    pub fn weighted(self, weight: OutlineWeight) -> Self {
+        match self {
+            PaintedCursor::Circle { radius, centre, badge, tone, .. } => PaintedCursor::Circle { radius, weight, centre, badge, tone },
+            PaintedCursor::Outline { rings, centre, badge, tone, .. } => PaintedCursor::Outline { rings, weight, centre, badge, tone },
             other => other,
         }
     }
@@ -274,6 +372,11 @@ impl PaintedCursor {
     /// The skew pointer along screen direction `dir`.
     pub const fn skew(dir: Vec2) -> Self {
         PaintedCursor::Skew { dir }
+    }
+
+    /// The resize pointer along screen direction `dir`.
+    pub const fn resize(dir: Vec2) -> Self {
+        PaintedCursor::Resize { dir }
     }
 
     /// The type tool's pointer, over a path when `path`.

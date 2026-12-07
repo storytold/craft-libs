@@ -23,6 +23,11 @@ impl<'a> NumberStepper<'a> {
     }
 }
 
+/// The most an f32 rounding may put a value off a multiple of the step, in steps, for the value to count as on it. A
+/// value farther off is off the grid at any size, so an f64 value a quarter of a step off a large multiple still goes to
+/// the next multiple in the direction of the move.
+const F32_OFF_GRID: f64 = 0.01;
+
 /// The range and step values are held to.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Rule {
@@ -54,13 +59,16 @@ impl Rule {
     }
 
     /// The value `notches` steps of `scale` times the step from `from`: a value off the grid of that size first goes
-    /// to the next multiple in the direction of the move (by 1, 5.1 goes up to 6 and down to 5).
+    /// to the next multiple in the direction of the move (by 1, 5.1 goes up to 6 and down to 5). A value within an f32
+    /// rounding of a multiple, up to `F32_OFF_GRID` of a step, is on it: a host that keeps 0.51 in an f32 and shows it
+    /// as a percent passes 50.99999904632568, which steps from 51.
     pub(super) fn stepped(&self, from: f64, notches: i32, scale: f64) -> f64 {
         let size = self.step * scale;
         let at = from / size;
         let nearest = at.round();
         let n = f64::from(notches);
-        let multiple = if (at - nearest).abs() < ON_GRID {
+        let on_grid = (at.abs() * f64::from(f32::EPSILON)).clamp(ON_GRID, F32_OFF_GRID);
+        let multiple = if (at - nearest).abs() < on_grid {
             nearest + n
         } else if notches > 0 {
             at.ceil() + n - 1.0
@@ -74,6 +82,28 @@ impl Rule {
     fn snap(&self, value: f64) -> f64 {
         round_to(snap_to_step(value, self.step, 0.0, f64::NEG_INFINITY..=f64::INFINITY), decimals_for_step(self.step))
     }
+}
+
+/// Round to a finite stored f32, choosing the adjacent representable value inward at a range edge.
+/// A range narrower than the gap between f32 values may have no representable value.
+pub(super) fn in_f32_range(value: f64, range: Option<&RangeInclusive<f64>>) -> Option<f64> {
+    if !value.is_finite() {
+        return None;
+    }
+    let (a, b) = range.map_or((f64::from(f32::MIN), f64::from(f32::MAX)), |r| (*r.start(), *r.end()));
+    let (low, high) = (a.min(b).max(f64::from(f32::MIN)), a.max(b).min(f64::from(f32::MAX)));
+    if low > high {
+        return None;
+    }
+    let mut rounded = value.clamp(low, high) as f32;
+    if f64::from(rounded) < low {
+        rounded = rounded.next_up();
+    }
+    if f64::from(rounded) > high {
+        rounded = rounded.next_down();
+    }
+    let rounded = f64::from(rounded);
+    (rounded.is_finite() && (low..=high).contains(&rounded)).then_some(rounded)
 }
 
 /// `value` rounded to `decimals` decimal places.
@@ -118,6 +148,9 @@ pub(super) struct Ruled<V> {
     pub(super) inner: NumberCodec,
     pub(super) rule: Rule,
     pub(super) snap: bool,
+    pub(super) round_trip_f32: bool,
+    /// The original stored-unit range, before the display rule limits its samples to finite f32.
+    pub(super) stored_range: Option<RangeInclusive<f64>>,
     /// A typed number is cut toward zero to `decimals` instead of rounded.
     pub(super) truncate: bool,
     pub(super) decimals: Option<usize>,
@@ -140,6 +173,8 @@ impl<V> Clone for Ruled<V> {
             inner: self.inner.clone(),
             rule: self.rule.clone(),
             snap: self.snap,
+            round_trip_f32: self.round_trip_f32,
+            stored_range: self.stored_range.clone(),
             truncate: self.truncate,
             decimals: self.decimals,
             whole_only: self.whole_only,
@@ -195,12 +230,16 @@ impl<V: NumberValue> Ruled<V> {
         }
     }
 
-    /// `text` without the unit written around it, where it is there.
+    /// `text` without the unit written around it, where it is there. A suffix that is only the end of a longer unit
+    /// stays ("30mm" in a field written "30 m" keeps its millimetres).
     fn unwritten<'a>(&self, text: &'a str) -> &'a str {
         let Some((before, after)) = &self.affixes else { return text };
         let text = text.trim();
         let text = text.strip_prefix(before.trim()).unwrap_or(text);
-        text.strip_suffix(after.trim()).unwrap_or(text)
+        match text.strip_suffix(after.trim()) {
+            Some(rest) if !rest.ends_with(char::is_alphabetic) => rest,
+            _ => text,
+        }
     }
 
     /// The name `text` spells, as a value of the field's type.
@@ -238,6 +277,18 @@ impl<V: NumberValue> Codec for Ruled<V> {
         if text.trim().is_empty() && (self.mixed || V::blank().is_none()) {
             return Err(NotAValue);
         }
+        // A scaled f32's shortest shown text need not divide back to the same stored f32. Keeping the current
+        // spelling is not an edit; range and positive-only checks still apply to the original stored value.
+        if self.round_trip_f32
+            && !self.mixed
+            && !text.trim().is_empty()
+            && text == self.format(start)
+            && let Some(number) = start.number()
+            && (!self.positive_only || number > 0.0)
+            && in_f32_range(number, self.stored_range.as_ref()) == Some(number)
+        {
+            return Ok((V::of_number(number), ParseNote::default()));
+        }
         let (read, mut note) = self.inner.parse_tagged(self.unwritten(text), &self.shown(start))?;
         match read {
             Some(number) => {
@@ -246,7 +297,9 @@ impl<V: NumberValue> Codec for Ruled<V> {
                 }
                 let fraction = self.whole_only && number.fract() != 0.0;
                 note.held = (fraction || number < self.rule.low || number > self.rule.high).then_some(number);
-                Ok((V::of_number(self.held(number) / self.scale), note))
+                let stored = self.held(number) / self.scale;
+                let stored = if self.round_trip_f32 { in_f32_range(stored, self.stored_range.as_ref()).ok_or(NotAValue)? } else { stored };
+                Ok((V::of_number(stored), note))
             }
             None => V::blank().map(|blank| (blank, ParseNote::default())).ok_or(NotAValue),
         }
@@ -255,9 +308,9 @@ impl<V: NumberValue> Codec for Ruled<V> {
     fn applies_as_typed(&self, text: &str) -> bool {
         let text = self.unwritten(text);
         // The `+` an explicit-plus field writes is the number's own sign, so its own text is plain input there, as a
-        // negative number's `-` is; on a plain field a leading `+` stays the relative input `is_plain` refuses.
+        // negative number's `-` is. An opted-in absolute-plus reader follows the same rule; otherwise `+` stays relative.
         let plain = match text.trim_start().strip_prefix('+') {
-            Some(rest) if self.inner.writes_sign() => rest,
+            Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
         };
         !self.snap && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
