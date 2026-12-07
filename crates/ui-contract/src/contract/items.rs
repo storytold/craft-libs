@@ -265,6 +265,9 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     renaming_at_read: Option<C::Key>,
     renaming: Renaming<C::Key>,
     ended_rename: bool,
+    /// The rename that ended was left by Tab from row `.0`, forward when `.1`: the rename continues on the next shown
+    /// renamable row once the rows are drawn.
+    tab_rename: Option<(usize, bool)>,
     /// The editor of the rename that ended still held focus, so focus goes back to the collection.
     refocus: bool,
     /// The mapping between the screen and the rows when `ContainerProps.transform` zooms them.
@@ -294,6 +297,8 @@ struct RowPress {
     clicks: u32,
     origin: Pos2,
     offset: ScrollPos,
+    /// The press in the rows' layer space, where the items report their labels.
+    layer: Pos2,
 }
 
 /// Where the rows sit in the collection's pass: the rows rect, the scroll offset and the reading direction.
@@ -340,6 +345,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             lead: Lead::default(),
             renaming: Renaming::default(),
             ended_rename: false,
+            tab_rename: None,
             refocus: false,
             xf: None,
             header: Header::default(),

@@ -608,6 +608,7 @@ pub(crate) fn note_read(ctx: &Context, key: BindKey) {
 
 /// Notes that the running code read the framework input `input`.
 pub(crate) fn note_input(ctx: &Context, input: Input) {
+    crate::runtime::layout_memory::note_sensed(ctx, input);
     with_open(ctx, |facts| facts.inputs.insert(input));
 }
 

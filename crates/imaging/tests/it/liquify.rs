@@ -100,8 +100,13 @@ fn source() -> Arc<dyn LiquifySource> {
 
 /// `workspace` over a solid picture, settled.
 fn open_workspace(workspace: LiquifyWorkspace) -> (Fixture, Rc<RefCell<App>>) {
+    host_workspace(HostedWorkspace::new(workspace, source()))
+}
+
+/// `hosted` on a dialog host, settled.
+fn host_workspace(hosted: HostedWorkspace<LiquifyWorkspace>) -> (Fixture, Rc<RefCell<App>>) {
     let mut host = DialogHost::new();
-    host.open(HostedWorkspace::new(workspace, source()));
+    host.open(hosted);
     let app = Rc::new(RefCell::new(App { host, events: Vec::new() }));
     let shown = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
@@ -332,3 +337,100 @@ fn liquify_backdrop_at_full_opacity_draws_the_layer_as_it_is() {
     let out = layering_read(picture, black, BackdropLayering::of(false, BackdropMode::InFront, 50.0));
     assert_eq!((out.r(), out.g(), out.b()), (picture.r(), picture.g(), picture.b()), "not shown");
 }
+
+// With the app holding OK (photocraft#16664), Enter and the OK button each hand the strokes to the app and keep the
+// workspace open until the app answers; the app's answer closes it.
+#[trial]
+fn a_held_ok_by_enter_or_button_files_the_strokes_until_the_app_answers() {
+    for by_enter in [true, false] {
+        let workspace = LiquifyWorkspace::new(LiquifyOpen::new(DOCUMENT, "Photo"));
+        let (mut fixture, app) = host_workspace(HostedWorkspace::new(workspace, source()).held_ok());
+        let at = canvas_point(&fixture, by(-40.0, 0.0));
+        drag(&mut fixture, primary, at, at + by(80.0, 0.0));
+        if by_enter {
+            fixture.key(Key::Enter, Modifiers::NONE);
+        } else {
+            let ok = fixture.by_label("OK").expect("OK");
+            fixture.click(&ok);
+        }
+        fixture.settle();
+        let held = app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("OK keeps the workspace open").take_ok();
+        assert_eq!(held.map(|done| done.steps.len()), Some(1), "OK files the stroke for the app (Enter: {by_enter})");
+        app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("open").answer_ok(Ok(()));
+        fixture.settle();
+        assert!(app.borrow().host.get::<HostedWorkspace<LiquifyWorkspace>>().is_none(), "the app's answer closes the workspace");
+    }
+}
+
+// While a held OK waits for the app, the filed strokes are what the app applies: a stroke or Undo made then would be
+// lost when the app accepts, so the workspace takes none until the app answers.
+#[trial]
+fn a_held_ok_takes_no_stroke_or_undo_until_the_app_answers() {
+    let workspace = LiquifyWorkspace::new(LiquifyOpen::new(DOCUMENT, "Photo"));
+    let (mut fixture, app) = host_workspace(HostedWorkspace::new(workspace, source()).held_ok());
+    let at = canvas_point(&fixture, by(-40.0, 0.0));
+    drag(&mut fixture, primary, at, at + by(80.0, 0.0));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let steps =
+        |app: &Rc<RefCell<App>>| app.borrow().host.get::<HostedWorkspace<LiquifyWorkspace>>().expect("open").workspace().session().steps().len();
+    assert_eq!(steps(&app), 1, "the stroke before OK");
+    drag(&mut fixture, primary, at, at + by(0.0, 60.0));
+    assert_eq!(steps(&app), 1, "no stroke while OK waits");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(steps(&app), 1, "no Undo while OK waits");
+    app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("open").answer_ok(Err("refused".into()));
+    fixture.settle();
+    drag(&mut fixture, primary, at, at + by(0.0, 60.0));
+    assert!(steps(&app) > 1, "a refused OK takes strokes again");
+}
+
+// Enter during a drag: a held OK ends the stroke in progress and files it, so the app applies what the canvas shows,
+// and a refused OK leaves no stroke open behind the Hand that runs while OK waits.
+#[trial]
+fn a_held_ok_during_a_drag_files_the_open_stroke() {
+    let workspace = LiquifyWorkspace::new(LiquifyOpen::new(DOCUMENT, "Photo"));
+    let (mut fixture, app) = host_workspace(HostedWorkspace::new(workspace, source()).held_ok());
+    let at = canvas_point(&fixture, by(-40.0, 0.0));
+    open_stroke(&mut fixture, at);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let held = app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("open").take_ok();
+    assert_eq!(held.map(|done| done.steps.len()), Some(1), "OK files the stroke in progress");
+    fixture.frame(vec![pointer::release(at + by(30.0, 0.0))]);
+    app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("open").answer_ok(Err("refused".into()));
+    fixture.settle();
+    let hosted = app.borrow();
+    let workspace = hosted.host.get::<HostedWorkspace<LiquifyWorkspace>>().expect("a refused OK keeps it open").workspace();
+    assert_eq!(workspace.session().steps().len(), 1, "the stroke is recorded once");
+}
+
+// Enter during an Alt + right-drag brush resize: the held OK cancels the resize, and the size it puts back is what the
+// workspace files and remembers, even when the app accepts before another pass runs. A refusal shows the app's reason.
+#[trial]
+fn a_held_ok_during_a_resize_files_and_remembers_the_brush_it_puts_back() {
+    for accept in [true, false] {
+        let workspace = LiquifyWorkspace::new(LiquifyOpen::new(DOCUMENT, "Photo")).remember(REMEMBERED);
+        let (mut fixture, app) = host_workspace(HostedWorkspace::new(workspace, source()).held_ok());
+        let size = |app: &Rc<RefCell<App>>| app.borrow().hosted().workspace().settings().brush.size;
+        let before = size(&app);
+        let at = canvas_point(&fixture, by(0.0, 0.0));
+        fixture.hold(Modifiers::ALT);
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::secondary(at, true)]);
+        fixture.frame(vec![pointer::moved(at + by(60.0, 0.0))]);
+        fixture.frame(vec![pointer::moved(at + by(120.0, 0.0))]);
+        assert_ne!(size(&app), before, "the drag resizes the brush");
+        fixture.hold(Modifiers::NONE);
+        fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+        let held = app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("OK waits").take_ok();
+        assert_eq!(held.map(|done| done.settings.brush.size), Some(before), "OK files the brush the resize puts back");
+        let answer = if accept { Ok(()) } else { Err(REFUSED.into()) };
+        app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("OK waits").answer_ok(answer);
+        fixture.settle();
+        let stored = saved_value::<Option<LiquifySettings>>(fixture.ctx(), &REMEMBERED);
+        assert_eq!(stored.map(|settings| settings.brush.size), Some(before), "the brush put back is remembered (accepted: {accept})");
+        assert_eq!(fixture.by_label(REFUSED).is_some(), !accept, "a refusal shows its reason (accepted: {accept})");
+    }
+}
+
+/// The reason the app gives for refusing a held OK.
+const REFUSED: &str = "The layer is no longer there.";

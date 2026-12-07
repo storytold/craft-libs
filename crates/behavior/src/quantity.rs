@@ -38,7 +38,8 @@ struct Unit {
 /// Grammar: `expr = term (('+' | '-') term)*`, `term = factor (('*' | '/' | 'x' | 'X' | '×') factor)*`,
 /// `factor = ('-' | '+')? (number unit? | '(' expr ')')`. A factor after `*`, `/`, `x` or `×` may be a percentage
 /// (`3cm*50%` is 1.5 cm), whatever `%` means elsewhere. Text that starts with `+`, `*` or `/` is relative: it
-/// applies to the start value (`+5` adds 5, `*2` doubles). A leading `-` is a negative number. A unit is the longest
+/// applies to the start value (`+5` adds 5, `*2` doubles), unless [`Reader::leading_plus_absolute`] makes `+` a sign.
+/// A leading `-` is a negative number. A unit is the longest
 /// registered spelling at the start of the letters after a number, so `2inx3` is `2in` times 3 and `2px` stays a
 /// quantity when `px` is registered. A registered spelling that starts with `/` (`/in`) is a unit when the letters after
 /// the `/` start it, so `40/in` is 40 of it; any other `/` divides (`80/2`). A group separator counts only before
@@ -50,15 +51,29 @@ pub struct Reader {
     units: Vec<Unit>,
     /// The factor of a number with no unit ([`Reader::bare`]).
     bare: f64,
+    leading_plus_absolute: bool,
 }
 
 impl Default for Reader {
     fn default() -> Self {
-        Reader { decimal: '.', group: None, units: Vec::new(), bare: 1.0 }
+        Reader { decimal: '.', group: None, units: Vec::new(), bare: 1.0, leading_plus_absolute: false }
     }
 }
 
 impl Reader {
+    /// Treats a leading `+` as the number's sign instead of an addition to `start`. Off by default.
+    /// Expressions and leading `*` and `/` retain their ordinary grammar.
+    #[must_use]
+    pub fn leading_plus_absolute(mut self, on: bool) -> Self {
+        self.leading_plus_absolute = on;
+        self
+    }
+
+    /// Whether a leading `+` is an absolute sign.
+    pub fn leading_plus_is_absolute(&self) -> bool {
+        self.leading_plus_absolute
+    }
+
     /// A reader for plain numbers written with `.` as the decimal separator.
     pub fn new() -> Self {
         Self::default()
@@ -127,7 +142,8 @@ impl Reader {
         let chars: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
         let mut parse = Parse { reader: self, chars: &chars, at: 0, tag: None };
         let value = match (chars.first(), start) {
-            (Some('+' | '*' | '/'), Some(start)) => parse.expr_from(start)?,
+            (Some('+'), Some(start)) if !self.leading_plus_absolute => parse.expr_from(start)?,
+            (Some('*' | '/'), Some(start)) => parse.expr_from(start)?,
             _ => parse.expr()?,
         };
         (parse.at == chars.len() && value.is_finite()).then_some((value, parse.tag)).ok_or(NotAValue)
@@ -328,6 +344,20 @@ mod tests {
         for bad in ["", "abc", "1 +", "2px", "1/0", "(1"] {
             assert_eq!(reader.read(bad, Some(1.0)), Err(NotAValue), "{bad:?} is not a value");
         }
+    }
+
+    #[test]
+    fn absolute_plus_is_opt_in_and_preserves_the_rest_of_the_grammar() {
+        let relative = Reader::new().unit("px", 1.0);
+        let absolute = relative.clone().leading_plus_absolute(true);
+        assert_eq!(relative.read("+4", Some(10.0)), Ok(14.0));
+        assert_eq!(absolute.read("+4", Some(10.0)), Ok(4.0));
+        assert_eq!(absolute.read(" + 4px ", Some(10.0)), Ok(4.0));
+        for (text, expected) in [("10+5", 15.0), ("2*3", 6.0), ("70-3", 67.0), ("100/4", 25.0), ("*2", 20.0), ("/2", 5.0)] {
+            assert_eq!(absolute.read(text, Some(10.0)), Ok(expected), "{text}");
+            assert_eq!(relative.read(text, Some(10.0)), Ok(expected), "{text}");
+        }
+        assert_eq!(absolute.leading_plus_absolute(false).read("+4", Some(10.0)), Ok(14.0));
     }
 
     #[test]

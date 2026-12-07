@@ -218,8 +218,9 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
             grid = grid.card_columns(RECENT_COLUMNS);
         }
         if items {
-            // Four cards to a row in the pane's room, as the preset cards fill it.
-            grid = grid.card_columns(RECENT_COLUMNS);
+            // Four cards to a row in the pane's room, as the preset cards fill it, also where the compact dialog's pane fits
+            // three preset cards.
+            grid = grid.card_columns(RECENT_COLUMNS).column_rule(ColumnRule::Exactly(RECENT_COLUMNS));
         }
         let shown = grid.select(SelectMode::Single).detail_line().rows_stamp(stamp).selection(Bind::given(selection)).show_items(
             ui,
