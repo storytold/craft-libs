@@ -529,7 +529,37 @@ fn a_reused_pid_starts_its_instance_log_over() {
     let text = read(&instance);
     assert!(!text.contains("the new run"), "{text}");
     assert!(text.ends_with("photocraft: after a taken-back hand-over\n"), "{text}");
-    drop((primary, after));
+    drop(after);
+
+    // A marker left by an instance that ended between its hand-over and its `exec`: where the
+    // process identity is known, one holding another process's identity (or an oversized one),
+    // and elsewhere one older than the time an `exec` takes. A marker holding this process's
+    // identity is a delayed restart and is appended to at any age.
+    let marker = dir.join(format!("photocraft-{}.restart", std::process::id()));
+    let start_with_marker = |contents: &str, old: bool, kept: bool| {
+        std::fs::write(&instance, "the run that left the marker\n").expect("write");
+        std::fs::write(&marker, contents).expect("marker");
+        if old {
+            let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+            File::options().write(true).open(&marker).expect("open").set_modified(at).expect("age");
+        }
+        let next = AppLogger::new(NAMES, Filter::parse("info"), false);
+        assert_eq!(next.attach_dir(&dir).expect("attach after a marker"), instance);
+        record(&next, "the next run");
+        let text = read(&instance);
+        assert_eq!(text.contains("the run that left the marker"), kept, "{contents:?} old={old}: {text}");
+        assert!(text.ends_with("photocraft: the next run\n"), "{text}");
+        assert!(!marker.exists(), "the marker is removed");
+    };
+    match process_start() {
+        Some(identity) => {
+            start_with_marker("another boot 1", false, false);
+            start_with_marker(&format!("{identity}\n{}", " ".repeat(1024)), false, false);
+            start_with_marker(&identity, true, true);
+        }
+        None => start_with_marker("", true, false),
+    }
+    drop(primary);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

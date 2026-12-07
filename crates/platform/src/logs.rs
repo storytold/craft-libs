@@ -221,8 +221,11 @@ fn rotate_locked(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
         let path = dir.join(names.instance_log(pid));
         // Appended to only after a hand-over under this pid (a Unix `exec` restart), whose run
         // wrote this file. Any other start truncates it: an operating system that reuses the pid
-        // of a finished instance must not add a new run to that instance's log.
-        let restart = std::fs::remove_file(dir.join(names.restart_marker(pid))).is_ok();
+        // of a finished instance must not add a new run to that instance's log, even when that
+        // instance ended between its hand-over and its `exec` and left its marker behind.
+        let marker = dir.join(names.restart_marker(pid));
+        let restart = restart_marker_is_ours(&marker);
+        let _ = std::fs::remove_file(&marker);
         // Readable as well, so that attaching can see whether the earlier run capped the file.
         // A file that allows writing but not reading is still written, without that check.
         let open = |read: bool| {
@@ -254,6 +257,57 @@ fn rotate_locked(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
     Ok(LogFile { path, file, owner: held.then_some(owner) })
 }
 
+/// How long a restart marker stays valid. An `exec` replacement opens its log within this time;
+/// an older marker was left by an instance that ended before its replacement started.
+#[cfg(not(target_arch = "wasm32"))]
+const RESTART_MARKER_AGE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The longest restart marker [`restart_marker_is_ours`] reads; a longer one is not ours.
+#[cfg(not(target_arch = "wasm32"))]
+const RESTART_MARKER_MAX: u64 = 256;
+
+/// This process's identity as the kernel records it, which an `exec` keeps and a new process
+/// under a reused pid does not share: the boot id and the process start time, read from `/proc`
+/// on Linux. `None` elsewhere or when either cannot be read.
+#[cfg(not(target_arch = "wasm32"))]
+fn process_start() -> Option<String> {
+    if !cfg!(any(target_os = "linux", target_os = "android")) {
+        return None;
+    }
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // The fields after the command name, which is in parentheses and may hold spaces; the start
+    // time is field 22 of the line, the 20th after the name.
+    let rest = stat.get(stat.rfind(')')? + 1..)?;
+    let start = rest.split_whitespace().nth(19)?;
+    Some(format!("{} {start}", boot.trim()))
+}
+
+/// Whether the restart marker at `path` was left by this process before an `exec`, not under the
+/// same pid by an earlier process. Where [`process_start`] is known the marker must hold it, at
+/// any age; elsewhere the marker must be younger than [`RESTART_MARKER_AGE`].
+#[cfg(not(target_arch = "wasm32"))]
+fn restart_marker_is_ours(path: &Path) -> bool {
+    use std::io::Read;
+    let Some(identity) = process_start() else { return marker_is_fresh(path) };
+    let Ok(file) = File::open(path) else { return false };
+    let mut recorded = String::new();
+    if file.take(RESTART_MARKER_MAX + 1).read_to_string(&mut recorded).is_err()
+        || u64::try_from(recorded.len()).unwrap_or(u64::MAX) > RESTART_MARKER_MAX
+    {
+        return false;
+    }
+    recorded.trim() == identity
+}
+
+/// Whether the restart marker at `path` exists and is younger than [`RESTART_MARKER_AGE`].
+#[cfg(not(target_arch = "wasm32"))]
+fn marker_is_fresh(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| SystemTime::now().duration_since(at).map_or(true, |age| age < RESTART_MARKER_AGE))
+}
+
 /// Remove the logs of exited side-by-side instances, all but the newest [`KEEP`]. A log whose
 /// lock is held belongs to a running instance and stays. Failures are ignored: pruning only
 /// saves disk space.
@@ -274,9 +328,7 @@ fn prune_instance_logs(dir: &Path, names: LogNames) {
         // A restart marker younger than a minute means a Unix `exec` replacement is about to reopen
         // the log; its lock is released until then. An older marker was left by a handover whose
         // replacement never started, and its log is pruned like any other.
-        let restarting = std::fs::metadata(dir.join(names.restart_marker(pid)))
-            .and_then(|m| m.modified())
-            .is_ok_and(|at| SystemTime::now().duration_since(at).map_or(true, |age| age < std::time::Duration::from_secs(60)));
+        let restarting = marker_is_fresh(&dir.join(names.restart_marker(pid)));
         if !running && !restarting {
             let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(web_time::UNIX_EPOCH);
             finished.push((modified, pid));
@@ -578,7 +630,9 @@ impl AppLogger {
         } else if let Some(marker) = &held.restart {
             // Without the marker the replacement starts a fresh log, which loses only the
             // failed run's records.
-            let _ = File::create(marker);
+            // It holds this process's start time where that can be read, which the replacement
+            // compares with its own.
+            let _ = std::fs::write(marker, process_start().unwrap_or_default());
         }
         held.handed_over = true;
     }
