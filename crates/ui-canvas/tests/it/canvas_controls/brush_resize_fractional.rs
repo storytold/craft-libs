@@ -50,7 +50,7 @@ fn a_resize_at_52_percent_zoom_keeps_the_fractional_diameter() {
 }
 
 #[trial]
-fn a_resize_at_every_measured_zoom_keeps_the_fraction_it_computes() {
+fn a_resize_at_other_zooms_keeps_the_fraction_it_computes() {
     for zoom in [0.52_f64, 0.75, 1.5, 3.0] {
         let from = 100.0;
         let step = dragged(zoom, from, 50.0, 0.0, FRACTIONAL);

@@ -92,8 +92,8 @@ impl BrushResizeOptions {
 
     /// Whether the diameter a resize reports keeps the fraction the zoom gives it (on) or is rounded to whole document
     /// pixels (off, today's behaviour and the default). Opt-in only: no in-framework brush host (the Fill tool's
-    /// sampling brush, Liquify, Select Mask) asks for it, and the app that resizes a fractional brush size - PhotoCraft
-    /// at a zoom other than 100 % - sets it in its own repository. The readout shows whole pixels either way.
+    /// sampling brush, Liquify, Select Mask) asks for it, and an app that keeps fractional brush sizes - one that
+    /// resizes at a zoom other than 100 % - sets it in its own repository. The readout shows whole pixels either way.
     #[must_use]
     pub const fn fractional(mut self, fractional: bool) -> Self {
         self.fractional = fractional;
