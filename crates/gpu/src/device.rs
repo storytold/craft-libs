@@ -17,8 +17,7 @@ pub(crate) mod windows;
 pub fn configure(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
     #[cfg(windows)]
     windows::configure(setup);
-    #[cfg(target_os = "macos")]
-    macos::configure(setup);
+    configure_indirect_validation(setup);
     // egui-wgpu draws on the discrete GPU by default; draw on the GPU that drives the screen instead.
     #[cfg(target_os = "linux")]
     {
@@ -39,4 +38,12 @@ pub fn small_memory_blocks(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
 /// `descriptor` with small memory blocks; its other fields stay.
 pub(crate) fn with_small_memory_blocks(descriptor: egui_wgpu::wgpu::DeviceDescriptor<'static>) -> egui_wgpu::wgpu::DeviceDescriptor<'static> {
     egui_wgpu::wgpu::DeviceDescriptor { memory_hints: egui_wgpu::wgpu::MemoryHints::MemoryUsage, ..descriptor }
+}
+
+/// Applies the platform's indirect-call validation policy.
+pub(crate) fn configure_indirect_validation(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
+    #[cfg(target_os = "macos")]
+    macos::configure(setup);
+    #[cfg(not(target_os = "macos"))]
+    let _ = setup;
 }

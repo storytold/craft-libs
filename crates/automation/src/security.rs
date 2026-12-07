@@ -1,10 +1,11 @@
 //! Tokens, the authentication handshake and the limits every transport applies.
 //!
-//! A connection authenticates within [`AUTH_DEADLINE`] ([`ServerHandshake`]): with the challenge
+//! A connection authenticates within `ServerLimits::auth_deadline` ([`AUTH_DEADLINE`] by default;
+//! [`ServerHandshake`]): with the challenge
 //! handshake, which never sends the token, or with the one-frame
 //! `{"id": 1, "method": "auth", "params": {"token": "<64 hex>"}}`. Until then nothing else is
-//! answered. A request line is at most
-//! [`MAX_REQUEST_BYTES`]; a transport serves at most [`MAX_CONNECTIONS`] at once; a connection
+//! answered. Before authentication, a request line stays capped at [`MAX_REQUEST_BYTES`]; afterwards
+//! `ServerLimits::max_request` sets the cap, with the same default. A transport serves at most [`MAX_CONNECTIONS`] at once; a connection
 //! idle for [`IO_TIMEOUT`] is closed. Tokens are 64 hex characters in either case, kept
 //! lower-cased by the server and compared in constant time with hex letters folded. None of this depends on the transport: the TCP server and a test channel share it.
 
@@ -26,7 +27,8 @@ use sha2::Sha256;
 pub const AUTH_METHOD: &str = "auth";
 /// The first frame of challenge authentication: it carries a client nonce, never the token.
 pub const CHALLENGE_METHOD: &str = "auth.challenge";
-/// Longest request line, in bytes; a longer one gets an error reply and the connection closes.
+/// Default `ServerLimits::max_request` and the fixed pre-authentication cap, in bytes including the newline.
+/// A longer line gets an error reply and the connection closes.
 pub const MAX_REQUEST_BYTES: usize = 1 << 20;
 /// Connections served at once; the next one gets `connection limit reached` and is closed.
 pub const MAX_CONNECTIONS: usize = 16;
@@ -34,8 +36,8 @@ pub const MAX_CONNECTIONS: usize = 16;
 pub const MAX_BATCH_STEPS: usize = 256;
 /// Read and write timeout on a connection.
 pub const IO_TIMEOUT: Duration = Duration::from_secs(30);
-/// A connection that has not authenticated this long after connecting is closed, however much it
-/// sent meanwhile.
+/// Default `ServerLimits::auth_deadline`: a connection unauthenticated this long after connecting
+/// is closed, however much it sent meanwhile.
 pub const AUTH_DEADLINE: Duration = Duration::from_secs(10);
 /// Token length in hex characters (32 random bytes).
 pub const TOKEN_HEX_LEN: usize = 64;
@@ -60,22 +62,23 @@ pub enum LineRead {
     Line,
     /// The stream ended before a newline; `line` holds what arrived.
     Eof,
-    /// More than [`MAX_REQUEST_BYTES`] arrived without a newline; `line` holds the bytes read so
+    /// More than the cap passed to [`read_bounded_line`] arrived; `line` holds the bytes read so
     /// far, lossily decoded, and the rest of the line is still unread unless `line` ends with a
     /// newline (see [`discard_rest_of_line`]).
     TooLong,
 }
 
-/// Read one line into `line` (cleared first), never buffering more than [`MAX_REQUEST_BYTES`]
-/// plus one byte. A line within the limit that is not UTF-8 is an `InvalidData` error, and the
-/// whole line has been consumed.
-pub fn read_bounded_line(reader: &mut impl BufRead, line: &mut String) -> std::io::Result<LineRead> {
+/// Read one line into `line` (cleared first), buffering at most `max` plus one byte.
+/// The server supplies `ServerLimits::max_request` after authentication and [`MAX_REQUEST_BYTES`] before it.
+/// A line within the limit that is not UTF-8 is an `InvalidData` error, and the whole line has been consumed.
+pub fn read_bounded_line(reader: &mut impl BufRead, line: &mut String, max: usize) -> std::io::Result<LineRead> {
     line.clear();
     let mut bytes = Vec::new();
-    let n = std::io::Read::take(&mut *reader, (MAX_REQUEST_BYTES + 1) as u64).read_until(b'\n', &mut bytes)?;
+    let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+    let n = std::io::Read::take(&mut *reader, limit).read_until(b'\n', &mut bytes)?;
     if n == 0 {
         Ok(LineRead::Eof)
-    } else if n > MAX_REQUEST_BYTES {
+    } else if n > max {
         // A cut can split a multi-byte character; the length, not the text, decides.
         line.push_str(&String::from_utf8_lossy(&bytes));
         Ok(LineRead::TooLong)
@@ -274,18 +277,26 @@ fn token_conflict() -> AutomationError {
     AutomationError::BadRequest("use either a control token or a control token file, not both".into())
 }
 
-/// The most a Windows token file read takes: a token, its newline and room for stray whitespace.
-#[cfg(windows)]
+/// The most a token file read takes: a token, its newline and room for stray whitespace.
 const TOKEN_FILE_MAX_BYTES: u64 = 4096;
 
-/// Validates what was opened, not just the name: the file must be a regular file that no other
-/// local principal can read, so a group- or world-readable token is refused rather than trusted.
-fn read_token_file(path: &Path) -> Result<String, AutomationError> {
+/// Validates what was opened, not just the name: the file must be a regular file of at most
+/// 4096 bytes that no other local principal can read, so a group- or world-readable token is
+/// refused rather than trusted. Anything but a regular file is refused before it is opened (a FIFO
+/// would block the open).
+pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
     let io = |e: std::io::Error| AutomationError::Io(format!("{}: {e}", path.display()));
+    let not_regular = || AutomationError::Io(format!("{}: control token file is not a regular file", path.display()));
+    if !std::fs::metadata(path).map_err(io)?.is_file() {
+        return Err(not_regular());
+    }
     let file = std::fs::File::open(path).map_err(io)?;
     let meta = file.metadata().map_err(io)?;
     if !meta.is_file() {
-        return Err(AutomationError::Io(format!("{}: control token file is not a regular file", path.display())));
+        return Err(not_regular());
+    }
+    if meta.len() > TOKEN_FILE_MAX_BYTES {
+        return Err(AutomationError::Io(format!("{}: control token file is larger than {TOKEN_FILE_MAX_BYTES} bytes", path.display())));
     }
     #[cfg(unix)]
     {
@@ -316,7 +327,15 @@ fn read_token_file(path: &Path) -> Result<String, AutomationError> {
         String::from_utf8(bytes).map_err(|e| AutomationError::Io(format!("{}: {e}", path.display())))?
     };
     #[cfg(not(windows))]
-    let token = std::io::read_to_string(&file).map_err(io)?;
+    let token = {
+        use std::io::Read as _;
+        // The file can grow after the size check; the read stops one byte past the limit.
+        let token = std::io::read_to_string((&file).take(TOKEN_FILE_MAX_BYTES + 1)).map_err(io)?;
+        if token.len() as u64 > TOKEN_FILE_MAX_BYTES {
+            return Err(AutomationError::Io(format!("{}: control token file is larger than {TOKEN_FILE_MAX_BYTES} bytes", path.display())));
+        }
+        token
+    };
     let token = token.trim().to_owned();
     validate_token(&token)?;
     Ok(token)
@@ -350,6 +369,12 @@ fn create_token_file(path: &Path, token: &str) -> std::io::Result<()> {
         let mut file = options.open(path).map_err(|e| at(path, e))?;
         writeln!(file, "{token}").map_err(|e| at(path, e))
     }
+}
+
+/// The given server token: `supplied` (validated) or an existing `token_file`'s content, read with the file checks of
+/// [`server_token`]. Neither given, or a missing file, is an error; it never generates or writes a token.
+pub fn given_server_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<String, AutomationError> {
+    given_token(supplied, token_file)?.ok_or_else(|| AutomationError::BadRequest("a control token or token file is required".into()))
 }
 
 /// The server's token, lower-cased. Both given is
@@ -409,18 +434,20 @@ pub fn client_token(
     flags: &crate::args::FlagNames,
     env: &crate::args::EnvNames,
 ) -> Result<String, AutomationError> {
-    if supplied.is_some() && token_file.is_some() {
-        return Err(token_conflict());
-    }
-    if let Some(token) = supplied {
-        validate_token(token)?;
-        return Ok(token.to_ascii_lowercase());
-    }
-    match token_file {
-        Some(path) => read_token_file(path).map(|v| v.to_ascii_lowercase()),
-        None => {
-            Err(AutomationError::BadRequest(format!("bridge mode needs {}, {}, {}, or {}", flags.token, flags.token_file, env.token, env.token_file)))
+    given_token(supplied, token_file)?.ok_or_else(|| {
+        AutomationError::BadRequest(format!("bridge mode needs {}, {}, {}, or {}", flags.token, flags.token_file, env.token, env.token_file))
+    })
+}
+
+fn given_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<Option<String>, AutomationError> {
+    match (supplied, token_file) {
+        (Some(_), Some(_)) => Err(token_conflict()),
+        (Some(token), None) => {
+            validate_token(token)?;
+            Ok(Some(token.to_ascii_lowercase()))
         }
+        (None, Some(path)) => read_token_file(path).map(|token| Some(token.to_ascii_lowercase())),
+        (None, None) => Ok(None),
     }
 }
 
@@ -496,8 +523,9 @@ pub fn real_clock() -> DeadlineClock {
     std::sync::Arc::new(Instant::now)
 }
 
-/// A read wrapper that fails once [`AUTH_DEADLINE`] passes without [`Self::authenticated`] being
-/// called, whatever the client sends meanwhile; after that only [`IO_TIMEOUT`] applies.
+/// A read wrapper that fails once the supplied `ServerLimits::auth_deadline` ([`AUTH_DEADLINE`] by default)
+/// passes without [`Self::authenticated`] being called, whatever the client sends meanwhile;
+/// after that only [`IO_TIMEOUT`] applies.
 pub struct AuthDeadlineStream {
     inner: std::net::TcpStream,
     deadline: Option<std::time::Instant>,
