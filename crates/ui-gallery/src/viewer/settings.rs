@@ -26,6 +26,8 @@ pub struct GallerySettings {
     /// The path of the theme file the theme workspace edits, when the shown document is a file outside the library;
     /// empty otherwise.
     pub theme_file: String,
+    /// The documents the Preview's tabs list, in their order: a theme's id, or a theme file's absolute path.
+    pub open: Vec<String>,
     /// Light or dark.
     pub mode: String,
     /// Standard or high contrast.
@@ -122,15 +124,8 @@ impl GallerySettings {
             dock: layout::save(&viewer.dock),
             theme_dock: layout::save(&viewer.theme_dock),
             developer_dock: layout::save(&viewer.developer_dock),
-            recent: viewer
-                .recent
-                .iter()
-                .filter_map(|document| match document {
-                    SessionKey::Theme(id) => Some(id.as_str().to_owned()),
-                    SessionKey::File(path) => Some(path.to_string_lossy().into_owned()),
-                    _ => None,
-                })
-                .collect(),
+            recent: written(&viewer.recent),
+            open: written(viewer.open_documents()),
         }
     }
 
@@ -154,19 +149,14 @@ impl GallerySettings {
         ThemeId::parse_user(&self.theme).ok().filter(|id| theme_named(&self.theme).is_none() && !id.is_builtin())
     }
 
-    /// The documents Open Recent lists: an absolute path is a theme file, anything else a theme id; an entry that is
-    /// neither is dropped.
+    /// The documents Open Recent lists.
     pub fn recent(&self) -> Vec<SessionKey> {
-        self.recent
-            .iter()
-            .filter_map(|entry| {
-                let path = std::path::Path::new(entry);
-                if path.is_absolute() {
-                    return Some(SessionKey::File(std::sync::Arc::from(path)));
-                }
-                ThemeId::parse(entry).ok().map(SessionKey::Theme)
-            })
-            .collect()
+        read(&self.recent)
+    }
+
+    /// The documents the Preview's tabs list.
+    pub fn open(&self) -> Vec<SessionKey> {
+        read(&self.open)
     }
 
     /// The theme file these settings name as the shown document.
@@ -254,4 +244,31 @@ pub(crate) fn preview_name(preview: Preview) -> &'static str {
         Preview::Icons => "icons",
         Preview::AppIcons => "app-icons",
     }
+}
+
+/// Documents as a list of them is saved: a theme's id, or a theme file's absolute path.
+fn written(documents: &[SessionKey]) -> Vec<String> {
+    documents
+        .iter()
+        .filter_map(|document| match document {
+            SessionKey::Theme(id) => Some(id.as_str().to_owned()),
+            SessionKey::File(path) => Some(path.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The documents a saved list names: an absolute path is a theme file, anything else a theme id; an entry that is
+/// neither is dropped.
+fn read(entries: &[String]) -> Vec<SessionKey> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let path = std::path::Path::new(entry);
+            if path.is_absolute() {
+                return Some(SessionKey::File(std::sync::Arc::from(path)));
+            }
+            ThemeId::parse(entry).ok().map(SessionKey::Theme)
+        })
+        .collect()
 }

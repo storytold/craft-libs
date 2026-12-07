@@ -35,6 +35,7 @@ use craft_ui::dialog::{
 };
 use craft_ui::form::{Field, Help};
 use craft_ui::patterns::form_dialogs::{DialogFields, FormDialog, HostedNewDocument, HostedPropertiesDialog};
+use craft_ui::runtime::commands::CommandRef;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::text::TextField;
 use egui::Ui;
@@ -54,7 +55,8 @@ pub enum ThemeCommands {
     /// Opens a theme file: one in the library folder as a library theme, any other as a file of its own.
     #[command(label = "Open…", default = "Cmd+O")]
     Open,
-    /// Closes the shown theme, asking to save its changes, and shows the suite's default theme.
+    /// Closes a document, asking to save its changes: the one its parameters name ([`ThemeCommands::close`]), else the
+    /// shown one. The host chooses what shows next ([`DocumentsOutput::closed`]).
     #[command(label = "Close", default = "Cmd+W")]
     Close,
     /// Writes the shown theme's draft with the next version.
@@ -109,6 +111,16 @@ impl ThemeCommands {
         ThemeCommands::ThemeInfo,
         ThemeCommands::StrokeWidth,
     ];
+
+    /// Close of the document `key`, shown or not: a document tab's close button fires it.
+    pub fn close(key: &SessionKey) -> CommandRef {
+        CommandRef::with_params(ThemeCommands::Close.id(), key.params())
+    }
+
+    /// The document a fired command names in its parameters; `None` for a command on the shown document.
+    pub fn document(command: &CommandRef) -> Option<SessionKey> {
+        SessionKey::from_params(&command.params)
+    }
 }
 
 /// Writes the companion `file` as `text` over its library file, against `stamp`; false while a save of its kind runs.
@@ -428,6 +440,8 @@ pub struct DocumentsOutput {
     pub notes: Vec<String>,
     /// Documents whose drafts were saved or dropped: the host removes their draft records.
     pub discarded: Vec<SessionKey>,
+    /// Documents that closed: the host shows another in place of a closed shown one.
+    pub closed: Vec<SessionKey>,
 }
 
 impl DocumentsOutput {
@@ -437,6 +451,7 @@ impl DocumentsOutput {
         }
         self.notes.extend(other.notes);
         self.discarded.extend(other.discarded);
+        self.closed.extend(other.closed);
     }
 }
 
@@ -654,6 +669,27 @@ impl ThemeDocuments {
         out
     }
 
+    /// Closes the document `key`, shown or not, as Close closes the shown one: a document with changes asks first.
+    pub fn close(&mut self, key: SessionKey, cx: DocumentCx<'_>) -> DocumentsOutput {
+        let mut out = DocumentsOutput::default();
+        self.ask_close(key, cx, &mut out);
+        self.settle();
+        out
+    }
+
+    fn ask_close(&mut self, key: SessionKey, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
+        match cx.sessions.get(&key) {
+            Some(session) if !session.is_read_only() && session.is_dirty() => {
+                let name = session.draft().name.clone();
+                self.closing = Some(Closing { key, saving: false });
+                let question = UnsavedChangesDialog::new(CloseScope::Close, name);
+                self.asked.push(DocumentDialog::Unsaved(HostedUnsavedChangesDialog::new(question)));
+            }
+            Some(_) => close(&key, cx, out),
+            None => {}
+        }
+    }
+
     fn start(&mut self, command: ThemeCommands, cx: DocumentCx<'_>) -> DocumentsOutput {
         let mut out = DocumentsOutput::default();
         let shown = cx.shown.clone();
@@ -671,16 +707,7 @@ impl ThemeDocuments {
                 }
                 self.picks.push((cx.files.pick(request), PickFor::Open));
             }
-            ThemeCommands::Close => match cx.sessions.get(&shown) {
-                Some(session) if !session.is_read_only() && session.is_dirty() => {
-                    let name = session.draft().name.clone();
-                    self.closing = Some(Closing { key: shown, saving: false });
-                    let question = UnsavedChangesDialog::new(CloseScope::Close, name);
-                    self.asked.push(DocumentDialog::Unsaved(HostedUnsavedChangesDialog::new(question)));
-                }
-                Some(_) => close(&shown, cx, &mut out),
-                None => {}
-            },
+            ThemeCommands::Close => self.ask_close(shown, cx, &mut out),
             ThemeCommands::Save => self.save(&shown, cx, &mut out),
             ThemeCommands::SaveAs => {
                 if let Some(session) = cx.sessions.get(&shown) {
@@ -1509,14 +1536,11 @@ fn made(file: ThemeFile, from: Option<SessionKey>) -> Result<Made, format::Forma
     Ok(Made { file, text, from })
 }
 
-/// Closes the document `key`: its session and draft record go, and the suite's default theme is shown.
+/// Closes the document `key`: its session and draft record go, and the host shows another in its place.
 fn close(key: &SessionKey, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
     cx.sessions.remove(key.clone());
     out.discarded.push(key.clone());
-    let default = ThemeId::suite_default();
-    if let Some(root) = cx.library.open(cx.suite, &default, cx.list, cx.sessions) {
-        out.show = Some(ShownDocument { key: SessionKey::Theme(default), root });
-    }
+    out.closed.push(key.clone());
 }
 
 /// Export › Icon Set or App-Icon Set: the draft of the library set the document `key` names, written where the user

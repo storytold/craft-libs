@@ -38,6 +38,7 @@ use craft_ui::shell::app::ShellApp;
 use craft_ui::shell::embed::CloseDecision;
 use craft_ui::shell::{AppShell, TitleBar, WindowDialogs};
 use craft_ui::style::{AppIconArt, AppIconSets, IconPacks};
+use craft_ui::tabs::DocumentTabsEvent;
 use egui::Ui;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -176,6 +177,8 @@ impl Gallery {
         match opened {
             Ok(mut drafts) => {
                 for session in drafts.restore(self.host.files()) {
+                    // A document with unsaved changes keeps its tab.
+                    self.viewer.add_tab(&session.key());
                     self.viewer.themes.sessions.open(session);
                 }
                 self.drafts = Some(drafts);
@@ -199,15 +202,54 @@ impl Gallery {
         step(&mut self.documents, cx)
     }
 
+    /// Shows the document `key`: a theme through the library, a theme file from its session, or, when it is not open,
+    /// through the file service. A document that does not open loses its tab; when it was to take a closed document's
+    /// place, the suite's default theme shows.
+    fn show_document(&mut self, key: SessionKey, ctx: &egui::Context) {
+        let Viewer { themes, theme_list, .. } = &mut self.viewer;
+        let root = match &key {
+            SessionKey::Theme(id) => self.library.open(&self.suite, id, theme_list, &mut themes.sessions),
+            file => themes.sessions.get(file).map(|session| RootTheme::Library(Arc::clone(&*session.saved()))),
+        };
+        let shown = match (root, &key) {
+            (Some(root), _) => {
+                self.viewer.show(key.clone(), root);
+                true
+            }
+            (None, SessionKey::File(path)) => {
+                let opened = self.documents_step(|documents, cx| documents.open_file(path, cx));
+                let shown = opened.show.is_some();
+                self.take_documents(opened, ctx);
+                shown
+            }
+            (None, _) => false,
+        };
+        if !shown {
+            let _ = self.viewer.close_tab(&key);
+            let default = SessionKey::Theme(ThemeId::suite_default());
+            if key != default && !self.viewer.open_documents().contains(self.viewer.shown()) {
+                self.show_document(default, ctx);
+            }
+        }
+        self.command_ran = true;
+        ctx.request_repaint();
+    }
+
     /// Acts on what a document step gave: shows the document it opened or made, keeps its notes for the toasts and
     /// removes the draft records of the documents it saved or dropped.
     fn take_documents(&mut self, out: DocumentsOutput, ctx: &egui::Context) {
-        let DocumentsOutput { show, notes, discarded, .. } = out;
+        let DocumentsOutput { show, notes, discarded, closed, .. } = out;
         if let Some(ShownDocument { key, root, .. }) = show {
             self.viewer.show(key, root);
             self.command_ran = true;
             // `frame_input` took the root's environment before this ran, so the change reaches the screen next frame.
             ctx.request_repaint();
+        }
+        for key in &closed {
+            self.command_ran = true;
+            if let Some(next) = self.viewer.close_tab(key) {
+                self.show_document(next, ctx);
+            }
         }
         if !notes.is_empty() {
             self.notes.extend(notes);
@@ -484,6 +526,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let document = viewer.themes.sessions.get(viewer.shown()).map(|session| session.draft().id.clone());
     let (state_before, preview_before) = (viewer.preview_state.clone(), viewer.preview);
     let scope_app = (*viewer.themes.app).clone();
+    let (documents, shown_document) = (viewer.document_tabs(), viewer.shown().clone());
     let Viewer {
         env,
         workspace,
@@ -559,6 +602,9 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         apps: apps.clone(),
         specimens,
         document,
+        documents,
+        shown_document,
+        document_out: Vec::new(),
         app: mock,
         scene_mode,
         opened: Vec::new(),
@@ -578,7 +624,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         config,
     )
     .show(ui);
-    let GalleryDock { mut opened, variants_out, theme: panels, scope_app, pick_out, role_out, .. } = content;
+    let GalleryDock { mut opened, variants_out, theme: panels, scope_app, pick_out, role_out, document_out, .. } = content;
     let PanelsOutput { sizes, edits, issue, library, icons, app_icons, show_uses, .. } = panels.into_output();
     // Run once the dock is no longer borrowed: Show Uses brings the Inspector to the front.
     let mut show_uses = show_uses;
@@ -652,6 +698,18 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
                 .set_visible(PanelId::component(type_name), true, Some(PanelId::Overview), false, |panel| panel.permissions());
         }
     }
+    for event in document_out {
+        match event {
+            DocumentTabsEvent::Selected(document) | DocumentTabsEvent::Picked(document) if document != *viewer.shown() => {
+                viewer.picked_theme = Some(document);
+            }
+            DocumentTabsEvent::Reordered { documents, before, .. } => {
+                viewer.move_tabs(&documents, before.as_ref());
+                rerun_for_output(ui.ctx(), "the Preview's tabs moved");
+            }
+            _ => {}
+        }
+    }
     if let Some(sizes) = sizes {
         let before = viewer.themes.sizes.revision();
         viewer.set_sizes(sizes);
@@ -702,9 +760,12 @@ impl Gallery {
         if let Some(command) = GalleryCommands::from_ref(command) {
             self.command_ran = true;
             self.viewer.run(command);
-        } else if let Some(command) = ThemeCommands::from_ref(command) {
+        } else if let Some(theme_command) = ThemeCommands::from_ref(command) {
             // `logic`, later in the same frame, acts on what it gave and opens the dialogs it asks for.
-            let out = self.documents_step(|documents, cx| documents.run(command, cx));
+            let out = match ThemeCommands::document(command).filter(|_| theme_command == ThemeCommands::Close) {
+                Some(key) => self.documents_step(|documents, cx| documents.close(key, cx)),
+                None => self.documents_step(|documents, cx| documents.run(theme_command, cx)),
+            };
             self.ran_documents.push(out);
         } else if WorkspaceCommands::from_ref(command).is_some() {
             let shown = self.viewer.shown().clone();
@@ -755,18 +816,7 @@ impl Gallery {
     /// The lists the menus show: the shown theme's apps and the recent documents, named as the Theme select names them.
     fn menu_lists(&self) -> MenuLists {
         let viewer = &self.viewer;
-        let recent = viewer
-            .recent
-            .iter()
-            .map(|document| {
-                let label = match document {
-                    SessionKey::Theme(id) => viewer.theme_list.get(id).map_or_else(|| id.as_str().to_owned(), |listed| listed.name.clone()),
-                    SessionKey::File(path) => path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned()),
-                    _ => String::new(),
-                };
-                (RecentCommands::open(document), label)
-            })
-            .collect();
+        let recent = viewer.recent.iter().map(|document| (RecentCommands::open(document), viewer.document_name(document))).collect();
         MenuLists { apps: viewer.theme_apps(), recent }
     }
 }
@@ -822,6 +872,9 @@ impl ShellApp for Gallery {
             if session.take_library_sets(self.suite.snapshot()) {
                 ctx.request_repaint();
             }
+        }
+        if synced.synced && self.suite.snapshot().listed {
+            self.viewer.drop_unlisted_tabs();
         }
         if let Some(root) = synced.show {
             self.viewer.show(SessionKey::Theme(root.id().clone()), root);
@@ -979,15 +1032,7 @@ impl ShellApp for Gallery {
             });
         }
         if let Some(key) = self.viewer.picked_theme.take() {
-            let Viewer { themes, theme_list, .. } = &mut self.viewer;
-            let root = match &key {
-                SessionKey::Theme(id) => self.library.open(&self.suite, id, theme_list, &mut themes.sessions),
-                file => themes.sessions.get(file).map(|session| RootTheme::Library(Arc::clone(&*session.saved()))),
-            };
-            if let Some(root) = root {
-                self.viewer.show(key, root);
-            }
-            ui.ctx().request_repaint();
+            self.show_document(key, ui.ctx());
         }
         // The root holds the open draft while the toggle is on: an edit of this pass shows in the next one.
         if self.viewer.sync_root() {

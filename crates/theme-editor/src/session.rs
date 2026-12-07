@@ -52,6 +52,25 @@ impl From<&SessionKey> for SessionKey {
     }
 }
 
+impl SessionKey {
+    /// The parameters a command that names this document carries: `{"theme": id}` or `{"file": path}`.
+    pub fn params(&self) -> serde_json::Value {
+        match self {
+            SessionKey::Theme(id) => serde_json::json!({ "theme": id.as_str() }),
+            SessionKey::File(path) => serde_json::json!({ "file": path.to_string_lossy() }),
+        }
+    }
+
+    /// The document command parameters name, as [`params`](Self::params) writes them.
+    pub fn from_params(params: &serde_json::Value) -> Option<SessionKey> {
+        if let Some(path) = params.get("file").and_then(serde_json::Value::as_str) {
+            return Some(SessionKey::File(Arc::from(Path::new(path))));
+        }
+        let id = params.get("theme")?.as_str()?;
+        ThemeId::parse(id).ok().map(SessionKey::Theme)
+    }
+}
+
 /// Where a session's theme comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
