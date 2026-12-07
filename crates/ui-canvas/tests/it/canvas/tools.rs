@@ -19,7 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 #[path = "../../../src/canvas/zoom_motion_scrub_shift_snap_tests.rs"]
-mod zoom_motion_scrub_shift_snap_tests;
+pub(crate) mod zoom_motion_scrub_shift_snap_tests;
 
 /// The document the rigs show.
 const DOCUMENT: Size = Size::new(1200.0, 900.0);

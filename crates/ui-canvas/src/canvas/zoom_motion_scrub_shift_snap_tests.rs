@@ -1,7 +1,12 @@
 //! Shift at the release of a Scrubby Zoom drag snaps to the nearest zoom rung (photocraft#17968). A child of the view
 //! tools' tests, for their rig.
 
-use super::*;
+use super::{FRAME, Rig, options, pinned};
+use craft_behavior::kurbo::Point;
+use craft_behavior::{CanvasView, ZoomScheme};
+use craft_ui::canvas::ZoomTool;
+use craft_ui::testing::trial;
+use egui::Modifiers;
 
 /// A view of the rig's document at 100 %.
 fn hundred(room: egui::Rect) -> CanvasView {
