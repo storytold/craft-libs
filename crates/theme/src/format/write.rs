@@ -2,34 +2,14 @@
 
 use serde_json::{Map, Number, Value};
 
+use super::keys::{
+    ACCENT, BEVEL, CONTRAST_INTENT, CONTROLS, FLAT, FULL, KNOB, NEUTRAL, PILL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, STATUS, STATUS_KEYS, TOP_ORDER,
+    VARIANTS, WELLS, WIDTH, spelling,
+};
 use super::{Embedded, ErrorKind, FormatError, FormatErrors, MAX_SHARED_THEME_BYTES, MAX_THEME_BYTES, SCHEMA, SCHEMA_VERSION, ThemeFile};
 use crate::scale::Radius;
-use crate::theme::{AppOverrides, ContrastIntent, EdgeSeed, ModePins, ModeSeeds, Pins, ShapeSeed, ThemeDef, Variants};
-use crate::tokens::{KnobShape, WellShape};
+use crate::theme::{AppOverrides, EdgeSeed, ModePins, ModeSeeds, Pins, ShapeSeed, ThemeDef};
 use crate::{app_icons, icon_pack};
-
-/// Top-level keys in the order a file lists them; other keys follow, sorted.
-const TOP_ORDER: [&str; 19] = [
-    "schema",
-    "schema_version",
-    "id",
-    "name",
-    "version",
-    "based_on",
-    "author",
-    "description",
-    "variants",
-    "contrast_intent",
-    "icon_pack",
-    "app_icons",
-    "seeds",
-    "shape",
-    "light",
-    "dark",
-    "high_contrast",
-    "apps",
-    "embedded",
-];
 
 /// The file as pretty-printed JSON ending in a newline. Known values come from `file.theme`;
 /// unknown keys come from the file that was parsed. Keys are sorted below the top level. Fails
@@ -97,17 +77,8 @@ fn update(raw: &mut Map<String, Value>, t: &ThemeDef) {
             }
         }
     }
-    let variants = match t.variants {
-        Variants::Both => "both",
-        Variants::LightOnly => "light",
-        Variants::DarkOnly => "dark",
-    };
-    raw.insert("variants".to_owned(), variants.into());
-    let intent = match t.contrast_intent {
-        ContrastIntent::Standard => "standard",
-        ContrastIntent::Low => "low",
-    };
-    raw.insert("contrast_intent".to_owned(), intent.into());
+    raw.insert("variants".to_owned(), spelling(&VARIANTS, t.variants).expect("every variant is spelled").into());
+    raw.insert("contrast_intent".to_owned(), spelling(&CONTRAST_INTENT, t.contrast_intent).expect("every intent is spelled").into());
     for (key, id) in [("icon_pack", t.icon_pack.as_ref().map(|id| id.as_str())), ("app_icons", t.app_icons.as_ref().map(|id| id.as_str()))] {
         match id {
             None => raw.remove(key),
@@ -116,11 +87,11 @@ fn update(raw: &mut Map<String, Value>, t: &ThemeDef) {
     }
 
     with_object(raw, "seeds", |seeds| {
-        seeds.insert("neutral".to_owned(), t.seeds.neutral.to_hex().into());
-        seeds.insert("accent".to_owned(), t.seeds.accent.to_hex().into());
-        with_object(seeds, "status", |status| {
+        seeds.insert(NEUTRAL.to_owned(), t.seeds.neutral.to_hex().into());
+        seeds.insert(ACCENT.to_owned(), t.seeds.accent.to_hex().into());
+        with_object(seeds, STATUS, |status| {
             let st = t.seeds.status;
-            for (key, c) in [("good", st.good), ("warn", st.warn), ("bad", st.bad), ("info", st.info)] {
+            for (key, c) in STATUS_KEYS.into_iter().zip([st.good, st.warn, st.bad, st.info]) {
                 status.insert(key.to_owned(), c.to_hex().into());
             }
         });
@@ -156,14 +127,14 @@ fn update_shape(shape: &mut Map<String, Value>, s: &ShapeSeed) {
     }
     if let Some(r) = s.radius {
         with_object(shape, "radius", |radius| {
-            for (key, v) in [("control", r.control), ("surface", r.surface), ("window", r.window), ("panel", r.panel), ("button", r.button)] {
+            for (key, v) in RADIUS_KEYS.into_iter().zip([r.control, r.surface, r.window, r.panel, r.button]) {
                 radius.insert(key.to_owned(), length(v));
             }
             // `pill` defaults to full, so only a set value is written.
             if r.pill == crate::scale::Radius::Full.px() {
-                radius.remove("pill");
+                radius.remove(PILL);
             } else {
-                radius.insert("pill".to_owned(), length(r.pill));
+                radius.insert(PILL.to_owned(), length(r.pill));
             }
         });
     }
@@ -172,7 +143,7 @@ fn update_shape(shape: &mut Map<String, Value>, s: &ShapeSeed) {
             shape.remove("radius_offset");
         }
         Some(o) => with_object(shape, "radius_offset", |m| {
-            for (key, v) in [("control", o.control), ("surface", o.surface), ("window", o.window), ("panel", o.panel)] {
+            for (key, v) in RADIUS_OFFSET_KEYS.into_iter().zip([o.control, o.surface, o.window, o.panel]) {
                 match v {
                     None => m.remove(key),
                     Some(v) => m.insert(key.to_owned(), number(v)),
@@ -196,7 +167,7 @@ fn update_shape(shape: &mut Map<String, Value>, s: &ShapeSeed) {
             shape.remove("knob");
         }
         Some(k) => {
-            shape.insert("knob".to_owned(), Value::String(if k == KnobShape::Round { "round" } else { "tab" }.to_owned()));
+            shape.insert("knob".to_owned(), spelling(&KNOB, k).expect("every knob is spelled").into());
         }
     }
     match s.wells {
@@ -204,7 +175,7 @@ fn update_shape(shape: &mut Map<String, Value>, s: &ShapeSeed) {
             shape.remove("wells");
         }
         Some(w) => {
-            shape.insert("wells".to_owned(), Value::String(if w == WellShape::Square { "square" } else { "round" }.to_owned()));
+            shape.insert("wells".to_owned(), spelling(&WELLS, w).expect("every well shape is spelled").into());
         }
     }
 }
@@ -215,7 +186,7 @@ fn update_app(app: &mut Map<String, Value>, o: &AppOverrides) {
             app.remove("controls");
         }
         crate::values::ControlDerivation::Distinct => {
-            app.insert("controls".to_owned(), "distinct".into());
+            app.insert("controls".to_owned(), spelling(&CONTROLS, o.controls).expect("distinct is spelled").into());
         }
     }
     mode_maps(app, &o.pins);
@@ -238,18 +209,19 @@ fn mode_seed_maps(dst: &mut Map<String, Value>, seeds: &ModeSeeds) {
         with_object(dst, key, |map| {
             let mut s = Map::new();
             if let Some(c) = o.neutral {
-                s.insert("neutral".to_owned(), c.to_hex().into());
+                s.insert(NEUTRAL.to_owned(), c.to_hex().into());
             }
             if let Some(c) = o.accent {
-                s.insert("accent".to_owned(), c.to_hex().into());
+                s.insert(ACCENT.to_owned(), c.to_hex().into());
             }
             let st = o.status;
-            let status: Map<String, Value> = [("good", st.good), ("warn", st.warn), ("bad", st.bad), ("info", st.info)]
+            let status: Map<String, Value> = STATUS_KEYS
                 .into_iter()
+                .zip([st.good, st.warn, st.bad, st.info])
                 .filter_map(|(k, c)| Some((k.to_owned(), c?.to_hex().into())))
                 .collect();
             if !status.is_empty() {
-                s.insert("status".to_owned(), Value::Object(status));
+                s.insert(STATUS.to_owned(), Value::Object(status));
             }
             map.insert("seeds".to_owned(), Value::Object(s));
         });
@@ -298,7 +270,7 @@ fn pin_map(pins: &Pins) -> Map<String, Value> {
 
 fn length(v: f32) -> Value {
     if v == Radius::Full.px() {
-        return "full".into();
+        return FULL.into();
     }
     number(v)
 }
@@ -311,12 +283,12 @@ pub(crate) fn number(v: f32) -> Value {
 
 fn edge(e: EdgeSeed) -> Value {
     match e {
-        EdgeSeed::Flat => "flat".into(),
+        EdgeSeed::Flat => FLAT.into(),
         EdgeSeed::Bevel { width } => {
             let mut w = Map::new();
-            w.insert("width".to_owned(), length(width));
+            w.insert(WIDTH.to_owned(), length(width));
             let mut b = Map::new();
-            b.insert("bevel".to_owned(), Value::Object(w));
+            b.insert(BEVEL.to_owned(), Value::Object(w));
             Value::Object(b)
         }
     }
