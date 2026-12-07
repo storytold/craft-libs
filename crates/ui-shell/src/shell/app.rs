@@ -8,12 +8,30 @@ use crate::runtime::InstallSpec;
 use crate::runtime::frame::{FrameInput, FrameOutput, request_repaint_after};
 use craft_behavior::placement::Defaults;
 use craft_host::target::{Backend, ShellInfo};
+use craft_platform::diagnostics::RuntimeDiagnostics;
 use craft_window::policy::Decision;
 use craft_window::restore::Store;
 use craft_window::system::{SystemWindows, WindowSystem};
 use egui::{Context, Ui};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use web_time::Instant;
+
+/// Copies the active adapter and the CPU time of the previous frame from eframe. Call when the user sends a
+/// report with system details enabled, then hand the values to the report's delivery worker.
+pub fn runtime_diagnostics(frame: &eframe::Frame) -> RuntimeDiagnostics {
+    let mut diagnostics = RuntimeDiagnostics::default();
+    if let Some(state) = frame.wgpu_render_state() {
+        let adapter = state.adapter.get_info();
+        if !adapter.name.trim().is_empty() {
+            diagnostics.graphics_adapter = Some(adapter.name);
+        }
+        diagnostics.graphics_backend = Some(adapter.backend.to_str().to_owned());
+    }
+    diagnostics.previous_frame_cpu_ms =
+        frame.info().cpu_usage.and_then(|seconds| Duration::try_from_secs_f32(seconds).ok()).and_then(|time| u64::try_from(time.as_millis()).ok());
+    diagnostics
+}
 
 /// What `run` needs of the app.
 #[non_exhaustive]

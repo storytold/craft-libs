@@ -245,8 +245,8 @@ Grouped by gallery level, then shape, then name.
 | `WindowMenuRows` | Pattern | `craft_ui_panels::docking::window_menu` | One check row per panel in the order the app gives, for a Window menu |
 | `WorkspaceSwitcher` | Pattern | `craft_ui_patterns::patterns::dock::switcher` | The switcher at the end of an options bar: a small select showing the current workspace's name |
 | `ZoomField` | Pattern | `craft_ui_widgets::text::zoom_field` | A zoom field: a `NumberField` over the view's zoom in percent on its [`ZoomScale`] (device pixels unless set), with the zoom codec and the zoom scheme's range |
+| `BugReportDialog` | Dialog | `craft_ui_patterns::patterns::form_dialogs::bug_report` | The shared Help → Report a Bug dialog, opened in the app's [`DialogHost`](crate::dialog::DialogHost) |
 | `RecoveryDialog` | Dialog | `craft_ui_panels::dialog::recovery` | Recover Unsaved Work: a prompt saying when a document was autosaved, with Discard and Recover (the accepting answer) |
-
 ### Shells
 
 | Type | Shape | Module | Purpose |
