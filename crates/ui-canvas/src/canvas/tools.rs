@@ -9,7 +9,7 @@
 use super::navigate::{BirdsEyeView, FlickPan, NavigationOptions, PanRest, pan, whole_device_pixels};
 use super::readout::angle_row;
 use super::rotate::ViewTurn;
-use super::zoom_motion::{HoldZoom, ZoomDrag};
+use super::zoom_motion::{HoldZoom, RectZoom, ZoomDrag};
 use super::{CanvasTool, CanvasWords, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use crate::primitives::{Draw, PaintShape, StrokeWidth};
 use crate::runtime::env::Label;
@@ -836,7 +836,13 @@ impl CanvasTool for ZoomTool {
         let mut view = space.view;
         let mut drag = drag;
         drag.drag(&mut view, pointer.pos, size, ppp, &scheme);
-        drag.release(&mut view, out, size, ppp, cx.slop, &scheme);
+        // Shift held at the release fills the view with the rectangle instead of fitting it; zooming out wins.
+        let how = match (out, pointer.mods.shift) {
+            (true, _) => RectZoom::Out,
+            (false, true) => RectZoom::Fill,
+            (false, false) => RectZoom::Fit,
+        };
+        drag.release(&mut view, how, size, ppp, cx.slop, &scheme);
         cx.set_view(view);
     }
 

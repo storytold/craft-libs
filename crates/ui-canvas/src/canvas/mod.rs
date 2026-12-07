@@ -79,7 +79,7 @@ pub use navigate::{
 };
 pub use rotate::{RotateView, RotateViewOutput, RotateViewStyle, ViewTurn};
 pub use tools::{HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
-pub use zoom_motion::{HoldZoom, ZoomAnimation, ZoomDrag, easing_view};
+pub use zoom_motion::{HoldZoom, RectZoom, ZoomAnimation, ZoomDrag, easing_view};
 
 pub(crate) mod rulers;
 pub(crate) mod scrollbars;

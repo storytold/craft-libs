@@ -322,11 +322,23 @@ impl HoldZoom {
     }
 }
 
+/// What the release of a Zoom tool rectangle does to the view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RectZoom {
+    /// Zoom so the whole rectangle fits the view: its longer side (relative to the view) meets the view's edges.
+    Fit,
+    /// Zoom so the rectangle fills the view (Shift held at the release): its shorter side meets the view's edges and
+    /// the rest of it is cut off.
+    Fill,
+    /// Step the zoom one rung out about the press point (Alt, or the tool's zoom-out mode).
+    Out,
+}
+
 /// A Zoom tool drag. With Scrubby Zoom on (Photoshop's default) the drag zooms continuously, right in and left out,
 /// [`DOUBLING`](Self::DOUBLING) points per doubling, about the press point. Off, it draws a rectangle, which Space moves
-/// as a marquee ([`shift`](Self::shift)), and the release zooms to fit it (Alt: out, so the view steps one rung out
-/// about the press point). Whether a press is a drag or a
-/// click is the host's call (`drag` reached the tool or not), not the drag's.
+/// as a marquee ([`shift`](Self::shift)), and the release zooms to fit it (Shift: to fill the view with it; Alt: out,
+/// so the view steps one rung out about the press point). Whether a press is a drag or a click is the host's call
+/// (`drag` reached the tool or not), not the drag's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ZoomDrag {
     anchor: Pos2,
@@ -388,23 +400,24 @@ impl ZoomDrag {
         }
     }
 
-    /// The button came up: a rectangle zooms `view` to fit it, or with `out` steps the zoom out about the press point;
-    /// a scrub has nothing left to do. A rectangle narrower or shorter than `least` points is too small to zoom to:
-    /// the view stays.
-    pub fn release(self, view: &mut CanvasView, out: bool, size: Size, pixels_per_point: f32, least: f32, scheme: &ZoomScheme) {
+    /// The button came up: a rectangle zooms `view` as `how` says (fit it, fill the view with it, or step the zoom out
+    /// about the press point); a scrub has nothing left to do. A rectangle narrower or shorter than `least` points is
+    /// too small to zoom to: the view stays.
+    pub fn release(self, view: &mut CanvasView, how: RectZoom, size: Size, pixels_per_point: f32, least: f32, scheme: &ZoomScheme) {
         let Some(corner) = self.corner else { return };
         let rect = Rect::from_two_pos(self.anchor, corner);
         if rect.width() < least || rect.height() < least || rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }
         let current = zoom::device(view, pixels_per_point);
-        if out {
+        if how == RectZoom::Out {
             let next = scheme.step(current, -1, size);
             zoom::anchor(view, self.anchor, self.doc, next, pixels_per_point);
             return;
         }
         // The ratio of two screen lengths scales the zoom in any unit.
-        let k = f64::from((view.rect.width() / rect.width()).min(view.rect.height() / rect.height()));
+        let (across, down) = (view.rect.width() / rect.width(), view.rect.height() / rect.height());
+        let k = f64::from(if how == RectZoom::Fill { across.max(down) } else { across.min(down) });
         let next = scheme.clamp(current * k, size);
         let target = view.to_doc(rect.center());
         let middle = view.rect.center();
