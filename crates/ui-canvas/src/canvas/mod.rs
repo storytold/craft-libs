@@ -519,11 +519,15 @@ impl<'a> Canvas<'a> {
     }
 
     /// Page keys and wheel scrolling opt into the bars' Overscroll-on range at their input steps.
+    /// The limit is measured in the part of the view the chrome over it leaves ([`ViewTarget::covered`]), as the bars
+    /// measure it.
     fn limit_scroll(&self, view: &mut CanvasView) {
         if self.navigation.overscroll
-            && let Some(document) = self.document_size()
+            && let Some(target) = self.document.filter(|target| !target.is_unbounded())
         {
-            CanvasScrollbars::clamp_overscroll(view, DocRect::from_origin_size(Point::ZERO, document));
+            tools::in_uncovered(view, target.covered, |view| {
+                CanvasScrollbars::clamp_overscroll(view, DocRect::from_origin_size(Point::ZERO, target.document));
+            });
         }
     }
 

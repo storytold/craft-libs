@@ -850,3 +850,35 @@ fn a_thumb_at_its_end_shows_the_document_edge_clear_of_covering_bars() {
         assert!((edge - clear).abs() < 1.0, "{label}: the document's far edge at {edge} meets the bars' edge {clear}");
     }
 }
+
+/// With Overscroll on, the wheel's limit is measured in the part of the view covering bars leave, as the bars measure
+/// it: scrolled up as far as it goes, the document's top edge stops the bars' thickness higher than with no bars, so
+/// the strip of document left in view is as tall as without them.
+#[trial]
+fn the_wheel_overscroll_limit_keeps_clear_of_covering_bars() {
+    let document = Size::new(4000.0, 3000.0);
+    let top_edge_at_the_limit = |covered: CoveredEdges| {
+        let view = Rc::new(Cell::new(CanvasView::new(DOCUMENT_WINDOW, Point::new(document.width / 2.0, document.height / 2.0), 1.0)));
+        let shown = Rc::clone(&view);
+        let mut navigation = NavigationOptions::default();
+        navigation.overscroll = true;
+        navigation.animated_zoom = false;
+        let mut fixture = Fixture::new(move |ui| {
+            let given = shown.get();
+            let target = ViewTarget::new(document).covered(covered);
+            let output = Canvas::new("Document").document(target).view(given).navigation(navigation).show_at(ui, DOCUMENT_WINDOW, |_, _| {}).output;
+            shown.set(output.view.unwrap_or(given));
+        });
+        fixture.room(vec2(760.0, 560.0)).settle();
+        fixture.frame(vec![pointer::moved(DOCUMENT_WINDOW.center())]);
+        for _ in 0..40 {
+            fixture.frame(vec![pointer::wheel(400.0)]);
+        }
+        fixture.idle(3);
+        view.get().to_screen(Point::ZERO).y
+    };
+    let bare = top_edge_at_the_limit(CoveredEdges::default());
+    let covered = top_edge_at_the_limit(CoveredEdges::new(0.0, 0.0, 16.0, 16.0));
+    assert!(bare > DOCUMENT_WINDOW.center().y, "the wheel scrolled the document down past the middle: {bare}");
+    assert!((bare - covered - 16.0).abs() < 1.0, "the limit moves up by the bars' 16 points: {bare} without, {covered} with them");
+}
