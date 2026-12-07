@@ -225,11 +225,16 @@ pub const OPENTYPE_FEATURES: [&str; 8] = ["liga", "calt", "dlig", "swsh", "salt"
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct OpenTypeRow {
-    /// The button's name: its label, tooltip and accessible name.
+    /// The button's name: its label, tooltip and accessible name. The row is icon-only, like the
+    /// framework's own OpenType buttons, so this word is the only thing the button carries: an empty
+    /// name leaves an interactive node with no name. The host supplies it.
     pub name: Label,
-    /// The button's icon, named as the framework names its own OpenType icons.
+    /// The button's icon, named as the framework names its own OpenType icons. A name the theme has
+    /// no glyph for paints nothing: the button keeps its place and works, and the missing glyph is
+    /// reported once; nothing panics.
     pub icon: &'static str,
-    /// Whether the feature is on at the target; `None` while the selection mixes values.
+    /// Whether the feature is on at the target; `None` while the selection mixes values, which shows
+    /// an unpressed, mixed button: pressing such a row calls `change` with `true`.
     pub on: Option<bool>,
     /// Why the button is disabled, which its tooltip shows; `None` while a press makes the change.
     pub disabled: Option<Label>,
