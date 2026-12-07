@@ -117,7 +117,9 @@ pub struct DockConfig {
     /// A floating window opens in an OS window of its own where the window host opens OS windows and reports where
     /// they are on the desktop (not on Wayland) and its panels allow it (`PanelSpec::allow_native`). Elsewhere, and
     /// with this off, it shows in the app window. A window that takes over a held press (`DockArea::continue_move`)
-    /// opens its OS window once that press ends.
+    /// opens its OS window once that press ends. With this off, the layout keeps each window's rect from the float
+    /// area's top-left corner rather than in the viewport, so one workspace shows alike in areas at different places
+    /// (two previews of one app side by side).
     pub native_windows: bool,
     /// Docked groups' menus get Minimize and Move Group Up and Down.
     pub group_order_items: bool,

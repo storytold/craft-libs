@@ -8,11 +8,13 @@ use crate::docking::frame::{FrameView, maximize};
 use crate::docking::{HidePanels, PanelKey};
 use crate::runtime::env::{PaneEdge, ShellCx};
 use craft_behavior::dock::{DockEdge, Layout, Node, PanelPlace, node_at};
+use egui::Vec2;
 use std::collections::BTreeSet;
 use std::hash::Hash;
 
 /// What the pruned layout is a function of: the workspace, the specs and the lock (the protected panels), what the
-/// host hides, which docks the shell shows, whether floating windows show and the maximized panel.
+/// host hides, which docks the shell shows, whether floating windows show, the maximized panel and where the view
+/// shows the floating windows.
 #[derive(crate::contract::MemoProps)]
 pub(super) struct PruneKey<'h> {
     model: ModelKey,
@@ -21,13 +23,16 @@ pub(super) struct PruneKey<'h> {
     /// Floating windows show: the shell shows them, or it hides the panels and the view keeps what the host names.
     pub(super) floating: bool,
     maximized: Option<PanelKey>,
+    /// What the view adds to the layout's float rects to show them in the area's layer space (`FloatOrigin`).
+    pub(super) origin: Vec2,
 }
 
 impl<'h> PruneKey<'h> {
-    /// The key of the prune of the workspace `model` with the host's `hide` under `shell`.
-    pub(super) fn new(model: ModelKey, hide: HidePanels<'h>, shell: Option<&ShellCx>, maximized: Option<PanelKey>) -> Self {
+    /// The key of the prune of the workspace `model` with the host's `hide` under `shell`, its floating windows shown
+    /// `origin` from where the layout keeps them.
+    pub(super) fn new(model: ModelKey, hide: HidePanels<'h>, shell: Option<&ShellCx>, maximized: Option<PanelKey>, origin: Vec2) -> Self {
         let floating = shell.is_none_or(|shell| shell.panels_hidden() || shell.floating_visible());
-        PruneKey { model, hide, shows: shell.map(Shows::of), floating, maximized }
+        PruneKey { model, hide, shows: shell.map(Shows::of), floating, maximized, origin }
     }
 }
 
