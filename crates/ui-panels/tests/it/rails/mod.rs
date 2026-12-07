@@ -576,11 +576,13 @@ const GRAB: Vec2 = Vec2::new(30.0, 8.0);
 /// The size the window floats at.
 const FLOAT: Vec2 = Vec2::new(140.0, 90.0);
 
-/// What the host of a torn-off group keeps: the window's rect, and the placement changes it reported.
+/// What the host of a torn-off group keeps: the window's rect, the placement changes it reported, and the frames the
+/// button reported a tear-off in.
 #[derive(Default)]
 struct Floated {
     rect: Cell<Option<Rect>>,
     changes: RefCell<Vec<PlacementChange>>,
+    torn: RefCell<Vec<u64>>,
 }
 
 /// A button over the three tools with its tear-off bar, whose host floats a torn-off group in a window of the dock
@@ -592,6 +594,7 @@ fn floating_rig() -> (Fixture, Rc<Floated>) {
         let all = tools(&[UNDO, REDO, CUT]);
         let out = FlyoutButton::new(&all, &UNDO).tear_off().show(ui);
         if let Some(pointer) = out.torn_off {
+            host.torn.borrow_mut().push(ui.ctx().cumulative_frame_nr());
             host.rect.set(Some(Rect::from_min_size(pointer - GRAB, FLOAT)));
             // The second pass of the frame has no input of its own: the press is the window's already.
             if ui.ctx().current_pass_index() == 0 {
@@ -615,7 +618,9 @@ fn floating_rig() -> (Fixture, Rc<Floated>) {
 
 /// The window a group torn off by a drag of the bar floats in follows the press still held from its first pass,
 /// keeping the pointer at the grab point, reports the move and runs the dock drag that docks it until the release
-/// commits the move. A group torn off by a click, with no press held, floats where it was put and does not move.
+/// commits the move. The bar's press ends once: the release it hears when the window takes the press over is no click,
+/// so nothing tears off again, also when the flyout opens again. A group torn off by a click, with no press held, floats
+/// where it was put and does not move.
 #[trial]
 fn a_window_floated_from_a_torn_off_group_follows_the_held_press_and_docks_on_release() {
     let (mut fixture, floated) = floating_rig();
@@ -637,6 +642,12 @@ fn a_window_floated_from_a_torn_off_group_follows_the_held_press_and_docks_on_re
     let last = floated.changes.borrow().last().copied().expect("the window reported its move");
     assert!(last.kind == PlacementKind::Move && last.phase == GesturePhase::Commit, "the release commits the move: {last:?}");
     assert!(drag::active::<GroupDrag<&'static str>>(fixture.ctx()).is_none(), "the release ends the dock drag");
+    // The flyout shown again runs the bar's arena, which reports any release it still owes the bar.
+    open_by_context(&mut fixture, at);
+    fixture.idle(2);
+    let mut torn = floated.torn.borrow().clone();
+    torn.dedup();
+    assert_eq!(torn.len(), 1, "the drag tears the group off in one frame, and the end of the bar's press tears nothing more off: {torn:?}");
 
     let (mut fixture, floated) = floating_rig();
     let at = first_button(&fixture).center();

@@ -508,10 +508,11 @@ fn cancel_open_press_in(ctx: &Context, viewport: ViewportId, owner: Id, reason: 
 
 /// Gives the held primary press to the part `part` of the root `owner`, as a drag from `origin`: the move band of a
 /// window floated from a torn-off group carries on the press that tore it off (`Overlay::continue_move`), and a canvas
-/// tool carries on the drag of a canvas control (`ToolHost::hand_over_press`). An arena of another root that holds the
-/// press lets it go with no phase. When the owner's own arena holds it for another target (a member of the owner, as
-/// a canvas control is of its canvas), that target's press ends as a release at `origin` that is no click, so it ends
-/// what it began as on the button's release, and the owner's `DragStart` follows one run later. When no arena holds a
+/// tool carries on the drag of a canvas control (`ToolHost::hand_over_press`). The target that held the press, in
+/// another root's arena (a flyout's tear-off bar) or in the owner's own (a canvas control, a member of its canvas),
+/// hears its press end as a release at `origin` that is no click, at its arena's next lifecycle run, so it ends what
+/// it began as on the button's release and reports nothing a click reports. In the owner's own arena the owner's
+/// `DragStart` follows one run after that release. When no arena holds a
 /// press, a plain egui widget holds the primary button (an app's own popup title), and the owner takes the press from
 /// egui's pointer state. The owner's next lifecycle run reports `DragStart`, and the runs after it the press's own
 /// `Drag`, `Release` or `Cancel` from their pass's input, so the handover turns no held button into an event. A press
@@ -527,10 +528,10 @@ pub fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: Pos2) {
         if !arenas.by_root.values().any(|state| state.machine.button().is_some()) {
             return Held::ByNoArena;
         }
-        let Some((root, state)) = arenas
+        let Some(state) = arenas
             .by_root
-            .iter_mut()
-            .find(|(_, state)| state.machine.button() == Some(PointerButton::Primary) && !state.machine.release_held())
+            .values_mut()
+            .find(|state| state.machine.button() == Some(PointerButton::Primary) && !state.machine.release_held())
         else {
             return Held::Elsewhere;
         };
@@ -538,11 +539,7 @@ pub fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: Pos2) {
             return Held::Elsewhere;
         }
         let Some(start) = state.machine.start() else { return Held::Elsewhere };
-        if *root == owner {
-            state.machine.let_go(origin);
-        } else {
-            state.machine = PressMachine::default();
-        }
+        state.machine.let_go(origin);
         state.host_cancel = None;
         Held::Taken(start.time)
     });
