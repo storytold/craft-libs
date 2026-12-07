@@ -163,6 +163,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+crates/nest (craft-nest) is moved from two apps:
+- src/skyline.rs (the box skyline) and its two tests from VectorCraft's Nest Shapes,
+  crates/engine/src/cmd/addons/cutting/nest.rs, revision b4eaab3759:
+  https://github.com/storytold/vectorcraft
+  Copyright (c) 2026 ArtCraft Team and the VectorCraft contributors.
+- src/voxel.rs (the voxel skyline) from StencilCraft pull request #199 by Jorge Robles,
+  crates/layout/src/voxel.rs, commit 609c5641576928c6a0866c7ee801a6469d2b6d68:
+  https://github.com/storytold/stencilcraft/pull/199
+  Copyright (c) 2026 Jorge Robles and the StencilCraft contributors.
+
 crates/develop (craft-develop) is moved from LightCraft, module by module:
 - src/inpaint.rs and src/inpaint/ from crates/inpaint (lightcraft-inpaint), with its tests, revision a75497d6.
   https://github.com/storytold/lightcraft

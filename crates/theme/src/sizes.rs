@@ -110,6 +110,7 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.bar.column" Num 8.0..=48.0 => s.bar.column;
         "base.size.panel_header" Num 16.0..=64.0 => s.panel_header;
         "base.size.popup_min" Num 64.0..=640.0 => s.popup_min;
+        "base.size.popover_max" Num 64.0..=1280.0 => s.popover_max;
         "base.size.thumb.sm" Num 12.0..=96.0 => s.thumb.sm;
         "base.size.thumb.md" Num 12.0..=96.0 => s.thumb.md;
         "base.size.thumb.lg" Num 12.0..=96.0 => s.thumb.lg;
@@ -126,14 +127,19 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.checker" Num 1.0..=32.0 => s.checker;
         "base.size.plot.width" Num 48.0..=640.0 => s.plot.width;
         "base.size.plot.height" Num 32.0..=480.0 => s.plot.height;
+        "base.size.plot.editor" Num 32.0..=480.0 => s.plot.editor;
+        "base.size.plot.grown" Num 64.0..=1024.0 => s.plot.grown;
         "base.size.length.field.sm" Num 64.0..=1024.0 => s.length.field.sm;
         "base.size.length.field.md" Num 64.0..=1024.0 => s.length.field.md;
         "base.size.length.track" Num 48.0..=1024.0 => s.length.track;
         "base.size.length.short" Num 32.0..=512.0 => s.length.short;
+        "base.size.length.strip" Num 48.0..=512.0 => s.length.strip;
         "base.size.length.number.sm" Num 32.0..=512.0 => s.length.number.sm;
         "base.size.length.number.md" Num 32.0..=512.0 => s.length.number.md;
         "base.size.row.text" Num 12.0..=48.0 => s.row.text;
         "base.size.row.menu" Num 16.0..=64.0 => s.row.menu;
+        "base.size.row.item" Num 16.0..=64.0 => s.row.item;
+        "base.size.row.tree" Num 16.0..=64.0 => s.row.tree;
         "base.size.groove" Num 0.25..=16.0 => s.groove;
         "base.size.ramp.bar" Num 1.0..=64.0 => s.ramp.bar;
         "base.size.ramp.groove" Num 0.25..=32.0 => s.ramp.groove;
@@ -143,12 +149,22 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.float.height" Num 48.0..=1024.0 => s.float.height;
         "base.size.window.cascade" Num 8.0..=96.0 => s.window.cascade;
         "base.size.pane.least" Num 16.0..=128.0 => s.pane.least;
+        "base.size.pane.gap" Num 0.0..=16.0 => s.pane.gap;
         "base.size.dock.column" Num 120.0..=640.0 => s.dock.column;
+        "base.size.drop.ghost" Num 24.0..=640.0 => s.drop.ghost;
+        "base.size.fader.least" Num 16.0..=1024.0 => s.fader.least;
         "base.size.dialog.least" Num 120.0..=1024.0 => s.dialog.least;
+        "base.size.dialog.list" Num 120.0..=1024.0 => s.dialog.list;
+        "base.size.dialog.table" Num 120.0..=1024.0 => s.dialog.table;
         "base.size.dialog.wrap" Num 120.0..=1024.0 => s.dialog.wrap;
+        "base.size.dialog.columns" Num 240.0..=2048.0 => s.dialog.columns;
+        "base.size.dialog.wide" Num 240.0..=2048.0 => s.dialog.wide;
+        "base.size.dialog.message" Num 120.0..=1024.0 => s.dialog.message;
+        "base.size.palette.width" Num 120.0..=1280.0 => s.palette.width;
         "base.size.dialog.button" Num 24.0..=240.0 => s.dialog.button;
         "base.size.dialog.side_button" Num 24.0..=240.0 => s.dialog.side_button;
         "base.size.dialog.button_height" Num 16.0..=64.0 => s.dialog.button_height;
+        "base.size.dialog.message_button" Num 16.0..=64.0 => s.dialog.message_button;
         "base.size.page.column" Num 240.0..=2048.0 => s.page.column;
         "base.size.page.margin" Num 0.0..=240.0 => s.page.margin;
         "base.size.page.action" Num 16.0..=96.0 => s.page.action;
@@ -176,12 +192,15 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.space.gap.section" Num 0.0..=32.0 => sp.gap.section;
         "base.space.gap.card_column" Num 0.0..=32.0 => sp.gap.card_column;
         "base.space.gap.card_row" Num 0.0..=32.0 => sp.gap.card_row;
+        "base.space.gap.wide_tab" Num 0.0..=64.0 => sp.gap.wide_tab;
         "base.space.pad.control" Num 0.0..=32.0 => sp.pad.control;
         "base.space.pad.regular" Num 0.0..=32.0 => sp.pad.regular;
         "base.space.pad.dialog" Num 0.0..=48.0 => sp.pad.dialog;
         "base.space.pad.roomy" Num 0.0..=32.0 => sp.pad.roomy;
         "base.space.pad.chip" Num 0.0..=32.0 => sp.pad.chip;
         "base.space.pad.segment" Num 0.0..=32.0 => sp.pad.segment;
+        "base.space.pad.message_x" Num 0.0..=48.0 => sp.pad.message_x;
+        "base.space.pad.message_y" Num 0.0..=48.0 => sp.pad.message_y;
         "base.space.inset.screen" Num 0.0..=64.0 => sp.inset.screen;
         "base.space.inset.page_side" Num 0.0..=160.0 => sp.inset.page_side;
         "base.space.inset.page_margin" Num 0.0..=160.0 => sp.inset.page_margin;
@@ -240,6 +259,15 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.typography.display.size" Num 16.0..=64.0 => t.display.size;
         "base.typography.display.line_height" Num 16.0..=80.0 => t.display.line_height;
         "base.typography.display.font" Font 0.0..=0.0 => t.display.font;
+        "base.typography.page_title.size" Num 8.0..=48.0 => t.page_title.size;
+        "base.typography.page_title.line_height" Num 8.0..=64.0 => t.page_title.line_height;
+        "base.typography.page_title.font" Font 0.0..=0.0 => t.page_title.font;
+        "base.typography.message_title.size" Num 8.0..=48.0 => t.message_title.size;
+        "base.typography.message_title.line_height" Num 8.0..=64.0 => t.message_title.line_height;
+        "base.typography.message_title.font" Font 0.0..=0.0 => t.message_title.font;
+        "base.typography.message_body.size" Num 8.0..=32.0 => t.message_body.size;
+        "base.typography.message_body.line_height" Num 8.0..=48.0 => t.message_body.line_height;
+        "base.typography.message_body.font" Font 0.0..=0.0 => t.message_body.font;
     }
     out
 }

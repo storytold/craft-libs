@@ -181,6 +181,8 @@ pub struct NumberCodec {
     decimals: usize,
     /// Every decimal place is written, trailing zeros included.
     fixed: bool,
+    /// The fewest decimal places written, trailing zeros included up to them ([`NumberCodec::at_least`]).
+    least: Option<usize>,
     custom: Option<Custom>,
     /// An authoritative reader for the complete, trimmed, non-empty input.
     primary: Option<Custom>,
@@ -206,6 +208,7 @@ impl fmt::Debug for NumberCodec {
             .field("reader", &self.reader)
             .field("decimals", &self.decimals)
             .field("fixed", &self.fixed)
+            .field("least", &self.least)
             .field("zoom", &self.zoom)
             .field("share", &self.share)
             .field("signed_zoom", &self.signed_zoom)
@@ -235,6 +238,7 @@ impl PartialEq for NumberCodec {
         self.reader == other.reader
             && self.decimals == other.decimals
             && self.fixed == other.fixed
+            && self.least == other.least
             && self.zoom == other.zoom
             && self.share == other.share
             && self.signed_zoom == other.signed_zoom
@@ -258,7 +262,7 @@ pub fn decimals_for_step(step: f64) -> usize {
     let mut scale = 1.0;
     for places in 0..MAX_STEP_DECIMALS {
         let scaled = step * scale;
-        if (scaled - scaled.round()).abs() <= scaled.max(1.0) * STEP_TOLERANCE {
+        if (scaled - scaled.round()).abs() <= scaled * STEP_TOLERANCE {
             return places;
         }
         scale *= 10.0;
@@ -269,8 +273,10 @@ pub fn decimals_for_step(step: f64) -> usize {
 /// The most places `decimals_for_step` reports.
 const MAX_STEP_DECIMALS: usize = 12;
 
-/// How far a scaled step may sit from a whole number, relative to its size, and still count as whole.
-const STEP_TOLERANCE: f64 = 1e-9;
+/// How far a scaled step may sit from a whole number, relative to its size, and still count as whole: a
+/// single-precision float's epsilon, so a step that came from an `f32` (0.1 widened to 0.10000000149) counts as the
+/// decimal it was written as.
+const STEP_TOLERANCE: f64 = f32::EPSILON as f64;
 
 /// The widest number a field is sized for.
 const NUMBER_SAMPLE: &str = "0000.00";
@@ -289,6 +295,7 @@ impl NumberCodec {
             reader,
             decimals,
             fixed: false,
+            least: None,
             custom: None,
             primary: None,
             zoom: false,
@@ -330,6 +337,19 @@ impl NumberCodec {
     pub fn fixed(mut self) -> Self {
         self.fixed = true;
         self
+    }
+
+    /// The same codec writing at least `decimals` decimal places (at most its own), trailing zeros up to them included,
+    /// and the places past them only where the number has them: "100" and "23.98" at none to two, "0.0" at one to
+    /// three. A drag number's decimals, which show the step it moves by and any finer value it holds.
+    pub fn at_least(mut self, decimals: usize) -> Self {
+        self.least = Some(decimals.min(self.decimals));
+        self
+    }
+
+    /// The fewest decimal places the codec writes when it sets them ([`at_least`](Self::at_least)).
+    pub fn least(&self) -> Option<usize> {
+        self.least
     }
 
     /// The same codec with the typing rules of a zoom field: digits, `/` and the decimal separator, `a/b` as the
@@ -509,8 +529,13 @@ impl Codec for NumberCodec {
         };
         let trimmed = if self.fixed {
             fixed
-        } else if fixed.contains('.') {
-            fixed.trim_end_matches('0').trim_end_matches('.')
+        } else if let Some(point) = fixed.find('.') {
+            // Trailing zeros go down to the least places the codec writes, and the mark with them when that is none.
+            let least = self.least.unwrap_or(0).min(self.decimals);
+            let kept = point + 1 + least;
+            let cut = fixed[kept..].trim_end_matches('0').len();
+            let end = kept + cut;
+            if least == 0 && cut == 0 { &fixed[..point] } else { &fixed[..end] }
         } else {
             fixed
         };
@@ -570,6 +595,27 @@ impl Codec for NumberCodec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A codec with a floor writes its least places in full and the places past them only where the number has them.
+    #[test]
+    fn a_floor_keeps_its_places_and_trims_only_past_them() {
+        let drag = |least: usize, most: usize, n: f64| NumberCodec::new(Reader::new(), most).at_least(least).format(&Some(n));
+        assert_eq!(drag(0, 2, 100.0), "100", "no floor: a whole number has no mark");
+        assert_eq!(drag(0, 2, 23.976), "23.98", "the finer places show where the number has them");
+        assert_eq!(drag(1, 3, 0.0), "0.0", "the floor's zero stays");
+        assert_eq!(drag(1, 3, 2.25), "2.25", "past the floor only what the number has");
+        assert_eq!(NumberCodec::new(Reader::new(), 2).format(&Some(1.5)), "1.5", "without a floor the codec trims as before");
+    }
+
+    /// A step kept as an `f32` (a model's 0.1 dB) carries its float noise into `f64`; it still needs only the places it
+    /// was written with, and a tiny step still needs all of its own.
+    #[test]
+    fn a_single_precision_step_needs_the_places_it_was_written_with() {
+        let tenth = f64::from(0.1_f32);
+        assert!(decimals_for_step(tenth) < decimals_for_step(0.001), "0.1 as an f32 needs fewer places than a thousandth");
+        assert_eq!(decimals_for_step(tenth), decimals_for_step(0.1));
+        assert!(decimals_for_step(1e-7) > decimals_for_step(0.001), "a tiny step is not taken for a whole one");
+    }
 
     #[test]
     fn a_value_that_rounds_to_zero_is_written_without_a_sign() {

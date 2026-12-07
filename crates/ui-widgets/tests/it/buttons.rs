@@ -9,7 +9,7 @@ use craft_theme::ControlSize;
 use craft_theme::Variant;
 use craft_ui::buttons::{
     Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, PushButtonLook, SplitButton, SplitMenu,
-    SplitMenuEnablement, ToggleButton,
+    SplitMenuEnablement, SwitchMeaning, SwitchTones, TextToggleLook, ToggleButton,
 };
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, CommandSet, Entry, Hover, PopupKind, Props as _, Role, Show as _, ShowContainer as _, Trigger};
@@ -679,6 +679,79 @@ fn a_ribbons_buttons_are_flat_at_rest_unless_they_ask_for_a_variant() {
     );
     assert_ne!(Some(ribbon), standard, "a ribbon toggle is not the outlined default");
     assert!(narrow < wide - 0.5, "a ribbon's flat toggle sits close: {narrow} against {wide}");
+}
+
+/// A toggle that says what it switches lights in its own tone only where the app asks for that (`SwitchTones::Status`):
+/// there Mute, Solo and Record each fill apart from each other and from a plain toggle while on; elsewhere the meaning
+/// changes nothing.
+#[trial]
+fn a_switchs_meaning_lights_its_own_tone_only_under_the_status_look() {
+    let toggle = std::any::type_name::<ToggleButton<'static>>();
+    let on_fill = |meaning: Option<SwitchMeaning>, status: bool| {
+        let (surface, _) = seen(toggle, "M", move |ui| {
+            let show = |ui: &mut Ui| {
+                let mut on = true;
+                let face = ToggleButton::new("M", Bind::bound(&mut on));
+                let _ = match meaning {
+                    Some(meaning) => face.meaning(meaning),
+                    None => face,
+                }
+                .show(ui);
+            };
+            if status {
+                with_env(
+                    ui,
+                    |overrides| {
+                        overrides.values.set(SwitchTones::Status);
+                    },
+                    show,
+                );
+            } else {
+                show(ui);
+            }
+        });
+        surface.expect("a toggle has a surface").fill.on
+    };
+    let plain = on_fill(None, true);
+    assert!(plain.is_some(), "a toggle shows an on plate");
+    let [mute, solo, record] = [SwitchMeaning::Mute, SwitchMeaning::Solo, SwitchMeaning::Record].map(|meaning| on_fill(Some(meaning), true));
+    for (name, lit) in [("Mute", &mute), ("Solo", &solo), ("Record", &record)] {
+        assert_ne!(*lit, plain, "{name} lights apart from a plain toggle under the status look");
+    }
+    assert!(mute != solo && solo != record && mute != record, "each meaning lights its own tone");
+    assert_eq!(on_fill(Some(SwitchMeaning::Mute), false), on_fill(None, false), "without the status look a meaning changes nothing");
+}
+
+/// Under the status look a labelled switch that says what it switches is a small filled tile at rest: a fill with no
+/// edge, and narrower than the same toggle without its meaning, so a strip's M, S and R sit in a tight row.
+#[trial]
+fn a_status_switch_is_a_small_filled_tile_at_rest() {
+    let toggle = std::any::type_name::<ToggleButton<'static>>();
+    let face = |meaning: Option<SwitchMeaning>| {
+        seen(toggle, "M", move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(SwitchTones::Status);
+                },
+                |ui| {
+                    let mut on = false;
+                    let face = ToggleButton::new("M", Bind::bound(&mut on));
+                    let _ = match meaning {
+                        Some(meaning) => face.meaning(meaning),
+                        None => face,
+                    }
+                    .show(ui);
+                },
+            );
+        })
+    };
+    let (tile, tile_width) = face(Some(SwitchMeaning::Mute));
+    let (_, plain_width) = face(None);
+    let tile = tile.expect("a toggle has a surface");
+    assert!(tile.border.as_ref().is_none_or(|edge| edge.off.rest.egui().a() == 0), "a status switch shows no edge at rest");
+    assert!(tile.fill.off.rest.egui().a() > 0, "a status switch is filled at rest");
+    assert!(tile_width < plain_width - 0.5, "a status switch is a tile, narrower than a plain toggle: {tile_width} against {plain_width}");
 }
 
 /// Under an app's `PushButtonLook::Filled` a push or split button that asks for no variant draws the filled tile: a fill
@@ -1376,6 +1449,48 @@ fn held_per_frame(steps: impl FnOnce(Pos2, Pos2) -> Vec<Vec<Event>>) -> Vec<bool
 }
 
 #[trial]
+fn a_drag_source_button_starts_one_session_per_drag_and_a_click_starts_none() {
+    let rect = Cell::new(Rect::NOTHING);
+    let seen = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        let out = IconButton::new(IconId::new("copy")).label("Drag source").drag_source(17_u32, craft_ui::contract::DragPreview::None).show(ui);
+        rect.set(out.rect);
+        seen.borrow_mut().push((out.clicks, out.drag_started(), craft_ui::runtime::drag::active::<u32>(ui.ctx()).map(|v| *v)));
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("exercise a second pass");
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let at = rect.get().center();
+    let far = at + vec2(60.0, 0.0);
+    seen.borrow_mut().clear();
+    for events in [
+        vec![moved(at)],
+        vec![press(at)],
+        vec![release(at)],
+        vec![key_press(Key::Enter, Modifiers::NONE)],
+        vec![key_press(Key::Space, Modifiers::NONE)],
+        vec![craft_ui::testing::pointer::secondary(at, true)],
+        vec![moved(far)],
+        vec![craft_ui::testing::pointer::secondary(far, false)],
+    ] {
+        frames.frame(events, &mut show);
+    }
+    assert!(seen.borrow().iter().all(|(clicks, started, payload)| *clicks == 0 && !started && payload.is_none()));
+    for _ in 0..2 {
+        seen.borrow_mut().clear();
+        for events in [vec![moved(at)], vec![press(at)], vec![moved(far)]] {
+            frames.frame(events, &mut show);
+        }
+        assert!(seen.borrow().iter().any(|(_, started, payload)| *started && *payload == Some(17)));
+        assert_eq!(seen.borrow().iter().filter(|(_, started, _)| *started).count(), 1);
+        frames.frame(vec![release(far)], &mut show);
+        frames.frame(vec![], &mut show);
+    }
+}
+
+#[trial]
 fn a_held_button_reports_its_press_until_the_release_or_a_cancel() {
     assert_eq!(held_per_frame(|at, _| vec![vec![], vec![moved(at)]]), [false, false], "an idle button is not held");
     assert_eq!(held_per_frame(|at, _| vec![vec![moved(at)], vec![press(at)]]), [false, true], "a press holds it");
@@ -1577,4 +1692,238 @@ fn a_menu_button_with_a_choice_reads_as_a_combo_box_valued_by_it() {
     assert_eq!(tree.value_of(more.node), None, "and has no value");
     fixture.click_at(align.center()).settle();
     assert_eq!(fixture.tree().expanded_of(align.node), Some(true), "it reports its menu open");
+}
+
+/// The fill colours painted inside `within`.
+fn fills_in(shapes: &[egui::Shape], within: Rect) -> Vec<egui::Color32> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 && within.expand(2.0).contains_rect(rect.rect) => Some(rect.fill),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An app's labelled toggles may show on in their own look (`TextToggleLook`) while its icon toggles keep the scope's
+/// `ActiveLook`: in one panel, the labelled toggle's on plate follows the value and the icon toggle's does not.
+#[trial]
+fn a_labelled_toggle_takes_its_own_on_look_while_an_icon_toggle_keeps_the_scopes() {
+    let paint = |own: Option<TextToggleLook>| {
+        let mut frames = Frames::new();
+        let rects = RefCell::new((Rect::NOTHING, Rect::NOTHING));
+        let mut show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(craft_ui::buttons::ActiveLook::Pressed);
+                    if let Some(own) = own {
+                        overrides.values.set(own);
+                    }
+                },
+                |ui| {
+                    let icon = ToggleButton::new("Bold", Bind::given(true)).icon(IconId::new("text_bold")).icon_only().id_salt("icon").show(ui);
+                    let text = ToggleButton::new("Left", Bind::given(true)).id_salt("text").show(ui);
+                    *rects.borrow_mut() = (icon.response.rect, text.response.rect);
+                },
+            );
+        };
+        let _ = frames.frame_shapes(&mut show);
+        let shapes = frames.frame_shapes(&mut show);
+        let (icon, text) = *rects.borrow();
+        (fills_in(&shapes, icon), fills_in(&shapes, text))
+    };
+    let (icon_shared, text_shared) = paint(None);
+    let (icon_own, text_own) = paint(Some(TextToggleLook::new(craft_ui::buttons::ActiveLook::Solid)));
+    assert!(!text_own.is_empty() && !icon_own.is_empty(), "both toggles paint an on plate");
+    assert_ne!(text_own, text_shared, "the labelled toggle shows on in its own look");
+    assert_eq!(icon_own, icon_shared, "the icon toggle keeps the scope's on look");
+}
+
+/// A segment that shows its label is a labelled toggle: picked, it wears the app's `TextToggleLook` where the app names
+/// one, while a segment that shows an icon keeps the scope's `ActiveLook` (FilmCraft's caption Align and Position).
+#[trial]
+fn a_picked_text_segment_takes_the_labelled_toggle_look_while_an_icon_segment_keeps_the_scopes() {
+    use craft_ui::choice::Segmented;
+    use craft_ui::contract::Entry;
+    let paint = |own: Option<TextToggleLook>| {
+        let mut frames = Frames::new();
+        let rects = RefCell::new((Rect::NOTHING, Rect::NOTHING));
+        let mut show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(craft_ui::buttons::ActiveLook::Pressed);
+                    if let Some(own) = own {
+                        overrides.values.set(own);
+                    }
+                },
+                |ui| {
+                    let texts = [Entry::new(0u8, "L"), Entry::new(1u8, "C")];
+                    let icons = [Entry::new(0u8, "Bold").icon(IconId::new("text_bold")), Entry::new(1u8, "Italic").icon(IconId::new("text_italic"))];
+                    let text = Segmented::new("Align", Bind::given(0u8), &texts).show(ui);
+                    let icon = Segmented::new("Style", Bind::given(0u8), &icons).show(ui);
+                    *rects.borrow_mut() = (icon.response.rect, text.response.rect);
+                },
+            );
+        };
+        let _ = frames.frame_shapes(&mut show);
+        let shapes = frames.frame_shapes(&mut show);
+        let (icon, text) = *rects.borrow();
+        (fills_in(&shapes, icon), fills_in(&shapes, text))
+    };
+    let (icon_shared, text_shared) = paint(None);
+    let (icon_own, text_own) = paint(Some(TextToggleLook::new(craft_ui::buttons::ActiveLook::Solid)));
+    assert!(!text_own.is_empty() && !icon_own.is_empty(), "both strips paint their picked segment");
+    assert_ne!(text_own, text_shared, "the picked text segment wears the labelled toggle look");
+    assert_eq!(icon_own, icon_shared, "the picked icon segment keeps the scope's on look");
+}
+
+/// An app whose labelled toggles are flat while off (`TextToggleLook::flat`): an off labelled toggle paints no plate or
+/// edge, where a secondary one paints its face, and an on one keeps its on plate.
+#[trial]
+fn a_flat_labelled_toggle_paints_no_face_while_off_and_its_plate_while_on() {
+    let paint = |look: TextToggleLook, on: bool| {
+        let mut frames = Frames::new();
+        let rect = RefCell::new(Rect::NOTHING);
+        let mut show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| *rect.borrow_mut() = ToggleButton::new("Solo", Bind::given(on)).show(ui).response.rect,
+            );
+        };
+        let _ = frames.frame_shapes(&mut show);
+        let shapes = frames.frame_shapes(&mut show);
+        let within = rect.borrow().expand(2.0);
+        shapes
+            .iter()
+            .filter(|shape| match shape {
+                egui::Shape::Rect(r) => within.contains_rect(r.rect) && (r.fill.a() > 0 || (r.stroke.width > 0.0 && r.stroke.color.a() > 0)),
+                _ => false,
+            })
+            .count()
+    };
+    let solid = TextToggleLook::new(craft_ui::buttons::ActiveLook::Solid);
+    assert!(paint(solid, false) > 0, "a secondary labelled toggle paints its face while off");
+    assert_eq!(paint(solid.flat(), false), 0, "a flat one paints its label alone while off");
+    assert!(paint(solid.flat(), true) > 0, "a flat one paints its on plate while on");
+}
+
+/// The colour the first vertex of the text run `label` is painted in.
+fn label_ink(shapes: &[egui::Shape], label: &str) -> Option<egui::Color32> {
+    shapes.iter().find_map(|shape| match shape {
+        egui::Shape::Vec(inner) => label_ink(inner, label),
+        egui::Shape::Text(text) if text.galley.job.text == label => {
+            text.galley.rows.iter().flat_map(|row| row.row.visuals.mesh.vertices.iter()).map(|vertex| vertex.color).next()
+        }
+        _ => None,
+    })
+}
+
+/// A button in the muted text ink (a bypassed effect's slot) reads apart from a normal button and from a disabled
+/// one, in a dark and a light theme, keeps that ink under the pointer, and still activates.
+#[trial]
+fn a_muted_ink_button_reads_set_aside_and_still_activates() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::buttons::{ButtonFrame, PushButtonLook};
+    use craft_ui::style::TextInk;
+    // A ghost face, and an effect slot's dropdown box in an app whose push buttons are filled (FilmCraft).
+    for (mode, slot) in [(Mode::Dark, false), (Mode::Light, false), (Mode::Dark, true), (Mode::Light, true)] {
+        let at = Rc::new(Cell::new(Id::NULL));
+        let clicks = Rc::new(Cell::new(0));
+        let (seen, counted) = (Rc::clone(&at), Rc::clone(&clicks));
+        let mut fixture = Fixture::new(move |ui| {
+            let face = |label: &'static str| {
+                if slot { Button::new(label).frame(ButtonFrame::Dropdown) } else { Button::new(label).variant(Variant::GHOST) }
+            };
+            with_env(
+                ui,
+                |overrides| {
+                    if slot {
+                        overrides.values.set(PushButtonLook::Filled);
+                    }
+                },
+                |ui| {
+                    face("Reverb").show(ui);
+                    let muted = face("Delay").ink(TextInk::Muted).show(ui);
+                    face("Chorus").enabled(false).show(ui);
+                    seen.set(muted.response.id);
+                    if muted.clicked() {
+                        counted.set(counted.get() + 1);
+                    }
+                },
+            );
+        });
+        fixture.theme(mode, Contrast::Standard).settle();
+        let shapes = fixture.frame_shapes();
+        let ink = |label| label_ink(&shapes, label).expect("the label is painted");
+        let (normal, muted, disabled) = (ink("Reverb"), ink("Delay"), ink("Chorus"));
+        assert_ne!(muted, normal, "{mode:?}: the muted label reads apart from a normal one");
+        assert_ne!(muted, disabled, "{mode:?}: the muted label is not the disabled ink");
+
+        let rect = fixture.node_of(at.get()).expect("the muted button is in the access tree").rect;
+        fixture.frame(vec![moved(rect.center())]).settle();
+        let hovered = label_ink(&fixture.frame_shapes(), "Delay").expect("the label is painted");
+        assert_ne!(hovered, normal, "{mode:?}: under the pointer the muted label keeps its ink");
+        fixture.click_at(rect.center());
+        assert!(clicks.get() > 0, "{mode:?}: a muted button still activates");
+    }
+}
+
+/// A header's quick action (`GlyphRole::Header`) draws its glyph at the icon size, not a control's glyph size, on a
+/// square of that glyph with a control's padding round it, a tight gap wider so neighbours an item gap apart stand 38
+/// points apart, as FilmCraft's header did.
+#[trial]
+fn a_header_icon_button_draws_the_icon_size_on_a_padded_square() {
+    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, 0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32)));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let tokens = Env::of(ui).tokens.tokens().clone();
+        let plain = IconButton::new(IconId::new("search")).label("Plain").show(ui).rect;
+        let header = IconButton::new(IconId::new("search")).label("Header").glyphs(craft_ui::style::GlyphRole::Header).show(ui).rect;
+        held.set((plain, header, tokens.size.icon.md, tokens.space.pad.control, tokens.size.icon.glyph_md, tokens.space.gap.tight));
+    });
+    fixture.room(vec2(400.0, 200.0)).settle();
+    let (plain, header, icon, pad, glyph, tight) = seen.get();
+    let sides: Vec<f32> = fixture
+        .styles_of(std::any::type_name::<IconButton<'static>>())
+        .iter()
+        .flat_map(|seen| seen.looks.icons.iter().map(|icon| icon.side))
+        .collect();
+    assert!(sides.iter().any(|side| (side - icon).abs() <= 0.01), "the header button's glyph is the icon size {icon}: {sides:?}");
+    assert!(icon > glyph, "the icon size is larger than a control's glyph: {icon} vs {glyph}");
+    let side = icon + 2.0 * pad;
+    assert!(
+        (header.width() - side - tight).abs() <= 0.5 && (header.height() - side).abs() <= 0.5,
+        "the header button is {side} high and a tight gap wider: {header:?}"
+    );
+    assert!(plain.width() > 0.0, "the plain button shows beside it: {plain:?}");
+}
+
+/// The rect of a button labelled "Export" shown in `place`.
+fn placed_button(place: ControlPlace) -> Rect {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(place);
+            },
+            |ui| Button::new("Export").show(ui),
+        );
+    });
+    fixture.settle();
+    fixture.by_label("Export").expect("the button").rect
+}
+
+/// A page's commit button (`ControlPlace::PageCommit`, FilmCraft's Export page) stands a control and the control pad
+/// high and wider than a standard button; elsewhere a button keeps its standard size.
+#[trial]
+fn a_page_commit_button_is_taller_than_a_standard_one() {
+    let standard = placed_button(ControlPlace::Standard);
+    let commit = placed_button(ControlPlace::PageCommit);
+    assert!(commit.height() >= standard.height() + 4.0, "taller: {commit:?} against {standard:?}");
+    assert!(commit.width() >= standard.width(), "no narrower: {commit:?} against {standard:?}");
 }
