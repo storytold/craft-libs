@@ -146,6 +146,7 @@ impl<'a> ContextBar<'a> {
                 ToggleButton::command(ViewCommands::BeforeAfter).icon(IconId::new("contrast")).icon_only().show(ui);
                 ToggleButton::command(ViewCommands::ShowUses).icon(IconId::new("eye")).icon_only().show(ui);
                 ToggleButton::command(ViewCommands::HighlightChanges).icon(IconId::new(Mark::Changed.icon_name())).icon_only().show(ui);
+                ToggleButton::command(ViewCommands::PreviewInEditor).icon(IconId::new("palette")).icon_only().show(ui);
             });
         cleared
     }

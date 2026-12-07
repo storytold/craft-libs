@@ -3,7 +3,7 @@
 use craft_ui::contract::Level;
 use craft_ui::testing::trial;
 use craft_ui_gallery::viewer::{
-    Catalog, ComponentInfo, GallerySettings, PanelId, TabName, Viewer, Workspace, default_for, load_layout, open_tabs, save_layout,
+    Catalog, ComponentInfo, GallerySettings, PanelId, TabName, ViewCommands, Viewer, Workspace, default_for, load_layout, open_tabs, save_layout,
 };
 
 const COMPONENTS: [PanelId; 6] = [PanelId::Components, PanelId::Stories, PanelId::Properties, PanelId::Inspect, PanelId::Overview, PanelId::Roles];
@@ -145,6 +145,19 @@ fn a_fresh_viewer_opens_in_the_theme_workspace_and_a_saved_choice_stays() {
     let mut saved = GallerySettings::default();
     saved.workspace = "components".to_owned();
     assert_eq!(Viewer::new(Catalog::linked(), &saved).workspace, Workspace::Components);
+}
+
+/// Preview Current Theme in ThemeCraft toggles `show_edits`; a built-in theme is read-only, so the root keeps the saved
+/// theme either way.
+#[trial]
+fn preview_in_editor_toggles_show_edits_and_leaves_a_builtin_theme_alone() {
+    let mut viewer = Viewer::new(Catalog::linked(), &GallerySettings::default());
+    let _ = viewer.open_session();
+    assert!(viewer.run_menu(&ViewCommands::PreviewInEditor.into()));
+    assert!(viewer.show_edits, "the command turns it on");
+    assert!(!viewer.sync_root(), "a built-in theme puts no draft at the root");
+    assert!(viewer.run_menu(&ViewCommands::PreviewInEditor.into()));
+    assert!(!viewer.show_edits, "and off again");
 }
 
 /// The settings kept under the former app id are imported when ThemeCraft has none, and only then.

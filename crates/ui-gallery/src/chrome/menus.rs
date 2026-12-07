@@ -217,6 +217,7 @@ fn model(lists: &MenuLists) -> MenuBar {
             Item::new(ViewCommands::CompareTheme, label_of(ViewCommands::CompareTheme)).check(false).into(),
             Item::new(ViewCommands::ShowUses, label_of(ViewCommands::ShowUses)).check(false).into(),
             Item::new(ViewCommands::HighlightChanges, label_of(ViewCommands::HighlightChanges)).check(false).into(),
+            Item::new(ViewCommands::PreviewInEditor, label_of(ViewCommands::PreviewInEditor)).check(false).into(),
             Node::Separator,
             item(ViewCommands::ZoomIn),
             item(ViewCommands::ZoomOut),

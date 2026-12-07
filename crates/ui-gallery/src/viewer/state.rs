@@ -798,6 +798,10 @@ impl Viewer {
             return true;
         }
         let Some(view) = ViewCommands::from_ref(command) else { return false };
+        if view == ViewCommands::PreviewInEditor {
+            self.show_edits = !self.show_edits;
+            return true;
+        }
         if view == ViewCommands::ShowUses {
             let on = self.themes.selection.outlined().is_some();
             self.show_uses(if on { ShowUses::Off } else { ShowUses::Selection });
@@ -850,6 +854,15 @@ impl Viewer {
     pub fn menu_states(&self, states: &mut CommandStates) {
         let session = self.themes.sessions.get(&self.shown);
         let variants = session.map(|session| session.draft().variants);
+        let wear = CommandState::new().checked(self.show_edits);
+        states.set(
+            ViewCommands::PreviewInEditor,
+            if session.is_some_and(ThemeSession::is_read_only) {
+                wear.hint("Preview the current theme in ThemeCraft itself. Built-in themes show unchanged; save a copy to edit")
+            } else {
+                wear.hint("Preview the current theme in ThemeCraft itself")
+            },
+        );
         if self.workspace.is_theme() {
             let facts = PreviewFacts {
                 variants,

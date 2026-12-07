@@ -86,8 +86,7 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
     let has_target = viewer.browser.target_story().is_some();
     let workspace = viewer.workspace;
     let mut more = None;
-    let Viewer { env, more_open, variants, preview, scene_mode, workspace: shown, picked_theme, show_edits, themes: theme_workspace, accent, .. } =
-        viewer;
+    let Viewer { env, more_open, variants, preview, scene_mode, workspace: shown, picked_theme, themes: theme_workspace, accent, .. } = viewer;
     let bar = Bar::new("Appearance", BarKind::Options).trailing(|ui, _| {
         IconButton::command(IconId::new("undo"), GalleryCommands::ResetLayout).show(ui);
         choose(ui, "Workspace", shown, &workspaces);
@@ -131,7 +130,7 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
                     if *preview == Preview::CanvasApp {
                         Select::new("Shell mode", Bind::bound(&mut *scene_mode), &scene_modes).sizing(Sizing::Content).show(ui);
                     }
-                    ToggleButton::new("Show edits in the editor too", Bind::bound(show_edits)).show(ui);
+                    ToggleButton::command(ViewCommands::PreviewInEditor).show(ui);
                 });
             }
         }

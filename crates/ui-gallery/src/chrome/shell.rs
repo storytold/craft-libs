@@ -295,6 +295,7 @@ impl Gallery {
                 crate::viewer::preview_name(viewer.preview),
                 crate::viewer::workspace_name(viewer.workspace),
             ],
+            wear: viewer.show_edits,
             preview: viewer.preview_state.command_key(),
             dock: viewer.shown_dock().revision(),
         };
@@ -354,6 +355,8 @@ struct CommandsKey<'a> {
     apps: &'a Vec<AppId>,
     /// The saved names of the view values the View menu checks.
     view: [&'static str; 6],
+    /// ThemeCraft wears the open draft.
+    wear: bool,
     /// The preview's values its View commands check and enable.
     preview: [u8; 9],
     /// The dock the Window menu's items read.
