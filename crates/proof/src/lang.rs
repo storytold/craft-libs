@@ -126,8 +126,8 @@ impl ProofLang {
     /// `ProofLang::spanish`), for Portuguese (Portugal and the regions CLDR gives `pt_PT` as
     /// parent) and for German (`CH`, `LI`). No tag (or an empty one) is English, WordCraft's
     /// default editing language. Any other valid language tag is [`ProofLang::Pack`] with its
-    /// [`PackLocale`]; `x-none`, `und`, `zxx`, `mul`, `mis` and malformed tags are
-    /// [`ProofLang::Other`].
+    /// [`PackLocale`] (liturgical Latin, `la-x-liturgic`, is its own; other `la-x-…` tags are
+    /// `la`); `x-none`, `und`, `zxx`, `mul`, `mis` and malformed tags are [`ProofLang::Other`].
     pub fn from_tag(tag: Option<&str>) -> ProofLang {
         let Some(tag) = tag.map(str::trim).filter(|t| !t.is_empty()) else { return ProofLang::En };
         let primary = tag.split(['-', '_', '.', '@']).next().unwrap_or("");
@@ -294,6 +294,8 @@ impl ProofLang {
 
 /// The locale of a [`ProofLang::Pack`] language: a lowercase BCP 47 tag (`nl`, `fr-fr`,
 /// `sr-latn`) of at most [`PackLocale::MAX_LEN`] bytes, stored inline so [`ProofLang`] stays `Copy`.
+/// It holds no private-use or extension subtags, except liturgical Latin's `la-x-liturgic`
+/// ([`PackLocale::new`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PackLocale {
     len: u8,
@@ -310,16 +312,17 @@ impl PackLocale {
     /// The locale of a language tag (`nl-NL`, `sr_Latn`, `fr-FR.UTF-8`): lowercased, `_` as `-`,
     /// without a POSIX `.…`/`@…` tail or anything from a singleton on (`-x-…`, `-u-…`). `None` for
     /// a tag that isn't a language (`x-none`, `i-…`, `und`, `zxx`, `mul`, `mis`, malformed ones).
+    ///
+    /// One private-use tag is kept whole: liturgical Latin, `la-x-liturgic` (or `la_x_liturgic`,
+    /// in any case), whose hyphenation patterns are their own. Any other `la-x-…` tag is `la`.
     pub fn new(tag: &str) -> Option<PackLocale> {
         let tag = tag.trim().split(['.', '@']).next().unwrap_or("");
-        let mut subtags = tag.split(['-', '_']);
-        if subtags.next().is_some_and(|s| s.eq_ignore_ascii_case("la")) && subtags.next().is_some_and(|s| s.eq_ignore_ascii_case("x")) {
-            if !tag.eq_ignore_ascii_case(LITURGICAL_LATIN) {
-                return None;
+        if tag.replace('_', "-").eq_ignore_ascii_case(LITURGICAL_LATIN) {
+            let mut bytes = [0u8; Self::MAX_LEN];
+            for (b, c) in bytes.iter_mut().zip(LITURGICAL_LATIN.bytes()) {
+                *b = c;
             }
-            let mut bytes = [0; Self::MAX_LEN];
-            bytes[..tag.len()].copy_from_slice(LITURGICAL_LATIN.as_bytes());
-            return Some(Self { len: u8::try_from(tag.len()).ok()?, bytes });
+            return Some(PackLocale { len: u8::try_from(LITURGICAL_LATIN.len()).ok()?, bytes });
         }
         let mut parts = tag.split(['-', '_']);
         let primary = parts.next()?.to_ascii_lowercase();
