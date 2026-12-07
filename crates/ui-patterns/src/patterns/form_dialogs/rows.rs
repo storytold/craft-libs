@@ -2,6 +2,7 @@
 
 use super::fields::{DialogFields, FieldValue};
 use super::file_list::{FileList, FileListMode, FileListPicker};
+use super::form::HistoryRevision;
 use crate::patterns::blend_keys::{BlendKeyEntry, BlendKeys, BlendShortcut, BlendStep, blend_entries};
 use crate::patterns::presets::{PresetFns, PresetKind, PresetPicker, PresetSource};
 use crate::runtime::commands::{CommandState, Commands as _};
@@ -937,6 +938,10 @@ impl<'p> Pass<'p> {
         let mut show = |ui: &mut Ui| {
             let mut slider =
                 SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout).focus_after_slider();
+            let revision = Env::of(ui).view().get::<HistoryRevision>();
+            if revision.0 != 0 {
+                slider = slider.edit_target(revision.0);
+            }
             if short {
                 slider = slider.short(true).field_sizing(Sizing::Content);
             }

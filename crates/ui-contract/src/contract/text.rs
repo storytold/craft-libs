@@ -200,17 +200,17 @@ pub(crate) type Shown = Arc<dyn Any + Send + Sync>;
 /// showed, and a different one at the next pass was set outside the run.
 #[derive(Clone, Copy)]
 pub(crate) struct ValueOps {
-    /// Ends the run and reports whether the host replaced the value the run last showed.
-    resync: fn(&mut TextState, Option<&Shown>) -> bool,
+    /// Ends the run when the value is not the one the run last showed.
+    resync: fn(&mut TextState, Option<&Shown>),
 }
 
 impl ValueOps {
     fn of<V: Clone + PartialEq + Send + Sync + 'static>() -> ValueOps {
         ValueOps {
             resync: |state, shown| {
-                let (Some(seen), Some(shown)) = (state.seen.as_ref(), shown) else { return false };
+                let (Some(seen), Some(shown)) = (state.seen.as_ref(), shown) else { return };
                 if Arc::ptr_eq(seen, shown) {
-                    return false;
+                    return;
                 }
                 if let (Some(seen), Some(shown)) = (seen.downcast_ref::<V>(), shown.downcast_ref::<V>())
                     && seen != shown
@@ -220,9 +220,7 @@ impl ValueOps {
                     state.normalised = None;
                     state.dirty = false;
                     state.invalid = false;
-                    return true;
                 }
-                false
             },
         }
     }
@@ -1010,10 +1008,7 @@ pub(crate) fn run<C: Component>(
     let resolve = *resolve;
     let part = &decl.part;
     let (memory, mut state) = take_state(cx.core, part);
-    if (decl.values.resync)(&mut state, shown_copy(cx).as_ref()) {
-        // The host's value has its own history. Do not offer the previous host value as a text Undo step.
-        adapter::clear_history(&cx.core.ctx, adapter::text_id(cx.core.id, part.key));
-    }
+    (decl.values.resync)(&mut state, shown_copy(cx).as_ref());
     if state.start.is_none() {
         state.access_start = state.access_edits.clone();
     }
