@@ -2,14 +2,13 @@
 
 use craft_behavior::{Metrics, MotionMode, PartKey, Sense};
 use craft_host::target::{Os, WindowChrome};
-use craft_quit::{CloseAnswer, CloseScope};
 use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, any_open};
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
 use craft_ui::dialog::{
-    Alert, ChildDialog, Dialog, DialogHost, DialogId, DialogResult, DialogStack, HostedAlert, HostedUnsavedChangesDialog, JobAnswer, JobProgress,
-    Prompt, PromptChoice, PromptKind, RecoveredDocument, RecoveryAnswer, RecoveryChoice, RecoveryDialog, StackDialog, StandardPrompt, StartupStage,
-    UnsavedChangesDialog, dialog_id,
+    Alert, ChildDialog, CloseAnswer, CloseScope, Dialog, DialogHost, DialogId, DialogResult, DialogStack, HostedAlert, HostedUnsavedChangesDialog,
+    JobAnswer, JobProgress, Prompt, PromptChoice, PromptKind, RecoveredDocument, RecoveryAnswer, RecoveryChoice, RecoveryDialog, StackDialog,
+    StandardPrompt, StartupStage, UnsavedChangesDialog, dialog_id,
 };
 use craft_ui::display::Text;
 use craft_ui::popover::Popover;
@@ -537,13 +536,14 @@ fn a_startup_modal_waits_for_the_open_dialogs_and_opens_in_stage_order() {
 }
 
 /// The platform's chords answer Don't Save on the unsaved-changes question and the app sees no press: Cmd+D on
-/// macOS, Ctrl+D or Alt with the button's letter ("No") on Linux. macOS has no Alt chord.
+/// macOS, Ctrl+D or Alt with the button's letter ("Don't Save" takes D) on Windows and Linux. macOS has no Alt chord.
 #[trial]
 fn the_platform_chords_answer_dont_save() {
     let cases = [
         (Os::Mac, egui::Key::D, Modifiers::COMMAND, true),
         (Os::Linux, egui::Key::D, Modifiers::COMMAND, true),
-        (Os::Linux, egui::Key::N, Modifiers::ALT, true),
+        (Os::Windows, egui::Key::D, Modifiers::COMMAND, true),
+        (Os::Linux, egui::Key::D, Modifiers::ALT, true),
         (Os::Mac, egui::Key::D, Modifiers::ALT, false),
     ];
     for (os, key, mods, answers) in cases {
@@ -593,34 +593,104 @@ fn unsaved_question_keeps_long_text_inside_its_dialog() {
     assert!(message.rect.left() >= dialog.left() && message.rect.right() <= dialog.right(), "message {:?} exceeds dialog {dialog:?}", message.rect);
 }
 
-/// The unsaved-changes buttons run Yes, No, Cancel on Windows and Don't Save, Cancel, Save on macOS; on every OS Escape
-/// answers Cancel, and the Yes and No letters answer Save and Don't Save.
-#[trial]
-fn the_unsaved_question_orders_its_buttons_by_platform_and_answers_by_role() {
-    let order = |os: Os, names: [&str; 3]| {
-        let host = Rc::new(RefCell::new(DialogHost::new()));
-        let shown = Rc::clone(&host);
-        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-        fixture.os(os);
-        host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd")));
-        fixture.idle(6);
-        let lefts = names.map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("{os:?}: {name} shows")).rect.left());
-        assert!(lefts.windows(2).all(|pair| pair[0] < pair[1]), "{os:?}: {names:?} run left to right, at {lefts:?}");
-    };
-    order(Os::Windows, ["Yes", "No", "Cancel"]);
-    order(Os::Mac, ["Don't Save", "Cancel", "Save"]);
+/// The unsaved-changes question for `scope` on a dialog host under `os`, shown for a few passes.
+fn unsaved_question(os: Os, scope: CloseScope) -> (Rc<RefCell<DialogHost>>, Fixture) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    fixture.os(os);
+    host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(scope, "poster.psd")));
+    fixture.idle(6);
+    (host, fixture)
+}
 
-    for (key, expected) in [(egui::Key::Escape, CloseAnswer::Cancel), (egui::Key::Y, CloseAnswer::Save), (egui::Key::N, CloseAnswer::DontSave)] {
-        let host = Rc::new(RefCell::new(DialogHost::new()));
-        let shown = Rc::clone(&host);
-        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-        fixture.os(Os::Windows);
-        host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd")));
-        fixture.idle(6);
-        fixture.key(key, Modifiers::NONE).idle(4);
-        let answered = host.borrow_mut().take::<HostedUnsavedChangesDialog>().and_then(DialogResult::ok).map(|answer| answer.answer);
-        assert_eq!(answered, Some(expected), "{key:?} answers {expected:?}");
+/// Those of the buttons `names` that show, from the start edge.
+fn left_to_right<'n>(fixture: &Fixture, names: &[&'n str]) -> Vec<&'n str> {
+    let mut shown: Vec<(f32, &'n str)> = names.iter().filter_map(|&name| fixture.by_label(name).map(|button| (button.rect.left(), name))).collect();
+    shown.sort_by(|a, b| a.0.total_cmp(&b.0));
+    shown.into_iter().map(|(_, name)| name).collect()
+}
+
+/// The answer the host's unsaved-changes question gave, taking it.
+fn unsaved_answer(host: &Rc<RefCell<DialogHost>>) -> Option<CloseAnswer> {
+    host.borrow_mut().take::<HostedUnsavedChangesDialog>().and_then(DialogResult::ok).map(|answer| answer.answer)
+}
+
+/// The unsaved-changes question asks in the same words and the same order on every platform, Windows included: under
+/// the "Unsaved changes" title, exactly Don't Save, Cancel and Save from the start edge (never Yes or No), for closing
+/// and for quitting.
+#[trial]
+fn the_unsaved_question_asks_dont_save_cancel_save_on_every_platform() {
+    for scope in [CloseScope::Close, CloseScope::Quit] {
+        for os in [Os::Windows, Os::Linux, Os::Mac] {
+            let (_host, fixture) = unsaved_question(os, scope);
+            let dialog = *fixture.by_role(Role::ALERT_DIALOG).first().unwrap_or_else(|| panic!("{os:?} {scope:?}: the question shows"));
+            assert_eq!(fixture.tree().name_of(dialog.node), Some("Unsaved changes"), "{os:?} {scope:?}: one title");
+            for word in ["Yes", "No"] {
+                assert!(fixture.by_label(word).is_none(), "{os:?} {scope:?}: no {word} button");
+            }
+            let order = left_to_right(&fixture, &["Save", "Don't Save", "Cancel"]);
+            assert_eq!(order, ["Don't Save", "Cancel", "Save"], "{os:?} {scope:?}: Don't Save, Cancel, Save on every platform");
+        }
     }
+}
+
+/// Save is the default of the unsaved-changes question on every platform: it has the focus first and Enter answers
+/// it. Don't Save, which discards the edits, never has the focus first. Escape answers Cancel.
+#[trial]
+fn save_is_the_unsaved_questions_default_and_dont_save_never_is() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        for scope in [CloseScope::Close, CloseScope::Quit] {
+            let (host, mut fixture) = unsaved_question(os, scope);
+            let save = fixture.by_label("Save").expect("Save shows");
+            let dont_save = fixture.by_label("Don't Save").expect("Don't Save shows");
+            let focused = fixture.tree().focused_key();
+            assert!(focused == save.node && focused != dont_save.node, "{os:?} {scope:?}: Save has the focus first, not Don't Save");
+            fixture.key(egui::Key::Enter, Modifiers::NONE).idle(4);
+            assert_eq!(unsaved_answer(&host), Some(CloseAnswer::Save), "{os:?} {scope:?}: Enter answers Save");
+        }
+        let (host, mut fixture) = unsaved_question(os, CloseScope::Close);
+        fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+        assert_eq!(unsaved_answer(&host), Some(CloseAnswer::Cancel), "{os:?}: Escape answers Cancel");
+    }
+}
+
+/// Reverting can't be answered by accident: on every platform it asks Cancel, then Revert, Revert in the danger look;
+/// Cancel has the focus first, Enter with or without modifiers answers nothing even with the focus on Revert, and
+/// Escape answers Cancel. A click on Revert still answers Don't Save.
+#[trial]
+fn the_revert_question_asks_cancel_then_revert_and_enter_answers_nothing() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let (host, mut fixture) = unsaved_question(os, CloseScope::Revert);
+        assert_eq!(left_to_right(&fixture, &["Revert", "Cancel", "Save", "Don't Save"]), ["Cancel", "Revert"], "{os:?}: Cancel, then Revert");
+        let (cancel, revert) = (fixture.by_label("Cancel").expect("Cancel shows"), fixture.by_label("Revert").expect("Revert shows"));
+        assert_eq!(fixture.tree().focused_key(), cancel.node, "{os:?}: Cancel has the focus first");
+        fixture.key(egui::Key::Enter, Modifiers::NONE).idle(4);
+        assert_eq!(unsaved_answer(&host), None, "{os:?}: Enter on Cancel answers nothing");
+        assert!(host.borrow().is_open::<HostedUnsavedChangesDialog>(), "{os:?}: Enter leaves the question open");
+        for _ in 0..6 {
+            if fixture.tree().focused_key() == revert.node {
+                break;
+            }
+            fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+        }
+        assert_eq!(fixture.tree().focused_key(), revert.node, "{os:?}: Tab reaches Revert");
+        for mods in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+            fixture.key(egui::Key::Enter, mods).idle(4);
+            assert_eq!(unsaved_answer(&host), None, "{os:?}: {mods:?}+Enter on Revert answers nothing");
+            assert!(host.borrow().is_open::<HostedUnsavedChangesDialog>(), "{os:?}: {mods:?}+Enter leaves the question open");
+        }
+        fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+        assert_eq!(unsaved_answer(&host), Some(CloseAnswer::Cancel), "{os:?}: Escape answers Cancel");
+    }
+
+    let (host, mut fixture) = unsaved_question(Os::Mac, CloseScope::Revert);
+    let seen: Vec<craft_theme::Variant> =
+        fixture.styles_of(std::any::type_name::<craft_ui::buttons::Button<'static>>()).iter().map(|style| style.variant).collect();
+    assert!(seen.contains(&craft_theme::Variant::DANGER), "Revert is in the danger look: {seen:?}");
+    assert!(!seen.contains(&craft_theme::Variant::PRIMARY), "no button is the accented default: {seen:?}");
+    let revert = fixture.by_label("Revert").expect("Revert shows");
+    fixture.click(&revert).idle(4);
+    assert_eq!(unsaved_answer(&host), Some(CloseAnswer::DontSave), "Revert answers Don't Save");
 }
 
 /// The unsaved-changes dialog exposes Role::ALERT_DIALOG, with its title as its accessible name and its consequence
@@ -853,25 +923,6 @@ fn a_prompt_shows_an_icon_beside_its_message_and_a_note_under_it() {
     assert!(message.is_positive() && note.is_positive(), "both texts are painted: {message:?} {note:?}");
     assert!(message.left() > note.left() + 8.0, "the message starts after the icon: {message:?} vs {note:?}");
     assert!(note.top() > message.bottom() - 1.0, "the note is under the message");
-}
-
-/// A document app's save question words and orders its buttons the same on every platform: Don't Save, Cancel and
-/// Save last, with the app's title, question and note.
-#[trial]
-fn the_unsaved_question_can_ask_as_a_document_app_does() {
-    let host = Rc::new(RefCell::new(DialogHost::new()));
-    let mut fixture = running(&host);
-    fixture.os(Os::Linux);
-    host.borrow_mut().open(HostedUnsavedChangesDialog::new(
-        UnsavedChangesDialog::new(CloseScope::Close, "poster.pdf")
-            .document_wording(true)
-            .title("Save changes to “poster.pdf” before closing?")
-            .message("Your changes will be lost if you don't save them."),
-    ));
-    fixture.idle(6);
-    let at = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name:?} is a button")).rect.min.x;
-    assert!(at("Don't Save") < at("Cancel") && at("Cancel") < at("Save"), "Don't Save, Cancel, Save");
-    assert!(fixture.texts().iter().any(|run| run.text.contains("before closing?")), "the app's title is shown");
 }
 
 /// A row that fills the dialog's width and spreads its children (a count at the start, a Remove button at the end)
@@ -1542,6 +1593,31 @@ fn an_answered_unsaved_question_shows_again_when_opened_again() {
         fixture.click(&cancel).idle(4);
         assert_eq!(answers.get(), round + 1, "open {round}: Cancel answers");
         assert!(!open.get() && fixture.by_label("Cancel").is_none(), "open {round}: the answer closes the question");
+    }
+}
+
+/// The unsaved question shown without an `opened` binding asks afresh after an answer: the next question, under the
+/// same id, opens without the app giving it an id of its own.
+#[trial]
+fn an_unbound_unsaved_question_opens_again_after_an_answer() {
+    let asking = Rc::new(Cell::new(true));
+    let answers = Rc::new(Cell::new(0));
+    let mut fixture = Fixture::new({
+        let (asking, answers) = (asking.clone(), answers.clone());
+        move |ui| {
+            if asking.get() && UnsavedChangesDialog::new(CloseScope::Close, "package.pkg").show(ui).answer.is_some() {
+                answers.set(answers.get() + 1);
+                asking.set(false);
+            }
+        }
+    });
+    for round in 0..2 {
+        asking.set(true);
+        fixture.idle(6);
+        let cancel = fixture.by_label("Cancel").unwrap_or_else(|| panic!("question {round}: it shows"));
+        fixture.click(&cancel).idle(4);
+        assert_eq!(answers.get(), round + 1, "question {round}: Cancel answers");
+        assert!(fixture.by_label("Cancel").is_none(), "question {round}: the answer closes the question");
     }
 }
 

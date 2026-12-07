@@ -510,7 +510,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                         *text = previous;
                         changed = true;
                     }
-                    None => commands::fall_through(ctx, command),
+                    None => commands::fall_through(ctx, command, None),
                 }
             }
             _ => {}

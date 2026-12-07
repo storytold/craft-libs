@@ -179,12 +179,15 @@ fn an_item_of_a_strip_with_a_context_menu_offers_it_on_its_own_node() {
     }
 }
 
-/// The textures a control paints let the trial compare its icon before and after an override without pixel constants.
-fn icon_textures(shapes: &[Shape], rect: Rect) -> Vec<TextureId> {
+/// The textures and atlas UVs a control paints let the trial compare its icon before and after an override without pixel constants.
+fn icon_textures(shapes: &[Shape], rect: Rect) -> Vec<(TextureId, Rect)> {
     shapes
         .iter()
         .filter_map(|shape| match shape {
-            Shape::Mesh(mesh) if rect.contains(mesh.calc_bounds().center()) => Some(mesh.texture_id),
+            Shape::Mesh(mesh) if rect.contains(mesh.calc_bounds().center()) => {
+                let uv = Rect::from_points(&mesh.vertices.iter().map(|v| v.uv).collect::<Vec<_>>());
+                Some((mesh.texture_id, uv))
+            }
             _ => None,
         })
         .collect()

@@ -16,8 +16,8 @@ use super::title_bar::PageBand;
 use super::words::ShellWords;
 use crate::contract::overlay::{PopupRegion, Resize};
 use crate::contract::{
-    Bind, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DropZone, MemoView, Mount, NoValue, Outcome, Overlay, PaneEdge,
-    Props as _, Remember as _, Role, ShellPane, ShowContainer as _, Sizing,
+    Bind, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DragBand, DropZone, HeaderRegion, MemoView, Mount, NoValue, Outcome,
+    Overlay, PaneEdge, Props as _, Remember as _, Role, ShellPane, ShowContainer as _, Sizing,
 };
 use crate::layout_components::Stack;
 use crate::notices::ToastStack;
@@ -132,6 +132,11 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     }
     if let Some(label) = label {
         region = region.label(label);
+    }
+    // Under a frame the OS draws (macOS), the status bar's free part moves the window, as the title bar's does: a band
+    // under the bar's controls, so they keep their presses. Elsewhere the bar stays out of the window's caption regions.
+    if key == keys::STATUS && matches!(WindowHost::of(ui.ctx()).frame(), super::Frame::Inset(_)) {
+        region.props = region.props.header(HeaderRegion::new().band(DragBand::Move).inline(true));
     }
     if let Some(popups) = popups {
         region = region.popups(popups);

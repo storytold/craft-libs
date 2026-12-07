@@ -72,7 +72,7 @@ pub struct ReorderRule {
     /// The held key that turns a drag into a copy (8.4); `None`: a drag only moves.
     pub copy: Option<CopyKeys>,
     /// In a tree, a drop or a stacking-key move may land inside a group, and `ReorderMove::parent` names the group. A row
-    /// that `has_children` is a group; an open group without visible children takes items through the middle of its row.
+    /// that allows a center drop can take items through the middle of its row. The default uses `has_children`.
     pub into_groups: bool,
     /// The key scheme that reorders the collection's items; default `Stacking`.
     pub keys: ReorderKeys,

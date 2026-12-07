@@ -5,6 +5,7 @@ use craft_behavior::{ColumnKey, Cursor, CursorBadge, CursorIcon, IconId, Painted
 use craft_keymap::Mods;
 use craft_theme::{LabelColor, Rgba, Srgba};
 use craft_ui::contract::Props as _;
+use craft_ui::display::Icon;
 use craft_ui::list::{
     ListRow, RowDragSpot, RowInk, ThumbAspect, ThumbSize, ThumbTarget, ThumbTargetLook, ToggleCell, ToggleFace, ToggleState, TrailingFace,
     TrailingPart,
@@ -152,6 +153,7 @@ pub(super) fn row_description(words: &LayersPanelWords, info: &LayerInfo, target
         (info.clipped, &words.clipped),
         (info.locks.all, &words.fully_locked),
         (info.locks.any() && !info.locks.all, &words.partly_locked),
+        (info.inherited_lock && !info.locks.any(), &words.locked),
         (info.linked, &words.linked),
         (has(LayerPart::LayerMask), &words.layer_mask),
         (has(LayerPart::VectorMask), &words.vector_mask),
@@ -321,7 +323,7 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
     }
     let mut row = row.toggle(eye);
     if cx.lock_column {
-        row = row.toggle(ToggleCell::lock(LOCK, info.locks.any()).name(named(&words.lock_cell, &info.name)));
+        row = row.toggle(ToggleCell::lock(LOCK, info.locks.any() || info.inherited_lock).name(named(&words.lock_cell, &info.name)));
     }
     row
 }
@@ -470,6 +472,9 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         let name = named(&words.unlock, &info.name);
         let icon = IconId::new(if info.locks.all { "lock_filled" } else { "lock" });
         row = row.trailing_part(TrailingPart::new(LOCK_PART), TrailingFace::Icon(IconSpec::svg(icon)), name);
+    } else if info.inherited_lock {
+        // An inherited lock is decoration: unlocking belongs to the parent, so this adds no action or focus stop.
+        row = row.trailing_field(Icon::new(IconSpec::svg(IconId::new("lock"))).enabled(false), |_| {});
     }
     if info.has_effects || info.has_smart_filters {
         let open = cx.tree.effects_open(id);

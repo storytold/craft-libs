@@ -25,6 +25,8 @@ mod words;
 
 pub use alert::{Alert, AlertOutput, HostedAlert};
 pub use blocking::{BlockingOverlay, BlockingOverlayStyle};
+/// The answers and scopes of the unsaved-changes question, beside it so an app needs one import path.
+pub use craft_quit::{CloseAnswer, CloseScope};
 pub use frame::{DialogFrame, DialogFrameStyle, DialogOutput, FooterCx, FooterHooks, close_button, set_close_button};
 pub use held::{HeldAnswer, HeldOk, HoldsOk};
 #[doc(hidden)]
