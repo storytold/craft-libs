@@ -459,9 +459,7 @@ fn packs_for(locales: &[String], has: impl Fn(&Holds) -> bool) -> Vec<PathBuf> {
     let scan = scan();
     // Liturgical Latin is an edition, not a regional fallback for ordinary Latin.
     let exact = locales.iter().any(|l| l == crate::lang::LITURGICAL_LATIN);
-    let usable = || {
-        scan.packs.iter().filter(|(p, h)| has(h) && (p.locale == crate::lang::LITURGICAL_LATIN) == exact)
-    };
+    let usable = || scan.packs.iter().filter(|(p, h)| has(h) && (p.locale == crate::lang::LITURGICAL_LATIN) == exact);
     let mut out: Vec<PathBuf> = Vec::new();
     for l in locales {
         if let Some((p, _)) = usable().find(|(p, _)| pack_region(&p.locale) == l) {

@@ -313,9 +313,7 @@ impl PackLocale {
     pub fn new(tag: &str) -> Option<PackLocale> {
         let tag = tag.trim().split(['.', '@']).next().unwrap_or("");
         let mut subtags = tag.split(['-', '_']);
-        if subtags.next().is_some_and(|s| s.eq_ignore_ascii_case("la"))
-            && subtags.next().is_some_and(|s| s.eq_ignore_ascii_case("x"))
-        {
+        if subtags.next().is_some_and(|s| s.eq_ignore_ascii_case("la")) && subtags.next().is_some_and(|s| s.eq_ignore_ascii_case("x")) {
             if !tag.eq_ignore_ascii_case(LITURGICAL_LATIN) {
                 return None;
             }
