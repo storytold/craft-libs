@@ -8,7 +8,7 @@ use craft_keymap::Mods;
 use egui::{Pos2, Rect, Vec2};
 
 /// The key of a node.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::contract::MemoProps, crate::contract::PlainData)]
 #[non_exhaustive]
 pub struct NodeId(pub u32);
 
