@@ -175,3 +175,44 @@ fn the_bar_keeps_leading_first_and_trailing_before_the_editor_with_the_buttons_b
         }
     }
 }
+
+/// The media look sets its buttons a control's padding apart, as FilmCraft's monitors did, and closes them up to the
+/// tight gap before any button goes into More; each button is square and wider than its glyph's tool size.
+#[trial]
+fn a_media_transport_spaces_its_buttons_roomily_until_they_must_close_up() {
+    let gaps = Rc::new(std::cell::Cell::new((0.0_f32, 0.0_f32, 0.0_f32)));
+    let seen = gaps.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let tokens = &craft_ui::runtime::env::Env::of(ui).tokens;
+        seen.set((tokens.space.pad.control, tokens.space.gap.tight, tokens.size.icon.md));
+        let buttons = [TransportButton::MarkIn, TransportButton::StepBack, TransportButton::PlayStop, TransportButton::StepForward];
+        let _ = TransportBar::new("Transport", &buttons).show(ui);
+    });
+    fixture.root_value(TransportLook::Media);
+    let row = |fixture: &Fixture| {
+        let mut buttons: Vec<_> = fixture.by_role(Role::BUTTON).into_iter().map(|button| button.rect).collect();
+        buttons.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        buttons
+    };
+    fixture.room(vec2(900.0, 80.0)).settle();
+    let (roomy, tight, glyph) = gaps.get();
+    let wide = row(&fixture);
+    assert_eq!(wide.len(), 4, "every button shows in a wide row");
+    for pair in wide.windows(2) {
+        assert!((pair[1].left() - pair[0].right() - roomy).abs() < 0.5, "a wide row sets its buttons {roomy} apart: {pair:?}");
+    }
+    let side = wide[0].width();
+    assert!((side - wide[0].height()).abs() < 0.5 && side > glyph, "a square button wider than the tool glyph: {:?}", wide[0]);
+    let mut closed = false;
+    let mut width = 900.0;
+    while width > 40.0 && !closed {
+        width -= 2.0;
+        fixture.room(vec2(width, 80.0)).settle();
+        let buttons = row(&fixture);
+        if buttons.len() < 4 || fixture.by_label("More").is_some() {
+            break;
+        }
+        closed = buttons.windows(2).all(|pair| (pair[1].left() - pair[0].right() - tight).abs() < 0.5);
+    }
+    assert!(closed, "the buttons close up to the tight gap {tight} before one leaves the row");
+}

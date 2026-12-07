@@ -48,6 +48,10 @@ pub enum GlyphRole {
     /// The quick actions at the end of an app's header bar, roomier than a control's (FilmCraft's): `size.icon.md`,
     /// and the button is that glyph's square with `space.pad.control` round it.
     Header,
+    /// A media transport's buttons (FilmCraft's monitors): a glyph halfway between `size.icon.md` and `size.icon.lg`,
+    /// resting in `text.faint` and in the variant's ink under the pointer, on a button of a header's quick action's
+    /// square (`size.icon.md` with `space.pad.control` round it).
+    Transport,
 }
 
 /// What `fn style` gets. Tokens are read here and nowhere else.
