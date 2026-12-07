@@ -206,3 +206,31 @@ fn a_relative_picker_moves_by_the_drag_and_not_to_the_press() {
     fixture.release_at(next);
     assert!(edits(&mut fixture).contains(&EditKind::Commit));
 }
+
+/// Under `DialSize::Small` a dial is a header action's square (`size.icon.md` with `space.pad.control` round it),
+/// smaller than the standard dial, as FilmCraft's Clip Mixer drew its pan knobs.
+#[trial]
+fn a_small_dial_is_a_header_actions_square() {
+    let side = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+    let seen = side.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let tokens = &craft_ui::runtime::env::Env::of(ui).tokens;
+        seen.set(tokens.size.icon.md + 2.0 * tokens.space.pad.control);
+        let _ = AngleDial::new(craft_ui::contract::Bind::given(0.0)).label("Standard").id_salt("standard").show(ui);
+        craft_ui::runtime::env::with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(craft_ui::value_drag::DialSize::Small);
+            },
+            |ui| {
+                let _ = AngleDial::new(craft_ui::contract::Bind::given(0.0)).label("Small").id_salt("small").show(ui);
+            },
+        );
+    });
+    fixture.room(Vec2::new(300.0, 300.0)).settle();
+    let standard = fixture.by_label("Standard").expect("the standard dial").rect;
+    let small = fixture.by_label("Small").expect("the small dial").rect;
+    let side = side.get();
+    assert!((small.width() - side).abs() < 0.5 && (small.height() - side).abs() < 0.5, "a small dial is {side} square: {small:?}");
+    assert!(small.width() < standard.width(), "smaller than the standard dial: {small:?} {standard:?}");
+}

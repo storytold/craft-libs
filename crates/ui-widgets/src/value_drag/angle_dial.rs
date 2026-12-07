@@ -84,6 +84,20 @@ pub enum DialLook {
     Ring,
 }
 
+/// How large the angle dials (and pan knobs) of a scope are. A container sets it for what it holds (`with_env`); the
+/// default is the standard side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DialSize {
+    /// One and three quarter standard control heights: 42 at a 24 control.
+    #[default]
+    Standard,
+    /// A header action's square: `size.icon.md` with `space.pad.control` round it (28 at the compact sizes), as
+    /// FilmCraft's Clip Mixer drew its pan knobs.
+    Small,
+}
+
 /// The style of an angle dial.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -296,7 +310,10 @@ impl Component for AngleDial<'_> {
         let control = cx.control();
         let colors = &cx.tokens.color;
         let standard = cx.tokens.size.control.md;
-        let side = standard * SIDE_IN_CONTROLS;
+        let side = match cx.env::<DialSize>() {
+            DialSize::Small => cx.tokens.size.icon.md + 2.0 * cx.tokens.space.pad.control,
+            _ => standard * SIDE_IN_CONTROLS,
+        };
         let disabled = colors.state.disabled_fill;
         let states = |rest, hover, pressed, off| {
             Stateful::new(cx.color(rest)).off(States::new(cx.color(rest), cx.color(hover), cx.color(pressed), cx.color(off)))
