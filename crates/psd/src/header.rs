@@ -19,6 +19,13 @@ pub enum Version {
 }
 
 impl Version {
+    pub(crate) fn max_dimension(self) -> u32 {
+        match self {
+            Version::Psd => 30_000,
+            Version::Psb => MAX_DIMENSION,
+        }
+    }
+
     /// `true` for PSB.
     pub fn is_psb(self) -> bool {
         matches!(self, Version::Psb)

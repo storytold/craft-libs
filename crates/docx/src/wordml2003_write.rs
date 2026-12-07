@@ -13,8 +13,7 @@
 //! What the 2003 format cannot carry is dropped or degraded, never an error: drawings other than
 //! pictures (shapes, text boxes, groups, charts, SmartArt, ink), picture crop, rotation and
 //! floating position (pictures become inline), content controls (their content stays), math,
-//! revisions of formatting, theme colours and fonts, custom XML, macros, embedded objects and
-//! `docDefaults` other than fonts (folded into the Normal style). Elements outside the 2003
+//! theme colours and fonts, custom XML, macros, embedded objects and `docDefaults` other than fonts (folded into the Normal style). Elements outside the 2003
 //! vocabulary are not written, so Word has nothing to reject. Bounded: nesting is capped by the
 //! parser's depth limit, pictures and stories are capped in number.
 
@@ -262,6 +261,9 @@ impl<'a> Conv<'a> {
                 }
                 return self.revision(e, rels, parent, depth);
             }
+            "w:rPrChange" | "w:pPrChange" | "w:tblPrChange" | "w:trPrChange" | "w:tcPrChange" | "w:sectPrChange" => {
+                return self.tracked_annotation(e, "Word.Formatting", rels, name, depth);
+            }
             "w:hyperlink" => return vec![Node::El(self.hyperlink(e, rels, depth))],
             "w:numPr" if parent == "w:pPr" => return vec![Node::El(list_pr(e))],
             "w:numFmt" if parent == "w:lvl" => return vec![Node::El(nfc(e))],
@@ -463,6 +465,10 @@ impl<'a> Conv<'a> {
     /// Tracked insertions and deletions (moves become a deletion and an insertion).
     fn revision(&mut self, e: &El, rels: &Rels, parent: &str, depth: usize) -> Vec<Node> {
         let ty = if matches!(e.name.as_str(), "w:ins" | "w:moveTo") { "Word.Insertion" } else { "Word.Deletion" };
+        self.tracked_annotation(e, ty, rels, parent, depth)
+    }
+
+    fn tracked_annotation(&mut self, e: &El, ty: &str, rels: &Rels, parent: &str, depth: usize) -> Vec<Node> {
         let n = self.ann_id('r', e.attr("w:id").unwrap_or(""));
         let mut extra = Vec::new();
         if let Some(v) = e.attr("w:author") {

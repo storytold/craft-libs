@@ -19,6 +19,8 @@ pub(crate) mod slider_field_scrub;
 
 pub(crate) mod thumb_row;
 
+pub(crate) mod slider_field;
+
 use craft_behavior::{EditEvent, MotionMode};
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::testing::pointer;
@@ -172,6 +174,25 @@ fn a_grabbed_slider_thumb_moves_by_the_pointer_travel_and_a_click_on_it_changes_
     frames.idle(3, &mut show);
     pointer::click(&mut frames, FIELD.center() + Vec2::new(3.0, 0.0), &mut show);
     assert_eq!(slide.value(), START, "a click on the thumb leaves the value");
+}
+
+/// A drag whose first move crosses the slop and lands on its target moves the value in that same pass: the pass that
+/// starts the drag proposes the value the pointer gives, not only the next move's.
+#[trial]
+fn a_slider_drags_first_move_moves_the_value_at_once() {
+    let slide = Slide::new(START);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| slide.show(ui);
+    frames.idle(3, &mut show);
+    let from = FIELD.center();
+    frames.frame(vec![pointer::moved(from)], &mut show);
+    frames.frame(vec![pointer::press(from)], &mut show);
+    frames.frame(vec![pointer::moved(from + Vec2::new(30.0, 0.0))], &mut show);
+    let moved = slide.value();
+    assert!(moved > START, "the first move of the drag moved the value: {moved}");
+    frames.frame(vec![pointer::release(from + Vec2::new(30.0, 0.0))], &mut show);
+    frames.idle(2, &mut show);
+    assert!((slide.value() - moved).abs() < 1e-6, "the release where the move landed keeps its value: {moved} then {}", slide.value());
 }
 
 /// A log slider changes its value by equal ratios for equal travels (a linear one by equal differences), and a travel

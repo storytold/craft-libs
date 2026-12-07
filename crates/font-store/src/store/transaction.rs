@@ -43,6 +43,13 @@ impl FontStore {
     }
 
     pub(crate) fn write_file(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
+        match self.write_file_flushed(name, bytes) {
+            Err(Error::Io { source, .. }) if craft_atomic::written_but_not_flushed(&source) => Ok(()),
+            written => written,
+        }
+    }
+
+    pub(crate) fn write_file_flushed(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
         std::fs::create_dir_all(&self.dir).map_err(io("creating the font store folder"))?;
         craft_atomic::atomic_write(&self.dir.join(name), bytes).map_err(io(format!("saving {name}")))
     }
