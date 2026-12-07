@@ -124,6 +124,24 @@ impl SurfaceKind {
         SurfaceKind::Brand,
     ];
 
+    /// The colour role the surface fills with; `None` for a frame, which has no fill.
+    pub const fn fill_token(self) -> Option<craft_theme::ColorToken> {
+        use craft_theme::ColorToken as T;
+        Some(match self {
+            SurfaceKind::Background => T::SurfaceBackground,
+            SurfaceKind::Canvas => T::SurfaceCanvas,
+            SurfaceKind::Chrome => T::SurfaceChrome,
+            SurfaceKind::Panel | SurfaceKind::Popup | SurfaceKind::Dialog | SurfaceKind::Floating | SurfaceKind::ToolPalette => T::SurfacePanel,
+            SurfaceKind::Raised => T::SurfaceRaised,
+            SurfaceKind::Sunken | SurfaceKind::Well => T::SurfaceSunken,
+            SurfaceKind::Pressed => T::StatePressed,
+            SurfaceKind::Knob => T::SurfaceKnob,
+            SurfaceKind::Scrim => T::SurfaceScrim,
+            SurfaceKind::Frame => return None,
+            SurfaceKind::Brand => T::AccentStrong,
+        })
+    }
+
     /// The ink text and icons read on this surface.
     pub const fn ink(self) -> super::Ink {
         match self {

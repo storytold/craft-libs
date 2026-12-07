@@ -137,6 +137,12 @@ pub struct Card<'a> {
     pub inspect: Option<Inspected>,
 }
 
+/// The frame of a card: a titled panel with a heading band over `pad`ded content, as every card and the sampler's
+/// specimens show.
+pub fn frame(title: &str, pad: Pad) -> Panel<'static> {
+    Panel::new(title.to_owned()).framed().band(SurfaceKind::Background).strength(HeaderStrength::Heading).pad(pad)
+}
+
 /// What a card reported in a pass.
 #[derive(Debug, Default)]
 #[non_exhaustive]
@@ -208,16 +214,12 @@ impl Card<'_> {
         let pad = if self.surface == Surface::Panel { Pad::Regular } else { Pad::None };
         // Its id comes from its key, not from its place: a change of the column count regroups the cards, and each
         // keeps its state and its stories' ids.
-        let mut panel = Panel::new(self.title.to_owned())
-            .id(craft_ui::testing::memory::global("gallery.card", &self.key))
+        let mut panel = frame(self.title, pad)
             .sizing(Sizing::Fill)
+            .id(craft_ui::testing::memory::global("gallery.card", &self.key))
             .command_scope(CardCommands::SCOPE)
             .selected(self.selected)
-            .pickable()
-            .framed()
-            .band(SurfaceKind::Background)
-            .strength(HeaderStrength::Heading)
-            .pad(pad);
+            .pickable();
         if let Some(note) = self.note {
             panel = panel.note(note.to_owned());
         }
