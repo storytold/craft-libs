@@ -24,6 +24,7 @@ struct Host {
     cleans: u32,
     /// The range alerts the passes reported.
     alerts: Vec<RangeAlert>,
+    history_enabled: bool,
     /// The range alerts the passes reported while the text was still being typed, not committed.
     live: Vec<RangeAlert>,
 }
@@ -31,14 +32,15 @@ struct Host {
 fn harness(tool: PaintTool, eraser: EraserMode, prepare: impl FnOnce(&mut PaintValues<u32>)) -> (Fixture, Rc<RefCell<Host>>) {
     let mut values = PaintValues::new(0u32);
     prepare(&mut values);
-    let host = Rc::new(RefCell::new(Host { values, eraser, edits: Vec::new(), cleans: 0, alerts: Vec::new(), live: Vec::new() }));
+    let host =
+        Rc::new(RefCell::new(Host { values, eraser, edits: Vec::new(), cleans: 0, alerts: Vec::new(), history_enabled: true, live: Vec::new() }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
-        let Host { values, eraser, edits, cleans, alerts, live } = &mut *host;
+        let Host { values, eraser, edits, cleans, alerts, history_enabled, live } = &mut *host;
         let modes = [Entry::new(0u32, "Normal"), Entry::new(1u32, "Multiply")];
         Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
-            let mut bar = PaintBar::new(tool, &mut *values).modes(&modes);
+            let mut bar = PaintBar::new(tool, &mut *values).modes(&modes).erase_to_history_enabled(*history_enabled);
             if tool == PaintTool::Eraser {
                 bar = bar.eraser_mode(&mut *eraser);
             }
@@ -63,6 +65,37 @@ fn page_to_end(fixture: &mut Fixture) {
 fn disabled(fixture: &Fixture, label: &str) -> bool {
     let target = fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}"));
     fixture.tree().is_disabled_key(target.node)
+}
+
+/// Availability hides a stored true flag without turning it off, including when another member is edited.
+#[trial]
+fn unavailable_history_is_unchecked_without_losing_the_hosts_choice() {
+    let (mut fixture, host) = harness(PaintTool::Eraser, EraserMode::Brush, |values| values.erase_to_history = true);
+    page_to_end(&mut fixture);
+    let checkbox = fixture.by_label("Erase to History").expect("the history checkbox");
+    assert!(!disabled(&fixture, "Erase to History"));
+    assert_eq!(fixture.tree().toggled_of(checkbox.node), Some(Mixed::Same(true)));
+    host.borrow_mut().history_enabled = false;
+    fixture.idle(3);
+    let checkbox = fixture.by_label("Erase to History").expect("the unavailable checkbox remains listed");
+    assert!(disabled(&fixture, "Erase to History"));
+    assert_eq!(fixture.tree().toggled_of(checkbox.node), Some(Mixed::Same(false)));
+    fixture.click(&checkbox);
+    fixture.idle(3);
+    assert!(host.borrow().values.erase_to_history);
+    assert!(host.borrow().edits.is_empty(), "a disabled checkbox does not edit the host");
+
+    let bar = fixture.by_label("Options").expect("the options bar");
+    fixture.access(AccessActionKind::ScrollLeft, &bar).settle();
+    type_into(&mut fixture, "Opacity", "50");
+    assert!(host.borrow().values.opacity < 1.0, "the unrelated edit took effect");
+    assert!(host.borrow().values.erase_to_history, "the hidden flag is retained past another edit");
+    host.borrow_mut().history_enabled = true;
+    fixture.idle(3);
+    page_to_end(&mut fixture);
+    let checkbox = fixture.by_label("Erase to History").expect("the restored checkbox");
+    assert!(!disabled(&fixture, "Erase to History"));
+    assert_eq!(fixture.tree().toggled_of(checkbox.node), Some(Mixed::Same(true)));
 }
 
 /// A keystroke that leaves a percent field's range while the text is still being typed is reported apart from the
@@ -424,7 +457,15 @@ fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture,
     let mut values = PaintValues::new(0u32);
     values.opacity = opacity;
     values.flow = opacity;
-    let host = Rc::new(RefCell::new(Host { values, eraser: EraserMode::Brush, edits: Vec::new(), cleans: 0, alerts: Vec::new(), live: Vec::new() }));
+    let host = Rc::new(RefCell::new(Host {
+        values,
+        eraser: EraserMode::Brush,
+        edits: Vec::new(),
+        cleans: 0,
+        alerts: Vec::new(),
+        history_enabled: true,
+        live: Vec::new(),
+    }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();

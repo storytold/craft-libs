@@ -674,8 +674,14 @@ impl PathData {
                 PathEl::ClosePath => {
                     if let Some(mut sp) = cur.take() {
                         // Merge a closing anchor that duplicates the start. A loop of one curve has
-                        // only two anchors: merging it would leave no segment, erasing the loop.
-                        if sp.anchors.len() > 2
+                        // only two anchors: merging it would leave no segment, erasing the loop. A
+                        // contour whose anchors and handles all sit on one point has zero length, and
+                        // becomes that one point.
+                        if let Some(p) = sp.anchors.first().map(|a| a.p)
+                            && sp.anchors.iter().all(|a| [a.p, a.h_in, a.h_out].iter().all(|q| *q == p))
+                        {
+                            sp.anchors.truncate(1);
+                        } else if sp.anchors.len() > 2
                             && let (Some(first), Some(lastp)) = (sp.anchors.first().map(|a| a.p), sp.anchors.last().map(|a| a.p))
                             && first.distance(lastp) < 1e-7
                             && let Some(l) = sp.anchors.pop()
@@ -1414,6 +1420,26 @@ mod tests {
         // An explicit closing duplicate of a polygon still merges.
         let poly = kurbo::BezPath::from_svg("M 0 0 L 10 0 L 10 10 L 0 0 Z").unwrap();
         assert_eq!(PathData::from_bezpath(&poly).subpaths.first().unwrap().anchors.len(), 3);
+    }
+
+    /// A closed contour of zero length, such as a line drawn back to its start, is one anchor
+    /// with no segment, as a lone point is: a fill or a stroke without dots draws nothing for it.
+    #[test]
+    fn a_closed_contour_of_zero_length_is_one_anchor() {
+        for svg in ["M 5 5 L 5 5 Z", "M 5 5 C 5 5 5 5 5 5 Z", "M 5 5 L 5 5 L 5 5 Z"] {
+            let pd = PathData::from_bezpath(&kurbo::BezPath::from_svg(svg).unwrap());
+            let sp = pd.subpaths.first().unwrap();
+            assert_eq!((sp.anchors.len(), sp.segment_count()), (1, 0), "{svg}");
+        }
+        // Beside a shape, the contour is one anchor and the shape keeps its own.
+        let pd = PathData::from_bezpath(&kurbo::BezPath::from_svg("M 0 0 L 10 0 L 10 10 Z M 50 50 L 50 50 Z").unwrap());
+        let counts: Vec<_> = pd.subpaths.iter().map(|s| (s.anchors.len(), s.segment_count())).collect();
+        assert_eq!(counts, [(3, 3), (1, 0)]);
+        assert_eq!(pd.drawn_bounds(false), Some(kurbo::Rect::new(0.0, 0.0, 10.0, 10.0)));
+        assert_eq!(pd.drawn_bounds(true), Some(kurbo::Rect::new(0.0, 0.0, 50.0, 50.0)));
+        // A contour with any length keeps both anchors, however short.
+        let short = PathData::from_bezpath(&kurbo::BezPath::from_svg("M 0 0 L 0.00000005 0 Z").unwrap());
+        assert_eq!(short.subpaths.first().unwrap().anchors.len(), 2);
     }
 
     /// `link_handle` makes a corner smooth: the other handle turns onto the far side of the anchor
