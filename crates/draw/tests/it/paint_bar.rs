@@ -407,7 +407,7 @@ fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture,
     let mut values = PaintValues::new(0u32);
     values.opacity = opacity;
     values.flow = opacity;
-    let host = Rc::new(RefCell::new(Host { values, eraser: EraserMode::Brush, edits: Vec::new(), cleans: 0, alerts: Vec::new() }));
+    let host = Rc::new(RefCell::new(Host { values, eraser: EraserMode::Brush, edits: Vec::new(), cleans: 0, alerts: Vec::new(), live: Vec::new() }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
@@ -508,4 +508,44 @@ fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
             assert!((filtered - unfiltered).abs() < 1e-9, "{label} {how}: {filtered} != {unfiltered} without the filter");
         }
     }
+}
+
+/// The Opacity field takes the document key the host gives it (photocraft#17611): asking for the keyboard there
+/// focuses it with its whole value selected, so typed digits replace the value rather than add to it.
+#[trial]
+fn a_focus_request_on_the_opacity_key_selects_the_whole_value() {
+    use craft_behavior::DocKey;
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::access::{focused_key, name};
+    const OPACITY: DocKey = DocKey::new("test.paint-bar-opacity");
+    let mut values = PaintValues::new(0u32);
+    values.opacity = 0.5;
+    let model = Rc::new(RefCell::new(values));
+    let shown = Rc::clone(&model);
+    let mut fixture = Fixture::new(move |ui| {
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let _ = PaintBar::new(PaintTool::Brush, &mut shown.borrow_mut()).opacity_key(OPACITY).show(ui);
+        });
+    });
+    fixture.in_room(Room::Window).settle();
+    let focused = |fixture: &Fixture| name(fixture.tree(), focused_key(fixture.tree())).map(str::to_owned);
+    assert_ne!(focused(&fixture).as_deref(), Some("Opacity"), "nothing has the keyboard yet");
+    request(fixture.ctx(), FocusTarget::Doc(OPACITY));
+    fixture.settle();
+    assert_eq!(focused(&fixture).as_deref(), Some("Opacity"), "the request focused Opacity");
+    fixture.type_text("37");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    let opacity = model.borrow().opacity;
+    assert!((opacity - 0.37).abs() < 1e-9, "the typed digits replaced the selected value: {opacity}");
+    // PROBE: the Tab order after Opacity.
+    request(fixture.ctx(), FocusTarget::Doc(OPACITY));
+    fixture.settle();
+    let mut order = Vec::new();
+    for _ in 0..5 {
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.settle();
+        order.push(focused(&fixture));
+    }
+    panic!("PROBE tab order {order:?}");
 }

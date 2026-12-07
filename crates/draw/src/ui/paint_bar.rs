@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use craft_behavior::{EditEvent, EditEvents, IconId, Mixed, Value};
+use craft_behavior::{DocKey, EditEvent, EditEvents, IconId, Mixed, Value};
 use craft_theme::Srgba;
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::choice::{Checkbox, Swatch, SwatchFill, SwatchImage};
@@ -217,18 +217,20 @@ struct Percents {
     enabled: bool,
     leading_plus_absolute: bool,
     whole: bool,
+    /// The field's document key, which a host names to move the keyboard into it.
+    key: Option<DocKey>,
 }
 
 impl Percents {
     /// 0 to 100 %.
     fn any(enabled: bool) -> Self {
-        Percents { range: 0.0..=100.0, enabled, leading_plus_absolute: false, whole: false }
+        Percents { range: 0.0..=100.0, enabled, leading_plus_absolute: false, whole: false, key: None }
     }
 
     /// 1 to 100 %, for Opacity and Flow: a stroke at 0 % paints nothing, so a typed 0 is out of range like 150, and
     /// the range alert names 1 %.
     fn from_one(enabled: bool) -> Self {
-        Percents { range: 1.0..=100.0, enabled, leading_plus_absolute: false, whole: false }
+        Percents { range: 1.0..=100.0, enabled, leading_plus_absolute: false, whole: false, key: None }
     }
 
     /// The same percents, taking only digits, `-` and `%` as typed when `whole` is set.
@@ -256,6 +258,7 @@ pub struct PaintBar<'a, M: Value> {
     modes: &'a [Entry<M>],
     opacity_leading_plus_absolute: bool,
     whole_percent_typing: bool,
+    opacity_key: Option<DocKey>,
 }
 
 /// What [`PaintBar::show`] reports.
@@ -283,7 +286,7 @@ pub struct PaintBarOutput<M> {
 impl<'a, M: Value> PaintBar<'a, M> {
     /// The bar of `tool` over `values`.
     pub fn new(tool: PaintTool, values: &'a mut PaintValues<M>) -> Self {
-        PaintBar { tool, values, eraser_mode: None, modes: &[], opacity_leading_plus_absolute: false, whole_percent_typing: false }
+        PaintBar { tool, values, eraser_mode: None, modes: &[], opacity_leading_plus_absolute: false, whole_percent_typing: false, opacity_key: None }
     }
 
     /// Reads a leading `+` in Opacity as an absolute sign. Other fields and callers retain relative input.
@@ -312,9 +315,17 @@ impl<'a, M: Value> PaintBar<'a, M> {
         self
     }
 
+    /// Gives the Opacity field the document key `key`, so the host can move the keyboard into it with
+    /// `focus::request(ctx, FocusTarget::Doc(key))`; focus that arrives by request selects the whole value, so typing
+    /// replaces it. A pointer press keeps the caret it makes, as without a key.
+    pub fn opacity_key(mut self, key: DocKey) -> Self {
+        self.opacity_key = Some(key);
+        self
+    }
+
     /// Shows the members.
     pub fn show(self, ui: &mut Ui) -> PaintBarOutput<M> {
-        let PaintBar { tool, values, mut eraser_mode, modes, opacity_leading_plus_absolute, whole_percent_typing } = self;
+        let PaintBar { tool, values, mut eraser_mode, modes, opacity_leading_plus_absolute, whole_percent_typing, opacity_key } = self;
         let words = Env::of(ui).words::<PaintBarWords>();
         let eraser = if tool == PaintTool::Eraser { eraser_mode.as_deref().copied().unwrap_or_default() } else { EraserMode::Brush };
         // The Block eraser has no brush engine behind it; the Pencil eraser has no soft edge and no flow.
@@ -344,6 +355,7 @@ impl<'a, M: Value> PaintBar<'a, M> {
             }
             let mut opacity = Percents::from_one(sized).whole_typing(whole_percent_typing);
             opacity.leading_plus_absolute = opacity_leading_plus_absolute;
+            opacity.key = opacity_key;
             pass.percent(ui, "opacity", &words.opacity, opacity, pass.values.opacity, |v, x| v.opacity = x);
             pass.toggle(ui, PRESSURE, &words.pressure_opacity, sized, pass.values.pressure_opacity, |v, x| v.pressure_opacity = x);
             if tool != PaintTool::Pencil {
@@ -427,7 +439,7 @@ impl<M: Value> Pass<'_, M> {
 
     /// A percent field over a fraction 0..1, holding `percents`.
     fn percent(&mut self, ui: &mut Ui, salt: &'static str, caption: &Label, percents: Percents, current: f64, set: fn(&mut PaintValues<M>, f64)) {
-        let Percents { range, enabled, leading_plus_absolute, whole } = percents;
+        let Percents { range, enabled, leading_plus_absolute, whole, key } = percents;
         // The body may run more than once in a pass and only the run that reads the input reports its events, so every
         // run's events and alert are collected.
         // Named because three results in one inline tuple type reads worse than an alias, and the lint gate says so:
@@ -441,8 +453,12 @@ impl<M: Value> Pass<'_, M> {
                 .range(range.clone())
                 .commit_decimals(0)
                 .whole_percent_typing(whole)
-                .scrub_by_label()
-                .show(ui);
+                .scrub_by_label();
+            let field = match key {
+                Some(key) => field.doc_key(key),
+                None => field,
+            };
+            let field = field.show(ui);
             let mut sink = collected.borrow_mut();
             for event in field.edit.events.clone() {
                 sink.0.push(event);
