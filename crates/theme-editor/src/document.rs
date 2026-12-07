@@ -66,8 +66,8 @@ pub enum ThemeCommands {
     /// from goes back to its saved state.
     #[command(label = "Save As…", default = "Cmd+Shift+S")]
     SaveAs,
-    /// Writes the shown theme as saved as a new theme, in the library or a file; the theme it came from keeps its draft
-    /// and stays shown.
+    /// Writes the shown theme as saved as a new theme, in the library or a file. The theme it came from keeps its draft
+    /// and stays shown, and a note names the copy; the copy of a read-only theme is shown instead.
     #[command(label = "Save a Copy…", default = "Cmd+Alt+S")]
     SaveCopy,
     /// Drops the draft's changes, as one step Undo takes back.
@@ -486,6 +486,8 @@ struct Made {
     file: ThemeFile,
     text: String,
     from: Option<SessionKey>,
+    /// The name of the copy, when the document it was made from stays shown and a note says where the copy went.
+    kept: Option<String>,
 }
 
 /// What an import into the library is for.
@@ -494,6 +496,8 @@ enum Then {
     Show(Option<SessionKey>),
     /// Say that the theme named so was added.
     Added(String),
+    /// Say that the copy named so was saved; the document it was made from stays shown.
+    Copied(String),
 }
 
 /// What a pick is for.
@@ -510,7 +514,7 @@ enum Landing {
     /// The theme file of the document `key`, at `path`.
     Save { key: SessionKey, path: Arc<Path> },
     /// A new theme file at `path`, from the session `from` (Save As).
-    New { path: PathBuf, from: Option<SessionKey> },
+    New { path: PathBuf, from: Option<SessionKey>, kept: Option<String> },
     /// A copy the file service writes where the user picks, asked for by `request`: Export, and Save As where the
     /// browser saves; the document stays as it is.
     Copy { request: PickRequest },
@@ -925,10 +929,13 @@ impl ThemeDocuments {
                     theme.based_on = Some(BasedOn { id: session.saved().id.clone(), version: session.saved().version });
                     theme.id = id;
                     theme.name = answer.name.trim().to_owned();
+                    let theme_name = theme.name.clone();
                     theme.version = 1;
                     let from = (save_as && !session.is_read_only()).then(|| from.clone());
                     let file = if save_as { session.file_of(theme) } else { session.saved_file_of(theme) };
-                    Ok(file.and_then(|file| made(file, from)))
+                    // A copy of a theme that can be edited leaves it shown; a copy of a read-only one is shown.
+                    let kept = (!save_as && !session.is_read_only()).then(|| theme_name.clone());
+                    Ok(file.and_then(|file| made(file, from)).map(|made| Made { kept, ..made }))
                 }
                 None => Err(()),
             },
@@ -1098,6 +1105,7 @@ impl ThemeDocuments {
             let Some(then) = self.imports.remove(&request) else { continue };
             match (result, then) {
                 (Ok(OpOutput::Imported(id)), Then::Show(from)) => self.listing.push((id.clone(), from)),
+                (Ok(OpOutput::Imported(_)), Then::Copied(name)) => out.notes.push(copied_note(&name)),
                 (Ok(OpOutput::Imported(id)), Then::Added(name)) => out.notes.push(format!("Added “{name}” to the library as {}", id.as_str())),
                 (Ok(_), _) => {}
                 (Err(error), _) => out.notes.push(format!("The theme was not added to the library: {error}")),
@@ -1325,7 +1333,7 @@ impl ThemeDocuments {
                 }
                 match next {
                     Some((file, source)) => self.save_companion(cx.suite, source, CompanionSaving { key, file, then: After::Import(made) }, out),
-                    None => self.import(cx.suite, made.text, Then::Show(made.from)),
+                    None => self.import_made(cx.suite, made),
                 }
             }
         }
@@ -1460,8 +1468,9 @@ impl ThemeDocuments {
             self.to_library(made, cx, out);
             return;
         }
+        let kept = made.kept.clone();
         let (file, from) = outside(made, cx.sessions);
-        self.write_embedding(file, Landing::New { path: path.to_path_buf(), from }, cx, out);
+        self.write_embedding(file, Landing::New { path: path.to_path_buf(), from, kept }, cx, out);
     }
 
     /// Adds the new theme `made` to the library. It names the companion drafts of the session it came from (Save As),
@@ -1470,8 +1479,17 @@ impl ThemeDocuments {
         let next = made.from.as_ref().and_then(|from| Some((from.clone(), cx.sessions.get(from)?.next_to_save(None)?)));
         match next {
             Some((key, (file, source))) => self.save_companion(cx.suite, source, CompanionSaving { key, file, then: After::Import(made) }, out),
-            None => self.import(cx.suite, made.text, Then::Show(made.from)),
+            None => self.import_made(cx.suite, made),
         }
+    }
+
+    /// Imports the new theme `made` into the library: shown once listed, unless its original stays shown.
+    fn import_made(&mut self, suite: &SuiteClient, made: Made) {
+        let then = match made.kept {
+            Some(name) => Then::Copied(name),
+            None => Then::Show(made.from),
+        };
+        self.import(suite, made.text, then);
     }
 }
 
@@ -1487,7 +1505,7 @@ fn land(file: ThemeFile, landing: Landing, cx: DocumentCx<'_>, out: &mut Documen
     match landing {
         Landing::Save { path, .. } => write_file(cx.files, cx.sessions, &path, file, &text, WriteIntent::Save, out),
         Landing::Copy { request } => picks.push((cx.files.save(request, text.into_bytes()), PickFor::Copy)),
-        Landing::New { path, from } => {
+        Landing::New { path, from, kept } => {
             if let Err(error) = cx.files.write(&path, text.as_bytes(), WriteIntent::SaveAs) {
                 out.notes.push(format!("The theme was not saved: {error}"));
                 return;
@@ -1497,12 +1515,20 @@ fn land(file: ThemeFile, landing: Landing, cx: DocumentCx<'_>, out: &mut Documen
                 return;
             };
             let session = cx.sessions.replace(ThemeSession::file(file, path.as_path(), stamp));
-            out.show = Some(ShownDocument { key: session.key(), root: RootTheme::Library(Arc::clone(&*session.saved())) });
+            match kept {
+                Some(name) => out.notes.push(copied_note(&name)),
+                None => out.show = Some(ShownDocument { key: session.key(), root: RootTheme::Library(Arc::clone(&*session.saved())) }),
+            }
             if let Some(from) = from {
                 drop_draft(cx.sessions, &from, out);
             }
         }
     }
+}
+
+/// The note for a copy saved while its original stays shown.
+fn copied_note(name: &str) -> String {
+    format!("Saved a copy as {name}")
 }
 
 /// The note for a file the store added that the library no longer lists (another app removed it).
@@ -1533,7 +1559,7 @@ fn reborrow<'b>(cx: &'b mut DocumentCx<'_>) -> DocumentCx<'b> {
 /// A new theme `file` as text, from the session `from`.
 fn made(file: ThemeFile, from: Option<SessionKey>) -> Result<Made, format::FormatErrors> {
     let text = format::write(&file)?;
-    Ok(Made { file, text, from })
+    Ok(Made { file, text, from, kept: None })
 }
 
 /// Closes the document `key`: its session and draft record go, and the host shows another in its place.

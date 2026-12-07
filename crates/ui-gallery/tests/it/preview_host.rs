@@ -208,6 +208,23 @@ fn the_legend_names_the_outlines_and_its_close_clears_them() {
     assert!(fixture.by_label("Clear outlines").is_none(), "the legend is gone");
 }
 
+/// With an app chosen the bar names it and counts the roles it sets itself.
+#[trial]
+fn the_bar_counts_the_chosen_apps_own_roles() {
+    let wordcraft = AppId::parse("wordcraft").expect("an app id");
+    let state = Rc::new(RefCell::new((Preview::Ribbon, PreviewState::default(), Some(wordcraft.clone()))));
+    let shown = Rc::clone(&state);
+    let apps = [wordcraft];
+    let mut fixture = Fixture::new(move |ui| {
+        let (scene, look, app) = &mut *shown.borrow_mut();
+        let mut bar = ContextBar::new(scene, look, app, &apps);
+        bar.app_roles = Some(17);
+        bar.show(ui);
+    });
+    fixture.room(vec2(1100.0, 120.0)).settle();
+    assert!(fixture.texts().iter().any(|run| run.text.contains("17 own roles")), "the bar counts the app's roles");
+}
+
 /// The Mode and Contrast segments show icons, named by their labels: the segments are found by those names and no
 /// text with them is painted.
 #[trial]

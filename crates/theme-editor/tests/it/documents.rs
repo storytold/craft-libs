@@ -595,11 +595,28 @@ fn duplicate_of_a_theme_file_carries_its_saved_pack() {
     desk.run(ThemeCommands::SaveCopy);
     let copy = elsewhere.path().join("copy.json");
     desk.files.queue(Picked::Saved { path: copy.clone(), file_type: None });
+    let shown = desk.shown.clone();
     desk.name("Shared copy", Place::Elsewhere);
-    assert!(desk.notes.is_empty(), "notes: {:?}", desk.notes);
+    assert_eq!(desk.notes, ["Saved a copy as Shared copy"], "a note names the copy");
+    assert_eq!(desk.shown, shown, "the original stays shown");
     assert!(embedded_close(&copy).is_some_and(|close| close.contains("own") && !close.contains("new")), "{:?}", embedded_close(&copy));
     let original = desk.sessions.get(SessionKey::File(Arc::from(path.as_path()))).expect("the original stays open");
     assert!(original.is_pack_dirty(), "the original keeps its edit");
+}
+
+/// Save a Copy of a built-in, which is read-only, shows the copy; no note is needed.
+#[trial]
+fn save_a_copy_of_a_read_only_theme_shows_the_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = Desk::over(dir.path(), None);
+    let builtin = ThemeId::suite_default();
+    let root = desk.library.open(&desk.suite, &builtin, &desk.list, &mut desk.sessions).expect("the built-in is listed");
+    desk.shown = SessionKey::from(root.id());
+    desk.run(ThemeCommands::SaveCopy);
+    desk.name("My Copy", Place::Library);
+    desk.passes(2);
+    assert_eq!(desk.shown, SessionKey::from(id("my-copy")), "notes: {:?}", desk.notes);
+    assert!(!desk.notes.iter().any(|note| note.starts_with("Saved a copy")), "notes: {:?}", desk.notes);
 }
 
 /// An app-icon set file text whose one entry, PhotoCraft's, has the master `master`.

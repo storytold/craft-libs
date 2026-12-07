@@ -111,7 +111,7 @@ impl WorkspaceCommands {
     }
 
     /// The app a Scope item names.
-    fn app_of(command: &CommandRef) -> Option<AppId> {
+    pub fn app_of(command: &CommandRef) -> Option<AppId> {
         command.params.get("app")?.as_str().and_then(|app| AppId::parse(app).ok())
     }
 }

@@ -7,7 +7,7 @@ use craft_theme_store::SuiteClient;
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, app_fixture, trial};
 use craft_ui_gallery::chrome::{Gallery, Persisted};
-use craft_ui_gallery::viewer::{Catalog, GallerySettings, PanelId};
+use craft_ui_gallery::viewer::{Catalog, GallerySettings, PanelId, Workspace};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -84,4 +84,25 @@ fn the_status_bar_names_the_document_and_the_window_is_titled() {
             .collect()
     });
     assert!(titles.iter().all(|title| title.contains(&name)), "the window title names the document: {titles:?}");
+}
+
+/// The Theme | Gallery switch at the end of the title bar sets the workspace View › Workspace sets, and shows the
+/// workspace the window is in.
+#[trial]
+fn the_title_bar_switch_changes_the_workspace() {
+    let segment = |fixture: &mut Fixture, name: &str| {
+        let tree = fixture.tree();
+        fixture
+            .by_role(Role::RADIO_BUTTON)
+            .into_iter()
+            .find(|segment| tree.name_of(segment.node) == Some(name))
+            .unwrap_or_else(|| panic!("the {name} segment"))
+    };
+    let (gallery, mut fixture) = shown("theme");
+    let gallery_segment = segment(&mut fixture, "Gallery");
+    fixture.click(&gallery_segment).settle();
+    assert_eq!(gallery.borrow().viewer().workspace, Workspace::Components);
+    let theme_segment = segment(&mut fixture, "Theme");
+    fixture.click(&theme_segment).settle();
+    assert_eq!(gallery.borrow().viewer().workspace, Workspace::Theme);
 }

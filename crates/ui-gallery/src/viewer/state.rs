@@ -110,6 +110,18 @@ pub enum Preview {
 }
 
 impl Preview {
+    /// Sets the app scope `scope` to `app` and shows the app's scene in `self`; an app without one keeps the scene
+    /// shown. Every change of the scope goes through here.
+    pub fn scope_to(&mut self, scope: &mut Tracked<Option<AppId>>, app: Option<AppId>) {
+        if **scope == app {
+            return;
+        }
+        if let Some(scene) = app.as_ref().and_then(Preview::of_app) {
+            *self = scene;
+        }
+        **scope = app;
+    }
+
     /// The scene that shows `app`; `None` for an app with no scene of its own, which keeps the scene shown.
     pub fn of_app(app: &AppId) -> Option<Preview> {
         Some(match app.as_str() {
@@ -172,8 +184,6 @@ pub struct Viewer {
     pub changes_flash: ChangesFlash,
     /// What the theme workspace's preview shows.
     pub preview: Preview,
-    /// The app scope the scene was last chosen for.
-    pub scened_app: Option<AppId>,
     /// The look of the theme workspaces' preview and what it compares.
     pub preview_state: PreviewState,
     /// The thumbnails of the Compare with Theme picker, kept while their themes are the same.
@@ -259,7 +269,6 @@ impl Viewer {
             env: RootEnv::default(),
             workspace: Workspace::default(),
             preview: Preview::default(),
-            scened_app: None,
             issue_shown: None,
             changes_flash: ChangesFlash::default(),
             preview_state: PreviewState::default(),

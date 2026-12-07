@@ -126,9 +126,7 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
                     pick(ui, "Preview", preview, &previews);
                     let mut app = (*theme_workspace.app).clone();
                     pick(ui, "App", &mut app, &apps);
-                    if app != *theme_workspace.app {
-                        *theme_workspace.app = app;
-                    }
+                    preview.scope_to(&mut theme_workspace.app, app);
                     pick(ui, "Accent", accent, &accents);
                     if *preview == Preview::CanvasApp {
                         Select::new("Shell mode", Bind::bound(&mut *scene_mode), &scene_modes).sizing(Sizing::Content).show(ui);
