@@ -214,7 +214,7 @@ impl Pdf {
             Err(e) => match e {
                 XRefError::Unknown => {
                     crate::cancel::check(control.as_ref()).ok_or(LoadPdfError::Invalid)?;
-                    crate::xref::fallback_controlled(data.clone(), password, limits, control.clone()).ok_or(LoadPdfError::Invalid)?
+                    fallback_controlled(data.clone(), password, limits, control.clone()).ok_or(LoadPdfError::Invalid)?
                 }
                 XRefError::Encryption(e) => return Err(LoadPdfError::Decryption(e)),
             },
@@ -342,13 +342,14 @@ impl PdfVersion {
 #[cfg(test)]
 mod tests {
     use crate::pdf::{Pdf, PdfVersion};
+    use alloc::vec::Vec;
 
     #[test]
     fn issue_49() {
         let _ = Pdf::new(Vec::new());
     }
 
-    fn version_pdf(header: &str, catalog_version: &str) -> alloc::vec::Vec<u8> {
+    fn version_pdf(header: &str, catalog_version: &str) -> Vec<u8> {
         alloc::format!(
             "%PDF-{header}\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R {catalog_version} >>\nendobj\n\
              2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n\
