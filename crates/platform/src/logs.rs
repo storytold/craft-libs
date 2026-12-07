@@ -196,19 +196,6 @@ fn matches(name: &str, target: &str) -> bool {
     }
 }
 
-/// (year, month, day) of the day count since 1970-01-01 in the proleptic Gregorian calendar.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 fn open_lock(path: &Path) -> std::io::Result<File> {
     OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)
@@ -527,15 +514,15 @@ impl Sink {
 }
 
 /// `2026-10-08T07:59:17.728Z`: UTC with milliseconds. A clock before 1970 reads as the epoch; a
-/// year past 9999 is written in full, without a `+`. No chrono: the date comes from the day
-/// count by the civil-from-days algorithm.
+/// year past 9999 is written in full, without a `+`. The date comes from
+/// [`craft_i18n::DateTime::from_unix`], which also converts years past chrono's range.
 pub fn timestamp(t: SystemTime) -> String {
     // pc: apps/photocraft/src/logging.rs:96
     let since = t.duration_since(web_time::UNIX_EPOCH).unwrap_or_default();
     let secs = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
-    let (days, sod) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    let (y, m, d) = civil_from_days(days);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z", sod / 3600, sod % 3600 / 60, sod % 60, since.subsec_millis())
+    let at = craft_i18n::DateTime::from_unix(secs, craft_i18n::TimeZone::Utc);
+    let (y, m, d) = (at.date.year, at.date.month, at.date.day);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z", at.hour, at.minute, at.second, since.subsec_millis())
 }
 
 /// One formatted line: `<timestamp> <LEVEL> [<thread>] <target>: <message>\n`, the message's own
