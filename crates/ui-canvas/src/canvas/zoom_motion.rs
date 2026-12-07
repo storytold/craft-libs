@@ -361,6 +361,7 @@ pub struct ZoomDrag {
     scrub_limit: Option<(f32, f64)>,
     left_first_scrub_limit: bool,
     corner: Option<Pos2>,
+    fill: bool,
 }
 
 impl ZoomDrag {
@@ -380,6 +381,7 @@ impl ZoomDrag {
             scrub_limit: None,
             left_first_scrub_limit: false,
             corner: (!scrubby).then_some(screen),
+            fill: false,
         }
     }
 
@@ -421,8 +423,15 @@ impl ZoomDrag {
         }
     }
 
-    /// The button came up: a rectangle zooms `view` to fit it, or with `out` steps the zoom out about the press point;
-    /// a scrub has nothing left to do. A rectangle narrower or shorter than `least` points is too small to zoom to:
+    /// Whether the release fills the view with the rectangle instead of fitting it (Shift held at the release): its
+    /// shorter side, not its longer one, meets the view's edges and the rest of it is cut off. Only a rectangle that lies
+    /// on the document fills; one that runs onto the pasteboard still fits, and `out` at the release wins.
+    pub fn fill(&mut self, fill: bool) {
+        self.fill = fill;
+    }
+
+    /// The button came up: a rectangle zooms `view` to fit it (or to fill the view, see [`fill`](Self::fill)), or with
+    /// `out` steps the zoom out about the press point; a scrub has nothing left to do. A rectangle narrower or shorter than `least` points is too small to zoom to:
     /// the view stays.
     pub fn release(self, view: &mut CanvasView, out: bool, size: Size, pixels_per_point: f32, least: f32, scheme: &ZoomScheme) {
         let Some(corner) = self.corner else { return };
@@ -436,8 +445,13 @@ impl ZoomDrag {
             zoom::anchor(view, self.anchor, self.doc, next, pixels_per_point);
             return;
         }
+        let on_document = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].into_iter().all(|at| {
+            let at = view.to_doc(at);
+            (0.0..=size.width).contains(&at.x) && (0.0..=size.height).contains(&at.y)
+        });
         // The ratio of two screen lengths scales the zoom in any unit.
-        let k = f64::from((view.rect.width() / rect.width()).min(view.rect.height() / rect.height()));
+        let (across, down) = (view.rect.width() / rect.width(), view.rect.height() / rect.height());
+        let k = f64::from(if self.fill && on_document { across.max(down) } else { across.min(down) });
         let next = scheme.clamp(current * k, size);
         let target = view.to_doc(rect.center());
         let middle = view.rect.center();

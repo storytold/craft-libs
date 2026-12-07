@@ -835,6 +835,8 @@ impl CanvasTool for ZoomTool {
         }
         let mut view = space.view;
         let mut drag = drag;
+        // Shift held at the release fills the view with the rectangle.
+        drag.fill(pointer.mods.shift);
         drag.drag(&mut view, pointer.pos, size, ppp, &scheme);
         // Shift at the release puts a scrub on the nearest rung.
         if pointer.mods.shift {
