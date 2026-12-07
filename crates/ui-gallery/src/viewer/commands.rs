@@ -62,9 +62,12 @@ impl RecentCommands {
 #[command(prefix = "view")]
 #[non_exhaustive]
 pub enum ViewCommands {
-    /// The Components scene: the Controls level's overview.
+    /// The Components scene: a curated sampler of representative controls.
     #[command(label = "Components", default = "Cmd+1")]
     SceneComponents,
+    /// The States scene: the sampler's controls in every state.
+    #[command(label = "States", default = "Cmd+2")]
+    SceneStates,
     /// Scene A, the canvas application with docked panels.
     #[command(label = "Canvas with Docked Panels", default = "Cmd+3")]
     SceneCanvas,
@@ -144,8 +147,9 @@ pub enum ViewCommands {
 
 impl ViewCommands {
     /// The scene items, in menu order, with the preview each shows.
-    pub const SCENES: [(ViewCommands, Preview); 10] = [
+    pub const SCENES: [(ViewCommands, Preview); 11] = [
         (ViewCommands::SceneComponents, Preview::Components),
+        (ViewCommands::SceneStates, Preview::States),
         (ViewCommands::SceneCanvas, Preview::CanvasApp),
         (ViewCommands::SceneTimeline, Preview::Timeline),
         (ViewCommands::SceneRibbon, Preview::Ribbon),

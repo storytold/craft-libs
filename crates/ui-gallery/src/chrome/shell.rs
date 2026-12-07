@@ -394,7 +394,6 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         preview_state,
         specimens,
         scene_mode,
-        components,
         browser,
         dock,
         themes,
@@ -455,7 +454,6 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         document,
         app: mock,
         scene_mode,
-        components,
         opened: Vec::new(),
         variants_out: Vec::new(),
     };

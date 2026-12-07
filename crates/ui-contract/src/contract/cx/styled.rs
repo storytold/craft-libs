@@ -4,6 +4,7 @@ use super::context::{Cx, CxCore};
 use super::pointer::Pointer as _;
 use crate::contract::Component;
 use crate::primitives::PartResult;
+use crate::runtime::env::Forced;
 use crate::runtime::focus::{self};
 use crate::style::{Ink, Mix, StateSet, Stateful};
 use craft_behavior::{PartKey, PartRef};
@@ -73,7 +74,8 @@ impl CxCore<'_> {
     #[doc(hidden)]
     pub fn part_state_lit(&self, part: PartRef, lit: bool) -> StateSet {
         let result = self.part_if_declared(part).unwrap_or(&PartResult::IDLE);
-        let hovered = result.hovered || lit;
+        let forced = self.env.forced();
+        let hovered = result.hovered || lit || forced == Some(Forced::Hover);
         let mut flags = result.flags;
         if self.active_now() == Some(part) && focus::is_focused(&self.ctx, self.id) {
             flags |= Flags::FOCUSED;
@@ -83,7 +85,7 @@ impl CxCore<'_> {
         }
         // A part whose popup is open (`Flags::OPEN`: a split button's arrow while its menu shows) shows pressed, as a
         // control does.
-        let pressed = result.pressed();
+        let pressed = result.pressed() || forced == Some(Forced::Pressed);
         let state = if !self.looks_enabled() || result.inactive {
             craft_theme::State::Disabled
         } else if !self.resolved.enabled {
@@ -112,8 +114,9 @@ impl Styled for CxCore<'_> {
 
     fn root_state(&self) -> StateSet {
         self.assert_stated();
-        let hovered = self.response.hovered() && !self.results.values().any(|result| result.hovered);
-        let pressed = self.press.phase.is_press();
+        let forced = self.env.forced();
+        let hovered = (self.response.hovered() && !self.results.values().any(|result| result.hovered)) || forced == Some(Forced::Hover);
+        let pressed = self.press.phase.is_press() || forced == Some(Forced::Pressed);
         let state = if !self.looks_enabled() {
             craft_theme::State::Disabled
         } else if !self.resolved.enabled {

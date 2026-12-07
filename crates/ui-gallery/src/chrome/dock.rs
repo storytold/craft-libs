@@ -5,7 +5,7 @@ use super::overview::{self, Centre};
 use super::panels;
 use super::scenes;
 use super::variants::{VariantsEvent, VariantsIn};
-use crate::viewer::{Browser, ComponentsPreview, GalleryCommands, PanelId, Preview, PreviewState, Row};
+use crate::viewer::{Browser, GalleryCommands, PanelId, Preview, PreviewState, Row};
 use craft_behavior::dock::Permissions;
 use craft_theme::{AppId, ColorToken, ThemeId};
 use craft_theme_editor::{Specimens, ThemeCommands, ThemeList, ThemePanels, WorkspaceCommands};
@@ -59,8 +59,6 @@ pub struct GalleryDock<'a> {
     pub app: &'a mut crate::mock::MockState,
     /// The screen mode the scene previews show.
     pub scene_mode: &'a mut ScreenMode,
-    /// What the Components preview shows.
-    pub components: &'a mut ComponentsPreview,
     /// The components whose tab a panel asked to open in this pass.
     pub opened: Vec<&'static str>,
     /// What the Variants view asked for in this pass.
@@ -71,14 +69,6 @@ impl GalleryDock<'_> {
     /// The centre tab `tab`'s view of the browser, with the rest of the browser's values the Overview reads.
     pub(super) fn centre_body(&mut self, ui: &mut Ui, tab: &PanelId) {
         let Browser { catalog, filter, selection, story_of, cells, generation, level, followed, .. } = &mut *self.browser;
-        // The Components preview is an Overview over its own level, filter and follow values.
-        let (filter, level, followed) = match tab {
-            PanelId::Preview => {
-                let ComponentsPreview { filter, level, followed } = &mut *self.components;
-                (&*filter, level, followed)
-            }
-            _ => (&*filter, level, followed),
-        };
         let centre = Centre {
             catalog,
             selection,
@@ -92,7 +82,7 @@ impl GalleryDock<'_> {
             variants_out: Outbox::new(&mut self.variants_out),
         };
         match tab {
-            PanelId::Overview | PanelId::Preview => overview::overview(ui, centre, filter, level, followed),
+            PanelId::Overview => overview::overview(ui, centre, &*filter, level, followed),
             _ => overview::component_tab(ui, centre, tab),
         }
     }
