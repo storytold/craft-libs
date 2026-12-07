@@ -154,7 +154,16 @@ fn para_info(doc: &Document, p: &Paragraph) -> ParaInfo {
             chars.push((ch, rc.clone()));
         }
     }
-    ParaInfo { chars, para: para_key(&rp, mark_size), pics: pics(doc, p), numbering: p.props.numbering.map(|n| (n.num, n.level)) }
+    // the size a line height is a percentage of, as a new package has it (`main_size`)
+    let mut weight: Vec<(f32, usize)> = Vec::new();
+    for (_, rc) in &chars {
+        match weight.iter_mut().find(|(s, _)| *s == rc.size) {
+            Some((_, w)) => *w += 1,
+            None => weight.push((rc.size, 1)),
+        }
+    }
+    let line_size = crate::write::new::main_size(&weight, mark_size);
+    ParaInfo { chars, para: para_key(&rp, line_size), pics: pics(doc, p), numbering: p.props.numbering.map(|n| (n.num, n.level)) }
 }
 
 /// The pictures of paragraph `p` (tracked deletions left out).

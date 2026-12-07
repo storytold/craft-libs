@@ -590,6 +590,23 @@ fn new_hwpx_mirrors_a_picture_in_its_matrices() {
         _ => None,
     });
     assert!(flipped.is_some(), "read back");
+    // made half as large and saved back: still mirrored, moved back by its new width
+    let mut doc = back;
+    for b in doc.body.iter_mut() {
+        if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(b) {
+            for o in p.objects.iter_mut() {
+                if let InlineObject::Image { w, h, .. } = o {
+                    (*w, *h) = (*w / 2.0, *h / 2.0);
+                }
+            }
+        }
+    }
+    let saved = crate::write(&doc).unwrap();
+    let sec = xml::parse(zip_part(&saved, "Contents/section0.xml").as_bytes(), false).unwrap();
+    let ri = sec.iter("hp:pic").next().and_then(|p| p.find("hp:renderingInfo")).expect("renderingInfo");
+    let num = |m: &str, k: &str| -> f64 { ri.find(m).and_then(|e| e.get(k)).and_then(|v| v.parse().ok()).unwrap_or(f64::NAN) };
+    assert!(num("hc:scaMatrix", "e1") < 0.0, "still scaled by -1 across");
+    assert_eq!(num("hc:transMatrix", "e3"), 2000.0, "moved back by its new width");
 }
 
 /// A turned group is written upright and reported. Written turned (as a picture is), Hancom's
@@ -744,4 +761,61 @@ fn new_hwpx_line_heights_are_percentages_of_the_texts_size() {
         other => panic!("{other:?}"),
     };
     assert!((line - 32.4).abs() < 0.5, "{line}");
+}
+
+/// The line height of a paragraph read back from a new package: each of its paragraphs' (a page
+/// break starts another).
+fn line_heights_back(doc: &craft_wordmodel::Document) -> Vec<f32> {
+    let (bytes, _) = new_hwpx(doc).unwrap();
+    let back = crate::read(&bytes).unwrap();
+    back.body
+        .iter()
+        .filter_map(|b| b.as_para())
+        .filter(|p| !p.text.trim().is_empty())
+        .filter_map(|p| match p.props.line_spacing {
+            Some(craft_wordmodel::props::LineSpacing::Exactly(v) | craft_wordmodel::props::LineSpacing::AtLeast(v)) => Some(v),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A paragraph of `parts` (text, size, deleted) with an exact line height of `line` points.
+fn exact_para(parts: &[(&str, f32, bool)], line: f32) -> craft_wordmodel::Document {
+    let mut p = craft_wordmodel::Paragraph::with_text("", craft_wordmodel::CharProps::default());
+    for (text, size, deleted) in parts {
+        let props = craft_wordmodel::CharProps { size: Some(*size), del: deleted.then_some(0), ..Default::default() };
+        p.push_text(text, &props);
+    }
+    p.props.line_spacing = Some(craft_wordmodel::props::LineSpacing::Exactly(line));
+    let mut doc = craft_wordmodel::Document::from_text("");
+    doc.body = vec![craft_wordmodel::para_block(p)];
+    doc
+}
+
+/// An exact line height keeps its value through write and read: past five times the font size
+/// (written fixed, not clamped to 500%), beside a larger deleted run (not written, so not counted),
+/// and after a page break into smaller text (each part's percentage of its own text).
+#[test]
+fn new_hwpx_exact_line_heights_read_back_as_written() {
+    let near = |got: &[f32], want: f32| got.iter().all(|v| (v - want).abs() < 0.5) && !got.is_empty();
+    let tall = line_heights_back(&exact_para(&[("높은 줄", 10.0, false)], 60.0));
+    assert!(near(&tall, 60.0), "{tall:?}");
+    let deleted = line_heights_back(&exact_para(&[("보이는 글", 10.0, false), ("지운 글이 더 깁니다 아주 길게", 20.0, true)], 12.0));
+    assert!(near(&deleted, 12.0), "{deleted:?}");
+    let pb = craft_wordmodel::para::PAGE_BREAK;
+    let split = line_heights_back(&exact_para(&[("큰 글자 문단", 18.0, false), (&format!("{pb}작은 글자 문단"), 10.0, false)], 32.4));
+    assert!(split.len() == 2 && near(&split, 32.4), "{split:?}");
+}
+
+/// A prefix is bound on the root element once: a declaration written with spaces around `=` is
+/// found, and a comment holding `<` before the root is skipped whole.
+#[test]
+fn prefixes_are_bound_once_on_the_root() {
+    let uri = "http://www.hancom.co.kr/hwpml/2011/core";
+    let spaced = format!(r#"<?xml version="1.0"?><hs:sec xmlns:hs="s" xmlns:hc = "{uri}"><hc:x/></hs:sec>"#);
+    let out = crate::write::bind_prefixes(spaced, &[("hc", uri)]);
+    assert_eq!(out.matches("xmlns:hc").count(), 1, "{out}");
+    let commented = r#"<?xml version="1.0"?><!-- an <example/> --><hs:sec xmlns:hs="s"><hc:x/></hs:sec>"#.to_string();
+    let out = crate::write::bind_prefixes(commented, &[("hc", uri)]);
+    assert!(out.contains(&format!(r#"<hs:sec xmlns:hc="{uri}""#)), "{out}");
 }

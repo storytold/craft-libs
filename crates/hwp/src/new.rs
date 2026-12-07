@@ -279,7 +279,9 @@ pub(crate) fn write(doc: &Document, opts: &WriteOptions) -> Result<(Vec<u8>, Sav
     for (k, (b, ext)) in pkg.binaries.iter().zip(&exts).enumerate() {
         streams.push((format!("BinData/BIN{:04X}.{ext}", k + 1), miniz_oxide::deflate::compress_to_vec(&b.data, 6)));
     }
-    SaveReport { skipped: own.clone(), ..SaveReport::default() }.log();
+    let mut left_out = SaveReport::default();
+    left_out.skipped = own.clone();
+    left_out.log();
     report.skipped.extend(own);
     let list: Vec<(&str, &[u8])> = streams.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
     let bytes =
