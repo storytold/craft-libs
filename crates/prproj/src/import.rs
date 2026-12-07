@@ -14,9 +14,9 @@ use std::collections::{HashMap, HashSet};
 use craft_timeline::build::{Builder, Imported, MediaSpec, gain_to_db, kind_from_ext, set_param, settings_for, transition_effect};
 use craft_timeline::fx;
 use craft_timeline::interchange::{
-    BinId, ClipId, EffectKind, Ext, Generator, ImportOptions, Interpolation, ItemId, ItemKind, Keyframe as TlKeyframe, Label, Marker as TlMarker,
-    MarkerId, MarkerKind as TlMarkerKind, MediaKind, Param as TlParam, ParamValue, Sequence as TlSequence, SequenceSettings, TrackItem, TrackKind,
-    Transition, TransitionAlign, TransitionId, Vec2,
+    Bin, BinEntry, BinId, ClipId, EffectKind, Ext, Generator, ImportOptions, Interpolation, ItemId, ItemKind, Keyframe as TlKeyframe, Label,
+    Marker as TlMarker, MarkerId, MarkerKind as TlMarkerKind, MediaKind, Param as TlParam, ParamValue, Sequence as TlSequence, SequenceSettings,
+    TrackItem, TrackKind, Transition, TransitionAlign, TransitionId, Vec2,
 };
 use craft_timeline::path::file_name;
 use craft_timeline::report::Report;
@@ -65,15 +65,16 @@ fn map(document: &Document, opts: &ImportOptions<'_>, report: &mut Report, limit
         limit,
         sequences: HashMap::new(),
         placed: HashSet::new(),
+        filed: HashMap::new(),
         video_media: document.items.iter().filter_map(|e| Some((e.media_path.as_deref()?, e.video))).collect(),
         missing_effects: HashSet::new(),
     };
-    let bins = imp.bins();
-    imp.reserve_sequences(&bins);
+    imp.reserve_sequences();
     for s in &document.sequences {
         imp.sequence(s);
     }
-    imp.panel(&bins);
+    imp.panel();
+    imp.file_bins();
     imp.b.top = top.iter().filter_map(|s| imp.sequences.get(s.object_uid.as_str()).copied()).collect();
     if imp.b.p.items.is_empty() && imp.b.p.root.children.is_empty() {
         return Err(Error::Empty);
@@ -102,8 +103,11 @@ struct Imp<'d, 'c, 'r> {
     limit: Option<usize>,
     /// Sequence ObjectUID → its item.
     sequences: HashMap<&'d str, ItemId>,
-    /// Items the project panel has filed: a later listing leaves them where they are.
+    /// Items the project panel has listed: a later listing leaves them where they are.
     placed: HashSet<ItemId>,
+    /// Item → the index in `Document::bins` of the bin the panel first lists it in. Items are
+    /// made at the root and filed in one pass at the end ([`Imp::file_bins`]).
+    filed: HashMap<ItemId, usize>,
     /// Media path → whether the panel says its master clip is video.
     video_media: HashMap<&'d str, bool>,
     /// Effects found missing from the catalog (each said once).
@@ -118,22 +122,54 @@ impl<'d> Imp<'d, '_, '_> {
         self.report.info_limited(self.limit, message);
     }
 
-    /// The panel's bins, parents first; a parent that is not an earlier bin means the root.
-    fn bins(&mut self) -> Vec<BinId> {
+    /// Build the panel's bin tree in one pass, with each listed item in the bin that lists it
+    /// first, in the order the items were made; child bins come before items. A parent that is
+    /// not an earlier bin means the root. Filing item by item would search the tree each time.
+    fn file_bins(&mut self) {
         let document = self.document;
-        let mut ids: Vec<BinId> = Vec::with_capacity(document.bins.len());
-        for bin in &document.bins {
-            let parent = bin.parent.and_then(|p| ids.get(p).copied());
-            let id = self.b.bin(&bin.name, parent);
-            ids.push(id);
+        let n = document.bins.len();
+        if n == 0 {
+            return;
         }
-        ids
+        let ids: Vec<BinId> = (0..n).map(|_| BinId(self.b.alloc())).collect();
+        let parent = |i: usize| document.bins[i].parent.filter(|p| *p < i);
+        let mut kids: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut top: Vec<usize> = Vec::new();
+        for i in 0..n {
+            match parent(i) {
+                Some(p) => kids[p].push(i),
+                None => top.push(i),
+            }
+        }
+        let mut items: Vec<Vec<BinEntry>> = vec![Vec::new(); n];
+        let mut root: Vec<BinEntry> = Vec::new();
+        for entry in std::mem::take(&mut self.b.p.root.children) {
+            match &entry {
+                BinEntry::Item(id) if let Some(&i) = self.filed.get(id).filter(|i| **i < n) => items[i].push(entry),
+                _ => root.push(entry),
+            }
+        }
+        let mut built: Vec<Option<Bin>> = vec![None; n];
+        for i in (0..n).rev() {
+            let mut children: Vec<BinEntry> = kids[i].iter().filter_map(|&k| built[k].take().map(BinEntry::Bin)).collect();
+            children.append(&mut items[i]);
+            built[i] = Some(Bin { id: ids[i], name: document.bins[i].name.clone(), children });
+        }
+        let mut children: Vec<BinEntry> = top.iter().filter_map(|&i| built[i].take().map(BinEntry::Bin)).collect();
+        children.append(&mut root);
+        self.b.p.root.children = children;
     }
 
     /// One empty sequence item per sequence, in the bin its panel item names, so nested clips
     /// can refer to sequences not yet filled.
-    fn reserve_sequences(&mut self, bins: &[BinId]) {
+    fn reserve_sequences(&mut self) {
         let document: &'d Document = self.document;
+        let mut listed: HashMap<&str, &ProjectEntry> = HashMap::new();
+        for e in &document.items {
+            if let Some(uid) = e.nested_sequence.as_deref() {
+                listed.entry(uid).or_insert(e);
+            }
+        }
         for s in &document.sequences {
             let rate = s.frame_rate.unwrap_or_else(|| {
                 self.report.warn_limited(self.limit, format!("sequence \"{}\" states no frame rate; {} fps was used", s.name, FrameRate::default()));
@@ -143,11 +179,12 @@ impl<'d> Imp<'d, '_, '_> {
             if let Some(rate) = s.sample_rate {
                 settings.sample_rate = rate;
             }
-            let entry = document.items.iter().find(|e| e.nested_sequence.as_deref() == Some(s.object_uid.as_str()));
-            let bin = entry.and_then(|e| e.bin).and_then(|i| bins.get(i).copied());
-            let id = self.b.reserve_sequence(&s.name, settings, bin);
-            if entry.is_some() {
+            let id = self.b.reserve_sequence(&s.name, settings, None);
+            if let Some(entry) = listed.get(s.object_uid.as_str()) {
                 self.placed.insert(id);
+                if let Some(bin) = entry.bin {
+                    self.filed.insert(id, bin);
+                }
             }
             if s.work_out > Tick::ZERO
                 && let Some(item) = self.b.p.item_mut(id)
@@ -601,11 +638,11 @@ impl<'d> Imp<'d, '_, '_> {
     }
 
     /// The project panel: each entry's item filed in its bin.
-    fn panel(&mut self, bins: &[BinId]) {
+    fn panel(&mut self) {
         let document: &'d Document = self.document;
         let default = document.sequences.first().map(|s| self.settings(s)).unwrap_or_default();
         for entry in &document.items {
-            let bin = entry.bin.and_then(|i| bins.get(i).copied());
+            let bin = entry.bin;
             if entry.nested_sequence.is_some() {
                 // Filed when it was reserved.
                 continue;
@@ -635,7 +672,7 @@ impl<'d> Imp<'d, '_, '_> {
     }
 
     /// A subclip: a range of its media's item.
-    fn subclip(&mut self, entry: &ProjectEntry, start: Tick, end: Tick, hard: bool, bin: Option<BinId>, settings: &SequenceSettings) {
+    fn subclip(&mut self, entry: &ProjectEntry, start: Tick, end: Tick, hard: bool, bin: Option<usize>, settings: &SequenceSettings) {
         if end <= start {
             self.warn(format!("subclip \"{}\" has an empty range; skipped", entry.name));
             return;
@@ -648,7 +685,10 @@ impl<'d> Imp<'d, '_, '_> {
             self.warn(format!("subclip \"{}\" has no source; skipped", entry.name));
             return;
         };
-        let id = self.b.p.add_item(&entry.name, Label::Iris, ItemKind::Subclip { parent, range: TimeRange::from_bounds(start, end) }, bin);
+        let id = self.b.p.add_item(&entry.name, Label::Iris, ItemKind::Subclip { parent, range: TimeRange::from_bounds(start, end) }, None);
+        if let Some(bin) = bin {
+            self.filed.insert(id, bin);
+        }
         if hard && let Some(item) = self.b.p.item_mut(id) {
             item.ext = ext(serde_json::json!({ "hard_subclip": true }));
         }
@@ -659,12 +699,15 @@ impl<'d> Imp<'d, '_, '_> {
         }
     }
 
-    /// File an item in `bin` under the panel's name, the first time the panel lists it.
-    fn file_in(&mut self, id: ItemId, bin: Option<BinId>, name: &str) {
+    /// File an item in bin `bin` (an index into `Document::bins`) under the panel's name, the
+    /// first time the panel lists it.
+    fn file_in(&mut self, id: ItemId, bin: Option<usize>, name: &str) {
         if !self.placed.insert(id) {
             return;
         }
-        self.b.p.move_item_to_bin(id, bin);
+        if let Some(bin) = bin {
+            self.filed.insert(id, bin);
+        }
         if let Some(item) = self.b.p.item_mut(id) {
             name.clone_into(&mut item.name);
         }

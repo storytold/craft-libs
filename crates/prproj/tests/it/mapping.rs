@@ -404,3 +404,56 @@ fn media_kind_comes_from_the_extension_and_the_panel() {
     assert_eq!(kind("/media/voice.mov"), Some(MediaKind::AudioOnly));
     assert_eq!(kind("/media/pic.mov"), Some(MediaKind::Movie));
 }
+
+#[test]
+fn nested_bins_keep_panel_order_and_an_item_of_a_missing_bin_stays_at_the_root() {
+    let mut doc = document(Vec::new());
+    doc.bins = vec![SourceBin { name: "Outer".into(), parent: None }, SourceBin { name: "Inner".into(), parent: Some(0) }];
+    let listed = |name: &str, bin: Option<usize>| {
+        let mut e = entry(name);
+        e.media_path = Some(format!("/media/{name}.mov"));
+        e.bin = bin;
+        e
+    };
+    doc.items = vec![listed("d", Some(1)), listed("c", Some(99)), listed("b", Some(0)), listed("a", Some(1))];
+    let (imported, _) = run(&doc);
+    let p = &imported.project;
+    let names = |children: &[BinEntry]| -> Vec<String> {
+        children
+            .iter()
+            .map(|c| match c {
+                BinEntry::Item(id) => p.item(*id).map(|i| i.name.clone()).unwrap_or_default(),
+                BinEntry::Bin(b) => b.name.clone(),
+            })
+            .collect()
+    };
+    assert_eq!(names(&p.root.children), ["Outer", "c"], "an item of a missing bin stays at the root");
+    let BinEntry::Bin(outer) = &p.root.children[0] else { panic!("bin") };
+    assert_eq!(names(&outer.children), ["Inner", "b"]);
+    let BinEntry::Bin(inner) = &outer.children[0] else { panic!("bin") };
+    assert_eq!(names(&inner.children), ["d", "a"], "panel order");
+}
+
+#[test]
+fn filing_many_items_into_many_bins_is_linear() {
+    // Filing item by item searches the bin tree each time: 100,000 bins of one item each would
+    // take minutes instead of a fraction of a second.
+    let mut doc = document(Vec::new());
+    doc.bins = (0..100_000).map(|i| SourceBin { name: format!("Bin {i}"), parent: None }).collect();
+    doc.items = (0..100_000)
+        .map(|i| {
+            let mut e = entry(&format!("Layer {i}"));
+            e.adjustment_layer = Some(format!("m{i}"));
+            e.bin = Some(i);
+            e
+        })
+        .collect();
+    let (imported, _) = run(&doc);
+    let in_their_bins = imported.project.root.children.iter().enumerate().all(|(i, c)| match c {
+        BinEntry::Bin(b) => {
+            matches!(b.children.as_slice(), [BinEntry::Item(id)] if imported.project.item(*id).is_some_and(|it| it.name == format!("Layer {i}")))
+        }
+        BinEntry::Item(_) => false,
+    });
+    assert!(in_their_bins && imported.project.root.children.len() == 100_000);
+}
