@@ -28,7 +28,7 @@ screen = ["dep:zbus", "zbus?/blocking-api", "dep:futures-lite", "dep:async-io", 
 # `clipboard`: the clipboard handle with size limits, the synthetic-input fence, the paste probe, `EventClipboard` and `MemoryClipboard`; no system crates.
 clipboard = []
 # `clipboard-system`: `SystemClipboard` over the OS: arboard, and the formats on offer asked of Windows, macOS, Wayland and X11.
-clipboard-system = ["clipboard", "dep:arboard", "dep:clipboard-win", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:wl-clipboard-rs", "dep:craft-png", "dep:x11rb"]
+clipboard-system = ["clipboard", "dep:arboard", "dep:image", "dep:clipboard-win", "dep:craft-win32", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:wl-clipboard-rs", "dep:craft-png", "dep:x11rb"]
 # `open::apple_events`: Apple Events requests (macOS).
 apple-events = ["dep:fmv-macos-events"]
 # `watch::FileWatch` hears of changes from the system (ReadDirectoryChangesW, inotify, FSEvents,
@@ -52,6 +52,8 @@ sha2 = { version = "0.10", default-features = false, features = ["std"] }
 # Version eframe already pulls in; image data only (no default features beyond it).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"], optional = true }
+# The version arboard already pulls in: Windows clipboard bitmaps (`CF_DIB`, `CF_DIBV5`, PNG) and the opaque BMP beside a copy.
+image = { version = "0.25", default-features = false, features = ["bmp", "png"], optional = true }
 # The system's file-change notifications for `watch` (CC0-1.0); FSEvents on macOS, its default.
 notify = { version = "9", optional = true }
 
@@ -89,6 +91,8 @@ sysinfo = { version = "=0.39.6", default-features = false, features = ["system"]
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = { version = "5.3.1", features = ["std"], optional = true }
+# The clipboard's enhanced metafile records (`GetEnhMetaFileBits`).
+craft-win32 = { workspace = true, optional = true }
 # The system's reduced-motion setting (`UISettings`).
 windows = { version = "0.62", features = ["UI_ViewManagement"], optional = true }
 xcap = { version = "=0.9.8", optional = true }
