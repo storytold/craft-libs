@@ -8,8 +8,8 @@ use craft_ui::contract::{Bind, BodyCx, PlainData, Role, ShowContainer as _, Trac
 use craft_ui::docking::{DockConfig, DockPanels, PanelSpec, PanelSpecs, WindowMenuRows};
 use craft_ui::menu::{Menu, PanelRow};
 use craft_ui::patterns::dock::DockArea;
-use craft_ui::testing::{Fixture, Target, trial};
-use egui::{Key, Modifiers, Ui, Vec2};
+use craft_ui::testing::{Fixture, Target, pointer, trial};
+use egui::{Event, Key, Modifiers, PointerButton, Ui, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -148,6 +148,92 @@ fn the_window_menu_opens_and_closes_the_flyout_of_a_panel_in_a_collapsed_column(
     fixture.click(&row).settle();
     assert_eq!(*actions.borrow(), vec![Action::close(1)], "the row of a showing panel closes it");
     assert_eq!(*flyout.borrow(), None, "and leaves the flyout alone");
+}
+
+/// A dock whose start column is collapsed to icons, holding the group [2, 3] over the group [4], beside the canvas
+/// panel 1; and the workspace it edits.
+fn collapsed_dock(config: DockConfig) -> (Fixture, Rc<RefCell<Arc<Workspace<usize>>>>) {
+    let mut iconic = Column::new(vec![Group::new(vec![2, 3], 0), Group::new(vec![4], 0)]);
+    iconic.iconic = true;
+    let dock = Node::dock(DockEdge::Start, vec![iconic]);
+    let root = Node::split(Axis::X, SplitSize::FixedFirst(40.0), dock, Node::tabs(vec![1], 0));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(Specs));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = held.borrow().clone();
+        DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut Bare, config.clone()).show(ui);
+        *held.borrow_mut() = shown;
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    (fixture, workspace)
+}
+
+/// The panels the layout of `workspace` holds, in order.
+fn panels_of(workspace: &Rc<RefCell<Arc<Workspace<usize>>>>) -> Vec<usize> {
+    workspace.borrow().layout().panels().into_iter().copied().collect()
+}
+
+/// Whether the start column of `workspace` is collapsed to icons.
+fn collapsed(workspace: &Rc<RefCell<Arc<Workspace<usize>>>>) -> bool {
+    let shown = workspace.borrow();
+    match shown.layout().root.as_ref() {
+        Some(Node::Split { first, .. }) => matches!(&**first, Node::Dock { columns, .. } if columns.first().is_some_and(|column| column.iconic)),
+        _ => false,
+    }
+}
+
+/// A secondary press and release on `target`, then idle frames.
+fn right_click(fixture: &mut Fixture, target: &Target) {
+    let at = target.rect.center();
+    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![button(true)]).frame(vec![button(false)]).idle(2);
+}
+
+/// A right click on the icon of a panel in a collapsed column opens that panel's menu, and its Close closes the panel
+/// whose icon was clicked, not the first panel of its group or column.
+#[trial]
+fn a_right_click_on_a_collapsed_icon_opens_its_menu_and_close_closes_that_panel() {
+    let (mut fixture, workspace) = collapsed_dock(DockConfig::default());
+    assert!(fixture.by_label("Close").is_none(), "no menu before the right click");
+    let icon = fixture.by_label("Panel 3").expect("the second icon of the first group");
+    right_click(&mut fixture, &icon);
+    for row in ["Close", "Close Tab Group", "Expand Panels", "Auto-Collapse Iconic Panels"] {
+        assert!(fixture.by_label(row).is_some(), "the icon menu holds {row}");
+    }
+    let close = fixture.by_label("Close").expect("the menu's Close row");
+    fixture.click(&close).idle(2);
+    assert_eq!(panels_of(&workspace), vec![2, 4, 1], "Close closed panel 3 only");
+    assert!(fixture.by_label("Close Tab Group").is_none(), "the menu closed after the pick");
+}
+
+/// Shift+F10 on a focused icon opens the same menu, and its Expand Panels expands the column.
+#[trial]
+fn shift_f10_on_a_focused_icon_opens_its_menu_and_expand_panels_expands_the_column() {
+    let (mut fixture, workspace) = collapsed_dock(DockConfig::default());
+    let mut on_icon = false;
+    for _ in 0..8 {
+        fixture.key(Key::Tab, Modifiers::NONE).idle(1);
+        if fixture.focused_stop().and_then(|(_, part)| part).is_some_and(|part| part.key == PartKey::new("cell")) {
+            on_icon = true;
+            break;
+        }
+    }
+    assert!(on_icon, "Tab reaches an icon of the collapsed column");
+    fixture.key(Key::F10, Modifiers::SHIFT).idle(2);
+    let expand = fixture.by_label("Expand Panels").expect("Shift+F10 opened the icon menu");
+    fixture.click(&expand).idle(2);
+    assert!(!collapsed(&workspace), "Expand Panels expanded the column");
+}
+
+/// A dock that hides the close rows leaves them out of the icon menu too, which keeps the column's own rows.
+#[trial]
+fn the_icon_menu_follows_the_docks_close_rows_setting() {
+    let (mut fixture, workspace) = collapsed_dock(DockConfig::default().close_menu_items(false));
+    let icon = fixture.by_label("Panel 4").expect("the icon of the second group");
+    right_click(&mut fixture, &icon);
+    assert!(fixture.by_label("Expand Panels").is_some(), "the menu opened with the column's rows");
+    assert!(fixture.by_label("Close Tab Group").is_none(), "no close rows when the dock hides them");
+    assert_eq!(panels_of(&workspace), vec![2, 3, 4, 1], "opening the menu changed no layout");
 }
 
 /// Floats panel 2 through the panel menu of the second group.

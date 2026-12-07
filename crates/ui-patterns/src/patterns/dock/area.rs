@@ -814,6 +814,8 @@ struct ColumnAt<P> {
 struct ColumnWork<P> {
     iconic: Option<bool>,
     picked: Option<GroupItem>,
+    /// The row picked in an icon's menu of an iconic column, with that icon's panel.
+    icon_picked: Option<(P, GroupItem)>,
     resized: Vec<(P, f32)>,
     /// The expanded width the user gave an expanded column, or the iconic width of an iconic one.
     width: Option<f32>,
@@ -1382,6 +1384,18 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
     (rows, hosted)
 }
 
+/// The dock's rows at the top of the menu of `panel`'s icon in a collapsed column: Close and Close Tab Group when the
+/// config shows them, enabled when the panel may close. The icon menu is outside the group's command scope, so they
+/// are item rows that [`Pass::pick`] runs as the commands.
+fn icon_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
+    if !scene.config.close_menu_items {
+        return Vec::new();
+    }
+    let closable = scene.permissions(panel).closable;
+    let row = |item: GroupItem, label: &str| PanelRow::Item(Entry::new(item, Label::from(label.to_owned())).enabled(closable));
+    vec![row(GroupItem::ClosePanel, words.panel_close.as_str()), row(GroupItem::CloseGroup, words.panel_close_group.as_str())]
+}
+
 /// Whether `spec` is a document's: its group shows its body edge to edge. Every other docked body fills its group's
 /// body, inset from its edges by the panel padding: the group is the body's panel and its tab the body's title, so a
 /// docked body pads and frames nothing itself.
@@ -1474,6 +1488,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             GroupItem::MoveTo(at) => self.move_to(panel, at),
             GroupItem::CollapseToIcons => self.run(panel, DockCommands::CollapseToIcons, None),
             GroupItem::AutoCollapse => self.run(panel, DockCommands::AutoCollapse, None),
+            GroupItem::ClosePanel => self.run(panel, DockCommands::ClosePanel, None),
+            GroupItem::CloseGroup => self.run(panel, DockCommands::CloseGroup, None),
         }
     }
 
@@ -2310,6 +2326,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let mode = if in_window { IconicMode::Flyouts } else { scene.config.iconic_mode };
         // The width the user gives a column by its inner edge leaves out its card's inset.
         let inset = card.map_or(0.0, |place| scene.sizes.inset(place));
+        let words = Env::of(ui).words::<MenuWords>();
+        let icon_rows = |panel: &P| icon_menu_rows(scene, &words, panel);
         let mut icons = |cell: Rect, open: Option<P>, card: Option<CardInset>| {
             let footer = scene.rail_footer.filter(|panel| mode == IconicMode::Rail && column.panels().any(|item| item == *panel));
             let pass = RefCell::new(&mut *self);
@@ -2322,7 +2340,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .auto_collapse(scene.auto_collapse)
                     .mode(mode)
                     .tab_look(scene.config.tab_look)
-                    .framed(scene.config.flush_docks && !in_window);
+                    .framed(scene.config.flush_docks && !in_window)
+                    .icon_menu(&icon_rows);
                 // The rail look is a docked rail's, as `framed` and the rail mode are: a floating window's icons keep
                 // the look around the dock.
                 let shown = match scene.config.rail_active_look.filter(|_| !in_window) {
@@ -2361,7 +2380,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             self.report.flyout.extend(output.edit.events);
             self.rail_work(output.front);
             let width = output.width.map(|width| width - inset);
-            ColumnWork { iconic: output.iconic, picked: output.picked, resized: Vec::new(), width, flyout: output.flyout }
+            ColumnWork {
+                iconic: output.iconic,
+                picked: output.picked,
+                icon_picked: output.icon_picked,
+                resized: Vec::new(),
+                width,
+                flyout: output.flyout,
+            }
         } else {
             if !in_window && scene.rail_beside(column) {
                 // The rail keeps to the dock's window edge and the expanded column shows inward of it.
@@ -2377,7 +2403,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 let Some(output) = icons(rail_cell, None, None) else { return };
                 self.rail_work(output.front);
                 // The rail's inner edge sets its own width, not the expanded column's.
-                self.column_work(column, ColumnWork { iconic: output.iconic, picked: output.picked, resized: Vec::new(), width: None, flyout: None });
+                let work = ColumnWork {
+                    iconic: output.iconic,
+                    picked: output.picked,
+                    icon_picked: output.icon_picked,
+                    resized: Vec::new(),
+                    width: None,
+                    flyout: None,
+                };
+                self.column_work(column, work);
                 if let (Some(width), Some(first)) = (output.width, column.groups.first().and_then(|group| group.panels.first())) {
                     self.report.actions.push(Action::resize_iconic(first.clone(), Some(width)));
                 }
@@ -2401,7 +2435,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 self.report.sources.extend(dividers);
             }
             let width = output.width.map(|width| width - inset);
-            ColumnWork { iconic: output.iconic, picked: output.picked, resized: output.resized, width, flyout: None }
+            ColumnWork { iconic: output.iconic, picked: output.picked, icon_picked: None, resized: output.resized, width, flyout: None }
         };
         self.column_work(column, work);
     }
@@ -2420,6 +2454,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
         if let Some(item) = work.picked {
             self.pick(first, item);
+        }
+        if let Some((panel, item)) = work.icon_picked {
+            self.pick(&panel, item);
         }
         for (anchor, height) in work.resized {
             self.report.actions.push(Action::resize_group(anchor, Some(height)));
@@ -2713,7 +2750,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             // The sides of a collapsed window set its column's width, as a docked collapsed column's inner edge does.
             if let Some(width) = output.collapsed_width {
-                let work = ColumnWork { iconic: None, picked: None, resized: Vec::new(), width: Some(width), flyout: None };
+                let work = ColumnWork { iconic: None, picked: None, icon_picked: None, resized: Vec::new(), width: Some(width), flyout: None };
                 self.column_work(&window.column, work);
             }
             // The OS close of a native window arrives here as well, also where the title row offers no Close.
