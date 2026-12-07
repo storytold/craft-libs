@@ -51,7 +51,8 @@ pub(crate) fn replace_checked(path: &Path, fill: impl FnOnce(&mut File) -> io::R
     };
     let written = fill(&mut file)
         .map_err(|e| write_error(e, path, &real, existed))
-        .and_then(|()| keep_permissions_at(&dir, &name, &file).map_err(|e| permissions_error(e, path)))
+        .and_then(|()| super::acl::drop_inherited_acl(&file, existed).map_err(|e| super::attributes_error(e, path)))
+        .and_then(|()| keep_permissions_at(&dir, &name, &file, &real.join(&name), path))
         .and_then(|()| {
             #[cfg(target_os = "macos")]
             keep_attributes_at(&dir, &name, &file).map_err(|e| super::attributes_error(e, path))?;
@@ -69,10 +70,41 @@ pub(crate) fn replace_checked(path: &Path, fill: impl FnOnce(&mut File) -> io::R
         remove_tmp();
         return Err(rename_error(e.into(), path, existed));
     }
-    // The new bytes are in place; a failed folder flush can't be undone and is best effort, as in
-    // the other writes. Opened for reading here: the folder handle may allow name lookups only.
-    let _ = rustix::fs::openat(&dir, ".", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).and_then(|d| rustix::fs::fsync(&d));
-    Ok(())
+    // The new bytes are in place and stay there; a failed folder flush is reported, as in the other
+    // writes.
+    flushed(flush_folder(&dir), path)
+}
+
+/// Flush the open folder `dir`. It is opened for reading here: the folder handle may allow name
+/// lookups only. A folder that can be searched but not read can't be opened to flush it, so it
+/// counts as a folder this file system can't flush (`Unsupported`), as in the other writes.
+fn flush_folder(dir: &OwnedFd) -> io::Result<()> {
+    let folder = match rustix::fs::openat(dir, ".", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()) {
+        Ok(folder) => folder,
+        // Looking `.` up needs search permission on the folder, so a folder whose access was
+        // taken away after the rename is still a failed flush.
+        Err(e) if e == rustix::io::Errno::ACCESS && rustix::fs::statat(dir, ".", AtFlags::empty()).is_ok() => {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, io::Error::from(e)));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    match rustix::fs::fsync(&folder) {
+        // Some file systems can't flush a folder at all.
+        Err(e) if e == rustix::io::Errno::INVAL || e == rustix::io::Errno::NOTSUP => {
+            Err(io::Error::new(io::ErrorKind::Unsupported, io::Error::from(e)))
+        }
+        flushed => flushed.map_err(io::Error::from),
+    }
+}
+
+/// The result of the folder flush after `path` was put in place: a folder that can't be flushed
+/// on this file system (`Unsupported`, `InvalidInput`) counts as flushed, and any other failure is
+/// reported as [`super::NotFlushed`], with the file already written.
+fn flushed(result: io::Result<()>, path: &Path) -> io::Result<()> {
+    match result {
+        Err(e) if !matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => Err(super::written_error(e, path)),
+        _ => Ok(()),
+    }
 }
 
 fn not_a_file_path(path: &Path) -> io::Error {
@@ -216,30 +248,60 @@ fn folder_now(dir: &OwnedFd, opened: &Path) -> PathBuf {
 
 /// Give the stage the permissions and group of the plain file at `name` in `dir` as it is now,
 /// after `fill`: a change made to them meanwhile is kept. The group bits are dropped when the
-/// stage can't be put in that file's group. A new file keeps the mode it was created with.
-fn keep_permissions_at(dir: &OwnedFd, name: &OsStr, stage: &File) -> io::Result<()> {
+/// stage can't be put in that file's group. On Linux the stage then gets that file's access ACL
+/// (read through `dir`; `shown` names the file in errors) before its mode is set, as in the other
+/// writes. A new file keeps the mode it was created with. `path` is the caller's path, for errors.
+fn keep_permissions_at(dir: &OwnedFd, name: &OsStr, stage: &File, shown: &Path, path: &Path) -> io::Result<()> {
     let old = match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(old) => old,
         Err(rustix::io::Errno::NOENT) => return Ok(()),
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(permissions_error(e.into(), path)),
     };
     if FileType::from_raw_mode(old.st_mode) != FileType::RegularFile {
         return Ok(());
     }
     let mut mode = Mode::from_raw_mode(old.st_mode);
-    let staged = rustix::fs::fstat(stage)?;
+    let staged = rustix::fs::fstat(stage).map_err(|e| permissions_error(e.into(), path))?;
     if mode.intersects(Mode::RWXG)
         && staged.st_gid != old.st_gid
         && rustix::fs::fchown(stage, None, Some(rustix::fs::Gid::from_raw(old.st_gid))).is_err()
     {
         mode.remove(Mode::RWXG);
     }
+    super::acl::keep_access_acl_at(stage, dir, name, &old, shown).map_err(|e| super::attributes_error(e, path))?;
     let mask = Mode::from_raw_mode(0o7777);
     // Read again: a group change can clear the set-user-ID and set-group-ID bits.
-    if Mode::from_raw_mode(rustix::fs::fstat(stage)?.st_mode) & mask == mode & mask {
+    let now = rustix::fs::fstat(stage).map_err(|e| permissions_error(e.into(), path))?;
+    if Mode::from_raw_mode(now.st_mode) & mask == mode & mask {
         return Ok(());
     }
-    rustix::fs::fchmod(stage, mode & mask).map_err(io::Error::from)
+    rustix::fs::fchmod(stage, mode & mask).map_err(|e| permissions_error(e.into(), path))
+}
+
+#[cfg(test)]
+mod flush_tests {
+    use std::io;
+    use std::path::Path;
+
+    /// A folder flush that fails after the rename is reported as not flushed; one the file system
+    /// can't do counts as flushed.
+    #[test]
+    fn a_failed_folder_flush_is_reported() {
+        let path = Path::new("doc.txt");
+        let e = super::flushed(Err(io::Error::from_raw_os_error(5)), path).unwrap_err();
+        assert!(crate::written_but_not_flushed(&e), "EIO is reported as not flushed: {e}");
+        assert!(super::flushed(Err(io::Error::new(io::ErrorKind::Unsupported, "no")), path).is_ok());
+        assert!(super::flushed(Err(io::Error::new(io::ErrorKind::InvalidInput, "no")), path).is_ok());
+        assert!(super::flushed(Ok(()), path).is_ok());
+    }
+
+    /// A folder that can be flushed is flushed through the open handle.
+    #[test]
+    fn an_open_folder_is_flushed() {
+        use rustix::fs::{Mode, OFlags};
+        let dir = rustix::fs::open(std::env::temp_dir(), OFlags::RDONLY | OFlags::DIRECTORY, Mode::empty()).unwrap();
+        assert!(super::flush_folder(&dir).is_ok());
+    }
 }
 
 #[cfg(target_os = "macos")]
