@@ -237,7 +237,10 @@ fn segment_counts_stay_inside_each_modes_range() {
     }
     assert_eq!(at(SymmetryMode::Dual).with_count(7).map(|s| s.axes().len()), Some(2));
     let stored: Symmetry = serde_json::from_str(r#"{"mode":"radial","center":{"x":10.0,"y":10.0},"rotation":0.0}"#).expect("an old stored symmetry");
-    assert_eq!(stored.axes().len(), 5);
+    assert_eq!((stored.count, stored.axes().len()), (5, 5), "the default is stored, not 0");
+    let wild: Symmetry =
+        serde_json::from_str(r#"{"mode":"mandala","center":{"x":10.0,"y":10.0},"rotation":0.0,"count":40}"#).expect("a stored symmetry");
+    assert_eq!(wild.count, 3, "a count outside the range reads as the default");
 }
 
 /// A drag of the centre in Transform Symmetry keeps the segment count: Radial 7 stays Radial 7.

@@ -63,7 +63,7 @@ const SPOKE_SHARE: f64 = 0.375;
 /// rotation in degrees clockwise (document y points down), 0 to 360.
 /// Serialises camelCase, the centre as kurbo's point: brush presets store the symmetry.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "StoredSymmetry")]
 #[non_exhaustive]
 pub struct Symmetry {
     /// Which axes the symmetry has.
@@ -73,9 +73,32 @@ pub struct Symmetry {
     /// Rotation in degrees clockwise, 0 to 360.
     pub rotation: f64,
     /// Radial's and Mandala's segment count, inside [`SymmetryMode::count_range`]; 0 for the
-    /// straight modes. A stored symmetry without one reads as the mode's default.
-    #[serde(default)]
+    /// straight modes. A stored symmetry without one, or with one outside the range, reads as the
+    /// mode's default.
     pub count: u8,
+}
+
+/// A [`Symmetry`] as stored: the count may be missing (stored before Radial and Mandala) or out of
+/// range, and reading it puts the mode's default in its place.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredSymmetry {
+    mode: SymmetryMode,
+    center: Point,
+    rotation: f64,
+    #[serde(default)]
+    count: Option<u8>,
+}
+
+impl From<StoredSymmetry> for Symmetry {
+    fn from(stored: StoredSymmetry) -> Symmetry {
+        let StoredSymmetry { mode, center, rotation, count } = stored;
+        let count = match (mode.count_range(), count) {
+            (Some(range), Some(count)) if range.contains(&count) => count,
+            _ => mode.default_count(),
+        };
+        Symmetry { mode, center, rotation, count }
+    }
 }
 
 impl Symmetry {
