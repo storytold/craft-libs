@@ -220,9 +220,9 @@ impl std::fmt::Debug for Tablet {
 
 /// Starts reading tablet tool events for `window` in a thread named `thread_name`.
 ///
-/// `Ok(None)` when the window is not a Wayland window. `Err` when the compositor cannot be reached, does not offer
-/// `zwp_tablet_manager_v2`, or the thread cannot start, which includes a `thread_name` that contains a NUL byte. `on_event` runs on the reader thread for each tool event, and
-/// `on_closed` once when the thread ends: the connection failed, `on_event` panicked, or the [`Tablet`] was dropped.
+/// `Err` when `thread_name` contains a NUL byte, for any window. Otherwise `Ok(None)` when the window is not a Wayland
+/// window, and `Err` when the compositor cannot be reached, does not offer `zwp_tablet_manager_v2`, or the thread
+/// cannot start. `on_event` runs on the reader thread for each tool event, and `on_closed` once when the thread ends: the connection failed, `on_event` panicked, or the [`Tablet`] was dropped.
 /// Neither may wait on the thread that drops the [`Tablet`].
 ///
 /// The reader keeps `window` alive until it stops, since the window keeps the display connection open; drop the
@@ -236,13 +236,13 @@ pub fn spawn_tablet<W>(
 where
     W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
 {
+    if thread_name.contains('\0') {
+        return Err("the tablet thread name contains a NUL byte".to_owned());
+    }
     let (Ok(window_handle), Ok(display_handle)) = (window.window_handle(), window.display_handle()) else { return Ok(None) };
     let (RawWindowHandle::Wayland(_), RawDisplayHandle::Wayland(display)) = (window_handle.as_raw(), display_handle.as_raw()) else {
         return Ok(None);
     };
-    if thread_name.contains('\0') {
-        return Err("the tablet thread name contains a NUL byte".to_owned());
-    }
     // SAFETY: the display is the window's open `wl_display`. The reader holds `window` until every object made from this
     // backend has been dropped (`run`), and the window keeps its display open while it lives (the raw-window-handle
     // contract for a handle borrowed from it). A backend made from a foreign display does not close it when dropped.
@@ -781,6 +781,12 @@ mod tests {
         fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
             Ok(DisplayHandle::web())
         }
+    }
+
+    #[test]
+    fn a_thread_name_with_a_nul_byte_is_an_error_for_a_window_that_is_not_wayland() {
+        let started = spawn_tablet("test-tablet\0nul", Arc::new(NotWayland), |_| {}, || {});
+        assert!(matches!(&started, Err(reason) if reason.contains("NUL")), "{started:?}");
     }
 
     #[test]
