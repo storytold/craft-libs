@@ -392,8 +392,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// Also match group labels without their children, and leave a search with no matches blank.
     #[prop]
     group_search: bool,
-    /// Keep selection in the view, seeded by changes to the host selection and cleared by editing the search.
-    /// The host still receives selection events, and its selection binding is never written.
+    /// Keep selection in the view. Seed it from the host when its selection changes or the selected rows are removed.
+    /// Editing the search clears the view and reports the change without writing to the host binding.
     #[prop]
     view_selection: bool,
     /// The host's controls at the reading end of the toolbar.
@@ -784,6 +784,17 @@ fn seen<K: Clone, E>(events: Vec<CollectionEvent<K, E>>) -> Vec<Seen<K>> {
     out
 }
 
+fn retain_present_selection<K: Eq>(selection: &mut Selection<K>, rows: &[PresetRow<K>]) {
+    let present = |key: &K| rows.iter().any(|row| &row.key == key);
+    selection.items.retain(present);
+    if selection.lead.as_ref().is_some_and(|key| !present(key)) {
+        selection.lead = None;
+    }
+    if selection.anchor.as_ref().is_some_and(|key| !present(key)) {
+        selection.anchor = None;
+    }
+}
+
 /// What the browser keeps in its container's memory: the row the open menu was asked for, and the state as read and
 /// as the pass changes it, which the body and the footer region share. The binding is written once, by the last
 /// region that runs.
@@ -932,7 +943,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             if toolbar && !search {
                 local.filter.clear();
             }
-            let band_events = band.as_mut().map(|band| band.show(ui)).unwrap_or_default();
+            let mut events = band.as_mut().map(|band| band.show(ui)).unwrap_or_default();
             // Under `Rule` every group is open and the state's open groups are not read.
             let open: Vec<bool> = if group_heads == GroupHeads::Rule {
                 vec![true; rows.len()]
@@ -946,13 +957,23 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             };
             if view_selection {
                 let memory = cx.keep::<BrowserMemory<K>>();
-                if memory.host_selection == held {
+                let host_unchanged = memory.host_selection == held;
+                if host_unchanged {
                     held.clone_from(&memory.view_selection);
                 } else {
                     memory.host_selection.clone_from(&held);
                 }
+                let had_items = !held.items.is_empty();
+                retain_present_selection(&mut held, rows);
+                if host_unchanged && had_items && held.items.is_empty() {
+                    held.clone_from(&memory.host_selection);
+                    retain_present_selection(&mut held, rows);
+                }
                 if search_edited {
-                    held = Selection::default();
+                    if !held.items.is_empty() {
+                        events.push(PresetEvent::Selection(SelectionChange::Clear));
+                    }
+                    held.apply(SelectionChange::Clear);
                 }
             }
             let mut sent = Vec::new();
@@ -991,7 +1012,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 sent: Outbox::new(&mut sent),
             };
             let _ = MemoView::new("presets", props, list_view::<K>).show(ui);
-            let mut events = band_events;
             let mut menu_target = cx.keep::<BrowserMemory<K>>().menu_target.clone();
             for run in sent {
                 for event in run.events {

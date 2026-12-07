@@ -4,6 +4,7 @@
 //! picker stays open under the alert; a typed Size fraction is cut off; the recent row under the search row picks its
 //! presets and Show Recent Brushes hides it.
 
+use craft_behavior::SelectionChange;
 use craft_draw::ui::brush_presets::{
     BrushCardParts, BrushPick, BrushPickerSettings, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushRowPaint, BrushesPanel, brush_row,
 };
@@ -17,7 +18,7 @@ use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, trial};
 use craft_ui::text::RangeAlert;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const HARD: u32 = 2;
@@ -29,13 +30,13 @@ fn two_rows(parts: &BrushCardParts, env: &Env) -> Vec<PresetRow<u32>> {
     vec![brush_row(1, "Soft Round", 0, 45.0, *parts, env, &paint), brush_row(HARD, "Hard Round", 0, 12.0, *parts, env, &paint)]
 }
 
-fn panel_rows(_: &(), _: &Env) -> Vec<PresetRow<u32>> {
-    vec![
-        PresetRow::group(4, "Brush Library", 0),
-        PresetRow::item(1, "Soft Round", 2),
-        PresetRow::group(3, "General Brushes", 2),
-        PresetRow::item(HARD, "Hard Round", 4),
-    ]
+fn panel_rows(include_soft: &bool, _: &Env) -> Vec<PresetRow<u32>> {
+    let mut rows = vec![PresetRow::group(4, "Brush Library", 0)];
+    if *include_soft {
+        rows.push(PresetRow::item(1, "Soft Round", 2));
+    }
+    rows.extend([PresetRow::group(3, "General Brushes", 2), PresetRow::item(HARD, "Hard Round", 4)]);
+    rows
 }
 
 #[trial]
@@ -46,8 +47,10 @@ fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush()
         let mut diameter = 12.0;
         let picks = Rc::new(RefCell::new(Vec::new()));
         let seen_picks = Rc::clone(&picks);
+        let include_soft = Rc::new(Cell::new(true));
+        let source_has_soft = Rc::clone(&include_soft);
         let mut fixture = Fixture::new(move |ui| {
-            let source = PresetSource::new((), PresetFns::new(panel_rows));
+            let source = PresetSource::new(source_has_soft.get(), PresetFns::new(panel_rows));
             let out = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0).selected(HARD).show(ui);
             seen_picks.borrow_mut().extend(out.picks);
         });
@@ -60,6 +63,8 @@ fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush()
         let search = fixture.by_label("Search").expect("the panel has a search field");
         for query in ["Hard", "general", "qzxv"] {
             fixture.click(&search).key(Key::A, Modifiers::COMMAND).type_text(query).settle();
+            let clears = picks.borrow().iter().filter(|pick| matches!(pick, BrushPick::List(PresetEvent::Selection(SelectionChange::Clear)))).count();
+            assert_eq!(clears, 1, "only the first search edit clears a selection in {view:?}");
             assert!(fixture.by_label("No presets match").is_none(), "{query}: no search notice in {view:?}");
             assert!(fixture.by_label("Soft Round").is_none(), "{query}: no unrelated tile in {view:?}");
             assert_eq!(fixture.by_label("Brush Library").is_some(), query != "qzxv");
@@ -78,6 +83,11 @@ fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush()
         fixture.settle();
         assert!(selected(&fixture, "Soft Round"), "the menu target has the outline in {view:?}");
         assert!(!selected(&fixture, "Hard Round"));
+
+        include_soft.set(false);
+        fixture.settle();
+        assert!(fixture.by_label("Soft Round").is_none(), "the context target is gone in {view:?}");
+        assert!(selected(&fixture, "Hard Round"), "deleting the context target re-outlines the loaded brush in {view:?}");
         assert!(!picks.borrow().iter().any(|pick| matches!(pick, BrushPick::Select(_) | BrushPick::Activate(_))));
     }
 }
