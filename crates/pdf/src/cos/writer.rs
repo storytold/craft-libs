@@ -147,7 +147,7 @@ fn write_string(s: &PdfString, out: &mut Vec<u8>) {
     out.push(b')');
 }
 
-fn write_dict(d: &Dict, out: &mut Vec<u8>) {
+pub(super) fn write_dict(d: &Dict, out: &mut Vec<u8>) {
     out.extend_from_slice(b"<<");
     for (k, v) in d.iter() {
         write_name(k, out);
@@ -171,7 +171,7 @@ fn write_stream(s: &Stream, out: &mut Vec<u8>) {
 /// would have to be encrypted (an attached file put in, say), which would be written in the clear.
 /// A stream naming a crypt filter whose method the handler can't decrypt is held as stored too, and
 /// an edited one would be written as if encrypted with it.
-fn keyless_check(doc: &Document) -> Result<(), CosError> {
+pub(super) fn keyless_check(doc: &Document) -> Result<(), CosError> {
     let locked = doc.embedded_files_locked();
     if !locked && !doc.security().is_some_and(defines_unsupported) {
         return Ok(());
@@ -191,14 +191,14 @@ fn keyless_check(doc: &Document) -> Result<(), CosError> {
 }
 
 /// Whether `h` defines a crypt filter whose method it can't decrypt (ISO 32000-2 Table 25).
-fn defines_unsupported(h: &crate::crypt::SecurityHandler) -> bool {
+pub(super) fn defines_unsupported(h: &crate::crypt::SecurityHandler) -> bool {
     h.dict().crypt_filters.iter().any(|(_, m)| *m == crate::crypt::Method::Unsupported)
 }
 
 /// A stream encrypted with a method the handler can't decrypt is held as stored: it can keep its
 /// number and its document's security, nothing else, or it would be written as plaintext or under a
 /// key it wasn't made with.
-fn unsupported_stream() -> CosError {
+pub(super) fn unsupported_stream() -> CosError {
     CosError::Security(
         "a stream is encrypted with an unsupported algorithm (its crypt filter's /CFM): it can be saved only incrementally, with the document's security unchanged".into(),
     )
@@ -207,7 +207,7 @@ fn unsupported_stream() -> CosError {
 /// The object as written: encrypted with its (output) number when the document is encrypted,
 /// except the `/Encrypt` dictionary itself (`source_num` is its number in the source document).
 /// `o` has the document's numbers in its references ([`crate::cos::security::transform`]).
-fn prepared<'a>(doc: &Document, source_num: u32, num: u32, generation: u16, o: &'a Object) -> Cow<'a, Object> {
+pub(super) fn prepared<'a>(doc: &Document, source_num: u32, num: u32, generation: u16, o: &'a Object) -> Cow<'a, Object> {
     match doc.output_security() {
         (Some(h), encrypt_num) if Some(source_num) != encrypt_num && !doc.stored_as_is(source_num) => {
             let pass = if doc.encryption_changed() { crate::cos::security::Pass::EncryptReplacing } else { crate::cos::security::Pass::Encrypt };
@@ -217,7 +217,7 @@ fn prepared<'a>(doc: &Document, source_num: u32, num: u32, generation: u16, o: &
     }
 }
 
-fn write_indirect(num: u32, generation: u16, o: &Object, out: &mut Vec<u8>) {
+pub(super) fn write_indirect(num: u32, generation: u16, o: &Object, out: &mut Vec<u8>) {
     #[cfg(test)]
     STAGED.with(|staged| staged.set(staged.get() + 1));
     let _ = writeln!(out, "{num} {generation} obj");
@@ -353,12 +353,12 @@ pub fn write_incremental(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, 
 /// /Encrypt and from its unknown entries, breadth-first, with the new number each gets
 /// (aliases of one slot included) and, in visit order, whether it is a stream and the parsed
 /// object where the budget allowed keeping it.
-type SaveOrder = (HashMap<ObjRef, u32>, Vec<(ObjRef, bool)>, Vec<Option<Arc<Object>>>);
+pub(super) type SaveOrder = (HashMap<ObjRef, u32>, Vec<(ObjRef, bool)>, Vec<Option<Arc<Object>>>);
 
 /// Number the objects reachable from the trailer. `retain` keeps parsed objects for the write
 /// pass, up to the budget. A caller that needs only the numbers passes `false`, so the traversal
 /// holds no parsed objects beyond the current one.
-fn full_save_order(reader: &mut ObjectReader, trailer_in: &Dict, retain: bool) -> Result<SaveOrder, CosError> {
+pub(super) fn full_save_order(reader: &mut ObjectReader, trailer_in: &Dict, retain: bool) -> Result<SaveOrder, CosError> {
     // Breadth-first walk from the trailer, assigning new numbers in visit order.
     let mut map: HashMap<ObjRef, u32> = HashMap::new();
     // Record the type while traversing so classifying packed objects needs no second parse.
@@ -668,7 +668,7 @@ impl KeptObjects {
 
 /// The object to write for `r`: the one parsed while numbering when it was kept, else `r` read
 /// again.
-fn written_object(reader: &mut ObjectReader, r: ObjRef, is_stream: bool, kept: Option<Arc<Object>>) -> Result<Arc<Object>, CosError> {
+pub(super) fn written_object(reader: &mut ObjectReader, r: ObjRef, is_stream: bool, kept: Option<Arc<Object>>) -> Result<Arc<Object>, CosError> {
     match kept {
         Some(o) => Ok(o),
         None => reread(reader, r, is_stream),
@@ -682,7 +682,7 @@ fn sink_error(e: &std::io::Error) -> CosError {
 }
 
 /// Assemble the full rewrite's trailer and apply its identifier policy.
-fn full_save_trailer(doc: &Document, trailer_in: &Dict, map: &HashMap<ObjRef, u32>, opts: &SaveOptions, out: &[u8]) -> Dict {
+pub(super) fn full_save_trailer(doc: &Document, trailer_in: &Dict, map: &HashMap<ObjRef, u32>, opts: &SaveOptions, out: &[u8]) -> Dict {
     let mut trailer = Dict::new();
     for key in [&b"Root"[..], b"Info", b"Encrypt"] {
         if let Some(r) = trailer_in.reference(key).and_then(|r| map.get(&r)) {
@@ -824,7 +824,7 @@ pub(crate) fn collect_refs(o: &Object, f: &mut impl FnMut(ObjRef)) {
     }
 }
 
-fn renumber(o: &Object, map: &HashMap<ObjRef, u32>) -> Object {
+pub(super) fn renumber(o: &Object, map: &HashMap<ObjRef, u32>) -> Object {
     match o {
         Object::Ref(r) => map.get(r).map(|n| Object::Ref(ObjRef::new(*n, 0))).unwrap_or(Object::Null),
         Object::Array(a) => Object::Array(a.iter().map(|x| renumber(x, map)).collect()),
@@ -926,7 +926,7 @@ fn write_xref_stream(out: &mut Vec<u8>, base: u64, trailer: &mut Dict, mut rows:
     trailer.set(b"Size".to_vec(), Object::Int(num as i64 + 1));
 }
 
-fn stamp_mod_date(doc: &mut Document, opts: &SaveOptions) {
+pub(super) fn stamp_mod_date(doc: &mut Document, opts: &SaveOptions) {
     let Some(date) = &opts.mod_date else { return };
     let date = Object::String(PdfString::literal(date.as_bytes().to_vec()));
     match doc.trailer().get(b"Info").cloned() {
