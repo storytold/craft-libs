@@ -74,6 +74,11 @@ fn main() {
                 let answered = (0..times).take_while(|_| matches!(lines.next(), Some(Ok(_)))).count();
                 Ok(json!(answered))
             }
+            "aside" => {
+                // Something for the app, said while it works on the request.
+                send(&mut out, &json!({"jsonrpc": "2.0", "method": "aside/said", "params": {"n": 1}}));
+                Ok(json!("done"))
+            }
             "trailing" => {
                 // The answer and a request of its own, written together.
                 let answer = json!({"jsonrpc": "2.0", "id": id, "result": "done"});

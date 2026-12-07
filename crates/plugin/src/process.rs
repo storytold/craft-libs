@@ -168,11 +168,19 @@ mod native {
             }
             if self.meter.hit(now_secs) {
                 log::warn!("plugin {id}: more than {} messages a second: stopped", push::FLOOD_RATE);
-                self.flooded = true;
-                push::push(id, Incoming::Flood);
+                self.cut_off(id);
                 return false;
             }
             true
+        }
+
+        /// The plugin flooded the app, by either limit: nothing more of it is pushed, and the
+        /// app is told once.
+        fn cut_off(&mut self, id: &str) {
+            if !self.flooded {
+                self.flooded = true;
+                push::push(id, Incoming::Flood);
+            }
         }
     }
 
@@ -291,7 +299,9 @@ mod native {
                                         Ok(()) => {}
                                         Err(TrySendError::Full(_)) => {
                                             log::warn!("plugin {rid}: more than {MAX_INBOX} messages during one request: stopped");
-                                            push::push(&rid, Incoming::Flood);
+                                            // What already waits for the request isn't handed
+                                            // on to the push queue when the request ends.
+                                            routing.cut_off(&rid);
                                             break;
                                         }
                                         Err(TrySendError::Disconnected(_)) => break,
@@ -452,7 +462,16 @@ mod native {
                         return Err(late());
                     }
                     let answer = host(call, msg.get("params").unwrap_or(&Json::Null));
-                    if let Some(rid) = msg.get("id") {
+                    if msg.get("id").is_none() {
+                        // A notification this request's host doesn't take is one for the app,
+                        // as it would be between two requests.
+                        if answer.is_err_and(|e| e.code == HostError::unknown().code) {
+                            let now = self.started.elapsed().as_secs();
+                            if crate::lock(&self.routing).admit(&self.id, now) {
+                                push::push(&self.id, Incoming::Message(msg));
+                            }
+                        }
+                    } else if let Some(rid) = msg.get("id") {
                         let reply = match answer {
                             Ok(result) => json!({"jsonrpc": "2.0", "id": rid, "result": result}),
                             Err(e) => json!({"jsonrpc": "2.0", "id": rid, "error": {"code": e.code, "message": e.message, "data": e.data}}),
@@ -529,6 +548,18 @@ mod native {
             }
             assert!(admitted < push::FLOOD_RATE * 2 * push::FLOOD_SECONDS, "the flood was cut off");
             assert!(!routing.admit(id, 1_000), "and a quiet spell doesn't bring the plugin back");
+            assert_eq!(push::take_for(id).iter().filter(|p| p.incoming == Incoming::Flood).count(), 1);
+        }
+
+        #[test]
+        fn a_plugin_cut_off_for_one_limit_is_cut_off_for_the_other() {
+            let id = "unit.routing.cutoff";
+            let mut routing = Routing::default();
+            assert!(routing.admit(id, 0));
+            // The reader does this when a request's messages overflow.
+            routing.cut_off(id);
+            routing.cut_off(id);
+            assert!(!routing.admit(id, 0), "what the request left isn't handed on");
             assert_eq!(push::take_for(id).iter().filter(|p| p.incoming == Incoming::Flood).count(), 1);
         }
     }

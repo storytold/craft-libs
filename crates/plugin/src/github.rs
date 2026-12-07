@@ -24,6 +24,11 @@ fn valid_segment(s: &str) -> bool {
     !s.is_empty() && s.len() <= 100 && s != "." && s != ".." && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+fn strip_prefix_any_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then(|| s.get(prefix.len()..)).flatten()
+}
+
 /// Reads `https://github.com/owner/repo[.git][/releases/tag/T | /releases/latest | /tree/REF]`,
 /// with or without the scheme or `www.`, or plain `owner/repo`.
 pub fn parse_github_url(url: &str) -> Result<Repo, String> {
@@ -31,9 +36,10 @@ pub fn parse_github_url(url: &str) -> Result<Repo, String> {
     // The query and fragment go first, so `…/tree/main/?tab=readme` names the ref `main`.
     let whole = url.trim();
     let s = whole.split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
-    let rest = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://")).unwrap_or(s);
-    let rest = rest.strip_prefix("www.").unwrap_or(rest);
-    let path = match rest.strip_prefix("github.com/") {
+    // Schemes and host names are the same in any case.
+    let rest = strip_prefix_any_case(s, "https://").or_else(|| strip_prefix_any_case(s, "http://")).unwrap_or(s);
+    let rest = strip_prefix_any_case(rest, "www.").unwrap_or(rest);
+    let path = match strip_prefix_any_case(rest, "github.com/") {
         Some(p) => p,
         None if !s.contains("://") && rest.split('/').count() == 2 => rest,
         None => return Err(bad()),

@@ -222,6 +222,27 @@ fn a_relative_folder_starts_the_program_in_it() {
 }
 
 #[test]
+fn a_notification_during_a_request_goes_to_whoever_takes_it() {
+    let _turn = serial();
+    let mut c = start("it.aside");
+    // The request's host doesn't know it: it is the app's, as it would be between two requests.
+    assert_eq!(c.request("aside", Json::Null, LONG).unwrap(), json!("done"));
+    let got = pushed("it.aside", |g| !g.is_empty());
+    assert!(matches!(got.first(), Some(Incoming::Message(m)) if m["method"] == "aside/said"), "{got:?}");
+    // A host that takes it has it, and the app doesn't get it a second time.
+    let mut heard = 0;
+    let mut host = |method: &str, _: &Json| {
+        heard += usize::from(method == "aside/said");
+        Ok(Json::Null)
+    };
+    assert_eq!(c.request_with("aside", Json::Null, LONG, &mut host).unwrap(), json!("done"));
+    assert_eq!(heard, 1);
+    c.shutdown();
+    let rest = pushed("it.aside", |g| g.iter().any(|i| matches!(i, Incoming::Exited(_))));
+    assert!(!rest.iter().any(|i| matches!(i, Incoming::Message(_))), "{rest:?}");
+}
+
+#[test]
 fn a_request_of_the_add_ins_right_behind_its_answer_reaches_the_app() {
     let _turn = serial();
     // Whether it arrives while the request still waits or just after, it ends in the push queue.

@@ -15,6 +15,8 @@ fn github_addresses_are_read() {
     // A query or fragment after a trailing slash doesn't end up in the ref.
     assert_eq!(parse_github_url("https://github.com/acme/fin/tree/main/?tab=readme"), Ok(repo("acme", "fin", Version::Tree("main".into()))));
     assert_eq!(parse_github_url("https://github.com/acme/fin/#readme"), Ok(repo("acme", "fin", Version::Latest)));
+    // The scheme and the host in any case; the owner and repository as written.
+    assert_eq!(parse_github_url("HTTPS://WWW.GitHub.com/Acme/Fin"), Ok(repo("Acme", "Fin", Version::Latest)));
     for bad in [
         "",
         "https://gitlab.com/acme/fin",
