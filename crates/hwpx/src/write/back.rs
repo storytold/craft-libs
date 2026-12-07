@@ -1537,8 +1537,29 @@ fn resize_edits(sec: &Section, q: usize, w: f32, h: f32) -> Vec<Edit> {
             "sz" | "curSz" => set(k, &[("width", wd.to_string()), ("height", ht.to_string())]),
             "renderingInfo" => {
                 if let Some((ow, oh)) = org.filter(|(a, b)| *a > 0.0 && *b > 0.0) {
+                    // a mirrored picture (scale -1 on an axis, moved back by its size) stays
+                    // mirrored: the sign is kept and the move follows the new size
+                    let (mut flip_h, mut flip_v) = (false, false);
                     for sca in sec.kids(k, Some("scaMatrix")) {
-                        set(sca, &[("e1", format!("{:.6}", wd as f64 / ow)), ("e5", format!("{:.6}", ht as f64 / oh))]);
+                        flip_h |= sec.attr(sca, "e1", "1").trim_start().starts_with('-');
+                        flip_v |= sec.attr(sca, "e5", "1").trim_start().starts_with('-');
+                        let sign = |flip: bool| if flip { "-" } else { "" };
+                        set(
+                            sca,
+                            &[("e1", format!("{}{:.6}", sign(flip_h), wd as f64 / ow)), ("e5", format!("{}{:.6}", sign(flip_v), ht as f64 / oh))],
+                        );
+                    }
+                    let cur = sec.kids(q, Some("curSz")).first().map(|&c| {
+                        let n = |a: &str| sec.attr(c, a, "0").parse::<i64>().unwrap_or(0);
+                        (n("width"), n("height"))
+                    });
+                    if let Some((cw, ch)) = cur.filter(|_| flip_h || flip_v) {
+                        for t in sec.kids(k, Some("transMatrix")).into_iter().take(1) {
+                            let n = |a: &str| sec.attr(t, a, "0").parse::<f64>().unwrap_or(0.0);
+                            let e3 = n("e3") + if flip_h { (wd - cw) as f64 } else { 0.0 };
+                            let e6 = n("e6") + if flip_v { (ht - ch) as f64 } else { 0.0 };
+                            set(t, &[("e3", format!("{e3}")), ("e6", format!("{e6}"))]);
+                        }
                     }
                 }
             }

@@ -590,6 +590,23 @@ fn new_hwpx_mirrors_a_picture_in_its_matrices() {
         _ => None,
     });
     assert!(flipped.is_some(), "read back");
+    // made half as large and saved back: still mirrored, moved back by its new width
+    let mut doc = back;
+    for b in doc.body.iter_mut() {
+        if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(b) {
+            for o in p.objects.iter_mut() {
+                if let InlineObject::Image { w, h, .. } = o {
+                    (*w, *h) = (*w / 2.0, *h / 2.0);
+                }
+            }
+        }
+    }
+    let saved = crate::write(&doc).unwrap();
+    let sec = xml::parse(zip_part(&saved, "Contents/section0.xml").as_bytes(), false).unwrap();
+    let ri = sec.iter("hp:pic").next().and_then(|p| p.find("hp:renderingInfo")).expect("renderingInfo");
+    let num = |m: &str, k: &str| -> f64 { ri.find(m).and_then(|e| e.get(k)).and_then(|v| v.parse().ok()).unwrap_or(f64::NAN) };
+    assert!(num("hc:scaMatrix", "e1") < 0.0, "still scaled by -1 across");
+    assert_eq!(num("hc:transMatrix", "e3"), 2000.0, "moved back by its new width");
 }
 
 /// A turned group is written upright and reported. Written turned (as a picture is), Hancom's
