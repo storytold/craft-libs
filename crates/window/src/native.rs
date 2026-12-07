@@ -1,5 +1,6 @@
 //! `NativeWindow`: the operating system's window behind an app window, for what egui has no command for: the
-//! Windows hit test of an app-drawn frame (snap layouts, native move and resize) and a window's opacity.
+//! Windows hit test of an app-drawn frame (snap layouts, native move and resize), keeping an app-drawn frame's window
+//! borderless on Windows, and a window's opacity.
 //!
 //! The hit test is answered by [`Hits`], which the app side implements from the exclusive parts of its last pass.
 //! The pure part (which zone is which `WM_NCHITTEST` value) is here and runs everywhere; the Win32 calls are in
@@ -161,6 +162,23 @@ impl NativeWindow {
         #[cfg(not(windows))]
         {
             crate::mac::set_opacity(&self.title, opacity)
+        }
+    }
+
+    /// Keeps an undecorated window (one the app draws the frame of) borderless: on Windows, takes off the caption and
+    /// border styles winit gives it, which some systems still reserve for the window surface so the content draws
+    /// offset from the pointer, and keeps a maximize of it clear of the taskbar unless the window is in full screen
+    /// (`fullscreen`), which covers the whole monitor. winit puts the styles back when it changes the window's flags,
+    /// so a caller calls this each pass. Returns whether it changed the window: never on other platforms.
+    pub fn keep_borderless(&self, fullscreen: bool) -> bool {
+        #[cfg(windows)]
+        {
+            crate::win32::keep_borderless(self.hwnd, fullscreen)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = fullscreen;
+            false
         }
     }
 

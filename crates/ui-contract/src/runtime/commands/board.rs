@@ -3,7 +3,7 @@
 
 use super::{
     AppCatalog, CommandChain, CommandGate, CommandInput, CommandScope, CommandSet, CommandState, EditCommands, FirePhase, FireSource, Fired,
-    ResolvedCommand, WindowShortcut, registry, yields_default,
+    QuitCommand, ResolvedCommand, ToolWindowCommand, WindowShortcut, registry, yields_default,
 };
 use crate::contract::Revision;
 use crate::runtime::egui::sizing::{Rerun, request_discard};
@@ -166,8 +166,8 @@ pub(crate) struct Board {
     gens: Gens,
     /// Scoped commands waiting for their instance.
     queue: Vec<Fired>,
-    /// App-scope commands for the next `FrameOutput`.
-    out: Vec<Fired>,
+    /// App-scope commands for the next `FrameOutput`, with the viewport and pass that fired them.
+    out: Vec<(ViewportId, u64, Fired)>,
     /// The latest point-bearing clipboard request in each viewport.
     pending_pastes: HashMap<ViewportId, Fired>,
     /// The app's `CommandInput::paste_reads_clipboard`.
@@ -674,6 +674,11 @@ impl Board {
         self.registry.get(&command.id).or_else(|| self.app.as_ref()?.get(command))
     }
 
+    /// Whether `command` is the frame's app catalog's own: no linked set defines it.
+    fn in_app_catalog(&self, command: &CommandRef) -> bool {
+        self.registry.get(&command.id).is_none() && self.app.as_ref().is_some_and(|app| app.get(command).is_some())
+    }
+
     /// The scope name of `command`; commands no definition names belong to the application.
     fn scope_of(&self, command: &CommandRef) -> &str {
         self.def(command).map_or(CommandScope::APP.name(), |def| def.scope.as_str())
@@ -708,14 +713,16 @@ impl Board {
     }
 
     /// The non-app scopes around the focus, innermost first. An instance of a child scope also brings the scopes it
-    /// is declared inside, after its own.
+    /// is declared inside, after every enclosing instance's own: the keymap ranks by this order, and a panel around the
+    /// focus is nearer than a scope the focused one was only declared inside.
     fn scopes_around(&self, chain: &[Id]) -> Vec<&'static str> {
-        let mut scopes: Vec<&'static str> = Vec::new();
-        for instance in chain.iter().rev().filter_map(|id| self.instances.get(*id)) {
-            let lineage = self.lineage(instance.scope.name());
-            scopes.push(lineage[0]);
-            let parents: Vec<&'static str> = lineage[1..].iter().copied().filter(|scope| !scopes.contains(scope)).collect();
-            scopes.extend(parents);
+        let mut scopes: Vec<&'static str> = chain.iter().rev().filter_map(|id| self.instances.get(*id)).map(|i| i.scope.name()).collect();
+        for own in scopes.clone() {
+            for parent in self.lineage(own).into_iter().skip(1) {
+                if !scopes.contains(&parent) {
+                    scopes.push(parent);
+                }
+            }
         }
         scopes.retain(|scope| !is_app(scope));
         scopes
@@ -807,6 +814,8 @@ impl Board {
         let key = match declaring {
             Some(Declaration::Instance(id)) => self.numbers.get(command.id.as_str()).map(|&number| (number, Some(id))),
             Some(Declaration::Focused { .. }) => None,
+            // The app's states (`CommandInput::states`) enable its catalog's commands; the instance only routes them.
+            None if self.in_app_catalog(command) => self.state_key(command, None),
             None => self.state_key(command, instance),
         };
         // An app-scope state is the app's held one; an instance's is this frame's publish, else last frame's.
@@ -1018,6 +1027,10 @@ fn build_keymap(
     }
     let app_defs: Vec<CommandDef> =
         app.map(|app| app.defs().iter().filter(|def| registry.get(&def.command.id).is_none()).cloned().collect()).unwrap_or_default();
+    // `AppCatalog::new` refuses a context scope, so an app def's scope is the app's or a panel's.
+    for def in app_defs.iter().filter(|def| !def.scope.is_app()) {
+        scopes = scopes.with_panel(def.scope.as_str());
+    }
     // The window-shortcut yield below reads the registry's definitions only.
     let joined = |defs: &[CommandDef]| -> Vec<CommandDef> { defs.iter().chain(&app_defs).cloned().collect() };
     let mut defs = registry.defs_for(platform);
@@ -1337,7 +1350,38 @@ pub(crate) fn window_shortcuts(ctx: &Context) -> Arc<[(WindowShortcut, Chord)]> 
 
 /// The app-scope commands fired since the last call.
 pub(crate) fn take_fired(ctx: &Context) -> Vec<Fired> {
-    with(ctx, |board| std::mem::take(&mut board.out))
+    with(ctx, |board| std::mem::take(&mut board.out).into_iter().map(|(_, _, fired)| fired).collect())
+}
+
+/// Takes the app-scope commands fired by key events in the running viewport's pass, leaving non-key commands,
+/// other viewports' or passes' commands, `QuitCommand` and `ToolWindowCommand` in the frame output, which acts on
+/// them. Each taken command is recorded as delivered.
+pub fn take_key_fired(ctx: &Context) -> Vec<Fired> {
+    if crate::runtime::measure::active(ctx) {
+        return Vec::new();
+    }
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    with(ctx, |board| {
+        let mut taken = Vec::new();
+        let mut keep = Vec::with_capacity(board.out.len());
+        for (entry_viewport, entry_pass, fired) in std::mem::take(&mut board.out) {
+            if entry_viewport == viewport
+                && entry_pass == pass_nr
+                && fired.source == FireSource::Key
+                && fired.place.is_some()
+                && QuitCommand::from_ref(&fired.command).is_none()
+                && ToolWindowCommand::from_ref(&fired.command).is_none()
+            {
+                board.delivered.push(fired.clone());
+                taken.push(fired);
+            } else {
+                keep.push((entry_viewport, entry_pass, fired));
+            }
+        }
+        board.out = keep;
+        taken
+    })
 }
 
 /// The commands fired since the last call, whatever they were routed to, and from now on records them: the testing
@@ -1821,15 +1865,25 @@ fn queue(ctx: &Context, fired: Fired) {
         crate::runtime::egui::clipboard::request_paste(ctx);
         return;
     }
-    with(ctx, |board| if fired.target.is_some() { board.queue.push(fired) } else { board.out.push(fired) });
+    // An app catalog's command goes to the app (`FrameOutput.fired`), with the instance it was routed to as its target.
+    let to_app = with(ctx, |board| fired.target.is_none() || board.in_app_catalog(&fired.command));
+    // A command a chord fires at the app sees the focused field's typed text: its draft commits in this pass, before
+    // the app reads it. A command the focused part or an instance takes itself keeps the draft; a release runs none.
+    if to_app && fired.source == FireSource::Key && fired.phase != FirePhase::Release {
+        focus::commit_focused(ctx);
+    }
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    with(ctx, |board| push_routed(board, viewport, pass_nr, fired));
     // A scoped entry is taken next pass, so the root viewport runs one.
     repaint::request_of(ctx, ViewportId::ROOT);
 }
 
 /// An undo or redo a text part or editor had nothing to do for goes to the instance that declares the command or,
 /// with none, to the app command of the same id (11.3), when it is enabled there as its key would be: the gate and the
-/// modal rule hold, so an undo in a dialog's field never undoes the document under the dialog.
-pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand) {
+/// modal rule hold, so an undo in a dialog's field never undoes the document under the dialog. When `place` is `Some`,
+/// the fired entry keeps the originating key event's place so focused editors interleave it in event order.
+pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>) {
     let Some(command) = EditCommands::of(command) else { return };
     let command = CommandRef::from(command);
     // The focused component already declined the command: it answers for it no more.
@@ -1844,8 +1898,10 @@ pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand) 
     }
     // An app-scope command a modal layer's instance declares is delivered to that instance.
     let target = if app { resolved.instance } else { instance };
-    let fired = Fired { target, ..Fired::new(command, FireSource::Key, FirePhase::Press, pass::now(ctx)) };
-    with(ctx, |board| if fired.target.is_some() { board.queue.push(fired) } else { board.out.push(fired) });
+    let fired = Fired { target, place, ..Fired::new(command, FireSource::Key, FirePhase::Press, pass::now(ctx)) };
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    with(ctx, |board| push_routed(board, viewport, pass_nr, fired));
     repaint::request_of(ctx, ViewportId::ROOT);
 }
 
@@ -1893,17 +1949,22 @@ pub(crate) fn has_pending_paste(ctx: &Context, viewport: ViewportId) -> bool {
 }
 
 pub(crate) fn deliver_requested_paste(ctx: &Context, viewport: ViewportId, content: super::ClipContent) {
+    let pass_nr = pass::pass_nr(ctx, viewport);
     with(ctx, |board| {
         if let Some(mut fired) = board.pending_pastes.remove(&viewport) {
             fired.pasted = Some(content);
-            if fired.target.is_some() {
-                board.queue.push(fired);
-            } else {
-                board.out.push(fired);
-            }
+            push_routed(board, viewport, pass_nr, fired);
         }
     });
     repaint::request_of(ctx, ViewportId::ROOT);
+}
+
+fn push_routed(board: &mut Board, viewport: ViewportId, pass_nr: u64, fired: Fired) {
+    if fired.target.is_none() || board.in_app_catalog(&fired.command) {
+        board.out.push((viewport, pass_nr, fired));
+    } else {
+        board.queue.push(fired);
+    }
 }
 
 /// `fire_from` for a surface that closes before its command runs, from the window under the modal layer `layer`
@@ -1992,8 +2053,8 @@ pub(crate) fn take<S>(ctx: &Context, instance: Option<Id>, app: bool, from_ref: 
     }
     with(ctx, |board| {
         let fired = if app {
-            let at = board.out.iter().position(|fired| from_ref(&fired.command).is_some())?;
-            board.out.remove(at)
+            let at = board.out.iter().position(|(_, _, fired)| from_ref(&fired.command).is_some())?;
+            board.out.remove(at).2
         } else {
             let at = board.queue.iter().position(|fired| fired.target == Some(instance) && from_ref(&fired.command).is_some())?;
             board.queue.remove(at)
@@ -2010,6 +2071,20 @@ pub fn take_around<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain) 
     let scope = S::SCOPE.name();
     let instance = with(ctx, |board| board.instance_around(at, around, scope));
     take(ctx, instance, is_app(scope), S::from_ref)
+}
+
+/// The key that holds down `command` of set `S` routed to the instance `take_around` takes from for `at` inside
+/// `around`: its press fired there and its release has not. The latest such press wins; `None` when no key holds it. A
+/// canvas reads it to note the key that started its momentary tool, and to end a tool whose release never reached it
+/// (the canvas did not run when the key went up, so the queue dropped the release, or the instance ended and its hold
+/// with it).
+#[doc(hidden)]
+pub fn held_down<S: CommandSet + PartialEq>(ctx: &Context, at: Id, around: &CommandChain, command: &S) -> Option<craft_keymap::Key> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
+    with(ctx, |board| {
+        let instance = board.instance_around(at, around, S::SCOPE.name());
+        board.held.iter().rev().find(|held| held.target == instance && S::from_ref(&held.command).as_ref() == Some(command)).map(|held| held.key)
+    })
 }
 
 /// The command of set `S` that `chord` runs at `at` (a canvas that is an instance of a scope itself) inside `around`:
@@ -2287,10 +2362,23 @@ pub(crate) fn begin(ctx: &Context) {
     // A binding whose command is disabled where the press lands (a window command with no floating window, a canvas's
     // view command it does not offer) is passed over: the press runs the next binding of its chord, in an outer scope,
     // or of its next chord candidate, as if the disabled one were unbound.
+    // An app catalog's panel-scope binding works only while the keyboard is inside a container of its scope (sh.C9):
+    // elsewhere the keymap's panel fallthrough would run it, so it counts as unbound there.
+    let reached = |command: &CommandRef| {
+        with(ctx, |board| {
+            let scope = board.scope_of(command);
+            !board.in_app_catalog(command) || board.to_app(scope) || keys.scopes.contains(&scope)
+        })
+    };
     let enabled = |command: &CommandRef| {
+        if !reached(command) {
+            return false;
+        }
         let (_, instance) = with(ctx, |board| board.target_of(ctx, command, &board.here));
         resolve_in(ctx, command, instance, Reach::Focus, None, Reads::default()).0.enabled
     };
+    // The hold binding of `shortcut`'s key, reached as a press's is: elsewhere it is unbound and the key taps.
+    let hold_of = |shortcut: &keys::Shortcut, typing: bool| keys.hold(&shortcuts.layout, &shortcut.input, typing).filter(|hit| reached(&hit.command));
     // Whether a text component has the keys for `shortcut`'s press; one that lets command keys through leaves their
     // presses to the app's commands.
     let typing_at = |shortcut: &keys::Shortcut| {
@@ -2326,7 +2414,7 @@ pub(crate) fn begin(ctx: &Context) {
                 // held by its press. The key of a wait or of a hold binding repeats nothing, and a hold binding whose
                 // command is disabled is passed over here as it is at the press.
                 let typing = typing_at(shortcut);
-                let hold = keys.hold(&shortcuts.layout, &shortcut.input, typing).is_some_and(|hold| enabled(&hold.command));
+                let hold = hold_of(shortcut, typing).is_some_and(|hold| enabled(&hold.command));
                 if wait.as_ref().is_some_and(|wait| Some(wait.key) == key) || hold {
                     continue;
                 }
@@ -2343,9 +2431,8 @@ pub(crate) fn begin(ctx: &Context) {
                 // Another key's press settles the wait first: keys act in the order they went down.
                 fired.extend(settle(wait.take(), time, Some(shortcut.place)));
                 let typing = typing_at(shortcut);
-                let hold = key
-                    .filter(|_| !typing && !modal_at_start)
-                    .and_then(|key| keys.hold(&shortcuts.layout, &shortcut.input, typing).map(|hold| (key, hold)));
+                // A hold binding the keyboard's place does not reach is unbound there (`hold_of`).
+                let hold = key.filter(|_| !typing && !modal_at_start).and_then(|key| hold_of(shortcut, typing).map(|hold| (key, hold)));
                 // A hold binding whose command is disabled where the press lands is passed over as a disabled press
                 // binding is: nothing waits on the key, and the press runs the key's enabled tap, or is left over where
                 // the key's other bindings are disabled too. The hold's command is then the one the app hears of below.
@@ -2374,7 +2461,8 @@ pub(crate) fn begin(ctx: &Context) {
                     // binding is a disabled hold hears of that hold at its press, as of a disabled press binding, where
                     // before only a press held past the delay was declined.
                     (None, None) => {
-                        if let Some(hit) = keys.press(&shortcuts.layout, &shortcut.input, typing, None).or(disabled) {
+                        let tapped = keys.press(&shortcuts.layout, &shortcut.input, typing, None).filter(|hit| reached(&hit.command));
+                        if let Some(hit) = tapped.or(disabled) {
                             let (app, instance) = with(ctx, |board| board.target_of(ctx, &hit.command, &board.here));
                             let resolved = resolve_once(ctx, &hit.command, instance, Reach::Focus, None);
                             decline(ctx, hit.clone(), app, &resolved, time);

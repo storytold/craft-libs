@@ -2,6 +2,7 @@
 //! guide layout and the export file name.
 
 pub(crate) mod about;
+pub(crate) mod canvas_current_unit;
 pub(crate) mod custom_row_list;
 pub(crate) mod dialog;
 pub(crate) mod document_layout;
@@ -25,3 +26,4 @@ pub(crate) mod properties;
 pub(crate) mod save_for_web;
 pub(crate) mod section_list;
 pub(crate) mod size_model;
+pub(crate) mod text_edit_menu;

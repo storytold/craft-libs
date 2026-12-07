@@ -55,8 +55,9 @@ pub use adjust::{
     AdjustContext, AdjustDialogCx, AdjustField, AdjustSession, AdjustSliders, AdjustTrack, AdjustWords, AdjustmentKind, AdjustmentsPanel,
     AdjustmentsPanelOutput, BlackWhite, BlackWhiteEditor, BrightnessContrast, BrightnessContrastEditor, ChannelMixer, ChannelMixerEditor,
     ColorBalance, ColorBalanceEditor, CurvesMode, CurvesPanel, CurvesPanelOutput, HostedAdjustDialog, HueSaturation, HueSaturationEditor, Levels,
-    LevelsClip, LevelsEditor, LevelsEditorOutput, LevelsPanel, LevelsPanelOutput, LevelsWords, PhotoFilter, PhotoFilterEditor, SelectiveColor,
-    SelectiveColorEditor, ThresholdEditor, ToneChannelCommands, ToneCurves, TonePick, TonePickTool, TonePicker, TonePickerRow, TonePickerRowOutput,
+    LevelsClip, LevelsEditor, LevelsEditorOutput, LevelsPanel, LevelsPanelOutput, LevelsPart, LevelsWords, PhotoFilter, PhotoFilterEditor,
+    SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneChannelCommands, ToneCurves, TonePick, TonePickTool, TonePicker, TonePickerRow,
+    TonePickerRowOutput,
 };
 
 pub use blur_pins::{
@@ -71,7 +72,9 @@ pub use color_range::{
     ColorRangeDialog, ColorRangeOutput, ColorRangeSelect, ColorRangeValue, ColorRangeWords, ColorSamples, HostedColorRange, RangeControls,
     SampleSign, SampleTool,
 };
-pub use curve::{Curve, CurveChannel, CurveEditor, CurveEditorOutput, CurvePreview, CurveRows, CurveRules, CurveSampler, CurveWords, ToneRamp};
+pub use curve::{
+    Curve, CurveChannel, CurveEditor, CurveEditorOutput, CurvePreview, CurveRows, CurveRules, CurveSampler, CurveWords, PointHandles, ToneRamp,
+};
 pub use fill::{
     ContentAwareFillWorkspace, FillBar, FillBarOutput, FillEvent, FillLimit, FillLimits, FillOp, FillOpen, FillOverlay, FillPanel, FillPanelOutput,
     FillSession, FillSettings, FillSource, FillTool, FillWords,

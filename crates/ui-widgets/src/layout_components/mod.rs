@@ -3,7 +3,7 @@
 
 use crate::contract::{
     Access, BodyCx, Bracket, Common, Component, Container, ContainerProps, Cx, EndRegion, FooterPlace, FooterRegion, Gap, HeaderRegion, LabelScheme,
-    LeastWidth, Pad, PadEdges, Role, Scroll, Sizing, ThemeScope, WrapWidth,
+    LeastWidth, MostHeight, Pad, PadEdges, Role, Scroll, Sizing, ThemeScope, WrapWidth,
 };
 use crate::layout::{BodyLayout, CellAlign, GridFit, RowAlign};
 use crate::style::{ComponentStyle, StyleCx};
@@ -297,6 +297,14 @@ impl<'a> Stack<'a> {
         self
     }
 
+    /// The width of the stack's content from the size role `width`, neither more nor less: a stack sized from its
+    /// content beside a picture (a scene browser, `LeastWidth::SideMenu`) keeps that width whatever its rows hold.
+    #[must_use]
+    pub fn width(mut self, width: LeastWidth) -> Self {
+        self.props = self.props.least_width(width).most_width(width);
+        self
+    }
+
     /// The line length `wrap` of the paragraphs in a stack sized from its content: a wrapping text breaks its lines
     /// there instead of widening the stack (a Print page's settings column, `WrapWidth::Column`).
     #[must_use]
@@ -346,11 +354,19 @@ impl Row {
         self
     }
 
-    /// The row's line is at least `points` high, as a child of more than one line that high would make it: the
+    /// The row's line is at least `least` high, as a child of more than one line that high would make it: the
     /// children that fill the line's height take at least it. A row of command groups keeps the height of its
-    /// rows of controls while its groups are shorter. Ignored by a row that wraps.
-    pub fn least_height(mut self, points: f32) -> Self {
-        self.props = self.props.least_height(points);
+    /// rows of controls while its groups are shorter; a view's row of panels (`LeastHeight::ViewPanels`) keeps a
+    /// plot's height in every size set. Ignored by a row that wraps.
+    pub fn least_height(mut self, least: crate::contract::LeastHeight) -> Self {
+        self.props = self.props.least_height(least);
+        self
+    }
+
+    /// The row offers its children at most `most` of the room its flow offers, and takes their content height up to
+    /// it: a row of panels under a picture (`MostHeight::Share(0.5)`) leaves a short view the rest for the picture.
+    pub fn most_height(mut self, most: MostHeight) -> Self {
+        self.props = self.props.most_height(most);
         self
     }
 

@@ -17,6 +17,8 @@ pub enum DocumentTabLook {
     Shrinking,
     /// VectorCraft's tabs: whole titles as [`Whole`](Self::Whole), the title and its `*` in the label's semibold face,
     /// or in the tab-title family's condensed face (`craft_theme::TypeRole::TabTitle`) where the app's font stack has it.
+    /// The selected tab carries an accent bar along its top edge, and an inactive tab under the pointer takes the hover
+    /// fill rather than the selected tab's.
     Semibold,
 }
 
@@ -62,6 +64,9 @@ pub enum PanelTabLook {
     /// small control high in the middle of the strip; a tab under the pointer shows the pill too. A dock group's panel
     /// menu button stands in the strip's middle with them.
     Pill,
+    /// Pill's surfaces, shapes, strip and menu button, with the tab label set in `TypeRole::SectionCaption`: upper case
+    /// at the caption size.
+    PillCaption,
     /// VectorCraft 0.24's tabs: the shown tab a square `surface.control` block as tall as the strip, a tab under the
     /// pointer `state.hover`. A dock group's strip lies on `surface.canvas`, and its panel menu button stands in the
     /// strip's middle.

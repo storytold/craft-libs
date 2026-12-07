@@ -152,7 +152,7 @@ A panel or group floated out of the dock (a drag, the Float command, a tab torn 
 
 ## SplitArea on its own
 
-`SplitArea::new(label, layout, rules)` shows the docked tree of a `Layout` with handles between groups; `FrameRules` give each panel's limits. `SplitArea::pair(label, axis, bodies, share, rules)` is a two-body split with one divider. The host keeps the share and reads its edits from `SplitAreaOutput::share`; the timeline's track split works this way.
+`SplitArea::new(label, layout, rules)` shows the docked tree of a `Layout` with handles between groups; `FrameRules` give each panel's limits. `SplitArea::pair(label, axis, bodies, size, rules)` is a two-body split with one divider; `size` is a `SplitSize`: a `Ratio` share of the room, or the first (`FixedFirst`) or second (`FixedSecond`) body's length in points, clamped by the `FrameRules` limits. Drags and keys keep the unit. The host keeps the size and reads its edits from `SplitAreaOutput::pair_size`; a double click on the divider sets `SplitAreaOutput::reset` to the split's path (`vec![]` for a pair), makes no edit, and the host sets its default back. The timeline's track split works this way.
 
 ## PaneArea
 

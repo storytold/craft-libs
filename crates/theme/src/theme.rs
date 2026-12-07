@@ -78,9 +78,17 @@ impl ThemeDef {
     /// keeps its pin, although its default follows the accent through `overlay.stroke`.
     #[must_use]
     pub fn with_accent(&self, seed: Rgba) -> ThemeDef {
+        self.with_accents(AccentSeeds::same(seed))
+    }
+
+    /// This theme with `seeds.light` as its accent in light mode and `seeds.dark` in dark mode: a user's accent family,
+    /// a deeper shade for light panels and a brighter one for dark ones. The pins give way as in
+    /// [`with_accent`](Self::with_accent).
+    #[must_use]
+    pub fn with_accents(&self, seeds: AccentSeeds) -> ThemeDef {
         let mut theme = self.clone();
-        theme.seeds.accent = seed;
-        theme.mode_seeds.light.accent = None;
+        theme.seeds.accent = seeds.dark;
+        theme.mode_seeds.light.accent = (theme.variants.mode_for(Mode::Light) == Mode::Light).then_some(seeds.light);
         theme.mode_seeds.dark.accent = None;
         for mode in [Mode::Light, Mode::Dark] {
             let derived = self.accent_derived(mode);
@@ -126,6 +134,22 @@ pub struct Seeds {
     pub accent: Rgba,
     /// One hue per status.
     pub status: Status<Rgba>,
+}
+
+/// A user's accent in each mode: the seed the accent ramp derives from on light panels and on dark ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AccentSeeds {
+    /// The seed in light mode.
+    pub light: Rgba,
+    /// The seed in dark mode.
+    pub dark: Rgba,
+}
+
+impl AccentSeeds {
+    /// `seed` in both modes.
+    pub fn same(seed: Rgba) -> Self {
+        AccentSeeds { light: seed, dark: seed }
+    }
 }
 
 /// Seeds one mode replaces; a field left `None` keeps the theme's value.

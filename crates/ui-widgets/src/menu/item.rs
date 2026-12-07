@@ -24,11 +24,10 @@ use super::level::{MenuLevel, ValueMark};
 /// The part a row's shortcut text shows in, as the face of a `Kbd`.
 const SHORTCUT: PartKey = PartKey::new("shortcut");
 
-/// The column of a level's check and radio marks, and the gap after it, in the menu body's column group.
-const MARKS: ColumnKey = ColumnKey::new("menu_marks");
-
-/// The column of a level's row icons, and the gap after it, after the mark column.
-const ICONS: ColumnKey = ColumnKey::new("menu_icons");
+/// The column of a level's check and radio marks and row icons, and the gap after it, in the menu body's column group.
+/// A mark and an icon share one slot, as a native menu's check and bitmap do; the column is two slots wide only when a
+/// row of the level has both, and then marks keep the first slot and icons the second.
+const LEADS: ColumnKey = ColumnKey::new("menu_leads");
 
 /// The column of a level's samples, and the gap before it, between the label and the shortcut.
 const SAMPLES: ColumnKey = ColumnKey::new("menu_samples");
@@ -195,19 +194,17 @@ impl Outcome for MenuItemOutput {
     }
 }
 
-/// The widths of a row's columns and its trailing items, in points; zero for a column the row does not show. The mark
-/// and icon columns include the gap after them, the sample column the gap before it.
+/// The widths of a row's columns and its trailing items, in points; zero for a column the row does not show. The lead
+/// column (marks and icons) includes the gap after it, the sample column the gap before it.
 struct Columns {
-    mark: f32,
-    icon: f32,
+    lead: f32,
     sample: f32,
     trail: f32,
 }
 
 /// Where the parts of a row's label line lie.
 struct Placed {
-    mark: Rect,
-    icon: Rect,
+    lead: Rect,
     label: Rect,
     sample: Rect,
     trail: Rect,
@@ -451,23 +448,23 @@ impl<'a> MenuItem<'a> {
     /// The parts of the label line `line`.
     fn place(&self, columns: &Columns, line: Rect, rtl: bool, trail_gap: f32) -> Placed {
         let step = |width: f32, gap: f32| if width > 0.0 { width + gap } else { 0.0 };
-        let (mark, flow) = Flow::new(line, rtl).take_start(columns.mark);
-        let (icon, flow) = flow.take_start(columns.icon);
+        let (lead, flow) = Flow::new(line, rtl).take_start(columns.lead);
         let (trail, flow) = flow.take_end(step(columns.trail, trail_gap));
         let (sample, flow) = flow.take_end(columns.sample);
-        Placed { mark, icon, label: flow.rect(), sample, trail }
+        Placed { lead, label: flow.rect(), sample, trail }
     }
 
     fn register(&self, ctx: &Context, level: &MenuLevel, id: Id, label: &str, enabled: bool) {
         level.register(ctx.cumulative_pass_nr(), id, label, self.mnemonic, enabled);
     }
 
-    /// The row's mark and icon columns with the gap after each: as wide as the column group of the menu body gives
-    /// them (the widest of its rows, from this pass's measuring run), or the row's own outside a group.
-    fn lead_columns(&self, ctx: &Context, side: f32, gap: f32, command: Option<&ResolvedCommand>, level: &MenuLevel) -> (f32, f32) {
-        let own = |on: bool| if on { side + gap } else { 0.0 };
-        let shared = |column: &ColumnKey, width: f32| crate::layout::ambient_width(ctx, column, width).unwrap_or(width);
-        (shared(&MARKS, own(self.mark(command, level).is_some())), shared(&ICONS, own(self.lead_icon(command).is_some())))
+    /// The row's lead column with the gap after each of its slots: a slot for a mark or an icon, two for both, as wide
+    /// as the column group of the menu body gives it (the widest of its rows, from this pass's measuring run), or the
+    /// row's own outside a group.
+    fn lead_column(&self, ctx: &Context, side: f32, gap: f32, command: Option<&ResolvedCommand>, level: &MenuLevel) -> f32 {
+        let slots = u8::from(self.mark(command, level).is_some()) + u8::from(self.lead_icon(command).is_some());
+        let own = f32::from(slots) * (side + gap);
+        crate::layout::ambient_width(ctx, &LEADS, own).unwrap_or(own)
     }
 
     /// The row's sample column with the gap before it: as wide as the column group of the menu body gives it (the
@@ -482,7 +479,7 @@ impl<'a> MenuItem<'a> {
     fn columns(&self, cx: &MeasureCx<'_, Self>, level: &MenuLevel, line: f32) -> Columns {
         let side = cx.icon();
         let command = cx.command();
-        let (mark, icon) = self.lead_columns(cx.ui.ctx(), side, cx.gap(), command, level);
+        let lead = self.lead_column(cx.ui.ctx(), side, cx.gap(), command, level);
         let sample = self.sample_column(cx.ui.ctx(), line, cx.style.shortcut_gap.max(cx.gap()));
         let trail = if self.submenu {
             side
@@ -492,7 +489,7 @@ impl<'a> MenuItem<'a> {
                 level.shortcut_width(cx.ui.ctx().cumulative_pass_nr(), cx.id, least, || cx.face(keys).x)
             })
         };
-        Columns { mark, icon, sample, trail }
+        Columns { lead, sample, trail }
     }
 
     /// The size of the detail line; zero without one.
@@ -571,10 +568,10 @@ impl Component for MenuItem<'_> {
         // A sample-only row's sample stands in the label's place: the label takes no width.
         let shown = if self.sample_replaces_label() { 0.0 } else { label.x };
         let rest = shown.max(detail.x) + step(columns.trail, cx.style.shortcut_gap.max(gap));
-        // A row measured before the level's widest mark, icon or sample read narrower columns: the body's group adds
-        // the widest columns to what the rows reach past them.
-        crate::layout::report_beyond(cx.ui.ctx(), &[MARKS, ICONS, SAMPLES], padding.start + padding.end + rest);
-        let width = columns.mark + columns.icon + columns.sample + rest;
+        // A row measured before the level's widest lead or sample read narrower columns: the body's group adds the
+        // widest columns to what the rows reach past them.
+        crate::layout::report_beyond(cx.ui.ctx(), &[LEADS, SAMPLES], padding.start + padding.end + rest);
+        let width = columns.lead + columns.sample + rest;
         Vec2::new(cx.room.map_or(width, |room| width.min(room)), line + detail.y)
     }
 
@@ -716,7 +713,7 @@ impl Component for MenuItem<'_> {
         let (rtl, side, gap) = (cx.flow.is_rtl(), cx.style.icon.side, cx.style.metrics.gap);
         let level = cx.env.get::<MenuLevel>();
         let command = cx.command.as_deref();
-        let (mark_column, icon_column) = self.lead_columns(&cx.core.ctx, side, gap, command, &level);
+        let lead_column = self.lead_column(&cx.core.ctx, side, gap, command, &level);
         let text = mnemonic::marked(cx.resolved.label, &cx.env.folder()).0;
         let mark = self.mark(command, &level);
         let draw = ui.draw();
@@ -728,12 +725,13 @@ impl Component for MenuItem<'_> {
         let line = label_line(cx.content_rect, detail_height);
         let sample_gap = cx.style.shortcut_gap.max(gap);
         let sample_column = self.sample_column(&cx.core.ctx, line.height(), sample_gap);
-        let columns = Columns { mark: mark_column, icon: icon_column, sample: sample_column, trail };
+        let columns = Columns { lead: lead_column, sample: sample_column, trail };
         let placed = self.place(&columns, line, rtl, cx.style.shortcut_gap.max(gap));
         let ink = cx.resolve(&cx.style.icon.color);
         let centred = |slot: Rect| Rect::from_center_size(slot.center(), Vec2::splat(side));
-        if columns.mark > 0.0 {
-            let square = Rect::from_center_size(Flow::new(placed.mark, rtl).take_start(side).0.center(), Vec2::splat(side));
+        // A mark takes the lead column's first slot, an icon its last: the same slot unless a row of the level has both.
+        if columns.lead > 0.0 {
+            let square = Rect::from_center_size(Flow::new(placed.lead, rtl).take_start(side).0.center(), Vec2::splat(side));
             match mark {
                 Some(Mark::Radio(true)) => draw.fill(&glyph::dot(square.center(), side), ink),
                 Some(Mark::Radio(false)) => draw.stroke(&glyph::ring(square.center(), side), StrokeWidth::Thin, ink),
@@ -741,10 +739,11 @@ impl Component for MenuItem<'_> {
                 _ => {}
             }
         }
-        if columns.icon > 0.0
+        if columns.lead > 0.0
             && let Some(icon) = self.lead_icon(command)
         {
-            let slot = Flow::new(placed.icon, rtl).take_start(side).0;
+            let slot = Flow::new(placed.lead, rtl).take_end(side + gap).0;
+            let slot = Flow::new(slot, rtl).take_start(side).0;
             let icon = if icon.color.is_some() { icon } else { icon.color(ink) };
             draw.icon(centred(slot), &icon);
         }

@@ -57,11 +57,13 @@ fn a_fallible_later_read_over_a_limit_is_too_large() {
     assert!(matches!(make(), Err(ClipboardError::TooLarge { limit: 16 })), "over the image limit");
 }
 
-/// A clipboard shared by every handle made from it, counting the bitmap reads that reach it.
+/// A clipboard shared by every handle made from it, counting the bitmap reads and the RTF, SVG, PDF, PNG, EMF and EPS
+/// reads that reach it.
 #[derive(Clone)]
 struct CountedClipboard {
     held: Arc<std::sync::Mutex<MemoryClipboard>>,
     bitmap_reads: Arc<std::sync::atomic::AtomicUsize>,
+    encoded_reads: Arc<std::sync::atomic::AtomicUsize>,
     /// A bitmap read answers Busy, as when another read holds the clipboard handle.
     busy: bool,
 }
@@ -77,6 +79,9 @@ impl ClipboardBackend for CountedClipboard {
                 if self.busy {
                     return Err(ClipboardError::Busy);
                 }
+            }
+            if matches!(mime, RTF | SVG | PDF | PNG | EMF | EPS | URI_LIST) {
+                self.encoded_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             if let Some(flavor) = self.held.lock().unwrap().read(&[mime], limit)? {
                 return Ok(Some(flavor));
@@ -96,7 +101,7 @@ impl ClipboardBackend for CountedClipboard {
 }
 
 fn counted(flavors: &[Flavor]) -> CountedClipboard {
-    let mut clipboard = CountedClipboard { held: Arc::default(), bitmap_reads: Arc::default(), busy: false };
+    let mut clipboard = CountedClipboard { held: Arc::default(), bitmap_reads: Arc::default(), encoded_reads: Arc::default(), busy: false };
     clipboard.write(flavors).unwrap();
     clipboard
 }
@@ -145,6 +150,75 @@ fn a_later_read_leaves_the_bitmap_to_the_closure() {
     assert_eq!(clipboard.bitmap_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
+// Paste of a copied SVG: the call on the UI thread transfers no SVG bytes, and skips a PDF that is not on offer; the
+// closure, run on another thread, reads the SVG.
+#[test]
+fn a_later_read_leaves_svg_to_the_closure() {
+    let mut clipboard = counted(&[Flavor::new(SVG, b"<svg/>".to_vec()), Flavor::rgba8(&image(6))]);
+    let make = read_later_counted(&mut clipboard, &[PDF, SVG, BITMAP]).unwrap();
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 0, "read on the calling thread");
+    assert_eq!(clipboard.bitmap_reads.load(std::sync::atomic::Ordering::SeqCst), 0, "read on the calling thread");
+    let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
+    assert_eq!((flavor.mime.as_ref(), flavor.data.as_slice()), (SVG, b"<svg/>".as_slice()));
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+// Paste of a copied metafile or EPS: the call on the UI thread transfers neither; the closure, run on another
+// thread, reads the first one held.
+#[test]
+fn a_later_read_leaves_emf_and_eps_to_the_closure() {
+    for mime in [EMF, EPS] {
+        let mut clipboard = counted(&[Flavor::new(mime, b"art".to_vec()), Flavor::text("words")]);
+        let make = read_later_counted(&mut clipboard, &[EMF, EPS, TEXT]).unwrap();
+        assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 0, "{mime}: read on the calling thread");
+        let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
+        assert_eq!((flavor.mime.as_ref(), flavor.data.as_slice()), (mime, b"art".as_slice()));
+    }
+}
+
+// Paste of copied EPS ahead of a bitmap: the call on the UI thread transfers no EPS bytes and the closure reads them,
+// on every platform.
+#[test]
+fn a_later_read_leaves_eps_before_a_bitmap_to_the_closure() {
+    let eps = b"%!PS-Adobe-3.0 EPSF-3.0\n".to_vec();
+    let mut clipboard = counted(&[Flavor::new(EPS, eps.clone()), Flavor::rgba8(&image(7))]);
+    let make = read_later_counted(&mut clipboard, &[EPS, BITMAP]).unwrap();
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 0, "read on the calling thread");
+    let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
+    assert_eq!((flavor.mime.as_ref(), flavor.data.as_slice()), (EPS, eps.as_slice()));
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+// Paste of copied rich text: the call on the UI thread reads no RTF, which an X11 owner may send in pieces; the
+// closure, run on another thread, reads it.
+#[test]
+fn a_later_read_leaves_rtf_to_the_closure() {
+    let rtf = Flavor::new(RTF, b"{\\rtf1 words}".to_vec());
+    let mut clipboard = counted(&[rtf.clone(), Flavor::text("words")]);
+    let make = read_later_counted(&mut clipboard, &[RTF, TEXT]).unwrap();
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 0, "read on the calling thread");
+    let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
+    assert_eq!(flavor.data, rtf.data);
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_later_read_leaves_uri_list_transfers_to_the_closure() {
+    let files = Flavor::new(URI_LIST, b"file:///a%0D\r\n".to_vec());
+    let mut clipboard = counted(&[files.clone(), Flavor::text("names")]);
+    let make = read_later_counted(&mut clipboard, &[URI_LIST, TEXT]).unwrap();
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
+    assert_eq!(flavor, files);
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let mut clipboard = counted(&[Flavor::text("names")]);
+    let make = read_later_counted(&mut clipboard, &[URI_LIST, TEXT]).unwrap();
+    assert_eq!(make().unwrap().map(|flavor| flavor.data), Some(b"names".to_vec()));
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
 // A format ahead of the bitmap is read now and wins; with no bitmap held, the formats after it are read now. An
 // empty clipboard gives no closure, so a later copy can't reach an earlier paste.
 #[test]
@@ -178,6 +252,46 @@ fn a_boxed_backend_answers_as_the_backend_it_holds() {
     let mut memory: Box<dyn ClipboardBackend> = Box::new(MemoryClipboard::default());
     memory.write(&[Flavor::text("held")]).unwrap();
     assert_eq!(memory.formats(), vec![TEXT.to_owned()]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_probe_worker_uses_the_background_check_through_a_boxed_backend() {
+    struct BackgroundCheck {
+        clipboard: MemoryClipboard,
+        calls: std::sync::mpsc::Sender<bool>,
+    }
+
+    impl ClipboardBackend for BackgroundCheck {
+        fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+            self.clipboard.write(flavors)
+        }
+        fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+            self.clipboard.read(mimes, limit)
+        }
+        fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+            self.clipboard.read_image(limit)
+        }
+        fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+            self.clipboard.read_files(limit)
+        }
+        fn has(&mut self, _mimes: &[&str]) -> bool {
+            self.calls.send(false).unwrap();
+            false
+        }
+        fn has_in_background(&mut self, mimes: &[&str]) -> bool {
+            assert_eq!(mimes, &[TEXT]);
+            self.calls.send(true).unwrap();
+            true
+        }
+    }
+
+    let (calls, called) = std::sync::mpsc::channel();
+    let backend: Box<dyn ClipboardBackend> = Box::new(BackgroundCheck { clipboard: MemoryClipboard::default(), calls });
+    let mut probe = ClipboardProbe::start(Box::new(move || Box::new(backend)), vec![TEXT], craft_host::Wake::new(|| {})).unwrap();
+    assert!(probe.pasteable(true).is_some());
+    assert!(called.recv().unwrap(), "the worker calls has_in_background instead of has");
+    drop(probe);
 }
 
 /// A backend that takes longer to drop than the probe's old 250 ms wait, as an X11 handle does
@@ -233,4 +347,191 @@ fn a_held_uri_list_reads_as_files() {
     let files = clipboard.read_files().unwrap().unwrap();
     assert_eq!(files.len(), 2);
     assert!(files[0].ends_with("a b.txt") && files[1].ends_with("c.csv"));
+}
+
+// GNOME Files' own list reads as copied files when no text/uri-list names a local file, and a
+// list of more files than the limit (10,000 by default) reads as too large.
+#[test]
+fn a_gnome_list_reads_as_files_and_a_long_list_is_too_large() {
+    let held = |flavors: &[Flavor]| {
+        let mut clipboard = Clipboard::new(MemoryClipboard::default());
+        clipboard.backend_mut().write(flavors).unwrap();
+        clipboard
+    };
+    let gnome = Flavor::new(GNOME_COPIED_FILES, b"copy\nfile:///tmp/a.svg\nfile:///tmp/b.png".to_vec());
+    let files = held(std::slice::from_ref(&gnome)).read_files().unwrap().unwrap();
+    assert_eq!(files, [PathBuf::from("/tmp/a.svg"), PathBuf::from("/tmp/b.png")]);
+    let remote = Flavor::new(URI_LIST, b"file://server/a.svg\r\n".to_vec());
+    assert_eq!(held(&[remote, gnome]).read_files().unwrap().unwrap().len(), 2);
+    assert_eq!(ClipboardLimits::DEFAULT.files, 10_000);
+    let list = |n: usize| (0..n).map(|i| format!("file:///tmp/f{i}.svg\r\n")).collect::<String>().into_bytes();
+    assert_eq!(held(&[Flavor::new(URI_LIST, list(10_000))]).read_files().unwrap().unwrap().len(), 10_000);
+    let too_many = held(&[Flavor::new(URI_LIST, list(10_001))]).read_files();
+    assert_eq!(too_many, Err(ClipboardError::TooManyFiles { limit: 10_000 }));
+    assert_eq!(too_many.unwrap_err().to_string(), "What's on the clipboard is too large to paste (more than 10000 files).");
+}
+
+// With no display to reach, a read of copied files answers Unavailable, as other reads do, not nothing.
+#[cfg(all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+#[test]
+fn copied_files_without_a_display_are_unavailable() {
+    if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return;
+    }
+    let mut clipboard = SystemClipboard::new();
+    assert_eq!(clipboard.read_files(16), Err(ClipboardError::Unavailable));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod reopen {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use crate::clipboard::{Asker, FIRST_WAIT, Reopen};
+
+    /// A clock that starts now and moves only when told.
+    struct Clock(Cell<Instant>);
+
+    impl Clock {
+        fn new() -> Self {
+            Self(Cell::new(Instant::now()))
+        }
+        fn now(&self) -> Instant {
+            self.0.get()
+        }
+        fn advance(&self, by: Duration) {
+            self.0.set(self.0.get() + by);
+        }
+    }
+
+    fn fail() -> Result<u8, String> {
+        Err("no compositor".into())
+    }
+
+    fn name(_: &u8) -> &'static str {
+        "fake"
+    }
+
+    #[test]
+    fn the_paste_check_retries_with_a_growing_wait() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let (clock, attempts) = (Clock::new(), Cell::new(0));
+        let mut cb = Reopen::new(&LOGGED);
+        // Every 250 ms for a minute, as `ClipboardProbe` asks.
+        for _ in 0..240 {
+            let open = || {
+                attempts.set(attempts.get() + 1);
+                fail()
+            };
+            assert!(cb.get(Asker::Probe, || clock.now(), open, name).is_none());
+            clock.advance(Duration::from_millis(250));
+        }
+        // 0, 1, 3, 7, 15 and 31 s: not one connection a check.
+        assert_eq!(attempts.get(), 6);
+        assert!(LOGGED.load(Ordering::Relaxed), "the outage is logged");
+    }
+
+    #[test]
+    fn the_wait_stops_growing_at_a_minute() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let (clock, attempts) = (Clock::new(), Cell::new(0));
+        let mut cb = Reopen::new(&LOGGED);
+        for _ in 0..(20 * 60) {
+            let open = || {
+                attempts.set(attempts.get() + 1);
+                fail()
+            };
+            let _ = cb.get(Asker::Probe, || clock.now(), open, name);
+            clock.advance(Duration::from_secs(1));
+        }
+        // 0, 1, 3, 7, 15, 31, 63 s, then a minute apart until 20 minutes are up.
+        assert_eq!(attempts.get(), 7 + (20 * 60 - 63 - 1) / 60);
+    }
+
+    #[test]
+    fn a_copy_or_paste_retries_at_most_once_a_second() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let (clock, attempts) = (Clock::new(), Cell::new(0));
+        let mut cb = Reopen::new(&LOGGED);
+        let mut ask = |asker| {
+            let open = || {
+                attempts.set(attempts.get() + 1);
+                fail()
+            };
+            let _ = cb.get(asker, || clock.now(), open, name);
+        };
+        // Long after the paste check gave up for a minute, a held Ctrl+V for 3 s at 30 a second.
+        for _ in 0..8 {
+            ask(Asker::Probe);
+            clock.advance(Duration::from_secs(70));
+        }
+        let before = attempts.get();
+        for _ in 0..90 {
+            ask(Asker::User);
+            clock.advance(Duration::from_millis(33));
+        }
+        assert_eq!(attempts.get() - before, 3);
+    }
+
+    #[test]
+    fn a_success_is_kept_and_ends_the_outage() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let clock = Clock::new();
+        let mut cb = Reopen::new(&LOGGED);
+        assert!(cb.get(Asker::Probe, || clock.now(), fail, name).is_none());
+        assert!(LOGGED.load(Ordering::Relaxed));
+        assert!(cb.failed());
+        clock.advance(FIRST_WAIT);
+        assert_eq!(cb.get(Asker::Probe, || clock.now(), || Ok(7), name).copied(), Some(7));
+        assert!(!LOGGED.load(Ordering::Relaxed), "the recovery is logged");
+        assert!(!cb.failed());
+        // Kept: not opened again, even where opening would now fail.
+        assert_eq!(cb.get(Asker::Probe, || clock.now(), fail, name).copied(), Some(7));
+        assert_eq!(cb.opened().copied(), Some(7));
+    }
+
+    #[test]
+    fn one_outage_is_logged_once_across_handles() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let clock = Clock::new();
+        let (mut ui, mut probe) = (Reopen::new(&LOGGED), Reopen::new(&LOGGED));
+        assert!(probe.get(Asker::Probe, || clock.now(), fail, name).is_none());
+        assert!(LOGGED.load(Ordering::Relaxed));
+        // The other handle's failure is the same outage: `swap` reports it already logged.
+        assert!(ui.get(Asker::User, || clock.now(), fail, name).is_none());
+        assert!(LOGGED.load(Ordering::Relaxed));
+        assert!(probe.opened().is_none() && ui.opened().is_none());
+    }
+
+    #[test]
+    fn the_wait_starts_when_a_slow_failure_returns() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let (clock, attempts) = (Clock::new(), Cell::new(0));
+        let mut cb = Reopen::new(&LOGGED);
+        let slow_fail = || {
+            attempts.set(attempts.get() + 1);
+            // The connection attempt takes longer than the wait it earns.
+            clock.advance(FIRST_WAIT * 3);
+            fail()
+        };
+        assert!(cb.get(Asker::User, || clock.now(), slow_fail, name).is_none());
+        let open = || {
+            attempts.set(attempts.get() + 1);
+            fail()
+        };
+        assert!(cb.get(Asker::User, || clock.now(), open, name).is_none());
+        assert_eq!(attempts.get(), 1, "no retry straight after a slow failure");
+    }
+
+    #[test]
+    fn a_handle_not_yet_asked_is_neither_open_nor_failed() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let clock = Clock::new();
+        let mut cb = Reopen::<u8>::new(&LOGGED);
+        assert!(!cb.failed() && cb.opened().is_none());
+        // A first ask always tries, whoever asks.
+        assert_eq!(cb.get(Asker::User, || clock.now(), || Ok(3), name).copied(), Some(3));
+        assert!(!LOGGED.load(Ordering::Relaxed));
+    }
 }
