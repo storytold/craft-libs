@@ -745,3 +745,47 @@ fn new_hwpx_line_heights_are_percentages_of_the_texts_size() {
     };
     assert!((line - 32.4).abs() < 0.5, "{line}");
 }
+
+/// The line height of a paragraph read back from a new package: each of its paragraphs' (a page
+/// break starts another).
+fn line_heights_back(doc: &craft_wordmodel::Document) -> Vec<f32> {
+    let (bytes, _) = new_hwpx(doc).unwrap();
+    let back = crate::read(&bytes).unwrap();
+    back.body
+        .iter()
+        .filter_map(|b| b.as_para())
+        .filter(|p| !p.text.trim().is_empty())
+        .filter_map(|p| match p.props.line_spacing {
+            Some(craft_wordmodel::props::LineSpacing::Exactly(v) | craft_wordmodel::props::LineSpacing::AtLeast(v)) => Some(v),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A paragraph of `parts` (text, size, deleted) with an exact line height of `line` points.
+fn exact_para(parts: &[(&str, f32, bool)], line: f32) -> craft_wordmodel::Document {
+    let mut p = craft_wordmodel::Paragraph::with_text("", craft_wordmodel::CharProps::default());
+    for (text, size, deleted) in parts {
+        let props = craft_wordmodel::CharProps { size: Some(*size), del: deleted.then_some(0), ..Default::default() };
+        p.push_text(text, &props);
+    }
+    p.props.line_spacing = Some(craft_wordmodel::props::LineSpacing::Exactly(line));
+    let mut doc = craft_wordmodel::Document::from_text("");
+    doc.body = vec![craft_wordmodel::para_block(p)];
+    doc
+}
+
+/// An exact line height keeps its value through write and read: past five times the font size
+/// (written fixed, not clamped to 500%), beside a larger deleted run (not written, so not counted),
+/// and after a page break into smaller text (each part's percentage of its own text).
+#[test]
+fn new_hwpx_exact_line_heights_read_back_as_written() {
+    let near = |got: &[f32], want: f32| got.iter().all(|v| (v - want).abs() < 0.5) && !got.is_empty();
+    let tall = line_heights_back(&exact_para(&[("높은 줄", 10.0, false)], 60.0));
+    assert!(near(&tall, 60.0), "{tall:?}");
+    let deleted = line_heights_back(&exact_para(&[("보이는 글", 10.0, false), ("지운 글이 더 깁니다 아주 길게", 20.0, true)], 12.0));
+    assert!(near(&deleted, 12.0), "{deleted:?}");
+    let pb = craft_wordmodel::para::PAGE_BREAK;
+    let split = line_heights_back(&exact_para(&[("큰 글자 문단", 18.0, false), (&format!("{pb}작은 글자 문단"), 10.0, false)], 32.4));
+    assert!(split.len() == 2 && near(&split, 32.4), "{split:?}");
+}
