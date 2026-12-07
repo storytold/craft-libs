@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use craft_host::{FileError, FileFilter, Files, PickId, PickRequest, Picked, WriteIntent};
 use craft_platform::watch::FileWatch;
 
-use crate::save::{SaveDocument, SaveFlow, SaveStep, SaveTarget, save_dialog_folder};
+use crate::save::{Compare, SaveDocument, SaveFlow, SaveStep, SaveTarget, save_dialog_folder};
 
 /// Records every request; the test answers tickets by hand.
 #[derive(Default)]
@@ -205,6 +205,82 @@ fn the_same_bytes_as_a_new_file_save_without_asking() {
     let elsewhere = dir.join("b.pdf");
     files.answer(files.last_ticket(), Picked::Saved { path: elsewhere.clone(), file_type: None });
     assert_eq!(flow.take_pick(&files, &watch), Some(SaveStep::Write { key: 7, path: elsewhere, target: SaveTarget::As, file_type: None }));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+// A save that may not read its file compares stamps only: an empty file that became one zero byte asks, though
+// the bytes the app passed (`[0]`) match it, and so does the document's own file picked after Save As.
+#[trial]
+fn a_stamp_only_save_asks_about_any_change_without_reading() {
+    let dir = scratch("stamp-only");
+    let file = dir.join("a.pdf");
+    std::fs::write(&file, b"").unwrap();
+    let (files, mut watch, mut flow) = (ScriptedFiles::default(), FileWatch::new(craft_host::Wake::none()).inline(), SaveFlow::new());
+    watch.known_now(7, &file);
+    let mut unread = document(Some(&file), "a.pdf");
+    unread.saved = Some(std::sync::Arc::new(vec![0]));
+    let write = SaveStep::Write { key: 7, path: file.clone(), target: SaveTarget::InPlace, file_type: None };
+    let ask = SaveStep::AskChangedOnDisk { key: 7, path: file.clone() };
+
+    assert_eq!(flow.start_comparing(&files, &watch, unread.clone(), SaveTarget::InPlace, Compare::StampOnly), write, "an unchanged stamp writes");
+    flow.failed(&7);
+    std::fs::write(&file, [0u8]).unwrap();
+    assert_eq!(flow.start(&files, &watch, unread.clone(), SaveTarget::InPlace), write, "comparing bytes finds the same byte");
+    flow.failed(&7);
+    assert_eq!(flow.start_comparing(&files, &watch, unread.clone(), SaveTarget::InPlace, Compare::StampOnly), ask);
+    assert_eq!(flow.save_elsewhere(&files), SaveStep::Picking);
+    files.answer(files.last_ticket(), Picked::Saved { path: file.clone(), file_type: None });
+    assert_eq!(flow.take_pick(&files, &watch), Some(ask.clone()), "the own file picked after Save As asks too");
+    assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+
+    // The write it finishes records the stamp alone: no digest is read, so the same bytes put
+    // back as a new file are a change even to a save that compares bytes.
+    assert_eq!(flow.start_comparing(&files, &watch, unread.clone(), SaveTarget::InPlace, Compare::StampOnly), ask);
+    assert!(matches!(flow.replace(), SaveStep::Write { .. }));
+    flow.written(&mut watch, 7, &file);
+    assert_eq!(flow.start_comparing(&files, &watch, unread, SaveTarget::InPlace, Compare::StampOnly), write, "the write is no change");
+    flow.failed(&7);
+    #[cfg(unix)]
+    {
+        replace(&file, &[0]);
+        assert_eq!(flow.start(&files, &watch, document(Some(&file), "a.pdf"), SaveTarget::InPlace), ask, "no digest was taken");
+        assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+    }
+
+    // A write that finishes after its save was canceled still records only the stamp.
+    let late = dir.join("b.pdf");
+    std::fs::write(&late, [0u8]).unwrap();
+    assert_eq!(flow.start_comparing(&files, &watch, document(Some(&file), "a.pdf"), SaveTarget::As, Compare::StampOnly), SaveStep::Picking);
+    files.answer(files.last_ticket(), Picked::Saved { path: late.clone(), file_type: None });
+    assert_eq!(flow.take_pick(&files, &watch), Some(SaveStep::Write { key: 7, path: late.clone(), target: SaveTarget::As, file_type: None }));
+    assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+    flow.written(&mut watch, 7, &late);
+    #[cfg(unix)]
+    {
+        replace(&late, &[0]);
+        assert_eq!(
+            flow.start(&files, &watch, document(Some(&late), "b.pdf"), SaveTarget::InPlace),
+            SaveStep::AskChangedOnDisk { key: 7, path: late.clone() },
+            "no digest was taken after cancellation"
+        );
+        assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+    }
+
+    // A canceled Copy keeps the document's recorded file when the write finishes.
+    let copy = dir.join("copy.pdf");
+    std::fs::write(&copy, [0u8]).unwrap();
+    assert_eq!(flow.start_comparing(&files, &watch, document(Some(&late), "b.pdf"), SaveTarget::Copy, Compare::StampOnly), SaveStep::Picking);
+    files.answer(files.last_ticket(), Picked::Saved { path: copy.clone(), file_type: None });
+    assert_eq!(flow.take_pick(&files, &watch), Some(SaveStep::Write { key: 7, path: copy.clone(), target: SaveTarget::Copy, file_type: None }));
+    assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+    flow.written(&mut watch, 7, &copy);
+    #[cfg(unix)]
+    {
+        replace(&late, &[0]);
+        assert!(watch.check_disk(&7, &late, None).wait(), "no digest was taken and Copy kept the recorded file");
+    }
+    std::fs::write(&late, b"changed").unwrap();
+    assert!(watch.check_stamp(&7, &late).wait(), "the canceled Copy did not become the document's recorded file");
     std::fs::remove_dir_all(dir).ok();
 }
 

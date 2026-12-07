@@ -48,6 +48,18 @@ pub enum SaveTarget {
     Copy,
 }
 
+/// How a save in place compares the document's own file with the version the document came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Compare {
+    /// After a change of stamp, the file's bytes are compared with [`SaveDocument::saved`] or
+    /// the watcher's digest ([`FileWatch::check_disk`]).
+    #[default]
+    Bytes,
+    /// The file is never opened: any change of its stamp asks ([`FileWatch::check_stamp`]). For a
+    /// save whose file-access scope may not read the file. [`SaveDocument::saved`] is not used.
+    StampOnly,
+}
+
 /// The document a save is for, as the flow needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SaveDocument<D> {
@@ -121,6 +133,7 @@ enum Pending<D> {
         document: SaveDocument<D>,
         target: SaveTarget,
         ticket: PickId,
+        compare: Compare,
     },
     /// The comparison of `path`, the document's own file, with the version it came from.
     Checking {
@@ -136,10 +149,12 @@ enum Pending<D> {
         target: SaveTarget,
         path: PathBuf,
         file_type: Option<usize>,
+        compare: Compare,
     },
     Writing {
         key: D,
         target: SaveTarget,
+        compare: Compare,
     },
 }
 
@@ -161,11 +176,12 @@ enum Pending<D> {
 #[derive(Debug)]
 pub struct SaveFlow<D> {
     pending: Option<Pending<D>>,
+    canceled_write: Option<(D, SaveTarget, Compare)>,
 }
 
 impl<D> Default for SaveFlow<D> {
     fn default() -> Self {
-        Self { pending: None }
+        Self { pending: None, canceled_write: None }
     }
 }
 
@@ -185,12 +201,26 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     // pdfcraft: crates/ui-egui/src/editing/save.rs:41 save_then, :125 save_doc_to_then
     // pc: crates/ui-egui/src/app/files.rs:165 save_dialog_flow
     pub fn start(&mut self, files: &dyn Files, watch: &FileWatch<D>, document: SaveDocument<D>, target: SaveTarget) -> SaveStep<D> {
+        self.start_comparing(files, watch, document, target, Compare::Bytes)
+    }
+
+    /// [`start`](Self::start), comparing the document's own file as `compare` says, here and when
+    /// the save picker names it. With [`Compare::StampOnly`] the file is never read: a save whose
+    /// file-access scope may not read it asks whenever its stamp changed.
+    pub fn start_comparing(
+        &mut self,
+        files: &dyn Files,
+        watch: &FileWatch<D>,
+        document: SaveDocument<D>,
+        target: SaveTarget,
+        compare: Compare,
+    ) -> SaveStep<D> {
         if self.pending.is_some() {
             return SaveStep::Busy;
         }
         match document.path.clone() {
-            Some(path) if target == SaveTarget::InPlace && !is_mail_temp_copy(&path) => self.confirm(watch, document, target, path, None),
-            _ => self.open_picker(files, document, target),
+            Some(path) if target == SaveTarget::InPlace && !is_mail_temp_copy(&path) => self.confirm(watch, document, target, path, None, compare),
+            _ => self.open_picker(files, document, target, compare),
         }
     }
 
@@ -213,12 +243,12 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
             _ => return None,
         };
         let picked = files.take_answer(ticket)?;
-        let Some(Pending::Picking { document, target, .. }) = self.pending.take() else { return None };
+        let Some(Pending::Picking { document, target, compare, .. }) = self.pending.take() else { return None };
         let Picked::Saved { path, file_type } = picked else { return Some(SaveStep::Cancelled { key: document.key }) };
         if document.path.as_deref() == Some(path.as_path()) {
-            return Some(self.confirm(watch, document, target, path, file_type));
+            return Some(self.confirm(watch, document, target, path, file_type, compare));
         }
-        self.pending = Some(Pending::Writing { key: document.key.clone(), target });
+        self.pending = Some(Pending::Writing { key: document.key.clone(), target, compare });
         Some(SaveStep::Write { key: document.key, path, target, file_type })
     }
 
@@ -226,8 +256,8 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     /// when no such question is open.
     // pdfcraft: crates/ui-egui/src/editing/save.rs:141 overwrite_changed_file
     pub fn replace(&mut self) -> SaveStep<D> {
-        let Some(Pending::Asking { document, target, path, file_type }) = self.pending.take() else { return SaveStep::Busy };
-        self.pending = Some(Pending::Writing { key: document.key.clone(), target });
+        let Some(Pending::Asking { document, target, path, file_type, compare }) = self.pending.take() else { return SaveStep::Busy };
+        self.pending = Some(Pending::Writing { key: document.key.clone(), target, compare });
         SaveStep::Write { key: document.key, path, target, file_type }
     }
 
@@ -235,9 +265,9 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     /// put this version.
     // pdfcraft: crates/ui-egui/src/editing/save.rs:150 save_changed_file_elsewhere
     pub fn save_elsewhere(&mut self, files: &dyn Files) -> SaveStep<D> {
-        let Some(Pending::Asking { document, target, .. }) = self.pending.take() else { return SaveStep::Busy };
+        let Some(Pending::Asking { document, target, compare, .. }) = self.pending.take() else { return SaveStep::Busy };
         let target = if target == SaveTarget::Copy { target } else { SaveTarget::As };
-        self.open_picker(files, document, target)
+        self.open_picker(files, document, target, compare)
     }
 
     /// Cancels the save in progress: [`SaveStep::Cancelled`] for its document; `None` when
@@ -251,7 +281,10 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
                 document.key
             }
             Pending::Asking { document, .. } | Pending::Checking { document, .. } => document.key,
-            Pending::Writing { key, .. } => key,
+            Pending::Writing { key, target, compare } => {
+                self.canceled_write = Some((key.clone(), target, compare));
+                key
+            }
         };
         Some(SaveStep::Cancelled { key })
     }
@@ -265,26 +298,43 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
         }
         let Some(Pending::Checking { document, target, path, file_type, check }) = self.pending.take() else { return None };
         let differs = check.wait();
-        Some(self.decide(document, target, path, file_type, differs))
+        Some(self.decide(document, target, path, file_type, differs, Compare::Bytes))
     }
 
     /// The write the last [`SaveStep::Write`] asked for succeeded: the flow is free again (only for
     /// the write of `key`; a finished write of another document leaves the pending save alone) and
     /// the watcher records the file's new version, so the app's own save never reads as a change
-    /// on disk (not for [`SaveTarget::Copy`], whose file isn't the document's).
+    /// on disk (not for [`SaveTarget::Copy`], whose file isn't the document's). A save started with
+    /// [`Compare::StampOnly`] records the version's stamp without reading the file
+    /// ([`FileWatch::known_stamp_only`]).
     pub fn written(&mut self, watch: &mut FileWatch<D>, key: D, path: &Path) {
-        let target = match &self.pending {
-            Some(Pending::Writing { key: running, target }) if *running == key => {
-                let target = *target;
+        self.written_comparing(watch, key, path, Compare::Bytes);
+    }
+
+    /// [`written`](Self::written) for a write the app started with `compare`. The last canceled
+    /// write keeps its target and comparison: with [`Compare::StampOnly`] from either, the stamp
+    /// alone is recorded.
+    pub fn written_comparing(&mut self, watch: &mut FileWatch<D>, key: D, path: &Path, compare: Compare) {
+        let (target, compare) = match &self.pending {
+            Some(Pending::Writing { key: running, target, compare: running_compare }) if *running == key => {
+                let done = (*target, if *running_compare == Compare::StampOnly { Compare::StampOnly } else { compare });
                 self.pending = None;
-                target
+                done
             }
-            // Another document's write (its save was cancelled), or none of this flow's: the
-            // save in progress, if any, is left alone.
-            _ => SaveTarget::As,
+            _ => match &self.canceled_write {
+                Some((running, target, running_compare)) if *running == key => {
+                    let done = (*target, if *running_compare == Compare::StampOnly { Compare::StampOnly } else { compare });
+                    self.canceled_write = None;
+                    done
+                }
+                // A write with no matching state leaves the save in progress, if any, alone.
+                _ => (SaveTarget::As, compare),
+            },
         };
-        if target != SaveTarget::Copy {
-            watch.known_now(key, path);
+        match (target, compare) {
+            (SaveTarget::Copy, _) => {}
+            (_, Compare::Bytes) => watch.known_now(key, path),
+            (_, Compare::StampOnly) => watch.known_stamp_only(key, path),
         }
     }
 
@@ -292,6 +342,8 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     pub fn failed(&mut self, key: &D) {
         if matches!(&self.pending, Some(Pending::Writing { key: running, .. }) if running == key) {
             self.pending = None;
+        } else if self.canceled_write.as_ref().is_some_and(|(running, _, _)| running == key) {
+            self.canceled_write = None;
         }
     }
 
@@ -312,10 +364,14 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
         target: SaveTarget,
         path: PathBuf,
         file_type: Option<usize>,
+        compare: Compare,
     ) -> SaveStep<D> {
-        let mut check = watch.check_disk(&document.key, &path, document.saved.clone());
+        let mut check = match compare {
+            Compare::Bytes => watch.check_disk(&document.key, &path, document.saved.clone()),
+            Compare::StampOnly => watch.check_stamp(&document.key, &path),
+        };
         match check.answer() {
-            Some(differs) => self.decide(document, target, path, file_type, differs),
+            Some(differs) => self.decide(document, target, path, file_type, differs, compare),
             None => {
                 self.pending = Some(Pending::Checking { document, target, path, file_type, check });
                 SaveStep::Picking
@@ -323,30 +379,38 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
         }
     }
 
-    /// The comparison that was running has answered `differs`.
+    /// The comparison that was running has answered `differs`. Only [`Compare::Bytes`] runs one.
     fn checked(&mut self, differs: bool) -> Option<SaveStep<D>> {
         let Some(Pending::Checking { document, target, path, file_type, .. }) = self.pending.take() else { return None };
-        Some(self.decide(document, target, path, file_type, differs))
+        Some(self.decide(document, target, path, file_type, differs, Compare::Bytes))
     }
 
     /// Asks about `path` when it `differs` from the version the document came from, else writes it.
-    fn decide(&mut self, document: SaveDocument<D>, target: SaveTarget, path: PathBuf, file_type: Option<usize>, differs: bool) -> SaveStep<D> {
+    fn decide(
+        &mut self,
+        document: SaveDocument<D>,
+        target: SaveTarget,
+        path: PathBuf,
+        file_type: Option<usize>,
+        differs: bool,
+        compare: Compare,
+    ) -> SaveStep<D> {
         if differs {
             let key = document.key.clone();
-            self.pending = Some(Pending::Asking { document, target, path: path.clone(), file_type });
+            self.pending = Some(Pending::Asking { document, target, path: path.clone(), file_type, compare });
             return SaveStep::AskChangedOnDisk { key, path };
         }
-        self.pending = Some(Pending::Writing { key: document.key.clone(), target });
+        self.pending = Some(Pending::Writing { key: document.key.clone(), target, compare });
         SaveStep::Write { key: document.key, path, target, file_type }
     }
 
-    fn open_picker(&mut self, files: &dyn Files, document: SaveDocument<D>, target: SaveTarget) -> SaveStep<D> {
+    fn open_picker(&mut self, files: &dyn Files, document: SaveDocument<D>, target: SaveTarget, compare: Compare) -> SaveStep<D> {
         let mut request =
             PickRequest::save(document.purpose.clone()).file_name(suggested_name(&document)).suggested_extension(document.extension.clone());
         request.filters = document.filters.clone();
         request.directory = document.directory.clone().or_else(|| save_dialog_folder(document.path.as_deref()));
         let ticket = files.pick(request);
-        self.pending = Some(Pending::Picking { document, target, ticket });
+        self.pending = Some(Pending::Picking { document, target, ticket, compare });
         SaveStep::Picking
     }
 }

@@ -402,6 +402,15 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
         }
     }
 
+    /// [`check_disk`](Self::check_disk) for a file the caller may not read: answered at once,
+    /// without opening the file. Any change of the file's stamp since the version `key` came from
+    /// is a difference, whatever its length and bytes. A missing file, another file than `key`'s,
+    /// or a document whose version was never recorded is not a difference.
+    pub fn check_stamp(&self, key: &K, path: &Path) -> DiskCheck {
+        let (Some(now), Some((own, basis))) = (FileStamp::at(path), self.basis.get(key)) else { return DiskCheck::answered(false) };
+        DiskCheck::answered(own == path && now != *basis)
+    }
+
     /// The changes found since the last call, oldest first, without the stale ones (another
     /// file than the key's now, an older epoch, or the version the app recorded).
     // pdfcraft: crates/ui-egui/src/platform/file_watch.rs:401 file_changed (the checks before reloading)
