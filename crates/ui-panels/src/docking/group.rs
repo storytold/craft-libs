@@ -479,6 +479,8 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     size: Vec2,
     /// The group's rect this pass, which the header registers with the group's layer for `DockTargets::panel_at`.
     rect: Rect,
+    /// The measured height of a centered header, including a title on its own line.
+    centered_header_height: Option<f32>,
     /// The group's component id this pass, which the header registers so a host's request reaches the group.
     id: Id,
     reported: Reported,
@@ -528,6 +530,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             menu_rows_key: None,
             size: Vec2::ZERO,
             rect: Rect::NOTHING,
+            centered_header_height: None,
             id: Id::NULL,
             reported: Reported::default(),
         }
@@ -673,26 +676,19 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         Sense::SURFACE
     }
 
-    /// The drag band and Close stay at the end; a leading panel menu aligns vertically with Close.
+    /// The trailing parts are declared in reading order: the drag band, the trailing menu and then Close.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
-        let Some(slot) = cx.header_slot(HeaderEdge::End) else { return };
+        let Some(mut slot) = cx.header_slot(HeaderEdge::End) else { return };
+        let line = cx.tokens.size.panel_header;
+        if self.centered_title {
+            self.centered_header_height = Some(slot.height().max(line));
+            slot.max.y = slot.max.y.min(slot.min.y + line);
+        }
         let words = cx.words::<DockWords>();
         let flow = craft_behavior::Flow::new(slot, cx.flow.is_rtl());
-        let (slot, flow) = if let Some(panel) = self.centered_close() {
-            let room = self.close_room(cx);
-            let (end, rest) = flow.take_end(room);
-            let width = (room - cx.tokens.space.gap.item).max(0.0);
-            let end = craft_behavior::Flow::new(end, cx.flow.is_rtl()).take_end(width).0;
-            let button = Rect::from_center_size(end.center(), Vec2::new(end.width(), width.min(slot.height())));
-            let _ = cx
-                .header_part(HeaderEdge::End, CLOSE, button)
-                .sense(Sense::CLICK | Sense::FOCUS)
-                .focusable()
-                .tooltip(Label::from(words.close_panel.fill(&[("name", panel.title.as_str())])));
-            (rest.rect(), rest)
-        } else {
-            (slot, flow)
-        };
+        let close_room = self.close_room(cx);
+        let (close_slot, flow) = flow.take_end(close_room);
+        let slot = flow.rect();
         // The band takes what the slot leaves past the panel menu button, which a narrowed header takes from the band.
         let edge = self.menu_edge();
         let trailing_menu = if edge == HeaderEdge::End { self.menu_room(cx) } else { 0.0 };
@@ -703,7 +699,8 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         if self.shows_menu_button() {
             let gap = cx.tokens.space.gap.item;
             let button = if edge == HeaderEdge::Start {
-                let Some(start) = cx.header_slot(edge) else { return };
+                let Some(mut start) = cx.header_slot(edge) else { return };
+                start.max.y = start.max.y.min(start.min.y + line);
                 let side = (start.width() - gap).max(0.0);
                 let area = craft_behavior::Flow::new(start, cx.flow.is_rtl()).take_start(side).0;
                 Rect::from_center_size(area.center(), Vec2::new(area.width(), side.min(area.height())))
@@ -720,6 +717,16 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
                 .focusable()
                 .toggles("panel_menu")
                 .tooltip(words.panel_menu.clone());
+        }
+        if let Some(panel) = self.centered_close() {
+            let width = (close_room - cx.tokens.space.gap.item).max(0.0);
+            let end = craft_behavior::Flow::new(close_slot, cx.flow.is_rtl()).take_end(width).0;
+            let button = Rect::from_center_size(end.center(), Vec2::new(end.width(), width.min(end.height())));
+            let _ = cx
+                .header_part(HeaderEdge::End, CLOSE, button)
+                .sense(Sense::CLICK | Sense::FOCUS)
+                .focusable()
+                .tooltip(Label::from(words.close_panel.fill(&[("name", panel.title.as_str())])));
         }
     }
 
@@ -796,7 +803,8 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         }
         ui.draw().surface(cx.rect, SurfaceKind::Frame, Corners::None);
         if self.current && !self.minimized {
-            let body = Rect::from_min_max(Pos2::new(cx.rect.left(), cx.rect.top() + cx.style.header), cx.rect.max);
+            let header = self.centered_header_height.unwrap_or(cx.style.header);
+            let body = Rect::from_min_max(Pos2::new(cx.rect.left(), cx.rect.top() + header), cx.rect.max);
             // A rule across the body's top edge, under the tab row, as production marked its focused panel: a band just
             // inside the edge, so it covers whole pixel rows and keeps its full ink, as an inside stroke does (a path on
             // the edge would split it over the two rows the edge runs between, each at half strength).
@@ -837,7 +845,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             }
         }
         let Some(dock) = self.dock else { return };
-        let (rect, rtl, header) = (cx.rect, cx.flow.is_rtl(), cx.style.header);
+        let (rect, rtl, header) = (cx.rect, cx.flow.is_rtl(), self.centered_header_height.unwrap_or(cx.style.header));
         let strip = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header));
         DockTargets::<P>::register(&cx.core.ctx, dock, DockSpot::tab(self.anchor.clone(), self.panels.as_slice().len()), strip);
         if self.minimized {
@@ -970,23 +978,29 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         let titled = self.titled;
         let cross = if titled { egui::Align::Center } else { egui::Align::Min };
         let layout = if rtl { egui::Layout::right_to_left(cross) } else { egui::Layout::left_to_right(cross) };
+        let first_row = ui.available_rect_before_wrap();
+        let mut builder = egui::UiBuilder::new().layout(layout);
+        if self.centered_title {
+            builder = builder.max_rect(Rect::from_min_size(first_row.min, Vec2::new(first_row.width(), line)));
+        }
+        let shown = self.panels.as_slice().iter().find(|panel| panel.key == self.active);
+        let document = shown.and_then(|panel| panel.documents.iter().find(|document| document.shown));
+        let count = shown.and_then(|panel| panel.count).map(|count| env.format().integer(u64::try_from(count).unwrap_or(u64::MAX)));
+        let title = |ui: &mut Ui, panel: &PanelTitle| {
+            let elide = if self.centered_title { Elide::End } else { Elide::Off };
+            Text::new(panel.title.clone()).role(TypeRole::Title).elide(elide).show(ui);
+            if let Some(document) = document {
+                Text::new(document.label.clone()).role(TypeRole::Title).shade(Shade::Faint).elide(elide).show(ui);
+            }
+            if let Some(count) = &count {
+                Text::new(count.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+            }
+        };
+        let mut title_below = false;
         let mut sent = Vec::new();
         let strip = ui
-            .with_layout(layout, |ui| {
+            .scope_builder(builder, |ui| {
                 ui.spacing_mut().item_spacing.x = gap; // design: allow[style-mutation](the header lays its title cells with an egui layout and sets that layout's gap)
-                let shown = self.panels.as_slice().iter().find(|panel| panel.key == self.active);
-                let document = shown.and_then(|panel| panel.documents.iter().find(|document| document.shown));
-                let count = shown.and_then(|panel| panel.count).map(|count| env.format().integer(u64::try_from(count).unwrap_or(u64::MAX)));
-                let title = |ui: &mut Ui, panel: &PanelTitle| {
-                    let elide = if self.centered_title { Elide::End } else { Elide::Off };
-                    Text::new(panel.title.clone()).role(TypeRole::Title).elide(elide).show(ui);
-                    if let Some(document) = document {
-                        Text::new(document.label.clone()).role(TypeRole::Title).shade(Shade::Faint).elide(elide).show(ui);
-                    }
-                    if let Some(count) = &count {
-                        Text::new(count.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
-                    }
-                };
                 if titled
                     && !self.centered_title
                     && let Some(panel) = shown
@@ -1046,12 +1060,14 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 if self.centered_title
                     && let Some(panel) = shown
                 {
-                    let mut room = Rect::from_x_y_ranges(ui.available_rect_before_wrap().x_range(), cx.rect.y_range());
-                    if room.is_positive() {
+                    let mut room = Rect::from_x_y_ranges(ui.available_rect_before_wrap().x_range(), first_row.top()..=first_row.top() + line);
+                    let name = || Text::new(panel.title.clone()).role(TypeRole::Title).elide(Elide::End);
+                    title_below = room.width() <= 0.0 || room.width() < name().measure_in(ui, Proposal::Min).x;
+                    if !title_below {
                         let center = cx.rect.center().x;
                         let half = (center - room.left()).min(room.right() - center);
-                        let proposal = Proposal::Width(room.width());
-                        let name_width = Text::new(panel.title.clone()).role(TypeRole::Title).measure_in(ui, proposal).x;
+                        let proposal = Proposal::Ideal;
+                        let name_width = name().measure_in(ui, proposal).x;
                         let document_width =
                             document.map_or(0.0, |document| gap + Text::new(document.label.clone()).role(TypeRole::Title).measure_in(ui, proposal).x);
                         let count_width =
@@ -1102,6 +1118,15 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 ui.scope_builder(egui::UiBuilder::new().max_rect(tabs).layout(layout), |ui| view.show(ui)).inner
             })
             .inner;
+        if title_below && let Some(panel) = shown {
+            // The controls have the first line. Give the title the full inset width on a line beneath them.
+            let inset = crate::contract::pad_of(&env.tokens, crate::contract::Pad::Regular).min(cx.rect.width() / 2.0);
+            let width = cx.rect.width() - 2.0 * inset;
+            let top = ui.min_rect().bottom();
+            let room = Rect::from_min_size(Pos2::new(cx.rect.left() + inset, top), Vec2::new(width, line));
+            Row::new().fill_width().align(RowAlign::Center).show_at(ui, room, |ui, _| title(ui, panel));
+            ui.set_min_height(room.bottom() - first_row.top());
+        }
         self.extra = extra;
         // A press on the group's empty body focuses its panel, as in Photoshop; an app's own egui body keeps its presses.
         if surface_pressed
