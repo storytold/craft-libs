@@ -820,3 +820,33 @@ fn covered_edges_leave_a_view_the_clamp_accepts_where_it_is() {
     let center = view.get().center;
     assert!((center - start.center).hypot() < 1e-6, "a scrolled view inside the document does not drift: {center:?}");
 }
+
+/// Bars that cover the view's bottom and right edges measure the part they leave ([`CanvasScrollbars::covered`]): a
+/// thumb dragged to the end of its track shows the document's far edge clear of the bars, not under them.
+#[trial]
+fn a_thumb_at_its_end_shows_the_document_edge_clear_of_covering_bars() {
+    let document = Size::new(4000.0, 3000.0);
+    let bars = CoveredEdges::new(0.0, 0.0, 16.0, 16.0);
+    let uncovered = bars.uncovered(DOCUMENT_WINDOW);
+    for (label, by) in [("Horizontal scroll bar", vec2(3000.0, 0.0)), ("Vertical scroll bar", vec2(0.0, 3000.0))] {
+        let view = Rc::new(Cell::new(CanvasView::new(DOCUMENT_WINDOW, Point::new(document.width / 2.0, document.height / 2.0), 1.0)));
+        let observed = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut next = observed.get();
+            let target = ViewTarget::new(document).covered(bars);
+            Canvas::new("Document").document(target).view(next).show_at(ui, DOCUMENT_WINDOW, |_, body| {
+                if let Some(space) = canvas_space(&body.env) {
+                    next = space.view;
+                }
+            });
+            let doc = DocRect::from_origin_size(Point::ZERO, document);
+            let _ = CanvasScrollbars::new("Scroll bars", Bind::bound(&mut next), doc).covered(bars).document_chrome().show_at(ui, DOCUMENT_WINDOW);
+            observed.set(next);
+        });
+        fixture.room(vec2(760.0, 560.0)).settle();
+        drag_thumb(&mut fixture, label, by);
+        let corner = view.get().to_screen(Point::new(document.width, document.height));
+        let (edge, clear) = if by.x > 0.0 { (corner.x, uncovered.right()) } else { (corner.y, uncovered.bottom()) };
+        assert!((edge - clear).abs() < 1.0, "{label}: the document's far edge at {edge} meets the bars' edge {clear}");
+    }
+}

@@ -1,7 +1,7 @@
 //! The canvas view's mapping between document and screen.
 
 use craft_behavior::CanvasView;
-use craft_behavior::canvas::{ZoomScheme, zoom};
+use craft_behavior::canvas::{ZoomFloor, ZoomScheme, zoom};
 use emath::{Rect as ScreenRect, pos2, vec2};
 use kurbo::{Point, Rect, Size};
 
@@ -101,10 +101,11 @@ fn a_scheme_steps_and_clamps_in_its_own_units_about_its_hundred() {
 fn the_least_zoom_stays_between_its_limits_and_a_document_opens_on_a_rung_below_its_fit() {
     let photoshop = ZoomScheme::PHOTOSHOP;
     let least = |w: f64, h: f64| photoshop.min(Size::new(w, h));
-    let (tiny, small, huge) = (least(1.0, 1.0), least(10.0, 10.0), least(10_000.0, 10_000.0));
+    let (tiny, small) = (least(1.0, 1.0), least(10.0, 10.0));
     assert!(tiny < 1.0 && near(tiny, least(2.0, 2.0)) && near(tiny, least(1.0, 100.0)), "a tiny document still zooms out below 100 %: {tiny}");
     assert!(small > least(20.0, 20.0) && small < tiny, "between the limits the shorter side decides");
-    assert!(huge > 0.0 && near(huge, least(30_000.0, 3_000.0)), "a huge document stops at a fixed least zoom: {huge}");
+    let (long, longer) = (least(30_000.0, 2_500.0), least(40_000.0, 8_000.0));
+    assert!(long > 0.0 && (long - longer).abs() <= 1e-9, "documents with shorter sides above 2000 px stop at one least zoom: {long} {longer}");
     let one = Size::new(1.0, 1.0);
     assert!(near(photoshop.step(photoshop.step(1.0, -1, one), -1, one), tiny), "zoom out reaches the cap");
 
@@ -114,6 +115,8 @@ fn the_least_zoom_stays_between_its_limits_and_a_document_opens_on_a_rung_below_
         assert!(open <= fit && photoshop.step(open, 1, big) > fit, "{fit} opens on the greatest rung not above it: {open}");
     }
     assert!(near(photoshop.rung_at_or_below(0.99999, big), 1.0), "a fit a hair below a rung counts as on it");
+    let sparse = ZoomScheme::new(&[0.5, 1.0], ZoomFloor::Fixed(0.1), 1.0);
+    assert!(near(sparse.rung_at_or_below(0.3, big), sparse.min(big)), "a fit below every rung opens at the least zoom");
     let raised = Size::new(300_000.0, 10.0);
     assert!(near(photoshop.rung_at_or_below(photoshop.min(raised), raised), photoshop.min(raised)), "a fit at the least zoom opens there");
 }

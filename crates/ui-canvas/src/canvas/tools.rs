@@ -110,19 +110,30 @@ impl CoveredEdges {
 /// the document stays where `f` put it on screen.
 pub(crate) fn in_uncovered(view: &mut CanvasView, covered: CoveredEdges, f: impl FnOnce(&mut CanvasView)) {
     let whole = view.rect;
-    let inner = covered.uncovered(whole);
-    if inner == whole {
+    let mut inner = uncovered_view(view, covered);
+    if inner.rect == whole {
         f(view);
         return;
     }
-    // The view's centre becomes the document point shown at the inner rect's centre, and back after `f`, so a view
-    // that `f` leaves alone stays where it is.
-    view.rect = inner;
-    view.center += view.unmap_vec(inner.center() - whole.center());
-    f(view);
-    let at_inner = view.center;
+    f(&mut inner);
+    *view = with_whole_rect(&inner, whole);
+}
+
+/// `view` as if its rect were the part `covered` leaves, showing the document where `view` does: its centre is the
+/// document point shown at that part's centre.
+pub(crate) fn uncovered_view(view: &CanvasView, covered: CoveredEdges) -> CanvasView {
+    let mut inner = *view;
+    inner.rect = covered.uncovered(view.rect);
+    inner.center += view.unmap_vec(inner.rect.center() - view.rect.center());
+    inner
+}
+
+/// [`uncovered_view`] undone: `inner` given back its `whole` rect, showing the document where `inner` does.
+pub(crate) fn with_whole_rect(inner: &CanvasView, whole: egui::Rect) -> CanvasView {
+    let mut view = *inner;
     view.rect = whole;
-    view.center = at_inner - view.unmap_vec(inner.center() - whole.center());
+    view.center -= inner.unmap_vec(inner.rect.center() - whole.center());
+    view
 }
 
 /// What the view commands act on: the document's size and the facts some commands need. The app gives it to

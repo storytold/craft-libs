@@ -183,7 +183,7 @@ impl ZoomScheme {
             return self.clamp(self.hundred, size);
         }
         let rung = self.rungs.iter().map(|rung| rung * self.hundred).rev().find(|s| *s <= device * RUNG_TOLERANCE_UP);
-        self.clamp(rung.unwrap_or(device), size)
+        self.clamp(rung.unwrap_or_else(|| self.min(size)), size)
     }
 
     /// A zoom field's range in percent: the document's range widened to include `device` itself. A field narrower than
