@@ -206,7 +206,7 @@ impl SpoolBackend for SystemBackend {
         {
             // No driver is asked: a networked printer in power save can hold a capability query
             // for a long time, and the list must not wait on it.
-            Some(crate::printer_queues())
+            crate::query::printers().ok()
         }
         #[cfg(target_arch = "wasm32")]
         {

@@ -358,12 +358,14 @@ pub(crate) fn helper(
     emit(&Event::Done(result))
 }
 
-/// Runs the print helper when the process was started with `--craft-print-helper`: the app's
-/// `main` calls it first and exits with the code when it answers `Some`. The helper's reply lines
-/// start `CRAFT_PRINT:`. It reads only its first argument, so it runs before logging or GUI
-/// initialization.
+/// Dispatches read-only queries and isolated job submission. Call before logging or GUI
+/// initialization, and exit with the returned code when it answers `Some`. A normal launch
+/// returns `None`. Query arguments cannot submit a job.
 #[cfg(windows)]
 pub fn helper_main() -> Option<i32> {
+    if let Some(code) = crate::windows_query::worker() {
+        return Some(code);
+    }
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some(std::ffi::OsStr::new(FLAG)) {
         return None;
