@@ -34,6 +34,8 @@ pub struct SelectableText<'a> {
     spans: Vec<Span<'a>>,
     wrap: Wrap,
     mono: bool,
+    /// The widest a wrapping text measures ([`SelectableText::max_width`]); `None`: the room it is given.
+    max_width: Option<f32>,
     /// The text is inset by the control padding, as the text of a field.
     #[style_key]
     #[prop(flag)]
@@ -48,13 +50,21 @@ impl<'a> SelectableText<'a> {
 
     /// Selectable text of styled `spans` named `label`, selected, copied and named as one text.
     pub fn spans(label: impl Into<Label>, spans: Vec<Span<'a>>) -> Self {
-        SelectableText { common: Common::new(), spans, wrap: Wrap::Line, mono: false, field_inset: false }.label(label)
+        SelectableText { common: Common::new(), spans, wrap: Wrap::Line, mono: false, max_width: None, field_inset: false }.label(label)
     }
 
     /// The text wraps over several lines.
     #[must_use]
     pub fn multiline(mut self) -> Self {
         self.wrap = Wrap::Wrap;
+        self
+    }
+
+    /// A wrapping text measures at most `width` wide and wraps there, so it asks a layout that sizes to its content for
+    /// no more than a reading measure; narrower room still wraps it at its own width. A text on one line ignores it.
+    #[must_use]
+    pub fn max_width(mut self, width: f32) -> Self {
+        self.max_width = Some(width);
         self
     }
 
@@ -91,7 +101,12 @@ impl Component for SelectableText<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        cx.layout(&self.run(cx.style.text.role)).size()
+        let run = self.run(cx.style.text.role);
+        let size = cx.layout(&run).size();
+        match self.max_width {
+            Some(width) if self.wrap != Wrap::Line && size.x > width => cx.layout_at(&run, width).size(),
+            _ => size,
+        }
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -103,7 +118,18 @@ impl Component for SelectableText<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        ui.selectable_text(TEXT, cx.content_rect, &self.run(cx.style.text.role).color(cx.resolve(&cx.style.text.color)));
+        // A layout may give the text more room than it measured (`Sizing::FillWidth`): a capped wrapping text still
+        // wraps at its cap, from its paragraph's start edge (the text's direction, which `Draw` aligns it by), as it
+        // measured.
+        let mut rect = cx.content_rect;
+        if let Some(width) = self.max_width.filter(|width| self.wrap != Wrap::Line && rect.width() > *width) {
+            if cx.env.text_direction().is_rtl() {
+                rect.min.x = rect.max.x - width;
+            } else {
+                rect.max.x = rect.min.x + width;
+            }
+        }
+        ui.selectable_text(TEXT, rect, &self.run(cx.style.text.role).color(cx.resolve(&cx.style.text.color)));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

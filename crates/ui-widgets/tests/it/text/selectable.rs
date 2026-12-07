@@ -184,3 +184,54 @@ fn tab_toggles_the_panels_from_read_only_text_a_press_or_drag_focused() {
         assert_eq!(stop(&fixture), Some(text.get()), "the toggle moved no focus (dragged {dragged})");
     }
 }
+
+/// `max_width` caps the width a wrapping text measures: in a wide room it wraps at that width, where without it the
+/// text stands on one line; a text that is not wrapping ignores it.
+#[trial]
+fn max_width_caps_the_width_a_wrapping_text_measures() {
+    const TEXT: &str = "A note long enough to run past the reading measure when nothing else limits the width it takes.";
+    let width = |multiline: bool, cap: Option<f32>| {
+        let seen = Rc::new(Cell::new(Rect::NOTHING));
+        let rect = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut text = SelectableText::new("Note", TEXT);
+            if multiline {
+                text = text.multiline();
+            }
+            if let Some(cap) = cap {
+                text = text.max_width(cap);
+            }
+            rect.set(text.show(ui).rect);
+        });
+        fixture.room(Vec2::new(1600.0, 400.0)).settle();
+        seen.get()
+    };
+    let (free, capped, single) = (width(true, None), width(true, Some(200.0)), width(false, Some(200.0)));
+    assert!(free.width() > 400.0, "uncapped, the text stands on one line: {free:?}");
+    assert!(capped.width() <= 200.5 && capped.height() > free.height(), "capped, it wraps at 200: {capped:?}");
+    assert!((single.width() - free.width()).abs() < 0.5, "a one-line text ignores the cap: {single:?}");
+}
+
+/// A capped wrapping text that a layout widens past its cap (`Sizing::FillWidth`) still paints wrapped at the cap,
+/// as it measured, rather than on the wider room's lines, from its start edge in either direction.
+#[trial]
+fn max_width_holds_when_the_layout_gives_more_room() {
+    use craft_ui::contract::Sizing;
+    const TEXT: &str = "A note long enough to run past the reading measure when nothing else limits the width it takes.";
+    use craft_ui::runtime::env::Direction;
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let seen = Rc::new(Cell::new(Rect::NOTHING));
+        let shown = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            shown.set(SelectableText::new("Note", TEXT).multiline().max_width(200.0).sizing(Sizing::FillWidth).show(ui).rect);
+        });
+        fixture.direction(direction).room(Vec2::new(1600.0, 400.0)).settle();
+        let run = fixture.texts().iter().find(|run| run.text == TEXT).expect("the note was painted").clone();
+        assert!(run.rect.width() <= 200.5, "{direction:?}: the note wraps at its cap: {:?}", run.rect);
+        // It starts at its paragraph's start edge: the left in left-to-right text, the right in right-to-left.
+        let room = seen.get();
+        assert!(room.width() > 1000.0, "the layout widens the text past its cap: {room:?}");
+        let start = if direction == Direction::Rtl { (room.right() - run.rect.right()).abs() } else { (run.rect.left() - room.left()).abs() };
+        assert!(start < 20.0, "{direction:?}: the note keeps to its start edge: {:?} in {room:?}", run.rect);
+    }
+}
