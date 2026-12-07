@@ -181,7 +181,7 @@ struct Draft {
     floor: usize,
     /// The innermost transcript outside the draft, by its place in `measuring`, and how many items it held then.
     items: Option<(usize, usize)>,
-    /// How many texts and widths (`handing`) and leasts (`handing_least`) the innermost memoized view's sizing run
+    /// How many hand-forwards (`handing`) and leasts (`handing_least`) the innermost memoized view's sizing run
     /// open around the draft held when it began.
     handing: Option<(usize, usize)>,
     /// What the run changed, in order; taken back in reverse.
@@ -275,9 +275,9 @@ pub(crate) struct Entries {
     replaying: Vec<(Arc<Transcript>, Id, usize)>,
     /// The drafts open, innermost last.
     drafts: Vec<Draft>,
-    /// The texts and widths handed forward in each memoized view's sizing run open (`handing_forward`), innermost
-    /// last.
-    handing: Vec<Vec<(Id, Recorded)>>,
+    /// The texts, widths and contributions handed forward in each memoized view's sizing run open
+    /// (`handing_forward`), innermost last.
+    handing: Vec<Vec<Handing>>,
     /// The leasts noted in each memoized view's sizing run open (`note_least`), innermost last.
     handing_least: Vec<Vec<(Id, Least)>>,
     /// This pass asked for the frame's discard pass; the end hook requests it.
@@ -686,12 +686,20 @@ pub fn width(ctx: &Context, id: Id) -> Option<f32> {
     })
 }
 
-/// The texts and widths a memoized view's sizing run handed forward ([`emit_text`], [`emit_width`]), in the order it
-/// did, and the leasts of its leaves it noted for the body around it (`note_least`, with whether the call read inputs
+/// What a memoized view's sizing run handed forward: the texts and widths ([`emit_text`], [`emit_width`]) and the
+/// contributions to aggregators open around the view (a shared column's widths, [`contribute`]), in the order it did,
+/// and the leasts of its leaves it noted for the body around it (`note_least`, with whether the call read inputs
 /// besides the room): content outside the view reads them in the pass, so a sizing run that takes the view's kept
 /// measure in place of running hands them forward again ([`hand_forward_again`]).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Handed(Arc<[(Id, Recorded)]>, Arc<[(Id, Least)]>);
+#[derive(Clone, Default)]
+pub(crate) struct Handed(Arc<[Handing]>, Arc<[(Id, Least)]>);
+
+/// One thing a memoized view's sizing run handed forward (`Handed`).
+#[derive(Clone)]
+enum Handing {
+    Record(Id, Recorded),
+    Contribute(Arc<dyn Contribution>),
+}
 
 /// Runs `f`, a memoized view's sizing run, and returns what it handed forward, the hand-forwards of the views it shows
 /// included.
@@ -728,11 +736,15 @@ pub(crate) fn hand_forward_again(ctx: &Context, handed: &Handed) {
             }
         });
     }
-    for (id, recorded) in handed.0.iter() {
-        match recorded {
-            Recorded::Text(text) => emit_text(ctx, *id, text.as_deref()),
-            Recorded::Width(width) => emit_width(ctx, *id, *width),
-            Recorded::Measured(_) | Recorded::Shrink(..) => {}
+    for handing in handed.0.iter() {
+        match handing {
+            Handing::Record(id, Recorded::Text(text)) => emit_text(ctx, *id, text.as_deref()),
+            Handing::Record(id, Recorded::Width(width)) => emit_width(ctx, *id, *width),
+            Handing::Record(_, Recorded::Measured(_) | Recorded::Shrink(..)) => {}
+            // The run made it behind the view's boundary, which no transcript around the view takes.
+            Handing::Contribute(contribution) => {
+                make(ctx, &**contribution, || contribution.apply(ctx), || Arc::clone(contribution), false);
+            }
         }
     }
 }
@@ -755,7 +767,7 @@ fn emit(ctx: &Context, id: Id, mut recorded: Recorded) {
                 .unwrap_or(0);
         }
         if let (Recorded::Text(_) | Recorded::Width(_), Some(handing)) = (&recorded, memory.handing.last_mut()) {
-            handing.push((id, recorded.clone()));
+            handing.push(Handing::Record(id, recorded.clone()));
         }
         let last = memory.measured.insert(id, Found { pass, recorded: recorded.clone(), kept: None });
         // A draft finds a change when it is kept, against the record it replaced.
@@ -880,6 +892,19 @@ pub(crate) fn contribute_by<R>(
     apply: impl FnOnce() -> R,
     share: impl FnOnce() -> Arc<dyn Contribution>,
 ) -> R {
+    make(ctx, contribution, apply, share, true)
+}
+
+/// Makes `contribution` with `apply`: a measuring run's open draft can take it back, and the innermost memoized view's
+/// sizing run open hands it forward with its measure (`handing_forward`). `joins`: the transcript of the innermost
+/// body open keeps it, and a real run inside a body a kept transcript serves reports it.
+fn make<R>(
+    ctx: &Context,
+    contribution: &dyn Contribution,
+    apply: impl FnOnce() -> R,
+    share: impl FnOnce() -> Arc<dyn Contribution>,
+    joins: bool,
+) -> R {
     let moment = Moment::of(ctx);
     let measuring = crate::runtime::measure::active(ctx);
     let drafting = measuring && with(ctx, &moment, |memory| !memory.drafts.is_empty());
@@ -894,8 +919,14 @@ pub(crate) fn contribute_by<R>(
             if let (Some(undo), Some(draft)) = (undo, memory.drafts.last_mut()) {
                 draft.undo.push(Undo::Contribution(undo));
             }
-            memory.push(Item::Contribute(share()));
-        } else if let Some(scope) = memory.checking()
+            let shared = share();
+            if let Some(handing) = memory.handing.last_mut() {
+                handing.push(Handing::Contribute(Arc::clone(&shared)));
+            }
+            if joins {
+                memory.push(Item::Contribute(shared));
+            }
+        } else if let Some(scope) = memory.checking().filter(|_| joins)
             && let Some(report) = contribution.report()
         {
             scope.reported.push(report);
@@ -1199,6 +1230,17 @@ pub(crate) fn measured(ctx: &Context, id: Id) -> Option<Measured> {
     })
 }
 
+/// Whether a column one of `reads` names has another width in this pass than the run read: the width this pass's
+/// measuring runs (or a kept transcript) recorded for it. A column this pass did not measure holds: its rows read what
+/// the run read.
+pub(crate) fn columns_moved(ctx: &Context, reads: &[crate::runtime::replay::ColumnRead]) -> bool {
+    if reads.is_empty() {
+        return false;
+    }
+    let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx));
+    reads.iter().any(|read| measured(ctx, read.column).is_some_and(|now| (now.took.x - read.width).abs() > tolerance))
+}
+
 /// What a kept transcript gave this pass under `id`, while no run of this pass has recorded it since; `None` otherwise.
 pub(crate) fn kept_measured(ctx: &Context, id: Id) -> Option<Measured> {
     let moment = Moment::of(ctx);
@@ -1370,8 +1412,14 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
     });
     let Some(contributions) = replay else { return false };
     guard::emitting(|| {
-        for contribution in contributions {
+        for contribution in &contributions {
             contribution.apply(ctx);
+        }
+    });
+    // A memoized view's sizing run around the body hands them forward as if the body had run.
+    with(ctx, &moment, |memory| {
+        if let Some(handing) = memory.handing.last_mut() {
+            handing.extend(contributions.into_iter().map(Handing::Contribute));
         }
     });
     true
@@ -1472,7 +1520,11 @@ pub fn forget_kept(ctx: &Context) {
 #[cfg(feature = "testing")]
 pub fn sizing_run_hands<R>(ctx: &Context, f: impl FnOnce() -> R) -> (R, Vec<Id>, Vec<(Id, Vec2)>) {
     let (out, handed) = handing_forward(ctx, f);
-    (out, handed.0.iter().map(|(id, _)| *id).collect(), handed.1.iter().map(|(id, (took, _))| (*id, *took)).collect())
+    let records = handed.0.iter().filter_map(|handing| match handing {
+        Handing::Record(id, _) => Some(*id),
+        Handing::Contribute(_) => None,
+    });
+    (out, records.collect(), handed.1.iter().map(|(id, (took, _))| (*id, *took)).collect())
 }
 
 /// Notes `took` as the least of the leaf `id`, as a filling leaf that measured behind a memoized view's boundary does.

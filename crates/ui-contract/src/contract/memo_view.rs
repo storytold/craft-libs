@@ -57,6 +57,8 @@ use std::sync::Arc;
 /// - the framework inputs it reads outside its props (`runtime::inputs`: the modifiers, the pointer, the keys held, the
 ///   window facts, the keyboard layout, the keymap, a drag, the focus, the open layers, the requests to collections,
 ///   the scroll view of a nested `Lazy`): a change of one runs only the views that read it;
+/// - the widths of the shared columns its content read (a `FieldGroup`'s label column, a number field's value column):
+///   a column the pass measured at another width runs it;
 /// - the clock, read through `frame::stepped_clock`: the view runs at the next step;
 /// - commands sent to a command scope instance inside it: it runs while one waits;
 /// - whether an inspected region is open around it (`runtime::inspect`), since only a run inside a region records
@@ -75,7 +77,9 @@ use std::sync::Arc;
 /// as it narrows a body unit: from what its content takes in no room down to what it takes with every leaf at its
 /// least. When the row narrows it, the width the row gives it is the room of its place; otherwise it shows as in no
 /// room, in the row's flow region. Its leaves fit the view's room, as they fit the room of a `Stack` the view is shown
-/// in.
+/// in. The shared columns of the body around it do reach in: its labelled rows read and widen them as rows shown
+/// without the view do, and a measuring run that replays the view widens them again by what its run reported, so a
+/// column is as wide as its widest row whichever rows run.
 ///
 /// In a `Stack` or `Row` body that shares its height or width among the children that fill it, a view whose content
 /// fills that axis (a direct child of the content given it to fill, as a fill-width bar in a shell slot) holds those

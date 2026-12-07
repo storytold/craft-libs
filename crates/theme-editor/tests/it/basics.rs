@@ -480,3 +480,41 @@ fn a_basics_row_tooltip_hangs_from_its_control_after_the_row_replays() {
         fixture.advance(DELAY).settle().idle(2);
     }
 }
+
+/// The labels of the Shape rows, in order.
+const SHAPE_ROWS: [&str; 8] = ["Controls", "Popups", "Windows", "Panels", "Buttons", "Edge", "Knob", "Wells"];
+
+/// Every node the panel shows, by key, with its name and rect.
+fn node_rects(fixture: &Fixture) -> Vec<(craft_ui::testing::access::NodeKey, Option<String>, egui::Rect)> {
+    let tree = fixture.tree();
+    tree.keys().into_iter().filter_map(|key| Some((key, tree.name_of(key).map(str::to_owned), tree.bounds_of(key)?))).collect()
+}
+
+/// Nothing in Basics moves while the pointer crosses the Shape rows: the rows are memoized views in one label column,
+/// and the column stays as wide as its widest label whichever rows run as the pointer passes.
+#[trial]
+fn shape_rows_hold_still_while_the_pointer_crosses_them() {
+    use craft_ui::testing::pointer;
+    let mut editor = Editor::with(library_session(), &[ThemePanel::Basics], Vec2::new(280.0, 1400.0), None);
+    let settled = node_rects(&editor.fixture);
+    let rows: Vec<egui::Pos2> = SHAPE_ROWS
+        .iter()
+        .map(|label| settled.iter().find(|(_, name, _)| name.as_deref() == Some(*label)).map(|(_, _, rect)| rect.center()))
+        .map(|at| at.expect("Basics shows every Shape row"))
+        .collect();
+    for (label, at) in SHAPE_ROWS.iter().zip(rows) {
+        for _ in 0..2 {
+            // The panel measures its rows again in this frame, as a rerun pass does in the app, while the pointer runs
+            // the rows it touches.
+            craft_ui::testing::forget_measurements(editor.fixture.ctx());
+            editor.fixture.frame(vec![pointer::moved(at)]);
+            let now = node_rects(&editor.fixture);
+            let moved: Vec<_> = settled
+                .iter()
+                .filter(|(key, _, rect)| now.iter().find(|(at, _, _)| at == key).is_some_and(|(_, _, now)| now != rect))
+                .map(|(_, name, rect)| (name.clone(), *rect))
+                .collect();
+            assert!(moved.is_empty(), "with the pointer over {label}, these nodes moved: {moved:?}");
+        }
+    }
+}
