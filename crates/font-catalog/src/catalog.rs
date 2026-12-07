@@ -23,6 +23,9 @@ const MAX_ENTRIES: usize = 200_000;
 const MAX_SCAN_READ: u64 = 256 << 20;
 /// The largest font file loaded.
 const MAX_LOAD: u64 = 512 << 20;
+/// The most font files a change check compares one by one ([`Catalog::installed_fonts_changed`]). Files in the app's
+/// folders and the font store come first.
+const MAX_STAMPED_FILES: usize = 8192;
 
 /// The bytes of the file at `path`, at most `max`: the size was checked before, but a file can
 /// grow between that check and the read, so the read itself stops one byte past the limit.
@@ -228,7 +231,7 @@ impl Index {
                 let mut h = DefaultHasher::new();
                 for f in faces.iter().filter_map(|i| self.face(*i)) {
                     let i = &f.info;
-                    (&i.family, &i.style, &i.postscript_name, &i.path, i.index, i.blob, i.source, i.italic).hash(&mut h);
+                    (&i.family, &i.style, &i.postscript_name, &i.path, i.index, i.blob, i.source, i.italic, f.file_stamp).hash(&mut h);
                     (i.weight.to_bits(), i.width.to_bits()).hash(&mut h);
                     for (tag, value) in &i.variations {
                         (tag, value.to_bits()).hash(&mut h);
@@ -438,6 +441,9 @@ struct Stamp {
     dirs: Vec<(PathBuf, Option<SystemTime>)>,
     /// The font store's folders among `dirs`.
     store_dirs: Vec<(PathBuf, Option<SystemTime>)>,
+    /// Font files the scan read, with their sizes and modification times, at most [`MAX_STAMPED_FILES`]: a file
+    /// rewritten in place leaves its folder's modification time as it was.
+    files: Vec<(PathBuf, FileStamp)>,
     /// The fonts registered with Windows.
     registered: Vec<PathBuf>,
 }
@@ -496,8 +502,9 @@ pub struct Catalog {
     files: Mutex<HashMap<PathBuf, FileSlot>>,
 }
 
-/// One file's shared bytes while any face of it is loaded, behind the lock held while the file is read.
-type FileSlot = Arc<Mutex<Option<Weak<[u8]>>>>;
+/// One file's shared bytes while any face of it is loaded, with the file's size and modification time when it was
+/// read, behind the lock held while the file is read.
+type FileSlot = Arc<Mutex<Option<(Weak<[u8]>, FileStamp)>>>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -505,6 +512,30 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// A file's size and modification time.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl FileStamp {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        Self { len: meta.len(), modified: meta.modified().ok() }
+    }
+
+    /// The stamp of the file at `path` now; `None` when it can't be read.
+    fn now(path: &Path) -> Option<Self> {
+        std::fs::metadata(path).ok().map(|m| Self::of(&m))
+    }
+
+    fn hash(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        Hash::hash(self, &mut h);
+        h.finish()
+    }
 }
 
 /// The faces of the font file at `path` as a scan reads them, named instances included, with
@@ -690,10 +721,12 @@ impl Catalog {
         changed
     }
 
-    /// Whether fonts were installed or removed since the last scan: a folder the scan read (or
-    /// the folder of a file the font service named) changed, a missing one appeared, the app's
-    /// folders changed, or on Windows the registry's font list changed ([`Catalog::with_registry`]). It looks at folders,
-    /// not files, so it costs far less than a scan. `false` before the first scan.
+    /// Whether fonts were installed, removed or rewritten since the last scan: a folder the scan read (or
+    /// the folder of a file the font service named) changed, a missing one appeared, a font file the scan read changed
+    /// size or modification time (a font saved again under the same name), the app's
+    /// folders changed, or on Windows the registry's font list changed ([`Catalog::with_registry`]). It reads the
+    /// folders' and files' metadata, not the files, so it costs far less than a scan. It compares at most 8,192 font
+    /// files one by one, those in the app's folders and the font store first. `false` before the first scan.
     ///
     /// Fonts a font service registers from a folder no scan has seen are found by the next
     /// [`Catalog::rescan`] only.
@@ -706,6 +739,9 @@ impl Catalog {
             return true;
         }
         if stamp.dirs.iter().any(|(p, t)| modified(p) != *t) {
+            return true;
+        }
+        if stamp.files.iter().any(|(p, s)| FileStamp::now(p) != Some(*s)) {
             return true;
         }
         self.read_config().registry && self.env.os == Os::Windows && stamp.registered != crate::registry::registered_font_files()
@@ -956,20 +992,24 @@ impl Catalog {
             let mut files = lock(&self.files);
             // A slot another thread holds (it reads the file) stays; the others go once their bytes are dropped.
             files.retain(|_, slot| {
-                Arc::strong_count(slot) > 1 || slot.try_lock().ok().is_none_or(|held| held.as_ref().is_some_and(|w| w.strong_count() > 0))
+                Arc::strong_count(slot) > 1 || slot.try_lock().ok().is_none_or(|held| held.as_ref().is_some_and(|(w, _)| w.strong_count() > 0))
             });
             Arc::clone(files.entry(path.to_path_buf()).or_default())
         };
         let mut held = lock(&slot);
-        if let Some(bytes) = held.as_ref().and_then(Weak::upgrade) {
+        // Bytes read before the file was saved again are not shared: the file is read again. A file removed meanwhile
+        // keeps the bytes still held.
+        let stamp = FileStamp::now(path);
+        if let Some(bytes) = held.as_ref().filter(|(_, s)| stamp.is_none_or(|now| now == *s)).and_then(|(w, _)| w.upgrade()) {
             return Ok(bytes);
         }
-        let size = std::fs::metadata(path)?.len();
+        let stamp = FileStamp::of(&std::fs::metadata(path)?);
+        let size = stamp.len;
         if size > MAX_LOAD {
             return Err(FontFileError::TooLarge { size, max: MAX_LOAD });
         }
         let bytes: Arc<[u8]> = read_capped(path, MAX_LOAD)?.into();
-        *held = Some(Arc::downgrade(&bytes));
+        *held = Some((Arc::downgrade(&bytes), stamp));
         Ok(bytes)
     }
 
@@ -1151,13 +1191,16 @@ impl Catalog {
 
         let mut files = HashMap::new();
         let mut read = false;
+        // The font files to compare one by one, the app's folders and the font store first.
+        let mut stamped: Vec<(bool, PathBuf, FileStamp)> = Vec::new();
         for (path, source, by_name) in walk.files {
             let Ok(meta) = std::fs::metadata(&path) else { continue };
             // Only regular files: opening a FIFO named like a font blocks until something writes to it.
             if !meta.is_file() {
                 continue;
             }
-            let (len, mtime) = (meta.len(), meta.modified().ok());
+            let stamp = FileStamp::of(&meta);
+            let (len, mtime) = (stamp.len, stamp.modified);
             let cached = state.files.remove(&path).filter(|c| c.len == len && c.modified == mtime);
             read |= cached.is_none();
             let mut faces = match cached {
@@ -1165,11 +1208,17 @@ impl Catalog {
                 None if by_name || scan::is_font_file(&path) || crate::suitcase::is_suitcase(&path) => scan::file_faces(&path, MAX_SCAN_READ, source),
                 None => continue,
             };
+            let file_stamp = stamp.hash();
             for f in &mut faces {
                 f.info.source = source;
+                f.file_stamp = file_stamp;
             }
+            // Also a file with no faces: one read while it was being written is read again once it changes.
+            stamped.push((source == Source::System, path.clone(), stamp));
             files.insert(path, Cached { len, modified: mtime, faces });
         }
+        stamped.sort_by_key(|(system, ..)| *system);
+        let stamped_files: Vec<(PathBuf, FileStamp)> = stamped.into_iter().take(MAX_STAMPED_FILES).map(|(_, p, s)| (p, s)).collect();
         // A rescan that read no file and lost none keeps the index and its generation, so the caches keyed on the
         // generation (the picker's family infos and samples) stay.
         let unchanged = !read && state.files.is_empty() && self.generation.load(Ordering::Acquire) > 0;
@@ -1181,7 +1230,7 @@ impl Catalog {
         state.files = files;
         drop(state);
 
-        *lock(&self.stamp) = Stamp { app_dirs, dirs: walk.dirs, store_dirs, registered };
+        *lock(&self.stamp) = Stamp { app_dirs, dirs: walk.dirs, store_dirs, files: stamped_files, registered };
         let mut added = lock(&self.added);
         let read = self.read_pending(&mut added);
         if !unchanged || read {

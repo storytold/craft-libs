@@ -338,6 +338,64 @@ fn a_rescan_with_no_changes_keeps_the_generation() {
     assert!(cat.generation() > generation, "a new font file publishes a new generation");
 }
 
+/// Overwrites the file at `path` in place (same file, no rename), as a font editor exporting over the same name does,
+/// and moves its modification time `later` past the old one.
+fn rewrite_in_place(path: &Path, data: &[u8], later: Duration) {
+    use std::io::Write as _;
+    let before = std::fs::metadata(path).unwrap().modified().unwrap();
+    let mut file = std::fs::OpenOptions::new().write(true).truncate(true).open(path).unwrap();
+    file.write_all(data).unwrap();
+    file.set_modified(before + later).unwrap();
+}
+
+#[test]
+fn a_font_saved_again_in_place_is_a_change_and_loads_its_new_bytes() {
+    let root = temp("in-place");
+    let picked = root.join("picked");
+    let file = picked.join("Draft-Regular.ttf");
+    write(&file, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked.clone()]);
+    cat.rescan();
+    let generation = cat.generation();
+    let old = cat.load_family("Draft Sans");
+    assert_eq!(old.len(), 1);
+    assert!(!cat.installed_fonts_changed());
+
+    // The same names and the same size: only the bytes and the modification time differ.
+    let new = font(&Spec { fs_type: 8, ..spec("Draft Sans", "Regular", 400) });
+    assert_eq!(new.len(), old[0].data.bytes.len());
+    assert_ne!(&new[..], &old[0].data.bytes[..]);
+    let folder = std::fs::metadata(&picked).unwrap().modified().unwrap();
+    rewrite_in_place(&file, &new, Duration::from_secs(2));
+    assert_eq!(std::fs::metadata(&picked).unwrap().modified().unwrap(), folder, "the folder's time stays as it was");
+
+    assert!(cat.installed_fonts_changed(), "a font file saved again in place is a change");
+    assert!(cat.rescan_if_changed());
+    assert_eq!(cat.changes_since(generation).changed, ["Draft Sans"]);
+    assert!(!cat.installed_fonts_changed());
+    // The old faces are still held, as a document's text keeps them; the new load reads the file again.
+    let again = cat.load_family("Draft Sans");
+    assert_eq!(&again[0].data.bytes[..], &new[..]);
+    assert_eq!(old[0].info.fs_type, 0);
+    assert_eq!(again[0].info.fs_type, 8);
+}
+
+#[test]
+fn a_font_file_read_while_it_was_being_written_is_read_again_once_finished() {
+    let root = temp("half-written");
+    let picked = root.join("picked");
+    let file = picked.join("Draft-Bold.otf");
+    write(&file, b"OTTO\0\x10");
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked]);
+    cat.rescan();
+    assert_eq!(cat.family("Draft Bold Sans"), None);
+    rewrite_in_place(&file, &font(&spec("Draft Bold Sans", "Bold", 700)), Duration::from_secs(2));
+    assert!(cat.rescan_if_changed(), "the finished file is a change");
+    assert_eq!(cat.family("Draft Bold Sans").as_deref(), Some("Draft Bold Sans"));
+}
+
 #[test]
 fn a_font_store_install_shows_in_the_change_list() {
     let root = temp("store-watch");
