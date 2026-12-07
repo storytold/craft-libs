@@ -862,3 +862,25 @@ fn close_with_changes_asks_and_dont_save_drops_them() {
     assert!(desk.sessions.get(SessionKey::from(id("mine"))).is_none(), "the session is closed");
     assert!(desk.discarded.contains(&SessionKey::from(id("mine"))), "its draft record goes");
 }
+
+/// Stroke Width's OK writes the pack's width as one step, which one undo takes back; the command needs a pack.
+#[trial]
+fn stroke_width_is_one_undo_step_and_needs_a_pack() {
+    let dir = tempfile::tempdir().unwrap();
+    store(dir.path()).import(theme_json("mine", "Mine").as_bytes(), false).unwrap();
+    let mut desk = Desk::over(dir.path(), Some("mine"));
+    assert!(!desk.enabled(ThemeCommands::StrokeWidth), "a theme on a built-in set has no pack");
+    let key = desk.shown.clone();
+    desk.sessions.get_mut(&key).unwrap().edit(craft_theme_editor::SessionEdit::new_pack("New pack")).unwrap();
+    assert!(desk.enabled(ThemeCommands::StrokeWidth));
+    desk.run(ThemeCommands::StrokeWidth);
+    assert!(matches!(desk.documents.take_dialogs().as_slice(), [DocumentDialog::Stroke(_)]), "Stroke Width is asked");
+    let mut fields = DialogFields::new();
+    fields.set("rescale", true);
+    fields.set("width", 3.0);
+    desk.answer(|documents, cx| documents.stroke_answered(Some(fields), cx));
+    let width = |desk: &Desk| (**desk.shown_session().pack()).as_ref().and_then(|pack| pack.stroke_width);
+    assert_eq!(width(&desk), Some(3.0));
+    desk.sessions.get_mut(&key).unwrap().step(Step::Undo);
+    assert_eq!(width(&desk), None, "one undo takes the width back");
+}

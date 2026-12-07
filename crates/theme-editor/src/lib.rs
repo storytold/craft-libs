@@ -32,6 +32,7 @@ mod selection;
 mod session;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+mod stroke;
 mod subject;
 mod thumbnail;
 mod words;
@@ -47,7 +48,7 @@ pub use document::{
 pub use drafts::Drafts;
 pub use editing::{ReadOnly, Refusal};
 pub use icons::{IconRefusal, IconsAction, IconsHost};
-pub use inspector::{Before, Editing, Inspector, InspectorOutput, Step, blocked_sources};
+pub use inspector::{Before, Editing, IconsContext, Inspector, InspectorOutput, Step, blocked_sources};
 pub use layer::{AppLayerEditor, parse_sizes};
 pub use library::{DeleteAnswer, DeleteDialog, DialogOutcome, LibraryAction, LibraryHost, LibraryLevel, LibraryState, Unsaved};
 pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList, ThemeOrigin};

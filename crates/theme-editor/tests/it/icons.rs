@@ -35,7 +35,10 @@ impl Panel {
         let mut fixture = Fixture::new(move |ui| {
             let mut workspace = shown.borrow_mut();
             let mut panels = ThemePanels::new(&mut workspace, &id, appearance);
-            panels.show(ui, ThemePanel::Icons);
+            ui.columns(2, |columns| {
+                panels.show(&mut columns[0], ThemePanel::Icons);
+                panels.show(&mut columns[1], ThemePanel::Detail);
+            });
             let out = panels.into_output();
             workspace.apply(&id, out.edits);
             let key = SessionKey::Theme(id.clone());
@@ -45,7 +48,7 @@ impl Panel {
             host.poll(&*service, &mut workspace);
         });
         fixture.host(Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).build()));
-        fixture.room(Vec2::new(400.0, 560.0)).settle();
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
         Panel { fixture, workspace, theme, files }
     }
 
@@ -110,7 +113,7 @@ fn new_pack_then_a_picked_svg_replaces_the_icon_and_a_broken_one_is_refused_with
     assert_eq!(panel.drawing("close").as_deref(), Some(GOOD), "a broken drawing leaves the icon as it was");
     assert!(panel.says("broken.svg is not an SVG drawing"), "the reason shows at the icon");
 
-    panel.click("Revert");
+    panel.click("Revert icon");
     assert_eq!(panel.drawing("close"), None, "Revert sets the icon back to the saved pack's");
     assert!(!panel.says("broken.svg"), "an accepted pack edit clears the reason");
 }
@@ -147,9 +150,12 @@ fn the_search_filters_the_grid_by_name_and_by_the_replaced_mark() {
     assert!(panel.fixture.by_label("copy").is_none(), "a cell the search does not match is hidden");
 
     panel.fixture.key(Key::Escape, Modifiers::NONE).settle();
-    panel.fixture.type_text("replaced").settle();
-    assert!(panel.fixture.by_label("check").is_some(), "the replaced icon is found by its mark");
-    assert!(panel.fixture.by_label("chevron_down").is_none(), "an icon the pack does not draw is not");
+    panel.click("Replaced");
+    assert!(panel.fixture.by_label("check").is_some(), "the replaced icon shows under Replaced");
+    assert!(panel.fixture.by_label("chevron_down").is_none(), "an icon the pack does not draw does not");
+    panel.click("Missing");
+    assert!(panel.fixture.by_label("check").is_none(), "the replaced icon is hidden under Missing");
+    assert!(panel.fixture.by_label("chevron_down").is_some(), "an icon the pack does not draw shows");
 }
 
 /// A Replace… pick lands in the document it was asked for, whichever document is shown when its answer arrives.
@@ -176,4 +182,18 @@ fn a_replace_pick_lands_in_the_document_it_was_asked_for() {
     };
     assert_eq!(close(&asked).as_deref(), Some(GOOD), "the document the pick was asked for takes the drawing");
     assert_eq!(close(&shown), None, "the other document is untouched");
+}
+
+/// Clicking a cell selects the icon, and the Inspector shows its Replace… and mark.
+#[trial]
+fn clicking_an_icon_selects_it_and_the_inspector_shows_it() {
+    let mut panel = Panel::new();
+    panel.click("New pack");
+    assert!(panel.fixture.by_label("Replace…").is_none(), "nothing is selected yet");
+    let search = panel.fixture.by_label("Search icons").expect("the grid's search field");
+    panel.fixture.click(&search).type_text("close").settle();
+    panel.click("close");
+    assert_eq!(panel.workspace.borrow().selection.get(), &Selection::Icon("close".to_owned()), "the click selects the icon");
+    assert!(panel.fixture.by_label("Replace…").is_some(), "the Inspector shows the icon");
+    assert!(panel.says("fallback"), "with its mark");
 }

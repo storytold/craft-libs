@@ -52,24 +52,27 @@ impl IconSheet<'_> {
         let pack = self.theme.icon_pack.as_ref();
         let _ = List::<u64>::new("Icons").select(SelectMode::None).show_items(ui, &source, &mut |key, _| match lines[*key as usize] {
             Line::Heading => ListRow::new("Right to left").section_heading(),
-            Line::Icon { name, rtl } => {
-                let row = ListRow::new(name.to_owned()).thumb_aspect(
-                    ThumbSize::Custom(ThumbPoints::new(SAMPLE_ROW)),
-                    ThumbAspect::from_ratio(strip_ratio()),
-                    move |cx: &ContentPainterCx, rect: Rect| {
-                        if rtl {
-                            cx.directed(Direction::Rtl, |cx| samples(cx, rect, name));
-                        } else {
-                            samples(cx, rect, name);
-                        }
-                    },
-                );
-                match mark(pack, self.packs, name) {
-                    Some(mark) => row.trailing(mark),
-                    None => row,
-                }
-            }
+            Line::Icon { name, rtl } => sample_row(name.to_owned(), rtl, mark(pack, self.packs, name)),
         });
+    }
+}
+
+/// The row of the icon called `name`: its samples in every ink and its mark, read right to left when `rtl`.
+pub(crate) fn sample_row(name: String, rtl: bool, mark: Option<&'static str>) -> ListRow<'static> {
+    let row = ListRow::new(name.clone()).thumb_aspect(
+        ThumbSize::Custom(ThumbPoints::new(SAMPLE_ROW)),
+        ThumbAspect::from_ratio(strip_ratio()),
+        move |cx: &ContentPainterCx, rect: Rect| {
+            if rtl {
+                cx.directed(Direction::Rtl, |cx| samples(cx, rect, &name));
+            } else {
+                samples(cx, rect, &name);
+            }
+        },
+    );
+    match mark {
+        Some(mark) => row.trailing(mark),
+        None => row,
     }
 }
 

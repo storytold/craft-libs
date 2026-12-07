@@ -17,12 +17,12 @@
 //! Each returns a [`DocumentsOutput`]: the document to show, notes for the user, and the documents whose draft records
 //! the host discards ([`Drafts::discard`](crate::Drafts::discard)).
 
-use crate::info;
 use crate::listing::{RootTheme, ThemeLibrary, ThemeList};
 use crate::new_theme::{self, NewTheme};
 use crate::session::SessionEdit;
 use crate::session::{Companion, CompanionFile, CompanionSource, SessionKey, Sessions, ThemeSession, ThemeSource};
 use crate::thumbnail::Specimens;
+use crate::{info, stroke};
 use craft_host::{Files, PickId, PickRequest, Picked, WriteIntent};
 use craft_theme::format::{self, ThemeFile};
 use craft_theme::{AppIconSetId, BasedOn, IconPackId, ThemeId, app_icons, icon_pack};
@@ -87,11 +87,14 @@ pub enum ThemeCommands {
     /// The theme's name, author, description, variants and contrast intent.
     #[command(label = "Theme Info…", default = "Cmd+I")]
     ThemeInfo,
+    /// The stroke width of the icon pack the theme draws from.
+    #[command(label = "Stroke Width…")]
+    StrokeWidth,
 }
 
 impl ThemeCommands {
     /// Every document command, in menu order.
-    pub const ALL: [ThemeCommands; 12] = [
+    pub const ALL: [ThemeCommands; 13] = [
         ThemeCommands::New,
         ThemeCommands::Open,
         ThemeCommands::Close,
@@ -104,6 +107,7 @@ impl ThemeCommands {
         ThemeCommands::ExportIconSet,
         ThemeCommands::ExportAppIcons,
         ThemeCommands::ThemeInfo,
+        ThemeCommands::StrokeWidth,
     ];
 }
 
@@ -365,6 +369,8 @@ pub enum DocumentDialog {
     NewTheme(NewThemeDialog),
     /// Theme Info of the shown theme.
     Info(Box<HostedPropertiesDialog>),
+    /// Stroke Width of the shown theme's icon pack.
+    Stroke(Box<HostedPropertiesDialog>),
     /// Save, Don't Save or Cancel before closing a theme with changes.
     Unsaved(HostedUnsavedChangesDialog),
 }
@@ -390,6 +396,9 @@ impl DocumentDialog {
                 host.open(new_theme::dialog(ctx, &list, specimens, &base));
             }
             DocumentDialog::Info(dialog) => {
+                host.open(*dialog);
+            }
+            DocumentDialog::Stroke(dialog) => {
                 host.open(*dialog);
             }
             DocumentDialog::Unsaved(dialog) => {
@@ -553,6 +562,8 @@ pub struct ThemeDocuments {
     specimens: Specimens,
     /// The document Theme Info is open for.
     info: Option<SessionKey>,
+    /// The document Stroke Width is open for.
+    stroke: Option<SessionKey>,
     /// The document Close waits on: for the answer to the unsaved-changes question, or (`saving`) for its save.
     closing: Option<Closing>,
 }
@@ -600,6 +611,7 @@ impl ThemeDocuments {
             }
             ThemeCommands::ExportIconSet => session.is_some_and(|session| session.pack().is_some()),
             ThemeCommands::ExportAppIcons => session.is_some_and(|session| session.app_icons().is_some()),
+            ThemeCommands::StrokeWidth => session.is_some_and(|session| !session.is_read_only() && session.pack().is_some()),
             ThemeCommands::AddToLibrary => session.is_some_and(|session| session.path().is_some()),
         }
     }
@@ -701,6 +713,14 @@ impl ThemeDocuments {
             },
             ThemeCommands::ExportTheme => self.export_theme(&shown, cx, &mut out),
             ThemeCommands::ExportIconSet | ThemeCommands::ExportAppIcons => export_set(command, &shown, &cx, &mut self.picks, &mut out),
+            ThemeCommands::StrokeWidth => {
+                if let Some(session) = cx.sessions.get(&shown)
+                    && let Some(pack) = &**session.pack()
+                {
+                    self.stroke = Some(shown.clone());
+                    self.asked.push(DocumentDialog::Stroke(Box::new(stroke::dialog(pack))));
+                }
+            }
             ThemeCommands::ThemeInfo => {
                 if let Some(session) = cx.sessions.get(&shown) {
                     self.info = Some(shown.clone());
@@ -754,6 +774,11 @@ impl ThemeDocuments {
         {
             out.merge(self.info_answered(result.ok(), reborrow(&mut cx)));
         }
+        if self.stroke.is_some()
+            && let Some(result) = host.take_by_id::<HostedPropertiesDialog>(dialog_id(stroke::STROKE_KEY))
+        {
+            out.merge(self.stroke_answered(result.ok(), reborrow(&mut cx)));
+        }
         if let Some(result) = host.take::<HostedUnsavedChangesDialog>() {
             out.merge(self.close_answered(result.ok().map(|answer| answer.answer), cx));
         }
@@ -789,6 +814,21 @@ impl ThemeDocuments {
             && let Err(refused) = session.edit(SessionEdit::set(edits, "Theme Info"))
         {
             out.notes.push(format!("Theme Info was not applied: {refused:?}"));
+        }
+        out
+    }
+
+    /// Takes Stroke Width's answer; `None` when it was cancelled. A changed width is written to the pack draft of the
+    /// document it was opened for as one step.
+    pub fn stroke_answered(&mut self, answer: Option<DialogFields>, cx: DocumentCx<'_>) -> DocumentsOutput {
+        let mut out = DocumentsOutput::default();
+        let (Some(key), Some(fields)) = (self.stroke.take(), answer) else { return out };
+        let Some(session) = cx.sessions.get_mut(&key).filter(|session| !session.is_read_only()) else { return out };
+        let edit = (**session.pack()).as_ref().and_then(|pack| stroke::edit(pack, &fields));
+        if let Some(edit) = edit
+            && let Err(refused) = session.edit(SessionEdit::pack(edit, "Stroke Width"))
+        {
+            out.notes.push(format!("Stroke Width was not applied: {refused:?}"));
         }
         out
     }

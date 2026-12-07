@@ -11,7 +11,7 @@ use crate::commands::WorkspaceCommands;
 use crate::editing::{ReadOnly, Refusal};
 use crate::icon_sheet::IconSheet;
 use crate::icons::{IconRefusal, IconsAction, IconsPanel};
-use crate::inspector::{AppScope, Before, Editing, Inspector, Step};
+use crate::inspector::{AppScope, Before, Editing, IconsContext, Inspector, Step};
 use crate::library::{self, LibraryAction};
 use crate::scope::{ModeLink, Scope};
 use crate::selection::{IconSlot, Selected, Selection};
@@ -162,8 +162,19 @@ impl<'a> ThemePanels<'a> {
                     saved: session.saved(),
                     read_only,
                     refused,
+                    draft: session.draft(),
+                    pack: session.pack(),
+                    pack_saved: session.pack_saved(),
+                    icon_packs,
+                    set: session.app_icons(),
+                    set_saved: session.app_icons_saved(),
+                    app_icon_sets,
                     apps,
+                    icon_refusal,
+                    app_icon_refusal,
                     edits: Outbox::new(&mut self.edits),
+                    icons: Outbox::new(&mut self.icons),
+                    app_icons: Outbox::new(&mut self.app_icons),
                     scope: Outbox::new(&mut self.scope),
                     undo,
                 };
@@ -210,7 +221,6 @@ impl<'a> ThemePanels<'a> {
                 let props = IconsProps {
                     theme: session.draft(),
                     pack: session.pack(),
-                    saved: session.pack_saved(),
                     id: session.id(),
                     read_only: ReadOnly::of(session.source()),
                     library,
@@ -227,7 +237,6 @@ impl<'a> ThemePanels<'a> {
                 let props = AppIconsProps {
                     theme: session.draft(),
                     set: session.app_icons(),
-                    saved: session.app_icons_saved(),
                     id: session.id(),
                     read_only: ReadOnly::of(session.source()),
                     library,
@@ -235,7 +244,6 @@ impl<'a> ThemePanels<'a> {
                     apps,
                     running: app,
                     selection,
-                    refusal: app_icon_refusal,
                     edits: Outbox::new(&mut self.edits),
                     actions: Outbox::new(&mut self.app_icons),
                 };
@@ -337,10 +345,44 @@ struct DetailProps<'a> {
     /// revision stands for it.
     #[memo_props(covered_by = "subject", reason = "the undo history moves with every write of the draft")]
     undo: Option<&'a Arc<ThemeDef>>,
+    draft: &'a Tracked<Arc<ThemeDef>>,
+    pack: &'a Tracked<Option<Arc<IconPackDef>>>,
+    pack_saved: &'a Tracked<Option<Arc<IconPackDef>>>,
+    icon_packs: &'a Tracked<Arc<IconPacks>>,
+    set: &'a Tracked<Option<Arc<AppIconSetDef>>>,
+    set_saved: &'a Tracked<Option<Arc<AppIconSetDef>>>,
+    app_icon_sets: &'a Tracked<Arc<AppIconSets>>,
+    icon_refusal: &'a Tracked<Option<IconRefusal>>,
+    app_icon_refusal: &'a Tracked<Option<AppIconRefusal>>,
+    icons: Outbox<'a, IconsAction>,
+    app_icons: Outbox<'a, AppIconsAction>,
 }
 
 fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
-    let DetailProps { subject, selection, link, edits, live, saved, read_only, refused, apps, scope: commands, undo } = props;
+    let DetailProps {
+        subject,
+        selection,
+        link,
+        edits,
+        live,
+        saved,
+        read_only,
+        refused,
+        apps,
+        scope: commands,
+        undo,
+        draft,
+        pack,
+        pack_saved,
+        icon_packs,
+        set,
+        set_saved,
+        app_icon_sets,
+        icon_refusal,
+        app_icon_refusal,
+        icons,
+        app_icons,
+    } = props;
     let modes = mode_views(ui.ctx(), subject);
     let scope = scope_of(subject);
     let shown = live.and_then(|live| (**live).as_deref()).unwrap_or(subject.theme());
@@ -359,13 +401,35 @@ fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
         .zip(themed.as_deref())
         .zip(fallback.as_ref())
         .map(|((id, themed), fallback)| AppScope { app: (***apps).iter().find(|app| &app.id == id).unwrap_or(fallback), themed });
-    let editing = Editing::new(shown, saved, &scope, ***link).read_only(*read_only).refused((***refused).as_ref()).before(before).app(app);
+    let mut editing = Editing::new(shown, saved, &scope, ***link).read_only(*read_only).refused((***refused).as_ref()).before(before).app(app);
+    // The icon views read the companions; the other kinds never touch them.
+    let context = matches!(selection.get(), Selection::Icon(_) | Selection::AppIcon(..)).then(|| IconsContext {
+        theme: Arc::clone(draft),
+        pack: (***pack).as_deref(),
+        pack_saved: (***pack_saved).as_deref(),
+        packs: library_with_draft(ui.ctx(), pack, icon_packs),
+        set: (***set).as_deref(),
+        set_saved: (***set_saved).as_deref(),
+        sets: library_with_draft(ui.ctx(), set, app_icon_sets),
+        apps: app_rows(&***apps, (***set).as_deref(), None, picked_slot(selection.get()).map(|(app, _)| app).as_ref()),
+        icon_refusal: (***icon_refusal).as_ref(),
+        app_icon_refusal: (***app_icon_refusal).as_ref(),
+    });
+    if let Some(context) = &context {
+        editing = editing.icons(context);
+    }
     let output = Inspector::new(&**selection, &modes).editing(editing).show(ui);
     for edit in output.edits {
         edits.send(edit);
     }
     if output.scope_all {
         commands.send(WorkspaceCommands::scope_all());
+    }
+    for action in output.icons {
+        icons.send(action);
+    }
+    for action in output.app_icons {
+        app_icons.send(action);
     }
     if let Some(mode_link) = output.link {
         link.edit(|link| *link = mode_link);
@@ -517,7 +581,6 @@ fn library_view(props: &mut LibraryProps<'_>, ui: &mut Ui) {
 struct IconsProps<'a> {
     theme: &'a Tracked<Arc<ThemeDef>>,
     pack: &'a Tracked<Option<Arc<IconPackDef>>>,
-    saved: &'a Tracked<Option<Arc<IconPackDef>>>,
     #[memo_props(hash = "a theme id: a string")]
     id: &'a ThemeId,
     #[memo_props(hash = "a plain enum")]
@@ -532,13 +595,12 @@ struct IconsProps<'a> {
 }
 
 fn icons_view(props: &mut IconsProps<'_>, ui: &mut Ui) {
-    let IconsProps { theme, pack, saved, id, read_only, library, icon_packs, app_names, selection, refusal, edits, actions } = props;
+    let IconsProps { theme, pack, id, read_only, library, icon_packs, app_names, selection, refusal, edits, actions } = props;
     let packs = library_with_draft(ui.ctx(), pack, icon_packs);
     let named = (***pack).as_ref().map(|pack| pack.id.clone());
     let panel = IconsPanel {
         theme: &***theme,
         pack: (***pack).as_deref(),
-        saved: (***saved).as_deref(),
         packs,
         listed_name: named.as_ref().and_then(|named| library.pack_name(named)),
         used_by: named.as_ref().map_or(0, |named| library.naming(named, id)),
@@ -582,7 +644,6 @@ fn sheet_view(props: &mut SheetProps<'_>, ui: &mut Ui) {
 struct AppIconsProps<'a> {
     theme: &'a Tracked<Arc<ThemeDef>>,
     set: &'a Tracked<Option<Arc<AppIconSetDef>>>,
-    saved: &'a Tracked<Option<Arc<AppIconSetDef>>>,
     #[memo_props(hash = "a theme id: a string")]
     id: &'a ThemeId,
     #[memo_props(hash = "a plain enum")]
@@ -592,31 +653,28 @@ struct AppIconsProps<'a> {
     apps: &'a Tracked<Vec<SuiteApp>>,
     running: &'a Tracked<Option<AppId>>,
     selection: &'a mut Tracked<Selected>,
-    refusal: &'a Tracked<Option<AppIconRefusal>>,
     edits: Outbox<'a, SessionEdit>,
     actions: Outbox<'a, AppIconsAction>,
 }
 
 fn app_icons_view(props: &mut AppIconsProps<'_>, ui: &mut Ui) {
-    let AppIconsProps { theme, set, saved, id, read_only, library, app_icon_sets, apps, running, selection, refusal, edits, actions } = props;
-    let picked = picked_app(selection.get());
+    let AppIconsProps { theme, set, id, read_only, library, app_icon_sets, apps, running, selection, edits, actions } = props;
+    let picked = picked_slot(selection.get());
     let sets = library_with_draft(ui.ctx(), set, app_icon_sets);
     let named = (***set).as_ref().map(|set| set.id.clone());
     let panel = AppIconsPanel {
         theme: &***theme,
         set: (***set).as_deref(),
-        saved: (***saved).as_deref(),
         sets,
         listed_name: named.as_ref().and_then(|named| library.app_icon_set_name(named)),
         used_by: named.as_ref().map_or(0, |named| library.naming_app_icons(named, id)),
-        rows: app_rows(&***apps, (***set).as_deref(), (***running).as_ref(), picked.as_ref()),
+        rows: app_rows(&***apps, (***set).as_deref(), (***running).as_ref(), picked.as_ref().map(|(app, _)| app)),
         picked: picked.clone(),
         read_only: *read_only,
-        refusal: (***refusal).as_ref(),
     };
     let out = panel.show(ui);
-    if let Some(app) = out.picked {
-        select(selection, Selection::AppIcon(app, IconSlot::Source));
+    if let Some((app, slot)) = out.select {
+        select(selection, Selection::AppIcon(app, slot));
     }
     for edit in out.edits {
         edits.send(edit);
@@ -637,7 +695,7 @@ struct AppSheetProps<'a> {
 
 fn app_sheet_view(props: &mut AppSheetProps<'_>, ui: &mut Ui) {
     let AppSheetProps { set, apps, running, selection } = props;
-    let rows = app_rows(&***apps, (***set).as_deref(), (***running).as_ref(), picked_app(selection.get()).as_ref());
+    let rows = app_rows(&***apps, (***set).as_deref(), (***running).as_ref(), picked_slot(selection.get()).map(|(app, _)| app).as_ref());
     AppIconSheet { rows: &rows, set: (***set).as_deref() }.show(ui);
 }
 
@@ -661,10 +719,10 @@ fn picked_icon(selection: &Selection) -> Option<String> {
     }
 }
 
-/// The app whose icon the selection names.
-fn picked_app(selection: &Selection) -> Option<AppId> {
+/// The app and slot whose icon the selection names.
+fn picked_slot(selection: &Selection) -> Option<(AppId, IconSlot)> {
     match selection {
-        Selection::AppIcon(app, _) => Some(app.clone()),
+        Selection::AppIcon(app, slot) => Some((app.clone(), *slot)),
         _ => None,
     }
 }

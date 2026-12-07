@@ -8,6 +8,7 @@
 
 use crate::editing::{ReadOnly, read_only_notice};
 use crate::icons::{Picks, dropped};
+use crate::selection::IconSlot;
 use crate::session::{SessionEdit, SessionKey};
 use crate::subject::{SuiteApp, ThemeWorkspace};
 use craft_behavior::EditEvent;
@@ -15,24 +16,25 @@ use craft_host::{Files, PickRequest};
 use craft_theme::app_icons::{AppIconSetDef, AppIconsEdit, Drawing, MAX_PNG_MASTER_BYTES, MAX_SMALL_BYTES, MAX_SVG_MASTER_BYTES, Png, SmallSize};
 use craft_theme::variant::Tone;
 use craft_theme::{AppId, ThemeDef};
-use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Gap, OsFile, OsFiles, PlainData, Props as _, Scroll, Show as _, ShowContainer as _, ThemeScope};
+use craft_ui::buttons::{Button, ToggleButton};
+use craft_ui::contract::{Bind, Gap, OsFile, PlainData, Props as _, Scroll, Show as _, ShowContainer as _, ThemeScope};
 use craft_ui::display::{AppIcon, AppIconSize, Shade, Text};
 use craft_ui::form::{Field, Help};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::{AppIconSlot, check_app_icon_drawing};
 use craft_ui::runtime::memory::Remember as _;
-use craft_ui::sections::{DropAction, Section};
-use craft_ui::style::{AppIconSets, TypeRole};
+use craft_ui::sections::Section;
+use craft_ui::style::AppIconSets;
 use craft_ui::text::TextField;
 use egui::Ui;
 use std::sync::Arc;
 
 /// The sizes an app's row shows its icon at, in points: the sizes an OS lists apps at.
-const ROW_SIZES: [u16; 3] = [16, 32, 64];
+const ROW_ICON: u16 = 32;
 
-/// The size the picked app's master is shown at.
-const MASTER_SIZE: u16 = 128;
+/// The glyphs of a drawing the set holds and of one generated from the source.
+const REPLACED_GLYPH: &str = "●";
+const GENERATED_GLYPH: &str = "⚙";
 
 /// The mark of an app the set draws and of one that shows the icon it ships.
 pub(crate) const REPLACED: &str = "replaced";
@@ -85,16 +87,14 @@ pub(crate) struct AppIconsPanel<'a> {
     pub theme: &'a Arc<ThemeDef>,
     /// The set draft and the saved set.
     pub set: Option<&'a AppIconSetDef>,
-    pub saved: Option<&'a AppIconSetDef>,
     /// The sets the draft draws from.
     pub sets: Arc<AppIconSets>,
     /// The library's name of the set and how many other library themes name it.
     pub listed_name: Option<&'a str>,
     pub used_by: usize,
     pub rows: Vec<SuiteApp>,
-    pub picked: Option<AppId>,
+    pub picked: Option<(AppId, IconSlot)>,
     pub read_only: Option<ReadOnly>,
-    pub refusal: Option<&'a AppIconRefusal>,
 }
 
 /// What the App icons panel sent in a pass.
@@ -102,8 +102,8 @@ pub(crate) struct AppIconsPanel<'a> {
 pub(crate) struct AppIconsOut {
     pub edits: Vec<SessionEdit>,
     pub actions: Vec<AppIconsAction>,
-    /// The app picked in this pass.
-    pub picked: Option<AppId>,
+    /// The slot picked in this pass.
+    pub select: Option<(AppId, IconSlot)>,
 }
 
 impl AppIconsPanel<'_> {
@@ -112,13 +112,12 @@ impl AppIconsPanel<'_> {
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| {
             read_only_notice(ui, self.read_only);
             self.header(ui, &mut out);
-            self.list(ui, &mut out);
+            self.table(ui, &mut out);
             if self.editable()
                 && let Some(id) = app_id_section(ui, "Add app", None)
             {
-                out.picked = Some(id);
+                out.select = Some((id, IconSlot::Source));
             }
-            self.selected(ui, &mut out);
         });
         out
     }
@@ -127,144 +126,69 @@ impl AppIconsPanel<'_> {
         self.read_only.is_none()
     }
 
-    /// The set's name, who else uses it, its coverage, and New app-icon set for a theme that names none.
+    /// The set's code with who else uses it, the coverage as `replaced / apps`, and New app-icon set for a theme that
+    /// names none.
     fn header(&self, ui: &mut Ui, out: &mut AppIconsOut) {
         let named = self.theme.app_icons.as_ref();
-        Section::fixed("App icons").show(ui, |ui, _| {
-            let title = match (self.set, named) {
-                (Some(set), _) => self.listed_name.unwrap_or(&set.name).to_owned(),
-                (None, Some(id)) if !id.is_builtin() => format!("{} (not installed)", id.as_str()),
-                (None, _) => "Shipped icons".to_owned(),
-            };
-            Text::new(title).show(ui);
+        let title = match (self.set, named) {
+            (Some(set), _) => self.listed_name.unwrap_or(&set.name).to_owned(),
+            (None, Some(id)) if !id.is_builtin() => format!("{} ⚠", id.as_str()),
+            (None, _) => "shipped".to_owned(),
+        };
+        Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+            Text::new(title.clone()).show(ui);
             if self.used_by > 0 {
-                let themes = if self.used_by == 1 { "1 other theme".to_owned() } else { format!("{} other themes", self.used_by) };
-                Text::new(format!("Used by {themes}")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                Text::new(format!("×{}", self.used_by + 1)).shade(Shade::Muted).tooltip("Themes using this set").show(ui);
             }
             if let Some(set) = self.set {
                 let replaced = self.rows.iter().filter(|row| set.apps.contains_key(&row.id)).count();
-                let words = format!("{replaced} of {} apps replaced", self.rows.len());
-                Text::new(words).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-            } else if named.is_none_or(craft_theme::AppIconSetId::is_builtin) && self.editable() {
-                Text::new("Apps show the icons they ship; a set replaces them one by one").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-                if Button::new("New app-icon set").show(ui).clicks > 0 {
-                    out.edits.push(SessionEdit::new_app_icons("New app-icon set"));
-                }
+                Text::new(format!("{replaced} / {}", self.rows.len())).shade(Shade::Muted).tooltip("Apps replaced in the set").show(ui);
+            } else if named.is_none_or(craft_theme::AppIconSetId::is_builtin) && self.editable() && Button::new("New set").show(ui).clicks > 0 {
+                out.edits.push(SessionEdit::new_app_icons("New app-icon set"));
             }
         });
     }
 
-    /// One row per app: its icon at the sizes of [`ROW_SIZES`], its name, its mark and Edit, which picks it.
-    fn list(&self, ui: &mut Ui, out: &mut AppIconsOut) {
-        Section::fixed("Apps").show(ui, |ui, _| {
-            if self.rows.is_empty() {
-                Text::new("The host lists no apps; add one by its id").shade(Shade::Faint).show(ui);
-            }
-            for row in &self.rows {
-                Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                    Stack::new().theme(draft_scope(self.theme, &self.sets)).show(ui, |ui, _| {
-                        Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                            for side in ROW_SIZES {
-                                AppIcon::of(row.name.clone(), row.id.as_str(), row.shipped.clone()).extent(AppIconSize::Real(side)).show(ui);
-                            }
-                        });
-                    });
-                    Text::new(row.name.clone()).show(ui);
-                    Text::new(self.mark(&row.id)).shade(Shade::Muted).show(ui);
-                    if Button::new("Edit").show(ui).clicks > 0 {
-                        out.picked = Some(row.id.clone());
-                    }
-                });
-            }
-        });
-    }
-
-    fn mark(&self, app: &AppId) -> &'static str {
-        if self.set.is_some_and(|set| set.apps.contains_key(app)) { REPLACED } else { SHIPPED }
-    }
-
-    /// The picked app with its master and small drawings, the drop slots around them, Replace…, Remove and Revert; the
-    /// refusal of a file or edit for it is its field's help line.
-    fn selected(&self, ui: &mut Ui, out: &mut AppIconsOut) {
-        let Some(row) = self.picked.as_ref().and_then(|id| self.rows.iter().find(|row| row.id == *id)) else {
-            Text::new("Pick an app to replace its icon").shade(Shade::Faint).show(ui);
-            return;
-        };
-        let app = row.id.clone();
-        let takes = self.set.is_some() && self.editable();
-        let entry = self.set.and_then(|set| set.apps.get(&app));
-        let mut field = Field::new(row.name.clone());
-        if let Some(refusal) = self.refusal.filter(|refusal| refusal.app.as_ref() == Some(&app)) {
-            field = field.help(Help::Status(Tone::Bad, refusal.reason.clone().into()));
+    /// One row per app: its icon and name (the source), then one cell per small size. A cell shows its state by a
+    /// glyph and picks its slot.
+    fn table(&self, ui: &mut Ui, out: &mut AppIconsOut) {
+        if self.rows.is_empty() {
+            Text::new("—").shade(Shade::Faint).show(ui);
         }
-        field.show(ui, |ui, _| {
-            let slot = DropAction::<OsFiles>::new(|files: &OsFiles| files.files.iter().any(is_drawing)).enabled(takes).show(ui, |ui, _| {
-                Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                    Stack::new().theme(draft_scope(self.theme, &self.sets)).show(ui, |ui, _| {
-                        AppIcon::of(row.name.clone(), app.as_str(), row.shipped.clone()).extent(AppIconSize::Real(MASTER_SIZE)).show(ui);
-                    });
-                    let words = if takes { "Drop an SVG or PNG file here to replace the master" } else { self.mark(&app) };
-                    Text::new(words).shade(Shade::Muted).show(ui);
-                });
-            });
-            if let Some(file) = slot.output.dropped.and_then(|files| files.files.into_iter().find(is_drawing)) {
-                out.actions.push(AppIconsAction::DroppedMaster(app.clone(), file));
-            }
-            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                if Button::new("Replace master…").enabled(takes).show(ui).clicks > 0 {
-                    out.actions.push(AppIconsAction::PickMaster(app.clone()));
-                }
-                let saved = self.saved.and_then(|saved| saved.apps.get(&app));
-                let edit = match (entry, saved) {
-                    (Some(draft), Some(saved)) if draft != saved => Some(AppIconsEdit::SetApp { app: app.clone(), icon: saved.clone() }),
-                    (Some(_), None) => Some(AppIconsEdit::RemoveApp { app: app.clone() }),
-                    (None, Some(saved)) => Some(AppIconsEdit::SetApp { app: app.clone(), icon: saved.clone() }),
-                    _ => None,
-                };
-                let revert = edit.is_some();
-                if Button::new("Revert").enabled(takes && revert).show(ui).clicks > 0
-                    && let Some(edit) = edit
-                {
-                    out.edits.push(SessionEdit::app_icons(edit, "Revert app icon"));
-                }
-            });
-            for size in SmallSize::ALL {
-                self.small(ui, row, size, entry.is_some_and(|icon| icon.sizes.contains_key(&size)), takes, out);
-            }
-        });
-    }
-
-    /// The drawing of the picked app at one small size: shown at that size, with its mark, Replace… and Remove.
-    fn small(&self, ui: &mut Ui, row: &SuiteApp, size: SmallSize, own: bool, takes: bool, out: &mut AppIconsOut) {
-        let slot = DropAction::<OsFiles>::new(|files: &OsFiles| files.files.iter().any(is_drawing))
-            .enabled(takes && self.set.is_some_and(|set| set.apps.contains_key(&row.id)));
-        let shown = slot.show(ui, |ui, _| {
-            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+        for row in &self.rows {
+            let entry = self.set.and_then(|set| set.apps.get(&row.id));
+            Row::new().gap(Gap::Item).show(ui, |ui, _| {
                 Stack::new().theme(draft_scope(self.theme, &self.sets)).show(ui, |ui, _| {
-                    AppIcon::of(row.name.clone(), row.id.as_str(), row.shipped.clone()).extent(AppIconSize::Real(size.px() as u16)).show(ui);
+                    AppIcon::of(row.name.clone(), row.id.as_str(), row.shipped.clone()).extent(AppIconSize::Real(ROW_ICON)).show(ui);
                 });
-                let mark = if own { "own drawing" } else { "from the master" };
-                Text::new(format!("{} px: {mark}", size.px())).shade(Shade::Muted).show(ui);
-                let present = self.set.is_some_and(|set| set.apps.contains_key(&row.id));
-                if Button::new(format!("Replace {} px…", size.px())).enabled(takes && present).show(ui).clicks > 0 {
-                    out.actions.push(AppIconsAction::PickSmall(row.id.clone(), size));
+                let glyph = if entry.is_some() { REPLACED_GLYPH } else { "" };
+                if self.cell(ui, row, &IconSlot::Source, cell_label(&row.name, glyph)) {
+                    out.select = Some((row.id.clone(), IconSlot::Source));
                 }
-                if own && Button::new(format!("Remove {} px", size.px())).enabled(takes).show(ui).clicks > 0 {
-                    out.edits.push(SessionEdit::app_icons(AppIconsEdit::RemoveSmall { app: row.id.clone(), size }, "Remove small drawing"));
+                for size in SmallSize::ALL {
+                    let glyph = match entry {
+                        None => "",
+                        Some(icon) if icon.sizes.contains_key(&size) => REPLACED_GLYPH,
+                        Some(_) => GENERATED_GLYPH,
+                    };
+                    if self.cell(ui, row, &IconSlot::Small(size), cell_label(&size.px().to_string(), glyph)) {
+                        out.select = Some((row.id.clone(), IconSlot::Small(size)));
+                    }
                 }
             });
-        });
-        if let Some(file) = shown.output.dropped.and_then(|files| files.files.into_iter().find(is_drawing)) {
-            out.actions.push(AppIconsAction::DroppedSmall(row.id.clone(), size, file));
         }
+    }
+
+    /// A cell's button: clicked in this pass. The picked slot's cell is a primary button.
+    fn cell(&self, ui: &mut Ui, row: &SuiteApp, slot: &IconSlot, label: String) -> bool {
+        let picked = self.picked.as_ref().is_some_and(|(app, at)| *app == row.id && at == slot);
+        ToggleButton::new(label, Bind::given(picked)).show(ui).clicks > 0
     }
 }
 
-/// Whether `file` is an SVG or PNG file, by its name or, while the OS tells only a hovered file's type, by its media
-/// type.
-fn is_drawing(file: &OsFile) -> bool {
-    let name = file.name.to_ascii_lowercase();
-    name.ends_with(".svg") || name.ends_with(".png") || file.mime == "image/svg+xml" || file.mime == "image/png"
+/// A cell's label: its name and the glyph of its state, if it has one.
+fn cell_label(name: &str, glyph: &str) -> String {
+    format!("{name} {glyph}").trim_end().to_owned()
 }
 
 /// What a pick is for: an app's master or its drawing at a small size.

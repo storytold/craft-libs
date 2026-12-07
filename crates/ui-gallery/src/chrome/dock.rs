@@ -152,6 +152,7 @@ impl DockPanels<PanelId> for GalleryDock<'_> {
                 PanelRow::Command(WorkspaceCommands::DeleteFromLibrary.into()),
                 PanelRow::Command(WorkspaceCommands::UseInAllApps.into()),
             ],
+            PanelId::Icons => vec![PanelRow::Command(ThemeCommands::StrokeWidth.into())],
             _ => Vec::new(),
         }
     }

@@ -48,7 +48,10 @@ impl Panel {
         let mut fixture = Fixture::new(move |ui| {
             let mut workspace = shown.borrow_mut();
             let mut panels = ThemePanels::new(&mut workspace, &id, appearance);
-            panels.show(ui, ThemePanel::AppIcons);
+            ui.columns(2, |columns| {
+                panels.show(&mut columns[0], ThemePanel::AppIcons);
+                panels.show(&mut columns[1], ThemePanel::Detail);
+            });
             let out = panels.into_output();
             workspace.apply(&id, out.edits);
             let key = SessionKey::Theme(id.clone());
@@ -58,7 +61,7 @@ impl Panel {
             host.poll(&*service, &mut workspace);
         });
         fixture.host(Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).build()));
-        fixture.room(Vec2::new(480.0, 700.0)).settle();
+        fixture.room(Vec2::new(1000.0, 700.0)).settle();
         Panel { fixture, workspace, theme, files }
     }
 
@@ -92,23 +95,23 @@ impl Panel {
 fn a_picked_png_replaces_the_master_and_a_too_small_one_is_refused_with_its_reason() {
     let dir = tempfile::tempdir().unwrap();
     let mut panel = Panel::new();
-    assert!(panel.fixture.by_label("Replace master…").is_none(), "nothing is picked yet");
+    assert!(panel.fixture.by_label("Replace…").is_none(), "nothing is picked yet");
 
-    panel.click("New app-icon set");
+    panel.click("New set");
     {
         let workspace = panel.workspace.borrow();
         let session = workspace.sessions.get(&panel.theme).unwrap();
         let set = (**session.app_icons()).clone().expect("the session holds the new set");
         assert_eq!(session.draft().app_icons.as_ref(), Some(&set.id), "the theme names the new set");
     }
-    panel.click("Edit");
+    panel.click("PdfCraft");
     panel.answer(dir.path(), "icon.png", &png(1024));
-    panel.click("Replace master…");
+    panel.click("Replace…");
     assert!(matches!(panel.master("pdfcraft"), Some(Drawing::Png(_))), "the picked PNG is the master in the set draft");
-    assert!(panel.says("replaced"), "the app's mark reads replaced");
+    assert!(panel.says("PdfCraft ●"), "the app's cell shows the replaced glyph");
 
     panel.answer(dir.path(), "small.png", &png(1023));
-    panel.click("Replace master…");
+    panel.click("Replace…");
     assert!(matches!(panel.master("pdfcraft"), Some(Drawing::Png(png)) if png.width() == 1024), "a 1023 px PNG leaves the master as it was");
     assert!(panel.says("1024 to 4096"), "the set's reason shows at the app");
 
@@ -126,19 +129,34 @@ fn a_picked_png_replaces_the_master_and_a_too_small_one_is_refused_with_its_reas
 fn a_dropped_svg_becomes_a_small_drawing_and_a_non_square_one_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let mut panel = Panel::new();
-    panel.click("New app-icon set");
-    panel.click("Edit");
+    panel.click("New set");
+    panel.click("PdfCraft");
     panel.answer(dir.path(), "icon.svg", SQUARE.as_bytes());
-    panel.click("Replace master…");
+    panel.click("Replace…");
     assert!(matches!(panel.master("pdfcraft"), Some(Drawing::Svg(_))));
 
-    let slot = panel.fixture.by_label("16 px: from the master").expect("the 16 px slot").rect.center();
+    panel.click("16 ⚙");
+    let slot = panel.fixture.by_label("Replace 16 px…").expect("the 16 px slot").rect.center();
     for (file, bytes) in [("square.svg", SQUARE), ("wide.svg", WIDE)] {
         panel.fixture.hover_files(&[file]);
         panel.fixture.frame(vec![pointer::moved(slot)]).idle(1);
         panel.fixture.drop_with_bytes(file, bytes.as_bytes());
         panel.fixture.frame(vec![pointer::moved(slot)]).settle();
     }
-    assert!(panel.fixture.by_label("16 px: own drawing").is_some(), "the square SVG is the 16 px drawing");
+    assert!(panel.fixture.by_label("16 ●").is_some(), "the square SVG is the 16 px drawing");
     assert!(panel.says("wide.svg cannot be an app icon"), "the reason shows at the app");
+}
+
+/// ↺ on a replaced master removes it again, as one step.
+#[trial]
+fn revert_takes_a_replaced_master_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut panel = Panel::new();
+    panel.click("New set");
+    panel.click("PdfCraft");
+    panel.answer(dir.path(), "icon.png", &png(1024));
+    panel.click("Replace…");
+    assert!(panel.master("pdfcraft").is_some(), "the master is replaced");
+    panel.click("Revert app icon");
+    assert!(panel.master("pdfcraft").is_none(), "↺ removes it");
 }

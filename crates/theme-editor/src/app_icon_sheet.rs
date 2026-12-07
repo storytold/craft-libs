@@ -58,7 +58,7 @@ fn icon(row: &SuiteApp, extent: AppIconSize) -> AppIcon {
 }
 
 /// One app: its sizes, then its places on each wallpaper.
-fn app(ui: &mut Ui, row: &SuiteApp) {
+pub(crate) fn app(ui: &mut Ui, row: &SuiteApp) {
     Row::new().gap(Gap::Section).show(ui, |ui, _| {
         for side in REAL_SIZES {
             icon(row, AppIconSize::Real(side)).show(ui);

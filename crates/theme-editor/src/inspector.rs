@@ -2,17 +2,23 @@
 //! file is the shell; each kind of selection has its own view (`role`), and a kind without one shows its code alone until
 //! its view is written.
 
+mod app_icon;
+mod icon;
 mod role;
 pub(crate) mod seed;
 
+use crate::app_icons::{AppIconRefusal, AppIconsAction};
 use crate::editing::{ReadOnly, Refusal};
+use crate::icons::{IconRefusal, IconsAction};
 use crate::scope::{ModeLink, Scope};
 use crate::selection::{Selected, Selection};
 use crate::session::SessionEdit;
 use crate::subject::{ModeExplained, SuiteApp};
 use crate::words::{layer_words, value_words};
 use craft_behavior::{IconId, keyed};
+use craft_theme::app_icons::AppIconSetDef;
 use craft_theme::graph::DependencyGraph;
+use craft_theme::icon_pack::IconPackDef;
 use craft_theme::{ColorToken, Explained, Mode, Rgba, SizeOrigin, ThemeDef, where_it_shows};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{Gap, Pattern, Props, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked};
@@ -20,7 +26,7 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow};
 use craft_ui::sections::Section;
-use craft_ui::style::TypeRole;
+use craft_ui::style::{AppIconSets, IconPacks, TypeRole};
 use egui::Ui;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -47,6 +53,32 @@ pub struct Before<'a> {
     pub explained: &'a Explained,
 }
 
+/// What the icon views read: the pack and the app-icon set drafts with their saved versions, what the draft draws
+/// from, the apps and the last refusals.
+#[non_exhaustive]
+pub struct IconsContext<'a> {
+    /// The theme draft, in whose scope the icons are drawn.
+    pub theme: Arc<ThemeDef>,
+    /// The pack draft and its saved version.
+    pub pack: Option<&'a IconPackDef>,
+    /// The saved version of the pack.
+    pub pack_saved: Option<&'a IconPackDef>,
+    /// The packs the draft draws from.
+    pub packs: Arc<IconPacks>,
+    /// The app-icon set draft and its saved version.
+    pub set: Option<&'a AppIconSetDef>,
+    /// The saved version of the set.
+    pub set_saved: Option<&'a AppIconSetDef>,
+    /// The sets the draft draws from.
+    pub sets: Arc<AppIconSets>,
+    /// The apps the views list.
+    pub apps: Vec<SuiteApp>,
+    /// The last refusal of a pack edit or an icon file.
+    pub icon_refusal: Option<&'a IconRefusal>,
+    /// The last refusal of an app-icon edit or file.
+    pub app_icon_refusal: Option<&'a AppIconRefusal>,
+}
+
 /// Where the Inspector's edits go and what they are compared with.
 #[derive(Clone, Copy)]
 #[non_exhaustive]
@@ -67,6 +99,8 @@ pub struct Editing<'a> {
     pub before: Option<Before<'a>>,
     /// In an app scope: the app and the theme's own values under its.
     pub app: Option<AppScope<'a>>,
+    /// What the icon views read; without it they show nothing.
+    pub icons: Option<&'a IconsContext<'a>>,
 }
 
 /// An app scope as the Inspector shows it: the app whose values the columns edit, and the modes explained without the
@@ -83,7 +117,7 @@ pub struct AppScope<'a> {
 impl<'a> Editing<'a> {
     /// Edits go to `theme` in `scope`; ↺ restores from `saved`.
     pub fn new(theme: &'a ThemeDef, saved: &'a ThemeDef, scope: &'a Scope, link: ModeLink) -> Self {
-        Editing { theme, saved, scope, link, read_only: None, refused: None, before: None, app: None }
+        Editing { theme, saved, scope, link, read_only: None, refused: None, before: None, app: None, icons: None }
     }
 
     /// The theme takes no edits, for `reason`.
@@ -104,6 +138,13 @@ impl<'a> Editing<'a> {
     #[must_use]
     pub fn app(mut self, app: Option<AppScope<'a>>) -> Self {
         self.app = app;
+        self
+    }
+
+    /// The icon views read `icons`.
+    #[must_use]
+    pub fn icons(mut self, icons: &'a IconsContext<'a>) -> Self {
+        self.icons = Some(icons);
         self
     }
 
@@ -129,6 +170,10 @@ pub struct InspectorOutput {
     pub link: Option<ModeLink>,
     /// The link of a theme value was followed: the scope becomes all apps.
     pub scope_all: bool,
+    /// The file work the icon view asked for, in order.
+    pub icons: Vec<IconsAction>,
+    /// The file work the app icon view asked for, in order.
+    pub app_icons: Vec<AppIconsAction>,
 }
 
 /// A step through the selection history.
@@ -178,9 +223,11 @@ impl<'a> Inspector<'a> {
                 }
                 Selection::Seed(seed) => seed::seed_view(ui, *seed, modes, editing.as_ref(), &mut out),
                 Selection::Size(path) => size_view(ui, modes, path),
-                // The views below come with their tasks: shape fields, icons and picked parts. Until then a kind
-                // shows its code in the head alone.
-                Selection::None | Selection::Shape(_) | Selection::Icon(_) | Selection::AppIcon(..) => {}
+                // The views below come with their tasks: shape fields and picked parts. Until then a kind shows its code
+                // in the head alone.
+                Selection::Icon(name) => icon::icon_view(ui, name, editing.as_ref(), &mut out),
+                Selection::AppIcon(app, slot) => app_icon::app_icon_view(ui, app, *slot, editing.as_ref(), &mut out),
+                Selection::None | Selection::Shape(_) => {}
             }
         });
         out
