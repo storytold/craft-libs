@@ -64,7 +64,7 @@ pub use harmony::{
 };
 pub use hex::{HexPair, HexPairField, PairCodec};
 pub use hud::{ColorHud, ColorHudOutput};
-pub use info::{InfoColor, InfoMeasure, InfoPanel, InfoReadings, InfoWords};
+pub use info::{InfoColor, InfoDocumentSizes, InfoMeasure, InfoPanel, InfoReadings, InfoWords};
 pub use lut_picker::{LutChoice, LutPicker, LutPickerOutput, LutWords};
 pub use paint_chip::{
     FillKind, GradientPreview, ImagePreview, Paint, PaintChip, PaintChipOutput, PaintChipSize, PaintEditor, PaintLink, PaintLinkKind, PaintList,
@@ -78,7 +78,7 @@ pub use panel::{
 };
 pub use picker::{
     ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, ColorConstraint, ColorPicker, ColorPickerLayout, ColorPickerOutput, ColorPickerWords,
-    PickedColor, ScreenPickGesture, TrackRamp,
+    HeldInput, PickedColor, ScreenPickGesture, TrackRamp,
 };
 pub use picker_dialog::{
     ColorPickerDialog, ColorPickerDialogLayout, ColorPickerDialogWords, ColorPickerMemory, ColorPickerResult, ColorPickerTab, PickedSwatch,

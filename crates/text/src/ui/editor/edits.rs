@@ -377,6 +377,9 @@ impl Edits<'_> {
 
     /// The caret move an arrow key means, in the flow of the text: in vertical text Up is the previous char.
     pub fn motion(&mut self, step: NavMove, mods: MoveMods) {
+        if matches!(step, NavMove::PageUp | NavMove::PageDown) && mods == MoveMods::PLAIN && !self.host.plain_page_keys_move_caret() {
+            return;
+        }
         let step = flow_move(step, self.host.vertical());
         self.move_along(step, mods);
     }

@@ -133,20 +133,25 @@ pub(crate) fn keys_of(base: KeyUse, options: &TextOptions, drafting: bool) -> Ke
 }
 
 /// `keys`, the text part's, with the edits its widget `widget` cannot run now inactive: with no selection Cut, Copy
-/// and Delete, and Undo and Redo while the widget has no step for them, so their keys and menu picks still reach the
-/// part and the edit menu shows them disabled. Cut, Copy and Delete then do nothing and never reach the app; an Undo
-/// or Redo with no step goes on to the app command (`commands::fall_through`), which the board resolves it to. The
-/// board reads the keys the stop registered, which reads them after the part applied the pass's edits, so a Select All
-/// of the pass makes Copy active. The selection is the one the part acts on: `held`, the one it kept while its edit
-/// menu or a menu bar has the focus (egui collapses the selection of a widget without focus), else its widget's.
+/// and Delete, with all the text selected already Select All, and Undo and Redo while the widget has no step for them,
+/// so their keys and menu picks still reach the part and the edit menu shows them disabled. Cut, Copy, Delete and
+/// Select All then do nothing and never reach the app; an Undo or Redo with no step goes on to the app command
+/// (`commands::fall_through`), which the board resolves it to. The board reads the keys the stop registered, which
+/// reads them after the part applied the pass's edits, so a Select All of the pass makes Copy active. The selection is
+/// the one the part acts on: `held`, the one it kept while its edit menu or a menu bar has the focus (egui collapses
+/// the selection of a widget without focus), else its widget's.
 /// `text` is the part's current text, which the widget's undo steps are judged against.
 pub(crate) fn with_idle(ctx: &Context, widget: Id, held: Option<(usize, usize)>, text: &str, keys: KeyUse) -> KeyUse {
-    let selected = held.or_else(|| selection(ctx, widget)).is_some_and(|(caret, anchor)| caret != anchor);
+    let range = held.or_else(|| selection(ctx, widget));
+    let selected = range.is_some_and(|(caret, anchor)| caret != anchor);
+    let all = (0, text.chars().count());
+    let all_selected = range.is_some_and(|(caret, anchor)| (caret.min(anchor), caret.max(anchor)) == all);
     let (undo, redo) = text_edit::history(ctx, widget, text);
     let idle = [
         (EditCommand::Cut, !selected),
         (EditCommand::Copy, !selected),
         (EditCommand::Delete, !selected),
+        (EditCommand::SelectAll, all_selected),
         (EditCommand::Undo, !undo),
         (EditCommand::Redo, !redo),
     ]
@@ -195,6 +200,9 @@ pub(crate) struct AdapterIn<'a> {
     pub now: f64,
     /// The app placed the caret this pass ([`place_caret`]): a multi-line part scrolls it into view.
     pub caret_placed: bool,
+    /// Something other than the widget set its selection this pass (a bound caret, Select All, an AccessKit request):
+    /// the widget runs, which collapses the selection of a part without focus.
+    pub selected: bool,
 }
 
 pub(crate) struct AdapterOut {
@@ -504,7 +512,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                         *text = previous;
                         changed = true;
                     }
-                    None => commands::fall_through(ctx, command),
+                    None => commands::fall_through(ctx, command, None),
                 }
             }
             _ => {}
@@ -694,6 +702,20 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         super::text::line_baseline(ctx, &text_env, input.options.role, input.rect.center().y)
     });
     let before_widget = display.clone();
+    // A part with nothing going on is drawn without running egui's widget: no focus this pass or the last, no draft,
+    // composition, edit or selection set this pass, no press on it, and no AccessKit nodes to build.
+    let idle = !focused_before
+        && !state.focused
+        && !input.held
+        && !input.keeps_selection
+        && state.draft.is_none()
+        && state.preedit.is_none()
+        && state.end.is_none()
+        && !edited
+        && !input.selected
+        && input.press.is_none()
+        && !multiline
+        && !crate::runtime::egui::access::builds_nodes(ctx);
     let edit = text_edit::Edit {
         id: widget,
         rect: input.rect,
@@ -724,6 +746,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         scroll,
         line_break: line_break(input.options.submit_key),
         colors: input.options.color_ranges.as_deref(),
+        idle,
     };
     // A secondary press inside the selection keeps the selection for the edit menu it opens, as native fields do;
     // egui's widget moves the caret to any press, so the selection from before the press is put back.
@@ -867,6 +890,7 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) {
             scroll: 0.0,
             line_break: line_break(SubmitKey::default()),
             colors: None,
+            idle: false,
         },
     );
     crate::runtime::pointer::record_text_widget(&ctx, widget, owner);

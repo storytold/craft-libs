@@ -30,7 +30,7 @@ use crate::runtime::memory::Remember as _;
 use crate::runtime::windows::{ResizeEdge, WindowHost};
 use crate::sections::{HeaderAction, Panel};
 use craft_behavior::dock::{
-    Action, Column, DockEdge, DockError, Group, Layout, Location, Node, PanelPlace, Permissions, SplitSize, Workspace, node_at,
+    Action, Column, DockEdge, DockError, Floating, Group, Layout, Location, Node, PanelPlace, Permissions, SplitSize, Workspace, node_at,
 };
 use craft_behavior::overlay::Side;
 use craft_behavior::{CancelReason, DockSide, EditEvent, EditEvents, Flow, GestureId, GesturePhase, Mixed, Proposal};
@@ -298,6 +298,10 @@ struct AreaMemory<P> {
     /// The least window id above every id the workspaces this area showed held: an undo that brings back an older
     /// workspace keeps its new windows above it ([`Workspace::raise_window_floor`]).
     window_floor: u64,
+    /// How many passes ran a memoized column ([`Report::column_ran`]). A stepped column's kept height
+    /// ([`Pass::stepped_key`]) follows it, so the column is measured again after a run that may have changed what it
+    /// shows (input reached it, or its version changed).
+    column_runs: u64,
 }
 
 /// A floating window's move or resize as one workspace edit: its gesture and the workspace when it began.
@@ -309,7 +313,7 @@ struct Moving<P> {
 
 impl<P> Default for AreaMemory<P> {
     fn default() -> Self {
-        AreaMemory { open: None, moving: None, window_floor: 0 }
+        AreaMemory { open: None, moving: None, window_floor: 0, column_runs: 0 }
     }
 }
 
@@ -384,6 +388,8 @@ struct Report<P> {
     picks: Vec<(Id, P)>,
     /// The divider edits of the docked tree this pass.
     split: EditEvents<Layout<P>>,
+    /// Whether a memoized column ran this pass rather than replaying ([`column_view`]).
+    column_ran: bool,
 }
 
 /// A group the area showed: its shown panel, its rect and, where it is a `DockGroup` (not a host's view), its id.
@@ -513,6 +519,8 @@ struct Scene<'s, P> {
     rail_footer: Option<&'s P>,
     /// The style of the `Ui` the area was shown in, which the bodies of `PanelSpec::host_body` panels lay out with.
     host_style: &'s HostStyle,
+    /// [`AreaMemory::column_runs`] as the pass began.
+    column_runs: u64,
 }
 
 /// The spec of `panel` in `specs`, or `unnamed`.
@@ -724,6 +732,10 @@ struct ColumnView<'v, 's, P> {
 fn column_view<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(view: &mut ColumnView<'_, '_, P>, ui: &mut Ui) -> Drawn<P> {
     let mark = view.pass.mark();
     let cell = view.at.cell;
+    // A run of the replay audit stands in for a replay, which leaves the stepped heights as they are.
+    if !crate::runtime::in_audit_run(ui.ctx()) {
+        view.pass.report.column_ran = true;
+    }
     view.pass.column(ui, &view.name, view.column, view.at.clone());
     // The column takes no room in flow; the run covers its cell, so the pointer over it runs it again.
     ui.expand_to_include_rect(cell);
@@ -910,7 +922,26 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
             for edit in &result.edit {
                 workspace.reborrow().write(body, edit);
             }
-            result.actions.extend(dropped.take());
+            if let Some(action) = dropped.take() {
+                // A drop that moves a native window moves its OS window too: the window records the place the drop marked.
+                let placed = match &action {
+                    Action::MoveFloating { panel, rect, .. } => {
+                        current.layout().floating.iter().find(|window| window.contains(panel)).and_then(|window| {
+                            // A size the window reported in this pass stays: the drop changes only its place.
+                            let reported = result.actions.iter().rev().find_map(|action| match action {
+                                Action::SetNative { panel, placement: Some(placement), .. } if window.contains(panel) => Some(placement.clone()),
+                                _ => None,
+                            });
+                            let mut window = window.clone();
+                            window.native = reported.or(window.native);
+                            native::dropped(&ctx, &window, *rect)
+                        })
+                    }
+                    _ => None,
+                };
+                result.actions.push(action);
+                result.actions.extend(placed);
+            }
             if !result.actions.is_empty() {
                 let proposed = std::mem::take(&mut result.actions);
                 let applied = apply_actions(body, workspace.reborrow(), &current, specs, locked, &label, proposed);
@@ -1103,6 +1134,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         floated: current.floated(),
         rail_footer,
         host_style,
+        column_runs: memory.column_runs,
     };
     let open = open_of(&mut flyout, body, &memory);
     let mut pass = Pass {
@@ -1123,6 +1155,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             apart: Vec::new(),
             picks: Vec::new(),
             split: EditEvents::new(),
+            column_ran: false,
         },
         dock: id,
         apart_depth: crate::runtime::open_depth(ctx),
@@ -1158,6 +1191,9 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let started = memory.moving.as_ref().map(|moving| moving.before.layout());
     let moved = if prune.floating { pass.windows(ui, body, &open, started) } else { None };
     let mut report = pass.report;
+    if report.column_ran {
+        memory.column_runs = memory.column_runs.wrapping_add(1);
+    }
     let label: Arc<str> = Arc::from(body.words::<DockWords>().move_window.as_str());
     if let Some((anchor, change, edge)) = moved
         && let Some(event) = window_edit(
@@ -2055,19 +2091,148 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         Some(Rect::from_min_size(Pos2::new(left, top), size))
     }
 
+    /// How the floating `window` of panels with `specs` shows ([`native::opening`]; `group` is its group's id and
+    /// whether it continues a move), with its column's width and, for a column with steps ([`stepped`]), its content's
+    /// height at that width. Such a column shows at its steps' width and its content's height under `chrome`, the
+    /// chrome of an OS window (`DockSizes::window_chrome`), and opens at that size. One that opens taller than its
+    /// monitor's work area wraps to the fewest steps whose content fits it ([`Self::wrap_to_room`]) and is placed at
+    /// their size in the same pass, which may be the last before the window's place is recorded. A window whose saved
+    /// place the work area moved it from records the place it opens at.
+    fn window_opening(
+        &mut self,
+        ui: &mut Ui,
+        body: &mut BodyCx<'_>,
+        window: &Floating<P>,
+        specs: &[PanelSpec],
+        group: (Id, bool),
+        chrome: f32,
+    ) -> (native::Opening, f32, Option<f32>) {
+        let scene = self.scene;
+        let ctx = ui.ctx().clone();
+        let spec_of = |panel: &P| scene.spec(panel).clone();
+        let width = scene.sizes.expanded_width(&window.column, &spec_of);
+        let content = self.stepped_height(ui, body, &window.column, width, true);
+        let shown = content.map(|content| Vec2::new(width, content + chrome));
+        let opening = native::opening(&ctx, scene.config, window, specs, group, shown);
+        let wrapped = window
+            .panels()
+            .next()
+            .and_then(|first| self.wrap_to_room(ui, body, &window.column, first, shown.map(|shown| shown.y), (opening.room, chrome)));
+        let (opening, width, content) = match wrapped {
+            Some(width) => {
+                let content = self.stepped_height(ui, body, &window.column, width, true);
+                let wrapped = content.map(|content| Vec2::new(width, content + chrome));
+                // The window stays on the monitor whose work area it wrapped to fit.
+                (native::rewrapped(&ctx, scene.config, window, specs, group, wrapped, shown), width, content)
+            }
+            None => (opening, width, content),
+        };
+        // A saved place the work area moved the window from, or saved at another scale than the one it opens at, is
+        // recorded as the place it opens at, at that scale, which it keeps.
+        let saved = opening.room.and(window.native.as_ref()).filter(|saved| saved.position().is_some());
+        if let (Some(saved), Some(scale)) = (saved, opening.scale) {
+            let mut at_scale = window.clone();
+            if let Some(native) = at_scale.native.as_mut() {
+                native.scale = scale;
+            }
+            let moved = saved.position().is_some_and(|at| (Pos2::from(at) - opening.rect.min).length() > 0.5);
+            if (moved || saved.scale != scale)
+                && let Some(rect) = native::in_app(&ctx, opening.rect)
+            {
+                self.report.actions.extend(native::dropped(&ctx, &at_scale, rect));
+            }
+        }
+        (opening, width, content)
+    }
+
+    /// Wraps the stepped `column`, whose first panel is `first`, to the fewest steps above its own whose content fits
+    /// `room` (the most steps when none fits), the
+    /// height of its monitor's work area ([`native::Opening::room`]), when its OS window opens `height` tall, more
+    /// than `room`: the window's `chrome` (`DockSizes::window_chrome`) above its content. The width of the steps it
+    /// wraps to. A column that fits keeps its steps, a wrap never lowers them, and without a height or a room nothing
+    /// changes.
+    fn wrap_to_room(
+        &mut self,
+        ui: &mut Ui,
+        body: &mut BodyCx<'_>,
+        column: &Column<P>,
+        first: &P,
+        height: Option<f32>,
+        (room, chrome): (Option<f32>, f32),
+    ) -> Option<f32> {
+        let scene = self.scene;
+        let spec_of = |panel: &P| scene.spec(panel).clone();
+        let (Some(height), Some(room)) = (height, room) else { return None };
+        let (grid, steps) = scene.sizes.stepped(column, &spec_of).filter(|_| height > room + 0.5)?;
+        let to = grid.steps_above_for_height(steps, room - chrome, |width| self.stepped_height(ui, body, column, width, true).unwrap_or(0.0));
+        (to > steps).then(|| {
+            self.report.actions.push(Action::set_column_steps(first.clone(), to));
+            grid.width(to)
+        })
+    }
+
     /// The height of the groups of an expanded stepped column ([`stepped`]) measured at `width`, the width of its
     /// steps: what the column shows under its bar. `None` for any other column.
+    ///
+    /// Where every panel the column shows has a version ([`DockPanels::content`]), the height is kept per column and
+    /// measured again only when its key ([`Pass::stepped_key`]) changes: a version, the arrangement, the width, the
+    /// scope, or a memoized column that ran in an earlier pass. A floating stepped window at rest then does not lay out
+    /// its groups to size itself each pass. A column that shows a panel without a version, or a panel that is the app's own
+    /// egui code (`PanelSpec::host_body`), is measured every pass.
     fn stepped_height(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, column: &Column<P>, width: f32, in_window: bool) -> Option<f32> {
         let scene = self.scene;
         let spec = |panel: &P| scene.spec(panel).clone();
         if column.iconic || scene.sizes.stepped(column, &spec).is_none() {
             return None;
         }
+        let (Some(key), Some(first)) = (self.stepped_key(ui, column, width, in_window), column.panels().next()) else {
+            return Some(self.measure_groups(ui, body, column, width, in_window));
+        };
+        let ctx = ui.ctx().clone();
+        let id = scene.dock.with(("stepped height", PanelKey::of(first)));
+        let mut measured = false;
+        let height = *derived(&ctx, id, &key, || {
+            measured = true;
+            self.measure_groups(ui, body, column, width, in_window)
+        });
+        // Each group's measure takes one child `Ui` of `ui` ([`Pass::group`]); a kept height skips as many auto ids, so
+        // the ids of what `ui` shows next are the same whether the groups were measured or not.
+        if !measured {
+            ui.skip_ahead_auto_ids(column.groups.iter().filter(|group| !group.panels.is_empty()).count());
+        }
+        Some(height)
+    }
+
+    /// The sum of the heights of `column`'s groups measured at `width` ([`GroupAt::Measure`]).
+    fn measure_groups(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, column: &Column<P>, width: f32, in_window: bool) -> f32 {
         let mut height = 0.0;
         for group in &column.groups {
             height += self.group_of(ui, body, group, GroupAt::Measure(width), in_window, false).unwrap_or(0.0);
         }
-        Some(height)
+        height
+    }
+
+    /// The key of the height of the stepped `column` measured at `width` ([`Pass::stepped_height`]): the area's
+    /// ([`Pass::area_key`]), the dock's sizes, the width, the scale, the area's column runs
+    /// ([`AreaMemory::column_runs`]), what the scope hands down ([`Env::inherited_key`]), the column's groups and what
+    /// it shows ([`Pass::feed_column`]: whether each group shows apart, and the versions of the panels it shows). `None` where one of those panels has no version ([`DockPanels::content`]), where
+    /// the active panel of one of its groups is the app's own egui code (`PanelSpec::host_body`: its measure takes the style of the `Ui` the
+    /// area was shown in, which no key follows), or where the scope holds an input a key cannot follow.
+    fn stepped_key(&self, ui: &Ui, column: &Column<P>, width: f32, in_window: bool) -> Option<u128> {
+        let scene = self.scene;
+        if column.groups.iter().filter_map(Group::active_panel).any(|panel| scene.host_body(panel)) {
+            return None;
+        }
+        let mut key = self.area_key(None);
+        scene.sizes.key(&mut key);
+        key.feed_hash(&(width.to_bits(), in_window, ui.ctx().pixels_per_point().to_bits(), scene.column_runs));
+        key.feed_hash(&Env::of(ui).inherited_key(ui.ctx())?);
+        for group in &column.groups {
+            let panels: Vec<PanelKey> = group.panels.iter().map(PanelKey::of).collect();
+            key.feed_hash(&(panels, group.active, group.minimized));
+        }
+        self.feed_column(&mut key, column, [None, scene.rail_footer], in_window)?;
+        Some(key.finish())
     }
 
     /// What the double arrow of `column` does ([`ColumnArrow::of`]): it names the arrow and decides what a click asks
@@ -2120,6 +2285,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .mode(mode)
                     .tab_look(scene.config.tab_look)
                     .framed(scene.config.flush_docks && !in_window);
+                // The rail look is a docked rail's, as `framed` and the rail mode are: a floating window's icons keep
+                // the look around the dock.
+                let shown = match scene.config.rail_active_look.filter(|_| !in_window) {
+                    Some(look) => shown.active_look(look),
+                    None => shown,
+                };
                 let shown = match card {
                     Some(place) => shown.card(place),
                     None => shown,
@@ -2239,7 +2410,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 self.report.actions.push(Action::resize_flyout_width(panel.clone(), Some(width)));
             }
             if let Some(height) = resize.height {
-                self.report.actions.push(Action::resize_group(panel.clone(), Some(height)));
+                self.report.actions.push(Action::resize_flyout_height(panel.clone(), Some(height)));
             }
             if resize.offset.is_some() {
                 self.report.actions.push(Action::move_flyout_top(panel, resize.offset));
@@ -2297,7 +2468,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// width, at its rect's place: a drag of its side sets the most steps that fit the width, one of its top or
     /// bottom the fewest whose content fits the height, and the window keeps its place; a drag of its left side keeps
     /// its right edge. An OS window takes that rect at once ([`native::place`]); the app runs its grips, so the OS
-    /// sizes it no other way.
+    /// sizes it no other way. An OS window that is not yet at a recorded place opens at that size inside the work area
+    /// of its monitor, and one taller than the work area first wraps to the fewest steps whose content fits it.
     fn windows(
         &mut self,
         ui: &mut Ui,
@@ -2320,14 +2492,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let dock = scene.dock.with(("floating", window.id));
             let group_id = dock.with("window");
             let continued = scene.continue_move.filter(|(panel, _)| window.panels().any(|held| held == *panel)).map(|(_, grab)| grab);
-            let opening = native::opening(&ctx, scene.config, window, &specs, group_id, continued.is_some());
             // An OS window lays out at its own monitor's scale, which sizes its chrome; one in the app window at the
-            // main window's.
-            let scale = opening
-                .spec
-                .as_ref()
-                .and_then(|_| WindowHost::of(&ctx).viewport_of(group_id))
-                .and_then(|viewport| native::pixels_per_point(&ctx, viewport));
+            // main window's. A grip title row draws no rule under it.
+            let ruled = !scene.config.floating_grip;
+            let os_scale = WindowHost::of(&ctx).viewport_of(group_id).and_then(|viewport| native::pixels_per_point(&ctx, viewport));
+            let os_chrome = os_scale.map_or(scene.sizes, |scale| scene.sizes.at_scale(scale)).window_chrome_ruled(false, ruled);
+            let (opening, width, content) = self.window_opening(ui, body, window, &specs, (group_id, continued.is_some()), os_chrome);
+            let scale = opening.spec.as_ref().and(os_scale);
             let window_sizes = scale.map_or(scene.sizes, |scale| scene.sizes.at_scale(scale));
             let movable = rights.iter().all(|rights| rights.movable);
             // The title row is the column's bar: its double arrow and Close; the menu opens from a context request on
@@ -2356,11 +2527,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let in_app = opening.spec.as_ref().and_then(|_| native::in_app(&ctx, opening.rect)).unwrap_or(opening.rect);
             let (began_rect, began_edge) = began.map_or((in_app, window.edge), |began| (began.rect, began.edge));
             let edge = began_edge.unwrap_or_else(|| WindowColumn::nearer_edge(began_rect, scene.bounds, scene.rtl));
-            let width = scene.sizes.expanded_width(&window.column, &spec_of);
             let shape = if window.column.iconic {
                 let size = Vec2::new(scene.sizes.width(&window.column, &spec_of), IconicSizes::of(&ctx).icons_height(&window.column));
                 WindowColumn::collapsed(edge, size, scene.sizes.iconic_bounds(&window.column, &spec_of))
-            } else if let Some(content) = self.stepped_height(ui, body, &window.column, width, true) {
+            } else if let Some(content) = content {
                 WindowColumn::fitted(edge, Vec2::new(width, content))
             } else if let Some(strips) = scene.sizes.minimized_height(&window.column) {
                 WindowColumn::minimized(edge, strips)
@@ -2447,9 +2617,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 cross_window::accept_cross_window(&ctx);
                 self.report.actions.push(dropped.action);
             }
-            // The height above the window's body at its scale: the title row, the rule under it, and in the app window
-            // the band over it.
-            let chrome = window_sizes.window_chrome(opening.spec.is_none());
+            // The height above the window's body at its scale: the title row, the rule under it unless the row is a
+            // grip, and in the app window the band over it.
+            let chrome = window_sizes.window_chrome_ruled(opening.spec.is_none(), ruled);
             // A resize of a window whose column has steps: the steps it sets, and the window's rect at them.
             let resized = output
                 .placed

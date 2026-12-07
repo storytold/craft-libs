@@ -1311,6 +1311,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         self.content_cells
     }
 
+    /// Thumbnail cards take their size from the zoom, not from their tiles: the grid asks for its card columns.
+    fn width_from_items(&self) -> bool {
+        self.content_cells
+    }
+
     /// The caption place, the detail line, the card look, the picture edge, the actions' place and whether checks show, which `dress`
     /// gives every tile.
     fn dress_inputs(&self) -> u64 {
@@ -1387,6 +1392,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     fn can_rename_section(&self, key: &K) -> bool {
         self.can_rename_groups
             && self.group_heads == GroupHeads::Titled
+            && self.can_rename(key)
             && self.groups.iter().any(|group| group.key == *key && !group.title.trim().is_empty())
     }
 

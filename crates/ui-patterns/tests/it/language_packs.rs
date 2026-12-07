@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use craft_ui::contract::Role;
 use craft_ui::patterns::language_packs::{
     BarOffer, BarResponse, BarState, Consent, LanguagePackWords, MissingPackBar, consent, shown, shown_error, shown_lines,
 };
@@ -86,7 +87,7 @@ fn only_the_persons_own_click_turns_downloading_on() {
 /// click.
 #[trial]
 fn the_bar_installs_a_listed_pack_on_the_persons_click() {
-    let (mut fixture, seen) = bar_fixture(|| MissingPackBar::new(MESSAGE, BarOffer::Install { size: 1_900_000 }));
+    let (mut fixture, seen) = bar_fixture(|| MissingPackBar::new(MESSAGE, BarOffer::install(1_900_000)));
     let all = names(&fixture);
     assert!(all.iter().any(|n| n.contains(MESSAGE)), "the message is shown: {all:?}");
     let install = all.iter().find(|n| n.starts_with("Install (")).cloned().unwrap_or_default();
@@ -109,11 +110,15 @@ fn the_bar_gets_the_list_then_shows_the_work_running() {
     assert!(fixture.by_label("Get Language Pack").is_none(), "no action while the list is fetched");
     assert!(painted(&fixture).iter().any(|t| t.contains("Getting the list")), "{:?}", painted(&fixture));
 
-    let installing = BarState::Installing { done: 29, total: 100 };
-    let (fixture, _) = bar_fixture(move || MissingPackBar::new(MESSAGE, BarOffer::Install { size: 100 }).state(installing));
+    let installing = BarState::installing(29, 100);
+    let (fixture, _) = bar_fixture(move || MissingPackBar::new(MESSAGE, BarOffer::install(100)).state(installing));
     let all = names(&fixture);
     assert!(!all.iter().any(|n| n.starts_with("Install (")), "no action while it installs: {all:?}");
     assert!(painted(&fixture).iter().any(|t| t.contains("Installing") && t.contains("29")), "the whole percent done: {:?}", painted(&fixture));
+    // A screen reader names the progress bar by the work it shows.
+    let bar = fixture.by_role(Role::PROGRESS_INDICATOR).into_iter().next().unwrap_or_else(|| panic!("the progress bar: {all:?}"));
+    let name = fixture.tree().name_of(bar.node).unwrap_or_default().to_string();
+    assert!(name.contains("Installing") && name.contains("29"), "the progress bar's name: {name:?}");
 }
 
 #[trial]

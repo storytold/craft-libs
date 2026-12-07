@@ -6,7 +6,7 @@ use craft_behavior::dock::{Layout, Node, PanelPlace, Permissions, SplitSize, Wor
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
 use craft_ui::contract::{Role, ShowContainer as _, SizeLimits};
 use craft_ui::docking::tree::FrameRules;
-use craft_ui::docking::{DockCommands, DockScene, DockSizes, FloatSpace, actions};
+use craft_ui::docking::{DockCommands, DockGrid, DockScene, DockSizes, FloatSpace, actions};
 use craft_ui::docking::{SplitArea, SplitFramesCx as _};
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::style::{tokens, with_cx};
@@ -112,4 +112,17 @@ fn dock_panel_returns_a_closed_and_reopened_float_to_its_own_split() {
     run(&mut workspace, DockCommands::DockPanel);
     assert_eq!(workspace.layout().root, docked.root, "Library is back below Explorer in its own frame, at the split size it had");
     assert!(workspace.layout().floating.is_empty(), "its window closes");
+}
+
+/// A stepped column that wraps tries only more columns than it has, though the content's height need not fall as its
+/// width grows.
+#[trial]
+fn steps_above_for_height_tries_only_larger_counts() {
+    let grid = DockGrid::new(40.0, 32.0, 6);
+    // Heights at one to six columns, which do not fall steadily as the width grows.
+    let heights = [500.0, 700.0, 1000.0, 400.0, 350.0, 300.0];
+    let height = |width: f32| heights[usize::from(grid.steps_within(width)) - 1];
+    assert_eq!(grid.steps_above_for_height(3, 640.0, height), 4, "a fit at one column does not stop the search");
+    assert_eq!(grid.steps_above_for_height(1, 250.0, height), 6, "the most columns when none fits");
+    assert_eq!(grid.steps_above_for_height(6, 640.0, height), 6, "a column at its most columns keeps them");
 }

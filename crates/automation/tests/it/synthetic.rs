@@ -304,6 +304,38 @@ fn a_waiter_is_answered_by_the_pass_that_ran_its_step() {
     assert_eq!(passes, vec![(true, Some(pos2(30.0, 20.0)))], "the pass that saw the move answered it");
 }
 
+/// Wheel turns a client sends one after another, each after the reply to the one before, take one frame each when
+/// the application takes them from the channel before the frame: the turn enters the frame about to run, and that
+/// frame answers it.
+#[trial]
+fn input_taken_before_the_frame_is_answered_by_that_frame() {
+    use craft_automation::control::{ControlChannel, ControlRequest, Reply};
+    use craft_automation::synthetic::is_input_method;
+
+    let (transport, requests) = std::sync::mpsc::channel();
+    let channel = Rc::new(RefCell::new(ControlChannel::new(requests)));
+    let (replies, reply) = std::sync::mpsc::channel();
+    let (mut fx, answered) = polling_fixture(channel.clone(), Rc::new(reply), |_| false);
+    let host = WindowHost::of(fx.ctx());
+    // The pointer is already where the turns go, so each turn is one step with no move before it.
+    input_method("ui.move", &json!({"x": 30, "y": 20}), &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
+    fx.idle(2);
+    answered.borrow_mut().clear();
+    for (turn, dy) in [40, -40, 40].into_iter().enumerate() {
+        // The client sends the next turn once it has read the reply to the one before.
+        let (mut sent, _) = ControlRequest::new("ui.wheel", json!({"x": 30, "y": 20, "dy": dy}));
+        sent.reply = replies.clone();
+        transport.send(sent).expect("sent");
+        // Before the frame, as eframe's `App::raw_input_hook` runs.
+        let req = channel.borrow_mut().next_request_if(is_input_method).expect("the turn is taken before the frame");
+        input_method(&req.method, &req.params, &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
+        channel.borrow_mut().settle(req, Reply::AfterInput, None, 0.0);
+        fx.frame(Vec::new());
+        let passes = std::mem::take(&mut *answered.borrow_mut());
+        assert_eq!(passes, vec![(true, Some(pos2(30.0, 20.0)))], "turn {turn}: the frame that ran the turn answered it");
+    }
+}
+
 /// A pass egui runs again (`request_discard`) does not answer: the pass that runs again, and draws what the step
 /// did, does.
 #[trial]

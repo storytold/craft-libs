@@ -23,9 +23,10 @@
 //!     // The click's own pass says whether it was the person's: only theirs may turn downloading on.
 //!     let decided = consent(store.downloads_on(), response.injected, || store.enable_downloads());
 //!     if decided.is_on() {
-//!         match offer {
-//!             BarOffer::Install { .. } => start_install(pack),
-//!             BarOffer::Get => start_fetch(language),
+//!         if offer == BarOffer::Get {
+//!             start_fetch(language);
+//!         } else {
+//!             start_install(pack);
 //!         }
 //!     } else if let Some(why) = decided.message(&Env::of(ui).words::<LanguagePackWords>()) {
 //!         show_error(why);
@@ -33,7 +34,10 @@
 //! }
 //! ```
 
-use crate::contract::{Politeness, Show as _, ShowContainer as _};
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
+
+use crate::contract::{Politeness, Props as _, Show as _, ShowContainer as _};
 use crate::display::{Progress, Text};
 use crate::layout_components::Stack;
 use crate::notices::{Notice, NoticeAction};
@@ -138,6 +142,7 @@ pub fn injected(ctx: &egui::Context) -> bool {
 
 /// What [`consent`] decided.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Consent {
     /// Downloading is on: go ahead.
     On,
@@ -181,8 +186,10 @@ pub fn consent(downloads_on: bool, injected: bool, enable: impl FnOnce() -> Resu
 
 /// What [`MissingPackBar`] offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BarOffer {
-    /// The list has the pack: Install, with its size in bytes.
+    /// The list has the pack: Install, with its size in bytes. [`BarOffer::install`] makes one.
+    #[non_exhaustive]
     Install {
         /// The pack's download size in bytes.
         size: u64,
@@ -191,15 +198,24 @@ pub enum BarOffer {
     Get,
 }
 
+impl BarOffer {
+    /// The offer to install a listed pack of `size` bytes.
+    pub const fn install(size: u64) -> Self {
+        BarOffer::Install { size }
+    }
+}
+
 /// What the work behind [`MissingPackBar`] is doing; while it runs, the bar has no action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum BarState {
     /// Nothing running: the bar offers its action.
     #[default]
     Idle,
     /// The list is being fetched.
     Fetching,
-    /// The pack is installing: bytes done of the total.
+    /// The pack is installing: bytes done of the total. [`BarState::installing`] makes one.
+    #[non_exhaustive]
     Installing {
         /// Bytes done.
         done: u64,
@@ -208,8 +224,16 @@ pub enum BarState {
     },
 }
 
+impl BarState {
+    /// The pack is installing, `done` bytes of `total`.
+    pub const fn installing(done: u64, total: u64) -> Self {
+        BarState::Installing { done, total }
+    }
+}
+
 /// What a [`MissingPackBar`] reported this pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct BarResponse {
     /// Its action was clicked: install the pack, or (for [`BarOffer::Get`]) fetch the list for it.
     pub clicked: bool,
@@ -222,6 +246,8 @@ pub struct BarResponse {
 /// The bar that offers the Language pack a document needs: an info notice (a bad one while `error` is set) with the
 /// app's `message`, Install (and the size) or Get Language Pack, a close button, and, while the work runs, its
 /// progress. It is a polite live region, so its message is announced wherever focus is.
+#[must_use = "show the bar with `show`"]
+#[derive(crate::contract::Pattern)]
 pub struct MissingPackBar {
     message: String,
     offer: BarOffer,
@@ -275,10 +301,11 @@ impl MissingPackBar {
                 BarState::Installing { done, total } => {
                     let total = total.max(1);
                     let fraction = done.min(total) as f64 / total as f64;
-                    Progress::new(fraction as f32).show(ui);
                     let whole = u128::from(done.min(total)) * 100 / u128::from(total);
                     let percent = Env::of(ui).units().percent(whole as f64);
-                    Text::new(words.installing.fill(&[("percent", &percent)])).show(ui);
+                    let installing = words.installing.fill(&[("percent", &percent)]);
+                    Progress::new(fraction as f32).label(installing.clone()).show(ui);
+                    Text::new(installing).show(ui);
                 }
                 BarState::Fetching => {
                     Text::new(words.fetching.clone()).show(ui);

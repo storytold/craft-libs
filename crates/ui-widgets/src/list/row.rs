@@ -117,6 +117,9 @@ pub enum RowInk {
     Muted,
     /// `text.faint`: a hidden layer.
     Dimmed,
+    /// `accent.text` for the label, with the icon and the text cells in `text.normal`: a row that reads as a link,
+    /// such as a start page's recent file.
+    Accent,
 }
 
 /// The part of a row that a colour from data inks.
@@ -360,6 +363,12 @@ pub struct ListRow<'a> {
     /// A second line under the label in the caption role and `text.faint`.
     #[prop(into)]
     pub(super) detail: Option<Label>,
+    /// The detail follows the label on the label's line, a gap after it, instead of taking a second line: a one-line
+    /// row such as a recent file with its folder. The label is cut first to the band and the detail to the room left.
+    /// A row of document text (`List::document_rows`) and a row whose label column holds a cell field (`cell_field`)
+    /// keep the detail on the second line.
+    #[prop(flag)]
+    pub(super) detail_after: bool,
     /// Secondary text under the detail line, wrapped to the label band's width. The row's height follows the
     /// wrapped lines.
     #[prop(into)]
@@ -470,6 +479,8 @@ pub struct ListRow<'a> {
     /// The row's menu button was clicked: its rect, where the menu hangs.
     pub(super) menu: Option<Rect>,
     pub(super) label_rect: Rect,
+    /// Where the label's text is painted this pass: inside `label_rect`, as wide as the text.
+    pub(super) name_rect: Rect,
     /// The lead fill resolved during paint, when the row's state is available.
     pub(super) lead_fill: Option<craft_theme::Rgba>,
     pub(super) lead_focus_bounds: Option<egui::Rect>,
@@ -530,6 +541,7 @@ impl<'a> ListRow<'a> {
             cursors: Vec::new(),
             leading_first: false,
             detail: None,
+            detail_after: false,
             lines: None,
             line_limit: None,
             hue: None,
@@ -573,6 +585,7 @@ impl<'a> ListRow<'a> {
             open: None,
             menu: None,
             label_rect: Rect::NOTHING,
+            name_rect: Rect::NOTHING,
             lead_fill: None,
             lead_focus_bounds: None,
             cell_bounds: Vec::new(),

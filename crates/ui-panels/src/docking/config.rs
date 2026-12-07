@@ -3,6 +3,7 @@
 
 use super::targets::ZoneRule;
 use super::{ColumnCards, IconicMode};
+use crate::buttons::ActiveLook;
 use crate::tabs::PanelTabLook;
 use craft_behavior::{DockSide, IconId};
 
@@ -124,6 +125,11 @@ pub struct DockConfig {
     /// What the icons of a docked column collapsed to icons open: flyouts, or with [`IconicMode::Rail`] the column
     /// itself, whose icons then stay beside it while it is expanded. Floating windows' icons open flyouts.
     pub iconic_mode: IconicMode,
+    /// How a docked column's icon shows that its panel is open, when it is not the active look around the dock:
+    /// [`ActiveLook::Inverted`] marks it by lightness rather than by a tint. `None` keeps the dock's own look (the
+    /// active look around it, or [`ActiveLook::Control`] beside [`PanelTabLook::Block`] tabs). The panels' own
+    /// controls keep the look around the dock.
+    pub rail_active_look: Option<ActiveLook>,
 }
 
 impl Default for DockConfig {
@@ -151,6 +157,7 @@ impl Default for DockConfig {
             panel_menu_always: false,
             panel_menu_icon: IconId::new("more"),
             iconic_mode: IconicMode::Flyouts,
+            rail_active_look: None,
         }
     }
 }
@@ -265,6 +272,13 @@ impl DockConfig {
     #[must_use]
     pub fn column_cards(mut self, cards: ColumnCards) -> Self {
         self.column_cards = cards;
+        self
+    }
+
+    /// How a docked column's icon shows its open panel ([`rail_active_look`](Self::rail_active_look)).
+    #[must_use]
+    pub fn rail_active_look(mut self, look: ActiveLook) -> Self {
+        self.rail_active_look = Some(look);
         self
     }
 

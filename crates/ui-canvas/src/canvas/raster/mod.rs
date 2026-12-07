@@ -645,24 +645,51 @@ impl Component for RasterDisplay<'_> {
                 }
             }
             (Picture::Source(_), Some(textures), None, Some(area)) => {
+                // The base shows only where no detail does, and each detail only where no later, finer one does, so a
+                // translucent pixel is blended once.
                 let (texture, _) = textures.base;
-                painter.painter.add(wrapped_quad(&shown.view, texture, shown.size, area));
-                for &(texture, plan) in &textures.details {
-                    for shape in wrapped_detail_quads(&shown.view, texture, plan, shown.size, area) {
-                        painter.painter.add(shape);
-                    }
+                let details: Vec<(CachedTexture, Vec<Footprint>)> =
+                    textures.details.iter().map(|&(texture, plan)| (texture, wrapped_detail_footprints(texture, plan, shown.size, area))).collect();
+                // Every detail's footprints in paint order; the ones from `starts[at]` on are those of detail `at` and later.
+                let cuts: Vec<Rect64> = details.iter().flat_map(|(_, feet)| feet.iter().map(|foot| foot.rect)).collect();
+                let starts: Vec<usize> = details.iter().scan(0, |start, (_, feet)| Some(std::mem::replace(start, *start + feet.len()))).collect();
+                let base = wrapped_footprint(shown.size, area);
+                let grid = Grid::of(cuts.iter().copied().chain([base.rect]));
+                painter.painter.extend(footprints_mesh(&shown.view, texture, &[base], &cuts, &grid));
+                for (at, (texture, feet)) in details.iter().enumerate() {
+                    let later = starts.get(at + 1).map_or(&[][..], |&start| &cuts[start..]);
+                    painter.painter.extend(footprints_mesh(&shown.view, *texture, feet, later, &grid));
                 }
             }
             (picture, textures, _, _) => {
+                let single = textures.as_ref().filter(|textures| textures.details.is_empty()).map(|textures| {
+                    let (texture, factor) = textures.base;
+                    let base = textured_footprint(texture, factor, shown.bounds);
+                    (texture, base.part(base.rect))
+                });
+                let parts = textures.as_ref().filter(|textures| !textures.details.is_empty()).map(|textures| {
+                    let regions: Vec<Rect64> = textures.details.iter().map(|(_, plan)| document_rect(plan.region)).collect();
+                    let grid = Grid::of(regions.iter().copied().chain([document_rect(shown.bounds)]));
+                    let (texture, factor) = textures.base;
+                    let base = textured_footprint(texture, factor, shown.bounds);
+                    let mut parts = vec![(texture, footprint_parts(&[base], &regions, &grid).collect::<Vec<_>>())];
+                    for (at, &(texture, plan)) in textures.details.iter().enumerate() {
+                        let foot = textured_footprint(texture, plan.factor, plan.region);
+                        parts.push((texture, footprint_parts(&[foot], &regions[at + 1..], &grid).collect()));
+                    }
+                    parts
+                });
                 for offset in shown.tiles.offsets() {
                     let view = shifted(shown.view, offset);
                     match (&mut *picture, textures) {
                         (Picture::Painted { paint, .. }, _) => paint.paint(&painter, view),
-                        (Picture::Source(_), Some(textures)) => {
-                            let (texture, factor) = textures.base;
-                            painter.painter.add(textured_quad(&view, texture, factor, shown.bounds));
-                            for &(texture, plan) in &textures.details {
-                                painter.painter.add(textured_quad(&view, texture, plan.factor, plan.region));
+                        (Picture::Source(_), Some(_)) => {
+                            if let Some(parts) = &parts {
+                                for (texture, parts) in parts {
+                                    painter.painter.extend(parts_mesh(&view, *texture, parts.iter().copied()));
+                                }
+                            } else if let Some((texture, part)) = single {
+                                painter.painter.extend(parts_mesh(&view, texture, [part]));
                             }
                         }
                         (Picture::Source(_), None) => {}
@@ -727,17 +754,121 @@ fn edge(draw: &Draw<'_>, corners: [Pos2; 4]) {
     }
 }
 
-/// `texture`, which holds `region` of the document from its top left at one texel per `factor` pixels, as a quad on
-/// the view's mapped corners of `region`.
-fn textured_quad(view: &CanvasView, texture: CachedTexture, factor: u32, region: PixelRect) -> Shape {
-    let (texels_x, texels_y) = (texture.size.width as f32 * factor as f32, texture.size.height as f32 * factor as f32);
-    let (u, v) = (region.width() as f32 / texels_x, region.height() as f32 / texels_y);
-    let corners = view.quad(Rect64::new(f64::from(region.x0), f64::from(region.y0), f64::from(region.x1), f64::from(region.y1)));
-    let uv = [pos2(0.0, 0.0), pos2(u, 0.0), pos2(u, v), pos2(0.0, v)];
+/// Where a texture lies on the document: the document area `rect`, and the texture coordinates at its top-left and
+/// bottom-right corners (`uv`, u along x and v along y), mapped linearly in between.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Footprint {
+    rect: Rect64,
+    uv: Rect64,
+}
+
+impl Footprint {
+    /// The texture coordinates at the document point `(x, y)`, on this footprint's linear map.
+    fn uv_at(&self, x: f64, y: f64) -> Pos2 {
+        let along = |at: f64, lo: f64, hi: f64, from: f64, to: f64| if hi > lo { from + (at - lo) / (hi - lo) * (to - from) } else { from };
+        let (rect, uv) = (self.rect, self.uv);
+        pos2(along(x, rect.x0, rect.x1, uv.x0, uv.x1) as f32, along(y, rect.y0, rect.y1, uv.y0, uv.y1) as f32)
+    }
+
+    /// `rect`, a rect inside this footprint, with the texture coordinates of its corners.
+    fn part(&self, rect: Rect64) -> Part {
+        let uv = [self.uv_at(rect.x0, rect.y0), self.uv_at(rect.x1, rect.y0), self.uv_at(rect.x1, rect.y1), self.uv_at(rect.x0, rect.y1)];
+        Part { rect, uv }
+    }
+}
+
+/// One rect a texture is drawn on, in document coordinates, with the texture coordinates of its corners in the order
+/// [`CanvasView::quad`] gives them.
+#[derive(Clone, Copy)]
+struct Part {
+    rect: Rect64,
+    uv: [Pos2; 4],
+}
+
+/// `region` in document coordinates.
+fn document_rect(region: PixelRect) -> Rect64 {
+    Rect64::new(f64::from(region.x0), f64::from(region.y0), f64::from(region.x1), f64::from(region.y1))
+}
+
+/// `texture`, which holds `region` of the document from its top left at one texel per `factor` pixels, on `region`.
+fn textured_footprint(texture: CachedTexture, factor: u32, region: PixelRect) -> Footprint {
+    let (texels_x, texels_y) = (f64::from(texture.size.width) * f64::from(factor), f64::from(texture.size.height) * f64::from(factor));
+    let (u, v) = (f64::from(region.width()) / texels_x, f64::from(region.height()) / texels_y);
+    Footprint { rect: document_rect(region), uv: Rect64::new(0.0, 0.0, u, v) }
+}
+
+/// The edges of every rect one frame of a display draws, across and down. Every picture is cut along all of them, so
+/// wherever two pictures meet, both have a corner at each point where either has one: on screen the pictures share
+/// their corners and leave no sliver drawn twice or not at all, however the view turns.
+struct Grid {
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+}
+
+impl Grid {
+    fn of(rects: impl Iterator<Item = Rect64> + Clone) -> Grid {
+        let lines = |ends: fn(Rect64) -> [f64; 2]| {
+            let mut lines: Vec<f64> = rects.clone().flat_map(ends).filter(|line| line.is_finite()).collect();
+            lines.sort_by(f64::total_cmp);
+            lines.dedup();
+            lines
+        };
+        Grid { xs: lines(|rect| [rect.x0, rect.x1]), ys: lines(|rect| [rect.y0, rect.y1]) }
+    }
+}
+
+/// The parts of `rect` outside every rect of `cuts`: the cells that `rect`'s edges and the grid's lines inside it draw,
+/// less the cells a cut covers.
+fn uncovered(rect: Rect64, cuts: &[Rect64], grid: &Grid) -> Vec<Rect64> {
+    let hits: Vec<Rect64> = cuts.iter().map(|cut| rect.intersect(*cut)).filter(|hit| hit.width() > 0.0 && hit.height() > 0.0).collect();
+    if hits.contains(&rect) {
+        return Vec::new();
+    }
+    let lines = |lo: f64, hi: f64, grid: &[f64], ends: fn(&Rect64) -> [f64; 2]| {
+        let inside = grid.iter().copied().filter(|line| *line > lo && *line < hi);
+        let mut lines: Vec<f64> = [lo, hi].into_iter().chain(inside).chain(hits.iter().flat_map(ends)).collect();
+        lines.sort_by(f64::total_cmp);
+        lines.dedup();
+        lines
+    };
+    let xs = lines(rect.x0, rect.x1, &grid.xs, |hit| [hit.x0, hit.x1]);
+    let ys = lines(rect.y0, rect.y1, &grid.ys, |hit| [hit.y0, hit.y1]);
+    let columns = xs.len() - 1;
+    let mut covered = vec![false; columns * (ys.len() - 1)];
+    let span = |lines: &[f64], lo: f64, hi: f64| lines.partition_point(|line| *line < lo)..lines.partition_point(|line| *line < hi);
+    for hit in &hits {
+        for row in span(&ys, hit.y0, hit.y1) {
+            for column in span(&xs, hit.x0, hit.x1) {
+                covered[row * columns + column] = true;
+            }
+        }
+    }
+    let cells = ys.windows(2).enumerate().flat_map(|(row, y)| xs.windows(2).enumerate().map(move |(column, x)| (row * columns + column, x, y)));
+    cells.filter(|(at, ..)| !covered[*at]).map(|(_, x, y)| Rect64::new(x[0], y[0], x[1], y[1])).collect()
+}
+
+/// `texture` drawn on `feet` except where `cuts` cover them, in cells of `grid`, as one mesh, or nothing when no part is
+/// left. Each part keeps its footprint's texture coordinates, so a part shows the texels it showed in the whole
+/// footprint.
+fn footprints_mesh(view: &CanvasView, texture: CachedTexture, feet: &[Footprint], cuts: &[Rect64], grid: &Grid) -> Option<Shape> {
+    parts_mesh(view, texture, footprint_parts(feet, cuts, grid))
+}
+
+/// The parts of `feet` that `cuts` leave, in cells of `grid`.
+fn footprint_parts<'a>(feet: &'a [Footprint], cuts: &'a [Rect64], grid: &'a Grid) -> impl Iterator<Item = Part> + 'a {
+    feet.iter().flat_map(move |foot| uncovered(foot.rect, cuts, grid).into_iter().map(move |rect| foot.part(rect)))
+}
+
+/// `texture` drawn on `parts` through `view`, as one mesh, or nothing when there are no parts.
+fn parts_mesh(view: &CanvasView, texture: CachedTexture, parts: impl IntoIterator<Item = Part>) -> Option<Shape> {
     let mut mesh = Mesh::with_texture(texture.id);
-    mesh.vertices.extend(corners.iter().zip(uv).map(|(pos, uv)| Vertex { pos: *pos, uv, color: UNTINTED }));
-    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
-    Shape::mesh(mesh)
+    for part in parts {
+        let corners = view.quad(part.rect);
+        let first = u32::try_from(mesh.vertices.len()).unwrap_or(u32::MAX);
+        mesh.vertices.extend(corners.iter().zip(part.uv).map(|(pos, uv)| Vertex { pos: *pos, uv, color: UNTINTED }));
+        mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|at| first.saturating_add(at)));
+    }
+    (!mesh.indices.is_empty()).then(|| Shape::mesh(mesh))
 }
 
 /// The smallest factor of at least `at_least` that divides both `width` and `height`, when one does: a divisor of their
@@ -755,21 +886,15 @@ fn wrap_factor(width: u32, height: u32, at_least: u32) -> Option<u32> {
         .min()
 }
 
-/// `texture`, the whole document of `size` pixels in a store whose textures repeat, as one quad over the document area
-/// `area` of the view: one repeat of the texture per document size, so the copies lie a whole document apart. The
-/// texture is read at a factor that divides the document, so its texel extent is the document.
-fn wrapped_quad(view: &CanvasView, texture: CachedTexture, size: PixelSize, area: Rect64) -> Shape {
+/// The whole document of `size` pixels, in a store whose textures repeat, on the document area `area`: one repeat of
+/// the texture per document size, so the copies lie a whole document apart. The texture is read at a factor that
+/// divides the document, so its texel extent is the document.
+fn wrapped_footprint(size: PixelSize, area: Rect64) -> Footprint {
     let (width, height) = (f64::from(size.width.max(1)), f64::from(size.height.max(1)));
     // Counted from the copy at the area's top left, so the coordinates stay small however far the view is panned.
     let (first_x, first_y) = ((area.x0 / width).floor(), (area.y0 / height).floor());
-    let u = |x: f64| (x / width - first_x) as f32;
-    let v = |y: f64| (y / height - first_y) as f32;
-    let corners = view.quad(area);
-    let uv = [pos2(u(area.x0), v(area.y0)), pos2(u(area.x1), v(area.y0)), pos2(u(area.x1), v(area.y1)), pos2(u(area.x0), v(area.y1))];
-    let mut mesh = Mesh::with_texture(texture.id);
-    mesh.vertices.extend(corners.iter().zip(uv).map(|(pos, uv)| Vertex { pos: *pos, uv, color: UNTINTED }));
-    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
-    Shape::mesh(mesh)
+    let uv = Rect64::new(area.x0 / width - first_x, area.y0 / height - first_y, area.x1 / width - first_x, area.y1 / height - first_y);
+    Footprint { rect: area, uv }
 }
 
 /// Once the view crosses more copies than the regular tile budget, a full-period detail stripe
@@ -778,17 +903,17 @@ fn repeat_detail_axis(span: f64, period: u32) -> bool {
     span / f64::from(period.max(1)) > f64::from(MOST_COPIES - 1)
 }
 
-/// Detail quads for a periodic source region. Normal zooms map exact source texels to each
+/// Detail footprints for a periodic source region. Normal zooms map exact source texels to each
 /// visible copy; far zooms repeat full-period stripes instead of allocating unbounded quads.
-fn wrapped_detail_quads(view: &CanvasView, texture: CachedTexture, plan: DetailPlan, size: PixelSize, area: Rect64) -> Vec<Shape> {
+fn wrapped_detail_footprints(texture: CachedTexture, plan: DetailPlan, size: PixelSize, area: Rect64) -> Vec<Footprint> {
     let axis = |lo: f64, hi: f64, start: i32, end: i32, period: u32, texels: u32| {
         let period64 = f64::from(period);
         if repeat_detail_axis(hi - lo, period) {
             debug_assert!(start == 0 && end == period as i32);
             let first = (lo / period64).floor();
-            return vec![(lo, hi, (lo / period64 - first) as f32, (hi / period64 - first) as f32)];
+            return vec![(lo, hi, lo / period64 - first, hi / period64 - first)];
         }
-        let uv = (end - start) as f32 / (texels as f32 * plan.factor as f32);
+        let uv = f64::from(end - start) / (f64::from(texels) * f64::from(plan.factor));
         if !lo.is_finite() || !hi.is_finite() || hi <= lo || period == 0 {
             return Vec::new();
         }
@@ -804,18 +929,11 @@ fn wrapped_detail_quads(view: &CanvasView, texture: CachedTexture, plan: DetailP
     };
     let x = axis(area.x0, area.x1, plan.region.x0, plan.region.x1, size.width, texture.size.width);
     let y = axis(area.y0, area.y1, plan.region.y0, plan.region.y1, size.height, texture.size.height);
-    let mut out = Vec::new();
-    for (x0, x1, u0, u1) in x {
-        for &(y0, y1, v0, v1) in &y {
-            let corners = view.quad(Rect64::new(x0, y0, x1, y1));
-            let uv = [pos2(u0, v0), pos2(u1, v0), pos2(u1, v1), pos2(u0, v1)];
-            let mut mesh = Mesh::with_texture(texture.id);
-            mesh.vertices.extend(corners.iter().zip(uv).map(|(pos, uv)| Vertex { pos: *pos, uv, color: UNTINTED }));
-            mesh.indices.extend([0, 1, 2, 0, 2, 3]);
-            out.push(Shape::mesh(mesh));
-        }
-    }
-    out
+    let foot = |(x0, x1, u0, u1): (f64, f64, f64, f64), (y0, y1, v0, v1): (f64, f64, f64, f64)| Footprint {
+        rect: Rect64::new(x0, y0, x1, y1),
+        uv: Rect64::new(u0, v0, u1, v1),
+    };
+    x.into_iter().flat_map(|x| y.iter().map(move |&y| foot(x, y))).collect()
 }
 
 /// `texture`, which holds the whole document at one texel per `factor` pixels, as a mesh of `mapping.cells` squared
