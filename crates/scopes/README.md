@@ -79,6 +79,11 @@ magnitude, with the frame's edge repeated outward, passes `peaking::threshold(se
 crop marks the same samples as the whole frame away from its border. The colour and what is drawn
 under the marks are the app's.
 
+The luma buffer holds one `f32` per sample and is kept between frames. `fill` refuses a frame of
+more than `Peaking::max_samples()` samples (`peaking::MAX_SAMPLES`, 2^27 or 512 MiB of luma, by
+default; `Peaking::with_max_samples` sets another) and returns `PeakingError::OutOfMemory` when
+the buffer cannot be allocated, leaving no samples either way.
+
 ## Tests
 
 `src/tests.rs` uses generated frames with known values: a flat color lands in exact histogram bins;
@@ -88,7 +93,6 @@ column on its code value and each bar on its vectorscope target cell (BT.601, BT
 to their R'G'B' within 1.5 codes; strided and packed RGBA read the same samples; bad strides, short
 planes and overflowing sizes give errors; the `*_into` functions match the allocating ones and keep
 their buffers across frames; hostile parameters and inconsistent signals stay bounded; HDR bins
-
 split SDR and stops for any split. With `--features gpu`, `src/gpu_tests.rs` compares every GPU
 trace image with the `paint` image within one code value on two frames with out-of-range samples
 (clamped and unclamped, BT.709 and BT.601, SDR levels and PQ levels). A second test compares the

@@ -9,10 +9,65 @@
 //!
 //! [`Peaking::fill`] keeps its luma buffer between frames: after the first frame of a size it does
 //! not allocate. [`Peaking::is_edge`] only reads, so a caller may test rows in parallel.
+//!
+//! The luma buffer is one `f32` per sample, so a frame costs 4 bytes per sample on top of the
+//! frame itself. [`Peaking::fill`] refuses a frame of more than [`Peaking::max_samples`] samples
+//! ([`MAX_SAMPLES`] by default, 512 MiB of luma) and reports a failed allocation as an error
+//! instead of aborting.
+
+use std::fmt;
 
 use craft_color::normalize_y;
 
 use crate::frame::{Frame, FrameError};
+
+/// The most samples [`Peaking`] reads from one frame by default: 2^27 (a 16384 × 8192 frame),
+/// 512 MiB of luma.
+pub const MAX_SAMPLES: usize = 1 << 27;
+
+/// Why [`Peaking::fill`] refused a frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PeakingError {
+    /// The frame's planes don't hold it ([`Frame::validate`]).
+    Frame(FrameError),
+    /// The frame has more samples than [`Peaking::max_samples`].
+    TooManySamples {
+        /// Width × height of the frame.
+        samples: usize,
+        /// The limit it passed.
+        max: usize,
+    },
+    /// The luma buffer could not be allocated.
+    OutOfMemory {
+        /// Bytes asked for.
+        bytes: usize,
+    },
+}
+
+impl fmt::Display for PeakingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PeakingError::Frame(e) => e.fmt(f),
+            PeakingError::TooManySamples { samples, max } => write!(f, "focus peaking reads at most {max} samples; the frame has {samples}"),
+            PeakingError::OutOfMemory { bytes } => write!(f, "no memory for focus peaking's {bytes}-byte luma buffer"),
+        }
+    }
+}
+
+impl std::error::Error for PeakingError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            PeakingError::Frame(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<FrameError> for PeakingError {
+    fn from(e: FrameError) -> Self {
+        PeakingError::Frame(e)
+    }
+}
 
 /// The Sobel gradient magnitude above which a sample is on an edge, for sensitivity `s`
 /// (0..=100, higher marks softer edges; larger values count as 100): 1.0 at 0 (a hard step of a
@@ -22,18 +77,36 @@ pub fn threshold(s: u8) -> f32 {
 }
 
 /// A frame's luma and a threshold, ready to answer [`Peaking::is_edge`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Peaking {
     width: usize,
     height: usize,
     luma: Vec<f32>,
     threshold2: f32,
+    max_samples: usize,
+}
+
+impl Default for Peaking {
+    fn default() -> Self {
+        Peaking::with_max_samples(MAX_SAMPLES)
+    }
 }
 
 impl Peaking {
-    /// Reads `frame`'s luma and the threshold for `sensitivity`. An invalid frame
-    /// ([`Frame::validate`]) leaves no samples, so nothing is an edge.
-    pub fn fill(&mut self, frame: &Frame<'_>, sensitivity: u8) -> Result<(), FrameError> {
+    /// An empty reader that refuses frames of more than `max_samples` samples.
+    pub fn with_max_samples(max_samples: usize) -> Self {
+        Peaking { width: 0, height: 0, luma: Vec::new(), threshold2: 0.0, max_samples }
+    }
+
+    /// The most samples (width × height) [`Peaking::fill`] accepts.
+    pub fn max_samples(&self) -> usize {
+        self.max_samples
+    }
+
+    /// Reads `frame`'s luma and the threshold for `sensitivity`. A refused frame (invalid, over
+    /// [`Peaking::max_samples`], or no memory for its luma) leaves no samples, so nothing is an
+    /// edge.
+    pub fn fill(&mut self, frame: &Frame<'_>, sensitivity: u8) -> Result<(), PeakingError> {
         self.width = 0;
         self.height = 0;
         self.luma.clear();
@@ -45,7 +118,10 @@ impl Peaking {
             return Ok(());
         }
         let n = w.checked_mul(h).ok_or(FrameError::TooLarge)?;
-        self.luma.reserve(n);
+        if n > self.max_samples {
+            return Err(PeakingError::TooManySamples { samples: n, max: self.max_samples });
+        }
+        self.luma.try_reserve_exact(n).map_err(|_| PeakingError::OutOfMemory { bytes: n.saturating_mul(size_of::<f32>()) })?;
         match *frame {
             Frame::Rgba8 { stride, data, .. } => {
                 for y in 0..h {

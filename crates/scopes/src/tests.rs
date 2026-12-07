@@ -756,3 +756,18 @@ fn peaking_reads_nv12_luma_and_refuses_bad_frames() {
         assert!(edges(w, h, &flat, 100).iter().all(|e| !e), "{w}x{h} flat");
     }
 }
+
+#[test]
+fn peaking_refuses_frames_over_its_sample_limit() {
+    assert_eq!(peaking::Peaking::default().max_samples(), peaking::MAX_SAMPLES);
+    let (w, h) = (16, 4);
+    let data = rgba8(w, h, |x, _| if x < 8 { [0, 0, 0] } else { [255, 255, 255] });
+    let frame = Frame::Rgba8 { width: w, height: h, stride: w * 4, data: &data };
+    let mut p = peaking::Peaking::with_max_samples(w * h);
+    p.fill(&frame, 50).unwrap();
+    assert!(p.is_edge(7, 1), "at the limit");
+    let mut p = peaking::Peaking::with_max_samples(w * h - 1);
+    assert_eq!(p.fill(&frame, 50), Err(peaking::PeakingError::TooManySamples { samples: w * h, max: w * h - 1 }));
+    assert_eq!((p.width(), p.height()), (0, 0), "a refused frame leaves no samples");
+    assert!(!p.is_edge(7, 1));
+}
