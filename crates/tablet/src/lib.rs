@@ -56,7 +56,8 @@ pub use wayland::PenEvent;
 #[doc = include_str!("../README.md")]
 struct ReadmeExamples;
 
-/// The name of the input interface the reader uses, for an app's About box or diagnostics.
+/// The name of the input interface the X11 reader ([`spawn`], [`spawn_pen`]) uses, for an app's About box or
+/// diagnostics. The Wayland, macOS, Windows Ink and WinTab readers use other interfaces.
 pub const INTERFACE: &str = "XInput2";
 
 /// Why the reader did not start.
@@ -65,7 +66,9 @@ pub enum Error {
     /// Not Linux: there is no X server or Wayland compositor to read.
     Unsupported,
     /// No X server, no XInput 2.1, not a Wayland window, no tablet protocol from the compositor, or the reader thread
-    /// could not start; on macOS and Windows, not the main thread, a platform call failed, or no WinTab digitizer.
+    /// could not start. On macOS, not the main thread or AppKit did not install the monitor. On Windows, the
+    /// `WH_GETMESSAGE` hook did not install, or for WinTab: no window handle, wintab32.dll or one of its functions did not load, no digitizer,
+    /// no pressure axis, or the context did not open.
     Unavailable(String),
 }
 

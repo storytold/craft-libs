@@ -59,8 +59,13 @@ thread_local! {
 ///
 /// Call on the UI thread. A previous context on this thread is replaced, so the caller keeps the
 /// app's normal single-window lifetime. The context is polled with [`poll`]. `wake` is called from
-/// the thread's message hook for every WinTab message: a frame is then requested even when the
-/// pen only changes pressure (no cursor movement, no other input event).
+/// the thread's message hook (`crate::windows_ink::Monitor`) for every WinTab message: a frame is
+/// then requested even when the pen only changes pressure (no cursor movement, no other input
+/// event). A message that arrives while [`poll`] runs is skipped and does not call `wake`.
+///
+/// `wake` runs inside the Win32 hook with this thread's WinTab state borrowed, and nothing catches
+/// a panic there: it must not panic (an unwind out of the hook aborts the process) and must not
+/// call [`install`], [`poll`] or [`uninstall`] (each of them would panic on the borrow).
 pub fn install(hwnd: isize, context_name: &str, wake: Box<dyn Fn()>) -> Result<(), Error> {
     if hwnd == 0 {
         return Err(Error::Unavailable("no window handle".into()));
@@ -94,9 +99,10 @@ pub fn install(hwnd: isize, context_name: &str, wake: Box<dyn Fn()>) -> Result<(
     Ok(())
 }
 
-/// Drains queued packets and reports the newest sample.
+/// Drains the queued packets and reports each of them, oldest first, to `callback`.
 ///
-/// Reports `Some` while a pen is in use, `None` once the pen has left the tablet. Leaving is the
+/// `callback` gets `Some(sample)` for every packet while a pen is in use, so one poll can call it
+/// many times or not at all, and `None` once the pen has left the tablet. Leaving is the
 /// packet's proximity status, not a quiet period: a pen held still may send no packets for a
 /// while, and treating that as left painted a held airbrush build-up at mouse pressure. A long
 /// timeout remains only as a fallback for drivers that never report the leave.
@@ -107,6 +113,12 @@ pub fn install(hwnd: isize, context_name: &str, wake: Box<dyn Fn()>) -> Result<(
 /// `focused` is whether the app's window has focus. Another tablet application can take the top
 /// WinTab overlap priority; when the app is activated again it has to ask for it back. The
 /// window procedure belongs to winit, so focus from the app's input is the activation signal.
+/// Priority is asked for once when `focused` turns true; a refused request is logged and asked
+/// again only after `focused` has been false.
+///
+/// Call on the thread that called [`install`]; without a context there this does nothing.
+/// `callback` runs with this thread's WinTab state borrowed: it must not call [`install`],
+/// [`poll`] or [`uninstall`], each of which would panic on the borrow.
 pub fn poll(focused: bool, callback: &dyn Fn(Option<Sample>)) {
     STATE.with_borrow_mut(|slot| {
         let Some(state) = slot.as_mut() else { return };
