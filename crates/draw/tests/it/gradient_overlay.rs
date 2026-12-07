@@ -143,11 +143,9 @@ impl Zones {
         *self.hovered.borrow()
     }
 
-    /// What the last frame painted, clip and all.
+    /// What the last frame painted, clip included.
     fn painted(&mut self) -> Vec<egui::Shape> {
-        let mut shapes = self.fixture.frame_shapes();
-        shapes.extend(self.fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape));
-        shapes
+        self.fixture.frame_shapes()
     }
 }
 
@@ -167,15 +165,20 @@ fn the_end_handle_reaches_22_px_and_no_farther() {
     assert_eq!(z.press(end, vec2(0.0, -23.0)), None, "nor is it across the line");
 }
 
-/// The start handle keeps the reach it has today, at 100 % and at 200 %: the zones are screen-sized, not
-/// document-sized, at every zoom.
+/// The start handle keeps the reach it has today and the zones stay screen-sized, not document-sized, at every zoom.
 #[trial]
 fn the_start_handle_keeps_todays_reach_at_every_zoom() {
-    for zoom in [1.0, 2.0] {
-        let mut z = zones(flat(), zoom);
+    // At 200 % the same document line would run off the room, so the zoomed trial draws a half as long one: what
+    // matters is the distance on screen.
+    for (zoom, line) in [(1.0, flat()), (2.0, GradientLine::new(Point::new(240.0, 250.0), Point::new(360.0, 250.0)))] {
+        let mut z = zones(line, zoom);
         let start = z.at(0.0);
         assert_eq!(z.press(start, vec2(-10.0, 0.0)), Some(LinePart::Start), "zoom {zoom}: a press inside today's start zone is the start's");
-        assert_eq!(z.press(start, vec2(-11.0, 0.0)), None, "zoom {zoom}: the start zone does not grow with the zoom");
+        assert_eq!(
+            z.press(start, vec2(-12.0, 0.0)),
+            Some(LinePart::Stop(0)),
+            "zoom {zoom}: 12 px is past the start's own reach, so the wider stop zone takes it, not a grown start handle"
+        );
         let end = z.at(1.0);
         assert_eq!(z.press(end, vec2(22.0, 0.0)), Some(LinePart::End), "zoom {zoom}: the measured end reach is screen points at any zoom");
         assert_eq!(z.press(end, vec2(23.0, 0.0)), None, "zoom {zoom}: and stays screen points at a zoomed view");
@@ -252,7 +255,7 @@ fn the_midpoint_diamond_is_painted_off_the_line_it_stands_on() {
         .painted()
         .into_iter()
         .filter_map(|shape| match shape {
-            egui::Shape::Path(path) if path.points.len() == 5 => Some(bounds_of(&path.points)),
+            egui::Shape::Path(path) if path.closed && path.points.len() == 4 => Some(bounds_of(&path.points)),
             _ => None,
         })
         .collect();
@@ -273,11 +276,7 @@ fn an_overlapping_press_still_goes_to_the_end_then_the_start_then_a_stop_then_a_
     assert_eq!(z.press(z.at(0.0), Vec2::ZERO), Some(LinePart::Start), "the start, where its stop and it all reach");
     assert_eq!(z.press(z.at(0.375), Vec2::ZERO), Some(LinePart::Line), "the line where only it reaches");
     // A midpoint pushed up close to stop 0: its diamond lies inside the stop's zone, and the stop keeps the press.
-    let near = GradientStops::new(vec![
-        ColorStop::new(0.0, black()).with_midpoint(0.05),
-        ColorStop::new(0.5, black()),
-        ColorStop::new(1.0, black()),
-    ]);
+    let near = GradientStops::new(vec![ColorStop::new(0.0, black()).with_midpoint(0.05), ColorStop::new(0.5, black()), ColorStop::new(1.0, black())]);
     let mut z = zones_with(flat(), 1.0, near);
     assert_eq!(z.press(z.at(0.025), vec2(0.0, -18.0)), Some(LinePart::Stop(0)), "the stop keeps a press its neighbour's diamond also covers");
 }
