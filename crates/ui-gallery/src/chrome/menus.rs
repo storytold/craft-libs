@@ -1,0 +1,206 @@
+//! ThemeCraft's menu bar: one `MenuBar` built from the command sets, shown natively on macOS (`mac::install`) and in
+//! the title bar elsewhere (`MenuBarUi`, which draws nothing where the OS shows the menus). Items take their enabled and
+//! checked state from the app-scope command states, in the window bar through the runtime and in the native bar
+//! through `apply_state`, so both show the same.
+
+use crate::viewer::{GalleryCommands, RecentCommands, ViewCommands};
+use craft_menu::{Item, ItemRole, ItemState, LayoutOptions, Menu, MenuBar, MenuBarUi, MenuRole, NativeMenu, Node, Target};
+use craft_theme::AppId;
+use craft_theme_editor::{ThemeCommands, WorkspaceCommands};
+use craft_ui::contract::{CommandSet, MemoProps, Revision, Tracked};
+use craft_ui::runtime::commands::{CommandRef, CommandStates, EditCommands, QuitCommand};
+use egui::Ui;
+
+/// The app's name in the menus the layouts add (About, Hide, Quit).
+const APP_NAME: &str = "ThemeCraft";
+
+/// What the menus list besides the commands: the apps of the Scope menu and the recent documents, with their labels.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct MenuLists {
+    /// The apps the shown theme has a section for.
+    pub apps: Vec<AppId>,
+    /// The recent documents' Open Recent items and labels, most recent first.
+    pub recent: Vec<(CommandRef, String)>,
+}
+
+/// The menu bar: its model, the model laid out for the window bar, and the native bar on macOS.
+pub struct Menus {
+    model: Tracked<MenuBar>,
+    lists: MenuLists,
+    /// The model laid out for the window bar, and the target and model revision it was laid out for.
+    laid: (Tracked<MenuBar>, Option<(Target, Revision)>),
+    /// The native bar, the model with the keymap's shortcuts and the command states applied, and the model revision
+    /// that copy was taken at.
+    native: Option<(NativeMenu, Tracked<MenuBar>, Revision)>,
+}
+
+impl Menus {
+    /// The menus over empty lists, installed natively on macOS: call it in the app's creator, on the main thread.
+    pub fn install(ctx: &egui::Context) -> Menus {
+        let mut menus = Menus::new();
+        let laid = craft_menu::mac_layout(&menus.model, &LayoutOptions::new(APP_NAME)).bar;
+        let revision = menus.model.revision();
+        menus.native = craft_menu::mac::install(ctx, &laid).map(|native| (native, menus.model.clone(), revision));
+        menus
+    }
+
+    /// The menus over empty lists, without a native bar.
+    pub fn new() -> Menus {
+        let lists = MenuLists::default();
+        Menus { model: Tracked::new(model(&lists)), lists, laid: (Tracked::default(), None), native: None }
+    }
+
+    /// Builds the model again when `lists` changed.
+    pub fn follow(&mut self, lists: MenuLists) {
+        if lists != self.lists {
+            *self.model = model(&lists);
+            self.lists = lists;
+        }
+    }
+
+    /// The window bar, in the title bar's menu slot. Where the OS shows the menus it draws nothing.
+    pub fn show(&mut self, ui: &mut Ui) {
+        let target = Target::of_shell(craft_ui::runtime::env::Env::of(ui).view().shell());
+        let key = (target, self.model.revision());
+        if self.laid.1 != Some(key) {
+            *self.laid.0 = craft_menu::layout(&self.model, target, &LayoutOptions::new(APP_NAME)).bar;
+            self.laid.1 = Some(key);
+        }
+        MenuBarUi::new(&self.laid.0).show(ui);
+    }
+
+    /// The native bar's frame: its key equivalents go to egui, `modal` greys the app's items, and the clicked commands
+    /// come back for the app to run as window-bar clicks. The items follow `states`. Nothing without a native bar.
+    pub fn native_frame(&mut self, ctx: &egui::Context, modal: bool, states: &CommandStates) -> Vec<CommandRef> {
+        let Some((native, bar, taken)) = self.native.as_mut() else { return Vec::new() };
+        native.poll(ctx);
+        let typing = craft_ui::runtime::windows::WindowHost::of(ctx).typing();
+        native.set_gate(craft_menu::Gate::default().modal(modal).text_editing(typing));
+        let clicks = native.take_clicks(ctx);
+        if *taken != self.model.revision() {
+            *bar = self.model.clone();
+            *taken = self.model.revision();
+        }
+        // Both write the bar, and move its revision, only when an item changes.
+        if let Some(keymap) = craft_ui::runtime::commands::keymap(ctx) {
+            craft_menu::apply_keymap(bar, &keymap);
+        }
+        craft_menu::apply_state(bar, |command| match states.get(command) {
+            Some(state) => ItemState::default().enabled(state.is_enabled()).checked(state.is_checked()),
+            None => ItemState::default(),
+        });
+        let key = NativeKey { bar, keymap: craft_ui::runtime::commands::keymap_generation(ctx) };
+        let keys = |chord: &craft_menu::Chord| craft_ui::runtime::commands::holder(ctx, chord);
+        let _clashes = native.sync_with(&key, || craft_menu::mac_layout(bar, &LayoutOptions::new(APP_NAME).keys(&keys)));
+        clicks
+    }
+}
+
+impl Default for Menus {
+    fn default() -> Self {
+        Menus::new()
+    }
+}
+
+/// What the native layout reads: the bar with its states and shortcuts applied, and the keymap's generation.
+#[derive(MemoProps)]
+struct NativeKey<'a> {
+    bar: &'a Tracked<MenuBar>,
+    keymap: u64,
+}
+
+/// The label a command set gives `command`.
+fn label_of<C: CommandSet>(command: C) -> String {
+    let id = command.id();
+    C::defs().ok().and_then(|defs| defs.into_iter().find(|def| def.command.id == id).map(|def| def.label)).unwrap_or_else(|| id.to_owned())
+}
+
+/// The item of `command`, labelled as its set labels it.
+fn item<C: CommandSet + Into<CommandRef>>(command: C) -> Node {
+    Item::new(command, label_of(command)).into()
+}
+
+/// A radio item of `command`; its selection comes from the command states.
+fn radio(command: impl Into<CommandRef>, label: impl Into<String>) -> Node {
+    Item::new(command, label).radio(false).into()
+}
+
+/// The menus over `lists`: File, Edit, View, Theme and Window.
+fn model(lists: &MenuLists) -> MenuBar {
+    let recent: Vec<Node> = lists
+        .recent
+        .iter()
+        .map(|(command, label)| Node::from(Item::new(command.clone(), label.clone())))
+        .chain([Node::Separator, item(RecentCommands::Clear)])
+        .collect();
+    let file = Menu::new(
+        "File",
+        vec![
+            item(ThemeCommands::New),
+            item(ThemeCommands::Open),
+            Node::submenu("Open Recent", recent).enabled(!lists.recent.is_empty()),
+            Node::Separator,
+            item(ThemeCommands::Close),
+            item(ThemeCommands::Save),
+            item(ThemeCommands::SaveAs),
+            item(ThemeCommands::SaveCopy),
+            item(ThemeCommands::RevertToSaved),
+            Node::Separator,
+            item(ThemeCommands::AddToLibrary),
+            Node::submenu("Export", vec![item(ThemeCommands::ExportTheme), item(ThemeCommands::ExportIconSet), item(ThemeCommands::ExportAppIcons)]),
+            item(ThemeCommands::ThemeInfo),
+            Node::Separator,
+            Item::new(QuitCommand::Quit, "Quit").role(ItemRole::Quit).into(),
+        ],
+    )
+    .role(MenuRole::File);
+    let edit = Menu::new(
+        "Edit",
+        vec![
+            item(EditCommands::Undo),
+            item(EditCommands::Redo),
+            Node::Separator,
+            item(EditCommands::Cut),
+            item(EditCommands::Copy),
+            item(EditCommands::Paste),
+            item(WorkspaceCommands::CopyCode),
+        ],
+    )
+    .role(MenuRole::Edit);
+    let choices = |command: ViewCommands, title: &str| {
+        Node::submenu(
+            title,
+            ViewCommands::choices(command).into_iter().map(|(name, label)| radio(ViewCommands::choice(command, name), label)).collect(),
+        )
+    };
+    let view = Menu::new(
+        "View",
+        vec![
+            Node::submenu("Scene", ViewCommands::SCENES.into_iter().map(|(command, _)| radio(command, label_of(command))).collect()),
+            Node::submenu("Mode", vec![radio(ViewCommands::Light, "Light"), radio(ViewCommands::Dark, "Dark")]),
+            choices(ViewCommands::Contrast, "Contrast"),
+            choices(ViewCommands::Density, "Density"),
+            choices(ViewCommands::TextSize, "Text Size"),
+            Node::Separator,
+            Node::submenu("Workspace", ViewCommands::WORKSPACES.into_iter().map(|(command, _)| radio(command, label_of(command))).collect()),
+        ],
+    )
+    .role(MenuRole::View);
+    let scope: Vec<Node> = std::iter::once(radio(WorkspaceCommands::ScopeAll, "All Apps"))
+        .chain((!lists.apps.is_empty()).then_some(Node::Separator))
+        .chain(lists.apps.iter().map(|app| radio(WorkspaceCommands::scope(app), app.as_str().to_owned())))
+        .collect();
+    let theme = Menu::new(
+        "Theme",
+        vec![
+            Node::submenu("Scope", scope),
+            item(WorkspaceCommands::RemoveAppValues),
+            Node::submenu("Variants", WorkspaceCommands::VARIANTS.into_iter().map(|(command, _)| radio(command, label_of(command))).collect()),
+            Node::Separator,
+            item(WorkspaceCommands::UseInAllApps),
+        ],
+    );
+    let window = Menu::new("Window", vec![item(GalleryCommands::ResetLayout)]).role(MenuRole::Window);
+    MenuBar::new(vec![file, edit, view, theme, window])
+}

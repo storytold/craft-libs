@@ -16,6 +16,8 @@ fn theme(id: &str, neutral: &str, accent: &str, status: [&str; 4]) -> ThemeDef {
         name: id.to_owned(),
         version: 1,
         based_on: None,
+        author: None,
+        description: None,
         seeds: Seeds {
             neutral: hex(neutral),
             accent: hex(accent),

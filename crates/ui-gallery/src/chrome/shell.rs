@@ -3,17 +3,18 @@
 use super::card::Look;
 use super::dock::GalleryDock;
 use super::inspect::Inspect;
+use super::menus::{MenuLists, Menus};
 use super::options::options_bar;
 use super::persist::Persisted;
 use super::variants::{VariantsEvent, VariantsIn};
-use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, Viewer, Workspace};
+use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, RecentCommands, Viewer, Workspace};
 use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_host::{AppInfo, Host};
 use craft_settings::Settings;
 use craft_theme::{AppId, AppSizes};
 use craft_theme_editor::{
     AppIconsHost, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RootTheme, SavesInFlight, SessionKey, SessionStatus,
-    ShownDocument, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeWorkspace, parse_sizes,
+    ShownDocument, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeWorkspace, WorkspaceCommands, parse_sizes,
 };
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Bind, BodyCx, CommandSet as _, MemoProps, Revision, Tracked};
@@ -21,7 +22,7 @@ use craft_ui::docking::DockConfig;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::popover::DropVeil;
 use craft_ui::runtime::commands::Commands as _;
-use craft_ui::runtime::commands::{CommandInput, CommandState, CommandStates, EditCommands};
+use craft_ui::runtime::commands::{ClipItem, ClipboardHandle, CommandInput, CommandRef, CommandState, CommandStates, EditCommands, QuitCommand};
 use craft_ui::runtime::derived::derived;
 use craft_ui::runtime::drag::OsFile;
 use craft_ui::runtime::env::WindowKey;
@@ -29,7 +30,7 @@ use craft_ui::runtime::frame::{self, FrameInput, FrameOutput};
 use craft_ui::runtime::toast::{self, Toast};
 use craft_ui::shell::app::ShellApp;
 use craft_ui::shell::embed::CloseDecision;
-use craft_ui::shell::{AppShell, WindowDialogs};
+use craft_ui::shell::{AppShell, Title, TitleBar, WindowDialogs};
 use craft_ui::style::{AppIconArt, AppIconSets, IconPacks};
 use egui::Ui;
 use std::collections::HashSet;
@@ -71,6 +72,18 @@ pub struct Gallery {
     command_ran: bool,
     /// The app-scope command states the runtime reads, and the derived build they were last written from.
     command_states: (Arc<CommandStates>, Tracked<CommandStates>),
+    /// The menu bar, native on macOS.
+    menus: Menus,
+    /// Text a command copied, put on the clipboard in `logic`.
+    copied: Option<String>,
+    /// Edit › Copy ran with no text part taking it: `logic` copies the selected value.
+    copy_value: bool,
+}
+
+/// What the window's shell slots work on: the viewer and the menu bar.
+struct Window<'a> {
+    viewer: &'a mut Viewer,
+    menus: &'a mut Menus,
 }
 
 impl Gallery {
@@ -92,7 +105,7 @@ impl Gallery {
         };
         #[cfg(all(not(target_arch = "wasm32"), not(feature = "dialogs")))]
         let host = host_builder().build();
-        let gallery = Gallery::with_host(Catalog::linked(), Persisted::open(), suite, Arc::new(host));
+        let gallery = Gallery { menus: Menus::install(ctx), ..Gallery::with_host(Catalog::linked(), Persisted::open(), suite, Arc::new(host)) };
         #[cfg(all(not(target_arch = "wasm32"), feature = "dialogs"))]
         let gallery = Gallery { panels, ..gallery };
         gallery.with_drafts()
@@ -126,6 +139,9 @@ impl Gallery {
             noted: HashSet::new(),
             command_ran: false,
             command_states: (Arc::default(), Tracked::default()),
+            menus: Menus::new(),
+            copied: None,
+            copy_value: false,
         }
     }
 
@@ -197,7 +213,27 @@ impl Gallery {
     fn follow_command_states(&mut self, ctx: &egui::Context) {
         let Gallery { viewer, documents, host, .. } = self;
         let (front, shown, sessions) = (front_component(viewer), viewer.shown(), &viewer.themes.sessions);
-        let key = CommandsKey { front, shown, status: sessions.get(shown).map(ThemeSession::status), saves: documents.saves() };
+        let apps = viewer.theme_apps();
+        let env = &viewer.env;
+        let key = CommandsKey {
+            front,
+            shown,
+            status: sessions.get(shown).map(ThemeSession::status),
+            saves: documents.saves(),
+            selection: &viewer.themes.selection,
+            app: &viewer.themes.app,
+            list: &viewer.theme_list,
+            recent: &viewer.recent,
+            apps: &apps,
+            view: [
+                crate::viewer::MODES.name(env.mode),
+                crate::viewer::CONTRASTS.name(env.contrast),
+                crate::viewer::DENSITIES.name(env.density),
+                crate::viewer::TEXT_SIZES.name(env.text_size),
+                crate::viewer::preview_name(viewer.preview),
+                crate::viewer::workspace_name(viewer.workspace),
+            ],
+        };
         let states = derived(ctx, egui::Id::NULL.with("craft-ui-gallery.command-states"), &key, || {
             let browser = &viewer.browser;
             let stories = front
@@ -210,6 +246,8 @@ impl Gallery {
             let session = sessions.get(shown);
             states.set(EditCommands::Undo, CommandState::new().enabled(session.is_some_and(ThemeSession::can_undo)));
             states.set(EditCommands::Redo, CommandState::new().enabled(session.is_some_and(ThemeSession::can_redo)));
+            viewer.themes.command_states(&mut states, shown, &apps, &viewer.theme_list);
+            viewer.menu_states(&mut states);
             states
         });
         if !Arc::ptr_eq(&states, &self.command_states.0) {
@@ -240,6 +278,14 @@ struct CommandsKey<'a> {
     shown: &'a SessionKey,
     status: Option<&'a Tracked<SessionStatus>>,
     saves: &'a Tracked<SavesInFlight>,
+    selection: &'a Tracked<craft_theme_editor::Selected>,
+    app: &'a Tracked<Option<AppId>>,
+    list: &'a Tracked<craft_theme_editor::ThemeList>,
+    recent: &'a Tracked<Vec<SessionKey>>,
+    #[memo_props(hash = "app ids are plain strings")]
+    apps: &'a Vec<AppId>,
+    /// The saved names of the view values the View menu checks.
+    view: [&'static str; 6],
 }
 
 /// The app the gallery runs as, which the App icons panel lists with the icon the app ships.
@@ -474,6 +520,75 @@ fn rerun_for_output(ctx: &egui::Context, reason: &'static str) {
     }
 }
 
+impl Gallery {
+    /// Runs an app command, fired in the window or clicked in the native menu bar. Undo, Redo and Quit, which the
+    /// runtime runs when they fire in the window, are run by the native bar's caller.
+    fn run_command(&mut self, command: &CommandRef) {
+        if let Some(command) = GalleryCommands::from_ref(command) {
+            self.command_ran = true;
+            self.viewer.run(command);
+        } else if let Some(command) = ThemeCommands::from_ref(command) {
+            // `logic`, later in the same frame, acts on what it gave and opens the dialogs it asks for.
+            let out = self.documents_step(|documents, cx| documents.run(command, cx));
+            self.ran_documents.push(out);
+        } else if WorkspaceCommands::from_ref(command).is_some() {
+            let shown = self.viewer.shown().clone();
+            self.copied = self.viewer.themes.run(command, &shown).or(self.copied.take());
+        } else if EditCommands::from_ref(command) == Some(EditCommands::Copy) {
+            // No text part took the copy: `logic` copies the selected value's hex, in the mode shown.
+            self.copy_value = true;
+        } else if self.viewer.run_menu(command) {
+            self.command_ran = true;
+        }
+    }
+
+    /// The native menu bar's frame: its clicks run as window-bar clicks; Undo, Redo and Quit, which the runtime runs
+    /// only for fired commands, are run here.
+    fn native_menus(&mut self, ctx: &egui::Context) {
+        let modal = WindowDialogs::of(ctx, &WindowKey::main()).with(|host| host.shows_modal());
+        let clicks = self.menus.native_frame(ctx, modal, &self.command_states.1);
+        for command in clicks {
+            if QuitCommand::from_ref(&command).is_some() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                continue;
+            }
+            let step = match EditCommands::from_ref(&command) {
+                Some(EditCommands::Undo) => Some(craft_behavior::edit_history::Step::Undo),
+                Some(EditCommands::Redo) => Some(craft_behavior::edit_history::Step::Redo),
+                _ => None,
+            };
+            match step {
+                Some(step) => {
+                    let shown = self.viewer.shown().clone();
+                    if let Some(session) = self.viewer.themes.sessions.get_mut(&shown) {
+                        session.step(step);
+                    }
+                }
+                None => self.run_command(&command),
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// The lists the menus show: the shown theme's apps and the recent documents, named as the Theme select names them.
+    fn menu_lists(&self) -> MenuLists {
+        let viewer = &self.viewer;
+        let recent = viewer
+            .recent
+            .iter()
+            .map(|document| {
+                let label = match document {
+                    SessionKey::Theme(id) => viewer.theme_list.get(id).map_or_else(|| id.as_str().to_owned(), |listed| listed.name.clone()),
+                    SessionKey::File(path) => path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned()),
+                    _ => String::new(),
+                };
+                (RecentCommands::open(document), label)
+            })
+            .collect();
+        MenuLists { apps: viewer.theme_apps(), recent }
+    }
+}
+
 impl ShellApp for Gallery {
     fn frame_input(&mut self) -> FrameInput {
         FrameInput::new(self.viewer.env.clone()).commands(CommandInput::new().states(&self.command_states.1)).host(Arc::clone(&self.host))
@@ -481,15 +596,7 @@ impl ShellApp for Gallery {
 
     fn output(&mut self, output: FrameOutput) {
         for fired in output.fired {
-            if let Some(command) = GalleryCommands::from_ref(&fired.command) {
-                self.command_ran = true;
-                self.viewer.run(command);
-            }
-            if let Some(command) = ThemeCommands::from_ref(&fired.command) {
-                // `logic`, later in the same frame, acts on what it gave and opens the dialogs it asks for.
-                let out = self.documents_step(|documents, cx| documents.run(command, cx));
-                self.ran_documents.push(out);
-            }
+            self.run_command(&fired.command);
         }
     }
 
@@ -572,9 +679,18 @@ impl ShellApp for Gallery {
                 panels.pump_with(host, None::<&eframe::Frame>);
             }
             self.library_host.on_dialog_host(host, &self.suite);
-            self.documents_step(|documents, cx| documents.on_dialog_host(host, cx))
+            self.documents_step(|documents, cx| documents.on_dialog_host(host, ctx, cx))
         });
         self.take_documents(answered, ctx);
+        if std::mem::take(&mut self.copy_value) {
+            let (shown, mode) = (self.viewer.shown().clone(), self.viewer.env.appearance(ctx).mode);
+            self.copied = self.viewer.themes.copy(&shown, mode).or(self.copied.take());
+        }
+        if let Some(text) = self.copied.take()
+            && let Err(error) = ClipboardHandle::of(ctx).offer(&[ClipItem::Text(text.into())])
+        {
+            self.notes.push(format!("Nothing was copied: {error}"));
+        }
         if let Some(path) = self.viewer.wanted_file.take() {
             let mut opened = self.documents_step(|documents, cx| documents.open_file(&path, cx));
             if opened.show.is_none() {
@@ -602,23 +718,31 @@ impl ShellApp for Gallery {
     }
 
     fn ui(&mut self, ui: &mut Ui) {
+        self.native_menus(ui.ctx());
+        let lists = self.menu_lists();
+        self.menus.follow(lists);
         let in_theme = self.viewer.workspace == Workspace::Theme;
-        let shell = |ui: &mut Ui, viewer: &mut Viewer| {
-            let shell = AppShell::new(WindowKey::main());
+        let shell = |ui: &mut Ui, window: &mut Window<'_>| {
+            let shell = AppShell::new(WindowKey::main()).title_bar(
+                |_| None,
+                |ui, _, window: &mut Window<'_>| {
+                    TitleBar::new().show_titled(ui, Title::new("ThemeCraft"), |ui, _| window.menus.show(ui), |_, _| {});
+                },
+            );
             // The theme workspace's bar has two rows: its slot is as tall as them.
-            let shell = if viewer.workspace == Workspace::Theme {
-                shell.options_bar_by_content(true, |_| None, |ui, _, viewer: &mut Viewer| options_bar(ui, viewer))
+            let shell = if window.viewer.workspace == Workspace::Theme {
+                shell.options_bar_by_content(true, |_| None, |ui, _, window: &mut Window<'_>| options_bar(ui, window.viewer))
             } else {
-                shell.options_bar(true, |_| None, |ui, _, viewer: &mut Viewer| options_bar(ui, viewer))
+                shell.options_bar(true, |_| None, |ui, _, window: &mut Window<'_>| options_bar(ui, window.viewer))
             };
-            shell.body_label("Gallery").body(body).show(ui, viewer);
+            shell.body_label("Gallery").body(|ui, cx, window: &mut Window<'_>| body(ui, cx, window.viewer)).show(ui, window);
         };
+        let mut window = Window { viewer: &mut self.viewer, menus: &mut self.menus };
         let dropped = if in_theme {
-            let viewer = &mut self.viewer;
             // Positional, so a drop target under the pointer (the Icons panel's) takes its files first.
-            DropVeil::new("Drop an app's sizes.json to load it").positional().show_with_files(ui, |ui, _| shell(ui, viewer)).dropped.clone()
+            DropVeil::new("Drop an app's sizes.json to load it").positional().show_with_files(ui, |ui, _| shell(ui, &mut window)).dropped.clone()
         } else {
-            shell(ui, &mut self.viewer);
+            shell(ui, &mut window);
             None
         };
         if let Some(file) = dropped.as_ref().and_then(|dropped| dropped.files.first()) {

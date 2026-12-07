@@ -48,6 +48,11 @@ pub enum SourceInput {
     Hex(Rgba),
 }
 
+/// The code of a theme in the base notation: `⊂ artcraft` for `craft.artcraft`, `⊂ studio-ember` for a library theme.
+pub fn base_code(id: &str) -> String {
+    format!("⊂ {}", id.strip_prefix("craft.").unwrap_or(id))
+}
+
 /// The seed's code: the name of its scale.
 pub fn seed_code(seed: Seed) -> &'static str {
     match seed {

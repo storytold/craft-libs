@@ -342,13 +342,9 @@ fn contrast_section(ui: &mut Ui, token: ColorToken, modes: &[Arc<ModeExplained>]
             let (other, side) = if fg == token { (bg, "on") } else { (fg, "under") };
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
                 let tokens = &first.explained.resolved.tokens;
-                Picture::painter(
-                    format!("{} on {}", fg.path(), bg.path()),
-                    ThumbAspect::new(3, 2),
-                    sample(tokens.color(fg), tokens.color(bg)),
-                )
-                .id_salt((side, other.path()))
-                .show(ui);
+                Picture::painter(format!("{} on {}", fg.path(), bg.path()), ThumbAspect::new(3, 2), sample(tokens.color(fg), tokens.color(bg)))
+                    .id_salt((side, other.path()))
+                    .show(ui);
                 if clicked(&Link::new(other.path()).id_salt((side, other.path(), "link")).show(ui)) {
                     out.select = Some(Selection::Role(other));
                 }
@@ -372,6 +368,12 @@ fn sample(foreground: Rgba, background: Rgba) -> impl Fn(&ContentPainterCx, egui
     move |cx, rect| {
         let color = |rgba: Rgba| egui::Color32::from_rgba_unmultiplied(rgba.0[0], rgba.0[1], rgba.0[2], rgba.0[3]);
         cx.painter.rect_filled(rect, 0.0, color(background));
-        cx.painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Aa", egui::FontId::proportional(rect.height() * SAMPLE_TEXT_RATIO), color(foreground));
+        cx.painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Aa",
+            egui::FontId::proportional(rect.height() * SAMPLE_TEXT_RATIO),
+            color(foreground),
+        );
     }
 }

@@ -136,7 +136,7 @@ impl<'a> LayerHeader<'a> {
 pub(crate) fn read_only_notice(ui: &mut Ui, read_only: Option<ReadOnly>) {
     match read_only {
         Some(ReadOnly::Builtin) => {
-            Notice::new(Tone::Info, ReadOnly::Builtin.notice()).action(NoticeAction::command(ThemeCommands::Duplicate)).show(ui);
+            Notice::new(Tone::Info, ReadOnly::Builtin.notice()).action(NoticeAction::command(ThemeCommands::SaveCopy)).show(ui);
         }
         Some(read_only) => {
             Notice::new(Tone::Info, read_only.notice()).show(ui);

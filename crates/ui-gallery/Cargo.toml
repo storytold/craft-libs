@@ -41,7 +41,7 @@ color-ui = ["dep:craft-color-ui"]
 draw = ["dep:craft-draw"]
 imaging = ["dep:craft-imaging"]
 layers = ["dep:craft-layers"]
-menu = ["dep:craft-menu"]
+menu = ["craft-menu/suite"]
 pages = ["dep:craft-pages"]
 print = ["dep:craft-print"]
 review = ["dep:craft-review"]
@@ -83,6 +83,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 web-time = "1.1"
 
+# ThemeCraft's menu bar; the `menu` feature adds its stories.
+craft-menu = { workspace = true }
 # The domain crates' stories, registered under each crate's `suite`.
 craft-automation = { workspace = true, features = ["suite"], optional = true }
 craft-browse = { workspace = true, features = ["suite"], optional = true }
@@ -90,7 +92,6 @@ craft-color-ui = { workspace = true, features = ["suite"], optional = true }
 craft-draw = { workspace = true, features = ["suite"], optional = true }
 craft-imaging = { workspace = true, features = ["suite"], optional = true }
 craft-layers = { workspace = true, features = ["suite"], optional = true }
-craft-menu = { workspace = true, features = ["suite"], optional = true }
 craft-pages = { workspace = true, features = ["suite"], optional = true }
 craft-print = { workspace = true, features = ["suite"], optional = true }
 craft-review = { workspace = true, features = ["suite"], optional = true }

@@ -93,6 +93,8 @@ fn slot_words(slot: &PinSlot, mode: Mode) -> String {
 pub(crate) fn change_words(change: &Change) -> String {
     match &change.key {
         Key::Name => "Name".to_owned(),
+        Key::Author => "Author".to_owned(),
+        Key::Description => "Description".to_owned(),
         Key::Variants => "Variants".to_owned(),
         Key::ContrastIntent => "Contrast intent".to_owned(),
         Key::IconPack => "Icons".to_owned(),
@@ -117,7 +119,7 @@ pub(crate) fn change_words(change: &Change) -> String {
 pub(crate) fn value_text(value: Option<&Value>) -> String {
     let Some(value) = value else { return "unset".to_owned() };
     match value {
-        Value::Name(name) => name.clone(),
+        Value::Name(name) | Value::Text(name) => name.clone(),
         Value::Variants(variants) => match variants {
             craft_theme::Variants::Both => "Light and dark",
             craft_theme::Variants::LightOnly => "Light only",

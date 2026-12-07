@@ -1,7 +1,13 @@
-//! The viewer's commands. Every action of a panel menu or the options bar is one of them, so a key, the palette
+//! The viewer's commands. Every action of a menu, a panel menu or the options bar is one of them, so a key, the palette
 //! or a script reaches it too.
 
+use super::appearance::{CONTRASTS, DENSITIES, TEXT_SIZES};
+use super::state::{Preview, Workspace};
+use craft_theme_editor::SessionKey;
 use craft_ui::contract::CommandSet;
+use craft_ui::runtime::commands::CommandRef;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 /// The viewer's app-scope commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
@@ -9,9 +15,112 @@ use craft_ui::contract::CommandSet;
 #[non_exhaustive]
 pub enum GalleryCommands {
     /// Put the shown workspace's panels back at their default places; open component tabs stay.
-    #[command(label = "Reset Layout", icon = "undo")]
+    #[command(label = "Reset Panels", icon = "undo")]
     ResetLayout,
     /// Give every shown story fresh state.
     #[command(label = "Reset Args")]
     ResetStories,
+}
+
+/// The File menu's recent documents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "recent")]
+#[non_exhaustive]
+pub enum RecentCommands {
+    /// Opens the recent document the parameters name ([`RecentCommands::open`]).
+    #[command(label = "Open Recent")]
+    Open,
+    /// Empties the recent list.
+    #[command(label = "Clear Menu")]
+    Clear,
+}
+
+impl RecentCommands {
+    /// The Open Recent item of `document`.
+    pub fn open(document: &SessionKey) -> CommandRef {
+        let params = match document {
+            SessionKey::File(path) => serde_json::json!({ "file": path.to_string_lossy() }),
+            SessionKey::Theme(id) => serde_json::json!({ "theme": id.as_str() }),
+            _ => serde_json::Value::Null,
+        };
+        CommandRef::with_params(RecentCommands::Open.id(), params)
+    }
+
+    /// The document an Open Recent item names.
+    pub fn document(command: &CommandRef) -> Option<SessionKey> {
+        if let Some(path) = command.params.get("file").and_then(|file| file.as_str()) {
+            return Some(SessionKey::File(Arc::from(PathBuf::from(path).as_path())));
+        }
+        let id = command.params.get("theme")?.as_str()?;
+        craft_theme::ThemeId::parse(id).ok().map(SessionKey::Theme)
+    }
+}
+
+/// The View menu: what the preview shows and the appearance it shows it in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "view")]
+#[non_exhaustive]
+pub enum ViewCommands {
+    /// The Components scene: the Controls level's overview.
+    #[command(label = "Components", default = "Cmd+1")]
+    SceneComponents,
+    /// Scene A, the canvas application with docked panels.
+    #[command(label = "Canvas with Docked Panels", default = "Cmd+3")]
+    SceneCanvas,
+    /// The icon sheet.
+    #[command(label = "Icons")]
+    SceneIcons,
+    /// The app icon sheet.
+    #[command(label = "App Icons")]
+    SceneAppIcons,
+    /// The light mode.
+    #[command(label = "Light", default = "Cmd+Alt+1")]
+    Light,
+    /// The dark mode.
+    #[command(label = "Dark", default = "Cmd+Alt+2")]
+    Dark,
+    /// The contrast the `value` parameter names ([`ViewCommands::choice`]).
+    #[command(label = "Contrast")]
+    Contrast,
+    /// The density the `value` parameter names.
+    #[command(label = "Density")]
+    Density,
+    /// The text size the `value` parameter names.
+    #[command(label = "Text Size")]
+    TextSize,
+    /// The theme workspace.
+    #[command(label = "Theme")]
+    WorkspaceTheme,
+    /// The gallery of components.
+    #[command(label = "Gallery")]
+    WorkspaceGallery,
+}
+
+impl ViewCommands {
+    /// The scene items, in menu order, with the preview each shows.
+    pub const SCENES: [(ViewCommands, Preview); 4] = [
+        (ViewCommands::SceneComponents, Preview::Components),
+        (ViewCommands::SceneCanvas, Preview::CanvasApp),
+        (ViewCommands::SceneIcons, Preview::Icons),
+        (ViewCommands::SceneAppIcons, Preview::AppIcons),
+    ];
+
+    /// The workspace items, in menu order, with the workspace each shows.
+    pub const WORKSPACES: [(ViewCommands, Workspace); 2] =
+        [(ViewCommands::WorkspaceTheme, Workspace::Theme), (ViewCommands::WorkspaceGallery, Workspace::Components)];
+
+    /// The item of `command` (Contrast, Density or Text Size) that chooses the value saved as `name`.
+    pub fn choice(command: ViewCommands, name: &str) -> CommandRef {
+        CommandRef::with_params(command.id(), serde_json::json!({ "value": name }))
+    }
+
+    /// The saved names of the values `command` chooses between, with their labels.
+    pub fn choices(command: ViewCommands) -> Vec<(&'static str, &'static str)> {
+        match command {
+            ViewCommands::Contrast => CONTRASTS.0.iter().filter(|choice| choice.name != "system").map(|choice| (choice.name, choice.label)).collect(),
+            ViewCommands::Density => DENSITIES.0.iter().map(|choice| (choice.name, choice.label)).collect(),
+            ViewCommands::TextSize => TEXT_SIZES.0.iter().map(|choice| (choice.name, choice.label)).collect(),
+            _ => Vec::new(),
+        }
+    }
 }

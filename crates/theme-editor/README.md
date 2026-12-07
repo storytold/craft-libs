@@ -12,7 +12,8 @@ The document model, file formats and the library are described in [docs/suite-th
 | `ThemeSession` | One document: saved theme, draft, running gesture, companion drafts (icon pack, app-icon set), one undo history, `session.saved` |
 | `SessionKey`, `ThemeSource` | A document is a built-in or library theme (by id) or a theme file (by path); the source says which, with the file's stamp |
 | `ThemeLibrary`, `ThemeList`, `ListedTheme` | The suite library behind the Theme select: listing, opening a session, following its file |
-| `ThemeDocuments`, `ThemeCommands` | The document commands and the state machine that runs them, with its dialogs (`NameDialog`, `ConflictDialog`) |
+| `ThemeDocuments`, `ThemeCommands` | The document commands and the state machine that runs them, with its dialogs (`NameDialog`, `ConflictDialog`, New Theme over the suite's New Document dialog, Theme Info over its properties dialog, the unsaved-changes question of Close) |
+| `Specimen`, `Specimens` | A theme's thumbnail, a small window in each of its modes, resolved once per theme definition |
 | `Drafts` | Draft records written on a timer and restored at the next start |
 | `ThemePanels`, `ThemePanel` | The panels, shown by the host; they read the session and send edits out (`PanelsOutput`) |
 | `Basics`, `TokenBrowser`, `TokenDetail`, `Problems`, `Changes`, `Apps` | Panel views: name, variants, seeds and shape; the token list; the picked token; contrast problems; saved against draft; per-app overrides |
@@ -23,8 +24,9 @@ The document model, file formats and the library are described in [docs/suite-th
 
 | Command set | Commands |
 | --- | --- |
-| `ThemeCommands` | New, Open, Save, Save As, Duplicate, Add to Library; `ThemeDocuments::is_enabled` says which apply |
-| `EditCommands` (framework) | Undo and Redo of the shown session, stepped through `ThemeSession`'s history |
+| `ThemeCommands` | The File menu: New Theme, Open, Close, Save, Save As, Save a Copy, Revert to Saved, Add to Library, Export (Theme File, Icon Set, App-Icon Set), Theme Info; `ThemeDocuments::is_enabled` says which apply |
+| `WorkspaceCommands` | The Edit and Theme menus' own: Copy Code, Scope (All Apps or one app), Remove App Values, Variants, Use in All Apps; `ThemeWorkspace::command_states` and `ThemeWorkspace::run` |
+| `EditCommands` (framework) | Undo and Redo of the shown session, stepped through `ThemeSession`'s history; Copy of a selected value without a text part (`ThemeWorkspace::copy`) |
 
 Panel edits are `SessionEdit`s the host applies with `ThemeWorkspace::apply`; a refused edit is an `EditRefused`.
 

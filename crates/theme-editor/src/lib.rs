@@ -13,15 +13,18 @@ pub(crate) mod basics;
 mod changes;
 mod chip;
 pub mod code;
+mod commands;
 mod document;
 pub mod drafts;
 pub(crate) mod editing;
 mod icon_sheet;
 mod icons;
+mod info;
 pub(crate) mod inspector;
 pub(crate) mod layer;
 mod library;
 mod listing;
+mod new_theme;
 mod panels;
 pub(crate) mod problems;
 mod roles;
@@ -31,15 +34,17 @@ mod session;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 mod subject;
+mod thumbnail;
 mod words;
 
 pub use app_icons::{AppIconRefusal, AppIconsAction, AppIconsHost};
 pub use apps::Apps;
 pub use basics::Basics;
 pub use changes::{Changes, CompanionRow};
+pub use commands::WorkspaceCommands;
 pub use document::{
-    ConflictChoice, ConflictDialog, DocumentCx, DocumentDialog, DocumentsOutput, NameAnswer, NameDialog, Place, SavesInFlight, ShownDocument,
-    ThemeCommands, ThemeDocuments, slug,
+    ConflictChoice, ConflictDialog, DocumentCx, DocumentDialog, DocumentsOutput, NameAnswer, NameDialog, NewThemeDialog, Place, SavesInFlight,
+    ShownDocument, ThemeCommands, ThemeDocuments, slug,
 };
 pub use drafts::Drafts;
 pub use editing::{ReadOnly, Refusal};
@@ -48,6 +53,7 @@ pub use inspector::{Editing, Inspector, InspectorOutput, Step, blocked_sources};
 pub use layer::{AppLayerEditor, parse_sizes};
 pub use library::{DeleteDialog, LibraryAction, LibraryHost, LibraryState};
 pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList, ThemeOrigin};
+pub use new_theme::{NewTheme, ThemeCard};
 pub use panels::{PanelsOutput, ThemePanel, ThemePanels};
 pub use problems::{Problems, ProblemsOutput, ShownAppearance};
 pub use roles::RolesPanel;
@@ -58,6 +64,7 @@ pub use session::{
     ThemeSource,
 };
 pub use subject::{DraftLibrary, ModeExplained, SuiteApp, ThemeSubject, ThemeWorkspace, draft_library, explained, mode_views};
+pub use thumbnail::{Specimen, Specimens};
 pub use words::{appearance_words, count_words};
 
 /// The stories this crate registers for the integration binary.

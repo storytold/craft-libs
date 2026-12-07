@@ -3,6 +3,7 @@
 pub(crate) mod app_icons;
 pub(crate) mod icons;
 pub(crate) mod library;
+pub(crate) mod menus;
 pub(crate) mod mock;
 pub(crate) mod overview;
 pub(crate) mod panels;

@@ -165,6 +165,18 @@ impl Parser {
         })
     }
 
+    /// The optional free text at `key`; an empty string is none.
+    fn text(&mut self, raw: &Map<String, Value>, key: &'static str) -> Option<String> {
+        self.at(key, |p| match raw.get(key) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()).filter(|s| !s.trim().is_empty()),
+            Some(_) => {
+                p.fail(ErrorKind::WrongType { expected: "a string" });
+                None
+            }
+        })
+    }
+
     /// The author's `version`, 1 when absent.
     pub(crate) fn version(&mut self, raw: &Map<String, Value>) -> u32 {
         self.at("version", |p| match raw.get("version") {
@@ -181,6 +193,8 @@ impl Parser {
         let name = self.name(raw);
         let version = self.version(raw);
         let based_on = self.based_on(raw);
+        let author = self.text(raw, "author");
+        let description = self.text(raw, "description");
         let variants =
             self.choice(raw, "variants", Variants::Both, &[("both", Variants::Both), ("light", Variants::LightOnly), ("dark", Variants::DarkOnly)]);
         let contrast_intent =
@@ -202,6 +216,8 @@ impl Parser {
             id,
             version,
             based_on: based_on?,
+            author,
+            description,
             seeds: seeds?,
             mode_seeds: mode_seeds?,
             shape: shape?,

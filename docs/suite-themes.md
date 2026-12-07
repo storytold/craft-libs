@@ -55,6 +55,8 @@ the app's pins (`apps.<id>`), then the theme's high-contrast pins, then the app'
 | `name` | no | display name; default the id |
 | `version` | no | the author's revision, default 1 |
 | `based_on` | no | `{ "id": "craft.artcraft", "version": 3 }`: the theme this one was copied from (`id`, required, same form as `id`, built-ins allowed) and that theme's `version` at the time (default 1); absent or `null` for a theme made from scratch. A record only: nothing is inherited from the base, and a base that is not installed is not a file error |
+| `author` | no | who made the theme, as free text; absent, `null` or empty for none. Older readers ignore the key |
+| `description` | no | what the theme is for, as free text; absent, `null` or empty for none. Older readers ignore the key |
 | `variants` | no | `"both"` (default), `"light"` or `"dark"` |
 | `contrast_intent` | no | `"standard"` (default) or `"low"`: the theme is meant to be soft, and pickers label it "Low contrast" |
 | `icon_pack` | no | the id of the icon pack the theme draws its icons from (same form as `id`); absent or `null` draws the suite's default set (Lucide). `craft.lucide`, `craft.phosphor`, `craft.carbon` and `craft.tabler` are the built-in sets, which fall back to Phosphor for icons they lack; other ids name packs in the suite library. A pack that is not installed draws the default icons; it is not a file error |

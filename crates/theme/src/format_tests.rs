@@ -183,6 +183,31 @@ fn based_on_round_trips_and_is_checked() {
     }
 }
 
+/// Author and description round-trip as text; absent, `null` and blank read as none and write nothing; a value that is
+/// not a string is an error at its key.
+#[test]
+fn author_and_description_round_trip() {
+    let file = parse_value(&full()).unwrap();
+    assert_eq!((file.theme.author.as_deref(), file.theme.description.as_deref()), (None, None));
+    let mut v = full();
+    v["author"] = json!("Mira");
+    v["description"] = json!("Warm greys for photo work");
+    let mut file = parse_value(&v).unwrap();
+    assert_eq!(file.theme.author.as_deref(), Some("Mira"));
+    assert_eq!(file.theme.description.as_deref(), Some("Warm greys for photo work"));
+    let written: Value = serde_json::from_str(&format::write(&file).unwrap()).unwrap();
+    assert_eq!((written.pointer("/author"), written.pointer("/description")), (Some(&json!("Mira")), Some(&json!("Warm greys for photo work"))));
+    file.theme.author = None;
+    let cleared: Value = serde_json::from_str(&format::write(&file).unwrap()).unwrap();
+    assert_eq!(cleared.pointer("/author"), None);
+    v["author"] = json!("  ");
+    assert_eq!(parse_value(&v).unwrap().theme.author, None, "blank is none");
+    v["description"] = json!(3);
+    let e = errors(&v);
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].starts_with("description: "), "{e:?}");
+}
+
 /// A pack set on a file without one is written; clearing it removes the key and keeps the file's unknown keys; a
 /// value that is not a well-formed pack id is an error at its key.
 #[test]

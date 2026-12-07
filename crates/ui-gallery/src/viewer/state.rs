@@ -2,8 +2,9 @@
 //! shows, the dock layout of each workspace and the theme workspace.
 
 use super::appearance::VariantAxis;
+use super::appearance::{CONTRASTS, DENSITIES, TEXT_SIZES};
 use super::catalog::Catalog;
-use super::commands::GalleryCommands;
+use super::commands::{GalleryCommands, RecentCommands, ViewCommands};
 use super::layout::{self, PanelId};
 use super::picks::Cells;
 use super::settings::GallerySettings;
@@ -12,12 +13,13 @@ use crate::chrome::GallerySpecs;
 use crate::mock::MockState;
 use craft_behavior::Selection;
 use craft_behavior::dock::Workspace as Dock;
-use craft_theme::{AccentSeeds, AppIconSetId, AppId, AppSizes, IconPackId, Rgba, ThemeDef, ThemeId};
+use craft_theme::{AccentSeeds, AppIconSetId, AppId, AppSizes, IconPackId, ModeChoice, Rgba, ThemeDef, ThemeId, Variants};
 use craft_theme_editor::{DraftLibrary, RootTheme, SessionKey, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace, draft_library};
 use craft_theme_store::ShownSets;
-use craft_ui::contract::{Level, MemoProps, ThemeScope, Tracked};
+use craft_ui::contract::{CommandSet as _, Level, MemoProps, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::list::OpenSet;
+use craft_ui::runtime::commands::{CommandRef, CommandState, CommandStates};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::shell::ScreenMode;
 use craft_ui::style::{AppIconSets, IconPacks};
@@ -172,7 +174,12 @@ pub struct Viewer {
     pub mock: MockState,
     /// The drawings the inspector shows over the selected card's stories.
     pub inspect_layers: Tracked<InspectLayers>,
+    /// The documents shown last, most recent first: File › Open Recent.
+    pub recent: Tracked<Vec<SessionKey>>,
 }
+
+/// How many documents File › Open Recent lists.
+const MOST_RECENT: usize = 10;
 
 impl Viewer {
     /// The viewer of `catalog`, in the state `settings` saved.
@@ -217,6 +224,7 @@ impl Viewer {
             specs: Tracked::new(GallerySpecs),
             mock: MockState::default(),
             inspect_layers: Tracked::new(InspectLayers::default()),
+            recent: Tracked::default(),
         };
         viewer.restore(settings);
         viewer
@@ -231,6 +239,10 @@ impl Viewer {
         self.workspace = settings.workspace();
         self.preview = settings.preview();
         self.scene_mode = settings.scene_mode();
+        let recent = settings.recent();
+        if *self.recent != recent {
+            *self.recent = recent;
+        }
         let browser = &mut self.browser;
         browser.filter.edit(|filter| filter.clone_from(&settings.filter));
         let mut open = OpenSet::new();
@@ -288,6 +300,13 @@ impl Viewer {
     /// its saved theme, the root's, in one step.
     pub fn show(&mut self, key: SessionKey, root: RootTheme) {
         root.apply(&mut self.env);
+        if self.recent.first() != Some(&key) {
+            self.recent.edit(|recent| {
+                recent.retain(|listed| *listed != key);
+                recent.insert(0, key.clone());
+                recent.truncate(MOST_RECENT);
+            });
+        }
         self.shown = key;
         self.root_draft = None;
     }
@@ -455,6 +474,73 @@ impl Viewer {
             GalleryCommands::ResetLayout => self.reset_layout(),
             GalleryCommands::ResetStories => self.browser.reset_stories(),
         }
+    }
+
+    /// Runs a View or Open Recent command; false for any other command.
+    pub fn run_menu(&mut self, command: &CommandRef) -> bool {
+        if let Some(recent) = RecentCommands::from_ref(command) {
+            match recent {
+                RecentCommands::Open => self.open_recent(command),
+                RecentCommands::Clear => self.recent.edit(Vec::clear),
+            }
+            return true;
+        }
+        let Some(view) = ViewCommands::from_ref(command) else { return false };
+        let value = command.params.get("value").and_then(|value| value.as_str()).unwrap_or_default();
+        match view {
+            ViewCommands::Light => self.env.mode = ModeChoice::Light,
+            ViewCommands::Dark => self.env.mode = ModeChoice::Dark,
+            ViewCommands::Contrast => self.env.contrast = CONTRASTS.parse(value).unwrap_or(self.env.contrast),
+            ViewCommands::Density => self.env.density = DENSITIES.parse(value).unwrap_or(self.env.density),
+            ViewCommands::TextSize => self.env.text_size = TEXT_SIZES.parse(value).unwrap_or(self.env.text_size),
+            _ => {
+                if let Some((_, preview)) = ViewCommands::SCENES.into_iter().find(|(scene, _)| *scene == view) {
+                    self.preview = preview;
+                }
+                if let Some((_, workspace)) = ViewCommands::WORKSPACES.into_iter().find(|(item, _)| *item == view) {
+                    self.workspace = workspace;
+                }
+            }
+        }
+        true
+    }
+
+    /// Opens the recent document an Open Recent item names: a theme by the Theme select's path, a file that is no longer
+    /// open through the file service.
+    fn open_recent(&mut self, command: &CommandRef) {
+        match RecentCommands::document(command) {
+            Some(SessionKey::File(path)) if self.themes.sessions.get(SessionKey::File(Arc::clone(&path))).is_none() => {
+                self.wanted_file = Some(path.to_path_buf());
+            }
+            Some(document) => self.picked_theme = Some(document),
+            None => {}
+        }
+    }
+
+    /// The states of the View and Open Recent commands: the value each radio item stands for is checked, and a mode
+    /// the shown theme lacks is off.
+    pub fn menu_states(&self, states: &mut CommandStates) {
+        let variants = self.themes.sessions.get(&self.shown).map(|session| session.draft().variants);
+        let has = |mode: Variants| variants.is_none_or(|variants| variants == Variants::Both || variants == mode);
+        states.set(ViewCommands::Light, CommandState::new().enabled(has(Variants::LightOnly)).checked(self.env.mode == ModeChoice::Light));
+        states.set(ViewCommands::Dark, CommandState::new().enabled(has(Variants::DarkOnly)).checked(self.env.mode == ModeChoice::Dark));
+        let names = [
+            (ViewCommands::Contrast, CONTRASTS.name(self.env.contrast)),
+            (ViewCommands::Density, DENSITIES.name(self.env.density)),
+            (ViewCommands::TextSize, TEXT_SIZES.name(self.env.text_size)),
+        ];
+        for (command, shown) in names {
+            for (name, _) in ViewCommands::choices(command) {
+                states.set(ViewCommands::choice(command, name), CommandState::new().checked(name == shown));
+            }
+        }
+        for (command, preview) in ViewCommands::SCENES {
+            states.set(command, CommandState::new().enabled(self.workspace == Workspace::Theme).checked(self.preview == preview));
+        }
+        for (command, workspace) in ViewCommands::WORKSPACES {
+            states.set(command, CommandState::new().checked(self.workspace == workspace));
+        }
+        states.set(RecentCommands::Clear, CommandState::new().enabled(!self.recent.is_empty()));
     }
 }
 
