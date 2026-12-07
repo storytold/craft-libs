@@ -4816,6 +4816,7 @@ dependencies = [
  "craft-i18n",
  "craft-keymap",
  "craft-pdf 0.1.0",
+ "craft-platform",
  "craft-theme",
  "craft-ui-macros",
  "craft-ui-panels",

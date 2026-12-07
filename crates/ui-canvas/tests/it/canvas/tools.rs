@@ -50,14 +50,16 @@ impl Rig {
     /// A rig whose canvas shows at `ppp` pixels per point from its first frame, with the canvas's navigation options
     /// `navigation`.
     fn scaled<T: CanvasTool + 'static>(tool: T, ppp: f32, navigation: NavigationOptions, start: impl Fn(egui::Rect) -> CanvasView + 'static) -> Self {
-        Self::scaled_document(tool, ppp, navigation, DOCUMENT, start)
+        Self::scaled_document(tool, ppp, navigation, DOCUMENT, ZoomScheme::PHOTOSHOP, start)
     }
 
+    /// A rig on a `document` under the zoom `scheme`.
     fn scaled_document<T: CanvasTool + 'static>(
         tool: T,
         ppp: f32,
         navigation: NavigationOptions,
         document: Size,
+        scheme: ZoomScheme,
         start: impl Fn(egui::Rect) -> CanvasView + 'static,
     ) -> Self {
         let tool = Rc::new(RefCell::new(tool));
@@ -69,11 +71,19 @@ impl Rig {
             let room = ui.available_rect_before_wrap();
             let current = shown_view.get().unwrap_or_else(|| start(room));
             let mut reply = None;
-            let shown = Canvas::new("Document").document(ViewTarget::from(document)).navigation(navigation).view(current).show(ui, |ui, body| {
-                if let Some(pass) = tool_pass(&body.env) {
-                    reply = Some(ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut()));
-                }
-            });
+            let shown = with_env(
+                ui,
+                |scope| {
+                    scope.values.set(scheme);
+                },
+                |ui| {
+                    Canvas::new("Document").document(ViewTarget::from(document)).navigation(navigation).view(current).show(ui, |ui, body| {
+                        if let Some(pass) = tool_pass(&body.env) {
+                            reply = Some(ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut()));
+                        }
+                    })
+                },
+            );
             let reply = reply.unwrap_or_default();
             shown_readout.replace(reply.readout.clone());
             if let Some(pan) = reply.pan {
