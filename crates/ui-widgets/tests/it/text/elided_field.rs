@@ -57,12 +57,19 @@ fn a_start_elided_field_keeps_the_end_of_its_text_until_it_is_edited() {
     assert!(fixture.texts().iter().any(|run| run.elided && run.text == PATH), "the cut line reports the whole value as its full text");
     let node = fixture.node_of(id).expect("the field has a node");
     assert_eq!(fixture.tree().value_of(node.node), Some(PATH), "the field's accessible value is the whole value");
-    // Hovering the cut field shows the whole value as its tooltip (L-127).
-    let before: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    // Hovering the cut field shows the whole value as its tooltip (L-127). The cut line already reports the whole value
+    // as its text, so a run is new by its text and whether it is cut together: the tooltip's whole line is not cut.
+    let before: Vec<(String, bool)> = fixture.texts().iter().map(|run| (run.text.clone(), run.elided)).collect();
     fixture.frame(vec![moved(node.rect.center())]);
     fixture.advance(DELAY);
     fixture.settle();
-    let shown: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).filter(|text| !before.contains(text)).collect();
+    let shown: Vec<String> = fixture
+        .texts()
+        .iter()
+        .map(|run| (run.text.clone(), run.elided))
+        .filter(|run| !before.contains(run))
+        .map(|(text, _)| text)
+        .collect();
     assert!(shown.iter().any(|text| text == PATH), "the hovered cut field's tooltip holds the whole value: {shown:?}");
     fixture.frame(vec![moved(pos2(-50.0, -50.0))]);
     fixture.settle();
