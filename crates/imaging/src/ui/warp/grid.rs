@@ -437,7 +437,7 @@ impl<'a> WarpGrid<'a> {
             let step = if mods.shift { NUDGE_FAR } else { NUDGE };
             let by = space.view.unmap_vec(direction) * step;
             let group = &cx.memory::<Slot>().selected_anchors;
-            let index = group.first().copied().unwrap_or(index);
+            let group = if group.contains(&index) { group.as_slice() } else { &[] };
             let edit = WarpEdit::Point { index, by };
             let moved = self.move_point_or_group(mesh, index, by, group);
             cx.set(moved);

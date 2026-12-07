@@ -196,6 +196,28 @@ fn enter_can_select_anchors_for_a_keyboard_group_move() {
 }
 
 #[trial]
+fn arrows_move_the_focused_point_outside_the_selection() {
+    let before = WarpMesh::identity(RECT, 3, 3);
+    let mut h = harness(before.clone());
+    h.click(h.screen(before.points[0]), Modifiers::NONE);
+    h.fixture.key(egui::Key::PageDown, Modifiers::NONE);
+    let handle = h.picked.get().expect("focused handle");
+    assert_ne!(handle, 0);
+    assert_eq!(before.anchor_of(handle), Some(0));
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    assert!(h.mesh().points[handle].x > before.points[handle].x);
+    assert_eq!(h.mesh().points[0], before.points[0]);
+
+    for _ in 0..2 {
+        h.fixture.key(egui::Key::PageDown, Modifiers::NONE);
+    }
+    assert_eq!(h.picked.get(), Some(3));
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    assert!(h.mesh().points[3].x > before.points[3].x);
+    assert_eq!(h.mesh().points[0], before.points[0]);
+}
+
+#[trial]
 fn warp_marquee_selects_only_enclosed_anchors_without_editing_the_mesh() {
     let before = WarpMesh::identity(RECT, 3, 3);
     let mut h = harness(before.clone());
