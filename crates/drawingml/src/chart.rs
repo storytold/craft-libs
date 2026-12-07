@@ -606,6 +606,9 @@ impl From<StoredChart> for Chart {
         chart.x_min = x_min.resolve(|| original.as_ref().and_then(|c| c.x_min));
         chart.x_max = x_max.resolve(|| original.as_ref().and_then(|c| c.x_max));
         if let (Some(legacy), Some(original)) = (&legacy, &original) {
+            let scales_swapped = legacy.series.iter().zip(&original.series).any(|(old, current)| !old.secondary_axis && current.secondary_axis)
+                && legacy.series.iter().zip(&original.series).any(|(old, current)| old.secondary_axis && !current.secondary_axis);
+            migrate_value_scales(&mut chart, legacy, original, scales_swapped);
             // Migrate values that still agree with the old reader. Keep stored edits
             // independently so an unrelated change does not prevent repairing the axes.
             macro_rules! migrate_axes {
@@ -615,32 +618,51 @@ impl From<StoredChart> for Chart {
                     })+
                 };
             }
-            migrate_axes!(
-                gridlines,
-                minor_gridlines,
-                axis_titles,
-                y_min,
-                y_max,
-                y_major,
-                y_log_base,
-                y_format,
-                y_hidden,
-                y_deleted,
-                cat_reversed,
-                cat_hidden,
-                cat_deleted,
-                y2_min,
-                y2_max,
-                y2_major,
-                y2_format,
-                y2_hidden,
-            );
+            migrate_axes!(gridlines, minor_gridlines, axis_titles, y_log_base, y_deleted, cat_reversed, cat_hidden, cat_deleted,);
+            if chart.categories == legacy.categories && chart.category_format == legacy.category_format {
+                chart.categories.clone_from(&original.categories);
+                chart.category_format.clone_from(&original.category_format);
+            }
         }
         if needs_line_settings || legacy.is_some() {
             migrate_series(&mut chart, missing_lines, legacy.as_ref(), original.as_ref());
         }
         chart.raw = raw;
         chart
+    }
+}
+
+fn migrate_value_scales(chart: &mut Chart, legacy: &Chart, original: &Chart, swapped: bool) {
+    // Merge edits by the value axis they belonged to in the retained XML.
+    macro_rules! migrate_pair {
+        ($primary:ident, $secondary:ident) => {
+            let primary = (chart.$primary != legacy.$primary).then(|| chart.$primary.clone());
+            let secondary = (chart.$secondary != legacy.$secondary).then(|| chart.$secondary.clone());
+            let (primary, secondary) = if swapped { (secondary, primary) } else { (primary, secondary) };
+            chart.$primary = primary.unwrap_or_else(|| original.$primary.clone());
+            chart.$secondary = secondary.unwrap_or_else(|| original.$secondary.clone());
+        };
+    }
+    let (primary_min_edited, secondary_min_edited) = (chart.y_min != legacy.y_min, chart.y2_min != legacy.y2_min);
+    let (primary_max_edited, secondary_max_edited) = (chart.y_max != legacy.y_max, chart.y2_max != legacy.y2_max);
+    migrate_pair!(y_min, y2_min);
+    migrate_pair!(y_max, y2_max);
+    migrate_pair!(y_major, y2_major);
+    migrate_pair!(y_format, y2_format);
+    migrate_pair!(y_hidden, y2_hidden);
+
+    let primary_edits = (primary_min_edited, primary_max_edited);
+    let secondary_edits = (secondary_min_edited, secondary_max_edited);
+    let (primary_edits, secondary_edits) = if swapped { (secondary_edits, primary_edits) } else { (primary_edits, secondary_edits) };
+    for (min, max, edits) in [(&mut chart.y_min, &mut chart.y_max, primary_edits), (&mut chart.y2_min, &mut chart.y2_max, secondary_edits)] {
+        if min.zip(*max).is_some_and(|(min, max)| min > max) {
+            // An explicit edit wins over a conflicting bound recovered from XML.
+            match edits {
+                (true, false) => *max = None,
+                (false, true) => *min = None,
+                _ => {}
+            }
+        }
     }
 }
 
@@ -882,6 +904,7 @@ impl Chart {
                 name: format!("Series {}", s + 1),
                 values: data.iter().map(|row| row.get(s).copied()).collect(),
                 x_values: if kind == ChartType::Scatter { (1..=4).map(|x| Some(x as f64)).collect() } else { vec![] },
+                scatter_lines: kind == ChartType::Scatter,
                 ..Default::default()
             });
         }

@@ -494,8 +494,6 @@ fn data_labels(w: &mut Writer, c: &Chart, show: bool) {
 
 const AX_CAT: u32 = 50_001;
 const AX_VAL: u32 = 50_002;
-const AX_SCATTER_X: u32 = 50_003;
-const AX_SCATTER_Y: u32 = 50_004;
 
 fn axis_bounds(w: &mut Writer, min: Option<f64>, max: Option<f64>) {
     for (name, bound) in [("c:max", max), ("c:min", min)] {
@@ -505,133 +503,115 @@ fn axis_bounds(w: &mut Writer, min: Option<f64>, max: Option<f64>) {
     }
 }
 
-fn scatter_overlay_axes(w: &mut Writer, c: &Chart) {
-    // The overlay needs two numeric axes. The horizontal one is hidden because
-    // the category plot already supplies the visible horizontal scale.
-    for (id, cross, pos, min, max, deleted) in
-        [(AX_SCATTER_X, AX_SCATTER_Y, "b", c.x_min, c.x_max, true), (AX_SCATTER_Y, AX_SCATTER_X, "r", c.y2_min, c.y2_max, false)]
-    {
-        w.open("c:valAx", &[]);
-        w.tag("c:axId").attr("val", id).empty();
-        w.open("c:scaling", &[]);
-        w.tag("c:orientation").attr("val", "minMax").empty();
-        axis_bounds(w, min, max);
-        w.close();
-        w.tag("c:delete").attr("val", u8::from(deleted)).empty();
-        w.tag("c:axPos").attr("val", pos).empty();
-        if id == AX_SCATTER_Y
-            && let Some(format) = &c.y2_format
-        {
-            w.tag("c:numFmt").attr("formatCode", format.as_str()).attr("sourceLinked", 0).empty();
-        }
-        w.tag("c:tickLblPos").attr("val", tick_labels(c.y2_hidden, deleted)).empty();
-        w.tag("c:crossAx").attr("val", cross).empty();
-        w.tag("c:crosses").attr("val", if id == AX_SCATTER_Y { "max" } else { "autoZero" }).empty();
-        w.tag("c:crossBetween").attr("val", "midCat").empty();
-        if id == AX_SCATTER_Y
-            && let Some(major) = c.y2_major.filter(|v| v.is_finite() && *v > 0.0)
-        {
-            w.tag("c:majorUnit").attr("val", major).empty();
-        }
-        w.close();
-    }
-}
-
 /// `c:tickLblPos` for an axis: `none` when only its labels are hidden; a deleted axis says so
 /// with `c:delete` instead.
 fn tick_labels(hidden: bool, deleted: bool) -> &'static str {
     if hidden && !deleted { "none" } else { "nextTo" }
 }
 
-fn axes(w: &mut Writer, c: &Chart, g: Group, horizontal: bool) {
-    let (cat_pos, val_pos) = if horizontal { ("l", "b") } else { ("b", "l") };
-    if g == Group::Scatter || g == Group::Bubble {
-        w.open("c:valAx", &[]);
-        w.tag("c:axId").attr("val", AX_CAT).empty();
-        w.open("c:scaling", &[]);
-        w.tag("c:orientation").attr("val", "minMax").empty();
-        axis_bounds(w, c.x_min, c.x_max);
-        w.close();
-        w.tag("c:delete").attr("val", u8::from(c.cat_deleted)).empty();
-        w.tag("c:axPos").attr("val", "b").empty();
-        if let Some(t) = &c.axis_titles.0 {
-            title(w, t, c);
-        }
-        w.tag("c:numFmt")
-            .attr("formatCode", c.category_format.as_deref().unwrap_or("General"))
-            .attr("sourceLinked", u8::from(c.category_format.is_none()))
-            .empty();
-        w.tag("c:majorTickMark").attr("val", "out").empty();
-        w.tag("c:minorTickMark").attr("val", "none").empty();
-        w.tag("c:tickLblPos").attr("val", tick_labels(c.cat_hidden, c.cat_deleted)).empty();
-        tx_pr(w, c);
-        w.tag("c:crossAx").attr("val", AX_VAL).empty();
-        w.tag("c:crosses").attr("val", "autoZero").empty();
-        w.tag("c:crossBetween").attr("val", "midCat").empty();
-        w.close();
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AxisPair {
+    numeric: bool,
+    secondary: bool,
+}
+
+impl AxisPair {
+    fn ids(self) -> (u32, u32) {
+        let offset = 2 * u32::from(self.numeric) + 4 * u32::from(self.secondary);
+        (AX_CAT + offset, AX_VAL + offset)
+    }
+}
+
+fn axes(w: &mut Writer, c: &Chart, g: Group, horizontal: bool, pair: AxisPair, hide_category: bool) {
+    let (cat_id, val_id) = pair.ids();
+    let (cat_pos, val_pos) = match (horizontal, pair.secondary) {
+        (true, false) => ("l", "b"),
+        (true, true) => ("r", "t"),
+        (false, false) => ("b", "l"),
+        (false, true) => ("t", "r"),
+    };
+    let (min, max, major, format, hidden) = if pair.secondary {
+        (c.y2_min, c.y2_max, c.y2_major, c.y2_format.as_deref(), c.y2_hidden)
     } else {
-        w.open("c:catAx", &[]);
-        w.tag("c:axId").attr("val", AX_CAT).empty();
-        w.open("c:scaling", &[]);
-        w.tag("c:orientation").attr("val", if c.cat_reversed { "maxMin" } else { "minMax" }).empty();
-        w.close();
-        w.tag("c:delete").attr("val", u8::from(c.cat_deleted)).empty();
-        w.tag("c:axPos").attr("val", cat_pos).empty();
-        if let Some(t) = &c.axis_titles.0 {
-            title(w, t, c);
-        }
-        w.tag("c:numFmt")
-            .attr("formatCode", c.category_format.as_deref().unwrap_or("General"))
-            .attr("sourceLinked", u8::from(c.category_format.is_none()))
-            .empty();
-        w.tag("c:majorTickMark").attr("val", "none").empty();
-        w.tag("c:minorTickMark").attr("val", "none").empty();
-        w.tag("c:tickLblPos").attr("val", tick_labels(c.cat_hidden, c.cat_deleted)).empty();
-        tx_pr(w, c);
-        w.tag("c:crossAx").attr("val", AX_VAL).empty();
-        w.tag("c:crosses").attr("val", "autoZero").empty();
+        (c.y_min, c.y_max, c.y_major, c.y_format.as_deref(), c.y_hidden)
+    };
+    let cat_deleted = hide_category || (!pair.secondary && c.cat_deleted);
+    let cat_reversed = !pair.numeric && c.cat_reversed;
+    w.open(if pair.numeric { "c:valAx" } else { "c:catAx" }, &[]);
+    w.tag("c:axId").attr("val", cat_id).empty();
+    w.open("c:scaling", &[]);
+    w.tag("c:orientation").attr("val", if cat_reversed { "maxMin" } else { "minMax" }).empty();
+    if pair.numeric {
+        axis_bounds(w, c.x_min, c.x_max);
+    }
+    w.close();
+    w.tag("c:delete").attr("val", u8::from(cat_deleted)).empty();
+    w.tag("c:axPos").attr("val", if pair.numeric { "b" } else { cat_pos }).empty();
+    if !pair.secondary
+        && let Some(t) = &c.axis_titles.0
+    {
+        title(w, t, c);
+    }
+    w.tag("c:numFmt")
+        .attr("formatCode", c.category_format.as_deref().unwrap_or("General"))
+        .attr("sourceLinked", u8::from(c.category_format.is_none()))
+        .empty();
+    w.tag("c:majorTickMark").attr("val", if pair.numeric { "out" } else { "none" }).empty();
+    w.tag("c:minorTickMark").attr("val", "none").empty();
+    w.tag("c:tickLblPos").attr("val", tick_labels(!pair.secondary && c.cat_hidden, cat_deleted)).empty();
+    tx_pr(w, c);
+    w.tag("c:crossAx").attr("val", val_id).empty();
+    w.tag("c:crosses").attr("val", if pair.secondary && !pair.numeric { "max" } else { "autoZero" }).empty();
+    if pair.numeric {
+        w.tag("c:crossBetween").attr("val", "midCat").empty();
+    } else {
         w.tag("c:auto").attr("val", 1).empty();
         w.tag("c:lblAlgn").attr("val", "ctr").empty();
         w.tag("c:lblOffset").attr("val", 100).empty();
         w.tag("c:noMultiLvlLbl").attr("val", 0).empty();
-        w.close();
     }
+    w.close();
+
     w.open("c:valAx", &[]);
-    w.tag("c:axId").attr("val", AX_VAL).empty();
+    w.tag("c:axId").attr("val", val_id).empty();
     w.open("c:scaling", &[]);
-    if let Some(b) = c.y_log_base {
+    if !pair.secondary
+        && let Some(b) = c.y_log_base
+    {
         w.tag("c:logBase").attr("val", fmt_num(b)).empty();
     }
     w.tag("c:orientation").attr("val", "minMax").empty();
-    if let Some(m) = c.y_max.filter(|v| v.is_finite()) {
-        w.tag("c:max").attr("val", fmt_num(m)).empty();
-    }
-    if let Some(m) = c.y_min.filter(|v| v.is_finite()) {
-        w.tag("c:min").attr("val", fmt_num(m)).empty();
-    }
+    axis_bounds(w, min, max);
     w.close();
-    w.tag("c:delete").attr("val", u8::from(c.y_deleted)).empty();
+    let val_deleted = !pair.secondary && c.y_deleted;
+    w.tag("c:delete").attr("val", u8::from(val_deleted)).empty();
     w.tag("c:axPos").attr("val", val_pos).empty();
-    if c.gridlines {
-        w.empty("c:majorGridlines", &[]);
+    if !pair.secondary {
+        if c.gridlines {
+            w.empty("c:majorGridlines", &[]);
+        }
+        if c.minor_gridlines {
+            w.empty("c:minorGridlines", &[]);
+        }
+        if let Some(t) = &c.axis_titles.1 {
+            title(w, t, c);
+        }
     }
-    if c.minor_gridlines {
-        w.empty("c:minorGridlines", &[]);
-    }
-    if let Some(t) = &c.axis_titles.1 {
-        title(w, t, c);
-    }
-    match c.y_format.as_deref().filter(|f| !f.is_empty()) {
+    match format.filter(|f| !f.is_empty()) {
         Some(f) => w.tag("c:numFmt").attr("formatCode", f).attr("sourceLinked", 0).empty(),
         None => w.tag("c:numFmt").attr("formatCode", if c.kind.percent() { "0%" } else { "General" }).attr("sourceLinked", 1).empty(),
     }
     w.tag("c:majorTickMark").attr("val", "none").empty();
     w.tag("c:minorTickMark").attr("val", "none").empty();
-    w.tag("c:tickLblPos").attr("val", tick_labels(c.y_hidden, c.y_deleted)).empty();
+    w.tag("c:tickLblPos").attr("val", tick_labels(hidden, val_deleted)).empty();
     tx_pr(w, c);
-    w.tag("c:crossAx").attr("val", AX_CAT).empty();
-    w.tag("c:crosses").attr("val", if c.kind == ChartType::Combo && horizontal && c.cat_reversed { "max" } else { "autoZero" }).empty();
+    w.tag("c:crossAx").attr("val", cat_id).empty();
+    let crosses_max = pair.secondary || (c.kind == ChartType::Combo && horizontal && cat_reversed);
+    w.tag("c:crosses").attr("val", if crosses_max { "max" } else { "autoZero" }).empty();
     w.tag("c:crossBetween").attr("val", if g == Group::Area || g == Group::Scatter { "midCat" } else { "between" }).empty();
+    if let Some(major) = major.filter(|v| v.is_finite() && *v > 0.0) {
+        w.tag("c:majorUnit").attr("val", major).empty();
+    }
     w.close();
 }
 
@@ -857,34 +837,34 @@ pub fn chart_xml(c: &Chart) -> (Vec<u8>, bool) {
     w.open("c:plotArea", &[]);
     w.empty("c:layout", &[]);
     let indexed: Vec<(usize, &Series)> = c.series.iter().enumerate().collect();
-    let main = match c.kind {
-        ChartType::Combo => c.series.first().and_then(|s| s.kind).unwrap_or(ChartType::Column),
-        k => k,
-    };
     if c.kind == ChartType::Combo {
-        let combo_kind = |s: &Series| {
-            let kind = s.kind.unwrap_or(main);
-            if matches!(group_of(kind), Group::Pie | Group::Doughnut | Group::Bubble) { ChartType::Column } else { kind }
+        let plot = |s: &Series| {
+            let kind = c.series_kind(s);
+            let kind = if matches!(group_of(kind), Group::Pie | Group::Doughnut | Group::Bubble) { ChartType::Column } else { kind };
+            (kind, AxisPair { numeric: kind == ChartType::Scatter, secondary: s.secondary_axis })
         };
-        let mut kinds = Vec::new();
+        let mut plots = Vec::new();
         for s in &c.series {
-            let kind = combo_kind(s);
-            if !kinds.contains(&kind) {
-                kinds.push(kind);
+            let key = plot(s);
+            if !plots.contains(&key) {
+                plots.push(key);
             }
         }
-        // Category plots share the primary axes. A scatter overlay has its own numeric pair.
-        let scatter_overlay = kinds.len() > 1 && kinds.contains(&ChartType::Scatter);
-        for &kind in &kinds {
-            let list: Vec<_> = indexed.iter().filter(|(_, s)| combo_kind(s) == kind).copied().collect();
-            let ids = if scatter_overlay && kind == ChartType::Scatter { (AX_SCATTER_X, AX_SCATTER_Y) } else { (AX_CAT, AX_VAL) };
-            plot_groups(&mut w, c, kind, &list, ids);
+        if plots.is_empty() {
+            plots.push((ChartType::Column, AxisPair { numeric: false, secondary: false }));
         }
-        let group = if kinds == [ChartType::Scatter] { Group::Scatter } else { Group::Bar };
-        let horizontal = scatter_overlay && kinds.iter().find(|&&kind| kind != ChartType::Scatter).is_some_and(|kind| kind.horizontal());
-        axes(&mut w, c, group, horizontal);
-        if scatter_overlay {
-            scatter_overlay_axes(&mut w, c);
+        for &(kind, pair) in &plots {
+            let list: Vec<_> = indexed.iter().filter(|(_, s)| plot(s) == (kind, pair)).copied().collect();
+            plot_groups(&mut w, c, kind, &list, pair.ids());
+        }
+        let has_primary_category = plots.iter().any(|(_, pair)| !pair.secondary && !pair.numeric);
+        let mut written = Vec::new();
+        for (kind, pair) in plots {
+            if !written.contains(&pair) {
+                let hide_category = pair.secondary && (pair.numeric || has_primary_category);
+                axes(&mut w, c, group_of(kind), kind.horizontal(), pair, hide_category);
+                written.push(pair);
+            }
         }
     } else {
         if !matches!(
@@ -910,10 +890,11 @@ pub fn chart_xml(c: &Chart) -> (Vec<u8>, bool) {
         ) {
             log::warn!("pptx: {} chart written as a column chart", c.kind.label());
         }
-        plot_groups(&mut w, c, main, &indexed, (AX_CAT, AX_VAL));
-        let g = group_of(main);
+        let g = group_of(c.kind);
+        let pair = AxisPair { numeric: matches!(g, Group::Scatter | Group::Bubble), secondary: false };
+        plot_groups(&mut w, c, c.kind, &indexed, pair.ids());
         if !matches!(g, Group::Pie | Group::Doughnut) {
-            axes(&mut w, c, g, main.horizontal() && g == Group::Bar);
+            axes(&mut w, c, g, c.kind.horizontal() && g == Group::Bar, pair, false);
         }
     }
     if let Some(dt) = &c.data_table {
@@ -1422,7 +1403,6 @@ mod tests {
     fn scatter_line_visibility_edits_override_retained_strokes() {
         let mut c = Chart::sample(ChartType::Scatter);
         c.series[0].line = Some(crate::style::Line::solid(ColorRef::rgb(Rgba::rgb(20, 40, 60)), 2.0));
-        c.series[0].scatter_lines = true;
         let (xml, _) = super::chart_xml(&c);
         let mut imported = crate::chart::read::read_chart_xml(&xml).unwrap();
         let width = imported.series[0].line.as_ref().unwrap().width;
@@ -1474,7 +1454,7 @@ mod tests {
         let mut c = Chart::sample(ChartType::Scatter);
         c.x_min = Some(-2.0);
         c.x_max = Some(8.0);
-        c.series[0].scatter_lines = true;
+        c.series[1].scatter_lines = false;
         let (xml, _) = super::chart_xml(&c);
         crate::chart::read::read_chart_xml(&xml).unwrap()
     }
@@ -1496,12 +1476,42 @@ mod tests {
     #[test]
     fn scatter_mixed_line_styles_survive_rebuilt_xml_in_series_order() {
         let mut c = Chart::sample(ChartType::Scatter);
-        c.series[1].scatter_lines = true;
+        let (xml, _) = super::chart_xml(&c);
+        let sample = crate::chart::read::read_chart_xml(&xml).unwrap();
+        assert!(sample.series.iter().all(|s| s.scatter_lines), "a new scatter sample has connecting lines");
+        c.series[1].scatter_lines = false;
         let (xml, _) = super::chart_xml(&c);
         let read = crate::chart::read::read_chart_xml(&xml).expect("written scatter chart");
         assert_eq!(read.kind, c.kind);
         let names_and_styles = |chart: &Chart| chart.series.iter().map(|s| (s.name.clone(), s.scatter_lines)).collect::<Vec<_>>();
         assert_eq!(names_and_styles(&read), names_and_styles(&c));
+    }
+
+    #[test]
+    fn a_scatter_first_combo_keeps_its_category_labels_and_value_scales() {
+        for scatter_secondary in [false, true] {
+            let mut c = Chart::sample(ChartType::Scatter);
+            c.kind = ChartType::Combo;
+            c.series.truncate(2);
+            c.series[0].kind = Some(ChartType::Scatter);
+            c.series[0].secondary_axis = scatter_secondary;
+            c.series[1].secondary_axis = !scatter_secondary;
+            let (scatter_range, column_range) = ((Some(0.0), Some(1.0)), (Some(100.0), Some(700.0)));
+            ((c.y_min, c.y_max), (c.y2_min, c.y2_max)) =
+                if scatter_secondary { (column_range, scatter_range) } else { (scatter_range, column_range) };
+            c.title = Some("Edited chart".into());
+
+            let (xml, kept) = super::chart_xml(&c);
+            assert!(!kept);
+            let back = crate::chart::read::read_chart_xml(&xml).unwrap();
+            assert_eq!(back.categories, c.categories);
+            assert_eq!(back.series[0].kind, Some(ChartType::Scatter));
+            assert_eq!(back.series[1].kind, Some(ChartType::Column));
+            assert_eq!(back.series[0].secondary_axis, scatter_secondary);
+            assert_eq!(back.series[1].secondary_axis, !scatter_secondary);
+            assert_eq!((back.y_min, back.y_max), (c.y_min, c.y_max));
+            assert_eq!((back.y2_min, back.y2_max), (c.y2_min, c.y2_max));
+        }
     }
 
     use crate::chart::{Chart, ChartType, Series};
@@ -1627,16 +1637,24 @@ mod tests {
         let read = |xml: &[u8]| crate::chart::read::read_chart_xml(xml).unwrap();
         let ser = |i: u32| {
             format!(
-                r#"<c:ser><c:idx val="{i}"/><c:order val="{i}"/><c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numLit></c:val></c:ser>"#
+                r#"<c:ser><c:idx val="{i}"/><c:order val="{i}"/><c:marker><c:symbol val="none"/></c:marker><c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numLit></c:val></c:ser>"#
             )
         };
         let xml = format!(
             r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/>{}<c:axId val="1"/><c:axId val="2"/></c:barChart><c:lineChart>{}<c:axId val="3"/><c:axId val="4"/></c:lineChart><c:catAx><c:axId val="3"/><c:delete val="1"/><c:axPos val="b"/><c:crossAx val="4"/></c:catAx><c:catAx><c:axId val="1"/><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx><c:valAx><c:axId val="4"/><c:delete val="0"/><c:axPos val="r"/><c:crossAx val="3"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#,
-            ser(0),
+            ser(0).replace(r#"<c:marker><c:symbol val="none"/></c:marker>"#, ""),
             ser(1)
         );
+        let xml = xml.replace("<c:plotArea>", r#"<c:plotArea><c:layout><c:manualLayout><c:x val="0.2"/></c:manualLayout></c:layout>"#);
         let c = read(xml.as_bytes());
         assert!(!c.cat_hidden && !c.cat_deleted, "the primary category axis (1) is shown");
+        let mut legacy = c.clone();
+        legacy.series[1].marker = None;
+        let migrated: Chart = serde_json::from_value(legacy_json(&legacy)).unwrap();
+        let (saved, kept) = super::chart_xml(&migrated);
+        assert!(kept);
+        assert!(std::str::from_utf8(&saved).unwrap().contains("manualLayout"));
+        assert_eq!(migrated.series[1].marker.as_deref(), Some("none"));
         let mut e = c.clone();
         e.raw = None;
         e.title = Some("Units".into());
