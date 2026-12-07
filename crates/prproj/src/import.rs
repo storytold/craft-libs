@@ -58,6 +58,13 @@ pub fn import_document(document: &Document, opts: &ImportOptions<'_>, report: &m
 fn map(document: &Document, opts: &ImportOptions<'_>, report: &mut Report, limit: Option<usize>) -> Result<Imported> {
     let top = top_level(document);
     let name = opts.name.map(str::to_string).or_else(|| top.first().map(|s| s.name.clone())).unwrap_or_else(|| DEFAULT_NAME.to_string());
+    // A media path may have several panel masters. Preserve video if any of them has it.
+    let mut video_media: HashMap<&str, bool> = HashMap::new();
+    for entry in &document.items {
+        if let Some(path) = entry.media_path.as_deref() {
+            *video_media.entry(path).or_insert(false) |= entry.video;
+        }
+    }
     let mut imp = Imp {
         b: Builder::new(&name, opts.catalog),
         document,
@@ -66,7 +73,7 @@ fn map(document: &Document, opts: &ImportOptions<'_>, report: &mut Report, limit
         sequences: HashMap::new(),
         placed: HashSet::new(),
         filed: HashMap::new(),
-        video_media: document.items.iter().filter_map(|e| Some((e.media_path.as_deref()?, e.video))).collect(),
+        video_media,
         missing_effects: HashSet::new(),
     };
     imp.reserve_sequences();

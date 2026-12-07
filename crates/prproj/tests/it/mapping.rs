@@ -406,6 +406,28 @@ fn media_kind_comes_from_the_extension_and_the_panel() {
 }
 
 #[test]
+fn shared_media_path_keeps_video_regardless_of_panel_master_order() {
+    for video_first in [true, false] {
+        let doc_clip = clip("shared", 0, 2);
+        let mut doc = document(vec![sequence("s", vec![track("video", 0, vec![doc_clip])])]);
+        let mut video = entry("video");
+        video.media_path = Some("/media/shared.mov".into());
+        let mut audio = video.clone();
+        audio.name = "audio".into();
+        audio.video = false;
+        doc.items = if video_first { vec![video, audio] } else { vec![audio, video] };
+        let (imported, _) = run(&doc);
+        let media = imported
+            .project
+            .items
+            .values()
+            .filter_map(|i| i.as_media())
+            .find(|m| matches!(&m.media, MediaRef::File { path } if path == "/media/shared.mov"))
+            .expect("shared media");
+        assert_eq!(media.info.kind, MediaKind::Movie, "video_first={video_first}");
+    }
+}
+#[test]
 fn nested_bins_keep_panel_order_and_an_item_of_a_missing_bin_stays_at_the_root() {
     let mut doc = document(Vec::new());
     doc.bins = vec![SourceBin { name: "Outer".into(), parent: None }, SourceBin { name: "Inner".into(), parent: Some(0) }];
