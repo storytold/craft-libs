@@ -9,7 +9,9 @@ use craft_ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFooterEvent,
 use craft_ui::runtime::drag::DropZone;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::sections::FooterAction;
+use craft_ui::text::RangeAlert;
 use craft_ui::tile_grid::TileZoom;
+use craft_ui::value_drag::SliderScale;
 use egui::{Response, Ui};
 
 use super::picker::BrushPick;
@@ -39,6 +41,9 @@ pub struct BrushesPanel<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'st
     /// preset browsing and search remain available.
     #[prop]
     size_available: bool,
+    /// How the Size slider's track spreads the sizes ([`BrushSizeField::scale`]); a log track without it.
+    #[prop]
+    size_scale: Option<SliderScale>,
     /// The selected preset, which the host keeps.
     #[prop]
     selected: Option<K>,
@@ -59,6 +64,10 @@ pub struct BrushesPanelOutput<K> {
     pub response: Response,
     /// The Size field's edit.
     pub diameter: EditResponse<f64>,
+    /// A size typed outside 1 to the maximum and clamped, in the pass it committed. The host shows the range alert.
+    pub size_out_of_range: Option<RangeAlert>,
+    /// Enter committed Size text that is not a number, in that pass; the size stays. The host may say so.
+    pub size_rejected: bool,
     /// The picks, in the order they happened.
     pub picks: Vec<BrushPick<K>>,
 }
@@ -81,15 +90,30 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
         diameter: Bind<'a, f64>,
         max_size: f64,
     ) -> Self {
-        BrushesPanel { label: label.into(), source, state, diameter, max_size, selected: None, drop_zone: None, import: false, size_available: true }
+        BrushesPanel {
+            label: label.into(),
+            source,
+            state,
+            diameter,
+            max_size,
+            selected: None,
+            drop_zone: None,
+            import: false,
+            size_available: true,
+            size_scale: None,
+        }
     }
 
     /// Shows the panel.
     pub fn show(self, ui: &mut Ui) -> BrushesPanelOutput<K> {
-        let BrushesPanel { label, source, mut state, mut diameter, max_size, mut selected, mut drop_zone, import, size_available } = self;
+        let BrushesPanel { label, source, mut state, mut diameter, max_size, mut selected, mut drop_zone, import, size_available, size_scale } = self;
         let words = Env::of(ui).words::<BrushPresetWords>();
         let shown = Stack::new().label(label.clone()).fill().show(ui, |ui, _| {
-            let size = BrushSizeField::new(words.size.clone(), diameter.reborrowed(), max_size).available(size_available).show(ui);
+            let mut size_field = BrushSizeField::new(words.size.clone(), diameter.reborrowed(), max_size).available(size_available);
+            if let Some(scale) = size_scale {
+                size_field = size_field.scale(scale);
+            }
+            let size = size_field.show(ui);
             let mut footer = PresetFooterOptions::new().new_group(false);
             if import {
                 footer = footer.action(FooterAction::new(IconId::new("folder_open"), words.menu_import.clone()));
@@ -106,11 +130,20 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
                 browser = browser.drop_zone(zone);
             }
             let listed = browser.show(ui);
-            (size.edit, listed.events)
+            (size, listed.events)
         });
         let response = shown.output;
-        let (diameter, events) = shown.inner.unwrap_or_else(|| (EditResponse::lifted(response.clone(), EditEvents::new(), None), Vec::new()));
-        BrushesPanelOutput { response, diameter, picks: picks_of(events) }
+        let Some((size, events)) = shown.inner else {
+            let diameter = EditResponse::lifted(response.clone(), EditEvents::new(), None);
+            return BrushesPanelOutput { response, diameter, size_out_of_range: None, size_rejected: false, picks: Vec::new() };
+        };
+        BrushesPanelOutput {
+            response,
+            diameter: size.edit,
+            size_out_of_range: size.out_of_range,
+            size_rejected: size.rejected,
+            picks: picks_of(events),
+        }
     }
 }
 
