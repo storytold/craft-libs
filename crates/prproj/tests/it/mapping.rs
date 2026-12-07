@@ -330,7 +330,7 @@ fn markers_keep_kind_and_their_exact_colour() {
 fn track_state_captions_and_overlaps_are_carried_or_reported() {
     let mut off = clip("off", 0, 2);
     off.disabled = true;
-    let mut v = track("video", 0, vec![off, clip("over", 1, 3)]);
+    let mut v = track("video", 0, vec![off, clip("adjacent", 2, 4), clip("later", 6, 8), clip("gap", 4, 6), clip("over", 1, 3)]);
     v.name = Some("Picture".into());
     v.locked = true;
     let mut a = track("audio", 0, vec![clip("sound", 0, 2)]);
@@ -345,6 +345,7 @@ fn track_state_captions_and_overlaps_are_carried_or_reported() {
     assert_eq!(v1.name, "Picture");
     assert!(v1.locked);
     assert!(!v1.items[0].enabled);
+    assert_eq!(v1.items.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), ["off", "adjacent", "gap", "later"]);
     assert_eq!(seq.video_tracks[1].items[0].name, "over", "an overlapping clip moves up a track");
     assert!(!seq.audio_tracks[0].enabled);
     assert_eq!(seq.audio_tracks[0].items[0].effects.iter().filter(|e| e.effect == "volume").count(), 1);

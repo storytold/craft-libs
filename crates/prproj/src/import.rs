@@ -240,11 +240,27 @@ impl<'d> Imp<'d, '_, '_> {
             }
             t.locked = track.locked;
             t.enabled = !track.muted;
+            let mut sorted_preferred_transitions = false;
             let mut landed: Vec<(usize, ClipId, &'d Item)> = Vec::new();
             for item in &track.items {
                 let Some(clip) = self.clip(&settings, kind, item, &mut links) else { continue };
                 let clip_id = clip.id;
-                match self.b.place(&mut seq, kind, track.index, clip) {
+                // The preferred track already exists. Its items are sorted and nonoverlapping,
+                // so a clip after the last item can be appended without a scan or an item sort.
+                let preferred = &mut seq.tracks_mut(kind)[track.index];
+                let placed = if preferred.items.last().is_none_or(|last| last.end() <= clip.start) {
+                    if !sorted_preferred_transitions {
+                        // Builder::place also sorts transitions already on the destination track.
+                        // No transitions are added while placing this source track's clips.
+                        preferred.transitions.sort_by_key(|transition| transition.start);
+                        sorted_preferred_transitions = true;
+                    }
+                    preferred.items.push(clip);
+                    Some(track.index)
+                } else {
+                    self.b.place(&mut seq, kind, track.index, clip)
+                };
+                match placed {
                     Some(i) => {
                         if i != track.index {
                             self.warn(format!(
