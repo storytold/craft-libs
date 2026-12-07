@@ -576,6 +576,8 @@ struct Probe {
     name: &'static str,
     refuses: Option<StandInKey>,
     ignores: Option<StandInKey>,
+    /// Lends the pointer to a stand-in while it takes the press (`CanvasTool::lends`).
+    lends: bool,
     secondary: bool,
     every_move: bool,
     snaps: bool,
@@ -601,6 +603,7 @@ impl Probe {
             name,
             refuses: None,
             ignores: None,
+            lends: false,
             secondary: false,
             every_move: false,
             snaps: false,
@@ -685,6 +688,10 @@ impl CanvasTool for Probe {
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
         (button == PointerButton::Primary || (self.secondary && button == PointerButton::Secondary)) && !holds(self.refuses, mods)
+    }
+
+    fn lends(&self, _: &ToolContext<'_>) -> bool {
+        self.lends
     }
 
     fn takes_every_move(&self) -> bool {
@@ -889,6 +896,32 @@ fn a_held_command_or_alt_runs_its_stand_in_for_one_gesture() {
     let at = rig.centre();
     rig.fixture.hold(Modifiers::COMMAND).frame(vec![pointer::moved(at)]).frame_held(vec![pointer::press(at)]).frame(vec![pointer::release(at)]);
     assert!(!rig.calls().iter().any(|call| call == "command press"), "Cmd over the selected Hand is Zoom In: {:?}", rig.calls());
+}
+
+/// A selected tool that takes a Command press but lends the pointer where it would leave the press to the stand-in
+/// (photocraft#11749: the Eyedropper off a colour sampler): hover and cursor follow the lending, and the press still
+/// reaches the selected tool first.
+#[trial]
+fn a_tool_that_takes_the_press_lends_the_pointer_where_it_says() {
+    for lends in [false, true] {
+        let log = Log::default();
+        let mut main = Probe::new("main", &log);
+        main.ignores = Some(StandInKey::Command);
+        main.lends = lends;
+        let mut rig = Rig::new(main, &log, None);
+        let at = rig.centre();
+        rig.fixture.hold(Modifiers::COMMAND).frame(vec![pointer::moved(at + BY)]);
+        let (want, owner) = if lends { (CursorIcon::Crosshair, "command") } else { (CursorIcon::Default, "main") };
+        assert_eq!(*rig.cursor.borrow(), Some(Cursor::System(want)), "lends {lends}: the cursor is the {owner} tool's");
+        assert!(rig.calls().iter().any(|call| *call == format!("{owner} hover")), "lends {lends}: {:?}", rig.calls());
+        let (main_pass, command_pass) = (rig.main.borrow().pass_time, rig.command.borrow().pass_time);
+        assert_eq!(command_pass == main_pass, lends, "lends {lends}: a lent stand-in is brought up to the pass first");
+        rig.log.borrow_mut().clear();
+        rig.fixture.frame_held(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]);
+        let calls: Vec<String> = rig.calls().into_iter().filter(|call| !call.ends_with("hover")).collect();
+        assert_eq!(&calls[..2], ["main press", "command press"], "lends {lends}: the press asks the selected tool first: {calls:?}");
+        rig.fixture.hold(Modifiers::NONE);
+    }
 }
 
 /// The app's cancel ends a gesture a stand-in holds on that stand-in: the host built with the pass's stand-ins picks the
