@@ -1552,6 +1552,46 @@ fn a_failed_flush_after_creating_the_file_keeps_the_new_content() {
     }
 }
 
+/// A refused rename to a missing file whose folder is moved away before the flush after the copy:
+/// the file is not at its path, so the save is not reported as written, and the error says where
+/// the file and the new content went.
+#[cfg(unix)]
+#[test]
+fn a_folder_moved_before_the_flush_after_creating_the_file_is_not_reported_as_written() {
+    let d = TempDir::new("created_moved");
+    let folder = d.0.join("in");
+    let moved = d.0.join("moved");
+    std::fs::create_dir(&folder).unwrap();
+    let p = folder.join("doc.craft");
+    let flushes = Cell::new(0);
+    let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
+    // The recovery folder's flush works; the folder moves before the flush after the copy.
+    fs.flushing = Box::new(|_| {
+        flushes.set(flushes.get() + 1);
+        if flushes.get() == 2 {
+            std::fs::rename(&folder, &moved).unwrap();
+        }
+    });
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}");
+    assert!(!written_but_not_flushed(&e), "the file is not at its path: {e}");
+    assert!(!read_only_location(&e), "{e}");
+    assert!(!p.exists());
+    assert_eq!(std::fs::read(moved.join("doc.craft")).unwrap(), b"new");
+    let left: Vec<_> = names(&moved).into_iter().filter(|n| n != "doc.craft").collect();
+    let [new] = left.as_slice() else { panic!("the new content: {left:?}") };
+    assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()) && e.to_string().contains("moved or removed"), "{e}");
+}
+
+/// File identities on Windows: the name and the open file are the same file only when the volume
+/// serial number and the file index both match.
+#[test]
+fn file_ids_match_only_on_the_same_volume_and_index() {
+    assert!(same_file_id((7, 42), (7, 42)));
+    assert!(!same_file_id((7, 42), (7, 43)), "another file on the same volume");
+    assert!(!same_file_id((7, 42), (8, 42)), "the same index on another volume");
+}
+
 /// A refused rename to a missing file whose copy fails: the file this save created is removed
 /// while this save still holds its lock, so another writer cannot fill it first.
 #[cfg(not(target_arch = "wasm32"))]

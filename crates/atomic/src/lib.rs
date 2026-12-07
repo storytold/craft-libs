@@ -787,6 +787,16 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
                     let _ = fs.remove(&new);
                     Ok(())
                 }
+                // The folder is no longer at its path: the file was written into it, but neither
+                // the file nor the new content is where the caller looks for them.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    let kept = new.file_name().map_or_else(|| new.display().to_string(), |n| n.to_string_lossy().into_owned());
+                    let why = format!(
+                        "cannot save {}: its folder was moved or removed after the file was written ({e}); the file and the new content ({kept}) went with the folder",
+                        path.display()
+                    );
+                    Err(io::Error::new(e.kind(), RecoveryError(why)))
+                }
                 // The file is written; only its name may not survive a power loss.
                 Err(e) => {
                     let why = format!("{e}; the new content is also kept in {}", new.display());
@@ -891,8 +901,8 @@ fn open_in_place(target: &Path) -> io::Result<File> {
 }
 
 /// `Ok` when `to` is still the regular file at `target`'s name: not a link put there, and (Unix)
-/// the same file the name holds, with no other name. Windows checks only that the name and `to`
-/// are both regular files.
+/// the same file the name holds (on Windows, the same volume serial number and file index), with
+/// no other name.
 fn still_at_name(target: &Path, to: &File) -> io::Result<()> {
     let at_name = std::fs::symlink_metadata(target)?;
     let opened = to.metadata()?;
@@ -901,16 +911,38 @@ fn still_at_name(target: &Path, to: &File) -> io::Result<()> {
         use std::os::unix::fs::MetadataExt;
         (at_name.dev(), at_name.ino()) == (opened.dev(), opened.ino())
     };
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let (same, links) = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS: a link put at the name is
+        // opened itself, not the file it points to. No access right is needed to read the identity.
+        let name = OpenOptions::new().access_mode(0).custom_flags(0x0020_0000 | 0x0200_0000).open(target)?;
+        let name = winapi_util::file::information(winapi_util::HandleRef::from_file(&name))?;
+        let file = winapi_util::file::information(winapi_util::HandleRef::from_file(to))?;
+        let id = |i: &winapi_util::file::Information| (i.volume_serial_number(), i.file_index());
+        (same_file_id(id(&name), id(&file)), file.number_of_links())
+    };
+    #[cfg(not(any(unix, windows)))]
     let same = true;
     if !at_name.is_file() || !opened.is_file() || !same {
         return Err(io::Error::other("the file changed while it was opened"));
+    }
+    #[cfg(windows)]
+    if links > 1 {
+        return Err(io::Error::other("the file has more than one name"));
     }
     #[cfg(unix)]
     if std::os::unix::fs::MetadataExt::nlink(&opened) > 1 {
         return Err(io::Error::other("the file has more than one name"));
     }
     Ok(())
+}
+
+/// Whether two (volume serial number, file index) pairs name the same file: both parts must match,
+/// since file indexes are numbered per volume.
+#[cfg_attr(not(windows), allow(dead_code, reason = "used on Windows and by the tests"))]
+fn same_file_id(at_name: (u64, u64), opened: (u64, u64)) -> bool {
+    at_name == opened
 }
 
 /// `Ok` when `to` is the file that was at the destination's name when the save started (Unix).
