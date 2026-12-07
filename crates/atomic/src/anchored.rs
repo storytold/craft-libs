@@ -45,18 +45,7 @@ pub(crate) fn replace_checked(path: &Path, fill: impl FnOnce(&mut File) -> io::R
     }
 
     let (tmp, mut file) = create_stage(&dir, &name, existed).map_err(|e| write_error(e, path, &real, existed))?;
-    // The private handle keeps the original stage open until cleanup finishes, even if `fill` replaces `file`.
-    // A handle that can't be made fails the save before anything is written, and the stage it just
-    // created is removed.
-    let stage_handle = match file.try_clone() {
-        Ok(handle) => handle,
-        Err(e) => {
-            drop(file);
-            let _ = rustix::fs::unlinkat(&dir, &tmp, AtFlags::empty());
-            return Err(write_error(e, path, &real, existed));
-        }
-    };
-    let staged = rustix::fs::fstat(&stage_handle).ok().map(|s| (s.st_dev, s.st_ino));
+    let staged = rustix::fs::fstat(&file).ok().map(|s| (s.st_dev, s.st_ino));
     let remove_tmp = || {
         // Best effort: the temporary file is all there is to clean up. The name is removed only when it
         // still holds the file this save created, so a file put there before this check stays. A file put
@@ -65,6 +54,17 @@ pub(crate) fn replace_checked(path: &Path, fill: impl FnOnce(&mut File) -> io::R
         let at_name = rustix::fs::statat(&dir, &tmp, AtFlags::SYMLINK_NOFOLLOW).ok().map(|s| (s.st_dev, s.st_ino));
         if staged.is_some() && at_name == staged {
             let _ = rustix::fs::unlinkat(&dir, &tmp, AtFlags::empty());
+        }
+    };
+    // The private handle keeps the original stage open until cleanup finishes, even if `fill` replaces `file`.
+    // A handle that can't be made fails the save before anything is written. The stage it just created
+    // is removed under the same check, while `file` still holds it open.
+    let stage_handle = match file.try_clone() {
+        Ok(handle) => handle,
+        Err(e) => {
+            remove_tmp();
+            drop(file);
+            return Err(write_error(e, path, &real, existed));
         }
     };
     let written = fill(&mut file)
