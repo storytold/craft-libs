@@ -101,9 +101,9 @@ impl TextureStoreOptions {
         Self::with_budget(32 * MIB, 512)
     }
 
-    /// Document pages: 128 MiB and 64 entries.
+    /// Document pages: 64 MiB and 32 entries.
     pub const fn pages() -> Self {
-        Self::with_budget(128 * MIB, 64)
+        Self::with_budget(64 * MIB, 32)
     }
 
     /// Video frames and other named images: 64 MiB and 512 entries.
@@ -291,9 +291,23 @@ const PAGE_COUNT: usize = 4;
 /// Transparent texels between pictures, so linear filtering never bleeds one into the next.
 const PAGE_GAP: u32 = 2;
 
+/// Packed page side chosen from `max_side` so small UI/icon stores allocate compact 512–1024 px
+/// pages (1–4 MiB) instead of 2048 px (16 MiB) upfront.
+fn packed_page_side(max_side: u32, device_side: u32) -> u32 {
+    let target = match max_side {
+        0..=256 => 512,
+        257..=512 => 1024,
+        _ => PAGE_SIDE,
+    };
+    target.min(device_side).max(1)
+}
+
 /// A shared texture of a packed store, filled row by row.
 struct Page {
     handle: TextureHandle,
+    /// Active replay leases referencing pixels on this page; while strong_count > 1, the page cannot be restarted or
+    /// dropped in place.
+    lease: Arc<()>,
     side: u32,
     /// Where the next picture goes: the current row's left edge and top, and the row's height.
     x: u32,
@@ -306,6 +320,9 @@ struct Page {
 }
 
 impl Page {
+    fn leased(&self) -> bool {
+        Arc::strong_count(&self.lease) > 1
+    }
     /// A free spot for a picture of `size`, taken; `None` when the page has no room for it.
     fn place(&mut self, size: PixelSize) -> Option<[u32; 2]> {
         let (w, h) = (size.width, size.height);
@@ -395,6 +412,8 @@ struct Inner<K> {
     uploads: usize,
     upload_bytes: usize,
     evicted: usize,
+    /// Last frame a cache-read (`state`) ran an eviction sweep, so repeated protected hits in one frame stay O(1).
+    read_evict_frame: Option<u64>,
     /// Debug names of the egui textures (`"<salt>/<n>"`).
     name: Arc<str>,
     next_name: u64,
@@ -581,10 +600,10 @@ impl<K: TextureKey> TextureStore<K> {
     /// own. Two passes of one frame share its number, so a page drawn from in the first pass is kept in the second.
     fn put_packed(&self, ctx: &Context, image: ColorImage, frame: u64, side: u32) -> Result<(CachedTexture, Picture), ColorImage> {
         let size = texels(image.size);
-        let page_side = PAGE_SIDE.min(side);
         let Some(max_side) = self.options.packed else {
             return Err(image);
         };
+        let page_side = packed_page_side(max_side, side);
         if size.width == 0 || size.height == 0 || size.width.max(size.height) > max_side.min(page_side) {
             return Err(image);
         }
@@ -718,17 +737,44 @@ impl<K: TextureKey> TextureStore<K> {
         });
     }
 
-    /// Drops every entry (another library opened); a packed store's pages start over and keep their textures.
+    /// Drops every entry (another library opened); unleased packed pages start over and keep their textures, while
+    /// leased pages detach so active replay records keep theirs intact.
     pub fn clear(&self, ctx: &Context) {
         self.with(ctx, |inner| {
             let all: Vec<K> = inner.entries.keys().cloned().collect();
             for key in &all {
                 inner.remove(key);
             }
-            for page in 0..inner.pages.len() {
-                inner.restart(page);
+            let mut idx = 0;
+            while idx < inner.pages.len() {
+                if inner.pages[idx].leased() {
+                    inner.drop_page(idx);
+                } else {
+                    inner.restart(idx);
+                    idx += 1;
+                }
             }
         });
+    }
+
+    /// Removes all entries and releases packed atlas page handles instead of keeping them for reuse.
+    pub(super) fn purge(&self, ctx: &Context) {
+        self.clear(ctx);
+        self.with(ctx, |inner| {
+            while !inner.pages.is_empty() {
+                inner.drop_page(inner.pages.len() - 1);
+            }
+        });
+    }
+
+    /// Returns a cloned texture handle and lease token for the packed page holding `key`, if any.
+    pub(super) fn packed_lease(&self, ctx: &Context, key: &K) -> Option<(TextureHandle, Arc<()>)> {
+        self.with(ctx, |inner| {
+            let Picture::Packed { page, .. } = &inner.entries.get(key)?.picture else {
+                return None;
+            };
+            inner.pages.get(*page).map(|shared| (shared.handle.clone(), Arc::clone(&shared.lease)))
+        })
     }
 
     /// Whether this frame's upload allowance has room for one more upload of `bytes`: fewer than `uploads_per_pass`
@@ -800,6 +846,7 @@ impl<K: TextureKey> Inner<K> {
             uploads: 0,
             upload_bytes: 0,
             evicted: 0,
+            read_evict_frame: None,
             name,
             next_name: 0,
             doomed: Vec::new(),
@@ -817,13 +864,18 @@ impl<K: TextureKey> Inner<K> {
             shared.seen = frame;
         }
         let same = entry.revision == revision;
-        match (&entry.picture, shown(&self.pages, &entry.picture)) {
+        let state = match (&entry.picture, shown(&self.pages, &entry.picture)) {
             (_, Some(texture)) if same => TextureState::Ready(texture),
             (_, Some(texture)) => TextureState::Loading { stand_in: Some(texture), waited: None },
             (Picture::Empty, _) if same => TextureState::Empty,
             (Picture::Failed(failure), _) if same => TextureState::Failed { failure: failure.clone() },
             _ => TextureState::Missing,
+        };
+        if self.read_evict_frame != Some(frame) {
+            self.read_evict_frame = Some(frame);
+            self.evict(frame);
         }
+        state
     }
 
     /// How many pages a packed store keeps: `PAGE_COUNT`, fewer when the byte budget holds fewer pages of `side`,
@@ -852,14 +904,20 @@ impl<K: TextureKey> Inner<K> {
         if self.pages.len() < self.page_limit(side) {
             return Some(Spot::New { name: self.next_texture_name() });
         }
-        let index = self.pages.iter().enumerate().filter(|(_, page)| page.seen < frame).min_by_key(|(_, page)| page.seen).map(|(index, _)| index)?;
+        let index = self
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(_, page)| page.seen < frame && !page.leased())
+            .min_by_key(|(_, page)| page.seen)
+            .map(|(index, _)| index)?;
         self.restart(index);
         on(index, self.pages.get_mut(index)?)
     }
 
     /// Adds a page with `handle`, `side` texels square, and takes a spot for a picture of `size` on it.
     fn add_page(&mut self, handle: TextureHandle, side: u32, size: PixelSize) -> Option<(usize, [u32; 2])> {
-        let mut page = Page { handle, side, x: 0, y: 0, row_height: 0, seen: 0, stale: false };
+        let mut page = Page { handle, lease: Arc::new(()), side, x: 0, y: 0, row_height: 0, seen: 0, stale: false };
         let origin = page.place(size)?;
         self.bytes += byte_size(PixelSize::new(side, side));
         self.pages.push(page);
@@ -961,7 +1019,7 @@ impl<K: TextureKey> Inner<K> {
         let protected = frame.saturating_sub(1);
         let mut units: Vec<(u64, Unit<K>)> =
             self.entries.iter().filter(|(_, entry)| entry.seen < protected).map(|(key, entry)| (entry.seen, Unit::Entry(key.clone()))).collect();
-        units.extend(self.pages.iter().filter(|page| page.seen < protected).map(|page| (page.seen, Unit::Page(page.handle.id()))));
+        units.extend(self.pages.iter().filter(|page| page.seen < protected && !page.leased()).map(|page| (page.seen, Unit::Page(page.handle.id()))));
         units.sort_by_key(|(seen, _)| *seen);
         for (_, unit) in units {
             if self.within_budget() {

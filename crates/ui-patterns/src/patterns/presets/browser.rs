@@ -14,7 +14,7 @@ pub use reorder::PresetReorder;
 
 use super::event::{PresetEvent, PresetOutput};
 use super::footer::{PresetFooter, PresetFooterEvent, PresetFooterOptions};
-use super::model::{CellShape, PresetRow, PresetRowMenu, PresetTiles, ThumbInfo, children_end, has_captions};
+use super::model::{CellShape, PresetListStyle, PresetRow, PresetRowMenu, PresetTiles, ThumbInfo, children_end, has_captions};
 use super::source::PresetSource;
 use super::state::{DefaultOpen, PresetState, PresetView};
 use super::words::PresetWords;
@@ -27,7 +27,7 @@ use crate::contract::{
 };
 use crate::display::Divider;
 use crate::layout_components::Stack;
-use crate::list::{List, ListRow, RowInk, ThumbSize};
+use crate::list::{List, ListRow, RowInk, ThumbPoints, ThumbSize};
 use crate::menu::{Menu, MenuItem};
 use crate::notices::{Notice, NoticeLayout};
 use crate::primitives::{ContentPainterCx, IconSpec};
@@ -376,6 +376,9 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// How large the grid view's tiles are; the list view is the same for both.
     #[prop]
     tiles: PresetTiles,
+    /// How to show thumbnails in list view. Grid tiles keep their existing settings.
+    #[prop]
+    list_style: PresetListStyle,
     /// The zoom the thumbnails span and how it steps; the footer's slider uses the same.
     #[prop]
     thumb_range: TileZoom,
@@ -403,6 +406,11 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// nothing.
     #[prop]
     row_menu: PresetRowMenu,
+    /// Accepts an exactly empty inline name for preset items. Off by default; groups and whitespace-only input
+    /// still keep their old names. The host remains responsible for identity uniqueness and a meaningful
+    /// accessible name on rows whose visible label is empty.
+    #[prop]
+    allow_empty_inline_rename: bool,
     /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`).
     #[prop(func = "Fn(&K) -> Vec<Entry<String>>")]
     row_items: Option<RowItems<'a, K>>,
@@ -452,7 +460,7 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     #[prop(quantity = "room the host's panel offers, in points")]
     room_height: Option<f32>,
     /// The columns of tiles the grid asks for where it takes its width from its content (a popover): its width holds
-    /// this many tiles. 0 asks for none.
+    /// this many tiles. 0 asks for one tile's width.
     #[prop]
     columns: u16,
     /// What the browser shows when `rows` is empty, in place of the default words.
@@ -475,6 +483,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             reveal: None,
             cell_shape: CellShape::Square,
             tiles: PresetTiles::Thumbnails,
+            list_style: PresetListStyle::Zoom,
             thumb_range: TileZoom::Ladder,
             default_open: DefaultOpen::All,
             toolbar: false,
@@ -483,6 +492,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             tools_at_start: false,
             band: None,
             row_menu: PresetRowMenu::Standard,
+            allow_empty_inline_rename: false,
             row_items: None,
             drags: false,
             group_heads: GroupHeads::Titled,
@@ -825,6 +835,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             reveal,
             cell_shape,
             tiles: tile_size,
+            list_style,
             thumb_range,
             default_open,
             toolbar,
@@ -833,6 +844,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             tools_at_start,
             mut band,
             row_menu,
+            allow_empty_inline_rename,
             row_items,
             drags,
             group_heads,
@@ -938,12 +950,14 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 menu_target,
                 cell_shape,
                 tiles: tile_size,
+                list_style,
                 columns,
                 max_rows,
                 reorder,
                 drop_zone,
                 actions: &actions,
                 row_menu,
+                allow_empty_inline_rename,
                 drags,
                 group_heads,
                 host: (tip_painter.is_some() || row_items.is_some() || !drops.is_empty() || !payloads.is_empty()).then(|| {
@@ -1062,12 +1076,14 @@ struct ListProps<'p, 'a, K: 'static> {
     menu_target: Option<K>,
     cell_shape: CellShape,
     tiles: PresetTiles,
+    list_style: PresetListStyle,
     columns: u16,
     max_rows: Option<u16>,
     reorder: Option<PresetReorder>,
     drop_zone: Option<DropZone>,
     actions: &'p [Label],
     row_menu: PresetRowMenu,
+    allow_empty_inline_rename: bool,
     drags: bool,
     group_heads: GroupHeads,
     /// The host's closures; `None` without any, so the view keys on its plain props alone.
@@ -1255,7 +1271,11 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         let open: Vec<bool> = shown.iter().map(|&at| open_flags[at]).collect();
         let source_rows = Shown::new(rows, shown.clone(), open, true, actions.len());
         let map = Rc::new(RowMap { rows, displayed: shown.clone() });
-        let thumb_size = list_thumb(zoom);
+        let thumb_size = match props.list_style {
+            PresetListStyle::Zoom => Some(list_thumb(zoom)),
+            PresetListStyle::TextOnly => None,
+            PresetListStyle::ThumbnailRows(height) => Some(ThumbSize::Custom(ThumbPoints::new(height))),
+        };
         let mut list = List::<BrowserKey>::new(label.clone())
             .id(list_id)
             .tree(true)
@@ -1269,6 +1289,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .can_rename(rename_row)
             .can_drag(can_drag)
             .accepts(list_accepts);
+        if props.list_style == PresetListStyle::TextOnly {
+            list = list.row_height(RowHeight::Text);
+        }
         if reorder.is_some() {
             list = list.reorder(ReorderRule::new().into_groups());
         }
@@ -1324,8 +1347,11 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             for (icon, name) in &row.trailing {
                 line = line.trailing_icon(icon.clone(), name.clone());
             }
-            let draw = paint(row, icx.row.selected);
-            line.thumb_aspect(thumb_size, row.preview.as_ref().map_or(aspect, |preview| preview.aspect), move |cx, rect| draw(cx, rect))
+            if let Some(size) = thumb_size {
+                let draw = paint(row, icx.row.selected);
+                line = line.thumb_aspect(size, row.preview.as_ref().map_or(aspect, |preview| preview.aspect), move |cx, rect| draw(cx, rect));
+            }
+            line
         });
         (out.response.clone(), map, Pass { seen: seen(out.events), grid: Vec::new() })
     };
@@ -1334,7 +1360,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     if let Some(zone) = drop_zone {
         let target = ZoneDrop { source: response.id, rows, zone };
         if let Some((key, at)) = drag::zone_target(ui, list_id.with("drop zone"), zone, &target) {
-            events.push(PresetEvent::DropAt { key, at, mods: crate::runtime::pointer::frame(ui.ctx()).pick_mods });
+            events.push(PresetEvent::DropAt { key, at, mods: drag::drop_modifiers(ui.ctx()) });
         }
     }
     let toggle = |flags: &mut Vec<bool>, events: &mut Vec<PresetEvent<K>>, at: usize, open: Option<bool>| {
@@ -1458,12 +1484,10 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                     let ended = matches!(edit.phase(), Some(GesturePhase::Commit) | None);
                     if let (true, Some(rename)) = (ended, edit.value())
                         && let Some(key) = rename.key.preset::<K>()
+                        && let Some(text) = row_of(key)
+                            .and_then(|at| inline_name(&rows[at].label, &rename.name, props.allow_empty_inline_rename && !rows[at].is_group()))
                     {
-                        let text = rename.name.trim();
-                        let changed = row_of(key).is_some_and(|at| rows[at].label != text);
-                        if changed && !text.is_empty() {
-                            events.push(PresetEvent::Rename { key: key.clone(), text: text.to_owned() });
-                        }
+                        events.push(PresetEvent::Rename { key: key.clone(), text: text.to_owned() });
                     }
                 }
             }
@@ -1537,4 +1561,10 @@ fn grid_group_row<'s, K>(shown: &'s [usize], rows: &[PresetRow<K>], group: usize
 /// The id of the browser's list, derived from the browser's id.
 fn rows_id(scope: Id) -> Id {
     scope.with("browser-rows")
+}
+
+/// Preserve the normal trimmed-name policy while allowing only an explicitly opted-in, exactly empty edit.
+fn inline_name<'a>(previous: &str, typed: &'a str, allow_empty: bool) -> Option<&'a str> {
+    let text = typed.trim();
+    (previous != text && (!text.is_empty() || (allow_empty && typed.is_empty()))).then_some(text)
 }

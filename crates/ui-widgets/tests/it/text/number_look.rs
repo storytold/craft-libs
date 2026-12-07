@@ -84,6 +84,31 @@ fn an_inline_field_edits_its_whole_run_and_commits_the_number() {
     assert_eq!(inline.value.get(), Some(46.0), "the number edited inside the run commits without its unit");
 }
 
+/// Whether the latest frame painted a shape over the whole of `rect`: the field's box.
+fn boxed(fixture: &Fixture, rect: Rect) -> bool {
+    fixture.shape_bounds().iter().any(|shape| shape.expand(1.0).contains_rect(rect) && rect.expand(1.0).contains_rect(*shape))
+}
+
+/// The plain look paints the value at the field's end with no box at rest; focus, an edit, shows the box.
+#[trial]
+fn a_plain_field_shows_its_value_at_its_end_and_its_box_only_in_an_edit() {
+    let field = Rc::new(Cell::new((Id::NULL, Rect::NOTHING)));
+    let f = field.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = NumberField::new("Scale", Bind::bound(&mut Some(0.5))).range(0.0..=1.0).id_salt("scale").show(ui);
+        f.set((out.response.id, out.response.rect));
+    });
+    fixture.root_value(NumberLook::Plain);
+    fixture.settle();
+    let (_, rect) = field.get();
+    let run = fixture.texts().iter().find(|run| run.text.starts_with("0")).map(|run| run.rect).unwrap_or(Rect::NOTHING);
+    assert!(rect.contains_rect(run) && run.center().x > rect.center().x, "the value ends at the field's end: {run:?} in {rect:?}");
+    assert!(!boxed(&fixture, rect), "no box at rest");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    assert!(boxed(&fixture, field.get().1), "the focused field shows its box");
+}
+
 /// At the measured precision a percentage reads whole where the standard precision writes one decimal: the same
 /// field shows fewer digits.
 #[trial]
@@ -186,4 +211,28 @@ fn inches_under_the_inch_mark_read_and_write_with_it() {
     fixture.key(Key::Enter, Modifiers::NONE);
     fixture.settle();
     assert_eq!(value.get(), Some(216.0), "a typed abbreviation reads as inches");
+}
+
+/// A field written in metres under the inline look reads "30mm" as millimetres: its unit's text ends the typed unit
+/// but is not the whole of it.
+#[trial]
+fn an_inline_metres_field_reads_a_typed_millimetre_length_whole() {
+    let value = Rc::new(Cell::new(Some(72.0)));
+    let v = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = v.get();
+        let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Metres, 72.0);
+        NumberField::length("Width", Bind::bound(&mut shown), lengths).show(ui);
+        v.set(shown);
+    });
+    fixture.root_value(NumberLook::Inline);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("30mm");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    let points = value.get().unwrap_or_default();
+    let millimetres = 30.0 / 25.4 * 72.0;
+    assert!((points - millimetres).abs() < 0.5, "30 mm, not 30 m: {points} pt");
 }

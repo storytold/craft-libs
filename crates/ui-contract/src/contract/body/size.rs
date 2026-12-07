@@ -6,6 +6,7 @@ use super::regions::{RegionSizes, end_full_height, footer_in_body, footer_in_end
 use super::scroll::scroll_of;
 use crate::contract::run::ShowAt;
 use crate::contract::{ContainerProps, Mount, PadEdges, PaneEdge, ShellPane, Sizing};
+use crate::layout;
 use crate::runtime::egui::areas;
 use crate::runtime::env::Env;
 use crate::runtime::layout_memory;
@@ -255,7 +256,8 @@ impl<'b> BodyHooks<'b> {
     /// What the regions took together, padding included, from the records a measuring run left in this pass, when they
     /// serve a run offered its keyed room (`keyed_room`): on each axis the room equals the recorded one, or the
     /// container is not given that axis, took less than the recorded room (the room did not bound it) and fits in the
-    /// room now.
+    /// room now. A `Stack` measured in an unbounded height and now given the height it took serves too when no child
+    /// fills its height (`layout::content_fills`): it lays its children out as measured.
     pub(super) fn reusable(&self, props: &ContainerProps, ctx: &Context, id: Id, pad: Vec2, tolerance: f32) -> Option<Vec2> {
         let body = layout_memory::measured(ctx, id)?;
         let region =
@@ -265,7 +267,12 @@ impl<'b> BodyHooks<'b> {
         let fits = |now: f32, was: f32, given: bool, took: f32| layout_memory::Measured::serves(now, was, given, took, tolerance);
         let full = self.regions_size(props, body.took, header, footer, end) + pad;
         let room = self.keyed_room();
-        if !(fits(room.x, body.room.x, self.wide(), full.x) && fits(room.y, body.room.y, self.given.1, full.y)) {
+        let at_took = self.given.1
+            && body.room.y.is_infinite()
+            && (room.y - full.y).abs() <= tolerance
+            && matches!(props.layout, layout::BodyLayout::Stack)
+            && layout::content_fills(ctx, sub(id, "layout")) == Some(0);
+        if !(fits(room.x, body.room.x, self.wide(), full.x) && (at_took || fits(room.y, body.room.y, self.given.1, full.y))) {
             return None;
         }
         let body = if self.open { body.took } else { Vec2::ZERO };
@@ -345,7 +352,7 @@ impl<'b> BodyHooks<'b> {
     pub(super) fn wanted_width(&self, props: &ContainerProps) -> Option<f32> {
         self.measured_body.map(|body| {
             let (header, end) = (self.measured_header.unwrap_or(Vec2::ZERO), self.measured_end.unwrap_or(Vec2::ZERO));
-            self.regions_size(props, body, header, self.measured_footer, end).x.max(self.least_width)
+            self.regions_size(props, body, header, self.measured_footer, end).x.max(self.least_width).min(self.most_width)
         })
     }
 
@@ -429,7 +436,12 @@ impl<'b> BodyHooks<'b> {
                     let y = shares_view.then(|| crate::layout::view_room(ui, env, craft_behavior::Axis::Y)).flatten().unwrap_or(room.y);
                     // A body that fills the height of the row line it stands on runs in that line.
                     let y = self.line_height(props, env, at).unwrap_or(y);
-                    Vec2::new(cap.map_or(room.x, |cap| room.x.min(cap)), props.room_height.unwrap_or(y))
+                    // A most height is a share of the flow's whole height, not of what the earlier siblings left: in the
+                    // real run a sibling above that fills has taken its share already, which the measuring run counted as
+                    // nothing. It never exceeds what is left.
+                    let whole = if env.unbounded.1 { f32::INFINITY } else { ui.max_rect().height() };
+                    let most = props.most_height.map(|crate::contract::MostHeight::Share(share)| (whole * share).min(y));
+                    Vec2::new(cap.map_or(room.x, |cap| room.x.min(cap)), props.room_height.or(most).unwrap_or(y))
                 }
             },
         }

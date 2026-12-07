@@ -22,6 +22,8 @@ mod grayscale;
 mod image_tiles;
 /// Plan the two passes of manual two-sided printing and handle spooler replies.
 pub mod manual_duplex;
+/// Print as image: the pixel grid a printed region is drawn on.
+pub mod raster;
 pub mod spool;
 pub mod submission;
 

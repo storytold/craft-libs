@@ -641,7 +641,7 @@ fn queue_duplex_leaves_missing_or_invalid_defaults_to_the_driver() {
     }
 }
 
-/// (IPP Everywhere's default) shrank an A4 sheet into its 3 mm margins, to 97 %.
+/// Exact-size keeps legacy CUPS compatibility and overrides default IPP scaling; shrink-to-fit is unchanged.
 #[trial]
 fn each_scaling_reaches_cups_as_exactly_these_options() {
     let args = |scaling: Scaling, apple: bool| spool::lp_args_for(&Job { scaling, ..Job::default() }, apple).join(" ");

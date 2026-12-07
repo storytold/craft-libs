@@ -119,13 +119,13 @@ impl Body<'_> {
         }
     }
 
-    /// The hex field: an entry sets the colour with the edited colour's alpha.
+    /// The hex field: an entry sets the colour with the edited colour's alpha. It is empty for a host's `edited(None)`.
     fn hex(&mut self, ui: &mut Ui) {
         let color = self.color();
-        let words = self.words;
+        let (words, shown) = (self.words, self.shown(color.to_rgba()));
         let edit = Field::new(words.hex_color.clone())
             .side(HexField::hash_label())
-            .show(ui, |ui, _| TextField::hex(words.hex_color.clone(), Bind::given(color.to_rgba())).show(ui))
+            .show(ui, |ui, _| TextField::hex(words.hex_color.clone(), Bind::given(shown)).show(ui))
             .inner;
         for event in edit.into_iter().flat_map(|edit| edit.events) {
             self.push_from_complete(self.target, event.map(|rgba| PickedColor::rgb(Srgba::from(rgba).with_alpha(color.a))));

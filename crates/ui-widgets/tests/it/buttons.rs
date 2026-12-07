@@ -1078,7 +1078,13 @@ fn an_independent_split_menu_keeps_its_actions_reachable_without_enabling_the_ma
         });
         fixture.settle();
         let arrow = fixture.by_label("Trace options").expect("the menu part");
-        let main = fixture.by_label("Trace").expect("the split").rect;
+        let split = fixture.by_label("Trace").expect("the split");
+        assert!(
+            !fixture.tree().declares_key(split.node, craft_ui::testing::access::Declared::Click),
+            "a split whose main command is unavailable offers assistive technology no Click"
+        );
+        assert!(fixture.tree().declares_key(arrow.node, craft_ui::testing::access::Declared::Click), "the available arrow still offers Click");
+        let main = split.rect;
         let main_at = if body { pos2(main.center().x, (main.top() + arrow.rect.top()) / 2.0) } else { main.left_center() + vec2(2.0, 0.0) };
         fixture.click_at(main_at).settle();
         fixture.key(Key::Tab, Modifiers::NONE).key(Key::Space, Modifiers::NONE).settle();

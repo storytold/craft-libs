@@ -471,7 +471,7 @@ fn flatten(path: &BezPath) -> Result<Vec<(Vec<Point>, bool)>, Error> {
     const MAX_POINTS: usize = 2_000_000;
     let mut contours: Vec<(Vec<Point>, bool)> = Vec::new();
     let mut count = 0usize;
-    vectorcraft_geom::flatten(path.iter(), 0.05, |element| {
+    craft_geom::flatten(path.iter(), 0.05, |element| {
         count = count.saturating_add(1);
         if count > MAX_POINTS {
             return;

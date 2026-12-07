@@ -175,6 +175,8 @@ pub struct NumberCodec {
     round_trip_f32: bool,
     /// A positive value is written with its `+` ([`NumberCodec::explicit_plus`]).
     plus: bool,
+    /// A leading plus is an absolute sign when reading typed values.
+    absolute_plus: bool,
 }
 
 impl fmt::Debug for NumberCodec {
@@ -188,6 +190,7 @@ impl fmt::Debug for NumberCodec {
             .field("signed_zoom", &self.signed_zoom)
             .field("round_trip_f32", &self.round_trip_f32)
             .field("plus", &self.plus)
+            .field("absolute_plus", &self.absolute_plus)
             .field("custom", &self.custom.is_some())
             .field("primary", &self.primary.is_some())
             .finish()
@@ -214,6 +217,7 @@ impl PartialEq for NumberCodec {
             && self.signed_zoom == other.signed_zoom
             && self.round_trip_f32 == other.round_trip_f32
             && self.plus == other.plus
+            && self.absolute_plus == other.absolute_plus
             && same_custom
             && same_primary
     }
@@ -247,6 +251,13 @@ const STEP_TOLERANCE: f64 = 1e-9;
 const NUMBER_SAMPLE: &str = "0000.00";
 
 impl NumberCodec {
+    /// Reads a leading `+` as an absolute sign without changing how positive values are written.
+    /// The reader still handles expressions and relative multiplication/division.
+    pub fn leading_plus_absolute(mut self, on: bool) -> Self {
+        self.reader = self.reader.leading_plus_absolute(on);
+        self
+    }
+
     /// A codec reading with `reader` and writing at most `decimals` decimal places.
     pub fn new(reader: Reader, decimals: usize) -> Self {
         NumberCodec {
@@ -260,6 +271,7 @@ impl NumberCodec {
             signed_zoom: false,
             round_trip_f32: false,
             plus: false,
+            absolute_plus: false,
         }
     }
 
@@ -277,6 +289,12 @@ impl NumberCodec {
     /// input, including the sign.
     pub fn explicit_plus(mut self) -> Self {
         self.plus = true;
+        self
+    }
+
+    /// A leading `+` is the number's sign: `+20` reads as 20 from any starting value.
+    pub fn absolute_plus(mut self) -> Self {
+        self.absolute_plus = true;
         self
     }
 
@@ -357,13 +375,26 @@ impl NumberCodec {
         self
     }
 
+    /// Read only ASCII digits, minus signs and the reader's decimal separator. Other characters
+    /// are discarded before parsing one absolute number. For example, `"a7%"` reads as 7 and
+    /// `"33.6"` reads as 336 with a decimal comma. A malformed result is rejected.
+    /// This policy applies to parsing and leaves the field's typing filter and formatting intact.
+    pub fn filtered_decimal(self) -> Self {
+        let decimal = self.reader.decimal_separator();
+        self.parse_with(move |text| {
+            let allowed = |&c: &char| c.is_ascii_digit() || c == '-' || c == decimal;
+            let kept: String = text.chars().filter(allowed).map(|c| if c == decimal { '.' } else { c }).collect();
+            kept.parse().ok()
+        })
+    }
+
     fn parse_builtin(&self, trimmed: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
         if self.zoom {
             return self.read_zoom(trimmed).map(|(number, note)| (Some(number), note));
         }
         // Without an edit-start operand the reader already treats a leading `+` as a unary sign. Take that
         // path directly rather than retrying each shorter suffix, and leave signed shares as absolute amounts.
-        let absolute_plus = self.plus && trimmed.starts_with('+');
+        let absolute_plus = (self.plus || self.absolute_plus) && trimmed.starts_with('+');
         if self.share
             && !absolute_plus
             && let Some(share_of_start) = self.reader.share(trimmed)
@@ -471,9 +502,10 @@ impl Codec for NumberCodec {
         Ok((value, note))
     }
 
-    /// Zoom typing takes ASCII digits, `/` and the decimal separator, with an optional minus; other fields take every character.
+    /// Zoom typing takes digits of any script the reader reads, `/` and the decimal separator, with an optional minus;
+    /// other fields take every character.
     fn filter(&self, c: char) -> bool {
-        !self.zoom || c.is_ascii_digit() || (self.signed_zoom && c == '-') || c == '/' || c == self.reader.decimal_separator()
+        !self.zoom || crate::quantity::digit(c).is_some() || (self.signed_zoom && c == '-') || c == '/' || c == self.reader.decimal_separator()
     }
 
     fn sample(&self, _current: &Option<f64>) -> Cow<'_, str> {
@@ -492,6 +524,18 @@ mod tests {
         assert_eq!(one.format(&Some(-0.04)), "0");
         assert_eq!(one.format(&Some(-0.06)), "-0.1");
         assert_eq!(NumberCodec::new(Reader::new(), 1).fixed().format(&Some(-0.04)), "0.0");
+    }
+
+    /// A zoom field lets through the digits its reader reads, in any script, and reads them as ASCII digits.
+    #[test]
+    fn zoom_typing_takes_digits_of_any_script() {
+        let zoom = NumberCodec::new(Reader::new(), 2).zoom_typing();
+        for c in ['5', '૫', '৫', '५', '٥'] {
+            assert!(zoom.filter(c), "{c}");
+        }
+        assert!(!zoom.filter('x') && !zoom.filter('+'));
+        assert_eq!(zoom.parse("૧૫૦", &None), zoom.parse("150", &None));
+        assert_eq!(zoom.parse("૮/૪", &None), zoom.parse("8/4", &None));
     }
 
     #[test]

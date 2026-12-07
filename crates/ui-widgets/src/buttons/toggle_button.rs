@@ -55,6 +55,9 @@ pub struct ToggleButton<'a> {
     /// An icon at the reading end, mirrored right to left.
     #[prop(into)]
     trailing_icon: Option<IconSpec<'a>>,
+    /// The text the face paints instead of its label, which remains the accessible name.
+    #[prop(into)]
+    painted: Option<Label>,
     /// The type role of the label, for a path or a value in `Mono`; the label role by default.
     #[prop]
     role: Option<TypeRole>,
@@ -84,6 +87,7 @@ impl<'a> ToggleButton<'a> {
             icon: None,
             on_icon: None,
             trailing_icon: None,
+            painted: None,
             role: None,
             icon_only: false,
             escape_disarms: false,
@@ -101,6 +105,7 @@ impl<'a> ToggleButton<'a> {
             icon: None,
             on_icon: None,
             trailing_icon: None,
+            painted: None,
             role: None,
             icon_only: false,
             escape_disarms: false,
@@ -114,7 +119,7 @@ impl<'a> ToggleButton<'a> {
         let lead = if on { self.on_icon.as_ref().or(self.icon.as_ref()) } else { self.icon.as_ref() };
         FaceSpec {
             arrangement: self.arrangement,
-            label: if self.icon_only { "" } else { label },
+            label: if self.icon_only { "" } else { self.painted.as_ref().map_or(label, Label::as_str) },
             role: self.role,
             lead,
             picture: None,

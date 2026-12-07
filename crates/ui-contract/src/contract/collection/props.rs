@@ -5,6 +5,7 @@ use super::events::ListDrag;
 use crate::contract::{Notch, ScrollAnchor};
 pub use crate::runtime::env::RowPressed;
 use crate::runtime::env::{Counted, Label};
+pub use crate::runtime::keys::HoverKeys;
 use crate::style::StyleCx;
 use craft_behavior::{Axis, ColumnKey, CopyKeys, MiddleButton, ReorderKeys};
 use std::any::Any;
@@ -47,18 +48,6 @@ pub enum SelectMode {
     Cells,
 }
 
-/// Where Delete and Backspace can target a deletable collection.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum DeleteTarget {
-    /// Only while the collection has keyboard focus.
-    #[default]
-    Focus,
-    /// Also while the pointer is over the collection and no text editor or modal owns the keys. Delete acts on the
-    /// picked rows, or on the current row when none are picked, falling back to the lead.
-    FocusOrHover,
-}
-
 /// What a row drag shows while it runs. The text is the count word for the dragged items
 /// (`CollectionProps::drag_count`), else the number of items for several and the item's text for one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,7 +72,7 @@ pub struct ReorderRule {
     /// The held key that turns a drag into a copy (8.4); `None`: a drag only moves.
     pub copy: Option<CopyKeys>,
     /// In a tree, a drop or a stacking-key move may land inside a group, and `ReorderMove::parent` names the group. A row
-    /// that `has_children` is a group; an open group without visible children takes items through the middle of its row.
+    /// that allows a center drop can take items through the middle of its row. The default uses `has_children`.
     pub into_groups: bool,
     /// The key scheme that reorders the collection's items; default `Stacking`.
     pub keys: ReorderKeys,
@@ -297,8 +286,8 @@ pub struct CollectionProps {
     pub marquee: bool,
     /// Delete and Backspace at the lead report `CollectionEvent::Delete`.
     pub deletable: bool,
-    /// Where a deletable collection takes Delete and Backspace.
-    pub delete_target: DeleteTarget,
+    /// The item keys the collection also takes while the pointer is over it.
+    pub hover_keys: HoverKeys,
     /// Map a row drag to the payloads that other drop targets take (8.4), one per type. A map starts row drags by
     /// itself, with or without a reorder rule.
     pub drag_payloads: Vec<DragPayload>,
@@ -446,7 +435,7 @@ impl CollectionProps {
             item_keys: ItemKeys::Own,
             marquee: false,
             deletable: false,
-            delete_target: DeleteTarget::Focus,
+            hover_keys: HoverKeys::NONE,
             drag_payloads: Vec::new(),
             drag_count: None,
             drag_preview: RowPreview::Badge,
@@ -680,10 +669,10 @@ impl CollectionProps {
         self
     }
 
-    /// Sets where a deletable collection takes Delete and Backspace.
+    /// Sets the item keys the collection also takes while the pointer is over it ([`HoverKeys`]).
     #[must_use]
-    pub const fn delete_target(mut self, target: DeleteTarget) -> Self {
-        self.delete_target = target;
+    pub const fn hover_keys(mut self, keys: HoverKeys) -> Self {
+        self.hover_keys = keys;
         self
     }
 

@@ -280,11 +280,11 @@ Request the catalog on a worker because a driver may take time to respond.
 
 Windows dependencies: the maintained [`winprint` fork](https://github.com/storytold/winprint.rs)
 (BSD-3-Clause, pinned to an immutable Git revision, its PDFium-downloading `pdfium` feature off) and `winsafe` (MIT) hold every Win32 and WinRT call, so the crate keeps `unsafe` forbidden;
-`roxmltree` reads PrintTickets and `miniz_oxide` inflates PDF streams. `winprint` 0.2.1 lists
-reqwest (with rustls) and sigstore crates as non-optional build-dependencies, used only by its
-`pdfium` feature: they compile into its build script on Windows but not into the library. Apps
-running `cargo deny` need a licence exception for `webpki-root-certs` (CDLA-Permissive-2.0, CA
-list data reqwest brings) and an advisory ignore for RUSTSEC-2024-0370 (`proc-macro-error`
+`roxmltree` reads PrintTickets and `miniz_oxide` inflates PDF streams. With its
+`pdfium` feature off, `winprint` does not depend on `webpki-root-certs`. An app running `cargo deny` needs a license exception
+for `webpki-root-certs` (CDLA-Permissive-2.0, CA list data) only when its audited graph contains
+that crate (`cargo tree -i webpki-root-certs` with the audit's targets and features). An app whose audit
+includes `winprint` needs an advisory ignore for RUSTSEC-2024-0370 (`proc-macro-error`
 unmaintained, a compile-time proc macro of winprint's `fmt-derive`).
 
 `craft_print::rgb` exposes the safe `craft-winprint-gdi` API for native driver settings,
@@ -309,7 +309,8 @@ that draw their own dialog around the panel use it. `PrintDialog` is Photoshop's
 paper, printable area, image box and marks (when the app gives a `PrintSheet`; without one the dialog shows its
 `message`), the panel, and the app's `PrintSection` rows (`ParamRows`), with Print,
 Cancel and Done in the footer. Dragging the image box reports its total travel from the press in paper points as
-`EditEvents`. `HostedPrint` is the same dialog owned by a `DialogHost`. It holds no discovery closure: it asks with
+`EditEvents`. The window is titled "Print Settings" ("Print" with `PrintLayout::Document`) unless the app sets
+`title`. `HostedPrint` is the same dialog owned by a `DialogHost`. It holds no discovery closure: it asks with
 `take_refresh` (the first pass and each Refresh) and the app answers with `listen`, passing `discover()` or its own
 receiver, so a list that needs the app's session works too. `State::listen` takes the receiver and refuses while a
 discovery or a job runs.

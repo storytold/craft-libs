@@ -7,7 +7,7 @@ use craft_ui::contract::{
 };
 use craft_ui::style::StyleCx;
 use craft_ui_test_kit::contract::PlainStyle;
-use egui::{Rect, Response, Ui, Vec2};
+use egui::{Id, Rect, Response, Ui, Vec2};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 
@@ -127,11 +127,17 @@ pub struct Row {
     #[common]
     common: Common,
     seen: Option<&'static Cell<Rect>>,
+    scroll_owner: Option<&'static Cell<Option<Id>>>,
 }
 
 impl Row {
     pub fn new() -> Self {
-        Row { common: Common::new(), seen: None }
+        Row { common: Common::new(), seen: None, scroll_owner: None }
+    }
+
+    pub fn record_scroll_owner(mut self, owner: &'static Cell<Option<Id>>) -> Self {
+        self.scroll_owner = Some(owner);
+        self
     }
 }
 
@@ -147,6 +153,9 @@ impl Component for Row {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if let Some(seen) = self.seen {
             seen.set(cx.rect);
+        }
+        if let Some(owner) = self.scroll_owner {
+            owner.set(craft_ui::testing::layout::scroll_owner(&cx.env));
         }
     }
 
@@ -256,6 +265,12 @@ impl<'a> List<'a> {
 
     pub fn selection(mut self, selection: Bind<'a, Selection<usize>>) -> Self {
         self.selection = Some(selection);
+        self
+    }
+
+    /// Deletable and renamable, taking `keys` under the pointer too.
+    pub fn hover_keys(mut self, keys: craft_ui::contract::HoverKeys) -> Self {
+        self.items = self.items.deletable(true).rename(true).hover_keys(keys);
         self
     }
 
