@@ -336,11 +336,12 @@ impl Injected {
     }
 
     /// Drops the steps in flight whose pass has run and that do not rest, and the lanes left empty. `passes` holds
-    /// each lane's viewport pass count. A resting step ends in the input hook, which reads the input time.
+    /// each lane's viewport pass count. A resting step ends in the input hook, which reads the input time. A step some
+    /// of whose events wait for the next frame stays: that frame carries it on ([`input_hook`]).
     fn settle(&mut self, passes: &[(ViewportId, u64)]) {
         for (viewport, nr) in passes {
             if let Some(lane) = self.lanes.get_mut(viewport)
-                && lane.flight.as_ref().is_some_and(|flight| flight.pass < *nr && flight.until.is_none() && !flight.held_back)
+                && lane.flight.as_ref().is_some_and(|flight| flight.pass < *nr && flight.until.is_none() && !flight.held_back && !flight.waits)
             {
                 lane.flight = None;
             }
@@ -504,9 +505,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
                     }
                     return !lane.queue.is_empty();
                 }
-                // A rerun of the frame that held the step back gets none of what it held: the step's events still wait
-                // for the next frame, so the step stays in flight, and a cancel finds it.
-                if flight.held_back && contains_run(&waiting, &flight.step.events) {
+                // A rerun of the frame that held the step back, whole or in part, gets none of what it held: the step's
+                // events still wait for the next frame, so the step stays in flight, and a cancel finds it.
+                let still_waits = |flight: &Flight| flight.step.events.iter().any(|event| waiting.iter().any(|held| same_input(held, event)));
+                if (flight.held_back && contains_run(&waiting, &flight.step.events)) || (flight.waits && still_waits(flight)) {
                     return !lane.queue.is_empty();
                 }
                 if let (Some(until), Some(now)) = (flight.until, input.time)

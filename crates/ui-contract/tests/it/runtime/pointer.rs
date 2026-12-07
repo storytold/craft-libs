@@ -897,6 +897,115 @@ fn a_cancel_drops_an_injected_ctrl_wheel_held_back_as_a_pinch() {
     assert!(host.injected_idle(), "nothing stays queued or in flight");
 }
 
+/// What one pass saw while an injected step the key stage split ran.
+#[derive(Debug)]
+struct SplitPass {
+    /// The frame the pass belongs to.
+    frame: u64,
+    /// How many injected moves (y = [`QUEUED_Y`]) its input has.
+    moves: usize,
+    /// `injected_pass` read in the pass.
+    injected: bool,
+    /// The focus egui has in the pass.
+    focused: Option<egui::Id>,
+}
+
+/// What `ctx`'s running pass sees, as [`SplitPass`].
+fn split_pass(ctx: &egui::Context) -> SplitPass {
+    let moves = ctx
+        .input(|input| input.events.iter().filter(|event| matches!(event, egui::Event::PointerMoved(at) if (at.y - QUEUED_Y).abs() < 0.5)).count());
+    SplitPass {
+        frame: ctx.cumulative_frame_nr(),
+        moves,
+        injected: craft_ui::runtime::windows::WindowHost::of(ctx).injected_pass(),
+        focused: craft_ui::testing::focus::egui_focused(ctx),
+    }
+}
+
+/// Two focus stops, so Tab moves the focus between them rather than going to egui.
+fn two_stops(ui: &mut Ui) {
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::testing::focus::{Stop, named_id, register_stop, widget};
+    for name in ["first", "second"] {
+        widget(ui, named_id(name));
+        register_stop(ui.ctx(), Stop::new(named_id(name), KeyUse::of(craft_behavior::Input::Pointer)));
+    }
+}
+
+/// Queues an injected Shift+Tab held down and an injected move after it, then runs a frame in which the user types
+/// "a": the Shift+Tab step joins that frame as a Shift and a Tab press, and the key stage holds a Tab after key input
+/// for the next frame, so the step's Shift arrives and its Tab waits.
+fn split_shift_tab(frames: &mut Frames, show: &mut impl FnMut(&mut Ui)) -> usize {
+    use craft_ui::runtime::windows::{InjectedPointer, WindowHost};
+    use craft_ui::testing::input::{key_press, text};
+    let host = WindowHost::of(&frames.ctx);
+    host.inject_key(egui::ViewportId::ROOT, craft_keymap::Key::Tab, craft_keymap::Mods::SHIFT, true);
+    host.inject_pointer(egui::ViewportId::ROOT, InjectedPointer::move_to(Pos2::new(20.0, QUEUED_Y), craft_keymap::Mods::SHIFT, None));
+    frames.frame(vec![key_press(egui::Key::A, egui::Modifiers::NONE), text("a")], show)
+}
+
+/// Checks that the frame after the split one got the held Tab as the client's step and took no next step: the Tab
+/// moves the focus there, and the injected move comes one frame later still.
+fn assert_rest_carried_alone(log: &[SplitPass]) {
+    let split = log.first().expect("the split frame ran");
+    let (f, before) = (split.frame, split.focused);
+    assert!(log.iter().filter(|pass| pass.frame == f).all(|pass| pass.focused == before), "the Tab waits for the next frame: {log:?}");
+    let next: Vec<&SplitPass> = log.iter().filter(|pass| pass.frame == f + 1).collect();
+    assert!(!next.is_empty() && next.iter().all(|pass| pass.injected), "the frame that gets the Tab is the client's: {log:?}");
+    assert!(log.iter().any(|pass| pass.frame > f && pass.focused != before), "the held Tab arrives and moves the focus: {log:?}");
+    let moved = log.iter().find(|pass| pass.moves > 0).map(|pass| pass.frame);
+    assert_eq!(moved, Some(f + 2), "the frame that gets the Tab takes no next step, so the move comes a frame later: {log:?}");
+}
+
+/// An injected step the key stage split (its Shift arrived, its Tab waits) stays in flight past the pass end, where the
+/// app asks whether the input is idle as a control channel does: the frame that gets the Tab is the client's and takes
+/// no next step.
+#[trial]
+fn a_partly_held_injected_step_stays_in_flight_until_the_rest_arrives() {
+    let log: Rc<RefCell<Vec<SplitPass>>> = Rc::default();
+    let sink = log.clone();
+    let mut show = move |ui: &mut Ui| {
+        two_stops(ui);
+        let ctx = ui.ctx().clone();
+        sink.borrow_mut().push(split_pass(&ctx));
+        craft_ui::runtime::windows::WindowHost::of(&ctx).injected_idle_at_pass_end();
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    log.borrow_mut().clear();
+    split_shift_tab(&mut frames, &mut show);
+    frames.idle(4, &mut show);
+    assert_rest_carried_alone(&log.borrow());
+}
+
+/// The frame an injected step the key stage split entered runs twice (the app discards its first pass): the rerun gets
+/// none of what waits, and the step stays in flight, so the frame that gets the Tab is the client's and takes no next
+/// step.
+#[trial]
+fn a_rerun_of_the_frame_that_split_an_injected_step_keeps_it_in_flight() {
+    let log: Rc<RefCell<Vec<SplitPass>>> = Rc::default();
+    let rerun = Rc::new(std::cell::Cell::new(false));
+    let (sink, discard) = (log.clone(), rerun.clone());
+    let mut show = move |ui: &mut Ui| {
+        two_stops(ui);
+        let ctx = ui.ctx().clone();
+        if discard.get() && ctx.current_pass_index() == 0 {
+            ctx.request_discard("the frame that split the step runs twice");
+        }
+        sink.borrow_mut().push(split_pass(&ctx));
+        craft_ui::runtime::windows::WindowHost::of(&ctx).injected_idle_at_pass_end();
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    log.borrow_mut().clear();
+    rerun.set(true);
+    let passes = split_shift_tab(&mut frames, &mut show);
+    rerun.set(false);
+    assert_eq!(passes, 2, "the frame ran twice");
+    frames.idle(4, &mut show);
+    assert_rest_carried_alone(&log.borrow());
+}
+
 fn downs(phases: &[PressPhase]) -> usize {
     phases.iter().filter(|phase| matches!(phase, PressPhase::Down { .. })).count()
 }
