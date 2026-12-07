@@ -42,9 +42,9 @@ fn main() {
     deflate_egui_fonts(Path::new(&out));
 }
 
-/// Deflate egui's default fonts and the suite's interface face into `OUT_DIR/egui_fonts/` for `fonts::deflated_default_definitions`:
-/// egui's `default_fonts` feature embeds the same files uncompressed (1.4 MB), more than a web
-/// build's size budget allows.
+/// Write egui's default fonts and the suite's interface face into `OUT_DIR/egui_fonts/` for `fonts::deflated_default_definitions`,
+/// both as they are (for desktop builds) and deflated (for the web build): egui's `default_fonts` feature embeds the same
+/// files uncompressed (1.4 MB), more than a web build's size budget allows.
 fn deflate_egui_fonts(out: &Path) {
     use std::io::Write as _;
     let dir = out.join("egui_fonts");
@@ -64,6 +64,8 @@ fn deflate_egui_fonts(out: &Path) {
         .collect();
     std::fs::create_dir_all(&dir).expect("create egui_fonts");
     for (name, bytes) in fonts.into_iter().chain(inter.iter().map(|(name, bytes)| (*name, bytes.as_slice()))) {
+        // Desktop builds embed this uncompressed copy, which the OS maps from the binary instead of the heap.
+        std::fs::write(dir.join(format!("{name}.ttf")), bytes).expect("write egui font");
         let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
         z.write_all(bytes).expect("deflate");
         std::fs::write(dir.join(format!("{name}.ttf.deflate")), z.finish().expect("deflate")).expect("write egui font");

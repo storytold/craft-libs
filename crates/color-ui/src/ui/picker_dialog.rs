@@ -18,7 +18,7 @@ use craft_theme::variant::Tone;
 use craft_theme::{ChannelPrecision, ColorModel, DefaultOn, RgbModel, Srgba, builtin_models};
 use craft_ui::choice::{SwatchArrangement, SwatchSpacing, SwatchTable};
 use craft_ui::contract::{
-    Bind, CanvasGesture, CollectionEvent, Entry, FooterSlot, Gap, Sampler as _, Show as _, ShowCollection as _, ShowContainer as _,
+    Bind, CanvasGesture, CollectionEvent, Entry, FooterSlot, Gap, LeastWidth, Sampler as _, Show as _, ShowCollection as _, ShowContainer as _,
 };
 use craft_ui::dialog::{
     ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, serde_fields, set_serde_field,
@@ -127,10 +127,11 @@ impl PickerSwatches {
 
 /// The Color Swatches view: the library `Select` over the chosen library's spaced palette, whose cell equal to the colour
 /// in `held` is marked and whose pick replaces `held`; the notice for a library without swatches. `library` is the
-/// remembered index, which may lie past the end; it is written only when the user chooses another. The dialog's buttons
-/// stand in the cell after it, as they head the Full picker's second column. `selected`, the swatch the colour was
-/// picked from, is the marked cell when its library is shown. Returns the swatch clicked this pass, also one with the
-/// colour already held, whose colour `held` then takes.
+/// remembered index, which may lie past the end; it is written only when the user chooses another. The library and its
+/// palette keep one width, a dialog paragraph's line (`LeastWidth::Palette`), so the palette wraps its swatches into
+/// rows of that width whatever the library holds. The dialog's buttons stand in the cell after it, as they head the Full
+/// picker's second column. `selected`, the swatch the colour was picked from, is the marked cell when its library is
+/// shown. Returns the swatch clicked this pass, also one with the colour already held, whose colour `held` then takes.
 fn show_swatches(
     ui: &mut Ui,
     view: &PickerSwatches,
@@ -142,7 +143,7 @@ fn show_swatches(
     let mut chosen = (*library).min(view.libraries.len().saturating_sub(1));
     let mut clicked = None;
     Grid::new(TWO_COLUMNS).fit(GridFit::Fixed).cells(CellAlign::Top).gap(Gap::Section).show(ui, |ui, _| {
-        Stack::new().show(ui, |ui, _| {
+        Stack::new().width(LeastWidth::Palette).show(ui, |ui, _| {
             if !view.libraries.is_empty() {
                 let entries: Vec<Entry<usize>> = view.libraries.iter().enumerate().map(|(i, lib)| Entry::new(i, lib.name.clone())).collect();
                 let shown = Select::new(library_label.clone(), Bind::given(chosen), &entries).show(ui);

@@ -275,10 +275,13 @@ impl<V: NumberValue> Codec for Ruled<V> {
         if text.trim().is_empty() && (self.mixed || V::blank().is_none()) {
             return Err(NotAValue);
         }
+        let (read, mut note) = self.inner.parse_tagged(self.unwritten(text), &self.shown(start))?;
         // A scaled f32's shortest shown text need not divide back to the same stored f32. Keeping the current
         // spelling is not an edit; range and positive-only checks still apply to the original stored value.
+        // A rejected fraction still reports even when the draft is that unchanged spelling.
         if self.round_trip_f32
             && !self.mixed
+            && !(self.whole_only && self.reject_fractional_typing && read.is_some_and(|number| number.fract() != 0.0))
             && !text.trim().is_empty()
             && text == self.format(start)
             && let Some(number) = start.number()
@@ -287,7 +290,6 @@ impl<V: NumberValue> Codec for Ruled<V> {
         {
             return Ok((V::of_number(number), ParseNote::default()));
         }
-        let (read, mut note) = self.inner.parse_tagged(self.unwritten(text), &self.shown(start))?;
         match read {
             Some(number) => {
                 if self.positive_only && number <= 0.0 {
@@ -296,7 +298,8 @@ impl<V: NumberValue> Codec for Ruled<V> {
                 let fraction = self.whole_only && number.fract() != 0.0;
                 note.held = (fraction || number < self.rule.low || number > self.rule.high).then_some(number);
                 // Reject before the text step changes the shown value: a scrub may begin in this same pass.
-                if fraction && self.reject_fractional_typing {
+                // A mixed field's start is only a text placeholder, never a value to write over every target.
+                if fraction && self.reject_fractional_typing && !self.mixed {
                     return Ok((start.clone(), note));
                 }
                 let stored = self.held(number) / self.scale;
@@ -310,9 +313,9 @@ impl<V: NumberValue> Codec for Ruled<V> {
     fn applies_as_typed(&self, text: &str) -> bool {
         let text = self.unwritten(text);
         // The `+` an explicit-plus field writes is the number's own sign, so its own text is plain input there, as a
-        // negative number's `-` is; on a plain field a leading `+` stays the relative input `is_plain` refuses.
+        // negative number's `-` is. An opted-in absolute-plus reader follows the same rule; otherwise `+` stays relative.
         let plain = match text.trim_start().strip_prefix('+') {
-            Some(rest) if self.inner.writes_sign() => rest,
+            Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
         };
         !(self.whole_only && self.reject_fractional_typing)
