@@ -312,6 +312,23 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
         self.dirty = true;
     }
 
+    /// The app just wrote `key`'s file at `path` but may not read it (a write-only grant): records
+    /// the version's stamp as [`known_now`](Self::known_now) does, without reading the file for a
+    /// digest. The digest of an earlier version is dropped. Without `saved`,
+    /// [`check_disk`](Self::check_disk) and [`disk_differs`](Self::disk_differs) then count any
+    /// later change of stamp as a difference; with `saved`, each compares the bytes as it does
+    /// after [`known_now`](Self::known_now).
+    pub fn known_stamp_only(&mut self, key: K, path: &Path) {
+        if let Some(stamp) = FileStamp::at(path) {
+            self.known.insert(key.clone(), (path.to_path_buf(), stamp));
+            self.basis.insert(key.clone(), (path.to_path_buf(), stamp));
+        }
+        self.contents.remove(&key);
+        let epoch = self.epochs.entry(key).or_default();
+        *epoch = epoch.wrapping_add(1);
+        self.dirty = true;
+    }
+
     /// Stops tracking `key` (its document closed). A digest still being taken for it is not
     /// recorded.
     pub fn forget(&mut self, key: &K) {
