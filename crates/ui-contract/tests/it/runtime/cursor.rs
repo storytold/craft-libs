@@ -298,23 +298,6 @@ fn a_painted_pointer_is_drawn_in_the_cursor_colour() {
     }
 }
 
-/// The black arrow keeps black on a white edge under a theme whose cursor colour is white, where the plain arrow
-/// follows the theme; it has the plain arrow's shape and its tip on the same hotspot (photocraft#19884).
-#[trial]
-fn the_black_arrow_stays_black_under_a_light_cursor_theme() {
-    let mut frames = frames(linux(), 2.0);
-    frames.root(RootEnv::new().library_theme(tinted_theme(true)).mode(ModeChoice::Dark));
-    let themed = painted(&mut frames, PaintedCursor::arrow(false)).image.unwrap();
-    let black = painted(&mut frames, PaintedCursor::BlackArrow).image.unwrap();
-    let count = |image: &CustomCursorImage, dark: bool| {
-        image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 200 && p[..3].iter().all(|&c| if dark { c < 30 } else { c > 225 })).count()
-    };
-    assert!(count(&black, true) > count(&black, false), "the black arrow's body is black");
-    assert!(count(&black, false) > 0, "the black arrow's edge is white");
-    assert!(count(&themed, false) > count(&themed, true), "the plain arrow takes the theme's white cursor colour");
-    assert_eq!((black.size, black.hotspot), (themed.size, themed.hotspot), "the same arrow, tip on the same hotspot");
-}
-
 /// Artwork remains visible through the crosshair and an accent cannot colour the neutral selection or hand; the precise
 /// painting crosshair is black on a white halo, its gap round the centre dot kept.
 #[trial]
@@ -350,6 +333,23 @@ fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
             assert!(arm[3] > 200 && arm[0] < 30, "the precise crosshair's arm is black: {arm:?}");
         }
     }
+}
+
+/// The black arrow keeps black on a white edge under a theme whose cursor colour is white, where the plain arrow
+/// follows the theme; it has the plain arrow's shape and its tip on the same hotspot (photocraft#19884).
+#[trial]
+fn the_black_arrow_stays_black_under_a_light_cursor_theme() {
+    let mut frames = frames(linux(), 2.0);
+    frames.root(RootEnv::new().library_theme(tinted_theme(true)).mode(ModeChoice::Dark));
+    let themed = painted(&mut frames, PaintedCursor::arrow(false)).image.unwrap();
+    let black = painted(&mut frames, PaintedCursor::BlackArrow).image.unwrap();
+    let count = |image: &CustomCursorImage, dark: bool| {
+        image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 200 && p[..3].iter().all(|&c| if dark { c < 30 } else { c > 225 })).count()
+    };
+    assert!(count(&black, true) > count(&black, false), "the black arrow's body is black");
+    assert!(count(&black, false) > 0, "the black arrow's edge is white");
+    assert!(count(&themed, false) > count(&themed, true), "the plain arrow takes the theme's white cursor colour");
+    assert_eq!((black.size, black.hotspot), (themed.size, themed.hotspot), "the same arrow, tip on the same hotspot");
 }
 
 /// An unchanged pointer hands the window the same image, so the integration uploads it to the OS once; a new size or
