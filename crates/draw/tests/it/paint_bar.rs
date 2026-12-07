@@ -138,6 +138,23 @@ fn a_scrub_over_an_open_out_of_range_draft_reports_no_stale_keystroke() {
     assert_eq!(host.alerts[0].typed, 150.0, "that commit names the draft it closed");
 }
 
+/// The wheel steps a field under an open out-of-range draft without that draft being reported again: the pass is the
+/// wheel's, not a keystroke's, so a host that holds back out-of-range keystrokes still applies the step
+/// (photocraft#17612).
+#[trial]
+fn a_wheel_step_under_an_open_out_of_range_draft_reports_no_stale_keystroke() {
+    let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.opacity = 0.5);
+    type_without_commit(&mut fixture, "Opacity", "150");
+    let typed = host.borrow().live.clone();
+    assert_eq!(typed.len(), 1, "the keystroke that typed \"150\" is reported once: {typed:?}");
+    let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
+    fixture.frame(vec![moved(field.center())]);
+    fixture.frame(vec![wheel_lines(-1.0)]).settle();
+    let host = host.borrow();
+    assert!(host.values.opacity < 1.0, "the wheel stepped the value down: {}", host.values.opacity);
+    assert_eq!(host.live, typed, "the wheel's pass reports no keystroke: {:?}", host.live);
+}
+
 /// A draft that does not apply as typed stays out of the live report: the expression "150+50" waits for its commit,
 /// so the pass that steps the field reports its own value and never the expression's number (photocraft#17612).
 #[trial]
@@ -507,6 +524,17 @@ fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
             assert!(filtered < 0.1, "{label} {how} of 5.5 dropped the separator: {filtered}");
             assert!((filtered - unfiltered).abs() < 1e-9, "{label} {how}: {filtered} != {unfiltered} without the filter");
         }
+        // A host may deliver a composition's text as a typed text in the pass the composition ends (the web host can):
+        // that text keeps its separator too and never reads as 55.
+        let at_once = || {
+            vec![vec![
+                Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None }),
+                Event::Text("5.5".to_owned()),
+                Event::Ime(ImeEvent::Commit("5.5".to_owned())),
+            ]]
+        };
+        let filtered = entered(label, true, &at_once);
+        assert!(filtered < 0.1, "{label} one-pass composition of 5.5 kept its separator: {filtered}");
     }
 }
 

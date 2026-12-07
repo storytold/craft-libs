@@ -308,6 +308,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// as a drag on the slider would.
     track: f32,
     picked: Option<NumberPick>,
+    /// An arrow, the wheel or an AccessKit step or set proposed this pass's value, not the text: a draft the field
+    /// still holds open is no keystroke of this pass, so it reports no live range alert.
+    stepped: bool,
     /// The inside label's glyph before the text (`EnvView::inside_label`), measured in measure and parts for paint.
     leading: Vec<Adornment>,
     /// The unit, chevrons and any trailing step strip, measured in measure and parts for paint.
@@ -396,6 +399,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             scrub: false,
             track: 0.0,
             picked: None,
+            stepped: false,
             leading: Vec::new(),
             trailing: Vec::new(),
             value_width: 0.0,
@@ -773,7 +777,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// One step of `notches` (up positive) scaled by `scale`, from the applied value or from blank, by the stepper when
     /// the field has one and by the rule otherwise. A wheel run commits first and the step starts from the value it
     /// showed.
-    fn step_by(&self, cx: &mut Cx<'_, Self>, notches: i32, scale: f64) {
+    fn step_by(&mut self, cx: &mut Cx<'_, Self>, notches: i32, scale: f64) {
+        self.stepped = true;
         if cx.in_wheel_run() {
             cx.commit();
         }
@@ -1137,9 +1142,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 }
                 _ => None,
             };
+            self.stepped |= next.is_some();
             cx.wheel_run(wheel.phase, next);
         }
         if let Some(next) = cx.intents().take_set_value().filter(|v| !self.round_trip_f32 || (v.is_finite() && (*v as f32).is_finite())) {
+            self.stepped = true;
             if cx.in_wheel_run() {
                 cx.commit();
             }
@@ -1219,7 +1226,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let out_of_range = committed.and_then(|note| note.held).map(|typed| self.range_alert(typed, self.shown_number(cx.value())));
         let edit = cx.edit_response();
         let proposed = edit.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
-        let live_out_of_range = (committed.is_none() && proposed).then(|| self.live_alert(&cx)).flatten();
+        let live_out_of_range = (committed.is_none() && proposed && !self.stepped).then(|| self.live_alert(&cx)).flatten();
         NumberOutput {
             edit,
             preset: self.picked,
