@@ -1131,7 +1131,9 @@ fn a_detail_rebuilt_after_a_pan_has_the_texels_of_a_whole_read() {
         });
         fixture.room(CANVAS).record_paint();
         fixture.settle();
-        let _ = fixture.take_paint();
+        if let Some(mut paint) = fixture.take_paint() {
+            paint.textures_delta.clear();
+        }
         // On to the document's far corner, where the last texels are partial at one texel per two pixels.
         let moved = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(8700.0, 5800.0), device_zoom);
         view.set(moved);
@@ -1142,11 +1144,13 @@ fn a_detail_rebuilt_after_a_pan_has_the_texels_of_a_whole_read() {
         let extent = [plan.region.width(), plan.region.height()].map(|n| (n as u32).div_ceil(factor) as usize);
         let mut whole = ColorImage::filled(extent, Color32::TRANSPARENT);
         document.read(plan.region, factor, &mut whole);
-        let paint = fixture.take_paint().expect("paint is recorded");
-        let put = paint.textures_delta.set.iter().flat_map(|(_, deltas)| deltas.iter()).find_map(|delta| match &delta.image {
+        let mut paint = fixture.take_paint().expect("paint is recorded");
+        let put = paint.textures_delta.set.values().flatten().find_map(|delta| match &delta.image {
             egui::ImageData::Color(image) if delta.pos.is_none() && image.size == extent => Some(Arc::clone(image)),
             _ => None,
         });
+        // A renderer applies the deltas; the test only reads them.
+        paint.textures_delta.clear();
         let put = put.unwrap_or_else(|| panic!("the pan puts a detail texture of {extent:?} texels"));
         let region = i64::from(plan.region.width()) * i64::from(plan.region.height());
         assert!(document.read.get() < region, "factor {factor}: the pan read only part of the new region");

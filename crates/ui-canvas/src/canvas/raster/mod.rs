@@ -238,6 +238,8 @@ struct Held {
     /// The texels of the detail textures shown, so a new detail region reads only what they do not hold
     /// ([`RasterDisplay::detail_image`]).
     details: Vec<KeptDetail>,
+    /// Counts the display's updates: a detail gives its texels only to the regions of a later update.
+    update: u64,
 }
 
 /// The texels of a detail texture at the revision they show.
@@ -246,6 +248,8 @@ struct KeptDetail {
     plan: DetailPlan,
     revision: Revision,
     image: Arc<ColorImage>,
+    /// The update that put it.
+    update: u64,
 }
 
 /// What a display did in a pass.
@@ -510,17 +514,18 @@ impl<'a> RasterDisplay<'a> {
         (store.put(ctx, level, revision, image), read)
     }
 
-    /// The texels of detail `plan` at the source's `revision`, and the part of its region read for them. A kept detail
-    /// of the same revision and factor that overlaps it on the same texel grid gives the texels the two share, and only
-    /// the rest is read: a pan that moves the region by a step reads that step's strip, not the whole view again
-    /// (photocraft#21699). The texels are kept for the next region.
+    /// The texels of detail `plan` at the source's `revision`, and the part of its region read for them. A detail kept
+    /// from an earlier update, of the same revision and factor, that overlaps it on the same texel grid gives the texels
+    /// the two share, and only the rest is read: a pan that moves the region by a step reads that step's strip, not the
+    /// whole view again (photocraft#21699). The details of one update (a wrapping display's copies) read on their own.
+    /// The texels are kept for the next region.
     fn detail_image(source: &dyn RasterSource, held: &mut Held, plan: DetailPlan, revision: Revision) -> (ColorImage, PixelRect) {
         let (region, factor) = (plan.region, plan.factor);
         let origin = [region.x0, region.y0];
         let shared = held
             .details
             .iter()
-            .filter(|kept| kept.revision == revision && kept.plan.factor == factor)
+            .filter(|kept| kept.update < held.update && kept.revision == revision && kept.plan.factor == factor)
             .find_map(|kept| shares_texels(kept.plan.region, region, factor).map(|shared| (Arc::clone(&kept.image), kept.plan.region, shared)));
         let (image, read) = match shared {
             None => (Self::read_region(source, region, factor), region),
@@ -541,7 +546,7 @@ impl<'a> RasterDisplay<'a> {
             }
         };
         held.details.retain(|kept| kept.plan != plan);
-        held.details.push(KeptDetail { plan, revision, image: Arc::new(image.clone()) });
+        held.details.push(KeptDetail { plan, revision, image: Arc::new(image.clone()), update: held.update });
         (image, read)
     }
 
@@ -616,6 +621,7 @@ impl Component for RasterDisplay<'_> {
             (None, Extent::Tiled) => (document, Tiles::covering(space.view.visible(), whole)),
         };
         let mut held = std::mem::take(cx.keep::<Held>());
+        held.update = held.update.wrapping_add(1);
         let source = match &self.picture {
             Picture::Source(source) if !document.is_empty() => *source,
             // An empty document, or a picture the app paints: the display holds no textures.
