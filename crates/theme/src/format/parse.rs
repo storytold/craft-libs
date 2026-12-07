@@ -5,14 +5,15 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::keys::{
-    ACCENT, BEVEL, CONTRAST_INTENT, CONTROLS, FLAT, FULL, KNOB, NEUTRAL, PILL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, STATUS, STATUS_KEYS, VARIANTS, WELLS,
-    WIDTH, lookup,
+    ACCENT, BEVEL, CONTRAST_INTENT, CONTROLS, FLAT, FULL, KNOB, NEUTRAL, PILL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, SHAPE_FIELDS, STATUS, STATUS_KEYS,
+    VARIANTS, WELLS, WIDTH, lookup,
 };
 use super::{
     APP_ICONS, EDGE, Embedded, ErrorKind, FormatError, FormatErrors, ICON_PACK, KNOB_EXPECTED, LENGTH, MAX_SHARED_THEME_BYTES, MAX_THEME_BYTES,
     OFFSET, SCHEMA, SCHEMA_VERSION, ThemeFile, WELLS_EXPECTED,
 };
 use crate::color::Rgba;
+use crate::edit::{NO_SHAPE, ShapeField, ShapeValue};
 use crate::scale::Radius;
 use crate::theme::{
     AppOverrides, BasedOn, ContrastIntent, EdgeSeed, ModePins, ModeSeeds, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants,
@@ -354,47 +355,56 @@ impl Parser {
     fn shape(&mut self, raw: &Map<String, Value>) -> Option<Option<ShapeSeed>> {
         let Some(shape) = self.optional_object(raw, "shape") else { return Some(None) };
         self.at("shape", |p| {
-            let radius = match p.optional_object(shape, "radius") {
-                Some(r) => p.at("radius", |p| p.radius_set(r)).map(Some),
-                None => Some(None),
-            };
-            let radius_offset = match p.optional_object(shape, "radius_offset") {
-                Some(r) => p.at("radius_offset", |p| p.radius_offset(r)).map(Some),
-                None => Some(None),
-            };
-            let button_radius = match shape.get("button_radius") {
-                None | Some(Value::Null) => Some(None),
-                Some(v) => p.at("button_radius", |p| p.length(v)).map(Some),
-            };
-            let edge = p.at("edge", |p| match shape.get("edge") {
-                None | Some(Value::Null) => Some(None),
-                Some(v) => p.edge(v).map(Some),
-            });
-            let knob = p.at("knob", |p| match shape.get("knob") {
-                None | Some(Value::Null) => Some(None),
-                Some(Value::String(s)) if lookup(&KNOB, s).is_some() => Some(lookup(&KNOB, s)),
-                Some(_) => {
-                    p.fail(ErrorKind::BadValue { expected: KNOB_EXPECTED });
-                    None
+            let mut seed = NO_SHAPE;
+            let mut whole = true;
+            for (key, field) in SHAPE_FIELDS {
+                match p.at(key, |p| p.shape_value(field, shape.get(key))) {
+                    Some(value) => value.set(&mut seed),
+                    None => whole = false,
                 }
-            });
-            let wells = p.at("wells", |p| match shape.get("wells") {
-                None | Some(Value::Null) => Some(None),
-                Some(Value::String(s)) if lookup(&WELLS, s).is_some() => Some(lookup(&WELLS, s)),
-                Some(_) => {
-                    p.fail(ErrorKind::BadValue { expected: WELLS_EXPECTED });
-                    None
-                }
-            });
-            Some(Some(ShapeSeed {
-                radius: radius?,
-                radius_offset: radius_offset?,
-                button_radius: button_radius?,
-                edge: edge?,
-                knob: knob?,
-                wells: wells?,
-            }))
+            }
+            whole.then_some(Some(seed))
         })
+    }
+
+    /// The value of one shape field, read at the field's path; absent or null leaves it to the Size preset.
+    pub(crate) fn shape_value(&mut self, field: ShapeField, v: Option<&Value>) -> Option<ShapeValue> {
+        let v = match v {
+            None | Some(Value::Null) => return Some(ShapeValue::unset(field)),
+            Some(v) => v,
+        };
+        match field {
+            ShapeField::Radius => match v {
+                Value::Object(r) => self.radius_set(r).map(|r| ShapeValue::Radius(Some(r))),
+                _ => {
+                    self.fail(ErrorKind::WrongType { expected: "an object" });
+                    None
+                }
+            },
+            ShapeField::RadiusOffset => match v {
+                Value::Object(r) => self.radius_offset(r).map(|o| ShapeValue::RadiusOffset(Some(o))),
+                _ => {
+                    self.fail(ErrorKind::WrongType { expected: "an object" });
+                    None
+                }
+            },
+            ShapeField::ButtonRadius => self.length(v).map(|r| ShapeValue::ButtonRadius(Some(r))),
+            ShapeField::Edge => self.edge(v).map(|e| ShapeValue::Edge(Some(e))),
+            ShapeField::Knob => {
+                let knob = v.as_str().and_then(|s| lookup(&KNOB, s));
+                if knob.is_none() {
+                    self.fail(ErrorKind::BadValue { expected: KNOB_EXPECTED });
+                }
+                knob.map(|k| ShapeValue::Knob(Some(k)))
+            }
+            ShapeField::Wells => {
+                let wells = v.as_str().and_then(|s| lookup(&WELLS, s));
+                if wells.is_none() {
+                    self.fail(ErrorKind::BadValue { expected: WELLS_EXPECTED });
+                }
+                wells.map(|w| ShapeValue::Wells(Some(w)))
+            }
+        }
     }
 
     /// The radii; all but `pill` are required, and `pill` defaults to fully round.

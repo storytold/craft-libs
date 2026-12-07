@@ -248,6 +248,7 @@ craft-tiff = { path = "crates/tiff" }
 craft-metadata = { path = "crates/metadata" }
 craft-table = { path = "crates/table" }
 craft-theme = { path = "crates/theme" }
+craft-theme-automation = { path = "crates/theme-automation" }
 craft-theme-editor = { path = "crates/theme-editor" }
 craft-theme-store = { path = "crates/theme-store" }
 craft-tracked = { path = "crates/tracked" }

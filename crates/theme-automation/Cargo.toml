@@ -1,0 +1,26 @@
+[package]
+name = "craft-theme-automation"
+description = "ThemeCraft's command layer for agents and scripts: the command registry, theme.edit ops and their plan through craft-theme's editor functions, refusal codes, and the headless host over the theme library. The `mcp` feature adds the MCP server. No egui."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+autotests = false
+
+[features]
+default = []
+# The MCP server over this command layer.
+mcp = []
+
+[dependencies]
+craft-mcp = { workspace = true }
+craft-theme = { workspace = true }
+craft-theme-store = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
