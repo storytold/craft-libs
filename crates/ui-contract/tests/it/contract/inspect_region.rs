@@ -117,6 +117,7 @@ fn a_traced_regions_elements_carry_traces_and_a_settled_view_replays_them() {
     assert!(runs.contains(&MemoRun::Ran), "a view settled in a plain region runs in a traced one: {runs:?}");
     let ran = recorded.borrow().clone().expect("the region ran");
     assert_eq!(traces(&ran), [Some(("Probe", "Probe"))], "the run gives each element its component's trace");
+    assert!(ran.elements[0].drawn.is_some(), "and the state it is drawn in");
 
     let runs = frame(&mut frames, Region::Traced, &recorded);
     assert!(settled(&runs), "the next frame the view settles in the traced region: {runs:?}");

@@ -52,17 +52,98 @@ fn colors_part(field: &Field) -> syn::Result<Option<Part>> {
 }
 
 /// The calls that walk each named field holding colours, under the path `at` and the state `state` of the generated
-/// `visit_colors_at`.
-fn color_walks(k: &TokenStream, fields: &[(&Field, Option<Part>)]) -> Vec<TokenStream> {
-    fields
-        .iter()
-        .filter(|(field, part)| walked(field, *part))
-        .filter_map(|(field, _)| {
-            let member = field.ident.as_ref()?;
-            let name = member.to_string();
-            Some(quote!(#k::style::StyleColors::visit_colors_at(&self.#member, &at.field(#name), state, walk);))
-        })
-        .collect()
+/// `visit_colors_at`, or the state the field declares ([`walk_state`]).
+fn color_walks(k: &TokenStream, fields: &[(&Field, Option<Part>)]) -> syn::Result<Vec<TokenStream>> {
+    let mut walks = Vec::new();
+    for (field, part) in fields.iter().filter(|(field, part)| walked(field, *part)) {
+        let Some(member) = field.ident.as_ref() else { continue };
+        let name = member.to_string();
+        let state = walk_state(k, field, *part)?;
+        walks.push(quote!(#k::style::StyleColors::visit_colors_at(&self.#member, &at.field(#name), #state, walk);));
+    }
+    Ok(walks)
+}
+
+/// The interaction states `#[style(shown = "..")]` names, as `State` variants.
+const SHOWN_STATES: [(&str, &str); 3] = [("hover", "Hover"), ("pressed", "Pressed"), ("disabled", "Disabled")];
+
+/// The flags `#[style(shown = "..")]` names, as `Flags` constants.
+const SHOWN_FLAGS: [&str; 16] = [
+    "selected",
+    "checked",
+    "mixed",
+    "expanded",
+    "open",
+    "invalid",
+    "warn",
+    "busy",
+    "read_only",
+    "focused",
+    "focus_visible",
+    "dragging",
+    "drop_target",
+    "emphasized",
+    "lead",
+    "current",
+];
+
+/// The state the colours of `field` are walked in: the one `#[style(shown = "..")]` declares for a plain colour the
+/// component paints only in that state, `When(FOCUS_VISIBLE)` for the focus ring, which shows only then, else the
+/// enclosing state `state`.
+fn walk_state(k: &TokenStream, field: &Field, part: Option<Part>) -> syn::Result<TokenStream> {
+    if let Some(shown) = shown_of(field)? {
+        let text = shown.value();
+        if let Some((_, state)) = SHOWN_STATES.iter().find(|(name, _)| *name == text) {
+            let state = Ident::new(state, shown.span());
+            return Ok(quote!(#k::style::SlotState::Off(#k::style::State::#state)));
+        }
+        let mut flags = Vec::new();
+        for name in text.split('+').map(str::trim) {
+            if !SHOWN_FLAGS.contains(&name) {
+                return Err(syn::Error::new_spanned(
+                    &shown,
+                    format!("`shown` takes `hover`, `pressed`, `disabled`, or flags joined by `+`: {}", SHOWN_FLAGS.join(", ")),
+                ));
+            }
+            let flag = Ident::new(&name.to_uppercase(), shown.span());
+            flags.push(quote!(#k::style::Flags::#flag));
+        }
+        let mut union = flags.remove(0);
+        for flag in flags {
+            union = quote!(#union.union(#flag));
+        }
+        return Ok(quote!(#k::style::SlotState::When(#union)));
+    }
+    Ok(if part == Some(Part::Focus) { quote!(#k::style::SlotState::When(#k::style::Flags::FOCUS_VISIBLE)) } else { quote!(state) })
+}
+
+/// The value of the field's `#[style(shown = "..")]`. A field that holds a `Stateful` states its states itself, so it
+/// takes none.
+fn shown_of(field: &Field) -> syn::Result<Option<syn::LitStr>> {
+    let mut shown = None;
+    for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("style")) {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("shown") {
+                shown = Some(meta.value()?.parse::<syn::LitStr>()?);
+            }
+            Ok(())
+        })?;
+    }
+    if let Some(shown) = &shown {
+        struct Find(bool);
+        impl<'ast> Visit<'ast> for Find {
+            fn visit_path_segment(&mut self, segment: &'ast syn::PathSegment) {
+                self.0 |= segment.ident == "Stateful";
+                syn::visit::visit_path_segment(self, segment);
+            }
+        }
+        let mut find = Find(false);
+        find.visit_type(&field.ty);
+        if find.0 {
+            return Err(syn::Error::new_spanned(shown, "a `Stateful` field states its states itself and takes no `shown`"));
+        }
+    }
+    Ok(shown)
 }
 
 /// The match arms of an enum's walk: a named field sits under its name, the one field of a tuple variant at the
@@ -77,10 +158,12 @@ fn variant_walks(k: &TokenStream, data: &syn::DataEnum) -> syn::Result<Vec<Token
                 let mut binds = Vec::new();
                 for field in &fields.named {
                     let Some(member) = field.ident.as_ref() else { continue };
-                    if walked(field, colors_part(field)?) {
+                    let part = colors_part(field)?;
+                    if walked(field, part) {
                         let text = member.to_string();
+                        let state = walk_state(k, field, part)?;
                         binds.push(quote!(#member));
-                        walks.push(quote!(#k::style::StyleColors::visit_colors_at(#member, &at.field(#text), state, walk);));
+                        walks.push(quote!(#k::style::StyleColors::visit_colors_at(#member, &at.field(#text), #state, walk);));
                     }
                 }
                 quote!(Self::#name { #(#binds,)* .. })
@@ -133,6 +216,11 @@ fn part_of(field: &Field) -> syn::Result<Option<Part>> {
     let mut part = None;
     for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("style")) {
         attr.parse_nested_meta(|meta| {
+            // Read by `shown_of`.
+            if meta.path.is_ident("shown") {
+                let _: syn::LitStr = meta.value()?.parse()?;
+                return Ok(());
+            }
             let found = if meta.path.is_ident("surface") {
                 Part::Surface
             } else if meta.path.is_ident("focus") {
@@ -147,7 +235,7 @@ fn part_of(field: &Field) -> syn::Result<Option<Part>> {
                 Part::Colors
             } else {
                 return Err(meta.error(
-                    "a field is `#[style(surface)]`, `#[style(focus)]`, `#[style(metrics)]`, `#[style(text)]`, `#[style(icon)]` or `#[style(colors)]`",
+                    "a field is `#[style(surface)]`, `#[style(focus)]`, `#[style(metrics)]`, `#[style(text)]`, `#[style(icon)]` or `#[style(colors)]`, and may take `shown = \"..\"`",
                 ));
             };
             if part.replace(found).is_some() {
@@ -244,7 +332,7 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
         let list = Punctuated::<Expr, Token![,]>::from_iter(list);
         quote!(const VARIANTS: &'static [#k::style::Variant] = &[#list];)
     });
-    let walks = color_walks(&k, &parts);
+    let walks = color_walks(&k, &parts)?;
     let colors = style_colors_impl(&k, &input, quote!(#(#walks)*));
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
     Ok(quote! {
@@ -283,6 +371,6 @@ pub(crate) fn derive_colors(input: TokenStream) -> syn::Result<TokenStream> {
     for field in &fields {
         parts.push((field, colors_part(field)?));
     }
-    let walks = color_walks(&k, &parts);
+    let walks = color_walks(&k, &parts)?;
     Ok(style_colors_impl(&k, &input, quote!(#(#walks)*)))
 }

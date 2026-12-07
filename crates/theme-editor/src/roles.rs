@@ -9,6 +9,7 @@ use super::scope::{ModeLink, Modes, RoleWrite, Scope, role_edit};
 use super::selection::Selection as EditorSelection;
 use super::session::{Compound, SessionEdit};
 use super::subject::{ModeExplained, SuiteApp};
+use super::uses::ShowUses;
 use super::words::group_of;
 use craft_behavior::IconId;
 use craft_behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
@@ -138,9 +139,9 @@ pub struct RolesPanel<'a> {
     /// In an app scope, the app: its icon marks the roles it sets.
     #[prop]
     app: Option<&'a SuiteApp>,
-    /// Where the menu's Highlight rows leave their request for the host to turn Highlight Uses on.
+    /// Where the menu's Show Uses rows leave their request for the host to outline the role's places.
     #[prop]
-    highlights: Option<&'a RefCell<Vec<bool>>>,
+    show_uses: Option<&'a RefCell<Vec<ShowUses>>>,
 }
 
 impl<'a> RolesPanel<'a> {
@@ -168,13 +169,13 @@ impl<'a> RolesPanel<'a> {
             read_only: None,
             find: false,
             app: None,
-            highlights: None,
+            show_uses: None,
         }
     }
 
     /// Shows the panel; the edits its links made in this pass.
     pub fn show(self, ui: &mut Ui) -> Vec<SessionEdit> {
-        let RolesPanel { modes, theme, saved, scope, mode, link, mut pick, reveal, changed, read_only, find, app: suite_app, highlights } = self;
+        let RolesPanel { modes, theme, saved, scope, mode, link, mut pick, reveal, changed, read_only, find, app: suite_app, show_uses } = self;
         let shown_mode = theme.variants.mode_for(mode);
         let Some(shown_view) = modes.iter().find(|view| view.mode == shown_mode).or(modes.first()) else { return Vec::new() };
         let shown = &*shown_view.explained;
@@ -296,13 +297,12 @@ impl<'a> RolesPanel<'a> {
                     let rows = role_rows(facts);
                     match show_menu(ui, "Role", &out.response, &rows) {
                         Some(RoleMenu::Toggle | RoleMenu::SetForApp | RoleMenu::RemoveAppValue) => toggled = Some(token),
-                        Some(RoleMenu::Highlight) => {
-                            if let Some(highlights) = highlights {
-                                highlights.borrow_mut().push(true);
+                        Some(RoleMenu::ShowUses) => {
+                            if let Some(show_uses) = show_uses {
+                                show_uses.borrow_mut().push(ShowUses::Role(token));
                             }
                             menu_pick = Some(token);
                         }
-                        Some(RoleMenu::ShowUses) => menu_pick = Some(token),
                         Some(copy) => copy_role(ui.ctx(), copy, info.shown.value, &source_code(info.shown).code),
                         None => {}
                     }

@@ -295,13 +295,13 @@ fn edit_menu_undo_and_redo_step_the_draft_and_the_theme_select_marks_it_edited()
     assert_eq!(edited_labels(&gallery.borrow()).len(), 1);
 }
 
-/// With Highlight Uses on, Cmd+Z of an edit, which the shell applies before the dock shows, runs one pass and builds
+/// With Show Uses on, Cmd+Z of an edit, which the shell applies before the dock shows, runs one pass and builds
 /// no uses: the panels read the sides' traces before the sides show, and a value edit changes the records' colours and
 /// boxes but not their traces.
 #[trial]
 fn an_undo_in_a_traced_preview_runs_one_pass_and_builds_no_uses() {
     let (_gallery, mut fixture, _tmp) = mine_workspace();
-    let uses = fixture.by_label("Highlight Uses").expect("the context bar's Highlight Uses");
+    let uses = fixture.by_label("Show Uses").expect("the context bar's Show Uses");
     fixture.click(&uses).settle();
     let full = fixture.by_label("Full").expect("the Basics panel's Buttons row");
     fixture.click(&full).settle();

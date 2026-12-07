@@ -556,6 +556,20 @@ pub enum SlotState {
     When(Flags),
 }
 
+impl SlotState {
+    /// The state in short words: `hover`, `on`, `on hover`, or flag names joined by `+` (`selected`, `focus visible`);
+    /// none for a plain colour and the off rest look.
+    pub fn words(self) -> Option<String> {
+        match self {
+            SlotState::Any | SlotState::Off(State::Rest) => None,
+            SlotState::Off(state) => Some(state.name().to_owned()),
+            SlotState::On(State::Rest) => Some("on".to_owned()),
+            SlotState::On(state) => Some(format!("on {}", state.name())),
+            SlotState::When(flags) => Some(flags.iter_names().map(|(name, _)| name.to_lowercase().replace('_', " ")).collect::<Vec<_>>().join("+")),
+        }
+    }
+}
+
 /// One colour of a style: where it sits, the state it belongs to, and its value.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]

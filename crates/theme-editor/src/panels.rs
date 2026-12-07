@@ -19,7 +19,7 @@ use crate::scope::{ModeLink, Scope};
 use crate::selection::{ContrastPair, IconSlot, Selected, Selection};
 use crate::session::{SessionEdit, SessionKey};
 use crate::subject::{SuiteApp, ThemeSubject, ThemeWorkspace, explained, library_with_draft, mode_views, mode_views_of};
-use crate::uses::{PlaceCounts, UsesSummary, highlighted_roles};
+use crate::uses::{PlaceCounts, ShowUses, UsedBy, highlighted_roles};
 use crate::{AppLayerEditor, Problems, RolesPanel};
 use craft_theme::app_icons::AppIconSetDef;
 use craft_theme::icon_pack::IconPackDef;
@@ -72,8 +72,8 @@ pub struct PanelsOutput {
     pub icons: Vec<IconsAction>,
     /// What the App icons panel asked for, in order.
     pub app_icons: Vec<AppIconsAction>,
-    /// Highlight Uses as a menu row or the Inspector's ◎ asked for it: the host sets it.
-    pub highlight: Option<bool>,
+    /// What a Show Uses row, the Inspector's toggle or a Used by row asked the preview to outline: the host sets it.
+    pub show_uses: Option<ShowUses>,
 }
 
 /// The theme panels of one pass: the workspace they read and edit (its app is the scope's), the document whose
@@ -94,14 +94,14 @@ pub struct ThemePanels<'a> {
     icons: Vec<IconsAction>,
     /// The actions the App icons panel sent in this pass.
     app_icons: Vec<AppIconsAction>,
-    /// The Highlight Uses requests of the menus and the Inspector in this pass.
-    highlights: Vec<bool>,
-    /// Whether the preview highlights the selection's places now.
+    /// The Show Uses requests of the menus and the Inspector in this pass.
+    show_uses: Vec<ShowUses>,
+    /// Whether the preview outlines the selection's places now.
     highlighting: bool,
     /// The scope commands the Inspector sent in this pass.
     scope: Vec<CommandRef>,
-    /// The counts of the Used by line.
-    uses: UsesSummary,
+    /// What the Used by section shows.
+    uses: UsedBy,
     /// The places of each role, for the Issues rows.
     places: PlaceCounts,
 }
@@ -120,10 +120,10 @@ impl<'a> ThemePanels<'a> {
             library: Vec::new(),
             icons: Vec::new(),
             app_icons: Vec::new(),
-            highlights: Vec::new(),
+            show_uses: Vec::new(),
             highlighting: false,
             scope: Vec::new(),
-            uses: UsesSummary::default(),
+            uses: UsedBy::default(),
             places: PlaceCounts::default(),
         }
     }
@@ -142,9 +142,9 @@ impl<'a> ThemePanels<'a> {
         self
     }
 
-    /// The Inspector's Used by line shows `uses`.
+    /// The Inspector's Used by section shows `uses`.
     #[must_use]
-    pub fn uses(mut self, uses: UsesSummary) -> Self {
+    pub fn uses(mut self, uses: UsedBy) -> Self {
         self.uses = uses;
         self
     }
@@ -163,6 +163,17 @@ impl<'a> ThemePanels<'a> {
         }
         let modes = mode_views(ctx, &subject);
         highlighted_roles(selection, modes.first().map(|mode| &mode.graph))
+    }
+
+    /// The value of `token` in the shown mode, in the scope's app, for the swatch of the context bar's legend.
+    pub fn role_value(&self, ctx: &egui::Context, token: ColorToken) -> Option<craft_theme::Rgba> {
+        let ThemeWorkspace { sessions, app, sizes, .. } = &*self.workspace;
+        let session = sessions.get(&self.document)?;
+        let mut subject = ThemeSubject::new(session.draft(), self.appearance, sizes);
+        if let Some(app) = &**app {
+            subject = subject.app(app);
+        }
+        mode_views(ctx, &subject).first().and_then(|mode| mode.explained.color(token)).map(|origin| origin.value)
     }
 
     /// Shows the body of `panel`. A body may show more than once in a pass.
@@ -212,7 +223,7 @@ impl<'a> ThemePanels<'a> {
                     reveal,
                     find,
                     edits: Outbox::new(&mut self.edits),
-                    highlights: Outbox::new(&mut self.highlights),
+                    show_uses: Outbox::new(&mut self.show_uses),
                     read_only,
                     apps,
                 };
@@ -246,8 +257,8 @@ impl<'a> ThemePanels<'a> {
                     app_icons: Outbox::new(&mut self.app_icons),
                     scope: Outbox::new(&mut self.scope),
                     undo,
-                    uses: self.uses,
-                    highlights: Outbox::new(&mut self.highlights),
+                    uses: self.uses.clone(),
+                    show_uses: Outbox::new(&mut self.show_uses),
                     highlighting: self.highlighting,
                     base,
                 };
@@ -372,7 +383,7 @@ impl<'a> ThemePanels<'a> {
             library: self.library,
             icons: self.icons,
             app_icons: self.app_icons,
-            highlight: self.highlights.into_iter().last(),
+            show_uses: self.show_uses.into_iter().last(),
         }
     }
 }
@@ -388,7 +399,7 @@ struct TokensProps<'a> {
     reveal: &'a mut Tracked<Option<Selection>>,
     find: &'a mut Tracked<bool>,
     edits: Outbox<'a, SessionEdit>,
-    highlights: Outbox<'a, bool>,
+    show_uses: Outbox<'a, ShowUses>,
     #[memo_props(hash = "a plain enum")]
     read_only: Option<ReadOnly>,
     /// The apps whose icons mark the values an app sets.
@@ -396,7 +407,7 @@ struct TokensProps<'a> {
 }
 
 fn tokens_view(props: &mut TokensProps<'_>, ui: &mut Ui) {
-    let TokensProps { subject, saved, link, selection, reveal, find, edits, highlights, read_only, apps } = props;
+    let TokensProps { subject, saved, link, selection, reveal, find, edits, show_uses, read_only, apps } = props;
     let modes = mode_views(ui.ctx(), subject);
     let changed = changed_tokens(&changes(ui.ctx(), &ChangesSubject { draft: subject.theme, saved: *saved }));
     let revealed = (***reveal).clone();
@@ -419,12 +430,12 @@ fn tokens_view(props: &mut TokensProps<'_>, ui: &mut Ui) {
     }
     let finding = ***find;
     panel = panel.find(finding);
-    panel = panel.highlights(&asked);
+    panel = panel.show_uses(&asked);
     for edit in panel.show(ui) {
         edits.send(edit);
     }
-    for highlight in asked.into_inner() {
-        highlights.send(highlight);
+    for asked in asked.into_inner() {
+        show_uses.send(asked);
     }
     select(selection, picked);
     if revealed.is_some() {
@@ -465,8 +476,8 @@ struct DetailProps<'a> {
     app_icon_refusal: &'a Tracked<Option<AppIconRefusal>>,
     icons: Outbox<'a, IconsAction>,
     app_icons: Outbox<'a, AppIconsAction>,
-    uses: UsesSummary,
-    highlights: Outbox<'a, bool>,
+    uses: UsedBy,
+    show_uses: Outbox<'a, ShowUses>,
     #[memo_props(hash = "a plain flag")]
     highlighting: bool,
     /// The theme the draft is based on, which the shape view compares with.
@@ -498,7 +509,7 @@ fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
         icons,
         app_icons,
         uses,
-        highlights,
+        show_uses,
         highlighting,
         base,
     } = props;
@@ -529,7 +540,7 @@ fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
         .refused((***refused).as_ref())
         .before(before)
         .app(app)
-        .uses(*uses)
+        .uses(&*uses)
         .highlighting(*highlighting)
         .size(subject.appearance.size)
         .base(base.as_deref());
@@ -553,8 +564,8 @@ fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
     for edit in output.edits {
         edits.send(edit);
     }
-    if let Some(highlight) = output.highlight {
-        highlights.send(highlight);
+    if let Some(asked) = output.show_uses {
+        show_uses.send(asked);
     }
     if output.scope_all {
         commands.send(WorkspaceCommands::scope_all());

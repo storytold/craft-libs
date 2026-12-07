@@ -113,9 +113,9 @@ pub enum ViewCommands {
     /// Another theme beside the document, picked in a dialog.
     #[command(label = "Compare with Theme…")]
     CompareTheme,
-    /// Outline the places where the selection shows.
-    #[command(label = "Highlight Uses", kind = "toggle", default = "Cmd+Shift+H")]
-    HighlightUses,
+    /// Outline the places where the selection shows, and show the Inspector's Used by.
+    #[command(label = "Show Uses", kind = "toggle", default = "Cmd+Shift+H")]
+    ShowUses,
     /// Pick an element of the preview: while it is on, hover outlines the element under the pointer and a click selects it.
     #[command(label = "Pick Tool", kind = "toggle", default = "I")]
     PickTool,
@@ -173,7 +173,7 @@ impl ViewCommands {
         ViewCommands::BeforeAfter,
         ViewCommands::CompareBase,
         ViewCommands::CompareTheme,
-        ViewCommands::HighlightUses,
+        ViewCommands::ShowUses,
         ViewCommands::PickTool,
         ViewCommands::HighlightChanges,
         ViewCommands::ZoomIn,

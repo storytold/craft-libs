@@ -68,12 +68,7 @@ pub fn component_of(ctx: &Context, part: &PickedPart) -> Option<&'static str> {
 struct Chosen(Option<SlotState>);
 
 fn state_label(state: SlotState) -> String {
-    match state {
-        SlotState::Off(state) => state.name().to_owned(),
-        SlotState::On(State::Rest) => "on".to_owned(),
-        SlotState::On(state) => format!("on {}", state.name()),
-        _ => "flag".to_owned(),
-    }
+    state.words().unwrap_or_else(|| "rest".to_owned())
 }
 
 /// The states the trace has, in the order its slots list them.
@@ -229,11 +224,11 @@ fn colours_section(
                     None => vec![craft_ui::contract::Entry::new(RoleMenu::CopyHex, "Copy Hex").into()],
                 };
                 match show_menu(ui, "Part colour", &shown.response, &menu) {
-                    Some(RoleMenu::Highlight) => {
+                    Some(RoleMenu::ShowUses) => {
                         out.select = role.map(Selection::Role).or(out.select.take());
-                        out.highlight = Some(true);
+                        out.show_uses = role.map(crate::uses::ShowUses::Role);
                     }
-                    Some(RoleMenu::ShowUses | RoleMenu::SetForApp | RoleMenu::Toggle | RoleMenu::RemoveAppValue) => {
+                    Some(RoleMenu::SetForApp | RoleMenu::Toggle | RoleMenu::RemoveAppValue) => {
                         out.select = role.map(Selection::Role).or(out.select.take());
                     }
                     Some(item) => copy(ui.ctx(), item, color, role.map_or("", |token| token.path())),

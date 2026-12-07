@@ -70,7 +70,7 @@ pub use session::{
 pub use status::{StatusSummary, ThemeStatus};
 pub use subject::{DraftLibrary, ModeExplained, SuiteApp, ThemeSubject, ThemeWorkspace, draft_library, explained, mode_views, mode_views_of};
 pub use thumbnail::{Specimen, Specimens};
-pub use uses::{PlaceCounts, RoleUses, UsesSummary, highlighted_roles, traces_for};
+pub use uses::{PlaceCounts, RoleUses, ShowUses, Use, UseGroup, UsedBy, UsesSummary, highlighted_roles, traces_for};
 
 /// The stories this crate registers for the integration binary.
 #[cfg(feature = "screen-testing")]

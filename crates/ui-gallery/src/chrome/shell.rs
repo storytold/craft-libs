@@ -1,6 +1,7 @@
 //! The viewer's window: the shell with the options bar over the dock of the shown workspace, and the settings it keeps.
 
 use super::card::Look;
+use super::context_bar::Legend;
 use super::dock::GalleryDock;
 use super::inspect::Inspect;
 use super::menus::{MenuLists, Menus, about_info, help_url};
@@ -8,7 +9,7 @@ use super::options::options_bar;
 use super::persist::Persisted;
 use super::status;
 use super::variants::{VariantsEvent, VariantsIn};
-use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, RecentCommands, Viewer, Workspace};
+use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, PreviewState, RecentCommands, Viewer, Workspace};
 use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_host::{AppInfo, Host};
 use craft_menu::HelpCommand;
@@ -17,7 +18,7 @@ use craft_theme::{AppId, AppSizes, ColorToken, ThemeId};
 use craft_theme_editor::{
     AppIconsHost, DialogOutcome, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RoleUses, RootTheme, SavesInFlight,
     Selection, SessionKey, SessionStatus, ShownDocument, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession,
-    ThemeStatus, ThemeWorkspace, Unsaved, WorkspaceCommands, parse_sizes,
+    ThemeStatus, ThemeWorkspace, Unsaved, UseGroup, WorkspaceCommands, parse_sizes,
 };
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Bind, BodyCx, CommandSet as _, MemoProps, Revision, Tracked};
@@ -426,6 +427,38 @@ fn preview_marks(ui: &Ui, viewer: &mut Viewer, appearance: craft_theme::Appearan
     (changed, issue)
 }
 
+/// What the context bar's legend names while Show Uses outlines something: the selection's code, a role's colour, the
+/// chosen Used by row, and the places, counted as `RoleUses` counts them. A shown issue's role has its own mark.
+fn legend(
+    ctx: &egui::Context,
+    panels: &ThemePanels<'_>,
+    selection: &Selection,
+    state: &PreviewState,
+    uses: &RoleUses,
+    roles: &[ColorToken],
+    issue: Option<ColorToken>,
+) -> Option<Legend> {
+    if !state.uses {
+        return None;
+    }
+    let outlined: Vec<ColorToken> = roles.iter().copied().filter(|role| Some(*role) != issue).collect();
+    if outlined.is_empty() {
+        return None;
+    }
+    let (code, color) = match selection {
+        Selection::Seed(seed) => (craft_theme_editor::code::seed_code(*seed).to_owned(), None),
+        _ => {
+            let token = *outlined.first()?;
+            (token.path().to_owned(), panels.role_value(ctx, token))
+        }
+    };
+    let group = state.uses_of.as_ref().filter(|group| outlined.contains(&group.token));
+    let places = group.map_or_else(|| uses.summary(&outlined).places, |group| uses.group_places(group));
+    let mut legend = Legend::new(code, color, places as usize);
+    legend.group = group.map(UseGroup::label);
+    Some(legend)
+}
+
 /// The dock of the shown workspace over the viewer's state.
 fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     place_variants(viewer);
@@ -498,14 +531,11 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     // reruns no pass.
     let traces: Vec<_> = sides.iter().filter_map(|side| inspect::traces(ui.ctx(), side.region())).collect();
     let uses = RoleUses::derive(ui.ctx(), &traces);
+    let selection = themes.selection.get().clone();
     let panels = ThemePanels::new(themes, &theme, appearance);
     let roles = panels.highlighted_roles(ui.ctx());
-    // The context bar counts the places Highlight Uses outlines; a shown issue's role has its own mark.
-    let places = preview_state.uses.then(|| {
-        let outlined: Vec<ColorToken> = roles.iter().copied().filter(|role| Some(*role) != issue).collect();
-        uses.summary(&outlined).places as usize
-    });
-    let panels = panels.uses(uses.summary(&roles)).places(uses.place_counts().clone()).highlighting(preview_state.uses);
+    let legend = legend(ui.ctx(), &panels, &selection, preview_state, &uses, &roles, issue);
+    let panels = panels.uses(uses.used_by(&roles)).places(uses.place_counts().clone()).highlighting(preview_state.uses);
     let mut content = GalleryDock {
         browser,
         inspect,
@@ -518,7 +548,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         preview_state,
         rows,
         roles,
-        places,
+        legend,
         traced,
         picked,
         pick_out: None,
@@ -549,20 +579,22 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     )
     .show(ui);
     let GalleryDock { mut opened, variants_out, theme: panels, scope_app, pick_out, role_out, .. } = content;
-    let PanelsOutput { sizes, edits, issue, library, icons, app_icons, highlight, .. } = panels.into_output();
-    if let Some(on) = highlight {
-        viewer.preview_state.uses = on;
-    }
+    let PanelsOutput { sizes, edits, issue, library, icons, app_icons, show_uses, .. } = panels.into_output();
+    // Run once the dock is no longer borrowed: Show Uses brings the Inspector to the front.
+    let mut show_uses = show_uses;
     if issue.is_some() {
         viewer.issue_shown = issue;
     }
     viewer.themes.library_actions.extend(library);
     viewer.themes.icon_actions.extend(icons);
     viewer.themes.app_icon_actions.extend(app_icons);
-    if let Some((token, highlight)) = role_out {
-        viewer.themes.selection.edit(|selected| selected.select(Selection::Role(token)));
-        viewer.preview_state.uses |= highlight;
-        rerun_for_output(ui.ctx(), "the preview's menu selected a role the panels showed");
+    if let Some((token, shows)) = role_out {
+        if shows {
+            show_uses = Some(craft_theme_editor::ShowUses::Role(token));
+        } else {
+            viewer.themes.selection.edit(|selected| selected.select(Selection::Role(token)));
+            rerun_for_output(ui.ctx(), "the preview's menu selected a role the panels showed");
+        }
     }
     if let Some(part) = pick_out {
         viewer.themes.selection.edit(|selected| selected.select(Selection::Part(part)));
@@ -608,6 +640,10 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let component = |panel: &PanelId| matches!(panel, PanelId::Component(_));
     if dock.hidden().iter().any(|(panel, _)| component(panel)) {
         Arc::make_mut(dock).forget_hidden(component);
+    }
+    if let Some(asked) = show_uses {
+        viewer.show_uses(asked);
+        rerun_for_output(ui.ctx(), "a Show Uses request changed the selection, the outlines or the Inspector the panels showed");
     }
     if !to_components.is_empty() {
         viewer.workspace = Workspace::Components;

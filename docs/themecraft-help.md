@@ -51,8 +51,8 @@ To make a role follow again, click its broken-link icon (tooltip `Follow neutral
 ## Find where a colour shows
 
 - **Pick tool.** Press `I` (Theme › Pick Tool), then click a part of the preview. The Inspector shows the roles that part uses.
-- **Used by.** A role or seed shows how many places in the current scene use it.
-- **Highlight Uses.** View › Highlight Uses (`Cmd+Shift+H`) outlines those places. The context bar shows an eye icon with the number of places.
+- **Used by.** A role or seed shows how many places in the current scene paint it. A role lists one row per part and state, `Tab › underline · selected  3`; click a row to outline only those places. Uses in states nothing is drawn in now are listed as `also on hover · pressed` and not outlined.
+- **Show Uses.** View › Show Uses (`Cmd+Shift+H`), the eye in the context bar or the Inspector, or Show Uses in a role's context menu outlines the places and shows the Inspector's Used by. While outlines show, the context bar names what they mark: the colour, its code and the number of places. Its × clears them.
 - **Show.** In Issues, the eye button outlines the places of one pair.
 
 ## Contrast issues

@@ -8,7 +8,7 @@ use crate::runtime::egui::areas::Layer;
 use crate::runtime::egui::sizing::{Rerun, request_discard};
 use crate::runtime::reads::{self, BindKey};
 use crate::runtime::{focus, measure, pass_state, pointer};
-use crate::style::{StyleColor, StyleTrace, Traced};
+use crate::style::{Drawn, StyleColor, StyleTrace, Traced};
 use craft_behavior::PartRef;
 use craft_keymap::CommandRef;
 use egui::{Context, Id, IdMap, IdSet, Rect, Ui};
@@ -184,6 +184,9 @@ pub struct Element {
     pub trace: Option<Arc<StyleTrace>>,
     /// The colour each slot of `trace` shows, in its order.
     pub colors: Option<Arc<[StyleColor]>>,
+    /// The state the component is drawn in, which picks the slots of `trace` it paints ([`StyleTrace::shown`]); a
+    /// part has its component's.
+    pub drawn: Option<Drawn>,
 }
 
 impl Element {
@@ -224,8 +227,9 @@ pub struct Recorded {
     traces: Arc<RegionTraces>,
 }
 
-/// Where the colours of a region's components come from: each traced component of the record with its style trace.
-/// It holds no colour value and no box, so a value edit, a new layout or a hover leaves it equal; the region keeps
+/// Where the colours of a region's components come from: each traced component of the record with its style trace
+/// and the state it is drawn in. It holds no colour value, no box and no pointer state, so a value edit, a new layout
+/// or a hover leaves it equal; a component selected, checked, focused or disabled makes a new one. The region keeps
 /// the same `Arc` while it is equal ([`traces`]).
 #[derive(Debug, Default, PartialEq)]
 #[non_exhaustive]
@@ -244,13 +248,17 @@ pub struct TracedElement {
     pub id: Id,
     /// Its style trace.
     pub trace: Arc<StyleTrace>,
+    /// The state it is drawn in.
+    pub drawn: Drawn,
 }
 
 impl RegionTraces {
     fn of(elements: &[Element]) -> RegionTraces {
         let traced = elements.iter().enumerate().filter(|(_, element)| element.part.is_none());
-        let elements =
-            traced.filter_map(|(at, element)| Some(TracedElement { at, id: element.id, trace: Arc::clone(element.trace.as_ref()?) })).collect();
+        let elements = traced.filter_map(|(at, element)| {
+            Some(TracedElement { at, id: element.id, trace: Arc::clone(element.trace.as_ref()?), drawn: element.drawn.unwrap_or_default() })
+        });
+        let elements = elements.collect();
         RegionTraces { elements }
     }
 
@@ -558,8 +566,10 @@ fn finish(ctx: &Context, open: Open) -> Recorded {
                 let Some(owner) = index.get(&(id, None)).copied() else { continue };
                 let rect = hits.iter().find(|hit| hit.owner == id && hit.part == part).map_or(elements[owner].rect, |hit| hit.rect);
                 let depth = elements[owner].depth + 1;
-                let (component, trace, colors) = (elements[owner].component, elements[owner].trace.clone(), elements[owner].colors.clone());
-                let element = Element { id, part, component, depth, rect, content: rect, facts: None, stop: None, command: None, trace, colors };
+                let (component, trace, colors, drawn) =
+                    (elements[owner].component, elements[owner].trace.clone(), elements[owner].colors.clone(), elements[owner].drawn);
+                let element =
+                    Element { id, part, component, depth, rect, content: rect, facts: None, stop: None, command: None, trace, colors, drawn };
                 let at = owner + 1;
                 elements.insert(at, element);
                 for old in index.values_mut() {
@@ -612,6 +622,8 @@ enum Step {
     TextValue { id: Id, value: String },
     /// [`note_trace`].
     Trace { id: Id, traced: Traced },
+    /// [`note_state`].
+    State { id: Id, drawn: Drawn },
 }
 
 /// A replay at another place moves the boxes the step records.
@@ -655,6 +667,7 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                     command: None,
                     trace: None,
                     colors: None,
+                    drawn: None,
                 };
                 open.stack.push(open.elements.len());
                 open.elements.push((element, *layer));
@@ -681,6 +694,13 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                 element.trace = Some(Arc::clone(&traced.trace));
                 element.colors = Some(Arc::clone(&traced.colors));
             }
+            Step::State { id, drawn } => {
+                if !open.traced {
+                    return false;
+                }
+                let Some(at) = open.stack.iter().rposition(|index| open.elements[*index].0.id == *id) else { return true };
+                open.elements[open.stack[at]].0.drawn = Some(*drawn);
+            }
             Step::Facts { id, part, rect, facts } => {
                 let Some(owner) = open.elements.iter_mut().rev().find(|(element, _)| element.id == *id) else { return true };
                 match part {
@@ -694,7 +714,7 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                     }
                     Some(part) => {
                         let (component, depth) = (owner.0.component, owner.0.depth + 1);
-                        let (trace, colors) = (owner.0.trace.clone(), owner.0.colors.clone());
+                        let (trace, colors, drawn) = (owner.0.trace.clone(), owner.0.colors.clone(), owner.0.drawn);
                         open.parts.retain(|element| !(element.id == *id && element.part == Some(*part)));
                         open.parts.push(Element {
                             id: *id,
@@ -708,6 +728,7 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                             command: None,
                             trace,
                             colors,
+                            drawn,
                         });
                     }
                 }
@@ -768,6 +789,12 @@ pub(crate) fn open_element(ui: &Ui, id: Id, component: &'static str) -> bool {
 /// around it gives it again.
 pub(crate) fn note_trace(ctx: &Context, id: Id, traced: Traced) {
     run(ctx, Step::Trace { id, traced });
+}
+
+/// Gives the open record of the component `id` the state it is drawn in, in a traced region; a replay of a memoized
+/// view around it gives it again.
+pub(crate) fn note_state(ctx: &Context, id: Id, drawn: Drawn) {
+    run(ctx, Step::State { id, drawn });
 }
 
 /// Ends the record [`open_element`] started for `id`, with the box the component took and the box inside its padding.
@@ -869,5 +896,53 @@ pub(crate) mod trials {
         assert_eq!(value(after).as_deref(), Some("after"), "facts arriving before the text value list it");
         assert_eq!(value(again).as_deref(), Some("again"), "facts reported again keep the text value");
         assert_eq!(value(own).as_deref(), Some("own"), "a value the node states itself wins over the text value");
+    }
+}
+
+/// The slots a trace shows follow `Stateful::resolve`: built from slots, since a style with every kind of look is not
+/// needed to check the choice.
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod shown_trials {
+    use crate::style::{Drawn, SlotSource, SlotState, StyleTrace, TraceSlot};
+    use crate::testing::trial;
+    use craft_theme::{ColorToken, Flags, State};
+
+    fn slot(path: &str, state: SlotState) -> TraceSlot {
+        TraceSlot { slot: path.to_owned(), state, source: SlotSource::Role(ColorToken::TextNormal) }
+    }
+
+    fn shown(trace: &StyleTrace, state: State, flags: Flags) -> Vec<(String, SlotState)> {
+        trace.shown(Drawn::new(state, flags)).map(|slot| (slot.slot.clone(), slot.state)).collect()
+    }
+
+    #[trial]
+    fn the_shown_slots_follow_the_resolve_order() {
+        let fill = [
+            SlotState::Off(State::Rest),
+            SlotState::Off(State::Hover),
+            SlotState::Off(State::Disabled),
+            SlotState::On(State::Rest),
+            SlotState::On(State::Disabled),
+            SlotState::When(Flags::INVALID),
+        ];
+        let mut slots: Vec<TraceSlot> = fill.iter().map(|state| slot("fill", *state)).collect();
+        slots.push(slot("underline", SlotState::When(Flags::SELECTED)));
+        slots.push(slot("label", SlotState::Any));
+        let trace = StyleTrace { component: "Probe", slots };
+        let of = |path: &str, state: SlotState| (path.to_owned(), state);
+        let label = of("label", SlotState::Any);
+        assert_eq!(shown(&trace, State::Rest, Flags::empty()), [of("fill", SlotState::Off(State::Rest)), label.clone()], "at rest");
+        assert_eq!(
+            shown(&trace, State::Rest, Flags::SELECTED),
+            [of("fill", SlotState::On(State::Rest)), of("underline", SlotState::When(Flags::SELECTED)), label.clone()],
+            "selected: the on look, and the underline painted only then"
+        );
+        assert_eq!(shown(&trace, State::Rest, Flags::INVALID), [of("fill", SlotState::When(Flags::INVALID)), label.clone()], "a flag look wins");
+        assert_eq!(shown(&trace, State::Disabled, Flags::INVALID), [of("fill", SlotState::Off(State::Disabled)), label.clone()], "disabled wins");
+        assert_eq!(
+            shown(&trace, State::Disabled, Flags::SELECTED),
+            [of("fill", SlotState::On(State::Disabled)), label],
+            "disabled and on: the on disabled look"
+        );
     }
 }

@@ -435,7 +435,7 @@ record.
 |---|---|
 | Menu bar | File, Edit, View, Theme, Window, Help. Native on macOS, in the title bar elsewhere; both read one model and one set of command states |
 | Panels | Basics, Roles, Inspector, Issues, Changes, Icons, App icons, Library, and the Preview in the centre. Window › each panel shows it; Window › Reset Panels restores the layout |
-| Context bar | Over the preview: Scene, Mode (Light, Dark, Side by Side), Contrast, Density, Scope, and the toggles Pick Tool, Before and After, Highlight Uses, Highlight Changes; an eye icon with a number counts the highlighted places |
+| Context bar | Over the preview: Scene, Mode (Light, Dark, Side by Side), Contrast, Density, Scope, and the toggles Pick Tool, Before and After, Show Uses, Highlight Changes; while Show Uses outlines something, a legend with the colour, its code, the place count and a × to clear |
 | Status bar | The theme's base, the changes since saved, the contrast issues, the scope and the mode; each item opens its panel |
 
 A panel is a `ThemePanel` (`panels.rs`); the gallery's `PanelId` names its tab. App sizes is a further panel of the
@@ -478,9 +478,13 @@ Issues row sets it; the Inspector shows the view of its kind.
 
 The pick tool (Theme › Pick Tool, `I`) selects the part of the preview under the pointer. The preview's regions record
 which role each style slot takes (`StyleTrace`, with sentinel tokens that do not depend on the theme's values), so
-`RoleUses` (`uses.rs`) knows the places of every role without a value edit changing them. The Used by line of a role or
-seed view counts the places in the shown scene. Highlight Uses (`Cmd+Shift+H`) outlines those places and the context
-bar shows an eye icon and the number. An Issues row's Show outlines the places of its pair.
+`RoleUses` (`uses.rs`) knows the places of every role without a value edit changing them. Each record also notes the
+state its component is drawn in (`Drawn`: disabled, its flags, pressed while open; not the pointer's hover or press),
+and only the slots a component paints in that state (`StyleTrace::shown`) make it a place. A plain style colour painted
+only in some state says so with `#[style(shown = "selected")]`; the focus ring counts only while focus is visible. The
+Used by section of a role lists its places by component, slot and state, and the states nothing is drawn in now.
+Show Uses (`Cmd+Shift+H`) outlines those places, or one Used by row's, and the context bar's legend names them. An
+Issues row's Show outlines the places of its pair.
 
 ### Scope
 
