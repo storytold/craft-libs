@@ -48,7 +48,7 @@ stroke_drawings = [
     "keyframe-linear", "lasso", "lasso-magnetic", "lasso-select", "layer-mask", "layer-template", "lift-clip", "lollipop", "mark-in",
     "mark-out", "marquee-column", "marquee-row", "overwrite-clip", "padding-bottom", "padding-left", "padding-right",
     "padding-top", "painting-symmetry", "pen-add-anchor",
-    "pen-curvature", "pen-delete-anchor", "pen-freeform", "protractor", "quick-selection", "route-curved", "route-elbow",
+    "pen-curvature", "pen-delete-anchor", "pen-freeform", "angle", "protractor", "quick-selection", "route-curved", "route-elbow",
     "route-straight", "skew-horizontal", "skew-vertical", "stroke-align-center",
     "stroke-align-inside", "stroke-align-outside", "stroke-cap-butt",
     "stroke-cap-round", "stroke-cap-square", "stroke-join-bevel", "stroke-join-miter", "stroke-join-round",
