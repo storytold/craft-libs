@@ -3855,6 +3855,7 @@ dependencies = [
  "craft-png",
  "craft-testkit",
  "craft-theme",
+ "craft-win32",
  "fmv-macos-events",
  "futures-lite",
  "image",
@@ -4411,6 +4412,8 @@ dependencies = [
 name = "craft-tablet"
 version = "0.1.0"
 dependencies = [
+ "craft-wayland",
+ "raw-window-handle",
  "x11rb",
 ]
 
@@ -4945,8 +4948,11 @@ name = "craft-wayland"
 version = "0.1.0"
 dependencies = [
  "raw-window-handle",
+ "rustix 1.1.6",
  "wayland-backend",
  "wayland-client",
+ "wayland-protocols",
+ "wayland-server",
 ]
 
 [[package]]
@@ -4985,6 +4991,7 @@ dependencies = [
 name = "craft-win32"
 version = "0.1.0"
 dependencies = [
+ "windows-sys 0.61.2",
  "winsafe",
 ]
 
@@ -13868,6 +13875,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-scanner",
+ "wayland-server",
 ]
 
 [[package]]
