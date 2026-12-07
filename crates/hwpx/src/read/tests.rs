@@ -1244,3 +1244,15 @@ fn a_hidden_first_page_number_hides_an_inherited_one() {
         "the text stays"
     );
 }
+
+/// A border far wider than any page (`1e300 mm`) reads without overflowing the table's height:
+/// widths are bounded where they are read.
+#[test]
+fn a_border_of_any_width_reads() {
+    let head = r#"<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"><hh:refList><hh:borderFills><hh:borderFill id="1"><hh:leftBorder type="SOLID" width="1e300 mm"/><hh:rightBorder type="SOLID" width="1e300 mm"/><hh:topBorder type="SOLID" width="1e300 mm"/><hh:bottomBorder type="SOLID" width="1e300 mm"/></hh:borderFill></hh:borderFills></hh:refList></hh:head>"#;
+    let section = format!(
+        r#"<hs:sec {NS}><hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1" borderFillIDRef="1"><hp:sz width="1000" height="0"/><hp:pos treatAsChar="1"/><hp:tr><hp:tc borderFillIDRef="1" hasMargin="1"><hp:subList><hp:p><hp:run><hp:t>칸</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="0"/><hp:cellMargin left="0" right="0" top="200" bottom="200"/></hp:tc></hp:tr><hp:inMargin left="0" right="0" top="200" bottom="200"/></hp:tbl></hp:run></hp:p></hs:sec>"#
+    );
+    let doc = crate::read(&hwpx_with(head, &section)).unwrap();
+    assert!(doc.body.iter().any(|b| b.as_table().is_some()));
+}

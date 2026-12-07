@@ -390,10 +390,14 @@ impl Header {
     }
 }
 
+/// The widest border read, in mm (Hancom's widest is 5 mm).
+const MAX_BORDER_MM: f64 = 50.0;
+
 fn border(el: Option<&Element>) -> Border {
     let Some(el) = el else { return Border::default() };
     let w = el.get("width").unwrap_or("0.1").to_ascii_lowercase().replace("mm", "");
-    let width_mm = w.trim().parse::<f64>().ok().filter(|f| f.is_finite()).unwrap_or(0.1);
+    // bounded: a width far past any page (`1e300 mm`) overflowed a row's height
+    let width_mm = w.trim().parse::<f64>().ok().filter(|f| f.is_finite()).unwrap_or(0.1).clamp(0.0, MAX_BORDER_MM);
     Border { kind: el.get("type").unwrap_or("NONE").to_string(), width_mm, color: color(el.get("color")) }
 }
 
