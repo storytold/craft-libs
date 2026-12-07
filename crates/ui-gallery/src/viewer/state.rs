@@ -271,8 +271,8 @@ impl Viewer {
         viewer
     }
 
-    /// Takes the state `settings` saved, keeping the catalog, the cells and the theme workspace.
-    pub fn restore(&mut self, settings: &GallerySettings) {
+    /// Takes the state `settings` saved at the start, keeping the catalog, the cells and the theme workspace.
+    fn restore(&mut self, settings: &GallerySettings) {
         settings.restore_env(&mut self.env);
         self.wanted_theme = settings.library_theme();
         self.restore_shown(settings);
@@ -281,10 +281,7 @@ impl Viewer {
         self.preview = settings.preview();
         settings.restore_preview(&mut self.preview_state);
         self.scene_mode = settings.scene_mode();
-        let recent = settings.recent();
-        if *self.recent != recent {
-            *self.recent = recent;
-        }
+        self.take_shared(settings);
         let browser = &mut self.browser;
         browser.filter.edit(|filter| filter.clone_from(&settings.filter));
         let mut open = OpenSet::new();
@@ -302,6 +299,16 @@ impl Viewer {
         Arc::make_mut(&mut self.dock).replace(layout::load(&settings.dock, Workspace::Components, &browser.catalog));
         Arc::make_mut(&mut self.theme_dock).replace(layout::load(&settings.theme_dock, Workspace::Theme, &browser.catalog));
         Arc::make_mut(&mut self.developer_dock).replace(layout::load(&settings.developer_dock, Workspace::Developer, &browser.catalog));
+    }
+
+    /// Takes what every ThemeCraft window shares from `settings`, which another process's save merged in: the recent
+    /// documents. The rest is this window's own (its workspace, dock layouts, shown document, selection, preview and
+    /// look), and the window's next save writes it back.
+    pub fn take_shared(&mut self, settings: &GallerySettings) {
+        let recent = settings.recent();
+        if *self.recent != recent {
+            *self.recent = recent;
+        }
     }
 
     /// Makes `sizes` the theme workspace's app layer and the sizes the window resolves with, in one step.

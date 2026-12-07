@@ -461,3 +461,26 @@ fn a_seed_row_s_menu_lets_the_seed_drive_all_in_one_undo_step() {
     assert!(session.step(Step::Undo));
     assert_eq!(**session.draft(), saved, "one undo restores the theme");
 }
+
+/// The tooltip of a control in a memoized shape row hangs from the control, at its start edge just below it, also
+/// after the pointer left the row and the row replayed.
+#[trial]
+fn a_basics_row_tooltip_hangs_from_its_control_after_the_row_replays() {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::testing::pointer;
+    let mut editor = Editor::with(library_session(), &[ThemePanel::Basics], Vec2::new(280.0, 1400.0), None);
+    editor.click("Full");
+    editor.fixture.settle();
+    let revert = editor.fixture.by_label("Revert Buttons").expect("the edited row offers Revert").rect;
+    let away = editor.fixture.by_label("neutral").expect("the neutral seed").rect.center();
+    for _ in 0..2 {
+        let fixture = &mut editor.fixture;
+        fixture.frame(vec![pointer::moved(revert.center())]);
+        fixture.advance(DELAY).settle();
+        let tip = fixture.by_role(Role::TOOLTIP).first().map(|tip| tip.rect).expect("Revert shows its tooltip");
+        assert!((tip.min.x - revert.min.x).abs() <= 1.0, "the tooltip at {tip:?} starts at its control at {revert:?}");
+        assert!(tip.min.y >= revert.max.y - 1.0 && tip.min.y <= revert.max.y + 12.0, "and hangs just below it");
+        fixture.frame(vec![pointer::moved(away)]);
+        fixture.advance(DELAY).settle().idle(2);
+    }
+}

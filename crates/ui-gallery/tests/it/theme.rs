@@ -181,7 +181,7 @@ pub(crate) fn library_store(dir: &Path) -> Store {
 }
 
 /// A built-in in the theme workspace: Save a Copy on its read-only notice asks for a name, and OK puts the copy in the
-/// library and shows it, editable.
+/// library and shows it, editable; Basics stays open in front.
 #[trial]
 fn save_a_copy_on_the_read_only_notice_adds_the_named_copy_to_the_library_and_shows_it() {
     let tmp = tempfile::tempdir().unwrap();
@@ -193,6 +193,7 @@ fn save_a_copy_on_the_read_only_notice_adds_the_named_copy_to_the_library_and_sh
     let ok = fixture.by_label("OK").expect("the name dialog has OK");
     fixture.click(&ok).settle();
     let id = ThemeId::parse_user("night-owl").unwrap();
+    assert!(basics_in_front(&gallery), "Basics stays open in front");
     let gallery = gallery.borrow();
     let viewer = gallery.viewer();
     assert!(viewer.theme_list.get(&id).is_some(), "the library lists the copy");
@@ -200,6 +201,71 @@ fn save_a_copy_on_the_read_only_notice_adds_the_named_copy_to_the_library_and_sh
     assert_eq!(viewer.env.theme_id(), &id, "and the root's theme");
     assert!(viewer.themes.sessions.get(&id).is_some_and(|session| !session.is_read_only()), "its session is editable");
     assert!(fixture.by_label("OK").is_none(), "the dialog closed");
+}
+
+/// Whether the theme workspace's Basics panel is the front tab of its group.
+fn basics_in_front(gallery: &Rc<RefCell<Gallery>>) -> bool {
+    use craft_behavior::dock::PanelState;
+    use craft_ui_gallery::viewer::PanelId;
+    gallery.borrow().viewer().theme_dock.layout().panel_state(&PanelId::Basics) == PanelState::Front
+}
+
+/// A save that merges another writer's settings keeps this window's own state (its workspace and dock layout, its
+/// preview) and takes the shared recent documents; the window's state goes back to the file.
+#[trial]
+fn a_merged_settings_save_keeps_the_window_state_and_takes_the_recent_documents() {
+    use craft_ui_gallery::viewer::{PanelId, default_theme, save_layout};
+    let tmp = tempfile::tempdir().unwrap();
+    let both = LIBRARY_THEME.replace("\"variants\":\"dark\"", "\"variants\":\"both\"");
+    library_store(tmp.path()).import(both.as_bytes(), false).unwrap();
+    let folder = tmp.path().join("settings");
+    let open = || SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Dir(folder.clone())).debounce(Duration::ZERO));
+    let (mut ours, report) = open();
+    let mut settings = ours.get().clone();
+    settings.workspace = "theme".to_owned();
+    settings.theme = "mine".to_owned();
+    settings.preview_modes = "dark".to_owned();
+    settings.recent = vec!["mine".to_owned()];
+    ours.set(settings);
+    ours.flush().unwrap();
+    let suite = SuiteClient::new(SuiteWatch::inline(library_store(tmp.path()), || {}));
+    let gallery = Rc::new(RefCell::new(Gallery::new(Catalog::linked(), Persisted::new(ours, &report), suite)));
+    let mut fixture = app_fixture(Rc::clone(&gallery));
+    fixture.room(egui::vec2(1400.0, 900.0)).settle();
+    assert!(basics_in_front(&gallery), "Basics starts in front");
+
+    // Another writer closes Basics, switches to the components workspace and opens a theme.
+    let (mut theirs, _) = open();
+    let mut settings = theirs.get().clone();
+    let mut dock = default_theme();
+    let _ = dock.set_visible(PanelId::Basics, false, None, false, PanelId::permissions);
+    settings.theme_dock = save_layout(&dock);
+    settings.workspace = "components".to_owned();
+    settings.recent = vec!["other".to_owned(), "mine".to_owned()];
+    theirs.set(settings);
+    theirs.flush().unwrap();
+
+    // This window changes its preview to light: its next save merges the other writer's file.
+    fixture.key(egui::Key::Num1, egui::Modifiers::COMMAND | egui::Modifiers::ALT).settle();
+    fixture.settle();
+    let other = SessionKey::Theme(ThemeId::parse("other").unwrap());
+    {
+        let gallery = gallery.borrow();
+        let viewer = gallery.viewer();
+        assert!(viewer.recent.contains(&other), "the merge took the other writer's recent documents");
+        assert!(viewer.workspace.is_theme(), "the window keeps its workspace");
+        assert_eq!(viewer.shown(), &SessionKey::Theme(ThemeId::parse_user("mine").unwrap()), "and its shown document");
+    }
+    assert!(basics_in_front(&gallery), "the window keeps its dock layout");
+
+    let _ = gallery.borrow_mut().close_requested();
+    let (written, _) = open();
+    let written = written.get();
+    assert_eq!(written.workspace, "theme", "the window's workspace goes back to the file");
+    assert_eq!(written.preview_modes, "light", "with its preview");
+    let layout = craft_ui_gallery::viewer::load_layout(&written.theme_dock, craft_ui_gallery::viewer::Workspace::Theme, &Catalog::linked());
+    assert_eq!(layout.layout().panel_state(&PanelId::Basics), craft_behavior::dock::PanelState::Front, "and its dock layout");
+    assert_eq!(written.recent, ["other", "mine"], "beside the shared recent documents");
 }
 
 /// A save over a library file another app rewrote asks Reload, Overwrite, Cancel or Save As…, with the buttons in the
