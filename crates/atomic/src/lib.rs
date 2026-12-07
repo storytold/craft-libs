@@ -375,7 +375,7 @@ fn replace_with_options(
 ) -> io::Result<()> {
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
-    let (dir, target, identity) = checked_target(check, dir, target)?;
+    let (dir, target, identity) = checked_target(check, dir, target, path)?;
     run_check(check, &dir, &target, identity)?;
     let existing = std::fs::metadata(&target).ok();
     let existed = existing.is_some();
@@ -387,18 +387,18 @@ fn replace_with_options(
     // Checked before every rename attempt, retries included; a refusal is never retried.
     let refused = std::cell::Cell::new(None);
     let renamed = retry_rename(retry, || match run_check(check, &dir, &target, identity) {
-        Ok(()) => fs.rename(&tmp, &target),
+        Ok(()) => fs.rename(&tmp.path, &target),
         Err(e) => {
             refused.set(Some(e));
             Ok(())
         }
     });
     if let Some(e) = refused.take() {
-        let _ = fs.remove(&tmp);
+        remove_stage(fs, &dir, &tmp, identity);
         return Err(e);
     }
     if let Err(e) = renamed {
-        let _ = fs.remove(&tmp);
+        remove_stage(fs, &dir, &tmp, identity);
         return Err(rename_error(e, path, existed));
     }
     #[cfg(windows)]
@@ -470,7 +470,7 @@ fn folder_identity(_dir: &Path) -> io::Result<FolderIdentity> {
 /// the rename, the cleanup and the folder flush use the path the check gets. The target's file
 /// name is kept as it is, never in its lossy UTF-8 form. A folder that cannot be resolved is an
 /// error. An unchecked write keeps `dir` and `target` as they are.
-fn checked_target(check: Option<Check<'_>>, dir: PathBuf, target: PathBuf) -> io::Result<(PathBuf, PathBuf, Option<FolderIdentity>)> {
+fn checked_target(check: Option<Check<'_>>, dir: PathBuf, target: PathBuf, given: &Path) -> io::Result<(PathBuf, PathBuf, Option<FolderIdentity>)> {
     if check.is_none() {
         return Ok((dir, target, None));
     }
@@ -481,9 +481,23 @@ fn checked_target(check: Option<Check<'_>>, dir: PathBuf, target: PathBuf) -> io
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", target.display())));
     }
     let name = target.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", target.display())))?;
-    #[cfg(windows)]
-    {
-        // Verbatim paths keep trailing dots, spaces and device names; `:` starts a stream or a drive-relative path.
+    refuse_unsaveable(&target, given, cfg!(windows))?;
+    let dir = std::fs::canonicalize(&dir)?;
+    let identity = folder_identity(&dir)?;
+    let target = dir.join(name);
+    Ok((dir, target, Some(identity)))
+}
+
+/// With `windows` set, refuses a file name that a verbatim path would keep as it is, in the
+/// resolved `target` and in the caller's `given` path: a trailing dot or space, `:` and reserved
+/// device names. Windows drops a trailing dot or space when it resolves the given path, so the
+/// given name can reach a link whose resolved name passes.
+fn refuse_unsaveable(target: &Path, given: &Path, windows: bool) -> io::Result<()> {
+    if !windows {
+        return Ok(());
+    }
+    for name in [target.file_name(), given.file_name()].into_iter().flatten() {
+        // `:` starts a stream or a drive-relative path.
         let bytes = name.as_encoded_bytes();
         let upper = name.to_string_lossy().to_ascii_uppercase();
         let stem = upper.split('.').next().unwrap_or_default().trim_end_matches(' ');
@@ -493,13 +507,10 @@ fn checked_target(check: Option<Check<'_>>, dir: PathBuf, target: PathBuf) -> io
                 Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
             );
         if bytes.ends_with(b".") || bytes.ends_with(b" ") || bytes.contains(&b':') || device {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file name Windows can save", target.display())));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file name Windows can save", given.display())));
         }
     }
-    let dir = std::fs::canonicalize(&dir)?;
-    let identity = folder_identity(&dir)?;
-    let target = dir.join(name);
-    Ok((dir, target, Some(identity)))
+    Ok(())
 }
 
 /// Calls a caller's check, when there is one, with `target` from [`checked_target`]. When `dir`
@@ -550,7 +561,7 @@ fn stage(
     replaced: Option<(&Path, &std::fs::Metadata)>,
     new_permissions: NewFilePermissions,
     fill: impl FnOnce(&mut File) -> io::Result<()>,
-) -> io::Result<PathBuf> {
+) -> io::Result<Stage> {
     let existed = replaced.is_some();
     // Windows files carry only a read-only flag, and a read-only file can't be replaced.
     let perms = replaced.filter(|_| cfg!(unix)).map(|(_, m)| m.permissions());
@@ -566,6 +577,7 @@ fn stage(
             Err(e) if name_taken(&e, &tmp) => continue,
             Err(e) => return Err(write_error(e, path, dir, existed)),
         };
+        let staged = file_identity(file.metadata().ok().as_ref());
         let written = fill(&mut file)
             .map_err(|e| write_error(e, path, dir, existed))
             .and_then(|()| acl::drop_inherited_acl(&file, existed).map_err(|e| attributes_error(e, path)))
@@ -605,9 +617,42 @@ fn stage(
         if written.is_err() {
             let _ = fs.remove(&tmp);
         }
-        return written.map(|()| tmp);
+        return written.map(|()| Stage { path: tmp, identity: staged });
     }
     Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{}: could not create a temporary file", dir.display())))
+}
+
+/// A flushed temporary file: its path and, on Unix, its device and inode.
+struct Stage {
+    path: PathBuf,
+    identity: Option<FolderIdentity>,
+}
+
+/// The device and inode in `metadata` on Unix; elsewhere the placeholder, when there is metadata.
+fn file_identity(metadata: Option<&std::fs::Metadata>) -> Option<FolderIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        metadata.map(|_| FolderIdentity)
+    }
+}
+
+/// Removes `stage` only while its path still names the file [`stage`] created: on Unix the same
+/// device and inode, and for a checked write (`folder` set) only while `dir` still resolves to
+/// itself with the same identity. A stage in a folder that was moved or replaced stays where it
+/// is, so a file of the same name in the replacement folder is never removed.
+fn remove_stage(fs: &dyn AtomicFs, dir: &Path, stage: &Stage, folder: Option<FolderIdentity>) {
+    if file_identity(std::fs::symlink_metadata(&stage.path).ok().as_ref()) != stage.identity {
+        return;
+    }
+    if folder.is_some() && (std::fs::canonicalize(dir).ok().as_deref() != Some(dir) || folder_identity(dir).ok() != folder) {
+        return;
+    }
+    let _ = fs.remove(&stage.path);
 }
 
 /// Whether creating the stage failed because something already has its name: a file, a link
@@ -820,7 +865,7 @@ fn create_with_options(
 ) -> io::Result<()> {
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
-    let (dir, target, identity) = checked_target(check, dir, target)?;
+    let (dir, target, identity) = checked_target(check, dir, target, path)?;
     run_check(check, &dir, &target, identity)?;
     if target.exists() {
         return Err(write_error(io::Error::from(io::ErrorKind::AlreadyExists), path, &dir, true));
@@ -828,15 +873,15 @@ fn create_with_options(
 
     let tmp = stage(fs, &dir, &name, path, None, new_permissions, fill)?;
     if let Err(e) = run_check(check, &dir, &target, identity) {
-        let _ = fs.remove(&tmp);
+        remove_stage(fs, &dir, &tmp, identity);
         return Err(e);
     }
 
     // Where hard links fail, the copy creates the file: checked again right before it.
     let mut refused = None;
-    let placed = match fs.hard_link(&tmp, &target) {
+    let placed = match fs.hard_link(&tmp.path, &target) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => match run_check(check, &dir, &target, identity) {
-            Ok(()) => copy_new(fs, &tmp, &target, new_permissions),
+            Ok(()) => copy_new(fs, &tmp.path, &target, new_permissions),
             Err(e) => {
                 refused = Some(e);
                 Ok(())
@@ -844,7 +889,7 @@ fn create_with_options(
         },
         linked => linked,
     };
-    let _ = fs.remove(&tmp);
+    remove_stage(fs, &dir, &tmp, identity);
     if let Some(e) = refused {
         return Err(e);
     }

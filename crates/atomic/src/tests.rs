@@ -1068,21 +1068,31 @@ fn a_checked_write_writes_to_the_path_it_checked_when_a_folder_link_moves() {
     assert_no_temp(&other);
 }
 
-/// Replaces the resolved folder while the stage is flushed and removes stages from the moved folder.
+/// Replaces the resolved folder while the stage is flushed. With `plant` set, puts a file named
+/// like the stage in the replacement folder and removes by the path given; otherwise removal goes
+/// to the moved folder.
 #[cfg(unix)]
 struct ReplacingFolder {
     dir: PathBuf,
     moved: PathBuf,
+    plant: bool,
+    created: std::cell::RefCell<Vec<PathBuf>>,
 }
 
 #[cfg(unix)]
 impl AtomicFs for ReplacingFolder {
     fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File> {
+        self.created.borrow_mut().push(path.to_path_buf());
         RealFs.create_new(path, permissions)
     }
     fn sync(&self, file: &File) -> io::Result<()> {
         std::fs::rename(&self.dir, &self.moved)?;
         std::fs::create_dir(&self.dir)?;
+        if self.plant {
+            for path in self.created.borrow().iter() {
+                std::fs::write(path, b"someone else's file")?;
+            }
+        }
         RealFs.sync(file)
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -1092,6 +1102,9 @@ impl AtomicFs for ReplacingFolder {
         RealFs.hard_link(from, to)
     }
     fn remove(&self, path: &Path) -> io::Result<()> {
+        if self.plant {
+            return RealFs.remove(path);
+        }
         let relative = path.strip_prefix(&self.dir).map_err(io::Error::other)?;
         RealFs.remove(&self.moved.join(relative))
     }
@@ -1118,7 +1131,7 @@ fn a_checked_write_refuses_a_replacement_of_the_resolved_folder() {
         if !create {
             assert!(std::fs::write(&target, ORIGINAL).is_ok());
         }
-        let fs = ReplacingFolder { dir: dir.clone(), moved: d.0.join("moved") };
+        let fs = ReplacingFolder { dir: dir.clone(), moved: d.0.join("moved"), plant: false, created: Default::default() };
         let calls = Cell::new(0);
         let check = |_: &Path| {
             calls.set(calls.get() + 1);
@@ -1138,8 +1151,53 @@ fn a_checked_write_refuses_a_replacement_of_the_resolved_folder() {
             assert_eq!(std::fs::read(fs.moved.join("doc.craft")).ok(), Some(ORIGINAL.to_vec()));
         }
         assert_no_temp(&dir);
-        assert_no_temp(&fs.moved);
+        // The stage moved with its folder, where its path no longer reaches it, so it stays.
+        let moved: Vec<_> = std::fs::read_dir(&fs.moved).unwrap().flatten().map(|e| e.path()).collect();
+        assert_eq!(moved.iter().filter(|p| fs.created.borrow().iter().any(|c| c.file_name() == p.file_name())).count(), 1, "{moved:?}");
+        assert_eq!(moved.len(), if create { 1 } else { 2 }, "{moved:?}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_checked_write_leaves_a_same_named_file_in_the_replacement_folder() {
+    for create in [false, true] {
+        let d = TempDir::new("checked_folder_planted");
+        let dir = d.0.join("checked");
+        assert!(std::fs::create_dir(&dir).is_ok());
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let target = dir.join("doc.craft");
+        if !create {
+            assert!(std::fs::write(&target, ORIGINAL).is_ok());
+        }
+        let fs = ReplacingFolder { dir: dir.clone(), moved: d.0.join("moved"), plant: true, created: Default::default() };
+        let check = |_: &Path| Ok(());
+        let result = if create {
+            create_with_options(&fs, &target, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check))
+        } else {
+            replace_with_options(&fs, NO_RETRY, &target, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check))
+        };
+        assert!(result.as_ref().is_err_and(|e| e.to_string().contains("the folder moved")), "{create}: {result:?}");
+        let created = fs.created.borrow().clone();
+        assert_eq!(created.len(), 1, "{created:?}");
+        for planted in &created {
+            assert_eq!(std::fs::read(planted).ok(), Some(b"someone else's file".to_vec()), "{create}: {planted:?}");
+        }
+    }
+}
+
+#[test]
+fn a_windows_name_is_refused_in_the_given_path_as_well_as_the_resolved_one() {
+    let resolved = Path::new("folder").join("real.craft");
+    for given in ["doc.", "doc ", "doc.craft:stream", "NUL.craft"] {
+        let given = Path::new("folder").join(given);
+        let result = refuse_unsaveable(&resolved, &given, true);
+        assert!(result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::InvalidInput), "{given:?}: {result:?}");
+        let result = refuse_unsaveable(&given, &resolved, true);
+        assert!(result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::InvalidInput), "{given:?}: {result:?}");
+        assert!(refuse_unsaveable(&resolved, &given, false).is_ok());
+    }
+    assert!(refuse_unsaveable(&resolved, &resolved, true).is_ok());
 }
 
 #[cfg(windows)]
@@ -1148,11 +1206,11 @@ fn a_checked_write_refuses_windows_device_names() {
     let d = TempDir::new("checked_device_names");
     let check = |_: &Path| Ok(());
     for name in ["NUL.txt", "con", "COM1.log", "LPT9", "nUl .txt", "CoM1  .log", "lpt9 .txt", "PRN", "AUX", "COM¹.txt", "LPT³"] {
-        let result = checked_target(Some(&check), d.0.clone(), d.0.join(name));
+        let result = checked_target(Some(&check), d.0.clone(), d.0.join(name), &d.0.join(name));
         assert!(result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::InvalidInput), "{name}: {result:?}");
     }
     for name in ["console.txt", "COM0.log", "COM10.log", "LPT0", "LPT10", "document.NUL"] {
-        assert!(checked_target(Some(&check), d.0.clone(), d.0.join(name)).is_ok(), "{name}");
+        assert!(checked_target(Some(&check), d.0.clone(), d.0.join(name), &d.0.join(name)).is_ok(), "{name}");
     }
     assert_no_temp(&d.0);
 }
