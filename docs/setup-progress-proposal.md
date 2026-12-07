@@ -7,22 +7,47 @@ changing their release assets or asking users to reinstall.
 
 ## Shared view and backend
 
+### What the backend reports today
+
+- [`JobPhase`](../crates/update/src/protocol.rs) reports `Downloading`,
+  `Reconnecting`, `Verifying`, `Waiting`, `Installing` and `Removing`.
+  Downloads report byte counts, including the bytes retained while reconnecting.
+  `PAUSED` is a separate job outcome that allows a download to resume. Success,
+  cancellation and failure are also outcomes.
+- The app updater's [`Status::Ready`](../crates/update/src/updater.rs) means the
+  update is waiting for the app to close. Windows then installs the update.
+  Elsewhere the installed update takes effect on app restart.
+- Launcher guidance for an externally managed copy comes from
+  [`managed_elsewhere(app, installed, false)`](../crates/update/src/install.rs)
+  when it returns an update hint. It covers a detected system binary, an externally
+  managed Flatpak or an Arch package from outside the app's release.
+- The Windows MSI route currently reports both `3010` (restart required) and
+  `1641` (restart initiated) as success.
+- The macOS signature queue reports `Waiting` when busy and can honor
+  cancellation before the check starts. The DMG attach mutex blocks within
+  `Installing`, with no separate phase or cancellation while waiting for the lock.
+
+### What the shared view would add
+
 - Build the compact egui view alongside the shared updater UI in
   [`crates/update`](../crates/update). Use the existing `App` descriptor and suite
   theme tokens for the icon, title, fonts and controls. Fit the approved Windows
   layout at 400 × 150 logical pixels under ordinary settings, with room to grow for
   large text and longer translations. Follow host window conventions on Linux and macOS.
-- Reuse the existing `JobPhase` and result handling. Show the current phase with an
-  accessible status label. Draw the square-ended bar for measured progress, such as
-  downloaded bytes with a known total. Ready, waiting, hashing, unmanaged install
-  phases and terminal screens show status text with no empty track. Preserve the
-  installer's real error and log path in Details.
+- Give reported phases an accessible status label. Draw the square-ended bar
+  for measured progress, such as downloaded bytes with a known total. Use status
+  text alone where there is no measured progress, including Ready, Waiting,
+  Verifying, externally managed copies and ended jobs. Preserve the installer's
+  error and any available log path in Details.
 - Treat cancellation as a backend capability. Downloads can use the existing
-  pause or cancel controls. A queued job can be cancelled before it enters the
-  installer. Once a native transaction starts, defer to its cancellation support.
-  Keep observing the job until the backend returns. Report cancellation, failure,
-  success and restart required as distinct results. Closing the view must not kill
-  an installer or claim rollback before the backend confirms it.
+  pause or cancel controls. Offer cancellation during a queue wait or native
+  transaction where that route supports it. Keep observing the job until the
+  backend returns. Distinguish paused, cancelled, failed and successful jobs.
+  A separate Windows restart result requires the backend to expose the MSI
+  result. A separate DMG attach wait indicator or cancel control requires the
+  backend to report that wait or support cancelling it, respectively. Closing
+  the view leaves the installer running, and any rollback message requires
+  backend confirmation.
 - Keep discovery, package selection, version checks, download verification and
   installation in `craft-update`. The view consumes job state. Apps that already share
   the updater use the same view and need no separate installer profile. Web builds
@@ -34,7 +59,7 @@ changing their release assets or asking users to reinstall.
 | --- | --- | --- |
 | Windows | Use the existing MSI and `msiexec` path, including its permission prompt and transactional rollback. Follow [the Windows install policy](installation-policy.md) for scope and destination. Preserve the installed copy's context and custom location on upgrade. | Show download bytes and queue status in the shared view. Defer to the native MSI UI during the transaction. Standalone MSI UI authoring remains in [#157](https://github.com/storytold/craft-libs/pull/157). |
 | Linux | Route distro packages through the existing package-manager and polkit paths. Respect the source and scope of a Flatpak and leave externally managed packages to their owner. Keep the existing launcher-managed AppImage and sandbox tarball routes. | Use byte progress for launcher downloads. Use phase text for manager work and file staging unless the backend reports a real total. |
-| macOS | Keep the release DMG and signed app bundle. Retain read-only attach, bundle identity and signature checks, existing location and staged replacement. The signing and notarization requirements for release artifacts stay in the release pipeline. | Show download bytes, then text for opening the image, checking the bundle and installing it. Retain the OS permission and trust experience. |
+| macOS | Keep the release DMG and signed app bundle. Retain read-only attach, bundle identity and signature checks, existing location and staged replacement. The signing and notarization requirements for release artifacts stay in the release pipeline. | Show download bytes, then the reported phase. Opening the image, checking the signature and copying use Installing, with Waiting available for the signature queue. Retain the OS permission and trust experience. |
 
 The FigCraft prototype used Windows Installer record callbacks to draw live MSI
 progress. A later Windows-specific investigation can connect that signal to the
@@ -63,12 +88,12 @@ network work. Use local diagnostic logs for the benchmark.
   for that copy against the current copy path before adopting it, with ordinary
   copy as fallback. Keep executable permissions and the atomic rename. Test
   interruption, cross-device paths and filesystems without reflinks.
-- **macOS:** use the existing disk-image and signature queues, which serialize
-  conflicting work. Measure queued time separately from attach, signature checking
+- **macOS:** retain the disk-image attach lock and signature queue, which serialize
+  conflicting work. Measure wait time separately from attach, signature checking
   and copy time. Tune download concurrency around the native queues only if
   batch benchmarks improve. Preserve full bundle verification and staged
   replacement. Compare on Apple Silicon and an Intel Mac where supported, including
-  low disk space and cancellation while waiting in a queue.
+  low disk space and cancellation while waiting in the signature queue.
 
 ## Adoption and verification
 
