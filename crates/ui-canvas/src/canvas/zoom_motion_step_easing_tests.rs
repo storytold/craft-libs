@@ -101,13 +101,14 @@ fn fractions(ease: &[(f64, CanvasSpace)]) -> Vec<(f64, f64)> {
 /// and at most 70% at three quarters, and stops at the target 170-200 ms after it began.
 fn steps(ease: &[(f64, CanvasSpace)]) {
     let fractions = fractions(ease);
-    let landed = fractions.last().map_or(0.0, |(t, _)| *t);
-    assert!(landed >= 0.170 && landed - FRAME < 0.200, "the step lands 170-200 ms after it began, here {landed} s: {fractions:?}");
+    // The step ends after its last frame on the way and by the first frame at the target.
+    let (eased, landed) = (fractions[fractions.len() - 2].0, fractions[fractions.len() - 1].0);
+    assert!(landed >= 0.170 && eased < 0.200, "the step lands 170-200 ms after it began, here by {landed} s: {fractions:?}");
     for (t, p) in &fractions {
-        if *t <= landed * 0.25 {
+        if *t <= eased * 0.25 {
             assert!(*p <= 0.15, "at a quarter of its time the step has covered at most 15%: {fractions:?}");
         }
-        if *t <= landed * 0.75 {
+        if *t <= eased * 0.75 {
             assert!(*p <= 0.70, "at three quarters of its time the step has covered at most 70%: {fractions:?}");
         }
     }

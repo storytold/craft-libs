@@ -89,15 +89,15 @@ impl Rig {
         self.space.get().expect("a canvas given a view publishes its space")
     }
 
-    /// An Alt+click off the middle, then one frame so the step eases: the clicked point, the document point under it
-    /// and the zoom before the click.
+    /// An Alt+click off the middle, then two frames so the step has begun to move (it speeds up from rest): the clicked
+    /// point, the document point under it and the zoom before the click.
     fn alt_click(&mut self) -> (Pos2, Point, f64) {
         let before = self.view.get().expect("the canvas ran");
         let at = before.rect.center() + Vec2::new(-90.0, 60.0);
         let doc = before.to_doc(at);
         self.fixture.hold(Modifiers::ALT).frame_held(vec![pointer::moved(at)]);
         self.fixture.frame_held(vec![pointer::press(at)]).frame_held(vec![pointer::release(at)]);
-        self.fixture.frame(vec![]);
+        self.fixture.frame(vec![]).frame(vec![]);
         (at, doc, before.zoom)
     }
 
