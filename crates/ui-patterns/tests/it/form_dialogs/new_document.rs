@@ -221,7 +221,7 @@ fn replacing_hosted_saved_presets_keeps_the_draft() {
     host.borrow_mut().open(dialog);
     fixture.idle(30);
     save_preset(&mut fixture, "Rejected");
-    assert!(shows(&fixture, "Rejected"));
+    assert_eq!(card_selected(&fixture, "Rejected"), Some(true));
 
     let draft = {
         let mut host = host.borrow_mut();
@@ -232,7 +232,7 @@ fn replacing_hosted_saved_presets_keeps_the_draft() {
         draft
     };
     fixture.idle(10);
-    assert!(shows(&fixture, "Accepted"));
+    assert_eq!(card_selected(&fixture, "Accepted"), Some(true));
     assert!(!shows(&fixture, "Rejected"));
     {
         let mut host = host.borrow_mut();
@@ -242,7 +242,7 @@ fn replacing_hosted_saved_presets_keeps_the_draft() {
     }
 
     save_preset(&mut fixture, "Superseded");
-    assert!(shows(&fixture, "Superseded"));
+    assert_eq!(card_selected(&fixture, "Superseded"), Some(true));
     {
         let mut host = host.borrow_mut();
         let dialog = host.get_mut::<HostedNewDocument>().unwrap();
@@ -250,7 +250,7 @@ fn replacing_hosted_saved_presets_keeps_the_draft() {
         assert!(dialog.take_preset_events().is_empty(), "replacement drops edits to the previous library");
     }
     fixture.idle(10);
-    assert!(shows(&fixture, "Accepted"));
+    assert_eq!(card_selected(&fixture, "Accepted"), Some(true));
     assert!(!shows(&fixture, "Superseded"));
 }
 
