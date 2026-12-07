@@ -997,7 +997,7 @@ pub struct ContainerProps {
     pub gates: bool,
     /// The body is shown through this transform on its own egui layer.
     pub transform: Option<CanvasTransform>,
-    /// Another theme definition, mode, contrast or density for the container itself (its surface, header, rules,
+    /// Another theme definition, accent, mode, contrast or density for the container itself (its surface, header, rules,
     /// scroll bars, pads and focus ring), everything it shows, and every layer opened from inside it.
     pub theme: Option<ThemeScope>,
     /// The container is an instance of this command scope.
@@ -1368,7 +1368,7 @@ impl ContainerProps {
 
     /// The labelled rows of the body share the widest label as one column. A nested container with its own
     /// label column opens its own group; a row reads the innermost. A menu body is such a group: its rows share
-    /// their mark and icon columns through it.
+    /// their lead column of marks and icons through it.
     pub const fn label_column(mut self, on: bool) -> Self {
         self.label_column = on;
         self

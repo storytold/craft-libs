@@ -213,11 +213,11 @@ drops are refused before submission.
 
 Windows dependencies: the maintained [`winprint` fork](https://github.com/storytold/winprint.rs)
 (BSD-3-Clause, pinned to an immutable Git revision, its PDFium-downloading `pdfium` feature off) and `winsafe` (MIT) hold every Win32 and WinRT call, so the crate keeps `unsafe` forbidden;
-`roxmltree` reads PrintTickets and `miniz_oxide` inflates PDF streams. `winprint` 0.2.1 lists
-reqwest (with rustls) and sigstore crates as non-optional build-dependencies, used only by its
-`pdfium` feature: they compile into its build script on Windows but not into the library. Apps
-running `cargo deny` need a licence exception for `webpki-root-certs` (CDLA-Permissive-2.0, CA
-list data reqwest brings) and an advisory ignore for RUSTSEC-2024-0370 (`proc-macro-error`
+`roxmltree` reads PrintTickets and `miniz_oxide` inflates PDF streams. With its
+`pdfium` feature off, `winprint` does not depend on `webpki-root-certs`. An app running `cargo deny` needs a license exception
+for `webpki-root-certs` (CDLA-Permissive-2.0, CA list data) only when its audited graph contains
+that crate (`cargo tree -i webpki-root-certs` with the audit's targets and features). An app whose audit
+includes `winprint` needs an advisory ignore for RUSTSEC-2024-0370 (`proc-macro-error`
 unmaintained, a compile-time proc macro of winprint's `fmt-derive`).
 
 `craft_print::rgb` exposes the safe `craft-winprint-gdi` API for native driver settings,

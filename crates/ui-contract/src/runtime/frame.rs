@@ -573,6 +573,11 @@ pub fn take_output(ctx: &Context) -> FrameOutput {
         if fired.phase == commands::FirePhase::Press && commands::QuitCommand::from_ref(&fired.command).is_some() {
             windows::act(ctx, ViewportId::ROOT, windows::WindowAction::Close);
         }
+        if fired.phase == commands::FirePhase::Press
+            && let (Some(command), Some(viewport)) = (commands::ToolWindowCommand::from_ref(&fired.command), focused)
+        {
+            windows::cycle_tool_window(ctx, viewport, command == commands::ToolWindowCommand::NextToolWindow);
+        }
         if fired.source == commands::FireSource::Key {
             continue;
         }
@@ -841,6 +846,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
     let held_back = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| raw_input::hold_back_presses(&mut events, frame, &mut record.held));
+    // H4's touch contact is followed here when a modal layer in another viewport drops the touch events.
+    if overlay::modal_elsewhere(ctx, viewport) {
+        windows::follow_contact_under_modal(ctx, viewport, &events);
+    }
     // H3: the key stage strips what the runtime owns; egui decides on a repaint from the events left. The events sent
     // to the focus are counted first, before the IME and key stages take theirs.
     keys::count_sent(ctx, viewport, &events);
@@ -968,6 +977,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     windows::end(&ctx);
     pointer::end_pass(&ctx);
     ime::end_pass(&ctx);
+    crate::runtime::egui::sizing::note_foreign(&ctx);
     pass_state::with::<FrameState, _>(&ctx, |state| state.passes_open = state.passes_open.saturating_sub(1));
     #[cfg(feature = "testing")]
     crate::runtime::egui::access::check_parents_acyclic(&ctx);

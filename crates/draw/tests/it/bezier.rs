@@ -495,6 +495,71 @@ fn anchors_of_other_paths_draw_selected_and_stay_out_of_the_edit() {
     assert_ne!(listed, painted(sel(1, &[])), "and differs from an unselected one");
 }
 
+// The handles of an anchor listed in `others` draw only where they reach the overlay: on it, or with a line across it
+// from an anchor off it, they add vertices to the marks; wholly off it, they add none.
+#[trial]
+fn handles_of_other_paths_off_the_overlay_add_nothing_to_the_marks() {
+    let vertices = |anchor: Point, out: Point, listed: bool| {
+        let mut other = path_b();
+        other.subpaths[0].knots[0] = Knot::smooth(anchor, out);
+        let mut h = harness(vec![path_a(), other]);
+        let selection = if listed { sel(1, &[(0, 1)]).also(2, vec![kr(0)]) } else { sel(1, &[(0, 1)]) };
+        h.update(|st| st.selection = selection);
+        let shapes = h.fixture.frame_shapes();
+        shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>()
+    };
+    let on = (p(60.0, 200.0), p(90.0, 170.0));
+    assert!(vertices(on.0, on.1, true) > vertices(on.0, on.1, false), "on the overlay, the listed anchor's handles draw");
+    let across = (p(-20_000.0, 200.0), p(20_000.0, 200.0));
+    assert!(vertices(across.0, across.1, true) > vertices(across.0, across.1, false), "a line across the overlay draws");
+    let off = (p(-20_000.0, 200.0), p(-19_970.0, 170.0));
+    assert_eq!(vertices(off.0, off.1, true), vertices(off.0, off.1, false), "wholly off it, they add nothing");
+}
+
+// With sizes whose handle ends are wider than the reach of a press, the end of another path's handle that lies off the
+// overlay, but within its own half side and stroke of it, still draws: its square paints into the overlay. With a
+// fixed revision, handles widened after a pass draw too, as the shapes kept for the narrower ones are not reused.
+#[trial]
+fn a_wide_handle_end_of_another_path_just_off_the_overlay_draws() {
+    let sizes = br#"{"all":{"size.handle.sm":32,"size.handle.md":32}}"#;
+    let vertices = |listed: bool, revision: Option<u64>| {
+        let mut other = path_b();
+        other.subpaths[0].knots[0] = Knot::smooth(p(-60.0, 200.0), p(-10.0, 200.0));
+        let mut h = harness(vec![path_a(), other]);
+        let selection = if listed { sel(1, &[(0, 1)]).also(2, vec![kr(0)]) } else { sel(1, &[(0, 1)]) };
+        h.update(|st| (st.selection, st.revision) = (selection, revision));
+        h.fixture.frame_shapes();
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
+        h.fixture.root(root);
+        let shapes = h.fixture.frame_shapes();
+        shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>()
+    };
+    for revision in [None, Some(1)] {
+        assert!(vertices(true, revision) > vertices(false, revision), "{revision:?}: the wide handle end 10 points off the overlay draws");
+    }
+}
+
+// The feathered edge of a wide handle end paints half a pixel past its stroke, so another path's handle end whose
+// stroke stops a quarter point short of the overlay still draws.
+#[trial]
+fn the_feathered_edge_of_another_paths_handle_end_just_off_the_overlay_draws() {
+    let sizes = br#"{"all":{"size.handle.sm":32,"size.handle.md":32}}"#;
+    let vertices = |listed: bool| {
+        let mut other = path_b();
+        other.subpaths[0].knots[0] = Knot::smooth(p(-60.0, 200.0), p(-17.25, 200.0));
+        let mut h = harness(vec![path_a(), other]);
+        let selection = if listed { sel(1, &[(0, 1)]).also(2, vec![kr(0)]) } else { sel(1, &[(0, 1)]) };
+        h.update(|st| st.selection = selection);
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
+        h.fixture.root(root);
+        let shapes = h.fixture.frame_shapes();
+        shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>()
+    };
+    assert!(vertices(true) > vertices(false), "the handle end 17.25 points off the overlay paints its feathered edge into it");
+}
+
 // One anchor selected over all paths shows its handles; one in each path is two, so none.
 #[trial]
 fn one_anchor_shows_handles_only_while_one_anchor_is_selected_over_all_paths() {

@@ -680,6 +680,30 @@ fn the_details_column_keeps_compact_values_and_its_buttons_under_it() {
     assert!(dialog.width() > dialog.height(), "the dialog opens wider than tall: {dialog:?}");
 }
 
+/// The details fields line up in columns: Height is as wide as the Width number above it, and Background Contents shares
+/// the Color Mode and Depth columns, its list as wide as Color Mode and its swatch, at its own size, under Depth.
+#[trial]
+fn the_details_fields_line_up_with_the_fields_above_them() {
+    let mut options = DocumentOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} control")).rect;
+    let same = |a: f32, b: f32| (a - b).abs() < 1.0;
+    let (width, height) = (rect("Width"), rect("Height"));
+    assert!(same(height.left(), width.left()) && same(height.right(), width.right()), "Height lines up with the Width number: {width:?} {height:?}");
+    let (mode, depth, background) = (rect("Color Mode"), rect("Depth"), rect("Background Contents"));
+    assert!(background.top() > mode.bottom(), "Background Contents is under Color Mode: {mode:?} {background:?}");
+    assert!(
+        same(background.left(), mode.left()) && same(background.right(), mode.right()),
+        "the list is as wide as Color Mode: {mode:?} {background:?}"
+    );
+    let swatch = rect("Custom background color");
+    assert!(same(swatch.left(), depth.left()), "the swatch stands under Depth: {depth:?} {swatch:?}");
+    assert!(swatch.width() < depth.width(), "the swatch keeps its own size: {depth:?} {swatch:?}");
+}
+
 /// The fields run Document Name, size, Color Mode, Background Contents, then the advanced Color Profile and Pixel Aspect
 /// Ratio; the save icon (no text) sits at the end of the Document Name row.
 #[trial]
@@ -702,17 +726,37 @@ fn the_new_document_fields_run_background_before_the_advanced_ones_and_save_sits
 }
 
 /// The images of the textured meshes centred in `rect`, as the recorded frames uploaded them; the font atlas is left out.
+/// Icons share atlas pages, so each image is the region of its page that the mesh's UVs cover, after every upload to that page.
 fn icon_images(fixture: &mut Fixture, rect: egui::Rect) -> Vec<std::sync::Arc<egui::ColorImage>> {
-    fn meshes(shapes: &[egui::Shape], rect: egui::Rect, out: &mut Vec<egui::TextureId>) {
+    fn meshes(shapes: &[egui::Shape], rect: egui::Rect, out: &mut Vec<(egui::TextureId, egui::Rect)>) {
         for shape in shapes {
             match shape {
                 egui::Shape::Vec(inner) => meshes(inner, rect, out),
                 egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && rect.contains(mesh.calc_bounds().center()) => {
-                    out.push(mesh.texture_id)
+                    let uv = egui::Rect::from_points(&mesh.vertices.iter().map(|vertex| vertex.uv).collect::<Vec<_>>());
+                    out.push((mesh.texture_id, uv))
                 }
                 _ => {}
             }
         }
+    }
+    /// The page that `deltas` leave: a whole-texture upload replaces it, and a patch is copied in at its position.
+    fn page(deltas: &[egui::epaint::ImageDelta]) -> Option<egui::ColorImage> {
+        let mut page: Option<egui::ColorImage> = None;
+        for delta in deltas {
+            let egui::ImageData::Color(image) = &delta.image;
+            match (delta.pos, page.as_mut()) {
+                (None, _) => page = Some(egui::ColorImage::clone(image)),
+                (Some([x, y]), Some(page)) => {
+                    for row in 0..image.size[1] {
+                        let to = (y + row) * page.size[0] + x;
+                        page.pixels[to..to + image.size[0]].copy_from_slice(&image.pixels[row * image.size[0]..(row + 1) * image.size[0]]);
+                    }
+                }
+                (Some(_), None) => return None,
+            }
+        }
+        page
     }
     let paint = fixture.take_paint().expect("recorded paint");
     let mut textures = Vec::new();
@@ -721,9 +765,12 @@ fn icon_images(fixture: &mut Fixture, rect: egui::Rect) -> Vec<std::sync::Arc<eg
     }
     let images = textures
         .iter()
-        .filter_map(|texture| paint.textures_delta.set.get(texture).and_then(|deltas| deltas.last()))
-        .map(|delta| match &delta.image {
-            egui::ImageData::Color(image) => std::sync::Arc::clone(image),
+        .filter_map(|(texture, uv)| paint.textures_delta.set.get(texture).and_then(|deltas| page(deltas)).map(|page| (page, *uv)))
+        .map(|(page, uv)| {
+            let [width, height] = page.size.map(|side| side as f32);
+            let (x, y) = ((uv.min.x * width).round() as usize, (uv.min.y * height).round() as usize);
+            let (w, h) = ((uv.max.x * width).round() as usize - x, (uv.max.y * height).round() as usize - y);
+            std::sync::Arc::new(page.region_by_pixels([x, y], [w, h]))
         })
         .collect();
     paint.drop_without_applying_deltas();
