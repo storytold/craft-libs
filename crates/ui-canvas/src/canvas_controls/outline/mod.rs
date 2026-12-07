@@ -209,6 +209,8 @@ pub struct OutlineStyle {
     medium: f32,
     /// The width of a solid selection line.
     thin: f32,
+    /// The width of the key object's line.
+    heavy: f32,
     /// The length of a dash and of the gap after it.
     dash: f32,
     gap: f32,
@@ -225,6 +227,7 @@ fn outline_style(cx: &StyleCx<'_>) -> OutlineStyle {
         thick: stroke.thick,
         medium: stroke.medium,
         thin: stroke.thin,
+        heavy: stroke.heavy,
         dash: stroke.dash,
         gap: stroke.dash_gap,
         faint: cx.color(cx.tokens.color.overlay.grid),
@@ -351,6 +354,19 @@ fn stroke_run(painter: &ContentPainterCx<'_>, style: &OutlineStyle, run: Vec<Pos
     painter.painter.extend(run_shapes(style, run, closed, color, width));
 }
 
+/// The shapes of one run of the key object's outline: a heavy line in `color`, or with no color a heavy overlay line
+/// over a halo that extends past it as far as the halo of a medium line does.
+fn key_shapes(style: &OutlineStyle, run: Vec<Pos2>, closed: bool, color: Option<DataColor>) -> Vec<Shape> {
+    match color {
+        None => outline_with(
+            Stroke::new(style.heavy + (style.thick - style.medium), style.halo.egui()),
+            Stroke::new(style.heavy, style.line.egui()),
+            &[if closed { PaintShape::Polygon(run) } else { PaintShape::Path(run) }],
+        ),
+        Some(_) => run_shapes(style, run, closed, color, style.heavy),
+    }
+}
+
 fn paint_mask(painter: &ContentPainterCx<'_>, id: egui::Id, view: &CanvasView, mask: &HoverMask, color: Color32, look: &MaskLook) {
     let ctx = painter.painter.ctx();
     let store = TextureStore::<(egui::Id, u64)>::in_context(ctx, "canvas_controls.hover_mask", TextureStoreOptions::frames());
@@ -463,7 +479,7 @@ pub struct SelectionOutline<'a> {
     /// The line colour (a layer's colour); the overlay line colour by default.
     #[prop]
     color: Option<DataColor>,
-    /// The key outline, stroked after the paths at `stroke.medium` in the outline colour.
+    /// The key outline, stroked after the paths at `stroke.heavy` in the outline colour.
     #[prop]
     key: Option<&'a BezPath>,
     /// The revision of the paths and the key: while it holds, the view, the colour and the look, the stroked shapes
@@ -543,7 +559,7 @@ impl SelectionOutline<'_> {
         if let Some(key) = self.key {
             for (points, closed) in path_runs(view, key) {
                 let (points, closed) = line_run(points, closed);
-                shapes.extend(run_shapes(style, points, closed, self.color, style.medium));
+                shapes.extend(key_shapes(style, points, closed, self.color));
             }
         }
         shapes
