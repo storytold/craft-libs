@@ -7,9 +7,9 @@ use craft_behavior::{Axis, CancelReason, CanvasView, Cursor, CursorIcon, Gesture
 use craft_keymap::{Chord, Key as ChordKey, Mods, Overrides};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{
-    Autoscroll, Canvas, CanvasScrollbars, CanvasTool, ContextRequest, CropOverlay, HandTool, Momentary, MomentaryCommands, MomentaryTool,
-    NavigationOptions, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolInput, ToolKey, ToolPath, ToolPointer, ToolRegion,
-    canvas_space, tool_pass,
+    Autoscroll, Canvas, CanvasScrollbars, CanvasTool, ContextRequest, CropOverlay, HandTool, Momentary, MomentaryCommands, MomentaryKeys,
+    MomentaryTool, NavigationOptions, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolInput, ToolKey, ToolPath, ToolPointer,
+    ToolRegion, canvas_space, tool_pass,
 };
 use craft_ui::canvas_controls::Measure;
 use craft_ui::contract::tooltip::DELAY;
@@ -22,7 +22,7 @@ use craft_ui::display::Text;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
-use craft_ui::runtime::commands::{self, CommandGate, CommandInput, CommandSet as _, FirePhase, FireSource};
+use craft_ui::runtime::commands::{self, AppCatalog, Binding, CommandDef, CommandGate, CommandInput, CommandSet as _, FirePhase, FireSource, Scope};
 use craft_ui::runtime::drag;
 use craft_ui::runtime::frame;
 use craft_ui::runtime::windows::WindowHost;
@@ -1839,6 +1839,45 @@ fn a_queued_space_whose_hand_the_gate_refuses_leaves_the_press_to_the_selected_t
     assert!(calls.iter().any(|call| call == "main drag"), "the press under the queued Space is the selected tool's: {calls:?}");
 }
 
+/// Under `MomentaryKeys::PassedOn` Space with the key focus in a canvas is the momentary Hand only where the canvas's
+/// host runs the momentary set: at a canvas whose host runs none (a monitor's picture), the key reaches the app's own
+/// binding of Space, also on a press that comes once the canvas's region has settled and its host no longer runs. By
+/// default the canvas keeps Space either way.
+#[trial]
+fn space_in_a_canvas_without_the_momentary_set_reaches_the_window_binding() {
+    const PLAY: &str = "spaceTrial.play";
+    let space_runs_the_app_command = |momentary: bool, keys: MomentaryKeys| {
+        let log = Log::default();
+        let mut main = Probe::new("main", &log);
+        let mut set = Momentary::new(NavigationOptions::default());
+        let canvas = Rc::new(Cell::new(Id::NULL));
+        let shown_canvas = Rc::clone(&canvas);
+        let mut fixture = Fixture::new(move |ui| {
+            let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(600.0, 450.0), 1.0);
+            let shown = Canvas::new("Document").document(DOCUMENT).view(view).show(ui, |ui, cx| {
+                if let Some(pass) = tool_pass(&cx.env) {
+                    let host = if momentary { ToolHost::new().momentary(&mut set) } else { ToolHost::new() };
+                    let _ = host.run(ui, &pass, &mut main);
+                }
+            });
+            shown_canvas.set(shown.output.response.id);
+        });
+        let space = Binding::parse("Space").expect("the trial's chord parses");
+        let catalog =
+            AppCatalog::new(vec![CommandDef::new(PLAY, "Play", Scope::app()).with_default(space)], 1).expect("the trial's catalog is taken");
+        fixture.root_value(keys).commands(CommandInput::new().catalog(catalog)).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle().idle(4);
+        assert_eq!(fixture.focused(), Some(canvas.get()), "Tab focuses the canvas");
+        frame::take_output(fixture.ctx());
+        fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+        frame::take_output(fixture.ctx()).fired.iter().any(|fired| fired.command.id.as_str() == PLAY)
+    };
+    assert!(!space_runs_the_app_command(true, MomentaryKeys::PassedOn), "with the momentary set Space is the canvas's Hand");
+    assert!(space_runs_the_app_command(false, MomentaryKeys::PassedOn), "without the momentary set Space reaches the app's binding");
+    assert!(!space_runs_the_app_command(true, MomentaryKeys::Taken), "by default, with the momentary set Space is the canvas's Hand");
+    assert!(!space_runs_the_app_command(false, MomentaryKeys::Taken), "by default the canvas keeps Space without the momentary set too");
+}
+
 /// A canvas under a dialog that keeps the canvas: returns the fixture, the app's view and the canvas's rect.
 fn kept_canvas<T: CanvasTool + 'static>(tool: Rc<RefCell<T>>) -> CanvasRig<Rect> {
     let view = Rc::new(Cell::new(None::<CanvasView>));
@@ -2389,6 +2428,13 @@ fn an_ignored_secondary_press_selects_before_its_release_requests_context() {
     assert!(rig.main.borrow().drags.is_empty() && rig.main.borrow().release_count == 0, "an ignored press starts no gesture");
 }
 
+/// The addresses the fixture's frames asked to open, in order; a request that is not an address reads as itself, so it
+/// never matches one.
+fn opened_urls(fixture: &Fixture) -> Vec<String> {
+    use craft_ui::runtime::open::OpenRequest;
+    fixture.opened().iter().map(|request| if let OpenRequest::Url { url, .. } = request { url.clone() } else { format!("{request:?}") }).collect()
+}
+
 #[trial]
 fn tool_urls_keep_call_order_and_are_delivered_once_across_a_rerun() {
     let log = Log::default();
@@ -2400,7 +2446,7 @@ fn tool_urls_keep_call_order_and_are_delivered_once_across_a_rerun() {
     let at = rig.centre();
     rerun.set(true);
     rig.fixture.frame(vec![pointer::press(at)]);
-    let opened: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+    let opened = opened_urls(&rig.fixture);
     assert_eq!(opened, urls, "the input pass delivers ordered requests once");
     rig.fixture.frame(vec![pointer::release(at)]).settle();
     assert_eq!(rig.fixture.opened().len(), opened.len(), "release and idle passes replay no URL requests");
@@ -2425,10 +2471,10 @@ fn tool_cancellation_urls_keep_call_order_and_are_delivered_once_across_a_rerun(
         } else {
             rig.fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE)]);
         }
-        let opened: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+        let opened = opened_urls(&rig.fixture);
         assert_eq!(opened, urls, "cancellation delivers its ordered requests once, including across a rerun");
         rig.fixture.frame(vec![pointer::release(at)]).settle();
-        let after: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+        let after = opened_urls(&rig.fixture);
         assert_eq!(after, opened, "release and idle passes do not replay cancellation requests");
         assert_eq!(rig.calls().iter().filter(|call| call.as_str() == "main cancel").count(), 1, "the gesture is cancelled once");
     }
