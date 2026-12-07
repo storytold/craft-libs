@@ -13,7 +13,7 @@ use std::sync::Arc;
 use super::browser::{BrowserBand, BrowserTools, PresetBrowser, TipFn};
 use super::event::{PresetEvent, PresetOutput};
 use super::footer::PresetFooterOptions;
-use super::model::{CellShape, PresetRow, PresetRowMenu};
+use super::model::{CellShape, PresetListStyle, PresetRow, PresetRowMenu};
 use super::source::PresetSource;
 use super::state::{DefaultOpen, PresetState, PresetView};
 use super::words::PresetWords;
@@ -136,7 +136,9 @@ impl<K: Value> Outcome for PresetPickerOutput<K> {
 /// - **Value.** The binding holds the picked preset's key, or none while the value is no preset of `rows`; the field
 ///   then shows `placeholder`, "Custom" by default.
 /// - **State.** `state` is the browser's view settings; bind it with `Bind::bound`.
-/// - **Thumbnails.** Each row's `preview` paints its thumbnail, in the field and in the browser.
+/// - **Thumbnails.** Each row's `preview` paints its thumbnail, in the field and in the browser. When no preset has a
+///   `preview` and the source paints no thumbnails, the browser lists the names with no thumbnail slots, whatever
+///   `view` says.
 /// - **Popover.** A `Popover` container: it hangs from the field, or from a point with [`open_at`](Self::open_at),
 ///   and with [`resizable`](Self::resizable) its edge grips resize it and the size is saved. It opens with the focus
 ///   in the toolbar's search field, so typing filters the presets; without one, on its first stop.
@@ -447,9 +449,14 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 [create_row.clone().map(|label| (label, true)), detach_row.clone().map(|label| (label, false))].into_iter().flatten().collect();
             let action_labels = actions.iter().map(|(label, _)| label.clone());
             let mut browse = |ui: &mut Ui| {
+                // Presets with no picture are known by their names: a grid of them is blank tiles.
+                let pictured =
+                    source.paints_thumbs() || source.rows(ui.ctx(), &Env::of(ui)).iter().any(|row| !row.is_group() && row.preview.is_some());
+                let (view, list_style) = if pictured { (view, PresetListStyle::Zoom) } else { (PresetView::List, PresetListStyle::TextOnly) };
                 let mut browser = PresetBrowser::new(label.clone(), state.reborrowed(), source)
                     .cell_shape(cell_shape)
                     .view_lock(view)
+                    .list_style(list_style)
                     .default_open(default_open)
                     .toolbar(toolbar)
                     .search(search)

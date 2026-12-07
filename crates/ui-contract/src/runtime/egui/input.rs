@@ -443,7 +443,8 @@ pub(crate) fn button_of(button: egui::PointerButton) -> PointerButton {
 
 /// Converts the running pass's pointer input. The pen's readings since the last drain pair with the pass's pointer
 /// moves (`PenPass::paired`); a touch's force pairs with its moves instead. A pen tip pressed with the barrel button
-/// held is the secondary button until it lifts.
+/// held is the secondary button until it lifts. A touch event without a force keeps its contact's last force
+/// ([`TouchForce`]).
 ///
 /// Only a pass whose events carry pointer events drains the pen's queue: a pass without one (another window's, or a
 /// rerun pass, whose events egui hands only to the frame's first pass) leaves the readings for the pass with the moves.
@@ -463,6 +464,9 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         None => pen.as_ref().map(|source| if pointed { PenPass::read(source) } else { PenPass::live(source) }),
     };
     let keys_stirred = crate::runtime::keys::stirred(ctx);
+    // Taken out for the pass: `ctx.input` holds the context while the events are read.
+    let viewport = super::pass::current_viewport(ctx);
+    let mut touch_force = PerViewport::<TouchForce>::with(ctx, viewport, std::mem::take);
     let (read, barrel_press) = ctx.input(|input| {
         let mut events = Vec::new();
         let mut moves = Vec::new();
@@ -548,10 +552,12 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                 }
                 Event::PointerGone => events.push(PointerEvent::Gone),
                 Event::WindowFocused(false) => focus_lost = true,
-                Event::Touch { id, phase, pos, force, .. } => {
+                Event::Touch { device_id, id, phase, pos, force } => {
                     touched = true;
                     touches.push(Finger { id: *id, phase: *phase, pos: *pos });
-                    if *phase != TouchPhase::End {
+                    let force = touch_force.feed((*device_id, *id), *phase, *force);
+                    // A contact that ends with a force keeps it for the release; one without keeps the pass's.
+                    if *phase != TouchPhase::End || force.is_some() {
                         touch_sample = force.map(PointerSample::new);
                     }
                 }
@@ -624,10 +630,88 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         };
         (read, barrel_press)
     });
+    PerViewport::<TouchForce>::with(ctx, viewport, |state| *state = touch_force);
     if let Some(pen) = &pen {
         pen.set_barrel_press(barrel_press);
     }
     read
+}
+
+/// The touch contacts of one viewport and the force each last reported, kept across passes for `pointer_read`.
+///
+/// Windows reports a pen pressed lighter than its first pressure level with no force (winit maps pressure 0 to `None`):
+/// at a light tap, and in a stroke's last moves as the pen lifts. A pen's contact then keeps the force it last reported,
+/// or 0 at its press, as the pen feed keeps the pressure the pen left with (`PenSource::drain`); read as no force, those
+/// moves would paint at a mouse's full pressure. A finger on a screen without force sensing reports none and stays at
+/// none, also after a pen: a pen is known by its own device and touch id, which keep while it is in range. A finger on
+/// another device that is given the same touch id is not that pen.
+#[derive(Default)]
+struct TouchForce {
+    /// The contacts known as a pen's, oldest first: one moved with no contact down (a hover, which a finger never
+    /// makes) or reported a force.
+    pens: Vec<TouchKey>,
+    /// The contacts down, oldest first, with the force each last reported.
+    contacts: Vec<(TouchKey, Option<f32>)>,
+}
+
+/// A touch contact: the device that reports it and its touch id on that device.
+type TouchKey = (egui::TouchDeviceId, egui::TouchId);
+
+impl crate::runtime::frame::Stored for TouchForce {}
+
+impl TouchForce {
+    /// The most contacts and pens kept: a platform that loses ends or hands out new ids does not grow the lists without
+    /// bound.
+    const MOST_KEPT: usize = 16;
+
+    /// Keeps `id` as a pen's.
+    fn pen(&mut self, id: TouchKey) {
+        if !self.pens.contains(&id) {
+            if self.pens.len() >= Self::MOST_KEPT {
+                self.pens.remove(0);
+            }
+            self.pens.push(id);
+        }
+    }
+
+    /// The force of touch event `id` in `phase` that reported `force`, after the contact's earlier events.
+    fn feed(&mut self, id: TouchKey, phase: TouchPhase, force: Option<f32>) -> Option<f32> {
+        let force = force.filter(|force| force.is_finite()).map(|force| force.clamp(0.0, 1.0));
+        let at = self.contacts.iter().position(|(contact, _)| *contact == id);
+        match phase {
+            TouchPhase::Start => {
+                if force.is_some() {
+                    self.pen(id);
+                }
+                let force = force.or(self.pens.contains(&id).then_some(0.0));
+                match at {
+                    Some(at) => self.contacts[at].1 = force,
+                    None => {
+                        if self.contacts.len() >= Self::MOST_KEPT {
+                            self.contacts.remove(0);
+                        }
+                        self.contacts.push((id, force));
+                    }
+                }
+                force
+            }
+            TouchPhase::Move => match at {
+                Some(at) => {
+                    if force.is_some() {
+                        self.pen(id);
+                    }
+                    let kept = &mut self.contacts[at].1;
+                    *kept = force.or(*kept);
+                    *kept
+                }
+                None => {
+                    self.pen(id);
+                    force
+                }
+            },
+            TouchPhase::End | TouchPhase::Cancel => at.and_then(|at| self.contacts.remove(at).1).or(force),
+        }
+    }
 }
 
 /// The ids of egui's click and drag widgets in the hit test at the latest pointer position, which is the

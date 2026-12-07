@@ -49,6 +49,66 @@ fn apart_overlapping_diagonal_and_inside() {
     assert!(run(Rect::new(f64::NAN, 0.0, 1.0, 1.0), canvas).0.is_empty());
 }
 
+/// A box beside the first on one axis, its span on the other within the first box's (photocraft#19835): only the gap
+/// is measured, through the shared span. Above and centred, the second box's first edge continues to the first box's far
+/// edge and its near edge back to the first box's first edge; off-centre or on another side, both edges continue to the
+/// far edge as before.
+/// A touching box or one whose span sticks out keeps its like-edge distances.
+#[trial]
+fn one_axis_neighbour_measures_only_the_gap() {
+    let run = |a: Rect, b: Rect| {
+        let (lines, measures) = box_distances(a, b, |len, _| format!("{len}"));
+        assert!(lines.iter().all(|l| l.extension && l.dotted));
+        (
+            measures.into_iter().map(|m| (m.a, m.b, m.label.unwrap_or_default())).collect::<Vec<_>>(),
+            lines.into_iter().map(|l| (l.a, l.b)).collect::<Vec<_>>(),
+        )
+    };
+    let p = Point::new;
+    let selected = Rect::new(600.0, 400.0, 750.0, 520.0);
+    // The measured case: F above B, F's x range inside B's.
+    let (m, e) = run(selected, Rect::new(650.0, 150.0, 700.0, 250.0));
+    assert_eq!(m, vec![(p(675.0, 250.0), p(675.0, 400.0), "150".into())]);
+    assert_eq!(e, vec![(p(650.0, 250.0), p(650.0, 520.0)), (p(650.0, 250.0), p(600.0, 250.0))]);
+    // Left of B and centred on its y range (not measured): both edges continued to B's far edge as before, nothing back.
+    let (m, e) = run(selected, Rect::new(450.0, 430.0, 500.0, 490.0));
+    assert_eq!(m, vec![(p(500.0, 460.0), p(600.0, 460.0), "100".into())]);
+    assert_eq!(e, vec![(p(500.0, 430.0), p(750.0, 430.0)), (p(500.0, 490.0), p(750.0, 490.0))]);
+    // Below B and centred on its x range (not measured): the same rule.
+    let (_, e) = run(selected, Rect::new(650.0, 600.0, 700.0, 650.0));
+    assert_eq!(e, vec![(p(650.0, 600.0), p(650.0, 400.0)), (p(700.0, 600.0), p(700.0, 400.0))]);
+    // Below B, sharing B's left edge (off-centre): that edge has no distance, so only the right edge continues.
+    let (m, e) = run(selected, Rect::new(600.0, 600.0, 700.0, 650.0));
+    assert_eq!(m.len(), 1);
+    assert_eq!(e, vec![(p(700.0, 600.0), p(700.0, 400.0))]);
+    // Left of B's centre (not measured): one gap, both edges continued to B's far edge as before, nothing back.
+    let (m, e) = run(selected, Rect::new(610.0, 150.0, 660.0, 250.0));
+    assert_eq!(m, vec![(p(635.0, 250.0), p(635.0, 400.0), "150".into())]);
+    assert_eq!(e, vec![(p(610.0, 250.0), p(610.0, 520.0)), (p(660.0, 250.0), p(660.0, 520.0))]);
+    // As wide as B (not measured): the gap without extensions, as before.
+    let (m, e) = run(selected, Rect::new(600.0, 150.0, 750.0, 250.0));
+    assert_eq!(m.len(), 1);
+    assert!(e.is_empty());
+    // Corners given the other way round: the same lines.
+    assert_eq!(run(selected, Rect::new(700.0, 250.0, 650.0, 150.0)), run(selected, Rect::new(650.0, 150.0, 700.0, 250.0)));
+    // A zero-width neighbour: the gap runs on its span.
+    let (m, e) = run(selected, Rect::new(620.0, 150.0, 620.0, 250.0));
+    assert_eq!(m, vec![(p(620.0, 250.0), p(620.0, 400.0), "150".into())]);
+    assert_eq!(e, vec![(p(620.0, 250.0), p(620.0, 520.0))]);
+    // Zero-width on B's left or right edge: its one edge still continues.
+    for x in [600.0, 750.0] {
+        let (m, e) = run(selected, Rect::new(x, 150.0, x, 250.0));
+        assert_eq!(m.len(), 1);
+        assert_eq!(e, vec![(p(x, 250.0), p(x, 520.0))]);
+    }
+    // Touching B's top: no gap to measure, so the like-edge distances stay.
+    let (m, _) = run(selected, Rect::new(650.0, 300.0, 700.0, 400.0));
+    assert_eq!(m.len(), 2);
+    // Wider than B on x: like-edge distances as before.
+    let (m, _) = run(selected, Rect::new(550.0, 150.0, 700.0, 250.0));
+    assert_eq!(m.len(), 3);
+}
+
 /// The tool for the fixture: it builds a pass over the shared line for every call and applies the events the pass
 /// reported, as the app would.
 struct Driven {

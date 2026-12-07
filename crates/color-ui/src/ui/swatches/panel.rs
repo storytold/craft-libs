@@ -75,12 +75,14 @@ type PayloadAdder<'a> = Box<dyn for<'b> Fn(PresetBrowser<'b, SwatchKey>) -> Pres
 ///   them with [`SwatchesPanel::apply_file`].
 /// - The browser's options [`thumb`](SwatchesPanel::thumb), [`tools`](SwatchesPanel::tools),
 ///   [`drop_zone`](SwatchesPanel::drop_zone), [`footer`](SwatchesPanel::footer), [`reveal`](SwatchesPanel::reveal),
-///   [`search`](SwatchesPanel::search), [`row_icons`](SwatchesPanel::row_icons), [`takes_drop`](SwatchesPanel::takes_drop)
-///   and [`row_items`](SwatchesPanel::row_items) pass through; the events they cause come out in
+///   [`search`](SwatchesPanel::search), [`row_icons`](SwatchesPanel::row_icons), [`takes_drop`](SwatchesPanel::takes_drop),
+///   [`row_items`](SwatchesPanel::row_items) and [`columns`](SwatchesPanel::columns) pass through; the events they cause come out in
 ///   [`SwatchesPanelOutput::events`].
 /// - [`document`](SwatchesPanel::document) keeps the browser's own state (an open rename field, the scroll position)
 ///   per document, so a host that shows one panel for several documents does not carry it from one to another.
-/// - It fills the room it is given, and its browser scrolls the swatches: show it outside a body that scrolls.
+/// - It fills the room it is given, and its browser scrolls the swatches: show it outside a body that scrolls. In a
+///   host that takes its width from its content (a popover), [`columns`](SwatchesPanel::columns) sets how many
+///   swatches the grid is wide, so the host is as tall as the swatches at that width.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern)]
 pub struct SwatchesPanel<'a> {
@@ -104,6 +106,7 @@ pub struct SwatchesPanel<'a> {
     host_version: Option<u64>,
     document: Option<IdSalt>,
     select_groups: bool,
+    columns: u16,
 }
 
 /// What the body decided; `show` stores the state and reports the rest after the real run.
@@ -139,6 +142,7 @@ impl<'a> SwatchesPanel<'a> {
             host_version: None,
             document: None,
             select_groups: false,
+            columns: 0,
         }
     }
 
@@ -264,6 +268,17 @@ impl<'a> SwatchesPanel<'a> {
         self
     }
 
+    /// The columns of swatches the grid asks for where the panel takes its width from its content (a popover), as
+    /// `PresetBrowser::columns` takes them. The count is a width request: the grid asks for this many swatches' width,
+    /// and where the host has less room it takes the room it has and measures its height at that narrower width,
+    /// showing fewer columns when fewer swatches fit (never fewer than one, which shrinks toward the room). 0 (the
+    /// default) asks for one swatch's width. A panel given its width (a dock column) lays the swatches out across it
+    /// instead.
+    pub fn columns(mut self, columns: u16) -> Self {
+        self.columns = columns;
+        self
+    }
+
     /// Draws the panel and returns the user's actions this pass.
     pub fn show(self, ui: &mut Ui) -> SwatchesPanelOutput {
         let SwatchesPanel {
@@ -287,6 +302,7 @@ impl<'a> SwatchesPanel<'a> {
             host_version,
             document,
             select_groups,
+            columns,
         } = self;
         let cmyk = cmyk.unwrap_or_else(|| CmykConverter::coated());
         let words = Env::of(ui).words::<SwatchesWords>();
@@ -321,6 +337,7 @@ impl<'a> SwatchesPanel<'a> {
                     .search(search)
                     .select(select)
                     .select_groups(select_groups)
+                    .columns(columns)
                     .reorder(PresetReorder::items_and_groups())
                     .selection(Bind::bound(&mut st.selection));
                 if let Some(id) = document_id {
