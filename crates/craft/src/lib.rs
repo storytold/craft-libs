@@ -61,6 +61,10 @@ pub use craft_color as color;
 pub use craft_color_transform as color_transform;
 #[cfg(feature = "color-ui")]
 pub use craft_color_ui as color_ui;
+#[cfg(feature = "command")]
+pub use craft_command as command;
+#[cfg(feature = "command-derive")]
+pub use craft_command_derive as command_derive;
 #[cfg(feature = "control")]
 pub use craft_control as control;
 #[cfg(feature = "control-protocol")]
@@ -315,6 +319,10 @@ pub use craft_platform as platform;
 pub use craft_plist as plist;
 #[cfg(feature = "plotter")]
 pub use craft_plotter as plotter;
+#[cfg(feature = "plugin-abi")]
+pub use craft_plugin_abi as plugin_abi;
+#[cfg(feature = "plugin-host")]
+pub use craft_plugin_host as plugin_host;
 #[cfg(feature = "png")]
 pub use craft_png as png;
 #[cfg(feature = "ppt-binary")]
