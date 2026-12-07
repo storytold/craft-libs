@@ -5,18 +5,22 @@ use craft_behavior::{ZoomFloor, ZoomScheme};
 
 #[trial]
 fn an_opted_in_zoom_out_click_alternates_at_the_floor_about_the_pointer() {
-    // Photoshop's own floor never goes below 0.1 %, the lowest rung, so a scheme whose floor reaches lower stands in.
-    // 3000 x 2001: the minimum is just under the 0.1 % rung, inside the ladder's rung tolerance. 3000 x 3000: the
-    // minimum is below the lowest rung, so the way back has no rung to step to.
-    let mut scheme = ZoomScheme::PHOTOSHOP;
-    scheme.floor = ZoomFloor::shorter_side_within(2.0, 0.0001, 0.5);
-    for (document, rung) in [
-        (Size::new(3000.0, 2000.0), 0.002),
-        (Size::new(2000.0, 1500.0), 0.002),
-        (Size::new(10.0, 10.0), 0.25),
-        (Size::new(4.0, 4.0), 2.0 / 3.0),
-        (Size::new(3000.0, 2001.0), 0.001),
-        (Size::new(3000.0, 3000.0), 0.001),
+    // Photoshop's least zoom is never below its lowest rung (0.1 %), so a document of 3000 x 2001 or 3000 x 3000 floors at
+    // that rung and the click back goes to the rung above it. A scheme whose floor reaches lower than Photoshop's can floor
+    // between two rungs (3000 x 2001: just under the 0.1 % rung, inside the ladder's rung tolerance) or below the
+    // lowest one, where the way back has no rung to step to.
+    let photoshop = ZoomScheme::PHOTOSHOP;
+    let mut shorter_side = ZoomScheme::PHOTOSHOP;
+    shorter_side.floor = ZoomFloor::shorter_side_within(2.0, 0.0001, 0.5);
+    for (scheme, document, rung) in [
+        (photoshop, Size::new(3000.0, 2000.0), 0.002),
+        (photoshop, Size::new(2000.0, 1500.0), 0.002),
+        (photoshop, Size::new(10.0, 10.0), 0.25),
+        (photoshop, Size::new(4.0, 4.0), 2.0 / 3.0),
+        (photoshop, Size::new(3000.0, 2001.0), 0.002),
+        (photoshop, Size::new(3000.0, 3000.0), 0.002),
+        (shorter_side, Size::new(3000.0, 2001.0), 0.001),
+        (shorter_side, Size::new(3000.0, 3000.0), 0.001),
     ] {
         let minimum = scheme.min(document);
         // Model an app that stores the device zoom in f32 at a non-default interface scale.
@@ -61,7 +65,7 @@ fn a_default_zoom_out_click_and_the_view_command_stay_at_the_floor() {
     let start = move |room| CanvasView::new(room, Point::new(5.0, 5.0), minimum);
     let mut tool = ZoomTool::new(nav);
     tool.out = true;
-    let mut rig = Rig::scaled_document(tool, 1.0, nav, document, start);
+    let mut rig = Rig::scaled_document(tool, 1.0, nav, document, scheme, start);
     let at = rig.centre();
     rig.click(at);
     assert_eq!(rig.device(), minimum);

@@ -50,17 +50,19 @@ impl Rig {
     /// A rig whose canvas shows at `ppp` pixels per point from its first frame, with the canvas's navigation options
     /// `navigation`.
     fn scaled<T: CanvasTool + 'static>(tool: T, ppp: f32, navigation: NavigationOptions, start: impl Fn(egui::Rect) -> CanvasView + 'static) -> Self {
-        Self::scaled_document(tool, ppp, navigation, DOCUMENT, start)
+        Self::scaled_document(tool, ppp, navigation, DOCUMENT, ZoomScheme::PHOTOSHOP, start)
     }
 
+    /// A rig on a `document` under the zoom `scheme`.
     fn scaled_document<T: CanvasTool + 'static>(
         tool: T,
         ppp: f32,
         navigation: NavigationOptions,
         document: Size,
+        scheme: ZoomScheme,
         start: impl Fn(egui::Rect) -> CanvasView + 'static,
     ) -> Self {
-        Self::scoped_document(tool, ppp, navigation, document, ZoomScheme::PHOTOSHOP, start)
+        Self::scoped_document(tool, ppp, navigation, document, scheme, start)
     }
 
     /// [`scaled_document`](Self::scaled_document) with the canvas zooming by `scheme`, scoped to it.
