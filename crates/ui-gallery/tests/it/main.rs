@@ -13,6 +13,7 @@ pub(crate) mod registry;
 pub(crate) mod sampler;
 pub(crate) mod scene_browse;
 pub(crate) mod scene_launcher;
+pub(crate) mod scene_looks;
 pub(crate) mod scene_node_graph;
 pub(crate) mod scene_reader;
 pub(crate) mod scene_ribbon;

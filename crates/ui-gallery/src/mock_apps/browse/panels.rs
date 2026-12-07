@@ -5,7 +5,7 @@ use craft_behavior::{Selection, keyed};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::SelectMode;
-use craft_ui::contract::{Props as _, Show as _, ShowCollection as _, ShowContainer as _, Tracked, bind_tracked};
+use craft_ui::contract::{Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Tracked, bind_tracked};
 use craft_ui::display::Text;
 use craft_ui::form::{Field, SliderField};
 use craft_ui::layout_components::{Row, Stack};
@@ -84,6 +84,7 @@ pub(super) fn develop(develop: &mut &mut Tracked<Develop>, ui: &mut Ui) {
     let mut sliders = [Some(exposure), Some(contrast), Some(highlights), Some(shadows), Some(clarity)];
     Stack::new()
         .fill()
+        .scroll(Scroll::vertical())
         .footer(|ui, _| {
             Row::new().fill_width().show(ui, |ui, _| {
                 Button::new("Sync").show(ui);

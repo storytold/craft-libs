@@ -133,10 +133,9 @@ fn launcher(ui: &mut Ui, state: &mut Tracked<Launcher>, shown: &[&SuiteApp], sel
                 }
             });
         });
-        Section::fixed("Recent").show(ui, |ui, _| {
-            let files = files();
-            let _ = RecentList::new(&files).max_recent(5).now(Some(NOW)).show(ui);
-        });
+        // The list draws its own "Recent" heading.
+        let files = files();
+        let _ = RecentList::new(&files).max_recent(5).now(Some(NOW)).show(ui);
     });
 }
 

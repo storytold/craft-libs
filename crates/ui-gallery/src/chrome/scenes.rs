@@ -22,6 +22,7 @@ use craft_ui::docking::{SplitArea, SplitFramesCx as _};
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::inspect::{self, Recorded};
+use craft_ui::style::SurfaceKind;
 use egui::{Context, Rect, Ui, Vec2};
 
 /// The even split two sides go back to on a double click of their divider.
@@ -150,7 +151,7 @@ pub fn show_sides(ui: &mut Ui, layout: &mut SidesLayout, sides: &[Side], marked:
     // Escape ends the tool: the framework's record of this pass's Escape presses.
     let pick = pick && craft_ui::runtime::keys::escape_places(ui.ctx()).is_empty();
     layout.pick = pick;
-    let mut io = PickIo { tool: pick, picked, out: None };
+    let mut io = PickIo { tool: pick, picked, out: None, target_shown: false };
     let io = &mut io;
     Stack::new().fill().show(ui, |ui, _| {
         let rect = ui.max_rect();
@@ -213,7 +214,7 @@ fn show_side(
     let mut body = |ui: &mut Ui| {
         let room = ui.max_rect();
         let run = |ui: &mut Ui| {
-            Stack::new().fill().theme(side.scope.clone()).show_at(ui, room, |ui, _| scene(ui, side));
+            Stack::new().fill().theme(side.scope.clone()).surface(SurfaceKind::Background).show_at(ui, room, |ui, _| scene(ui, side));
         };
         let (_, recorded) = if traced { inspect::record_traced(ui, key, run) } else { inspect::record(ui, key, run) };
         let mut marks = recorded.as_ref().map(|recorded| marks(recorded, marked)).unwrap_or_default();
@@ -242,8 +243,10 @@ fn show_side(
         // The outlines are drawn outside the side's scope: in the editor's accent, whatever theme the side shows.
         let first =
             recorded.as_ref().zip(marked.issue).and_then(|(recorded, role)| places(recorded, &[role]).next().map(|at| recorded.elements[at].rect));
-        if let Some(rect) = first {
+        // One mark in all: on the first side, in drawing order, that has the place.
+        if let Some(rect) = first.filter(|_| !io.target_shown) {
             TargetMark::new(rect).show_mark(ui);
+            io.target_shown = true;
         }
         if !marks.is_empty() || picking {
             let mut outlines = PlaceMarks::new(marks).zoom(zoom).picking(picking);
@@ -265,6 +268,8 @@ struct PickIo {
     tool: bool,
     picked: Option<PickedPart>,
     out: Option<PickedPart>,
+    /// A side already drew the issue's target mark this pass.
+    target_shown: bool,
 }
 
 /// The component with id `id` in `recorded`.

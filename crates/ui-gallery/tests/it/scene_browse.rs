@@ -83,3 +83,14 @@ fn an_idle_frame_of_the_browse_scene_runs_no_memo_view() {
     let runs = ran(&fixture);
     assert!(runs.is_empty(), "an idle frame of the Browse scene ran {runs:?}");
 }
+
+/// The develop column's sections scroll above the footer: scrolled to its end, the last field stands over the Sync button.
+#[trial]
+fn the_develop_sections_scroll_above_the_footer() {
+    let (_, mut fixture) = shown();
+    let sync = fixture.by_label("Sync").expect("the footer's Sync button");
+    let over = fixture.by_label("Exposure").expect("a slider of the column").center();
+    fixture.frame(vec![egui::Event::PointerMoved(over)]).frame(vec![craft_ui::testing::pointer::wheel(-5000.0)]).settle();
+    let camera = fixture.by_label("Camera").expect("the last field");
+    assert!(camera.rect.bottom() <= sync.rect.top(), "Camera {:?} is under Sync {:?}", camera.rect, sync.rect);
+}

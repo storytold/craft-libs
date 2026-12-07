@@ -12,33 +12,25 @@ use std::sync::Arc;
 /// Findings: roles no traced slot of the sampler or the States grid names, because no shared control the sampler can
 /// show reads them in its style. A role leaves this list when a control of the sampler names it.
 const NOT_IN_THE_SAMPLER: &[ColorToken] = &[
-    // The canvas surround's pattern: drawn only around a canvas.
+    // The canvas surround's pattern: drawn only around a canvas document's pasteboard.
     ColorToken::SurfaceCanvasPattern,
     // The shell's start screen only.
     ColorToken::SurfacePage,
     // No reader: shadows take the elevation's own colour.
     ColorToken::SurfaceShadow,
-    // The dock group's grip marks: a dock only (the Panels scene).
-    ColorToken::LineGrip,
     // The canvas handle look only, which the draw crate's transform box uses.
     ColorToken::AccentHover,
-    // Search marks: no shared control; the layers filter, the shortcut list and pages.
+    // Direct token reads, not traced (FW-381): the text highlight and the page find marks read the colour as a plain
+    // token.
     ColorToken::StateMatch,
     ColorToken::StateMatchCurrent,
-    // Canvas controls and tools, shown only on a canvas, and the developer inspect overlay.
-    ColorToken::OverlayStroke,
+    // Overlays of canvas tools the sampler's canvas does not run: review cursors, the pen and crop lines, the
+    // gradient and transform handles, the brush trail.
     ColorToken::OverlayCursor,
     ColorToken::OverlayLine,
-    ColorToken::OverlayHalo,
-    ColorToken::OverlayHandleFill,
     ColorToken::OverlayHandleStroke,
-    ColorToken::OverlayMarquee,
-    ColorToken::OverlayGuide,
-    ColorToken::OverlayGuideDrag,
-    ColorToken::OverlayGuideSelected,
-    ColorToken::OverlayGrid,
     ColorToken::OverlayTrail,
-    // Plots and scopes of the domain crates (histograms, scopes, curves, timelines); canvas controls for the rest.
+    // The categorical series fill the node graph's kinds and one range slider each, which the sampler does not show.
     ColorToken::DataSeries0,
     ColorToken::DataSeries1,
     ColorToken::DataSeries2,
@@ -47,16 +39,6 @@ const NOT_IN_THE_SAMPLER: &[ColorToken] = &[
     ColorToken::DataSeries5,
     ColorToken::DataSeries6,
     ColorToken::DataSeries7,
-    ColorToken::DataRed,
-    ColorToken::DataGreen,
-    ColorToken::DataBlue,
-    ColorToken::DataLuma,
-    ColorToken::DataCyan,
-    ColorToken::DataMagenta,
-    ColorToken::DataYellow,
-    ColorToken::DataScope,
-    ColorToken::DataBackdrop,
-    ColorToken::DataSelection,
     // Bevels: only a bevel theme (`craft.classic`) draws them, and the sampler runs the default theme.
     ColorToken::EdgeLight,
     ColorToken::EdgeDark,
@@ -88,4 +70,44 @@ fn the_sampler_and_the_states_grid_name_every_colour_role() {
         .collect();
     let listed: Vec<&ColorToken> = NOT_IN_THE_SAMPLER.iter().collect();
     assert_eq!(unused, listed, "the roles no sampled control names");
+}
+
+/// The sampler scrolls: a specimen below the fold comes into view under the wheel.
+#[trial]
+fn the_components_sampler_scrolls() {
+    let mut fixture = Fixture::new(show_components);
+    fixture.room(vec2(700.0, 300.0)).settle().idle(3);
+    let last = |fixture: &Fixture| fixture.by_label("Histogram").map(|row| row.rect);
+    let before = last(&fixture).expect("the plot is known");
+    assert!(!fixture.shown().contains_rect(before), "the plot starts below the fold: {before:?}");
+    let at = fixture.by_label("Apply").expect("a button").center();
+    fixture.frame(vec![egui::Event::PointerMoved(at)]).frame(vec![craft_ui::testing::pointer::wheel(-20_000.0)]).settle();
+    let after = last(&fixture).expect("the plot is known");
+    assert!(fixture.shown().contains_rect(after), "the wheel brings the plot into view: {after:?}");
+}
+
+/// A click on the Bold toggle starts the toggle's motion, which ends; the settled sampler runs no view.
+#[trial]
+fn a_click_in_the_sampler_settles_and_the_sampler_then_runs_nothing() {
+    let mut fixture = Fixture::new(show_components);
+    fixture.room(vec2(700.0, 900.0)).settle().idle(3);
+    let ran = |fixture: &Fixture| -> Vec<String> {
+        craft_ui::testing::last_frame_memo_runs(fixture.ctx())
+            .into_iter()
+            .filter(|(_, _, run)| *run == craft_ui::testing::MemoRun::Ran)
+            .map(|(name, _, _)| name.to_owned())
+            .collect()
+    };
+    assert!(ran(&fixture).is_empty(), "settled: {:?}", ran(&fixture));
+    let bold = fixture.by_label("Bold").expect("the Bold toggle");
+    fixture.click(&bold);
+    for _ in 0..30 {
+        fixture.idle(1);
+        if !fixture.repaint_requested() {
+            break;
+        }
+    }
+    assert!(!fixture.repaint_requested(), "the click's motion ends");
+    fixture.idle(2);
+    assert!(ran(&fixture).is_empty(), "the settled sampler runs nothing: {:?}", ran(&fixture));
 }

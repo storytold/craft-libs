@@ -5,7 +5,7 @@ use craft_behavior::IconId;
 use craft_theme::Variant;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Gap, Outbox, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, Entry, Gap, Outbox, Pad, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Picture, PictureSize, Text};
 use craft_ui::form::{Field, FieldGroup, SliderField};
 use craft_ui::layout_components::{Row, Stack};
@@ -215,14 +215,14 @@ pub(super) fn slide_strip(ui: &mut Ui, shown: usize, picked: &mut Outbox<'_, usi
 pub(super) fn task_pane(ui: &mut Ui, kind: Kind) {
     let title = PANE_TITLE[kind as usize];
     let choices = [Entry::new(0_u8, "Single"), Entry::new(1, "1.5 lines"), Entry::new(2, "Double")];
-    Stack::new().sizing(Sizing::FillHeight).show(ui, |ui, _| {
+    Stack::new().sizing(Sizing::FillHeight).pad(Pad::Regular).show(ui, |ui, _| {
         Row::new().fill_width().show(ui, |ui, _| {
             Text::new(title).role(TypeRole::BodyStrong).show(ui);
             IconButton::new(IconId::new("close")).label("Close pane").show(ui);
         });
         FieldGroup::new("Spacing").show(ui, |ui, _| {
             Field::new("Line spacing").show(ui, |ui, _| Select::new("Line spacing", Bind::given(0_u8), &choices).show(ui));
-            Field::new("Before").show(ui, |ui, _| SliderField::new("Before", Bind::given(6.0), 0.0..=48.0).show(ui));
+            SliderField::new("Before", Bind::given(6.0), 0.0..=48.0).show(ui);
             Checkbox::new(Bind::given(true)).label("Keep with next").show(ui);
             Checkbox::new(Bind::given(false)).label("Keep lines together").show(ui);
         });
