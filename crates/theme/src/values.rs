@@ -473,6 +473,8 @@ pub(super) const RULES: &[PairRule] = &[
     // one. Unpinned, it is the final `accent.solid`.
     rule(&[T::AccentBorder], CONTROL_BGS, STATE_CUE_MIN.0, STATE_CUE_MIN.1),
     rule(&[T::LineMark], MARK_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
+    // The No Color diagonal on its own fill: a theme may override either role, so the pair is checked.
+    rule(&[T::LineSwatchNone], &[Token(T::SurfaceSwatchNone)], NON_TEXT_MIN.0, NON_TEXT_MIN.1),
     rule(&[T::TextNormal, T::TextMuted, T::TextFaint], TEXT_BGS, TEXT_MIN.0, TEXT_MIN.1),
     // A canvas scroll bar's thumb is a boundary on its track: Standard keeps the theme's own greys.
     rule(&[T::TextFaint, T::TextMuted], &[Token(T::SurfaceChrome)], CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),
