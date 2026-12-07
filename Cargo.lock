@@ -1770,6 +1770,8 @@ dependencies = [
  "craft-color",
  "craft-color-transform",
  "craft-color-ui",
+ "craft-command",
+ "craft-command-derive",
  "craft-control",
  "craft-control-protocol",
  "craft-crop-geom",

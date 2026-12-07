@@ -249,6 +249,8 @@ craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
+craft-command = { workspace = true, optional = true }
+craft-command-derive = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -424,6 +426,12 @@ color-transform = ["dep:craft-color-transform"]
 
 color-ui = ["dep:craft-color-ui", "keymap", "settings", "window", "platform"]
 color-ui-drawingml = ["color-ui", "craft-color-ui/drawingml"]
+
+command = ["dep:craft-command"]
+command-keymap = ["command", "craft-command/keymap"]
+command-testing = ["command", "craft-command/testing"]
+
+command-derive = ["dep:craft-command-derive"]
 
 control = ["dep:craft-control"]
 control-agents = ["control", "craft-control/agents"]
