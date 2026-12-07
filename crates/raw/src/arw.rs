@@ -646,7 +646,12 @@ fn declared_arw2_curve(raw: &Ifd, compression: u16, one_byte_per_sample: bool) -
 pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawImage> {
     let tiff = Tiff::parse(bytes)?;
     let ifd0 = tiff.ifds.first().ok_or_else(|| RawError::Corrupt("TIFF without IFDs".into()))?;
-    let raw = raw_ifd(&tiff).ok_or_else(|| RawError::Unsupported("ARW without a CFA image IFD (old ARW or SR2)".into()))?;
+    let Some(raw) = raw_ifd(&tiff) else {
+        if ifd0.string(t::MODEL).as_deref() == Some("DSLR-A100") && ifd0.u16(t::COMPRESSION) == Some(6) {
+            return crate::arw1::decode_a100(bytes, ifd0, mode, limits);
+        }
+        return Err(RawError::Unsupported("ARW without a CFA image IFD (old ARW or SR2)".into()));
+    };
     let info = raw.image()?;
     let (w, h) = (info.width as usize, info.height as usize);
     // the cap (≤ 2^30) keeps every downstream usize product (w·h·2, w·h·3/2, y·w) inside range on 32-bit targets
