@@ -218,13 +218,15 @@ impl<'a> Rows<'a> {
                 }
                 Node::Submenu { children, enabled, open_with_disabled_children, .. } => {
                     if !enabled || children.is_empty() || (!open_with_disabled_children && is_dead(children)) {
-                        let mut row = MenuItem::submenu(label.label).enabled(false);
+                        let mut row = MenuItem::submenu(label.label).enabled(false).no_icon(!self.icons).compact(self.compact);
                         if let Some(letter) = label.hidden {
                             row = row.mnemonic(letter);
                         }
                         row.show(ui);
                     } else {
-                        Menu::submenu_row_lettered(ui, label.label, true, label.hidden, |ui, _| self.show(ui, children, &text.children));
+                        Menu::submenu_row_styled(ui, label.label, true, label.hidden, self.compact, !self.icons, |ui, _| {
+                            self.show(ui, children, &text.children)
+                        });
                     }
                 }
                 Node::Heading(text) => {

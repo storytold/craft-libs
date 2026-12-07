@@ -89,3 +89,29 @@ fn a_disabled_submenu_is_greyed_and_does_not_open() {
     fixture.click(&export).settle();
     assert!(fixture.by_label("PDF").is_some(), "the enabled one opens");
 }
+
+/// In a compact, text-only bar a submenu row is as tall as the command rows around it, enabled or
+/// not: it takes the menu's `compact` and `icons` as they do.
+#[trial]
+fn a_compact_text_only_bar_gives_submenu_rows_the_command_rows_height() {
+    let bar = Tracked::new(MenuBar::new(vec![Menu::new(
+        "File",
+        vec![
+            Item::new("file.new", "New").into(),
+            Node::submenu("Export", vec![Item::new("file.export.pdf", "PDF").into()]),
+            Node::submenu("Open Recent", vec![Item::new("file.recent.a", "notes.txt").into()]).enabled(false),
+        ],
+    )]));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).compact(true).icons(false).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let file = fixture.by_label("File").expect("File title");
+    fixture.click(&file).settle();
+    let new = fixture.by_label("New").expect("New row").rect;
+    for label in ["Export", "Open Recent"] {
+        let row = fixture.by_label(label).expect("submenu row").rect;
+        assert!((row.height() - new.height()).abs() < 0.5, "{label} is {} tall, the command row {}", row.height(), new.height());
+        assert!((row.left() - new.left()).abs() < 0.5, "{label} starts where the command row does");
+    }
+}
