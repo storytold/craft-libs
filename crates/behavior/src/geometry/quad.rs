@@ -311,7 +311,7 @@ impl BoxRules {
     /// Whether a drag of `part` changes the box: in Distort only the corners, the inside and the
     /// reference point; in Scale and Skew everything but the outside; the outside only where rotating is
     /// allowed; and never a handle the box does not [show](Self::shows). A click outside a refused
-    /// zone still applies the box (the overlay's rule).
+    /// zone still applies the box (the transform box declares the outside for clicks).
     pub fn allows(&self, part: BoxPart) -> bool {
         let by_mode = match self.effective_mode() {
             TransformMode::Distort => !matches!(part, BoxPart::Outside | BoxPart::Edge(_)),

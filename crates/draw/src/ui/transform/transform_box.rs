@@ -1200,7 +1200,9 @@ impl TransformBox<'_> {
             declare(CENTRE.at(0), Some(BoxPart::Inside), HitShape::circle(centre.to_pos2(), style.hit), handle);
         }
         match self.rotate_zone {
-            RotateZone::Outside | RotateZone::Border { .. } if self.rules.allows(BoxPart::Outside) => {
+            // Declared also where the mode keeps the outside from rotating (Scale, Skew, Distort): a drag there changes
+            // nothing, a click applies the box. Content that refuses rotating declares no outside.
+            RotateZone::Outside | RotateZone::Border { .. } if self.rules.allow.rotate => {
                 for (corner, region) in outside_regions(&quad, within).into_iter().enumerate() {
                     declare(OUTSIDE.at(corner as u64), Some(BoxPart::Outside), HitShape::Polygon(region), HitPriority::new(HitLevel::Background, 0));
                 }
