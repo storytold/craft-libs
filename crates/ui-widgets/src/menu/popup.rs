@@ -207,8 +207,8 @@ pub(crate) fn pick_values_from<T: Value + 'static>(ui: &mut Ui, label: impl Into
 ///   from its row ([`submenu`](Menu::submenu)), whose `MenuItemOutput::submenu_open` says when it shows.
 /// - Every row of the body registers with the menu's level: the level gives each its mnemonic and runs the row a
 ///   typed letter names, with or without a focused row.
-/// - The body is one column group: the rows directly in it share the widest mark and icon columns, so their labels
-///   start at one edge.
+/// - The body is one column group: the rows directly in it share the widest lead column (marks and icons), so their
+///   labels start at one edge.
 /// - A menu over value entries is a value menu ([`values`](Menu::values)) and shows with [`pick`](Menu::pick).
 /// - A menu taller than the room its layer has scrolls: strips above and below its rows scroll while the pointer
 ///   rests on them, the wheel scrolls it, and it keeps the width of its rows.

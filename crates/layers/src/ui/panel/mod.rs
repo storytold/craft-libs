@@ -33,7 +33,7 @@ use craft_ui::layout_components::Stack;
 use craft_ui::list::ListWords;
 use craft_ui::menu::MenuRow;
 use craft_ui::primitives::textures::{ThumbSource, Thumbnails};
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::{Env, Label, with_env};
 use craft_ui::runtime::memory::Remember as _;
 use egui::{Response, Ui};
 
@@ -189,6 +189,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     visibility_key: Option<craft_keymap::Chord>,
     blend_rows: bool,
     filter_bar: bool,
+    filter_enabled: bool,
     filter_types: Vec<FilterBy>,
     no_matches_message: Option<Label>,
     find_name: bool,
@@ -269,6 +270,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             visibility_key: None,
             blend_rows: true,
             filter_bar: true,
+            filter_enabled: true,
             filter_types: FilterBy::ALL.to_vec(),
             no_matches_message: None,
             find_name: false,
@@ -341,6 +343,13 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Takes edits in the filter bar (default on). Off, the bar is drawn greyed in its place: it shows the filter and
+    /// takes no edit, and the rows sit where they sit with the bar on.
+    pub fn filter_enabled(mut self, enabled: bool) -> Self {
+        self.filter_enabled = enabled;
+        self
+    }
+
     /// The filter types the filter bar offers (default: all of [`FilterBy::ALL`]), listed in the order `FilterBy` declares
     /// them. A filter whose type is not offered falls back to the first offered type: the bar shows it, the rows are
     /// listed as if it were chosen, and the correction is a [`LayersEvent::Filter`]. An empty list draws no bar.
@@ -350,7 +359,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     }
 
     /// Find Layers (PhotoCraft's Select › Find Layers): this pass the filter bar switches to Name and its field takes
-    /// the focus with its text selected, so typing replaces it. A hidden filter bar stays hidden and takes no focus.
+    /// the focus with its text selected, so typing replaces it. A hidden or greyed ([`Self::filter_enabled`]) filter bar
+    /// stays as it is and takes no focus.
     pub fn focus_filter_name(mut self) -> Self {
         self.find_name = true;
         self
@@ -431,6 +441,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             visibility_key,
             blend_rows,
             filter_bar,
+            filter_enabled,
             filter_types,
             no_matches_message,
             find_name,
@@ -490,26 +501,41 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                 let mut edited = false;
                 if filter_bar && settings.show_filters && !filter_types.is_empty() {
                     let modes = tree.blend_modes(false, &before.mode);
-                    match filter.as_mut() {
-                        Some(bind) => {
-                            let out = LayerFilterBar::new(bind.reborrowed())
-                                .filter_types(filter_types.as_slice())
-                                .blend_modes(&modes)
-                                .focus_name(find_name)
-                                .show(ui);
-                            filter_focused.set(out.search_focused);
-                            edited = out.edit.is_some();
-                            events.borrow_mut().extend(out.edit.map(|edit| LayersEvent::Filter(Box::new(edit))));
-                        }
-                        None => {
-                            let own = &mut stack.memory::<Session<T::Id>>().filter;
-                            let out = LayerFilterBar::new(Bind::bound(own))
-                                .filter_types(filter_types.as_slice())
-                                .blend_modes(&modes)
-                                .focus_name(find_name)
-                                .show(ui);
-                            filter_focused.set(out.search_focused);
-                            edited = out.changed;
+                    if !filter_enabled {
+                        // A greyed bar shows the filter and writes nothing back: no edit, no Find Layers switch and
+                        // no fallback to an offered type (the rows below still list by that fallback).
+                        with_env(
+                            ui,
+                            |set| set.enabled = Some(false),
+                            |ui| {
+                                let _ = LayerFilterBar::new(Bind::given(before.clone()))
+                                    .filter_types(filter_types.as_slice())
+                                    .blend_modes(&modes)
+                                    .show(ui);
+                            },
+                        );
+                    } else {
+                        match filter.as_mut() {
+                            Some(bind) => {
+                                let out = LayerFilterBar::new(bind.reborrowed())
+                                    .filter_types(filter_types.as_slice())
+                                    .blend_modes(&modes)
+                                    .focus_name(find_name)
+                                    .show(ui);
+                                filter_focused.set(out.search_focused);
+                                edited = out.edit.is_some();
+                                events.borrow_mut().extend(out.edit.map(|edit| LayersEvent::Filter(Box::new(edit))));
+                            }
+                            None => {
+                                let own = &mut stack.memory::<Session<T::Id>>().filter;
+                                let out = LayerFilterBar::new(Bind::bound(own))
+                                    .filter_types(filter_types.as_slice())
+                                    .blend_modes(&modes)
+                                    .focus_name(find_name)
+                                    .show(ui);
+                                filter_focused.set(out.search_focused);
+                                edited = out.changed;
+                            }
                         }
                     }
                 }
