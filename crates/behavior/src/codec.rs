@@ -62,6 +62,13 @@ pub trait Codec {
         true
     }
 
+    /// Filters a complete draft, dropping characters without reordering or adding them. The default applies
+    /// [`filter`](Self::filter) to every character. A codec with fixed formatting may retain that syntax here
+    /// while still refusing those characters when they are newly inserted.
+    fn filter_draft(&self, text: &str) -> String {
+        text.chars().filter(|c| self.filter(*c)).collect()
+    }
+
     /// Whether a paste the codec reads whole replaces the field's text, wherever the caret is.
     fn whole_paste(&self, _pasted: &str) -> bool {
         false
@@ -106,6 +113,10 @@ impl<C: Codec + ?Sized> Codec for &C {
 
     fn filter(&self, c: char) -> bool {
         (**self).filter(c)
+    }
+
+    fn filter_draft(&self, text: &str) -> String {
+        (**self).filter_draft(text)
     }
 
     fn whole_paste(&self, pasted: &str) -> bool {

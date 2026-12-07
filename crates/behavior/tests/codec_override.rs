@@ -2,6 +2,46 @@
 
 use craft_behavior::{Codec, NotAValue, NumberCodec, ParseNote, Reader};
 
+#[test]
+fn default_draft_filter_keeps_character_and_limit_semantics() {
+    use craft_behavior::{EditRun, TypingRun};
+    let codec = NumberCodec::default().numeric_only();
+    for (text, expected, dropped) in [("a1234", "123", true), ("1234", "123", false), ("١٢", "١٢", false)] {
+        let typing = TypingRun::new(&codec).limit(3);
+        let mut run = EditRun::new(None);
+        let (_, actual_dropped) = typing.edit(&mut run, &None, text);
+        assert_eq!(run.draft.as_deref(), Some(expected));
+        assert_eq!(actual_dropped, dropped, "only the character filter reports dropped input, not the length limit");
+    }
+}
+
+#[test]
+fn a_reference_codec_forwards_its_formatted_draft_filter() {
+    use craft_behavior::{EditRun, Ended, Typed, TypingRun};
+    struct Formatted;
+    impl Codec for Formatted {
+        type Value = String;
+        fn format(&self, value: &String) -> String {
+            value.clone()
+        }
+        fn parse(&self, text: &str, _: &String) -> Result<String, NotAValue> {
+            Ok(text.to_owned())
+        }
+        fn filter(&self, c: char) -> bool {
+            c.is_ascii_digit()
+        }
+        fn filter_draft(&self, text: &str) -> String {
+            text.to_owned()
+        }
+    }
+    let codec = Formatted;
+    let typing = TypingRun::new(&codec);
+    let mut run = EditRun::new("1 m2".to_owned());
+    assert_eq!(typing.edit(&mut run, &"1 m2".to_owned(), "13 m2"), (Typed::Draft, false));
+    assert!(!typing.codec().filter('m'), "the insertion alphabet remains separate from formatted draft text");
+    assert_eq!(typing.commit(&mut run), Ended::Commit("13 m2".to_owned()));
+}
+
 fn absolute(text: &str) -> Option<f64> {
     text.parse().ok()
 }

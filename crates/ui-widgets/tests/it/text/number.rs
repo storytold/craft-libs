@@ -16,6 +16,83 @@ use std::sync::Arc;
 const START: f64 = 10.0;
 
 #[trial]
+fn numeric_only_inline_affixes_preserve_caret_input_without_restoring_deleted_text() {
+    use craft_behavior::{AccessAction, AccessData, NumberCodec};
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NumberLook;
+    use egui::accesskit::{ActionRequest, NodeId, Role as AccessRole, TextPosition, TextSelection, TreeId};
+    use std::rc::Rc;
+
+    for policy in 0..3 {
+        for paste in [false, true] {
+            for edit in 0..3 {
+                let value = Rc::new(Cell::new(Some(1.0)));
+                let shown = value.clone();
+                let mut fixture = Fixture::new(move |ui| {
+                    let mut now = shown.get();
+                    let field = NumberField::new("Area", Bind::bound(&mut now)).unit("m2").numeric_only(policy == 1);
+                    let field = if policy == 2 { field.codec(NumberCodec::default().numeric_only()) } else { field };
+                    field.show(ui);
+                    shown.set(now);
+                });
+                fixture.root_value(NumberLook::Inline);
+                fixture.settle();
+                let field = fixture.by_label("Area").expect("the inline number field");
+                let run = fixture
+                    .tree()
+                    .children_of(field.node)
+                    .into_iter()
+                    .find(|node| fixture.tree().role_of(*node) == Some(Role::Node(AccessRole::TextRun)))
+                    .expect("the field's accessible text run");
+                let (anchor, focus) = match edit {
+                    0 => (1, 1),
+                    1 => (1, 4),
+                    _ => (0, 1),
+                };
+                let selection = TextSelection {
+                    anchor: TextPosition { node: NodeId(run.raw()), character_index: anchor },
+                    focus: TextPosition { node: NodeId(run.raw()), character_index: focus },
+                };
+                fixture
+                    .frame(vec![Event::AccessKitActionRequest(ActionRequest {
+                        action: AccessAction::SetTextSelection,
+                        target_tree: TreeId::ROOT,
+                        target_node: NodeId(field.node.raw()),
+                        data: Some(AccessData::SetTextSelection(selection)),
+                    })])
+                    .settle();
+                let tree = fixture.tree();
+                let selected = tree.update().nodes.iter().find(|(id, _)| id.0 == field.node.raw()).unwrap().1.text_selection().unwrap();
+                assert_eq!((selected.anchor.character_index, selected.focus.character_index), (anchor, focus));
+                assert_eq!(value.get(), Some(1.0), "placing a caret or selection must not step the field");
+                if edit != 0 {
+                    fixture.key(Key::Backspace, Modifiers::NONE).settle();
+                }
+                if edit != 2 {
+                    let input = if policy == 0 { "3" } else { "a3" };
+                    if paste {
+                        fixture.frame(vec![Event::Paste(input.into())]).settle();
+                    } else {
+                        fixture.type_text(input).settle();
+                    }
+                    assert!(!fixture.tree().value_of(field.node).unwrap_or_default().contains('a'));
+                    if edit == 1 {
+                        assert_eq!(fixture.tree().value_of(field.node), Some("13"), "a deleted suffix stays absent from the draft");
+                    }
+                }
+                fixture.key(Key::Enter, Modifiers::NONE).settle();
+                assert_eq!(
+                    value.get(),
+                    if edit == 2 { None } else { Some(13.0) },
+                    "the unit's digit is never numeric input: policy={policy}, paste={paste}, edit={edit}"
+                );
+            }
+        }
+    }
+}
+
+#[trial]
 fn strict_number_display_clamped_scrubs_start_at_the_visible_bound_and_cancel_to_the_stored_value() {
     use craft_behavior::{EditEvent, Mixed};
     use craft_ui::contract::Role;

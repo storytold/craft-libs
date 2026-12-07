@@ -326,6 +326,37 @@ impl<V: NumberValue> Codec for Ruled<V> {
         self.inner.filter(c) || (!self.numeric_only && !self.names.is_empty() && c.is_alphabetic())
     }
 
+    fn filter_draft(&self, text: &str) -> String {
+        // Only complete canonical affixes already in the draft are formatting, rather than new input. Keeping
+        // the exact substrings prevents a unit's digits from joining the number without recreating deleted text.
+        let (prefix, body, suffix) = if self.numeric_only
+            && let Some((before, after)) = &self.affixes
+        {
+            let (prefix, body) = if !before.is_empty()
+                && let Some(body) = text.strip_prefix(before.as_str())
+            {
+                (before.as_str(), body)
+            } else {
+                ("", text)
+            };
+            let (body, suffix) = if !after.is_empty()
+                && let Some(body) = body.strip_suffix(after.as_str())
+            {
+                (body, after.as_str())
+            } else {
+                (body, "")
+            };
+            (prefix, body, suffix)
+        } else {
+            ("", text, "")
+        };
+        let mut filtered = String::with_capacity(text.len());
+        filtered.push_str(prefix);
+        filtered.extend(body.chars().filter(|c| self.filter(*c)));
+        filtered.push_str(suffix);
+        filtered
+    }
+
     fn normalise(&self, text: &str, v: &V) -> String {
         match v.named() {
             Some(_) => self.format(v),
