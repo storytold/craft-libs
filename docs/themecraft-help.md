@@ -50,10 +50,10 @@ To make a role follow again, click its broken-link icon (tooltip `Follow neutral
 
 ## Find where a colour shows
 
-- **Pick tool.** Press `I` (View › Pick Tool), then click a part of the preview. The Inspector shows the roles that part uses.
+- **Pick tool.** Press `I` (Theme › Pick Tool), then click a part of the preview. The Inspector shows the roles that part uses.
 - **Used by.** A role or seed shows how many places in the current scene use it.
-- **Highlight Uses.** View › Highlight Uses (`Cmd+Shift+H`) outlines those places. The context bar shows `◎ n`, the number of places.
-- **Show.** In Issues, `◎` outlines the places of one pair.
+- **Highlight Uses.** View › Highlight Uses (`Cmd+Shift+H`) outlines those places. The context bar shows an eye icon with the number of places.
+- **Show.** In Issues, the eye button outlines the places of one pair.
 
 ## Contrast issues
 
@@ -67,7 +67,7 @@ Fix Contrast… lists a suggested colour for each failing pair, with a check box
 - **Compare with Base.** Hold `Shift+\` to see the theme this one was copied from.
 - **Before and After.** Hold `\` to see the theme as you last saved it.
 - **Compare with Theme….** Shows another theme beside this one.
-- **Changes.** The panel lists every difference. Choose Since Saved or Since Base. Revert undoes one row, Revert All undoes all.
+- **Changes.** The panel lists every difference. Choose Since Saved or Since Base. Revert undoes one row. Revert All reverts every change as one undo step, since saved or since base.
 - **Highlight Changes.** View › Highlight Changes (`Cmd+Alt+H`) outlines the places your changes touch.
 
 The Scene menu in the context bar picks what the preview shows: Components, States, the app layouts, Icons and App Icons.

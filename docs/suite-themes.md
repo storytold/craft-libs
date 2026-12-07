@@ -435,7 +435,7 @@ record.
 |---|---|
 | Menu bar | File, Edit, View, Theme, Window, Help. Native on macOS, in the title bar elsewhere; both read one model and one set of command states |
 | Panels | Basics, Roles, Inspector, Issues, Changes, Icons, App icons, Library, and the Preview in the centre. Window › each panel shows it; Window › Reset Panels restores the layout |
-| Context bar | Over the preview: Scene, Mode (Light, Dark, Side by Side), Contrast, Density, Scope, and the toggles Pick Tool, Before and After, Highlight Uses, Highlight Changes; `◎ n` counts the highlighted places |
+| Context bar | Over the preview: Scene, Mode (Light, Dark, Side by Side), Contrast, Density, Scope, and the toggles Pick Tool, Before and After, Highlight Uses, Highlight Changes; an eye icon with a number counts the highlighted places |
 | Status bar | The theme's base, the changes since saved, the contrast issues, the scope and the mode; each item opens its panel |
 
 A panel is a `ThemePanel` (`panels.rs`); the gallery's `PanelId` names its tab. App sizes is a further panel of the
@@ -446,7 +446,7 @@ Developer workspace.
 | Basics | `Basics` | The six seeds with their scales, the shape fields and the read-only sizes |
 | Roles | `Roles` | Every colour role as a tree of families: a swatch for each mode, the short code of its source, and the link or broken-link icon |
 | Inspector | `Inspector` | The selection's view, with back and forward through the selection history |
-| Issues | `Problems` | The contrast pairs the theme falls short on, a table of every appearance, Show (`◎`) and Fix Contrast… |
+| Issues | `Problems` | The contrast pairs the theme falls short on, Show (an eye button) and Fix Contrast… |
 | Changes | `Changes` | Every difference between two versions of the theme and its companions, each with a Revert |
 | Icons | `Icons` | The icon pack's coverage, stroke width and a searchable grid of icons |
 | App icons | `AppIcons` | Each app's icon: source drawing and the small sizes |
@@ -455,7 +455,7 @@ Developer workspace.
 ### Notation
 
 Panels show short codes, not sentences: `neutral-6` (a seed's scale step), `accent.solid` or `surface.panel` (a role),
-`#3A3A3A` (a colour set by hand), `⊂ artcraft` (the base theme). A link icon on a role means it follows its source; a
+`#3A3A3A` (a colour set by hand), `artcraft` after the base icon (the base theme). A link icon on a role means it follows its source; a
 broken-link icon means it is set by hand. Tooltips carry the rest. `code.rs` formats every source code, so each panel
 writes one the same way. Edit › Copy Code copies the selected value's code.
 
@@ -480,14 +480,14 @@ The pick tool (Theme › Pick Tool, `I`) selects the part of the preview under t
 which role each style slot takes (`StyleTrace`, with sentinel tokens that do not depend on the theme's values), so
 `RoleUses` (`uses.rs`) knows the places of every role without a value edit changing them. The Used by line of a role or
 seed view counts the places in the shown scene. Highlight Uses (`Cmd+Shift+H`) outlines those places and the context
-bar shows `◎ n`. An Issues row's Show outlines the places of its pair.
+bar shows an eye icon and the number. An Issues row's Show outlines the places of its pair.
 
 ### Scope
 
 An edit writes to the scope (`Scope`: an app or all apps, and standard or high contrast). All Apps writes the theme's
 values, which every app shows; one app writes that app's section. Theme › Scope picks it, Theme › Remove App Values
 deletes the section's values, and Theme › Use in All Apps puts the theme in the suite's light and dark slots by its
-variants. The ☀☾ link (`ModeLink`) makes an edit write every mode or only the mode shown. Theme › Variants sets Light
+variants. The mode link (`ModeLink`, the sun and moon icons joined) makes an edit write every mode or only the mode shown. Theme › Variants sets Light
 and Dark, Light Only or Dark Only.
 
 ### Issues and Fix Contrast

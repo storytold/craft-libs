@@ -3,12 +3,13 @@
 //! the diff touches, which the token browser marks.
 
 use super::words::{change_code, value_color, value_text};
+use craft_behavior::IconId;
 use craft_theme::app_icons::{self, AppIconSetDef, AppIconsChange, Drawing};
 use craft_theme::edit::{Change, Key, Value, diff};
 use craft_theme::icon_pack::{self, IconPackDef, PackChange};
 use craft_theme::variant::Tone;
 use craft_theme::{ColorToken, Srgba, ThemeDef};
-use craft_ui::buttons::Button;
+use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Segmented;
 use craft_ui::choice::Swatch;
 use craft_ui::contract::{Bind, Entry, Gap, MemoProps, Pattern, Props, Scroll, Show as _, ShowContainer as _, Tracked, clicked};
@@ -174,8 +175,11 @@ impl<'a> Changes<'a> {
             }
             let mut picked = since;
             let entries = [
-                Entry::new(Since::Saved, "saved").description("Since the saved theme"),
-                Entry::new(Since::Base, "\u{2282} base").description("Since the base theme").enabled(has_base),
+                Entry::new(Since::Saved, "Saved").icon(IconId::new("save")).description("Since the saved theme"),
+                Entry::new(Since::Base, "Base")
+                    .icon(IconId::new(crate::code::Mark::Base.icon_name()))
+                    .description("Since the base theme")
+                    .enabled(has_base),
             ];
             Segmented::new("Since", Bind::bound(&mut picked), &entries).show(ui);
             if picked != since {
@@ -230,17 +234,19 @@ fn group_of_change(key: &Key) -> &'static str {
 /// One change as a field named by its code: `old -> new`, ↺, and the refusal of a revert that was not valid as its help
 /// line.
 fn change_row(ui: &mut Ui, at: usize, change: &Change, enabled: bool, refused: Option<&Refusal>, out: &mut Vec<SessionEdit>) {
-    let code = change_code(change);
+    let coded = change_code(change);
+    let code = coded.words();
     let mut field = Field::new(code.clone());
     if let Some(help) = refusal_help(refused, |key| *key == change.key) {
         field = field.help(help);
     }
     field.show(ui, |ui, _| {
         Row::new().wrap(true).show(ui, |ui, _| {
+            coded.show(ui);
             value(ui, (at, 0), &format!("{code}, old"), change.saved.as_ref());
             Text::new("\u{2192}").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             value(ui, (at, 1), &format!("{code}, new"), change.draft.as_ref());
-            let revert = Button::new(format!("Revert {code}")).painted("\u{21BA}").id_salt(at).enabled(enabled).show(ui);
+            let revert = IconButton::new(IconId::new("undo")).label(format!("Revert {code}")).tooltip("Revert").id_salt(at).enabled(enabled).show(ui);
             if clicked(&revert) {
                 out.push(SessionEdit::revert(change.clone(), format!("Revert {code}")));
             }
@@ -256,7 +262,8 @@ fn companion_row(ui: &mut Ui, at: usize, row: &CompanionRow, enabled: bool, out:
             Text::new(saved.clone()).show(ui);
             Text::new("\u{2192}").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             Text::new(draft.clone()).show(ui);
-            let button = Button::new(format!("Revert {words}")).painted("\u{21BA}").id_salt(at).enabled(enabled).show(ui);
+            let button =
+                IconButton::new(IconId::new("undo")).label(format!("Revert {words}")).tooltip("Revert").id_salt(at).enabled(enabled).show(ui);
             if clicked(&button) {
                 out.push(revert.clone());
             }

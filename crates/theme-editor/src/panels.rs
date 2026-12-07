@@ -20,7 +20,7 @@ use crate::selection::{ContrastPair, IconSlot, Selected, Selection};
 use crate::session::{SessionEdit, SessionKey};
 use crate::subject::{SuiteApp, ThemeSubject, ThemeWorkspace, explained, library_with_draft, mode_views, mode_views_of};
 use crate::uses::{PlaceCounts, UsesSummary, highlighted_roles};
-use crate::{AppLayerEditor, Problems, RolesPanel, ShownAppearance};
+use crate::{AppLayerEditor, Problems, RolesPanel};
 use craft_theme::app_icons::AppIconSetDef;
 use craft_theme::icon_pack::IconPackDef;
 use craft_theme::{AppId, AppSizes, Appearance, ColorToken, ThemeDef, ThemeId};
@@ -64,8 +64,6 @@ pub struct PanelsOutput {
     pub sizes: Option<AppSizes>,
     /// The edits the editing panels sent, in order.
     pub edits: Vec<SessionEdit>,
-    /// The appearance the Problems table last asked for: the host shows it.
-    pub appearance: Option<ShownAppearance>,
     /// The pair whose places an Issues row asked the preview to show.
     pub issue: Option<ContrastPair>,
     /// What the Library panel asked for, in order.
@@ -86,8 +84,6 @@ pub struct ThemePanels<'a> {
     sizes: Vec<AppSizes>,
     /// The edits the editing panels sent in this pass.
     edits: Vec<SessionEdit>,
-    /// The appearances the Problems table asked for in this pass.
-    shown: Vec<ShownAppearance>,
     /// The pairs the Issues rows asked the preview to show in this pass.
     issues: Vec<ContrastPair>,
     /// The actions the Library panel sent in this pass.
@@ -114,7 +110,6 @@ impl<'a> ThemePanels<'a> {
             appearance,
             sizes: Vec::new(),
             edits: Vec::new(),
-            shown: Vec::new(),
             issues: Vec::new(),
             library: Vec::new(),
             icons: Vec::new(),
@@ -194,7 +189,7 @@ impl<'a> ThemePanels<'a> {
             ThemePanel::Roles => {
                 let saved = session.saved();
                 let read_only = ReadOnly::of(session.source());
-                let props = TokensProps { subject, saved, link, selection, reveal, find, edits: Outbox::new(&mut self.edits), read_only };
+                let props = TokensProps { subject, saved, link, selection, reveal, find, edits: Outbox::new(&mut self.edits), read_only, apps };
                 let _ = MemoView::new(id, props, tokens_view).show(ui);
             }
             ThemePanel::Inspector => {
@@ -230,14 +225,13 @@ impl<'a> ThemePanels<'a> {
                 let _ = MemoView::new(id, props, detail_view).show(ui);
             }
             ThemePanel::Problems => {
-                let (edits, shown, issues) = (Outbox::new(&mut self.edits), Outbox::new(&mut self.shown), Outbox::new(&mut self.issues));
+                let (edits, issues) = (Outbox::new(&mut self.edits), Outbox::new(&mut self.issues));
                 let read_only = ReadOnly::of(session.source());
                 let props = ProblemsProps {
                     subject,
                     selection,
                     reveal,
                     edits,
-                    shown,
                     issues,
                     fix_open: fix_contrast,
                     places: self.places.clone(),
@@ -345,7 +339,6 @@ impl<'a> ThemePanels<'a> {
         PanelsOutput {
             sizes: self.sizes.into_iter().last(),
             edits: self.edits,
-            appearance: self.shown.into_iter().last(),
             issue: self.issues.into_iter().last(),
             library: self.library,
             icons: self.icons,
@@ -367,20 +360,27 @@ struct TokensProps<'a> {
     edits: Outbox<'a, SessionEdit>,
     #[memo_props(hash = "a plain enum")]
     read_only: Option<ReadOnly>,
+    /// The apps whose icons mark the values an app sets.
+    apps: &'a Tracked<Vec<SuiteApp>>,
 }
 
 fn tokens_view(props: &mut TokensProps<'_>, ui: &mut Ui) {
-    let TokensProps { subject, saved, link, selection, reveal, find, edits, read_only } = props;
+    let TokensProps { subject, saved, link, selection, reveal, find, edits, read_only, apps } = props;
     let modes = mode_views(ui.ctx(), subject);
     let changed = changed_tokens(&changes(ui.ctx(), &ChangesSubject { draft: subject.theme, saved: *saved }));
     let revealed = (***reveal).clone();
     let scope = scope_of(subject);
     let mut picked = selection.get().clone();
     let saved_def: &ThemeDef = saved;
+    let app =
+        subject.app.map(|id| (***apps).iter().find(|app| &app.id == id).cloned().unwrap_or_else(|| SuiteApp::new(id.clone(), id.as_str(), None)));
     let mut panel =
         RolesPanel::new(&modes, subject.theme(), saved_def, &scope, subject.appearance.mode, ***link, Bind::bound(&mut picked)).changed(&changed);
     if let Some(read_only) = *read_only {
         panel = panel.read_only(read_only);
+    }
+    if let Some(app) = &app {
+        panel = panel.app(app);
     }
     if let Some(row) = &revealed {
         panel = panel.reveal(row);
@@ -527,7 +527,6 @@ struct ProblemsProps<'a> {
     selection: &'a mut Tracked<Selected>,
     reveal: &'a mut Tracked<Option<Selection>>,
     edits: Outbox<'a, SessionEdit>,
-    shown: Outbox<'a, ShownAppearance>,
     issues: Outbox<'a, ContrastPair>,
     fix_open: &'a mut Tracked<bool>,
     #[memo_props(hash = "counts per role, hashed by role path")]
@@ -538,7 +537,7 @@ struct ProblemsProps<'a> {
 }
 
 fn problems_view(props: &mut ProblemsProps<'_>, ui: &mut Ui) {
-    let ProblemsProps { subject, selection, reveal, edits, shown, issues, fix_open, places, read_only, refused } = props;
+    let ProblemsProps { subject, selection, reveal, edits, issues, fix_open, places, read_only, refused } = props;
     let views = mode_views(ui.ctx(), subject);
     let out =
         Problems::new(&views, subject).read_only(*read_only).refused((***refused).as_ref()).fix_open(***fix_open).places(places.clone()).show(ui);
@@ -551,9 +550,6 @@ fn problems_view(props: &mut ProblemsProps<'_>, ui: &mut Ui) {
     if let Some(picked) = out.picked {
         select(selection, picked.clone());
         reveal.edit(|reveal| *reveal = Some(picked));
-    }
-    if let Some(appearance) = out.appearance {
-        shown.send(appearance);
     }
     for edit in out.edits {
         edits.send(edit);

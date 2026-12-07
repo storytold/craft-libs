@@ -5,6 +5,7 @@
 //! those on the window's file service: it reads the picked or dropped SVG, checks it and sends it to the session as a
 //! pack edit, or keeps the reason it was refused, which the panel shows at the icon.
 
+use crate::code::{Coded, Mark};
 use crate::editing::{ReadOnly, read_only_notice};
 use crate::session::{SessionEdit, SessionKey};
 use crate::subject::ThemeWorkspace;
@@ -133,12 +134,12 @@ impl IconsPanel<'_> {
     fn header(&self, ui: &mut Ui, out: &mut IconsOut) {
         let named = self.theme.icon_pack.as_ref();
         let title = match (self.pack, named) {
-            (Some(pack), _) => self.listed_name.unwrap_or(&pack.name).to_owned(),
-            (None, Some(id)) if !id.is_builtin() => format!("{} ⚠", id.as_str()),
-            (None, named) => format!("⊂ {}", named.and_then(IconSet::of_pack).unwrap_or_default().title()),
+            (Some(pack), _) => Coded::new([], self.listed_name.unwrap_or(&pack.name)),
+            (None, Some(id)) if !id.is_builtin() => Coded::new([Mark::Issue], id.as_str()),
+            (None, named) => Coded::new([Mark::Base], named.and_then(IconSet::of_pack).unwrap_or_default().title()),
         };
         Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-            Text::new(title.clone()).show(ui);
+            title.show(ui);
             if self.used_by > 0 {
                 Text::new(format!("×{}", self.used_by + 1)).shade(Shade::Muted).tooltip("Themes using this pack").show(ui);
             }

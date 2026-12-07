@@ -108,7 +108,7 @@ fn a_picked_png_replaces_the_master_and_a_too_small_one_is_refused_with_its_reas
     panel.answer(dir.path(), "icon.png", &png(1024));
     panel.click("Replace…");
     assert!(matches!(panel.master("pdfcraft"), Some(Drawing::Png(_))), "the picked PNG is the master in the set draft");
-    assert!(panel.says("PdfCraft ●"), "the app's cell shows the replaced glyph");
+    assert!(panel.fixture.by_label("PdfCraft replaced").is_some(), "the app's cell is named replaced and shows the replaced icon");
 
     panel.answer(dir.path(), "small.png", &png(1023));
     panel.click("Replace…");

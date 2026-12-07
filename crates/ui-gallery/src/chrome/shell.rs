@@ -8,12 +8,12 @@ use super::options::options_bar;
 use super::persist::Persisted;
 use super::status;
 use super::variants::{VariantsEvent, VariantsIn};
-use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, PreviewModes, RecentCommands, Viewer, Workspace};
+use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, RecentCommands, Viewer, Workspace};
 use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_host::{AppInfo, Host};
 use craft_menu::HelpCommand;
 use craft_settings::Settings;
-use craft_theme::{AppId, AppSizes, ColorToken, Mode, ThemeId};
+use craft_theme::{AppId, AppSizes, ColorToken, ThemeId};
 use craft_theme_editor::{
     AppIconsHost, DialogOutcome, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RootTheme, SavesInFlight, Selection,
     SessionKey, SessionStatus, ShownDocument, Since, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeSource,
@@ -545,31 +545,13 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     )
     .show(ui);
     let GalleryDock { mut opened, variants_out, theme: panels, scope_app, pick_out, .. } = content;
-    let PanelsOutput { sizes, edits, appearance, issue, library, icons, app_icons, .. } = panels.into_output();
+    let PanelsOutput { sizes, edits, issue, library, icons, app_icons, .. } = panels.into_output();
     if issue.is_some() {
         viewer.issue_shown = issue;
     }
     viewer.themes.library_actions.extend(library);
     viewer.themes.icon_actions.extend(icons);
     viewer.themes.app_icon_actions.extend(app_icons);
-    if let Some(shown) = appearance {
-        if in_theme {
-            let state = &mut viewer.preview_state;
-            if state.modes != PreviewModes::Both {
-                state.modes = if shown.mode == Mode::Dark { PreviewModes::Dark } else { PreviewModes::Light };
-            }
-            state.contrast = shown.contrast;
-            state.density = shown.size;
-        } else {
-            env.mode = shown.mode.into();
-            env.contrast = shown.contrast.into();
-            env.density = shown.size;
-        }
-        let app = shown.app.filter(|shown| apps.contains(shown));
-        if app != *viewer.themes.app {
-            *viewer.themes.app = app;
-        }
-    }
     if let Some(part) = pick_out {
         viewer.themes.selection.edit(|selected| selected.select(Selection::Part(part)));
         rerun_for_output(ui.ctx(), "the preview picked a part the panels showed");

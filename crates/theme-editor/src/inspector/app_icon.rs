@@ -11,7 +11,7 @@ use craft_theme::AppId;
 use craft_theme::app_icons::AppIconsEdit;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{Gap, OsFile, OsFiles, Props as _, Show as _, ShowContainer as _, clicked};
-use craft_ui::display::{Shade, Text};
+use craft_ui::display::{Icon, Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::sections::{DropAction, Section};
 use egui::Ui;
@@ -76,7 +76,10 @@ pub(super) fn app_icon_view(ui: &mut Ui, app: &AppId, slot: IconSlot, editing: O
             });
         }
         if let Some(refusal) = ctx.app_icon_refusal.filter(|refusal| refusal.app.as_ref() == Some(app)) {
-            Text::new(format!("⊘ {}", refusal.reason)).shade(Shade::Muted).show(ui);
+            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                Icon::new(IconId::new("ban").into()).show(ui);
+                Text::new(refusal.reason.to_string()).shade(Shade::Muted).show(ui);
+            });
         }
     });
 }

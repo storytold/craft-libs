@@ -1,29 +1,8 @@
 //! The words the theme panels use for tokens, sources, sizes and counts.
 
+use crate::code::{Coded, Mark};
 use craft_theme::edit::{Change, Key, PinSlot, Seed, ShapeField, Value};
-use craft_theme::{AppId, ColorToken, Contrast, Mode, Size, SizeLayer, SizeValue};
-
-/// The count of a contrast job in words: "3 pairs below minimum" in Standard contrast, "3 pairs fail" in High, which
-/// must meet every minimum; `None` while the job runs.
-pub fn count_words(count: Option<usize>, contrast: Contrast) -> String {
-    let Some(count) = count else { return "Checking…".to_owned() };
-    let pairs = if count == 1 { "1 pair".to_owned() } else { format!("{count} pairs") };
-    match (count, contrast) {
-        (0, _) => "Every pair meets its minimum".to_owned(),
-        (1, Contrast::High) => format!("{pairs} fails"),
-        (_, Contrast::High) => format!("{pairs} fail"),
-        _ => format!("{pairs} below minimum"),
-    }
-}
-
-/// "Dark, High contrast, Compact", with the app's id first for an app section.
-pub fn appearance_words(app: Option<&AppId>, mode: Mode, contrast: Contrast, size: Size) -> String {
-    let app = app.map_or(String::new(), |app| format!("{app}: "));
-    let mode = if mode == Mode::Light { "Light" } else { "Dark" };
-    let contrast = if contrast == Contrast::High { "High contrast" } else { "Standard contrast" };
-    let size = if size == Size::Compact { "Compact" } else { "Comfortable" };
-    format!("{app}{mode}, {contrast}, {size}")
-}
+use craft_theme::{ColorToken, Mode, SizeLayer, SizeValue};
 
 /// The label of the button that pins a failing pair's foreground to the nearest passing colour in each mode it fails.
 pub const FIX: &str = "Fix";
@@ -124,26 +103,23 @@ pub(crate) fn change_words(change: &Change) -> String {
     }
 }
 
-/// The code of a change: `accent`, `accent \u{263E}`, `state.selected \u{263E}` (with \u{25D1} for the High-contrast layer and the app's id
-/// for an app's value), `shape.radius`.
-pub(crate) fn change_code(change: &Change) -> String {
-    let glyph = |mode| if mode == Mode::Light { "\u{2600}" } else { "\u{263E}" };
+/// The code of a change: `accent`, `accent` with the dark mark, `state.selected` with the dark and high-contrast marks
+/// (and the app's id for an app's value), `shape.radius`.
+pub(crate) fn change_code(change: &Change) -> Coded {
     match &change.key {
-        Key::Seed(seed) => crate::code::seed_code(*seed).to_owned(),
-        Key::ModeSeed(mode, seed) => format!("{} {}", crate::code::seed_code(*seed), glyph(*mode)),
+        Key::Seed(seed) => Coded::new([], crate::code::seed_code(*seed)),
+        Key::ModeSeed(mode, seed) => Coded::new([Mark::of_mode(*mode)], crate::code::seed_code(*seed)),
         Key::Pin(slot, mode, token) => {
-            let mut code = format!("{} {}", token.path(), glyph(*mode));
-            if slot.high_contrast {
-                code.push_str(" \u{25D1}");
-            }
+            let marks = [Some(Mark::of_mode(*mode)), slot.high_contrast.then_some(Mark::HighContrast)].into_iter().flatten();
+            let mut text = token.path().to_owned();
             if let Some(app) = &slot.app {
-                code.push_str(&format!(" {app}"));
+                text.push_str(&format!(" {app}"));
             }
-            code
+            Coded::new(marks, text)
         }
-        Key::Shape(field) => format!("shape.{}", shape_name(*field).to_lowercase().replace(' ', "-")),
-        Key::AppShape(app, field) => format!("shape.{} {app}", shape_name(*field).to_lowercase().replace(' ', "-")),
-        _ => change_words(change),
+        Key::Shape(field) => Coded::new([], format!("shape.{}", shape_name(*field).to_lowercase().replace(' ', "-"))),
+        Key::AppShape(app, field) => Coded::new([], format!("shape.{} {app}", shape_name(*field).to_lowercase().replace(' ', "-"))),
+        _ => Coded::new([], change_words(change)),
     }
 }
 

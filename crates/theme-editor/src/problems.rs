@@ -1,11 +1,7 @@
-//! The Problems view: the contrast pairs the subject theme falls short on, and a table of every appearance.
-//!
-//! The list is the explanation's warnings for the shown appearance, current as soon as the draft is. The table has one
-//! row per appearance of the theme (the theme itself and each app section, by mode, contrast and size); each row's
-//! count comes from its own background job ([`craft_theme::report::appearance_report`]) keyed by the draft and the
-//! appearance, so a newer draft drops the older jobs. Standard contrast reports pairs as warnings (below their
-//! minimum); High contrast must meet every minimum, so its pairs are errors. Selecting a row asks the host to show that
-//! appearance. A selected pair can be pinned to the nearest passing colour in the shown layer.
+//! The Problems view: the contrast pairs the subject theme falls short on in the shown appearance (the context bar sets
+//! the look), current as soon as the draft is. Standard contrast reports pairs as warnings (below their minimum); High
+//! contrast must meet every minimum, so its pairs are errors. A selected pair can be pinned to the nearest passing colour
+//! in the shown layer.
 
 use super::chip::pair;
 use super::editing::{ReadOnly, Refusal, refusal_help};
@@ -15,22 +11,20 @@ use super::selection::{ContrastPair, Selection as Picked};
 use super::session::SessionEdit;
 use super::subject::{ModeExplained, ThemeSubject};
 use super::uses::PlaceCounts;
-use super::words::{FIX, SHOW_IN_PREVIEW, appearance_words, count_words};
-use craft_behavior::{Selection, SelectionChange, keyed};
+use super::words::{FIX, SHOW_IN_PREVIEW};
+use craft_behavior::{IconId, Selection, SelectionChange};
 use craft_theme::edit::Key;
-use craft_theme::report::appearance_report;
 use craft_theme::{
     AppId, AppSizes, Appearance, ColorToken, Contrast, ContrastCheck, Explained, Mode, Size, TextSize, ThemeDef, Variants, explain_sized,
 };
-use craft_ui::buttons::Button;
+use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{
-    Bind, CollectionEvent, Job, MemoKey, Pattern, Pending, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Tracked,
-    WordSetCx as _, clicked,
+    Bind, CollectionEvent, Pattern, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Tracked, WordSetCx as _, clicked,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::Help;
 use craft_ui::layout_components::Stack;
-use craft_ui::list::{Finding, Findings, FindingsList, FindingsSummary, FindingsWords, List, ListRow, Severity, ThumbSize};
+use craft_ui::list::{Finding, Findings, FindingsList, FindingsWords, Severity, ThumbSize};
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::TypeRole;
 use egui::Ui;
@@ -43,28 +37,12 @@ struct Session {
     selected: Option<(ColorToken, ColorToken)>,
 }
 
-/// An appearance the table asked the host to show.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct ShownAppearance {
-    /// The mode.
-    pub mode: Mode,
-    /// The contrast.
-    pub contrast: Contrast,
-    /// The size.
-    pub size: Size,
-    /// The app section, `None` for the theme itself.
-    pub app: Option<AppId>,
-}
-
 /// What the Problems view reports in one pass.
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct ProblemsOutput {
     /// The pair to select and show in the browser.
     pub picked: Option<Picked>,
-    /// The appearance the user picked in the table.
-    pub appearance: Option<ShownAppearance>,
     /// The pair whose places the preview shows and marks.
     pub show: Option<ContrastPair>,
     /// The edits of the fix buttons and the Fix Contrast dialog.
@@ -96,9 +74,9 @@ impl IssueGroup {
         self.checks.iter().map(|(_, check)| check.minimum).fold(0.0, f64::max)
     }
 
-    /// The modes it fails in as glyphs.
+    /// The modes it fails in as words: `light dark`.
     pub fn modes(&self) -> String {
-        self.checks.iter().map(|(mode, _)| if *mode == Mode::Light { "\u{2600}" } else { "\u{263E}" }).collect()
+        self.checks.iter().map(|(mode, _)| crate::code::Mark::of_mode(*mode).word()).collect::<Vec<_>>().join(" ")
     }
 
     /// The pair as the row shows it: `fg / bg  3.9 < 4.5  modes  places`.
@@ -215,45 +193,7 @@ impl<'a> Problems<'a> {
         let findings: Vec<Finding> =
             groups.iter().enumerate().map(|(at, group)| Finding::new(at as u64, severity, group.words(places.get(group.fg)))).collect();
         let editable = read_only.is_none();
-        let cells = cells_of(theme);
         Stack::new().fill().show(ui, |ui, cx| {
-            let counts: Vec<Option<usize>> = cells
-                .iter()
-                .map(|cell| {
-                    let (swept, app) = (Arc::clone(&**theme), cell.app.clone());
-                    let (mode, contrast, size) = (cell.mode, cell.contrast, cell.size);
-                    let key = MemoKey::of(&(theme, appearance_words(cell.app.as_ref(), mode, contrast, size)));
-                    match cx.pending(key, move || {
-                        Job::new(move |_, _| Ok::<_, ()>(Arc::new(appearance_report(&swept, app.as_ref(), mode, contrast, size).warnings.len())))
-                    }) {
-                        Pending::Ready(count) => Some(**count),
-                        _ => None,
-                    }
-                })
-                .collect();
-            let shown = cells.iter().position(|cell| cell.is(appearance, app));
-            let mut selection = shown.map_or_else(Selection::default, |at| Selection::single(at as u64));
-            let rows: Vec<u64> = (0..cells.len() as u64).collect();
-            let source = keyed(&rows, |at: &u64| *at);
-            let events = List::<u64>::new("Appearances")
-                .select(SelectMode::Single)
-                .selection(Bind::bound(&mut selection))
-                .show_items(ui, &source, &mut |key, _| {
-                    let at = *key as usize;
-                    let cell = &cells[at];
-                    ListRow::new(appearance_words(cell.app.as_ref(), cell.mode, cell.contrast, cell.size))
-                        .trailing(count_words(counts[at], cell.contrast))
-                })
-                .events;
-            for event in events {
-                if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event {
-                    if let Some(cell) = keys.last().and_then(|key| cells.get(*key as usize)).filter(|cell| !cell.is(appearance, app)) {
-                        out.borrow_mut().appearance =
-                            Some(ShownAppearance { mode: cell.mode, contrast: cell.contrast, size: cell.size, app: cell.app.clone() });
-                    }
-                }
-            }
-            FindingsSummary::new(&findings).show(ui);
             let session = cx.memory::<Session>();
             let at = session.selected.and_then(|chosen| groups.iter().position(|group| (group.fg, group.bg) == chosen));
             let mut selection = at.map_or_else(Selection::default, |at| Selection::single(at as u64));
@@ -270,7 +210,10 @@ impl<'a> Problems<'a> {
                         ThumbSize::Small,
                         pair(views[0].explained.resolved.tokens.color(group.fg), views[0].explained.resolved.tokens.color(group.bg)),
                     );
-                    let show = Button::new(format!("{SHOW_IN_PREVIEW}: {}", group.fg.path())).painted("\u{25CE}").id_salt(("show", at));
+                    let show = IconButton::new(IconId::new(crate::code::Mark::Seen.icon_name()))
+                        .label(format!("{SHOW_IN_PREVIEW}: {}", group.fg.path()))
+                        .tooltip(SHOW_IN_PREVIEW)
+                        .id_salt(("show", at));
                     let fix =
                         Button::new(format!("{FIX} {} / {}", group.fg.path(), group.bg.path())).painted(FIX).enabled(editable).id_salt(("fix", at));
                     row.optional_field(show, move |response| {
@@ -321,35 +264,6 @@ impl<'a> Problems<'a> {
         });
         out.into_inner()
     }
-}
-
-/// One row of the table: an appearance of the theme or of one of its app sections.
-struct Cell {
-    app: Option<AppId>,
-    mode: Mode,
-    contrast: Contrast,
-    size: Size,
-}
-
-impl Cell {
-    fn is(&self, appearance: Appearance, app: Option<&AppId>) -> bool {
-        self.mode == appearance.mode && self.contrast == appearance.contrast && self.size == appearance.size && self.app.as_ref() == app
-    }
-}
-
-/// The appearances of `theme`: the theme itself, then each app; within each the modes it has, then contrast, then size.
-fn cells_of(theme: &ThemeDef) -> Vec<Cell> {
-    let mut cells = Vec::new();
-    for app in std::iter::once(None).chain(theme.apps.keys().map(Some)) {
-        for &mode in modes(theme.variants) {
-            for contrast in [Contrast::Standard, Contrast::High] {
-                for size in [Size::Compact, Size::Comfortable] {
-                    cells.push(Cell { app: app.cloned(), mode, contrast, size });
-                }
-            }
-        }
-    }
-    cells
 }
 
 /// The modes a theme has.

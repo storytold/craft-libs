@@ -6,7 +6,7 @@
 //! [`LibraryHost`] runs them on the suite client: Delete asks for confirmation on the window's dialog host, then sends
 //! the store operation and shows the store's refusal at the item's row.
 
-use crate::code::base_code;
+use crate::code::{Coded, Mark, base_code};
 use crate::commands::WorkspaceCommands;
 use crate::listing::{ThemeList, ThemeOrigin};
 use crate::thumbnail::{Specimen, Specimens};
@@ -198,13 +198,13 @@ fn sets_of(snapshot: &Snapshot) -> Vec<Item> {
 }
 
 /// The marks of the modes the suite takes `id` for.
-fn suite_marks(shown: &SuiteChoice, id: &ThemeId) -> String {
-    let mut marks = String::new();
+fn suite_marks(shown: &SuiteChoice, id: &ThemeId) -> Vec<Mark> {
+    let mut marks = Vec::new();
     if shown.theme_light.as_ref() == Some(id) {
-        marks.push('☀');
+        marks.push(Mark::Light);
     }
     if shown.theme_dark.as_ref() == Some(id) {
-        marks.push('☾');
+        marks.push(Mark::Dark);
     }
     marks
 }
@@ -288,8 +288,8 @@ fn themes(ui: &mut Ui, state: &LibraryState, actions: &mut Outbox<'_, LibraryAct
         .show_items(ui, &source, &mut |key, _| {
             let theme = &state.themes[*key as usize];
             let marks = suite_marks(&state.shown, &theme.id);
-            let detail =
-                [theme.base.clone().unwrap_or_default(), marks].iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join(" ");
+            let mut based = theme.base.iter().flat_map(|base| [Coded::new([Mark::Base], base.clone())]).collect::<Vec<_>>();
+            based.push(Coded::new(marks, ""));
             let specimen = theme.specimen.clone();
             let row = ListRow::new(theme.name.clone())
                 .thumb(ThumbSize::Medium, move |cx, rect| {
@@ -297,10 +297,13 @@ fn themes(ui: &mut Ui, state: &LibraryState, actions: &mut Outbox<'_, LibraryAct
                         specimen.paint(cx, rect);
                     }
                 })
-                .trailing(detail)
                 .trailing_part(OPEN, TrailingFace::Icon(IconId::new("open").into()), format!("Open {}", theme.name))
                 .trailing_part(USE, TrailingFace::Strong("Use".into()), format!("Use {} in All Apps", theme.name))
                 .trailing_part(DELETE, TrailingFace::Icon(IconId::new("trash").into()), format!("Delete {}", theme.name));
+            let row = based.iter().fold(row, |row, coded| match coded.text.is_empty() {
+                true => coded.on_row(row),
+                false => coded.on_row(row).trailing_named(coded.text.clone(), "base"),
+            });
             below_refusal(row, state, &FileId::Theme(theme.id.clone()))
         })
         .events;

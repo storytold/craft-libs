@@ -210,3 +210,15 @@ fn the_set_in_this_app_filter_lists_exactly_the_apps_pins() {
     roles.click("Set in photocraft");
     assert_eq!(roles.listed(), BTreeSet::from([token.path()]));
 }
+
+#[trial]
+fn a_value_the_app_sets_is_marked_with_the_apps_icon_not_its_id_text() {
+    let mut roles = Roles::new();
+    let token = ColorToken::SurfaceRaised;
+    let pinned = Edit::SetPin { slot: app_slot(), mode: Mode::Dark, token, color: Rgba::rgb(10, 20, 30) };
+    roles.workspace.borrow_mut().apply(&roles.theme, vec![craft_theme_editor::SessionEdit::set(pinned, "Pin")]);
+    roles.workspace.borrow_mut().app.edit(|app| *app = Some(photocraft()));
+    roles.search(token.path());
+    assert!(roles.fixture.by_label("photocraft").is_some(), "the row carries the app's icon, named by the app");
+    assert!(!roles.fixture.texts().iter().any(|painted| painted.text == "photocraft"), "the app's id is no text of the row");
+}

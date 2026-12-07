@@ -6,9 +6,8 @@ use craft_behavior::GestureId;
 use craft_behavior::edit_history::Step;
 use craft_host::{AppInfo, Host, ManualJobs};
 use craft_theme::edit::{Edit, PinSlot};
-use craft_theme::report::appearance_report;
 use craft_theme::{Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeId, resolve};
-use craft_theme_editor::{SessionEdit, ThemePanel, ThemePanels, ThemeWorkspace, WorkspaceCommands, appearance_words, count_words};
+use craft_theme_editor::{SessionEdit, ThemePanel, ThemePanels, ThemeWorkspace, WorkspaceCommands};
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::pending::finish_jobs;
@@ -35,7 +34,7 @@ struct Panels {
     fixture: Fixture,
     workspace: Rc<RefCell<ThemeWorkspace>>,
     theme: ThemeId,
-    /// The appearance the panels show: the table's request replaces it.
+    /// The appearance the panels show.
     shown: Rc<Cell<Appearance>>,
     /// The pair the last Show in preview button asked for.
     issue: Rc<RefCell<Option<craft_theme_editor::ContrastPair>>>,
@@ -64,9 +63,6 @@ impl Panels {
                 }
             });
             let out = panels.into_output();
-            if let Some(asked) = out.appearance {
-                appearance.set(Appearance { mode: asked.mode, contrast: asked.contrast, size: asked.size, ..appearance.get() });
-            }
             if out.issue.is_some() {
                 *asked.borrow_mut() = out.issue;
             }
@@ -164,35 +160,14 @@ fn draft(panels: &Panels) -> Arc<craft_theme::ThemeDef> {
 }
 
 #[trial]
-fn the_counts_read_checking_until_their_jobs_land_while_the_list_is_current() {
-    let mut panels = Panels::new();
+fn the_issues_panel_lists_the_pairs_only() {
+    let mut panels = Panels::showing(Contrast::Standard, &[ThemePanel::Problems]);
     panels.edit(SessionEdit::set(dim_text(40), "Text colour"));
-    panels.frame();
-    assert!(panels.shows(&count_words(None, Contrast::Standard)), "the counts wait for their jobs");
-    assert!(panels.shows("text.normal / "), "the list shows the new failing pair at once");
-    let warnings = appearance_report(&draft(&panels), None, Mode::Dark, Contrast::Standard, Size::Compact).warnings.len();
     panels.finish_sweep();
-    let row = appearance_words(None, Mode::Dark, Contrast::Standard, Size::Compact);
-    assert!(panels.shows(&row), "the table lists the shown appearance");
-    assert!(panels.shows(&count_words(Some(warnings), Contrast::Standard)), "the count reads the new draft");
-}
-
-#[trial]
-fn a_second_commit_before_the_jobs_finish_leaves_no_count_of_the_first_draft() {
-    let mut panels = Panels::new();
-    let count = |panels: &Panels| appearance_report(&draft(panels), None, Mode::Dark, Contrast::Standard, Size::Compact).warnings.len();
-    panels.edit(SessionEdit::set(dim_text(40), "Text colour"));
-    let first = count(&panels);
-    panels.frame();
-    panels.edit(SessionEdit::set(dim_text(200), "Text colour"));
-    let second = count(&panels);
-    panels.frame();
-    panels.finish_sweep();
-    let (wanted, stale) = (count_words(Some(second), Contrast::Standard), count_words(Some(first), Contrast::Standard));
-    assert!(panels.shows(&wanted), "the count of the second draft shows");
-    if stale != wanted {
-        assert!(!panels.shows(&stale), "no count of the first draft remains");
-    }
+    assert!(panels.shows("text.normal / "), "the failing pair is listed");
+    assert!(panels.fixture.by_label("Appearances").is_none(), "no table of appearances");
+    assert!(!panels.shows("errors"), "no summary line of counts");
+    assert!(!panels.shows("warnings"), "no summary line of counts");
 }
 
 #[trial]
@@ -243,18 +218,6 @@ fn the_fix_writes_the_high_contrast_layer_when_high_is_shown() {
     let tokens = resolve(&before, appearance, None).tokens;
     let wanted = craft_theme::ensure_contrast(tokens.color(check.fg).with_alpha(255), tokens.color(check.bg).with_alpha(255), check.minimum);
     assert_eq!(after.high_contrast.get(Mode::Dark).colors.get(&check.fg), Some(&wanted), "the High pin is the nearest passing colour");
-}
-
-#[trial]
-fn a_row_of_the_table_shows_its_appearance() {
-    let mut panels = Panels::new();
-    panels.finish_sweep();
-    let row = appearance_words(None, Mode::Dark, Contrast::High, Size::Comfortable);
-    let at = text_center(&panels, &row);
-    panels.fixture.click_at(at);
-    panels.fixture.settle();
-    let shown = panels.shown.get();
-    assert_eq!((shown.contrast, shown.size), (Contrast::High, Size::Comfortable), "the click asks for that appearance");
 }
 
 #[trial]

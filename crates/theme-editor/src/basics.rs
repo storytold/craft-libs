@@ -16,7 +16,7 @@ use craft_theme::{
 };
 use craft_theme_store::{AppIconsEntry, PackEntry};
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
-use craft_ui::choice::{Segmented, Swatch};
+use craft_ui::choice::{Segmented, SwatchTable};
 use craft_ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, Outbox, Pattern, Props, Scroll, Show as _, ShowContainer as _};
 use craft_ui::display::{Icon, Shade, Text};
 use craft_ui::form::{Field, FieldGroup, Help};
@@ -254,11 +254,11 @@ impl Form<'_> {
                         locked: self.app_scope,
                         input: Outbox::new(&mut input),
                     };
-                    MemoView::new(("craft-theme-editor.basics.seed", seed_name(seed)), row, seed_row).show(ui);
+                    MemoView::new(("craft-theme-editor.basics.seed", crate::code::seed_code(seed)), row, seed_row).show(ui);
                     for input in input {
                         match input {
                             SeedInput::Picked(events) => {
-                                let label = format!("{} seed", seed_name(seed));
+                                let label = format!("{} seed", crate::code::seed_code(seed));
                                 out.edits.extend(color_edits(&events, &label, |color| seed_edit(theme, modes, seed, color)));
                             }
                             SeedInput::Selected => out.select = Some(Selection::Seed(seed)),
@@ -606,37 +606,37 @@ enum SeedInput {
 
 fn seed_row(props: &mut SeedRow<'_>, ui: &mut Ui) {
     let SeedRow { seed, color, steps, failing, on, changed, editable, locked, input } = props;
-    let name = seed_name(*seed);
-    Row::new().gap(Gap::Item).show(ui, |ui, cx| {
-        let held = cx.memory::<HeldColor>().of(*color);
-        let picked = Stack::new().enabled(*editable).show(ui, |ui, _| ColorPopover::new(name, Bind::bound(held)).show(ui));
-        if let Some(picked) = picked.inner
-            && !picked.events.is_empty()
-        {
-            input.send(SeedInput::Picked(picked.events));
-        }
-        if *locked {
-            Icon::new(IconId::new("lock").into()).tooltip(crate::words::SEEDS_LOCKED).show(ui);
-        }
-        if ToggleButton::new(format!("{name} seed"), Bind::given(*on)).painted(name).show(ui).clicks > 0 {
-            input.send(SeedInput::Selected);
-        }
-        if *changed {
-            Icon::new(IconId::new("circle").into()).tone(Tone::Accent).show(ui);
-        }
-        let code = name.to_lowercase();
-        Row::new().gap(Gap::None).show(ui, |ui, _| {
-            for (at, step) in steps.iter().enumerate() {
-                Swatch::new(format!("{code}-{}", at + 1), Srgba::from(*step)).id_salt(at + 1).show(ui);
+    let name = crate::code::seed_code(*seed);
+    Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, cx| {
+        Row::new().gap(Gap::Item).show(ui, |ui, _| {
+            let held = cx.memory::<HeldColor>().of(*color);
+            let picked = Stack::new().enabled(*editable).show(ui, |ui, _| ColorPopover::new(name, Bind::bound(held)).show(ui));
+            if let Some(picked) = picked.inner
+                && !picked.events.is_empty()
+            {
+                input.send(SeedInput::Picked(picked.events));
+            }
+            if *locked {
+                Icon::new(IconId::new("lock").into()).tooltip(crate::words::SEEDS_LOCKED).show(ui);
+            }
+            if ToggleButton::new(format!("{name} seed"), Bind::given(*on)).painted(name).show(ui).clicks > 0 {
+                input.send(SeedInput::Selected);
+            }
+            if *changed {
+                Icon::new(IconId::new("circle").into()).tone(Tone::Accent).show(ui);
+            }
+            if !failing.is_empty() {
+                let shown: Vec<_> = failing.iter().take(BADGE_PAIRS).cloned().collect();
+                let more = failing.len().saturating_sub(BADGE_PAIRS);
+                let tip = if more == 0 { shown.join("\n") } else { format!("{}\n+{more}", shown.join("\n")) };
+                Icon::new(IconId::new("warning").into()).tone(Tone::Warn).tooltip(tip).show(ui);
+                Text::new(failing.len().to_string()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             }
         });
-        if !failing.is_empty() {
-            let shown: Vec<_> = failing.iter().take(BADGE_PAIRS).cloned().collect();
-            let more = failing.len().saturating_sub(BADGE_PAIRS);
-            let tip = if more == 0 { shown.join("\n") } else { format!("{}\n+{more}", shown.join("\n")) };
-            Icon::new(IconId::new("warning").into()).tone(Tone::Warn).tooltip(tip).show(ui);
-            Text::new(failing.len().to_string()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-        }
+        // The strip is one table over the row's width: its 12 steps shrink to the column, none is cut.
+        let cells: Vec<(Label, Srgba)> =
+            steps.iter().enumerate().map(|(at, step)| (Label::from(format!("{name}-{}", at + 1)), Srgba::from(*step))).collect();
+        let _ = SwatchTable::new(format!("{name} scale"), &cells).per_row(12).span(true).show_all(ui);
     });
 }
 
@@ -879,17 +879,5 @@ fn shape_edit(app: Option<&AppId>, value: ShapeValue) -> Edit {
     match app {
         None => Edit::SetShape(value),
         Some(id) => Edit::SetAppShape { app: id.clone(), value },
-    }
-}
-
-/// A seed's name in the form.
-fn seed_name(seed: Seed) -> &'static str {
-    match seed {
-        Seed::Neutral => "Neutral",
-        Seed::Accent => "Accent",
-        Seed::Good => "Good",
-        Seed::Warn => "Warn",
-        Seed::Bad => "Bad",
-        Seed::Info => "Info",
     }
 }
