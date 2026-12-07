@@ -67,6 +67,20 @@ pub enum MenuTitlePad {
     Control,
 }
 
+/// Which line a row title's label sits on ([`MenuTitleLook::Row`]). An app sets it at its root (`RootEnv::values`)
+/// or around one bar; the default centres the label, as a button centres its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum MenuTitleLine {
+    /// The label centred in the title: titles beside buttons and fields share their line.
+    #[default]
+    Centred,
+    /// The label kept above the room a text tab keeps under its own for its underline (`tabs/tab.rs`): titles beside
+    /// text tabs (an app's mode tabs) share the tabs' line.
+    TextTabs,
+}
+
 /// How a menu bar's titles stand. An app sets it once at its root (`RootEnv::values`); the default is a menu row's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
@@ -131,9 +145,12 @@ impl Component for TitleFace {
         let surface = cx.command_row_look();
         let ink = cx.command_row_ink(tokens.color.text.normal);
         let control = cx.control();
-        // A row title keeps under its label the room a text tab keeps for its underline (`tabs/tab.rs`), so a title
-        // beside text tabs sits on their line; a button title centres its label in its own face.
-        let underline = tokens.space.gap.tight + tokens.stroke.thick;
+        // Beside text tabs (`MenuTitleLine::TextTabs`) a row title keeps under its label the room a text tab keeps for
+        // its underline (`tabs/tab.rs`), so it sits on their line; otherwise, and for a button title, the label is centred.
+        let underline = match cx.env::<MenuTitleLine>() {
+            MenuTitleLine::TextTabs => tokens.space.gap.tight + tokens.stroke.thick,
+            MenuTitleLine::Centred => 0.0,
+        };
         let (surface, pad, below, height) = match (cx.env::<MenuTitleLook>(), cx.env::<MenuTitlePad>()) {
             (MenuTitleLook::Button, _) => {
                 (surface.radius(UiTokens::corner(tokens.shape.radius.button)), tokens.space.gap.tight, 0.0, cx.button_height())
