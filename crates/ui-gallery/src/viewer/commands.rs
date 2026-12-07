@@ -105,8 +105,9 @@ pub enum ViewCommands {
     /// Outline the places where the selection shows, and show the Inspector's Used by.
     #[command(label = "Show Uses", kind = "toggle", default = "Cmd+Shift+H")]
     ShowUses,
-    /// Pick an element of the preview: while it is on, hover outlines the element under the pointer and a click selects it.
-    #[command(label = "Pick Tool", kind = "toggle", default = "I")]
+    /// Pick an element of the preview: while it is on, hover outlines the element under the pointer and a click selects it,
+    /// then the tool turns off.
+    #[command(label = "Pick Tool", kind = "toggle", default = "I", icon = "eyedropper")]
     PickTool,
     /// Outline the places whose colour differs from the saved theme.
     #[command(label = "Highlight Changes", kind = "toggle", default = "Cmd+Alt+H")]

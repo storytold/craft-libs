@@ -476,8 +476,13 @@ struct PickHost {
 }
 
 fn pick_host(document: Arc<ThemeDef>) -> PickHost {
+    pick_host_with(document, true)
+}
+
+/// The pick tool's host with the tool `on` or off.
+fn pick_host_with(document: Arc<ThemeDef>, on: bool) -> PickHost {
     let state = Rc::new(RefCell::new(PreviewState::default()));
-    state.borrow_mut().pick = true;
+    state.borrow_mut().pick = on;
     let selected = Rc::new(RefCell::new(Selected::default()));
     let clicks = Rc::new(std::cell::Cell::new(0u32));
     let (shown, chosen, counted) = (Rc::clone(&state), Rc::clone(&selected), Rc::clone(&clicks));
@@ -553,6 +558,57 @@ fn the_part_colour_row_menu_selects_its_role() {
     let show = host.fixture.by_label("Show Uses").expect("the menu offers Show Uses");
     host.fixture.click(&show).settle();
     assert_eq!(*host.selected.borrow().get(), Selection::Role(ColorToken::AccentStrong), "the row's role is selected");
+}
+
+/// The sides alone with the tool `on` or off, a scene whose primary Button counts its clicks: what a pick left in the
+/// state, the parts picked and the button's clicks.
+fn small_pick_host(document: Arc<ThemeDef>, on: bool) -> (Fixture, Rc<RefCell<PreviewState>>, Rc<std::cell::Cell<u32>>, Rc<std::cell::Cell<u32>>) {
+    let state = Rc::new(RefCell::new(PreviewState::default()));
+    state.borrow_mut().pick = on;
+    let (picks, clicks) = (Rc::new(std::cell::Cell::new(0u32)), Rc::new(std::cell::Cell::new(0u32)));
+    let (shown, picked, counted) = (Rc::clone(&state), Rc::clone(&picks), Rc::clone(&clicks));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = shown.borrow_mut();
+        let sides = sides_of(&state, &document);
+        let mut layout = SidesLayout::of(&state);
+        layout.traced = true;
+        let counted = Rc::clone(&counted);
+        let mut scene = move |ui: &mut Ui, _: &Side| {
+            if craft_ui::contract::clicked(&Button::new("Copy").variant(Variant::PRIMARY).show(ui)) {
+                counted.set(counted.get() + 1);
+            }
+        };
+        show_sides(ui, &mut layout, &sides, &Marked::new(&[], &[], None), &mut scene);
+        if layout.pick_out.is_some() {
+            picked.set(picked.get() + 1);
+        }
+        layout.store(&mut state);
+    });
+    fixture.room(vec2(400.0, 160.0)).settle();
+    (fixture, state, picks, clicks)
+}
+
+/// One pick, then the tool is off and the scene's button takes its click; Cmd/Ctrl-click picks once with the tool off,
+/// and leaves it off.
+#[trial]
+fn one_pick_turns_the_tool_off_and_cmd_click_picks_without_it() {
+    let (document, _) = themes();
+    let (mut fixture, state, picks, clicks) = small_pick_host(Arc::clone(&document), true);
+    let button = fixture.by_label("Copy").expect("the button");
+    fixture.click(&button).settle();
+    assert_eq!(picks.get(), 1, "the click picked the part");
+    assert!(!state.borrow().pick, "one pick turns the tool off");
+    let button = fixture.by_label("Copy").expect("the button");
+    fixture.click(&button).settle();
+    assert_eq!((picks.get(), clicks.get()), (1, 1), "the next click presses the button and picks nothing");
+
+    let (mut fixture, state, picks, clicks) = small_pick_host(document, false);
+    fixture.hold(Modifiers::COMMAND);
+    let button = fixture.by_label("Copy").expect("the button");
+    fixture.click(&button).settle();
+    fixture.hold(Modifiers::NONE);
+    assert_eq!((picks.get(), clicks.get()), (1, 0), "Cmd-click picked with the tool off and the button took no click");
+    assert!(!state.borrow().pick, "the tool stays off");
 }
 
 /// Esc ends the tool; after that the scene's button takes its click again.
@@ -651,4 +707,23 @@ fn a_document_tab_s_click_goes_to_the_shell_and_its_close_fires_close_on_its_doc
         assert_eq!(ThemeCommands::document(closes[0]).as_ref(), Some(document), "on its tab's document");
         fixture.settle();
     }
+}
+
+/// The bar says what a click does and how to stop while the pick tool is on, and says nothing of it otherwise.
+#[trial]
+fn the_bar_shows_the_pick_hint_only_while_the_tool_is_on() {
+    let hint = |pick: bool| {
+        let state = Rc::new(RefCell::new((Preview::CanvasApp, PreviewState::default(), None)));
+        let shown = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let (scene, look, app) = &mut *shown.borrow_mut();
+            let mut bar = ContextBar::new(scene, look, app, &[]);
+            bar.pick = pick;
+            bar.show(ui);
+        });
+        fixture.room(vec2(1200.0, 120.0)).settle();
+        fixture.texts().iter().any(|run| run.text.contains("Esc to stop"))
+    };
+    assert!(hint(true), "the hint shows while picking");
+    assert!(!hint(false), "no hint when the tool is off");
 }

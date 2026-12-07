@@ -33,6 +33,7 @@ pub(crate) mod overlay;
 pub(crate) mod part_rings;
 pub(crate) mod pickers;
 pub(crate) mod picture;
+pub(crate) mod place_marks;
 pub(crate) mod popover;
 pub(crate) mod runtime;
 pub(crate) mod segmented;

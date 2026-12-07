@@ -289,6 +289,17 @@ fn title_bar(ui: &mut Ui, state: &MockState) {
 fn options_bar(ui: &mut Ui, state: &MockState) {
     let colors = state.colors;
     let _ = Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+        #[cfg(feature = "color-ui")]
+        {
+            use craft_color_ui::ui::{PairWell, SwatchPair, Well};
+            let well = |label: &'static str, rgb: u32| {
+                let channel = |shift: u32| f32::from(((rgb >> shift) & 0xFF) as u8) / 255.0;
+                PairWell::new(label, craft_theme::Srgba::rgb(channel(16), channel(8), channel(0)))
+            };
+            let wells = [well("Foreground colour", colors.foreground), well("Background colour", colors.background)];
+            let _ = SwatchPair::<()>::new("Colours", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+        }
+        #[cfg(not(feature = "color-ui"))]
         Text::new(format!("Foreground #{:06X}   Background #{:06X}", colors.foreground, colors.background)).show(ui);
     });
 }

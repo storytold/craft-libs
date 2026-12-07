@@ -1,10 +1,10 @@
 //! `PlaceMarks`: outlines over places in a picture of the interface (a theme editor's preview), each in a line kind
 //! that says why it is marked, with an optional tag naming one place.
 
-use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role};
+use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Pointer as _, Role};
 use crate::primitives::{Dashes, DataWidth, Draw, PaintShape, TextRun};
 use crate::style::{ComponentStyle, StyleColor, StyleCx, TypeRole};
-use craft_behavior::{Metrics, Sense};
+use craft_behavior::{Cursor, CursorPriority, Metrics, Sense};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 
 #[cfg(feature = "suite")]
@@ -81,12 +81,15 @@ pub struct PlaceMarks {
     /// takes no press. The pointer's place is read with `pointer::hover_point_in`.
     #[prop]
     picking: bool,
+    /// The cursor over the picture while it is `picking`: a system cursor or a painted one; the default arrow by default.
+    #[prop]
+    cursor: Cursor,
 }
 
 impl PlaceMarks {
     /// Outlines over `marks`.
     pub fn new(marks: Vec<Mark>) -> Self {
-        PlaceMarks { common: Common::new(), marks, tag: None, zoom: 1.0, picking: false }
+        PlaceMarks { common: Common::new(), marks, tag: None, zoom: 1.0, picking: false, cursor: Cursor::System(craft_behavior::CursorIcon::Default) }
     }
 }
 
@@ -118,6 +121,12 @@ impl Component for PlaceMarks {
 
     fn sense(&self) -> Sense {
         if self.picking { Sense::CLICK } else { Sense::empty() }
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.picking && cx.hit() {
+            cx.cursor(self.cursor.clone(), CursorPriority::Tool);
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

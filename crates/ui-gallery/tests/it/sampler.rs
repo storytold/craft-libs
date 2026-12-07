@@ -111,3 +111,29 @@ fn a_click_in_the_sampler_settles_and_the_sampler_then_runs_nothing() {
     fixture.idle(2);
     assert!(ran(&fixture).is_empty(), "the settled sampler runs nothing: {:?}", ran(&fixture));
 }
+
+/// The sampler's colour wells (hosted alone) follow `shape.wells`: a click in the corner of the back well's square activates it under a
+/// square-wells theme and misses it under a round-wells theme.
+#[cfg(feature = "color-ui")]
+#[trial]
+fn the_sampler_wells_take_the_themes_well_shape() {
+    use craft_behavior::Mixed;
+    use craft_theme::ThemeId;
+    use craft_ui::runtime::access::Role;
+    let active_after_corner_click = |theme: &str| {
+        let mut active = craft_color_ui::ui::Well::Primary;
+        let mut fixture = Fixture::new(move |ui| craft_ui_gallery::chrome::colour_wells(ui, &mut active));
+        fixture.theme_id(ThemeId::parse(theme).expect("a theme id")).room(vec2(200.0, 200.0)).settle();
+        let tree = fixture.tree();
+        let back = fixture
+            .by_role(Role::RADIO_BUTTON)
+            .into_iter()
+            .find(|well| tree.name_of(well.node) == Some("Background colour"))
+            .expect("the back well of the sampler's pair");
+        fixture.click_at(back.rect.max - vec2(1.5, 1.5)).settle();
+        let tree = fixture.tree();
+        tree.toggled_of(back.node) == Some(Mixed::Same(true))
+    };
+    assert!(active_after_corner_click("craft.pro"), "a square well takes a click in its corner");
+    assert!(!active_after_corner_click("craft.adwaita"), "a round well does not");
+}
