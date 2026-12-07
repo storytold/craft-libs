@@ -19,6 +19,7 @@ pub(crate) mod scene_ribbon;
 #[cfg(feature = "timeline")]
 pub(crate) mod scene_timeline;
 pub(crate) mod scenes;
+pub(crate) mod shots;
 pub(crate) mod theme;
 pub(crate) mod viewer;
 pub(crate) mod window;
