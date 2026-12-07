@@ -1337,6 +1337,46 @@ fn a_marquee_outline_drag_shows_the_plain_arrow() {
     assert_eq!(cursor_now(&mut lasso), Some(Cursor::System(CursorIcon::Move)), "the Lasso's outline drag");
 }
 
+// While Alt and the button draw a freehand segment of an open Polygonal Lasso outline, the pointer shows the Lasso's
+// icon with the badge the first click latched (none after a plain start, a plus after a Shift start), as the reference
+// application measured; after the release the polygon icon returns. An outline begun with Alt was not measured and
+// keeps the polygon icon (photocraft#20371).
+#[trial]
+fn a_polygonal_lasso_alt_drag_shows_the_lasso_icon() {
+    use craft_behavior::{Cursor, CursorBadge, IconId, PaintedCursor};
+    use craft_ui::primitives::ToolIcon;
+    fn shown(cursor: Option<Cursor>) -> (IconId, Option<CursorBadge>) {
+        match cursor {
+            Some(Cursor::Painted(PaintedCursor::PointerTool { icon, badge, .. })) => (icon, badge),
+            other => panic!("an arrow with a tool icon, got {other:?}"),
+        }
+    }
+    let away = Rect::new(300.0, 250.0, 320.0, 270.0);
+    let polygon = || ToolIcon::PolygonalLasso.icon();
+    for (probe, start, badge, lasso, what) in [
+        (Fake::empty(), Modifiers::NONE, None, true, "a plain start"),
+        (Fake::selected(away), Modifiers::NONE, None, true, "a plain start over a selection"),
+        (Fake::selected(away), Modifiers::SHIFT, Some(CursorBadge::Add), true, "a Shift start"),
+        (Fake::empty(), Modifiers::ALT, None, false, "an Alt start"),
+    ] {
+        let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), probe);
+        focus(&mut rig);
+        hold(&mut rig, start);
+        click(&mut rig, (100.0, 100.0), Mods { shift: start.shift, alt: start.alt, ..NONE });
+        hold(&mut rig, Modifiers::NONE);
+        click(&mut rig, (200.0, 100.0), NONE);
+        assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: between clicks");
+        hold(&mut rig, Modifiers::ALT);
+        assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: Alt with the button up");
+        down(&mut rig, (200.0, 150.0), Mods::ALT);
+        drag_to(&mut rig, (220.0, 170.0), Mods::ALT);
+        assert_eq!(shown(cursor_now(&mut rig)), (if lasso { ToolIcon::Lasso.icon() } else { polygon() }, badge), "{what}: Alt with the button down");
+        up(&mut rig, (220.0, 170.0), Mods::ALT);
+        assert!(matches!(rig.tool().phase(), SelectPhase::Outline { .. }), "{what}: the outline stays open");
+        assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: after the release");
+    }
+}
+
 // While the Lasso draws straight segments (Alt held, the button up) the pointer shows the Polygonal Lasso's icon, as
 // the reference application measured; with the button down, in a plain freehand drag and once releasing Alt closes the
 // outline, the lasso icon. The badge there: none with nothing selected, a plus after a drag begun with Shift, and the
