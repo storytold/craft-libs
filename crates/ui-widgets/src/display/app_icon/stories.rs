@@ -16,7 +16,7 @@ const SMALL_16: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 const ICON: AppIconSource = AppIconSource::new(MASTER).small(&[(16, SMALL_16)]);
 
 /// An app's icon at the real sizes an OS shows it, its own 16-point drawing at 16 and the master elsewhere, then at
-/// the token sizes a tile uses.
+/// the token sizes a tile uses, then the placeholder of an app with no icon.
 #[story(AppIcon, covers = [Default], drive = Drive::Never)]
 fn app_icon(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let art = AppIconArt::of_source(&ICON).map(Arc::new);
@@ -25,7 +25,8 @@ fn app_icon(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             AppIcon::of("Sample app", "story-app", art.clone()).extent(AppIconSize::Real(side)).show(ui);
         }
         AppIcon::of("Sample app", "story-app", art.clone()).extent(AppIconSize::Thumb(ThumbSize::Large)).show(ui);
-        AppIcon::of("Sample app", "story-app", art.clone()).show(ui)
+        AppIcon::of("Sample app", "story-app", art.clone()).show(ui);
+        AppIcon::of("Sample app", "story-app", None).extent(AppIconSize::Real(48)).show(ui)
     })
     .inner
     .into()

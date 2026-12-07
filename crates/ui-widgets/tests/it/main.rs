@@ -4,6 +4,7 @@
 extern crate craft_ui_widgets as craft_ui;
 
 pub(crate) mod access;
+pub(crate) mod app_icon;
 pub(crate) mod bars;
 pub(crate) mod body;
 pub(crate) mod buttons;

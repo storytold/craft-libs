@@ -197,6 +197,13 @@ impl TabKind {
         matches!(self, Self::Document | Self::Panel)
     }
 
+    /// Whether a tab's close button gives way before the first letters of its title (panel tabs): the least a tab
+    /// takes is its letters without the button, and it shows the button only when its rect holds both. A tab without
+    /// it still closes on a middle click and from the panel menu.
+    pub fn close_gives_way(self) -> bool {
+        self == Self::Panel
+    }
+
     /// Whether tabs draw only their label, with no surface, indicator or strip fill: text and ribbon tabs.
     pub fn text_only(self) -> bool {
         matches!(self, Self::Text | Self::Ribbon)

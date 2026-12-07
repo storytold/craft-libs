@@ -3,7 +3,8 @@
 //! Selection, the lead, the focus ring and the drag ghost belong to the collection that shows the tab; the tab draws
 //! the look the item step gives it and reports what its own parts do. The strip gives the tab a rect: the tab's
 //! measure is its natural width (`Proposal::Min` the room for the first letters of its title beside its icon and close
-//! button), and a narrower rect cuts the label first, then the detail, and shows the whole text as a tooltip.
+//! button; a panel tab's close button gives way to the letters, `TabKind::close_gives_way`), and a narrower rect cuts
+//! the label first, then the detail, and shows the whole text as a tooltip.
 
 use super::rules::{CloseSide, PanelTabLook, TabCloseLook, TabKind, close_side};
 use super::words::TabWords;
@@ -327,13 +328,29 @@ impl<'a> Tab<'a> {
         label_text(style, MARK).role(style.label.role)
     }
 
+    /// The room the close button takes with its gap.
+    fn close_room(&self, style: &TabStyle) -> f32 {
+        style.sizes.gap + style.sizes.close_box
+    }
+
+    /// The least a tab takes beside its close button: the tail, the icon with its gap, and the first
+    /// [`MIN_LETTERS`] letters of `label`, with `natural` the unbounded width of a run.
+    fn least_beside_close(&self, style: &TabStyle, label: &str, natural: impl Fn(&TextRun<'_>) -> f32) -> f32 {
+        let sizes = &style.sizes;
+        let icon = if self.icon.is_some() { sizes.icon + sizes.gap } else { 0.0 };
+        let first: String = label.chars().take(MIN_LETTERS).collect();
+        sizes.tail + icon + natural(&self.label_run(style, &first))
+    }
+
     /// Where the parts lie in `content`, with `natural` the unbounded width of a run. `parts` registers its parts
     /// here and `paint` paints here, so a tab worn as a face, which runs no `parts`, paints the same.
     fn place(&self, style: &TabStyle, content: Rect, rtl: bool, label: &str, natural: impl Fn(&TextRun<'_>) -> f32) -> Placed {
         let sizes = style.sizes;
         let mut flow = Flow::new(content, rtl);
         let mut close = None;
-        if self.shows_close() {
+        if self.shows_close()
+            && (!self.kind.close_gives_way() || content.width() >= self.close_room(style) + self.least_beside_close(style, label, &natural))
+        {
             let at_start = style.close_side == if rtl { CloseSide::Right } else { CloseSide::Left };
             let (slot, rest) = if at_start { flow.take_start(sizes.close_box) } else { flow.take_end(sizes.close_box) };
             // The glyph takes clicks in a square of the button's width, not the content's whole height.
@@ -554,10 +571,14 @@ impl Component for Tab<'_> {
             let first: String = label.chars().take(MIN_LETTERS).collect();
             cx.layout_at(&self.label_run(cx.style, &first), f32::INFINITY).size().x
         };
+        let width = |run: &TextRun<'_>| cx.layout_at(run, f32::INFINITY).size().x;
         if cx.proposal == Proposal::Min && !cx.style.shrinking {
+            // A close button that gives way is not part of the least: the letters stay, the button goes.
+            if self.shows_close() && self.kind.close_gives_way() {
+                return Vec2::new(self.least_beside_close(cx.style, label, width), sizes.label_line);
+            }
             return Vec2::new(parts + letters(), sizes.label_line);
         }
-        let width = |run: &TextRun<'_>| cx.layout_at(run, f32::INFINITY).size().x;
         let label_width = width(&self.label_run(cx.style, label));
         // A document tab never takes more than a name of `MAX_NAME_DIGITS` digits' width, as production's tabs cut a long
         // name short so the other tabs and the Open control keep their room; the label is cut with an ellipsis.
@@ -636,7 +657,8 @@ impl Component for Tab<'_> {
         if let Some(position) = self.position {
             access.position(position);
         }
-        if self.shows_close() {
+        // A close button that gave way to the letters has no node.
+        if self.shows_close() && cx.part_if_declared(CLOSE).is_some() {
             let name = match &self.close_label {
                 Some(name) => name.as_str().to_owned(),
                 None => words.close.fill(&[("tab", label)]),

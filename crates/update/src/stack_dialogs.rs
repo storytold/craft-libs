@@ -129,18 +129,15 @@ impl Subject {
 
     /// The icon, the name, the developer, the Update chip when `badge`, and `version_line`, as the head of both
     /// dialogs. The icon is the host's app's (`AppIcon::app`), else the updater's app's PNG; an app with neither shows
-    /// its initial in the icon's place.
+    /// `AppIcon`'s placeholder.
     fn head(&self, ui: &mut Ui, words: &UpdateWords, icon: &IconCell, version_line: &str, badge: bool) {
         let own = Env::of(ui).view().app_icon().is_some();
         let given = || icon.get_or_init(|| self.icon_png.and_then(|png| AppIconArt::of_source(&AppIconSource::new(png))).map(Arc::new)).clone();
         Row::new().show(ui, |ui, _| {
             if own {
                 AppIcon::app("").show(ui);
-            } else if let Some(art) = given() {
-                AppIcon::of("", self.id, Some(art)).show(ui);
             } else {
-                let initial = self.name.chars().next().map_or_else(|| "A".to_owned(), String::from);
-                Badge::new(initial).variant(Variant::look(Emphasis::Solid, Tone::Accent)).show(ui);
+                AppIcon::of("", self.id, given()).show(ui);
             }
             Stack::new().show(ui, |ui, _| {
                 Row::new().show(ui, |ui, _| {
