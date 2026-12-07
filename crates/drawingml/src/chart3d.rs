@@ -114,8 +114,7 @@ impl Default for LightRig {
 pub struct Scene3D {
     pub camera: Camera3D,
     pub light: LightRig,
-    /// `a:backdrop` is kept as raw XML when the caller wants an exact round trip; readers here
-    /// leave it unset and writers omit it.
+    /// `a:backdrop` (the chart's 3-D wall backdrop); `Some` when the element is present.
     pub backdrop: Option<String>,
 }
 
@@ -188,7 +187,7 @@ pub fn scene3d(e: &El) -> Scene3D {
             direction: l.attr_local("dir").unwrap_or("t").to_string(),
             rotation: l.child(Local("rot")).map(rotation),
         }),
-        backdrop: None,
+        backdrop: e.child(Local("backdrop")).map(|_| "1".to_string()),
     }
 }
 
@@ -277,6 +276,9 @@ pub fn write_scene3d(w: &mut Writer, s: &Scene3D) {
         write_rotation(w, r);
     }
     w.close();
+    if s.backdrop.is_some() {
+        w.empty("a:backdrop", &[]);
+    }
     w.close();
 }
 
@@ -363,7 +365,7 @@ mod tests {
 
     #[test]
     fn chart_3d_state_reads_and_writes() {
-        let d = parse(br#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:view3D><c:rotX val="30"/><c:rotY val="45"/><c:depthPercent val="150"/><c:rAngAx val="0"/></c:view3D></c:chart><c:spPr><a:scene3d><a:camera prst="perspectiveFront"/><a:lightRig rig="soft" dir="tl"/></a:scene3d><a:sp3d prstMaterial="matte"><a:bevelT w="12700" h="12700" prst="circle"/></a:sp3d></c:spPr></c:chartSpace>"#).unwrap();
+        let d = parse(br#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:view3D><c:rotX val="30"/><c:rotY val="45"/><c:depthPercent val="150"/><c:rAngAx val="0"/></c:view3D></c:chart><c:spPr><a:scene3d><a:camera prst="perspectiveFront"/><a:lightRig rig="soft" dir="tl"/><a:backdrop/></a:scene3d><a:sp3d prstMaterial="matte"><a:bevelT w="12700" h="12700" prst="circle"/></a:sp3d></c:spPr></c:chartSpace>"#).unwrap();
         let c = chart3d(&d);
         assert_eq!(c.view.unwrap().rot_x, 30);
         assert_eq!(c.scene.as_ref().unwrap().light.rig, "soft");
@@ -373,6 +375,7 @@ mod tests {
         let x = w.finish();
         assert!(x.contains("<c:view3D>"));
         assert!(x.contains("<a:scene3d>"));
+        assert!(x.contains("<a:backdrop/>"));
         assert!(x.contains("prstMaterial=\"matte\""));
     }
 
