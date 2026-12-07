@@ -242,13 +242,16 @@ struct FormValues {
 fn form_field(ui: &mut Ui, page: &craft_pages::ui::PlacedPage, form: &mut FormValues) {
     let choices = [Entry::new(0usize, "Monthly"), Entry::new(1, "Yearly")];
     let (width, height) = FORM_SIZE;
-    let at = |row: usize| {
-        let top = FORM_AT.1 + row as f64 * (height + FORM_GAP);
-        Rect::from_min_max(
-            page.to_screen(craft_behavior::kurbo::Point::new(FORM_AT.0, top)),
-            page.to_screen(craft_behavior::kurbo::Point::new(FORM_AT.0 + width, top + height)),
-        )
-    };
+    // A control is at least a control row high whatever the page's zoom makes of the form box; the rows keep their
+    // gap below the grown box.
+    let least = Env::of(ui).tokens.size.control.md;
+    let first = Rect::from_min_max(
+        page.to_screen(craft_behavior::kurbo::Point::new(FORM_AT.0, FORM_AT.1)),
+        page.to_screen(craft_behavior::kurbo::Point::new(FORM_AT.0 + width, FORM_AT.1 + height)),
+    );
+    let tall = first.height().max(least);
+    let gap = FORM_GAP as f32 * first.height() / height as f32;
+    let at = |row: usize| Rect::from_min_size(first.min + egui::vec2(0.0, row as f32 * (tall + gap)), egui::vec2(first.width(), tall));
     Stack::new().id_salt("reader.form.name").show_at(ui, at(0), |ui, _| {
         TextField::new("Name", Bind::bound(&mut form.name)).placeholder("Name").sizing(Sizing::Fill).show(ui);
     });

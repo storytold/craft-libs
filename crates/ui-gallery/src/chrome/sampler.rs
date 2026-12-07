@@ -7,13 +7,14 @@ use craft_theme::variant::Tone;
 use craft_theme::{Emphasis, Srgba, Variant};
 use craft_ui::buttons::{Button, FILLED, Link, ToggleButton};
 use craft_ui::choice::{Checkbox, Radio, RadioGroup, Segmented, Swatch, Switch};
-use craft_ui::contract::{Bind, Entry, MemoView, Props as _, Remember as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, MemoView, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _};
 use craft_ui::display::{Badge, Divider, Kbd, Progress, Shade, Text};
 use craft_ui::form::SliderField;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::list::ListRow;
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::pickers::{Select, SelectLook};
+use craft_ui::primitives::Span;
 use craft_ui::runtime::env::{Forced, forced_state};
 use craft_ui::shell::{Caption, CaptionButton, CaptionFamily};
 use craft_ui::style::SurfaceKind;
@@ -120,10 +121,11 @@ fn words() -> Vec<RunWord<usize>> {
 /// every control, a notice of each tone and the display components.
 pub fn show_components(ui: &mut Ui) {
     let _ = MemoView::new("craft-ui-gallery.sampler", (), |_: &mut (), ui: &mut Ui| {
-        Stack::new().show(ui, |ui, cx| {
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
             let samples = cx.keep::<Samples>();
-            // Every surface kind, so each surface role shows.
-            for surface in SurfaceKind::ALL {
+            // The surface kinds that read a role of their own: a knob rides on a track, a scrim and a frame draw no
+            // text-bearing fill.
+            for surface in SurfaceKind::ALL.into_iter().filter(|kind| !matches!(kind, SurfaceKind::Knob | SurfaceKind::Scrim | SurfaceKind::Frame)) {
                 Stack::new().surface(surface).show(ui, |ui, _| {
                     Row::new().show(ui, |ui, _| {
                         for specimen in &SPECIMENS[..3] {
@@ -162,6 +164,10 @@ pub fn show_components(ui: &mut Ui) {
             });
             ListRow::new("Layer 1").striped(true).show(ui);
             ListRow::new("Layer 2").show(ui);
+            ListRow::new("Search")
+                .lines(vec![Span::new("the light over the "), Span::new("harbour").highlight(), Span::new(" turned grey")])
+                .show(ui);
+            shared(ui);
             WordRun::new("Recognised text", &words(), Bind::bound(&mut samples.word)).show(ui);
         });
     })
@@ -192,24 +198,81 @@ const GRID: [ColumnWidth; 8] = [ColumnWidth::fill(1.0); 8];
 /// The States grid: the sampler's controls in every state, one row per control.
 pub fn show_states(ui: &mut Ui) {
     let _ = MemoView::new("craft-ui-gallery.states", (), |_: &mut (), ui: &mut Ui| {
-        Grid::new(&GRID).fill_width().show(ui, |ui, _| {
-            Text::new("").show(ui);
-            for column in &COLUMNS {
-                Text::new(column.name).shade(Shade::Muted).show(ui);
-            }
-            for specimen in &SPECIMENS {
-                Text::new(specimen.name).shade(Shade::Muted).show(ui);
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            Grid::new(&GRID).fill_width().show(ui, |ui, _| {
+                Text::new("").show(ui);
                 for column in &COLUMNS {
-                    Stack::new().show(ui, |ui, _| {
-                        let mut samples = Samples::new(column.selected);
-                        match column.forced {
-                            Some(forced) => forced_state(ui, forced, |ui| (specimen.show)(ui, &mut samples, column.enabled)),
-                            None => (specimen.show)(ui, &mut samples, column.enabled),
-                        }
-                    });
+                    Text::new(column.name).shade(Shade::Muted).show(ui);
                 }
-            }
+                for specimen in &SPECIMENS {
+                    Text::new(specimen.name).shade(Shade::Muted).show(ui);
+                    for column in &COLUMNS {
+                        Stack::new().show(ui, |ui, _| {
+                            let mut samples = Samples::new(column.selected);
+                            match column.forced {
+                                Some(forced) => forced_state(ui, forced, |ui| (specimen.show)(ui, &mut samples, column.enabled)),
+                                None => (specimen.show)(ui, &mut samples, column.enabled),
+                            }
+                        });
+                    }
+                }
+            });
         });
     })
     .show(ui);
+}
+
+/// The domain components that draw roles no basic control names: the dock grip marks, the canvas overlays and the
+/// histogram plot.
+fn shared(ui: &mut Ui) {
+    use craft_ui::docking::{DragUnit, GroupGrip, PanelKey};
+    let _ = GroupGrip::new(DragUnit::Group(0usize), PanelKey::of(&0usize)).label("Move tab group").show(ui);
+    canvas(ui);
+    #[cfg(feature = "imaging")]
+    histogram(ui);
+}
+
+/// The sampler canvas's size: the document it shows is this many points across at 100 %.
+const CANVAS_STAGE: egui::Vec2 = egui::vec2(320.0, 120.0);
+
+/// A small canvas with a static selection marquee (marching ants repaint without end), guides and a grid over an empty document.
+fn canvas(ui: &mut Ui) {
+    use craft_behavior::kurbo::{Point, Rect as DocRect};
+    use craft_behavior::{Axis, CanvasView};
+    use craft_ui::canvas::{Canvas, Guide, GuideKey};
+    use craft_ui::canvas_controls::{CanvasGrid, Guides, Marquee, MarqueeLook, StraightLinePreview};
+    let size = CANVAS_STAGE;
+    // design: allow[contract/allocate](a fixed stage the canvas controls are laid over by rect; the canvas takes the room it is given)
+    let (room, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let id = ui.scope_id().with("sampler canvas");
+    let view = CanvasView::new(room, Point::new(160.0, 60.0), 1.0 / f64::from(ui.pixels_per_point()));
+    let bounds = DocRect::new(0.0, 0.0, f64::from(CANVAS_STAGE.x), f64::from(CANVAS_STAGE.y));
+    let guides = vec![Guide::new(GuideKey::new(1), Axis::X, 40.0), Guide::new(GuideKey::new(2), Axis::Y, 30.0)];
+    let _ = Canvas::new("Sample canvas").id(id).view(view).show_at(ui, room, |ui, body| {
+        CanvasGrid::new("Grid").spacing((40.0, 40.0).into()).subdivisions(4).bounds(bounds).show_at(ui, body.rect);
+        let _ = Guides::new("Guides", id, Bind::given(guides.clone())).selected_guides(&[GuideKey::new(2)]).show_at(ui, body.rect);
+        Marquee::rect("Selection", DocRect::new(60.0, 20.0, 220.0, 100.0)).look(MarqueeLook::Band).show_at(ui, body.rect);
+        StraightLinePreview::new("Straight line", Point::new(80.0, 90.0), Point::new(200.0, 40.0)).show_at(ui, body.rect)
+    });
+}
+
+/// The histogram of the imaging crate, every channel colour.
+#[cfg(feature = "imaging")]
+fn histogram(ui: &mut Ui) {
+    use craft_imaging::ui::{ChannelColor, Histogram, HistogramData};
+    let bell =
+        |centre: f32, width: f32| -> Vec<u32> { (0..256).map(|i| (9000.0 * (-((i as f32 - centre) / width).powi(2) / 2.0).exp()) as u32).collect() };
+    let channels: Vec<Vec<u32>> = (0..7).map(|at| bell(60.0 + 20.0 * at as f32, 30.0)).collect();
+    let colors = [
+        ChannelColor::Neutral,
+        ChannelColor::Red,
+        ChannelColor::Green,
+        ChannelColor::Blue,
+        ChannelColor::Cyan,
+        ChannelColor::Magenta,
+        ChannelColor::Yellow,
+    ];
+    let pairs: Vec<(&[u32], ChannelColor)> = channels.iter().zip(colors).map(|(bins, color)| (bins.as_slice(), color)).collect();
+    let data = HistogramData::channels(&pairs);
+    let _ = Histogram::new("Histogram", &data).value("All channels").show(ui);
 }

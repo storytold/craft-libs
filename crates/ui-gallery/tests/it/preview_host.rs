@@ -75,6 +75,24 @@ fn fill(fixture: &Fixture, side: &Side) -> Color32 {
     trace.slot("surface.fill", SlotState::Off(craft_theme::State::Rest)).expect("a fill").color.0
 }
 
+/// Each side stands on the background surface of its own scope, so a scene without a ground of its own (the dark
+/// mode's too) shows the theme's background.
+#[trial]
+fn a_side_paints_the_background_surface() {
+    let (document, _) = themes();
+    let state = Rc::new(RefCell::new(PreviewState::default()));
+    state.borrow_mut().modes = PreviewModes::Both;
+    let fixture = host(&state, Arc::clone(&document), Vec::new());
+    for side in sides_of(&state.borrow(), &document) {
+        let recorded = inspect::recorded(fixture.ctx(), side.region()).expect("the side's region ran");
+        assert!(
+            recorded.elements.iter().any(|element| element.trace.as_ref().is_some_and(|trace| trace.names(ColorToken::SurfaceBackground))),
+            "the {:?} side paints surface.background",
+            side.mode
+        );
+    }
+}
+
 /// Clicking ☾ in the bar's mode segment sets the mode View › Dark checks, and View › Side by Side selects ☀☾ in it.
 #[trial]
 fn the_mode_segment_and_view_mode_share_one_state() {

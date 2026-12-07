@@ -1,1 +1,9 @@
 config_version = 1
+
+[[exception]]
+name = "sampler-canvas-stage"
+kind = "marker"
+rule = "contract/allocate"
+path = "crates/ui-gallery/src/chrome/sampler.rs"
+reason = "The sampler's canvas controls are laid over a fixed stage by rect; the canvas takes the room it is given, and no flow container sizes a canvas to a point size."
+count = 1
