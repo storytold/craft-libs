@@ -3,11 +3,11 @@
 use serde_json::{Map, Value, json};
 
 use super::keys::{
-    ACCENT, BEVEL, CONTRAST_INTENT, CONTROLS, FLAT, FULL, KNOB, NEUTRAL, PILL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, STATUS, STATUS_KEYS, TOP_ORDER,
-    VARIANTS, WELLS, WIDTH,
+    ACCENT, BEVEL, CONTRAST_INTENT, CONTROLS, FLAT, FULL, KNOB, NEUTRAL, PILL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, SHAPE_FIELDS, STATUS, STATUS_KEYS,
+    TOP_ORDER, VARIANTS, WELLS, WIDTH,
 };
 use super::{MAX_THEME_BYTES, SCHEMA, SCHEMA_VERSION};
-use crate::edit::Seed;
+use crate::edit::{Seed, ShapeField};
 use crate::tokens::ColorToken;
 
 const HEX: &str = "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$";
@@ -128,18 +128,21 @@ fn defs() -> Value {
     let mut radius = optional_keys(&RADIUS_KEYS, "length");
     radius.insert(PILL.to_owned(), nullable(reference("length")));
     let mut shape = Map::new();
-    shape.insert("radius".to_owned(), nullable(json!({ "type": "object", "properties": radius, "required": RADIUS_KEYS })));
-    shape.insert("radius_offset".to_owned(), nullable(json!({ "type": "object", "properties": optional_keys(&RADIUS_OFFSET_KEYS, "number") })));
-    shape.insert("button_radius".to_owned(), nullable(reference("length")));
-    shape.insert(
-        "edge".to_owned(),
-        nullable(json!({ "anyOf": [
-            { "const": FLAT },
-            { "type": "object", "properties": { BEVEL: { "type": "object", "properties": { WIDTH: { "type": "number", "exclusiveMinimum": 0 } }, "required": [WIDTH] } }, "required": [BEVEL] },
-        ] })),
-    );
-    shape.insert("knob".to_owned(), nullable(names(&KNOB)));
-    shape.insert("wells".to_owned(), nullable(names(&WELLS)));
+    let edge = json!({ "anyOf": [
+        { "const": FLAT },
+        { "type": "object", "properties": { BEVEL: { "type": "object", "properties": { WIDTH: { "type": "number", "exclusiveMinimum": 0 } }, "required": [WIDTH] } }, "required": [BEVEL] },
+    ] });
+    for (key, field) in SHAPE_FIELDS {
+        let schema = match field {
+            ShapeField::Radius => json!({ "type": "object", "properties": radius, "required": RADIUS_KEYS }),
+            ShapeField::RadiusOffset => json!({ "type": "object", "properties": optional_keys(&RADIUS_OFFSET_KEYS, "number") }),
+            ShapeField::ButtonRadius => reference("length"),
+            ShapeField::Edge => edge.clone(),
+            ShapeField::Knob => names(&KNOB),
+            ShapeField::Wells => names(&WELLS),
+        };
+        shape.insert(key.to_owned(), nullable(schema));
+    }
     json!({
         "id": { "type": "string", "pattern": crate::id::form_pattern() },
         "version": { "type": "integer", "minimum": 0, "maximum": u32::MAX },

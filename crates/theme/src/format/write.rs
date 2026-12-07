@@ -3,10 +3,11 @@
 use serde_json::{Map, Number, Value};
 
 use super::keys::{
-    ACCENT, BEVEL, CONTRAST_INTENT, CONTROLS, FLAT, FULL, KNOB, NEUTRAL, PILL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, STATUS, STATUS_KEYS, TOP_ORDER,
-    VARIANTS, WELLS, WIDTH, spelling,
+    ACCENT, BEVEL, CONTRAST_INTENT, CONTROLS, FLAT, FULL, KNOB, NEUTRAL, PILL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, SHAPE_FIELDS, STATUS, STATUS_KEYS,
+    TOP_ORDER, VARIANTS, WELLS, WIDTH, spelling,
 };
 use super::{Embedded, ErrorKind, FormatError, FormatErrors, MAX_SHARED_THEME_BYTES, MAX_THEME_BYTES, SCHEMA, SCHEMA_VERSION, ThemeFile};
+use crate::edit::{ShapeField, ShapeValue};
 use crate::scale::Radius;
 use crate::theme::{AppOverrides, EdgeSeed, ModePins, ModeSeeds, Pins, ShapeSeed, ThemeDef};
 use crate::{app_icons, icon_pack};
@@ -121,62 +122,55 @@ fn update(raw: &mut Map<String, Value>, t: &ThemeDef) {
 }
 
 fn update_shape(shape: &mut Map<String, Value>, s: &ShapeSeed) {
-    shape.remove("edge");
-    if s.radius.is_none() {
-        shape.remove("radius");
+    for (key, field) in SHAPE_FIELDS {
+        match shape_json(field, &field.get(s)) {
+            Value::Null => {
+                shape.remove(key);
+            }
+            // The two object fields keep keys a file has beyond the ones written.
+            Value::Object(new) if matches!(field, ShapeField::Radius | ShapeField::RadiusOffset) => with_object(shape, key, |old| {
+                for k in RADIUS_KEYS.iter().chain(&RADIUS_OFFSET_KEYS).chain([&PILL]) {
+                    old.remove(*k);
+                }
+                old.extend(new);
+            }),
+            v => {
+                shape.insert(key.to_owned(), v);
+            }
+        }
     }
-    if let Some(r) = s.radius {
-        with_object(shape, "radius", |radius| {
+}
+
+/// One shape field's value as a theme file spells it; unset is `null`. The inverse of [`shape_value`](super::shape_value).
+pub fn shape_json(field: ShapeField, value: &ShapeValue) -> Value {
+    debug_assert_eq!(field, value.field());
+    match *value {
+        ShapeValue::Radius(None) | ShapeValue::RadiusOffset(None) | ShapeValue::ButtonRadius(None) | ShapeValue::Edge(None) => Value::Null,
+        ShapeValue::Knob(None) | ShapeValue::Wells(None) => Value::Null,
+        ShapeValue::Radius(Some(r)) => {
+            let mut m = Map::new();
             for (key, v) in RADIUS_KEYS.into_iter().zip([r.control, r.surface, r.window, r.panel, r.button]) {
-                radius.insert(key.to_owned(), length(v));
+                m.insert(key.to_owned(), length(v));
             }
             // `pill` defaults to full, so only a set value is written.
-            if r.pill == crate::scale::Radius::Full.px() {
-                radius.remove(PILL);
-            } else {
-                radius.insert(PILL.to_owned(), length(r.pill));
+            if r.pill != Radius::Full.px() {
+                m.insert(PILL.to_owned(), length(r.pill));
             }
-        });
-    }
-    match s.radius_offset {
-        None => {
-            shape.remove("radius_offset");
+            Value::Object(m)
         }
-        Some(o) => with_object(shape, "radius_offset", |m| {
+        ShapeValue::RadiusOffset(Some(o)) => {
+            let mut m = Map::new();
             for (key, v) in RADIUS_OFFSET_KEYS.into_iter().zip([o.control, o.surface, o.window, o.panel]) {
-                match v {
-                    None => m.remove(key),
-                    Some(v) => m.insert(key.to_owned(), number(v)),
-                };
+                if let Some(v) = v {
+                    m.insert(key.to_owned(), number(v));
+                }
             }
-        }),
-    }
-    match s.button_radius {
-        None => {
-            shape.remove("button_radius");
+            Value::Object(m)
         }
-        Some(r) => {
-            shape.insert("button_radius".to_owned(), length(r));
-        }
-    }
-    if let Some(e) = s.edge {
-        shape.insert("edge".to_owned(), edge(e));
-    }
-    match s.knob {
-        None => {
-            shape.remove("knob");
-        }
-        Some(k) => {
-            shape.insert("knob".to_owned(), spelling(&KNOB, k).expect("every knob is spelled").into());
-        }
-    }
-    match s.wells {
-        None => {
-            shape.remove("wells");
-        }
-        Some(w) => {
-            shape.insert("wells".to_owned(), spelling(&WELLS, w).expect("every well shape is spelled").into());
-        }
+        ShapeValue::ButtonRadius(Some(r)) => length(r),
+        ShapeValue::Edge(Some(e)) => edge(e),
+        ShapeValue::Knob(Some(k)) => spelling(&KNOB, k).expect("every knob is spelled").into(),
+        ShapeValue::Wells(Some(w)) => spelling(&WELLS, w).expect("every well shape is spelled").into(),
     }
 }
 
