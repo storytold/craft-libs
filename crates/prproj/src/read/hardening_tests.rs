@@ -35,3 +35,17 @@ fn an_empty_actual_media_path_falls_back_to_the_file_path() {
     assert!(first_item(&plain).media_path.is_some());
     assert_eq!(first_item(&doc).media_path, first_item(&plain).media_path);
 }
+
+#[test]
+fn a_share_written_with_forward_slashes_uses_the_relative_path_on_posix() {
+    let with_share = |share: &str| {
+        fixture().replace(
+            "<ActualMediaFilePath>/missing/camera.mov</ActualMediaFilePath>",
+            &format!("<ActualMediaFilePath>{share}</ActualMediaFilePath><RelativePath>camera.mov</RelativePath>"),
+        )
+    };
+    let path = |xml: String| first_item(&read(xml.as_bytes(), Some("/home/editor/Project"), &mut Report::default()).unwrap()).media_path.clone();
+    let backslashes = path(with_share(r"\\server\share\camera.mov"));
+    assert!(backslashes.as_deref().is_some_and(|p| p.starts_with("/home/editor/Project")), "{backslashes:?}");
+    assert_eq!(path(with_share("//server/share/camera.mov")), backslashes);
+}

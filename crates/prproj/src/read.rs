@@ -519,7 +519,10 @@ fn relative_media_path(n: Node<'_, '_>, base_dir: Option<&str>) -> Option<String
 /// Whether `path` is an absolute path of the other system family than `base` (POSIX against a
 /// Windows drive or share, or the reverse).
 fn foreign_absolute(path: &str, base: &str) -> bool {
-    let windows = |p: &str| matches!(p.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic()) || p.starts_with(r"\\");
+    // A share is `\\server\share` or, as the shared path resolver also reads it, `//server/share`.
+    let windows = |p: &str| {
+        matches!(p.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic()) || p.starts_with(r"\\") || p.starts_with("//")
+    };
     let posix = |p: &str| p.starts_with('/') && !p.starts_with("//");
     (posix(path) && windows(base)) || (windows(path) && posix(base))
 }
