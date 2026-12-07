@@ -4,6 +4,7 @@
 use craft_behavior::dock::PanelState;
 use craft_settings::{Location, OpenOptions, SettingsStore};
 use craft_theme_store::SuiteClient;
+use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, app_fixture, trial};
 use craft_ui_gallery::chrome::{Gallery, Persisted};
 use craft_ui_gallery::viewer::{Catalog, GallerySettings, PanelId};
@@ -39,10 +40,19 @@ fn a_status_item_opens_its_panel() {
     let (gallery, mut fixture) = shown("theme");
     let state = |gallery: &Rc<RefCell<Gallery>>, panel: PanelId| gallery.borrow().viewer().theme_dock.layout().panel_state(&panel);
     assert_eq!(state(&gallery, PanelId::Problems), PanelState::Front);
-    let changes = fixture.by_label("\u{25CF} 0").expect("the changes item");
-    fixture.click(&changes).settle();
+    // The status bar's first two buttons are the counts: changes, then issues.
+    let counts = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .filter(|button| tree.name_of(button.node).is_some_and(|name| name.parse::<u32>().is_ok()))
+            .collect::<Vec<_>>()
+    };
+    let items = counts(&fixture);
+    fixture.click(&items[0]).settle();
     assert_eq!(state(&gallery, PanelId::Changes), PanelState::Front);
-    let issues = (0..100).find_map(|n| fixture.by_label(&format!("\u{26A0} {n}"))).expect("the issues item");
+    let issues = counts(&fixture).remove(1);
     fixture.click(&issues).settle();
     assert_eq!(state(&gallery, PanelId::Problems), PanelState::Front);
 }

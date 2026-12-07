@@ -135,7 +135,7 @@ fn a_dropped_svg_becomes_a_small_drawing_and_a_non_square_one_is_refused() {
     panel.click("Replace…");
     assert!(matches!(panel.master("pdfcraft"), Some(Drawing::Svg(_))));
 
-    panel.click("16 ⚙");
+    panel.click("16 generated");
     let slot = panel.fixture.by_label("Replace 16 px…").expect("the 16 px slot").rect.center();
     for (file, bytes) in [("square.svg", SQUARE), ("wide.svg", WIDE)] {
         panel.fixture.hover_files(&[file]);
@@ -143,7 +143,7 @@ fn a_dropped_svg_becomes_a_small_drawing_and_a_non_square_one_is_refused() {
         panel.fixture.drop_with_bytes(file, bytes.as_bytes());
         panel.fixture.frame(vec![pointer::moved(slot)]).settle();
     }
-    assert!(panel.fixture.by_label("16 ●").is_some(), "the square SVG is the 16 px drawing");
+    assert!(panel.fixture.by_label("16 replaced").is_some(), "the square SVG is the 16 px drawing");
     assert!(panel.says("wide.svg cannot be an app icon"), "the reason shows at the app");
 }
 

@@ -103,7 +103,7 @@ impl Inspector {
 #[trial]
 fn typing_a_code_sets_the_source_in_every_linked_mode_as_one_undo_step() {
     let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
-    inspector.type_source("☾", "accent-3");
+    inspector.type_source("dark", "accent-3");
     assert!(inspector.color(Mode::Light).is_some() && inspector.color(Mode::Dark).is_some(), "both modes hold a pin");
     assert!(inspector.undo(), "one step");
     assert!(inspector.pin(Mode::Light).is_none() && inspector.pin(Mode::Dark).is_none(), "the undo removes both");
@@ -114,7 +114,7 @@ fn typing_a_code_sets_the_source_in_every_linked_mode_as_one_undo_step() {
 #[trial]
 fn typing_in_a_source_field_replays_the_from_and_contrast_sections() {
     let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
-    inspector.click("Source ☾");
+    inspector.click("Source dark");
     let release = |key| egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE };
     let frames = [vec![input::key_press(egui::Key::A, egui::Modifiers::COMMAND)], vec![release(egui::Key::A)], vec![input::text("accent-")]];
     for (at, events) in frames.into_iter().enumerate() {
@@ -140,9 +140,9 @@ fn typing_in_a_source_field_replays_the_from_and_contrast_sections() {
 #[trial]
 fn typing_a_hex_pins_and_the_broken_link_follows_the_source_again() {
     let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
-    inspector.type_source("☾", "#336699");
+    inspector.type_source("dark", "#336699");
     assert_eq!([Mode::Light, Mode::Dark].map(|mode| inspector.color(mode)), [Some(BLUE); 2], "the hex is the colour in both modes");
-    inspector.click("Source link ☾");
+    inspector.click("Source link dark");
     assert!(inspector.pin(Mode::Light).is_none() && inspector.pin(Mode::Dark).is_none(), "the pins are gone");
 }
 
@@ -151,7 +151,7 @@ fn an_unlinked_edit_writes_the_mode_it_is_made_in() {
     let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
     inspector.workspace.borrow_mut().link.edit(|link| *link = ModeLink::Unlinked);
     inspector.fixture.frame(Vec::new()).idle(2);
-    inspector.type_source("☾", "#336699");
+    inspector.type_source("dark", "#336699");
     assert_eq!(inspector.color(Mode::Dark), Some(BLUE));
     assert_eq!(inspector.pin(Mode::Light), None, "light is unchanged");
 }
@@ -159,7 +159,7 @@ fn an_unlinked_edit_writes_the_mode_it_is_made_in() {
 #[trial]
 fn a_high_contrast_edit_writes_the_high_contrast_slot_only() {
     let mut inspector = Inspector::new(two_mode_session(), Contrast::High);
-    inspector.type_source("☾ hc", "#336699");
+    inspector.type_source("dark hc", "#336699");
     let hc = inspector.read(&Key::Pin(PinSlot::theme_high_contrast(), Mode::Dark, TOKEN));
     assert!(matches!(hc, Some(Value::Pin(entry)) if entry.color == Some(BLUE)), "high_contrast.dark holds the pin");
     assert_eq!(inspector.pin(Mode::Dark), None, "pins.dark is unchanged");
@@ -181,10 +181,10 @@ fn a_follower_of_the_role_is_not_offered_or_accepted() {
     assert!(!blocked.contains(&ColorToken::AccentSolid), "an unrelated role is offered");
 
     let before = inspector.pin(Mode::Dark);
-    inspector.type_source("☾", OTHER.path());
+    inspector.type_source("dark", OTHER.path());
     assert_eq!(inspector.pin(Mode::Dark), before, "nothing is written");
     assert!(inspector.workspace.borrow().sessions.get(&inspector.theme).expect("open").refused().is_none(), "the session was never asked");
-    assert!(inspector.shows("⊘"), "the field says it would loop");
+    assert!(inspector.shows_exactly(OTHER.path()), "the field shows the refused role beside its ban icon");
 }
 
 #[trial]
@@ -210,8 +210,8 @@ fn back_returns_to_the_previous_selection() {
 fn a_builtin_session_sends_no_edits() {
     let mut inspector = Inspector::new(ThemeSession::builtin(Arc::new(builtins()[0].clone())), Contrast::Standard);
     let before = inspector.pin(Mode::Dark);
-    inspector.type_source("☾", "#336699");
-    inspector.click("Source link ☾");
+    inspector.type_source("dark", "#336699");
+    inspector.click("Source link dark");
     assert_eq!(inspector.pin(Mode::Dark), before);
 }
 
@@ -246,7 +246,7 @@ impl Inspector {
 fn a_seed_shows_its_twelve_steps_with_the_roles_each_step_takes() {
     let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
     inspector.select_seed(Seed::Accent);
-    for glyph in ["☀", "☾"] {
+    for glyph in ["light", "dark"] {
         assert!(inspector.fixture.by_label(&format!("Scale {glyph}")).is_some(), "a scale per mode");
     }
     let roles: Vec<&str> = inspector
@@ -305,7 +305,7 @@ fn in_an_app_scope_each_column_shows_the_app_value_over_the_theme_value_and_its_
     workspace.borrow_mut().app.edit(|at| *at = Some(app));
     inspector.fixture.frame(Vec::new()).idle(2);
     assert!(inspector.shows("#336699"), "the app's value is shown");
-    inspector.click("Theme value ☾");
+    inspector.click("Theme value dark");
     inspector.fixture.idle(2);
     assert!((*workspace.borrow().app).is_none(), "the theme value's link switches to all apps");
 }

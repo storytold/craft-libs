@@ -25,6 +25,7 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::form::Help;
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{Finding, Findings, FindingsList, FindingsWords, Severity, ThumbSize};
+use craft_ui::runtime::env::Label;
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::TypeRole;
 use egui::Ui;
@@ -79,10 +80,16 @@ impl IssueGroup {
         self.checks.iter().map(|(mode, _)| crate::code::Mark::of_mode(*mode).word()).collect::<Vec<_>>().join(" ")
     }
 
-    /// The pair as the row shows it: `fg / bg  3.9 < 4.5  modes  places`.
+    /// The pair as the report shows it: `fg / bg  3.9 < 4.5  modes  places`.
     pub fn words(&self, places: Option<u32>) -> String {
         let at = places.map_or(String::new(), |places| format!("  {places}"));
         format!("{} / {}  {:.1} < {:.1}  {}{at}", self.fg.path(), self.bg.path(), self.ratio(), self.minimum(), self.modes())
+    }
+
+    /// The pair as the row's text: `fg / bg  3.9 < 4.5  places`; the row marks the modes with icons.
+    fn row_text(&self, places: Option<u32>) -> String {
+        let at = places.map_or(String::new(), |places| format!("  {places}"));
+        format!("{} / {}  {:.1} < {:.1}{at}", self.fg.path(), self.bg.path(), self.ratio(), self.minimum())
     }
 
     /// The pair as a selection.
@@ -191,7 +198,7 @@ impl<'a> Problems<'a> {
         let groups = issue_groups(views);
         let severity = if appearance.contrast == Contrast::High { Severity::Error } else { Severity::Warning };
         let findings: Vec<Finding> =
-            groups.iter().enumerate().map(|(at, group)| Finding::new(at as u64, severity, group.words(places.get(group.fg)))).collect();
+            groups.iter().enumerate().map(|(at, group)| Finding::new(at as u64, severity, group.row_text(places.get(group.fg)))).collect();
         let editable = read_only.is_none();
         Stack::new().fill().show(ui, |ui, cx| {
             let session = cx.memory::<Session>();
@@ -205,7 +212,11 @@ impl<'a> Problems<'a> {
                 .show_items(ui, &source, &mut |key, icx| {
                     let at = *key as usize;
                     let group = &groups[at];
-                    let row = findings[at].row(&icx.words::<FindingsWords>());
+                    let mut row = findings[at].row(&icx.words::<FindingsWords>());
+                    for (mode, _) in &group.checks {
+                        let mark = crate::code::Mark::of_mode(*mode);
+                        row = row.trailing_icon(mark.icon(), Label::from(mark.word()));
+                    }
                     let row = row.thumb(
                         ThumbSize::Small,
                         pair(views[0].explained.resolved.tokens.color(group.fg), views[0].explained.resolved.tokens.color(group.bg)),

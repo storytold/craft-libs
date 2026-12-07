@@ -154,7 +154,7 @@ fn a_revert_the_theme_refuses_shows_at_its_row_and_changes_nothing() {
     panels.set(Edit::SetMeta(Meta::Variants(Variants::LightOnly)));
     assert!(panels.changed().contains(&Key::Pin(PinSlot::theme(), Mode::Dark, ColorToken::TextNormal)), "the pin of the dropped mode is a change");
     let before = panels.draft();
-    panels.click("Revert text.normal \u{263E}");
+    panels.click("Revert dark text.normal");
     assert_eq!(*panels.draft(), *before, "the draft is unchanged");
     let refusal =
         (**panels.workspace.borrow().sessions.get(&panels.theme).expect("the session is open").refused()).clone().expect("the refusal is kept");
@@ -175,7 +175,7 @@ fn the_diff_builds_once_at_a_commit_and_never_during_a_drag() {
     let builds: u32 = last_frame_derived_builds(panels.fixture.ctx()).into_iter().map(|(_, n)| n).sum();
     assert_eq!(builds, 2, "the commit builds the explanation and the diff once each");
     panels.fixture.settle();
-    assert!(panels.shows("text.normal \u{263E}"), "and the row is there");
+    assert!(panels.shows("text.normal"), "and the row is there");
 }
 
 #[trial]
@@ -186,7 +186,7 @@ fn the_browser_marks_a_changed_token_until_its_revert() {
     assert!(!panels.marked(ColorToken::TextNormal), "a token as saved is not marked");
     panels.set(text_pin(40));
     assert!(panels.marked(ColorToken::TextNormal), "the edited token is");
-    panels.click("Revert text.normal \u{263E}");
+    panels.click("Revert dark text.normal");
     assert!(!panels.marked(ColorToken::TextNormal), "the revert unmarks it");
 }
 
@@ -196,13 +196,13 @@ fn the_base_comparison_lists_only_what_differs_from_the_base() {
     panels.set(accent());
     let revert = |panels: &Panels, label: &str| panels.fixture.by_label(label).is_some();
     assert!(revert(&panels, "Revert accent"), "since saved lists the accent edit");
-    assert!(!revert(&panels, "Revert text.normal \u{263E}"), "since saved leaves out the pin the saved theme already has");
+    assert!(!revert(&panels, "Revert dark text.normal"), "since saved leaves out the pin the saved theme already has");
     let (file, _) = stamped();
     *panels.workspace.borrow_mut().base = Some(Arc::new(file.theme));
     *panels.workspace.borrow_mut().changes_against = craft_theme_editor::Since::Base;
     panels.fixture.settle();
     assert!(revert(&panels, "Revert accent"), "since base lists the accent edit");
-    assert!(revert(&panels, "Revert text.normal \u{263E}"), "since base lists the pin the base lacks");
+    assert!(revert(&panels, "Revert dark text.normal"), "since base lists the pin the base lacks");
 }
 
 /// A base that is `theme` under another name, as a copy's base is.

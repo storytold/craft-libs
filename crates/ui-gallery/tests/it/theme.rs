@@ -46,12 +46,18 @@ fn a_dropped_sizes_file_reaches_the_window_and_the_explanation_together() {
     frames.frame(vec![pointer::moved(over)], show);
     frames.idle(1, show);
     frames.drop_with_bytes("sizes.json", SIZES.as_bytes());
+    let explained = |frames: &Frames| {
+        last_frame_derived_builds(&frames.ctx).into_iter().filter(|(id, _)| format!("{id:?}").contains("craft-theme-editor.explained")).count()
+    };
     frames.frame(vec![pointer::moved(over)], show);
+    let mut built = explained(&frames);
     frames.idle(1, show);
+    built += explained(&frames);
     let layer = AppSizes::parse(SIZES.as_bytes()).expect("the layer parses");
     assert_eq!(*gallery.borrow_mut().frame_input().root.sizes, layer, "the window resolves with the dropped layer");
+    assert!(built > 0, "the panels explain the theme with it in the frames the layer arrives in");
     frames.frame(Vec::new(), show);
-    assert!(!last_frame_derived_builds(&frames.ctx).is_empty(), "the panels explain the theme with it in the next frame");
+    assert!(last_frame_derived_builds(&frames.ctx).is_empty(), "and nothing builds again once it has");
 }
 
 const LIBRARY_THEME: &str = r##"{"schema":"craft-design-theme","schema_version":1,"id":"mine","name":"Mine","variants":"dark",
@@ -551,6 +557,15 @@ fn the_basics_app_icons_select_lists_a_library_set_and_idle_frames_do_no_work() 
     // The panel's tab carries the select's name.
     let app_icons_select =
         |fixture: &Fixture| fixture.by_role(Role::COMBO_BOX).into_iter().find(|select| fixture.tree().name_of(select.node) == Some("App icons"));
+    // Scrolls the Basics panel's body until its App icons select is in the tree: rows below the view are not built.
+    let over = fixture.by_label("Seeds").expect("the Basics body").rect.center();
+    fixture.frame(vec![pointer::moved(over)]);
+    for _ in 0..20 {
+        if app_icons_select(&fixture).is_some() {
+            break;
+        }
+        fixture.frame(vec![pointer::wheel(-120.0)]).settle();
+    }
     let select = app_icons_select(&fixture).expect("Basics has the App icons select");
     // The select is below the fold of the Basics panel's scroll.
     fixture.access(AccessActionKind::ScrollIntoView, &select).settle();

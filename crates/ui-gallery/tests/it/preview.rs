@@ -133,7 +133,7 @@ fn pick_surface(fixture: &mut Fixture) {
 /// Picks `surface.panel` and opens the colour popover of its dark column in the Inspector.
 fn open_pin(fixture: &mut Fixture) {
     pick_surface(fixture);
-    let well = fixture.by_label("Colour \u{263E}").expect("the colour well in the Inspector");
+    let well = fixture.by_label("Colour dark").expect("the colour well in the Inspector");
     fixture.click(&well);
 }
 
@@ -149,7 +149,7 @@ fn follow_surface(fixture: &mut Fixture) {
 
 /// Makes the picked role follow `token`: its code typed into the Inspector's source field and committed.
 fn follow(fixture: &mut Fixture, token: ColorToken) {
-    let source = fixture.by_label("Source \u{263E}").expect("the source field in the Inspector");
+    let source = fixture.by_label("Source dark").expect("the source field in the Inspector");
     fixture.click(&source);
     fixture
         .key(egui::Key::A, egui::Modifiers::COMMAND)
@@ -280,8 +280,9 @@ fn with_the_toggle_off_the_preview_shows_the_edit_and_the_chrome_does_not() {
 
 /// The views that may run in a commit frame: the preview's (cards and the mock), the theme panels keyed on the draft
 /// (App sizes included) and the status bar, whose counts are keyed on it.
-const KEYED_ON_THE_DRAFT: [&str; 12] = [
+const KEYED_ON_THE_DRAFT: [&str; 13] = [
     "::StoryProps<",
+    "::MarksProps<",
     "craft_ui_gallery::mock::",
     "::TokensProps<",
     "::DetailProps<",
@@ -308,7 +309,7 @@ fn shown_ran(fixture: &Fixture) -> Vec<&'static str> {
 /// included) and the status bar,
 /// whose counts are keyed on the draft: each read the draft before the edit landed. The Inspector's mode column holds
 /// the edited field, which takes the commit there.
-const IN_THE_THEME_DOCK: [&str; 10] = [
+const IN_THE_THEME_DOCK: [&str; 11] = [
     "::inspector::role::ColumnView<",
     "::StatusProps<",
     "::SizesProps<",
@@ -319,6 +320,8 @@ const IN_THE_THEME_DOCK: [&str; 10] = [
     "::ProblemsProps<",
     "::BasicsProps<",
     "::ChangesProps<",
+    // The preview sides' outlines take the changed roles from the same draft read.
+    "::MarksProps<",
 ];
 
 /// The views the discarded passes of the last frame ran: its calls in every pass before the shown one, measuring runs

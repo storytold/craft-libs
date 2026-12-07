@@ -62,7 +62,7 @@ impl ReadOnly {
     /// The notice a panel shows above its read-only fields.
     pub fn notice(self) -> &'static str {
         match self {
-            ReadOnly::Builtin => "Built-in themes are read-only. Save a Copy… to edit.",
+            ReadOnly::Builtin => "Built-in themes are read-only.",
             ReadOnly::Unloaded => "Loading the theme file…",
         }
     }

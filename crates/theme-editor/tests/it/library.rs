@@ -7,6 +7,7 @@ use craft_theme_editor::{Held, LibraryHost, SessionKey, Sessions, ThemeLibrary, 
 use craft_theme_store::{Op, SelectionChange, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::Tracked;
 use craft_ui::dialog::DialogHost;
+use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::{Fixture, trial};
 use egui::Vec2;
 use std::cell::{Cell, RefCell};
@@ -49,6 +50,7 @@ struct Window {
 struct Panel {
     fixture: Fixture,
     window: Rc<RefCell<Window>>,
+    workspace: Rc<RefCell<ThemeWorkspace>>,
 }
 
 impl Window {
@@ -90,14 +92,15 @@ impl Panel {
             opened: Vec::new(),
             save_as: 0,
         }));
-        let workspace = RefCell::new(ThemeWorkspace::new());
+        let workspace = Rc::new(RefCell::new(ThemeWorkspace::new()));
+        let shown_workspace = Rc::clone(&workspace);
         let shown_window = Rc::clone(&window);
         let appearance =
             Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
         let first = Cell::new(true);
         let mut fixture = Fixture::new(move |ui| {
             let mut window = shown_window.borrow_mut();
-            let mut workspace = workspace.borrow_mut();
+            let mut workspace = shown_workspace.borrow_mut();
             window.pass(&mut workspace, first.replace(false));
             let mut panels = ThemePanels::new(&mut workspace, &ThemeId::suite_default(), appearance);
             panels.show(ui, ThemePanel::Library);
@@ -106,7 +109,7 @@ impl Panel {
             window.dialogs.run(ui);
         });
         fixture.room(Vec2::new(420.0, 560.0)).settle();
-        Panel { fixture, window }
+        Panel { fixture, window, workspace }
     }
 
     /// Reads the folder again, as the store's watch does after a change.
@@ -117,7 +120,13 @@ impl Panel {
 
     fn click(&mut self, label: &str) {
         let target = self.fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
-        self.fixture.click(&target).settle();
+        self.fixture.click(&target);
+        // What the window does with a command a row fires: the workspace runs it.
+        let key = SessionKey::from(ThemeId::suite_default());
+        for fired in take_output(self.fixture.ctx()).fired {
+            self.workspace.borrow_mut().run(&fired.command, &key, Contrast::Standard);
+        }
+        self.fixture.settle();
     }
 
     fn says(&self, words: &str) -> bool {
@@ -147,15 +156,15 @@ fn the_themes_level_lists_each_theme_with_its_base_and_the_suite_marks_and_back_
     assert!(!panel.says("mine"), "no theme before drilling in");
 
     panel.click("Themes");
-    assert!(panel.says("mine") && panel.says("⊂ artcraft"), "the theme with its base code");
-    assert!(!panel.says("☀"), "the suite takes no library theme yet");
+    assert!(panel.says("mine") && panel.says("artcraft") && panel.fixture.by_label("based on").is_some(), "the theme with its base code");
+    assert!(panel.fixture.by_label("light").is_none(), "the suite takes no library theme yet");
 
     panel.window.borrow_mut().suite.change(SelectionChange::theme_light(id("mine")));
     panel.rescan();
-    assert!(panel.says("☀") && !panel.says("☾"), "the suite's light theme is marked");
+    assert!(panel.fixture.by_label("light").is_some() && panel.fixture.by_label("dark").is_none(), "the suite's light theme is marked");
 
     panel.click("Back");
-    assert!(!panel.says("⊂ artcraft") && panel.says("Icon sets"), "back to the tiles");
+    assert!(!panel.says("artcraft") && panel.says("Icon sets"), "back to the tiles");
 }
 
 /// The Open part of a theme row asks the host to show the theme.
