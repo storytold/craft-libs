@@ -90,8 +90,11 @@ fn handle_event(e: MenuEvent) {
         .and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent())
         .map(|ev| {
             let flags = ev.modifierFlags();
+            let key_down = ev.r#type() == NSEventType::KeyDown;
             Chosen {
-                key_down: ev.r#type() == NSEventType::KeyDown,
+                key_down,
+                // Asked of key events only: AppKit raises for any other type.
+                repeat: key_down && ev.isARepeat(),
                 held: Held {
                     command: flags.contains(NSEventModifierFlags::Command),
                     control: flags.contains(NSEventModifierFlags::Control),
