@@ -547,20 +547,28 @@ pub fn linked_files(data: &[u8]) -> Vec<LinkedFile> {
     out
 }
 
-/// One record; `at` is where it starts in the block's data.
-fn linked_file(item: &[u8], at: usize) -> Result<LinkedFile> {
-    let mut r = Reader::new(item);
+/// The fields of a linked-layer record before its kind-specific part: kind, version, unique id,
+/// original file name, file type and data length. The open descriptor, when present, is read
+/// and skipped, so `r` is left at the kind-specific part.
+fn linked_item_head(r: &mut Reader<'_>) -> Result<([u8; 4], u32, String, String, String, u64)> {
     let kind = r.array::<4>()?;
     let version = r.u32()?;
-    let uuid = String::from_utf8_lossy(&read_pascal(&mut r, 1)?).into_owned();
-    let name = UnicodeString::read(&mut r)?.to_string_lossy();
+    let uuid = String::from_utf8_lossy(&read_pascal(r, 1)?).into_owned();
+    let name = UnicodeString::read(r)?.to_string_lossy();
     let file_type = String::from_utf8_lossy(&r.array::<4>()?).trim().to_string();
     let _creator = r.array::<4>()?;
     let data_len = r.u64()?;
     if r.u8()? != 0 {
         let _version = r.u32()?;
-        Descriptor::read(&mut r)?;
+        Descriptor::read(r)?;
     }
+    Ok((kind, version, uuid, name, file_type, data_len))
+}
+
+/// One record; `at` is where it starts in the block's data.
+fn linked_file(item: &[u8], at: usize) -> Result<LinkedFile> {
+    let mut r = Reader::new(item);
+    let (kind, version, uuid, name, file_type, data_len) = linked_item_head(&mut r)?;
     let mut out = LinkedFile { kind, uuid, name, file_type, data: None };
     let embedded = |r: &mut Reader<'_>| -> Result<Range<usize>> {
         let s = at + r.pos();
@@ -584,6 +592,133 @@ fn linked_file(item: &[u8], at: usize) -> Result<LinkedFile> {
         _ => {}
     }
     Ok(out)
+}
+
+/// A smart object's link to an asset in a cloud library, as an external (`liFE`) linked-layer
+/// record keeps it: its linked-file descriptor names the asset instead of a file path.
+///
+/// Fields come from that descriptor: `elementReference` (the asset's address in its library, a
+/// `cloud-asset://` address), `name`, `libraryName` and `dateModified` (milliseconds since
+/// 1970). The record itself is left as it is in the block, so a writer keeps the link by keeping
+/// the block; this is a read-only view. The key names are from a behaviour specification of
+/// files that hold such a link (photocraft#18654); no file of that kind has been read here.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LibraryLink {
+    /// The asset's address in its library (`elementReference`).
+    pub element_reference: String,
+    /// The asset's name (`name`); empty when the descriptor has none.
+    pub name: String,
+    /// The library's name (`libraryName`); empty when the descriptor has none.
+    pub library_name: String,
+    /// When the asset last changed, in milliseconds since 1970 (`dateModified`), when recorded.
+    pub date_modified: Option<f64>,
+}
+
+impl LibraryLink {
+    /// The link a linked-file descriptor holds: `None` when it has no non-empty
+    /// `elementReference` text (a link to a file, not to a library asset).
+    pub fn from_descriptor(d: &Descriptor) -> Option<Self> {
+        let element_reference = d.get_text("elementReference")?;
+        if element_reference.is_empty() {
+            return None;
+        }
+        let text = |key: &str| d.get_text(key).unwrap_or_default();
+        Some(LibraryLink {
+            element_reference,
+            name: text("name"),
+            library_name: text("libraryName"),
+            date_modified: d.get("dateModified").and_then(Value::as_number),
+        })
+    }
+
+    /// The link as a linked-file descriptor (the keys [`Self::from_descriptor`] reads).
+    pub fn to_descriptor(&self) -> Descriptor {
+        let mut d = Descriptor::new("null")
+            .with("elementReference", Value::Text(UnicodeString::new(&self.element_reference)))
+            .with("name", Value::Text(UnicodeString::new(&self.name)))
+            .with("libraryName", Value::Text(UnicodeString::new(&self.library_name)));
+        if let Some(ms) = self.date_modified {
+            d = d.with("dateModified", Value::Double(ms));
+        }
+        d
+    }
+}
+
+/// The library link of one linked-layer item (a record without its length field, as
+/// [`LinkedRecord::item`] gives it). `Ok(None)` for an item that is not external (`liFE`), checked
+/// before anything else is read, or whose linked-file descriptor names no library asset; an error
+/// for an external item that cannot be read as far as that descriptor.
+pub fn library_link(item: &[u8]) -> Result<Option<LibraryLink>> {
+    read_library_link(item, true)
+}
+
+/// The library link of a linked-layer item, given as much of it as its record holds (`complete`
+/// when that is all the length field declares). The one reader behind [`library_link`] and
+/// [`LinkedRecord::library_link`], so both read every record shape alike.
+fn read_library_link(item: &[u8], complete: bool) -> Result<Option<LibraryLink>> {
+    // Only an external record can hold a link, so another kind is not read further. The kind is
+    // read only from bytes inside the declared item, never from padding.
+    if item.first_chunk::<4>().is_some_and(|kind| kind != b"liFE") {
+        return Ok(None);
+    }
+    if !complete {
+        return Err(PsdError::invalid("a linked-layer record is cut short"));
+    }
+    let mut r = Reader::new(item);
+    linked_item_head(&mut r)?;
+    let _version = r.u32()?;
+    Ok(LibraryLink::from_descriptor(&Descriptor::read(&mut r)?))
+}
+
+impl LinkedRecord<'_> {
+    /// The record's library link (see [`library_link`]): `Ok(None)` for a record that is not
+    /// external (`liFE`), however damaged, or that names no library asset. An error for an
+    /// external record whose descriptor is cut short, and for one shorter than its length field
+    /// says (which has no [`item`](Self::item)), so a damaged link is not taken for a record
+    /// without one.
+    pub fn library_link(&self) -> Result<Option<LibraryLink>> {
+        match self.item() {
+            Some(item) => read_library_link(item, true),
+            None => read_library_link(self.held_item(), false),
+        }
+    }
+
+    /// As much of the item as the record holds: up to the length its length field declares, or
+    /// to the end of the data when that runs past it. Empty when the length field is cut short.
+    fn held_item(&self) -> &[u8] {
+        let declared = self.raw.first_chunk::<8>().map_or(0, |len| u64::from_be_bytes(*len));
+        let end = usize::try_from(declared).unwrap_or(usize::MAX).saturating_add(8).min(self.raw.len());
+        self.raw.get(8..end).unwrap_or_default()
+    }
+}
+
+/// One external (`liFE`, version 7) record that links to a library asset, with its length field
+/// and padding: no open descriptor, no stored copy of the asset, no modification time, no child
+/// document, unlocked. For tests of readers that keep such a link.
+#[cfg(any(test, feature = "test-support"))]
+pub fn encode_library_linked_file(uuid: &str, name: &str, link: &LibraryLink) -> Vec<u8> {
+    let mut item = b"liFE".to_vec();
+    item.put_u32(7);
+    let id = uuid.as_bytes().get(..uuid.len().min(255)).unwrap_or_default();
+    item.put_u8(id.len() as u8);
+    item.put(id);
+    UnicodeString::new_nul(name).write(&mut item);
+    item.put(b"    ");
+    item.put(b"    ");
+    item.put_u64(0); // no stored copy
+    item.put_u8(0); // no open descriptor
+    item.put_u32(16);
+    link.to_descriptor().write(&mut item);
+    item.put(&[0; 4 + 4 + 8]); // file date (version 4): unset
+    item.put_u64(0); // file size
+    item.put_u32(0); // child document id (version 5)
+    item.put_f64(0.0); // asset modification time (version 6)
+    item.put_u8(0); // asset locked (version 7)
+    let mut out = Vec::with_capacity(item.len() + 11);
+    out.put_u64(item.len() as u64);
+    out.put(&item);
+    out.resize(out.len().next_multiple_of(4), 0);
+    out
 }
 
 /// Header of an embedded (`liFD`) linked-layer item, without reading its payload.
@@ -1002,6 +1137,134 @@ mod tests {
         unreadable.extend([7, 0, 0, 0]);
         unreadable.extend(&a);
         assert_eq!(select_linked_records(&unreadable, &|uuid, _| uuid == "a").unwrap(), Some(a));
+    }
+
+    fn sample_library_link() -> LibraryLink {
+        LibraryLink {
+            element_reference: "cloud-asset://library/element-1".into(),
+            name: "Badge".into(),
+            library_name: "Shared shapes".into(),
+            date_modified: Some(1.7e12),
+        }
+    }
+
+    /// photocraft#18654: an external record whose linked-file descriptor names a library asset
+    /// reads back as that link, among embedded files and file links that have none.
+    #[test]
+    fn library_links_read_back_from_external_records() {
+        let link = sample_library_link();
+        let mut data = encode_embedded_file("embedded", "a.png", &[0x89, b'P', b'N', b'G']);
+        data.extend(encode_library_linked_file("library", "Badge.png", &link));
+        data.extend(linked_record(b"liFE", "file", "b.psd", b"8BPS", &[]));
+        let records = linked_records(&data);
+        let links: Vec<_> = records.iter().map(|r| (r.uuid_str(), r.library_link().unwrap())).collect();
+        assert_eq!(links, [(Some("embedded"), None), (Some("library"), Some(link)), (Some("file"), None)]);
+        // The record still reads as an external file, so other readers walk past it.
+        let files = linked_files(&data);
+        assert_eq!(
+            files.iter().map(|f| (f.uuid.as_str(), &f.kind)).collect::<Vec<_>>(),
+            [("embedded", b"liFD"), ("library", b"liFE"), ("file", b"liFE")]
+        );
+        TaggedBlock::new(*b"lnk2", data).check_structure().unwrap();
+        // A link without a date, or with a whole-number date, still reads.
+        let undated = LibraryLink { date_modified: None, ..sample_library_link() };
+        let raw = encode_library_linked_file("u", "n", &undated);
+        assert_eq!(linked_records(&raw)[0].library_link().unwrap(), Some(undated));
+        let d = Descriptor::new("null").with("elementReference", Value::Text(UnicodeString::new("a"))).with("dateModified", Value::LargeInteger(5));
+        assert_eq!(LibraryLink::from_descriptor(&d).and_then(|l| l.date_modified), Some(5.0));
+    }
+
+    /// An empty address is no library link, and a cut or damaged record is an error or no link,
+    /// never a panic.
+    #[test]
+    fn damaged_library_records_give_no_link() {
+        let empty = LibraryLink { element_reference: String::new(), ..sample_library_link() };
+        assert_eq!(linked_records(&encode_library_linked_file("e", "n", &empty))[0].library_link().unwrap(), None);
+        let raw = encode_library_linked_file("library", "Badge.png", &sample_library_link());
+        let item = linked_records(&raw)[0].item().unwrap();
+        // A cut record is an error until the whole descriptor is there, then the same link.
+        let cuts: Vec<_> = (0..item.len()).map(|n| library_link(&item[..n]).ok()).collect();
+        assert!(cuts.iter().all(|c| c.is_none() || *c == Some(Some(sample_library_link()))), "{cuts:?}");
+        assert!(cuts.iter().any(Option::is_none));
+        for at in 0..item.len() {
+            let mut changed = item.to_vec();
+            changed[at] ^= 0xFF;
+            let _ = library_link(&changed);
+        }
+    }
+
+    /// A record whose length field ends it inside its linked-file descriptor, or one shorter
+    /// than its length field says, reports an error through the record too, not "no link".
+    /// A record of another kind is no link without its header being read.
+    #[test]
+    fn cut_library_records_are_errors_through_the_record() {
+        let raw = encode_library_linked_file("library", "Badge.png", &sample_library_link());
+        let item = linked_records(&raw)[0].item().unwrap();
+        let cut = &item[..item.len() - 40];
+        let mut framed = (cut.len() as u64).to_be_bytes().to_vec();
+        framed.extend(cut);
+        let records = linked_records(&framed);
+        assert!(records[0].item().is_some());
+        assert!(records[0].library_link().is_err());
+        assert!(linked_records(&raw[..raw.len() - 8])[0].library_link().is_err());
+        // A record of another kind is no link, even when its header is cut short.
+        let mut only_kind = 4u64.to_be_bytes().to_vec();
+        only_kind.extend(b"liFD");
+        assert_eq!(library_link(b"liFD").unwrap(), None);
+        assert_eq!(linked_records(&only_kind)[0].library_link().unwrap(), None);
+        let mut short = 40u64.to_be_bytes().to_vec();
+        short.extend(b"liFD\0\0\0\x07");
+        assert_eq!(linked_records(&short)[0].library_link().unwrap(), None);
+    }
+
+    /// The link is read from an external record's linked-file descriptor, which follows the
+    /// optional open descriptor (as `linked_file` and the transcoder read the record), so an open
+    /// descriptor before it is walked past and a plain file link is no link, not an error. The
+    /// unique id is unpadded, so an even-length id, which a padded reading would misplace, reads
+    /// back too.
+    #[test]
+    fn library_links_are_read_past_an_open_descriptor() {
+        let record = |uuid: &str, open: Option<Descriptor>, link: Descriptor| {
+            let mut item = b"liFE".to_vec();
+            item.put_u32(7);
+            write_pascal(&mut item, uuid.as_bytes(), 1);
+            UnicodeString::new_nul("Badge.png").write(&mut item);
+            item.put(b"png ");
+            item.put(b"    ");
+            item.put_u64(0);
+            item.put_u8(u8::from(open.is_some()));
+            if let Some(open) = open {
+                item.put_u32(16);
+                open.write(&mut item);
+            }
+            item.put_u32(16);
+            link.write(&mut item);
+            item.put(&[0; 4 + 4 + 8]);
+            item.put_u64(0);
+            UnicodeString::new_nul("").write(&mut item);
+            item.put_f64(0.0);
+            item.put_u8(0);
+            let mut out = (item.len() as u64).to_be_bytes().to_vec();
+            out.extend(item);
+            out.resize(out.len().next_multiple_of(4), 0);
+            out
+        };
+        let open = || Descriptor::new("null").with("name", Value::Text(UnicodeString::new("open")));
+        let file = Descriptor::new("ExternalFileLink").with("fullPath", Value::Text(UnicodeString::new_nul("/art/logo.psd")));
+        let link = sample_library_link();
+        let mut data = record("library", Some(open()), link.to_descriptor());
+        data.extend(record("file", Some(open()), file.clone()));
+        data.extend(record("file-2", None, file));
+        let records = linked_records(&data);
+        let links: Vec<_> = records.iter().map(|r| (r.uuid_str(), r.library_link().unwrap())).collect();
+        assert_eq!(links, [(Some("library"), Some(link.clone())), (Some("file"), None), (Some("file-2"), None)]);
+        // The encoder's record has the same shape, whatever the id's length.
+        for uuid in ["ab", "abcd", "library-1"] {
+            let raw = encode_library_linked_file(uuid, "Badge.png", &link);
+            let records = linked_records(&raw);
+            assert_eq!((records[0].uuid_str(), records[0].library_link().unwrap()), (Some(uuid), Some(link.clone())));
+            assert_eq!(linked_files(&raw)[0].name, "Badge.png");
+        }
     }
 
     #[test]

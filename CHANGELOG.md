@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-psd: library links of smart objects
+
+- `smart::library_link` and `LinkedRecord::library_link` read a smart object's link to a cloud library asset from an
+  external (`liFE`) linked-layer record: the asset address, name, library name and modification date
+  (`LibraryLink`). The record stays raw in the block, so writers keep the link by keeping the block.
+  Both return `Result<Option<LibraryLink>>`: `Ok(None)` for a record with no library link, including any record that
+  is not external however damaged, and an error for an external record cut short before its descriptor ends.
+- `smart::encode_library_linked_file` (test support) writes such a record for tests of readers.
+
 ### craft-ui-panels: one unsaved-changes dialog
 
 - `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved
