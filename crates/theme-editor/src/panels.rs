@@ -265,6 +265,11 @@ impl<'a> ThemePanels<'a> {
         let _ = MemoView::new("craft-theme-editor.icon-sheet", props, sheet_view).show(ui);
     }
 
+    /// The apps the host lists, which the App icons sheet and the launcher scene show.
+    pub fn apps(&self) -> &[SuiteApp] {
+        self.workspace.apps.as_slice()
+    }
+
     /// Shows the app icon sheet of the document's session: the theme workspace's App icons preview, which the host
     /// shows inside the draft's scope so the samples draw what the draft draws.
     pub fn app_icon_sheet(&mut self, ui: &mut Ui) {

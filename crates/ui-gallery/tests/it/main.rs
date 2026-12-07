@@ -16,6 +16,7 @@ pub(crate) mod scene_timeline;
 pub(crate) mod scene_browse;
 pub(crate) mod scene_node_graph;
 pub(crate) mod scene_reader;
+pub(crate) mod scene_launcher;
 pub(crate) mod scenes;
 pub(crate) mod theme;
 pub(crate) mod viewer;
