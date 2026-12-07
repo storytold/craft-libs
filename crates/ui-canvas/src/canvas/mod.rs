@@ -78,8 +78,8 @@ pub use navigate::{
     WheelAction, WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
 };
 pub use rotate::{RotateView, RotateViewOutput, RotateViewStyle, ViewTurn};
-pub use tools::{HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
-pub use zoom_motion::{HoldZoom, ZoomAnimation, ZoomDrag, easing_view};
+pub use tools::{CoveredEdges, HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
+pub use zoom_motion::{EaseToken, HoldZoom, ZoomAnimation, ZoomDrag, easing_view};
 
 pub(crate) mod rulers;
 pub(crate) mod scrollbars;
@@ -104,18 +104,18 @@ pub use navigator::NavigatorStyle;
 pub mod navigator_panel;
 
 use crate::contract::{
-    Bind, Common, Component, Container, ContainerProps, Cx, EditorHandle, Focus as _, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
-    Role, Sizing,
+    Bind, Common, Component, Container, ContainerProps, Cx, EditorHandle, EditorStep, Focus as _, NoValue, Outcome, PaintUi, PartsCx, Pointer as _,
+    Props as _, Role, Sizing,
 };
 use crate::primitives::{EditorPurpose, ImeStamp};
-use crate::runtime::commands::{CommandSet as _, CommandState, Commands as _};
+use crate::runtime::commands::{CommandRef, CommandSet as _, CommandState, Commands as _, take_key_fired};
 use crate::runtime::env::Label;
 use crate::runtime::focus::{self, EditSet, FocusRequest, KeepKeys, KeyUse, NudgeMods};
 use crate::runtime::frame;
 use crate::runtime::lock_keys;
 use crate::runtime::measure;
 use crate::runtime::memory::{global, with_session};
-use crate::runtime::motion::{Animate as _, spec};
+use crate::runtime::motion::Animate as _;
 use crate::runtime::overlay::{self, OpenFilter};
 use crate::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::geometry::crop::normalized_angle;
@@ -257,6 +257,8 @@ pub struct Canvas<'a> {
     ground: Option<crate::style::DataColor>,
     /// The editor part's inputs of this pass, taken once in `update`: `tool_pass` is built from a shared `Cx`.
     editor_input: Arc<[EditorInput]>,
+    /// Same inputs with their event order keys, for [`ToolPass::editor_steps`].
+    placed_inputs: Arc<[((usize, u8), EditorInput)]>,
     /// The wheel share of a canvas without a view, taken once in `update` for its tool ([`CanvasTool::wheel`]), as
     /// `editor_input` is.
     tool_wheel: Option<Wheel>,
@@ -315,13 +317,19 @@ struct ShownFocus {
     owed: bool,
 }
 
+/// Whether `command` steps the zoom as the Zoom tool's click does (Zoom In, Zoom Out, 100%), so it eases as one.
+fn zoom_step(command: ViewCommands) -> bool {
+    matches!(command, ViewCommands::ZoomIn | ViewCommands::ZoomOut | ViewCommands::ActualPixels)
+}
+
 /// How a pass's view commands move the view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CommandMotion {
     /// No command zoomed or placed it (a turn).
     Keep,
-    /// A command zoomed it: the zoom eases under Animated Zoom.
-    Ease,
+    /// A command zoomed it: the zoom eases under Animated Zoom, as a zoom `step` when every command that zoomed it was
+    /// Zoom In, Zoom Out or 100%.
+    Ease { step: bool },
     /// The app placed it: the view jumps.
     Jump,
 }
@@ -335,6 +343,8 @@ struct Settled {
     shown: CanvasView,
     /// A zoom eases: `shown` is part way to `target`.
     easing: bool,
+    /// The token of the tool's ease that runs, if a tool started it.
+    ease_token: Option<zoom_motion::EaseToken>,
     /// This pass applied a wheel, pinch or command zoom, independently of fitting or placement.
     zoomed: bool,
     /// Reset Rotation was requested, including when the view was already upright.
@@ -382,6 +392,7 @@ impl<'a> Canvas<'a> {
             keeps_tab: false,
             ground: None,
             editor_input: Arc::from([]),
+            placed_inputs: Arc::from([]),
             tool_wheel: None,
             pasteboard: PasteboardColor::Default,
             precise_cursors: false,
@@ -433,7 +444,7 @@ impl<'a> Canvas<'a> {
     /// or when the wheel or a pan moves the view in the same pass, the view jumps.
     #[must_use]
     pub fn ease_from(mut self, from: CanvasView, anchor: Option<(Point, Pos2)>) -> Self {
-        self.ease = Some(Steer::Ease { from, anchor });
+        self.ease = Some(Steer::Ease { from, anchor, token: None, step: false });
         self
     }
 
@@ -467,15 +478,20 @@ impl<'a> Canvas<'a> {
         }
         let (view, document) = target?;
         let (mut next, mut zoomed, mut placed) = (view, false, false);
+        // A command that zoomed other than by a step (Fit on Screen, Fill Screen, 200%, Print Size) eases as it did.
+        let mut leaped = false;
         let mut rotation_reset = false;
         let queued = if measure::active(&cx.core.ctx) { &[][..] } else { self.queued };
         for request in queued {
             let command = request.command();
             rotation_reset |= command == ViewCommands::ResetRotation;
-            let changed = command.apply(&mut next, &document, self.layer_bounds, pixels_per_point, &scheme);
+            let changed = request.apply(&mut next, &document, self.layer_bounds, pixels_per_point, &scheme);
             match request {
-                ViewRequest::Command(_) => zoomed |= changed && command.zooms(),
-                ViewRequest::Place(_) => placed |= changed,
+                ViewRequest::Command(_) => {
+                    zoomed |= changed && command.zooms();
+                    leaped |= changed && command.zooms() && !zoom_step(command);
+                }
+                ViewRequest::Place(_) | ViewRequest::Open => placed |= changed,
             }
         }
         let mut fired = false;
@@ -484,11 +500,12 @@ impl<'a> Canvas<'a> {
             let changed = command.apply(&mut next, &document, self.layer_bounds, pixels_per_point, &scheme);
             fired |= changed;
             zoomed |= changed && command.zooms();
+            leaped |= changed && command.zooms() && !zoom_step(command);
         }
         let motion = if placed {
             CommandMotion::Jump
         } else if zoomed {
-            CommandMotion::Ease
+            CommandMotion::Ease { step: !leaped }
         } else {
             CommandMotion::Keep
         };
@@ -516,11 +533,15 @@ impl<'a> Canvas<'a> {
     }
 
     /// Page keys and wheel scrolling opt into the bars' Overscroll-on range at their input steps.
+    /// The limit is measured in the part of the view the chrome over it leaves ([`ViewTarget::covered`]), as the bars
+    /// measure it.
     fn limit_scroll(&self, view: &mut CanvasView) {
         if self.navigation.overscroll
-            && let Some(document) = self.document_size()
+            && let Some(target) = self.document.filter(|target| !target.is_unbounded())
         {
-            CanvasScrollbars::clamp_overscroll(view, DocRect::from_origin_size(Point::ZERO, document));
+            tools::in_uncovered(view, target.covered, |view| {
+                CanvasScrollbars::clamp_overscroll(view, DocRect::from_origin_size(Point::ZERO, target.document));
+            });
         }
     }
 
@@ -699,11 +720,11 @@ impl<'a> Canvas<'a> {
             halt |= command_changed;
             stop_zoom_ease |= command_changed;
             match motion {
-                CommandMotion::Ease if self.navigation.animated_zoom => {
+                CommandMotion::Ease { step } if self.navigation.animated_zoom => {
                     // A zoom that keeps the centre eases about it; one that moves the centre (Fit on Screen) eases
                     // freely.
                     let anchor = (next.center == before.center).then_some((before.center, before.rect.center()));
-                    steer = Some(Steer::Ease { from: before, anchor });
+                    steer = Some(Steer::Ease { from: before, anchor, token: None, step });
                 }
                 CommandMotion::Jump => steer = Some(Steer::Stop),
                 _ => {}
@@ -725,12 +746,14 @@ impl<'a> Canvas<'a> {
         if target != at_start {
             cx.mark_wheel_moved();
         }
-        let mut progress = cx.anim("zoom", motion.animation.target(), spec::MOVE);
+        let mut progress = cx.anim("zoom", motion.animation.target(), motion.animation.spec());
         match steer {
-            Some(Steer::Ease { mut from, anchor }) => {
+            Some(Steer::Ease { mut from, anchor, token, step }) => {
                 from.rect = target.rect;
                 motion.animation.begin(&from, anchor, progress);
-                progress = cx.anim("zoom", motion.animation.target(), spec::MOVE);
+                motion.animation.own(token);
+                motion.animation.as_step(step);
+                progress = cx.anim("zoom", motion.animation.target(), motion.animation.spec());
             }
             Some(Steer::Stop) => motion.animation.stop(),
             None => {}
@@ -742,10 +765,26 @@ impl<'a> Canvas<'a> {
         let shown = clamped(shown, image_bounds, &self.navigation);
         motion.animation.record_shown(image_bounds.map(|_| shown));
         let easing = motion.animation.running();
+        let ease_token = motion.animation.token();
         let mark = motion.autoscroll.mark();
         motion.restore(&ctx, id);
         let wheel_token = crate::runtime::wheel::claim_token(&ctx, id);
-        Settled { target, shown, easing, zoomed, rotation_reset, keys, wheel, wheel_token, auto_scrolling, mark, swallowing, zoom_anchor, navigated }
+        Settled {
+            target,
+            shown,
+            easing,
+            ease_token,
+            zoomed,
+            rotation_reset,
+            keys,
+            wheel,
+            wheel_token,
+            auto_scrolling,
+            mark,
+            swallowing,
+            zoom_anchor,
+            navigated,
+        }
     }
 
     /// One pass's wheel on `view`: a pan the eased wheel pays out later, or a pan, zoom or turn applied now, and the
@@ -923,9 +962,9 @@ impl<'a> Canvas<'a> {
 
     /// The space the body and the tool see in this pass; `caps_lock` is whether Caps Lock is on in it.
     fn space(&self, id: egui::Id, pixels_per_point: f32, background: BackgroundPress, caps_lock: bool, scheme: ZoomScheme) -> Option<CanvasSpace> {
-        let (shown, target, easing, keys, wheel, zoom_anchor) = match self.settled {
-            Some(settled) => (settled.shown, settled.target, settled.easing, settled.keys, settled.wheel, settled.zoom_anchor),
-            None => (self.given?, self.given?, false, BodyKeys::default(), None, None),
+        let (shown, target, easing, ease_token, keys, wheel, zoom_anchor) = match self.settled {
+            Some(settled) => (settled.shown, settled.target, settled.easing, settled.ease_token, settled.keys, settled.wheel, settled.zoom_anchor),
+            None => (self.given?, self.given?, false, None, BodyKeys::default(), None, None),
         };
         let mut space = CanvasSpace::new(target, pixels_per_point)
             .with_follows_pointer(self.follows_pointer)
@@ -933,7 +972,7 @@ impl<'a> Canvas<'a> {
             .with_pinch_pan(zoom_anchor.map_or(Vec2::ZERO, |anchor| anchor.pinch_pan));
         space.set_view(target);
         if easing {
-            space.ease_through(shown);
+            space.ease_through(shown, ease_token);
         }
         let space = space
             .with_keys(keys)
@@ -1088,6 +1127,7 @@ impl<'a> Canvas<'a> {
             navigation: self.navigation,
             wheel: self.tool_wheel,
             editor_input: self.editor_input.clone(),
+            placed_inputs: self.placed_inputs.clone(),
             editor: cx.editor_handle(),
             pasted: self.pasted.clone(),
         }
@@ -1194,6 +1234,8 @@ pub struct ToolPass {
     pub(crate) navigation: NavigationOptions,
     /// The editor part's inputs of this pass, in the order they arrived; the body applies them to its own document.
     pub editor_input: Arc<[EditorInput]>,
+    /// Same inputs with their event order keys, used by [`ToolPass::editor_steps`].
+    placed_inputs: Arc<[((usize, u8), EditorInput)]>,
     /// The editor part of this pass, through which the body reports its editor state; `None` without an editor.
     pub editor: Option<EditorHandle>,
     /// The text of the paste the editor part takes this pass (its [`EditorInput::Edit`] of
@@ -1204,6 +1246,23 @@ pub struct ToolPass {
 }
 
 impl ToolPass {
+    /// The editor part's inputs of this pass and the app-scope commands that keys fired in the same pass, as one
+    /// stream in the order their events arrived (`EditorStep::Input` and `EditorStep::Command`).
+    ///
+    /// A command a key fired comes between the inputs typed before and after its chord, so a shortcut that closes
+    /// the window or switches the active document stops later same-frame typing from reaching the editor. Key-fired
+    /// app commands taken here are marked delivered and omitted from the next `FrameOutput::fired`; `QuitCommand`,
+    /// `ToolWindowCommand` and non-key commands remain in `FrameOutput::fired` and never appear in this stream. Because this drains all matching key-fired app commands into
+    /// the returned vector, a caller that stops iterating early must either handle or accept dropping any later
+    /// `EditorStep::Command` items in the stream.
+    ///
+    /// When the editor part does not hold focus this pass, no app commands are taken and only the pass's inputs are
+    /// returned.
+    pub fn editor_steps(&self, ctx: &Context) -> Vec<EditorStep<CommandRef>> {
+        let commands = if self.editor.as_ref().is_some_and(EditorHandle::focused) { take_key_fired(ctx) } else { Vec::new() };
+        EditorStep::interleave(self.placed_inputs.iter().cloned(), commands.into_iter().map(|fired| (fired.command.clone(), fired)))
+    }
+
     /// Notes the input-method receipt between the stamps `before` and `after` for the canvas's editor part; true when the
     /// stamps prove the engine applied it.
     /// A canvas without an editor part notes nothing and proves nothing.
@@ -1329,8 +1388,10 @@ impl Component for Canvas<'_> {
         let ctx = &cx.response.ctx;
         let screen = ctx.layer_transform_to_global(cx.response.layer_id).map_or(cx.visible, |map| map * cx.visible);
         remember_middle_canvas(ctx, cx.core.id, screen);
-        // Taken once: `Cx::editor_input` empties the pass's inputs, and the body reads them from the `ToolPass`.
-        self.editor_input = cx.editor_input().collect::<Vec<_>>().into();
+        // Taken once: `Cx::placed_editor_inputs` empties the pass's inputs, and the body reads them from the `ToolPass`.
+        let placed: Vec<((usize, u8), EditorInput)> = cx.placed_editor_inputs().collect();
+        self.editor_input = placed.iter().map(|(_, input)| input.clone()).collect::<Vec<_>>().into();
+        self.placed_inputs = placed.into();
         self.pasted = match cx.clipboard().paste() {
             crate::runtime::pending::Pending::Ready(content) => content.text.clone(),
             _ => None,
@@ -1477,7 +1538,8 @@ impl Container for Canvas<'_> {}
 
 /// `view` inside the document's scroll bounds with Overscroll off: the one clamp of a canvas's view, the canvas's own
 /// and a tool's alike. `bounds` is the document's size and the room, in points, the view may scroll past its edges
-/// ([`ViewTarget::scroll`]). A view with no rect yet, or a canvas without a document, is left as it is.
+/// ([`ViewTarget::scroll`]), in the part of the view the chrome over it leaves ([`ViewTarget::covered`]). A view with no
+/// rect yet, or a canvas without a document, is left as it is.
 fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &NavigationOptions) -> CanvasView {
     if let Some(target) = bounds
         && !target.is_unbounded()
@@ -1485,13 +1547,15 @@ fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &Naviga
         && view.rect.width() > 0.0
         && view.rect.height() > 0.0
     {
-        let document = DocRect::from_origin_size(Point::ZERO, target.document);
-        if target.scroll == ScrollBounds::Image {
-            CanvasScrollbars::clamp_image(&mut view, document);
-        } else {
-            let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
-            CanvasScrollbars::clamp_with_margin(&mut view, document, margin);
-        }
+        tools::in_uncovered(&mut view, target.covered, |view| {
+            let document = DocRect::from_origin_size(Point::ZERO, target.document);
+            if target.scroll == ScrollBounds::Image {
+                CanvasScrollbars::clamp_image(view, document);
+            } else {
+                let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
+                CanvasScrollbars::clamp_with_margin(view, document, margin);
+            }
+        });
     }
     view
 }
