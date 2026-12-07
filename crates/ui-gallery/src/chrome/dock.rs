@@ -8,7 +8,7 @@ use super::variants::{VariantsEvent, VariantsIn};
 use crate::viewer::{Browser, ComponentsPreview, GalleryCommands, PanelId, Preview, PreviewState, Row};
 use craft_behavior::dock::Permissions;
 use craft_theme::{AppId, ColorToken, ThemeId};
-use craft_theme_editor::{Specimens, ThemeCommands, ThemeList, ThemePanels, WorkspaceCommands};
+use craft_theme_editor::{PickedPart, Specimens, ThemeCommands, ThemeList, ThemePanels, WorkspaceCommands};
 use craft_ui::contract::{BodyCx, Outbox, ShowContainer as _, SizeLimits, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::docking::{DockHeights, DockPanels, PanelSpec, PanelSpecs};
@@ -47,6 +47,10 @@ pub struct GalleryDock<'a> {
     pub roles: Vec<ColorToken>,
     /// The preview's regions trace their components' styles (see `scenes::traces`).
     pub traced: bool,
+    /// The part the editor has selected, which the preview outlines.
+    pub picked: Option<PickedPart>,
+    /// The part the preview's pick tool picked in this pass.
+    pub pick_out: Option<PickedPart>,
     /// The app scope the context bar shows; the shell takes a change after the dock.
     pub scope_app: Option<AppId>,
     /// The apps the scope offers.

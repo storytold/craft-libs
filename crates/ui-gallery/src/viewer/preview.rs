@@ -73,6 +73,8 @@ pub struct PreviewState {
     pub zoom: usize,
     /// Whether the places of the selection are outlined.
     pub uses: bool,
+    /// The pick tool is on: hover outlines the element under the pointer and a click selects it.
+    pub pick: bool,
     /// The share of the light side when both modes show.
     pub modes_split: SplitSize,
     /// The share of the document's row when another theme shows below it.
@@ -91,6 +93,7 @@ impl Default for PreviewState {
             picking: false,
             zoom: FIT,
             uses: true,
+            pick: false,
             modes_split: EVEN,
             themes_split: EVEN,
         }
@@ -163,6 +166,7 @@ impl PreviewState {
             ViewCommands::CompareTheme if self.other.is_some() => self.other = None,
             ViewCommands::CompareTheme => self.picking = true,
             ViewCommands::HighlightUses => self.uses = !self.uses,
+            ViewCommands::PickTool => self.pick = !self.pick,
             ViewCommands::ZoomIn => self.zoom = (self.zoom + 1).min(ZOOM_STEPS.len() - 1),
             ViewCommands::ZoomOut => self.zoom = self.zoom.saturating_sub(1),
             ViewCommands::ZoomFit => self.zoom = FIT,
@@ -202,13 +206,14 @@ impl PreviewState {
         states.set(ViewCommands::CompareBase, CommandState::new().enabled(facts.has_base).checked(self.against() == Some(Against::Base)));
         states.set(ViewCommands::CompareTheme, CommandState::new().checked(self.other.is_some()));
         states.set(ViewCommands::HighlightUses, CommandState::new().checked(self.uses));
+        states.set(ViewCommands::PickTool, CommandState::new().checked(self.pick));
         states.set(ViewCommands::ZoomIn, CommandState::new().enabled(self.zoom + 1 < ZOOM_STEPS.len()));
         states.set(ViewCommands::ZoomOut, CommandState::new().enabled(self.zoom > 0));
         states.set(ViewCommands::ZoomFit, CommandState::new().enabled(self.zoom != FIT));
     }
 
     /// The values [`PreviewState::states`] reads, for the key of the command states.
-    pub fn command_key(&self) -> [u8; 8] {
+    pub fn command_key(&self) -> [u8; 9] {
         let against = |against: Option<Against>| against.map_or(0, |against| against as u8 + 1);
         [
             self.modes as u8,
@@ -218,6 +223,7 @@ impl PreviewState {
             against(self.held),
             u8::from(self.other.is_some()),
             u8::from(self.uses),
+            u8::from(self.pick),
             self.zoom as u8,
         ]
     }

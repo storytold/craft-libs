@@ -4,6 +4,7 @@
 
 use craft_behavior::Mixed;
 use craft_theme::{Appearance, ColorToken, Contrast, Mode, Size, TextSize, ThemeDef, Variant, Variants};
+use craft_theme_editor::{Inspector, Selected, Selection, resolve};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{CommandSet as _, Props as _, Show as _, ShowContainer as _, ThemeScope};
 use craft_ui::display::Text;
@@ -237,4 +238,119 @@ fn side_by_side_runs_and_replays_a_memoized_scene_once_per_side() {
     assert_eq!(labels(&fixture, "Count 1"), 2, "both sides show the change");
     fixture.idle(2);
     assert!(ran(&fixture).is_empty(), "an idle frame replays both");
+}
+
+/// The pick tool's host: the sides with the tool as the dock sets it, a scene whose primary Button counts its clicks, and
+/// the Inspector under them over the selection a click makes.
+struct PickHost {
+    state: Rc<RefCell<PreviewState>>,
+    selected: Rc<RefCell<Selected>>,
+    clicks: Rc<std::cell::Cell<u32>>,
+    fixture: Fixture,
+}
+
+fn pick_host(document: Arc<ThemeDef>) -> PickHost {
+    let state = Rc::new(RefCell::new(PreviewState::default()));
+    state.borrow_mut().pick = true;
+    let selected = Rc::new(RefCell::new(Selected::default()));
+    let clicks = Rc::new(std::cell::Cell::new(0u32));
+    let (shown, chosen, counted) = (Rc::clone(&state), Rc::clone(&selected), Rc::clone(&clicks));
+    let menus = Rc::new(RefCell::new(Menus::new()));
+    let mut fixture = Fixture::new(move |ui| {
+        // The menu bar puts the View commands and their keys in the window.
+        menus.borrow_mut().show(ui);
+        let mut state = shown.borrow_mut();
+        let sides = sides_of(&state, &document);
+        let mut layout = SidesLayout::of(&state);
+        layout.picked = chosen.borrow().get().part().copied();
+        layout.traced = true;
+        let counted = Rc::clone(&counted);
+        let mut scene = move |ui: &mut Ui, _: &Side| {
+            Stack::new().show(ui, |ui, _| {
+                if craft_ui::contract::clicked(&Button::new("Copy").variant(Variant::PRIMARY).show(ui)) {
+                    counted.set(counted.get() + 1);
+                }
+                Text::new("Clipboard").show(ui);
+            });
+        };
+        Stack::new().fill().show(ui, |ui, _| {
+            ui.allocate_ui(vec2(640.0, 160.0), |ui| show_sides(ui, &mut layout, &sides, &[], &mut scene));
+            let selected = chosen.borrow().clone();
+            let out = Inspector::new(&selected, &[]).show(ui);
+            if let Some(select) = out.select {
+                chosen.borrow_mut().select(select);
+            }
+        });
+        if let Some(part) = layout.pick_out {
+            chosen.borrow_mut().select(Selection::Part(part));
+        }
+        layout.store(&mut state);
+    });
+    fixture.room(vec2(640.0, 480.0)).settle();
+    PickHost { state, selected, clicks, fixture }
+}
+
+/// With the pick tool on, a click on the primary Button selects its part instead of pressing it. The part view names the
+/// role of its fill, and following the role's link selects the role.
+#[trial]
+fn picking_a_primary_button_selects_its_part_and_the_part_view_names_its_fill() {
+    let (document, _) = themes();
+    let mut host = pick_host(Arc::clone(&document));
+    let button = host.fixture.by_label("Copy").expect("the button");
+    host.fixture.click(&button).settle();
+    assert_eq!(host.clicks.get(), 0, "the scene's button takes no input while the tool is on");
+    let selection = host.selected.borrow().get().clone();
+    let Selection::Part(part) = selection else { panic!("a part is selected: {selection:?}") };
+    let resolved = resolve(host.fixture.ctx(), &part).expect("the part resolves in its side's record");
+    assert_eq!(resolved.recorded.elements[resolved.at].component, "Button");
+    let trace = resolved.trace().expect("the region traces for the part");
+    let fill = trace.slot("surface.fill", SlotState::Off(craft_theme::State::Rest)).expect("a fill");
+    assert_eq!(fill.source, craft_ui::style::SlotSource::Role(ColorToken::AccentStrong));
+    let row = host.fixture.by_label("surface.fill").expect("the part view's fill row");
+    assert!(host.fixture.tree().name_of(row.node).is_some());
+    let link = host.fixture.by_label("Select the role").expect("the fill row's link");
+    host.fixture.click(&link).settle();
+    assert!(matches!(host.selected.borrow().get(), Selection::Role(_)), "the link selects a role");
+}
+
+/// Esc ends the tool; after that the scene's button takes its click again.
+#[trial]
+fn esc_ends_the_pick_tool_and_the_scene_takes_input_again() {
+    let (document, _) = themes();
+    let mut host = pick_host(document);
+    assert!(host.state.borrow().pick);
+    host.fixture.frame(vec![input::key_press(Key::Escape, Modifiers::NONE)]);
+    host.fixture.settle();
+    assert!(!host.state.borrow().pick, "Esc turns the tool off");
+    let button = host.fixture.by_label("Copy").expect("the button");
+    host.fixture.click(&button).settle();
+    assert_eq!(host.clicks.get(), 1, "the button takes the click");
+    assert_eq!(*host.selected.borrow().get(), Selection::None);
+}
+
+/// With the tool on and a part picked, idle frames run no memoized view: the scene is the count scene, which replays.
+#[trial]
+fn idle_frames_with_the_pick_tool_on_run_no_view() {
+    let (document, _) = themes();
+    let state = Rc::new(RefCell::new(PreviewState::default()));
+    state.borrow_mut().pick = true;
+    let count = Rc::new(RefCell::new(craft_ui::contract::Tracked::new(0u32)));
+    let (shown, counted) = (Rc::clone(&state), Rc::clone(&count));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = shown.borrow_mut();
+        let sides = sides_of(&state, &document);
+        let mut layout = SidesLayout::of(&state);
+        layout.pick = true;
+        layout.traced = true;
+        let count = counted.borrow();
+        show_sides(ui, &mut layout, &sides, &[], &mut |ui, _| {
+            let _ = craft_ui::contract::MemoView::new("scene", CountProps { count: &count }, count_view).show(ui);
+        });
+        layout.store(&mut state);
+    });
+    fixture.room(vec2(640.0, 240.0)).settle();
+    fixture.idle(3);
+    let ran: Vec<_> =
+        last_frame_memo_runs(fixture.ctx()).into_iter().filter(|(ty, _, run)| ty.contains("CountProps") && *run == MemoRun::Ran).collect();
+    assert!(ran.is_empty(), "an idle frame replays the scene: {ran:?}");
 }

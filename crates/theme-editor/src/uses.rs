@@ -142,7 +142,7 @@ pub fn highlighted_roles(selection: &Selection, graph: Option<&DependencyGraph>)
 }
 
 /// Whether the regions trace their components' styles for `selection`: the Used by line needs the records of a role or
-/// a seed even while the outlines are off. The host adds its own reasons (Highlight Uses).
+/// a seed, and a picked part's views read its own trace, even while the outlines are off. The host adds its own reasons (Highlight Uses).
 pub fn traces_for(selection: &Selection) -> bool {
-    matches!(selection, Selection::Role(_) | Selection::Issue(_) | Selection::Seed(_))
+    matches!(selection, Selection::Role(_) | Selection::Issue(_) | Selection::Seed(_) | Selection::Part(_))
 }

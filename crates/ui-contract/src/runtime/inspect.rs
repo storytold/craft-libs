@@ -256,6 +256,23 @@ impl Recorded {
         Some(hit.map_or(element.rect, |hit| hit.rect))
     }
 
+    /// `rect`, in the points of the region's layer, in screen points.
+    pub fn to_screen(&self, ctx: &Context, rect: Rect) -> Rect {
+        areas::layer_to_screen(ctx, self.layer) * rect
+    }
+
+    /// The innermost component (not a part) whose box holds the screen point `at`: the deepest, and the later of equals.
+    pub fn innermost_at(&self, ctx: &Context, at: egui::Pos2) -> Option<usize> {
+        let held = self.elements.iter().enumerate().filter(|(_, element)| element.part.is_none() && self.to_screen(ctx, element.rect).contains(at));
+        held.max_by_key(|(index, element)| (element.depth, *index)).map(|(index, _)| index)
+    }
+
+    /// The component the one at `index` sits in; `index` itself at the top.
+    pub fn parent_of(&self, index: usize) -> usize {
+        let depth = self.elements[index].depth;
+        self.elements[..index].iter().rposition(|element| element.part.is_none() && element.depth < depth).unwrap_or(index)
+    }
+
     /// The stop rect of the element at `index` (as [`Recorded::stop_rect`]) mapped into the layer `target`.
     ///
     /// A region on another layer than its reader (a title bar's toolbar read from the ribbon's layer) has rects in

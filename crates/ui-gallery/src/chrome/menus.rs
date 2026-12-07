@@ -208,6 +208,8 @@ fn model(lists: &MenuLists) -> MenuBar {
     let theme = Menu::new(
         "Theme",
         vec![
+            Item::new(ViewCommands::PickTool, label_of(ViewCommands::PickTool)).check(false).into(),
+            Node::Separator,
             Node::submenu("Scope", scope),
             item(WorkspaceCommands::RemoveAppValues),
             Node::submenu("Variants", WorkspaceCommands::VARIANTS.into_iter().map(|(command, _)| radio(command, label_of(command))).collect()),

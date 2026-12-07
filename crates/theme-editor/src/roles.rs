@@ -209,6 +209,8 @@ impl<'a> RolesPanel<'a> {
                 };
                 let current = now.role();
                 let marked = driven(graphs, selected);
+                // A picked part marks each role its style takes.
+                let part_roles: Vec<ColorToken> = now.part().map(|part| crate::inspector::roles_of(ui.ctx(), part)).unwrap_or_default();
                 let groups = groups(infos, session, graphs, &seed_driven, saved, theme, scope, mode, changed);
                 let revealed = reveal.and_then(|row| row.role());
                 if let Some(group) = revealed.and_then(|token| groups.iter().find(|(_, tokens)| tokens.contains(&token))) {
@@ -238,7 +240,10 @@ impl<'a> RolesPanel<'a> {
                     Key::Role(token) => by_token.get(token).map_or_else(ListRow::spacer, |info| {
                         let edited = changed.is_some_and(|changed| changed.contains(token));
                         let how = seed.zip(seed_driven.get(token)).map(|(seed, reached)| reached_code(seed, *reached));
-                        let side = marked_seed.zip(marked.get(token)).map(|(seed, _)| format!("driven by {}", seed_code(seed)));
+                        let side = marked_seed
+                            .zip(marked.get(token))
+                            .map(|(seed, _)| format!("driven by {}", seed_code(seed)))
+                            .or_else(|| part_roles.contains(token).then(|| "used by the picked part".to_owned()));
                         role_row(info, shown, mode, edited, how, side, app_code(scope), read_only.is_some())
                     }),
                 });

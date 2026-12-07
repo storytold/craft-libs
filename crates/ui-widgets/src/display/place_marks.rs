@@ -61,7 +61,7 @@ pub struct PlaceMarksStyle {
 }
 
 /// Outlines over places, drawn where it is shown with `show_at` (the rect of the picture the places are in) and cut to
-/// that rect. It takes no input. Shown outside the picture's own theme scope, it draws in the interface's accent, so a
+/// that rect. It takes no input, unless it is `picking`. Shown outside the picture's own theme scope, it draws in the interface's accent, so a
 /// mark reads the same over every theme the picture shows.
 ///
 /// A picture shown zoomed passes its zoom: the marks are drawn in the zoomed picture's points, and the lines keep their
@@ -77,12 +77,16 @@ pub struct PlaceMarks {
     /// The zoom the picture is shown at; 1 by default.
     #[prop(quantity = "a scale factor")]
     zoom: f32,
+    /// The picture takes the pointer (a pick tool is on): a click on it is the output's click, and what is under it
+    /// takes no press. The pointer's place is read with `pointer::hover_point_in`.
+    #[prop]
+    picking: bool,
 }
 
 impl PlaceMarks {
     /// Outlines over `marks`.
     pub fn new(marks: Vec<Mark>) -> Self {
-        PlaceMarks { common: Common::new(), marks, tag: None, zoom: 1.0 }
+        PlaceMarks { common: Common::new(), marks, tag: None, zoom: 1.0, picking: false }
     }
 }
 
@@ -113,7 +117,7 @@ impl Component for PlaceMarks {
     }
 
     fn sense(&self) -> Sense {
-        Sense::empty()
+        if self.picking { Sense::CLICK } else { Sense::empty() }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

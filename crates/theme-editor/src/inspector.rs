@@ -4,9 +4,12 @@
 
 mod app_icon;
 mod icon;
+mod part;
 mod role;
 pub(crate) mod seed;
 mod used_by;
+
+pub use part::{Resolved, resolve, roles_of};
 
 use crate::app_icons::{AppIconRefusal, AppIconsAction};
 use crate::editing::{ReadOnly, Refusal};
@@ -248,6 +251,7 @@ impl<'a> Inspector<'a> {
                 // in the head alone.
                 Selection::Icon(name) => icon::icon_view(ui, name, editing.as_ref(), &mut out),
                 Selection::AppIcon(app, slot) => app_icon::app_icon_view(ui, app, *slot, editing.as_ref(), &mut out),
+                Selection::Part(picked) => part::part_view(ui, picked, &mut out),
                 Selection::None | Selection::Shape(_) => {}
             }
         });
@@ -256,8 +260,11 @@ impl<'a> Inspector<'a> {
 }
 
 /// The code the head shows for `selection`.
-fn title(selection: &Selection) -> String {
+fn title(ctx: &egui::Context, selection: &Selection) -> String {
     match selection {
+        Selection::Part(part) => {
+            part::resolve(ctx, part).map_or_else(|| "part".to_owned(), |resolved| resolved.recorded.elements[resolved.at].component.to_owned())
+        }
         Selection::None => "—".to_owned(),
         Selection::Seed(seed) => crate::code::seed_code(*seed).to_owned(),
         Selection::Role(token) => token.path().to_owned(),
@@ -278,7 +285,7 @@ fn head(ui: &mut Ui, selected: &Selected, modes: &[Arc<ModeExplained>], editing:
         if clicked(&IconButton::new(IconId::new("chevron_right")).label("Forward").tooltip("Forward").enabled(selected.can_forward()).show(ui)) {
             out.step = Some(Step::Forward);
         }
-        Text::new(title(selection)).role(TypeRole::Heading).show(ui);
+        Text::new(title(ui.ctx(), selection)).role(TypeRole::Heading).show(ui);
         if let Some(token) = selection.role() {
             if editing.is_some_and(|editing| role::changed(editing, modes, token)) {
                 Text::new("●").shade(Shade::Muted).tooltip("Changed").show(ui);
