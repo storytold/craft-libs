@@ -1029,6 +1029,9 @@ impl Component for TimelineRuler<'_> {
         let left = rect.left();
         let rate = axis.format.rate;
         let shown = cx.value().copied().unwrap_or(Tick::ZERO);
+        // A video editor's timeline ruler stands its labels over a short tick row; an inspector's lane header keeps the
+        // labels beside their ticks over the whole tick body, as its small ruler always did.
+        let video_rows = style.video && self.look == RulerLook::Timeline;
 
         if self.look == RulerLook::Monitor {
             self.paint_monitor(ui, cx, &axis, rect);
@@ -1042,7 +1045,7 @@ impl Component for TimelineRuler<'_> {
             let to = self.in_out.1.map_or(axis.end, |out| out + rate.frame_duration());
             // A video editor's range shades the tick row under the labels, not the labels; the standard one the whole
             // tick body.
-            let shaded = if style.video { tick_row(body, style) } else { body };
+            let shaded = if video_rows { tick_row(body, style) } else { body };
             let span =
                 Rect::from_min_max(Pos2::new(axis.x_of(from, left), shaded.top()), Pos2::new(axis.x_of(to, left), shaded.bottom())).intersect(rect);
             draw.fill(&shape(span), style.shade);
@@ -1075,13 +1078,13 @@ impl Component for TimelineRuler<'_> {
         }
 
         let ticks = ruler_ticks(&axis, rect.width(), spaced_ladder(rate.timecode_base(), style.line, style.label_gap));
-        if style.video {
+        if video_rows {
             self.paint_video_ticks(ui, cx, &axis, &ticks, rect, body);
         } else {
             let marks: Vec<TickMark> = ticks.iter().map(|tick| TickMark::new(axis.x_of(tick.at, left) - left, tick.rank)).collect();
             ui.content_painter(cx).ticks(body, TickEdge::Bottom, RulerFace::Edge, &marks);
         }
-        for (tick, text) in ticks.iter().filter(|_| !style.video).filter_map(|tick| tick.label.as_ref().map(|text| (tick, text))) {
+        for (tick, text) in ticks.iter().filter(|_| !video_rows).filter_map(|tick| tick.label.as_ref().map(|text| (tick, text))) {
             let layout = draw.layout(&TextRun::new(text.as_str()).role(style.label.role).color(color), f32::INFINITY);
             let at = Pos2::new(axis.x_of(tick.at, left) + style.pad, body.top());
             let text_rect = Rect::from_min_size(at, layout.size());

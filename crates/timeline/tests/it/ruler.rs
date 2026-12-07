@@ -1132,6 +1132,27 @@ fn the_standard_head_hangs_from_the_top_and_the_video_head_stands_on_the_ticks()
     assert!(video.top() > ruler.top() + 0.5 && (video.bottom() - ruler.bottom()).abs() < head.height(), "it stands low: {video:?} in {ruler:?}");
 }
 
+/// An inspector's lane header (`RulerLook::Lane`) keeps its labels beside their ticks inside the ruler under the
+/// video look too: the video timeline ruler's labels over a short tick row would rise past its top edge.
+#[trial]
+fn a_lane_ruler_keeps_its_labels_whole_under_the_video_look() {
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let mut playhead = secs(5.0);
+        let format = TimeFormat::timecode(FrameRate::FPS_30);
+        TimelineView::new("Time", Bind::bound(&mut view), format, secs(600.0)).strip().show(ui, |ui, _| {
+            TimelineRuler::new("Time ruler", Bind::bound(&mut playhead)).look(RulerLook::Lane).show(ui);
+        });
+    });
+    fixture.root_value(TimelineLook::Video).room(vec2(WIDTH, 120.0)).settle();
+    let ruler = fixture.by_label("Time ruler").expect("the ruler").rect;
+    let labels: Vec<Rect> = fixture.texts().iter().filter(|run| run.text.matches(':').count() == 3).map(|run| run.rect).collect();
+    assert!(!labels.is_empty(), "the lane ruler is labelled");
+    for label in labels {
+        assert!(label.top() >= ruler.top() - 0.5, "a label stands inside the ruler: {label:?} in {ruler:?}");
+    }
+}
+
 /// A work-area drag whose ruler turns read-only or disabled mid-drag still ends, as cancelled, and leaves nothing for
 /// a later drag: the host never holds a begun drag open.
 #[trial]
