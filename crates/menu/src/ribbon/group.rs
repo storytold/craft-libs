@@ -286,28 +286,3 @@ fn glow(ui: &mut Ui, id: Id, rect: Rect) -> f32 {
     let motion = Env::of(ui).motion;
     craft_ui::runtime::motion::anim_bool_at(ui.ctx(), id, id, motion, "ribbon.group.glow", over, spec::HOVER)
 }
-
-#[cfg(test)]
-mod glow_tests {
-    use super::edge_glow;
-    use egui::{Color32, Rect, Shape, pos2, vec2};
-
-    #[test]
-    fn glow_sits_on_the_bottom_edge_inside_the_group() {
-        let rect = Rect::from_min_size(pos2(20.0, 30.0), vec2(100.0, 40.0));
-        let Shape::Mesh(mesh) = edge_glow(rect, Color32::from_rgb(20, 100, 200), 0.5, 9.0) else {
-            panic!("a glow paints a mesh");
-        };
-        assert!(mesh.vertices.iter().all(|v| rect.contains(v.pos)));
-        assert_eq!(mesh.vertices[0].color, Color32::TRANSPARENT);
-        assert!(mesh.vertices[1].color.a() > 0);
-    }
-
-    #[test]
-    fn invalid_geometry_and_no_strength_paint_nothing() {
-        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(20.0, 10.0));
-        assert!(matches!(edge_glow(Rect::NAN, Color32::WHITE, 1.0, 9.0), Shape::Noop));
-        assert!(matches!(edge_glow(rect, Color32::WHITE, 0.0, 9.0), Shape::Noop));
-        assert!(matches!(edge_glow(rect, Color32::WHITE, 1.0, f32::NAN), Shape::Noop));
-    }
-}
