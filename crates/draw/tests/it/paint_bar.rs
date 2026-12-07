@@ -348,22 +348,24 @@ fn the_brushs_angle_reports_text_it_does_not_take_once_with_the_angle_it_keeps()
     fixture.idle(3);
     assert_eq!(host.borrow().invalid.len(), 1, "leaving after Enter reports nothing more: {:?}", host.borrow().invalid);
 
-    let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.angle = 30.0);
-    page_to_end(&mut fixture);
-    let field = fixture.by_label("Angle").expect("the Brush's bar shows the Angle");
-    fixture.click(&field);
-    fixture.key(Key::A, Modifiers::COMMAND);
-    fixture.type_text("90");
-    fixture.settle();
-    fixture.key(Key::A, Modifiers::COMMAND);
-    fixture.type_text("abc");
-    fixture.settle();
-    fixture.key(Key::Tab, Modifiers::NONE);
-    fixture.idle(3);
-    let host = host.borrow();
-    assert_eq!(host.values.angle, 30.0, "leaving keeps the angle the edit started from");
-    let kept: Vec<f64> = host.invalid.iter().map(|alert| alert.kept).collect();
-    assert_eq!(kept, [30.0], "reported once, with the angle kept");
+    for end in [Key::Tab, Key::Enter] {
+        let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.angle = 30.0);
+        page_to_end(&mut fixture);
+        let field = fixture.by_label("Angle").expect("the Brush's bar shows the Angle");
+        fixture.click(&field);
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.type_text("90");
+        fixture.settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.type_text("abc");
+        fixture.settle();
+        fixture.key(end, Modifiers::NONE);
+        fixture.idle(3);
+        let host = host.borrow();
+        assert_eq!(host.values.angle, 30.0, "{end:?} keeps the angle the edit started from");
+        let kept: Vec<f64> = host.invalid.iter().map(|alert| alert.kept).collect();
+        assert_eq!(kept, [30.0], "{end:?}: reported once, with the angle kept");
+    }
 }
 
 #[trial]

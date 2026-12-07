@@ -246,8 +246,10 @@ struct AngleCollected {
     events: EditEvents<Option<f64>>,
     alert: Option<RangeAlert>,
     invalid: Option<RangeAlert>,
-    /// An edit ended on text that does not parse: its alert names the angle kept once the events applied.
+    /// An edit ended on text that does not parse: its alert names the angle the edit restores.
     unparsed_end: bool,
+    /// The angle the gesture still open after the pass started from, which its cancel restores.
+    open_start: Option<f64>,
 }
 
 /// The alert of an Angle entry the field does not report itself, worded as the field words its range; the angle is
@@ -277,6 +279,28 @@ fn unparsed_end<T>(ui: &Ui, edit: &EditResponse<T>) -> bool {
     // An Enter reports the end itself, so the focus it gives up reports nothing more.
     ui.data_mut(|d| d.insert_temp(id, edit.unparsed && !entered));
     !edit.escaped && (entered || (was_unparsed && edit.text_lost_focus))
+}
+
+/// The value the field's gesture still open after this pass started from, kept in memory from its `Begin` until it
+/// ends.
+fn open_start(ui: &Ui, edit: &EditResponse<Option<f64>>) -> Option<f64> {
+    let id = edit.response.id.with("open_start");
+    let mut start = ui.data(|d| d.get_temp::<f64>(id));
+    for event in &edit.events {
+        match event {
+            EditEvent::Begin { before: Mixed::Same(before), .. } => start = *before,
+            EditEvent::Commit { .. } | EditEvent::Cancel { .. } | EditEvent::Set { .. } => start = None,
+            _ => {}
+        }
+    }
+    ui.data_mut(|d| {
+        if let Some(start) = start {
+            d.insert_temp(id, start);
+        } else {
+            d.remove::<f64>(id);
+        }
+    });
+    start
 }
 
 /// Whether the smoothing options popover is open.
@@ -513,6 +537,9 @@ impl<M: Value> Pass<'_, M> {
             for event in field.edit.events.clone() {
                 sink.events.push(event);
             }
+            if checked {
+                sink.open_start = open_start(ui, &field.edit);
+            }
             match field.out_of_range {
                 // A whole-only field reports a typed fraction like a number past its range; inside it, the Brush's
                 // Angle takes it for text it does not take.
@@ -524,7 +551,7 @@ impl<M: Value> Pass<'_, M> {
                 sink.unparsed_end = true;
             }
         });
-        let AngleCollected { events, alert, invalid, unparsed_end } = collected.into_inner();
+        let AngleCollected { events, alert, invalid, unparsed_end, open_start } = collected.into_inner();
         // The Brush's Angle committed empty keeps the angle, with the range alert.
         let blank = |event: &EditEvent<Option<f64>>| matches!(event, EditEvent::Commit { after: None, .. } | EditEvent::Set { after: None, .. });
         let committed_blank = checked && events.iter().any(blank);
@@ -544,13 +571,14 @@ impl<M: Value> Pass<'_, M> {
                 v.angle = degrees;
             }
         });
-        // The alerts the field does not report name the angle kept once the events applied: a rejected leave restores
-        // the angle the edit started from, not the number typed before.
+        // The alerts the field does not report name the angle kept once the events applied. A rejected edit restores the
+        // angle it started from, not the number typed before: a leave's cancel has already applied it, an Enter's comes
+        // in a later pass.
         let alert = alert.or_else(|| committed_blank.then(|| angle_alert(self.values.angle)));
         if alert.is_some() {
             self.out_of_range = alert;
         }
-        let invalid = invalid.or_else(|| unparsed_end.then(|| angle_alert(self.values.angle)));
+        let invalid = invalid.or_else(|| unparsed_end.then(|| angle_alert(open_start.unwrap_or(self.values.angle))));
         if invalid.is_some() {
             self.invalid_entry = invalid;
         }
