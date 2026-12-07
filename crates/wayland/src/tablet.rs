@@ -332,6 +332,8 @@ fn run(mut queue: EventQueue<Reader>, mut reader: Reader, registry: WlRegistry, 
             break;
         }
     }
+    #[cfg(test)]
+    tests::count_stop();
     // The window's connection stays open after the reader stops, so the compositor's objects are destroyed here:
     // otherwise its tablet seats would stay bound and keep the pen from moving the pointer. A roundtrip first takes in
     // the tablets, tools and pads announced but not yet dispatched, without reporting their events.
@@ -750,19 +752,30 @@ mod tests {
         }
     }
 
-    /// The names of reader threads that have stopped, recorded by [`CountClose`].
+    /// The names of reader threads that have stopped, recorded by [`CountClose`] and by [`count_stop`].
     static CLOSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-    /// Blocks until the reader thread named `name` has started more than `seen` waits on the socket (`true`) or has
-    /// stopped (`false`).
+    /// Records that the current reader thread left its dispatch loop and polls the socket for events no more.
+    pub(super) fn count_stop() {
+        let name = std::thread::current().name().unwrap_or_default().to_owned();
+        CLOSED.lock().unwrap_or_else(PoisonError::into_inner).push(name);
+        // Taking the wait lock orders this notification after a waiter's check of `CLOSED`.
+        drop(WAITS.lock().unwrap_or_else(PoisonError::into_inner));
+        WAIT_RECORDED.notify_all();
+    }
+
+    /// Blocks until the reader thread named `name` has started more than `seen` waits on the socket (`true`), or has
+    /// left its dispatch loop or stopped (`false`). A reader in its dispatch loop starts a new wait at least once every
+    /// [`POLL_INTERVAL`] while no events arrive, so one of the two always happens.
     fn wait_for_more_waits(name: &str, seen: usize) -> bool {
         let mut waits = WAITS.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            if waits.iter().filter(|wait| *wait == name).count() > seen {
-                return true;
-            }
+            // Checked first: the shutdown after the dispatch loop also waits on the socket.
             if CLOSED.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|closed| closed == name) {
                 return false;
+            }
+            if waits.iter().filter(|wait| *wait == name).count() > seen {
+                return true;
             }
             waits = WAIT_RECORDED.wait(waits).unwrap_or_else(PoisonError::into_inner);
         }
