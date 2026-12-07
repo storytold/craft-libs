@@ -45,6 +45,10 @@ struct Faulty {
     locked_renames: Cell<u32>,
     renames: Cell<u32>,
     permission_error: Option<io::ErrorKind>,
+    /// Simulate a volume without hard links.
+    no_hard_links: bool,
+    /// Fail the folder flush after the file is in place with this kind.
+    sync_dir_error: Option<io::ErrorKind>,
     /// Simulate a network filesystem exposing the same fixed mode on every new file.
     #[cfg(unix)]
     fixed_mode: Option<u32>,
@@ -85,6 +89,9 @@ impl AtomicFs for Faulty {
     }
     fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.events.borrow_mut().push("hard_link");
+        if self.no_hard_links {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "injected: no hard links"));
+        }
         RealFs.hard_link(from, to)
     }
     fn remove(&self, path: &Path) -> io::Result<()> {
@@ -93,6 +100,9 @@ impl AtomicFs for Faulty {
     }
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
         self.events.borrow_mut().push("sync_dir");
+        if let Some(kind) = self.sync_dir_error {
+            return Err(io::Error::new(kind, "injected folder flush failure"));
+        }
         RealFs.sync_dir(dir)
     }
     #[cfg(unix)]
@@ -123,10 +133,100 @@ fn failed_flush_keeps_original() {
     std::fs::write(&p, ORIGINAL).ok();
     let fs = Faulty { fail_sync: true, ..Default::default() };
     let e = atomic_write_custom(&fs, NO_RETRY, &p, &[7u8; 4096]);
+    assert!(e.as_ref().is_err_and(|e| !written_but_not_flushed(e)), "{e:?}");
     assert_eq!(e.map_err(|e| e.kind()), Err(io::ErrorKind::StorageFull));
     assert_eq!(std::fs::read(&p).ok(), Some(ORIGINAL.to_vec()));
     assert_eq!(fs.renames.get(), 0);
     assert_no_temp(&d.0);
+}
+
+/// A folder flush that fails after the replacement is reported, with the new content already in
+/// place and no stage left; a retried save works.
+#[test]
+fn a_failed_folder_flush_after_a_replacement_is_reported() {
+    let d = TempDir::new("dir-flush-replace");
+    let p = d.0.join("doc.craft");
+    std::fs::write(&p, ORIGINAL).unwrap();
+    let fs = Faulty { sync_dir_error: Some(io::ErrorKind::PermissionDenied), ..Default::default() };
+    let e = atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    assert!(e.to_string().contains("was saved, but its folder could not be flushed"), "{e}");
+    assert!(written_but_not_flushed(&e), "{e}");
+    assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    assert_no_temp(&d.0);
+    atomic_write_custom(&Faulty::default(), NO_RETRY, &p, b"retried").unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"retried");
+}
+
+/// A failed folder flush after a new file is created is reported; the file stays.
+#[test]
+fn a_failed_folder_flush_after_a_new_file_is_reported() {
+    let d = TempDir::new("dir-flush-create");
+    let p = d.0.join("doc.craft");
+    let fs = Faulty { sync_dir_error: Some(io::ErrorKind::Other), ..Default::default() };
+    let e = write_new_custom(&fs, &p, b"created").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::Other);
+    assert!(e.to_string().contains("may not survive a power loss"), "{e}");
+    assert!(written_but_not_flushed(&e), "{e}");
+    assert_eq!(std::fs::read(&p).unwrap(), b"created");
+    assert_no_temp(&d.0);
+}
+
+/// A file system that can't flush folders counts as flushed.
+#[test]
+fn an_unsupported_folder_flush_is_success() {
+    let d = TempDir::new("dir-flush-unsupported");
+    for (n, kind) in [io::ErrorKind::Unsupported, io::ErrorKind::InvalidInput].into_iter().enumerate() {
+        let p = d.0.join(format!("doc{n}.craft"));
+        let fs = Faulty { sync_dir_error: Some(kind), ..Default::default() };
+        atomic_write_custom(&fs, NO_RETRY, &p, b"one").unwrap();
+        atomic_write_custom(&fs, NO_RETRY, &p, b"two").unwrap();
+        write_new_custom(&fs, &d.0.join(format!("new{n}.craft")), b"three").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+    }
+    assert_no_temp(&d.0);
+}
+
+/// A folder that can be searched and written but not read can't be opened to flush it, so a save
+/// into it succeeds.
+#[cfg(unix)]
+#[test]
+fn a_save_into_a_folder_without_read_permission_succeeds() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TempDir::new("dir-flush-unreadable");
+    let p = d.0.join("doc.craft");
+    std::fs::write(&p, ORIGINAL).unwrap();
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o300)).unwrap();
+    if std::fs::read_dir(&d.0).is_ok() {
+        // Running as root: the folder stays readable, so there is nothing to check.
+        return;
+    }
+    let replaced = atomic_write_custom(&RealFs, NO_RETRY, &p, b"new");
+    let created = write_new_custom(&RealFs, &d.0.join("new.craft"), b"created");
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+    replaced.unwrap();
+    created.unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    assert_eq!(std::fs::read(d.0.join("new.craft")).unwrap(), b"created");
+}
+
+/// A folder that can't even be searched any more is a failed flush, not one that can't be done.
+#[cfg(unix)]
+#[test]
+fn a_folder_without_any_access_is_a_failed_flush() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TempDir::new("dir-flush-no-access");
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(&d.0).is_ok() {
+        // Running as root: the folder stays readable, so there is nothing to check.
+        return;
+    }
+    let no_access = RealFs.sync_dir(&d.0).map_err(|e| e.kind());
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let search_only = RealFs.sync_dir(&d.0).map_err(|e| e.kind());
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(no_access, Err(io::ErrorKind::PermissionDenied));
+    assert_eq!(search_only, Err(io::ErrorKind::Unsupported));
 }
 
 #[test]
@@ -686,4 +786,611 @@ fn sweep_of_a_missing_folder_is_an_error() {
     let d = TempDir::new("sweep_missing");
     let err = sweep_temp_files(&d.0.join("absent"), std::time::Duration::ZERO).err().map(|e| e.kind());
     assert_eq!(err, Some(io::ErrorKind::NotFound));
+}
+
+/// The error a check gives for work canceled while the file was written.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct Canceled;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::fmt::Display for Canceled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("canceled")
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::error::Error for Canceled {}
+
+/// A check that passes until `cancel` is set, then fails with [`Canceled`]; it counts its calls.
+#[cfg(not(target_arch = "wasm32"))]
+fn cancel_check<'a>(cancel: &'a Cell<bool>, calls: &'a Cell<u32>) -> impl Fn(&Path) -> io::Result<()> + 'a {
+    move |_| {
+        calls.set(calls.get() + 1);
+        if cancel.get() { Err(io::Error::other(Canceled)) } else { Ok(()) }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_save_canceled_while_it_is_written_keeps_the_original() {
+    let d = TempDir::new("checked_cancel");
+    let p = d.0.join("doc.craft");
+    std::fs::write(&p, ORIGINAL).ok();
+    let (cancel, calls) = (Cell::new(false), Cell::new(0));
+    let e = atomic_write_checked(
+        &p,
+        |f| {
+            cancel.set(true);
+            f.write_all(b"new content")
+        },
+        cancel_check(&cancel, &calls),
+    );
+    assert!(e.err().and_then(|e| e.into_inner()).is_some_and(|e| e.is::<Canceled>()), "the check's error is returned as it is");
+    assert_eq!(calls.get(), 2);
+    assert_eq!(std::fs::read(&p).ok(), Some(ORIGINAL.to_vec()));
+    assert_no_temp(&d.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_refused_check_stops_the_save_before_anything_is_written() {
+    let d = TempDir::new("checked_refused");
+    let p = d.0.join("doc.craft");
+    let (cancel, calls) = (Cell::new(true), Cell::new(0));
+    let filled = Cell::new(false);
+    let e = atomic_write_checked(
+        &p,
+        |_| {
+            filled.set(true);
+            Ok(())
+        },
+        cancel_check(&cancel, &calls),
+    );
+    assert!(e.is_err());
+    assert!(!filled.get(), "the content was written although the check refused the save");
+    assert_eq!(calls.get(), 1);
+    assert!(!p.exists());
+    assert_no_temp(&d.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_save_canceled_while_the_rename_is_retried_keeps_the_original() {
+    let d = TempDir::new("checked_retry");
+    let p = d.0.join("doc.craft");
+    std::fs::write(&p, ORIGINAL).ok();
+    let fs = Faulty { locked_renames: Cell::new(1), ..Default::default() };
+    let (cancel, calls) = (Cell::new(false), Cell::new(0));
+    let check = |target: &Path| {
+        // Canceled once the first rename has failed on a held file.
+        cancel.set(fs.renames.get() > 0);
+        cancel_check(&cancel, &calls)(target)
+    };
+    let e = replace_with_options(
+        &fs,
+        RenameRetry { attempts: 3, first_delay_ms: 0 },
+        &p,
+        NewFilePermissions::default(),
+        |f| f.write_all(b"new"),
+        Some(&check),
+    );
+    assert!(e.err().and_then(|e| e.into_inner()).is_some_and(|e| e.is::<Canceled>()), "the check's error is returned as it is");
+    assert_eq!(fs.renames.get(), 1);
+    assert_eq!(std::fs::read(&p).ok(), Some(ORIGINAL.to_vec()));
+    assert_no_temp(&d.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_refused_check_is_not_retried_as_a_held_file() {
+    let d = TempDir::new("checked_no_retry");
+    let p = d.0.join("doc.craft");
+    std::fs::write(&p, ORIGINAL).ok();
+    let fs = Faulty::default();
+    let calls = Cell::new(0);
+    let check = |_: &Path| {
+        calls.set(calls.get() + 1);
+        if calls.get() > 1 { Err(io::Error::new(io::ErrorKind::PermissionDenied, "no longer allowed")) } else { Ok(()) }
+    };
+    let e = replace_with_options(
+        &fs,
+        RenameRetry { attempts: 3, first_delay_ms: 0 },
+        &p,
+        NewFilePermissions::default(),
+        |f| f.write_all(b"new"),
+        Some(&check),
+    );
+    assert_eq!(e.map_err(|e| e.to_string()), Err("no longer allowed".to_string()));
+    assert_eq!(calls.get(), 2);
+    assert_eq!(fs.renames.get(), 0);
+    assert_eq!(std::fs::read(&p).ok(), Some(ORIGINAL.to_vec()));
+    assert_no_temp(&d.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_new_file_canceled_before_its_copy_is_not_created() {
+    let d = TempDir::new("checked_new_copy");
+    let p = d.0.join("doc.craft");
+    let fs = Faulty { no_hard_links: true, ..Default::default() };
+    let (cancel, calls) = (Cell::new(false), Cell::new(0));
+    let check = |target: &Path| {
+        // Canceled once the hard link has failed.
+        cancel.set(fs.events.borrow().contains(&"hard_link"));
+        cancel_check(&cancel, &calls)(target)
+    };
+    let e = create_with_options(&fs, &p, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check));
+    assert!(e.err().and_then(|e| e.into_inner()).is_some_and(|e| e.is::<Canceled>()), "the check's error is returned as it is");
+    assert_eq!(calls.get(), 3);
+    assert!(!p.exists());
+    assert_no_temp(&d.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_checked_new_file_is_copied_where_hard_links_fail() {
+    let d = TempDir::new("checked_new_copied");
+    let p = d.0.join("doc.craft");
+    let fs = Faulty { no_hard_links: true, ..Default::default() };
+    let (cancel, calls) = (Cell::new(false), Cell::new(0));
+    assert!(create_with_options(&fs, &p, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&cancel_check(&cancel, &calls))).is_ok());
+    assert_eq!(calls.get(), 3);
+    assert_eq!(std::fs::read(&p).ok(), Some(b"new".to_vec()));
+    assert_no_temp(&d.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_checked_save_that_passes_replaces_the_file() {
+    let d = TempDir::new("checked_pass");
+    let p = d.0.join("doc.craft");
+    std::fs::write(&p, ORIGINAL).ok();
+    let (cancel, calls) = (Cell::new(false), Cell::new(0));
+    assert!(atomic_write_checked(&p, |f| f.write_all(b"new content"), cancel_check(&cancel, &calls)).is_ok());
+    // Twice, or more where a held file makes the rename retry (Windows).
+    assert!(calls.get() >= 2);
+    assert_eq!(std::fs::read(&p).ok(), Some(b"new content".to_vec()));
+    assert_no_temp(&d.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_new_file_canceled_while_it_is_written_is_not_created() {
+    let d = TempDir::new("checked_new_cancel");
+    let p = d.0.join("doc.craft");
+    let (cancel, calls) = (Cell::new(false), Cell::new(0));
+    let e = write_new_checked(
+        &p,
+        |f| {
+            cancel.set(true);
+            f.write_all(b"new content")
+        },
+        cancel_check(&cancel, &calls),
+    );
+    assert!(e.err().and_then(|e| e.into_inner()).is_some_and(|e| e.is::<Canceled>()), "the check's error is returned as it is");
+    assert_eq!(calls.get(), 2);
+    assert!(!p.exists());
+    assert_no_temp(&d.0);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_check_gets_the_target_with_folder_links_resolved() {
+    let d = TempDir::new("checked_folder_link");
+    let real = d.0.join("real");
+    std::fs::create_dir(&real).ok();
+    let linked = d.0.join("linked");
+    std::os::unix::fs::symlink(&real, &linked).ok();
+    let want = std::fs::canonicalize(&real).map(|r| r.join("doc.craft")).ok();
+    let seen = std::cell::RefCell::new(Vec::new());
+    let check = |target: &Path| {
+        seen.borrow_mut().push(target.to_path_buf());
+        Ok(())
+    };
+    assert!(atomic_write_checked(&linked.join("doc.craft"), |f| f.write_all(b"new"), check).is_ok());
+    let split = seen.borrow().len();
+    assert!(write_new_checked(&linked.join("new.craft"), |f| f.write_all(b"new"), check).is_ok());
+    let want_new = want.as_ref().and_then(|w| w.parent()).map(|r| r.join("new.craft"));
+    let seen = seen.into_inner();
+    assert!(split >= 2 && seen.len() >= split + 2, "{seen:?}");
+    assert!(seen[..split].iter().all(|s| Some(s) == want.as_ref()), "{seen:?}");
+    assert!(seen[split..].iter().all(|s| Some(s) == want_new.as_ref()), "{seen:?}");
+}
+
+#[test]
+fn the_check_runs_for_a_bare_file_name_in_the_current_folder() {
+    let seen = std::cell::RefCell::new(Vec::new());
+    let check = |target: &Path| {
+        seen.borrow_mut().push(target.to_path_buf());
+        Ok(())
+    };
+    let d = TempDir::new("checked_bare_name");
+    let Ok(before) = std::env::current_dir() else {
+        panic!("no current folder");
+    };
+    assert!(std::env::set_current_dir(&d.0).is_ok());
+    let want = std::fs::canonicalize(".").ok();
+    let saved = atomic_write_checked(Path::new("doc.craft"), |f| f.write_all(b"new"), check);
+    let split = seen.borrow().len();
+    let created = write_new_checked(Path::new("new.craft"), |f| f.write_all(b"new"), check);
+    let _ = std::env::set_current_dir(before);
+    assert!(saved.is_ok(), "{saved:?}");
+    assert!(created.is_ok(), "{created:?}");
+    let want = want.map(|w| (w.join("doc.craft"), w.join("new.craft")));
+    let seen = seen.into_inner();
+    assert!(split >= 2 && seen.len() >= split + 2, "{seen:?}");
+    assert!(seen[..split].iter().all(|s| want.as_ref().is_some_and(|w| *s == w.0)), "{seen:?}");
+    assert!(seen[split..].iter().all(|s| want.as_ref().is_some_and(|w| *s == w.1)), "{seen:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_check_gets_a_file_name_that_is_not_utf8_unchanged() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let d = TempDir::new("checked_bytes_name");
+    let name = OsStr::from_bytes(b"doc\xff.craft");
+    let new_name = OsStr::from_bytes(b"new\xff.craft");
+    let seen = std::cell::RefCell::new(Vec::new());
+    let check = |target: &Path| {
+        seen.borrow_mut().push(target.file_name().map(OsStr::to_os_string));
+        Ok(())
+    };
+    let saved = atomic_write_checked(&d.0.join(name), |f| f.write_all(b"new"), check);
+    let saved_calls = seen.borrow().len();
+    let created = write_new_checked(&d.0.join(new_name), |f| f.write_all(b"new"), check);
+    let seen = seen.into_inner();
+    // APFS refuses file names that are not UTF-8, after the first check of each write.
+    if cfg!(target_os = "macos") {
+        assert!(saved_calls >= 1 && seen.len() > saved_calls, "{seen:?}");
+        assert!(seen[..saved_calls].iter().all(|s| s.as_deref() == Some(name)), "{seen:?}");
+        assert!(seen[saved_calls..].iter().all(|s| s.as_deref() == Some(new_name)), "{seen:?}");
+        return;
+    }
+    assert!(saved.is_ok(), "{saved:?}");
+    assert!(created.is_ok(), "{created:?}");
+    let split = saved_calls;
+    assert!(split >= 2 && seen.len() >= split + 2, "{seen:?}");
+    assert!(seen[..split].iter().all(|s| s.as_deref() == Some(name)), "{seen:?}");
+    assert!(seen[split..].iter().all(|s| s.as_deref() == Some(new_name)), "{seen:?}");
+}
+
+/// A folder `root/inside` and a folder `outside` beside `root`, by their real paths.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+fn checked_folders(tag: &str) -> (TempDir, PathBuf, PathBuf) {
+    let d = TempDir::new(tag);
+    let real = std::fs::canonicalize(&d.0).unwrap();
+    let (root, outside) = (real.join("root"), real.join("outside"));
+    std::fs::create_dir_all(root.join("inside")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    (d, root, outside)
+}
+
+/// Whether this system says where an open folder is now: macOS always, Linux and Android through
+/// `/proc/self/fd`, which a chroot may lack.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+fn reports_open_folder_paths() -> bool {
+    cfg!(target_vendor = "apple") || (cfg!(any(target_os = "linux", target_os = "android")) && Path::new("/proc/self/fd").is_dir())
+}
+
+/// A check that allows paths under `root` only.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+fn under(root: &Path) -> impl Fn(&Path) -> io::Result<()> + '_ {
+    move |p: &Path| if p.starts_with(root) { Ok(()) } else { Err(io::Error::other(format!("{} is outside", p.display()))) }
+}
+
+/// A folder on the path that is a link to a folder outside when the write starts fails the check,
+/// and nothing is written outside.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_checked_write_refuses_a_folder_that_leads_outside() {
+    let (_d, root, outside) = checked_folders("anchored_before");
+    std::fs::remove_dir(root.join("inside")).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("inside")).unwrap();
+    let r = atomic_write_checked(&root.join("inside/doc.txt"), |f| f.write_all(b"new"), under(&root));
+    assert!(r.as_ref().is_err_and(|e| e.to_string().contains("is outside")), "{r:?}");
+    assert!(std::fs::read_dir(&outside).unwrap().next().is_none(), "nothing is left outside");
+}
+
+/// A folder that moves outside while the last check runs fails the save, and the file there keeps
+/// its contents.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_checked_write_fails_when_the_folder_moves_during_the_last_check() {
+    let (_d, root, outside) = checked_folders("anchored_during");
+    std::fs::write(root.join("inside/doc.txt"), b"old").unwrap();
+    let calls = std::cell::Cell::new(0);
+    let check = |p: &Path| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 2 {
+            std::fs::rename(root.join("inside"), outside.join("inside"))?;
+        }
+        under(&root)(p)
+    };
+    let r = atomic_write_checked(&root.join("inside/doc.txt"), |f| f.write_all(b"new"), check);
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(std::fs::read(outside.join("inside/doc.txt")).unwrap(), b"old");
+}
+
+/// A folder on the path replaced by a link to a folder outside after it is checked and opened
+/// does not redirect the write: the file goes into the folder that was opened.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_checked_write_stays_in_the_folder_it_opened() {
+    let (_d, root, outside) = checked_folders("anchored_after");
+    let r = atomic_write_checked(
+        &root.join("inside/doc.txt"),
+        |f| {
+            std::fs::rename(root.join("inside"), root.join("moved"))?;
+            std::os::unix::fs::symlink(&outside, root.join("inside"))?;
+            f.write_all(b"new")
+        },
+        under(&root),
+    );
+    assert!(!outside.join("doc.txt").exists(), "the write followed the replaced folder");
+    assert_no_temp(&outside);
+    assert_no_temp(&root.join("moved"));
+    if !reports_open_folder_paths() {
+        assert!(r.as_ref().is_err_and(|e| e.to_string().contains("the folder moved")), "{r:?}");
+        assert!(!root.join("moved/doc.txt").exists());
+        return;
+    }
+    r.unwrap();
+    assert_eq!(std::fs::read(root.join("moved/doc.txt")).unwrap(), b"new");
+}
+
+/// A folder moved out of the allowed root while the file is written receives nothing: the move is
+/// caught before the rename, the error names the file where the write started, and the temporary
+/// file is removed.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_checked_write_refuses_a_folder_moved_outside_while_it_fills() {
+    let (_d, root, outside) = checked_folders("anchored_moved_out");
+    let r = atomic_write_checked(
+        &root.join("inside/doc.txt"),
+        |f| {
+            f.write_all(b"new")?;
+            std::fs::rename(root.join("inside"), outside.join("inside"))
+        },
+        under(&root),
+    );
+    let message = r.unwrap_err().to_string();
+    assert!(message.contains(&root.join("inside/doc.txt").display().to_string()), "{message}");
+    assert!(message.contains("the folder moved"), "{message}");
+    assert!(!message.contains(&outside.display().to_string()), "{message}");
+    assert!(std::fs::read_dir(outside.join("inside")).unwrap().next().is_none(), "nothing is left outside");
+}
+
+/// A link put at the file's name after the check is replaced by the file, not followed.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_checked_write_replaces_a_link_put_at_its_name() {
+    let (_d, root, outside) = checked_folders("anchored_link");
+    std::fs::write(outside.join("other.txt"), b"keep").unwrap();
+    let path = root.join("inside/doc.txt");
+    let check = under(&root);
+    let planted = Cell::new(false);
+    atomic_write_checked(
+        &path,
+        |f| f.write_all(b"new"),
+        |p| {
+            check(p)?;
+            if !planted.replace(true) {
+                std::os::unix::fs::symlink(outside.join("other.txt"), &path)?;
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(outside.join("other.txt")).unwrap(), b"keep");
+    assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+}
+
+/// Permissions taken away from the file while the new content is written stay taken away.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_checked_write_keeps_permissions_changed_while_it_fills() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, root, _) = checked_folders("anchored_mode");
+    let path = root.join("inside/doc.txt");
+    std::fs::write(&path, b"old").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let fill = |f: &mut File| {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        f.write_all(b"new")
+    };
+    atomic_write_checked(&path, fill, under(&root)).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+}
+
+/// A path written as a folder is refused, and no file is made under the name before the slash.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_checked_write_refuses_a_path_written_as_a_folder() {
+    let (_d, root, _) = checked_folders("anchored_slash");
+    for spelled in ["inside/draft.txt/", "inside/draft.txt/."] {
+        let r = atomic_write_checked(&root.join(spelled), |f| f.write_all(b"new"), under(&root));
+        assert_eq!(r.map_err(|e| e.kind()), Err(io::ErrorKind::InvalidInput), "{spelled}");
+        let link = root.join("inside/link.txt");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(spelled.trim_start_matches("inside/"), &link).unwrap();
+        let r = atomic_write_checked(&link, |f| f.write_all(b"new"), under(&root));
+        assert_eq!(r.map_err(|e| e.kind()), Err(io::ErrorKind::InvalidInput), "a link to {spelled}");
+    }
+    assert!(!root.join("inside/draft.txt").exists());
+    atomic_write_checked(&root.join("inside/draft.txt"), |f| f.write_all(b"new"), under(&root)).unwrap();
+    assert_eq!(std::fs::read(root.join("inside/draft.txt")).unwrap(), b"new");
+}
+
+/// On a volume that ignores letter case, a write to `report.txt` where `Report.txt` is stored is
+/// checked as `Report.txt`, the name a grant for the file has. (Skipped where the volume keeps
+/// letter case apart.)
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_checked_write_checks_the_stored_name_of_the_file() {
+    let (_d, root, _) = checked_folders("anchored_case");
+    let stored = root.join("inside/Report.txt");
+    std::fs::write(&stored, b"old").unwrap();
+    if !root.join("inside/report.txt").exists() {
+        return;
+    }
+    let exact = |p: &Path| if p == stored { Ok(()) } else { Err(io::Error::other(format!("{} is not granted", p.display()))) };
+    atomic_write_checked(&root.join("inside/report.txt"), |f| f.write_all(b"new"), exact).unwrap();
+    assert_eq!(std::fs::read(&stored).unwrap(), b"new");
+    let names: Vec<_> = std::fs::read_dir(root.join("inside")).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("Report.txt")]);
+}
+
+/// A second hard link to the file whose name differs only in letter case is a different entry: the
+/// write checks and replaces the requested name, and the other link keeps the old content.
+/// (Skipped where the volume ignores letter case.)
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_checked_write_replaces_the_requested_hard_link() {
+    let (_d, root, _) = checked_folders("anchored_hard_link");
+    let stored = root.join("inside/Report.txt");
+    let requested = root.join("inside/report.txt");
+    std::fs::write(&stored, b"old").unwrap();
+    if requested.exists() {
+        return;
+    }
+    std::fs::hard_link(&stored, &requested).unwrap();
+    let exact = |p: &Path| if p == requested { Ok(()) } else { Err(io::Error::other("the other hard link is not granted")) };
+    atomic_write_checked(&requested, |f| f.write_all(b"new"), exact).unwrap();
+    assert_eq!(std::fs::read(&stored).unwrap(), b"old");
+    assert_eq!(std::fs::read(&requested).unwrap(), b"new");
+    assert_no_temp(&root.join("inside"));
+}
+
+/// On a volume that ignores letter case, a file renamed in letter case while the new content is
+/// written is checked and replaced under its new spelling. (Skipped where the volume keeps letter
+/// case apart.)
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+#[test]
+fn a_checked_write_follows_a_rename_in_letter_case_while_it_fills() {
+    let (_d, root, _) = checked_folders("anchored_recase");
+    let first = root.join("inside/Report.txt");
+    let renamed = root.join("inside/REPORT.txt");
+    std::fs::write(&first, b"old").unwrap();
+    if !renamed.exists() {
+        return;
+    }
+    let seen = std::cell::RefCell::new(Vec::new());
+    let check = |p: &Path| {
+        seen.borrow_mut().push(p.to_path_buf());
+        Ok(())
+    };
+    atomic_write_checked(
+        &root.join("inside/report.txt"),
+        |f| {
+            // Through another name: a rename in letter case alone may keep the old spelling.
+            let between = root.join("inside/between.txt");
+            std::fs::rename(&first, &between)?;
+            std::fs::rename(&between, &renamed)?;
+            f.write_all(b"new")
+        },
+        check,
+    )
+    .unwrap();
+    assert_eq!(seen.borrow().last(), Some(&renamed), "{:?}", seen.borrow());
+    let names: Vec<_> = std::fs::read_dir(root.join("inside")).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("REPORT.txt")]);
+    assert_eq!(std::fs::read(&renamed).unwrap(), b"new");
+}
+
+/// A socket at the file's name is replaced by the file; its attributes are not read.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_checked_write_replaces_a_socket_at_its_name() {
+    // A socket path holds at most 104 bytes, which the usual temporary folder leaves no room for.
+    let root = std::fs::canonicalize("/tmp").unwrap().join(format!("ca-sock-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("s");
+    let _ = std::fs::remove_file(&path);
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let r = atomic_write_checked(&path, |f| f.write_all(b"new"), under(&root));
+    drop(listener);
+    let kept = (std::fs::symlink_metadata(&path).map(|m| m.is_file()).ok(), std::fs::read(&path).ok());
+    let _ = std::fs::remove_dir_all(&root);
+    r.unwrap();
+    assert_eq!(kept, (Some(true), Some(b"new".to_vec())));
+}
+
+/// The extended attributes and creation date come from the file in the folder that was opened,
+/// not from a file now at the folder's old path.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_checked_write_keeps_attributes_in_the_open_folder_after_a_move() {
+    use std::os::macos::fs::FileTimesExt;
+
+    use rustix::fs::{XattrFlags, setxattr};
+
+    let (_d, root, outside) = checked_folders("anchored_attributes");
+    let target = root.join("inside/doc.txt");
+    let moved = root.join("moved/doc.txt");
+    let decoy = outside.join("doc.txt");
+    std::fs::write(&target, b"old").unwrap();
+    std::fs::write(&decoy, b"decoy").unwrap();
+    let attribute = "com.craft.test.anchored";
+    setxattr(&decoy, attribute, b"outside", XattrFlags::empty()).unwrap();
+    let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_577_934_245);
+    let file = OpenOptions::new().write(true).open(&target).unwrap();
+    file.set_times(std::fs::FileTimes::new().set_created(then)).unwrap();
+    let created = file.metadata().unwrap().created().unwrap();
+    drop(file);
+    atomic_write_checked(
+        &target,
+        |f| {
+            std::fs::rename(root.join("inside"), root.join("moved"))?;
+            std::os::unix::fs::symlink(&outside, root.join("inside"))?;
+            setxattr(&moved, attribute, b"inside", XattrFlags::empty())?;
+            f.write_all(b"new")
+        },
+        under(&root),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&moved).unwrap(), b"new");
+    assert_eq!(xattr(&moved, attribute), Some(b"inside".to_vec()));
+    assert_eq!(std::fs::metadata(&moved).unwrap().created().unwrap(), created);
+    assert_eq!(std::fs::read(&decoy).unwrap(), b"decoy");
+    assert_eq!(xattr(&decoy, attribute), Some(b"outside".to_vec()));
+    assert_no_temp(&root.join("moved"));
+    assert_no_temp(&outside);
+}
+
+/// A file its owner may write but not read is handled the same way by both writes.
+#[cfg(target_os = "macos")]
+#[test]
+fn checked_and_ordinary_writes_handle_write_only_attributes_the_same_way() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use rustix::fs::{XattrFlags, setxattr};
+
+    let d = TempDir::new("anchored_unreadable");
+    let ordinary = d.0.join("ordinary.txt");
+    let checked = d.0.join("checked.txt");
+    let attribute = "com.craft.test.unreadable";
+    for has_attribute in [false, true] {
+        for path in [&ordinary, &checked] {
+            std::fs::write(path, b"old").unwrap();
+            if has_attribute {
+                setxattr(path, attribute, b"kept", XattrFlags::empty()).unwrap();
+            }
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o200)).unwrap();
+        }
+        let ordinary_result = atomic_write(&ordinary, b"new");
+        let checked_result = atomic_write_checked(&checked, |f| f.write_all(b"new"), |_| Ok(()));
+        assert_eq!(ordinary_result.as_ref().err().map(io::Error::kind), checked_result.as_ref().err().map(io::Error::kind));
+        for path in [&ordinary, &checked] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert_eq!(std::fs::read(&checked).unwrap(), std::fs::read(&ordinary).unwrap());
+        assert_eq!(xattr(&checked, attribute), xattr(&ordinary, attribute));
+        assert_no_temp(&d.0);
+    }
 }

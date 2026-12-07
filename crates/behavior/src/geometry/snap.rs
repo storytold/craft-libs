@@ -16,8 +16,12 @@ use crate::flow::Axis;
 use craft_keymap::{Mods, Platform};
 use kurbo::{Point, Rect, Vec2};
 
-/// Screen points within which a position snaps (Photoshop).
-pub const SNAP_PX: f64 = 8.0;
+/// Screen points within which a position snaps (Photoshop): 7 still snaps, 8 does not, at any zoom.
+pub const SNAP_PX: f64 = 7.0;
+
+/// Screen points within which a moved box snaps to equal spacing ([`SnapTargets::pull_to_equal_gaps`]): 8 still snaps,
+/// 9 does not (the reference application, at 100 %), one more than an edge's [`SNAP_PX`].
+pub const EQUAL_GAP_PX: f64 = 8.0;
 
 /// What a target is, so an app can filter (Snap To › Guides only) and the lines can be drawn in
 /// the smart-guide colour or the plain one.
@@ -66,8 +70,8 @@ impl SnapKinds {
         SnapKinds(Self::bit(kind))
     }
 
-    /// This set without `kind`.
-    pub fn without(self, kind: SnapKind) -> Self {
+    /// This set without `kind`; `const`, so a tool's rules can name their set (`SnapKinds::ALL.without(..)`).
+    pub const fn without(self, kind: SnapKind) -> Self {
         SnapKinds(self.0 & !Self::bit(kind))
     }
 
@@ -233,13 +237,61 @@ pub enum SnapGesture {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SnapTargets {
     targets: Vec<SnapTarget>,
+    /// The objects added with [`SnapKind::LayerEdge`] edges, whole: the neighbours [`equal_gaps`](Self::equal_gaps)
+    /// measures.
+    objects: Vec<Rect>,
     /// Whether a target with a span catches a point or box anywhere along its line, the span only shaping the drawn
     /// smart guide ([`reach_past_spans`](Self::reach_past_spans)).
     past_spans: bool,
+    /// Whether a moved box also snaps to where it makes equal gaps with its neighbours
+    /// ([`pull_to_equal_gaps`](Self::pull_to_equal_gaps)).
+    equal_gap_pull: bool,
 }
 
 /// Distances closer than this are equal.
 const TIE: f64 = 1e-9;
+
+/// Gaps closer than this are equal: objects sit on whole pixels, so two gaps are equal to the pixel or a pixel apart.
+const EQUAL_GAP: f64 = 0.5;
+
+/// A gap between two neighbouring objects that equals the next gap of a run of three, the object being moved one of
+/// them: Smart Guides' equal spacing ([`SnapTargets::equal_gaps`]). The app draws a line across the gap with its
+/// length beside it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct EqualGap {
+    /// The axis the gap runs along: `Axis::X` for a gap between objects in a row (a horizontal line).
+    pub along: Axis,
+    /// The gap along that axis: the first object's far edge to the next object's near edge.
+    pub span: (f64, f64),
+    /// The coordinate across `along` the line through the gap is placed at: the mean of the two objects' centres,
+    /// whatever their sizes.
+    pub position: f64,
+}
+
+impl EqualGap {
+    /// The gap's length in document units.
+    pub fn len(&self) -> f64 {
+        self.span.1 - self.span.0
+    }
+
+    /// The two ends of the line across the gap.
+    pub fn ends(&self) -> (Point, Point) {
+        let (a, b) = self.span;
+        match self.along {
+            Axis::X => (Point::new(a, self.position), Point::new(b, self.position)),
+            Axis::Y => (Point::new(self.position, a), Point::new(self.position, b)),
+        }
+    }
+}
+
+/// `r` along `along` and across it, each as `(lo, hi)`.
+fn extents(r: &Rect, along: Axis) -> ((f64, f64), (f64, f64)) {
+    match along {
+        Axis::X => ((r.x0, r.x1), (r.y0, r.y1)),
+        Axis::Y => ((r.y0, r.y1), (r.x0, r.x1)),
+    }
+}
 
 /// Whether `target` reaches a point or box spanning `across` on the other axis: a target with a span (a layer's
 /// edge on its page) only where the two overlap, unless `past_spans`; a target without a span, or a query without an
@@ -256,6 +308,15 @@ fn reaches(target: &SnapTarget, across: Option<(f64, f64)>, past_spans: bool) ->
 fn line(target: &SnapTarget, a: f64, b: f64) -> SnapLine {
     let span = target.span.map(|(lo, hi)| (lo.min(a).min(b), hi.max(a).max(b)));
     SnapLine { along: target.along, position: target.position, kind: target.kind, span }
+}
+
+/// The line a moved box's centre at `a..b` along the line draws to `target`: from the centre of another layer
+/// ([`SnapKind::LayerCenter`]) to the box's centre, not across both, when the two lie apart along the line
+/// (Photoshop). `None` for any other target or one the box overlaps, which keeps [`line`].
+fn centre_line(target: &SnapTarget, a: f64, b: f64) -> Option<SnapLine> {
+    let (lo, hi) = target.span.filter(|&(lo, hi)| target.kind == SnapKind::LayerCenter && (b <= lo || hi <= a))?;
+    let (from, to) = ((lo + hi) / 2.0, (a + b) / 2.0);
+    Some(SnapLine { along: target.along, position: target.position, kind: target.kind, span: Some((from.min(to), from.max(to))) })
 }
 
 impl SnapTargets {
@@ -275,16 +336,39 @@ impl SnapTargets {
         self
     }
 
+    /// These targets also pulling a moved box ([`snap_rect_of`](Self::snap_rect_of),
+    /// [`snap_rect_edges_of`](Self::snap_rect_edges_of)) to where it makes two equal gaps with the objects beside it, as
+    /// [`equal_gaps`](Self::equal_gaps) marks them: after two objects, between two or before two in a row or a column.
+    /// The pull reaches [`EQUAL_GAP_PX`] for every [`SNAP_PX`] of the tolerance, and an edge or centre target at the
+    /// same distance or nearer wins. The reference application pulls a layer the Move tool drags with Smart Guides on;
+    /// the app turns it on for that drag alone.
+    #[must_use]
+    pub fn pull_to_equal_gaps(mut self) -> Self {
+        self.equal_gap_pull = true;
+        self
+    }
+
     /// Add one target.
     pub fn add(&mut self, target: SnapTarget) {
         self.targets.push(target);
     }
 
+    /// Add an object [`equal_gaps`](Self::equal_gaps) measures, without snap lines of its own: for a layer whose edges
+    /// the app adds itself as other lines than [`add_rect`](Self::add_rect)'s (point type: glyph edges and baseline).
+    pub fn add_object(&mut self, rect: Rect) {
+        self.objects.push(rect.abs());
+    }
+
     /// Add a rectangle's four edges as `edge` targets and its two centre lines as `center`
     /// targets, each spanning the rectangle: how the app adds each layer (`LayerEdge`, `LayerCenter`) and the
     /// selection (`Selection` for both) to the targets [`with_document`](Self::with_document) built.
+    ///
+    /// A rectangle with `LayerEdge` edges is also an object [`equal_gaps`](Self::equal_gaps) measures.
     pub fn add_rect(&mut self, rect: Rect, edge: SnapKind, center: SnapKind) {
         let r = rect.abs();
+        if edge == SnapKind::LayerEdge {
+            self.objects.push(r);
+        }
         let (xs, ys) = ((r.y0, r.y1), (r.x0, r.x1));
         for (along, position, kind, span) in [
             (Axis::Y, r.x0, edge, xs),
@@ -345,12 +429,116 @@ impl SnapTargets {
 
     /// Only the targets `keep` accepts (Snap To with one kind off).
     pub fn filtered(&self, keep: impl Fn(SnapKind) -> bool) -> SnapTargets {
-        SnapTargets { targets: self.targets.iter().copied().filter(|t| keep(t.kind)).collect(), past_spans: self.past_spans }
+        let objects = if keep(SnapKind::LayerEdge) { self.objects.clone() } else { Vec::new() };
+        SnapTargets {
+            targets: self.targets.iter().copied().filter(|t| keep(t.kind)).collect(),
+            objects,
+            past_spans: self.past_spans,
+            equal_gap_pull: self.equal_gap_pull,
+        }
     }
 
     /// Whether there is no target.
     pub fn is_empty(&self) -> bool {
         self.targets.is_empty()
+    }
+
+    /// The equal gaps `moved` makes with the objects ([`add_rect`](Self::add_rect) with `LayerEdge` edges and
+    /// [`add_object`](Self::add_object)), as Smart Guides mark them: in a row (along `Axis::X`) and in a column (along
+    /// `Axis::Y`), three objects where each neighbouring pair overlaps across the run and the two gaps between them are
+    /// equal to the pixel, `moved` first, last or in the middle. Object sizes do not matter. Both gaps of each such run,
+    /// none when the gaps differ or touch.
+    pub fn equal_gaps(&self, moved: Rect) -> Vec<EqualGap> {
+        let moved = moved.abs();
+        let mut out = Vec::new();
+        for along in [Axis::X, Axis::Y] {
+            let gap = |a: &Rect, b: &Rect| {
+                let ((_, a_end), a_across) = extents(a, along);
+                let ((b_start, _), b_across) = extents(b, along);
+                let centre = |(lo, hi): (f64, f64)| (lo + hi) / 2.0;
+                EqualGap { along, span: (a_end, b_start), position: (centre(a_across) + centre(b_across)) / 2.0 }
+            };
+            let mut push = |first: EqualGap, second: EqualGap| {
+                if first.len() > 0.0 && second.len() > 0.0 && (first.len() - second.len()).abs() < EQUAL_GAP {
+                    for g in [first, second] {
+                        if !out.contains(&g) {
+                            out.push(g);
+                        }
+                    }
+                }
+            };
+            let before = self.neighbour(&moved, along, false);
+            let after = self.neighbour(&moved, along, true);
+            if let Some(p) = before {
+                if let Some(q) = self.neighbour(&p, along, false) {
+                    push(gap(&q, &p), gap(&p, &moved));
+                }
+                if let Some(n) = after {
+                    push(gap(&p, &moved), gap(&moved, &n));
+                }
+            }
+            if let Some(n) = after
+                && let Some(m) = self.neighbour(&n, along, true)
+            {
+                push(gap(&moved, &n), gap(&n, &m));
+            }
+        }
+        out
+    }
+
+    /// The offsets along `along` that move `rect` to where it makes two equal gaps with its neighbours: after the object
+    /// before it and that one's own neighbour, centred between the objects on each side, or before the object after it
+    /// and that one's own neighbour. Only offsets where [`equal_gaps`](Self::equal_gaps) marks a run along `along`.
+    fn equal_gap_offsets(&self, rect: &Rect, along: Axis) -> Vec<f64> {
+        let span = |r: &Rect| extents(r, along).0;
+        let (lo, hi) = span(rect);
+        let mut out = Vec::new();
+        let before = self.neighbour(rect, along, false);
+        let after = self.neighbour(rect, along, true);
+        if let Some(p) = before {
+            let (p_lo, p_hi) = span(&p);
+            if let Some(q) = self.neighbour(&p, along, false) {
+                out.push(p_hi + (p_lo - span(&q).1) - lo);
+            }
+            if let Some(n) = after {
+                out.push((p_hi + span(&n).0 - (hi - lo)) / 2.0 - lo);
+            }
+        }
+        if let Some(n) = after
+            && let Some(m) = self.neighbour(&n, along, true)
+        {
+            let (n_lo, n_hi) = span(&n);
+            out.push(n_lo - (span(&m).0 - n_hi) - hi);
+        }
+        out.retain(|&d| {
+            let offset = match along {
+                Axis::X => Vec2::new(d, 0.0),
+                Axis::Y => Vec2::new(0.0, d),
+            };
+            self.equal_gaps(*rect + offset).iter().any(|g| g.along == along)
+        });
+        out
+    }
+
+    /// The object nearest `r` along `along` that lies wholly before it (`after` false) or after it, overlapping it
+    /// across the run.
+    fn neighbour(&self, r: &Rect, along: Axis, after: bool) -> Option<Rect> {
+        let ((lo, hi), (across_lo, across_hi)) = extents(r, along);
+        let mut best: Option<(f64, Rect)> = None;
+        for o in &self.objects {
+            let ((o_lo, o_hi), (o_across_lo, o_across_hi)) = extents(o, along);
+            if o_across_lo.max(across_lo) >= o_across_hi.min(across_hi) {
+                continue;
+            }
+            let distance = if after { o_lo - hi } else { lo - o_hi };
+            if distance < 0.0 {
+                continue;
+            }
+            if best.is_none_or(|(d, _)| distance < d) {
+                best = Some((distance, *o));
+            }
+        }
+        best.map(|(_, o)| o)
     }
 
     /// The nearest target of a kind in `kinds` among the lines that run `along` an axis, within `tolerance` of
@@ -430,19 +618,23 @@ impl SnapTargets {
     }
 
     fn snap_rect_anchors(&self, rect: Rect, tolerance: f64, kinds: SnapKinds, centres: bool, alongs: &[Axis]) -> (Vec2, Vec<SnapLine>) {
-        let mut delta = Vec2::ZERO;
-        let mut lines = Vec::new();
         let rect = rect.abs();
-        for &along in alongs {
-            let (lo, hi, other) = match along {
-                Axis::Y => (rect.x0, rect.x1, (rect.y0, rect.y1)),
-                Axis::X => (rect.y0, rect.y1, (rect.x0, rect.x1)),
-            };
+        let across = |along: Axis| match along {
+            Axis::Y => (rect.x0, rect.x1, (rect.y0, rect.y1)),
+            Axis::X => (rect.y0, rect.y1, (rect.x0, rect.x1)),
+        };
+        let anchors_of = |along: Axis| {
+            let (lo, hi, _) = across(along);
             // Edges before the centre, so an edge wins a tie.
             let all = [lo, hi, (lo + hi) / 2.0];
-            let anchors = if centres { &all[..] } else { &all[..2] };
+            if centres { all.to_vec() } else { all[..2].to_vec() }
+        };
+        // Per axis: the nearest edge or centre target's offset.
+        let mut picks: Vec<(Axis, Option<f64>, Option<f64>)> = Vec::new();
+        for &along in alongs {
+            let (_, _, other) = across(along);
             let mut best: Option<f64> = None;
-            for &anchor in anchors {
+            for anchor in anchors_of(along) {
                 if let Some(t) = self.nearest_within(along, anchor, Some(other), tolerance, kinds) {
                     let d = t.position - anchor;
                     if best.is_none_or(|b| d.abs() < b.abs() - TIE) {
@@ -450,12 +642,78 @@ impl SnapTargets {
                     }
                 }
             }
-            let Some(d) = best else { continue };
-            match along {
-                Axis::Y => delta.x = d,
-                Axis::X => delta.y = d,
+            picks.push((along, best, None));
+        }
+        // Then an equal-gap offset where that pulls nearer: equal spacing pulls a little further than an edge, and an
+        // edge or centre as near or nearer wins. Its neighbours are looked up where the box is and where the other
+        // axis's snap moves it, which can bring the box level with a run.
+        if self.equal_gap_pull && kinds.contains(SnapKind::LayerEdge) {
+            let reach = tolerance * EQUAL_GAP_PX / SNAP_PX;
+            let plain: Vec<(Axis, Option<f64>)> = picks.iter().map(|&(along, best, _)| (along, best)).collect();
+            for pick in &mut picks {
+                let gap_axis = across_axis(pick.0);
+                let mut shift = Vec2::ZERO;
+                for &(along, best) in &plain {
+                    if along != pick.0
+                        && let Some(d) = best
+                    {
+                        match along {
+                            Axis::Y => shift.x = d,
+                            Axis::X => shift.y = d,
+                        }
+                    }
+                }
+                let mut gap: Option<f64> = None;
+                let mut offsets = self.equal_gap_offsets(&rect, gap_axis);
+                if shift != Vec2::ZERO {
+                    offsets.extend(self.equal_gap_offsets(&(rect + shift), gap_axis));
+                }
+                for d in offsets {
+                    if d.abs() <= reach && gap.or(pick.1).is_none_or(|b| d.abs() < b.abs() - TIE) {
+                        gap = Some(d);
+                    }
+                }
+                pick.2 = gap;
             }
-            for &anchor in anchors {
+        }
+        let delta_of = |picks: &[(Axis, Option<f64>, Option<f64>)]| {
+            let mut delta = Vec2::ZERO;
+            for &(along, best, gap) in picks {
+                let d = gap.or(best).unwrap_or(0.0);
+                match along {
+                    Axis::Y => delta.x = d,
+                    Axis::X => delta.y = d,
+                }
+            }
+            delta
+        };
+        // An equal gap counts only where the box lands with both axes snapped: the other axis's snap can move it off
+        // the run. One that no longer holds falls back to the edge or centre snap, which may undo another, so twice.
+        for _ in 0..2 {
+            if picks.iter().all(|p| p.2.is_none()) {
+                break;
+            }
+            let landed = rect + delta_of(&picks);
+            let gaps = self.equal_gaps(landed);
+            let mut changed = false;
+            for pick in &mut picks {
+                if pick.2.is_some() && !gaps.iter().any(|g| g.along == across_axis(pick.0)) {
+                    pick.2 = None;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let delta = delta_of(&picks);
+        let mut lines = Vec::new();
+        // The centre guides, drawn once both axes have snapped: their end is the box's centre where it lands.
+        let mut centre_hits = Vec::new();
+        for &(along, best, gap) in &picks {
+            let Some(d) = gap.or(best) else { continue };
+            let (_, _, other) = across(along);
+            for (i, anchor) in anchors_of(along).into_iter().enumerate() {
                 let moved = anchor + d;
                 let hit = self
                     .targets
@@ -465,8 +723,22 @@ impl SnapTargets {
                     })
                     .min_by_key(|t| u8::from(t.kind != SnapKind::Guide));
                 if let Some(t) = hit {
+                    // The third anchor is the box's centre.
+                    if i == 2 {
+                        centre_hits.push((lines.len(), *t));
+                    }
                     lines.push(line(t, other.0, other.1));
                 }
+            }
+        }
+        let landed = rect + delta;
+        for (at, t) in centre_hits {
+            let (a, b) = match t.along {
+                Axis::Y => (landed.y0, landed.y1),
+                Axis::X => (landed.x0, landed.x1),
+            };
+            if let (Some(centre), Some(slot)) = (centre_line(&t, a, b), lines.get_mut(at)) {
+                *slot = centre;
             }
         }
         (delta, lines)
