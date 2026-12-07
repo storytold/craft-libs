@@ -91,6 +91,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
             tip_marks(&pen, *centre || marks_only, None, pen.thin, pen.fill);
             themed_badge(&mut pen, themed, *badge);
         }
+        PaintedCursor::Strokes { strokes, .. } => outline(&pen, strokes, OutlineWeight::ExtraBold),
         PaintedCursor::Circle { radius, weight, centre, badge, .. } => {
             if !marks_only {
                 tip_ring(&pen, *radius, *weight, ink);
@@ -121,7 +122,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
         PaintedCursor::Arrow { hollow, toward, .. } => arrow(&pen, *hollow, *toward),
         PaintedCursor::PathText { start, end, .. } => path_text(&pen, *start, *end),
         PaintedCursor::PointerTool { pointer, icon, badge, .. } => {
-            // The arrow's icon sits under its body, so it takes the larger size to show past the arrow.
+            // The arrow's icon takes the larger size.
             let side = if *pointer == PointerGlyph::Arrow { env.tokens.size.icon.md } else { env.tokens.size.icon.sm };
             let icon = SvgIcon::of(&env.tokens, env.direction, side, icon, Mirror::Auto);
             pointer_tool(&pen, *pointer, icon, *badge, side, edge, ink);
@@ -189,8 +190,9 @@ const PRECISE_ARM: [f32; 2] = [3.5, 8.5];
 const PRECISE_DOT: f32 = 0.5;
 /// The top-left corner of the tool icon beside a crosshair.
 const CROSSHAIR_ICON: [f32; 2] = [10.0, 10.0];
-/// The top-left corner of the tool icon beside an arrow: under the arrow's body, which is drawn over it.
-const ARROW_ICON: [f32; 2] = [6.0, 6.0];
+/// The top-left corner of the tool icon beside an arrow: below right of the arrow, clear of its body, so the two read as
+/// separate shapes with the halo between them.
+const ARROW_ICON: [f32; 2] = [10.0, 12.0];
 /// The rotate pointer: radius of its arc, half its sweep in radians, and its segment count.
 const TURN_RADIUS: f32 = 12.0;
 const HALF_SWEEP: f32 = 0.75;
@@ -566,7 +568,7 @@ pub(crate) fn path_text(pen: &Pen, start: bool, end: bool) {
 
 /// `pointer` with the tool's `icon` of `side` points below and right of it: a crosshair with arms of `side` points in a
 /// line of `width` in `color`, as the plain crosshair pointer, beside the icon; or the solid arrow, as the plain arrow
-/// pointer, over the icon's top-left corner; `badge` at the icon's lower right. An icon the catalog lacks leaves only the
+/// pointer, clear of the icon's top-left corner; `badge` at the icon's lower right. An icon the catalog lacks leaves only the
 /// pointer and the badge.
 pub(crate) fn pointer_tool(
     pen: &Pen,

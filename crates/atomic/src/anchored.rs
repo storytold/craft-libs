@@ -45,12 +45,37 @@ pub(crate) fn replace_checked(path: &Path, fill: impl FnOnce(&mut File) -> io::R
     }
 
     let (tmp, mut file) = create_stage(&dir, &name, existed).map_err(|e| write_error(e, path, &real, existed))?;
+    let staged = rustix::fs::fstat(&file).ok().map(|s| (s.st_dev, s.st_ino));
     let remove_tmp = || {
-        // Best effort: the temporary file is all there is to clean up.
-        let _ = rustix::fs::unlinkat(&dir, &tmp, AtFlags::empty());
+        // Best effort: the temporary file is all there is to clean up. The name is removed only when it
+        // still holds the file this save created, so a file put there before this check stays. A file put
+        // there between this check and the removal is still removed: no call removes a name only when it
+        // holds a given file.
+        let at_name = rustix::fs::statat(&dir, &tmp, AtFlags::SYMLINK_NOFOLLOW).ok().map(|s| (s.st_dev, s.st_ino));
+        if staged.is_some() && at_name == staged {
+            let _ = rustix::fs::unlinkat(&dir, &tmp, AtFlags::empty());
+        }
+    };
+    // The private handle keeps the original stage open until cleanup finishes, even if `fill` replaces `file`.
+    // A handle that can't be made fails the save before anything is written. The stage it just created
+    // is removed under the same check, while `file` still holds it open.
+    let stage_handle = match file.try_clone() {
+        Ok(handle) => handle,
+        Err(e) => {
+            remove_tmp();
+            drop(file);
+            return Err(write_error(e, path, &real, existed));
+        }
     };
     let written = fill(&mut file)
-        .map_err(|e| write_error(e, path, &real, existed))
+        .map_err(|e| {
+            // An error of the caller's callback is not the folder's, as in the other writes.
+            if e.get_ref().is_some_and(|inner| inner.is::<super::BytesError>()) {
+                write_error(e, path, &real, existed)
+            } else {
+                super::fill_error(e, path, existed)
+            }
+        })
         .and_then(|()| super::acl::drop_inherited_acl(&file, existed).map_err(|e| super::attributes_error(e, path)))
         .and_then(|()| keep_permissions_at(&dir, &name, &file, &real.join(&name), path))
         .and_then(|()| {
@@ -58,7 +83,6 @@ pub(crate) fn replace_checked(path: &Path, fill: impl FnOnce(&mut File) -> io::R
             keep_attributes_at(&dir, &name, &file).map_err(|e| super::attributes_error(e, path))?;
             sync_file(&file).map_err(|e| write_error(e, path, &real, existed))
         });
-    drop(file);
     let approved = match written.and_then(|()| still_allowed(&dir, &real, &name, &target, check)) {
         Ok(approved) => approved,
         Err(e) => {
@@ -70,6 +94,9 @@ pub(crate) fn replace_checked(path: &Path, fill: impl FnOnce(&mut File) -> io::R
         remove_tmp();
         return Err(rename_error(e.into(), path, existed));
     }
+    // The stage's handles are closed before the folder flush opens the folder again.
+    drop(file);
+    drop(stage_handle);
     // The new bytes are in place and stay there; a failed folder flush is reported, as in the other
     // writes.
     flushed(flush_folder(&dir), path)

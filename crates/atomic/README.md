@@ -71,15 +71,30 @@ file. After writing and flushing it, `atomic_write_checked` checks right before 
 attempt, and `write_new_checked` checks right before creating the hard link. On volumes without
 hard links, `write_new_checked` checks again right before creating the destination for the copy;
 once the copy starts, the check does not stop it. The check is given the destination a symbolic
-link names, in its folder with the folder's links resolved at the time of each call; a folder
-that cannot be resolved is returned as an error. A check error leaves the destination
-unchanged and is returned unchanged. The temporary file is removed on a best-effort basis: if the
-removal fails, the file stays beside the destination until `sweep_temp_files` removes it.
+link names, in its folder with the folder's links resolved once, before the first call. The
+temporary file, the rename or link, the cleanup and the folder flush all use that resolved path,
+so a folder link pointed elsewhere while the file is written does not move the write. For
+`write_new_checked`, and for `atomic_write_checked` outside the platforms named in the next
+paragraph, a resolved folder that no longer resolves to itself at a later check (a part of it was
+moved, removed or replaced by a link) makes the write fail with "the folder moved". A folder that
+can no longer be searched returns that error with its kind (for example `PermissionDenied`). On
+Unix, each check also compares the folder's device and inode with those recorded when it was
+resolved, so replacing the folder at the same path fails with the same error. On Windows the
+write holds the folder open without delete sharing until it returns, so the folder cannot be
+renamed, moved or removed meanwhile. On Unix, a folder moved after the file was put in place is
+flushed through a handle opened when the folder was resolved. A folder that
+cannot be resolved, a path written as a folder (`name/` or `name/.`) and, on Windows, a file name
+that ends with a dot or a space, contains `:`, or is a reserved device name such as `NUL`, `CON`,
+`COM1` or `LPT9` are returned as errors. Device names are matched without regard to letter case,
+also with an extension or with spaces before the extension. A check error leaves the destination unchanged and
+is returned unchanged. The temporary file is removed on a best-effort basis: if the removal
+fails, the file stays in the staging folder until `sweep_temp_files` removes it.
 
 On Linux, Android, FreeBSD and Apple platforms, `atomic_write_checked` opens the destination's
 folder once and creates, renames and flushes through that open folder. A folder replaced after it
 is opened does not receive the file. When the folder moved while the file was written, the check
-is called with its new path, and a check error is then returned as a "the folder moved" error
+is called with its new path and its result decides the write: when it accepts the new path, the
+file is written in the moved folder, and a check error is returned as a "the folder moved" error
 instead of unchanged. Where the system does not report a moved folder's new path (FreeBSD, or
 Linux without `/proc`), the check is not called again and the save fails with that error.
 
