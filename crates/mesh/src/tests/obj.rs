@@ -610,7 +610,7 @@ fn a_file_read_in_stretches_matches_one_pass() {
     limits.push(Limits { max_triangles: triangles, ..Limits::default() });
     let texts = [plain.clone(), stretch_sample(true, false), stretch_sample(true, true), tail, exact];
     // The samples are read in stretches, not in one pass.
-    assert!(texts.iter().all(|text| crate::obj::plan(text, 64, &Limits::default()).is_some()));
+    assert!(texts.iter().all(|text| crate::obj::plan(text, 64, &Limits::default(), &ReadOptions::default()).is_some()));
     for text in texts {
         for options in [ReadOptions::default(), texture_craft] {
             for l in &limits {
@@ -659,7 +659,9 @@ fn a_file_read_in_stretches_matches_one_pass() {
 /// stretches.
 #[test]
 fn files_over_the_triangle_limit_or_of_tiny_objects_read_in_one_pass() {
-    use crate::obj::plan;
+    fn plan<'t>(text: &'t str, size: usize, limits: &Limits) -> Option<(Vec<&'t str>, Vec<crate::obj::Counts>)> {
+        crate::obj::plan(text, size, limits, &crate::obj::ReadOptions::default())
+    }
     let head = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n";
     // Eight quads, sixteen triangles.
     let quads = format!("{head}{}", "f 1 2 3 4\n".repeat(8));
@@ -672,4 +674,24 @@ fn files_over_the_triangle_limit_or_of_tiny_objects_read_in_one_pass() {
     assert!(plan(&format!("{head}{objects}"), 8, &Limits::default()).is_some());
     // Two object lines for every three faces.
     assert!(plan(&format!("{head}{}", "o a\ng b\nf 1 2 3\nf 1 2 3\nf 1 2 3\n".repeat(4)), 8, &Limits::default()).is_none());
+}
+
+/// Each stretch keeps a copy of every material, library and smoothing line until the stretches
+/// are joined. A file with more of those lines than triangles is read in one pass, which keeps no
+/// copies, so lines that select materials without drawing anything cannot grow memory.
+#[test]
+fn files_of_more_material_lines_than_faces_read_in_one_pass() {
+    use crate::obj::{ReadOptions, plan};
+    let head = "v 0 0 0\nv 1 0 0\nv 1 1 0\nf 1 2 3\n";
+    for line in ["usemtl a\n", "mtllib a.mtl\n", "s 1\n"] {
+        assert!(plan(&format!("{head}{}", line.repeat(64)), 8, &Limits::default(), &ReadOptions::default()).is_none(), "{line}");
+        // Face lines of fewer than three corners give no triangles.
+        assert!(plan(&format!("{head}{}", format!("f 1 2\n{line}").repeat(64)), 8, &Limits::default(), &ReadOptions::default()).is_none(), "{line}");
+    }
+    // Lines the options skip are not kept, so they do not stop a read in stretches.
+    let skipped = ReadOptions { ignore_material_libraries: true, groups_as_objects: true, ..Default::default() };
+    let faces = "f 1 2 3\n".repeat(8);
+    for line in ["mtllib a.mtl\n", "s 1\n"] {
+        assert!(plan(&format!("{head}{faces}{}", line.repeat(64)), 8, &Limits::default(), &skipped).is_some(), "{line}");
+    }
 }
