@@ -2,13 +2,14 @@
 //! The host routes them to [`ThemeWorkspace::run`] and takes their states from [`ThemeWorkspace::command_states`].
 //! [`ThemeWorkspace::copy`] answers Edit › Copy while no text part takes it.
 
+use crate::changes::base_diff;
 use crate::library::LibraryAction;
 use crate::listing::{ThemeList, ThemeOrigin};
 use crate::selection::Selection;
 use crate::session::{SessionEdit, SessionKey};
 use crate::subject::ThemeWorkspace;
 use craft_theme::edit::{Edit, Key, Meta, Value, read};
-use craft_theme::{AppId, Mode, ThemeDef, Variants, resolve};
+use craft_theme::{AppId, Contrast, Mode, ThemeDef, ThemeId, Variants, resolve};
 use craft_theme_store::FileId;
 use craft_ui::contract::CommandSet;
 use craft_ui::runtime::commands::{CommandRef, CommandState, CommandStates};
@@ -39,10 +40,12 @@ pub enum WorkspaceCommands {
     /// The theme has a dark mode only.
     #[command(label = "Dark Only")]
     VariantsDark,
-    /// Makes the shown library theme the suite's choice for the modes it has.
+    /// Makes a library theme the suite's choice for the modes it has: the one the `theme` parameter names
+    /// ([`WorkspaceCommands::use_in_all_apps`]), else the shown one.
     #[command(label = "Use in All Apps")]
     UseInAllApps,
-    /// Deletes the shown library theme from the library, after a confirmation.
+    /// Deletes a library theme from the library, after a confirmation: the one the `theme` parameter names
+    /// ([`WorkspaceCommands::delete_from_library`]), else the shown one.
     #[command(label = "Delete")]
     DeleteFromLibrary,
     /// Opens the Fix Contrast dialog.
@@ -60,6 +63,18 @@ pub enum WorkspaceCommands {
     /// Reverts every change since the saved theme, as one step.
     #[command(label = "Revert All")]
     RevertAll,
+    /// Reverts every change since the base theme, as one step.
+    #[command(label = "Revert All to Base")]
+    RevertAllToBase,
+    /// Focuses the Roles panel's search field.
+    #[command(label = "Find\u{2026}", default = "Cmd+F")]
+    Find,
+    /// Steps the selection back to the one before.
+    #[command(label = "Back", default = "Cmd+Alt+[")]
+    Back,
+    /// Steps the selection forward again after a Back.
+    #[command(label = "Forward", default = "Cmd+Alt+]")]
+    Forward,
 }
 
 impl WorkspaceCommands {
@@ -80,6 +95,21 @@ impl WorkspaceCommands {
         CommandRef::new(WorkspaceCommands::ScopeAll.id())
     }
 
+    /// The Use in All Apps item of the library theme `id`.
+    pub fn use_in_all_apps(id: &ThemeId) -> CommandRef {
+        CommandRef::with_params(WorkspaceCommands::UseInAllApps.id(), serde_json::json!({ "theme": id.as_str() }))
+    }
+
+    /// The Delete item of the library theme `id`.
+    pub fn delete_from_library(id: &ThemeId) -> CommandRef {
+        CommandRef::with_params(WorkspaceCommands::DeleteFromLibrary.id(), serde_json::json!({ "theme": id.as_str() }))
+    }
+
+    /// The library theme a Use in All Apps or Delete item names.
+    fn theme_of(command: &CommandRef) -> Option<ThemeId> {
+        command.params.get("theme")?.as_str().and_then(|theme| ThemeId::parse(theme).ok())
+    }
+
     /// The app a Scope item names.
     fn app_of(command: &CommandRef) -> Option<AppId> {
         command.params.get("app")?.as_str().and_then(|app| AppId::parse(app).ok())
@@ -87,9 +117,10 @@ impl WorkspaceCommands {
 }
 
 impl ThemeWorkspace {
-    /// The states of the workspace commands for the document `shown`, the apps the Scope menu lists (`apps`) and the
-    /// listed themes: enabled, checked, and Remove App Values' title naming the app.
-    pub fn command_states(&self, states: &mut CommandStates, shown: &SessionKey, apps: &[AppId], list: &ThemeList) {
+    /// The states of the workspace commands for the document `shown`, the apps the Scope menu lists (`apps`), the
+    /// listed themes and the contrast `issues` the status bar counts: enabled, checked, and Remove App Values' title
+    /// naming the app.
+    pub fn command_states(&self, states: &mut CommandStates, shown: &SessionKey, apps: &[AppId], list: &ThemeList, issues: usize) {
         let session = self.sessions.get(shown);
         let draft = session.map(|session| &***session.draft());
         let editable = session.is_some_and(|session| !session.is_read_only());
@@ -113,11 +144,21 @@ impl ThemeWorkspace {
         let saved = session.is_some_and(|session| !session.is_dirty());
         states.set(WorkspaceCommands::UseInAllApps, CommandState::new().enabled(in_library && saved));
         states.set(WorkspaceCommands::DeleteFromLibrary, CommandState::new().enabled(in_library));
+        for listed in list.iter().filter(|listed| matches!(listed.origin, ThemeOrigin::Library(_))) {
+            let saved = self.sessions.get(&listed.id).is_none_or(|session| !session.is_dirty());
+            states.set(WorkspaceCommands::use_in_all_apps(&listed.id), CommandState::new().enabled(saved));
+            states.set(WorkspaceCommands::delete_from_library(&listed.id), CommandState::new().enabled(true));
+        }
+        states.set(WorkspaceCommands::FixContrast, CommandState::new().enabled(editable && issues > 0));
+        let to_base = draft.zip((*self.base).as_deref()).is_some_and(|(draft, base)| !base_diff(base, draft).is_empty());
+        states.set(WorkspaceCommands::RevertAllToBase, CommandState::new().enabled(editable && to_base));
+        states.set(WorkspaceCommands::Back, CommandState::new().enabled(self.selection.can_back()));
+        states.set(WorkspaceCommands::Forward, CommandState::new().enabled(self.selection.can_forward()));
     }
 
     /// Runs `command` on the document `shown`: the scope and the library action change the workspace, the others edit
     /// the draft as one step. Returns text for the clipboard (Copy Code).
-    pub fn run(&mut self, command: &CommandRef, shown: &SessionKey) -> Option<String> {
+    pub fn run(&mut self, command: &CommandRef, shown: &SessionKey, contrast: Contrast) -> Option<String> {
         let workspace_command = WorkspaceCommands::from_ref(command)?;
         match workspace_command {
             WorkspaceCommands::CopyCode => return code_of(self.selection.get()),
@@ -134,22 +175,45 @@ impl ThemeWorkspace {
                 }
             }
             WorkspaceCommands::UseInAllApps => {
-                if let SessionKey::Theme(id) = shown {
-                    self.library_actions.push(LibraryAction::Use(id.clone()));
+                let named = WorkspaceCommands::theme_of(command);
+                if let Some(id) = named.or_else(|| if let SessionKey::Theme(id) = shown { Some(id.clone()) } else { None }) {
+                    self.library_actions.push(LibraryAction::Use(id));
                 }
             }
             WorkspaceCommands::FixContrast => self.fix_contrast.edit(|open| *open = true),
             WorkspaceCommands::CopyReport => {
                 let theme = self.sessions.get(shown)?.shown();
-                return Some(crate::problems::report(theme, (*self.app).as_ref(), &self.sizes, craft_theme::Contrast::Standard));
+                return Some(crate::problems::report(theme, (*self.app).as_ref(), &self.sizes, contrast));
             }
             WorkspaceCommands::ChangesSinceSaved => self.changes_against.edit(|since| *since = crate::changes::Since::Saved),
             WorkspaceCommands::ChangesSinceBase => self.changes_against.edit(|since| *since = crate::changes::Since::Base),
             WorkspaceCommands::RevertAll => self.apply(shown, vec![SessionEdit::revert_all("Revert all changes")]),
             WorkspaceCommands::DeleteFromLibrary => {
-                if let SessionKey::Theme(id) = shown {
-                    self.library_actions.push(LibraryAction::Delete(FileId::Theme(id.clone())));
+                let named = WorkspaceCommands::theme_of(command);
+                if let Some(id) = named.or_else(|| if let SessionKey::Theme(id) = shown { Some(id.clone()) } else { None }) {
+                    self.library_actions.push(LibraryAction::Delete(FileId::Theme(id)));
                 }
+            }
+            WorkspaceCommands::RevertAllToBase => {
+                let changes = (*self.base)
+                    .as_deref()
+                    .zip(self.sessions.get(shown))
+                    .map(|(base, session)| base_diff(base, &***session.draft()))
+                    .unwrap_or_default();
+                if !changes.is_empty() {
+                    self.apply(shown, vec![SessionEdit::revert_changes(changes, "Revert all changes since base")]);
+                }
+            }
+            WorkspaceCommands::Find => self.find.edit(|find| *find = true),
+            WorkspaceCommands::Back => {
+                self.selection.edit(|selected| {
+                    selected.back();
+                });
+            }
+            WorkspaceCommands::Forward => {
+                self.selection.edit(|selected| {
+                    selected.forward();
+                });
             }
         }
         None

@@ -207,6 +207,8 @@ pub struct ThemeWorkspace {
     pub selection: Tracked<Selected>,
     /// A selection the Problems view asked the browser to bring into view; the browser clears it once it has.
     pub reveal: Tracked<Option<Selection>>,
+    /// Set by Edit › Find…: the Roles panel focuses its search field in its next pass and clears it.
+    pub find: Tracked<bool>,
     /// The app the editor is scoped to: its values show and edits write them. `None` is all apps.
     pub app: Tracked<Option<AppId>>,
     /// Whether the Fix Contrast dialog is open.
@@ -296,7 +298,7 @@ impl ThemeWorkspace {
             };
             let keys = match &edit {
                 SessionEdit::Update { edit, .. } | SessionEdit::Set { edit, .. } => Some(edit.keys()),
-                SessionEdit::Revert { change, .. } => Some(vec![change.key.clone()]),
+                SessionEdit::Revert { changes, .. } => Some(changes.iter().map(|change| change.key.clone()).collect()),
                 _ => None,
             };
             let clears = match &edit {

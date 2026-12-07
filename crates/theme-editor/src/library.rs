@@ -7,6 +7,7 @@
 //! the store operation and shows the store's refusal at the item's row.
 
 use crate::code::base_code;
+use crate::commands::WorkspaceCommands;
 use crate::listing::{ThemeList, ThemeOrigin};
 use crate::thumbnail::{Specimen, Specimens};
 use craft_behavior::{IconId, keyed};
@@ -22,6 +23,7 @@ use craft_ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, Prompt, 
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow, RowEvent, ThumbSize, TrailingFace, TrailingPart};
+use craft_ui::runtime::commands::{FireSource, fire};
 use craft_ui::sections::{DialogRole, FooterButton, Section};
 use craft_ui::style::TypeRole;
 use egui::Ui;
@@ -309,8 +311,12 @@ fn themes(ui: &mut Ui, state: &LibraryState, actions: &mut Outbox<'_, LibraryAct
                 let id = state.themes[key as usize].id.clone();
                 match part {
                     OPEN => actions.send(LibraryAction::Open(id)),
-                    USE => actions.send(LibraryAction::Use(id)),
-                    DELETE => actions.send(LibraryAction::Delete(FileId::Theme(id))),
+                    USE => {
+                        let _ = fire(ui.ctx(), WorkspaceCommands::use_in_all_apps(&id), FireSource::Pointer);
+                    }
+                    DELETE => {
+                        let _ = fire(ui.ctx(), WorkspaceCommands::delete_from_library(&id), FireSource::Pointer);
+                    }
                     _ => {}
                 }
             }

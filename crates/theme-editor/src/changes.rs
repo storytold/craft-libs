@@ -106,10 +106,18 @@ pub(crate) struct BaseSubject<'a> {
     pub(crate) base: &'a Tracked<Option<Arc<ThemeDef>>>,
 }
 
+/// The differences between the base and the draft, as reverting them would undo: a copy has its own name, author and
+/// description, which are not changes since the base.
+pub(crate) fn base_diff(base: &ThemeDef, draft: &ThemeDef) -> Vec<Change> {
+    let mut changes = diff(base, draft);
+    changes.retain(|change| !matches!(change.key, Key::Name | Key::Author | Key::Description));
+    changes
+}
+
 /// The differences between the base and the draft, built once per pair of values; empty without a base.
 pub(crate) fn base_changes(ctx: &Context, subject: &BaseSubject<'_>) -> Arc<Vec<Change>> {
     craft_ui::runtime::derived::derived(ctx, Id::NULL.with("craft-theme-editor.base-changes"), subject, || {
-        subject.base.as_ref().map(|base| diff(base, subject.draft)).unwrap_or_default()
+        subject.base.as_ref().map(|base| base_diff(base, subject.draft)).unwrap_or_default()
     })
 }
 
@@ -178,7 +186,7 @@ impl<'a> Changes<'a> {
                 out.edits.push(SessionEdit::revert_all("Revert all changes"));
             }
             if since == Since::Base && clicked(&Button::new("Revert all").enabled(enabled && !changes.is_empty()).show(ui)) {
-                out.edits.extend(changes.iter().map(|change| SessionEdit::revert(change.clone(), format!("Revert {}", change_code(change)))));
+                out.edits.push(SessionEdit::revert_changes(changes.to_vec(), "Revert all changes since base"));
             }
             if count == 0 {
                 Text::new("No changes").role(TypeRole::Caption).shade(Shade::Muted).show(ui);

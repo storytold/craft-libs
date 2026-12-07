@@ -137,11 +137,11 @@ pub enum SessionEdit {
         /// The undo step's name.
         label: Arc<str>,
     },
-    /// `change` set back to the saved value, as one undo step.
+    /// `changes` set back to their saved values, as one undo step.
     #[non_exhaustive]
     Revert {
-        /// The change to revert.
-        change: Change,
+        /// The changes to revert.
+        changes: Vec<Change>,
         /// The undo step's name.
         label: Arc<str>,
     },
@@ -227,7 +227,12 @@ impl SessionEdit {
 
     /// `change` set back to the saved value, as one undo step named `label`.
     pub fn revert(change: Change, label: impl Into<Arc<str>>) -> Self {
-        SessionEdit::Revert { change, label: label.into() }
+        SessionEdit::Revert { changes: vec![change], label: label.into() }
+    }
+
+    /// `changes` set back to their saved values, as one undo step named `label`.
+    pub fn revert_changes(changes: Vec<Change>, label: impl Into<Arc<str>>) -> Self {
+        SessionEdit::Revert { changes, label: label.into() }
     }
 
     /// A new pack for the theme, as one undo step named `label`.
@@ -574,8 +579,8 @@ impl ThemeSession {
                     self.replace(saved, label);
                 }
             }
-            SessionEdit::Revert { change, label } => {
-                let after = change.revert(&self.draft).map_err(EditRefused::Invalid)?;
+            SessionEdit::Revert { changes, label } => {
+                let after = craft_theme::edit::revert_changes(&self.draft, &changes).map_err(EditRefused::Invalid)?;
                 self.replace(Doc { theme: Arc::new(after), ..self.doc() }, label);
             }
             SessionEdit::New { companion: Companion::IconPack, label } => self.new_companion::<PackKind>(label)?,

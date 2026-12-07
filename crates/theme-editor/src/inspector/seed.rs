@@ -15,7 +15,7 @@ use craft_theme::{ColorToken, Explained, Mode, Rgba, Srgba, ThemeDef, explain_si
 use craft_ui::buttons::{IconButton, Link};
 use craft_ui::choice::{Swatch, SwatchTable};
 use craft_ui::contract::{Bind, Gap, MemoProps, MemoView, Outbox, Props as _, Show as _, ShowContainer as _, clicked};
-use craft_ui::display::{Shade, Text};
+use craft_ui::display::{Icon, Shade, Text};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::runtime::derived::derived;
 use craft_ui::runtime::env::Label;
@@ -152,7 +152,8 @@ fn colour_section(ui: &mut Ui, seed: Seed, modes: &[Arc<ModeExplained>], editing
                     let view = SeedColumn {
                         mode,
                         value,
-                        well: editing.is_some_and(|editing| editing.read_only.is_none()),
+                        well: editing.is_some_and(|editing| editing.read_only.is_none() && editing.app.is_none()),
+                        locked: editing.is_some_and(|editing| editing.app.is_some()),
                         picked: Outbox::new(&mut picked),
                     };
                     MemoView::new(("craft-theme-editor.inspector.seed-column", mode), view, seed_column).show(ui);
@@ -177,11 +178,13 @@ struct SeedColumn<'a> {
     value: Rgba,
     /// Whether the colour shows as a well that edits it, else as a swatch.
     well: bool,
+    /// Whether the colour shows read-only because an app is in scope, which a lock says.
+    locked: bool,
     picked: Outbox<'a, EditEvents<PickedColor>>,
 }
 
 fn seed_column(props: &mut SeedColumn<'_>, ui: &mut Ui) {
-    let SeedColumn { mode, value, well, picked } = props;
+    let SeedColumn { mode, value, well, locked, picked } = props;
     let label = mode_glyph(*mode);
     Stack::new().gap(Gap::Tight).show(ui, |ui, cx| {
         Text::new(label).shade(Shade::Muted).show(ui);
@@ -194,6 +197,9 @@ fn seed_column(props: &mut SeedColumn<'_>, ui: &mut Ui) {
             Swatch::new(format!("Seed {label}"), srgba(*value)).id_salt(("seed", *mode == Mode::Dark)).show(ui);
         }
         Text::new(value.to_hex()).show(ui);
+        if *locked {
+            Icon::new(IconId::new("lock").into()).tooltip(crate::words::SEEDS_LOCKED).show(ui);
+        }
     });
 }
 

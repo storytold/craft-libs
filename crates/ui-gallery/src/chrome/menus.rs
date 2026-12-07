@@ -191,6 +191,8 @@ fn model(lists: &MenuLists) -> MenuBar {
             item(EditCommands::Copy),
             item(EditCommands::Paste),
             item(WorkspaceCommands::CopyCode),
+            Node::Separator,
+            item(WorkspaceCommands::Find),
         ],
     )
     .role(MenuRole::Edit);
@@ -222,6 +224,9 @@ fn model(lists: &MenuLists) -> MenuBar {
             item(ViewCommands::ZoomOut),
             item(ViewCommands::ZoomFit),
             Node::Separator,
+            item(WorkspaceCommands::Back),
+            item(WorkspaceCommands::Forward),
+            Node::Separator,
             Node::submenu("Workspace", ViewCommands::WORKSPACES.into_iter().map(|(command, _)| radio(command, label_of(command))).collect()),
         ],
     )
@@ -238,6 +243,10 @@ fn model(lists: &MenuLists) -> MenuBar {
             Node::submenu("Scope", scope),
             item(WorkspaceCommands::RemoveAppValues),
             Node::submenu("Variants", WorkspaceCommands::VARIANTS.into_iter().map(|(command, _)| radio(command, label_of(command))).collect()),
+            Node::Separator,
+            item(PanelCommands::CheckContrast),
+            item(WorkspaceCommands::FixContrast),
+            item(WorkspaceCommands::RevertAllToBase),
             Node::Separator,
             item(WorkspaceCommands::UseInAllApps),
         ],

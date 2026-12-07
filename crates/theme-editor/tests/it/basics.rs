@@ -176,6 +176,21 @@ fn an_unlinked_seed_edit_writes_the_shown_modes_seed() {
 }
 
 #[trial]
+fn the_seed_wells_take_no_edit_while_an_app_is_in_scope() {
+    let mut editor = Editor::new(library_session());
+    let saved = editor.draft();
+    *editor.workspace.borrow_mut().app = Some(craft_theme::AppId::parse("photocraft").unwrap());
+    editor.fixture.settle();
+    editor.click("Accent");
+    assert!(editor.fixture.by_label("Hex color").is_none(), "the well does not open its picker");
+    assert_eq!(editor.draft().seeds, saved.seeds, "the seeds are as saved");
+    *editor.workspace.borrow_mut().app = None;
+    editor.fixture.settle();
+    editor.click("Accent");
+    assert!(editor.fixture.by_label("Hex color").is_some(), "in all apps the well opens it");
+}
+
+#[trial]
 fn clicking_a_seed_selects_it() {
     let mut editor = Editor::new(library_session());
     editor.click("Accent seed");

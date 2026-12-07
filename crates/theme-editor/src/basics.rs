@@ -107,7 +107,8 @@ impl<'a> Basics<'a> {
     /// Shows the form across the room offered, scrolling. Returns the edits made and what was selected in this pass.
     pub fn show(self, ui: &mut Ui) -> BasicsOutput {
         let Basics { theme, explained, scope, mode, size, read_only, refused, packs, app_icon_sets, saved, link, selected } = self;
-        let form = Form { theme, explained, mode, size, refused, saved, link, selected, editable: read_only.is_none() };
+        let form =
+            Form { theme, explained, mode, size, refused, saved, link, selected, editable: read_only.is_none(), app_scope: scope.app.is_some() };
         let mut out = BasicsOutput::default();
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| {
             let header = HeaderView { scope: scope.clone(), modes: Modes::of(link, theme.variants.mode_for(mode)), read_only };
@@ -138,6 +139,8 @@ pub(crate) struct Form<'a> {
     pub(crate) selected: Option<&'a Selection>,
     /// Whether the session takes edits; controls outside a disabled stack follow it.
     pub(crate) editable: bool,
+    /// Whether an app is in scope: the seeds belong to the theme, so they take no edit there.
+    pub(crate) app_scope: bool,
 }
 
 /// One tier of the radius offset and the preset radius it moves.
@@ -247,7 +250,8 @@ impl Form<'_> {
                         failing: self.failing_pairs(&graph, seed),
                         on: matches!(self.selected, Some(Selection::Seed(s)) if *s == seed),
                         changed: self.seed_changed(seed),
-                        editable: self.editable,
+                        editable: self.editable && !self.app_scope,
+                        locked: self.app_scope,
                         input: Outbox::new(&mut input),
                     };
                     MemoView::new(("craft-theme-editor.basics.seed", seed_name(seed)), row, seed_row).show(ui);
@@ -587,6 +591,8 @@ struct SeedRow<'a> {
     /// Whether the seed differs from the saved theme.
     changed: bool,
     editable: bool,
+    /// Whether the seed is read-only because an app is in scope, which the row says with a lock.
+    locked: bool,
     input: Outbox<'a, SeedInput>,
 }
 
@@ -599,7 +605,7 @@ enum SeedInput {
 }
 
 fn seed_row(props: &mut SeedRow<'_>, ui: &mut Ui) {
-    let SeedRow { seed, color, steps, failing, on, changed, editable, input } = props;
+    let SeedRow { seed, color, steps, failing, on, changed, editable, locked, input } = props;
     let name = seed_name(*seed);
     Row::new().gap(Gap::Item).show(ui, |ui, cx| {
         let held = cx.memory::<HeldColor>().of(*color);
@@ -608,6 +614,9 @@ fn seed_row(props: &mut SeedRow<'_>, ui: &mut Ui) {
             && !picked.events.is_empty()
         {
             input.send(SeedInput::Picked(picked.events));
+        }
+        if *locked {
+            Icon::new(IconId::new("lock").into()).tooltip(crate::words::SEEDS_LOCKED).show(ui);
         }
         if ToggleButton::new(format!("{name} seed"), Bind::given(*on)).painted(name).show(ui).clicks > 0 {
             input.send(SeedInput::Selected);

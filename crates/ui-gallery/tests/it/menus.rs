@@ -60,3 +60,40 @@ fn the_window_menu_bar_fires_view_commands() {
     fixture.click(&about).settle();
     assert_eq!(fired(&fixture), [CommandRef::from(HelpCommand::About.command_id())], "the About row ran the about command");
 }
+
+/// The scene shortcuts Cmd+4 to Cmd+9, Check Contrast, Find and Back fire their commands; the Theme and View menus list
+/// the rows they belong to.
+#[trial]
+fn the_theme_menus_shortcuts_fire_their_commands() {
+    use craft_theme_editor::WorkspaceCommands;
+    use craft_ui_gallery::viewer::PanelCommands;
+    let menus = Rc::new(RefCell::new(Menus::new()));
+    let shown = Rc::clone(&menus);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    fixture.os(Os::Linux).room(egui::vec2(640.0, 360.0)).settle();
+    let fired_all = |fixture: &Fixture| -> Vec<CommandRef> { take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command).collect() };
+    let _ = fired_all(&fixture);
+    let scenes = [
+        (egui::Key::Num4, ViewCommands::SceneTimeline),
+        (egui::Key::Num5, ViewCommands::SceneRibbon),
+        (egui::Key::Num6, ViewCommands::SceneBrowse),
+        (egui::Key::Num7, ViewCommands::SceneNodeGraph),
+        (egui::Key::Num8, ViewCommands::SceneReader),
+        (egui::Key::Num9, ViewCommands::SceneLauncher),
+    ];
+    for (key, scene) in scenes {
+        fixture.key(key, egui::Modifiers::COMMAND).settle();
+        assert_eq!(fired_all(&fixture), [CommandRef::from(scene)], "Cmd+{key:?} fires its scene");
+    }
+    fixture.key(egui::Key::K, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT).settle();
+    assert_eq!(fired_all(&fixture), [CommandRef::from(PanelCommands::CheckContrast)], "Cmd+Shift+K fires Check Contrast");
+    fixture.key(egui::Key::F, egui::Modifiers::COMMAND).settle();
+    assert_eq!(fired_all(&fixture), [CommandRef::from(WorkspaceCommands::Find)], "Cmd+F fires Find");
+    fixture.key(egui::Key::OpenBracket, egui::Modifiers::COMMAND | egui::Modifiers::ALT).settle();
+    assert_eq!(fired_all(&fixture), [CommandRef::from(WorkspaceCommands::Back)], "Cmd+Alt+[ fires Back");
+    for names in [["Theme", "Fix Contrast\u{2026}"], ["Theme", "Revert All to Base"], ["Edit", "Find\u{2026}"], ["View", "Forward"]] {
+        fixture.click(&menu_item(&fixture, names[0])).settle();
+        let _ = menu_item(&fixture, names[1]);
+        fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    }
+}
