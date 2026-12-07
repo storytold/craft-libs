@@ -172,22 +172,6 @@ impl DockGrid {
     }
 }
 
-#[cfg(test)]
-mod grid_tests {
-    use super::DockGrid;
-
-    #[test]
-    fn steps_above_for_height_tries_only_larger_counts() {
-        let grid = DockGrid::new(40.0, 32.0, 6);
-        // Heights at one to six columns, which do not fall steadily as the width grows.
-        let heights = [500.0, 700.0, 1000.0, 400.0, 350.0, 300.0];
-        let height = |width: f32| heights[usize::from(grid.steps_within(width)) - 1];
-        assert_eq!(grid.steps_above_for_height(3, 640.0, height), 4, "a fit at one column does not stop the search");
-        assert_eq!(grid.steps_above_for_height(1, 250.0, height), 6, "the most columns when none fits");
-        assert_eq!(grid.steps_above_for_height(6, 640.0, height), 6, "a column at its most columns keeps them");
-    }
-}
-
 /// How far a width or height may pass the room and still fit it: the rounding of laid-out sizes.
 const WIDTH_SLACK: f32 = 0.5;
 

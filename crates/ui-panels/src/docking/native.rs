@@ -77,13 +77,14 @@ pub fn in_app(ctx: &Context, desktop: Rect) -> Option<Rect> {
 /// monitors, with the main window's monitor as the home of a window whose position is unknown. A window with no
 /// position, and one never shown in an OS window, opens where its group sits in the main window.
 pub fn restore<P>(ctx: &Context, window: &Floating<P>) -> Rect {
-    restored(ctx, window, None).0
+    restored(ctx, window, None, None).0
 }
 
 /// [`restore`], for a window that shows at `shown` when its content sets its size (a column with steps), else at
 /// its placement's size: placed for that size, and moved the least that puts it fully in the work area of the monitor
 /// it lands on. With the rect, that work area's height. A window taller than the work area keeps its top there.
-fn restored<P>(ctx: &Context, window: &Floating<P>, shown: Option<Vec2>) -> (Rect, Option<f32>) {
+/// With `chosen_at`, the window lands where it would at that size instead, and shows at `shown` there.
+fn restored<P>(ctx: &Context, window: &Floating<P>, shown: Option<Vec2>, chosen_at: Option<Vec2>) -> (Rect, Option<f32>) {
     let host = WindowHost::of(ctx);
     let monitors = host.monitors();
     let main = host.facts(ViewportId::ROOT);
@@ -93,11 +94,20 @@ fn restored<P>(ctx: &Context, window: &Floating<P>, shown: Option<Vec2>) -> (Rec
         monitors.iter().position(|monitor| monitor == on)
     });
     let mut saved = window.native.clone();
-    if let (Some(saved), Some(size)) = (saved.as_mut(), shown) {
+    if let (Some(saved), Some(size)) = (saved.as_mut(), chosen_at.or(shown)) {
         saved.normal.size = size.into();
     }
     let size = shown.unwrap_or(window.rect.size());
-    let placed = place(saved.as_ref(), &monitors, home, &Defaults::new(size.into(), [1.0; 2]));
+    let mut placed = place(saved.as_ref(), &monitors, home, &Defaults::new(size.into(), [1.0; 2]));
+    // A window placed on its saved monitor at `chosen_at` starts from its saved place there, which the work area
+    // below moves only as far as `shown` needs.
+    if chosen_at.is_some()
+        && let Some(own) = window.native.as_ref().filter(|own| own.position().is_some() && own.monitor.is_some() && own.monitor == placed.monitor)
+    {
+        placed.normal.pos = own.normal.pos;
+        placed.position_px = own.position_px;
+        placed.scale = own.scale;
+    }
     let at = placed.position().map(Pos2::from).or_else(|| main.map(|facts| facts.inner.min + window.rect.min.to_vec2()));
     let rect = Rect::from_min_size(at.unwrap_or(window.rect.min), shown.unwrap_or(Vec2::from(placed.normal.size)));
     let Some(size) = shown else { return (rect, None) };
@@ -149,6 +159,21 @@ pub fn opening<P>(
     (group, continues): (egui::Id, bool),
     shown: Option<Vec2>,
 ) -> Opening {
+    rewrapped(ctx, config, window, specs, (group, continues), shown, None)
+}
+
+/// [`opening`] for a window whose content wrapped to show at `shown` after it opened at `chosen_at` (a column with
+/// steps that wraps to fit its monitor's work area): it opens on the monitor it opens on at `chosen_at`, at `shown`.
+#[doc(hidden)]
+pub fn rewrapped<P>(
+    ctx: &Context,
+    config: &DockConfig,
+    window: &Floating<P>,
+    specs: &[PanelSpec],
+    (group, continues): (egui::Id, bool),
+    shown: Option<Vec2>,
+    chosen_at: Option<Vec2>,
+) -> Opening {
     let layer = Opening { rect: window.rect, spec: None, waits: false, room: None };
     if !allowed(ctx, config, specs) {
         return layer;
@@ -166,7 +191,7 @@ pub fn opening<P>(
     });
     let (rect, room) = match recorded {
         Some(rect) => (rect, None),
-        None => restored(ctx, window, shown),
+        None => restored(ctx, window, shown, chosen_at),
     };
     Opening { rect, spec: Some(spec_for(specs)), waits: false, room }
 }

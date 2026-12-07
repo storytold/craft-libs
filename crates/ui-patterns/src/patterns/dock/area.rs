@@ -2121,8 +2121,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let (opening, width, content) = match wrapped {
             Some(width) => {
                 let content = self.stepped_height(ui, body, &window.column, width, true);
-                let shown = content.map(|content| Vec2::new(width, content + chrome));
-                (native::opening(&ctx, scene.config, window, specs, group, shown), width, content)
+                let wrapped = content.map(|content| Vec2::new(width, content + chrome));
+                // The window stays on the monitor whose work area it wrapped to fit.
+                (native::rewrapped(&ctx, scene.config, window, specs, group, wrapped, shown), width, content)
             }
             None => (opening, width, content),
         };
