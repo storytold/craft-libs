@@ -53,7 +53,7 @@ use spec::{AppState, chrome_of};
 pub use spec::{WindowLevel, WindowSpec};
 pub(crate) use viewport::{PopupOpen, ViewportOpen, close_popup, place_popup, show_popup, show_viewport, take_close_request, unplaced};
 #[cfg(feature = "suite")]
-pub(crate) use viewport::{dialog_position, restored_size, x11_window_type};
+pub(crate) use viewport::{dialog_position, recreated_window_state, restored_size, tool_window_recreated, x11_window_type};
 
 /// Seconds between writes of a changed placement store.
 #[cfg(not(target_arch = "wasm32"))]
@@ -118,6 +118,8 @@ pub(crate) struct Shared {
     /// The windows [`show_viewport`] showed in this root frame: with the root's, the app's windows. [`follow_activity`]
     /// takes them at the end of the root pass, inside which every child window's pass ran.
     shown: Vec<ViewportId>,
+    /// The open tool windows and their owners, in mount order.
+    tool_windows: Vec<(ViewportId, ViewportId)>,
     /// Whether a document window showed in the last root frame: it is how a windowless root knows its last one went.
     had_documents: bool,
     /// Whether a windowless root still has to be asked to close for its last document window: a modal layer holds it.
@@ -154,6 +156,12 @@ pub(crate) struct Record {
     /// What the OS reserves at the window's edges, once measured.
     insets: Option<EdgeInsets>,
     kind: Option<WindowKind>,
+    /// The last builder's Windows tool-window flag.
+    tool_window: Option<bool>,
+    /// The viewport that opened this window.
+    owner: Option<ViewportId>,
+    /// The next focused pass announces the window's title.
+    announce_focus: bool,
     chrome: Option<WindowChrome>,
     /// The caption buttons the app draws in this window.
     captions: Option<Captions>,
@@ -565,6 +573,12 @@ pub(crate) fn begin(ctx: &Context) {
         facts.zoom = shared(ctx, |shared| shared.input_zoom);
     }
     refresh(ctx, viewport, facts);
+    let title = PerViewport::<Record>::with(ctx, viewport, |record| {
+        (facts.focus_reported && std::mem::take(&mut record.announce_focus)).then(|| record.title.clone()).flatten()
+    });
+    if let Some(title) = title {
+        crate::runtime::access::announce(ctx, title, crate::runtime::access::Politeness::Polite);
+    }
     reshow_cursor(ctx, viewport);
     let gained_focus = facts.focused && had_focus_before == Some(false);
     if (overlay::take_dropped_press(ctx, viewport) || gained_focus)
@@ -618,6 +632,96 @@ fn opens_over(ctx: &Context, opener: ViewportId) -> bool {
         _ => false,
     };
     !covers
+}
+
+pub(crate) fn next_tool_window(owner: ViewportId, current: ViewportId, tools: &[ViewportId], forward: bool) -> Option<ViewportId> {
+    if tools.is_empty() {
+        return None;
+    }
+    let at = tools.iter().position(|tool| *tool == current);
+    match (at, forward) {
+        (None, true) => tools.first().copied(),
+        (None, false) => tools.last().copied(),
+        (Some(at), true) => Some(tools.get(at + 1).copied().unwrap_or(owner)),
+        (Some(0), false) => Some(owner),
+        (Some(at), false) => tools.get(at - 1).copied(),
+    }
+}
+
+/// The window Ctrl+F6 focuses from `current`: [`next_tool_window`], or `None` when a modal blocks that window. The
+/// owner is not among `tools`, so a tool window that holds a modal over it is skipped while the owner stays blocked.
+pub(crate) fn tool_window_focus_target(
+    owner: ViewportId,
+    current: ViewportId,
+    tools: &[ViewportId],
+    forward: bool,
+    blocked: impl Fn(ViewportId) -> bool,
+) -> Option<ViewportId> {
+    next_tool_window(owner, current, tools, forward).filter(|viewport| !blocked(*viewport))
+}
+
+pub(crate) fn cycle_tool_window(ctx: &Context, current: ViewportId, forward: bool) {
+    if overlay::modal_viewport(ctx, current).is_some() {
+        return;
+    }
+    let windows = if crate::runtime::frame::in_pass(ctx) && pass::current_viewport(ctx) == ViewportId::ROOT {
+        tool_windows_in(ctx, &shared(ctx, |shared| shared.shown.clone()))
+    } else {
+        shared(ctx, |shared| shared.tool_windows.clone())
+    };
+    let (owner, tools) = tool_window_targets(current, &windows, |tool| {
+        PerViewport::<Record>::with(ctx, tool, |record| record.hidden) || overlay::modal_viewport(ctx, tool).is_some()
+    });
+    let blocked = |viewport| overlay::modal_viewport(ctx, viewport).is_some();
+    if let Some(viewport) = tool_window_focus_target(owner, current, &tools, forward, blocked) {
+        PerViewport::<Record>::with(ctx, viewport, |record| record.announce_focus = true);
+        act(ctx, viewport, WindowAction::Focus);
+    }
+}
+
+pub(crate) fn tool_window_owner(mut viewport: ViewportId, windows: &[(ViewportId, ViewportId)]) -> ViewportId {
+    for _ in windows {
+        let Some((owner, _)) = windows.iter().find(|(_, tool)| *tool == viewport) else { break };
+        viewport = *owner;
+    }
+    viewport
+}
+
+/// The document window that `current` belongs to, and the tool windows that Ctrl+F6 moves through from it. Ownership
+/// follows every open link in `windows`, hidden tool windows included; `skip` leaves a window out of the targets only.
+pub(crate) fn tool_window_targets(
+    current: ViewportId,
+    windows: &[(ViewportId, ViewportId)],
+    skip: impl Fn(ViewportId) -> bool,
+) -> (ViewportId, Vec<ViewportId>) {
+    let owner = tool_window_owner(current, windows);
+    let tools = windows.iter().filter(|(_, tool)| tool_window_owner(*tool, windows) == owner && !skip(*tool)).map(|(_, tool)| *tool).collect();
+    (owner, tools)
+}
+
+/// Records each `(owner, tool, hidden)` as an open tool window and returns the links [`tool_windows_in`] collects.
+#[cfg(feature = "suite")]
+pub(crate) fn tool_window_links(ctx: &Context, tools: &[(ViewportId, ViewportId, bool)]) -> Vec<(ViewportId, ViewportId)> {
+    for (owner, tool, hidden) in tools {
+        PerViewport::<Record>::with(ctx, *tool, |record| {
+            record.kind = Some(WindowKind::Tool);
+            record.owner = Some(*owner);
+            record.hidden = *hidden;
+        });
+    }
+    let shown: Vec<_> = tools.iter().map(|(_, tool, _)| *tool).collect();
+    tool_windows_in(ctx, &shown)
+}
+
+fn tool_windows_in(ctx: &Context, shown: &[ViewportId]) -> Vec<(ViewportId, ViewportId)> {
+    shown
+        .iter()
+        .filter_map(|viewport| {
+            PerViewport::<Record>::with(ctx, *viewport, |record| {
+                record.owner.filter(|_| record.kind == Some(WindowKind::Tool) && record.opener.is_none()).map(|owner| (owner, *viewport))
+            })
+        })
+        .collect()
 }
 
 /// Where the layers opened in a palette window show: in popup windows of their own, placed in desktop points.
@@ -1043,6 +1147,8 @@ fn flush_store(_ctx: &Context) {}
 /// takes the keyboard from it ([`focus_modal`]).
 fn follow_activity(ctx: &Context) {
     let shown = shared(ctx, |shared| std::mem::take(&mut shared.shown));
+    let tools = tool_windows_in(ctx, &shown);
+    shared(ctx, |shared| shared.tool_windows = tools);
     // A windowless root has no window whose focus could be reported: only the shown ones count.
     let windows: Vec<ViewportId> = std::iter::once(ViewportId::ROOT).filter(|_| !root::windowless(ctx)).chain(shown).collect();
     let focus: Vec<Option<bool>> =
