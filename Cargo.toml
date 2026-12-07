@@ -249,6 +249,7 @@ craft-metadata = { path = "crates/metadata" }
 craft-table = { path = "crates/table" }
 craft-theme = { path = "crates/theme" }
 craft-theme-automation = { path = "crates/theme-automation" }
+craft-theme-cli = { path = "crates/theme-cli" }
 craft-theme-editor = { path = "crates/theme-editor" }
 craft-theme-store = { path = "crates/theme-store" }
 craft-tracked = { path = "crates/tracked" }
@@ -299,6 +300,7 @@ scoped-tls = "1"
 smallvec = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+clap = { version = "4", features = ["derive"] }
 typeid = "1"
 proptest = "1.7"
 # Character sets of the WHATWG Encoding Standard (craft-mime). (Apache-2.0 OR MIT) AND BSD-3-Clause.

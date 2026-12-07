@@ -600,7 +600,7 @@ app override  ->  suite choice (selection.json)  ->  app default
 
 #### 5.7.3 Contrast
 
-Standard contrast follows each theme's design. Derived colours reach the minimums. Pinned colours that fall short are kept and reported (`craft-theme check`, the gallery token browser, a "Low contrast" label in the theme picker), never rewritten. High contrast fixes every failing pair in the table, pinned or not.
+Standard contrast follows each theme's design. Derived colours reach the minimums. Pinned colours that fall short are kept and reported (`themecraft-cli check`, the gallery token browser, a "Low contrast" label in the theme picker), never rewritten. High contrast fixes every failing pair in the table, pinned or not.
 
 | Class | Pairs | Standard | High |
 | --- | --- | --- | --- |
@@ -721,7 +721,7 @@ New code follows the same rule. A new feature adds tests only for logic with rea
 | API map | `migration/api-map/*.toml` have the shape the migration tools read ([9.8](#98-breaking-changes)) | The facade's `api_map` trial |
 | Token dumps | Text files of resolved tokens per theme-mode variant, contrast (standard, high) and size (Compact, Comfortable). Rewrite with `UPDATE_DUMPS=1`; the dumps of the workspace stay under a line budget | `crates/theme/tests/dumps` |
 | Facade checks | The `craft` features table matches the member crates; no family's `ui` depends on another family's `ui`; the egui fork check | `crates/craft/tests` |
-| Theme check | `craft-theme check <file>`: contrast report, adjustments, invalid fields | The `craft-theme` binary |
+| Theme check | `themecraft-cli check <file>`: contrast report, adjustments, invalid fields | The `themecraft-cli` binary |
 | Design lint | `craft-design-lint check` (syn), `check-clippy` and `structure` (layer map, imports, exceptions, clones) | [8.3](#83-design-lint) |
 
 Text dumps of every token are the regression gate for the theme. The story renderer (`cl render`) writes a component's stories to PNG files for a before-and-after look; no test compares pictures.
@@ -916,7 +916,7 @@ The library replaces upstream's `craft-ui` crate, and changes public items in `c
 | UI library as six crates and the `craft-ui` facade, the API map | built |
 | Gallery with Components and Theme workspaces, Variants, app preview; the story renderer | built |
 | `cl` build loop with one feature set, dev and `gallery` profiles ([development.md](development.md)) | built |
-| Design lint, `craft-theme check` | built |
+| Design lint, `themecraft-cli check` | built |
 | PhotoCraft | Builds against the library through step 6a and is moving its dialogs onto it. Most panels, dialogs, canvas overlays and adjustment editors are still its own code, restyled by the theme |
 | macOS | The port builds on macOS; window, title bar and menu bar checks pass |
 | Comparison | Screenshots of 59 screens, current PhotoCraft beside the port, refreshed after each port batch |
@@ -1674,7 +1674,7 @@ Text processing below the composer, and text UI.
 
 #### craft-theme
 
-The theme model: colour, scale and token primitives, semantic tokens, contrast rules, the theme file format, built-in themes, and the `craft-theme check` command. No egui. New on the branch.
+The theme model: colour, scale and token primitives, semantic tokens, contrast rules, the theme file format, built-in themes, and the check run by `themecraft-cli check`. No egui. New on the branch.
 
 | Module | Holds | State |
 | --- | --- | --- |
