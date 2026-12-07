@@ -279,6 +279,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A leading `+` sets an absolute number without changing the displayed sign. Off by default.
     #[prop]
     leading_plus_absolute: bool,
+    /// Typing takes only digits, `-` and `%` (`NumberCodec::whole_percent_typing`), whichever codec the field reads
+    /// with: a letter or a decimal separator typed into a whole-percent field never reaches its text, so it neither
+    /// replaces the selection nor moves the caret (`TextOptions::refuse_keys`).
+    #[prop]
+    whole_percent_typing: bool,
     /// The number the held name stands for: while the value is a name, the field shows this number in parentheses in
     /// place of the name's label; the presets row keeps the label.
     #[prop(quantity = "field value")]
@@ -379,6 +384,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             fixed_decimals: None,
             explicit_plus: false,
             leading_plus_absolute: false,
+            whole_percent_typing: false,
             name_number: None,
             max_decimals: None,
             lengths: None,
@@ -604,6 +610,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     fn number_codec(&self, units: &Units) -> NumberCodec {
         let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
+        let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
         if self.explicit_plus { codec.explicit_plus() } else { codec }
     }
 
@@ -959,6 +966,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             self.options.role = self.value_role();
         }
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
+        self.options.refuse_keys = self.whole_percent_typing;
         self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
         let shown = cx.value();
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));

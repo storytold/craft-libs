@@ -210,23 +210,30 @@ pub const MIXER_COMBINATIONS: [Option<(f64, f64, f64)>; 13] = [
 /// The index of the first combination of each group (Dry, Moist, Wet, Very Wet); a separator goes above each.
 pub const MIXER_GROUP_STARTS: [usize; 4] = [1, 4, 7, 10];
 
-/// The percents a field of the bar holds, and whether it takes input.
+/// The percents a field of the bar holds, whether it takes input, and whether it takes only digits, `-` and `%` as
+/// typed.
 struct Percents {
     range: RangeInclusive<f64>,
     enabled: bool,
     leading_plus_absolute: bool,
+    whole: bool,
 }
 
 impl Percents {
     /// 0 to 100 %.
     fn any(enabled: bool) -> Self {
-        Percents { range: 0.0..=100.0, enabled, leading_plus_absolute: false }
+        Percents { range: 0.0..=100.0, enabled, leading_plus_absolute: false, whole: false }
     }
 
     /// 1 to 100 %, for Opacity and Flow: a stroke at 0 % paints nothing, so a typed 0 is out of range like 150, and
     /// the range alert names 1 %.
     fn from_one(enabled: bool) -> Self {
-        Percents { range: 1.0..=100.0, enabled, leading_plus_absolute: false }
+        Percents { range: 1.0..=100.0, enabled, leading_plus_absolute: false, whole: false }
+    }
+
+    /// The same percents, taking only digits, `-` and `%` as typed when `whole` is set.
+    fn whole_typing(self, whole: bool) -> Self {
+        Percents { whole, ..self }
     }
 }
 
@@ -248,6 +255,7 @@ pub struct PaintBar<'a, M: Value> {
     eraser_mode: Option<&'a mut EraserMode>,
     modes: &'a [Entry<M>],
     opacity_leading_plus_absolute: bool,
+    whole_percent_typing: bool,
 }
 
 /// What [`PaintBar::show`] reports.
@@ -275,7 +283,7 @@ pub struct PaintBarOutput<M> {
 impl<'a, M: Value> PaintBar<'a, M> {
     /// The bar of `tool` over `values`.
     pub fn new(tool: PaintTool, values: &'a mut PaintValues<M>) -> Self {
-        PaintBar { tool, values, eraser_mode: None, modes: &[], opacity_leading_plus_absolute: false }
+        PaintBar { tool, values, eraser_mode: None, modes: &[], opacity_leading_plus_absolute: false, whole_percent_typing: false }
     }
 
     /// Reads a leading `+` in Opacity as an absolute sign. Other fields and callers retain relative input.
@@ -296,9 +304,17 @@ impl<'a, M: Value> PaintBar<'a, M> {
         self
     }
 
+    /// Whether Opacity and Flow take only digits, `-` and `%` as typed, so a letter or a decimal separator never
+    /// reaches them ("a7b" types as 7, "5.5" as 55). Off by default; Smoothing and the Mixer Brush's fields always
+    /// take any text.
+    pub fn whole_percent_typing(mut self, on: bool) -> Self {
+        self.whole_percent_typing = on;
+        self
+    }
+
     /// Shows the members.
     pub fn show(self, ui: &mut Ui) -> PaintBarOutput<M> {
-        let PaintBar { tool, values, mut eraser_mode, modes, opacity_leading_plus_absolute } = self;
+        let PaintBar { tool, values, mut eraser_mode, modes, opacity_leading_plus_absolute, whole_percent_typing } = self;
         let words = Env::of(ui).words::<PaintBarWords>();
         let eraser = if tool == PaintTool::Eraser { eraser_mode.as_deref().copied().unwrap_or_default() } else { EraserMode::Brush };
         // The Block eraser has no brush engine behind it; the Pencil eraser has no soft edge and no flow.
@@ -326,12 +342,13 @@ impl<'a, M: Value> PaintBar<'a, M> {
             } else {
                 pass.mode(ui, &words.mode, modes);
             }
-            let mut percents = Percents::from_one(sized);
-            percents.leading_plus_absolute = opacity_leading_plus_absolute;
-            pass.percent(ui, "opacity", &words.opacity, percents, pass.values.opacity, |v, x| v.opacity = x);
+            let mut opacity = Percents::from_one(sized).whole_typing(whole_percent_typing);
+            opacity.leading_plus_absolute = opacity_leading_plus_absolute;
+            pass.percent(ui, "opacity", &words.opacity, opacity, pass.values.opacity, |v, x| v.opacity = x);
             pass.toggle(ui, PRESSURE, &words.pressure_opacity, sized, pass.values.pressure_opacity, |v, x| v.pressure_opacity = x);
             if tool != PaintTool::Pencil {
-                pass.percent(ui, "flow", &words.flow, Percents::from_one(sized && soft), pass.values.flow, |v, x| v.flow = x);
+                let flow = Percents::from_one(sized && soft).whole_typing(whole_percent_typing);
+                pass.percent(ui, "flow", &words.flow, flow, pass.values.flow, |v, x| v.flow = x);
                 pass.toggle(ui, "sparkles", &words.build_up, sized && soft, pass.values.build_up, |v, x| v.build_up = x);
             }
             pass.percent(ui, "smoothing", &words.smoothing, Percents::any(true), pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
@@ -410,7 +427,7 @@ impl<M: Value> Pass<'_, M> {
 
     /// A percent field over a fraction 0..1, holding `percents`.
     fn percent(&mut self, ui: &mut Ui, salt: &'static str, caption: &Label, percents: Percents, current: f64, set: fn(&mut PaintValues<M>, f64)) {
-        let Percents { range, enabled, leading_plus_absolute } = percents;
+        let Percents { range, enabled, leading_plus_absolute, whole } = percents;
         // The body may run more than once in a pass and only the run that reads the input reports its events, so every
         // run's events and alert are collected.
         // Named because three results in one inline tuple type reads worse than an alias, and the lint gate says so:
@@ -423,6 +440,7 @@ impl<M: Value> Pass<'_, M> {
                 .unit_kind(UnitKind::Percent)
                 .range(range.clone())
                 .commit_decimals(0)
+                .whole_percent_typing(whole)
                 .scrub_by_label()
                 .show(ui);
             let mut sink = collected.borrow_mut();
