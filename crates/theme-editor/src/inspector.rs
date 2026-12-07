@@ -26,7 +26,7 @@ use craft_theme::icon_pack::IconPackDef;
 use craft_theme::{ColorToken, Explained, Mode, Rgba, SizeOrigin, ThemeDef, where_it_shows};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{Gap, Pattern, Props, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked};
-use craft_ui::display::{Shade, Text};
+use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow};
 use craft_ui::sections::Section;
@@ -286,7 +286,7 @@ fn head(ui: &mut Ui, selected: &Selected, modes: &[Arc<ModeExplained>], editing:
         Text::new(title(ui.ctx(), selection)).role(TypeRole::Heading).show(ui);
         if let Some(token) = selection.role() {
             if editing.is_some_and(|editing| role::changed(editing, modes, token)) {
-                Text::new("●").shade(Shade::Muted).tooltip("Changed").show(ui);
+                crate::code::Mark::Changed.show(ui);
             }
             let _ = IconButton::new(IconId::new("info")).label("Where it shows").tooltip(where_it_shows(token)).show(ui);
         }

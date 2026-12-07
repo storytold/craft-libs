@@ -11,10 +11,8 @@ use craft_theme::edit::Key;
 use craft_theme::format::FormatErrors;
 use craft_theme::variant::Tone;
 use craft_ui::contract::{Pattern, PlainData, Show as _};
-use craft_ui::display::{Shade, Text};
 use craft_ui::form::Help;
 use craft_ui::notices::{Notice, NoticeAction};
-use craft_ui::style::TypeRole;
 use egui::Ui;
 
 /// An edit a session refused ([`ThemeSession::refused`](crate::ThemeSession::refused)): the values it would have
@@ -45,7 +43,7 @@ pub(crate) fn refusal_message(refused: Option<&Refusal>, shows: impl Fn(&Key) ->
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PlainData)]
 #[non_exhaustive]
 pub enum ReadOnly {
-    /// A built-in theme: it is duplicated before it is edited.
+    /// A built-in theme: it is saved as a copy before it is edited.
     Builtin,
     /// A library theme whose file has not arrived yet.
     Unloaded,
@@ -64,7 +62,7 @@ impl ReadOnly {
     /// The notice a panel shows above its read-only fields.
     pub fn notice(self) -> &'static str {
         match self {
-            ReadOnly::Builtin => "Built-in themes are read-only. Duplicate it to edit.",
+            ReadOnly::Builtin => "Built-in themes are read-only. Save a Copy… to edit.",
             ReadOnly::Unloaded => "Loading the theme file…",
         }
     }
@@ -114,7 +112,7 @@ pub(crate) fn color_edits<E: Into<Compound>>(events: &EditEvents<PickedColor>, l
 }
 
 /// The head of an editing panel: where its edits go, as codes (`☀☾ · photocraft ◑ hc`), and, for a session that
-/// takes none, why; a built-in theme's notice offers Duplicate.
+/// takes none, why; a built-in theme's notice offers Save a Copy….
 #[derive(Pattern)]
 pub(crate) struct LayerHeader<'a> {
     scope: &'a Scope,
@@ -131,12 +129,14 @@ impl<'a> LayerHeader<'a> {
     /// Shows the scope line and the read-only notice.
     pub(crate) fn show(self, ui: &mut Ui) {
         let LayerHeader { scope, modes, read_only } = self;
-        Text::new(format!("{} · {}", modes.code(), scope.code())).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+        let mut shown = scope.code();
+        shown.marks.splice(0..0, modes.code());
+        shown.show(ui);
         read_only_notice(ui, read_only);
     }
 }
 
-/// Why a session takes no edits, as a notice; a built-in theme's offers Duplicate. Nothing for an editable session.
+/// Why a session takes no edits, as a notice; a built-in theme's offers Save a Copy…. Nothing for an editable session.
 pub(crate) fn read_only_notice(ui: &mut Ui, read_only: Option<ReadOnly>) {
     match read_only {
         Some(ReadOnly::Builtin) => {

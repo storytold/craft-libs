@@ -136,7 +136,7 @@ fn elements_section(ui: &mut Ui, part: &PickedPart, resolved: &Resolved, out: &m
     }
     let source = keyed(&rows, |row| row.0);
     let chosen = resolved.at as u64;
-    Section::fixed(format!("{} {}", if part.mode == Mode::Light { "\u{2600}" } else { "\u{263E}" }, this.component)).show(ui, |ui, _| {
+    Section::fixed(this.component.to_string()).controls(|ui, _| crate::code::Mark::of_mode(part.mode).show(ui)).show(ui, |ui, _| {
         let mut selection = craft_behavior::Selection::single(chosen);
         let list = List::<u64>::new("Elements")
             .select(SelectMode::Single)

@@ -28,13 +28,10 @@ impl Scope {
         PinSlot { app: self.app.clone(), high_contrast: self.contrast == Contrast::High }
     }
 
-    /// The scope as a code: `all apps` or the app's id, with `◑ hc` in high contrast.
-    pub fn code(&self) -> String {
-        let mut code = self.app.as_ref().map_or_else(|| "all apps".to_owned(), |app| app.as_str().to_owned());
-        if self.contrast == Contrast::High {
-            code.push_str(" ◑ hc");
-        }
-        code
+    /// The scope as a code: `all apps` or the app's id, marked high contrast in high contrast.
+    pub fn code(&self) -> crate::code::Coded {
+        let text = self.app.as_ref().map_or_else(|| "all apps".to_owned(), |app| app.as_str().to_owned());
+        crate::code::Coded::new((self.contrast == Contrast::High).then_some(crate::code::Mark::HighContrast), text)
     }
 }
 
@@ -77,13 +74,9 @@ impl Modes {
         }
     }
 
-    /// The modes as a code: `☀☾`, `☀` or `☾`.
-    pub fn code(self) -> &'static str {
-        match self {
-            Modes::Linked => "☀☾",
-            Modes::One(Mode::Light) => "☀",
-            Modes::One(Mode::Dark) => "☾",
-        }
+    /// The modes as marks: light and dark, light, or dark.
+    pub fn code(self) -> Vec<crate::code::Mark> {
+        crate::code::modes_marks(self)
     }
 }
 

@@ -2,7 +2,7 @@
 
 use super::{Editing, InspectorOutput, blocked_sources, srgba};
 use crate::chip::Badge;
-use crate::code::{SourceInput, SourceKind, app_sets, derived_code, parse, rule_step, source_code, step_code, step_color};
+use crate::code::{Mark, SourceInput, SourceKind, app_sets, derived_code, parse, rule_step, source_code, step_code, step_color};
 use crate::editing::{HeldColor, color_edits, session_edits};
 use crate::scope::{ModeLink, Modes, RoleWrite, Scope, role_edit};
 use crate::selection::{Selected, Selection};
@@ -18,7 +18,7 @@ use craft_ui::buttons::{IconButton, Link};
 use craft_ui::choice::Swatch;
 use craft_ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, Outbox, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::Picture;
-use craft_ui::display::{Shade, Text};
+use craft_ui::display::{Icon, Shade, Text};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::list::{ThumbAspect, ThumbSize};
 use craft_ui::pickers::ComboBox;
@@ -32,15 +32,19 @@ use std::sync::Arc;
 const ONE: [ColumnWidth; 1] = [ColumnWidth::fill(1.0)];
 const TWO: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
 
-/// The glyph of a mode's column; high contrast adds `hc`.
-fn mode_glyph(mode: Mode) -> &'static str {
-    if mode == Mode::Light { "☀" } else { "☾" }
-}
-
+/// The name of a mode's column: `light` or `dark`; high contrast adds `hc`.
 fn column_label(editing: Option<&Editing<'_>>, mode: Mode) -> String {
     match editing {
-        Some(editing) if editing.scope.slot().high_contrast => format!("{} hc", mode_glyph(mode)),
-        _ => mode_glyph(mode).to_owned(),
+        Some(editing) if editing.scope.slot().high_contrast => format!("{} hc", Mark::of_mode(mode).word()),
+        _ => Mark::of_mode(mode).word().to_owned(),
+    }
+}
+
+/// The marks of a column named `label` by [`column_label`].
+fn show_column_marks(ui: &mut Ui, mode: Mode, label: &str) {
+    Mark::of_mode(mode).show(ui);
+    if label.ends_with("hc") {
+        Mark::HighContrast.show(ui);
     }
 }
 
@@ -134,8 +138,8 @@ fn value_section(ui: &mut Ui, token: ColorToken, modes: &[Arc<ModeExplained>], e
         .controls(|ui, _| {
             if let Some(link) = link {
                 let (icon, tip) = match link {
-                    ModeLink::Linked => ("link", "☀☾ linked: edits write both modes"),
-                    ModeLink::Unlinked => ("unlink", "☀☾ unlinked: edits write one mode"),
+                    ModeLink::Linked => ("link", "Linked: edits write both modes"),
+                    ModeLink::Unlinked => ("unlink", "Unlinked: edits write one mode"),
                 };
                 toggled = clicked(&IconButton::new(IconId::new(icon)).label("Link modes").tooltip(tip).show(ui));
             }
@@ -297,7 +301,7 @@ fn column_view(props: &mut ColumnView<'_>, ui: &mut Ui) {
     let (token, dark) = (*token, *mode == Mode::Dark);
     let Some(edit) = edit else {
         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-            Text::new(label.clone()).shade(Shade::Muted).show(ui);
+            show_column_marks(ui, *mode, label);
             Swatch::new(format!("Colour {label}"), srgba(*value)).id_salt(("value", dark)).show(ui);
             Text::new(code.clone()).show(ui);
         });
@@ -311,7 +315,7 @@ fn column_view(props: &mut ColumnView<'_>, ui: &mut Ui) {
             if let Some(badge) = badge {
                 badge.show(ui);
             }
-            Text::new(label.clone()).shade(Shade::Muted).show(ui);
+            show_column_marks(ui, *mode, label);
         });
         let well = ColorPopover::new(format!("Colour {label}"), Bind::bound(cx.memory::<HeldColor>().of(*shown))).wide().show(ui);
         if editable && !well.events.is_empty() {
@@ -321,7 +325,7 @@ fn column_view(props: &mut ColumnView<'_>, ui: &mut Ui) {
             let combo = ComboBox::new(format!("Source {label}"), Bind::given(code.clone()), &options)
                 .enabled(editable)
                 .sizing(Sizing::FillWidth)
-                .edit_target(format!("{}{label}", token.path()))
+                .edit_target(format!("{} {label}", token.path()))
                 .decorate(|text: &String, row| match code_color(explained, text) {
                     Some(color) => row.thumb(ThumbSize::Small, crate::chip::chip(color)),
                     None => row,
@@ -344,7 +348,8 @@ fn column_view(props: &mut ColumnView<'_>, ui: &mut Ui) {
             if let Some((at, text)) = &refused.0
                 && *at == token
             {
-                Text::new(format!("⊘ {text}")).tone(Tone::Bad).tooltip("Would loop").show(ui);
+                Icon::new(IconId::new("ban").into()).tone(Tone::Bad).show(ui);
+                Text::new(text.to_string()).tone(Tone::Bad).tooltip("Would loop").show(ui);
             }
             if !combo.edit.events.is_empty() {
                 input.send(ColumnInput::Source(combo.edit.events));
@@ -359,7 +364,7 @@ fn column_view(props: &mut ColumnView<'_>, ui: &mut Ui) {
                 input.send(ColumnInput::Revert);
             }
             if let Some(on) = moved_for {
-                Text::new("◐").shade(Shade::Muted).tooltip(format!("Moved by the contrast pass to read on {}", on.path())).show(ui);
+                Icon::new(Mark::Moved.icon().into()).tooltip(format!("Moved by the contrast pass to read on {}", on.path())).show(ui);
             }
         });
         if let Some(theme_value) = theme_value {
@@ -459,7 +464,7 @@ fn from_view(props: &mut FromView<'_>, ui: &mut Ui) {
         for row in rows.iter() {
             let dark = row.mode == Mode::Dark;
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                Text::new(mode_glyph(row.mode)).shade(Shade::Muted).show(ui);
+                Mark::of_mode(row.mode).show(ui);
                 if let Some(badge) = &row.badge {
                     badge.show(ui);
                 }
@@ -564,8 +569,12 @@ fn contrast_view(props: &mut ContrastView<'_>, ui: &mut Ui) {
                     select.send(Selection::Role(other));
                 }
                 for Ratio { mode, ratio, minimum, passes } in ratios {
-                    let mark = if *passes { "✓" } else { "✗" };
-                    Text::new(format!("{} {ratio:.1} {mark} {minimum:.1}", mode_glyph(*mode))).shade(Shade::Muted).show(ui);
+                    Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                        Mark::of_mode(*mode).show(ui);
+                        Text::new(format!("{ratio:.1}")).shade(Shade::Muted).show(ui);
+                        (if *passes { Mark::Passes } else { Mark::Fails }).show(ui);
+                        Text::new(format!("{minimum:.1}")).shade(Shade::Muted).show(ui);
+                    });
                 }
             });
         }

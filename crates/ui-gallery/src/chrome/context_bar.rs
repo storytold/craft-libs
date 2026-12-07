@@ -5,6 +5,7 @@
 use crate::viewer::{DENSITIES, Preview, PreviewModes, PreviewState, ViewCommands};
 use craft_behavior::IconId;
 use craft_theme::{AppId, Contrast, Variants};
+use craft_theme_editor::code::{Coded, Mark};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::choice::Segmented;
@@ -44,13 +45,13 @@ impl<'a> ContextBar<'a> {
         let scenes = ViewCommands::SCENES.map(|(command, preview)| Entry::new(preview, super::menus::label_of(command)));
         let both = variants == Variants::Both;
         let modes = [
-            Entry::new(PreviewModes::Light, "\u{2600}").description("Light").enabled(both || variants == Variants::LightOnly),
-            Entry::new(PreviewModes::Dark, "\u{263E}").description("Dark").enabled(both || variants == Variants::DarkOnly),
-            Entry::new(PreviewModes::Both, "\u{2600}\u{263E}").description("Light and dark side by side").enabled(both),
+            Entry::new(PreviewModes::Light, "Light").icon(IconId::new(Mark::Light.icon_name())).enabled(both || variants == Variants::LightOnly),
+            Entry::new(PreviewModes::Dark, "Dark").icon(IconId::new(Mark::Dark.icon_name())).enabled(both || variants == Variants::DarkOnly),
+            Entry::new(PreviewModes::Both, "Light and dark side by side").icon(IconId::new("split_vertical")).enabled(both),
         ];
         let contrasts = [
-            Entry::new(Contrast::Standard, "Std").description("Standard contrast"),
-            Entry::new(Contrast::High, "\u{25D1}").description("High contrast"),
+            Entry::new(Contrast::Standard, "Standard contrast").icon(IconId::new("circle")),
+            Entry::new(Contrast::High, "High contrast").icon(IconId::new(Mark::HighContrast.icon_name())),
         ];
         let densities = DENSITIES.entries();
         let scopes: Vec<Entry<Option<AppId>>> =
@@ -62,7 +63,7 @@ impl<'a> ContextBar<'a> {
                     Text::new(code.clone()).show(ui);
                 }
                 if let Some(places) = places {
-                    Text::new(format!("\u{25CE} {places}")).show(ui);
+                    Coded::new([Mark::Seen], places.to_string()).show(ui);
                 }
             })
             .show(ui, |ui, _| {
@@ -75,7 +76,7 @@ impl<'a> ContextBar<'a> {
                 ToggleButton::command(ViewCommands::PickTool).icon(IconId::new("target")).icon_only().show(ui);
                 ToggleButton::command(ViewCommands::BeforeAfter).icon(IconId::new("contrast")).icon_only().show(ui);
                 ToggleButton::command(ViewCommands::HighlightUses).icon(IconId::new("eye")).icon_only().show(ui);
-                ToggleButton::command(ViewCommands::HighlightChanges).painted("\u{25CF}").icon_only().show(ui);
+                ToggleButton::command(ViewCommands::HighlightChanges).icon(IconId::new(Mark::Changed.icon_name())).icon_only().show(ui);
             });
     }
 }

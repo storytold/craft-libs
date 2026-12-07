@@ -95,7 +95,8 @@ fn a_side_paints_the_background_surface() {
     }
 }
 
-/// Clicking ☾ in the bar's mode segment sets the mode View › Dark checks, and View › Side by Side selects ☀☾ in it.
+/// Clicking Dark in the bar's mode segment sets the mode View › Dark checks, and View › Side by Side selects the side by
+/// side entry in it. Each entry shows an icon, its label being its name.
 #[trial]
 fn the_mode_segment_and_view_mode_share_one_state() {
     let state = Rc::new(RefCell::new((Preview::CanvasApp, PreviewState::default(), None)));
@@ -105,7 +106,7 @@ fn the_mode_segment_and_view_mode_share_one_state() {
         ContextBar::new(scene, look, app, &[]).show(ui);
     });
     fixture.room(vec2(900.0, 120.0)).settle();
-    let dark = fixture.by_label("\u{263E}").expect("the dark segment");
+    let dark = fixture.by_label("Dark").expect("the dark segment");
     fixture.click(&dark).settle();
     assert_eq!(state.borrow().1.modes, PreviewModes::Dark, "the segment sets the preview's modes");
     let mut states = CommandStates::default();
@@ -117,9 +118,37 @@ fn the_mode_segment_and_view_mode_share_one_state() {
     let both = fixture
         .by_role(Role::RADIO_BUTTON)
         .into_iter()
-        .find(|segment| tree.name_of(segment.node) == Some("\u{2600}\u{263E}"))
+        .find(|segment| tree.name_of(segment.node) == Some("Light and dark side by side"))
         .expect("the side by side segment");
     assert_eq!(tree.toggled_of(both.node), Some(Mixed::Same(true)), "the segment shows View › Side by Side");
+}
+
+/// The Mode and Contrast segments show icons, named by their labels: the segments are found by those names and no
+/// text with them is painted.
+#[trial]
+fn the_mode_and_contrast_segments_carry_icons_not_text() {
+    let state = Rc::new(RefCell::new((Preview::CanvasApp, PreviewState::default(), None)));
+    let shown = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let (scene, look, app) = &mut *shown.borrow_mut();
+        ContextBar::new(scene, look, app, &[]).show(ui);
+    });
+    fixture.room(vec2(900.0, 120.0)).settle();
+    let names = ["Light", "Dark", "Light and dark side by side", "Standard contrast", "High contrast"];
+    for name in names {
+        assert!(fixture.by_label(name).is_some(), "the segment {name} is named");
+    }
+    let painted: Vec<String> = fixture
+        .frame_clipped_shapes()
+        .into_iter()
+        .filter_map(|(_, shape)| match shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect();
+    for name in names {
+        assert!(!painted.iter().any(|text| text == name), "{name} is an icon, not painted text: {painted:?}");
+    }
 }
 
 /// Side by side shows the scene in each mode under its own scope; once settled, an idle frame runs no view and

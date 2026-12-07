@@ -5,7 +5,7 @@ use crate::menus::menu_item;
 use craft_behavior::Mixed;
 use craft_host::target::Os;
 use craft_settings::{Location, OpenOptions, SettingsStore};
-use craft_theme::{AppSizes, Contrast, Radius, Size, ThemeId};
+use craft_theme::{AppSizes, Radius, ThemeId};
 use craft_theme_editor::{RoleUses, SessionKey};
 use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::runtime::access::Role;
@@ -110,88 +110,23 @@ fn problems_in_front() -> (Rc<RefCell<Gallery>>, Fixture) {
     (gallery, fixture)
 }
 
-/// The node of the collection named `name`, its rect and the rect of the dock group around it.
-fn list_in_group(fixture: &Fixture, name: &str) -> (NodeKey, egui::Rect, egui::Rect) {
-    let tree = fixture.tree();
-    let list = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some(name)).unwrap_or_else(|| panic!("the {name} list shows"));
-    let group = std::iter::successors(tree.parent_of_key(list), |key| tree.parent_of_key(*key))
-        .find(|key| tree.role_of(*key) == Some(Role::TAB_PANEL))
-        .expect("the list sits in a dock group");
-    (list, tree.bounds_of(list).expect("the list has bounds"), tree.bounds_of(group).expect("the group has bounds"))
-}
-
-/// The rows of `list` in the latest tree: their nodes, names, rects and places in the list (index, row count).
-fn rows_of(fixture: &Fixture, list: NodeKey) -> Vec<(NodeKey, String, egui::Rect, Option<(usize, usize)>)> {
-    let tree = fixture.tree();
-    tree.keys()
-        .into_iter()
-        .filter(|key| std::iter::successors(tree.parent_of_key(*key), |key| tree.parent_of_key(*key)).any(|key| key == list))
-        .filter(|key| tree.role_of(*key) == Some(Role::LIST_ITEM))
-        .filter_map(|key| Some((key, tree.name_of(key)?.to_owned(), tree.bounds_of(key)?, tree.position_of(key))))
-        .collect()
-}
-
-/// Wheels `list` (shown at `list_rect`) down, from the pointer over it, until `found` finds what it looks for in the
-/// latest tree, and returns that. Each step scrolls half the list's height, so every row shorter than that lies whole
-/// in the list at some step.
-fn wheel_until<T>(fixture: &mut Fixture, list_rect: egui::Rect, found: impl Fn(&Fixture) -> Option<T>) -> Option<T> {
-    fixture.frame(vec![pointer::moved(list_rect.center())]);
-    for _ in 0..60 {
-        if let Some(found) = found(fixture) {
-            return Some(found);
-        }
-        fixture.frame(vec![pointer::wheel(-list_rect.height() / 2.0)]).settle();
-    }
-    found(fixture)
-}
-
+/// No name or label in the theme workspace (the status bar and every panel row) holds a symbol Inter lacks: codes show
+/// as catalog icons with words, so no glyph falls back to another face.
 #[trial]
-fn the_appearances_table_stays_inside_the_problems_panel_and_scrolls_to_its_last_row() {
-    let (_gallery, mut fixture) = problems_in_front();
-    let (list, list_rect, panel) = list_in_group(&fixture, "Appearances");
-    assert!(panel.contains_rect(list_rect), "the table {list_rect:?} lies in the Problems panel {panel:?}");
-    let (_, pairs, _) = list_in_group(&fixture, "Contrast problems");
-    assert!(pairs.height() > 0.0 && panel.contains_rect(pairs), "the pairs list {pairs:?} lies in the Problems panel {panel:?}");
-    assert!(pairs.top() >= list_rect.bottom(), "the pairs list {pairs:?} follows the table {list_rect:?}");
-    let rows = rows_of(&fixture, list);
-    let names: Vec<&str> = rows.iter().map(|(_, name, ..)| name.as_str()).collect();
-    for (clip, shape) in fixture.frame_clipped_shapes() {
-        let egui::Shape::Text(text) = shape else { continue };
-        let painted = text.visual_bounding_rect().intersect(clip);
-        if painted.is_positive() && names.iter().any(|name| *name == text.galley.job.text) {
-            assert!(panel.contains_rect(painted), "the row {:?} paints {painted:?} outside the Problems panel {panel:?}", text.galley.job.text);
-        }
-    }
-    let count = rows.iter().find_map(|(.., place)| place.map(|(_, count)| count)).expect("the rows report their place in the table");
-    let last_shown = |fixture: &Fixture| {
-        rows_of(fixture, list).into_iter().any(|(_, _, rect, place)| place == Some((count - 1, count)) && list_rect.contains_rect(rect)).then_some(())
+fn no_name_in_the_theme_workspace_holds_a_symbol_glyph() {
+    let (_gallery, fixture) = problems_in_front();
+    let tree = fixture.tree();
+    let symbol = |c: char| {
+        matches!(c, '\u{2190}'..='\u{21FF}' if c != '\u{2192}')
+            || matches!(c, '\u{2200}'..='\u{22FF}' | '\u{2600}'..='\u{27BF}' | '\u{25A0}'..='\u{25FF}')
     };
-    assert!(last_shown(&fixture).is_none(), "the table's {count} rows are more than the room the panel gives it shows");
-    assert!(wheel_until(&mut fixture, list_rect, last_shown).is_some(), "scrolling the table brings its last row (row {count}) into view");
-}
-
-#[trial]
-fn a_click_on_an_appearance_row_of_problems_sets_the_previews_contrast_and_density() {
-    let (gallery, mut fixture) = problems_in_front();
-    let window = gallery.borrow_mut().frame_input().root;
-    // A row's name is whole where its text is cut short to fit the column. The theme's own rows come first; the
-    // table's share of the panel shows only the first of them, so the row is wheeled into view.
-    let (list, list_rect, _) = list_in_group(&fixture, "Appearances");
-    let row = wheel_until(&mut fixture, list_rect, |fixture| {
-        let (key, ..) = rows_of(fixture, list).into_iter().find(|(_, name, ..)| name == "Light, High contrast, Comfortable")?;
-        fixture.target(key).filter(|target| list_rect.contains_rect(target.rect))
-    })
-    .expect("wheeling the table brings the theme's High, Comfortable row into view")
-    .center();
-    fixture.click_at(row).settle();
-    let (contrast, density) = {
-        let shown = gallery.borrow();
-        (shown.viewer().preview_state.contrast, shown.viewer().preview_state.density)
-    };
-    assert_eq!(contrast, Contrast::High, "the preview takes the row's contrast");
-    assert_eq!(density, Size::Comfortable, "and its density");
-    let root = gallery.borrow_mut().frame_input().root;
-    assert_eq!((root.contrast, root.density), (window.contrast, window.density), "the window keeps the user's look");
+    let bad: Vec<&str> = tree.keys().into_iter().filter_map(|key| tree.name_of(key)).filter(|name| name.chars().any(symbol)).collect();
+    assert!(bad.is_empty(), "names with symbol glyphs: {bad:?}");
+    assert!(
+        tree.keys().into_iter().filter_map(|key| tree.name_of(key)).all(|name| name != "Appearances"),
+        "the Issues panel has no appearances table"
+    );
+    assert!(fixture.by_label("All apps").is_some(), "the status bar items show");
 }
 
 /// The theme workspace at 1400x900 over a library in `dir`, showing the saved theme `theme` (empty: the default).

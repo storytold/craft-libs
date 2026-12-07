@@ -57,7 +57,7 @@ pub use library::{DeleteAnswer, DeleteDialog, DialogOutcome, LibraryAction, Libr
 pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList, ThemeOrigin};
 pub use new_theme::{NewTheme, ThemeCard};
 pub use panels::{PanelsOutput, ThemePanel, ThemePanels};
-pub use problems::{IssueGroup, Problems, ProblemsOutput, ShownAppearance, issue_groups};
+pub use problems::{IssueGroup, Problems, ProblemsOutput, issue_groups};
 pub use roles::RolesPanel;
 pub use scope::{ModeLink, Modes, RoleWrite, Scope, role_edit, seed_edit, shape_edit};
 pub use selection::{ContrastPair, IconSlot, PickedPart, Selected, Selection, ShapeKey};
@@ -69,7 +69,6 @@ pub use status::{StatusSummary, ThemeStatus};
 pub use subject::{DraftLibrary, ModeExplained, SuiteApp, ThemeSubject, ThemeWorkspace, draft_library, explained, mode_views, mode_views_of};
 pub use thumbnail::{Specimen, Specimens};
 pub use uses::{PlaceCounts, RoleUses, UsesSummary, highlighted_roles, traces_for};
-pub use words::{appearance_words, count_words};
 
 /// The stories this crate registers for the integration binary.
 #[cfg(feature = "screen-testing")]

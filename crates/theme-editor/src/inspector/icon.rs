@@ -8,18 +8,13 @@ use craft_behavior::{IconId, keyed};
 use craft_theme::Mode;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{Gap, OsFiles, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ThemeScope, clicked};
-use craft_ui::display::{Shade, Text};
+use craft_ui::display::{Icon, Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::List;
 use craft_ui::primitives::is_directional;
 use craft_ui::sections::{DropAction, Section};
 use egui::Ui;
 use std::borrow::Cow;
-
-/// The glyph of a mode's samples.
-fn glyph(mode: Mode) -> &'static str {
-    if mode == Mode::Light { "☀" } else { "☾" }
-}
 
 /// The scope the icon draws in under `mode`: the draft theme with its packs.
 fn scope(ctx: &IconsContext<'_>, mode: Mode) -> ThemeScope {
@@ -37,7 +32,7 @@ pub(super) fn icon_view(ui: &mut Ui, name: &str, editing: Option<&Editing<'_>>, 
         let source = keyed(&keys, |at: &u64| *at);
         for mode in [Mode::Light, Mode::Dark] {
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                Text::new(glyph(mode)).shade(Shade::Muted).show(ui);
+                crate::code::Mark::of_mode(mode).show(ui);
                 Stack::new().fill_width().theme(scope(ctx, mode)).show(ui, |ui, _| {
                     let _ = List::<u64>::new(format!("Icon samples {mode:?}"))
                         .select(SelectMode::None)
@@ -70,7 +65,10 @@ pub(super) fn icon_view(ui: &mut Ui, name: &str, editing: Option<&Editing<'_>>, 
             out.icons.push(IconsAction::Dropped(name.to_owned(), file));
         }
         if let Some(refusal) = ctx.icon_refusal.filter(|refusal| refusal.icon.as_deref() == Some(name)) {
-            Text::new(format!("⊘ {}", refusal.reason)).shade(Shade::Muted).show(ui);
+            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                Icon::new(IconId::new("ban").into()).show(ui);
+                Text::new(refusal.reason.to_string()).shade(Shade::Muted).show(ui);
+            });
         }
     });
 }

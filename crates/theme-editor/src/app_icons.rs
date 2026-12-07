@@ -6,6 +6,7 @@
 //! ([`check_app_icon_drawing`]) and sends it to the session as a set edit, or keeps the reason it was refused, which the
 //! panel shows at the app.
 
+use crate::code::{Coded, Mark};
 use crate::editing::{ReadOnly, read_only_notice};
 use crate::icons::{Picks, dropped};
 use crate::selection::IconSlot;
@@ -33,8 +34,6 @@ use std::sync::Arc;
 const ROW_ICON: u16 = 32;
 
 /// The glyphs of a drawing the set holds and of one generated from the source.
-const REPLACED_GLYPH: &str = "●";
-const GENERATED_GLYPH: &str = "⚙";
 
 /// The mark of an app the set draws and of one that shows the icon it ships.
 pub(crate) const REPLACED: &str = "replaced";
@@ -131,12 +130,12 @@ impl AppIconsPanel<'_> {
     fn header(&self, ui: &mut Ui, out: &mut AppIconsOut) {
         let named = self.theme.app_icons.as_ref();
         let title = match (self.set, named) {
-            (Some(set), _) => self.listed_name.unwrap_or(&set.name).to_owned(),
-            (None, Some(id)) if !id.is_builtin() => format!("{} ⚠", id.as_str()),
-            (None, _) => "shipped".to_owned(),
+            (Some(set), _) => Coded::new([], self.listed_name.unwrap_or(&set.name)),
+            (None, Some(id)) if !id.is_builtin() => Coded::new([Mark::Issue], id.as_str()),
+            (None, _) => Coded::new([], "shipped"),
         };
         Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-            Text::new(title.clone()).show(ui);
+            title.show(ui);
             if self.used_by > 0 {
                 Text::new(format!("×{}", self.used_by + 1)).shade(Shade::Muted).tooltip("Themes using this set").show(ui);
             }
@@ -161,17 +160,17 @@ impl AppIconsPanel<'_> {
                 Stack::new().theme(draft_scope(self.theme, &self.sets)).show(ui, |ui, _| {
                     AppIcon::of(row.name.clone(), row.id.as_str(), row.shipped.clone()).extent(AppIconSize::Real(ROW_ICON)).show(ui);
                 });
-                let glyph = if entry.is_some() { REPLACED_GLYPH } else { "" };
-                if self.cell(ui, row, &IconSlot::Source, cell_label(&row.name, glyph)) {
+                let mark = entry.map(|_| Mark::Replaced);
+                if self.cell(ui, row, &IconSlot::Source, &row.name, mark) {
                     out.select = Some((row.id.clone(), IconSlot::Source));
                 }
                 for size in SmallSize::ALL {
-                    let glyph = match entry {
-                        None => "",
-                        Some(icon) if icon.sizes.contains_key(&size) => REPLACED_GLYPH,
-                        Some(_) => GENERATED_GLYPH,
+                    let mark = match entry {
+                        None => None,
+                        Some(icon) if icon.sizes.contains_key(&size) => Some(Mark::Replaced),
+                        Some(_) => Some(Mark::Generated),
                     };
-                    if self.cell(ui, row, &IconSlot::Small(size), cell_label(&size.px().to_string(), glyph)) {
+                    if self.cell(ui, row, &IconSlot::Small(size), &size.px().to_string(), mark) {
                         out.select = Some((row.id.clone(), IconSlot::Small(size)));
                     }
                 }
@@ -180,15 +179,15 @@ impl AppIconsPanel<'_> {
     }
 
     /// A cell's button: clicked in this pass. The picked slot's cell is a primary button.
-    fn cell(&self, ui: &mut Ui, row: &SuiteApp, slot: &IconSlot, label: String) -> bool {
+    fn cell(&self, ui: &mut Ui, row: &SuiteApp, slot: &IconSlot, name: &str, mark: Option<Mark>) -> bool {
         let picked = self.picked.as_ref().is_some_and(|(app, at)| *app == row.id && at == slot);
-        ToggleButton::new(label, Bind::given(picked)).show(ui).clicks > 0
+        let label = mark.map_or_else(|| name.to_owned(), |mark| format!("{name} {}", mark.word()));
+        let mut button = ToggleButton::new(label, Bind::given(picked)).painted(name.to_owned());
+        if let Some(mark) = mark {
+            button = button.icon(mark.icon());
+        }
+        button.show(ui).clicks > 0
     }
-}
-
-/// A cell's label: its name and the glyph of its state, if it has one.
-fn cell_label(name: &str, glyph: &str) -> String {
-    format!("{name} {glyph}").trim_end().to_owned()
 }
 
 /// What a pick is for: an app's master or its drawing at a small size.

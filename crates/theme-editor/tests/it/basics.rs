@@ -99,7 +99,7 @@ impl Editor {
 
     /// Opens the accent well and types `hex` into its picker's hex field.
     fn type_accent(&mut self, hex: &str) {
-        self.click("Accent");
+        self.click("accent");
         self.click("Hex color");
         self.retype(hex);
     }
@@ -148,6 +148,20 @@ fn accent_solid(theme: &ThemeDef) -> Rgba {
     explained.colors.iter().find(|origin| origin.token == ColorToken::AccentSolid).expect("every token is explained").value
 }
 
+/// In a 280 pt column the 12 steps of every seed's scale shrink to the column: each step is shown, whole, inside it.
+#[trial]
+fn the_scale_strips_fit_a_280_point_column() {
+    const COLUMN: f32 = 280.0;
+    let editor = Editor::with(library_session(), &[ThemePanel::Basics], Vec2::new(COLUMN, 1600.0), None);
+    for seed in ["neutral", "accent", "good", "warn", "bad", "info"] {
+        for step in 1..=12 {
+            let name = format!("{seed}-{step}");
+            let cell = editor.fixture.by_label(&name).unwrap_or_else(|| panic!("{name} is shown"));
+            assert!(cell.rect.width() > 0.0 && cell.rect.right() <= COLUMN + 0.5, "{name} lies in the column: {:?}", cell.rect);
+        }
+    }
+}
+
 #[trial]
 fn an_accent_typed_in_the_hex_field_moves_the_accent_in_one_undo_step() {
     let mut editor = Editor::new(library_session());
@@ -181,19 +195,19 @@ fn the_seed_wells_take_no_edit_while_an_app_is_in_scope() {
     let saved = editor.draft();
     *editor.workspace.borrow_mut().app = Some(craft_theme::AppId::parse("photocraft").unwrap());
     editor.fixture.settle();
-    editor.click("Accent");
+    editor.click("accent");
     assert!(editor.fixture.by_label("Hex color").is_none(), "the well does not open its picker");
     assert_eq!(editor.draft().seeds, saved.seeds, "the seeds are as saved");
     *editor.workspace.borrow_mut().app = None;
     editor.fixture.settle();
-    editor.click("Accent");
+    editor.click("accent");
     assert!(editor.fixture.by_label("Hex color").is_some(), "in all apps the well opens it");
 }
 
 #[trial]
 fn clicking_a_seed_selects_it() {
     let mut editor = Editor::new(library_session());
-    editor.click("Accent seed");
+    editor.click("accent seed");
     assert_eq!(editor.workspace.borrow().selection.get(), &Selection::Seed(Seed::Accent));
 }
 
@@ -344,7 +358,7 @@ fn a_built_in_theme_takes_no_edit_from_the_basics() {
     for label in ["Bevel", "Tab"] {
         editor.click(label);
     }
-    editor.click("Accent");
+    editor.click("accent");
     assert!(editor.sent.borrow().is_empty(), "the panel sent {:?}", editor.sent.borrow());
     assert_eq!(*editor.draft(), *builtin);
 }

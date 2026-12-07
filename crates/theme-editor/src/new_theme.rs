@@ -2,12 +2,11 @@
 //! library), with its thumbnail; the details column holds the name and the base. Create makes a copy of the picked
 //! theme under the new name, based on it ([`ThemeDocuments`](crate::ThemeDocuments) puts it into the library).
 
-use crate::code::base_code;
+use crate::code::{Coded, Mark, base_code};
 use crate::listing::{ListedTheme, ThemeList, ThemeOrigin};
 use crate::thumbnail::Specimens;
 use craft_theme::{BasedOn, ThemeDef, ThemeId};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
-use craft_ui::display::Text;
+use craft_ui::contract::{Bind, ShowContainer as _};
 use craft_ui::form::Field;
 use craft_ui::patterns::form_dialogs::{
     CardCx, CardSource, DetailsCx, DocumentCard, DocumentSettings, DocumentTabs, HostedNewDocument, NewDocumentDialog, PresetCategory,
@@ -111,7 +110,7 @@ impl DocumentSettings for NewTheme {
 
     fn details(ui: &mut Ui, values: &mut Self, _: &mut DetailsCx<'_, Self>) {
         Field::new("Base").show(ui, |ui, _| {
-            Text::new(base_code(&values.base)).show(ui);
+            Coded::new([Mark::Base], base_code(&values.base)).show(ui);
         });
     }
 }

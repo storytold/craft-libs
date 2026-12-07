@@ -2,12 +2,12 @@
 //! link that says whether it follows that source or is set by hand.
 
 use super::chip::chip;
-use super::code::{SourceKind, app_code, app_sets, derived_code, moved_code, reached_code, seed_code, source_code};
+use super::code::{Mark, SourceKind, app_code, app_sets, derived_code, moved_code, reached_code, seed_code, source_code};
 use super::editing::ReadOnly;
 use super::scope::{ModeLink, Modes, RoleWrite, Scope, role_edit};
 use super::selection::Selection as EditorSelection;
 use super::session::{Compound, SessionEdit};
-use super::subject::ModeExplained;
+use super::subject::{ModeExplained, SuiteApp};
 use super::words::group_of;
 use craft_behavior::IconId;
 use craft_behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
@@ -19,6 +19,7 @@ use craft_ui::contract::{
     Bind, CollectionEvent, Entry, Held, Pattern, PlainData, PopupKind, Props, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
     Trigger, clicked,
 };
+use craft_ui::display::{AppIcon, AppIconSize};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row as Line, Stack};
 use craft_ui::list::{List, ListRow, OpenSet, RowEvent, ThumbSize, TrailingFace, TrailingPart};
@@ -143,6 +144,9 @@ pub struct RolesPanel<'a> {
     /// Focuses the search field in this pass (Edit › Find…).
     #[prop]
     find: bool,
+    /// In an app scope, the app: its icon marks the roles it sets.
+    #[prop]
+    app: Option<&'a SuiteApp>,
 }
 
 impl<'a> RolesPanel<'a> {
@@ -157,12 +161,25 @@ impl<'a> RolesPanel<'a> {
         link: ModeLink,
         pick: Bind<'a, EditorSelection>,
     ) -> Self {
-        RolesPanel { modes, theme, saved, scope, mode, link, pick: Held::new(pick), reveal: None, changed: None, read_only: None, find: false }
+        RolesPanel {
+            modes,
+            theme,
+            saved,
+            scope,
+            mode,
+            link,
+            pick: Held::new(pick),
+            reveal: None,
+            changed: None,
+            read_only: None,
+            find: false,
+            app: None,
+        }
     }
 
     /// Shows the panel; the edits its links made in this pass.
     pub fn show(self, ui: &mut Ui) -> Vec<SessionEdit> {
-        let RolesPanel { modes, theme, saved, scope, mode, link, mut pick, reveal, changed, read_only, find } = self;
+        let RolesPanel { modes, theme, saved, scope, mode, link, mut pick, reveal, changed, read_only, find, app: suite_app } = self;
         let shown_mode = theme.variants.mode_for(mode);
         let Some(shown_view) = modes.iter().find(|view| view.mode == shown_mode).or(modes.first()) else { return Vec::new() };
         let shown = &*shown_view.explained;
@@ -248,7 +265,7 @@ impl<'a> RolesPanel<'a> {
                             .zip(marked.get(token))
                             .map(|(seed, _)| format!("driven by {}", seed_code(seed)))
                             .or_else(|| part_roles.contains(token).then(|| "used by the picked part".to_owned()));
-                        role_row(info, shown, mode, edited, how, side, app_code(scope), read_only.is_some())
+                        role_row(info, shown, mode, edited, how, side, suite_app, read_only.is_some())
                     }),
                 });
                 let mut picked = None;
@@ -360,9 +377,10 @@ fn header(ui: &mut Ui, session: &mut Session, selected_seed: Option<Seed>, drive
         }
     });
     Line::new().show(ui, |ui, _| {
-        for label in ["Role", "\u{2600}\u{263e}", "Source"] {
-            Text::new(label).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-        }
+        Text::new("Role").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+        Mark::Light.show(ui);
+        Mark::Dark.show(ui);
+        Text::new("Source").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
     });
     match (session.seed, selected_seed) {
         (Some(seed), _) => {
@@ -445,7 +463,7 @@ fn role_row(
     edited: bool,
     how: Option<String>,
     side: Option<String>,
-    app: Option<&str>,
+    app: Option<&SuiteApp>,
     read_only: bool,
 ) -> ListRow<'static> {
     let (light, dark) = info.light_dark(mode);
@@ -454,25 +472,29 @@ fn role_row(
         row = row.extra_thumb(chip(dark));
     }
     if info.failing {
-        row = row.trailing_named("\u{26a0}", "Contrast issue");
+        row = row.trailing_icon(Mark::Issue.icon(), "Contrast issue");
     }
     if edited {
-        row = row.trailing_named("\u{25cf}", "edited");
+        row = row.trailing_icon(Mark::Changed.icon(), "edited");
     }
     if let Some(side) = side {
-        row = row.trailing_named("\u{25c6}", side);
+        row = row.trailing_icon(Mark::Driven.icon(), side);
     }
     if let Some(how) = how {
         row = row.trailing_named(how, "how the seed reaches this role");
     }
     if let Some(app) = app.filter(|_| info.app_set) {
-        row = row.trailing_named(app.to_owned(), format!("Set only in {app}"));
+        row = row.trailing_field(AppIcon::of(app.name.clone(), app.id.as_str(), app.shipped.clone()).extent(AppIconSize::Icon), |_| {});
     }
     let source = source_code(info.shown);
     let moved = moved_code(info.shown, &shown.ramps);
     row = match (&source.moved_for, moved) {
-        (Some(for_role), Some(moved)) => row.trailing_named(format!("\u{25d0} {moved}"), format!("moved to read on {}", for_role.path())),
-        (Some(for_role), None) => row.trailing_named(format!("{} \u{25d0}", source.code), format!("moved to read on {}", for_role.path())),
+        (Some(for_role), Some(moved)) => {
+            row.trailing_icon(Mark::Moved.icon(), format!("moved to read on {}", for_role.path())).trailing_named(moved, "source")
+        }
+        (Some(for_role), None) => {
+            row.trailing_icon(Mark::Moved.icon(), format!("moved to read on {}", for_role.path())).trailing_named(source.code, "source")
+        }
         (None, _) => row.trailing_named(source.code, "source"),
     };
     let (icon, tip) = if !SourceKind::follows(source.kind) {

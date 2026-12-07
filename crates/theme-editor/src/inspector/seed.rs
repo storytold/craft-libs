@@ -2,7 +2,7 @@
 //! them moved.
 
 use super::{Editing, InspectorOutput, srgba};
-use crate::code::{step_code, step_color};
+use crate::code::{Mark, step_code, step_color};
 use crate::editing::{HeldColor, color_edits};
 use crate::scope::{ModeLink, Modes, seed_edit};
 use crate::selection::Selection;
@@ -31,8 +31,9 @@ const TWO: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
 /// The scale has one cell per step.
 const STEPS: usize = 12;
 
+/// The name of a mode's column.
 fn mode_glyph(mode: Mode) -> &'static str {
-    if mode == Mode::Light { "☀" } else { "☾" }
+    Mark::of_mode(mode).word()
 }
 
 /// The colour of `seed` in `mode` of `theme`: the mode's own value, else the theme's.
@@ -136,8 +137,8 @@ fn colour_section(ui: &mut Ui, seed: Seed, modes: &[Arc<ModeExplained>], editing
         .controls(|ui, _| {
             if let Some(link) = link {
                 let (icon, tip) = match link {
-                    ModeLink::Linked => ("link", "☀☾ linked: edits write both modes"),
-                    ModeLink::Unlinked => ("unlink", "☀☾ unlinked: edits write one mode"),
+                    ModeLink::Linked => ("link", "Linked: edits write both modes"),
+                    ModeLink::Unlinked => ("unlink", "Unlinked: edits write one mode"),
                 };
                 toggled = clicked(&IconButton::new(IconId::new(icon)).label("Link modes").tooltip(tip).show(ui));
             }
@@ -187,7 +188,7 @@ fn seed_column(props: &mut SeedColumn<'_>, ui: &mut Ui) {
     let SeedColumn { mode, value, well, locked, picked } = props;
     let label = mode_glyph(*mode);
     Stack::new().gap(Gap::Tight).show(ui, |ui, cx| {
-        Text::new(label).shade(Shade::Muted).show(ui);
+        Mark::of_mode(*mode).show(ui);
         if *well {
             let shown = ColorPopover::new(format!("Seed {label}"), Bind::bound(cx.memory::<HeldColor>().of(*value))).wide().show(ui);
             if !shown.events.is_empty() {
@@ -227,7 +228,7 @@ fn scale_view(props: &mut ScaleView<'_>, ui: &mut Ui) {
                 })
                 .collect();
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                Text::new(mode_glyph(*mode)).shade(Shade::Muted).show(ui);
+                Mark::of_mode(*mode).show(ui);
                 let table = SwatchTable::new(format!("Scale {}", mode_glyph(*mode)), &cells).per_row(STEPS).span(true).tips(true).show_all(ui);
                 if let Some(&role) = table.selected.and_then(|index| steps.get(&(index + 1))).and_then(|roles| roles.first()) {
                     select.send(Selection::Role(role));
@@ -254,13 +255,15 @@ fn drives_view(props: &mut DrivesView<'_>, ui: &mut Ui) {
         Text::new(families.join(" · ")).shade(Shade::Muted).show(ui);
         for (n, roles) in steps.iter() {
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                Text::new(format!("▸ step {n}")).shade(Shade::Muted).show(ui);
+                Icon::new(IconId::new("chevron_right").into()).show(ui);
+                Text::new(format!("step {n}")).shade(Shade::Muted).show(ui);
                 role_links(ui, ("step", *n), roles, select);
             });
         }
         for (through, roles) in via.iter() {
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                Text::new("▸ via").shade(Shade::Muted).show(ui);
+                Icon::new(IconId::new("chevron_right").into()).show(ui);
+                Text::new("via").shade(Shade::Muted).show(ui);
                 role_links(ui, ("via", through.path()), std::slice::from_ref(through), select);
                 Text::new("→").shade(Shade::Muted).show(ui);
                 role_links(ui, ("via-roles", through.path()), roles, select);
@@ -332,7 +335,11 @@ fn edit_view(props: &mut EditView<'_>, ui: &mut Ui) {
             });
         }
         if was != is {
-            Text::new(format!("⚠ {was} → {is} {}", mode_glyph(*mode))).tooltip("Contrast issues before and after").show(ui);
+            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                Mark::Issue.show(ui);
+                Text::new(format!("{was} → {is}")).tooltip("Contrast issues before and after").show(ui);
+                Mark::of_mode(*mode).show(ui);
+            });
         }
     });
 }

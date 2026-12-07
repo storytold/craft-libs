@@ -50,9 +50,13 @@ pub(crate) struct Fix {
 
 impl Fix {
     fn colors(&self, pick: impl Fn(&(Mode, Rgba, Rgba)) -> Rgba) -> String {
-        let glyph = |mode| if mode == Mode::Light { "\u{2600} " } else { "\u{263E} " };
+        let glyph = |mode| format!("{} ", crate::code::Mark::of_mode(mode).word());
         let both = self.modes.len() > 1;
-        self.modes.iter().map(|entry| format!("{}{}", if both { glyph(entry.0) } else { "" }, pick(entry).to_hex())).collect::<Vec<_>>().join("  ")
+        self.modes
+            .iter()
+            .map(|entry| format!("{}{}", if both { glyph(entry.0) } else { String::new() }, pick(entry).to_hex()))
+            .collect::<Vec<_>>()
+            .join("  ")
     }
 }
 
