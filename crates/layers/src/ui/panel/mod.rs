@@ -8,7 +8,7 @@ mod body;
 mod context;
 mod drag;
 mod events;
-mod filter_divider;
+pub(crate) mod filter_divider;
 mod footer;
 mod menu;
 mod row;
