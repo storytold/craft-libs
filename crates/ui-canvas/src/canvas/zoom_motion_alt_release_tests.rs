@@ -220,3 +220,82 @@ fn letting_go_of_alt_with_the_hand_lent_ends_the_step_of_a_tool_the_app_lends_by
     rig.fixture.frame(vec![]);
     assert!(rig.landed(at, doc), "letting go of Alt with the Hand lent ends the step of a borrowed tool: {:?}", rig.space());
 }
+
+/// Two documents side by side behind the one Zoom tool the app runs for every canvas, Animated Zoom on and full
+/// motion: the left canvas runs first in each frame, the right one after. Keeps each canvas's view and space.
+struct Pair {
+    fixture: Fixture,
+    views: Rc<RefCell<[Option<CanvasView>; 2]>>,
+    spaces: Rc<RefCell<[Option<CanvasSpace>; 2]>>,
+}
+
+impl Pair {
+    fn new() -> Self {
+        let document = Size::new(4000.0, 4000.0);
+        let mut options = NavigationOptions::default();
+        options.animated_zoom = true;
+        options.zoom_clicked_point_to_center = false;
+        let middle = Point::new(document.width / 2.0, document.height / 2.0);
+        let tool: Rc<RefCell<Box<dyn CanvasTool>>> = Rc::new(RefCell::new(Box::new(ZoomTool::new(options))));
+        let (views, spaces) = (Rc::new(RefCell::new([None; 2])), Rc::new(RefCell::new([None; 2])));
+        let (kept_views, kept_spaces) = (Rc::clone(&views), Rc::clone(&spaces));
+        let mut fixture = Fixture::new(move |ui| {
+            ui.columns(2, |columns| {
+                for (i, (ui, name)) in columns.iter_mut().zip(["Left", "Right"]).enumerate() {
+                    let room = ui.available_rect_before_wrap();
+                    let current = kept_views.borrow()[i].unwrap_or_else(|| CanvasView::new(room, middle, 1.0));
+                    let mut reply = None;
+                    let canvas = Canvas::new(name).document(document).navigation(options).view(current);
+                    let shown = canvas.show(ui, |ui, body| {
+                        if let Some(pass) = tool_pass(&body.env) {
+                            reply = Some(ToolHost::new().run(ui, &pass, &mut **tool.borrow_mut()));
+                        }
+                    });
+                    kept_views.borrow_mut()[i] = Some(reply.and_then(|reply| reply.view).or(shown.output.view).unwrap_or(current));
+                    kept_spaces.borrow_mut()[i] = shown.output.space;
+                }
+            });
+        });
+        fixture.motion(MotionMode::Full);
+        fixture.settle();
+        Self { fixture, views, spaces }
+    }
+
+    fn space(&self, i: usize) -> CanvasSpace {
+        self.spaces.borrow()[i].expect("a canvas given a view publishes its space")
+    }
+
+    /// An Alt+click off the middle of canvas `i`, then two frames so the step has begun to move: the clicked point,
+    /// the document point under it and the zoom before the click.
+    fn alt_click(&mut self, i: usize) -> (Pos2, Point, f64) {
+        let before = self.views.borrow()[i].expect("the canvas ran");
+        let at = before.rect.center() + Vec2::new(-40.0, 30.0);
+        let doc = before.to_doc(at);
+        self.fixture.hold(Modifiers::ALT).frame_held(vec![pointer::moved(at)]);
+        self.fixture.frame_held(vec![pointer::press(at)]).frame_held(vec![pointer::release(at)]);
+        self.fixture.frame(vec![]).frame(vec![]);
+        (at, doc, before.zoom)
+    }
+}
+
+#[trial]
+fn letting_go_of_alt_ends_the_step_on_its_own_canvas_while_another_canvas_runs_the_same_tool() {
+    // The clicked canvas runs before the other one (left) and after it (right).
+    for clicked in 0..2 {
+        let mut pair = Pair::new();
+        let (at, doc, from) = pair.alt_click(clicked);
+        pair.fixture.frame(vec![]);
+        let space = pair.space(clicked);
+        assert!(space.easing() && space.view.zoom < from && space.view.zoom > space.target().zoom, "canvas {clicked}'s step eases out: {space:?}");
+        let other = pair.space(1 - clicked);
+        assert!(!other.easing() && other.view.zoom == from, "the other canvas keeps its view: {other:?}");
+
+        pair.fixture.hold(Modifiers::NONE).frame(vec![]);
+        pair.fixture.frame(vec![]);
+        let (space, ppp) = (pair.space(clicked), pair.fixture.ctx().pixels_per_point());
+        assert!(
+            !space.easing() && space.view.zoom == space.target().zoom && space.view.to_screen(doc).distance(at) * ppp <= 1.0,
+            "letting go of Alt ends canvas {clicked}'s step at its target: {space:?}"
+        );
+    }
+}

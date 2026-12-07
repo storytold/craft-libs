@@ -627,12 +627,14 @@ pub struct ZoomTool {
     alt_step: Option<AltStep>,
 }
 
-/// An Alt+click zoom-out step on its way: asked for in the click's release, then easing from the next pass as the
-/// ease of `token`. Any other ease (a view command's, toward the same zoom too) replaced the step.
+/// An Alt+click zoom-out step on its way: asked for in the click's release on `canvas`, then easing from the next pass
+/// there as the ease of `token`. Any other ease of that canvas (a view command's, toward the same zoom too) replaced
+/// the step; the passes of other canvases the app runs the same tool on (side-by-side documents) leave it alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct AltStep {
     token: EaseToken,
     easing: bool,
+    canvas: Option<egui::Id>,
 }
 
 impl ZoomTool {
@@ -698,7 +700,7 @@ impl ZoomTool {
     /// Letting go of Alt while an Alt+click zoom-out step eases shows the step's target at once, with its anchor: the
     /// target already keeps the clicked point. Other keys, the pointer and an ease that ended leave the step alone.
     fn end_alt_step(&mut self, cx: &mut ToolContext<'_>) {
-        let Some(step) = self.alt_step else { return };
+        let Some(step) = self.alt_step.filter(|step| step.canvas == cx.space().and_then(|space| space.canvas())) else { return };
         let ours = cx.space().filter(|space| space.ease_token() == Some(step.token));
         if !cx.mods.alt {
             self.alt_step = None;
@@ -872,7 +874,7 @@ impl CanvasTool for ZoomTool {
                     let token = cx.ease_view(next, anchored);
                     // Alt chose this step's zoom-out: letting go of it ends the ease.
                     let alt_out = out && !self.out && pointer.mods.alt && !self.lent;
-                    self.alt_step = alt_out.then_some(AltStep { token, easing: false });
+                    self.alt_step = alt_out.then_some(AltStep { token, easing: false, canvas: space.canvas() });
                 }
                 Some(ZoomClick::Changed(next)) => cx.set_view(next),
                 Some(ZoomClick::AtLimit) | None => cx.set_view(start),
