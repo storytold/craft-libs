@@ -40,8 +40,9 @@ craft_ui::words! {
         navigate_zoom_all: "navigateBar.zoomAllWindows" = "Zoom All Windows";
         navigate_zoom_all_tip: "navigateBar.zoomAllWindowsTip" = "Zoom all open document windows when using the Zoom Tool";
         navigate_scrubby_zoom: "navigateBar.scrubbyZoom" = "Scrubby Zoom";
+        navigate_scrubby_zoom_tip: "navigateBar.scrubbyZoomTip" = "Click and drag left to zoom out or right to zoom in continuously.";
         navigate_scroll_all: "navigateBar.scrollAllWindows" = "Scroll All Windows";
-        navigate_angle: "navigateBar.angle" = "Angle";
+        navigate_angle: "navigateBar.angle" = "Rotation Angle";
         navigate_reset_view: "navigateBar.resetView" = "Reset View";
         navigate_fit_screen: "navigateBar.fitScreen" = "Fit Screen";
         navigate_fill_screen: "navigateBar.fillScreen" = "Fill Screen";
