@@ -48,7 +48,8 @@ fn lock_all_click(locks_enabled: bool) -> (Vec<craft_layers::ui::rows::LayerProp
     });
     fixture.settle();
     let lock_all = fixture.by_label("Lock all").expect("the Lock all button");
-    let disabled = fixture.tree().is_disabled_key(lock_all.node);
+    let described = fixture.tree().description_of(lock_all.node).is_some_and(|text| text.contains("not available in this color mode"));
+    let disabled = fixture.tree().is_disabled_key(lock_all.node) && described;
     fixture.click(&lock_all).settle();
     let edits = events.borrow().clone();
     (edits, disabled)
@@ -59,6 +60,6 @@ fn locks_grey_out_and_send_nothing_where_the_document_takes_none() {
     let (edits, disabled) = lock_all_click(true);
     assert!(!disabled && !edits.is_empty(), "with locks enabled a click on Lock all asks for it: {edits:?}");
     let (edits, disabled) = lock_all_click(false);
-    assert!(disabled, "Lock all is reported disabled");
+    assert!(disabled, "Lock all is reported disabled, its description saying why");
     assert!(edits.is_empty(), "a click on a disabled lock sends nothing: {edits:?}");
 }

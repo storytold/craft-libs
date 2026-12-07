@@ -164,7 +164,8 @@ impl<'a> BlendRows<'a> {
                         for ((kind, name), icon) in LockKind::ALL.into_iter().zip(names).zip(icons) {
                             let held = props.locks;
                             let included = kind != LockKind::All && held.all;
-                            let reason = if live && !props.locks_enabled {
+                            let unavailable = live && !props.locks_enabled;
+                            let reason = if unavailable {
                                 Some(&words.locks_unavailable)
                             } else if included {
                                 Some(&words.all_included)
@@ -179,8 +180,10 @@ impl<'a> BlendRows<'a> {
                                 .icon_only()
                                 .size(ControlSize::Sm)
                                 .enabled(live && reason.is_none())
-                                .tooltip(TooltipSpec::new(name).disabled_text(reason.map_or_else(|| no_layer.clone(), |reason| reason.clone())))
-                                .show(ui);
+                                .tooltip(TooltipSpec::new(name).disabled_text(reason.map_or_else(|| no_layer.clone(), |reason| reason.clone())));
+                            // Where the document takes no locks a screen reader hears why, not only the tooltip.
+                            let button = if unavailable { button.description(words.locks_unavailable.as_str()) } else { button };
+                            let button = button.show(ui);
                             if let Some(on) = button.value() {
                                 events.push(LayerPropertyEdit::Lock { kind, on: *on });
                             }
