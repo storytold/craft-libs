@@ -2,14 +2,24 @@
 //!
 //! arboard writes first and empties the clipboard; the formats it doesn't hold are added after
 //! it without emptying, each with `clipboard-win`, SVG markup among them, and the owner marker last.
+//!
+//! A read checks the size the clipboard gives for a block before copying it: an enhanced metafile's
+//! records, EPS, text and the file list. Text and the file list are read here rather than through
+//! arboard, so the check and the copy happen in one opening of the clipboard; the list's names are
+//! counted in its block before any is copied.
+
+use std::path::PathBuf;
 
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use clipboard_win::{Clipboard, EnumFormats, formats as cf, raw};
 
-use super::{Plan, Primary, arboard_write, read_padded, read_stable, wrap_cf_html};
+use super::{
+    MAX_FILE_LIST_BYTES, Plan, Primary, arboard_write, drop_files_within, read_enhmetafile_with, read_padded, read_stable, utf16_prefix, utf16_text,
+    wrap_cf_html,
+};
 use crate::clipboard::dib::{Copied, Decoded, opaque_bmp, png_image, read_dibs, read_result};
-use crate::clipboard::types::{ClipboardError, ClipboardImage, HTML, MATHML, PNG, RTF, SVG, TEXT, URI_LIST};
+use crate::clipboard::types::{ClipboardError, ClipboardImage, EMF, EPS, HTML, MATHML, PNG, RTF, SVG, TEXT, URI_LIST};
 
 /// The registered format the owner marker goes under.
 const OWNER_FORMAT: &str = "Craft Clipboard Owner";
@@ -24,6 +34,8 @@ const SVG_FORMAT: &str = SVG;
 /// The clipboard format names for MathML that Windows programs read (W3C MathML 3 §6.2.4; Office
 /// reads and writes both).
 const MATHML_FORMATS: [&str; 2] = ["MathML", "MathML Presentation"];
+/// The registered formats EPS is read from, the first one held first.
+const EPS_FORMATS: [&str; 2] = ["Encapsulated PostScript", EPS];
 /// Most formats looked at.
 const MAX_FORMATS: usize = 64;
 
@@ -143,6 +155,8 @@ pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64) -> Result<Opti
     let name = match mime {
         SVG => SVG_FORMAT,
         PNG => PNG_FORMAT,
+        EMF => return read_enhmetafile(limit),
+        EPS => return read_padded(mime, limit, |padded| read_first_registered(&EPS_FORMATS, padded)),
         _ => return Ok(None),
     };
     read_padded(mime, limit, |padded| read_registered(name, padded))
@@ -221,21 +235,87 @@ fn copy_bitmap(format: u32, limit: u64) -> Copied {
     }
 }
 
-/// The bytes of the registered format `name`, at most `limit` of them.
-fn read_registered(name: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-    let Some(format) = register(name) else { return Ok(None) };
+/// The enhanced metafile the clipboard holds, as the bytes of an EMF file, at most `limit` of them; its size is
+/// asked first and nothing is copied when it is 0 or over `limit`. A metafile that cannot be retrieved gives `Ok(None)`
+/// ([`read_enhmetafile_with`]).
+fn read_enhmetafile(limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
     let _open = open()?;
-    if !raw::is_format_avail(format) {
+    if !raw::is_format_avail(cf::CF_ENHMETAFILE) {
         return Ok(None);
     }
-    // Checked before the copy, so a hostile owner's size never becomes an allocation.
-    let Some(size) = raw::size(format) else { return Ok(None) };
-    if size.get() as u64 > limit {
-        return Err(ClipboardError::TooLarge { limit });
+    // `_open` keeps the clipboard open for both calls, so both read the same metafile.
+    read_enhmetafile_with(craft_win32::clipboard_enhmetafile_bits, limit)
+}
+
+/// The clipboard's text (`CF_UNICODETEXT`) up to its first NUL, at most `limit` bytes of UTF-8. Only the start of
+/// the block that could hold that much is copied ([`utf16_prefix`]).
+pub(super) fn text(_state: &mut State, limit: u64) -> Result<Option<String>, ClipboardError> {
+    let _open = open()?;
+    if !raw::is_format_avail(cf::CF_UNICODETEXT) {
+        return Ok(None);
     }
-    let mut out = Vec::new();
-    raw::get_vec(format, &mut out).map_err(|error| ClipboardError::Other(error.to_string()))?;
-    Ok(Some(out))
+    let Some(size) = raw::size(cf::CF_UNICODETEXT) else { return Ok(None) };
+    let mut prefix = vec![0; utf16_prefix(size.get(), limit)];
+    let copied = raw::get(cf::CF_UNICODETEXT, &mut prefix).map_err(|error| ClipboardError::Other(error.to_string()))?;
+    prefix.truncate(copied);
+    utf16_text(&prefix, size.get(), limit).map(Some)
+}
+
+/// The copied files (`CF_HDROP`). The block is copied only when the size the clipboard gives for it is at most
+/// [`MAX_FILE_LIST_BYTES`], and its header and names are counted in the copy before any name is read
+/// ([`drop_files_within`]): `TooLarge` when the block is larger than [`MAX_FILE_LIST_BYTES`], `TooManyFiles` when it
+/// names more than `limit` files, and
+/// `Ok(None)` when the block cannot be read, is not a whole list, or its paths cannot be read.
+pub(super) fn files(_state: &mut State, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+    let _open = open()?;
+    if !raw::is_format_avail(cf::CF_HDROP) {
+        return Ok(None);
+    }
+    let Some(size) = raw::size(cf::CF_HDROP) else { return Ok(None) };
+    if size.get() > MAX_FILE_LIST_BYTES {
+        return Err(ClipboardError::TooLarge { limit: MAX_FILE_LIST_BYTES as u64 });
+    }
+    let mut block = Vec::new();
+    if raw::get_vec(cf::CF_HDROP, &mut block).is_err() {
+        return Ok(None);
+    }
+    match drop_files_within(&block, limit) {
+        Some(true) => {}
+        Some(false) => return Err(ClipboardError::TooManyFiles { limit }),
+        None => return Ok(None),
+    }
+    let mut files = Vec::new();
+    if raw::get_file_list_path(&mut files).is_err() {
+        return Ok(None);
+    }
+    Ok((!files.is_empty()).then_some(files))
+}
+
+/// The bytes of the registered format `name`, at most `limit` of them.
+fn read_registered(name: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    read_first_registered(&[name], limit)
+}
+
+/// The bytes of the first of the registered formats `names` the clipboard holds, chosen and read in one opening of
+/// the clipboard, at most `limit` of them. A held format whose block cannot be read is passed over for the next one;
+/// the last read error is returned when none can be read.
+fn read_first_registered(names: &[&str], limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    let formats: Vec<u32> = names.iter().filter_map(|name| register(name)).collect();
+    let _open = open()?;
+    let mut failed = None;
+    for format in formats.into_iter().filter(|&format| raw::is_format_avail(format)) {
+        // Checked before the copy, so a hostile owner's size never becomes an allocation.
+        let Some(size) = raw::size(format) else { continue };
+        if size.get() as u64 > limit {
+            return Err(ClipboardError::TooLarge { limit });
+        }
+        let mut out = Vec::new();
+        match raw::get_vec(format, &mut out) {
+            Ok(_) => return Ok(Some(out)),
+            Err(error) => failed = Some(ClipboardError::Other(error.to_string())),
+        }
+    }
+    failed.map_or(Ok(None), Err)
 }
 
 /// The MIME type a format is read as, for [`formats`]; `None` for formats nothing reads.
@@ -244,7 +324,9 @@ fn mime(format: u32, name: Option<&str>) -> Option<&'static str> {
         cf::CF_UNICODETEXT => Some(TEXT),
         cf::CF_HDROP => Some(URI_LIST),
         cf::CF_DIB | cf::CF_DIBV5 => Some(PNG),
+        cf::CF_ENHMETAFILE => Some(EMF),
         _ => match name? {
+            name if EPS_FORMATS.iter().any(|format| format.eq_ignore_ascii_case(name)) => Some(EPS),
             HTML_FORMAT => Some(HTML),
             PNG_FORMAT => Some(PNG),
             SVG_FORMAT => Some(SVG),
@@ -280,6 +362,8 @@ pub(super) fn holds_encoded(_state: &mut State, mime: &str) -> Option<bool> {
         SVG => SVG_FORMAT,
         PNG => PNG_FORMAT,
         RTF => RTF_FORMAT,
+        EMF => return Some(raw::is_format_avail(cf::CF_ENHMETAFILE)),
+        EPS => return Some(EPS_FORMATS.into_iter().any(|name| register(name).is_some_and(raw::is_format_avail))),
         _ => return None,
     };
     let Some(format) = register(name) else { return Some(false) };
