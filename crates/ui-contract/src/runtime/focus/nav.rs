@@ -193,6 +193,7 @@ impl State {
         self.open.clear();
         self.body_from.clear();
         self.body_end.clear();
+        self.slots.clear();
         self.entered = false;
         self.asked = false;
         self.candidates_seen = 0;
