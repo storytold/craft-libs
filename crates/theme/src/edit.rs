@@ -411,11 +411,20 @@ impl Edit {
 /// High contrast) and mode seeds of a mode the new variants leave out, so turning a mode off is
 /// accepted and [`diff`] lists what it dropped as removed. `theme` is not changed.
 pub fn apply(theme: &ThemeDef, edit: &Edit) -> Result<ThemeDef, FormatErrors> {
-    let (key, value) = edit.target();
+    apply_all(theme, std::slice::from_ref(edit))
+}
+
+/// `theme` with `edits` applied in order and the result validated once, as [`apply`] validates one edit: the edits are
+/// one change (both modes of a token, a value and the app section it adds), so a state between them is never judged.
+/// `theme` is not changed.
+pub fn apply_all(theme: &ThemeDef, edits: &[Edit]) -> Result<ThemeDef, FormatErrors> {
     let mut out = theme.clone();
-    write(&mut out, &key, value);
-    if let Edit::SetMeta(Meta::Variants(variants)) = edit {
-        drop_absent_modes(&mut out, *variants);
+    for edit in edits {
+        let (key, value) = edit.target();
+        write(&mut out, &key, value);
+        if let Edit::SetMeta(Meta::Variants(variants)) = edit {
+            drop_absent_modes(&mut out, *variants);
+        }
     }
     checked(out)
 }

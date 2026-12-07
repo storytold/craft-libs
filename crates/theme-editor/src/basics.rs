@@ -1,13 +1,14 @@
 //! The Basics panel: the theme's name, variants and contrast intent, its six seeds, its shape and its icon set, each
 //! edited as the session's edits.
 
-use crate::editing::{EditLayer, HeldColor, LayerHeader, ReadOnly, Refusal, color_edits, refusal_help, session_edits};
+use crate::editing::{HeldColor, LayerHeader, ReadOnly, Refusal, color_edits, refusal_help, session_edits};
+use crate::scope::{Modes, Scope};
 use crate::session::SessionEdit;
 use craft_color_ui::ui::ColorPopover;
 use craft_theme::edit::{Edit, Key, Meta, Seed, ShapeField, ShapeValue, Value, read, seed_of};
 use craft_theme::{
-    AppIconSetId, AppId, ContrastIntent, Edge, EdgeSeed, Explained, IconPackId, KnobShape, RESERVED_PREFIX, RadiusOffset, RadiusSet, Rgba, ShapeSeed,
-    Size, ThemeDef, Variants, WellShape,
+    AppIconSetId, AppId, ContrastIntent, Edge, EdgeSeed, Explained, IconPackId, KnobShape, Mode, RESERVED_PREFIX, RadiusOffset, RadiusSet, Rgba,
+    ShapeSeed, Size, ThemeDef, Variants, WellShape,
 };
 use craft_theme_store::{AppIconsEntry, PackEntry};
 use craft_ui::choice::{Checkbox, Segmented};
@@ -46,7 +47,8 @@ enum EdgeChoice {
 pub struct Basics<'a> {
     theme: &'a ThemeDef,
     explained: &'a Explained,
-    layer: &'a EditLayer,
+    scope: &'a Scope,
+    mode: Mode,
     size: Size,
     /// Why the session takes no edits: the fields show disabled, under the reason.
     #[prop]
@@ -63,19 +65,19 @@ pub struct Basics<'a> {
 }
 
 impl<'a> Basics<'a> {
-    /// The basics of `theme`, with the pins `explained` (its committed draft explained) applies, edited in `layer`,
+    /// The basics of `theme`, with the pins `explained` (its committed draft explained) applies, edited in `scope` and shown in `mode`,
     /// with the Size preset `size` as the shape a theme value replaces.
-    pub fn new(theme: &'a ThemeDef, explained: &'a Explained, layer: &'a EditLayer, size: Size) -> Self {
-        Basics { theme, explained, layer, size, read_only: None, refused: None, packs: &[], app_icon_sets: &[] }
+    pub fn new(theme: &'a ThemeDef, explained: &'a Explained, scope: &'a Scope, mode: Mode, size: Size) -> Self {
+        Basics { theme, explained, scope, mode, size, read_only: None, refused: None, packs: &[], app_icon_sets: &[] }
     }
 
     /// Shows the form across the room offered, scrolling. Returns the edits made in this pass.
     pub fn show(self, ui: &mut Ui) -> Vec<SessionEdit> {
-        let Basics { theme, explained, layer, size, read_only, refused, packs, app_icon_sets } = self;
-        let form = Form { theme, explained, layer, size, refused };
+        let Basics { theme, explained, scope, mode, size, read_only, refused, packs, app_icon_sets } = self;
+        let form = Form { theme, explained, mode, size, refused };
         let mut out = Vec::new();
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| {
-            LayerHeader::new(layer, read_only).show(ui);
+            LayerHeader::new(scope, Modes::One(theme.variants.mode_for(mode)), read_only).show(ui);
             Stack::new().fill_width().gap(Gap::Section).enabled(read_only.is_none()).show(ui, |ui, _| {
                 form.theme_section(ui, &mut out);
                 form.seeds_section(ui, &mut out);
@@ -91,7 +93,7 @@ impl<'a> Basics<'a> {
 pub(crate) struct Form<'a> {
     pub(crate) theme: &'a ThemeDef,
     pub(crate) explained: &'a Explained,
-    pub(crate) layer: &'a EditLayer,
+    pub(crate) mode: Mode,
     pub(crate) size: Size,
     pub(crate) refused: Option<&'a Refusal>,
 }
@@ -152,7 +154,7 @@ impl Form<'_> {
     }
 
     fn seeds_section(&self, ui: &mut Ui, out: &mut Vec<SessionEdit>) {
-        let (theme, mode) = (self.theme, self.layer.mode);
+        let (theme, mode) = (self.theme, self.theme.variants.mode_for(self.mode));
         Section::fixed("Seeds").show(ui, |ui, _| {
             for seed in Seed::ALL {
                 let name = seed_name(seed);

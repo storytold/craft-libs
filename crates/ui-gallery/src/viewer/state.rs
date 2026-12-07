@@ -140,9 +140,6 @@ pub struct Viewer {
     pub theme_list: Tracked<ThemeList>,
     /// The document the Theme select picked, until the window opens it.
     pub picked_theme: Option<SessionKey>,
-    /// The app whose layer the theme panels show and edit: `None` is the theme's base layer. Always an app the open
-    /// theme has a section for.
-    pub app: Option<AppId>,
     /// The accent the theme workspace's preview resolves under.
     pub accent: AccentAxis,
     /// The saved library theme that waits for the library's first listing; the settings keep saving it meanwhile.
@@ -205,7 +202,6 @@ impl Viewer {
             themes: ThemeWorkspace::new(),
             theme_list: Tracked::default(),
             picked_theme: None,
-            app: None,
             accent: AccentAxis::default(),
             wanted_theme: None,
             wanted_file: None,

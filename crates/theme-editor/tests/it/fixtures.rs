@@ -11,15 +11,26 @@ pub(crate) const THEME: &str = r##"{"schema":"craft-design-theme","schema_versio
 
 /// `THEME` parsed, with the stamp an in-memory library gives its file.
 pub(crate) fn stamped() -> (ThemeFile, FileStamp) {
+    stamped_of(THEME)
+}
+
+/// `theme` parsed, with the stamp an in-memory library gives its file.
+fn stamped_of(theme: &str) -> (ThemeFile, FileStamp) {
     let mut store = Store::open(&SuiteDir::memory(), StoreOptions::new("trial"));
-    let imported = store.import(THEME.as_bytes(), false).expect("the trial theme imports");
+    let imported = store.import(theme.as_bytes(), false).expect("the trial theme imports");
     let stamp = store.theme_stamp(&imported.record.theme.id).expect("the memory library reads").expect("the file is listed");
-    (format::parse(THEME.as_bytes()).expect("the trial theme parses"), stamp)
+    (format::parse(theme.as_bytes()).expect("the trial theme parses"), stamp)
 }
 
 /// An editable session of `THEME`.
 pub(crate) fn library_session() -> ThemeSession {
     let (file, stamp) = stamped();
+    ThemeSession::library(file, stamp)
+}
+
+/// An editable session of `THEME` with both modes.
+pub(crate) fn two_mode_session() -> ThemeSession {
+    let (file, stamp) = stamped_of(&THEME.replace(r#""variants":"dark""#, r#""variants":"both""#));
     ThemeSession::library(file, stamp)
 }
 

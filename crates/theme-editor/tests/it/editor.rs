@@ -5,7 +5,7 @@ use crate::fixtures::library_session;
 use craft_behavior::MotionMode;
 use craft_theme::edit::{self, Edit, Key, PinSlot, Value};
 use craft_theme::{Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeId, builtins};
-use craft_theme_editor::{Pick, SessionEdit, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace};
+use craft_theme_editor::{Selection, SessionEdit, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace};
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::layout_components::Row;
 use craft_ui::testing::{Fixture, input, trial};
@@ -32,7 +32,7 @@ impl Detail {
     fn new(session: ThemeSession, contrast: Contrast) -> Detail {
         let workspace = Rc::new(RefCell::new(ThemeWorkspace::new()));
         let theme = workspace.borrow_mut().sessions.open(session).id().clone();
-        workspace.borrow_mut().pick.edit(|pick| *pick = Some(Pick::Token(TOKEN)));
+        workspace.borrow_mut().selection.edit(|selection| selection.select(Selection::Role(TOKEN)));
         let (shown, id) = (Rc::clone(&workspace), theme.clone());
         let mut fixture = Fixture::new(move |ui| {
             let mut workspace = shown.borrow_mut();

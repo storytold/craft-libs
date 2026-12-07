@@ -3,7 +3,7 @@
 
 use super::chip::chip;
 use super::rows::{Filters, Row, TokenRows};
-use super::subject::Pick;
+use super::selection::Selection as EditorSelection;
 use super::words::{layer_words, value_words};
 use craft_behavior::{Selection, SelectionChange};
 use craft_theme::{ColorToken, Explained, Mode};
@@ -28,25 +28,25 @@ struct Session {
 /// The list of tokens of an explanation, in groups that open and close, with a filter by path and by pins, moves
 /// and failing pairs.
 ///
-/// - The selected row follows the bound pick. Selecting or activating a token or size row writes it there.
-/// - [`reveal`](TokenBrowser::reveal) opens a pick's group and scrolls its row into view in the pass it is given, as
-///   often as the host gives it, whether or not the pick changes.
+/// - The selected row follows the bound selection. Selecting or activating a token or size row writes it there.
+/// - [`reveal`](TokenBrowser::reveal) opens a selection's group and scrolls its row into view in the pass it is given,
+///   as often as the host gives it, whether or not the selection changes.
 /// - A filter on shows every group's matches, open.
 #[derive(Pattern, Props)]
 pub struct TokenBrowser<'a> {
     explained: &'a Explained,
-    pick: Held<'a, Option<Pick>>,
+    pick: Held<'a, EditorSelection>,
     /// The row to bring into view in this pass.
     #[prop]
-    reveal: Option<&'a Pick>,
+    reveal: Option<&'a EditorSelection>,
     /// The tokens the draft changed from the saved theme: their rows carry the edited mark.
     #[prop]
     changed: Option<&'a HashSet<ColorToken>>,
 }
 
 impl<'a> TokenBrowser<'a> {
-    /// A browser over `explained` that shows and edits `pick`.
-    pub fn new(explained: &'a Explained, pick: Bind<'a, Option<Pick>>) -> Self {
+    /// A browser over `explained` that shows and edits the selection `pick`.
+    pub fn new(explained: &'a Explained, pick: Bind<'a, EditorSelection>) -> Self {
         TokenBrowser { explained, pick: Held::new(pick), reveal: None, changed: None }
     }
 
@@ -66,14 +66,14 @@ impl<'a> TokenBrowser<'a> {
                 });
             })
             .show(ui, |ui, cx| {
-                let current = pick.read(cx).flatten();
+                let current = pick.read(cx).unwrap_or_default();
                 let revealed = reveal.and_then(|pick| Row::of(pick, explained));
                 let session = cx.memory::<Session>();
                 if let Some(group) = revealed.and_then(|row| row.group(explained)) {
                     session.open.set(&Row::Group(group), true);
                 }
                 let rows = TokenRows::of(explained, &session.filters, &session.open);
-                let mut selection = current.as_ref().and_then(|pick| Row::of(pick, explained)).map_or_else(Selection::default, Selection::single);
+                let mut selection = Row::of(&current, explained).map_or_else(Selection::default, Selection::single);
                 let mut list = List::<Row>::new("Tokens")
                     .select(SelectMode::Single)
                     .type_ahead(true)
@@ -99,7 +99,7 @@ impl<'a> TokenBrowser<'a> {
                         _ => {}
                     }
                 }
-                if picked.is_some() && picked != current {
+                if let Some(picked) = picked.filter(|picked| *picked != current) {
                     pick.write(cx, &current, picked, "Pick token");
                 }
             });

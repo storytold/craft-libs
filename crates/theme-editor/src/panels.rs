@@ -1,5 +1,5 @@
 //! The theme panels as memoized views over a [`ThemeWorkspace`]: each reads the subject (the open session's draft, the
-//! appearance, the app and the app layer) and the pick, and runs only when one of them changes. They share one
+//! appearance, the scope's app and the app layer) and the selection, and runs only when one of them changes. They share one
 //! explanation per subject ([`explained`]). The editing panels send their edits out and the App sizes panel the layer
 //! it edited ([`PanelsOutput`]); the host applies them.
 
@@ -9,17 +9,19 @@ use crate::apps::Apps;
 use crate::basics::Basics;
 use crate::changes::{Changes, ChangesSubject, CompanionChangesSubject, changed_tokens, changes, companion_changes};
 use crate::detail::Editing;
-use crate::editing::{EditLayer, ReadOnly, Refusal};
+use crate::editing::{ReadOnly, Refusal};
 use crate::icon_sheet::IconSheet;
 use crate::icons::{IconRefusal, IconsAction, IconsPanel};
 use crate::library::{self, LibraryAction};
+use crate::scope::{ModeLink, Scope};
+use crate::selection::{IconSlot, Selected, Selection};
 use crate::session::{SessionEdit, SessionKey};
-use crate::subject::{Pick, SuiteApp, ThemeSubject, ThemeWorkspace, explained, library_with_draft};
+use crate::subject::{SuiteApp, ThemeSubject, ThemeWorkspace, explained, library_with_draft};
 use crate::{AppLayerEditor, Problems, ShownAppearance, TokenBrowser, TokenDetail};
 use craft_theme::app_icons::AppIconSetDef;
 use craft_theme::icon_pack::IconPackDef;
 use craft_theme::{AppId, AppSizes, Appearance, ThemeDef, ThemeId};
-use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Tracked, bind_tracked};
+use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Tracked};
 use craft_ui::primitives::{AppIconNames, app_icon_names};
 use craft_ui::style::{AppIconSets, IconPacks};
 use egui::Ui;
@@ -70,13 +72,12 @@ pub struct PanelsOutput {
     pub app_icons: Vec<AppIconsAction>,
 }
 
-/// The theme panels of one pass: the workspace they read and edit, the document whose session they show, the
-/// appearance and the app.
+/// The theme panels of one pass: the workspace they read and edit (its app is the scope's), the document whose
+/// session they show, and the appearance (its contrast is the scope's).
 pub struct ThemePanels<'a> {
     workspace: &'a mut ThemeWorkspace,
     document: SessionKey,
     appearance: Appearance,
-    app: Option<&'a AppId>,
     /// The layers the App sizes panel sent in this pass.
     sizes: Vec<AppSizes>,
     /// The edits the editing panels sent in this pass.
@@ -99,7 +100,6 @@ impl<'a> ThemePanels<'a> {
             workspace,
             document: document.into(),
             appearance,
-            app: None,
             sizes: Vec::new(),
             edits: Vec::new(),
             shown: Vec::new(),
@@ -109,30 +109,24 @@ impl<'a> ThemePanels<'a> {
         }
     }
 
-    /// The pins of `app` apply.
-    #[must_use]
-    pub fn app(mut self, app: &'a AppId) -> Self {
-        self.app = Some(app);
-        self
-    }
-
     /// Shows the body of `panel`. A body may show more than once in a pass.
     pub fn show(&mut self, ui: &mut Ui, panel: ThemePanel) {
         let ThemeWorkspace {
             sessions,
-            pick,
+            selection,
             reveal,
+            app,
+            link,
             sizes,
             library,
             icon_packs,
-            icon,
             icon_refusal,
             app_icon_sets,
-            app_icon,
             app_icon_refusal,
             apps,
             ..
         } = &mut *self.workspace;
+        let (app, link): (&Tracked<Option<AppId>>, &Tracked<ModeLink>) = (app, link);
         if panel == ThemePanel::Library {
             let props = LibraryProps { state: library, actions: Outbox::new(&mut self.library) };
             let _ = MemoView::new(("craft-theme-editor.panel", panel), props, library_view).show(ui);
@@ -141,26 +135,26 @@ impl<'a> ThemePanels<'a> {
         let Some(session) = sessions.get(&self.document) else { return };
         let refused = session.refused();
         let mut subject = ThemeSubject::new(session.draft(), self.appearance, sizes);
-        if let Some(app) = self.app {
+        if let Some(app) = &**app {
             subject = subject.app(app);
         }
         let id = ("craft-theme-editor.panel", panel);
         match panel {
             ThemePanel::Tokens => {
                 let saved = session.saved();
-                let _ = MemoView::new(id, TokensProps { subject, saved, pick, reveal }, tokens_view).show(ui);
+                let _ = MemoView::new(id, TokensProps { subject, saved, selection, reveal }, tokens_view).show(ui);
             }
             ThemePanel::Detail => {
                 // Only a picked colour has an editor to follow a gesture; without one the detail keys on the draft alone.
-                let live = matches!(&**pick, Some(Pick::Token(_))).then(|| session.live());
-                let props =
-                    DetailProps { subject, pick, live, read_only: ReadOnly::of(session.source()), refused, edits: Outbox::new(&mut self.edits) };
+                let live = selection.get().role().is_some().then(|| session.live());
+                let read_only = ReadOnly::of(session.source());
+                let props = DetailProps { subject, selection, link, live, read_only, refused, edits: Outbox::new(&mut self.edits) };
                 let _ = MemoView::new(id, props, detail_view).show(ui);
             }
             ThemePanel::Problems => {
                 let (edits, shown) = (Outbox::new(&mut self.edits), Outbox::new(&mut self.shown));
                 let read_only = ReadOnly::of(session.source());
-                let _ = MemoView::new(id, ProblemsProps { subject, pick, reveal, edits, shown, read_only, refused }, problems_view).show(ui);
+                let _ = MemoView::new(id, ProblemsProps { subject, selection, reveal, edits, shown, read_only, refused }, problems_view).show(ui);
             }
             ThemePanel::Changes => {
                 let subject = ChangesSubject { draft: session.draft(), saved: session.saved() };
@@ -177,7 +171,7 @@ impl<'a> ThemePanels<'a> {
             }
             ThemePanel::AppSizes => {
                 let edited = Outbox::new(&mut self.sizes);
-                let _ = MemoView::new(id, SizesProps { subject, pick, edited }, sizes_view).show(ui);
+                let _ = MemoView::new(id, SizesProps { subject, selection, edited }, sizes_view).show(ui);
             }
             ThemePanel::Basics => {
                 let props = BasicsProps {
@@ -201,7 +195,7 @@ impl<'a> ThemePanels<'a> {
                     library,
                     icon_packs,
                     app_names: app_icon_names(),
-                    icon,
+                    selection,
                     refusal: icon_refusal,
                     edits: Outbox::new(&mut self.edits),
                     actions: Outbox::new(&mut self.icons),
@@ -218,8 +212,8 @@ impl<'a> ThemePanels<'a> {
                     library,
                     app_icon_sets,
                     apps,
-                    running: self.app,
-                    picked: app_icon,
+                    running: app,
+                    selection,
                     refusal: app_icon_refusal,
                     edits: Outbox::new(&mut self.edits),
                     actions: Outbox::new(&mut self.app_icons),
@@ -252,9 +246,9 @@ impl<'a> ThemePanels<'a> {
     /// Shows the app icon sheet of the document's session: the theme workspace's App icons preview, which the host
     /// shows inside the draft's scope so the samples draw what the draft draws.
     pub fn app_icon_sheet(&mut self, ui: &mut Ui) {
-        let ThemeWorkspace { sessions, app_icon, apps, .. } = &*self.workspace;
+        let ThemeWorkspace { sessions, selection, app, apps, .. } = &*self.workspace;
         let Some(session) = sessions.get(&self.document) else { return };
-        let props = AppSheetProps { set: session.app_icons(), apps, running: self.app, picked: app_icon };
+        let props = AppSheetProps { set: session.app_icons(), apps, running: app, selection };
         let _ = MemoView::new("craft-theme-editor.app-icon-sheet", props, app_sheet_view).show(ui);
     }
 
@@ -277,20 +271,22 @@ struct TokensProps<'a> {
     subject: ThemeSubject<'a>,
     /// The saved theme, which the edited marks differ from.
     saved: &'a Tracked<Arc<ThemeDef>>,
-    pick: &'a mut Tracked<Option<Pick>>,
-    reveal: &'a mut Tracked<Option<Pick>>,
+    selection: &'a mut Tracked<Selected>,
+    reveal: &'a mut Tracked<Option<Selection>>,
 }
 
 fn tokens_view(props: &mut TokensProps<'_>, ui: &mut Ui) {
-    let TokensProps { subject, saved, pick, reveal } = props;
+    let TokensProps { subject, saved, selection, reveal } = props;
     let explained = explained(ui.ctx(), subject);
     let changed = changed_tokens(&changes(ui.ctx(), &ChangesSubject { draft: subject.theme, saved: *saved }));
     let revealed = (***reveal).clone();
-    let mut browser = TokenBrowser::new(&explained, bind_tracked!(pick)).changed(&changed);
+    let mut picked = selection.get().clone();
+    let mut browser = TokenBrowser::new(&explained, Bind::bound(&mut picked)).changed(&changed);
     if let Some(row) = &revealed {
         browser = browser.reveal(row);
     }
     browser.show(ui);
+    select(selection, picked);
     if revealed.is_some() {
         reveal.edit(|reveal| *reveal = None);
     }
@@ -300,7 +296,8 @@ fn tokens_view(props: &mut TokensProps<'_>, ui: &mut Ui) {
 #[derive(MemoProps)]
 struct DetailProps<'a> {
     subject: ThemeSubject<'a>,
-    pick: &'a Tracked<Option<Pick>>,
+    selection: &'a Tracked<Selected>,
+    link: &'a Tracked<ModeLink>,
     edits: Outbox<'a, SessionEdit>,
     live: Option<&'a Tracked<Option<Arc<ThemeDef>>>>,
     #[memo_props(hash = "a plain enum")]
@@ -309,17 +306,16 @@ struct DetailProps<'a> {
 }
 
 fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
-    let DetailProps { subject, pick, edits, live, read_only, refused } = props;
+    let DetailProps { subject, selection, link, edits, live, read_only, refused } = props;
     let explained = explained(ui.ctx(), subject);
-    let layer = EditLayer::of(subject.theme(), subject.appearance, subject.app);
-    let mut detail = TokenDetail::new(&explained);
-    // Only a picked colour has an editor to follow a gesture; a detail without one does not read `live`.
-    if let Some(pick) = &***pick {
-        detail = detail.pick(pick);
-        if let (Pick::Token(_), Some(live)) = (pick, live) {
-            let shown = (**live).as_deref().unwrap_or(subject.theme());
-            detail = detail.editing(Editing { theme: shown, layer: &layer, read_only: *read_only, refused: (***refused).as_ref() });
-        }
+    let scope = scope_of(subject);
+    let picked = selection.get();
+    let mut detail = TokenDetail::new(&explained).pick(picked);
+    // Only a selected colour has an editor to follow a gesture; a detail without one does not read `live`.
+    if let (Some(_), Some(live)) = (picked.role(), live) {
+        let shown = (**live).as_deref().unwrap_or(subject.theme());
+        let (mode, link, refused) = (subject.appearance.mode, ***link, (***refused).as_ref());
+        detail = detail.editing(Editing { theme: shown, scope: &scope, mode, link, read_only: *read_only, refused });
     }
     for edit in detail.show(ui) {
         edits.send(edit);
@@ -330,8 +326,8 @@ fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
 #[derive(MemoProps)]
 struct ProblemsProps<'a> {
     subject: ThemeSubject<'a>,
-    pick: &'a mut Tracked<Option<Pick>>,
-    reveal: &'a mut Tracked<Option<Pick>>,
+    selection: &'a mut Tracked<Selected>,
+    reveal: &'a mut Tracked<Option<Selection>>,
     edits: Outbox<'a, SessionEdit>,
     shown: Outbox<'a, ShownAppearance>,
     #[memo_props(hash = "a plain enum")]
@@ -340,11 +336,11 @@ struct ProblemsProps<'a> {
 }
 
 fn problems_view(props: &mut ProblemsProps<'_>, ui: &mut Ui) {
-    let ProblemsProps { subject, pick, reveal, edits, shown, read_only, refused } = props;
+    let ProblemsProps { subject, selection, reveal, edits, shown, read_only, refused } = props;
     let explained = explained(ui.ctx(), subject);
     let out = Problems::new(&explained, subject).read_only(*read_only).refused((***refused).as_ref()).show(ui);
     if let Some(picked) = out.picked {
-        pick.edit(|pick| *pick = Some(picked.clone()));
+        select(selection, picked.clone());
         reveal.edit(|reveal| *reveal = Some(picked));
     }
     if let Some(appearance) = out.appearance {
@@ -359,18 +355,15 @@ fn problems_view(props: &mut ProblemsProps<'_>, ui: &mut Ui) {
 #[derive(MemoProps)]
 struct SizesProps<'a> {
     subject: ThemeSubject<'a>,
-    pick: &'a Tracked<Option<Pick>>,
+    selection: &'a Tracked<Selected>,
     edited: Outbox<'a, AppSizes>,
 }
 
 fn sizes_view(props: &mut SizesProps<'_>, ui: &mut Ui) {
-    let SizesProps { subject, pick, edited } = props;
+    let SizesProps { subject, selection, edited } = props;
     let explained = explained(ui.ctx(), subject);
     let mut layer = (**subject.sizes).clone();
-    let mut editor = AppLayerEditor::new(Bind::bound(&mut layer), &explained);
-    if let Some(pick) = &***pick {
-        editor = editor.pick(pick);
-    }
+    let editor = AppLayerEditor::new(Bind::bound(&mut layer), &explained).pick(selection.get());
     if editor.show(ui) {
         edited.send(layer);
     }
@@ -394,9 +387,9 @@ struct BasicsProps<'a> {
 fn basics_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
     let BasicsProps { subject, live, read_only, refused, library, edits } = props;
     let explained = explained(ui.ctx(), subject);
-    let layer = EditLayer::of(subject.theme(), subject.appearance, subject.app);
+    let scope = scope_of(subject);
     let shown = (***live).as_deref().unwrap_or(subject.theme());
-    let mut basics = Basics::new(shown, &explained, &layer, subject.appearance.size);
+    let mut basics = Basics::new(shown, &explained, &scope, subject.appearance.mode, subject.appearance.size);
     if let Some(library) = library {
         basics = basics.packs(library.packs()).app_icon_sets(library.app_icon_sets());
     }
@@ -414,9 +407,8 @@ fn basics_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
 fn apps_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
     let BasicsProps { subject, live, read_only, refused, edits, .. } = props;
     let explained = explained(ui.ctx(), subject);
-    let layer = EditLayer::of(subject.theme(), subject.appearance, subject.app);
     let shown = (***live).as_deref().unwrap_or(subject.theme());
-    let mut apps = Apps::new(shown, &explained, &layer, subject.appearance.size);
+    let mut apps = Apps::new(shown, &explained, subject.appearance.mode, subject.appearance.size);
     if let Some(read_only) = *read_only {
         apps = apps.read_only(read_only);
     }
@@ -482,14 +474,14 @@ struct IconsProps<'a> {
     library: &'a Tracked<crate::library::LibraryState>,
     icon_packs: &'a Tracked<Arc<IconPacks>>,
     app_names: AppIconNames,
-    icon: &'a mut Tracked<Option<String>>,
+    selection: &'a mut Tracked<Selected>,
     refusal: &'a Tracked<Option<IconRefusal>>,
     edits: Outbox<'a, SessionEdit>,
     actions: Outbox<'a, IconsAction>,
 }
 
 fn icons_view(props: &mut IconsProps<'_>, ui: &mut Ui) {
-    let IconsProps { theme, pack, saved, id, read_only, library, icon_packs, app_names, icon, refusal, edits, actions } = props;
+    let IconsProps { theme, pack, saved, id, read_only, library, icon_packs, app_names, selection, refusal, edits, actions } = props;
     let packs = library_with_draft(ui.ctx(), pack, icon_packs);
     let named = (***pack).as_ref().map(|pack| pack.id.clone());
     let panel = IconsPanel {
@@ -503,7 +495,12 @@ fn icons_view(props: &mut IconsProps<'_>, ui: &mut Ui) {
         read_only: *read_only,
         refusal: (***refusal).as_ref(),
     };
-    let out = panel.show(ui, bind_tracked!(icon));
+    let before = picked_icon(selection.get());
+    let mut icon = before.clone();
+    let out = panel.show(ui, Bind::bound(&mut icon));
+    if icon != before {
+        select(selection, icon.map_or(Selection::None, Selection::Icon));
+    }
     for edit in out.edits {
         edits.send(edit);
     }
@@ -542,16 +539,16 @@ struct AppIconsProps<'a> {
     library: &'a Tracked<crate::library::LibraryState>,
     app_icon_sets: &'a Tracked<Arc<AppIconSets>>,
     apps: &'a Tracked<Vec<SuiteApp>>,
-    #[memo_props(hash = "an app id: a string")]
-    running: Option<&'a AppId>,
-    picked: &'a mut Tracked<Option<AppId>>,
+    running: &'a Tracked<Option<AppId>>,
+    selection: &'a mut Tracked<Selected>,
     refusal: &'a Tracked<Option<AppIconRefusal>>,
     edits: Outbox<'a, SessionEdit>,
     actions: Outbox<'a, AppIconsAction>,
 }
 
 fn app_icons_view(props: &mut AppIconsProps<'_>, ui: &mut Ui) {
-    let AppIconsProps { theme, set, saved, id, read_only, library, app_icon_sets, apps, running, picked, refusal, edits, actions } = props;
+    let AppIconsProps { theme, set, saved, id, read_only, library, app_icon_sets, apps, running, selection, refusal, edits, actions } = props;
+    let picked = picked_app(selection.get());
     let sets = library_with_draft(ui.ctx(), set, app_icon_sets);
     let named = (***set).as_ref().map(|set| set.id.clone());
     let panel = AppIconsPanel {
@@ -561,14 +558,14 @@ fn app_icons_view(props: &mut AppIconsProps<'_>, ui: &mut Ui) {
         sets,
         listed_name: named.as_ref().and_then(|named| library.app_icon_set_name(named)),
         used_by: named.as_ref().map_or(0, |named| library.naming_app_icons(named, id)),
-        rows: app_rows(&***apps, (***set).as_deref(), *running, (***picked).as_ref()),
-        picked: (***picked).clone(),
+        rows: app_rows(&***apps, (***set).as_deref(), (***running).as_ref(), picked.as_ref()),
+        picked: picked.clone(),
         read_only: *read_only,
         refusal: (***refusal).as_ref(),
     };
     let out = panel.show(ui);
     if let Some(app) = out.picked {
-        ***picked = Some(app);
+        select(selection, Selection::AppIcon(app, IconSlot::Source));
     }
     for edit in out.edits {
         edits.send(edit);
@@ -583,13 +580,40 @@ fn app_icons_view(props: &mut AppIconsProps<'_>, ui: &mut Ui) {
 struct AppSheetProps<'a> {
     set: &'a Tracked<Option<Arc<AppIconSetDef>>>,
     apps: &'a Tracked<Vec<SuiteApp>>,
-    #[memo_props(hash = "an app id: a string")]
-    running: Option<&'a AppId>,
-    picked: &'a Tracked<Option<AppId>>,
+    running: &'a Tracked<Option<AppId>>,
+    selection: &'a Tracked<Selected>,
 }
 
 fn app_sheet_view(props: &mut AppSheetProps<'_>, ui: &mut Ui) {
-    let AppSheetProps { set, apps, running, picked } = props;
-    let rows = app_rows(&***apps, (***set).as_deref(), *running, (***picked).as_ref());
+    let AppSheetProps { set, apps, running, selection } = props;
+    let rows = app_rows(&***apps, (***set).as_deref(), (***running).as_ref(), picked_app(selection.get()).as_ref());
     AppIconSheet { rows: &rows, set: (***set).as_deref() }.show(ui);
+}
+
+/// Selects `selection` in `selected`, writing it only when it changes the selection.
+fn select(selected: &mut Tracked<Selected>, selection: Selection) {
+    if *selected.get() != selection {
+        selected.edit(|selected| selected.select(selection));
+    }
+}
+
+/// Where the panels of `subject` write: its app, in the contrast it shows.
+fn scope_of(subject: &ThemeSubject<'_>) -> Scope {
+    Scope::new(subject.app.cloned(), subject.appearance.contrast)
+}
+
+/// The icon of the pack the selection names.
+fn picked_icon(selection: &Selection) -> Option<String> {
+    match selection {
+        Selection::Icon(name) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+/// The app whose icon the selection names.
+fn picked_app(selection: &Selection) -> Option<AppId> {
+    match selection {
+        Selection::AppIcon(app, _) => Some(app.clone()),
+        _ => None,
+    }
 }

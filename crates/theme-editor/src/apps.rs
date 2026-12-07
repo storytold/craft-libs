@@ -2,12 +2,12 @@
 //! that adds an app by its id. Every edit comes out as session edits, as in the Basics panel.
 
 use crate::basics::Form;
-use crate::editing::{EditLayer, ReadOnly, Refusal, refusal_help, session_edits};
+use crate::editing::{ReadOnly, Refusal, refusal_help, session_edits};
 use crate::session::SessionEdit;
 use craft_behavior::EditEvent;
 use craft_theme::edit::{Edit, Key};
 use craft_theme::variant::Tone;
-use craft_theme::{AppId, ControlDerivation, Explained, Size, ThemeDef};
+use craft_theme::{AppId, ControlDerivation, Explained, Mode, Size, ThemeDef};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, Entry, Gap, Pattern, Props, Scroll, Show as _, ShowContainer as _, clicked};
@@ -35,7 +35,7 @@ struct NotAnId(Option<String>);
 pub struct Apps<'a> {
     theme: &'a ThemeDef,
     explained: &'a Explained,
-    layer: &'a EditLayer,
+    mode: Mode,
     size: Size,
     /// Why the session takes no edits: the fields show disabled, under the reason.
     #[prop]
@@ -47,14 +47,14 @@ pub struct Apps<'a> {
 
 impl<'a> Apps<'a> {
     /// The app sections of `theme`.
-    pub fn new(theme: &'a ThemeDef, explained: &'a Explained, layer: &'a EditLayer, size: Size) -> Self {
-        Apps { theme, explained, layer, size, read_only: None, refused: None }
+    pub fn new(theme: &'a ThemeDef, explained: &'a Explained, mode: Mode, size: Size) -> Self {
+        Apps { theme, explained, mode, size, read_only: None, refused: None }
     }
 
     /// Shows the form across the room offered, scrolling. Returns the edits made in this pass.
     pub fn show(self, ui: &mut Ui) -> Vec<SessionEdit> {
-        let Apps { theme, explained, layer, size, read_only, refused } = self;
-        let form = Form { theme, explained, layer, size, refused };
+        let Apps { theme, explained, mode, size, read_only, refused } = self;
+        let form = Form { theme, explained, mode, size, refused };
         let mut out = Vec::new();
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| {
             if let Some(read_only) = read_only {

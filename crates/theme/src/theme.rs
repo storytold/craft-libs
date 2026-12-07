@@ -409,7 +409,7 @@ pub enum ContrastIntent {
 }
 
 /// The user's contrast setting.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub enum Contrast {
     /// WCAG AA minimums; pinned colours are kept and reported.
     #[default]

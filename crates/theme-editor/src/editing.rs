@@ -1,14 +1,15 @@
-//! What every editing panel shares: the layer its edits go to, the edits it sends the session, the refusal of an
+//! What every editing panel shares: the scope and modes its edits go to, the edits it sends the session, the refusal of an
 //! edit the session could not take, and why a session takes no edits.
 
 use crate::document::ThemeCommands;
-use crate::session::{SessionEdit, ThemeSource};
+use crate::scope::{Modes, Scope};
+use crate::session::{Compound, SessionEdit, ThemeSource};
 use craft_behavior::{EditEvent, EditEvents};
 use craft_color_ui::ui::PickedColor;
-use craft_theme::edit::{Edit, Key, PinSlot};
+use craft_theme::Rgba;
+use craft_theme::edit::Key;
 use craft_theme::format::FormatErrors;
 use craft_theme::variant::Tone;
-use craft_theme::{AppId, Appearance, Contrast, Mode, Rgba, ThemeDef};
 use craft_ui::contract::{Pattern, PlainData, Show as _};
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::Help;
@@ -16,13 +17,14 @@ use craft_ui::notices::{Notice, NoticeAction};
 use craft_ui::style::TypeRole;
 use egui::Ui;
 
-/// An edit a session refused ([`ThemeSession::refused`](crate::ThemeSession::refused)): the value it would have
-/// written, and why the result is not a valid theme. The panel showing that value shows the first error at its field.
+/// An edit a session refused ([`ThemeSession::refused`](crate::ThemeSession::refused)): the values it would have
+/// written, and why the result is not a valid theme. A panel showing one of those values shows the first error at its
+/// field.
 #[derive(Clone, Debug, PartialEq, PlainData)]
 #[non_exhaustive]
 pub struct Refusal {
-    /// The value the edit would have written.
-    pub key: Key,
+    /// The values the edit would have written.
+    pub keys: Vec<Key>,
     /// What [`ThemeDef::validate`] reports for the result.
     pub errors: FormatErrors,
 }
@@ -30,7 +32,7 @@ pub struct Refusal {
 /// The help line of a field showing the values `shows` accepts: the first error of `refused` when it is about one of
 /// them.
 pub(crate) fn refusal_help(refused: Option<&Refusal>, shows: impl Fn(&Key) -> bool) -> Option<Help> {
-    let refused = refused.filter(|refused| shows(&refused.key))?;
+    let refused = refused.filter(|refused| refused.keys.iter().any(&shows))?;
     let first = refused.errors.0.first()?;
     Some(Help::Status(Tone::Bad, first.message().into()))
 }
@@ -64,44 +66,10 @@ impl ReadOnly {
     }
 }
 
-/// The layer the panels' edits write: the mode shown, which a one-mode theme fixes, and the pin map of the contrast
-/// and app shown.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PlainData)]
-#[non_exhaustive]
-pub struct EditLayer {
-    /// The mode edits write: the theme's variant for the appearance's mode.
-    pub mode: Mode,
-    /// The pin map edits write.
-    pub slot: PinSlot,
-}
-
-impl EditLayer {
-    /// The layer of `theme` shown in `appearance` with the pins of `app`: High contrast writes the high-contrast pins.
-    pub fn of(theme: &ThemeDef, appearance: Appearance, app: Option<&AppId>) -> EditLayer {
-        EditLayer {
-            mode: theme.variants.mode_for(appearance.mode),
-            slot: PinSlot { app: app.cloned(), high_contrast: appearance.contrast == Contrast::High },
-        }
-    }
-
-    /// The layer in words: "Dark, High contrast, photocraft".
-    pub fn words(&self) -> String {
-        let mut words = if self.mode == Mode::Light { "Light" } else { "Dark" }.to_owned();
-        if self.slot.high_contrast {
-            words.push_str(", High contrast");
-        }
-        if let Some(app) = &self.slot.app {
-            words.push_str(", ");
-            words.push_str(app.as_str());
-        }
-        words
-    }
-}
-
 /// The session edits of a control's `events`: a gesture's steps under `label`, each value made an edit by `edit`. A
 /// value `edit` makes nothing of (a cleared number) sends nothing. A commit sends its value as the gesture's last
 /// proposal first, since the events fold the last update into the commit.
-pub(crate) fn session_edits<T>(events: &EditEvents<T>, label: &str, edit: impl Fn(&T) -> Option<Edit>) -> Vec<SessionEdit> {
+pub(crate) fn session_edits<T, E: Into<Compound>>(events: &EditEvents<T>, label: &str, edit: impl Fn(&T) -> Option<E>) -> Vec<SessionEdit> {
     let mut out = Vec::new();
     for event in events.iter() {
         match event {
@@ -137,28 +105,29 @@ impl HeldColor {
 }
 
 /// The session edits of a colour control's `events`, each colour made an edit by `edit`.
-pub(crate) fn color_edits(events: &EditEvents<PickedColor>, label: &str, edit: impl Fn(Rgba) -> Edit) -> Vec<SessionEdit> {
+pub(crate) fn color_edits<E: Into<Compound>>(events: &EditEvents<PickedColor>, label: &str, edit: impl Fn(Rgba) -> E) -> Vec<SessionEdit> {
     session_edits(events, label, |picked| Some(edit(Rgba::from(picked.color))))
 }
 
-/// The head of an editing panel: the layer its edits go to and, for a session that takes none, why; a built-in theme's
-/// notice offers Duplicate.
+/// The head of an editing panel: where its edits go, as codes (`☀☾ · photocraft ◑ hc`), and, for a session that
+/// takes none, why; a built-in theme's notice offers Duplicate.
 #[derive(Pattern)]
 pub(crate) struct LayerHeader<'a> {
-    layer: &'a EditLayer,
+    scope: &'a Scope,
+    modes: Modes,
     read_only: Option<ReadOnly>,
 }
 
 impl<'a> LayerHeader<'a> {
-    /// The head over `layer`, read-only for `read_only`.
-    pub(crate) fn new(layer: &'a EditLayer, read_only: Option<ReadOnly>) -> Self {
-        LayerHeader { layer, read_only }
+    /// The head over `scope` and `modes`, read-only for `read_only`.
+    pub(crate) fn new(scope: &'a Scope, modes: Modes, read_only: Option<ReadOnly>) -> Self {
+        LayerHeader { scope, modes, read_only }
     }
 
-    /// Shows the layer line and the read-only notice.
+    /// Shows the scope line and the read-only notice.
     pub(crate) fn show(self, ui: &mut Ui) {
-        let LayerHeader { layer, read_only } = self;
-        Text::new(format!("Edits apply to {}", layer.words())).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+        let LayerHeader { scope, modes, read_only } = self;
+        Text::new(format!("{} · {}", modes.code(), scope.code())).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         read_only_notice(ui, read_only);
     }
 }

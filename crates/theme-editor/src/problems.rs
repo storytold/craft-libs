@@ -8,12 +8,14 @@
 //! appearance. A selected pair can be pinned to the nearest passing colour in the shown layer.
 
 use super::chip::pair;
-use super::editing::{EditLayer, ReadOnly, Refusal, refusal_help};
+use super::editing::{ReadOnly, Refusal, refusal_help};
+use super::scope::{Modes, RoleWrite, Scope, role_edit};
+use super::selection::{ContrastPair, Selection as Picked};
 use super::session::SessionEdit;
-use super::subject::{Pick, ThemeSubject};
+use super::subject::ThemeSubject;
 use super::words::{NEAREST_PASSING, appearance_words, count_words};
 use craft_behavior::{Selection, SelectionChange, keyed};
-use craft_theme::edit::{Edit, Key};
+use craft_theme::edit::Key;
 use craft_theme::report::appearance_report;
 use craft_theme::{AppId, Appearance, ColorToken, Contrast, ContrastCheck, Explained, Mode, Size, ThemeDef, Variants, ensure_contrast};
 use craft_ui::buttons::Button;
@@ -55,8 +57,8 @@ pub struct ShownAppearance {
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct ProblemsOutput {
-    /// The token to show in the browser.
-    pub picked: Option<Pick>,
+    /// The pair to select and show in the browser.
+    pub picked: Option<Picked>,
     /// The appearance the user picked in the table.
     pub appearance: Option<ShownAppearance>,
     /// The edits of the fix button.
@@ -183,7 +185,7 @@ impl<'a> Problems<'a> {
                 };
                 if let Some(check) = key.and_then(|key| warnings.get(key as usize)) {
                     cx.memory::<Session>().selected = Some((check.fg, check.bg));
-                    out.borrow_mut().picked = Some(Pick::Token(check.fg));
+                    out.borrow_mut().picked = Some(Picked::Issue(ContrastPair { fg: check.fg, bg: check.bg }));
                 }
             }
         });
@@ -191,13 +193,13 @@ impl<'a> Problems<'a> {
     }
 }
 
-/// The edit that pins the foreground of `check` to the nearest colour that passes, in the layer the shown appearance
-/// writes: one undo step.
+/// The edit that pins the foreground of `check` to the nearest colour that passes, in the scope and the mode the shown
+/// appearance writes: one undo step. A pair fails in one mode, so the fix writes that mode alone.
 fn nearest_passing(theme: &ThemeDef, explained: &Explained, appearance: Appearance, app: Option<&AppId>, check: &ContrastCheck) -> SessionEdit {
-    let layer = EditLayer::of(theme, appearance, app);
+    let scope = Scope::new(app.cloned(), appearance.contrast);
     let tokens = &explained.resolved.tokens;
     let color = ensure_contrast(tokens.color(check.fg).with_alpha(255), tokens.color(check.bg).with_alpha(255), check.minimum);
-    SessionEdit::set(Edit::SetPin { slot: layer.slot, mode: layer.mode, token: check.fg, color }, NEAREST_PASSING)
+    SessionEdit::set(role_edit(theme, &scope, Modes::One(appearance.mode), check.fg, RoleWrite::Color(color)), NEAREST_PASSING)
 }
 
 /// One row of the table: an appearance of the theme or of one of its app sections.

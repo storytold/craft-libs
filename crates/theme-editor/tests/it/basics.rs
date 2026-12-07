@@ -178,7 +178,7 @@ fn a_zero_bevel_is_refused_at_the_edge_field_until_a_valid_width() {
         let workspace = editor.workspace.borrow();
         let refused = workspace.sessions.get(&editor.theme).expect("the session is open").refused();
         let refusal = refused.as_ref().expect("the edit is refused");
-        assert_eq!(refusal.key, Key::Shape(ShapeField::Edge));
+        assert_eq!(refusal.keys, [Key::Shape(ShapeField::Edge)]);
         refusal.errors.0[0].message()
     };
     assert!(editor.shows(&message), "the refusal shows at the edge field");

@@ -3,10 +3,12 @@
 use crate::app_icons::{AppIconRefusal, AppIconsAction};
 use crate::editing::Refusal;
 use crate::icons::{IconRefusal, IconsAction};
+use crate::scope::ModeLink;
+use crate::selection::{Selected, Selection};
 use crate::session::{CompanionEdit, EditRefused, SessionEdit, SessionKey, Sessions, ThemeSession};
 use craft_theme::app_icons::{AppIconSetDef, AppIconsEdit};
 use craft_theme::icon_pack::{IconPackDef, PackEdit};
-use craft_theme::{AppId, AppSizes, Appearance, ColorToken, Explained, ThemeDef, explain_sized};
+use craft_theme::{AppId, AppSizes, Appearance, Explained, ThemeDef, explain_sized};
 use craft_ui::contract::{MemoProps, PlainData, ThemeScope, Tracked};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::style::{AppIconArt, AppIconSet, AppIconSets, IconPack, IconPacks};
@@ -143,29 +145,22 @@ pub(crate) fn library_with_draft<L: DraftLibrary>(ctx: &Context, draft: &Tracked
     }
 }
 
-/// A row the user picked in the browser, the Problems view or the detail: a colour token, or a size by its
-/// path.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PlainData)]
-#[non_exhaustive]
-pub enum Pick {
-    /// A colour token.
-    Token(ColorToken),
-    /// A size, by its path such as `size.control.md`.
-    Size(String),
-}
-
-/// What the theme panels share: the sessions of the documents opened, the picked row, the row Problems asks the browser
-/// to bring into view, and the app layer. Its fields are apart, so a host can lend a session's draft and the app layer
-/// to a subject while a panel edits the pick.
+/// What the theme panels share: the sessions of the documents opened, the selection, the scope's app, the mode link
+/// and the app layer. Its fields are apart, so a host can lend a session's draft and the app layer to a subject while a
+/// panel edits the selection.
 #[derive(Default)]
 #[non_exhaustive]
 pub struct ThemeWorkspace {
     /// One session per document opened in this run.
     pub sessions: Sessions,
-    /// The row picked in the browser, the Problems view or the detail.
-    pub pick: Tracked<Option<Pick>>,
-    /// A row the Problems view asked the browser to bring into view; the browser clears it once it has.
-    pub reveal: Tracked<Option<Pick>>,
+    /// The selection every panel shows, with its back and forward history.
+    pub selection: Tracked<Selected>,
+    /// A selection the Problems view asked the browser to bring into view; the browser clears it once it has.
+    pub reveal: Tracked<Option<Selection>>,
+    /// The app the editor is scoped to: its values show and edits write them. `None` is all apps.
+    pub app: Tracked<Option<AppId>>,
+    /// Whether edits write every mode of the theme or the one they are made in.
+    pub link: Tracked<ModeLink>,
     /// The app's size overrides: the sizes the panels explain with.
     pub sizes: Tracked<AppSizes>,
     /// What the Library panel shows; the host refreshes it ([`LibraryHost::refresh`](crate::LibraryHost::refresh)).
@@ -174,16 +169,12 @@ pub struct ThemeWorkspace {
     pub library_actions: Vec<crate::library::LibraryAction>,
     /// The library icon packs the host loaded, as the root draws from them; the host sets it when they change.
     pub icon_packs: Tracked<Arc<IconPacks>>,
-    /// The icon picked in the Icons panel's grid.
-    pub icon: Tracked<Option<String>>,
     /// Why the last pack edit or icon file was refused, until a pack edit is taken.
     pub icon_refusal: Tracked<Option<IconRefusal>>,
     /// What the Icons panel asked for since the host last took it ([`IconsHost::run`](crate::IconsHost::run)).
     pub icon_actions: Vec<IconsAction>,
     /// The library app-icon sets the host loaded, as the root draws from them; the host sets it when they change.
     pub app_icon_sets: Tracked<Arc<AppIconSets>>,
-    /// The app picked in the App icons panel.
-    pub app_icon: Tracked<Option<AppId>>,
     /// Why the last app-icon edit or file was refused, until an app-icon edit is taken.
     pub app_icon_refusal: Tracked<Option<AppIconRefusal>>,
     /// What the App icons panel asked for since the host last took it ([`AppIconsHost::run`](crate::AppIconsHost::run)).
@@ -214,7 +205,7 @@ impl SuiteApp {
 }
 
 impl ThemeWorkspace {
-    /// A workspace with no session, an empty app layer and nothing picked.
+    /// A workspace with no session, an empty app layer, nothing selected, all apps in scope and the modes linked.
     pub fn new() -> Self {
         Self::default()
     }
@@ -245,9 +236,9 @@ impl ThemeWorkspace {
                 }),
                 _ => None,
             };
-            let key = match &edit {
-                SessionEdit::Update { edit, .. } | SessionEdit::Set { edit, .. } => Some(edit.key()),
-                SessionEdit::Revert { change, .. } => Some(change.key.clone()),
+            let keys = match &edit {
+                SessionEdit::Update { edit, .. } | SessionEdit::Set { edit, .. } => Some(edit.keys()),
+                SessionEdit::Revert { change, .. } => Some(vec![change.key.clone()]),
                 _ => None,
             };
             let clears = match &edit {
@@ -276,7 +267,7 @@ impl ThemeWorkspace {
                     match (pack, icons) {
                         (Some(icon), _) => *self.icon_refusal = Some(IconRefusal { icon, reason }),
                         (None, Some(app)) => *self.app_icon_refusal = Some(AppIconRefusal { app, reason }),
-                        (None, None) => session.set_refused(key.map(|key| Refusal { key, errors })),
+                        (None, None) => session.set_refused(keys.map(|keys| Refusal { keys, errors })),
                     }
                 }
                 // A refusal without a reason to show (read-only, no companion) leaves the rest of the batch to be judged.

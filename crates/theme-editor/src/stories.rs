@@ -1,10 +1,11 @@
 //! Stories of the theme panels, over the first built-in theme.
 
 use super::{
-    AppLayerEditor, Apps, Basics, Changes, EditLayer, Pick, Problems, ReadOnly, SessionEdit, ThemeSubject, TokenBrowser, TokenDetail, TokenEditor,
+    AppLayerEditor, Apps, Basics, Changes, ModeLink, Modes, Problems, ReadOnly, Scope, Selection, SessionEdit, ThemeSubject, TokenBrowser,
+    TokenDetail, TokenEditor,
 };
 use crate::editing::LayerHeader;
-use craft_theme::edit::{Change, Edit, PinSlot, Seed, apply, diff};
+use craft_theme::edit::{Change, Edit, PinSlot, Seed, apply, apply_all, diff};
 use craft_theme::{AppId, AppSizes, Appearance, ColorToken, Contrast, Explained, Mode, Size, TextSize, ThemeDef, builtins, explain_sized};
 use craft_ui::contract::Tracked;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
@@ -38,14 +39,14 @@ fn subject() -> ThemeSubject<'static> {
 
 #[story(TokenBrowser<'static>, covers = [])]
 fn token_browser(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    TokenBrowser::new(&EXPLAINED, data.bind("pick", None::<Pick>)).show(ui);
+    TokenBrowser::new(&EXPLAINED, data.bind("pick", Selection::None)).show(ui);
     StoryOutput::default()
 }
 
 // The browser over the app layer: WordCraft's accent and chrome pins show as the roles' values.
 #[story(TokenBrowser<'static>, covers = [])]
 fn token_browser_with_wordcraft_pins(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    TokenBrowser::new(&WORDCRAFT_EXPLAINED, data.bind("pins_pick", None::<Pick>)).show(ui);
+    TokenBrowser::new(&WORDCRAFT_EXPLAINED, data.bind("pins_pick", Selection::None)).show(ui);
     StoryOutput::default()
 }
 
@@ -60,9 +61,9 @@ fn token_detail(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(TokenEditor<'static>, covers = [])]
 fn token_editor(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let theme = &builtins()[0];
-    let layer = EditLayer::of(theme, appearance(), None);
+    let scope = Scope::new(None, appearance().contrast);
     let origin = EXPLAINED.color(ColorToken::SurfacePanel).expect("every colour token is explained");
-    let _ = TokenEditor::new(ColorToken::SurfacePanel, origin, theme, &layer).show(ui);
+    let _ = TokenEditor::new(ColorToken::SurfacePanel, origin, theme, &scope, appearance().mode, ModeLink::Linked).show(ui);
     StoryOutput::default()
 }
 
@@ -70,9 +71,10 @@ fn token_editor(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(TokenEditor<'static>, covers = [], drive = Drive::Never)]
 fn token_editor_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let theme = &builtins()[0];
-    let layer = EditLayer::of(theme, appearance(), None);
+    let scope = Scope::new(None, appearance().contrast);
     let origin = EXPLAINED.color(ColorToken::SurfacePanel).expect("every colour token is explained");
-    let _ = TokenEditor::new(ColorToken::SurfacePanel, origin, theme, &layer).read_only(ReadOnly::Builtin).show(ui);
+    let editor = TokenEditor::new(ColorToken::SurfacePanel, origin, theme, &scope, appearance().mode, ModeLink::Linked);
+    let _ = editor.read_only(ReadOnly::Builtin).show(ui);
     StoryOutput::default()
 }
 
@@ -80,16 +82,16 @@ fn token_editor_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(Problems<'static>, covers = [], drive = Drive::Activate)]
 fn problems(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     if let Some(pick) = Problems::new(&EXPLAINED, &subject()).show(ui).picked {
-        *data.value("pick", None::<Pick>) = Some(pick);
+        *data.value("pick", Selection::None) = pick;
     }
     StoryOutput::default()
 }
 
-/// The size the host has picked in the browser: its override editor shows only for a picked size.
-fn picked_size() -> &'static Pick {
-    static PICK: LazyLock<Pick> = LazyLock::new(|| {
+/// The size the host has selected in the browser: its override editor shows only for a selected size.
+fn picked_size() -> &'static Selection {
+    static PICK: LazyLock<Selection> = LazyLock::new(|| {
         let first = EXPLAINED.sizes.first().expect("a built-in theme has sizes");
-        Pick::Size(first.path.clone())
+        Selection::Size(first.path.clone())
     });
     &PICK
 }
@@ -105,12 +107,12 @@ fn app_layer_editor(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(Basics<'static>, covers = [], drive = Drive::Activate)]
 fn basics(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let theme = data.value("theme", builtins()[0].clone()).clone();
-    let layer = EditLayer::of(&theme, appearance(), None);
-    let edits = Basics::new(&theme, &EXPLAINED, &layer, appearance().size).show(ui);
+    let scope = Scope::new(None, appearance().contrast);
+    let edits = Basics::new(&theme, &EXPLAINED, &scope, appearance().mode, appearance().size).show(ui);
     let kept = data.value("theme", builtins()[0].clone());
     for edit in edits {
         if let SessionEdit::Set { edit, .. } | SessionEdit::Update { edit, .. } = edit
-            && let Ok(next) = apply(kept, &edit)
+            && let Ok(next) = apply_all(kept, edit.edits())
         {
             *kept = next;
         }
@@ -121,8 +123,8 @@ fn basics(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 // A built-in theme: the fields show read-only under the notice and send nothing.
 #[story(Basics<'static>, covers = [], drive = Drive::Activate)]
 fn basics_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let layer = EditLayer::of(&FIRST, appearance(), None);
-    let edits = Basics::new(&FIRST, &EXPLAINED, &layer, appearance().size).read_only(ReadOnly::Builtin).show(ui);
+    let scope = Scope::new(None, appearance().contrast);
+    let edits = Basics::new(&FIRST, &EXPLAINED, &scope, appearance().mode, appearance().size).read_only(ReadOnly::Builtin).show(ui);
     debug_assert!(edits.is_empty(), "a read-only Basics sends no edit");
     StoryOutput::default()
 }
@@ -137,12 +139,11 @@ fn with_section() -> ThemeDef {
 #[story(Apps<'static>, covers = [], drive = Drive::Activate)]
 fn apps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let theme = data.value("theme", with_section()).clone();
-    let layer = EditLayer::of(&theme, appearance(), None);
-    let edits = Apps::new(&theme, &EXPLAINED, &layer, appearance().size).show(ui);
+    let edits = Apps::new(&theme, &EXPLAINED, appearance().mode, appearance().size).show(ui);
     let kept = data.value("theme", with_section());
     for edit in edits {
         if let SessionEdit::Set { edit, .. } | SessionEdit::Update { edit, .. } = edit
-            && let Ok(next) = apply(kept, &edit)
+            && let Ok(next) = apply_all(kept, edit.edits())
         {
             *kept = next;
         }
@@ -154,8 +155,7 @@ fn apps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(Apps<'static>, covers = [], drive = Drive::Activate)]
 fn apps_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let theme = with_section();
-    let layer = EditLayer::of(&theme, appearance(), None);
-    let edits = Apps::new(&theme, &EXPLAINED, &layer, appearance().size).read_only(ReadOnly::Builtin).show(ui);
+    let edits = Apps::new(&theme, &EXPLAINED, appearance().mode, appearance().size).read_only(ReadOnly::Builtin).show(ui);
     debug_assert!(edits.is_empty(), "a read-only Apps sends no edit");
     StoryOutput::default()
 }
@@ -198,17 +198,17 @@ fn changes_none(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     StoryOutput::default()
 }
 
-// The layer an editing panel writes, here Dark in High contrast: a read-only line.
+// Where an editing panel's edits go, here both modes of WordCraft in High contrast: a read-only line of codes.
 #[story(LayerHeader<'static>, covers = [], drive = Drive::Never)]
 fn layer_header(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let appearance = Appearance { mode: Mode::Dark, contrast: Contrast::High, ..appearance() };
-    LayerHeader::new(&EditLayer::of(&FIRST, appearance, None), None).show(ui);
+    static SCOPE: LazyLock<Scope> = LazyLock::new(|| Scope::new(AppId::parse("wordcraft").ok(), Contrast::High));
+    LayerHeader::new(&SCOPE, Modes::Linked, None).show(ui);
     StoryOutput::default()
 }
 
 // A built-in theme: the layer line, then the notice that its edits are refused.
 #[story(LayerHeader<'static>, covers = [], drive = Drive::Never)]
 fn layer_header_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    LayerHeader::new(&EditLayer::of(&FIRST, appearance(), None), Some(ReadOnly::Builtin)).show(ui);
+    LayerHeader::new(&Scope::new(None, Contrast::Standard), Modes::One(Mode::Light), Some(ReadOnly::Builtin)).show(ui);
     StoryOutput::default()
 }
