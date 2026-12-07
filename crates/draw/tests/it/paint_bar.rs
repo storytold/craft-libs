@@ -594,6 +594,26 @@ fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
     }
 }
 
+/// Letters typed into a whole-percent Opacity go without an alert (photocraft#17610): the pass is not refused, so the
+/// app plays nothing, and the value stays.
+#[trial]
+fn whole_percent_typing_drops_letters_without_an_alert() {
+    use craft_ui::runtime::frame;
+    let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, true, 0.42);
+    let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.settle();
+    let _ = frame::take_output(fixture.ctx());
+    fixture.type_text("abc");
+    fixture.settle();
+    assert!(!frame::take_output(fixture.ctx()).refused, "the dropped letters refuse nothing, so no alert plays");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert!((host.borrow().values.opacity - 0.42).abs() < 1e-9, "the value stays");
+    assert!(host.borrow().alerts.is_empty(), "and no range alert");
+}
+
 /// An IME deletion alone is no composition (a mobile keyboard's backspace can arrive as one): typing that shares its
 /// pass is still filtered, so ".5" typed after "55" in the same pass drops the separator and reads 555, which the
 /// field holds at 100 %.

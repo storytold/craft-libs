@@ -106,7 +106,8 @@ pub struct TextOptions {
     /// inserted. Pasted and composed text is not typing.
     pub commit_on: &'static [char],
     /// A typed character the codec's `takes_key` refuses is taken out before it reaches the text, so it neither
-    /// replaces the selection nor moves the caret, and the pass refuses input. Off, the character replaces the
+    /// replaces the selection nor moves the caret; it goes silently, without refusing the pass, so the app plays no
+    /// alert. Off, the character replaces the
     /// selection and the codec's `filter` then drops it. Pasted and composed text is not typing: it meets only the
     /// codec's `filter`.
     pub refuse_keys: bool,

@@ -553,11 +553,11 @@ pub(crate) fn clear_history(ctx: &Context, id: Id) {
 }
 
 /// Takes the typed characters the codec's `takes_key` refuses out of this pass's input before the widget sees them,
-/// when the part asks for it (`TextOptions::refuse_keys`), and refuses the pass if it took any. A composition and a
-/// paste keep their text.
+/// when the part asks for it (`TextOptions::refuse_keys`). The keys go silently: the pass is not refused, so the app
+/// plays no alert (photocraft#17610 measured none). A composition and a paste keep their text.
 fn refuse_keys(ctx: &Context, input: &AdapterIn<'_>, composing: bool) {
-    if input.focused && !input.read_only && input.options.refuse_keys && !composing && egui_input::take_refused(ctx, input.takes_key) {
-        crate::runtime::frame::refuse(ctx);
+    if input.focused && !input.read_only && input.options.refuse_keys && !composing {
+        let _ = egui_input::take_refused(ctx, input.takes_key);
     }
 }
 
