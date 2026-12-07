@@ -24,6 +24,7 @@ type Preview = Arc<dyn RasterSource + Send + Sync>;
 /// The sample tool, the Selection / Image view and the Selection Preview mode are dialog state, not part of the
 /// value: they start at the eyedropper, Selection and None at each open, and automation reaches them as the `tool`,
 /// `view` and `selectionPreview` fields beside the value's own.
+/// Automation can read `recordedColorCount`. Replacing the whole `samples` field clears the recorded colors.
 pub struct HostedColorRange {
     id: DialogId,
     title: Label,
@@ -179,6 +180,7 @@ impl StackDialog for HostedColorRange {
     fn json_fields(&self) -> Option<Value> {
         let mut fields = serde_fields(&self.value)?;
         let map = fields.as_object_mut()?;
+        map.insert("recordedColorCount".into(), json!(self.value.samples.recorded_color_count()));
         map.insert("tool".into(), serde_json::to_value(self.tool).ok()?);
         map.insert("view".into(), json!(if self.show_image { "image" } else { "selection" }));
         map.insert("selectionPreview".into(), serde_json::to_value(self.preview).ok()?);
@@ -187,6 +189,9 @@ impl StackDialog for HostedColorRange {
 
     fn set_json_field(&mut self, ctx: &Context, field: &str, value: Value) -> Result<(), String> {
         let _ = ctx;
+        if field == "recordedColorCount" {
+            return Err(FieldRefusal::ReadOnly.message(field));
+        }
         if !self.takes(field) {
             return Err(FieldRefusal::Inactive.message(field));
         }
@@ -202,10 +207,12 @@ impl StackDialog for HostedColorRange {
             }
             "selectionPreview" => self.preview = serde_json::from_value(value.clone()).map_err(|_| rejected(&value))?,
             _ => {
-                // Rebuilding the serializable fields must keep the host's non-serializable recorded samples.
+                // Rebuilding an unrelated field keeps recorded samples. Replacing the sample set discards them.
                 let recorded = self.value.samples.recorded_color_count();
                 set_serde_field(&mut self.value, field, value)?;
-                self.value.samples.set_recorded_color_count(recorded);
+                if field != "samples" {
+                    self.value.samples.set_recorded_color_count(recorded);
+                }
             }
         }
         Ok(())

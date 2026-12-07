@@ -16,6 +16,7 @@ use craft_ui::primitives::Revision;
 use craft_ui::runtime::env::Scale;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, ColorImage, Modifiers, Pos2, Rect, Vec2, vec2};
+use serde_json::json;
 
 /// The proxy: 40 × 20 pixels shown in a square well, so the picture is letterboxed and the well has room off it. It is
 /// large enough that the fitted zoom stays inside the pane's zoom range, so the picture spans the well's width.
@@ -24,6 +25,30 @@ const SCALE: u32 = 5;
 const DOCUMENT: [u32; 2] = [200, 100];
 
 struct Flat;
+
+#[trial]
+fn hosted_sample_replacement_discards_recorded_colors_and_exposes_the_count() {
+    for replacement in [json!({"add": [], "subtract": [], "order": []}), json!({"add": [[7.0, 8.0]], "subtract": [], "order": []})] {
+        let mut value = ColorRangeValue::default();
+        value.samples.set_recorded_color_count(2);
+        let mut host = DialogHost::new();
+        let id = host.open(HostedColorRange::new("Color Range", value, DOCUMENT));
+        let ctx = egui::Context::default();
+        let fields = |host: &DialogHost| host.open_dialogs().pop().unwrap().fields.unwrap();
+
+        assert_eq!(fields(&host)["recordedColorCount"], 2);
+        let error = host.set_json_field(&ctx, id, "recordedColorCount", json!(0)).expect_err("the count is read only");
+        assert!(error.contains("read only"), "{error}");
+        host.set_json_field(&ctx, id, "invert", json!(true)).unwrap();
+        assert_eq!(fields(&host)["invert"], true);
+        assert_eq!(fields(&host)["recordedColorCount"], 2, "unrelated edits preserve the count");
+        assert!(host.set_json_field(&ctx, id, "samples", json!(null)).is_err());
+        assert_eq!(fields(&host)["recordedColorCount"], 2, "failed replacement preserves the count");
+        host.set_json_field(&ctx, id, "samples", replacement.clone()).unwrap();
+        assert_eq!(fields(&host)["samples"], replacement);
+        assert_eq!(fields(&host)["recordedColorCount"], 0, "explicit sample replacement clears recorded colors");
+    }
+}
 
 impl RasterSource for Flat {
     fn size(&self) -> PixelSize {
