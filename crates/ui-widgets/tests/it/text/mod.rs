@@ -3,6 +3,7 @@ pub(crate) mod alt_text;
 pub(crate) mod chips;
 pub(crate) mod colored;
 pub(crate) mod edit_menu;
+pub(crate) mod edit_menu_states;
 pub(crate) mod edit_run;
 pub(crate) mod fields;
 pub(crate) mod hex;
