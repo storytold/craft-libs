@@ -150,11 +150,6 @@ fn a_drag_builds_once_at_its_commit_and_an_undo_once() {
     assert_eq!(panels.builds(), 2, "an undo builds one of each");
 }
 
-/// The first text painted that starts with `text`.
-fn text_center(panels: &Panels, text: &str) -> egui::Pos2 {
-    panels.fixture.texts().iter().find(|painted| painted.text.starts_with(text)).unwrap_or_else(|| panic!("`{text}` is painted")).rect.center()
-}
-
 fn draft(panels: &Panels) -> Arc<craft_theme::ThemeDef> {
     Arc::clone(&**panels.workspace.borrow().sessions.get(&panels.theme).expect("the session is open").draft())
 }
