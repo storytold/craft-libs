@@ -284,6 +284,35 @@ fn each_well_is_named_by_its_own_label() {
     assert_eq!(stroke.node, wells[1].node, "Stroke names the secondary well's radio button");
 }
 
+/// A ring well outlines its band whatever it shows: with No Color or a gradient in the Stroke ring, as with a color,
+/// an outline runs round the well and another round its open middle, so the well stands out from the panel.
+#[trial]
+fn a_ring_well_of_no_color_or_a_gradient_is_outlined() {
+    use craft_color_ui::ui::{GradientPreview, Paint};
+    let gradient = GradientPreview::new(vec![(0.0, Srgba::rgb(0.2, 0.4, 0.8)), (1.0, Srgba::WHITE)]);
+    for paint in [Paint::Solid(Srgba::rgb(0.2, 0.4, 0.8)), Paint::None, Paint::Gradient(gradient)] {
+        let shown = paint.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::paint("Stroke", Mixed::Same(shown.clone())).ring(true)];
+            SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+        });
+        fixture.theme_id(ThemeId::parse("craft.pro").expect("a theme id")).room(vec2(200.0, 200.0)).settle();
+        let stroke = fixture.by_label("Stroke").expect("the Stroke well").rect;
+        let outlines: Vec<Rect> = flat(fixture.frame_shapes())
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 => Some(rect.rect),
+                _ => None,
+            })
+            .filter(|rect| rect.center().distance(stroke.center()) < 0.5)
+            .collect();
+        let round_well = outlines.iter().any(|rect| rect.expand(0.01).contains_rect(stroke) && stroke.expand(4.0).contains_rect(*rect));
+        let round_hole = outlines.iter().any(|rect| rect.width() > 0.0 && rect.width() < stroke.width() * 0.75);
+        assert!(round_well, "{paint:?}: an outline runs round the Stroke well {stroke:?}: {outlines:?}");
+        assert!(round_hole, "{paint:?}: an outline runs round the Stroke well's open middle: {outlines:?}");
+    }
+}
+
 /// Every shape of the frame, groups opened.
 fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
     shapes.into_iter().flat_map(|shape| if let egui::Shape::Vec(inner) = shape { flat(inner) } else { vec![shape] }).collect()
