@@ -22,6 +22,8 @@ struct Seen {
     jumps: Rc<RefCell<Vec<(usize, u8)>>>,
     /// While set, every frame runs a second pass.
     rerun: Rc<Cell<bool>>,
+    /// While set, each pass prints what the strip saw.
+    trace: Rc<Cell<bool>>,
 }
 
 /// A panel with jump tabs over four sections, the section at each index holding that many `rows`.
@@ -37,6 +39,17 @@ fn jumping(rows: [usize; 4], seen: &Seen) -> Fixture {
         Panel::new("Properties")
             .strip(|ui, cx| {
                 let out = JumpTabs::new(&sections).label("Sections").show(ui, cx);
+                if seen.trace.get() {
+                    let keys: Vec<u8> = sections.iter().map(|section| section.key).collect();
+                    eprintln!(
+                        "DIAG a_clicked_tab_whose_section_cannot_reach_the_view_start_stays_lit: frame {} pass {pass} lit {:?} jumped {:?} heading {:?} in view {:?}",
+                        ui.ctx().cumulative_frame_nr(),
+                        out.lit,
+                        out.jumped,
+                        cx.scroll_position(),
+                        cx.child_at_view_start(&keys)
+                    );
+                }
                 seen.lit.set(out.lit);
                 if let Some(key) = out.jumped {
                     seen.jumps.borrow_mut().push((pass, key));
@@ -74,13 +87,6 @@ fn a_jump_tab_reveals_its_section_and_stays_lit_until_the_view_moves() {
     assert_eq!(seen.lit.get(), Some(0), "at rest the first section is lit");
     let top = named(&fixture, Role::HEADING, "Layout").expect("the first section shows").rect.min.y;
 
-    for node in fixture.by_role(Role::TAB) {
-        eprintln!(
-            "DIAG a_jump_tab_reveals_its_section_and_stays_lit_until_the_view_moves: tab {:?} at {:?}",
-            fixture.tree().name_of(node.node),
-            node.rect
-        );
-    }
     // The click's frames each run two passes; the click reaches only the first pass of its frame.
     let tab = named(&fixture, Role::TAB, "Stroke").expect("the strip has a tab per section");
     seen.rerun.set(true);
@@ -126,19 +132,14 @@ fn a_clicked_tab_whose_section_cannot_reach_the_view_start_stays_lit() {
     }
     assert_eq!(seen.lit.get(), Some(0), "back at the start the first section is lit");
 
-    for node in fixture.by_role(Role::TAB) {
-        eprintln!(
-            "DIAG a_clicked_tab_whose_section_cannot_reach_the_view_start_stays_lit: tab {:?} at {:?}",
-            fixture.tree().name_of(node.node),
-            node.rect
-        );
-    }
     let tab = named(&fixture, Role::TAB, "Stroke").expect("the strip has a tab per section");
+    seen.trace.set(true);
     fixture.click(&tab);
     for frame in 0..40 {
         assert_eq!(seen.lit.get(), Some(2), "the clicked tab is lit while the view glides, frame {frame}");
         fixture.idle(1);
     }
+    seen.trace.set(false);
     // The view rests at its end, where the unpinned strip would light the last section.
     let landed = named(&fixture, Role::HEADING, "Stroke").expect("the clicked section is in view").rect.min.y;
     assert!(landed > top + 1.0, "the clicked section stops short of the view's start: {landed} against {top}");
