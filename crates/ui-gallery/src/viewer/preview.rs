@@ -75,6 +75,8 @@ pub struct PreviewState {
     pub uses: bool,
     /// The pick tool is on: hover outlines the element under the pointer and a click selects it.
     pub pick: bool,
+    /// Whether the places whose colour differs from the saved theme are outlined.
+    pub changes: bool,
     /// The share of the light side when both modes show.
     pub modes_split: SplitSize,
     /// The share of the document's row when another theme shows below it.
@@ -94,6 +96,7 @@ impl Default for PreviewState {
             zoom: FIT,
             uses: true,
             pick: false,
+            changes: false,
             modes_split: EVEN,
             themes_split: EVEN,
         }
@@ -167,6 +170,7 @@ impl PreviewState {
             ViewCommands::CompareTheme => self.picking = true,
             ViewCommands::HighlightUses => self.uses = !self.uses,
             ViewCommands::PickTool => self.pick = !self.pick,
+            ViewCommands::HighlightChanges => self.changes = !self.changes,
             ViewCommands::ZoomIn => self.zoom = (self.zoom + 1).min(ZOOM_STEPS.len() - 1),
             ViewCommands::ZoomOut => self.zoom = self.zoom.saturating_sub(1),
             ViewCommands::ZoomFit => self.zoom = FIT,
@@ -207,6 +211,7 @@ impl PreviewState {
         states.set(ViewCommands::CompareTheme, CommandState::new().checked(self.other.is_some()));
         states.set(ViewCommands::HighlightUses, CommandState::new().checked(self.uses));
         states.set(ViewCommands::PickTool, CommandState::new().checked(self.pick));
+        states.set(ViewCommands::HighlightChanges, CommandState::new().enabled(facts.changed).checked(self.changes));
         states.set(ViewCommands::ZoomIn, CommandState::new().enabled(self.zoom + 1 < ZOOM_STEPS.len()));
         states.set(ViewCommands::ZoomOut, CommandState::new().enabled(self.zoom > 0));
         states.set(ViewCommands::ZoomFit, CommandState::new().enabled(self.zoom != FIT));
@@ -222,7 +227,7 @@ impl PreviewState {
             against(self.latched),
             against(self.held),
             u8::from(self.other.is_some()),
-            u8::from(self.uses),
+            u8::from(self.uses) | u8::from(self.changes) << 1,
             u8::from(self.pick),
             self.zoom as u8,
         ]

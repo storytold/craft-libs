@@ -51,6 +51,10 @@ pub struct GalleryDock<'a> {
     pub picked: Option<PickedPart>,
     /// The part the preview's pick tool picked in this pass.
     pub pick_out: Option<PickedPart>,
+    /// The roles whose colour changed, whose places Highlight Changes outlines.
+    pub changed: Vec<ColorToken>,
+    /// The foreground of the pair an Issues row showed, whose places get a target mark.
+    pub issue: Option<ColorToken>,
     /// The app scope the context bar shows; the shell takes a change after the dock.
     pub scope_app: Option<AppId>,
     /// The apps the scope offers.
@@ -174,6 +178,14 @@ impl DockPanels<PanelId> for GalleryDock<'_> {
                 PanelRow::Command(WorkspaceCommands::UseInAllApps.into()),
             ],
             PanelId::Icons => vec![PanelRow::Command(ThemeCommands::StrokeWidth.into())],
+            PanelId::Problems => {
+                vec![PanelRow::Command(WorkspaceCommands::FixContrast.into()), PanelRow::Command(WorkspaceCommands::CopyReport.into())]
+            }
+            PanelId::Changes => vec![
+                PanelRow::Command(WorkspaceCommands::ChangesSinceSaved.into()),
+                PanelRow::Command(WorkspaceCommands::ChangesSinceBase.into()),
+                PanelRow::Command(WorkspaceCommands::RevertAll.into()),
+            ],
             _ => Vec::new(),
         }
     }

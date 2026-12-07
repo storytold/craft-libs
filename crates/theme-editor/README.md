@@ -16,7 +16,7 @@ The document model, file formats and the library are described in [docs/suite-th
 | `Specimen`, `Specimens` | A theme's thumbnail, a small window in each of its modes, resolved once per theme definition |
 | `Drafts` | Draft records written on a timer and restored at the next start |
 | `ThemePanels`, `ThemePanel` | The panels, shown by the host; they read the session and send edits out (`PanelsOutput`) |
-| `Basics`, `TokenBrowser`, `TokenDetail`, `Problems`, `Changes`, `Apps` | Panel views: name, variants, seeds and shape; the token list; the picked token; contrast problems; saved against draft; per-app overrides |
+| `Basics`, `TokenBrowser`, `TokenDetail`, `Problems`, `Changes`, `Apps` | Panel views: name, variants, seeds and shape; the token list; the picked token; contrast issues grouped by pair with Show and Fix, and the Fix Contrast dialog; the draft against the saved theme or its base; per-app overrides |
 | `LibraryHost`, `LibraryState` | The Library panel's actions (open, use in apps, delete) and the state it shows |
 | `IconsHost`, `AppIconsHost` | File work of the Icons and App icons panels (replace by picker or drop) |
 

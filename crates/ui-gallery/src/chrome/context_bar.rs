@@ -75,6 +75,7 @@ impl<'a> ContextBar<'a> {
                 ToggleButton::command(ViewCommands::PickTool).icon(IconId::new("target")).icon_only().show(ui);
                 ToggleButton::command(ViewCommands::BeforeAfter).icon(IconId::new("contrast")).icon_only().show(ui);
                 ToggleButton::command(ViewCommands::HighlightUses).icon(IconId::new("eye")).icon_only().show(ui);
+                ToggleButton::command(ViewCommands::HighlightChanges).painted("\u{25CF}").icon_only().show(ui);
             });
     }
 }

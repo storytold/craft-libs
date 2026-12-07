@@ -16,7 +16,7 @@ use craft_behavior::{Axis, CanvasTransform};
 use craft_theme::ColorToken;
 use craft_theme_editor::PickedPart;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SizeLimits};
-use craft_ui::display::{Mark, MarkLine, PlaceMarks};
+use craft_ui::display::{Mark, MarkLine, PlaceMarks, TargetMark};
 use craft_ui::docking::tree::FrameRules;
 use craft_ui::docking::{SplitArea, SplitFramesCx as _};
 use craft_ui::layout_components::Stack;
@@ -30,7 +30,11 @@ const EVEN: SplitSize = SplitSize::Ratio(0.5);
 /// Shows the Preview panel: the context bar, then the scene on every side.
 pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui) {
     let sides = dock.preview_state.sides(dock.rows.0.clone(), dock.rows.1.clone());
-    let roles = if dock.preview_state.uses { dock.roles.clone() } else { Vec::new() };
+    let issue = dock.issue;
+    let roles: Vec<ColorToken> =
+        if dock.preview_state.uses { dock.roles.iter().copied().filter(|role| Some(*role) != issue).collect() } else { Vec::new() };
+    let changed = dock.changed.clone();
+    let marked = Marked::new(&roles, &changed, issue);
     let scene = *dock.preview;
     Stack::new().fill().show(ui, |ui, _| {
         let places = dock.preview_state.uses.then(|| place_count(ui.ctx(), &sides, &roles));
@@ -43,7 +47,7 @@ pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui) {
         let mut layout = SidesLayout::of(dock.preview_state);
         layout.traced = dock.traced;
         layout.picked = dock.picked;
-        show_sides(ui, &mut layout, &sides, &roles, &mut |ui, _| show_scene(dock, ui, scene));
+        show_sides(ui, &mut layout, &sides, &marked, &mut |ui, _| show_scene(dock, ui, scene));
         layout.store(dock.preview_state);
         dock.pick_out = layout.pick_out;
     });
@@ -51,9 +55,10 @@ pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui) {
 }
 
 /// Whether the preview's regions trace their components' styles: for the outlines (Highlight Uses) or for what the
-/// selection's views read from the records (the Used by line).
-pub(super) fn traces(state: &PreviewState, selection: &craft_theme_editor::Selection) -> bool {
-    state.uses || state.pick || craft_theme_editor::traces_for(selection)
+/// selection's views read from the records (the Used by line), or for the outlines of changed places and of a shown
+/// issue (`marked`: Highlight Changes is on or its flash runs, or an Issues row showed a pair).
+pub(super) fn traces(state: &PreviewState, selection: &craft_theme_editor::Selection, marked: bool) -> bool {
+    state.uses || state.pick || state.changes || marked || craft_theme_editor::traces_for(selection)
 }
 
 /// The scene `scene` shows, under whatever scope its side set.
@@ -116,9 +121,29 @@ impl SidesLayout {
     }
 }
 
+/// The places the sides outline besides the pick tool's: the roles of Highlight Uses (dashed), the changed roles of
+/// Highlight Changes (dotted), and the role of a shown issue (solid, with a target mark on its first place).
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub struct Marked<'a> {
+    /// The roles Highlight Uses outlines.
+    pub roles: &'a [ColorToken],
+    /// The roles Highlight Changes outlines.
+    pub changed: &'a [ColorToken],
+    /// The foreground of the pair an Issues row showed.
+    pub issue: Option<ColorToken>,
+}
+
+impl<'a> Marked<'a> {
+    /// The places of `roles` (dashed), `changed` (dotted) and `issue` (solid, with a target mark).
+    pub fn new(roles: &'a [ColorToken], changed: &'a [ColorToken], issue: Option<ColorToken>) -> Self {
+        Marked { roles, changed, issue }
+    }
+}
+
 /// Shows `scene` once per side in the room `ui` has: rows of themes, each a column per mode, with dividers between
 /// them. The places where `roles` show get dashed outlines.
-pub fn show_sides(ui: &mut Ui, layout: &mut SidesLayout, sides: &[Side], roles: &[ColorToken], scene: &mut dyn FnMut(&mut Ui, &Side)) {
+pub fn show_sides(ui: &mut Ui, layout: &mut SidesLayout, sides: &[Side], marked: &Marked<'_>, scene: &mut dyn FnMut(&mut Ui, &Side)) {
     let rows = sides.iter().map(|side| side.row + 1).max().unwrap_or(0);
     let SidesLayout { zoom, traced, pick, picked, mut modes_split, mut themes_split, .. } = *layout;
     // Escape ends the tool: the framework's record of this pass's Escape presses.
@@ -131,9 +156,9 @@ pub fn show_sides(ui: &mut Ui, layout: &mut SidesLayout, sides: &[Side], roles: 
         let mut row = |ui: &mut Ui, row: usize, rect: Rect| {
             let in_row: Vec<&Side> = sides.iter().filter(|side| side.row == row).collect();
             match in_row.as_slice() {
-                [one] => show_side(ui, rect, one, zoom, traced, roles, io, scene),
+                [one] => show_side(ui, rect, one, zoom, traced, marked, io, scene),
                 [first, second] => pair(ui, rect, Axis::X, row, &mut modes_split, &mut |ui, at, rect| {
-                    show_side(ui, rect, if at == 0 { first } else { second }, zoom, traced, roles, io, scene);
+                    show_side(ui, rect, if at == 0 { first } else { second }, zoom, traced, marked, io, scene);
                 }),
                 _ => {}
             }
@@ -179,7 +204,7 @@ fn show_side(
     side: &Side,
     zoom: f32,
     traced: bool,
-    roles: &[ColorToken],
+    marked: &Marked<'_>,
     io: &mut PickIo,
     scene: &mut dyn FnMut(&mut Ui, &Side),
 ) {
@@ -190,7 +215,7 @@ fn show_side(
             Stack::new().fill().theme(side.scope.clone()).show_at(ui, room, |ui, _| scene(ui, side));
         };
         let (_, recorded) = if traced { inspect::record_traced(ui, key, run) } else { inspect::record(ui, key, run) };
-        let mut marks = recorded.as_ref().map(|recorded| marks(recorded, roles)).unwrap_or_default();
+        let mut marks = recorded.as_ref().map(|recorded| marks(recorded, marked)).unwrap_or_default();
         let mut tag = None;
         let (mut picking, mut clicked_on) = (false, None);
         if let Some(recorded) = &recorded {
@@ -214,6 +239,11 @@ fn show_side(
             }
         }
         // The outlines are drawn outside the side's scope: in the editor's accent, whatever theme the side shows.
+        let first =
+            recorded.as_ref().zip(marked.issue).and_then(|(recorded, role)| places(recorded, &[role]).next().map(|at| recorded.elements[at].rect));
+        if let Some(rect) = first {
+            TargetMark::new(rect).show_mark(ui);
+        }
         if !marks.is_empty() || picking {
             let mut outlines = PlaceMarks::new(marks).zoom(zoom).picking(picking);
             if let Some(tag) = tag {
@@ -250,9 +280,16 @@ pub fn places<'r>(recorded: &'r Recorded, roles: &'r [ColorToken]) -> impl Itera
     })
 }
 
-/// The dashed outlines of the places of `roles` in `recorded`.
-fn marks(recorded: &Recorded, roles: &[ColorToken]) -> Vec<Mark> {
-    places(recorded, roles).map(|at| Mark::new(recorded.elements[at].rect, MarkLine::Dashed)).collect()
+/// The outlines of the places of `marked` in `recorded`.
+fn marks(recorded: &Recorded, marked: &Marked<'_>) -> Vec<Mark> {
+    let line =
+        |roles: &[ColorToken], line: MarkLine| places(recorded, roles).map(move |at| Mark::new(recorded.elements[at].rect, line)).collect::<Vec<_>>();
+    let mut marks = line(marked.roles, MarkLine::Dashed);
+    marks.extend(line(marked.changed, MarkLine::Dotted));
+    if let Some(issue) = marked.issue {
+        marks.extend(line(&[issue], MarkLine::Solid));
+    }
+    marks
 }
 
 /// How many places of `roles` the sides' regions showed, read as a value: a bar shown before the sides gets the count

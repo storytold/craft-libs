@@ -45,6 +45,21 @@ pub enum WorkspaceCommands {
     /// Deletes the shown library theme from the library, after a confirmation.
     #[command(label = "Delete")]
     DeleteFromLibrary,
+    /// Opens the Fix Contrast dialog.
+    #[command(label = "Fix Contrast\u{2026}")]
+    FixContrast,
+    /// Copies the failing pairs, one per line.
+    #[command(label = "Copy Report")]
+    CopyReport,
+    /// Lists the changes since the saved theme.
+    #[command(label = "Since Saved")]
+    ChangesSinceSaved,
+    /// Lists the changes since the base theme.
+    #[command(label = "Since Base")]
+    ChangesSinceBase,
+    /// Reverts every change since the saved theme, as one step.
+    #[command(label = "Revert All")]
+    RevertAll,
 }
 
 impl WorkspaceCommands {
@@ -123,6 +138,14 @@ impl ThemeWorkspace {
                     self.library_actions.push(LibraryAction::Use(id.clone()));
                 }
             }
+            WorkspaceCommands::FixContrast => self.fix_contrast.edit(|open| *open = true),
+            WorkspaceCommands::CopyReport => {
+                let theme = self.sessions.get(shown)?.shown();
+                return Some(crate::problems::report(theme, (*self.app).as_ref(), &self.sizes, craft_theme::Contrast::Standard));
+            }
+            WorkspaceCommands::ChangesSinceSaved => self.changes_against.edit(|since| *since = crate::changes::Since::Saved),
+            WorkspaceCommands::ChangesSinceBase => self.changes_against.edit(|since| *since = crate::changes::Since::Base),
+            WorkspaceCommands::RevertAll => self.apply(shown, vec![SessionEdit::revert_all("Revert all changes")]),
             WorkspaceCommands::DeleteFromLibrary => {
                 if let SessionKey::Theme(id) = shown {
                     self.library_actions.push(LibraryAction::Delete(FileId::Theme(id.clone())));

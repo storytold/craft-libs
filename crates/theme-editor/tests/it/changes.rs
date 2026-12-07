@@ -117,7 +117,7 @@ fn reverting_one_row_leaves_the_other_rows() {
     panels.set(accent());
     panels.set(text_pin(40));
     assert_eq!(panels.changed().len(), 2);
-    panels.click("Revert Accent seed");
+    panels.click("Revert accent");
     assert_eq!(panels.changed(), vec![Key::Pin(PinSlot::theme(), Mode::Dark, ColorToken::TextNormal)], "only the pin row is left");
     assert_eq!(panels.draft().seeds.accent, panels.saved().seeds.accent, "the seed is back");
 }
@@ -141,11 +141,11 @@ fn a_row_revert_is_one_undo_step() {
     panels.set(accent());
     panels.set(text_pin(40));
     let edited = panels.draft();
-    panels.click("Revert Accent seed");
+    panels.click("Revert accent");
     assert_ne!(*panels.draft(), *edited);
     panels.undo();
     assert_eq!(*panels.draft(), *edited, "the undo brings the row back");
-    assert!(panels.shows("Accent seed"), "and its row");
+    assert!(panels.shows("accent"), "and its row");
 }
 
 #[trial]
@@ -154,7 +154,7 @@ fn a_revert_the_theme_refuses_shows_at_its_row_and_changes_nothing() {
     panels.set(Edit::SetMeta(Meta::Variants(Variants::LightOnly)));
     assert!(panels.changed().contains(&Key::Pin(PinSlot::theme(), Mode::Dark, ColorToken::TextNormal)), "the pin of the dropped mode is a change");
     let before = panels.draft();
-    panels.click("Revert Pin text.normal (Dark)");
+    panels.click("Revert text.normal \u{263E}");
     assert_eq!(*panels.draft(), *before, "the draft is unchanged");
     let refusal =
         (**panels.workspace.borrow().sessions.get(&panels.theme).expect("the session is open").refused()).clone().expect("the refusal is kept");
@@ -175,7 +175,7 @@ fn the_diff_builds_once_at_a_commit_and_never_during_a_drag() {
     let builds: u32 = last_frame_derived_builds(panels.fixture.ctx()).into_iter().map(|(_, n)| n).sum();
     assert_eq!(builds, 2, "the commit builds the explanation and the diff once each");
     panels.fixture.settle();
-    assert!(panels.shows("Pin text.normal"), "and the row is there");
+    assert!(panels.shows("text.normal \u{263E}"), "and the row is there");
 }
 
 #[trial]
@@ -186,6 +186,21 @@ fn the_browser_marks_a_changed_token_until_its_revert() {
     assert!(!panels.marked(ColorToken::TextNormal), "a token as saved is not marked");
     panels.set(text_pin(40));
     assert!(panels.marked(ColorToken::TextNormal), "the edited token is");
-    panels.click("Revert Pin text.normal (Dark)");
+    panels.click("Revert text.normal \u{263E}");
     assert!(!panels.marked(ColorToken::TextNormal), "the revert unmarks it");
+}
+
+#[trial]
+fn the_base_comparison_lists_only_what_differs_from_the_base() {
+    let mut panels = Panels::new(session_with_pin());
+    panels.set(accent());
+    let revert = |panels: &Panels, label: &str| panels.fixture.by_label(label).is_some();
+    assert!(revert(&panels, "Revert accent"), "since saved lists the accent edit");
+    assert!(!revert(&panels, "Revert text.normal \u{263E}"), "since saved leaves out the pin the saved theme already has");
+    let (file, _) = stamped();
+    *panels.workspace.borrow_mut().base = Some(Arc::new(file.theme));
+    *panels.workspace.borrow_mut().changes_against = craft_theme_editor::Since::Base;
+    panels.fixture.settle();
+    assert!(revert(&panels, "Revert accent"), "since base lists the accent edit");
+    assert!(revert(&panels, "Revert text.normal \u{263E}"), "since base lists the pin the base lacks");
 }

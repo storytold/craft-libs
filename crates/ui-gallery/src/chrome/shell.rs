@@ -12,11 +12,11 @@ use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, PreviewM
 use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_host::{AppInfo, Host};
 use craft_settings::Settings;
-use craft_theme::{AppId, AppSizes, Mode, ThemeId};
+use craft_theme::{AppId, AppSizes, ColorToken, Mode, ThemeId};
 use craft_theme_editor::{
     AppIconsHost, DialogOutcome, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RootTheme, SavesInFlight, Selection,
-    SessionKey, SessionStatus, ShownDocument, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeWorkspace,
-    Unsaved, WorkspaceCommands, parse_sizes,
+    SessionKey, SessionStatus, ShownDocument, Since, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeSource,
+    ThemeWorkspace, Unsaved, WorkspaceCommands, parse_sizes,
 };
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Bind, BodyCx, CommandSet as _, MemoProps, Revision, Tracked};
@@ -367,6 +367,54 @@ fn step_session(cx: &mut BodyCx<'_>, viewer: &mut Viewer, theme: &SessionKey) {
     }
 }
 
+/// The roles whose places Highlight Changes outlines in this pass (while it is on, and for a moment after each edit), and
+/// the foreground of the pair an Issues row showed, while that pair stays selected. A flash that runs schedules the
+/// repaint that ends it.
+fn preview_marks(ui: &Ui, viewer: &mut Viewer, appearance: craft_theme::Appearance) -> (Vec<ColorToken>, Option<ColorToken>) {
+    if !viewer.workspace.is_theme() {
+        return (Vec::new(), None);
+    }
+    let ctx = ui.ctx();
+    let issue = match viewer.themes.selection.get() {
+        Selection::Issue(pair) if viewer.issue_shown.as_ref() == Some(pair) => Some(pair.fg),
+        _ => {
+            viewer.issue_shown = None;
+            None
+        }
+    };
+    let key = viewer.shown().clone();
+    let now = ui.input(|input| input.time);
+    let (opened, left) = match viewer.themes.sessions.get(&key) {
+        Some(session) => viewer.changes_flash.observe(session.id(), session.revision(), now),
+        None => (false, None),
+    };
+    // A base theme the draft names is the one the Changes panel compares with; a file received from outside the library
+    // opens on that comparison, any other document on the saved one.
+    let base = viewer.themes.sessions.get(&key).and_then(|session| viewer.theme_list.base(session.draft()).map(|base| Arc::clone(&base.theme)));
+    if opened {
+        let received = viewer.themes.sessions.get(&key).is_some_and(|session| matches!(session.source(), ThemeSource::File { .. }));
+        *viewer.themes.changes_against = if received && base.is_some() { Since::Base } else { Since::Saved };
+    }
+    let same = match (&*viewer.themes.base, &base) {
+        (Some(held), Some(next)) => Arc::ptr_eq(held, next),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same {
+        *viewer.themes.base = base;
+    }
+    let changed = if viewer.preview_state.changes || left.is_some() {
+        viewer.themes.status(&key, appearance).map(|status| status.changed_roles(ctx).to_vec()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    // The flash ends by a repaint of its own, only while it outlines something and nothing else keeps the outlines.
+    if let Some(left) = left.filter(|_| !changed.is_empty() && !viewer.preview_state.changes) {
+        frame::request_repaint_after(ctx, left);
+    }
+    (changed, issue)
+}
+
 /// The dock of the shown workspace over the viewer's state.
 fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     place_variants(viewer);
@@ -383,7 +431,8 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     }
     let appearance = viewer.shown_appearance(ui.ctx());
     let rows = viewer.preview_rows();
-    let traced = super::scenes::traces(&viewer.preview_state, viewer.themes.selection.get());
+    let (changed, issue) = preview_marks(ui, viewer, appearance);
+    let traced = super::scenes::traces(&viewer.preview_state, viewer.themes.selection.get(), !changed.is_empty() || issue.is_some());
     let picked = viewer.themes.selection.get().part().copied();
     let document = viewer.themes.sessions.get(viewer.shown()).map(|session| session.draft().id.clone());
     let (state_before, preview_before) = (viewer.preview_state.clone(), viewer.preview);
@@ -436,7 +485,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let uses = themes.uses.update(&records);
     let panels = ThemePanels::new(themes, &theme, appearance);
     let roles = panels.highlighted_roles(ui.ctx());
-    let panels = panels.uses(uses.summary(&roles));
+    let panels = panels.uses(uses.summary(&roles)).places(uses.place_counts());
     let mut content = GalleryDock {
         browser,
         inspect,
@@ -452,6 +501,8 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         traced,
         picked,
         pick_out: None,
+        changed,
+        issue,
         scope_app,
         apps: apps.clone(),
         specimens,
@@ -477,7 +528,10 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     )
     .show(ui);
     let GalleryDock { mut opened, variants_out, theme: panels, scope_app, pick_out, .. } = content;
-    let PanelsOutput { sizes, edits, appearance, library, icons, app_icons, .. } = panels.into_output();
+    let PanelsOutput { sizes, edits, appearance, issue, library, icons, app_icons, .. } = panels.into_output();
+    if issue.is_some() {
+        viewer.issue_shown = issue;
+    }
     viewer.themes.library_actions.extend(library);
     viewer.themes.icon_actions.extend(icons);
     viewer.themes.app_icon_actions.extend(app_icons);
