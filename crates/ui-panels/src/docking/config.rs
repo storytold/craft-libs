@@ -41,6 +41,10 @@ impl DockSides {
 
 /// How a dock behaves. The sizes of its drop bands and zones are `DockSizes`; the
 /// look is the dock's style; the words are `DockWords`.
+///
+/// Two look options are root environment values an app sets once (`RootEnv::values`) rather than fields here, because the
+/// dock's styles read them: [`IconGroupSeparator`](super::IconGroupSeparator) and [`DockGripMarks`](super::DockGripMarks),
+/// the way an app hides the grip marks.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct DockConfig {
