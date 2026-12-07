@@ -159,6 +159,17 @@ impl DockGrid {
         let most = self.most.max(1);
         (1..=most).find(|steps| height(self.width(*steps)) <= room + WIDTH_SLACK).unwrap_or(most)
     }
+
+    /// The fewest columns more than `steps` at which `height`, the content's height at a width
+    /// ([`width`](Self::width)), fits `room`; the most columns when none fits. The height need not fall as the width
+    /// grows, so counts at or below `steps` are not tried.
+    pub fn steps_above_for_height(self, steps: u16, room: f32, mut height: impl FnMut(f32) -> f32) -> u16 {
+        let most = self.most.max(1);
+        if steps >= most {
+            return most;
+        }
+        (steps + 1..=most).find(|steps| height(self.width(*steps)) <= room + WIDTH_SLACK).unwrap_or(most)
+    }
 }
 
 /// How far a width or height may pass the room and still fit it: the rounding of laid-out sizes.

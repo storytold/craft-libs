@@ -1,5 +1,6 @@
-//! Stories of `PathsPanel`: saved, work and shape paths; a work path being renamed.
+//! Stories of `PathsPanel`: saved, work and shape paths; a work path being renamed; the host's row menu entries.
 
+use craft_ui::contract::Entry;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
@@ -65,5 +66,37 @@ fn paths_renaming(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     *requested = true;
     let panel = PathsPanel::new(&rows, DOCUMENT).work_name("Path 2");
     let shown = if first { panel.start_rename(2) } else { panel }.show(ui);
+    with_readout(data, shown)
+}
+
+/// A saved path that is the active painting symmetry: italic, with the symmetry badge on its thumbnail.
+#[story(PathsPanel<'static, u32>, covers = [], drive = Drive::Never)]
+fn paths_symmetry(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = data
+        .value(
+            "rows",
+            vec![
+                PathRow::new(1, PathKind::Saved, "Path 1", triangle()),
+                PathRow { symmetry: true, ..PathRow::new(2, PathKind::Saved, "Vertical Symmetry 1", diamond()) },
+            ],
+        )
+        .clone();
+    let shown = PathsPanel::new(&rows, DOCUMENT).show(ui);
+    with_readout(data, shown)
+}
+
+/// The host's own entries of the row menu, after the panel's, one of them greyed.
+// PLAN: PathsPanel has no way to open a row menu from a button; the menu opens on a right-click on a row.
+#[story(PathsPanel<'static, u32>, covers = [], drive = Drive::Never)]
+fn paths_host_row_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = data.value("rows", mixed_rows()).clone();
+    let menu = |_: &u32| {
+        vec![
+            Entry::separator().into(),
+            Entry::new(String::from("host.makeSymmetry"), "Make Symmetry Path").into(),
+            Entry::new(String::from("host.disableSymmetry"), "Disable Symmetry Path").enabled(false).into(),
+        ]
+    };
+    let shown = PathsPanel::new(&rows, DOCUMENT).work_name("Path 2").row_menu(menu).show(ui);
     with_readout(data, shown)
 }
