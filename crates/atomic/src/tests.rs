@@ -2577,3 +2577,141 @@ fn checked_and_ordinary_writes_handle_write_only_attributes_the_same_way() {
         assert_no_temp(&d.0);
     }
 }
+
+/// A checked folder that can no longer be searched while the file is written reports
+/// `PermissionDenied`, which `read_only_location` reads, not "the folder moved".
+#[cfg(unix)]
+#[test]
+fn a_checked_folder_that_cannot_be_searched_keeps_the_error_kind() {
+    use std::os::unix::fs::PermissionsExt;
+    for create in [false, true] {
+        let d = TempDir::new("checked_folder_unsearchable");
+        let outer = d.0.join("outer");
+        let dir = outer.join("checked");
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let target = std::fs::canonicalize(&dir).unwrap().join("doc.craft");
+        let lock = || std::fs::set_permissions(&outer, std::fs::Permissions::from_mode(0o000));
+        let check = |_: &Path| Ok(());
+        let fill = |f: &mut File| {
+            f.write_all(b"new")?;
+            lock()
+        };
+        let result = if create {
+            create_with_options(&RealFs, &target, NewFilePermissions::default(), fill, Some(&check))
+        } else {
+            replace_with_options(&RealFs, NO_RETRY, &target, WriteOptions::default(), fill, Some(&check))
+        };
+        // A process that can still search the folder (root) has nothing to report.
+        let searchable = std::fs::canonicalize(&dir).is_ok();
+        std::fs::set_permissions(&outer, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if searchable {
+            continue;
+        }
+        let error = result.err();
+        assert_eq!(error.as_ref().map(io::Error::kind), Some(io::ErrorKind::PermissionDenied), "{create}: {error:?}");
+        assert!(!target.exists());
+    }
+}
+
+/// Moves `dir` to `moved` right after the file is put in place, before the folder flush.
+#[cfg(unix)]
+struct MovingAfterPlacement {
+    dir: PathBuf,
+    moved: PathBuf,
+}
+
+#[cfg(unix)]
+impl MovingAfterPlacement {
+    fn placed(&self, result: io::Result<()>) -> io::Result<()> {
+        result?;
+        std::fs::rename(&self.dir, &self.moved)
+    }
+}
+
+#[cfg(unix)]
+impl AtomicFs for MovingAfterPlacement {
+    fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File> {
+        RealFs.create_new(path, permissions)
+    }
+    fn sync(&self, file: &File) -> io::Result<()> {
+        RealFs.sync(file)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.placed(RealFs.rename(from, to))
+    }
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.placed(RealFs.hard_link(from, to))
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        RealFs.remove(path)
+    }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        RealFs.sync_dir(dir)
+    }
+    fn set_permissions(&self, file: &File, perms: std::fs::Permissions) -> io::Result<()> {
+        RealFs.set_permissions(file, perms)
+    }
+    fn set_group(&self, file: &File, gid: u32) -> io::Result<()> {
+        RealFs.set_group(file, gid)
+    }
+}
+
+/// A checked write whose folder moves after the file is put in place flushes the folder that
+/// received the file, through the handle it opened, instead of failing on the folder's old path.
+#[cfg(unix)]
+#[test]
+fn a_checked_write_flushes_the_folder_that_received_the_file() {
+    for create in [false, true] {
+        let d = TempDir::new("checked_folder_flushed");
+        let dir = d.0.join("checked");
+        assert!(std::fs::create_dir(&dir).is_ok());
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let target = dir.join("doc.craft");
+        if !create {
+            assert!(std::fs::write(&target, ORIGINAL).is_ok());
+        }
+        let fs = MovingAfterPlacement { dir: dir.clone(), moved: d.0.join("moved") };
+        let check = |_: &Path| Ok(());
+        let result = if create {
+            create_with_options(&fs, &target, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check))
+        } else {
+            replace_with_options(&fs, NO_RETRY, &target, WriteOptions::default(), |f| f.write_all(b"new"), Some(&check))
+        };
+        assert!(result.is_ok(), "{create}: {result:?}");
+        assert_eq!(std::fs::read(fs.moved.join("doc.craft")).ok(), Some(b"new".to_vec()));
+    }
+}
+
+/// On Windows a checked write holds its folder, so the folder cannot be renamed while the file is
+/// written and the write still reaches it.
+#[cfg(windows)]
+#[test]
+fn a_checked_write_keeps_its_folder_in_place_on_windows() {
+    for create in [false, true] {
+        let d = TempDir::new("checked_folder_held");
+        let dir = d.0.join("checked");
+        assert!(std::fs::create_dir(&dir).is_ok());
+        let target = std::fs::canonicalize(&dir).unwrap().join("doc.craft");
+        if !create {
+            assert!(std::fs::write(&target, ORIGINAL).is_ok());
+        }
+        let moved = Cell::new(None);
+        let calls = Cell::new(0);
+        let check = |_: &Path| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                moved.set(Some(std::fs::rename(&dir, d.0.join("moved")).is_ok()));
+            }
+            Ok(())
+        };
+        let result = if create {
+            create_with_options(&RealFs, &target, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check))
+        } else {
+            replace_with_options(&RealFs, NO_RETRY, &target, WriteOptions::default(), |f| f.write_all(b"new"), Some(&check))
+        };
+        assert_eq!(moved.get(), Some(false), "{create}: the folder was renamed");
+        assert!(result.is_ok(), "{create}: {result:?}");
+        assert_eq!(std::fs::read(&target).ok(), Some(b"new".to_vec()));
+        assert_no_temp(&dir);
+    }
+}

@@ -368,9 +368,10 @@ pub fn atomic_write_custom(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, b
 
 /// [`atomic_write_with`] with `check`, which is called with the file that will be written (the
 /// file a symbolic link names, in its folder with the folder's links resolved once, before the
-/// first call; the write uses that path throughout, and fails with "the folder moved" when the
-/// folder no longer resolves to itself or its Unix device and inode change at a later call;
-/// other targets compare only the path. A folder that cannot be resolved, a path
+/// first call; the write uses that path throughout. Where the folder is not opened (below), the
+/// write fails with "the folder moved" when the folder no longer resolves to itself or its Unix
+/// device and inode change at a later call, and on Windows the folder is held open without delete
+/// sharing so it cannot be moved. A folder that cannot be resolved, a path
 /// written as a folder, and on Windows a file name that ends with a dot or a space, contains
 /// `:`, or uses a reserved device name (case-insensitive, including extensions and spaces before
 /// the extension), are returned as errors) before the
@@ -424,6 +425,7 @@ fn replace_with_options(
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
     let (dir, target, identity) = checked_target(check, dir, target, path)?;
+    let pin = pin_folder(check, &dir)?;
     run_check(check, &dir, &target, identity)?;
     let existing = std::fs::metadata(&target).ok();
     let existed = existing.is_some();
@@ -475,14 +477,27 @@ fn replace_with_options(
     }
 
     // A checked write reports the file it wrote, which a moved folder link no longer names.
-    sync_written_dir(fs, &dir, if check.is_some() { &target } else { path })
+    sync_written_dir(fs, &dir, if check.is_some() { &target } else { path }, pin.as_ref().map(|p| (p, identity)))
 }
 
 /// Flush `dir` after `path` was put in place in it. A folder that can't be flushed on this file
 /// system (`Unsupported`, `InvalidInput`) counts as flushed; any other failure is reported, with
-/// the file already written.
-fn sync_written_dir(fs: &dyn AtomicFs, dir: &Path, path: &Path) -> io::Result<()> {
-    match fs.sync_dir(dir) {
+/// the file already written. With `pinned` (a checked write's [`pin_folder`] handle and the
+/// folder's identity), a Unix `dir` that no longer names the folder the file was put in (moved,
+/// removed or replaced) is flushed through the handle instead, so a folder moved after the
+/// placement is still flushed.
+fn sync_written_dir(fs: &dyn AtomicFs, dir: &Path, path: &Path, pinned: Option<(&File, Option<FolderIdentity>)>) -> io::Result<()> {
+    #[cfg(unix)]
+    let flushed = match pinned {
+        Some((folder, identity)) if folder_identity(dir).ok() != identity => folder.sync_all(),
+        _ => fs.sync_dir(dir),
+    };
+    #[cfg(not(unix))]
+    let flushed = {
+        let _ = pinned;
+        fs.sync_dir(dir)
+    };
+    match flushed {
         Err(e) if !matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => Err(written_error(e, path)),
         _ => Ok(()),
     }
@@ -531,6 +546,31 @@ fn folder_identity(_dir: &Path) -> io::Result<FolderIdentity> {
     #[cfg(not(unix))]
     {
         Ok(FolderIdentity)
+    }
+}
+
+/// For a checked write, an open handle to the resolved `dir`, held until the write returns. On
+/// Windows it is opened without delete sharing, so the folder cannot be renamed, moved or removed
+/// while the file is written: no replacement folder takes its path, and the placement and the
+/// cleanup act on the folder the check approved. A Windows folder that cannot be opened this way
+/// is an error. On Unix the folder flush goes through the handle when `dir` no longer names the
+/// folder ([`sync_written_dir`]); a folder that cannot be opened there (no read permission) gives
+/// `None`, as an unchecked write does.
+fn pin_folder(check: Option<Check<'_>>, dir: &Path) -> io::Result<Option<File>> {
+    if check.is_none() {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ | FILE_SHARE_WRITE without FILE_SHARE_DELETE; FILE_FLAG_BACKUP_SEMANTICS
+        // opens a folder.
+        // Read access: a handle without data access does not enforce its share mode.
+        OpenOptions::new().read(true).share_mode(0x1 | 0x2).custom_flags(0x0200_0000).open(dir).map(Some)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(File::open(dir).ok())
     }
 }
 
@@ -592,12 +632,18 @@ fn refuse_unsaveable(target: &Path, given: &Path, windows: bool) -> io::Result<(
 }
 
 /// Calls a caller's check, when there is one, with `target` from [`checked_target`]. When `dir`
-/// no longer resolves to itself or its Unix device and inode change, the write is refused.
+/// no longer resolves to itself or its Unix device and inode change, the write is refused. A
+/// folder that is gone is reported as moved; any other error resolving it (a folder that can no
+/// longer be searched) is returned with its kind.
 fn run_check(check: Option<Check<'_>>, dir: &Path, target: &Path, identity: Option<FolderIdentity>) -> io::Result<()> {
     let Some(check) = check else {
         return Ok(());
     };
-    if std::fs::canonicalize(dir).ok().as_deref() != Some(dir) || folder_identity(dir).ok() != identity {
+    let resolved = match std::fs::canonicalize(dir) {
+        Err(e) if !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Err(e),
+        resolved => resolved.ok(),
+    };
+    if resolved.as_deref() != Some(dir) || folder_identity(dir).ok() != identity {
         return Err(io::Error::other(format!("{}: the folder moved", dir.display())));
     }
     check(target)
@@ -749,7 +795,9 @@ fn file_identity(metadata: Option<&std::fs::Metadata>) -> Option<FolderIdentity>
 /// Removes `stage` only while its path still names the file [`stage`] created: on Unix the same
 /// device and inode, and for a checked write (`folder` set) only while `dir` still resolves to
 /// itself with the same identity. A stage in a folder that was moved or replaced stays where it
-/// is, so a file of the same name in the replacement folder is never removed.
+/// is, so a file of the same name in the replacement folder is never removed. Windows has no
+/// identity here; there a checked write holds the folder with [`pin_folder`], so it cannot be
+/// replaced.
 fn remove_stage(fs: &dyn AtomicFs, dir: &Path, stage: &Stage, folder: Option<FolderIdentity>) {
     if file_identity(std::fs::symlink_metadata(&stage.path).ok().as_ref()) != stage.identity {
         return;
@@ -994,7 +1042,7 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
             if kept {
                 let _ = fs.remove(&old);
             }
-            sync_written_dir(fs, dir, path)
+            sync_written_dir(fs, dir, path, None)
         }
         Err(e) => {
             let was = if kept { format!(", the file as it was in {}", old.display()) } else { String::new() };
@@ -1435,6 +1483,7 @@ fn create_with_options(
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
     let (dir, target, identity) = checked_target(check, dir, target, path)?;
+    let pin = pin_folder(check, &dir)?;
     run_check(check, &dir, &target, identity)?;
     if target.exists() {
         return Err(write_error(io::Error::from(io::ErrorKind::AlreadyExists), path, &dir, true));
@@ -1470,7 +1519,7 @@ fn create_with_options(
     }
 
     // As in `replace_with_options`, a checked write reports the file it wrote.
-    sync_written_dir(fs, &dir, if check.is_some() { &target } else { path })
+    sync_written_dir(fs, &dir, if check.is_some() { &target } else { path }, pin.as_ref().map(|p| (p, identity)))
 }
 
 /// Copy `tmp` into `target`, which must not exist yet, and flush it. A partly written `target` is
