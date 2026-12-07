@@ -13,6 +13,8 @@ pub struct Span<'a> {
     pub italic: bool,
     /// Tabular figures.
     pub tabular: bool,
+    /// Shape the span without the font's contextual alternates.
+    pub no_contextual_alternates: bool,
     /// The monospace face.
     pub mono: bool,
     /// The muted text colour.
@@ -40,6 +42,7 @@ impl<'a> Span<'a> {
             text: text.into(),
             italic: false,
             tabular: false,
+            no_contextual_alternates: false,
             mono: false,
             muted: false,
             shortcut: false,
@@ -73,6 +76,12 @@ impl<'a> Span<'a> {
     /// Tabular figures.
     pub fn tabular(mut self) -> Self {
         self.tabular = true;
+        self
+    }
+
+    /// Disable contextual alternates while shaping this span.
+    pub fn without_contextual_alternates(mut self) -> Self {
+        self.no_contextual_alternates = true;
         self
     }
 
