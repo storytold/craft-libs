@@ -260,26 +260,56 @@ pub(crate) fn steer(ctx: &Context, canvas: Id, steer: Steer) {
 }
 
 /// The Zoom tool's press held still: past [`DELAY`](Self::DELAY) it zooms in continuously about the press point (out
-/// with Alt) until the button comes up, [`RATE`](Self::RATE) doublings a second of wall time at any frame rate. The
-/// release is then no click step. The tool drops a hold that has not started zooming when the press turns into a
-/// drag. Only with Animated Zoom on; off, a hold is a click.
+/// with Alt) until the button comes up, along the reference application's hold curve: slowly from about half a second,
+/// faster as the hold goes on, in wall time at any frame rate. The release is then no click step. The tool drops a hold
+/// that has not started zooming when the press turns into a drag. Only with Animated Zoom on; off, a hold is a click.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HoldZoom {
     anchor: Pos2,
     doc: Point,
     pressed_at: f64,
     last: Option<f64>,
+    /// Seconds since the press on the curve's clock: wall time, each pass's step capped by [`frame_step`].
+    held: f64,
+}
+
+/// The hold curve, measured from 100 % in the reference application: (seconds since the press, doublings since the
+/// press, doublings per second there). Between the points a monotone cubic (slopes by Fritsch-Butland, level at the
+/// start); past the last point the zoom goes on at the last point's rate.
+const HOLD_CURVE: [(f64, f64, f64); 6] = [
+    (0.5, 0.0, 0.0),
+    (0.6, 0.0841, 0.8068),
+    (1.0, 0.3885, 0.9691),
+    (1.5, 1.0752, 1.5384),
+    (2.0, 1.9494, 1.3354),
+    (3.0, 2.9804, 1.0310),
+];
+
+/// The doublings (halvings zooming out) of a press held `held` seconds.
+fn hold_doublings(held: f64) -> f64 {
+    let (start, _, _) = HOLD_CURVE[0];
+    let (end, at_end, rate_at_end) = HOLD_CURVE[HOLD_CURVE.len() - 1];
+    if !held.is_finite() || held <= start {
+        return 0.0;
+    }
+    if held >= end {
+        return at_end + rate_at_end * (held - end);
+    }
+    let segment = HOLD_CURVE.windows(2).find(|pair| held <= pair[1].0);
+    let Some(&[(x0, y0, m0), (x1, y1, m1)]) = segment else { return at_end };
+    let h = x1 - x0;
+    let t = (held - x0) / h;
+    let (t2, t3) = (t * t, t * t * t);
+    (2.0 * t3 - 3.0 * t2 + 1.0) * y0 + (t3 - 2.0 * t2 + t) * h * m0 + (3.0 * t2 - 2.0 * t3) * y1 + (t3 - t2) * h * m1
 }
 
 impl HoldZoom {
-    /// Seconds a press is held still before it zooms.
+    /// Seconds a press is held still before it zooms: a release before it is a click step.
     pub const DELAY: f64 = 0.3;
-    /// Doublings (halvings zooming out) per second.
-    pub const RATE: f64 = 2.0;
 
     /// A press at `screen` over document point `doc` at `time`.
     pub fn press(screen: Pos2, doc: Point, time: f64) -> Self {
-        Self { anchor: screen, doc, pressed_at: time, last: None }
+        Self { anchor: screen, doc, pressed_at: time, last: None, held: 0.0 }
     }
 
     /// Advances the hold for the pass at `time`: once past the delay, zooms `view` about the press point (out when
@@ -291,14 +321,16 @@ impl HoldZoom {
                 return false;
             }
             self.last = Some(begin);
+            self.held = Self::DELAY;
         }
         let dt = frame_step(time - self.last.unwrap_or(time));
         let current = zoom::device(view, pixels_per_point);
-        let next = Self::zoom_after(current, dt, out, size, scheme);
+        let next = Self::zoom_after(current, self.held, dt, out, size, scheme);
         // At a limit the view stays as it is.
         if (next / current - 1.0).abs() > 1e-12 {
             zoom::anchor(view, self.anchor, self.doc, next, pixels_per_point);
         }
+        self.held += dt;
         self.last = Some(time);
         true
     }
@@ -313,11 +345,13 @@ impl HoldZoom {
         self.last.is_none() && time < self.pressed_at + Self::DELAY
     }
 
-    /// The zoom after holding for a frame step of `dt` seconds at `zoom`, within the document's range. A non-finite
-    /// or negative `dt` changes nothing, and `dt` is capped at [`FRAME_STEP_MAX`](super::FRAME_STEP_MAX).
-    pub fn zoom_after(zoom: f64, dt: f64, out: bool, size: Size, scheme: &ZoomScheme) -> f64 {
+    /// The zoom after a press held `held` seconds holds on for a frame step of `dt` seconds at `zoom`, within the
+    /// document's range. A non-finite or negative `dt` changes nothing, and `dt` is capped at
+    /// [`FRAME_STEP_MAX`](super::FRAME_STEP_MAX).
+    pub fn zoom_after(zoom: f64, held: f64, dt: f64, out: bool, size: Size, scheme: &ZoomScheme) -> f64 {
         let dt = frame_step(dt);
-        let doublings = if out { -Self::RATE * dt } else { Self::RATE * dt };
+        let step = hold_doublings(held + dt) - hold_doublings(held);
+        let doublings = if out { -step } else { step };
         scheme.clamp(zoom * doublings.exp2(), size)
     }
 }
