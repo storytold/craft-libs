@@ -357,12 +357,12 @@ impl ViewPan {
 }
 
 /// A valid discrete click of the selected Zoom tool, from [`ToolHostResponse::zoom_step`].
-/// A source view at its limit stays unchanged but still reports the direction: peers step from
+/// The source view may stay at a limit or use its configured minimum-click behavior. Peers step from
 /// their own zooms, ranges and centres. This receipt does not select or synchronize peers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ViewZoomStep {
-    /// The resolved direction: true steps out, false steps in.
+    /// The direction requested by the click and modifiers: true is out, false is in.
     pub out: bool,
 }
 
