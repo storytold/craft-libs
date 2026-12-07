@@ -60,9 +60,9 @@ fn filter_directives_follow_env_logger_and_hostile_specs_never_panic() {
     assert_eq!(Filter::parse("🦀=info").level_for("🦀::claw"), LevelFilter::Info);
 }
 
-// The hand-rolled civil-from-days calendar gives UTC dates with milliseconds at the epoch, leap
-// days (2000 is a leap year, 2100 is not), year ends and years past 9999; a clock before 1970
-// reads as the epoch.
+// Timestamps are UTC dates with milliseconds at the epoch, leap days (2000 is a leap year, 2100
+// is not), year ends, years past 9999 and the turn of a 400-year cycle; a clock before 1970 reads
+// as the epoch.
 #[test]
 fn timestamps_are_utc_with_milliseconds() {
     use std::time::Duration;
@@ -78,6 +78,10 @@ fn timestamps_are_utc_with_milliseconds() {
     assert_eq!(timestamp(UNIX_EPOCH + Duration::from_secs(4_107_542_400)), "2100-03-01T00:00:00.000Z");
     assert_eq!(timestamp(UNIX_EPOCH - Duration::from_secs(5)), "1970-01-01T00:00:00.000Z");
     assert_eq!(timestamp(UNIX_EPOCH + Duration::from_secs(253_402_300_800)), "10000-01-01T00:00:00.000Z");
+    // 146_097 days (one 400-year cycle) after the epoch is 2370-01-01: the last instant of the
+    // first cycle and the first of the next.
+    assert_eq!(timestamp(UNIX_EPOCH + Duration::from_millis(12_622_780_799_999)), "2369-12-31T23:59:59.999Z");
+    assert_eq!(timestamp(UNIX_EPOCH + Duration::from_secs(12_622_780_800)), "2370-01-01T00:00:00.000Z");
 }
 
 // Before attach, lines up to MAX_PENDING are kept and written on attach, the overflow becomes one
@@ -245,9 +249,8 @@ fn filter_directives_pick_the_most_specific_match_and_hostile_specs_fall_back() 
     }
 }
 
-// The date comes from hand-written civil-from-days arithmetic, which nothing else checks and
-// whose mistakes look plausible: leap days, a century year without one, the epoch (and a clock
-// before it), and the milliseconds of the instant.
+// Dates whose mistakes look plausible: leap days, a century year without one, the epoch (and a
+// clock before it), and the milliseconds of the instant.
 #[test]
 fn timestamps_are_utc_with_milliseconds_across_leap_days() {
     use std::time::Duration;
