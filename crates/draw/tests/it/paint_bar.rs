@@ -24,18 +24,16 @@ struct Host {
     cleans: u32,
     /// The range alerts the passes reported.
     alerts: Vec<RangeAlert>,
-    /// The invalid-entry alerts the passes reported.
-    invalid: Vec<RangeAlert>,
 }
 
 fn harness(tool: PaintTool, eraser: EraserMode, prepare: impl FnOnce(&mut PaintValues<u32>)) -> (Fixture, Rc<RefCell<Host>>) {
     let mut values = PaintValues::new(0u32);
     prepare(&mut values);
-    let host = Rc::new(RefCell::new(Host { values, eraser, edits: Vec::new(), cleans: 0, alerts: Vec::new(), invalid: Vec::new() }));
+    let host = Rc::new(RefCell::new(Host { values, eraser, edits: Vec::new(), cleans: 0, alerts: Vec::new() }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
-        let Host { values, eraser, edits, cleans, alerts, invalid } = &mut *host;
+        let Host { values, eraser, edits, cleans, alerts } = &mut *host;
         let modes = [Entry::new(0u32, "Normal"), Entry::new(1u32, "Multiply")];
         Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
             let mut bar = PaintBar::new(tool, &mut *values).modes(&modes);
@@ -46,7 +44,6 @@ fn harness(tool: PaintTool, eraser: EraserMode, prepare: impl FnOnce(&mut PaintV
             edits.extend(out.edits);
             *cleans += u32::from(out.mixer_clean);
             alerts.extend(out.out_of_range);
-            invalid.extend(out.invalid_entry);
         });
     });
     // The options bar spans an application window; its members still run past it, and the bar scrolls.
@@ -286,6 +283,34 @@ fn the_pencil_has_the_smoothing_options_and_an_angle_field() {
     }
 }
 
+/// What the Brush's Angle tests read: the values and the alerts of each kind the passes reported.
+struct AngleHost {
+    values: PaintValues<u32>,
+    /// The range alerts.
+    alerts: Vec<RangeAlert>,
+    /// The invalid-entry alerts.
+    invalid: Vec<RangeAlert>,
+}
+
+/// The Brush's bar with the angle at `start`.
+fn angle_harness(start: f64) -> (Fixture, Rc<RefCell<AngleHost>>) {
+    let mut values = PaintValues::new(0u32);
+    values.angle = start;
+    let host = Rc::new(RefCell::new(AngleHost { values, alerts: Vec::new(), invalid: Vec::new() }));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let AngleHost { values, alerts, invalid } = &mut *host;
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let out = PaintBar::new(PaintTool::Brush, &mut *values).show(ui);
+            alerts.extend(out.out_of_range);
+            invalid.extend(out.invalid_entry);
+        });
+    });
+    fixture.in_room(Room::Window).settle();
+    (fixture, host)
+}
+
 /// The Brush's bar has the Angle between the smoothing gear and Pressure for Size (photocraft#11811). It takes whole
 /// degrees (photocraft#17613): a number past -180 to 180 is kept at the closest end with the range alert, as empty text
 /// is with the angle unchanged; a fraction keeps its whole part and text that is no number keeps the angle, each with
@@ -298,7 +323,7 @@ fn the_brush_has_an_angle_field_that_takes_whole_degrees() {
     let (gear, angle, pressure) = (left("Smoothing options"), left("Angle"), left("Pressure controls size"));
     assert!(gear < angle && angle < pressure, "the smoothing gear, the Angle, then Pressure for Size: {gear} {angle} {pressure}");
 
-    let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.angle = 30.0);
+    let (mut fixture, host) = angle_harness(30.0);
     page_to_end(&mut fixture);
     type_into(&mut fixture, "Angle", "400");
     let past = host.borrow().alerts.first().cloned().expect("400 has the range alert");
@@ -316,7 +341,7 @@ fn the_brush_has_an_angle_field_that_takes_whole_degrees() {
         (-180.0, "90".into(), 90.0, 0, 0),
     ];
     for (start, typed, kept, alerts, invalid) in cases {
-        let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.angle = start);
+        let (mut fixture, host) = angle_harness(start);
         page_to_end(&mut fixture);
         type_into(&mut fixture, "Angle", &typed);
         fixture.idle(3);
@@ -338,7 +363,7 @@ fn the_brush_has_an_angle_field_that_takes_whole_degrees() {
 /// angle the edit started from.
 #[trial]
 fn the_brushs_angle_reports_text_it_does_not_take_once_with_the_angle_it_keeps() {
-    let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.angle = 12.0);
+    let (mut fixture, host) = angle_harness(12.0);
     page_to_end(&mut fixture);
     type_into(&mut fixture, "Angle", "abc");
     let angle = fixture.by_label("Angle").expect("the Brush's bar shows the Angle");
@@ -349,7 +374,7 @@ fn the_brushs_angle_reports_text_it_does_not_take_once_with_the_angle_it_keeps()
     assert_eq!(host.borrow().invalid.len(), 1, "leaving after Enter reports nothing more: {:?}", host.borrow().invalid);
 
     for end in [Key::Tab, Key::Enter] {
-        let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.angle = 30.0);
+        let (mut fixture, host) = angle_harness(30.0);
         page_to_end(&mut fixture);
         let field = fixture.by_label("Angle").expect("the Brush's bar shows the Angle");
         fixture.click(&field);
