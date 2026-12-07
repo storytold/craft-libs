@@ -567,12 +567,12 @@ pub(crate) fn begin(ctx: &Context) {
     refresh(ctx, viewport, facts);
     reshow_cursor(ctx, viewport);
     let gained_focus = facts.focused && had_focus_before == Some(false);
-    let dropped_press = overlay::take_dropped_press(ctx, viewport);
+    let (dropped_press, refused_press) = overlay::take_dropped_press(ctx, viewport);
     if (dropped_press || gained_focus)
         && let Some(modal) = blocking_modal(ctx)
     {
-        // A press on a blocked window does nothing but sound the alert, as an OS modal does (#6023).
-        if dropped_press {
+        // A press the modal refuses does nothing but sound the alert, as an OS modal does (#6023).
+        if refused_press {
             craft_window::mac::beep();
         }
         act(ctx, modal, WindowAction::Focus);

@@ -327,6 +327,8 @@ pub(crate) struct Persist {
     stack: Vec<Id>,
     /// A press the modal drop removed, for the window host to raise the modal's window.
     dropped_press: bool,
+    /// Whether that press was one the modal refused, not one a canvas it keeps open admitted: it sounds the alert.
+    refused_press: bool,
     /// The screen rects a press may land in without closing the top menu family: the family and its anchors. `None`
     /// when the top layer does not absorb outside presses.
     absorb_zone: Option<Vec<Rect>>,
@@ -1188,15 +1190,19 @@ pub(crate) fn modal_elsewhere(ctx: &Context, viewport: ViewportId) -> bool {
     modal_viewport(ctx, viewport).is_some()
 }
 
-/// Records that the input hook dropped a press for `viewport` because a modal is open elsewhere.
-pub(crate) fn note_dropped_press(ctx: &Context, viewport: ViewportId) {
-    with_persist(ctx, viewport, |persist| persist.dropped_press = true);
+/// Records that the input hook dropped a press for `viewport` because a modal is open elsewhere; `refused` when the
+/// modal refused it rather than letting it through to a canvas it keeps open.
+pub(crate) fn note_dropped_press(ctx: &Context, viewport: ViewportId, refused: bool) {
+    with_persist(ctx, viewport, |persist| {
+        persist.dropped_press = true;
+        persist.refused_press |= refused;
+    });
 }
 
-/// Whether the input hook dropped a press for `viewport` since the last call; the window host raises the modal's
-/// window for it.
-pub(crate) fn take_dropped_press(ctx: &Context, viewport: ViewportId) -> bool {
-    with_persist(ctx, viewport, |persist| std::mem::take(&mut persist.dropped_press))
+/// Whether the input hook dropped a press for `viewport` since the last call, and whether the modal refused one; the
+/// window host raises the modal's window for the first and sounds the alert for the second.
+pub(crate) fn take_dropped_press(ctx: &Context, viewport: ViewportId) -> (bool, bool) {
+    with_persist(ctx, viewport, |persist| (std::mem::take(&mut persist.dropped_press), std::mem::take(&mut persist.refused_press)))
 }
 
 /// What the layer stack says about key ownership for focus inside the scopes `scopes` (innermost first).
