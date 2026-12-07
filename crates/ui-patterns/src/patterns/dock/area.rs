@@ -1436,15 +1436,24 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
 }
 
 /// The dock's rows at the top of the menu of `panel`'s icon in a collapsed column: Close and Close Tab Group when the
-/// config shows them, enabled when the panel may close. The icon menu is outside the group's command scope, so they
-/// are item rows that [`Pass::pick`] runs as the commands.
-fn icon_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
+/// config shows them. Close shows where the host's `show_dock_menu_command` shows it and is enabled when the panel may
+/// close; Close Tab Group is enabled when every panel of the group may close. The icon menu is outside the group's
+/// command scope, so they are item rows that [`Pass::pick`] runs as the commands.
+fn icon_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockPanels<P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
+    let mut rows = Vec::new();
     if !scene.config.close_menu_items {
-        return Vec::new();
+        return rows;
     }
-    let closable = scene.permissions(panel).closable;
-    let row = |item: GroupItem, label: &str| PanelRow::Item(Entry::new(item, Label::from(label.to_owned())).enabled(closable));
-    vec![row(GroupItem::ClosePanel, words.panel_close.as_str()), row(GroupItem::CloseGroup, words.panel_close_group.as_str())]
+    let row = |item: GroupItem, label: &str, enabled: bool| PanelRow::Item(Entry::new(item, Label::from(label.to_owned())).enabled(enabled));
+    let group_closes = scene
+        .layout
+        .closed_by(&Action::close_group(panel.clone()))
+        .is_ok_and(|members| !members.is_empty() && members.iter().all(|member| scene.permissions(member).closable));
+    if panels.show_dock_menu_command(panel, DockCommands::ClosePanel) {
+        rows.push(row(GroupItem::ClosePanel, words.panel_close.as_str(), scene.permissions(panel).closable));
+    }
+    rows.push(row(GroupItem::CloseGroup, words.panel_close_group.as_str(), group_closes));
+    rows
 }
 
 /// The key part of the dock's panel-menu row of `command`, under the group's menu key: Float is `undock` and Maximize
@@ -2449,7 +2458,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // The width the user gives a column by its inner edge leaves out its card's inset.
         let inset = card.map_or(0.0, |place| scene.sizes.inset(place));
         let words = Env::of(ui).words::<MenuWords>();
-        let icon_rows = |panel: &P| icon_menu_rows(scene, &words, panel);
+        let panels = self.panels;
+        let icon_rows = |panel: &P| icon_menu_rows(scene, &**panels.borrow(), &words, panel);
         let mut icons = |cell: Rect, open: Option<P>, card: Option<CardInset>| {
             let footer = scene.rail_footer.filter(|panel| mode == IconicMode::Rail && column.panels().any(|item| item == *panel));
             let pass = RefCell::new(&mut *self);

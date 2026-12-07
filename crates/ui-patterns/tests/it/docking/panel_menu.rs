@@ -225,19 +225,48 @@ fn the_window_menu_opens_and_closes_the_flyout_of_a_panel_in_a_collapsed_column(
 /// A dock whose start column is collapsed to icons, holding the group [2, 3] over the group [4], beside the canvas
 /// panel 1; and the workspace it edits.
 fn collapsed_dock(config: DockConfig) -> (Fixture, Rc<RefCell<Arc<Workspace<usize>>>>) {
+    collapsed_dock_of(config, Specs, Bare)
+}
+
+/// [`collapsed_dock`] with the panel specs `specs` and the host `host`.
+fn collapsed_dock_of<S: PanelSpecs<usize> + PlainData + 'static, H: DockPanels<usize> + 'static>(
+    config: DockConfig,
+    specs: S,
+    mut host: H,
+) -> (Fixture, Rc<RefCell<Arc<Workspace<usize>>>>) {
     let mut iconic = Column::new(vec![Group::new(vec![2, 3], 0), Group::new(vec![4], 0)]);
     iconic.iconic = true;
     let dock = Node::dock(DockEdge::Start, vec![iconic]);
     let root = Node::split(Axis::X, SplitSize::FixedFirst(40.0), dock, Node::tabs(vec![1], 0));
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
-    let (held, specs) = (Rc::clone(&workspace), Tracked::new(Specs));
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(specs));
     let mut fixture = Fixture::new(move |ui| {
         let mut shown = held.borrow().clone();
-        DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut Bare, config.clone()).show(ui);
+        DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut host, config.clone()).show(ui);
         *held.borrow_mut() = shown;
     });
     fixture.room(Vec2::new(1200.0, 600.0)).settle();
     (fixture, workspace)
+}
+
+/// Panels named by number, panel 2 not closable.
+#[derive(PlainData)]
+struct SecondStays;
+
+impl PanelSpecs<usize> for SecondStays {
+    fn spec(&self, panel: &usize) -> PanelSpec {
+        PanelSpec::new(format!("Panel {panel}"))
+    }
+
+    fn permissions(&self, panel: &usize) -> craft_behavior::dock::Permissions {
+        craft_behavior::dock::Permissions::ALL.closable(*panel != 2)
+    }
+}
+
+/// Whether the row labeled `label` is shown and disabled.
+fn disabled(fixture: &Fixture, label: &str) -> bool {
+    let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+    fixture.tree().is_disabled_key(target.node)
 }
 
 /// The panels the layout of `workspace` holds, in order.
@@ -306,6 +335,27 @@ fn the_icon_menu_follows_the_docks_close_rows_setting() {
     assert!(fixture.by_label("Expand Panels").is_some(), "the menu opened with the column's rows");
     assert!(fixture.by_label("Close Tab Group").is_none(), "no close rows when the dock hides them");
     assert_eq!(panels_of(&workspace), vec![2, 3, 4, 1], "opening the menu changed no layout");
+}
+
+/// A host that hides the dock's Close row hides it in the icon menu too, which keeps Close Tab Group.
+#[trial]
+fn the_icon_menu_leaves_out_close_when_the_host_hides_it() {
+    let (mut fixture, _) = collapsed_dock_of(DockConfig::default(), Specs, ClosesItsDocument);
+    let icon = fixture.by_label("Panel 3").expect("the second icon of the first group");
+    right_click(&mut fixture, &icon);
+    assert!(fixture.by_label("Close").is_none(), "the host hid the dock's Close");
+    assert!(fixture.by_label("Close Tab Group").is_some(), "Close Tab Group stays");
+}
+
+/// Close Tab Group in an icon's menu is disabled when a panel of the icon's group may not close, while Close follows
+/// the icon's own panel.
+#[trial]
+fn close_tab_group_in_the_icon_menu_needs_every_panel_of_the_group_to_close() {
+    let (mut fixture, _) = collapsed_dock_of(DockConfig::default(), SecondStays, Bare);
+    let icon = fixture.by_label("Panel 3").expect("the second icon of the first group");
+    right_click(&mut fixture, &icon);
+    assert!(!disabled(&fixture, "Close"), "panel 3 may close");
+    assert!(disabled(&fixture, "Close Tab Group"), "panel 2 of the group may not close");
 }
 
 /// Floats panel 2 through the panel menu of the second group.
