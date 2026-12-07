@@ -62,6 +62,36 @@ fn a_disabled_trailing_part_takes_no_press_and_is_no_focus_stop() {
     assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Item(_, RowEvent::Trailing { .. }))));
 }
 
+/// A focused trailing part that the host disables before the next Enter takes no key press: Enter on it while enabled
+/// reports a press, and the same Enter once it is disabled reports none.
+#[trial]
+fn a_focused_part_disabled_before_enter_takes_no_key_press() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    thread_local!(static ENABLED: Cell<bool> = const { Cell::new(true) });
+    ENABLED.with(|enabled| enabled.set(true));
+    let (mut fixture, seen) = rows_rig(Vec2::new(320.0, 200.0), |key| {
+        let part = TrailingPart::new(0);
+        ListRow::new(NAMES[key])
+            .trailing_part(part, TrailingFace::disclosure(false), format!("Action {key}"))
+            .part_enabled(part, ENABLED.with(Cell::get))
+    });
+    let pressed = |seen: &Events| seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Item(_, RowEvent::Trailing { .. }))).count();
+    let row = fixture.by_label(NAMES[0]).expect("the row is exposed");
+    let action = fixture.by_label("Action 0").expect("the action is exposed");
+    fixture.click(&row).key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), action.node, "Forward enters the action");
+    seen.borrow_mut().clear();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(pressed(&seen), 1, "Enter presses the enabled action");
+    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), action.node, "the action keeps the focus");
+    seen.borrow_mut().clear();
+    ENABLED.with(|enabled| enabled.set(false));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(pressed(&seen), 0, "Enter presses no action disabled before it");
+}
+
 /// A wrapped label field and the leading column each contribute to the row's height.
 #[trial]
 fn a_leading_column_and_a_label_field_set_the_row_height() {

@@ -190,7 +190,8 @@ pub(super) fn effect_list(
                         row = row.trailing_part(REMOVE, TrailingFace::Icon(IconSpec::svg(IconId::new("minus"))), remove);
                     }
                     let add = Label::from(words.add_instance.fill(&[("effect", name.as_str())]));
-                    row = row.trailing_part(ADD, TrailingFace::Icon(IconSpec::svg(IconId::new("plus"))), add).part_enabled(ADD, can_add(instance.kind));
+                    row =
+                        row.trailing_part(ADD, TrailingFace::Icon(IconSpec::svg(IconId::new("plus"))), add).part_enabled(ADD, can_add(instance.kind));
                 }
                 row
             }
