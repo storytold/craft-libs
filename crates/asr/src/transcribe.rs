@@ -166,7 +166,13 @@ impl WordErrorCounts {
     /// Edits per reference word, or 0% when both inputs have no words and 100% when
     /// only the reference has no words.
     pub fn rate(self) -> f64 {
-        if self.reference_words > 0 { self.edits as f64 / self.reference_words as f64 } else if self.edits == 0 { 0.0 } else { 1.0 }
+        if self.reference_words > 0 {
+            self.edits as f64 / self.reference_words as f64
+        } else if self.edits == 0 {
+            0.0
+        } else {
+            1.0
+        }
     }
 }
 
