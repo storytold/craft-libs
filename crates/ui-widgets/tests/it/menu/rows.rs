@@ -568,3 +568,59 @@ fn a_menu_row_stands_a_menu_row_high() {
     assert!(menu > standard + 10.0, "a taller menu row raises the row: {standard} then {menu}");
     assert!((control - menu).abs() < 0.5, "a row follows the control height when the app sets no menu row: {control} and {menu}");
 }
+
+/// The pointer resting on a disabled row closes the submenu another row opened, as it does on an enabled row (#4136).
+#[trial]
+fn resting_on_a_disabled_row_closes_another_rows_open_submenu() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Edit").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            Menu::submenu_row(ui, "Transform", |ui, _| {
+                MenuItem::new("Rotate").show(ui);
+            });
+            MenuItem::new("Paste Special").enabled(false).show(ui);
+        });
+    });
+    fixture.os(Os::Windows).room(egui::vec2(660.0, 460.0)).motion(MotionMode::Off).settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let parent = fixture.by_label("Transform").expect("the submenu row").rect;
+    let disabled = fixture.by_label("Paste Special").expect("the disabled row").rect;
+
+    fixture.frame(vec![pointer::moved(parent.center())]);
+    fixture.settle();
+    assert!(fixture.by_label("Rotate").is_some(), "resting on the submenu row opens its submenu");
+
+    fixture.frame(vec![pointer::moved(disabled.center())]);
+    fixture.settle();
+    assert!(fixture.by_label("Rotate").is_none(), "resting on the disabled row closes the submenu");
+}
+
+#[trial]
+fn resting_on_a_disabled_submenu_row_closes_another_rows_open_submenu() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Edit").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            Menu::submenu_row(ui, "Transform", |ui, _| {
+                MenuItem::new("Rotate").show(ui);
+            });
+            Menu::submenu_row_enabled(ui, "Arrange", false, |ui, _| {
+                MenuItem::new("Bring Forward").show(ui);
+            });
+        });
+    });
+    fixture.os(Os::Windows).room(egui::vec2(660.0, 460.0)).motion(MotionMode::Off).settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let parent = fixture.by_label("Transform").expect("the submenu row").rect;
+    let disabled = fixture.by_label("Arrange").expect("the disabled submenu row").rect;
+
+    fixture.frame(vec![pointer::moved(parent.center())]);
+    fixture.settle();
+    assert!(fixture.by_label("Rotate").is_some(), "resting on the submenu row opens its submenu");
+
+    fixture.frame(vec![pointer::moved(disabled.center())]);
+    fixture.settle();
+    assert!(fixture.by_label("Rotate").is_none(), "resting on the disabled submenu row closes the other submenu");
+    assert!(fixture.by_label("Bring Forward").is_none(), "the disabled submenu row opens nothing");
+}
