@@ -62,6 +62,11 @@ magnitude, with the frame's edge repeated outward, passes `peaking::threshold(se
 crop marks the same samples as the whole frame away from its border. The colour and what is drawn
 under the marks are the app's.
 
+The luma buffer holds one `f32` per sample and is kept between frames. `fill` refuses a frame of
+more than `Peaking::max_samples()` samples (`peaking::MAX_SAMPLES`, 2^27 or 512 MiB of luma, by
+default; `Peaking::with_max_samples` sets another) and returns `PeakingError::OutOfMemory` when
+the buffer cannot be allocated, leaving no samples either way.
+
 ## Tests
 
 `src/tests.rs` uses generated frames with known values: a flat color lands in exact histogram bins;
