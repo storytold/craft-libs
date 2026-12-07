@@ -220,6 +220,43 @@ fn incomplete_hex_shows_the_hosts_note_while_it_is_no_colour() {
     }
 }
 
+/// The note stands under the hex row while the incomplete digits are still being typed, before the field is left.
+#[trial]
+fn incomplete_hex_shows_the_note_while_typing() {
+    const NOTE: &str = "Enter six hex digits, for example FF80C0.";
+    let value = Rc::new(RefCell::new(PickedColor::rgb(Srgba::BLACK)));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        let _ = ColorPicker::new("Color", Bind::bound(&mut *held)).keeps_incomplete_hex(true).incomplete_hex_note(NOTE).show(ui);
+    });
+    fixture.room(vec2(700.0, 500.0)).idle(2);
+    let field = fixture.by_label("Hex color").expect("the hex field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("FF80");
+    fixture.settle();
+    assert!(fixture.by_label(NOTE).is_some(), "the note shows while the digits are typed");
+}
+
+/// With `hex_unfocused`, the picker's first show leaves the hex field unfocused: typed digits reach no field.
+#[trial]
+fn an_unfocused_picker_takes_no_typing_at_its_first_show() {
+    for unfocused in [false, true] {
+        let value = Rc::new(RefCell::new(PickedColor::rgb(Srgba::BLACK)));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = shown.borrow_mut();
+            let _ = ColorPicker::new("Color", Bind::bound(&mut *held)).hex_unfocused(unfocused).show(ui);
+        });
+        fixture.room(vec2(700.0, 500.0)).idle(4);
+        fixture.type_text("336699");
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.settle();
+        let typed = value.borrow().color.to_hex() == "#336699";
+        assert_eq!(typed, !unfocused, "the hex field takes the first typing only when focused at the open (unfocused: {unfocused})");
+    }
+}
+
 fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
     let field = fixture.by_label(label).unwrap_or_else(|| panic!("the picker shows a {label} field"));
     fixture.click(&field);

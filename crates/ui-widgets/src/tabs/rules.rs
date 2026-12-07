@@ -74,6 +74,10 @@ pub enum TextTabLook {
     /// Every tab measures at the semibold weight, as under [`Accent`](Self::Accent). A tab with its own `text_role`
     /// keeps that role.
     Strong,
+    /// FilmCraft's mode tabs in its header: the plain look's labels and underline, the other labels in the faint ink,
+    /// a step dimmer than the muted one, and in the text colour under the pointer, so the underline marks the shown
+    /// tab and the pointer lights the one it would pick.
+    Faint,
 }
 
 impl TextTabLook {

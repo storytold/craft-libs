@@ -46,7 +46,8 @@ pub enum GlyphRole {
     /// shows on by lighting its glyph in the accent ink.
     Lead,
     /// The quick actions at the end of an app's header bar, roomier than a control's (FilmCraft's): `size.icon.md`,
-    /// and the button is that glyph's square with `space.pad.control` round it.
+    /// and the button is that glyph's square with `space.pad.control` round it, `space.gap.tight` wider than high so
+    /// neighbours an item gap apart keep FilmCraft's 38-point pitch.
     Header,
     /// A media transport's buttons (FilmCraft's monitors): a glyph halfway between `size.icon.md` and `size.icon.lg`,
     /// resting in `text.faint` and in the variant's ink under the pointer, on a button of a header's quick action's

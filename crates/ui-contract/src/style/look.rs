@@ -387,6 +387,10 @@ pub enum ModalBackdrop {
     /// Nothing: the window behind stays as it is, the dialog standing on its own shadow, and its controls keep their
     /// look though the modal blocks them (a current tool stays lit): FilmCraft's.
     Clear,
+    /// Black at this alpha (0 to 255) over the window, whatever the theme's scrim: FilmCraft's Preferences, which dimmed
+    /// the window as egui's modal did (black at 100). A dialog sets it around itself (`with_env`) over a root
+    /// [`Clear`](Self::Clear), so the controls behind keep their look as they do there.
+    Shade(u8),
 }
 
 /// How a scroll bar whose thumb ends zoom (a `ScrollSpan` with `resize_ends`, as a timeline's zoom bar) shows those

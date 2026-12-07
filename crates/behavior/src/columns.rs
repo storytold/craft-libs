@@ -107,6 +107,9 @@ pub enum ColumnWidth {
         /// The least the column's share goes down to, whatever its cells take at their least: a sidebar that keeps
         /// its buttons whole. The other `Fill` columns give up the difference.
         least: f32,
+        /// The column's share goes below what its cells take at their least, down to `least`: its content is cut at
+        /// the column's edge, so the other columns keep their room in a narrow window (`ColumnWidth::giving_way`).
+        gives_way: bool,
     },
 }
 
@@ -121,12 +124,28 @@ impl ColumnWidth {
 
     /// A share of the remaining width with `weight` among the `Fill` columns.
     pub const fn fill(weight: f32) -> Self {
-        Self::Fill { weight, least: 0.0 }
+        Self::Fill { weight, least: 0.0, gives_way: false }
     }
 
     /// A share of the remaining width with `weight` among the `Fill` columns, never narrower than `least`.
     pub const fn fill_at_least(weight: f32, least: f32) -> Self {
-        Self::Fill { weight, least }
+        Self::Fill { weight, least, gives_way: false }
+    }
+
+    /// A `Fill` column whose share goes below what its cells take at their least (down to its own `least`), cut at its
+    /// edge, so the other columns keep their room in a narrow window: a settings form beside a preview that must stay
+    /// whole. Other kinds stay as they are.
+    #[must_use]
+    pub const fn giving_way(self) -> Self {
+        match self {
+            Self::Fill { weight, least, .. } => Self::Fill { weight, least, gives_way: true },
+            other => other,
+        }
+    }
+
+    /// Whether the column's share may go below what its cells take at their least (`giving_way`).
+    pub const fn gives_way(self) -> bool {
+        matches!(self, Self::Fill { gives_way: true, .. })
     }
 
     /// The least width the app gave the column: a `Fill` column's `least`, else none.

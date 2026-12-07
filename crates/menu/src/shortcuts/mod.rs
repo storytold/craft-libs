@@ -809,8 +809,12 @@ pub(crate) fn message_undoes(options: &Options) -> bool {
 fn footer(env: &Env<'_>, state: &DialogState) -> (Vec<FooterButton>, Vec<Act>) {
     let mut buttons = Vec::new();
     let mut acts = Vec::new();
+    // A row that orders by start places (`DialogFooterLook::Start`, `End`) keeps this order: the edit actions, then
+    // Cancel and OK.
+    let mut place = 0u8;
     let mut add = |act: Act, label: String, role: DialogRole, stays_open: bool| {
-        buttons.push(FooterButton::new(label, role).stays_open(stays_open).key(act.part()));
+        buttons.push(FooterButton::new(label, role).stays_open(stays_open).key(act.part()).start_place(place));
+        place = place.saturating_add(1);
         acts.push(act);
     };
     let editable = env.options.editable;

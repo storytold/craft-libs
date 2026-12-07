@@ -27,7 +27,7 @@ pub enum SaveQuestionLook {
     Prompt,
     /// As one of the app's form dialogs ([`PromptLook::Dialog`]: their title alignment, frame margin and line
     /// spacing), where its other prompts are message boxes apart from them. FilmCraft's, whose save question was one
-    /// of its dialogs.
+    /// of its dialogs, which opened with no button focused. The revert question keeps the prompt look.
     Dialog,
 }
 
@@ -141,6 +141,8 @@ struct Question {
     message: Option<Label>,
     save_blocked: Option<Label>,
     automation_key: Option<std::sync::Arc<str>>,
+    /// The least width of the question's content in place of its look's (`Prompt::box_width`).
+    box_width: Option<crate::contract::LeastWidth>,
 }
 
 impl UnsavedChangesDialog<'_> {
@@ -158,6 +160,7 @@ impl UnsavedChangesDialog<'_> {
             message: None,
             save_blocked: None,
             automation_key: None,
+            box_width: None,
         };
         Self { question, open: None }
     }
@@ -174,6 +177,14 @@ impl UnsavedChangesDialog<'_> {
     #[must_use]
     pub fn title(mut self, title: impl Into<Label>) -> Self {
         self.question.title = Some(title.into());
+        self
+    }
+
+    /// Keeps the question's content at least `width` wide in place of its look's least: a question an app keeps at the
+    /// width its old interface gave it (FilmCraft's Save Project, 360 points across).
+    #[must_use]
+    pub fn box_width(mut self, width: crate::contract::LeastWidth) -> Self {
+        self.question.box_width = Some(width);
         self
     }
 
@@ -337,6 +348,9 @@ impl Question {
         if let Some(key) = &self.automation_key {
             prompt = prompt.automation_key(key.clone());
         }
+        if let Some(width) = self.box_width {
+            prompt = prompt.box_width(width);
+        }
         if let Some(reason) = &self.reason {
             prompt = prompt.tone(Tone::Bad, reason.clone());
         }
@@ -347,7 +361,13 @@ impl Question {
         if let Some(open) = open {
             prompt = prompt.opened(open);
         }
-        let shown = match Env::of(ui).get::<SaveQuestionLook>() {
+        // The revert question is no save question: it keeps the prompt look under either.
+        let look = if self.scope == CloseScope::Revert { SaveQuestionLook::Prompt } else { Env::of(ui).get::<SaveQuestionLook>() };
+        if look == SaveQuestionLook::Dialog {
+            // As the app's form dialogs open: no button focused, while Enter still answers Save.
+            prompt = prompt.no_first_focus();
+        }
+        let shown = match look {
             SaveQuestionLook::Prompt => prompt.show(ui),
             SaveQuestionLook::Dialog => crate::runtime::env::with_env(
                 ui,

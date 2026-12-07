@@ -198,6 +198,9 @@ pub struct StandardPrompt {
     #[prop]
     icon: Option<IconId>,
     buttons: Vec<(PromptChoice, Label)>,
+    /// The least width of the prompt's content in place of its look's (`Prompt::box_width`).
+    #[prop]
+    box_width: Option<crate::contract::LeastWidth>,
     details: Option<(Label, Label)>,
     tone: Option<(Tone, Label)>,
     lines: Vec<Label>,
@@ -249,6 +252,7 @@ impl StandardPrompt {
             note: None,
             icon: None,
             buttons: Vec::new(),
+            box_width: None,
             details: None,
             tone: None,
             lines: Vec::new(),
@@ -569,6 +573,9 @@ impl StandardPrompt {
             "the escape answer's role names one button"
         );
         let mut prompt = Prompt::new(title, message).answers(footer);
+        if let Some(width) = self.box_width {
+            prompt = prompt.box_width(width);
+        }
         if let Some(key) = &self.automation_key {
             prompt = prompt.automation_key(key.clone());
         }

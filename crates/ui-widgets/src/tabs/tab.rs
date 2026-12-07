@@ -567,6 +567,11 @@ impl Component for Tab<'_> {
                 let (muted, normal) = (c(colors.text.muted), c(colors.text.normal));
                 Stateful::new(muted).off(States::new(muted, normal, normal, disabled)).on(States::new(normal, normal, normal, disabled))
             }
+            // The faint text tabs: the other labels a step dimmer, lit to the shown tab's ink under the pointer.
+            _ if text_look == super::TextTabLook::Faint => {
+                let (faint, normal) = (c(colors.text.faint), c(colors.text.normal));
+                Stateful::new(faint).off(States::new(faint, normal, normal, disabled)).on(States::new(normal, normal, normal, disabled))
+            }
             _ => ink(colors.text.muted, colors.text.normal),
         };
         let sizes = Sizes {

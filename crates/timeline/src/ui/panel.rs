@@ -1199,6 +1199,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let mut timecode_edit = EditEvents::new();
             let mut ruler_edits: Vec<TimelineEdit> = Vec::new();
             let mut ruler_snapped: Option<Tick> = None;
+            let mut ruler_head = None;
 
             let overlay = Overlay::keyed(key.clone());
             let mut fit_on = fit;
@@ -1274,6 +1275,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         ruler_edits.extend(ruler.playhead.events.into_iter().map(TimelineEdit::Playhead));
                         ruler_edits.extend(ruler.work_area.map(TimelineEdit::WorkArea));
                         ruler_snapped = ruler.snapped_at;
+                        ruler_head = ruler.head;
                     });
                 });
                 let mut memory = std::mem::take(cx.keep::<Memory>());
@@ -1325,14 +1327,17 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 }
                 if both {
                     // The rules read nothing that changes: their revision is fixed.
+                    let mut frames = Vec::new();
                     let split = SplitArea::pair(words.tracks.clone(), Axis::Y, (Side::Upper, Side::Lower), SplitSize::Ratio(share), rules, 0)
                         .divider_label(words.divider.clone())
                         .show(ui, |ui, body| {
                             for (side, rect) in body.group_frames::<Side>() {
+                                frames.push((side, rect));
                                 let Some((_, indices)) = panes.iter().find(|(pane, _)| *pane == side) else { continue };
                                 Stack::new().show_at(ui, rect, |ui, _| show_pane(ui, side, indices, side == Side::Lower));
                             }
                         });
+                    paint_pane_divider(ui, &frames);
                     let to_share = |size: SplitSize| if let SplitSize::Ratio(edited) = size { edited } else { share };
                     edits.extend(split.output.pair_size().map(to_share).into_iter().map(TimelineEdit::Divider));
                 }
@@ -1442,6 +1447,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     selected_clip = clip_rect(&placed, &clips, &tracks, axis, *last);
                 }
                 overlay.snapped(reports.snapped);
+                overlay.head(ruler_head.take());
                 overlay.marquee(marquee_rect);
                 overlay.tip(drag_tip.clone().and_then(|tip| Some((tip, pointer_state::frame(ui.ctx()).pos?))));
                 let panes_rect = pane_rects.iter().map(|(_, rect)| *rect).reduce(Rect::union);
@@ -1881,6 +1887,27 @@ fn keyed<T: Props>(component: T, key: Option<&str>, child: &str) -> T {
 
 /// The block over the headers, a stack's body: the large timecode, then the toolbar. The panel measures it for the
 /// headers' least width and shows it in the top strip's head cell, so the lead members count in that width.
+/// Under [`TimelineLook::Video`], the room between the video and the audio pane reads as a black bar
+/// with a divider rule along its foot, as a video editor parts its panes; other looks leave the split's own divider.
+fn paint_pane_divider(ui: &Ui, frames: &[(Side, egui::Rect)]) {
+    let env = Env::of(ui);
+    if env.get::<TimelineLook>() != TimelineLook::Video {
+        return;
+    }
+    let upper = frames.iter().find(|(side, _)| *side == Side::Upper).map(|(_, rect)| *rect);
+    let lower = frames.iter().find(|(side, _)| *side == Side::Lower).map(|(_, rect)| *rect);
+    let (Some(upper), Some(lower)) = (upper, lower) else { return };
+    let gap = egui::Rect::from_x_y_ranges(upper.left().min(lower.left())..=upper.right().max(lower.right()), upper.bottom()..=lower.top());
+    if !gap.is_positive() {
+        return;
+    }
+    let colors = &env.tokens.color;
+    let painter = ui.painter();
+    painter.rect_filled(gap, 0.0, egui::Color32::BLACK);
+    let edge = env.tokens.stroke.thin;
+    painter.hline(gap.x_range(), gap.bottom() - edge / 2.0, egui::Stroke::new(edge, craft_ui::style::rgba_color(colors.line.divider)));
+}
+
 /// The column the head block stands in: under [`TimelineLook::Video`] a panel's pad in from the headers' start and end,
 /// as the track names are; else the headers' whole width.
 fn head_stack(video: bool) -> Stack<'static> {

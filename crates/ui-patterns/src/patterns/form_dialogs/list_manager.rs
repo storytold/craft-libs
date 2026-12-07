@@ -854,6 +854,11 @@ impl<'a> ListManager<'a> {
             cancel = cancel.last();
         }
         buttons.push(cancel);
+        if stacked || cancel_last {
+            // A row that orders by start places (`DialogFooterLook::Start`, `End`) keeps the foot's given order: the
+            // actions, then Cancel (production FilmCraft's Manage Guides: Apply, Delete, Close).
+            buttons = buttons.into_iter().zip(0u8..).map(|(button, at)| button.start_place(at)).collect();
+        }
         let settled = Rc::clone(&name_box);
         let settled_selection = Rc::clone(&selected_entry);
         let settled_actions = footer_actions.clone();

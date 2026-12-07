@@ -390,6 +390,8 @@ pub struct ParamDialog<'a> {
     /// OK keeps the primary look in a footer at the start edge (`FormDialog::accent_ok`).
     #[prop]
     accent_ok: bool,
+    /// The start places of OK and Cancel (`button_places`).
+    button_places: Option<(u8, u8)>,
     /// The second button's label when it is not Cancel (Close, say).
     #[prop]
     cancel_label: Option<Label>,
@@ -588,6 +590,8 @@ impl<'a> ParamDialog<'a> {
             caption_column: false,
             row_gap: None,
             env_values: crate::runtime::env::AppValues::default(),
+            button_places: None,
+
             radios: RadioLayout::Line,
             closable: true,
             close_unchanged: false,
@@ -627,6 +631,13 @@ impl<'a> ParamDialog<'a> {
     /// captions apart from the app's other dialogs.
     pub fn env(mut self, set: impl FnOnce(&mut crate::runtime::env::AppValues)) -> Self {
         set(&mut self.env_values);
+        self
+    }
+
+    /// Stands OK at `ok` and Cancel at `cancel` in a footer row that orders by start places, the extra buttons at theirs
+    /// (`FormDialog::button_places`).
+    pub fn button_places(mut self, ok: u8, cancel: u8) -> Self {
+        self.button_places = Some((ok, cancel));
         self
     }
 
@@ -733,6 +744,7 @@ impl<'a> ParamDialog<'a> {
             caption_column,
             row_gap,
             env_values,
+            button_places,
             radios,
             closable,
             close_unchanged,
@@ -811,6 +823,9 @@ impl<'a> ParamDialog<'a> {
             form = form.ok_label(label);
         }
         form = form.accent_ok(accent_ok);
+        if let Some((ok, cancel)) = button_places {
+            form = form.button_places(ok, cancel);
+        }
         if let Some(label) = cancel_label {
             form = form.cancel_label(label);
         }
@@ -1224,6 +1239,8 @@ pub struct ResetFooter {
     reset: Label,
     extra: Vec<FooterButton>,
     holding: bool,
+    /// The start places of the accepting and the second button (`places`).
+    places: Option<(u8, u8)>,
 }
 
 impl ResetFooter {
@@ -1237,7 +1254,16 @@ impl ResetFooter {
             reset: env.words::<ParamDialogWords>().reset.clone(),
             extra: Vec::new(),
             holding: false,
+            places: None,
         }
+    }
+
+    /// Stands the accepting button at `accept` and the second one (Cancel or Reset) at `second` in a footer row that
+    /// orders by start places (`FooterButton::start_place`); the extras carry their own.
+    #[must_use]
+    pub fn places(mut self, accept: u8, second: u8) -> Self {
+        self.places = Some((accept, second));
+        self
     }
 
     /// Buttons after the second one, which [`install`](ResetFooter::install) gives the dialog with the two.
@@ -1282,7 +1308,10 @@ impl ResetFooter {
         } else {
             FooterButton::new(self.cancel.clone(), DialogRole::Cancel).key("cancel")
         };
-        [accept, second]
+        match self.places {
+            Some((at_accept, at_second)) => [accept.start_place(at_accept), second.start_place(at_second)],
+            None => [accept, second],
+        }
     }
 
     /// Sets the Reset button's enabled state to `changed` in `buttons` as `buttons` made them; the rule for

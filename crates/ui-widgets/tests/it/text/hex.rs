@@ -186,3 +186,26 @@ fn a_content_sized_hex_field_shows_all_six_digits() {
         digits.rect
     );
 }
+
+/// Under `HexShorthand::Refused` three digits are no colour: Enter leaves the value and the draft reads invalid; by
+/// default they read doubled.
+#[trial]
+fn a_refused_shorthand_is_no_colour() {
+    for refused in [false, true] {
+        let value = Rc::new(RefCell::new(Rgba::rgb(0, 0, 0)));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            HexField::hex("Hex color", Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        });
+        if refused {
+            fixture.root_value(craft_ui::text::HexShorthand::Refused);
+        }
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.type_text("F80");
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.settle();
+        let expected = if refused { Rgba::rgb(0, 0, 0) } else { Rgba::rgb(0xff, 0x88, 0x00) };
+        assert_eq!(*value.borrow(), expected, "refused: {refused}");
+    }
+}

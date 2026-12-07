@@ -374,6 +374,14 @@ impl Component for Button<'_> {
             // A dialog's footer button stands a dialog button high.
             if matches!(least, LeastWidth::DialogButton | LeastWidth::DialogSideButton) && key.arrangement == Arrangement::Inline {
                 style.metrics.min_size.y = cx.dialog_button_height();
+                // A scope's own footer button size ([`DialogButtonSize`]) over the size set's.
+                let asked = cx.env::<super::DialogButtonSize>();
+                if asked.width() > 0.0 {
+                    style.metrics.min_size.x = style.metrics.min_size.x.max(asked.width());
+                }
+                if asked.height() > 0.0 {
+                    style.metrics.min_size.y = asked.height();
+                }
             }
         }
         if cx.env::<super::ControlPlace>() == super::ControlPlace::CallToAction {

@@ -586,6 +586,9 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             // While a query narrows the list the lead starts nowhere, so Down lands on the first match and Enter picks it.
             let lead = if query.trim().is_empty() { LeadOnOpen::First } else { LeadOnOpen::Selected };
             let options = List::options(name.clone()).id(list).empty(words.no_matches.clone()).selection(Bind::given(selection)).lead_on_open(lead);
+            // Under command rows as wide as the list's widest row, each option spans the list too, its pick filling
+            // the row (a workspace menu's longest command is wider than its names).
+            let options = if list_actions.is_some() { options.sizing(Sizing::FillWidth) } else { options };
             // The reveal is a one-shot request: made on the opening pass only, it does not fight the keys after.
             let options = match held.filter(|_| Popup::opening(popup, cx)) {
                 Some(at) => options.reveal(at),
