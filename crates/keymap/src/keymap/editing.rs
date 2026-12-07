@@ -39,7 +39,7 @@ const MAC_EDITING: &[Chord] = &[
     Chord::new(CMD_SHIFT, Key::Up),
     Chord::new(CMD_SHIFT, Key::Down),
     // The Control keys of Cocoa text fields: line start and end, character and line moves,
-    // deletion.
+    // deletion, swapping two characters, opening a line and pasting back what was deleted.
     Chord::new(CTRL, Key::A),
     Chord::new(CTRL, Key::E),
     Chord::new(CTRL, Key::B),
@@ -50,6 +50,10 @@ const MAC_EDITING: &[Chord] = &[
     Chord::new(CTRL, Key::K),
     Chord::new(CTRL, Key::U),
     Chord::new(CTRL, Key::W),
+    Chord::new(CTRL, Key::D),
+    Chord::new(CTRL, Key::T),
+    Chord::new(CTRL, Key::O),
+    Chord::new(CTRL, Key::Y),
 ];
 
 const PC_EDITING: &[Chord] = &[
