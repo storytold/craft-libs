@@ -27,7 +27,7 @@ pub enum SaveQuestionLook {
     Prompt,
     /// As one of the app's form dialogs ([`PromptLook::Dialog`]: their title alignment, frame margin and line
     /// spacing), where its other prompts are message boxes apart from them. FilmCraft's, whose save question was one
-    /// of its dialogs.
+    /// of its dialogs, which opened with no button focused. The revert question keeps the prompt look.
     Dialog,
 }
 
@@ -347,7 +347,13 @@ impl Question {
         if let Some(open) = open {
             prompt = prompt.opened(open);
         }
-        let shown = match Env::of(ui).get::<SaveQuestionLook>() {
+        // The revert question is no save question: it keeps the prompt look under either.
+        let look = if self.scope == CloseScope::Revert { SaveQuestionLook::Prompt } else { Env::of(ui).get::<SaveQuestionLook>() };
+        if look == SaveQuestionLook::Dialog {
+            // As the app's form dialogs open: no button focused, while Enter still answers Save.
+            prompt = prompt.no_first_focus();
+        }
+        let shown = match look {
             SaveQuestionLook::Prompt => prompt.show(ui),
             SaveQuestionLook::Dialog => crate::runtime::env::with_env(
                 ui,

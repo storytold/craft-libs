@@ -299,8 +299,9 @@ impl<'a> Prompt<'a> {
         self
     }
 
-    /// With [`no_default`](Self::no_default), the focus starts on no button: Enter still answers nothing, and Tab
-    /// reaches the buttons. For an app whose revert question focuses nothing first (`RevertAnswerLook::Accent`).
+    /// The focus starts on no button; Tab reaches the buttons and Enter answers as it would (nothing, with
+    /// [`no_default`](Self::no_default)). For an app whose revert question focuses nothing first
+    /// (`RevertAnswerLook::Accent`), and a save question in the form dialogs' look (`SaveQuestionLook::Dialog`).
     #[must_use]
     pub(super) fn no_first_focus(mut self) -> Self {
         self.no_first_focus = true;
