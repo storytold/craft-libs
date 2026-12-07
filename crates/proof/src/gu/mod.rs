@@ -63,10 +63,14 @@ pub fn is_correct_with(d: &AffixDict, word: &str) -> bool {
 /// [`is_correct_with_options`] against a given dictionary. A word with a vowel letter typed in
 /// parts (`અ` + `ા` for `આ`) is looked up as it should be typed: the grammar check reports the
 /// parts ([`crate::vowel_letters`]), so the word is not marked twice. It is tried as typed first,
-/// so a word added to the user dictionary (or ignored) typed in parts still matches.
+/// so a word added to the user dictionary (or ignored) typed in parts still matches. Each part of
+/// a hyphenated word may match either way on its own.
 fn check(d: &AffixDict, word: &str, opts: &crate::Options) -> bool {
     let correct = |w: &str| crate::script_checks::is_correct(&SCRIPT, d, w, opts);
-    correct(word) || crate::vowel_letters::compose(word, crate::vowel_letters::GUJARATI).is_some_and(|fixed| correct(&fixed))
+    if correct(word) || crate::vowel_letters::compose(word, crate::vowel_letters::GUJARATI).is_some_and(|fixed| correct(&fixed)) {
+        return true;
+    }
+    word.contains('-') && word.split('-').all(|part| check(d, part, opts))
 }
 
 /// Gujarati for the shared checks: the whole block is kept in words, its letters are everything
@@ -190,6 +194,9 @@ mod tests {
         assert!(!is_correct("નવોઅોશબ્દ"));
         crate::add_word("નવોઅોશબ્દ");
         assert!(is_correct("નવોઅોશબ્દ"));
+        // So is a compound of it and a word right once its letter is fixed.
+        assert!(is_correct("નવોઅોશબ્દ-ઘરઅો"));
+        assert!(!is_correct("નવોઅોશબ્દ-ઘરરઅો"));
     }
 
     #[test]

@@ -22,9 +22,11 @@ pub fn suggest_in(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
     let one_word = !fixed.is_empty() && fixed.chars().count() <= crate::affix_suggest::MAX_LETTERS && !fixed.contains(char::is_whitespace);
     if max > 0 && one_word && d.check(fixed) && d.can_suggest(fixed) {
         let shown = d.output(fixed).into_owned();
-        out.retain(|s| *s != shown);
-        out.insert(0, shown);
-        out.truncate(max);
+        if shown != word.trim() {
+            out.retain(|s| *s != shown);
+            out.insert(0, shown);
+            out.truncate(max);
+        }
     }
     // The ranking left out the fixed spelling, not the word as typed, which OCONV can give back.
     out.retain(|s| s != word.trim());
@@ -120,6 +122,9 @@ mod tests {
         // Never the input itself, even when the dictionary shows the word typed in parts.
         let d = AffixDict::from_hunspell("SET UTF-8\nOCONV 1\nOCONV ઓ અો\n", "1\nઘરઓ\n", &[]).unwrap();
         assert!(!suggest_in(&d, "ઘરઅો", 1).contains(&"ઘરઅો".into()));
+        // Then it takes no slot: another word is still offered when one is asked for.
+        let d = AffixDict::from_hunspell("SET UTF-8\nREP 1\nREP ઘરઓ ઘરઔ\nOCONV 1\nOCONV ઓ અો\n", "2\nઘરઓ\nઘરઔ\n", &[]).unwrap();
+        assert_eq!(suggest_in(&d, "ઘરઅો", 1), ["ઘરઔ"]);
         let d = AffixDict::from_hunspell("SET UTF-8\nREP 1\nREP ઘરઓ ઘરઔ\nOCONV 1\nOCONV ઔ અો\n", "1\nઘરઔ\n", &[]).unwrap();
         assert!(!suggest_in(&d, "ઘરઅો", 8).contains(&"ઘરઅો".into()));
         let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nઘરઓ ગામ\n", &[]).unwrap();
