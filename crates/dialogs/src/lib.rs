@@ -97,6 +97,11 @@ pub struct FileDialog {
     /// The label of the file type menu a macOS Save panel with two or more file types shows; `None` shows
     /// [`FORMAT_LABEL`]. Other platforms' dialogs label their menu themselves.
     pub format_label: Option<String>,
+    /// The label of an extra check box on an Open dialog, off when it opens. Shown by the desktop
+    /// portal's dialog on Linux and the BSDs and by the macOS panel; a dialog that gets it answers
+    /// [`Answer::Checked`] when it was ticked. rfd's dialogs (Windows, and the fallback where the
+    /// portal can't show its own) take no extra control and show without it.
+    pub check_box: Option<String>,
 }
 
 /// How the portal's Save dialog shows a request ([`Dialogs::ask_save`]): in a sandbox, and when the
@@ -118,7 +123,7 @@ pub const FORMAT_LABEL: &str = "Format:";
 impl FileDialog {
     /// A dialog of `kind` with nothing else set.
     pub fn new(kind: Kind) -> Self {
-        Self { kind, title: None, filters: Vec::new(), directory: None, file_name: None, format_label: None }
+        Self { kind, title: None, filters: Vec::new(), directory: None, file_name: None, format_label: None, check_box: None }
     }
 
     /// Choose one existing file.
@@ -168,6 +173,12 @@ impl FileDialog {
     /// Sets the label of the macOS Save panel's file type menu, in the app's language.
     pub fn format_label(mut self, label: impl Into<String>) -> Self {
         self.format_label = Some(label.into());
+        self
+    }
+
+    /// Adds a check box with `label` to an Open dialog; see [`FileDialog::check_box`].
+    pub fn check_box(mut self, label: impl Into<String>) -> Self {
+        self.check_box = Some(label.into());
         self
     }
 }
@@ -249,6 +260,8 @@ pub enum Answer {
     Cancelled,
     /// The chosen files or folder.
     Paths(Vec<PathBuf>),
+    /// The chosen files, with the Open dialog's [`check_box`](FileDialog::check_box) ticked.
+    Checked(Vec<PathBuf>),
     /// A Save panel's answer: the name as typed and the file type picked, when the panel reports it (the portal's
     /// current filter, or the macOS panel's Format menu; rfd reports `None`).
     Saved {

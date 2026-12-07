@@ -70,6 +70,11 @@ pub struct PickRequest {
     pub fallback: bool,
     /// The save makes the document a new file on the host page; other services ignore it.
     pub save_as: bool,
+    /// The label of an extra check box on an Open picker, off each time the picker opens
+    /// (PhotoCraft's Image Sequence). [`Files::take_answer_checked`] says whether the user ticked
+    /// it. A picker that cannot show one (and Folder and Save pickers) shows without it, and its
+    /// answer reads unticked.
+    pub check_box: Option<String>,
 }
 
 impl PickRequest {
@@ -86,6 +91,7 @@ impl PickRequest {
             suggested_extension: None,
             fallback: false,
             save_as: false,
+            check_box: None,
         }
     }
 
@@ -149,6 +155,12 @@ impl PickRequest {
     /// Forces the in-app chooser for this request instead of the system's file dialog.
     pub fn fallback(mut self, on: bool) -> Self {
         self.fallback = on;
+        self
+    }
+
+    /// Adds a check box with `label` to an Open picker; see [`PickRequest::check_box`].
+    pub fn check_box(mut self, label: impl Into<String>) -> Self {
+        self.check_box = Some(label.into());
         self
     }
 
@@ -303,6 +315,12 @@ pub trait Files: Send + Sync {
     /// The answer of ticket `id`, once it has come; it is removed. Other tickets' answers stay
     /// where they are, so a feature that never asks for its answer blocks no other feature.
     fn take_answer(&self, id: PickId) -> Option<Picked>;
+    /// [`take_answer`](Files::take_answer), with whether the user ticked the request's
+    /// [`check_box`](PickRequest::check_box). False for a request without one, for an answer
+    /// without paths, and from a service whose pickers show no check box (the default).
+    fn take_answer_checked(&self, id: PickId) -> Option<(Picked, bool)> {
+        self.take_answer(id).map(|picked| (picked, false))
+    }
     /// Drops ticket `id`: its answer, if it has come, and the answer that has yet to come. An
     /// owner that closes with a pick outstanding calls it.
     fn forget(&self, id: PickId);
@@ -459,8 +477,9 @@ pub struct ScriptedFiles {
 struct ScriptState {
     next: u64,
     asked: Vec<PickRequest>,
-    /// Answers for the picks to come, first pick first.
-    queued: VecDeque<Picked>,
+    /// Answers for the picks to come, first pick first, each with whether the check box was
+    /// ticked.
+    queued: VecDeque<(Picked, bool)>,
     /// Picks stay open until the test answers them.
     held: bool,
     /// A Save is answered with the suggested name in the suggested folder.
@@ -470,6 +489,8 @@ struct ScriptState {
     /// Picks the test has not answered yet, oldest first.
     open: Vec<(PickId, PickRequest)>,
     answered: Vec<PickAnswer>,
+    /// The answered picks whose check box was ticked.
+    checked: HashSet<PickId>,
     files: HashMap<PathBuf, Vec<u8>>,
     /// Paths a write to is refused ([`ScriptedFiles::failing_writes`]).
     refused: HashSet<PathBuf>,
@@ -485,7 +506,13 @@ struct ScriptState {
 
 impl ScriptState {
     /// Files `picked` as ticket `id`'s answer; a save's bytes go to the path it chose, which counts as a write.
-    fn settle(&mut self, id: PickId, request: PickRequest, picked: Picked) {
+    /// `checked` counts only for an Open request with a check box and an answer with paths, as with
+    /// `FileService`.
+    fn settle(&mut self, id: PickId, request: PickRequest, picked: Picked, checked: bool) {
+        let open = matches!(request.kind, PickKind::Open | PickKind::OpenMany);
+        if checked && open && request.check_box.is_some() && !picked.paths().is_empty() {
+            self.checked.insert(id);
+        }
         if let Some(bytes) = self.saves.remove(&id)
             && let Picked::Saved { path, .. } = &picked
         {
@@ -505,7 +532,7 @@ impl ScriptedFiles {
     /// A service that answers the picks with `answers`, in order.
     pub fn answering(answers: impl IntoIterator<Item = Picked>) -> Self {
         let files = Self::default();
-        files.state().queued.extend(answers);
+        files.state().queued.extend(answers.into_iter().map(|picked| (picked, false)));
         files
     }
 
@@ -562,7 +589,13 @@ impl ScriptedFiles {
 
     /// Queues the answer of the next pick that has none yet.
     pub fn queue(&self, picked: Picked) {
-        self.state().queued.push_back(picked);
+        self.state().queued.push_back((picked, false));
+    }
+
+    /// Queues the answer of the next pick that has none yet, with the request's
+    /// [`check_box`](PickRequest::check_box) ticked.
+    pub fn queue_checked(&self, picked: Picked) {
+        self.state().queued.push_back((picked, true));
     }
 
     /// Every request asked so far, in order.
@@ -579,7 +612,16 @@ impl ScriptedFiles {
     pub fn answer(&self, picked: Picked) -> Option<PickId> {
         let mut state = self.state();
         let (id, request) = state.open.pop()?;
-        state.settle(id, request, picked);
+        state.settle(id, request, picked, false);
+        Some(id)
+    }
+
+    /// Answers the newest open pick with its [`check_box`](PickRequest::check_box) ticked; its
+    /// ticket, or `None` when none is open.
+    pub fn answer_checked(&self, picked: Picked) -> Option<PickId> {
+        let mut state = self.state();
+        let (id, request) = state.open.pop()?;
+        state.settle(id, request, picked, true);
         Some(id)
     }
 
@@ -588,7 +630,7 @@ impl ScriptedFiles {
         let mut state = self.state();
         let Some(at) = state.open.iter().position(|(open, _)| *open == id) else { return false };
         let (_, request) = state.open.remove(at);
-        state.settle(id, request, picked);
+        state.settle(id, request, picked, false);
         true
     }
 
@@ -623,10 +665,13 @@ impl ScriptedFiles {
         }
         let suggested = (state.save_suggested && request.kind == PickKind::Save).then(|| Self::suggested(&request));
         state.asked.push(request.clone());
-        let picked =
-            if state.held { state.queued.pop_front() } else { Some(suggested.or_else(|| state.queued.pop_front()).unwrap_or(Picked::Cancelled)) };
+        let picked = if state.held {
+            state.queued.pop_front()
+        } else {
+            Some(suggested.map(|s| (s, false)).or_else(|| state.queued.pop_front()).unwrap_or((Picked::Cancelled, false)))
+        };
         match picked {
-            Some(picked) => state.settle(id, request, picked),
+            Some((picked, checked)) => state.settle(id, request, picked, checked),
             None => state.open.push((id, request)),
         }
         id
@@ -643,14 +688,20 @@ impl Files for ScriptedFiles {
     }
 
     fn take_answer(&self, id: PickId) -> Option<Picked> {
+        self.take_answer_checked(id).map(|(picked, _)| picked)
+    }
+
+    fn take_answer_checked(&self, id: PickId) -> Option<(Picked, bool)> {
         let mut state = self.state();
         let at = state.answered.iter().position(|a| a.id == id)?;
-        Some(state.answered.remove(at).picked)
+        let checked = state.checked.remove(&id);
+        Some((state.answered.remove(at).picked, checked))
     }
 
     fn forget(&self, id: PickId) {
         let mut state = self.state();
         state.answered.retain(|a| a.id != id);
+        state.checked.remove(&id);
         state.open.retain(|(open, _)| *open != id);
         state.saves.remove(&id);
     }
@@ -686,9 +737,9 @@ impl Files for ScriptedFiles {
         let mut state = self.state();
         if state.held && !state.open.is_empty() {
             let (id, request) = state.open.remove(0);
-            state.settle(id, request, picked);
+            state.settle(id, request, picked, false);
         } else {
-            state.queued.push_back(picked);
+            state.queued.push_back((picked, false));
         }
         Ok(())
     }

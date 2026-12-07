@@ -22,7 +22,7 @@
 //! can only suggest a UTF-8 name, so a changed name that is not UTF-8 is not suggested: the pick
 //! keeps the name the panel answered, without the policy's change.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -371,6 +371,8 @@ struct Inner {
     last_folder: HashMap<String, PathBuf>,
     /// The answers `Files::answer_next` gave, which the panels answer the next requests with.
     forced: VecDeque<Answer>,
+    /// The answered picks whose check box was ticked.
+    checked: HashSet<PickId>,
 }
 
 impl Inner {
@@ -391,6 +393,7 @@ impl FileService {
             answered: VecDeque::new(),
             last_folder: HashMap::new(),
             forced: VecDeque::new(),
+            checked: HashSet::new(),
         }));
         let (to_panels, requests) = std::sync::mpsc::channel();
         let panels = FilePanels {
@@ -731,6 +734,9 @@ impl FilePanels {
         dialog.title = request.title.clone();
         dialog.filters = request.filters.iter().map(|f| Filter { name: f.name.clone(), extensions: f.extensions.clone() }).collect();
         dialog.directory = start_folder(request, last_folder);
+        if matches!(request.kind, PickKind::Open | PickKind::OpenMany) {
+            dialog.check_box = request.check_box.clone();
+        }
         if request.kind == PickKind::Save {
             let adds_extension = cfg!(windows) && !request.filters.is_empty();
             dialog.file_name = request.file_name.as_deref().and_then(|name| dialog_file_name(name, adds_extension));
@@ -806,6 +812,9 @@ impl FilePanels {
         if forgotten {
             return None;
         }
+        // A ticked box counts only on the Open it was asked for.
+        let checked =
+            matches!(answer, Answer::Checked(_)) && request.check_box.is_some() && matches!(request.kind, PickKind::Open | PickKind::OpenMany);
         let picked = match (answer, awaiting_replace) {
             (Answer::Message(result), Some(question)) => {
                 let replace =
@@ -839,8 +848,8 @@ impl FilePanels {
                 }
                 Picked::Saved { path: settled, file_type: filter }
             }
-            (Answer::Paths(paths), _) if paths.is_empty() => Picked::Cancelled,
-            (Answer::Paths(mut paths), _) => {
+            (Answer::Paths(paths) | Answer::Checked(paths), _) if paths.is_empty() => Picked::Cancelled,
+            (Answer::Paths(mut paths) | Answer::Checked(mut paths), _) => {
                 if request.kind == PickKind::Save && paths.len() == 1 {
                     let path = paths.remove(0);
                     let settled = Self::settled_save_path(self.extension_policy, &path, &request, None);
@@ -861,6 +870,9 @@ impl FilePanels {
             (Answer::Cancelled, None) if from_panel => (self.backend_problem)().map_or(Picked::Cancelled, Picked::Unavailable),
             (Answer::Cancelled | Answer::Message(_), _) => Picked::Cancelled,
         };
+        if checked && matches!(&picked, Picked::Paths(paths) if !paths.is_empty()) {
+            lock(&self.inner).checked.insert(id);
+        }
         self.complete(id, request, picked, bytes);
         None
     }
@@ -939,9 +951,14 @@ impl Files for FileService {
     }
 
     fn take_answer(&self, id: PickId) -> Option<Picked> {
+        self.take_answer_checked(id).map(|(picked, _)| picked)
+    }
+
+    fn take_answer_checked(&self, id: PickId) -> Option<(Picked, bool)> {
         let mut inner = lock(&self.inner);
         let at = inner.answered.iter().position(|a| a.id == id)?;
-        inner.answered.remove(at).map(|a| a.picked)
+        let picked = inner.answered.remove(at).map(|a| a.picked)?;
+        Some((picked, inner.checked.remove(&id)))
     }
 
     // A ticket still pending stays in `pending`, marked: its panel may be on screen, `finish` drops the answer it gives
@@ -952,6 +969,7 @@ impl Files for FileService {
             pending.forgotten = true;
         }
         inner.answered.retain(|a| a.id != id);
+        inner.checked.remove(&id);
     }
 
     // Tickets count up, so the smallest id is the oldest: the pick on screen.
@@ -1421,6 +1439,38 @@ pub(crate) mod service_tests {
         panels.pump_with(&mut host.borrow_mut(), NONE);
         assert!(!host.borrow().is_open::<FileChooser>(), "the forgotten save's chooser is closed");
         assert!(service.take_answer(id).is_none());
+    }
+
+    // The check box reaches the Open panels only: a Folder or Save request with one shows its
+    // panel without it, and its ticked answer reads unticked.
+    #[trial]
+    fn only_an_open_panel_gets_the_check_box() {
+        let one = vec![PathBuf::from("/x/frame_001.png")];
+        let (service, mut panels, log) = service_with(vec![
+            Answer::Checked(one.clone()),
+            Answer::Checked(one.clone()),
+            Answer::Checked(one.clone()),
+            Answer::Checked(one.clone()),
+        ]);
+        let ids = [
+            service.pick(PickRequest::open("document").check_box("Image Sequence")),
+            service.pick(PickRequest::open_many("document").check_box("Image Sequence")),
+            service.pick(PickRequest::folder("document").check_box("Image Sequence")),
+            service.pick(PickRequest::save("document").check_box("Image Sequence")),
+        ];
+        panels.pump(NONE);
+        let shown: Vec<Option<String>> = log
+            .borrow()
+            .iter()
+            .map(|r| match r {
+                Request::File(dialog) => dialog.check_box.clone(),
+                Request::Message(_) => None,
+            })
+            .collect();
+        let label = Some("Image Sequence".to_owned());
+        assert_eq!(shown, [label.clone(), label, None, None]);
+        let ticked: Vec<bool> = ids.iter().map(|id| service.take_answer_checked(*id).expect("answered").1).collect();
+        assert_eq!(ticked, [true, true, false, false]);
     }
 
     // Saving over an existing `PHOTO.PNG` with Lowercase Extension on writes `PHOTO.PNG`, the
