@@ -2,14 +2,13 @@
 
 use craft_behavior::{Metrics, MotionMode, PartKey, Sense};
 use craft_host::target::{Os, WindowChrome};
-use craft_quit::{CloseAnswer, CloseScope};
 use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, any_open};
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
 use craft_ui::dialog::{
-    Alert, ChildDialog, Dialog, DialogHost, DialogId, DialogResult, DialogStack, HostedAlert, JobAnswer, JobProgress, Prompt, PromptChoice,
-    PromptKind, RecoveredDocument, RecoveryAnswer, RecoveryChoice, RecoveryDialog, StackDialog, StandardPrompt, StartupStage, UnsavedChangesDialog,
-    dialog_id,
+    Alert, ChildDialog, CloseAnswer, CloseScope, Dialog, DialogHost, DialogId, DialogResult, DialogStack, HostedAlert, HostedUnsavedChangesDialog,
+    JobAnswer, JobProgress, Prompt, PromptChoice, PromptKind, RecoveredDocument, RecoveryAnswer, RecoveryChoice, RecoveryDialog, StackDialog,
+    StandardPrompt, StartupStage, UnsavedChangesDialog, dialog_id,
 };
 use craft_ui::display::Text;
 use craft_ui::popover::Popover;
@@ -537,13 +536,14 @@ fn a_startup_modal_waits_for_the_open_dialogs_and_opens_in_stage_order() {
 }
 
 /// The platform's chords answer Don't Save on the unsaved-changes question and the app sees no press: Cmd+D on
-/// macOS, Ctrl+D or Alt with the button's letter ("No") on Linux. macOS has no Alt chord.
+/// macOS, Ctrl+D or Alt with the button's letter ("Don't Save" takes D) on Windows and Linux. macOS has no Alt chord.
 #[trial]
 fn the_platform_chords_answer_dont_save() {
     let cases = [
         (Os::Mac, egui::Key::D, Modifiers::COMMAND, true),
         (Os::Linux, egui::Key::D, Modifiers::COMMAND, true),
-        (Os::Linux, egui::Key::N, Modifiers::ALT, true),
+        (Os::Windows, egui::Key::D, Modifiers::COMMAND, true),
+        (Os::Linux, egui::Key::D, Modifiers::ALT, true),
         (Os::Mac, egui::Key::D, Modifiers::ALT, false),
     ];
     for (os, key, mods, answers) in cases {
@@ -557,10 +557,10 @@ fn the_platform_chords_answer_dont_save() {
             shown.borrow_mut().run(ui);
         });
         fixture.os(os);
-        host.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd"));
+        host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd")));
         fixture.idle(6);
         fixture.key(key, mods).idle(4);
-        let result = host.borrow_mut().take::<UnsavedChangesDialog>();
+        let result = host.borrow_mut().take::<HostedUnsavedChangesDialog>();
         if answers {
             assert_eq!(
                 result.and_then(DialogResult::ok).map(|answer| answer.answer),
@@ -569,7 +569,7 @@ fn the_platform_chords_answer_dont_save() {
             );
             assert!(!app_saw_key.get(), "{os:?}: the press reaches nothing but the question");
         } else {
-            assert!(result.is_none() && host.borrow().is_open::<UnsavedChangesDialog>(), "{os:?}: {mods:?}+{key:?} leaves the question open");
+            assert!(result.is_none() && host.borrow().is_open::<HostedUnsavedChangesDialog>(), "{os:?}: {mods:?}+{key:?} leaves the question open");
         }
     }
 }
@@ -580,8 +580,10 @@ fn unsaved_question_keeps_long_text_inside_its_dialog() {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let mut fixture = running(&host);
     fixture.room(vec2(820.0, 520.0));
-    host.borrow_mut()
-        .open(UnsavedChangesDialog::new(CloseScope::Close, "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW.pdf"));
+    host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(
+        CloseScope::Close,
+        "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW.pdf",
+    )));
     fixture.idle(6);
     // The question is an alert dialog (upstream's role for the unsaved question).
     let dialog = fixture.by_role(Role::ALERT_DIALOG).first().expect("the question").rect;
@@ -591,34 +593,104 @@ fn unsaved_question_keeps_long_text_inside_its_dialog() {
     assert!(message.rect.left() >= dialog.left() && message.rect.right() <= dialog.right(), "message {:?} exceeds dialog {dialog:?}", message.rect);
 }
 
-/// The unsaved-changes buttons run Yes, No, Cancel on Windows and Don't Save, Cancel, Save on macOS; on every OS Escape
-/// answers Cancel, and the Yes and No letters answer Save and Don't Save.
-#[trial]
-fn the_unsaved_question_orders_its_buttons_by_platform_and_answers_by_role() {
-    let order = |os: Os, names: [&str; 3]| {
-        let host = Rc::new(RefCell::new(DialogHost::new()));
-        let shown = Rc::clone(&host);
-        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-        fixture.os(os);
-        host.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd"));
-        fixture.idle(6);
-        let lefts = names.map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("{os:?}: {name} shows")).rect.left());
-        assert!(lefts.windows(2).all(|pair| pair[0] < pair[1]), "{os:?}: {names:?} run left to right, at {lefts:?}");
-    };
-    order(Os::Windows, ["Yes", "No", "Cancel"]);
-    order(Os::Mac, ["Don't Save", "Cancel", "Save"]);
+/// The unsaved-changes question for `scope` on a dialog host under `os`, shown for a few passes.
+fn unsaved_question(os: Os, scope: CloseScope) -> (Rc<RefCell<DialogHost>>, Fixture) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    fixture.os(os);
+    host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(scope, "poster.psd")));
+    fixture.idle(6);
+    (host, fixture)
+}
 
-    for (key, expected) in [(egui::Key::Escape, CloseAnswer::Cancel), (egui::Key::Y, CloseAnswer::Save), (egui::Key::N, CloseAnswer::DontSave)] {
-        let host = Rc::new(RefCell::new(DialogHost::new()));
-        let shown = Rc::clone(&host);
-        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-        fixture.os(Os::Windows);
-        host.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd"));
-        fixture.idle(6);
-        fixture.key(key, Modifiers::NONE).idle(4);
-        let answered = host.borrow_mut().take::<UnsavedChangesDialog>().and_then(DialogResult::ok).map(|answer| answer.answer);
-        assert_eq!(answered, Some(expected), "{key:?} answers {expected:?}");
+/// Those of the buttons `names` that show, from the start edge.
+fn left_to_right<'n>(fixture: &Fixture, names: &[&'n str]) -> Vec<&'n str> {
+    let mut shown: Vec<(f32, &'n str)> = names.iter().filter_map(|&name| fixture.by_label(name).map(|button| (button.rect.left(), name))).collect();
+    shown.sort_by(|a, b| a.0.total_cmp(&b.0));
+    shown.into_iter().map(|(_, name)| name).collect()
+}
+
+/// The answer the host's unsaved-changes question gave, taking it.
+fn unsaved_answer(host: &Rc<RefCell<DialogHost>>) -> Option<CloseAnswer> {
+    host.borrow_mut().take::<HostedUnsavedChangesDialog>().and_then(DialogResult::ok).map(|answer| answer.answer)
+}
+
+/// The unsaved-changes question asks in the same words and the same order on every platform, Windows included: under
+/// the "Unsaved changes" title, exactly Don't Save, Cancel and Save from the start edge (never Yes or No), for closing
+/// and for quitting.
+#[trial]
+fn the_unsaved_question_asks_dont_save_cancel_save_on_every_platform() {
+    for scope in [CloseScope::Close, CloseScope::Quit] {
+        for os in [Os::Windows, Os::Linux, Os::Mac] {
+            let (_host, fixture) = unsaved_question(os, scope);
+            let dialog = *fixture.by_role(Role::ALERT_DIALOG).first().unwrap_or_else(|| panic!("{os:?} {scope:?}: the question shows"));
+            assert_eq!(fixture.tree().name_of(dialog.node), Some("Unsaved changes"), "{os:?} {scope:?}: one title");
+            for word in ["Yes", "No"] {
+                assert!(fixture.by_label(word).is_none(), "{os:?} {scope:?}: no {word} button");
+            }
+            let order = left_to_right(&fixture, &["Save", "Don't Save", "Cancel"]);
+            assert_eq!(order, ["Don't Save", "Cancel", "Save"], "{os:?} {scope:?}: Don't Save, Cancel, Save on every platform");
+        }
     }
+}
+
+/// Save is the default of the unsaved-changes question on every platform: it has the focus first and Enter answers
+/// it. Don't Save, which discards the edits, never has the focus first. Escape answers Cancel.
+#[trial]
+fn save_is_the_unsaved_questions_default_and_dont_save_never_is() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        for scope in [CloseScope::Close, CloseScope::Quit] {
+            let (host, mut fixture) = unsaved_question(os, scope);
+            let save = fixture.by_label("Save").expect("Save shows");
+            let dont_save = fixture.by_label("Don't Save").expect("Don't Save shows");
+            let focused = fixture.tree().focused_key();
+            assert!(focused == save.node && focused != dont_save.node, "{os:?} {scope:?}: Save has the focus first, not Don't Save");
+            fixture.key(egui::Key::Enter, Modifiers::NONE).idle(4);
+            assert_eq!(unsaved_answer(&host), Some(CloseAnswer::Save), "{os:?} {scope:?}: Enter answers Save");
+        }
+        let (host, mut fixture) = unsaved_question(os, CloseScope::Close);
+        fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+        assert_eq!(unsaved_answer(&host), Some(CloseAnswer::Cancel), "{os:?}: Escape answers Cancel");
+    }
+}
+
+/// Reverting can't be answered by accident: on every platform it asks Cancel, then Revert, Revert in the danger look;
+/// Cancel has the focus first, Enter with or without modifiers answers nothing even with the focus on Revert, and
+/// Escape answers Cancel. A click on Revert still answers Don't Save.
+#[trial]
+fn the_revert_question_asks_cancel_then_revert_and_enter_answers_nothing() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let (host, mut fixture) = unsaved_question(os, CloseScope::Revert);
+        assert_eq!(left_to_right(&fixture, &["Revert", "Cancel", "Save", "Don't Save"]), ["Cancel", "Revert"], "{os:?}: Cancel, then Revert");
+        let (cancel, revert) = (fixture.by_label("Cancel").expect("Cancel shows"), fixture.by_label("Revert").expect("Revert shows"));
+        assert_eq!(fixture.tree().focused_key(), cancel.node, "{os:?}: Cancel has the focus first");
+        fixture.key(egui::Key::Enter, Modifiers::NONE).idle(4);
+        assert_eq!(unsaved_answer(&host), None, "{os:?}: Enter on Cancel answers nothing");
+        assert!(host.borrow().is_open::<HostedUnsavedChangesDialog>(), "{os:?}: Enter leaves the question open");
+        for _ in 0..6 {
+            if fixture.tree().focused_key() == revert.node {
+                break;
+            }
+            fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+        }
+        assert_eq!(fixture.tree().focused_key(), revert.node, "{os:?}: Tab reaches Revert");
+        for mods in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+            fixture.key(egui::Key::Enter, mods).idle(4);
+            assert_eq!(unsaved_answer(&host), None, "{os:?}: {mods:?}+Enter on Revert answers nothing");
+            assert!(host.borrow().is_open::<HostedUnsavedChangesDialog>(), "{os:?}: {mods:?}+Enter leaves the question open");
+        }
+        fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+        assert_eq!(unsaved_answer(&host), Some(CloseAnswer::Cancel), "{os:?}: Escape answers Cancel");
+    }
+
+    let (host, mut fixture) = unsaved_question(Os::Mac, CloseScope::Revert);
+    let seen: Vec<craft_theme::Variant> =
+        fixture.styles_of(std::any::type_name::<craft_ui::buttons::Button<'static>>()).iter().map(|style| style.variant).collect();
+    assert!(seen.contains(&craft_theme::Variant::DANGER), "Revert is in the danger look: {seen:?}");
+    assert!(!seen.contains(&craft_theme::Variant::PRIMARY), "no button is the accented default: {seen:?}");
+    let revert = fixture.by_label("Revert").expect("Revert shows");
+    fixture.click(&revert).idle(4);
+    assert_eq!(unsaved_answer(&host), Some(CloseAnswer::DontSave), "Revert answers Don't Save");
 }
 
 /// The unsaved-changes dialog exposes Role::ALERT_DIALOG, with its title as its accessible name and its consequence
@@ -630,7 +702,7 @@ fn the_unsaved_dialog_exposes_alert_dialog_role_and_folds_reason_into_descriptio
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
 
     // 1. Without reason: Role::ALERT_DIALOG, label is "Unsaved changes", description contains the closing question.
-    host.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd"));
+    host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd")));
     fixture.idle(6);
     let dialogs = fixture.by_role(Role::ALERT_DIALOG);
     assert_eq!(dialogs.len(), 1, "the unsaved changes dialog exposes Role::ALERT_DIALOG");
@@ -641,12 +713,12 @@ fn the_unsaved_dialog_exposes_alert_dialog_role_and_folds_reason_into_descriptio
     assert!(desc_without_reason.contains("before closing"), "description conveys closing consequence: {desc_without_reason}");
 
     // Cancel to close
-    assert!(host.borrow_mut().cancel::<UnsavedChangesDialog>(fixture.ctx()));
+    assert!(host.borrow_mut().cancel::<HostedUnsavedChangesDialog>(fixture.ctx()));
     fixture.idle(4);
 
     // 2. With reason: Role::ALERT_DIALOG, description contains both the closing question and the save-failure reason.
     let reason_text = "Disk full or permission denied";
-    host.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").reason(reason_text));
+    host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").reason(reason_text)));
     fixture.idle(6);
     let dialogs = fixture.by_role(Role::ALERT_DIALOG);
     assert_eq!(dialogs.len(), 1, "reopened unsaved dialog with reason exposes Role::ALERT_DIALOG");
@@ -851,25 +923,6 @@ fn a_prompt_shows_an_icon_beside_its_message_and_a_note_under_it() {
     assert!(message.is_positive() && note.is_positive(), "both texts are painted: {message:?} {note:?}");
     assert!(message.left() > note.left() + 8.0, "the message starts after the icon: {message:?} vs {note:?}");
     assert!(note.top() > message.bottom() - 1.0, "the note is under the message");
-}
-
-/// A document app's save question words and orders its buttons the same on every platform: Don't Save, Cancel and
-/// Save last, with the app's title, question and note.
-#[trial]
-fn the_unsaved_question_can_ask_as_a_document_app_does() {
-    let host = Rc::new(RefCell::new(DialogHost::new()));
-    let mut fixture = running(&host);
-    fixture.os(Os::Linux);
-    host.borrow_mut().open(
-        UnsavedChangesDialog::new(CloseScope::Close, "poster.pdf")
-            .document_wording(true)
-            .title("Save changes to “poster.pdf” before closing?")
-            .message("Your changes will be lost if you don't save them."),
-    );
-    fixture.idle(6);
-    let at = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name:?} is a button")).rect.min.x;
-    assert!(at("Don't Save") < at("Cancel") && at("Cancel") < at("Save"), "Don't Save, Cancel, Save");
-    assert!(fixture.texts().iter().any(|run| run.text.contains("before closing?")), "the app's title is shown");
 }
 
 /// A row that fills the dialog's width and spreads its children (a count at the start, a Remove button at the end)
@@ -1304,6 +1357,79 @@ fn typing_in_a_freshly_opened_dialog_replaces_its_first_field() {
     assert_eq!(typed_into, [Some("7".to_owned()), Some("7".to_owned())]);
 }
 
+/// A dialog around an icon picker takes its size from the picker, so the category picked does not resize or move it.
+#[trial]
+fn a_dialog_around_the_icon_picker_keeps_its_size_across_categories() {
+    use craft_behavior::IconId;
+    use craft_ui::pickers::{IconPicker, IconPickerGroup, IconPickerGroups, IconPickerItem};
+    let size = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+    let seen = size.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let item = |key: u8, name: &str| IconPickerItem::new(key, name).icon(IconId::new("settings"));
+        let groups = vec![
+            IconPickerGroup::new("Selection", (0..40).map(|key| item(key, &format!("Tool {key}"))).collect()),
+            IconPickerGroup::new("Drawing", vec![item(100, "Brush")]),
+        ];
+        let mut value = None;
+        let mut open = true;
+        let shown = Dialog::new("Icons").collection_body().opened(Bind::bound(&mut open)).show(ui, |ui, _| {
+            IconPicker::new("Tool", Bind::bound(&mut value), &groups).group_display(IconPickerGroups::Filter).show(ui);
+        });
+        seen.set(shown.response.rect);
+    });
+    fixture.settle();
+    let all = size.get();
+    for name in ["Drawing", "All"] {
+        let tab = fixture.by_label(name).expect("the category's tab");
+        fixture.click(&tab).settle();
+        assert_eq!(size.get(), all, "the dialog moved or resized on {name}");
+    }
+}
+
+/// The width of a dialog around an icon picker of `columns` columns, with a filter tab for each of `groups`, in a
+/// window of 1440 by 900.
+fn icon_dialog_width(groups: &'static [&'static str], columns: usize) -> f32 {
+    use craft_behavior::IconId;
+    use craft_ui::pickers::{IconPicker, IconPickerGroup, IconPickerGroups, IconPickerItem};
+    let size = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = size.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let groups: Vec<IconPickerGroup<u8>> = groups
+            .iter()
+            .enumerate()
+            .map(|(at, name)| {
+                let items =
+                    (0..8u8).map(|key| IconPickerItem::new(at as u8 * 8 + key, format!("{name} {key}")).icon(IconId::new("settings"))).collect();
+                IconPickerGroup::new(*name, items)
+            })
+            .collect();
+        let mut value = None;
+        let mut open = true;
+        let shown = Dialog::new("Icons").collection_body().opened(Bind::bound(&mut open)).show(ui, |ui, _| {
+            IconPicker::new("Tool", Bind::bound(&mut value), &groups)
+                .group_display(IconPickerGroups::Filter)
+                .large_previews()
+                .columns(columns)
+                .show(ui);
+        });
+        seen.set(shown.response.rect);
+    });
+    fixture.room(vec2(1440.0, 900.0)).settle();
+    size.get().width()
+}
+
+/// A dialog around an icon picker is as wide as the picker's columns (storytold/wordcraft#7167): its filter row of
+/// one long name among short ones asks for its tabs' own widths, not for every tab as wide as the longest, which took
+/// the dialog to the most of the window it may have.
+#[trial]
+fn a_dialog_around_the_icon_picker_is_as_wide_as_its_columns() {
+    const MANY: &[&str] = &["Communication", "Art", "Fun", "Map", "Pet", "Sky", "Sun", "Toy"];
+    const ONE: &[&str] = &["Art"];
+    let (many, one) = (icon_dialog_width(MANY, 12), icon_dialog_width(ONE, 12));
+    assert_eq!(many, one, "the filter row widened the dialog past its 12 columns");
+    assert!(icon_dialog_width(ONE, 8) < one, "8 columns make a narrower dialog than 12");
+}
+
 /// A prompt's readers give the title, message, paragraphs and buttons it shows under the same host, without a `Ui`.
 #[trial]
 fn a_prompts_readers_give_what_it_shows() {
@@ -1406,6 +1532,93 @@ fn a_dialog_takes_its_padding_and_footer_button_height_from_the_dialog_sizes() {
         (follows.0 - dialog.0).abs() < 0.5 && (follows.1 - dialog.1).abs() < 0.5,
         "both follow the panel padding and the push button: {follows:?} and {dialog:?}"
     );
+}
+
+/// A dialog dragged by its title stays where it was dropped when it closes and opens again and when the window
+/// shrinks: it does not snap back to the middle of the window.
+#[trial]
+fn a_dragged_dialog_keeps_its_place_when_reopened_and_resized() {
+    let open = Rc::new(Cell::new(true));
+    let mut fixture = Fixture::new({
+        let open = open.clone();
+        move |ui| {
+            let mut now = open.get();
+            Dialog::new("Export").opened(Bind::bound(&mut now)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+                Text::new("Export body").show(ui);
+            });
+            open.set(now);
+        }
+    });
+    fixture.room(vec2(1600.0, 960.0)).settle();
+    let dialog = |fixture: &Fixture| fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+    let before = dialog(&fixture);
+    let title = fixture.texts().iter().find(|run| run.text == "Export").expect("the title is painted").rect;
+    let by = vec2(80.0, 60.0);
+    fixture.drag_at(title.center(), by).settle();
+    let moved = dialog(&fixture);
+    let shift = moved.min - before.min;
+    assert!(shift.x > by.x / 2.0 && shift.y > by.y / 2.0, "the dialog follows the drag: {before:?} then {moved:?}");
+    open.set(false);
+    fixture.settle();
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "the dialog closes");
+    open.set(true);
+    fixture.settle();
+    let reopened = dialog(&fixture);
+    assert!(reopened.min.distance(moved.min) < 1.0, "reopening keeps the dragged place: {moved:?} then {reopened:?}");
+    fixture.room(vec2(1500.0, 900.0)).settle();
+    let resized = dialog(&fixture);
+    assert!(resized.min.distance(moved.min) < 1.0, "a smaller window keeps the dragged place: {moved:?} then {resized:?}");
+}
+
+/// The unsaved question answered once asks again when the app opens it again (the next package's question): its
+/// open state is the app's, not a slot that outlives the answer.
+#[trial]
+fn an_answered_unsaved_question_shows_again_when_opened_again() {
+    let open = Rc::new(Cell::new(true));
+    let answers = Rc::new(Cell::new(0));
+    let mut fixture = Fixture::new({
+        let (open, answers) = (open.clone(), answers.clone());
+        move |ui| {
+            let mut now = open.get();
+            if UnsavedChangesDialog::new(CloseScope::Close, "package.pkg").opened(Bind::bound(&mut now)).show(ui).answer.is_some() {
+                answers.set(answers.get() + 1);
+            }
+            open.set(now);
+        }
+    });
+    for round in 0..2 {
+        open.set(true);
+        fixture.idle(6);
+        let cancel = fixture.by_label("Cancel").unwrap_or_else(|| panic!("open {round}: the question shows"));
+        fixture.click(&cancel).idle(4);
+        assert_eq!(answers.get(), round + 1, "open {round}: Cancel answers");
+        assert!(!open.get() && fixture.by_label("Cancel").is_none(), "open {round}: the answer closes the question");
+    }
+}
+
+/// The unsaved question shown without an `opened` binding asks afresh after an answer: the next question, under the
+/// same id, opens without the app giving it an id of its own.
+#[trial]
+fn an_unbound_unsaved_question_opens_again_after_an_answer() {
+    let asking = Rc::new(Cell::new(true));
+    let answers = Rc::new(Cell::new(0));
+    let mut fixture = Fixture::new({
+        let (asking, answers) = (asking.clone(), answers.clone());
+        move |ui| {
+            if asking.get() && UnsavedChangesDialog::new(CloseScope::Close, "package.pkg").show(ui).answer.is_some() {
+                answers.set(answers.get() + 1);
+                asking.set(false);
+            }
+        }
+    });
+    for round in 0..2 {
+        asking.set(true);
+        fixture.idle(6);
+        let cancel = fixture.by_label("Cancel").unwrap_or_else(|| panic!("question {round}: it shows"));
+        fixture.click(&cancel).idle(4);
+        assert_eq!(answers.get(), round + 1, "question {round}: Cancel answers");
+        assert!(fixture.by_label("Cancel").is_none(), "question {round}: the answer closes the question");
+    }
 }
 
 /// An alert moves by its title row, as every dialog does: a prompt was fixed in place, so a message over the part of

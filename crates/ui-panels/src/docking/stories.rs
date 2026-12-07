@@ -13,7 +13,7 @@ use crate::contract::SizeLimits;
 use crate::contract::{Bind, MemoKey, Props as _, Show as _, ShowContainer as _, Tracked, Validity};
 use crate::menu::{Menu, PanelRow};
 use crate::runtime::commands::CommandRef;
-use crate::runtime::env::Message;
+use crate::runtime::env::{Env, Message};
 use crate::tabs::PanelTabLook;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use craft_behavior::dock::{Layout, Node, SplitSize};
@@ -71,6 +71,35 @@ fn columns(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (layout, layout_at) = data.value_at("dock", two_columns());
     let shown = layout.clone();
     dock(ui, layout_at.bind(layout), &shown, revision)
+}
+
+const PAIR_DEFAULT: SplitSize = SplitSize::FixedFirst(120.0);
+
+/// A pair whose first pane is 120 points wide: a drag keeps the points, and a double click on the divider sets the
+/// default back.
+#[story(SplitArea<'static, usize>, covers = [], drive = Drive::Custom(drag_handle))]
+fn a_pair_sized_in_points(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let size = *data.value("size", PAIR_DEFAULT);
+    let least = Env::of(ui).tokens.size.control.md;
+    let limits = move |_: &usize| SizeLimits::at_least(Vec2::splat(least));
+    // The rules read only `least`: it is their revision.
+    let area =
+        SplitArea::pair("Pair", Axis::X, (LAYERS, CHANNELS), size, FrameRules::new(&limits), u128::from(least.to_bits())).show(ui, |ui, body| {
+            for (anchor, rect) in body.group_frames::<usize>() {
+                let panels = titles(&[anchor]);
+                let active = panels[0].key;
+                DockGroup::new(anchor, Titles::from_content(panels), active).show_at(ui, rect, |_, _| ());
+            }
+        });
+    for event in area.output.pair_size() {
+        if let Some(next) = event.value() {
+            *data.value("size", PAIR_DEFAULT) = *next;
+        }
+    }
+    if area.output.reset.is_some() {
+        *data.value("size", PAIR_DEFAULT) = PAIR_DEFAULT;
+    }
+    area.output.edit.into()
 }
 
 #[story(SplitArea<'static, usize>, covers = [Mixed], drive = Drive::Custom(drag_handle))]

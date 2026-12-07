@@ -144,6 +144,9 @@ pub struct TextOptions {
     /// A press on a part declared `holds_drafts`, or on a popup layer above the field, leaves the focused draft
     /// unapplied.
     pub holds_drafts: bool,
+    /// With `holds_drafts`, a held press leaves the draft and its caret as typed, where it otherwise writes the draft in
+    /// the codec's form and selects it: a field whose draft is a search query.
+    pub holds_as_typed: bool,
     /// Set from the codec by `PartsCx::text`, never by hosts: a pasted text that this says is whole replaces all the
     /// text instead of the selection. It gets the paste as copied; the codec trims it.
     // PLAN: no `Send + Sync`: `Codec` and `PartsCx::text`'s codec are not `Send`.
@@ -211,6 +214,7 @@ impl Default for TextOptions {
             unparsed: None,
             own_menu: false,
             holds_drafts: false,
+            holds_as_typed: false,
             whole_paste: None,
             submit_key: SubmitKey::CommandEnter,
             resting: None,
@@ -241,6 +245,7 @@ impl std::fmt::Debug for TextOptions {
             .field("tab", &self.tab)
             .field("caret", &self.caret)
             .field("holds_drafts", &self.holds_drafts)
+            .field("holds_as_typed", &self.holds_as_typed)
             .finish_non_exhaustive()
     }
 }
@@ -354,6 +359,13 @@ pub struct EditorState<'a> {
     pub caret_at: TextPos,
     /// The selection.
     pub selection: Option<(TextPos, TextPos)>,
+    /// The edits since the previous text report, in application order. Each tuple gives the character offset,
+    /// removed character count and inserted character count. The text is the report's visible `lines` joined with
+    /// `\n`: a line break counts as one character, and hidden lines are not counted. The first edit applies to the
+    /// previous report's text, each later edit to the text the edit before it produced, and the result must equal
+    /// this report's text.
+    /// An omitted or empty list uses a text diff for accessibility selections.
+    pub text_edits: Option<&'a [(usize, usize, usize)]>,
     /// The editor shows marked text of an input method. An editor that ends the composition itself (a press in its
     /// text, a selection, an app edit over the marked text) reports `false` and the OS composition is interrupted;
     /// an editor that shows no marked text reports `false` throughout.
@@ -391,6 +403,7 @@ impl<'a> EditorState<'a> {
             lines,
             caret_at,
             selection: None,
+            text_edits: None,
             composing: false,
             shows_marked: false,
             can_undo: false,
@@ -405,6 +418,13 @@ impl<'a> EditorState<'a> {
     pub const fn marked(mut self, composing: bool) -> Self {
         self.shows_marked = true;
         self.composing = composing;
+        self
+    }
+
+    /// Reports the applied edits since the previous text report, using character offsets and counts.
+    #[must_use]
+    pub const fn text_edits(mut self, edits: &'a [(usize, usize, usize)]) -> Self {
+        self.text_edits = Some(edits);
         self
     }
 }

@@ -1,13 +1,13 @@
 //! The view tools: what a gesture asks the app's view to become, and the checks every tool owes the canvas.
 
-use craft_behavior::CanvasView;
 use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::Vec2 as DocVec;
 use craft_behavior::kurbo::{Point, Rect, Size};
+use craft_behavior::{CanvasView, ZoomScheme};
 use craft_keymap::Mods;
 use craft_ui::canvas::{
     Canvas, CanvasTool, HandTool, LayerBounds, Momentary, MomentaryCommands, MomentaryShift, MomentaryTool, NavigationOptions, RotateViewTool,
-    ToolHost, ToolReadout, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool, tool_pass,
+    ToolHost, ToolReadout, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomDrag, ZoomTool, tool_pass,
 };
 use craft_ui::contract::{Bind, ShowContainer as _};
 use craft_ui::runtime::access::Role;
@@ -17,6 +17,9 @@ use craft_ui::testing::{Fixture, ToolFixture, pointer, trial};
 use egui::{Event, Modifiers, Pos2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+#[path = "../../../src/canvas/zoom_motion_scrub_shift_snap_tests.rs"]
+pub(crate) mod zoom_motion_scrub_shift_snap_tests;
 
 /// The document the rigs show.
 const DOCUMENT: Size = Size::new(1200.0, 900.0);
@@ -192,6 +195,40 @@ fn view_commands_run_with_their_facts_and_are_disabled_without() {
             "{command:?} leaves the view without its fact"
         );
     }
+}
+
+/// A document with no edges has no size for Fill Screen to cover: the command is disabled and leaves the view as it is.
+#[trial]
+fn fill_screen_is_disabled_on_a_document_with_no_edges() {
+    let ppp = 2.0;
+    let scheme = craft_behavior::ZoomScheme::PHOTOSHOP;
+    let start = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0)), Point::new(2000.0, 1500.0), 0.1);
+    let open = ViewTarget::unbounded(Rect::new(0.0, 0.0, 4000.0, 3000.0));
+    let mut view = start;
+    assert!(!ViewCommands::FillScreen.available(&start, &open, None, ppp, &scheme), "Fill Screen needs a document with edges");
+    assert!(!ViewCommands::FillScreen.apply(&mut view, &open, None, ppp, &scheme) && view == start, "Fill Screen leaves the view");
+    let edged = ViewTarget::from(Size::new(4000.0, 3000.0));
+    assert!(ViewCommands::FillScreen.available(&start, &edged, None, ppp, &scheme), "a document with edges still fills");
+}
+
+/// Fit on Screen with no margin fills the view edge to edge on the fitted side; the default leaves room around it.
+#[trial]
+fn fit_on_screen_with_no_margin_fills_the_view_edge_to_edge() {
+    let ppp = 1.0;
+    let size = Size::new(1000.0, 1000.0);
+    let start = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)), Point::new(500.0, 500.0), 0.1);
+    let scheme = craft_behavior::ZoomScheme::PHOTOSHOP;
+    let fitted = |target: ViewTarget| {
+        let mut view = start;
+        ViewCommands::FitOnScreen.apply(&mut view, &target.fit_ceiling(scheme.max_device()), None, ppp, &scheme);
+        let corners = [Point::ZERO, Point::new(size.width, size.height)].map(|corner| view.to_screen(corner));
+        egui::Rect::from_two_pos(corners[0], corners[1])
+    };
+    let edge = fitted(ViewTarget::new(size).fit_margin(0.0));
+    let margined = fitted(ViewTarget::new(size));
+    assert!(start.rect.expand(0.5).contains_rect(edge), "the image stays inside the view: {edge:?}");
+    assert!((edge.height() - start.rect.height()).abs() < 0.5, "the image spans the view's height: {edge:?} in {:?}", start.rect);
+    assert!(margined.height() < edge.height(), "the default margin leaves room around the image: {margined:?} against {edge:?}");
 }
 
 #[trial]
@@ -514,7 +551,7 @@ fn a_held_zoom_press_zooms_about_its_point_at_a_frame_rate_independent_rate() {
         let mut rig = Rig::new(ZoomTool::new(options(|o| o.animated_zoom = animated)), |room| turned(room, 0.0, false));
         let (before, at, device) = (rig.view(), rig.centre() + egui::vec2(80.0, 50.0), rig.device());
         rig.press(at);
-        for _ in 0..(0.9 / dt).round() as usize {
+        for _ in 0..(2.0 / dt).round() as usize {
             rig.tick(dt, Vec::new());
         }
         // The release comes in the pass of the last frame, so both rates end at the same time.
@@ -545,7 +582,8 @@ fn a_held_zoom_press_zooms_about_its_point_at_a_frame_rate_independent_rate() {
     rig.press(at);
     rig.drag_to(at, at + egui::vec2(100.0, 0.0), 4, FRAME);
     rig.release(at + egui::vec2(100.0, 0.0), FRAME);
-    assert!((rig.device() / device - 2.0).abs() < 1e-3, "a drag scrubs one doubling per 100 points: {}", rig.device() / device);
+    let scrub = ZoomDrag::scrub_zoom(device, 100.0, DOCUMENT, &ZoomScheme::PHOTOSHOP) / device;
+    assert!((rig.device() / device - scrub).abs() < 1e-3, "a drag within the delay scrubs: {} against {scrub}", rig.device() / device);
 }
 
 #[trial]

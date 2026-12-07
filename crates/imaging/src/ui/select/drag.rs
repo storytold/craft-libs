@@ -69,9 +69,13 @@ pub fn drag_kind(probe: &dyn SelectionProbe, at: Point, mods: Mods, bar: Selecti
 }
 
 /// The cursor over the selection for a press with `mods`, or `None` for the tool's own: `Outline` shows the move
-/// cursor, `Pixels` the arrow with the scissors badge (the copy badge for Cmd+Alt), a floating piece the plain arrow
-/// (the copy badge for Cmd+Alt). While `dragging`, `Outline` keeps the move cursor and `Pixels` shows the hollow
+/// cursor, `Pixels` the arrow with the scissors badge (the probe's [`uncut_layer_cursor`] when the active layer has no
+/// pixels to cut; the copy badge for Cmd+Alt), a floating piece the plain arrow
+/// (the copy badge for Cmd+Alt). Cmd+Shift shows what Cmd alone would, though the press does not cut
+/// (`drag_kind` answers `None` for it); not over a floating piece. While `dragging`, `Outline` keeps the move cursor and `Pixels` shows the hollow
 /// arrowhead.
+///
+/// [`uncut_layer_cursor`]: SelectionProbe::uncut_layer_cursor
 pub fn cursor_over(
     probe: &dyn SelectionProbe,
     at: Point,
@@ -87,11 +91,19 @@ pub fn cursor_over(
     }
     // `drag_kind` answers over a floating piece only on the piece.
     let on_piece = probe.floating();
+    // Cmd+Shift shows the scissors where Cmd alone would cut, though its press is not a cut.
+    if mods.cmd && mods.shift && !mods.alt && !on_piece {
+        let cmd = Mods { shift: false, ..mods };
+        return matches!(drag_kind(probe, at, cmd, bar, rule), Some(DragKind::Pixels { copy: false }))
+            .then(|| probe.uncut_layer_cursor().unwrap_or_else(|| PaintedCursor::badged(CursorIcon::Default, CursorBadge::Scissors).into()));
+    }
     Some(match drag_kind(probe, at, mods, bar, rule)? {
         DragKind::Pixels { copy: true } => PaintedCursor::badged(CursorIcon::Default, CursorBadge::Copy).into(),
         _ if on_piece => CursorIcon::Default.into(),
         DragKind::Outline => CursorIcon::Move.into(),
-        DragKind::Pixels { copy: false } => PaintedCursor::badged(CursorIcon::Default, CursorBadge::Scissors).into(),
+        DragKind::Pixels { copy: false } => {
+            probe.uncut_layer_cursor().unwrap_or_else(|| PaintedCursor::badged(CursorIcon::Default, CursorBadge::Scissors).into())
+        }
     })
 }
 
@@ -181,10 +193,50 @@ impl InsideDrag {
     }
 }
 
-/// The offset that snaps the moved selection's bounds `rect` to the canvas's targets: every kind but the selection's own
-/// edges, which move with it.
-pub(super) fn moved_selection_snap(cx: &mut craft_ui::canvas::ToolContext<'_>, rect: kurbo::Rect) -> Vec2 {
-    cx.snap_rect_of(rect, SnapKinds::ALL.without(SnapKind::Selection))
+/// The View > Snap To targets a selection tool's gestures snap to: the corners of a drawn marquee, and the bounds of a
+/// dragged selection. A tool takes them with its `snapping(..)` setter; [`SelectSnap::ALL`] by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SelectSnap {
+    /// The kinds a drawn rectangle or ellipse marquee's corners snap to (the press and the pointer while it sizes the
+    /// marquee).
+    pub draw: SnapKinds,
+    /// The kinds a dragged selection's bounds snap to. The selection's own edges never take part: they move with it.
+    pub moved: SnapKinds,
+}
+
+impl SelectSnap {
+    /// Every kind for both gestures (the selection's own edges aside for a drag): the default.
+    pub const ALL: SelectSnap = SelectSnap { draw: SnapKinds::ALL, moved: SnapKinds::ALL };
+
+    /// Photoshop's: a marquee's corners snap to neither other layers' edges and centres nor the document's edges, and
+    /// a dragged selection snaps to no layer's edges or centre (it still snaps to the document's edges). Guides, the
+    /// grid, the document's centre and the selection keep snapping a marquee's corners.
+    pub const PHOTOSHOP: SelectSnap = SelectSnap {
+        draw: SnapKinds::ALL.without(SnapKind::LayerEdge).without(SnapKind::LayerCenter).without(SnapKind::Bounds),
+        moved: SnapKinds::ALL.without(SnapKind::LayerEdge).without(SnapKind::LayerCenter),
+    };
+}
+
+impl SelectSnap {
+    /// The kinds the pointer of a `kind` marquee snaps to: [`draw`](Self::draw) for a rectangle or ellipse, every kind
+    /// for the Single Row and Single Column Marquees.
+    pub(super) fn corners(self, kind: super::MarqueeKind) -> SnapKinds {
+        if kind.is_line() { SnapKinds::ALL } else { self.draw }
+    }
+}
+
+impl Default for SelectSnap {
+    /// [`SelectSnap::ALL`].
+    fn default() -> Self {
+        SelectSnap::ALL
+    }
+}
+
+/// The offset that snaps the moved selection's bounds `rect` to the canvas's targets of a kind in `kinds` but the
+/// selection's own edges, which move with it.
+pub(super) fn moved_selection_snap(cx: &mut craft_ui::canvas::ToolContext<'_>, rect: kurbo::Rect, kinds: SnapKinds) -> Vec2 {
+    cx.snap_rect_of(rect, kinds.without(SnapKind::Selection))
 }
 
 /// The value's offset plus the snap of the press `bounds` moved by it; the offset itself without bounds. A value that

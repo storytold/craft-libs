@@ -19,6 +19,7 @@ use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use crate::text::NumberField;
 use craft_behavior::IconId;
 use craft_behavior::kurbo::Size;
+use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
 use egui::{Key, Modifiers, Ui};
 
@@ -45,6 +46,17 @@ fn items() -> Vec<BarItem> {
 #[story(Bar<'static>, covers = [Default], drive = Drive::Never)]
 fn bar(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Bar::new("Tools", BarKind::Tool)
+        .show(ui, |ui, _| {
+            BarItems::new(items()).show(ui);
+        })
+        .into()
+}
+
+/// A tool bar whose members are at the small control size: the icon buttons sit closer together than the standard bar's.
+#[story(Bar<'static>, covers = [], drive = Drive::Never)]
+fn bar_small_controls(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Bar::new("Tools", BarKind::Tool)
+        .control_size(ControlSize::Sm)
         .show(ui, |ui, _| {
             BarItems::new(items()).show(ui);
         })

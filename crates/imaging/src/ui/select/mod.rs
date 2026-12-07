@@ -33,6 +33,7 @@
 //! ```
 //!
 //! Every tool has the setter `operation(..)`, and the marquee `kind(..)` and `constraint(..)`; each returns the tool.
+//! The Marquee, Lasso and Polygonal Lasso also take `snapping(..)`, the [`SelectSnap`] targets their gestures snap to.
 //! The Polygonal Lasso takes the secondary button while its outline is open and retracts the last vertex on it, so
 //! the app needs no call for the right click.
 //!
@@ -45,7 +46,7 @@
 //! [`CanvasTool`]: craft_ui::canvas::CanvasTool
 
 use craft_behavior::geometry::SelectionOperation;
-use craft_behavior::{EditEvent, GestureId, PixelSize};
+use craft_behavior::{Cursor, EditEvent, GestureId, PixelSize};
 use craft_ui::canvas::{CanvasSpace, ToolContext};
 use egui::Pos2;
 use kurbo::{Point, Rect};
@@ -59,7 +60,7 @@ mod polygon;
 pub(crate) mod stories;
 
 pub mod operations;
-pub use drag::{InsideDrag, PressRule, cursor_over, drag_kind};
+pub use drag::{InsideDrag, PressRule, SelectSnap, cursor_over, drag_kind};
 pub use lasso::{LassoTool, paint_outline};
 pub use magnetic::{EdgeSearch, EdgeTracer, MagneticLassoTool, MagneticOutlineView, MagneticSettings};
 pub use marquee::{MarqueeKind, MarqueeTool};
@@ -238,6 +239,13 @@ pub trait SelectionProbe {
     /// [`inside_selection`](Self::inside_selection).
     fn on_floating(&self, at: Point) -> bool {
         self.inside_selection(at)
+    }
+
+    /// The cursor Cmd shows inside the selection when the active layer has no pixels to cut (a type layer): the app's
+    /// Move tool cursor. Only the hover cursor follows it; the drag stays what [`drag_kind`] answers. Default: `None`,
+    /// the scissors.
+    fn uncut_layer_cursor(&self) -> Option<Cursor> {
+        None
     }
 }
 

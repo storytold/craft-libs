@@ -4,7 +4,7 @@ use super::request;
 use super::{ItemsHooks, Renaming};
 use crate::contract::collection::{CollectionEvent, LeadSource, Rename};
 use crate::contract::{Collection, Cx};
-use craft_behavior::{EditEvent, Mixed};
+use craft_behavior::{EditEvent, ItemLayout as _, Mixed};
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Section identity stays intact while a collection explicitly opts its title into renaming.
@@ -37,7 +37,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// A rename requested from outside (`request_rename`): the lead moves to the item, the item is revealed and its
-    /// rename field opens.
+    /// rename field opens. A request for an item that is not shown does nothing.
     pub(super) fn requested_rename(&mut self, comp: &C, cx: &mut Cx<'_, C>, layout: &C::ItemLayout) {
         if request::take_cancel_rename::<C::Key>(&cx.core.ctx, cx.core.id) {
             if let Some(key) = self.renaming.key.take() {
@@ -54,7 +54,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             return;
         }
         let Some(key) = request::take_rename::<C::Key>(&cx.core.ctx, cx.core.id) else { return };
+        // An item in a closed group has no editor, so the request opens no rename and leaves the lead where it is.
         if let Some(at) = self.index_of(&key)
+            && layout.shown(at)
             && self.can_rename_at(comp, at)
         {
             self.move_lead(at, LeadSource::Keys);
