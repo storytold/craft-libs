@@ -138,6 +138,21 @@ pub enum StartAction {
     ExpandPinned(PathBuf),
 }
 
+/// How far a [`StartLayout::Greeting`] page stands from its room's edges, app-wide. An app sets it once at its root
+/// (`RootEnv::values`); the default is `Regular`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum GreetingInset {
+    /// The regular padding (`space.pad.regular`), as the gallery's body beside its rail.
+    #[default]
+    Regular,
+    /// The roomy padding (`space.pad.roomy`): a page of its own with no rail beside it.
+    Roomy,
+    /// The page margin (`space.inset.page_margin`), as a Column page stands from its sides: FilmCraft's Import page.
+    PageMargin,
+}
+
 /// How the start screen is laid out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -294,10 +309,10 @@ type AppSection<'a> = (Label, RefCell<&'a mut dyn FnMut(&mut Ui)>);
 ///   [`app_section`](StartScreen::app_section) when it gives one, Templates when it gives any, then the host's
 ///   [`StartPlace::AfterSections`] sections, in call order. The page scrolls as a whole, and each grid and list takes
 ///   the height of its rows.
-/// - **Greeting layout.** With `layout(StartLayout::Greeting)` the page shows the `title`, the templates (under
-///   `templates_title` when set), the `more_templates` link, then the recent files as rows in the order the app gave
-///   them (under `recent_title` when set), then the app's own section: no view switch, no sort, no Pinned Folders and
-///   no drop card.
+/// - **Greeting layout.** With `layout(StartLayout::Greeting)` the page, inset by the roomy padding, shows the `title`,
+///   the templates (under `templates_title` when set), the `more_templates` link, then the recent files as rows in the
+///   order the app gave them (under `recent_title` when set; omitted with `max_recent(0)`), then the app's own section:
+///   no view switch, no sort, no Pinned Folders and no drop card.
 /// - **Recent files.** A grid of cards or a list, by the `view` binding, in the order of the `sort` binding. A click or
 ///   Enter opens a file; arrows move; the context menu (secondary click, the menu key or Shift+F10) and the
 ///   [`StartRecentCommands`] remove it from the list, clear the list or show it in its folder. A file's
@@ -312,7 +327,7 @@ type AppSection<'a> = (Label, RefCell<&'a mut dyn FnMut(&mut Ui)>);
 ///   [`ThumbKey`] at the size it paints: a placeholder until the picture is ready, a failure mark when loading failed,
 ///   the file icon when the source has no picture for the key. Without it cards show the file icon.
 /// - **Links.** `links` adds a rail beside the page (New and Open, then the links) in a room that holds the rail and
-///   the sections' least width, host sections included, else the links follow the sections. A double click on the
+///   the sections' natural width, host sections included, else the links follow the sections. A double click on the
 ///   page's own room opens a file, as Open does.
 /// - **No recent files.** With a `drop_hint` the Recent section is a card that opens a file on a click, Enter or Space.
 /// - **State.** The app owns the list, the view and the sort. The screen writes a changed view or sort through its
@@ -336,7 +351,7 @@ pub struct StartScreen<'a> {
     /// The template cards; the section is left out when there are none.
     #[prop]
     templates: &'a [Template],
-    /// At most this many recent files show.
+    /// At most this many recent files show; zero omits the Recent section.
     #[prop]
     max_recent: usize,
     /// The time the age lines count from, in seconds since the Unix epoch. Without it the cards show no age.
@@ -545,7 +560,7 @@ impl<'a> StartScreen<'a> {
     }
 
     /// Shows `body` as a host section at `place` on the start screen, after the sections given there before it. Its
-    /// least width counts in whether the rail fits beside the page.
+    /// natural width (a line of text at its full length) counts in whether the rail fits beside the page.
     pub fn section(mut self, place: StartPlace, body: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
         self.sections.push((place, RefCell::new(Box::new(body))));
         self
@@ -809,10 +824,17 @@ impl StartScreen<'_> {
             }
             link_items(ui, links, false);
         };
-        let page_stack = || Stack::new().gap(Gap::Section).pad(Pad::Regular).fill_width();
+        // A Greeting page stands the padding its app's `GreetingInset` asks from the room's edges (the regular padding
+        // by default); the gallery keeps the regular padding of a body beside its rail.
+        let page_pad = match (layout, env.get::<GreetingInset>()) {
+            (StartLayout::Greeting, GreetingInset::PageMargin) => Pad::PageMargin,
+            (StartLayout::Greeting, GreetingInset::Roomy) => Pad::Roomy,
+            _ => Pad::Regular,
+        };
+        let page_stack = || Stack::new().gap(Gap::Section).pad(page_pad).fill_width();
         // The page stack fills its room, so its own measure is the room. The least width is that of the same body in a
         // content-sized column, where a fill-width child only follows the column.
-        let page_content = || Stack::new().gap(Gap::Section).pad(Pad::Regular);
+        let page_content = || Stack::new().gap(Gap::Section).pad(page_pad);
         // The host's sections at `place`, each one child of the page, so they stand one section gap apart.
         let host_sections = |ui: &mut Ui, place: StartPlace| {
             for (_, body) in sections.iter().filter(|(held, _)| *held == place) {
@@ -925,12 +947,14 @@ impl StartScreen<'_> {
             return StartOutput { response, actions: actions.into_inner() };
         }
 
-        // The rail stands beside the sections when the room holds the rail, the gap and the sections' least width; a
-        // narrower page keeps New and Open in its row and lists the links after the sections.
+        // The rail stands beside the sections when the room holds the rail, the gap and the width the sections take in a
+        // content-sized column, a line of text at its full length; a narrower page keeps New and Open in its row and
+        // lists the links after the sections. That is the sections' natural width (`Proposal::Ideal`), not their least,
+        // where a wrapping line counts as its longest word.
         let rail = !links.is_empty() && {
             let rail_width = rail_stack().measure_in(ui, Proposal::Ideal, |ui, _| rail_body(ui)).x;
-            let sections_least = page_content().measure_in(ui, Proposal::Min, |ui, cx| page_body(ui, cx, true, None)).x;
-            ui.available_width() >= rail_width + env.tokens.space.gap.section + sections_least
+            let sections_width = page_content().measure_in(ui, Proposal::Ideal, |ui, cx| page_body(ui, cx, true, None)).x;
+            ui.available_width() >= rail_width + env.tokens.space.gap.section + sections_width
         };
 
         // The page senses its own surface for the empty-room double click (`BodyCx::surface_double_pressed`). A pass reads
@@ -1200,7 +1224,7 @@ struct GreetingHeadings<'p> {
 /// do not apply to it.
 fn greeting_body(page: &Page<'_>, ui: &mut Ui, headings: GreetingHeadings<'_>, templates: &[Template], recent: &[RecentFile], max_recent: usize) {
     if let Some(title) = headings.title {
-        Text::new(title.clone()).role(TypeRole::Heading).show(ui);
+        Text::new(title.clone()).role(TypeRole::PageTitle).show(ui);
     }
     if !templates.is_empty() {
         match page.templates_title {
@@ -1216,6 +1240,9 @@ fn greeting_body(page: &Page<'_>, ui: &mut Ui, headings: GreetingHeadings<'_>, t
         if panel.show(ui, |ui, _| clicked(&Link::new(label.clone()).id_salt("more-templates").show(ui))).inner == Some(true) {
             page.push(StartAction::MoreTemplates);
         }
+    }
+    if max_recent == 0 {
+        return;
     }
     // The list draws its own section; the app's title heads it and names the list, in place of the built-in word.
     let mut list = RecentList::new(recent).max_recent(max_recent).now(page.now).rows(page.recent_rows);

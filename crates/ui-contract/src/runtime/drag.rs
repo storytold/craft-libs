@@ -140,6 +140,9 @@ pub struct OsFile {
     pub mime: String,
     /// The file's content, on platforms that give no path; read only for a dropped file.
     pub bytes: Option<Arc<[u8]>>,
+    /// A dropped file the page holds by reference (`InstallSpec::drops_by_reference`, wasm32): no path and no bytes
+    /// until the app resolves the handle. `None` for every native drop.
+    pub handle: Option<craft_host::FileHandle>,
 }
 
 /// The payload of a drag that comes from the OS: files held over the window, then the files dropped. Targets take it
@@ -162,6 +165,13 @@ pub trait DropTarget<P: ?Sized> {
 
     /// Where `drop` would land, a value the ghost layer paints.
     fn mark(&self, drop: &Self::Drop) -> DropMark;
+
+    /// The script key and the name of the mark of `drop` as an access node: a target registered with [`zone_target`]
+    /// reports the mark it shows as a read-only node keyed so at the mark's rect, so automation reads where the drop
+    /// would land in the access tree. `None`, the default, reports no node.
+    fn mark_node(&self, _drop: &Self::Drop) -> Option<(Arc<str>, Label)> {
+        None
+    }
 
     /// Whether the target takes OS file drops (`OsFiles`) while a modal layer above it holds input, as an app whose
     /// alerts let files through (VectorCraft placed files dropped under its alert). By default a modal refuses them.
@@ -533,6 +543,16 @@ pub(crate) fn running(ctx: &Context) -> bool {
 /// the user, so an Escape no longer cancels it and its ghost and mark no longer paint.
 pub(crate) fn delivering(ctx: &Context) -> bool {
     board(ctx, |board| board.session.as_ref().is_some_and(|session| session.local_release.is_some() || session.released.is_some()))
+}
+
+/// Whether a released drag's drop is still on its way: the session's button went up in this pass or its release was
+/// seen, and no target has taken the drop yet. A drop is delivered in the pass after its release, so input that
+/// released a drag has not been processed until then; a release no target takes ends the session in its own pass.
+pub(crate) fn awaiting_delivery(ctx: &Context) -> bool {
+    let release = pointer::frame_raw(ctx).release;
+    board(ctx, |board| {
+        board.session.as_ref().is_some_and(|session| !session.os && !session.taken && (session.released.is_some() || release == Some(session.button)))
+    })
 }
 
 /// Ends the session without a drop; the source's press ends with it, in the window the session started in, so nobody
@@ -1024,9 +1044,86 @@ pub(crate) fn target_of<T: DropTarget<dyn Any + Send + Sync>>(
 /// `Pointer::drop_target` over a zone the caller names instead of its own visible rect: the drop of a payload of type
 /// `P` released over `zone`, with the same layer order, operation and mark as a component's own target. `owner` is the
 /// caller's stable id; it registers in every pass a drag may reach the zone. The mark paints in the tokens of `ui`, the
-/// `Ui` that draws the zone.
+/// `Ui` that draws the zone. While the target's mark shows (it won the pass before and accepts in this one), a
+/// [`DropTarget::mark_node`] of the drop is reported as a read-only access node at the mark's rect, under `ui`.
 pub fn zone_target<P: Send + Sync + 'static, T: DropTarget<P>>(ui: &egui::Ui, owner: Id, zone: DropZone, target: &T) -> Option<T::Drop> {
-    target_of(ui.ctx(), owner, zone, Env::of(ui).tokens.clone(), TypeId::of::<P>(), &Typed::new(target))
+    let noted = Noted { target: Typed::new(target), seen: std::cell::RefCell::new(None) };
+    let ordinal = next_ordinal(ui.ctx(), owner);
+    let drop = target_of(ui.ctx(), owner, zone, Env::of(ui).tokens.clone(), TypeId::of::<P>(), &noted);
+    if let Some(((key, label), mark)) = noted.seen.into_inner()
+        && winning(ui.ctx(), owner, ordinal)
+    {
+        report_mark_node(ui, owner, zone.layer, mark, key, &label);
+    }
+    drop
+}
+
+/// The part of a zone target's mark node: `MARK_NODE.at(<key's salt>)`.
+const MARK_NODE: craft_behavior::PartKey = craft_behavior::PartKey::new("drop mark");
+
+/// Reports the mark `mark` (in the space of `layer`) of `owner`'s target as a read-only node keyed `key`, named
+/// `label`, under the node of `ui`.
+fn report_mark_node(ui: &egui::Ui, owner: Id, layer: Layer, mark: DropMark, key: Arc<str>, label: &Label) {
+    use crate::runtime::access::{self, Name, Role, SubDecl, SubNode};
+    let ctx = ui.ctx();
+    let mark = areas::layer_map(ctx, layer).map_or(mark, |map| mark.mapped(|point| map.to_screen(point)));
+    let rect = match mark {
+        DropMark::Line { from, to } => Rect::from_two_pos(from, to),
+        DropMark::Into(rect) | DropMark::Region { area: rect, .. } => rect,
+    };
+    let mut node = SubNode::new(MARK_NODE.at(crate::runtime::memory::key_salt(&key)), Role::GRAPHICS_OBJECT);
+    let env = Env::of(ui);
+    node.name = Name::Text(env.view().resolve(label).as_str().to_owned());
+    node.flags |= craft_theme::Flags::READ_ONLY;
+    node.full_key(key);
+    let decl = SubDecl {
+        owner,
+        component: "",
+        node: &node,
+        rect,
+        // The mark is drawn over the target wherever the drag is: no clip cuts it.
+        clip: Rect::EVERYTHING,
+        enabled: true,
+        focusable: false,
+        clickable: false,
+        context_menu: false,
+        active: false,
+        face: None,
+        label: "",
+        parent: ui.scope_id(),
+    };
+    access::report_sub(ctx, &decl);
+}
+
+/// The mark node a drop target names for an accepted drop (its key and name), with the mark it draws.
+type NotedMark = ((Arc<str>, Label), DropMark);
+
+/// A zone target that notes the mark node and the mark of the drop it accepted this pass.
+struct Noted<'t, P, T: DropTarget<P>> {
+    target: Typed<'t, P, T>,
+    seen: std::cell::RefCell<Option<NotedMark>>,
+}
+
+impl<P: 'static, T: DropTarget<P>> DropTarget<dyn Any + Send + Sync> for Noted<'_, P, T> {
+    type Drop = T::Drop;
+
+    fn accept(&self, payload: &(dyn Any + Send + Sync), at: Pos2, op: DropOperation) -> Option<T::Drop> {
+        let drop = self.target.accept(payload, at, op)?;
+        *self.seen.borrow_mut() = self.target.mark_node(&drop).map(|node| (node, self.target.mark(&drop)));
+        Some(drop)
+    }
+
+    fn mark(&self, drop: &T::Drop) -> DropMark {
+        self.target.mark(drop)
+    }
+
+    fn under_modal(&self) -> bool {
+        self.target.under_modal()
+    }
+
+    fn copy_keys(&self) -> CopyKeys {
+        self.target.copy_keys()
+    }
 }
 
 /// A target of payload type `P` seen through the payload's erased type.
@@ -1047,6 +1144,10 @@ impl<P: 'static, T: DropTarget<P>> DropTarget<dyn Any + Send + Sync> for Typed<'
 
     fn mark(&self, drop: &T::Drop) -> DropMark {
         self.0.mark(drop)
+    }
+
+    fn mark_node(&self, drop: &T::Drop) -> Option<(Arc<str>, Label)> {
+        self.0.mark_node(drop)
     }
 
     fn under_modal(&self) -> bool {

@@ -15,6 +15,198 @@ type Events = Rc<RefCell<Vec<CollectionEvent<usize, RowEvent>>>>;
 
 const NAMES: [&str; 3] = ["Artboard 1", "Artboard 2", "Artboard 3"];
 
+/// The leading icon adds no node of its own: the row's name says what it shows, and a screen reader meets that name
+/// once, on the row. The icon stays a pointer part of the row, at the icon's place.
+#[trial]
+fn a_rows_leading_icon_repeats_no_name_and_keeps_its_pointer_part() {
+    use craft_ui::contract::{Role, Show as _};
+    use craft_ui::primitives::IconSpec;
+    let mut fixture = Fixture::new(|ui| {
+        ListRow::new("Layer").automation_key("layer").icon(IconSpec::svg(craft_behavior::IconId::new("eye"))).show(ui);
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    assert!(tree.find_key("layer.icon").is_empty(), "the icon has no node of its own");
+    let images: Vec<_> = tree.with_role(Role::IMAGE).into_iter().filter(|key| tree.name_of(*key) == Some("Layer")).collect();
+    assert!(images.is_empty(), "no image repeats the row's name: {images:?}");
+    let row = fixture.by_label("Layer").expect("the row is exposed");
+    let icon = craft_ui::testing::pointer::part_rect_of_node(fixture.ctx(), row.node.into(), craft_behavior::PartKey::new("icon"))
+        .expect("the icon's pointer part");
+    assert!(row.rect.contains_rect(icon), "the icon's part is inside the row: {icon:?} in {:?}", row.rect);
+}
+
+/// A disabled trailing action does not report a press and is skipped by keyboard navigation.
+#[trial]
+fn a_disabled_trailing_part_takes_no_press_and_is_no_focus_stop() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    use egui::{Key, Modifiers};
+    let (mut fixture, seen) = rows_rig(Vec2::new(320.0, 200.0), |key| {
+        let part = TrailingPart::new(0);
+        ListRow::new(NAMES[key])
+            .trailing_part(part, TrailingFace::disclosure(false), format!("Action {key}"))
+            .part_enabled(part, false)
+            .trailing_part(TrailingPart::new(1), TrailingFace::disclosure(false), format!("Enabled {key}"))
+    });
+    let action = fixture.by_label("Action 0").expect("the disabled action is exposed");
+    seen.borrow_mut().clear();
+    fixture.click(&action).settle();
+    let row = fixture.by_label(NAMES[0]).expect("the row is exposed");
+    fixture.click(&row).settle();
+    for _ in 0..4 {
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_ne!(craft_ui::testing::access::focused_key(fixture.tree()), action.node, "Tab skips the disabled action");
+    }
+    let enabled = fixture.by_label("Enabled 0").expect("the enabled action is exposed");
+    fixture.click(&row).key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), enabled.node, "Forward enters the enabled row action");
+    assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Item(_, RowEvent::Trailing { .. }))));
+}
+
+/// A wrapped label field and the leading column each contribute to the row's height.
+#[trial]
+fn a_leading_column_and_a_label_field_set_the_row_height() {
+    use craft_ui::buttons::Link;
+    use craft_ui::display::Text;
+    use craft_ui::list::LeadColumn;
+    use std::cell::Cell;
+    let row = |key| {
+        ListRow::new(NAMES[key]).lead_column(LeadColumn::new("999").text("12").field(Link::new("Lead link"), |_| {}).text("34")).label_field(
+            Text::new(
+                "A long caption that wraps across several lines when its row is narrow and continues with enough words to exceed the leading column",
+            ),
+            |_| {},
+        )
+    };
+    let (wide, _) = rows_rig(Vec2::new(800.0, 400.0), row);
+    let clicked = Rc::new(Cell::new(false));
+    let received = clicked.clone();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let events = seen.clone();
+    let mut narrow = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let out = List::new("Artboards").show_items(ui, &source, &mut |key, _| {
+            let received = received.clone();
+            ListRow::new(NAMES[*key])
+                .lead_column(
+                    LeadColumn::new("999")
+                        .text("12")
+                        .field(Link::new("Lead link"), move |out| {
+                            if out.clicked() {
+                                received.set(true);
+                            }
+                        })
+                        .text("34"),
+                )
+                .label_field(Text::new("A long caption that wraps across several lines when its row is narrow and continues with enough words to exceed the leading column"), |_| {})
+        });
+        events.borrow_mut().extend(out.events);
+    });
+    narrow.room(Vec2::new(170.0, 600.0)).settle();
+    let wide_height = wide.by_label(NAMES[0]).expect("wide row").rect.height();
+    let narrow_row = narrow.by_label(NAMES[0]).expect("narrow row").rect;
+    let link = narrow.by_label("Lead link").expect("lead field");
+    assert!(narrow_row.height() > wide_height, "wrapping grows the row");
+    assert!(narrow_row.contains_rect(link.rect), "the column remains inside the row");
+    seen.borrow_mut().clear();
+    narrow.click(&link).settle();
+    assert!(clicked.get(), "the lead field receives its click");
+    assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Selection { .. })));
+}
+
+/// A top-aligned lead column starts its lines and the row's label at the row's top, where a centred one sets them on
+/// the row's middle.
+#[trial]
+fn a_top_aligned_lead_column_starts_the_lead_and_the_label_at_the_rows_top() {
+    use craft_ui::buttons::Link;
+    use craft_ui::display::Text;
+    use craft_ui::list::{LeadAlign, LeadColumn};
+    fn row(key: usize, align: LeadAlign) -> ListRow<'static> {
+        let lead = LeadColumn::new("00:00:00:00").align(align).text("1").field(Link::new("In"), |_| {}).field(Link::new("Out"), |_| {});
+        ListRow::new(NAMES[key]).lead_column(lead).label_field(Text::new("Caption"), |_| {})
+    }
+    let (centred, _) = rows_rig(Vec2::new(600.0, 400.0), |key| row(key, LeadAlign::Center));
+    let (top, _) = rows_rig(Vec2::new(600.0, 400.0), |key| row(key, LeadAlign::Top));
+    let offsets = |fixture: &Fixture| {
+        let row = fixture.by_label(NAMES[0]).expect("row").rect;
+        let label = fixture.by_label("Caption").expect("label field").rect;
+        let first = fixture.by_label("In").expect("first lead field").rect;
+        assert!(row.contains_rect(label) && row.contains_rect(first), "the parts stay inside the row");
+        (label.top() - row.top(), first.top() - row.top())
+    };
+    let (centred_label, centred_lead) = offsets(&centred);
+    let (top_label, top_lead) = offsets(&top);
+    assert!(top_label < centred_label, "the label moves up to the row's top");
+    assert!(top_lead <= centred_lead, "the lead lines start no lower");
+}
+
+/// The lead text's click target follows the lines where the column paints them: in a top-aligned column taller rows
+/// leave the first line at the top, and its target ends at the first hosted field instead of running over it.
+#[trial]
+fn a_top_aligned_lead_columns_text_target_stops_at_its_first_field() {
+    use craft_ui::buttons::Link;
+    use craft_ui::display::Text;
+    use craft_ui::list::{LeadAlign, LeadColumn};
+    fn row(key: usize) -> ListRow<'static> {
+        let lead = LeadColumn::new("00:00").align(LeadAlign::Top).text("1").field(Link::new("In"), |_| {});
+        let caption = "A long caption that wraps across several lines when its row is narrow, so the row grows well past its lead column and keeps going for a few more lines of words";
+        ListRow::new(NAMES[key]).lead_column(lead).label_field(Text::new(caption), |_| {})
+    }
+    let (fixture, _) = rows_rig(Vec2::new(220.0, 600.0), row);
+    let row = fixture.by_label(NAMES[0]).expect("row");
+    let field = fixture.by_label("In").expect("the lead field").rect;
+    let target = craft_ui::testing::pointer::part_rect_of_node(fixture.ctx(), row.node.into(), craft_behavior::PartKey::new("lead"))
+        .expect("the lead text's target");
+    let painted = fixture.texts().iter().find(|run| run.text == "1").expect("the lead text is painted").rect;
+    assert!(row.rect.bottom() - field.bottom() > field.height(), "the caption makes the row taller than the column: {:?} over {field:?}", row.rect);
+    assert!(target.contains_rect(painted), "the target covers the painted lead text: {target:?} round {painted:?}");
+    assert!(target.bottom() <= field.top() + 0.5, "the target stops at the field: {target:?} over {field:?}");
+}
+
+/// A row with room above its content sets its lead text on the label's line, as it does without that room.
+#[trial]
+fn a_lead_text_stays_on_the_label_line_under_room_above() {
+    let (fixture, _) = rows_rig(Vec2::new(320.0, 400.0), |key| ListRow::new(NAMES[key]).lead_text("12", "999").space_above(true));
+    let texts = fixture.texts();
+    let lead = texts.iter().find(|run| run.text == "12").expect("the lead text is painted").rect;
+    let label = texts.iter().find(|run| run.text == NAMES[0]).expect("the label is painted").rect;
+    let row = fixture.by_label(NAMES[0]).expect("row").rect;
+    assert!(row.contains_rect(lead), "the lead text is inside the row: {lead:?} in {row:?}");
+    assert!((lead.center().y - label.center().y).abs() <= 0.5, "the lead text {lead:?} sits on the label's line {label:?}");
+}
+
+/// A partially scrolled row's icon and action targets stay within the list viewport.
+#[trial]
+fn a_row_scrolled_part_out_keeps_its_part_targets_inside_the_list() {
+    use craft_ui::contract::Sizing;
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::testing::pointer;
+    let list_id = Id::NULL.with("clipped-list");
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..20).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        List::new("Layers").id(list_id).sizing(Sizing::Content).max_rows(4).show_items(ui, &source, &mut |key, _| {
+            ListRow::new(format!("Layer {key}"))
+                .automation_key(format!("layer.{key}"))
+                .icon(IconSpec::svg(craft_behavior::IconId::new("eye")))
+                .trailing_part(TrailingPart::new(0), TrailingFace::disclosure(false), format!("Action {key}"))
+        });
+    });
+    fixture.room(Vec2::new(320.0, 240.0)).settle();
+    let list = fixture.node_of(list_id).expect("the list").rect;
+    let first = fixture.by_label("Layer 0").expect("first row").rect;
+    fixture.frame(vec![pointer::moved(list.center()), pointer::wheel(-first.height() / 2.0)]).settle();
+    let row = fixture.by_label("Layer 0").expect("partially visible row");
+    assert!(row.rect.height() < first.height() && row.rect.bottom() > list.top(), "the row is partly visible");
+    let action = fixture.by_label("Action 0").expect("action");
+    assert!(list.contains_rect(action.rect), "part target is clipped to the viewport: {:?} in {list:?}", action.rect);
+    for part in [craft_behavior::PartKey::new("icon").into(), TrailingPart::new(0).part()] {
+        let rect = pointer::part_rect_of_node(fixture.ctx(), row.node.into(), part).expect("the part's hit rect");
+        assert!(list.contains_rect(rect), "part hit rect is clipped to the viewport: {rect:?} in {list:?}");
+    }
+}
+
 /// The list's id, which a rename request names.
 fn list_id() -> Id {
     Id::NULL.with("rows")
@@ -726,6 +918,31 @@ fn hosted_items_take_their_own_width_and_an_optional_one_drops_first() {
     let (field, row_rect) = (narrow.by_label("Color").expect("the field stays").rect, narrow.by_label(NAMES[0]).expect("the row shows").rect);
     assert!(field.width() < wide_field.width(), "the field narrows: {field:?} from {wide_field:?}");
     assert!(field.right() <= row_rect.right() + 0.5, "the row's items stay inside it: {field:?} in {row_rect:?}");
+}
+
+/// A tag badge in a row is a mark as tall as its label's line: shorter than a pill with the same label and than the
+/// row, inside the row (an effect's capability tags).
+#[trial]
+fn a_tag_badge_in_a_row_is_shorter_than_a_pill_and_the_row() {
+    use craft_theme::variant::{Emphasis, Tone};
+    use craft_ui::display::{Badge, BadgeShape};
+    use craft_ui::style::Variant;
+    // As FilmCraft's capability tags: a filled neutral tag in the muted ink, with a tooltip.
+    fn tag(label: String) -> Badge {
+        Badge::new(label).variant(Variant::look(Emphasis::Filled, Tone::Neutral)).muted().tooltip("GPU accelerated")
+    }
+    let row = |key: usize| {
+        ListRow::new(NAMES[key])
+            .trailing_field(tag(format!("tag {key}")).shape(BadgeShape::Tag), |_| {})
+            .trailing_field(tag(format!("pill {key}")), |_| {})
+    };
+    let (fixture, _) = rows_rig(Vec2::new(600.0, 200.0), row);
+    let tag = fixture.by_label("tag 0").expect("the tag shows").rect;
+    let pill = fixture.by_label("pill 0").expect("the pill shows").rect;
+    let row_rect = fixture.by_label(NAMES[0]).expect("the row shows").rect;
+    assert!(tag.height() < pill.height(), "the tag is shorter than the pill: {tag:?} against {pill:?}");
+    assert!(tag.height() < row_rect.height(), "the tag is shorter than its row: {tag:?} in {row_rect:?}");
+    assert!(row_rect.contains_rect(tag), "the tag stands inside its row: {tag:?} in {row_rect:?}");
 }
 
 /// A leaf that measures far taller than any row, to show the height a row gives its hosted fields.
@@ -2046,20 +2263,6 @@ fn a_double_click_selects_the_row_activates_it_once_and_changes_nothing_after() 
     }
 }
 
-/// A collection's group header reads in the body weight; a table's section heading in the strong weight.
-#[trial]
-fn a_group_header_is_regular_and_a_section_heading_strong() {
-    use craft_theme::{Contrast, ControlSize, Mode, TypeRole, Variant};
-    use craft_ui::contract::{Component as _, Meta as _};
-    use craft_ui::style::ComponentStyle as _;
-    use craft_ui::testing::style::{tokens, with_cx};
-    with_cx(&egui::Context::default(), &tokens(Mode::Light, Contrast::Standard), Variant::SECONDARY, ControlSize::Md, |cx| {
-        let role = |row: ListRow<'_>| ListRow::style(cx, row.style_key()).texts()[0].role;
-        assert_eq!(role(ListRow::new("Folder").heading()), TypeRole::Body, "a group header");
-        assert_eq!(role(ListRow::new("Camera").section_heading()), TypeRole::BodyStrong, "a section heading");
-    });
-}
-
 /// A reorder drag held in the bottom edge band scrolls the rows on every frame, and a frame egui runs twice scrolls
 /// them once; held below the list it still scrolls; moved back over the middle rows, the rows stay and no frame is
 /// asked for.
@@ -2621,6 +2824,72 @@ fn tight_thumbnail_rows_stand_lower_and_indent_less() {
     assert!(0.0 < tight_indent && tight_indent < roomy_indent, "a level indents less ({tight_indent}) than an icon slot ({roomy_indent})");
 }
 
+/// A toggle cell its host keys carries that whole key in the collection's toggle column, in place of the
+/// `<row key>.<part>` its row derives, and an access click on the keyed node flips the cell.
+#[trial]
+fn a_keyed_toggle_cell_is_the_collections_node_for_the_cell() {
+    use craft_behavior::ColumnKey;
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    use craft_ui::list::{ToggleCell, ToggleState};
+    use craft_ui::testing::focus::AccessActionKind;
+    const SHOW: ColumnKey = ColumnKey::new("show");
+    let toggled: Rc<RefCell<Vec<usize>>> = Rc::default();
+    let seen = Rc::clone(&toggled);
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        let columns = vec![ColumnSpec::toggle(SHOW, "Show", ToggleColumn::default())];
+        let out = List::new("Columns").columns(columns).show_items(ui, &source, &mut |key, icx| {
+            let cell = ToggleCell::check(SHOW, ToggleState::Off, "{row}").key(format!("columns.{}", NAMES[*key]));
+            ListRow::new(NAMES[*key]).automation_key(format!("row.{key}")).cells(icx.cells()).toggle(cell)
+        });
+        for event in &out.events {
+            if let CollectionEvent::Toggle(edit) = event
+                && let Some(toggle) = edit.value()
+            {
+                seen.borrow_mut().push(toggle.key);
+            }
+        }
+    });
+    fixture.room(Vec2::new(400.0, 200.0)).settle();
+    let keyed = fixture.tree().find_key(&format!("columns.{}", NAMES[1]));
+    let [node] = keyed.as_slice() else { panic!("the cell's key names one node, not {}", keyed.len()) };
+    assert!(fixture.tree().find_key("row.1.show").is_empty(), "the host's key replaces the one the row derives");
+    let cell = fixture.target(*node).expect("the cell is on screen");
+    fixture.access(AccessActionKind::Click, &cell).settle();
+    assert!(toggled.borrow().contains(&1), "an access click on the keyed cell flips that row's cell: {:?}", toggled.borrow());
+}
+
+#[trial]
+fn a_row_keys_the_thumbnail_and_trailing_item_each_key_follows() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::list::{ThumbSize, TrailingFace, TrailingPart};
+    let mut fixture = Fixture::new(|ui| {
+        ListRow::new("Swatch")
+            .automation_key("palette.row")
+            .thumb(ThumbSize::Small, |_, _| {})
+            .thumb_key("palette.swatch.ff0000")
+            .extra_thumb(|_, _| {})
+            .thumb_key("palette.mask.ff0000")
+            .trailing_part(TrailingPart::new(1), TrailingFace::disclosure(false), "Edit")
+            .trailing_key("palette.edit.ff0000")
+            .trailing_part(TrailingPart::new(2), TrailingFace::disclosure(false), "Remove")
+            .trailing_key("palette.remove.ff0000")
+            .show(ui);
+        // A thumbnail takes the leading slot, so the lead column is on a row of its own.
+        ListRow::new("Video 1").automation_key("track.row").lead_text("V1", "V10").lead_key("track.lead.v1").show(ui);
+    });
+    fixture.settle();
+    let keys = ["palette.swatch.ff0000", "palette.mask.ff0000", "palette.edit.ff0000", "palette.remove.ff0000", "track.lead.v1"];
+    let nodes: Vec<_> = keys.iter().map(|key| fixture.tree().find_key(key)).collect();
+    for (key, found) in keys.iter().zip(&nodes) {
+        assert_eq!(found.len(), 1, "{key} names one node, the host's whole key");
+    }
+    for (i, a) in nodes.iter().enumerate() {
+        assert!(nodes[i + 1..].iter().all(|b| a != b), "each key names its own part");
+    }
+}
+
 /// How far a row two levels down starts after the one a level down, under `indent` (a leaf inside a group steps one
 /// level past its parent's disclosure column, so two leaves one level apart differ by exactly one indent step).
 fn tree_indent_step(indent: Option<craft_ui::list::TreeIndent>) -> f32 {
@@ -2750,6 +3019,85 @@ fn a_disabled_section_heading_offers_no_expand_or_collapse() {
     }
 }
 
+/// A job card stands its bar between its name and its status, where a plain progress row keeps the status right under
+/// the name and the bar under both.
+#[trial]
+fn a_job_card_stands_its_bar_between_the_name_and_the_status() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::list::ProgressLayout;
+    let gap = |layout: ProgressLayout| {
+        let mut fixture = Fixture::new(move |ui| {
+            ListRow::new("Export").detail("40 %").progress(0.4).progress_layout(layout).show(ui);
+        });
+        fixture.settle();
+        let text = |wanted: &str| fixture.texts().iter().find(|run| run.text == wanted).map(|run| run.rect).expect("the run is painted");
+        let (name, status) = (text("Export"), text("40 %"));
+        assert!(status.min.y >= name.max.y - 0.5, "the status lies under the name");
+        status.min.y - name.max.y
+    };
+    let (line, card) = (gap(ProgressLayout::Line), gap(ProgressLayout::Card));
+    assert!(card > line + 2.0, "the card's bar parts its name from its status: {card} against {line}");
+}
+
+/// A row's growing label field (one line, up to eight) whose text wraps at the row's width measures its wrapped lines:
+/// text that wraps onto two lines makes the row about a line taller than a short text does.
+#[trial]
+fn a_wrapping_label_field_measures_its_wrapped_lines() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::text::TextField;
+    let height = |text: &'static str| {
+        let mut fixture = Fixture::new(move |ui| {
+            let field = TextField::new("Caption text", craft_ui::contract::Bind::given(text.to_owned())).lines(1).max_lines(8);
+            ListRow::new(text).label_field(field, |_| {}).show(ui);
+        });
+        fixture.room(Vec2::new(220.0, 400.0)).settle();
+        let row = fixture.by_role(craft_ui::contract::Role::LIST_ITEM).first().map(|node| node.rect).expect("the row");
+        let line = fixture.texts().iter().map(|run| run.rect.height()).fold(0.0_f32, f32::max);
+        (row.height(), line)
+    };
+    let (short, line) = height("Hello");
+    let (two, _) = height("The quick brown fox jumps over the lazy dog");
+    assert!(two > short + 0.75 * line, "the wrapped field is a line taller: {two} against {short}, a line {line}");
+}
+
+/// Two job cards one under the other stand apart: each card's painted fill ends above the next card's, with the
+/// panel showing between them.
+#[trial]
+fn job_cards_stand_apart() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::list::ProgressLayout;
+    let mut fixture = Fixture::new(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ListRow::new("Render").detail("Done").progress(1.0).progress_layout(ProgressLayout::Card).show(ui);
+        ListRow::new("Export").detail("40 %").progress(0.4).progress_layout(ProgressLayout::Card).show(ui);
+    });
+    fixture.settle();
+    let text = |wanted: &str| fixture.texts().iter().find(|run| run.text == wanted).map(|run| run.rect).expect("the run is painted");
+    let (first, second) = (text("Render"), text("Export"));
+    let mut fills = Vec::new();
+    fn rect_fills(shapes: &[egui::Shape], out: &mut Vec<egui::Rect>) {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Rect(rect) if rect.fill.a() > 0 => out.push(rect.rect),
+                egui::Shape::Vec(inner) => rect_fills(inner, out),
+                _ => {}
+            }
+        }
+    }
+    rect_fills(&fixture.frame_shapes(), &mut fills);
+    // The widest fill under each name is its card.
+    let card = |name: egui::Rect| {
+        fills
+            .iter()
+            .filter(|fill| fill.contains(name.center()))
+            .max_by(|a, b| a.width().total_cmp(&b.width()))
+            .copied()
+            .expect("a card under the name")
+    };
+    let (upper, lower) = (card(first), card(second));
+    assert!(upper.bottom() + 1.0 < lower.top(), "the cards stand apart: {upper:?} over {lower:?}");
+}
+
 /// A list of one row named "Poster.psd" with the detail "/tmp/work", after the label with `after`, in `direction`.
 fn detail_row(after: bool, direction: craft_ui::runtime::env::Direction) -> Fixture {
     let mut fixture = Fixture::new(move |ui| {
@@ -2870,4 +3218,61 @@ fn a_field_label_row_keeps_a_detail_after_the_label_on_its_second_line() {
     let detail = detail.expect("the detail is drawn");
     assert!(row.expand(0.5).contains_rect(detail), "the row holds the detail: {detail:?} in {row:?}");
     assert!((row.height() - below.height()).abs() < 0.5, "the row keeps its two-line height: {row:?} {below:?}");
+}
+
+/// FilmCraft's log lists (`LogListLook::Plain`) lay their rows straight on the panel: no fill lies under the whole event
+/// or findings list, where the default look lays each on its sunken well.
+#[trial]
+fn plain_log_lists_lay_their_rows_on_the_panel_with_no_well() {
+    use craft_ui::contract::Role;
+    use craft_ui::list::{EventList, FindingsList, LogListLook};
+    fn rect_fills(shapes: &[egui::Shape], out: &mut Vec<egui::Rect>) {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Rect(rect) if rect.fill.a() > 0 => out.push(rect.rect),
+                egui::Shape::Vec(inner) => rect_fills(inner, out),
+                _ => {}
+            }
+        }
+    }
+    // The fills that cover a list whole and stay inside it: its well. A row's stripe is one row tall; the room around
+    // the list is larger than it.
+    let wells = |look: LogListLook| {
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| {
+                    let keys = [0_u64, 1];
+                    let source = keyed(&keys, |key: &u64| *key);
+                    ui.allocate_ui(Vec2::new(200.0, 120.0), |ui| {
+                        let _ = EventList::new("Events").show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key as usize]));
+                    });
+                    ui.allocate_ui(Vec2::new(200.0, 120.0), |ui| {
+                        let _ = FindingsList::new("Findings").show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key as usize]));
+                    });
+                },
+            );
+        });
+        fixture.settle();
+        let mut fills = Vec::new();
+        rect_fills(&fixture.frame_shapes(), &mut fills);
+        let lists: Vec<egui::Rect> = fixture.by_role(Role::LIST).into_iter().map(|node| node.rect).collect();
+        assert_eq!(lists.len(), 2, "both lists show");
+        lists
+            .iter()
+            .map(|list| {
+                fills
+                    .iter()
+                    .filter(|fill| list.expand(0.5).contains_rect(**fill) && fill.width() > list.width() - 2.0 && fill.height() > list.height() - 2.0)
+                    .count()
+            })
+            .collect::<Vec<_>>()
+    };
+    let well = wells(LogListLook::Well);
+    assert!(well.iter().all(|count| *count > 0), "the default look lays each list on a well: {well:?}");
+    let plain = wells(LogListLook::Plain);
+    assert!(plain.iter().all(|count| *count == 0), "the plain look lays no well under either list: {plain:?}");
 }

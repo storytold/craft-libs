@@ -1,6 +1,6 @@
 //! AAF objects → composition model.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use craft_timeline::{FrameRate, Tick};
 
@@ -12,14 +12,14 @@ use crate::{Error, Report, Result};
 type MobId = [u8; 32];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum DataKind {
+pub(super) enum DataKind {
     Picture,
     Sound,
     Timecode,
     Other,
 }
 
-fn data_kind(o: &Obj) -> DataKind {
+pub(super) fn data_kind(o: &Obj) -> DataKind {
     match o.weak_key(pid::DATA_DEFINITION).and_then(|k| <Auid>::try_from(k).ok()) {
         Some(k) if k == ddef::PICTURE || k == ddef::LEGACY_PICTURE => DataKind::Picture,
         Some(k) if k == ddef::SOUND || k == ddef::LEGACY_SOUND => DataKind::Sound,
@@ -91,6 +91,7 @@ struct R<'a> {
     mobs: HashMap<MobId, &'a Obj>,
     essence: HashMap<MobId, &'a [u8]>,
     doc: Document,
+    references: Option<&'a mut BTreeMap<usize, super::FileReference>>,
     /// (file mob id, slot id, master key) → source index
     sources: HashMap<(MobId, u32, String), usize>,
     /// Composition mobs read as nested compositions: their index in `doc.nested`.
@@ -112,9 +113,26 @@ struct NestClip<'a> {
 /// Compositions nested deeper than this are read as gaps.
 const MAX_NESTING: usize = 16;
 
-pub(crate) fn read(bytes: &[u8], options: &super::ReadOptions, report: &mut Report) -> Result<Document> {
+/// AAF stores the material number as an AUID in structured-storage order.
+pub(super) fn package_umid(mut id: MobId) -> MobId {
+    id[16..20].reverse();
+    id[20..22].reverse();
+    id[22..24].reverse();
+    // ST 330 Annex D legacy material numbers have the registered prefix first.
+    if id[11] == 0 && id[24..30] == [0x06, 0x0e, 0x2b, 0x34, 0x7f, 0x7f] {
+        id[16..].rotate_left(8);
+    }
+    id
+}
+
+pub(crate) fn read(
+    bytes: &[u8],
+    options: &super::ReadOptions,
+    report: &mut Report,
+    references: Option<&mut BTreeMap<usize, super::FileReference>>,
+) -> Result<Document> {
     let root = store::read(bytes).map_err(|e| Error::Parse { format: "AAF", message: e })?;
-    document(&root, options, report, None, |_, _, _| {})
+    document(&root, options, report, None, references, |_, _, _| {})
 }
 
 /// Visit the concrete file source behind each model source index, including nested edits.
@@ -123,6 +141,7 @@ pub(super) fn document(
     options: &super::ReadOptions,
     report: &mut Report,
     deferred: Option<&HashMap<MobId, usize>>,
+    references: Option<&mut BTreeMap<usize, super::FileReference>>,
     mut file: impl FnMut(usize, MobId, &Obj),
 ) -> Result<Document> {
     let header = root.strong(pid::ROOT_HEADER).ok_or_else(|| Error::Parse { format: "AAF", message: "no header object".into() })?;
@@ -145,6 +164,7 @@ pub(super) fn document(
         options: *options,
         mobs,
         essence,
+        references,
         doc: Document::default(),
         sources: HashMap::new(),
         nests: HashMap::new(),
@@ -721,6 +741,12 @@ impl R<'_> {
             s.height = 1080;
         }
         let i = self.doc.sources.len();
+        if let Some(refs) = &mut self.references
+            && mob.class == cls::SOURCE_MOB
+            && id != [0; 32]
+        {
+            refs.insert(i, super::FileReference { file_package_umid: package_umid(id), source_slot: slot_id });
+        }
         self.doc.sources.push(s);
         self.sources.insert(skey, i);
         Some((i, start))

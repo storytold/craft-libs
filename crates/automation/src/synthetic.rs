@@ -13,25 +13,31 @@
 //! text and input-method steps go to the focus current when they run, and a node action to its node, failing only
 //! when the node is gone ([`gone`]).
 //!
-//! Held input: `hold: true` on `ui.click` leaves its last press down and on `ui.key` its key, until `ui.release`; a
-//! `ui.move` while a button is held drags. `ui.drag` is the whole gesture in one request: a press, moves in even steps
-//! and the release, queued together, so its reply waits for the release. Each request names the modifiers held during it; a move or wheel leaves
+//! Held input: `hold: true` on `ui.click` leaves its last press down and on `ui.key` its key, and `hover_only: true`
+//! on `ui.drop` leaves its files over the window, until `ui.release` (one with neither `button` nor `key` also ends
+//! the file hover with no drop) or, for the files, a `ui.drop`; a `ui.move` while a button is held drags.
+//! `ui.drag` queues a press, moves in even steps and release together, so its reply waits for the release.
+//! Each request names the modifiers held during it; a move or wheel leaves
 //! them held (a hover with modifiers across a screenshot), a click or key that holds nothing lets them go.
 //!
 //! Points are screen points (egui points), or document points with `coordinates: "document"`, which the application
 //! maps to the screen through its canvas ([`DocumentMap`]). Document-coordinate `ui.pointer` events are the
 //! application's own method: they drive its tool host, not the window. With `control: {name, role?, within?, index?}`
-//! a point is the centre of that control's rect, `x` and `y` an offset from it ([`access::Target`]).
+//! a point is the centre of that control's rect, `x` and `y` an offset from it ([`access::Target`]). With a node of
+//! the access tree (`id` or `label`, [`NodeTarget`]) a point is the fraction `fx`, `fy` (0.5 each, its centre) of the
+//! node's rect ([`access::node_rect`]), for a hover, a press with modifiers or a part of a node.
 //!
-//! A node of the access tree (`id` or `label`, [`NodeTarget`]) is clicked or focused through the node's own action
+//! A node of the access tree (`id`, which is an automation key when it is not a decimal number, or `label`,
+//! [`NodeTarget`]) is clicked or focused through the node's own action
 //! instead of a point: [`crate::access::resolve`] finds it in the window's kept tree when the request arrives, so a
-//! missing, ambiguous, disabled or undeclared node is refused before anything is queued. `ui.move` to a node goes to the
-//! centre of its rect ([`access::node_rect`]). A drag with a pause is `ui.click {hold}`, `ui.move` and `ui.release`.
+//! missing, ambiguous, disabled or undeclared node is refused before anything is queued. A click of a node that
+//! repeats, holds, carries modifiers, takes the middle button or names a fraction is a pointer press at the node's
+//! place instead, as a user's is. A drag with a pause is `ui.click {hold}`, `ui.move` and `ui.release`.
 
 use std::path::PathBuf;
 
 use craft_behavior::PointerButton;
-use craft_keymap::{Key, Mods};
+use craft_keymap::{Chord, Key, Mods};
 use craft_ui::runtime::windows::{Released, WindowHost};
 use egui::{Pos2, Vec2, ViewportId, pos2, vec2};
 use serde_json::Value;
@@ -94,12 +100,42 @@ pub enum At {
         /// The offset from the rect's centre.
         offset: Vec2,
     },
+    /// A fraction of the rect of the access-tree node `target` names.
+    #[non_exhaustive]
+    Node {
+        /// The node.
+        target: NodeTarget,
+        /// The fraction of the rect's size from its top left: `(0.5, 0.5)` is its centre.
+        fraction: Vec2,
+    },
+}
+
+/// The fields of a point at a node.
+const NODE_POINT: [&str; 4] = ["id", "label", "fx", "fy"];
+
+/// The point fields besides the node's.
+const PLACE: [&str; 5] = ["x", "y", "coordinates", "page", "control"];
+
+/// Whether `p` names a point, of any form, or gives a fraction (`fx`, `fy`) that only a node point takes, which
+/// [`At::from_params`] then refuses without a node.
+fn names_point(p: &Params<'_>) -> bool {
+    ["x", "y", "control", "id", "label", "fx", "fy"].iter().any(|field| p.0.get(*field).is_some())
 }
 
 impl At {
     /// `x` and `y`, each defaulting to 0, in the space `coordinates` names (`screen`, the default, or `document`); with
-    /// `control` they are an offset in points from the control's centre, and `coordinates` is refused.
+    /// `control` they are an offset in points from the control's centre, and `coordinates` is refused. With a node
+    /// (`id` or `label`, [`NodeTarget::from_params`]) the point is the fraction `fx`, `fy` of its rect, each from 0 to
+    /// 1 and 0.5 by default, and no other point field is allowed; `fx` and `fy` without a node are refused.
     fn from_params(p: &Params<'_>) -> Result<Self, String> {
+        if let Some(target) = NodeTarget::from_params(p.0)? {
+            if PLACE.iter().any(|field| p.0.get(*field).is_some()) {
+                return Err("a point names a node (`id` or `label`) or a place (`x`, `y`, `control`), not both".into());
+            }
+            let fraction = |name: &str| p.number_in(name, name, Some((0.0, 1.0))).map(|f| f.unwrap_or(0.5) as f32);
+            return Ok(Self::Node { target, fraction: vec2(fraction("fx")?, fraction("fy")?) });
+        }
+        Self::no_fraction(p)?;
         let range = Some((-MAX_SCREEN_POINT, MAX_SCREEN_POINT));
         let x = p.number_in("x", "x", range)?.unwrap_or(0.0) as f32;
         let y = p.number_in("y", "y", range)?.unwrap_or(0.0) as f32;
@@ -112,8 +148,21 @@ impl At {
         Self::in_space(p, pos2(x, y))
     }
 
-    /// `x` and `y`, both required, in the space `coordinates` names (`screen`, the default, or `document`).
+    /// `fx` and `fy` belong to a point at a node.
+    fn no_fraction(p: &Params<'_>) -> Result<(), String> {
+        if p.0.get("fx").is_some() || p.0.get("fy").is_some() {
+            return Err("`fx` and `fy` go with a node (`id` or `label`)".into());
+        }
+        Ok(())
+    }
+
+    /// A node point as [`Self::from_params`] reads it, or else `x` and `y`, both required, in the space `coordinates`
+    /// names (`screen`, the default, or `document`).
     fn required(p: &Params<'_>) -> Result<Self, String> {
+        if p.0.get("id").is_some() || p.0.get("label").is_some() {
+            return Self::from_params(p);
+        }
+        Self::no_fraction(p)?;
         let range = Some((-MAX_SCREEN_POINT, MAX_SCREEN_POINT));
         let x = p.number_in("x", "x", range)?.ok_or_else(|| "missing `x`".to_owned())? as f32;
         let y = p.number_in("y", "y", range)?.ok_or_else(|| "missing `y`".to_owned())? as f32;
@@ -129,10 +178,15 @@ impl At {
 
     /// The screen point, through `map` for a document point; [`NO_DOCUMENT`] when the map has none, and
     /// [`OFF_SCREEN`] when it maps beyond [`MAX_SCREEN_POINT`]; a point that is not finite is [`NOT_FINITE`]. A control
-    /// point is the centre of the rect `controls` gives it plus the offset, or the error `controls` gives.
-    pub fn resolve(&self, map: DocumentMap<'_>, controls: access::ControlMap<'_>) -> Result<Pos2, String> {
+    /// point is the centre of the rect `controls` gives it plus the offset, or the error `controls` gives; a node point
+    /// the fraction of the rect `nodes` gives it, or the error `nodes` gives.
+    pub fn resolve(&self, map: DocumentMap<'_>, controls: access::ControlMap<'_>, nodes: access::NodeMap<'_>) -> Result<Pos2, String> {
         match self {
             Self::Control { target, offset } => Ok(controls(target)?.center() + *offset),
+            Self::Node { target, fraction } => {
+                let rect = nodes(target)?;
+                Ok(rect.min + rect.size() * *fraction)
+            }
             Self::Screen(at) if at.x.is_finite() && at.y.is_finite() => Ok(*at),
             Self::Screen(_) => Err(NOT_FINITE.to_owned()),
             Self::Document(at, _) if !(at.x.is_finite() && at.y.is_finite()) => Err(NOT_FINITE.to_owned()),
@@ -144,20 +198,25 @@ impl At {
         }
     }
 
-    /// [`At::resolve`] against the controls of the access tree the host kept for `viewport`.
+    /// [`At::resolve`] against the controls and nodes of the access tree the host kept for `viewport`.
     fn place(&self, host: &WindowHost, viewport: ViewportId, map: DocumentMap<'_>) -> Result<Pos2, String> {
-        self.resolve(map, &|target| target.rect(host, viewport))
+        self.resolve(map, &|target| target.rect(host, viewport), &|node| access::node_rect(host, viewport, node))
     }
 }
 
-/// The point fields every pointer request takes.
-const POINT: [&str; 5] = ["x", "y", "coordinates", "page", "control"];
+/// The point fields every pointer request takes: a place or a node.
+fn point_fields() -> impl Iterator<Item = &'static str> {
+    PLACE.into_iter().chain(NODE_POINT)
+}
 /// The modifier fields ([`crate::protocol::KEY_MODIFIERS`], top-level or under `modifiers`).
 const MODIFIERS: [&str; 5] = ["modifiers", "shift", "alt", "command", "ctrl"];
 
 /// The params object with only `fields` besides the point and modifier fields.
 fn only(params: &Value, fields: &[&str]) -> Result<Value, String> {
-    let all: Vec<&str> = POINT.iter().chain(&MODIFIERS).chain(fields).copied().collect();
+    let mut all: Vec<&str> = fields.to_vec();
+    for field in point_fields().chain(MODIFIERS) {
+        all.push(field);
+    }
     Params(params).only(None, &all)
 }
 
@@ -176,7 +235,7 @@ fn key(p: &Params<'_>) -> Result<Option<Key>, String> {
     p.choice("key", "key", &[])?.map(|name| Key::parse(name).ok_or_else(|| format!("unknown key `{name}`"))).transpose()
 }
 
-/// Where a `ui.click` or a `ui.move` goes.
+/// Where a `ui.click` goes.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ClickTarget {
@@ -228,11 +287,12 @@ impl Click {
     /// `{x?, y?, coordinates?, button?, count?, hold?, modifiers…}` for a point, or `{id | label, button?}` for a node
     /// of the access tree ([`NodeTarget::from_params`]); no other fields (`Params::only`). `button` defaults to
     /// `left`. `count` is an unsigned integer, default 1; over [`MAX_CLICKS`] is
-    /// ``"`count` must be at most 256 (got {count})"``. A node is clicked by its own action, so with one only the
-    /// primary button (its click) and the secondary one (its context menu) are allowed, and a point, `count` above 1,
-    /// `hold` and held modifiers are refused. Other errors are the `Params` validators'.
+    /// ``"`count` must be at most 256 (got {count})"``. A node with the primary button (its click) or the secondary
+    /// one (its context menu) and nothing else is clicked by its own action. A node with `count` above 1, `hold`,
+    /// held modifiers, the middle button, `fx` or `fy` is a pointer click at the node's place ([`At::Node`]), as a
+    /// user presses it. Other errors are the `Params` validators'.
     pub fn from_params(params: &Value) -> Result<Self, String> {
-        let p = only(params, &["button", "count", "hold", "id", "label"])?;
+        let p = only(params, &["button", "count", "hold"])?;
         let p = Params(&p);
         let count = p.uint_field("count")?.unwrap_or(1);
         if count > MAX_CLICKS {
@@ -241,27 +301,20 @@ impl Click {
         let pressed = button(&p)?;
         let mods = p.modifiers(&KEY_MODIFIERS)?;
         let hold = p.bool_field("hold")?.unwrap_or(false);
-        if let Some(node) = NodeTarget::from_params(p.0)? {
-            if POINT.iter().any(|field| p.0.get(field).is_some()) {
-                return Err("a click names a node (`id` or `label`) or a point (`x`, `y`), not both".into());
+        let at = At::from_params(&p)?;
+        if let At::Node { target, .. } = &at {
+            let pointer = count > 1
+                || hold
+                || !mods.is_none()
+                || matches!(pressed, Some(PointerButton::Middle))
+                || p.0.get("fx").is_some()
+                || p.0.get("fy").is_some();
+            if !pointer {
+                let button = if matches!(pressed, Some(PointerButton::Secondary)) { PointerButton::Secondary } else { PointerButton::Primary };
+                return Ok(Self { target: ClickTarget::Node(target.clone()), button, count: 1, mods, hold: false });
             }
-            if count > 1 {
-                return Err("`count` goes with a point, not a node".into());
-            }
-            if hold {
-                return Err("`hold` goes with a point, not a node".into());
-            }
-            if !mods.is_none() {
-                return Err("modifiers go with a point, not a node".into());
-            }
-            let button = match pressed {
-                None | Some(PointerButton::Primary) => PointerButton::Primary,
-                Some(PointerButton::Secondary) => PointerButton::Secondary,
-                Some(_) => return Err("a node takes a primary or a secondary click, not the middle button".into()),
-            };
-            return Ok(Self { target: ClickTarget::Node(node), button, count: 1, mods, hold: false });
         }
-        Ok(Self { target: ClickTarget::At(At::from_params(&p)?), button: pressed.unwrap_or(PointerButton::Primary), count, mods, hold })
+        Ok(Self { target: ClickTarget::At(at), button: pressed.unwrap_or(PointerButton::Primary), count, mods, hold })
     }
 
     /// Queues a move to the point, then `count` presses and releases of the button, in `viewport`; for a node, its
@@ -289,8 +342,8 @@ impl Click {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Move {
-    /// Target position: a point, or the centre of a node of the access tree.
-    pub target: ClickTarget,
+    /// Target position: a point, or a fraction of a node's rect ([`At::Node`]).
+    pub at: At,
     /// Modifiers held from the move on.
     pub mods: Mods,
     /// Seconds the pointer rests there before the reply.
@@ -298,28 +351,22 @@ pub struct Move {
 }
 
 impl Move {
-    /// `{x, y, coordinates?, rest?, modifiers…}` for a point, or `{id | label, rest?, modifiers…}` for the centre of a
-    /// node of the access tree ([`NodeTarget::from_params`]); no other fields. `rest` is seconds between 0 and
+    /// `{x, y, coordinates?, rest?, modifiers…}`, or `{id | label, fx?, fy?, rest?, modifiers…}` for a fraction of a
+    /// node's rect, its centre by default ([`At::Node`]); no other fields. `rest` is seconds between 0 and
     /// [`MAX_REST`].
     pub fn from_params(params: &Value) -> Result<Self, String> {
-        let p = only(params, &["rest", "id", "label"])?;
+        let p = only(params, &["rest"])?;
         let p = Params(&p);
-        let target = match NodeTarget::from_params(p.0)? {
-            Some(_) if POINT.iter().any(|field| p.0.get(field).is_some()) => {
-                return Err("a move names a node (`id` or `label`) or a point (`x`, `y`), not both".into());
-            }
-            Some(node) => ClickTarget::Node(node),
-            None => ClickTarget::At(At::required(&p)?),
-        };
-        Ok(Self { target, mods: p.modifiers(&KEY_MODIFIERS)?, rest: p.number_in("rest", "rest", Some((0.0, MAX_REST)))?.unwrap_or(0.0) })
+        Ok(Self {
+            at: At::required(&p)?,
+            mods: p.modifiers(&KEY_MODIFIERS)?,
+            rest: p.number_in("rest", "rest", Some((0.0, MAX_REST)))?.unwrap_or(0.0),
+        })
     }
 
     /// Queues the move in `viewport`; a node is placed through the kept tree ([`access::node_rect`]).
     pub fn inject(&self, host: &WindowHost, viewport: ViewportId, map: DocumentMap<'_>) -> Result<(), String> {
-        let at = match &self.target {
-            ClickTarget::At(at) => at.place(host, viewport, map)?,
-            ClickTarget::Node(node) => access::node_rect(host, viewport, node)?.center(),
-        };
+        let at = self.at.place(host, viewport, map)?;
         host.inject_move(viewport, at, self.mods, self.rest);
         Ok(())
     }
@@ -353,7 +400,7 @@ impl Drag {
         let p = Params(&p);
         let point = |name: &str| -> Result<At, String> {
             let Some(point) = p.0.get(name) else { return Err(format!("missing `{name}`")) };
-            let point = Params(point).only(Some(name), &POINT)?;
+            let point = Params(point).only(Some(name), &point_fields().collect::<Vec<_>>())?;
             At::from_params(&Params(&point)).map_err(|error| format!("{name}.{error}"))
         };
         let steps = p.uint_field("steps")?.unwrap_or(DRAG_STEPS);
@@ -432,7 +479,7 @@ impl Wheel {
     }
 }
 
-/// A validated `ui.key`: a key name (`Enter`, `A`, `F5`) with modifiers.
+/// A validated `ui.key`: a key name (`Enter`, `A`, `F5`) or chord text (`Cmd+K`, `Shift+Tab`) with modifiers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct KeyPress {
@@ -445,13 +492,22 @@ pub struct KeyPress {
 }
 
 impl KeyPress {
-    /// `{key, hold?, modifiers?, shift?, alt?, command?, ctrl?}`, no other fields. A missing key is
-    /// ``"missing `key`"``.
+    /// `{key, hold?, modifiers?, shift?, alt?, command?, ctrl?}`, no other fields. `key` is chord text as
+    /// `Chord::parse` reads it (a bare key name is a chord with no modifiers); its modifiers add to the modifier
+    /// fields. A missing key is ``"missing `key`"``, text that is no chord is the parse error.
     pub fn from_params(params: &Value) -> Result<Self, String> {
         let p = Params(params).only(None, &["key", "hold", "modifiers", "shift", "alt", "command", "ctrl"])?;
         let p = Params(&p);
-        let Some(key) = key(&p)? else { return Err("missing `key`".into()) };
-        Ok(Self { key, mods: p.modifiers(&KEY_MODIFIERS)?, hold: p.bool_field("hold")?.unwrap_or(false) })
+        let Some(text) = p.choice("key", "key", &[])? else { return Err("missing `key`".into()) };
+        let chord = Chord::parse(text).map_err(|e| e.to_string())?;
+        let fields = p.modifiers(&KEY_MODIFIERS)?;
+        let mods = Mods {
+            cmd: chord.mods.cmd || fields.cmd,
+            ctrl: chord.mods.ctrl || fields.ctrl,
+            alt: chord.mods.alt || fields.alt,
+            shift: chord.mods.shift || fields.shift,
+        };
+        Ok(Self { key: chord.key, mods, hold: p.bool_field("hold")?.unwrap_or(false) })
     }
 
     /// Queues the key pressed with its modifiers held, and released unless held, in `viewport`.
@@ -471,10 +527,13 @@ pub struct Release {
 }
 
 impl Release {
-    /// `{button?, key?, x?, y?, coordinates?, page?, control?}`, no other fields. With neither `button` nor `key` everything
-    /// held is released, the modifiers too; both is ``"`button` and `key` exclude each other"``.
+    /// `{button?, key?}` with an optional point (`x`, `y`, `coordinates`, `page`, `control`, or a node's `id` or `label`
+    /// with `fx`, `fy`), no other fields. With neither `button` nor `key` everything
+    /// held is released, the modifiers and a held file hover (`ui.drop {hover_only}`, ended with no drop) too; both is
+    /// ``"`button` and `key` exclude each other"``.
     pub fn from_params(params: &Value) -> Result<Self, String> {
-        let p = Params(params).only(None, &["button", "key", "x", "y", "coordinates", "page", "control"])?;
+        let fields: Vec<&str> = ["button", "key"].into_iter().chain(point_fields()).collect();
+        let p = Params(params).only(None, &fields)?;
         let p = Params(&p);
         let released = match (button(&p)?, key(&p)?) {
             (Some(_), Some(_)) => return Err("`button` and `key` exclude each other".into()),
@@ -482,7 +541,7 @@ impl Release {
             (None, Some(key)) => Released::Key(key),
             (None, None) => Released::All,
         };
-        let at = ["x", "y", "control"].iter().any(|field| p.0.get(*field).is_some()).then(|| At::from_params(&p)).transpose()?;
+        let at = names_point(&p).then(|| At::from_params(&p)).transpose()?;
         Ok(Self { at, released })
     }
 
@@ -538,9 +597,11 @@ pub fn input_method(method: &str, params: &Value, host: &WindowHost, viewport: V
     })
 }
 
-/// `ui.drop {paths, hover_only?, x?, y?, coordinates?}`: hovers the files `paths` names (a non-empty array of
-/// strings) over the point, where the pointer is when neither `x` nor `y` is given, and drops them in the following
-/// step unless `hover_only`. The point is mapped as every request's is; a drop carries no modifiers, so a held one is
+/// `ui.drop {paths, hover_only?, x?, y?, coordinates?, control?}`: hovers the files `paths` names (required, a
+/// non-empty array of strings) over the point, where the pointer is when neither `x` nor `y` is given, and drops them
+/// in the following step unless `hover_only`. With `hover_only` the hover is held: every later pass of the window
+/// sees the files hovered until a `ui.drop` drops them or a `ui.release` with neither `button` nor `key` ends the
+/// hover with no drop. The point is mapped as every request's is; a drop carries no modifiers, so a held one is
 /// refused.
 fn drop_files(params: &Value, host: &WindowHost, viewport: ViewportId, map: DocumentMap<'_>) -> Result<(), String> {
     const PATHS: &str = "paths must be a non-empty array of strings";
@@ -558,7 +619,7 @@ fn drop_files(params: &Value, host: &WindowHost, viewport: ViewportId, map: Docu
         return Err(PATHS.into());
     }
     let hover_only = p.bool_field("hover_only")?.unwrap_or(false);
-    let at = (p.0.get("x").is_some() || p.0.get("y").is_some() || p.0.get("control").is_some()).then(|| At::from_params(&p)).transpose()?;
+    let at = names_point(&p).then(|| At::from_params(&p)).transpose()?;
     let at = at.map(|at| at.place(host, viewport, map)).transpose()?;
     host.inject_files(viewport, at, paths, !hover_only);
     Ok(())
