@@ -11,7 +11,7 @@ use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Room, trial};
 use egui::{Event, Key, Modifiers};
 
-use super::{Catalog, FilterLayout, FontFilters, FontPicker, FontPickerSettings};
+use super::{Catalog, FilterLayout, FontFilters, FontPicker, FontPickerKind, FontPickerSettings};
 use crate::FontEnv;
 
 const INTER_REGULAR: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
@@ -65,6 +65,24 @@ fn rig_chips() -> Fixture {
     fixture.in_room(Room::Window).settle();
     fixture.key(Key::Tab, Modifiers::NONE).key(Key::ArrowDown, Modifiers::ALT).settle();
     fixture
+}
+
+/// The same picker as the `Plain` box: no filter bar, with `filters` still bound by the host.
+fn rig_plain(filters: FontFilters) -> (Fixture, Rc<RefCell<FontFilters>>) {
+    let catalog = catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR]);
+    let held = Rc::new(RefCell::new(filters));
+    let bound = Rc::clone(&held);
+    let mut family = "Inter".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut filters = bound.borrow_mut();
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .filters(Bind::bound(&mut filters))
+            .kind(FontPickerKind::Plain)
+            .show(ui);
+    });
+    fixture.in_room(Room::Window).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).key(Key::ArrowDown, Modifiers::ALT).settle();
+    (fixture, held)
 }
 
 fn similar_of(filters: &Rc<RefCell<FontFilters>>) -> Option<String> {
@@ -232,6 +250,19 @@ fn the_similar_view_has_no_disclosure_and_no_style_rows() {
     click_similar(&mut fixture);
     assert!(painted(&fixture, "SemiBold"), "the opened family lists its styles again");
     assert!(fixture.by_label("Collapse Inter").is_some(), "and its disclosure is back, still opened");
+}
+
+/// The `Plain` box shows no filter bar, so the similar view's rules are not its business: a host-bound reference
+/// ranks its list and leaves its tree as it was.
+#[trial]
+fn the_plain_box_keeps_its_disclosure_and_style_rows() {
+    let (mut fixture, _) = rig_plain(FontFilters { similar: Some("Inter".to_owned()), ..Default::default() });
+    assert!(fixture.by_label(SIMILAR_TOGGLE).is_none(), "the plain box lists no filter bar");
+    if let Some(inter) = fixture.by_label("Inter") {
+        fixture.access(AccessActionKind::Expand, &inter).settle();
+    }
+    assert!(painted(&fixture, "SemiBold"), "the plain box lists the styles of the opened family");
+    assert!(fixture.by_label("Collapse Inter").is_some(), "and its row keeps its disclosure");
 }
 
 /// The `Chips` layout names its reference on a chip and keeps its tree: the similar filter there opens families
