@@ -276,14 +276,8 @@ pub struct HoldZoom {
 /// The hold curve, measured from 100 % in the reference application: (seconds since the press, doublings since the
 /// press, doublings per second there). Between the points a monotone cubic (slopes by Fritsch-Butland, level at the
 /// start); past the last point the zoom goes on at the last point's rate.
-const HOLD_CURVE: [(f64, f64, f64); 6] = [
-    (0.5, 0.0, 0.0),
-    (0.6, 0.0841, 0.8068),
-    (1.0, 0.3885, 0.9691),
-    (1.5, 1.0752, 1.5384),
-    (2.0, 1.9494, 1.3354),
-    (3.0, 2.9804, 1.0310),
-];
+const HOLD_CURVE: [(f64, f64, f64); 6] =
+    [(0.5, 0.0, 0.0), (0.6, 0.0841, 0.8068), (1.0, 0.3885, 0.9691), (1.5, 1.0752, 1.5384), (2.0, 1.9494, 1.3354), (3.0, 2.9804, 1.0310)];
 
 /// The doublings (halvings zooming out) of a press held `held` seconds.
 fn hold_doublings(held: f64) -> f64 {

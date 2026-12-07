@@ -4,12 +4,14 @@
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, ZoomScheme};
 use craft_ui::canvas::{Canvas, CanvasTool, HoldZoom, NavigationOptions, ToolHost, ZoomTool, tool_pass};
+use craft_ui::contract::ShowContainer as _;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Modifiers, Pos2, Rect, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
-const DOCUMENT: Size = Size::new(1200.0, 900.0);
+/// Large enough to fill the canvas at a quarter of its size, so the canvas keeps the view where the hold puts it.
+const DOCUMENT: Size = Size::new(8000.0, 6000.0);
 /// The test frames' step: the fixture's clock moves on a sixtieth of a second a frame.
 const FRAME: f64 = 1.0 / 60.0;
 /// How far a held zoom may be from the measured one, as a factor either way.
@@ -31,7 +33,7 @@ impl HoldRig {
         let mut fixture = Fixture::new(move |ui| {
             let room = ui.available_rect_before_wrap();
             let ppp = f64::from(ui.ctx().pixels_per_point());
-            let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 1.0 / ppp));
+            let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(4000.0, 3000.0), 1.0 / ppp));
             let mut reply = None;
             let shown = Canvas::new("Document").navigation(options).view(current).document(DOCUMENT).show(ui, |ui, body| {
                 if let Some(pass) = tool_pass(&body.env) {
@@ -110,7 +112,7 @@ fn the_curve_does_not_depend_on_the_frame_rate() {
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
     let at = Pos2::new(311.0, 207.0);
     let held = |fps: f64| {
-        let mut view = CanvasView::new(rect, Point::new(600.0, 450.0), 1.0);
+        let mut view = CanvasView::new(rect, Point::new(4000.0, 3000.0), 1.0);
         let mut hold = HoldZoom::press(at, view.to_doc(at), 10.0);
         let frames = (2.5 * fps).round() as usize;
         for frame in 1..=frames {

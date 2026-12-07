@@ -3406,7 +3406,7 @@ fn held_scrubby_and_rectangle_zoom_change_the_view_without_discrete_step_receipt
     let mut held = ZoomReceiptRig::new(false, options, 4.0, false);
     let before = held.zoom();
     let at = held.press();
-    held.fixture.advance(0.8).frame(vec![]);
+    held.fixture.advance(0.8).frame(vec![]).idle(30);
     assert!(held.zoom() > before, "the real animated hold has started zooming before release");
     held.fixture.frame(vec![pointer::release(at)]).idle(3);
     assert!(held.steps.borrow().is_empty(), "the release of an active hold is no click step");
