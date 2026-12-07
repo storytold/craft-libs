@@ -1172,7 +1172,7 @@ impl Component for ParagraphPreview {
                 ParagraphAlign::Right => slot.right() - layout.size().x,
                 _ => slot.left(),
             };
-            draw.galley(pos2(x, slot.top()), &layout);
+            draw.clipped(slot, |draw| draw.galley(pos2(x, slot.top()), &layout));
         }
     }
 

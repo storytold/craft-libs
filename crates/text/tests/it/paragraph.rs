@@ -3,8 +3,8 @@
 
 use craft_behavior::{Mixed, Proposal};
 use craft_text::ui::character::{
-    AsianTypography, LineBreakOptions, LineSpacing, ParagraphControls, ParagraphDialog, ParagraphFormat, ParagraphPreview, ParagraphTab,
-    ParagraphValues, SpecialIndent,
+    AsianTypography, LineBreakOptions, LineSpacing, ParagraphAlign, ParagraphControls, ParagraphDialog, ParagraphFormat, ParagraphPreview,
+    ParagraphTab, ParagraphValues, SpecialIndent,
 };
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, Role, Show as _, ShowContainer as _};
@@ -167,6 +167,30 @@ fn paragraph_preview_keeps_a_visible_sample_when_the_first_word_is_too_wide() {
     for (clip, line) in lines {
         assert!(line.visual_bounding_rect().intersect(clip).is_positive(), "the line has visible text");
         assert!(well.contains_rect(line.visual_bounding_rect().intersect(clip)), "visible sample text stays inside the preview well");
+    }
+}
+
+#[trial]
+fn paragraph_preview_clips_an_overwide_glyph_to_its_row() {
+    let indent = 110.0;
+    let mut format = ParagraphFormat::default();
+    format.align = Some(ParagraphAlign::Right);
+    format.before_text = Some(indent);
+    let mut fixture = Fixture::new(move |ui| {
+        ParagraphPreview::new("Paragraph sample", &format, "WWWWWWWW").show(ui);
+    });
+    fixture.window(Vec2::new(120.0, 240.0)).settle();
+    let well = fixture.by_label("Paragraph sample").expect("preview well").rect;
+    let mut lines: Vec<_> = fixture
+        .frame_clipped_shapes()
+        .into_iter()
+        .filter(|(_, shape)| matches!(shape, Shape::Text(text) if text.galley.text() == "WWWWWWWW"))
+        .collect();
+    lines.sort_by(|(_, a), (_, b)| a.visual_bounding_rect().top().total_cmp(&b.visual_bounding_rect().top()));
+    assert_eq!(lines.len(), 5, "the preview paints all sample rows");
+    for (clip, line) in &lines[1..4] {
+        let visible = line.visual_bounding_rect().intersect(*clip);
+        assert!(visible.left() >= well.left() + indent, "the sample spills past the indent: {visible:?}");
     }
 }
 
