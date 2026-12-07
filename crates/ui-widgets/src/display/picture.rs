@@ -102,6 +102,8 @@ pub struct Picture<'a> {
     /// a picture that is a mask on the surface it sits on, such as an equation.
     #[prop]
     checker: bool,
+    /// The caller's decoration painted over the picture's rect after the picture, whatever its source draws.
+    over: Option<Paint<'a>>,
 }
 
 impl<'a> Picture<'a> {
@@ -146,15 +148,69 @@ impl<'a> Picture<'a> {
         Picture::from_source(label, Source::Svg(svg))
     }
 
-    /// Paints `paint` over the full rect after the picture; measure, sense and access are unchanged.
+    /// Paints `paint` over the picture's full rect after the picture, for every source, including an SVG that draws
+    /// nothing; measure, sense and access are unchanged.
     #[must_use]
-    pub fn over(self, paint: impl Fn(&ContentPainterCx, Rect) + 'a) -> Self {
-        let _ = paint;
-        todo!("pp.F3")
+    pub fn over(mut self, paint: impl Fn(&ContentPainterCx, Rect) + 'a) -> Self {
+        self.over = Some(Box::new(paint));
+        self
     }
 
     fn from_source(label: impl Into<Label>, source: Source<'a>) -> Self {
-        Picture { common: Common::new(), revision: Revision::default(), source, aspect: None, extent: PictureSize::Icon, checker: true }.label(label)
+        Picture {
+            common: Common::new(),
+            revision: Revision::default(),
+            source,
+            aspect: None,
+            extent: PictureSize::Icon,
+            checker: true,
+            over: None,
+        }
+        .label(label)
+    }
+
+    /// Paints the picture's source into `rect`: a texture fitted at its own aspect, a painter or rendered picture
+    /// over the whole rect. An SVG that is refused or too small draws nothing.
+    fn paint_source(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, rect: Rect) {
+        match &self.source {
+            Source::Image { key, image } => {
+                let texture = store(&cx.ctx).get_or_put(&cx.ctx, (cx.resolved.id, *key), self.revision, &**image);
+                let target = fit_rect(rect, texture.size_vec2());
+                // The store packs, so the texture is the picture's part of a shared page.
+                ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
+            }
+            Source::Painter(paint) => paint(&ui.content_painter(cx), rect),
+            Source::Rendered { paint } => {
+                paint(&cx.ctx, &ui.content_painter(cx), rect, self.checker);
+            }
+            Source::Svg(svg) => {
+                let ppp = cx.ctx.pixels_per_point();
+                let size = rect.size() * ppp;
+                let (width, height) = (size.x.round(), size.y.round());
+                if !(width >= 1.0 && height >= 1.0) {
+                    return;
+                }
+                // A side past the cap is refused below; the saturating cast keeps that refusal for absurd sizes.
+                let (width, height) = (width as u32, height as u32);
+                let store = store(&cx.ctx);
+                let key = (cx.resolved.id, svg_key(svg, width, height));
+                let texture = match store.state(&cx.ctx, &key, self.revision) {
+                    TextureState::Ready(texture) => texture,
+                    TextureState::Empty | TextureState::Failed { .. } => return,
+                    _ => match rasterise_svg(svg, width, height) {
+                        Some(image) => store.put(&cx.ctx, key, self.revision, image),
+                        None => {
+                            log::error!("picture {:?}: the SVG is refused or does not draw at {width}x{height}", cx.resolved.id);
+                            store.put_empty(&cx.ctx, key, self.revision);
+                            return;
+                        }
+                    },
+                };
+                let target = fit_rect(rect, texture.size_vec2());
+                // The store packs, so the texture is the picture's part of a shared page.
+                ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
+            }
+        }
     }
 
     /// The width of the picture's rect at `height`: the set aspect, else the SVG's own, else a square.
@@ -191,7 +247,10 @@ impl Component for Picture<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         if self.extent == PictureSize::Band {
-            todo!("pt.T2");
+            // A strip across the room at the band's height, whatever the aspect; the pipeline adds the padding, as for
+            // `Fill`. An unbounded room gives no width to span, so the band is as wide as high.
+            let width = cx.room.filter(|room| room.is_finite()).map_or(cx.style.height, |room| room.max(0.0));
+            return Vec2::new(width, cx.style.height);
         }
         if let (PictureSize::DevicePixels, Source::Image { key, image }) = (self.extent, &self.source) {
             // The texture is the measured content: its size is known only once the image is made, so it is made here
@@ -249,44 +308,9 @@ impl Component for Picture<'_> {
         // A centred picture's rect is its room; it draws at its aspect in the room's middle.
         let aspect = Vec2::new(self.width(cx.style.height), cx.style.height);
         let rect = if self.extent == PictureSize::FitCentred { fit_rect(cx.content_rect, aspect) } else { cx.content_rect };
-        match &self.source {
-            Source::Image { key, image } => {
-                let texture = store(&cx.ctx).get_or_put(&cx.ctx, (cx.resolved.id, *key), self.revision, &**image);
-                let target = fit_rect(rect, texture.size_vec2());
-                // The store packs, so the texture is the picture's part of a shared page.
-                ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
-            }
-            Source::Painter(paint) => paint(&ui.content_painter(cx), rect),
-            Source::Rendered { paint } => {
-                paint(&cx.ctx, &ui.content_painter(cx), rect, self.checker);
-            }
-            Source::Svg(svg) => {
-                let ppp = cx.ctx.pixels_per_point();
-                let size = rect.size() * ppp;
-                let (width, height) = (size.x.round(), size.y.round());
-                if !(width >= 1.0 && height >= 1.0) {
-                    return;
-                }
-                // A side past the cap is refused below; the saturating cast keeps that refusal for absurd sizes.
-                let (width, height) = (width as u32, height as u32);
-                let store = store(&cx.ctx);
-                let key = (cx.resolved.id, svg_key(svg, width, height));
-                let texture = match store.state(&cx.ctx, &key, self.revision) {
-                    TextureState::Ready(texture) => texture,
-                    TextureState::Empty | TextureState::Failed { .. } => return,
-                    _ => match rasterise_svg(svg, width, height) {
-                        Some(image) => store.put(&cx.ctx, key, self.revision, image),
-                        None => {
-                            log::error!("picture {:?}: the SVG is refused or does not draw at {width}x{height}", cx.resolved.id);
-                            store.put_empty(&cx.ctx, key, self.revision);
-                            return;
-                        }
-                    },
-                };
-                let target = fit_rect(rect, texture.size_vec2());
-                // The store packs, so the texture is the picture's part of a shared page.
-                ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
-            }
+        self.paint_source(ui, cx, rect);
+        if let Some(over) = &self.over {
+            over(&ui.content_painter(cx), rect);
         }
     }
 

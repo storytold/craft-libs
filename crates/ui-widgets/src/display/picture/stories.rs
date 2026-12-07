@@ -113,6 +113,34 @@ fn picture_fill(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Picture::painter("Preview", ThumbAspect::new(4, 1), |cx, rect| cx.checker(rect)).extent(PictureSize::Fill).show(ui).into()
 }
 
+/// A picture with the caller's outline and dot painted over it, as a preview marks what it shows.
+#[story(Picture<'static>, covers = [], drive = Drive::Never)]
+fn picture_with_overlay(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Picture::new("Gradient", 1, &gradient)
+        .extent(PictureSize::Thumb(ThumbSize::Large))
+        .over(|cx, rect| {
+            cx.with_draw(|draw| {
+                let ink = draw.role(|colors| colors.overlay.handle_stroke);
+                let outline = crate::primitives::PaintShape::Rect(rect, egui::CornerRadius::ZERO);
+                draw.stroke(&outline, crate::primitives::StrokeWidth::Thin, ink);
+                // The dot scales with the picture, so it reads at every thumbnail step.
+                draw.fill(&crate::primitives::PaintShape::Circle(rect.center(), rect.height() / 8.0), ink);
+            });
+        })
+        .show(ui)
+        .into()
+}
+
+/// A painter preview band across the width of its room at the band's height, whatever its aspect.
+#[story(Picture<'static>, covers = [], drive = Drive::Never)]
+fn picture_band(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    crate::testing::memory::scoped(ui, |ui| {
+        ui.set_max_size(FIT_ROOM);
+        Picture::painter("Brush preview", ThumbAspect::SQUARE, |cx, rect| cx.checker(rect)).extent(PictureSize::Band).show(ui)
+    })
+    .into()
+}
+
 /// The short, wide room the fitted portrait previews stand in.
 const FIT_ROOM: Vec2 = vec2(300.0, 120.0);
 
