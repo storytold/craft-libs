@@ -11,6 +11,7 @@ use craft_ui::patterns::form_dialogs::{
     NewGuideDialog, NewGuideValues, Param, ParamDialog, ParamKind,
 };
 use craft_ui::runtime::env::UnitKind;
+use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::measure;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
@@ -89,6 +90,20 @@ fn image_size_leaves_focus_unset_until_tab() {
     fixture.key(Key::Tab, Modifiers::NONE);
     fixture.idle(1);
     assert!(fixture.focused_stop().is_some());
+}
+
+#[trial]
+fn a_hosted_image_size_can_focus_width_without_holding_ok() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host
+        .borrow_mut()
+        .open(HostedImageSize::new(ImageSizeValues::new(PICTURE), |values| ImageSize::new(values).initial_focus(Initial::FirstField)));
+    let mut fixture = fixture(&host);
+    fixture.settle();
+    let tree = fixture.tree();
+    assert_eq!(tree.name_of(tree.focused_key()), Some("Width"));
+    assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id));
+    assert!(!host.borrow().is_open::<HostedImageSize>());
 }
 
 #[trial]

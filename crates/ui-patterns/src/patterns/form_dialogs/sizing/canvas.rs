@@ -186,7 +186,7 @@ impl<'a> CanvasSize<'a> {
             title,
             open,
             values,
-            held,
+            (held, None),
             |ui, state| {
                 let size = state.size.original();
                 let has_background = state.has_background;

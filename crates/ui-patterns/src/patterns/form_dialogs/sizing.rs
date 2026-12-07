@@ -293,12 +293,12 @@ pub(super) fn show_form<'a, S: SizeForm + Default, R>(
     title: Label,
     open: Option<Bind<'a, bool>>,
     values: Bind<'a, S>,
-    held: Option<&'a mut HeldAnswer<S>>,
+    (held, initial_focus): (Option<&'a mut HeldAnswer<S>>, Option<Initial>),
     mut rows: impl FnMut(&mut Ui, &mut S),
     answer: impl Fn(&S) -> R,
 ) -> SizingOutput<R> {
     // A held size dialog edits an action step and starts at the first field.
-    let initial_focus = if held.is_some() { Initial::FirstField } else { S::INITIAL_FOCUS };
+    let initial_focus = initial_focus.unwrap_or_else(|| if held.is_some() { Initial::FirstField } else { S::INITIAL_FOCUS });
     let mut dialog = FormDialog::new(title.clone(), values).outer_gesture(true).initial_focus(initial_focus);
     if let Some(held) = held {
         dialog = dialog.held(held);
