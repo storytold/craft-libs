@@ -302,7 +302,8 @@ pub struct TimelineRulerStyle {
     marker_reach: f32,
     /// How many label heights apart labelled ticks stand at least.
     label_gap: f32,
-    /// Under [`TimelineLook::Video`]: the room over the marker row's flags, and the major ticks' length and the gap
+    /// Under [`TimelineLook::Video`]: the room over the marker row's flags (an empty row a marker strip high and a
+    /// small inset, as production's ruler stood under the timecode's room), and the major ticks' length and the gap
     /// under them, over the render bar. The other looks use none of them.
     marker_inset: f32,
     tick_depth: f32,
@@ -811,7 +812,9 @@ impl Component for TimelineRuler<'_> {
             // the bar's top edge: as thick as its caps
             marker_reach: cx.tokens.stroke.thick,
             label_gap: if video { VIDEO_LABEL_GAP_LINES } else { LABEL_GAP_LINES },
-            marker_inset: cx.tokens.stroke.thick,
+            // a video editor's ruler stands on its lanes under the timecode's room: an empty row a marker strip high
+            // over its flags, and their small inset
+            marker_inset: cx.tokens.size.icon.sm + cx.tokens.stroke.thick,
             tick_depth: cx.tokens.size.icon.glyph_sm,
             tick_gap: cx.tokens.stroke.thin,
             video,
