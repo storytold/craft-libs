@@ -163,6 +163,15 @@ pub struct RangeAlert {
     pub decimals: RangeInclusive<usize>,
 }
 
+impl RangeAlert {
+    /// The alert of a field that holds values to `range`, for `typed` kept as `kept`: no unit, the ends written with
+    /// no decimals. A host reporting an entry the field does not report itself (empty text) sets the other fields as
+    /// the field words its range.
+    pub fn new(typed: f64, kept: f64, range: RangeInclusive<f64>) -> Self {
+        RangeAlert { typed, kept, range, whole: false, unit: None, unit_kind: None, decimals: 0..=0 }
+    }
+}
+
 impl<V: NumberValue> Deref for NumberOutput<V> {
     type Target = EditResponse<V>;
 

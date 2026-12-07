@@ -78,7 +78,7 @@ pub use navigate::{
     WheelAction, WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
 };
 pub use rotate::{RotateView, RotateViewOutput, RotateViewStyle, ViewTurn};
-pub use tools::{HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
+pub use tools::{CoveredEdges, HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
 pub use zoom_motion::{HoldZoom, ZoomAnimation, ZoomDrag, easing_view};
 
 pub(crate) mod rulers;
@@ -475,10 +475,10 @@ impl<'a> Canvas<'a> {
         for request in queued {
             let command = request.command();
             rotation_reset |= command == ViewCommands::ResetRotation;
-            let changed = command.apply(&mut next, &document, self.layer_bounds, pixels_per_point, &scheme);
+            let changed = request.apply(&mut next, &document, self.layer_bounds, pixels_per_point, &scheme);
             match request {
                 ViewRequest::Command(_) => zoomed |= changed && command.zooms(),
-                ViewRequest::Place(_) => placed |= changed,
+                ViewRequest::Place(_) | ViewRequest::Open => placed |= changed,
             }
         }
         let mut fired = false;
@@ -519,11 +519,15 @@ impl<'a> Canvas<'a> {
     }
 
     /// Page keys and wheel scrolling opt into the bars' Overscroll-on range at their input steps.
+    /// The limit is measured in the part of the view the chrome over it leaves ([`ViewTarget::covered`]), as the bars
+    /// measure it.
     fn limit_scroll(&self, view: &mut CanvasView) {
         if self.navigation.overscroll
-            && let Some(document) = self.document_size()
+            && let Some(target) = self.document.filter(|target| !target.is_unbounded())
         {
-            CanvasScrollbars::clamp_overscroll(view, DocRect::from_origin_size(Point::ZERO, document));
+            tools::in_uncovered(view, target.covered, |view| {
+                CanvasScrollbars::clamp_overscroll(view, DocRect::from_origin_size(Point::ZERO, target.document));
+            });
         }
     }
 
@@ -1215,8 +1219,8 @@ impl ToolPass {
     ///
     /// A command a key fired comes between the inputs typed before and after its chord, so a shortcut that closes
     /// the window or switches the active document stops later same-frame typing from reaching the editor. Key-fired
-    /// app commands taken here are marked delivered and omitted from the next `FrameOutput::fired`; `QuitCommand` and
-    /// non-key commands remain in `FrameOutput::fired`. Because this drains all matching key-fired app commands into
+    /// app commands taken here are marked delivered and omitted from the next `FrameOutput::fired`; `QuitCommand`,
+    /// `ToolWindowCommand` and non-key commands remain in `FrameOutput::fired` and never appear in this stream. Because this drains all matching key-fired app commands into
     /// the returned vector, a caller that stops iterating early must either handle or accept dropping any later
     /// `EditorStep::Command` items in the stream.
     ///
@@ -1502,7 +1506,8 @@ impl Container for Canvas<'_> {}
 
 /// `view` inside the document's scroll bounds with Overscroll off: the one clamp of a canvas's view, the canvas's own
 /// and a tool's alike. `bounds` is the document's size and the room, in points, the view may scroll past its edges
-/// ([`ViewTarget::scroll`]). A view with no rect yet, or a canvas without a document, is left as it is.
+/// ([`ViewTarget::scroll`]), in the part of the view the chrome over it leaves ([`ViewTarget::covered`]). A view with no
+/// rect yet, or a canvas without a document, is left as it is.
 fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &NavigationOptions) -> CanvasView {
     if let Some(target) = bounds
         && !target.is_unbounded()
@@ -1510,13 +1515,15 @@ fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &Naviga
         && view.rect.width() > 0.0
         && view.rect.height() > 0.0
     {
-        let document = DocRect::from_origin_size(Point::ZERO, target.document);
-        if target.scroll == ScrollBounds::Image {
-            CanvasScrollbars::clamp_image(&mut view, document);
-        } else {
-            let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
-            CanvasScrollbars::clamp_with_margin(&mut view, document, margin);
-        }
+        tools::in_uncovered(&mut view, target.covered, |view| {
+            let document = DocRect::from_origin_size(Point::ZERO, target.document);
+            if target.scroll == ScrollBounds::Image {
+                CanvasScrollbars::clamp_image(view, document);
+            } else {
+                let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
+                CanvasScrollbars::clamp_with_margin(view, document, margin);
+            }
+        });
     }
     view
 }

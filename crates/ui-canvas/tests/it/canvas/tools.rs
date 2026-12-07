@@ -25,11 +25,11 @@ pub(crate) mod zoom_motion_scrub_shift_snap_tests;
 const DOCUMENT: Size = Size::new(1200.0, 900.0);
 
 /// The step of one pass, in seconds: the clock step `Fixture::frame` takes on its own.
-const FRAME: f64 = 1.0 / 60.0;
+pub(super) const FRAME: f64 = 1.0 / 60.0;
 
 /// A tool on a canvas whose view the rig keeps across frames as the host reports it, with the pans the host reported.
-struct Rig {
-    fixture: Fixture,
+pub(super) struct Rig {
+    pub(super) fixture: Fixture,
     view: Rc<Cell<Option<CanvasView>>>,
     pans: Rc<RefCell<Vec<(DocVec, bool)>>>,
     /// The readout the host reported in the last frame.
@@ -37,7 +37,7 @@ struct Rig {
 }
 
 impl Rig {
-    fn new<T: CanvasTool + 'static>(tool: T, start: impl Fn(egui::Rect) -> CanvasView + 'static) -> Self {
+    pub(super) fn new<T: CanvasTool + 'static>(tool: T, start: impl Fn(egui::Rect) -> CanvasView + 'static) -> Self {
         Self::scaled(tool, 1.0, NavigationOptions::default(), start)
     }
 
@@ -70,7 +70,7 @@ impl Rig {
         Rig { fixture, view, pans, readout }
     }
 
-    fn view(&self) -> CanvasView {
+    pub(super) fn view(&self) -> CanvasView {
         self.view.get().expect("the rig has shown a frame")
     }
 
@@ -83,11 +83,11 @@ impl Rig {
         self.fixture.ctx().pixels_per_point()
     }
 
-    fn device(&self) -> f64 {
+    pub(super) fn device(&self) -> f64 {
         zoom::device(&self.view(), self.ppp())
     }
 
-    fn centre(&self) -> Pos2 {
+    pub(super) fn centre(&self) -> Pos2 {
         self.view().rect.center()
     }
 
@@ -99,13 +99,13 @@ impl Rig {
     }
 
     /// Hovers and presses at `at` in separate frames.
-    fn press(&mut self, at: Pos2) {
+    pub(super) fn press(&mut self, at: Pos2) {
         self.tick(FRAME, vec![pointer::moved(at)]);
         self.fixture.frame_held(vec![pointer::press(at)]);
     }
 
     /// Moves from `from` to `to` in `steps` frames of `dt` seconds.
-    fn drag_to(&mut self, from: Pos2, to: Pos2, steps: usize, dt: f64) {
+    pub(super) fn drag_to(&mut self, from: Pos2, to: Pos2, steps: usize, dt: f64) {
         for step in 1..=steps {
             let at = from + (to - from) * (step as f32 / steps as f32);
             self.tick(dt, vec![pointer::moved(at)]);
@@ -113,7 +113,7 @@ impl Rig {
     }
 
     /// Releases at `at` in a frame `dt` seconds on, then one idle frame of the same step.
-    fn release(&mut self, at: Pos2, dt: f64) {
+    pub(super) fn release(&mut self, at: Pos2, dt: f64) {
         self.tick(dt, vec![pointer::release(at)]);
         self.tick(dt, Vec::new());
     }
@@ -125,13 +125,13 @@ impl Rig {
 }
 
 /// `set` applied to the default navigation options.
-fn options(set: impl FnOnce(&mut NavigationOptions)) -> NavigationOptions {
+pub(super) fn options(set: impl FnOnce(&mut NavigationOptions)) -> NavigationOptions {
     let mut options = NavigationOptions::default();
     set(&mut options);
     options
 }
 
-fn plain(room: egui::Rect) -> CanvasView {
+pub(super) fn plain(room: egui::Rect) -> CanvasView {
     CanvasView::new(room, Point::new(600.0, 450.0), 2.0)
 }
 

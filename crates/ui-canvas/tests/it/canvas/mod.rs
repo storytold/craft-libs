@@ -59,6 +59,8 @@ pub(crate) mod tools;
 
 pub(crate) mod wheel_turn;
 
+pub(crate) mod zoom_shift_fill;
+
 pub(crate) mod zoom_scheme;
 
 pub(crate) mod birds_eye_view;

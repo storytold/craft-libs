@@ -220,9 +220,9 @@ impl std::fmt::Debug for Tablet {
 
 /// Starts reading tablet tool events for `window` in a thread named `thread_name`.
 ///
-/// `Ok(None)` when the window is not a Wayland window. `Err` when the compositor cannot be reached, does not offer
-/// `zwp_tablet_manager_v2`, or the thread cannot start. `on_event` runs on the reader thread for each tool event, and
-/// `on_closed` once when the thread ends: the connection failed, `on_event` panicked, or the [`Tablet`] was dropped.
+/// `Err` when `thread_name` contains a NUL byte, for any window. Otherwise `Ok(None)` when the window is not a Wayland
+/// window, and `Err` when the compositor cannot be reached, does not offer `zwp_tablet_manager_v2`, or the thread
+/// cannot start. `on_event` runs on the reader thread for each tool event, and `on_closed` once when the thread ends: the connection failed, `on_event` panicked, or the [`Tablet`] was dropped.
 /// Neither may wait on the thread that drops the [`Tablet`].
 ///
 /// The reader keeps `window` alive until it stops, since the window keeps the display connection open; drop the
@@ -236,6 +236,9 @@ pub fn spawn_tablet<W>(
 where
     W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
 {
+    if thread_name.contains('\0') {
+        return Err("the tablet thread name contains a NUL byte".to_owned());
+    }
     let (Ok(window_handle), Ok(display_handle)) = (window.window_handle(), window.display_handle()) else { return Ok(None) };
     let (RawWindowHandle::Wayland(_), RawDisplayHandle::Wayland(display)) = (window_handle.as_raw(), display_handle.as_raw()) else {
         return Ok(None);
@@ -329,6 +332,8 @@ fn run(mut queue: EventQueue<Reader>, mut reader: Reader, registry: WlRegistry, 
             break;
         }
     }
+    #[cfg(test)]
+    tests::count_stop();
     // The window's connection stays open after the reader stops, so the compositor's objects are destroyed here:
     // otherwise its tablet seats would stay bound and keep the pen from moving the pointer. A roundtrip first takes in
     // the tablets, tools and pads announced but not yet dispatched, without reporting their events.
@@ -719,16 +724,61 @@ mod tests {
     /// The name of the reader thread, once for each time a reader started its wait on the socket. A test that counts
     /// waits gives its reader a thread name no other test uses.
     static WAITS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// Signaled each time a reader thread records a wait in [`WAITS`].
+    static WAIT_RECORDED: std::sync::Condvar = std::sync::Condvar::new();
 
     /// Records that the current reader thread started a wait on the socket.
     pub(super) fn count_wait() {
         let name = std::thread::current().name().unwrap_or_default().to_owned();
         WAITS.lock().unwrap_or_else(PoisonError::into_inner).push(name);
+        WAIT_RECORDED.notify_all();
     }
 
     /// How many waits on the socket the reader thread named `name` has started.
     fn waits(name: &str) -> usize {
         WAITS.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|wait| *wait == name).count()
+    }
+
+    /// Records in [`CLOSED`] that the reader thread it names stopped, when the reader drops its `on_event` holding it,
+    /// also while a panic unwinds.
+    struct CountClose(&'static str);
+
+    impl Drop for CountClose {
+        fn drop(&mut self) {
+            CLOSED.lock().unwrap_or_else(PoisonError::into_inner).push(self.0.to_owned());
+            // Taking the wait lock orders this notification after a waiter's check of `CLOSED`.
+            drop(WAITS.lock().unwrap_or_else(PoisonError::into_inner));
+            WAIT_RECORDED.notify_all();
+        }
+    }
+
+    /// The names of reader threads that have stopped, recorded by [`CountClose`] and by [`count_stop`].
+    static CLOSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// Records that the current reader thread left its dispatch loop and polls the socket for events no more.
+    pub(super) fn count_stop() {
+        let name = std::thread::current().name().unwrap_or_default().to_owned();
+        CLOSED.lock().unwrap_or_else(PoisonError::into_inner).push(name);
+        // Taking the wait lock orders this notification after a waiter's check of `CLOSED`.
+        drop(WAITS.lock().unwrap_or_else(PoisonError::into_inner));
+        WAIT_RECORDED.notify_all();
+    }
+
+    /// Blocks until the reader thread named `name` has started more than `seen` waits on the socket (`true`), or has
+    /// left its dispatch loop or stopped (`false`). A reader in its dispatch loop starts a new wait at least once every
+    /// [`POLL_INTERVAL`] while no events arrive, so one of the two always happens.
+    fn wait_for_more_waits(name: &str, seen: usize) -> bool {
+        let mut waits = WAITS.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            // Checked first: the shutdown after the dispatch loop also waits on the socket.
+            if CLOSED.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|closed| closed == name) {
+                return false;
+            }
+            if waits.iter().filter(|wait| *wait == name).count() > seen {
+                return true;
+            }
+            waits = WAIT_RECORDED.wait(waits).unwrap_or_else(PoisonError::into_inner);
+        }
     }
 
     /// A window whose handles are not Wayland's: a web display and no window handle.
@@ -744,6 +794,12 @@ mod tests {
         fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
             Ok(DisplayHandle::web())
         }
+    }
+
+    #[test]
+    fn a_thread_name_with_a_nul_byte_is_an_error_for_a_window_that_is_not_wayland() {
+        let started = spawn_tablet("test-tablet\0nul", Arc::new(NotWayland), |_| {}, || {});
+        assert!(matches!(&started, Err(reason) if reason.contains("NUL")), "{started:?}");
     }
 
     #[test]
@@ -1102,30 +1158,34 @@ mod tests {
         let started = spawn_tablet(
             thread_name,
             Arc::clone(&window),
-            move |event| {
-                let _ = events.send(event);
+            // Each event carries the reader's wait count at the time it was handled.
+            {
+                let closed = CountClose(thread_name);
+                move |event| {
+                    let _ = &closed;
+                    let _ = events.send((event, waits(thread_name)));
+                }
             },
             || {},
         );
         let Ok(Some(tablet)) = started else { panic!("the reader did not start: {started:?}") };
         // The compositor has sent everything it will send, so the reader is waiting on the socket.
         let mut frames = 0;
+        let mut seen = 0;
         let deadline = Instant::now() + Duration::from_secs(30);
         while frames < 2 {
             match received.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(TabletEvent::Frame { .. }) => frames += 1,
+                Ok((TabletEvent::Frame { .. }, count)) => {
+                    frames += 1;
+                    seen = count;
+                }
                 Ok(_) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("no second frame within 30 s"),
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("the reader stopped early"),
             }
         }
         // The reader starts a new wait on the socket after the last frame.
-        let seen = waits(thread_name);
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while waits(thread_name) == seen {
-            assert!(Instant::now() < deadline, "the reader never started a wait of its own on the socket");
-            std::thread::yield_now();
-        }
+        assert!(wait_for_more_waits(thread_name, seen), "the reader stopped before it started a wait of its own on the socket");
         // No wake-up is sent, as when the drop's flush finds the socket full.
         *tablet.wake.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let (dropped, dropped_received) = std::sync::mpsc::channel();
@@ -1175,6 +1235,19 @@ mod tests {
         let window = Arc::new(TestWindow::connect(client_end));
         let started = spawn_tablet("test-tablet", Arc::clone(&window), |_| {}, || {});
         assert!(matches!(&started, Err(reason) if reason.contains("zwp_tablet_manager_v2")), "{started:?}");
+        assert_eq!(Arc::strong_count(&window), 1, "a refused reader keeps no window");
+        stop_server.store(true, Ordering::SeqCst);
+        let _ = compositor.join();
+    }
+
+    #[test]
+    fn a_thread_name_with_a_nul_byte_is_an_error() {
+        let Ok((server_end, client_end)) = std::os::unix::net::UnixStream::pair() else { panic!("no socket pair") };
+        let stop_server = Arc::new(AtomicBool::new(false));
+        let compositor = server::start(server_end, true, Arc::clone(&stop_server), server::Destroyed::default());
+        let window = Arc::new(TestWindow::connect(client_end));
+        let started = spawn_tablet("test-tablet\0nul", Arc::clone(&window), |_| {}, || {});
+        assert!(matches!(&started, Err(reason) if reason.contains("NUL")), "{started:?}");
         assert_eq!(Arc::strong_count(&window), 1, "a refused reader keeps no window");
         stop_server.store(true, Ordering::SeqCst);
         let _ = compositor.join();
