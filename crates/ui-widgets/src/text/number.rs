@@ -220,6 +220,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     step_arrows: StepArrows,
     #[style_key]
     status_zoom: bool,
+    /// The most decimals the value is written with, while typing and a draft's rewrite keep the codec's own
+    /// (`NumberField::shown_at_most`).
+    shown_decimals: Option<usize>,
     /// The rows of the list a chevron after the field opens; Alt+Down opens it too.
     #[prop]
     presets: Option<&'a [Entry<NumberPick>]>,
@@ -364,6 +367,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             unit_placement: UnitPlacement::Inside,
             step_arrows: StepArrows::Hidden,
             status_zoom: false,
+            shown_decimals: None,
             presets: None,
             preset_click: PresetClick::Caret,
             popup_slider: None,
@@ -464,6 +468,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     pub(super) fn status_zoom(mut self) -> Self {
         self.status_zoom = true;
         self.sizing(Sizing::Content)
+    }
+
+    /// Writes the value with at most `decimals` places, as a slot too narrow for more does; typed text, and the draft
+    /// a Tab rewrites, keep the codec's places, so a typed fraction still applies.
+    #[must_use]
+    pub(super) fn shown_at_most(mut self, decimals: usize) -> Self {
+        self.shown_decimals = Some(decimals);
+        self
     }
 
     /// A drag on the field's side label scrubs the value too, with or without the focus in the field.
@@ -673,8 +685,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     fn ruled(&self, env: &EnvView<'_>, mixed: bool, names: Vec<(u32, String)>) -> Ruled<V> {
+        let inner = self.number_codec(&env.units());
         Ruled {
-            inner: self.number_codec(&env.units()),
+            shown: self.shown_decimals.map(|decimals| inner.clone().at_most(decimals)),
+            inner,
             rule: self.rule(),
             snap: self.snap_typed && !self.round_trip_f32,
             round_trip_f32: self.round_trip_f32,

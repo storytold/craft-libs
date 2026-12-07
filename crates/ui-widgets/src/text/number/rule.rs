@@ -147,6 +147,9 @@ fn is_plain(text: &str) -> bool {
 /// loss restores the mixed display. Text that spells a name of the presets (case ignored) is that name.
 pub(super) struct Ruled<V> {
     pub(super) inner: NumberCodec,
+    /// The codec a value is written with where it shows fewer decimals than typing keeps (a zoom field in a narrow
+    /// slot): `format` only, so a draft the field rewrites (`Codec::normalise`) keeps what was typed.
+    pub(super) shown: Option<NumberCodec>,
     pub(super) rule: Rule,
     pub(super) snap: bool,
     pub(super) round_trip_f32: bool,
@@ -172,6 +175,7 @@ impl<V> Clone for Ruled<V> {
     fn clone(&self) -> Self {
         Ruled {
             inner: self.inner.clone(),
+            shown: self.shown.clone(),
             rule: self.rule.clone(),
             snap: self.snap,
             round_trip_f32: self.round_trip_f32,
@@ -260,7 +264,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
         }
         match v.named().and_then(|id| self.names.iter().find(|(name, _)| *name == id)) {
             Some((_, label)) => label.clone(),
-            None => self.written(self.inner.format(&self.shown(v))),
+            None => self.written(self.shown.as_ref().unwrap_or(&self.inner).format(&self.shown(v))),
         }
     }
 

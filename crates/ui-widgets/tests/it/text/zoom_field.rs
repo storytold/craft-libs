@@ -441,7 +441,7 @@ fn rail_width_zoom_shows_its_whole_value() {
 }
 
 /// A slot narrower than 72 points shows the zoom in whole percent, where its two decimals would run past the field; a
-/// wider slot keeps them.
+/// wider slot keeps them. A typed fraction still applies, by Enter or by Tab and then Enter.
 #[trial]
 fn a_narrow_slot_shows_the_zoom_in_whole_percent() {
     let shown = |width: f32| {
@@ -473,6 +473,13 @@ fn a_narrow_slot_shows_the_zoom_in_whole_percent() {
     fixture.type_text("150.5");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert!((kept.zoom() - 150.5).abs() < 0.01, "the typed fraction applies: {}", kept.zoom());
+    // Tab rewrites the draft before Enter: the fraction stays.
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("150.25");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!((kept.zoom() - 150.25).abs() < 0.01, "Tab then Enter keeps the typed fraction: {}", kept.zoom());
 }
 
 /// A zoom field follows the env's zoom precision as the print preview's row does: whole under `Whole`, with its

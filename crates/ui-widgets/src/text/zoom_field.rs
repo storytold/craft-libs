@@ -208,14 +208,14 @@ impl ZoomField {
         if self.colon_ratio {
             codec = codec.colon_ratio();
         }
-        if rect.is_some_and(|rect| rect.width() < NARROW_SLOT) {
-            codec = codec.at_most(0);
-        }
         let mut field = NumberField::new(self.label, Bind::given(device.map(|device| scheme.percent(device))))
             .codec(codec)
             .unit_kind(UnitKind::Percent)
             .zoom_typing()
             .enabled(self.enabled && self.zoom.is_some());
+        if rect.is_some_and(|rect| rect.width() < NARROW_SLOT) {
+            field = field.shown_at_most(0);
+        }
         if let Some(range) = range.clone() {
             field = field.range(range);
         }
