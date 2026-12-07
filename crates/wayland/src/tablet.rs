@@ -370,7 +370,7 @@ fn dispatch_once(queue: &mut EventQueue<Reader>, reader: &mut Reader) -> bool {
     // `None`: events arrived meanwhile, and the next call dispatches them.
     let Some(guard) = queue.prepare_read() else { return true };
     #[cfg(test)]
-    tests::WAITS.fetch_add(1, Ordering::SeqCst);
+    tests::count_wait();
     let wanted = if flushed { PollFlags::IN } else { PollFlags::IN | PollFlags::OUT };
     let fd = guard.connection_fd();
     let mut fds = [PollFd::new(&fd, wanted)];
@@ -716,9 +716,20 @@ mod tests {
     use super::*;
     use raw_window_handle::{DisplayHandle, HandleError, WindowHandle};
 
-    /// How many times a reader in this process has started its wait on the socket. nextest runs each test in a
-    /// process of its own.
-    pub(super) static WAITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    /// The name of the reader thread, once for each time a reader started its wait on the socket. A test that counts
+    /// waits gives its reader a thread name no other test uses.
+    static WAITS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// Records that the current reader thread started a wait on the socket.
+    pub(super) fn count_wait() {
+        let name = std::thread::current().name().unwrap_or_default().to_owned();
+        WAITS.lock().unwrap_or_else(PoisonError::into_inner).push(name);
+    }
+
+    /// How many waits on the socket the reader thread named `name` has started.
+    fn waits(name: &str) -> usize {
+        WAITS.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|wait| *wait == name).count()
+    }
 
     /// A window whose handles are not Wayland's: a web display and no window handle.
     struct NotWayland;
@@ -1087,8 +1098,9 @@ mod tests {
         let compositor = server::start(server_end, true, Arc::clone(&stop_server), server::Destroyed::default());
         let window = Arc::new(TestWindow::connect(client_end));
         let (events, received) = std::sync::mpsc::channel();
+        let thread_name = "test-tablet-unwoken";
         let started = spawn_tablet(
-            "test-tablet",
+            thread_name,
             Arc::clone(&window),
             move |event| {
                 let _ = events.send(event);
@@ -1098,17 +1110,19 @@ mod tests {
         let Ok(Some(tablet)) = started else { panic!("the reader did not start: {started:?}") };
         // The compositor has sent everything it will send, so the reader is waiting on the socket.
         let mut frames = 0;
+        let deadline = Instant::now() + Duration::from_secs(30);
         while frames < 2 {
-            match received.recv() {
+            match received.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(TabletEvent::Frame { .. }) => frames += 1,
                 Ok(_) => {}
-                Err(_) => panic!("the reader stopped early"),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("no second frame within 30 s"),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("the reader stopped early"),
             }
         }
         // The reader starts a new wait on the socket after the last frame.
-        let seen = WAITS.load(Ordering::SeqCst);
+        let seen = waits(thread_name);
         let deadline = Instant::now() + Duration::from_secs(30);
-        while WAITS.load(Ordering::SeqCst) == seen {
+        while waits(thread_name) == seen {
             assert!(Instant::now() < deadline, "the reader never started a wait of its own on the socket");
             std::thread::yield_now();
         }
