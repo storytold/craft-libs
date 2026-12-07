@@ -129,6 +129,40 @@ Copyright (c) 2026 ArtCraft Team and the PhotoCraft contributors. The format imp
 clean-room work based on their public specifications; dependency licences and X.Org's `rgb.txt`
 attribution are listed in ATTRIBUTION.md.
 
+crates/prproj (craft-prproj) is moved from FilmCraft's proposed Premiere importer,
+crates/interchange/src/premiere*.rs and docs/premiere-import.md, at storytold/filmcraft#4504
+revision cee7eba878b6ede8c4571e3f38a384d82972f5f1 (building on storytold/filmcraft#2312), with its tests and commit
+history. FilmCraft's own mapping (import()) was not moved.
+https://github.com/storytold/filmcraft
+Copyright (c) 2026 ArtCraft Team and the FilmCraft contributors. The reader is willluecke's port of
+his MIT-licensed LLM Video Editor parser, src/video_pipeline/premiere.py at revision
+1539ae2be12c0a783df86182dffb08dabef25ba1:
+https://github.com/willluecke/llm-video-editor
+
+The upstream parser's licence:
+
+MIT License
+
+Copyright (c) 2026 willluecke
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 crates/develop (craft-develop) is moved from LightCraft, module by module:
 - src/inpaint.rs and src/inpaint/ from crates/inpaint (lightcraft-inpaint), with its tests, revision a75497d6.
   https://github.com/storytold/lightcraft
@@ -751,3 +785,8 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+crates/theme/themes/solarized-light.json (the craft.solarized-light built-in theme) takes its
+colour values from the Solarized palette, https://github.com/altercation/solarized at
+62f656a02f93c5190a8753159e34b385588d5ff3 (README.md), under the MIT License: Copyright (c) 2011
+Ethan Schoonover. The upstream licence text is retained in licenses/solarized/LICENSE.txt.
