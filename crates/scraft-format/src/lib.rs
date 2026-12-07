@@ -12,8 +12,10 @@ mod clip;
 mod ids;
 mod markers;
 mod mixer;
+mod paged_audio;
 mod room_tone;
 mod session;
+pub use paged_audio::{AUDIO_CACHE_PAGES, AUDIO_PAGE_FRAMES, MonoReader, PagedAudio, PoolAudio};
 mod source;
 mod track;
 
