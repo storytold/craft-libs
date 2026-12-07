@@ -11,10 +11,11 @@ use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, RecentCo
 use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_host::{AppInfo, Host};
 use craft_settings::Settings;
-use craft_theme::{AppId, AppSizes};
+use craft_theme::{AppId, AppSizes, ThemeId};
 use craft_theme_editor::{
-    AppIconsHost, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RootTheme, SavesInFlight, SessionKey, SessionStatus,
-    ShownDocument, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeWorkspace, WorkspaceCommands, parse_sizes,
+    AppIconsHost, DialogOutcome, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RootTheme, SavesInFlight, SessionKey,
+    SessionStatus, ShownDocument, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeWorkspace, Unsaved,
+    WorkspaceCommands, parse_sizes,
 };
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Bind, BodyCx, CommandSet as _, MemoProps, Revision, Tracked};
@@ -66,6 +67,8 @@ pub struct Gallery {
     notes: Vec<String>,
     /// What the document commands fired in `output` gave; `logic` acts on it later in the same frame.
     ran_documents: Vec<DocumentsOutput>,
+    /// The Library panel's state is to be refreshed at the next pass (first pass, or a delete was sent).
+    library_refresh: bool,
     /// The notes already shown as toasts.
     noted: HashSet<String>,
     /// A command changed the viewer since the settings were last compared.
@@ -136,6 +139,7 @@ impl Gallery {
             drafts: None,
             notes: Vec::new(),
             ran_documents: Vec::new(),
+            library_refresh: true,
             noted: HashSet::new(),
             command_ran: false,
             command_states: (Arc::default(), Tracked::default()),
@@ -648,14 +652,25 @@ impl ShellApp for Gallery {
             }
         }
         self.notes.extend(synced.note);
+        let mut library_changed = synced.synced || std::mem::take(&mut self.library_refresh);
         for action in std::mem::take(&mut self.viewer.themes.library_actions) {
-            if let Some(id) = self.library_host.run(action, &mut self.suite) {
+            library_changed = true;
+            let sessions = &self.viewer.themes.sessions;
+            let unsaved = |id: &ThemeId| match sessions.get(id) {
+                Some(session) if session.is_dirty() && SessionKey::Theme(id.clone()) == shown => Unsaved::Shown,
+                Some(session) if session.is_dirty() => Unsaved::Hidden,
+                _ => Unsaved::No,
+            };
+            if let Some(id) = self.library_host.run(action, &mut self.suite, &unsaved) {
                 self.viewer.picked_theme = Some(SessionKey::Theme(id));
                 ctx.request_repaint();
             }
         }
-        self.library_host.poll(&self.suite);
-        self.library_host.refresh(&mut self.viewer.themes.library, &self.suite);
+        library_changed |= self.library_host.poll(&self.suite);
+        if library_changed {
+            let Viewer { themes, theme_list, .. } = &mut self.viewer;
+            self.library_host.refresh(&mut themes.library, &self.suite, theme_list);
+        }
         let files = self.host.files();
         for action in std::mem::take(&mut self.viewer.themes.icon_actions) {
             self.icons_host.run(action, files, &mut self.viewer.themes, &shown);
@@ -673,15 +688,23 @@ impl ShellApp for Gallery {
         // The documents' dialogs and the file service's own (replace questions, the fallback chooser) run on the
         // window's dialog host, which the shell runs after the body.
         let dialogs = WindowDialogs::of(ctx, &WindowKey::main());
+        let mut outcome = DialogOutcome::default();
         let answered = dialogs.with(|host| {
             #[cfg(all(not(target_arch = "wasm32"), feature = "dialogs"))]
             if let Some(panels) = self.panels.as_mut() {
                 panels.pump_with(host, None::<&eframe::Frame>);
             }
-            self.library_host.on_dialog_host(host, &self.suite);
+            outcome = self.library_host.on_dialog_host(host, &self.suite);
             self.documents_step(|documents, cx| documents.on_dialog_host(host, ctx, cx))
         });
         self.take_documents(answered, ctx);
+        if outcome.sent {
+            self.library_refresh = true;
+            ctx.request_repaint();
+        }
+        if outcome.save_as {
+            self.run_command(&ThemeCommands::SaveAs.into());
+        }
         if std::mem::take(&mut self.copy_value) {
             let (shown, mode) = (self.viewer.shown().clone(), self.viewer.env.appearance(ctx).mode);
             self.copied = self.viewer.themes.copy(&shown, mode).or(self.copied.take());
