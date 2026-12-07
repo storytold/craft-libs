@@ -7,6 +7,7 @@ pub(crate) mod edit_menu_states;
 pub(crate) mod edit_run;
 pub(crate) mod fields;
 pub(crate) mod hex;
+pub(crate) mod hex_short_input;
 pub(crate) mod idle_fields;
 pub(crate) mod ime_delete;
 mod kit;
