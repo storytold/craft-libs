@@ -29,10 +29,11 @@ out all modules and data.
 
 ## Hyphenation
 
-Hyphenation is craft-proof's (`craft_proof::hyphen`): it reads its patterns and the English
-dictionary from craft-i18n's Language data (English embedded, other languages from Language
-packs). `linebreak` takes the points as flagged penalties (`Item::hyphenation`) and does not find
-them itself.
+Hyphenation is provided by `craft_proof::hyphen`. At build time, `craft-proof` embeds selected
+patterns and dictionaries from the craft-i18n checkout set by `CRAFT_I18N_DIR`. Without that
+checkout, no Language data is embedded; hyphenation needs data from an installed Language pack
+or a build with the data embedded. `linebreak` takes the points as flagged penalties
+(`Item::hyphenation`) and does not find them itself.
 
 ## Spelling
 
