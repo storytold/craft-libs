@@ -506,6 +506,116 @@ fn a_host_index_is_refused_whole_by_the_rules_of_a_users() {
     assert!(Index::from_host_bytes(&ok, &"x".repeat(64)).is_ok());
 }
 
+/// A host's index of the families given, each `(name, licence, licence file?, files)`; a file is
+/// `(path, weight, width, axes?, names)`. The files' bytes don't exist: only the index is read.
+fn named_index(version: &str, families: serde_json::Value) -> serde_json::Value {
+    let mut v = host_index();
+    v["version"] = json!(version);
+    v["families"] = families;
+    v
+}
+
+fn named_file(path: &str, weight: u16, width: f32, variable: bool, names: serde_json::Value) -> serde_json::Value {
+    let axes = if variable { json!([{"tag": "wght", "min": 300.0, "max": 700.0}]) } else { json!([]) };
+    json!({"path": path, "size": 10, "sha256": "0".repeat(64), "weight": weight, "width": width, "axes": axes, "postscript": [], "names": names})
+}
+
+// Invariant: a font's own style names (format 1.3) find its face by the words a document stores,
+// a static file of normal width first, and a style no file gives is not found (breaks if: `names`
+// is not read; a file's own `Book` is read as the weight 400 it parses to; a file of another width
+// wins a static normal-width file's name; among files that give a style, the one at the weight the
+// style spells is not preferred; a named instance or a file of another width is not found).
+#[test]
+fn a_files_own_style_names_find_its_face() {
+    let families = json!([{"family": "Test Sans", "license": "OFL", "files": [
+        named_file("a/TestSans-Book.ttf", 300, 100.0, false, json!(["Book"])),
+        named_file("a/TestSans-Bold.ttf", 700, 100.0, false, json!([])),
+        named_file("a/TestSans-RegularHeavy.ttf", 500, 100.0, false, json!(["Regular"])),
+        named_file("a/TestSans-Regular.ttf", 400, 100.0, false, json!(["Regular"])),
+        named_file("a/TestSans-WideBold.ttf", 700, 125.0, false, json!(["Bold", "Wide"])),
+        named_file("a/TestSans[wght].ttf", 400, 100.0, true, json!(["Regular", "Weight 450", "Lumberboy"])),
+    ]}]);
+    let index = Index::from_host_bytes(named_index("1.3", families).to_string().as_bytes(), "page").unwrap();
+    let family = index.family("Test Sans").unwrap();
+    let path = |style: &str| family.face(style).map(|f| f.file_name().to_string());
+    // The font's word wins over the weight it parses to.
+    assert_eq!(path("Book").unwrap(), "TestSans-Book.ttf");
+    assert_eq!(path("bOOk").unwrap(), "TestSans-Book.ttf", "ignoring case");
+    // Of two files that give `Regular`, the one at weight 400.
+    assert_eq!(path("Regular").unwrap(), "TestSans-Regular.ttf");
+    // A file of another width never beats a normal one, and is found when nothing else is.
+    assert_eq!(path("Bold").unwrap(), "TestSans-Bold.ttf");
+    assert_eq!(path("Wide").unwrap(), "TestSans-WideBold.ttf");
+    // A named instance of the variable file, by the words of its name.
+    assert_eq!(path("Lumberboy").unwrap(), "TestSans[wght].ttf");
+    assert_eq!(path("weight-450").unwrap(), "TestSans[wght].ttf", "ignoring spaces and punctuation");
+    assert!(matches!(path("Nonesuch"), Err(Unavailable::NoStyle { .. })));
+    // An index of an older format has no names and finds its faces as before.
+    let old = named_index(
+        "1.2",
+        json!([{"family": "Test Sans", "license": "OFL", "files": [
+        {"path": "a/TestSans-Bold.ttf", "size": 10, "sha256": "0".repeat(64), "weight": 700, "postscript": []}]}]),
+    );
+    let old = Index::from_host_bytes(old.to_string().as_bytes(), "page").unwrap();
+    assert_eq!(old.find_face("Test Sans", "Bold").unwrap().file.weight, 700);
+    assert!(old.find_face("Test Sans", "Book").is_err());
+}
+
+// Invariant: an entry's `names` break the format's rules only by being refused whole, like every
+// other list in it: more than 256, an empty name, a control character, a name too long, or
+// not an array (breaks if: a limit is dropped, or an entry is read though a name breaks one).
+#[test]
+fn an_entrys_style_names_are_held_to_the_formats_limits() {
+    let read = |names: serde_json::Value| {
+        let file = named_file("a/TestSans-Bold.ttf", 700, 100.0, false, names);
+        let v = named_index("1.3", json!([{"family": "Test Sans", "license": "OFL", "files": [file]}]));
+        Index::from_host_bytes(v.to_string().as_bytes(), "page")
+    };
+    let many = |n: usize| json!((0..n).map(|i| format!("Style {i}")).collect::<Vec<_>>());
+    assert_eq!(read(many(256)).unwrap().family("Test Sans").unwrap().files[0].names.len(), 256);
+    assert_eq!(read(json!([])).unwrap().family("Test Sans").unwrap().files[0].names.len(), 0);
+    for (what, bad) in [
+        ("257 names", many(257)),
+        ("an empty name", json!(["Bold", ""])),
+        ("a control character", json!(["Bo\u{7}ld"])),
+        ("a long name", json!(["x".repeat(1025)])),
+        ("not an array", json!("Bold")),
+        ("a non-string", json!([7])),
+    ] {
+        assert!(matches!(read(bad), Err(IndexError::Invalid(_) | IndexError::Json(_))), "{what}");
+    }
+}
+
+// Invariant: `CC0` and `BITSTREAM-VERA` families are read when they list a licence file and left out,
+// with a warning and without refusing the index, when they don't; any other licence is left
+// out as before (breaks if: the licences are not accepted, the licence file is not required, or
+// a family left out takes the rest of the index with it).
+#[test]
+fn cc0_and_vera_families_need_a_licence_file() {
+    let file = |name: &str| named_file(&format!("{name}/Face.ttf"), 400, 100.0, false, json!([]));
+    let licence = json!({"path": "LICENSE.txt", "size": 10, "sha256": "1".repeat(64)});
+    let family = |name: &str, licence_id: &str, licence_file: &serde_json::Value| json!({"family": name, "license": licence_id, "license_file": licence_file, "files": [file(name)]});
+    let v = named_index(
+        "1.3",
+        json!([
+            family("Public Face", "CC0", &licence),
+            family("Vera Face", "BITSTREAM-VERA", &licence),
+            family("Public Bare", "CC0", &json!(null)),
+            family("Vera Bare", "BITSTREAM-VERA", &json!(null)),
+            family("Bare Ofl", "OFL", &json!(null)),
+            family("Gpl Face", "GPL", &licence),
+        ]),
+    );
+    let index = Index::from_host_bytes(v.to_string().as_bytes(), "page").unwrap();
+    let kept: Vec<&str> = index.families().iter().map(|f| f.family.as_str()).collect();
+    assert_eq!(kept, ["Bare Ofl", "Public Face", "Vera Face"]);
+    let warnings = &index.sources()[0].warnings;
+    for left_out in ["Public Bare", "Vera Bare", "Gpl Face"] {
+        assert!(warnings.iter().any(|w| w.starts_with(left_out)), "{left_out}: {warnings:?}");
+    }
+    assert_eq!(index.family("Vera Face").unwrap().license_file_name(), Some("LICENSE.txt"));
+}
+
 /// Sets the limit on an index's files for this thread until dropped (then back to what it was), even if the test panics.
 struct FileLimit(usize);
 
