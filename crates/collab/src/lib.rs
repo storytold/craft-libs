@@ -65,14 +65,17 @@ pub fn b64_encode(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// Decodes standard base64 (padding optional).
+/// Decodes standard base64, with its padding or with none of it. Padding that is there has to
+/// be right: `====` or `YQ===` is corrupt, not an empty or a shorter payload.
 pub fn b64_decode(text: &str) -> Result<Vec<u8>, CollabError> {
     use base64::Engine;
     let t = text.trim();
-    base64::engine::general_purpose::STANDARD
-        .decode(t)
-        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(t.trim_end_matches('=')))
-        .map_err(|e| CollabError::Corrupt(format!("base64: {e}")))
+    let decoded = if t.contains('=') {
+        base64::engine::general_purpose::STANDARD.decode(t)
+    } else {
+        base64::engine::general_purpose::STANDARD_NO_PAD.decode(t)
+    };
+    decoded.map_err(|e| CollabError::Corrupt(format!("base64: {e}")))
 }
 
 /// Fills `buf` with random bytes from the operating system (in the browser, its
@@ -101,6 +104,9 @@ mod tests {
             assert_eq!(b64_decode(&format!("  {text}\n")).unwrap(), bytes);
         }
         assert!(b64_decode("not base64!").is_err());
+        for wrong in ["====", "=", "YQ=", "YQ===", "YWI==", "YQ==YQ=="] {
+            assert!(b64_decode(wrong).is_err(), "{wrong} has padding that doesn't belong");
+        }
     }
 
     #[test]

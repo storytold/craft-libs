@@ -33,10 +33,12 @@ pub struct Peer {
 /// The awareness states of a room, ours included.
 #[derive(Clone, Debug, Default)]
 pub struct Awareness {
-    pub client_id: u64,
-    pub clock: u64,
-    pub local: Option<Json>,
-    pub peers: BTreeMap<u64, Peer>,
+    // Private: a state set past [`Awareness::set_local`], or an id changed after it, could make
+    // an update larger than a peer accepts.
+    client_id: u64,
+    clock: u64,
+    local: Option<Json>,
+    peers: BTreeMap<u64, Peer>,
 }
 
 fn write_varuint(out: &mut Vec<u8>, mut v: u64) {
@@ -111,6 +113,16 @@ pub fn decode(data: &[u8]) -> Result<Vec<(u64, u64, Option<Json>)>, CollabError>
 impl Awareness {
     pub fn new(client_id: u64) -> Awareness {
         Awareness { client_id, ..Default::default() }
+    }
+
+    /// Our client id.
+    pub fn client_id(&self) -> u64 {
+        self.client_id
+    }
+
+    /// Our state as last set, if we have one.
+    pub fn local(&self) -> Option<&Json> {
+        self.local.as_ref()
     }
 
     /// Sets our state; returns the update to send. A state too large for an update is refused
