@@ -115,10 +115,12 @@ fn restored<P>(ctx: &Context, window: &Floating<P>, shown: Option<Vec2>, chosen_
     let rect = Rect::from_min_size(at.unwrap_or(window.rect.min), shown.unwrap_or(Vec2::from(placed.normal.size)));
     let Some(size) = shown else { return (rect, None, None) };
     // The rect's corner in desktop pixels: a saved place's at the placement's scale, and a place in the main window's
-    // points at that scale and the interface zoom.
+    // points at the main window's scale and the interface zoom. A placement with no place can name another monitor,
+    // whose scale is not the one the main window's points are in.
     let zoom = ctx.zoom_factor();
     let saved_place = placed.position().is_some();
-    let scale = if saved_place { placed.scale } else { placed.scale * zoom };
+    let main_scale = main.and_then(|facts| facts.scale).filter(|scale| scale.is_finite() && *scale > 0.0);
+    let scale = if saved_place { placed.scale } else { main_scale.unwrap_or(placed.scale) * zoom };
     // A saved place is on its saved monitor. A window with none is on the monitor under its top-left corner, which a
     // wrap to more steps does not move, else on the one that shows most of it.
     let by_key = placed.monitor.as_ref().filter(|_| saved_place).and_then(|key| monitors.iter().find(|monitor| monitor.key == *key));
