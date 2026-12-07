@@ -371,8 +371,23 @@ impl<'a> Menu<'a> {
         mnemonic: Option<char>,
         body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
     ) -> MenuItemOutput {
+        Menu::submenu_row_styled(ui, label, enabled, mnemonic, false, false, body)
+    }
+
+    /// [`submenu_row_lettered`](Menu::submenu_row_lettered) whose row takes the menu's `compact` and `no_icon`
+    /// ([`MenuItem::compact`], [`MenuItem::no_icon`]), so it stands as tall and starts its label where the menu's other
+    /// rows do.
+    pub fn submenu_row_styled(
+        ui: &mut Ui,
+        label: impl Into<Label>,
+        enabled: bool,
+        mnemonic: Option<char>,
+        compact: bool,
+        no_icon: bool,
+        body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
+    ) -> MenuItemOutput {
         let label = label.into();
-        let mut head = MenuItem::submenu(label.clone()).enabled(enabled);
+        let mut head = MenuItem::submenu(label.clone()).enabled(enabled).compact(compact).no_icon(no_icon);
         if let Some(letter) = mnemonic {
             head = head.mnemonic(letter);
         }
