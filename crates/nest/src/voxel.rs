@@ -58,9 +58,9 @@ struct Prepared {
 /// Packs `parts` into `area` with `cell`-sized voxels and `spacing` between solids (both in the
 /// caller's units).
 ///
-/// With a `spacing`, every part also keeps half of it (rounded up to whole cells) clear at each
-/// edge of `area`, so a caller that needs parts to reach the edges must grow `area` by the
-/// spacing on each axis.
+/// With a `spacing`, every part also keeps `r = ceil(spacing / (2 * cell)) * cell` clear at each
+/// edge of `area`. A caller that needs parts to reach the edges passes `area.inflate(r, r)` and
+/// subtracts `r` from each placement's `x` and `y`, which are from the top-left of the area passed.
 ///
 /// Parts are placed largest first, whatever order they come in.
 ///
