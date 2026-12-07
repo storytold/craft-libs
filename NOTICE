@@ -37,6 +37,10 @@ crates/cms/tests/data/FOGRA39.txt: FOGRA39 characterisation data, distributed un
   the data are distributed unmodified and Fogra is identified as the source. The designation
   FOGRAxx may be used solely to identify the respective reference data. Such use does not
   imply certification, approval or endorsement by Fogra."
+crates/cms/data/FOGRA51.txt, crates/cms/data/FOGRA52.txt: FOGRA51 and FOGRA52 characterisation
+  data, distributed unmodified, under the same Fogra terms as FOGRA39.txt above.
+  Source: Fogra (Fogra Forschungsinstitut für Medientechnologien e.V.), www.fogra.org, from
+  https://fogra.org/fileadmin/files/7_downloads/Charakterisierungsdaten/F51-52.zip
 crates/text/assets/hyphen/en-us.dic: public domain, derived from the Moby Hyphenator II list by
   Grady Ward (Project Gutenberg eBook #3204).
 crates/proof/data/en-words.dic: public domain, the words of the Moby Hyphenator II list by Grady
