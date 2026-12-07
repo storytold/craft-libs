@@ -5,7 +5,7 @@ use craft_behavior::MotionMode;
 use craft_behavior::edit_history::Step;
 use craft_theme::edit::{Edit, Key, PinSlot, Seed, Value, apply, read};
 use craft_theme::graph::DependencyGraph;
-use craft_theme::{Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeDef, ThemeId, explain};
+use craft_theme::{AppId, Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeDef, ThemeId, explain};
 use craft_theme_editor::code::{derived_code, moved_code, rule_step, source_code, step_code};
 use craft_theme_editor::{Selection, ThemePanel, ThemePanels, ThemeWorkspace};
 use craft_ui::contract::ShowContainer as _;
@@ -171,4 +171,42 @@ fn a_role_the_contrast_pass_moved_reads_from_its_step_to_the_step_it_landed_on()
         }
     }
     assert!(moved > 0, "some built-in role is moved by the pass");
+}
+
+fn photocraft() -> AppId {
+    AppId::parse("photocraft").expect("an app id")
+}
+
+fn app_slot() -> PinSlot {
+    PinSlot { app: Some(photocraft()), high_contrast: false }
+}
+
+#[trial]
+fn in_an_app_scope_the_link_toggle_writes_the_app_slot_and_adds_its_section_in_one_undo_step() {
+    let mut roles = Roles::new();
+    let token = ColorToken::SurfaceRaised;
+    let before = roles.draft();
+    let rule = derived_code(explained(&before, Mode::Dark).colors.iter().find(|origin| origin.token == token).expect("the role is explained"));
+    roles.workspace.borrow_mut().app.edit(|app| *app = Some(photocraft()));
+    roles.search(token.path());
+    roles.click(&format!("Follows {rule}. Set {} by hand", token.path()));
+    let draft = roles.draft();
+    assert!(matches!(read(&draft, &Key::Pin(app_slot(), Mode::Dark, token)), Some(Value::Pin(_))), "the app's slot holds the pin");
+    assert_eq!(roles.pin(Mode::Dark, token), None, "the theme's pins are unchanged");
+    assert!(draft.apps.contains_key(&photocraft()), "the section was added");
+    roles.undo();
+    assert_eq!(*roles.draft(), *before, "one undo removes the pin and the section");
+}
+
+#[trial]
+fn the_set_in_this_app_filter_lists_exactly_the_apps_pins() {
+    let mut roles = Roles::new();
+    let token = ColorToken::SurfaceRaised;
+    let pinned = Edit::SetPin { slot: app_slot(), mode: Mode::Dark, token, color: Rgba::rgb(10, 20, 30) };
+    roles.workspace.borrow_mut().apply(&roles.theme, vec![craft_theme_editor::SessionEdit::set(pinned, "Pin")]);
+    roles.workspace.borrow_mut().app.edit(|app| *app = Some(photocraft()));
+    roles.fixture.settle();
+    roles.click("Filter");
+    roles.click("Set in photocraft");
+    assert_eq!(roles.listed(), BTreeSet::from([token.path()]));
 }

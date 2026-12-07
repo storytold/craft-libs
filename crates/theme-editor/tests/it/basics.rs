@@ -58,7 +58,7 @@ impl Editor {
         let workspace = Rc::new(RefCell::new(ThemeWorkspace::new()));
         if let Some(client) = library {
             let workspace = &mut *workspace.borrow_mut();
-            LibraryHost::new().refresh(&mut workspace.library, client);
+            LibraryHost::new().refresh(&mut workspace.library, client, &craft_theme_editor::ThemeList::default());
         }
         let theme = workspace.borrow_mut().sessions.open(session).id().clone();
         let sent = Rc::new(RefCell::new(Vec::new()));
@@ -333,4 +333,19 @@ fn the_basics_icons_select_lists_a_library_pack_and_idle_frames_do_no_pack_work(
         assert!(ran.is_empty(), "an idle frame runs no view: {ran:?}");
         assert_eq!(editor.builds(), 0, "an idle frame derives nothing");
     }
+}
+
+#[trial]
+fn in_an_apps_scope_the_controls_selector_writes_the_apps_derivation_and_a_field_reverts_with_its_arrow() {
+    let app = AppId::parse("wordcraft").expect("an app id");
+    let mut editor = Editor::new(library_session());
+    editor.workspace.borrow_mut().app.edit(|at| *at = Some(app.clone()));
+    editor.fixture.frame(Vec::new());
+    editor.click("distinct");
+    assert_eq!(editor.draft().apps[&app].controls, craft_theme::ControlDerivation::Distinct);
+    editor.click("Controls");
+    editor.retype("2");
+    editor.click("Revert Controls");
+    let draft = editor.draft();
+    assert_eq!(draft.apps[&app].shape.and_then(|s| s.radius_offset).and_then(|o| o.control), None, "the app's field is back to the theme's");
 }

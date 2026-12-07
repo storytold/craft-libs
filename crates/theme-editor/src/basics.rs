@@ -11,8 +11,8 @@ use craft_theme::edit::{Edit, Key, Meta, Seed, ShapeField, ShapeValue, Value, re
 use craft_theme::graph::DependencyGraph;
 use craft_theme::variant::Tone;
 use craft_theme::{
-    AppIconSetId, AppId, Edge, EdgeSeed, Explained, IconPackId, KnobShape, Mode, RESERVED_PREFIX, Radius, RadiusOffset, RadiusSet, Rgba, ShapeSeed,
-    Size, Srgba, StatusKind, ThemeDef, WellShape,
+    AppIconSetId, AppId, ControlDerivation, Edge, EdgeSeed, Explained, IconPackId, KnobShape, Mode, RESERVED_PREFIX, Radius, RadiusOffset, RadiusSet,
+    Rgba, ShapeSeed, Size, Srgba, StatusKind, ThemeDef, WellShape,
 };
 use craft_theme_store::{AppIconsEntry, PackEntry};
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
@@ -28,6 +28,10 @@ use craft_ui::sections::Section;
 use craft_ui::style::TypeRole;
 use craft_ui::text::NumberField;
 use egui::Ui;
+
+/// What an app's control derivation does, as the help of its field.
+const CONTROLS_HELP: &str =
+    "same: filled controls share the theme's hover fill. distinct: controls rest on the panel and enforce their contrast pairs, including pins.";
 
 /// The width a bevel starts at when the Size preset has no bevel to start from.
 const BEVEL_WIDTH: f32 = 1.0;
@@ -107,6 +111,9 @@ impl<'a> Basics<'a> {
             LayerHeader::new(scope, Modes::of(link, theme.variants.mode_for(mode)), read_only).show(ui);
             form.seeds_section(ui, &mut out);
             form.shape_section(ui, &mut out, scope.app.as_ref(), "Shape");
+            if let Some(app) = &scope.app {
+                form.app_section(ui, &mut out, app);
+            }
             form.sizes_section(ui);
             Stack::new().fill_width().gap(Gap::Section).enabled(read_only.is_none()).show(ui, |ui, _| {
                 form.icons_section(ui, packs, app_icon_sets, &mut out.edits);
@@ -192,6 +199,27 @@ impl Form<'_> {
             field = field.help(help);
         }
         field.show(ui, |ui, _| body(ui));
+    }
+
+    /// The section of `app`, shown only in its scope: how its controls derive from the theme's. Its shape is the Shape
+    /// section's rows, which write the app's values over the theme's.
+    fn app_section(&self, ui: &mut Ui, out: &mut BasicsOutput, app: &AppId) {
+        let controls = self.theme.apps.get(app).map_or(ControlDerivation::default(), |section| section.controls);
+        let entries = [Entry::new(ControlDerivation::Preserve, "same"), Entry::new(ControlDerivation::Distinct, "distinct")];
+        Section::fixed(app.as_str().to_owned()).show(ui, |ui, _| {
+            Stack::new().fill_width().enabled(self.editable).show(ui, |ui, _| {
+                self.field(
+                    ui,
+                    "Controls",
+                    Some(Help::Text(CONTROLS_HELP.into())),
+                    |key| *key == Key::AppControls(app.clone()),
+                    |ui| {
+                        let shown = Segmented::new("Controls", Bind::given(controls), &entries).show(ui);
+                        out.edits.extend(session_edits(&shown.events, "Controls", |c| Some(Edit::SetAppControls { app: app.clone(), controls: *c })));
+                    },
+                );
+            });
+        });
     }
 
     /// The failing contrast pairs whose foreground or background `seed` drives, as `fg / bg`.

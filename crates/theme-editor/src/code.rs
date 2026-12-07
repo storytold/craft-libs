@@ -1,8 +1,21 @@
 //! The short codes of a colour's source: `neutral-6`, `surface.panel`, `#3A3A3A`, and the text that sets one. Every
 //! panel that shows a source (Roles rows, the Inspector's source field and From chain) formats it here.
 
-use craft_theme::edit::Seed;
-use craft_theme::{ColorOrigin, ColorSource, ColorToken, PassMove, Ramps, Rgba, StatusKind};
+use crate::scope::Scope;
+use craft_theme::edit::{self, Key, Seed, Value};
+use craft_theme::{ColorOrigin, ColorSource, ColorToken, Mode, PassMove, Ramps, Rgba, StatusKind, ThemeDef};
+
+/// Whether the app of `scope` sets `token` itself, in either mode: its section holds a pin or a reference for it in the
+/// scope's contrast. Always false for all apps.
+pub fn app_sets(theme: &ThemeDef, scope: &Scope, token: ColorToken) -> bool {
+    scope.app.is_some()
+        && [Mode::Light, Mode::Dark].into_iter().any(|mode| matches!(edit::read(theme, &Key::Pin(scope.slot(), mode, token)), Some(Value::Pin(_))))
+}
+
+/// The app of `scope` as the layer code of a value it sets: its id, or `None` for all apps.
+pub fn app_code(scope: &Scope) -> Option<&str> {
+    scope.app.as_ref().map(craft_theme::AppId::as_str)
+}
 
 /// What the source of a colour is, which decides its icon: link for a derived or referenced value, broken link for one
 /// set by hand.

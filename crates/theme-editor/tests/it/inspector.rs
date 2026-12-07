@@ -6,7 +6,7 @@ use craft_behavior::MotionMode;
 use craft_behavior::edit_history::Step;
 use craft_theme::edit::{self, Edit, Key, PinSlot, Seed, Value};
 use craft_theme::graph::DependencyGraph;
-use craft_theme::{Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeId, builtins};
+use craft_theme::{AppId, Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeId, builtins};
 use craft_theme_editor::code::{SourceInput, SourceKind, parse, source_code};
 use craft_theme_editor::{ModeLink, Selection, SessionEdit, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace, blocked_sources};
 use craft_ui::contract::ShowContainer as _;
@@ -259,4 +259,20 @@ fn a_seed_edit_lists_the_moved_roles_and_undo_clears_the_list() {
     assert!(inspector.undo());
     inspector.fixture.frame(Vec::new()).idle(2);
     assert!(!inspector.shows_exactly("Edit"), "back at the first step there is nothing to compare with");
+}
+
+#[trial]
+fn in_an_app_scope_each_column_shows_the_app_value_over_the_theme_value_and_its_link_returns_to_all_apps() {
+    let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
+    let app = AppId::parse("photocraft").expect("an app id");
+    let slot = PinSlot { app: Some(app.clone()), high_contrast: false };
+    let pin = Edit::SetPin { slot, mode: Mode::Dark, token: TOKEN, color: BLUE };
+    let (workspace, id) = (Rc::clone(&inspector.workspace), inspector.theme.clone());
+    workspace.borrow_mut().apply(&id, vec![SessionEdit::set(pin, "Pin")]);
+    workspace.borrow_mut().app.edit(|at| *at = Some(app));
+    inspector.fixture.frame(Vec::new()).idle(2);
+    assert!(inspector.shows("#336699"), "the app's value is shown");
+    inspector.click("Theme value ☾");
+    inspector.fixture.idle(2);
+    assert!((*workspace.borrow().app).is_none(), "the theme value's link switches to all apps");
 }

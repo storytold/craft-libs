@@ -186,38 +186,6 @@ fn a_click_on_an_appearance_row_of_problems_sets_the_windows_contrast_and_densit
     assert_eq!(input.root.density, Size::Comfortable, "and its density");
 }
 
-#[trial]
-fn the_app_axis_follows_the_apps_panel_and_returns_to_all_apps_when_its_section_goes() {
-    let tmp = tempfile::tempdir().unwrap();
-    let store = || Store::open(&SuiteDir::at(tmp.path()), StoreOptions::new("test 1.0"));
-    store().import(LIBRARY_THEME.as_bytes(), false).unwrap();
-    let (mut settings_store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
-    let mut settings = settings_store.get().clone();
-    settings.workspace = "theme".to_owned();
-    settings.theme = "mine".to_owned();
-    settings_store.set(settings);
-    let suite = SuiteClient::new(SuiteWatch::inline(store(), || {}));
-    let gallery = Rc::new(RefCell::new(Gallery::new(Catalog::linked(), Persisted::new(settings_store, &report), suite)));
-    let mut fixture = app_fixture(Rc::clone(&gallery));
-    fixture.room(egui::vec2(1400.0, 900.0)).settle();
-    let tab = fixture.by_label("Apps").expect("the Apps tab is in the dock");
-    fixture.click(&tab).settle();
-    let field = fixture.by_label("App id").expect("the add row has the id field").rect.center();
-    fixture.click_at(field);
-    fixture.type_text("photocraft").key(egui::Key::Enter, egui::Modifiers::NONE).settle();
-    let apps = |gallery: &Gallery| gallery.viewer().theme_apps();
-    assert_eq!(apps(&gallery.borrow()).len(), 1, "the id adds its section");
-    let select = fixture.by_label("App").expect("the bar has the App select");
-    fixture.click(&select).settle();
-    let option = fixture.by_label("photocraft").expect("the select offers the app");
-    fixture.click(&option).settle();
-    assert!(gallery.borrow().viewer().themes.app.is_some(), "the axis names the app");
-    let remove = fixture.by_label("Remove photocraft").expect("the Remove button is in the tree");
-    fixture.click(&remove).settle();
-    assert!(apps(&gallery.borrow()).is_empty(), "the section is gone");
-    assert!(gallery.borrow().viewer().themes.app.is_none(), "the axis is back at All apps");
-}
-
 /// The theme workspace at 1400x900 over a library in `dir`, showing the saved theme `theme` (empty: the default).
 fn theme_workspace(dir: &Path, theme: &str) -> (Rc<RefCell<Gallery>>, Fixture) {
     let (mut settings_store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
@@ -387,7 +355,6 @@ fn a_saved_theme_layout_without_the_newer_panels_loads_with_them() {
         PanelId::Detail,
         PanelId::Changes,
         PanelId::Problems,
-        PanelId::Apps,
         PanelId::AppSizes,
         PanelId::Tokens,
         PanelId::Library,
@@ -396,32 +363,6 @@ fn a_saved_theme_layout_without_the_newer_panels_loads_with_them() {
     ] {
         assert!(panels.contains(&panel), "{panel:?} is present");
     }
-}
-
-#[trial]
-fn the_apps_panel_scrolls_to_the_last_sections_remove_button_and_it_removes_the_section() {
-    let apps: String = ["aaa", "bbb"].iter().map(|id| format!(r#""{id}":{{"shape":{{"button_radius":4}}}}"#)).collect::<Vec<_>>().join(",");
-    let theme = LIBRARY_THEME.replacen("\"variants\":\"dark\",", &format!("\"variants\":\"dark\",\n\"apps\":{{{apps}}},"), 1);
-    let tmp = tempfile::tempdir().unwrap();
-    library_store(tmp.path()).import(theme.as_bytes(), false).unwrap();
-    let (gallery, mut fixture) = theme_workspace(tmp.path(), "mine");
-    let tab = fixture.by_label("Apps").expect("the Apps tab");
-    fixture.click(&tab);
-    assert_eq!(gallery.borrow().viewer().theme_apps().len(), 2);
-    // The dock column is at the end edge; the pointer rests over the Apps panel's body.
-    let rect = egui::Rect::from_center_size(egui::pos2(1250.0, 190.0), egui::vec2(200.0, 100.0));
-    // The group below the Apps panel starts at its tab strip: a button inside the panel ends above it.
-    let below = fixture.by_label("Problems").expect("the next group's tab").rect.min.y;
-    let above = fixture.by_label("Apps").expect("the Apps tab").rect.max.y;
-    assert!(fixture.by_label("Remove bbb").is_none_or(|node| node.rect.max.y >= below), "the last Remove starts out of reach");
-    fixture.frame(vec![pointer::moved(rect.center())]);
-    fixture.frame(vec![pointer::wheel(-300.0)]).settle();
-    let remove = fixture
-        .by_label("Remove bbb")
-        .filter(|node| node.rect.min.y > above && node.rect.max.y < below)
-        .expect("the wheel brings the last Remove button into view");
-    fixture.click(&remove).settle();
-    assert_eq!(gallery.borrow().viewer().theme_apps().len(), 1, "the click removed the section");
 }
 
 /// At 1280 wide, every member of the options bar shows whole: as wide as in a roomy window, inside the window, above

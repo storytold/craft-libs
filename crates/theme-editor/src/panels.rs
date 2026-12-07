@@ -5,24 +5,25 @@
 
 use crate::app_icon_sheet::AppIconSheet;
 use crate::app_icons::{AppIconRefusal, AppIconsAction, AppIconsPanel, app_rows};
-use crate::apps::Apps;
 use crate::basics::Basics;
 use crate::changes::{Changes, ChangesSubject, CompanionChangesSubject, changed_tokens, changes, companion_changes};
+use crate::commands::WorkspaceCommands;
 use crate::editing::{ReadOnly, Refusal};
 use crate::icon_sheet::IconSheet;
 use crate::icons::{IconRefusal, IconsAction, IconsPanel};
-use crate::inspector::{Before, Editing, Inspector, Step};
+use crate::inspector::{AppScope, Before, Editing, Inspector, Step};
 use crate::library::{self, LibraryAction};
 use crate::scope::{ModeLink, Scope};
 use crate::selection::{IconSlot, Selected, Selection};
 use crate::session::{SessionEdit, SessionKey};
-use crate::subject::{SuiteApp, ThemeSubject, ThemeWorkspace, explained, library_with_draft, mode_views};
+use crate::subject::{SuiteApp, ThemeSubject, ThemeWorkspace, explained, library_with_draft, mode_views, mode_views_of};
 use crate::{AppLayerEditor, Problems, RolesPanel, ShownAppearance};
 use craft_theme::app_icons::AppIconSetDef;
 use craft_theme::icon_pack::IconPackDef;
 use craft_theme::{AppId, AppSizes, Appearance, ThemeDef, ThemeId};
 use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Tracked};
 use craft_ui::primitives::{AppIconNames, app_icon_names};
+use craft_ui::runtime::commands::CommandRef;
 use craft_ui::style::{AppIconSets, IconPacks};
 use egui::Ui;
 use std::sync::Arc;
@@ -43,8 +44,6 @@ pub enum ThemePanel {
     Changes,
     /// The theme's name, variants, seeds, shape and icons.
     Basics,
-    /// The apps the theme has a section for: control derivation and own shape.
-    Apps,
     /// The suite library's themes, icon packs and app-icon sets.
     Library,
     /// The pack the theme draws its icons from: coverage, stroke width, and replacing icons.
@@ -90,6 +89,8 @@ pub struct ThemePanels<'a> {
     icons: Vec<IconsAction>,
     /// The actions the App icons panel sent in this pass.
     app_icons: Vec<AppIconsAction>,
+    /// The scope commands the Inspector sent in this pass.
+    scope: Vec<CommandRef>,
 }
 
 impl<'a> ThemePanels<'a> {
@@ -106,6 +107,7 @@ impl<'a> ThemePanels<'a> {
             library: Vec::new(),
             icons: Vec::new(),
             app_icons: Vec::new(),
+            scope: Vec::new(),
         }
     }
 
@@ -160,7 +162,9 @@ impl<'a> ThemePanels<'a> {
                     saved: session.saved(),
                     read_only,
                     refused,
+                    apps,
                     edits: Outbox::new(&mut self.edits),
+                    scope: Outbox::new(&mut self.scope),
                     undo,
                 };
                 let _ = MemoView::new(id, props, detail_view).show(ui);
@@ -237,16 +241,10 @@ impl<'a> ThemePanels<'a> {
                 };
                 let _ = MemoView::new(id, props, app_icons_view).show(ui);
             }
-            ThemePanel::Apps => {
-                let props = AppsProps {
-                    subject,
-                    live: session.live(),
-                    read_only: ReadOnly::of(session.source()),
-                    refused,
-                    edits: Outbox::new(&mut self.edits),
-                };
-                let _ = MemoView::new(id, props, apps_view).show(ui);
-            }
+        }
+        // A scope the Inspector asked for runs through the workspace's one scope command.
+        for command in std::mem::take(&mut self.scope) {
+            self.workspace.run(&command, &self.document);
         }
     }
 
@@ -332,6 +330,9 @@ struct DetailProps<'a> {
     #[memo_props(hash = "a plain enum")]
     read_only: Option<ReadOnly>,
     refused: &'a Tracked<Option<Refusal>>,
+    apps: &'a Tracked<Vec<SuiteApp>>,
+    /// The scope command a theme value's link sends.
+    scope: Outbox<'a, CommandRef>,
     /// The draft an undo would return to: every write of the draft is a step of the history, so the subject's draft
     /// revision stands for it.
     #[memo_props(covered_by = "subject", reason = "the undo history moves with every write of the draft")]
@@ -339,7 +340,7 @@ struct DetailProps<'a> {
 }
 
 fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
-    let DetailProps { subject, selection, link, edits, live, saved, read_only, refused, undo } = props;
+    let DetailProps { subject, selection, link, edits, live, saved, read_only, refused, apps, scope: commands, undo } = props;
     let modes = mode_views(ui.ctx(), subject);
     let scope = scope_of(subject);
     let shown = live.and_then(|live| (**live).as_deref()).unwrap_or(subject.theme());
@@ -350,10 +351,21 @@ fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
         (Some(theme), Some((mode, explained))) => Some(Before { theme, mode: *mode, explained }),
         _ => None,
     };
-    let editing = Editing::new(shown, saved, &scope, ***link).read_only(*read_only).refused((***refused).as_ref()).before(before);
+    // In an app scope the columns show the theme's own values under the app's.
+    let themed = subject.app.map(|_| mode_views_of(ui.ctx(), subject, None));
+    let fallback = subject.app.map(|id| SuiteApp::new(id.clone(), id.as_str(), None));
+    let app = subject
+        .app
+        .zip(themed.as_deref())
+        .zip(fallback.as_ref())
+        .map(|((id, themed), fallback)| AppScope { app: (***apps).iter().find(|app| &app.id == id).unwrap_or(fallback), themed });
+    let editing = Editing::new(shown, saved, &scope, ***link).read_only(*read_only).refused((***refused).as_ref()).before(before).app(app);
     let output = Inspector::new(&**selection, &modes).editing(editing).show(ui);
     for edit in output.edits {
         edits.send(edit);
+    }
+    if output.scope_all {
+        commands.send(WorkspaceCommands::scope_all());
     }
     if let Some(mode_link) = output.link {
         link.edit(|link| *link = mode_link);
@@ -455,33 +467,6 @@ fn basics_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
     }
     if let Some(picked) = shown.select {
         select(selection, picked);
-    }
-}
-
-/// What the Apps panel reads, and where it sends its edits.
-#[derive(MemoProps)]
-struct AppsProps<'a> {
-    subject: ThemeSubject<'a>,
-    live: &'a Tracked<Option<Arc<ThemeDef>>>,
-    #[memo_props(hash = "a plain enum")]
-    read_only: Option<ReadOnly>,
-    refused: &'a Tracked<Option<Refusal>>,
-    edits: Outbox<'a, SessionEdit>,
-}
-
-fn apps_view(props: &mut AppsProps<'_>, ui: &mut Ui) {
-    let AppsProps { subject, live, read_only, refused, edits } = props;
-    let explained = explained(ui.ctx(), subject);
-    let shown = (***live).as_deref().unwrap_or(subject.theme());
-    let mut apps = Apps::new(shown, &explained, subject.appearance.mode, subject.appearance.size);
-    if let Some(read_only) = *read_only {
-        apps = apps.read_only(read_only);
-    }
-    if let Some(refusal) = &***refused {
-        apps = apps.refused(refusal);
-    }
-    for edit in apps.show(ui) {
-        edits.send(edit);
     }
 }
 

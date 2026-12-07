@@ -1,7 +1,10 @@
 //! The specimens the theme panels draw in a row's thumbnail: a colour, and a foreground colour beside its
 //! background.
 
+use crate::subject::SuiteApp;
 use craft_theme::Rgba;
+use craft_ui::contract::Show as _;
+use craft_ui::display::{AppIcon, AppIconSize};
 use craft_ui::primitives::ContentPainterCx;
 use egui::{Color32, Rect, pos2};
 
@@ -31,4 +34,9 @@ pub(crate) fn pair(foreground: Rgba, background: Rgba) -> impl FnOnce(&ContentPa
         fill(cx, Rect::from_min_max(rect.min, pos2(middle, rect.max.y)), background);
         fill(cx, Rect::from_min_max(pos2(middle, rect.min.y), rect.max), foreground);
     }
+}
+
+/// The icon of `app`, the mark of a value that only that app sets.
+pub(crate) fn app_badge(ui: &mut egui::Ui, app: &SuiteApp) {
+    AppIcon::of(app.name.clone(), app.id.as_str(), app.shipped.clone()).extent(AppIconSize::Icon).show(ui);
 }

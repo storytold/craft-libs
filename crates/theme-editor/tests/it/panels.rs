@@ -262,37 +262,3 @@ fn a_row_of_the_table_shows_its_appearance() {
 fn photocraft() -> craft_theme::AppId {
     craft_theme::AppId::parse("photocraft").expect("an app id")
 }
-
-#[trial]
-fn the_apps_panel_lists_sections_sets_controls_in_one_undo_step_and_removes() {
-    let mut panels = Panels::showing(Contrast::Standard, &[ThemePanel::Problems, ThemePanel::Apps]);
-    panels.edit(SessionEdit::set(Edit::AddApp(photocraft()), "Add app"));
-    panels.frame();
-    assert!(panels.shows("photocraft"), "the section is listed");
-    let before = draft(&panels);
-    let at = text_center(&panels, "Distinct");
-    panels.fixture.click_at(at);
-    panels.fixture.settle();
-    assert_eq!(draft(&panels).apps[&photocraft()].controls, craft_theme::ControlDerivation::Distinct);
-    panels.undo();
-    assert_eq!(draft(&panels), before, "one undo restores the draft");
-    let at = text_center(&panels, "Remove");
-    panels.fixture.click_at(at);
-    panels.fixture.settle();
-    assert!(draft(&panels).apps.is_empty(), "the section is removed");
-}
-
-#[trial]
-fn the_apps_panel_adds_an_app_by_its_id_and_names_a_bad_id() {
-    let mut panels = Panels::showing(Contrast::Standard, &[ThemePanel::Problems, ThemePanel::Apps]);
-    let field = panels.fixture.by_label("App id").expect("the add row has the id field").rect.center();
-    panels.fixture.click_at(field);
-    panels.fixture.type_text("Not An Id!").key(egui::Key::Enter, egui::Modifiers::NONE);
-    panels.fixture.settle();
-    assert!(draft(&panels).apps.is_empty(), "a bad id adds nothing");
-    panels.fixture.click_at(field);
-    panels.fixture.key(egui::Key::A, egui::Modifiers::COMMAND);
-    panels.fixture.type_text("photocraft").key(egui::Key::Enter, egui::Modifiers::NONE);
-    panels.fixture.settle();
-    assert!(draft(&panels).apps.contains_key(&photocraft()), "the id adds its section");
-}

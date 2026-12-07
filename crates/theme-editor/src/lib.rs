@@ -8,7 +8,6 @@
 
 mod app_icon_sheet;
 mod app_icons;
-pub(crate) mod apps;
 pub(crate) mod basics;
 mod changes;
 mod chip;
@@ -38,7 +37,6 @@ mod thumbnail;
 mod words;
 
 pub use app_icons::{AppIconRefusal, AppIconsAction, AppIconsHost};
-pub use apps::Apps;
 pub use basics::{Basics, BasicsOutput};
 pub use changes::{Changes, CompanionRow};
 pub use commands::WorkspaceCommands;
@@ -63,7 +61,7 @@ pub use session::{
     Companion, CompanionEdit, CompanionFile, CompanionSource, Compound, EditRefused, SessionEdit, SessionKey, SessionStatus, Sessions, ThemeSession,
     ThemeSource,
 };
-pub use subject::{DraftLibrary, ModeExplained, SuiteApp, ThemeSubject, ThemeWorkspace, draft_library, explained, mode_views};
+pub use subject::{DraftLibrary, ModeExplained, SuiteApp, ThemeSubject, ThemeWorkspace, draft_library, explained, mode_views, mode_views_of};
 pub use thumbnail::{Specimen, Specimens};
 pub use words::{appearance_words, count_words};
 

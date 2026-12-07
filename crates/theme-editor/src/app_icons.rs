@@ -6,23 +6,25 @@
 //! ([`check_app_icon_drawing`]) and sends it to the session as a set edit, or keeps the reason it was refused, which the
 //! panel shows at the app.
 
-use crate::apps::app_id_section;
 use crate::editing::{ReadOnly, read_only_notice};
 use crate::icons::{Picks, dropped};
 use crate::session::{SessionEdit, SessionKey};
 use crate::subject::{SuiteApp, ThemeWorkspace};
+use craft_behavior::EditEvent;
 use craft_host::{Files, PickRequest};
 use craft_theme::app_icons::{AppIconSetDef, AppIconsEdit, Drawing, MAX_PNG_MASTER_BYTES, MAX_SMALL_BYTES, MAX_SVG_MASTER_BYTES, Png, SmallSize};
 use craft_theme::variant::Tone;
 use craft_theme::{AppId, ThemeDef};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Gap, OsFile, OsFiles, PlainData, Props as _, Scroll, Show as _, ShowContainer as _, ThemeScope};
+use craft_ui::contract::{Bind, Gap, OsFile, OsFiles, PlainData, Props as _, Scroll, Show as _, ShowContainer as _, ThemeScope};
 use craft_ui::display::{AppIcon, AppIconSize, Shade, Text};
 use craft_ui::form::{Field, Help};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::{AppIconSlot, check_app_icon_drawing};
+use craft_ui::runtime::memory::Remember as _;
 use craft_ui::sections::{DropAction, Section};
 use craft_ui::style::{AppIconSets, TypeRole};
+use craft_ui::text::TextField;
 use egui::Ui;
 use std::sync::Arc;
 
@@ -359,4 +361,41 @@ fn replace(workspace: &mut ThemeWorkspace, document: &SessionKey, target: Target
         }
         Err(reason) => *workspace.app_icon_refusal = Some(AppIconRefusal { app: Some(app), reason }),
     }
+}
+
+/// The text last typed into the add row that is not an app id, with the reason.
+#[derive(Clone, Default)]
+struct NotAnId(Option<String>);
+
+/// A section called `title` with the "App id" field: the app id committed in this pass. Text that is not an id stays
+/// under the field with the reason, and `refusal` shows when there is none. The App icons panel's add-by-id row is this.
+pub(crate) fn app_id_section(ui: &mut Ui, title: &'static str, refusal: Option<Help>) -> Option<AppId> {
+    let mut added = None;
+    Section::fixed(title).show(ui, |ui, cx| {
+        let typed_wrong = cx.memory::<NotAnId>().0.clone();
+        let mut field = Field::new("App id".to_owned());
+        if let Some(help) = typed_wrong.map(|why| Help::Status(Tone::Bad, why.into())).or_else(|| refusal.clone()) {
+            field = field.help(help);
+        }
+        let mut verdict = None;
+        field.show(ui, |ui, _| {
+            let shown = TextField::new("App id", Bind::given(String::new())).show(ui);
+            // The add is one step, made when the text is committed.
+            for event in shown.events.iter() {
+                if let EditEvent::Commit { after: text, .. } | EditEvent::Set { after: text, .. } = event {
+                    verdict = Some(match AppId::parse(text.trim()) {
+                        Ok(id) => {
+                            added = Some(id);
+                            None
+                        }
+                        Err(error) => Some(error.to_string()),
+                    });
+                }
+            }
+        });
+        if let Some(verdict) = verdict {
+            cx.memory::<NotAnId>().0 = verdict;
+        }
+    });
+    added
 }

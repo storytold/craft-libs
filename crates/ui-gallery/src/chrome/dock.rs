@@ -110,7 +110,6 @@ impl PanelSpecs<PanelId> for GallerySpecs {
             | PanelId::Detail
             | PanelId::AppSizes
             | PanelId::Changes
-            | PanelId::Apps
             | PanelId::Library => spec.heights(DockHeights::new(210.0)),
             // The centre's pages are documents: the dock shows them edge to edge.
             PanelId::Overview | PanelId::Component(_) | PanelId::Preview => spec.window_kind(WindowKind::Document),

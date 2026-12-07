@@ -2,7 +2,7 @@
 //! link that says whether it follows that source or is set by hand.
 
 use super::chip::chip;
-use super::code::{SourceKind, derived_code, moved_code, reached_code, seed_code, source_code};
+use super::code::{SourceKind, app_code, app_sets, derived_code, moved_code, reached_code, seed_code, source_code};
 use super::editing::ReadOnly;
 use super::scope::{ModeLink, Modes, RoleWrite, Scope, role_edit};
 use super::selection::Selection as EditorSelection;
@@ -52,6 +52,8 @@ struct Session {
     by_hand: bool,
     failing: bool,
     new: bool,
+    /// In an app scope: only the roles the app sets itself.
+    in_app: bool,
     by_seed: bool,
     open: OpenSet<Key>,
     /// Expand All or Collapse All, asked by the menu and applied when the groups are known.
@@ -59,8 +61,8 @@ struct Session {
 }
 
 impl Session {
-    fn filtered(&self) -> bool {
-        !self.query.is_empty() || self.seed.is_some() || self.changed || self.by_hand || self.failing || self.new
+    fn filtered(&self, in_app_scope: bool) -> bool {
+        !self.query.is_empty() || self.seed.is_some() || self.changed || self.by_hand || self.failing || self.new || (in_app_scope && self.in_app)
     }
 }
 
@@ -73,6 +75,7 @@ enum Pick {
     ByHand,
     Failing,
     New,
+    InApp,
     ByFamily,
     BySeed,
     ExpandAll,
@@ -96,6 +99,8 @@ struct Info<'a> {
     /// Set by a colour: a pin that is not a reference.
     by_hand: bool,
     failing: bool,
+    /// The scope's app sets the role itself.
+    app_set: bool,
 }
 
 impl Info<'_> {
@@ -166,13 +171,16 @@ impl<'a> RolesPanel<'a> {
             .iter()
             .map(|origin| {
                 let token = origin.token;
+                let app_set = app_sets(theme, scope, token);
                 let failing = [Some(shown), other].into_iter().flatten().any(|explained| explained.pairs_of(token).any(|pair| !pair.pair.passes()));
                 Info {
                     token,
                     shown: origin,
                     other: others.get(&token).copied(),
-                    by_hand: origin.pin.is_some() && origin.reference.is_none(),
+                    // In an app scope the link toggles the app's own value, so "by hand" means the app sets it.
+                    by_hand: if scope.app.is_some() { app_set } else { origin.pin.is_some() && origin.reference.is_none() },
                     failing,
+                    app_set,
                 }
             })
             .collect();
@@ -189,7 +197,7 @@ impl<'a> RolesPanel<'a> {
                     _ => None,
                 };
                 let session = cx.memory::<Session>();
-                header(ui, session, selected_seed, driven(graphs, session.seed).len());
+                header(ui, session, selected_seed, driven(graphs, session.seed).len(), app_code(scope));
             })
             .show(ui, |ui, cx| {
                 let now = pick.borrow_mut().read(cx).unwrap_or_default();
@@ -211,7 +219,7 @@ impl<'a> RolesPanel<'a> {
                         session.open.set(&Key::Group(name), all);
                     }
                 }
-                let rows = RoleRows::of(&groups, session.filtered(), &session.open);
+                let rows = RoleRows::of(&groups, session.filtered(scope.app.is_some()), &session.open);
                 let mut selection = current.map_or_else(Selection::default, |token| Selection::single(Key::Role(token)));
                 let mut list = List::<Key>::new("Roles")
                     .select(SelectMode::Single)
@@ -231,7 +239,7 @@ impl<'a> RolesPanel<'a> {
                         let edited = changed.is_some_and(|changed| changed.contains(token));
                         let how = seed.zip(seed_driven.get(token)).map(|(seed, reached)| reached_code(seed, *reached));
                         let side = marked_seed.zip(marked.get(token)).map(|(seed, _)| format!("driven by {}", seed_code(seed)));
-                        role_row(info, shown, mode, edited, how, side, read_only.is_some())
+                        role_row(info, shown, mode, edited, how, side, app_code(scope), read_only.is_some())
                     }),
                 });
                 let mut picked = None;
@@ -301,15 +309,17 @@ fn driven(graphs: &[&DependencyGraph], seed: Option<Seed>) -> HashMap<ColorToken
 }
 
 /// The toolbar: search, the filter menu, and the seed filter's chip.
-fn header(ui: &mut Ui, session: &mut Session, selected_seed: Option<Seed>, driven_count: usize) {
+fn header(ui: &mut Ui, session: &mut Session, selected_seed: Option<Seed>, driven_count: usize, app: Option<&str>) {
     Line::new().show(ui, |ui, _| {
         TextField::search("Search roles", Bind::bound(&mut session.query)).placeholder("Search roles, codes or #hex").show(ui);
         let button = IconButton::new(IconId::new("funnel")).label("Filter").popup(PopupKind::Menu).popup_mark(PopupMark::Menu).show(ui);
         let mut entries = vec![Entry::heading("Seed"), Entry::new(Pick::Seed(None), "Any seed").checked(session.seed.is_none())];
         entries.extend(Seed::ALL.map(|seed| Entry::new(Pick::Seed(Some(seed)), seed_code(seed)).checked(session.seed == Some(seed))));
+        entries.extend([Entry::separator(), Entry::heading("Show")]);
+        if let Some(app) = app {
+            entries.push(Entry::new(Pick::InApp, format!("Set in {app}")).checked(session.in_app));
+        }
         entries.extend([
-            Entry::separator(),
-            Entry::heading("Show"),
             Entry::new(Pick::Changed, "Changed").checked(session.changed),
             Entry::new(Pick::ByHand, "Set by Hand").checked(session.by_hand),
             Entry::new(Pick::Failing, "Failing").checked(session.failing),
@@ -328,6 +338,7 @@ fn header(ui: &mut Ui, session: &mut Session, selected_seed: Option<Seed>, drive
             Some(Pick::ByHand) => session.by_hand = !session.by_hand,
             Some(Pick::Failing) => session.failing = !session.failing,
             Some(Pick::New) => session.new = !session.new,
+            Some(Pick::InApp) => session.in_app = !session.in_app,
             Some(Pick::ByFamily) => session.by_seed = false,
             Some(Pick::BySeed) => session.by_seed = true,
             Some(Pick::ExpandAll) => session.all_open = Some(true),
@@ -380,6 +391,7 @@ fn groups(
         let keep = (query.is_empty() || matches_query(info, &query, mode))
             && (session.seed.is_none() || seed_driven.contains_key(&token))
             && (!session.changed || changed.is_some_and(|changed| changed.contains(&token)))
+            && (scope.app.is_none() || !session.in_app || info.app_set)
             && (!session.by_hand || info.by_hand)
             && (!session.failing || info.failing)
             && (!session.new || (info.by_hand && !pinned_in(saved, theme, scope, mode, token)));
@@ -420,6 +432,7 @@ fn role_row(
     edited: bool,
     how: Option<String>,
     side: Option<String>,
+    app: Option<&str>,
     read_only: bool,
 ) -> ListRow<'static> {
     let (light, dark) = info.light_dark(mode);
@@ -438,6 +451,9 @@ fn role_row(
     }
     if let Some(how) = how {
         row = row.trailing_named(how, "how the seed reaches this role");
+    }
+    if let Some(app) = app.filter(|_| info.app_set) {
+        row = row.trailing_named(app.to_owned(), format!("Set only in {app}"));
     }
     let source = source_code(info.shown);
     let moved = moved_code(info.shown, &shown.ramps);

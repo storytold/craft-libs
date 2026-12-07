@@ -77,6 +77,12 @@ pub struct ModeExplained {
 /// derived from the subject under one id and kept while it does not change, so every panel that asks shares it and a
 /// theme with one mode builds none. The Inspector and the Roles panel read their columns here.
 pub fn mode_views(ctx: &Context, subject: &ThemeSubject<'_>) -> Vec<Arc<ModeExplained>> {
+    mode_views_of(ctx, subject, subject.app)
+}
+
+/// The modes of `subject` explained with the pins of `app` applied: the subject's own app gives [`mode_views`], `None`
+/// the theme's values alone, which an app scope shows under the app's. Each app has its own derived values.
+pub fn mode_views_of(ctx: &Context, subject: &ThemeSubject<'_>, app: Option<&AppId>) -> Vec<Arc<ModeExplained>> {
     let modes: &[Mode] = match subject.theme().variants {
         Variants::Both => &[Mode::Light, Mode::Dark],
         Variants::LightOnly => &[Mode::Light],
@@ -86,15 +92,15 @@ pub fn mode_views(ctx: &Context, subject: &ThemeSubject<'_>) -> Vec<Arc<ModeExpl
     modes
         .iter()
         .map(|&mode| {
-            if mode == shown {
+            if mode == shown && app == subject.app {
                 // The panels' shared explanation; the view runs only when its inputs change, so its graph needs no cache.
                 let explained = explained(ctx, subject);
                 return Arc::new(ModeExplained { mode, graph: DependencyGraph::from_explained(&explained), explained });
             }
-            let id = Id::NULL.with("craft-theme-editor.explained-other-mode");
+            let id = Id::NULL.with("craft-theme-editor.explained-other-mode").with((app.map(AppId::as_str), mode == shown));
             derived(ctx, id, subject, || {
                 let appearance = Appearance { mode, ..subject.appearance };
-                let explained = Arc::new(explain_sized(subject.theme, appearance, subject.app, subject.sizes));
+                let explained = Arc::new(explain_sized(subject.theme, appearance, app, subject.sizes));
                 ModeExplained { mode, graph: DependencyGraph::from_explained(&explained), explained }
             })
         })

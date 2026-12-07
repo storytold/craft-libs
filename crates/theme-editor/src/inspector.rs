@@ -9,7 +9,7 @@ use crate::editing::{ReadOnly, Refusal};
 use crate::scope::{ModeLink, Scope};
 use crate::selection::{Selected, Selection};
 use crate::session::SessionEdit;
-use crate::subject::ModeExplained;
+use crate::subject::{ModeExplained, SuiteApp};
 use crate::words::{layer_words, value_words};
 use craft_behavior::{IconId, keyed};
 use craft_theme::graph::DependencyGraph;
@@ -65,12 +65,25 @@ pub struct Editing<'a> {
     pub refused: Option<&'a Refusal>,
     /// The draft before the latest undo step, for the seed view's Edit list.
     pub before: Option<Before<'a>>,
+    /// In an app scope: the app and the theme's own values under its.
+    pub app: Option<AppScope<'a>>,
+}
+
+/// An app scope as the Inspector shows it: the app whose values the columns edit, and the modes explained without the
+/// app's pins, which the columns show read-only under the app's.
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub struct AppScope<'a> {
+    /// The app.
+    pub app: &'a SuiteApp,
+    /// The theme's values, as every other app shows them.
+    pub themed: &'a [Arc<ModeExplained>],
 }
 
 impl<'a> Editing<'a> {
     /// Edits go to `theme` in `scope`; ↺ restores from `saved`.
     pub fn new(theme: &'a ThemeDef, saved: &'a ThemeDef, scope: &'a Scope, link: ModeLink) -> Self {
-        Editing { theme, saved, scope, link, read_only: None, refused: None, before: None }
+        Editing { theme, saved, scope, link, read_only: None, refused: None, before: None, app: None }
     }
 
     /// The theme takes no edits, for `reason`.
@@ -84,6 +97,13 @@ impl<'a> Editing<'a> {
     #[must_use]
     pub fn before(mut self, before: Option<Before<'a>>) -> Self {
         self.before = before;
+        self
+    }
+
+    /// The scope is `app`'s: its columns show the theme's values under the app's.
+    #[must_use]
+    pub fn app(mut self, app: Option<AppScope<'a>>) -> Self {
+        self.app = app;
         self
     }
 
@@ -107,6 +127,8 @@ pub struct InspectorOutput {
     pub select: Option<Selection>,
     /// The ☀☾ link was toggled to this.
     pub link: Option<ModeLink>,
+    /// The link of a theme value was followed: the scope becomes all apps.
+    pub scope_all: bool,
 }
 
 /// A step through the selection history.

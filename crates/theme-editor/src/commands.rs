@@ -60,6 +60,11 @@ impl WorkspaceCommands {
         CommandRef::with_params(WorkspaceCommands::Scope.id(), serde_json::json!({ "app": app.as_str() }))
     }
 
+    /// The Scope item of all apps.
+    pub fn scope_all() -> CommandRef {
+        CommandRef::new(WorkspaceCommands::ScopeAll.id())
+    }
+
     /// The app a Scope item names.
     fn app_of(command: &CommandRef) -> Option<AppId> {
         command.params.get("app")?.as_str().and_then(|app| AppId::parse(app).ok())

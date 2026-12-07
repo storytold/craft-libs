@@ -1,7 +1,8 @@
 //! The view of a colour role: its value and source in each mode, the chain it follows, and the contrast pairs it is in.
 
 use super::{Editing, InspectorOutput, blocked_sources, srgba};
-use crate::code::{SourceInput, SourceKind, derived_code, parse, rule_step, source_code, step_code, step_color};
+use crate::chip::app_badge;
+use crate::code::{SourceInput, SourceKind, app_sets, derived_code, parse, rule_step, source_code, step_code, step_color};
 use crate::editing::{HeldColor, color_edits, session_edits};
 use crate::scope::{ModeLink, Modes, RoleWrite, Scope, role_edit};
 use crate::selection::{Selected, Selection};
@@ -121,7 +122,7 @@ pub(super) fn role_view(
         return;
     }
     value_section(ui, token, modes, editing, out);
-    from_section(ui, token, modes, out);
+    from_section(ui, token, modes, editing, out);
     // Used by (U8) has its place here: a section over the traced places of the role.
     contrast_section(ui, token, modes, out);
 }
@@ -185,8 +186,15 @@ fn column_view(
     let blocked = blocked_sources(graphs, token);
     let options = options(token, &blocked);
 
+    let app_scope = editing.app;
+    let app_value = app_scope.is_some() && app_sets(editing.theme, editing.scope, token);
     Stack::new().gap(Gap::Tight).show(ui, |ui, cx| {
-        Text::new(label.clone()).shade(Shade::Muted).show(ui);
+        Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+            if let Some(scope) = app_scope {
+                app_badge(ui, scope.app);
+            }
+            Text::new(label.clone()).shade(Shade::Muted).show(ui);
+        });
         let shown = pin.and_then(|entry| entry.color).unwrap_or(origin.value);
         let well = ColorPopover::new(format!("Colour {label}"), Bind::bound(cx.memory::<HeldColor>().of(shown))).wide().show(ui);
         if editable {
@@ -230,7 +238,7 @@ fn column_view(
                 Text::new(format!("⊘ {text}")).tone(Tone::Bad).tooltip("Would loop").show(ui);
             }
 
-            let follows = code.kind.follows();
+            let follows = if app_scope.is_some() { !app_value } else { code.kind.follows() };
             let (icon, tip) = if follows {
                 (IconId::new("link"), format!("Set by hand: {}", origin.value.to_hex()))
             } else {
@@ -253,6 +261,17 @@ fn column_view(
                     .show(ui);
             }
         });
+        if let Some(theme_origin) =
+            app_scope.and_then(|scope| scope.themed.iter().find(|other| other.mode == column.mode)).and_then(|other| other.explained.color(token))
+        {
+            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                Swatch::new(format!("Theme colour {label}"), srgba(theme_origin.value)).id_salt(("theme-value", column.mode == Mode::Dark)).show(ui);
+                Text::new(source_code(theme_origin).code).shade(Shade::Muted).tooltip("The theme's value, which every other app shows").show(ui);
+                if clicked(&IconButton::new(IconId::new("link")).label(format!("Theme value {label}")).tooltip("Show in all apps").show(ui)) {
+                    out.scope_all = true;
+                }
+            });
+        }
     });
 }
 
@@ -292,12 +311,25 @@ fn chain(token: ColorToken, column: &ModeExplained) -> Vec<Link_> {
     parts
 }
 
-fn from_section(ui: &mut Ui, token: ColorToken, modes: &[Arc<ModeExplained>], out: &mut InspectorOutput) {
+fn from_section(ui: &mut Ui, token: ColorToken, modes: &[Arc<ModeExplained>], editing: Option<&Editing<'_>>, out: &mut InspectorOutput) {
     Section::fixed("From").show(ui, |ui, _| {
         for column in modes {
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
                 Text::new(mode_glyph(column.mode)).shade(Shade::Muted).show(ui);
-                for part in chain(token, column) {
+                // The app's own colour is the first link; the theme's chain follows it.
+                let mut parts = chain(token, column);
+                if let Some((editing, scope)) = editing.and_then(|editing| editing.app.map(|scope| (editing, scope)))
+                    && let Some(Value::Pin(entry)) = held(editing.theme, editing.scope, column.mode, token)
+                {
+                    app_badge(ui, scope.app);
+                    if let (Some(color), None) = (entry.color, entry.reference) {
+                        let themed = scope.themed.iter().find(|other| other.mode == column.mode);
+                        parts = std::iter::once(Link_::Hex(color.to_hex()))
+                            .chain(themed.map(|themed| chain(token, themed)).unwrap_or_default())
+                            .collect();
+                    }
+                }
+                for part in parts {
                     Text::new("←").shade(Shade::Muted).show(ui);
                     match part {
                         Link_::Role(role) => {
