@@ -546,6 +546,25 @@ fn filter_chips(
     });
 }
 
+/// What the similar view needs is a family it can name: a blank reference, whether the host bound one or the field
+/// holds only spaces, is no family at all, so the filter reads as off everywhere the list looks at it.
+fn similar_off(filters: &mut FontFilters) {
+    if filters.similar.as_deref().is_some_and(|reference| reference.trim().is_empty()) {
+        filters.similar = None;
+    }
+}
+
+/// The filters the popup works with, with a blank reference read as the view being off. Read once here so the
+/// list, the header and the toggles cannot disagree about a reference that names nobody.
+fn narrowing_of(bound: Option<FontFilters>, held: Option<&mut FontFilters>) -> FontFilters {
+    let mut narrowing = bound.unwrap_or_default();
+    similar_off(&mut narrowing);
+    if let Some(filters) = held {
+        similar_off(filters);
+    }
+    narrowing
+}
+
 /// The filter area of a bound list: the `Chips` filters, or the filter bar with the property rows under it when
 /// `properties` is given.
 fn filter_area(
@@ -787,7 +806,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let on_white = settings.as_ref().is_some_and(|s| s.samples_on_white);
     let mut preview_size = settings.as_ref().map(|s| s.preview);
     let (sets, scripts, properties) = (picker.sets, picker.scripts, picker.properties);
-    let narrowing = bound_filters.unwrap_or_default();
+    let narrowing = narrowing_of(bound_filters, filters.as_mut());
     let catalog = picker.catalog;
     let infos = infos_of(&cx.response.ctx, cx.id, catalog);
     let language_code = ui_language(&cx.env);

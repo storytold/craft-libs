@@ -75,10 +75,7 @@ fn rig_plain(filters: FontFilters) -> (Fixture, Rc<RefCell<FontFilters>>) {
     let mut family = "Inter".to_owned();
     let mut fixture = Fixture::new(move |ui| {
         let mut filters = bound.borrow_mut();
-        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
-            .filters(Bind::bound(&mut filters))
-            .kind(FontPickerKind::Plain)
-            .show(ui);
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog).filters(Bind::bound(&mut filters)).kind(FontPickerKind::Plain).show(ui);
     });
     fixture.in_room(Room::Window).settle();
     fixture.key(Key::Tab, Modifiers::NONE).key(Key::ArrowDown, Modifiers::ALT).settle();
@@ -273,6 +270,19 @@ fn the_plain_box_keeps_its_disclosure_and_style_rows() {
     }
     assert!(painted(&fixture, "SemiBold"), "the plain box lists the styles of the opened family");
     assert!(fixture.by_label("Collapse Inter").is_some(), "and its row keeps its disclosure");
+}
+
+/// The rule is one rule: a reference the host bound blank reads as the view being off, so the header, the class
+/// column and the tree all stay as they are with no similar filter at all.
+#[trial]
+fn a_host_bound_blank_reference_reads_as_the_view_off() {
+    let (mut fixture, _) = rig(FontFilters { similar: Some(String::new()), ..Default::default() });
+    assert!(!fixture.texts().iter().any(|shown| shown.text.starts_with("Similar to")), "no nameless header");
+    assert!(painted(&fixture, "All Classes"), "the class column stays open");
+    if let Some(inter) = fixture.by_label("Inter") {
+        fixture.access(AccessActionKind::Expand, &inter).settle();
+    }
+    assert!(painted(&fixture, "SemiBold"), "the family still opens its styles");
 }
 
 /// The `Chips` layout names its reference on a chip and keeps its tree: the similar filter there opens families
