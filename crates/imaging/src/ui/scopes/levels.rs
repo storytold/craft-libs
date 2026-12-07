@@ -19,6 +19,10 @@ use egui::{Color32, ColorImage, CornerRadius, Pos2, Rect, Response, Vec2, pos2, 
 const RING_ALPHA: f32 = 0.45;
 const MIN_ROWS: f32 = 3.6;
 const MAX_ROWS: f32 = 7.8;
+/// A scope's name inside its plot: the faint ink at this opacity, and this share of the caption's size (production's
+/// dim 9 px names).
+pub(crate) const NAME_ALPHA: f32 = 0.6;
+pub(crate) const NAME_SIZE: f32 = 0.82;
 // The side margin reserves room for the graticule's numeric labels.
 const LABEL_MARGIN_ROWS: f32 = 1.4;
 
@@ -131,6 +135,8 @@ pub struct LevelPlotStyle {
     /// The lines between a parade's channels.
     divider: StyleColor,
     caption: StyleColor,
+    /// The size of the name inside the plot.
+    name_font: f32,
     warn: StyleColor,
     tints: [StyleColor; 4],
     /// The histogram's ribbons, for a plot of a histogram.
@@ -206,8 +212,9 @@ impl Component for LevelPlot<'_> {
             } else {
                 cx.color(colors.text.faint.faded(RING_ALPHA))
             },
-            // The name inside the plot stands back in the faint ink, as an editor's scope names its plot.
-            caption: cx.color(colors.text.faint),
+            // The name inside the plot stands back, small and dim, as an editor's scope names its plot.
+            caption: cx.color(colors.text.faint.faded(NAME_ALPHA)),
+            name_font: cx.tokens.typography.caption.size * NAME_SIZE,
             warn: cx.color(colors.status.warn.fg),
             tints: [cx.color(colors.data.red), cx.color(colors.data.green), cx.color(colors.data.blue), cx.color(colors.data.luma)],
             inks: HistogramInks::new(cx),
@@ -341,7 +348,7 @@ impl Component for LevelPlot<'_> {
         }
         if let Some(caption) = &self.caption {
             let caption = cx.env.resolve(caption);
-            text(&painter, plot, pos2(plot.left() + style.gap, plot.top() + style.font), caption.as_str(), style.font, style.caption, false);
+            text(&painter, plot, pos2(plot.left() + style.gap, plot.top() + style.font), caption.as_str(), style.name_font, style.caption, false);
         }
     }
 

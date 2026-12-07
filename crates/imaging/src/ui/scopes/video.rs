@@ -5,7 +5,7 @@ use craft_theme::variant::Tone;
 use craft_ui::contract::{Common, Component, Cx, Input, MeasureCx, Pad, PaintUi, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
-use craft_ui::primitives::{PaintShape, StrokePlace, StrokeWidth};
+use craft_ui::primitives::{PaintShape, StrokePlace, StrokeWidth, TextRun};
 use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx, SurfaceKind, TypeRole};
@@ -304,7 +304,8 @@ impl<'a> VideoScopes<'a> {
                             }
                         }
                         if look == ScopeCells::Plot && !captioned {
-                            Text::new(name.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+                            // Small and dim over the plot's top start corner, as the level plots name themselves.
+                            let _ = ScopeName { common: Common::new(), name: name.clone() }.show_at(ui, cx.rect);
                         }
                     });
                 }
@@ -386,6 +387,73 @@ impl Component for ScopeWell {
         for cell in &self.edges {
             ui.draw().stroke_placed(&PaintShape::Rect(*cell, CornerRadius::ZERO), StrokePlace::Inside, StrokeWidth::Hairline, cx.style.edge);
         }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// A scope's name under [`ScopeCells::Plot`], over the top start corner of `rect`: the caption at a smaller size in the
+/// faint ink faded, as production's dim 9 px names. Not interactive, and no node of its own: the cell is named.
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+#[component(sample = ScopeName::sample)]
+struct ScopeName {
+    #[common]
+    common: Common,
+    name: Label,
+}
+
+impl ScopeName {
+    /// A vectorscope's name.
+    fn sample() -> Self {
+        ScopeName { common: Common::new(), name: "Vectorscope YUV".into() }
+    }
+}
+
+/// The ink and size of a [`ScopeName`].
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+struct ScopeNameStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    ink: StyleColor,
+    size: f32,
+}
+
+impl Component for ScopeName {
+    const ROLE: Role = Role::None;
+    const INPUT: Input = Input::Display;
+    const PARTS: bool = false;
+    const STOPS: bool = false;
+    const OVERLAYS: bool = false;
+    type Style = ScopeNameStyle;
+    type Output = Response;
+
+    fn style(cx: &StyleCx<'_>, _: ScopeNameStyleKey) -> ScopeNameStyle {
+        ScopeNameStyle {
+            metrics: Metrics::new(),
+            ink: cx.color(cx.tokens.color.text.faint.faded(super::levels::NAME_ALPHA)),
+            size: super::levels::NAME_SIZE,
+        }
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> egui::Vec2 {
+        egui::Vec2::ZERO
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let name = cx.env.resolve(&self.name).as_str().to_owned();
+        // Not cut with an ellipsis: the cell, named by it, holds the whole name for assistive technology; a cell too
+        // narrow shows what fits.
+        let run = TextRun::new(name).role(TypeRole::Caption).size_scale(cx.style.size).color(cx.style.ink);
+        let draw = ui.draw();
+        // One line at the rect's top: the run's own height, so the name stands in the corner, not the middle.
+        let height = draw.layout(&run, cx.rect.width()).size().y.min(cx.rect.height());
+        draw.text(egui::Rect::from_min_size(cx.rect.min, egui::vec2(cx.rect.width(), height)), &run);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
