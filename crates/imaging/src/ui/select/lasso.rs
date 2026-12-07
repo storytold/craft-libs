@@ -1,14 +1,14 @@
 //! [`LassoTool`]: the freehand Lasso with Alt-latched straight segments, and the pieces the Polygonal Lasso shares.
 
 use craft_behavior::geometry::{ConstrainStyle, DraftEvent, DraftKind, DraftPoint, DraftReach, OutlineDraft, SelectionOperation};
-use craft_behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerButton, PointerGlyph};
+use craft_behavior::{CancelReason, Cursor, CursorBadge, CursorIcon, PaintedCursor, PointerButton, PointerGlyph};
 use craft_keymap::{Key, Mods};
 use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::primitives::{Draw, PaintShape, StrokeWidth, ToolIcon};
 use egui::Pos2;
 use kurbo::Rect;
 
-use super::drag::{InsideDrag, PressRule, SelectSnap, cursor_over, drag_kind, moved_selection_snap};
+use super::drag::{InsideDrag, PressRule, SelectSnap, cmd_move_cursor, cursor_over, drag_kind, moved_selection_snap};
 use super::{DragKind, Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectWords, SelectionProbe, SelectionShape};
 
 /// The reach of an outline's closing presses in this pass: a press within the slop of the first vertex or of the last
@@ -55,9 +55,10 @@ pub(super) struct LassoCursor<'a> {
 }
 
 /// The arrow with its tip on the point the outline starts from, the lasso icon below and right of it and the
-/// operation's badge beside the icon: the latched one while an outline is open, else the live modifiers';
-/// Cmd is the Move tool's, so it shows none. Under the canvas's precise cursor, the crosshair with the badge. Over the
-/// selection, the cursors of [`cursor_over`].
+/// operation's badge beside the icon: the latched one while an outline is open, else the live modifiers'.
+/// Under the canvas's precise cursor, the crosshair with the badge. Over the selection, the cursors of [`cursor_over`].
+/// Elsewhere, with no outline open, Cmd hands the press to the Move tool, so it shows that tool's cursor (the arrow
+/// with the Move icon), and Cmd+Alt the move-duplicate cursor; over a layer with no pixels to cut the lasso icon stays.
 pub(super) fn cursor(shown: &LassoCursor<'_>, probe: &dyn SelectionProbe, cx: &ToolContext<'_>) -> Cursor {
     let LassoCursor { icon, draft, operation, bar, inside, rule } = shown;
     if !draft.is_open()
@@ -76,7 +77,17 @@ pub(super) fn cursor(shown: &LassoCursor<'_>, probe: &dyn SelectionProbe, cx: &T
     // Under the canvas's precise cursor (Other Cursors > Precise, swapped by Caps Lock) the pointer is the crosshair,
     // its centre the point the outline takes, with the operation's badge.
     if cx.precise() {
+        let badge = match badge {
+            Some(CursorBadge::Intersect) if matches!(icon, ToolIcon::Lasso) => Some(CursorBadge::IntersectStar),
+            other => other,
+        };
         return badge.map_or(CursorIcon::Crosshair.into(), |badge| PaintedCursor::badged(CursorIcon::Crosshair, badge).into());
+    }
+    if !draft.is_open()
+        && let (Some(pointer), Some(place)) = (cx.pointer, Place::of(cx))
+        && let Some(cursor) = cmd_move_cursor(probe, place.doc(pointer.pos), cx.mods)
+    {
+        return cursor;
     }
     PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, icon.icon(), badge).into()
 }
@@ -322,6 +333,10 @@ impl CanvasTool for SelectToolPass<'_, LassoTool> {
     /// badge, though closing it still replaces the selection. The lasso icon with the button down, and the crosshair
     /// under the precise cursor, as before.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        // The black arrow while dragging the selection outline.
+        if self.tool.inside.as_ref().is_some_and(|drag| drag.kind() == DragKind::Outline) {
+            return PaintedCursor::BlackArrow.into();
+        }
         let tool = &*self.tool;
         // A Mixed outline open with the button up is in straight segments: releasing Alt or the button closes it otherwise.
         let straight = tool.draft.takes_retract() && !cx.precise();

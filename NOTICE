@@ -163,6 +163,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+crates/nest (craft-nest) is moved from two apps:
+- src/skyline.rs (the box skyline) and its two tests from VectorCraft's Nest Shapes,
+  crates/engine/src/cmd/addons/cutting/nest.rs, revision b4eaab3759:
+  https://github.com/storytold/vectorcraft
+  Copyright (c) 2026 ArtCraft Team and the VectorCraft contributors.
+- src/voxel.rs (the voxel skyline) from StencilCraft pull request #199 by Jorge Robles,
+  crates/layout/src/voxel.rs, commit 609c5641576928c6a0866c7ee801a6469d2b6d68:
+  https://github.com/storytold/stencilcraft/pull/199
+  Copyright (c) 2026 Jorge Robles and the StencilCraft contributors.
+
 crates/develop (craft-develop) is moved from LightCraft, module by module:
 - src/inpaint.rs and src/inpaint/ from crates/inpaint (lightcraft-inpaint), with its tests, revision a75497d6.
   https://github.com/storytold/lightcraft
@@ -795,3 +805,14 @@ values from the Tokyo Night theme, https://github.com/enkia/tokyo-night-vscode-t
 7c0f11eaef322f293621ca7befe462214b7ea468 (README.md and themes/*.json), under the MIT License:
 Copyright (c) 2018-present Enkia. The upstream licence text is retained in
 licenses/tokyo-night/LICENSE.txt.
+crates/theme/themes/nord.json (the craft.nord built-in theme) takes its colour values from
+the Nord palette, https://github.com/nordtheme/nord at 1cef71605416a222e57225b544540ce0fcec18d4
+(src/nord.css), under the MIT License: Copyright (c) 2016-present Sven Greb
+<development@svengreb.de> (https://www.svengreb.de). The upstream licence text is retained
+in licenses/nord/LICENSE.txt.
+crates/theme/themes/one-dark.json (the craft.one-dark built-in theme) takes its colour values
+from Atom's One Dark UI and syntax themes, https://github.com/atom/atom at
+1c3bd35ce238dc0491def9e1780d04748d8e18af (packages/one-dark-ui, packages/one-dark-syntax), under
+the MIT License: Copyright (c) 2014 GitHub Inc. (one-dark-ui) and Copyright (c) 2016 GitHub Inc.
+(one-dark-syntax). The upstream licence texts are retained in
+licenses/one-dark/one-dark-ui-LICENSE.txt and licenses/one-dark/one-dark-syntax-LICENSE.txt.
