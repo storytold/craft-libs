@@ -10,7 +10,7 @@ use craft_color_ui::ui::{
 };
 use craft_host::{AppInfo, Host};
 use craft_theme::{ColorModel, HsbModel, LabModel, ModelValues, OklchModel, RgbModel, Rgba, Size, Srgba, ThemeId};
-use craft_ui::contract::{Bind, EditResponse, Role, ShowContainer as _};
+use craft_ui::contract::{Bind, EditResponse, Role, SaveKey, ShowContainer as _};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog, dialog_id};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::Row;
@@ -454,6 +454,70 @@ fn the_color_picker_dialog_stands_its_buttons_over_the_second_group_in_photoshop
         assert!((1.9..=2.3).contains(&wide), "{look:?}: the dialog is about twice as wide as the area: {wide}");
         assert!((1.4..=1.8).contains(&tall), "{look:?}: and about one and a half times as tall: {tall}");
     }
+}
+
+/// Placement belongs to the opt-in key, independently of the picker ID and its answer.
+#[trial]
+fn the_hosted_color_picker_remembers_dragged_placement_across_answers_and_clamps_it() {
+    const PLACEMENT: SaveKey = SaveKey::new("craft_color_ui.test_picker_placement");
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let window = vec2(1500.0, 1000.0);
+    fixture.window(window);
+    let color = Srgba::rgb(1.0, 0.0, 0.0);
+    let rect = |fixture: &Fixture| fixture.by_role(Role::DIALOG).first().expect("the picker is shown").rect;
+    let drag = |fixture: &mut Fixture, title: &str, by: egui::Vec2| {
+        let before = rect(fixture);
+        let from = fixture.texts().iter().find(|run| run.text == title).expect("the title is painted").rect.center();
+        fixture.drag_at(from, by).settle();
+        let moved = rect(fixture);
+        let shift = moved.min - before.min;
+        assert!(shift.x > by.x / 2.0 && shift.y > by.y / 2.0, "the picker follows a real title drag: {before:?} to {moved:?}");
+        assert!((moved.size() - before.size()).length() < 1.0, "the move keeps the picker size");
+        moved
+    };
+
+    let foreground = dialogs.borrow_mut().open(ColorPickerDialog::foreground(color).remember_placement(PLACEMENT));
+    fixture.settle();
+    let accepted = drag(&mut fixture, "Color Picker (Foreground Color)", vec2(180.0, 120.0));
+    let ok = fixture.by_label("OK").expect("the picker shows OK");
+    fixture.click(&ok).settle();
+    let answer = dialogs.borrow_mut().take_by_id::<ColorPickerDialog>(foreground);
+    assert!(matches!(answer, Some(DialogResult::Ok(answer)) if answer.key == "foreground"));
+
+    let background = dialogs.borrow_mut().open(ColorPickerDialog::background(color).web_colors_remembered(false).remember_placement(PLACEMENT));
+    assert_ne!(foreground, background);
+    fixture.settle();
+    assert!(rect(&fixture).min.distance(accepted.min) < 1.0, "the other ID opens where OK left the picker");
+    let cancelled = drag(&mut fixture, "Color Picker (Background Color)", vec2(95.0, 70.0));
+    let cancel = fixture.by_label("Cancel").expect("the picker shows Cancel");
+    fixture.click(&cancel).settle();
+    assert!(matches!(dialogs.borrow_mut().take_by_id::<ColorPickerDialog>(background), Some(DialogResult::Cancel)));
+
+    let unkeyed = dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill Color", color));
+    fixture.settle();
+    assert!(rect(&fixture).min.distance(cancelled.min) > 50.0, "a picker without the key keeps its ordinary placement");
+    assert!(dialogs.borrow_mut().cancel_by_id(fixture.ctx(), unkeyed));
+    fixture.settle();
+
+    let reopen = dialogs.borrow_mut().open(ColorPickerDialog::foreground(color).remember_placement(PLACEMENT));
+    fixture.settle();
+    assert!(rect(&fixture).min.distance(cancelled.min) < 1.0, "Cancel kept the final drag and the unkeyed picker did not replace it");
+    assert!(dialogs.borrow_mut().cancel_by_id(fixture.ctx(), reopen));
+    fixture.settle();
+
+    let smaller = cancelled.max.to_vec2() - vec2(70.0, 60.0);
+    fixture.window(smaller).settle();
+    dialogs.borrow_mut().open(ColorPickerDialog::background(color).remember_placement(PLACEMENT));
+    fixture.settle();
+    let clamped = rect(&fixture);
+    assert!(
+        clamped.left() >= 0.0 && clamped.top() >= 0.0 && clamped.right() <= smaller.x + 1.0 && clamped.bottom() <= smaller.y + 1.0,
+        "{clamped:?}"
+    );
+    assert!(clamped.min.distance(cancelled.min) > 35.0, "the smaller viewport requires the picker to move");
+    assert!((clamped.size() - cancelled.size()).length() < 1.0, "clamping keeps the picker size");
 }
 
 /// The Color Swatches button switches the dialog to the swatch view, which marks the cell of the current colour; a click
@@ -1081,6 +1145,61 @@ fn enter_in_the_full_dialogs_hex_field_confirms_the_typed_colour() {
     assert_eq!(result.picked.color.to_hex(), "#336699", "with the typed colour");
 }
 
+/// A host can start the full picker in Lab regardless of the model that supplied the opening colour.
+#[trial]
+fn lab_lightness_can_take_initial_focus_and_tab_continues_to_lab_a() {
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(900.0, 700.0));
+    fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "picker-test", name: "Picker test", version: "0" }).build()));
+    let color = Srgba::rgb(0.2, 0.4, 0.6);
+    let dialog = ColorPickerDialog::new("foreground", "Color Picker", color).kept(HsbModel.from_srgb(color)).focus_lab_lightness();
+    dialogs.borrow_mut().open(dialog);
+    fixture.idle(6);
+
+    let assert_focus = |fixture: &Fixture, name| {
+        let tree = fixture.tree();
+        let focused = craft_ui::testing::access::focused_key(tree);
+        assert_eq!(tree.name_of(focused), Some(name));
+        assert_eq!(tree.role_of(focused), Some(Role::SPIN_BUTTON));
+    };
+    assert_focus(&fixture, "Lightness");
+
+    // Typing without clicking or selecting first replaces the opening number.
+    fixture.type_text("73").key(Key::Tab, Modifiers::NONE).settle();
+    let model = dialogs.borrow().get::<ColorPickerDialog>().and_then(ColorPickerDialog::current).and_then(|color| color.model).unwrap();
+    assert_eq!(model.model, LabModel.id());
+    assert_eq!(model.values[0], 73.0);
+    assert_focus(&fixture, "Green-red");
+}
+
+/// With Lab values as shown, a typed Lab channel keeps the other Lab channels as their fields show them: `L: 50` on
+/// ff8000 keeps a 45 and b 75, not the unrounded 45.5 and 74.8 the colour converts to (storytold/photocraft#19720).
+#[trial]
+fn a_typed_lab_channel_keeps_the_other_lab_channels_as_shown() {
+    let typed = |as_shown: bool| {
+        let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&dialogs);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(vec2(900.0, 700.0));
+        fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "picker-test", name: "Picker test", version: "0" }).build()));
+        let dialog = ColorPickerDialog::new("foreground", "Color Picker", Srgba::rgb(1.0, 128.0 / 255.0, 0.0)).focus_lab_lightness();
+        dialogs.borrow_mut().open(if as_shown { dialog.lab_values_as_shown() } else { dialog });
+        fixture.idle(6);
+        fixture.type_text("50").key(Key::Tab, Modifiers::NONE).settle();
+        let picked = dialogs.borrow().get::<ColorPickerDialog>().and_then(ColorPickerDialog::current).unwrap();
+        let model = picked.model.unwrap();
+        assert_eq!(model.model, LabModel.id());
+        (model.values, picked.color.to_hex())
+    };
+    let (values, hex) = typed(true);
+    assert_eq!(values[..3], [50.0, 45.0, 75.0], "the a and b the fields show are kept");
+    assert_eq!(hex, "#c65100");
+    let (values, _) = typed(false);
+    assert!(values[1].fract() != 0.0, "without the option the other channels stay unrounded: {values:?}");
+}
+
 /// A request that asks for the swatches opens the picker on its Color Swatches view; one that doesn't opens it on the
 /// Color Models.
 #[trial]
@@ -1355,4 +1474,121 @@ fn compact_field_number(values: [f32; 3], channel: &str) -> String {
 fn the_compact_pickers_percent_channels_show_the_decimals_they_declare() {
     assert_eq!(compact_field_number([210.0, 66.7, 60.0], "Saturation"), "67");
     assert_eq!(compact_field_number([210.0, 66.7, 60.0], "Hue"), "210", "a degree channel keeps its whole degrees");
+}
+
+/// A picker another dialog stands in for draws no dialog of its own and blocks the window beneath, Escape included;
+/// it answers the colour the app sets when the app confirms it, and shows itself once the stand-in is turned off.
+#[trial]
+fn an_external_color_picker_blocks_the_window_and_answers_the_colour_the_app_sets() {
+    let red = Srgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let (shown, clicks, beneath) = (Rc::clone(&dialogs), Rc::new(std::cell::Cell::new(0)), Rc::new(std::cell::Cell::new(Rect::NOTHING)));
+    let (counted, placed) = (Rc::clone(&clicks), Rc::clone(&beneath));
+    let mut fixture = Fixture::new(move |ui| {
+        let button = ui.button("Beneath");
+        placed.set(button.rect);
+        if button.clicked() {
+            counted.set(counted.get() + 1);
+        }
+        shown.borrow_mut().run(ui);
+    });
+    fixture.room(vec2(900.0, 700.0));
+    let id = dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", red).external(true));
+    fixture.idle(4);
+    assert!(fixture.by_label("OK").is_none(), "the picker draws no dialog while another stands in for it");
+    fixture.click_at(beneath.get().center()).idle(2);
+    assert_eq!(clicks.get(), 0, "the window beneath takes no click");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert!(dialogs.borrow().get_by_id::<ColorPickerDialog>(id).is_some(), "Escape belongs to the stand-in");
+
+    let green = Srgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 };
+    dialogs.borrow_mut().get_mut_by_id::<ColorPickerDialog>(id).expect("open").set_color(PickedColor::rgb(green));
+    let ctx = fixture.ctx().clone();
+    assert!(dialogs.borrow_mut().confirm_by_id(&ctx, id));
+    let answer = dialogs.borrow_mut().take_by_id::<ColorPickerDialog>(id).and_then(DialogResult::ok).map(|r| r.picked.color);
+    assert_eq!(answer, Some(green), "OK answers the colour the stand-in picked");
+
+    let id = dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", red).external(true));
+    fixture.idle(2);
+    dialogs.borrow_mut().get_mut_by_id::<ColorPickerDialog>(id).expect("open").set_external(false);
+    fixture.idle(4);
+    assert!(fixture.by_label("OK").is_some(), "with the stand-in off the picker shows itself");
+}
+
+/// A typed hex goes through the host's constraint once when it commits: a constraint that halves red gives f00 (a
+/// shorthand, which applies only on commit) a red of one half, not one quarter, in both layouts.
+#[trial]
+fn a_typed_hex_goes_through_the_hosts_constraint_once() {
+    for layout in [ColorPickerLayout::Compact, ColorPickerLayout::Full] {
+        let picked = Rc::new(RefCell::new(PickedColor::rgb(Srgba::rgb(0.0, 0.0, 0.0))));
+        let held = Rc::clone(&picked);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut color = *held.borrow();
+            let _ = ColorPicker::new("Color", Bind::bound(&mut color))
+                .layout(layout)
+                .constrain(|color: Srgba| Srgba { r: color.r * 0.5, ..color })
+                .show(ui);
+            *held.borrow_mut() = color;
+        });
+        fixture.room(vec2(600.0, 700.0));
+        fixture.settle();
+        type_into(&mut fixture, "Hex color", "f00");
+        let red = picked.borrow().color.r;
+        assert!((red - 0.5).abs() < 0.01, "{layout:?}: f00 under a constraint that halves red: red {red}");
+    }
+}
+
+/// Regression: a host that stores the colour in its own units (linear light, as a material editor does) and gives it
+/// back as a plain colour gave the picker neither the hue of a grey nor the exact colour it emitted, so the area read
+/// the host as changing the value under its drag and cancelled it: the drag did not edit live and did not set the
+/// colour. From a grey and from a colour, the drag now edits live and the release keeps what it showed.
+#[trial]
+fn a_drag_edits_a_host_that_stores_the_colour_in_linear_light() {
+    use craft_behavior::EditEvent;
+    fn to_linear(v: f32) -> f32 {
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    }
+    fn to_srgb(v: f32) -> f32 {
+        if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.max(0.0).powf(1.0 / 2.4) - 0.055 }
+    }
+    for start in [[0.5, 0.5, 0.5], [0.2, 0.4, 0.6]] {
+        let host = Rc::new(std::cell::Cell::new(start.map(to_linear)));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| {
+            let [r, g, b] = shown.get().map(to_srgb);
+            let events = ColorPopover::new("Fill", Bind::given(PickedColor::rgb(Srgba::rgb(r, g, b)))).show(ui).events;
+            for event in events.iter() {
+                let picked = match event {
+                    EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. } | EditEvent::Set { after: value, .. } => value,
+                    EditEvent::Cancel { before: Some(Mixed::Same(before)), .. } => before,
+                    _ => continue,
+                };
+                shown.set(picked.color.to_rgb_array().map(to_linear));
+            }
+        });
+        fixture.room(vec2(600.0, 700.0));
+        fixture.settle();
+        let well = fixture.by_label("Fill").expect("the well");
+        fixture.click(&well).idle(4);
+        let area = fixture.by_label("Saturation and brightness").expect("the popover's area").rect;
+        let from = area.center();
+        fixture.frame(vec![egui::Event::PointerMoved(from)]);
+        fixture.frame(vec![egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }]);
+        let mut seen = vec![host.get()];
+        for share in [vec2(-0.3, -0.3), vec2(0.0, -0.4), vec2(0.35, 0.2)] {
+            fixture.frame(vec![egui::Event::PointerMoved(from + area.size() * share)]);
+            fixture.frame(Vec::new());
+            seen.push(host.get());
+        }
+        assert!(seen.windows(2).all(|pair| pair[0] != pair[1]), "start {start:?}: each move edits the colour live: {seen:?}");
+        let live = host.get();
+        fixture.release_at(from + area.size() * vec2(0.35, 0.2));
+        fixture.settle();
+        assert_eq!(host.get(), live, "start {start:?}: the release keeps the colour the drag showed");
+    }
 }

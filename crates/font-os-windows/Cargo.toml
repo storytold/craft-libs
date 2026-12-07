@@ -1,11 +1,18 @@
 [package]
 name = "craft-font-os-windows"
-description = "The Win32 calls craft-font-store needs to make its fonts available to every app of the user on Windows: the HKCU font registry, AddFontResourceW and RemoveFontResourceW, and the WM_FONTCHANGE broadcast. Empty on other systems."
+description = "The Win32 calls craft-font-store needs to make its fonts available to every app of the user on Windows: the HKCU font registry, AddFontResourceW and RemoveFontResourceW, and the WM_FONTCHANGE broadcast; and the files of the fonts GDI has loaded. Empty on other systems."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+
+[features]
+# `PrivateFont`, which loads a font for this process only, for other crates' tests.
+test-support = []
+
+[package.metadata.craft]
+reads = ["crates/font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf"]
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6.1"
@@ -15,6 +22,12 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Storage_Packaging_Appx",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# DirectWrite is COM, which windows-sys does not wrap: `gdi_font_files` asks DirectWrite's GDI
+# interop for the files of fonts GDI has loaded. Already in the build through craft-platform.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_DirectWrite", "Win32_Graphics_Gdi"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+tempfile = "3"
 
 # Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` can't be lifted for one
 # crate. Loading a font into the running session needs `AddFontResourceW`, which the Windows

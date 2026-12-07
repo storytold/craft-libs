@@ -146,7 +146,9 @@ pub struct Registration {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Job {
     pub operations: Vec<Operation>,
-    /// Offset of the job origin from the media's top-left corner, mm.
+    /// Offset of the job origin from the media's top-left corner, mm. HP-GL and DMPL, whose y
+    /// points up from a bottom-left origin, put the design's lowest point `origin_down_mm` above
+    /// that origin.
     pub origin_down_mm: f64,
     pub origin_right_mm: f64,
     /// Extra feed after the last cut (GP-GL park position), mm.
@@ -362,10 +364,11 @@ fn units(mm: f64, per_mm: f64) -> i64 {
 }
 
 /// HP-GL and DMPL are y-up: flip about the design's bottom edge so the cut reads the right way
-/// round with the origin at the bottom-left.
+/// round with the origin at the bottom-left. The design's lowest point lands `origin_down_mm`
+/// above the device origin, and its x keeps the `origin_right_mm` offset.
 fn y_up(job: &Job, bottom: f64, per: f64) -> impl Fn(&(f64, f64)) -> (i64, i64) {
     let (dm, rm) = (job.origin_down_mm, job.origin_right_mm);
-    move |&(x, y)| (units(x + rm, per), units(bottom + dm - (y + dm), per))
+    move |&(x, y)| (units(x + rm, per), units(bottom - y + dm, per))
 }
 
 /// One device command. [`Command::to_ascii`] gives the exact text, without the terminator the

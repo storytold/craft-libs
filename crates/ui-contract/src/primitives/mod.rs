@@ -46,6 +46,8 @@ pub use flag_mark::{FlagMark, paint_flag_mark, paint_galley_flags};
 pub use focus_ring::{FocusKind, FocusRing};
 pub use handle::{Handle, HandleShape};
 pub use host::HostStyle;
+#[cfg(feature = "suite")]
+pub(crate) use icon::LayerInks;
 pub(crate) use icon::SvgIcon;
 pub use icon::{Glyph, IconMark, IconSet, IconSource, IconSpec, Mirror, has_icon, icon_names, paint_icon};
 pub use ime_surface::ImeSurface;

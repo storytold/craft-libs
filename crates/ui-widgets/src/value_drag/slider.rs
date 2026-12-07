@@ -114,6 +114,10 @@ pub struct Slider<'a> {
     #[prop]
     thumb: SliderThumb,
     hide_empty_thumb: bool,
+    /// The range's end and its start are the same value (a hue): a host that writes the end back as the start has not
+    /// changed the value under a drag.
+    #[prop(vis = "pub(crate)")]
+    wraps: bool,
     marks: Marks,
     /// The change of one wheel notch where it is coarser than the step (an offset of 0.0001 steps that wants 0.01 a
     /// notch); the step by default. Shift and Alt scale it as they scale the step. A logarithmic track with no step
@@ -129,7 +133,10 @@ pub struct Slider<'a> {
     key_policy: Option<ScalarKeyPolicy>,
     /// A SliderField declares the full real row; its child must not register a competing track-only row.
     scalar_delegate: bool,
-    /// The target of the value, from a SliderField's edit target. A change cancels a running drag.
+    /// What the value belongs to, from a SliderField's edit target. When the target changes during a drag, the drag
+    /// ends with `CancelReason::HostChanged` and the rest of the press changes nothing, even when the two values are
+    /// equal.
+    #[prop(vis = "pub(crate)")]
     edit_target: Option<egui::IdSalt>,
     /// Continuous pointer fine/coarse bindings. Keyboard, wheel and accessibility steps are independent.
     #[prop]
@@ -197,6 +204,7 @@ impl<'a> Slider<'a> {
             fill: true,
             thumb: SliderThumb::Round,
             hide_empty_thumb: false,
+            wraps: false,
             marks: Marks::default(),
             wheel_step: None,
             track_press: TrackPress::OnRelease,
@@ -216,13 +224,6 @@ impl<'a> Slider<'a> {
     pub(crate) fn delegated_scalar(mut self, policy: ScalarKeyPolicy) -> Self {
         self.key_policy = Some(policy);
         self.scalar_delegate = true;
-        self
-    }
-
-    /// Names what the value belongs to. When the target changes during a drag, the drag ends with
-    /// `CancelReason::HostChanged` and the rest of the press changes nothing, even when the two values are equal.
-    pub(crate) fn edit_target(mut self, target: Option<egui::IdSalt>) -> Self {
-        self.edit_target = target;
         self
     }
 
@@ -373,6 +374,7 @@ impl Component for Slider<'_> {
     /// A host that keeps the value in `f32` writes the proposal back rounded to it: that is the gesture's own value.
     fn same_value(&self, proposed: &f64, host: &f64) -> bool {
         craft_behavior::same_in_f32(*proposed, *host)
+            || (self.wraps && craft_behavior::same_in_f32(*proposed, *self.range.end()) && craft_behavior::same_in_f32(*host, *self.range.start()))
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
