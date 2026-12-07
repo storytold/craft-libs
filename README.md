@@ -364,6 +364,10 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   header fields, MIME parts and multiparts, encoded-words, RFC 2231 parameters, base64 and
   quoted-printable, character sets, address lists, dates, mbox files and the `multipart/related`
   lookups of MHT web archives. What a message means (body, attachments, flags) stays in each app.
+- [`craft-nest`](crates/nest/README.md): nesting, packing shapes onto a sheet or roll: the bottom-left
+  box skyline, and the voxel skyline for concave shapes. No I/O and no units of its own; which
+  shapes, which rotations and what to do with one that does not fit stay in the apps. From
+  VectorCraft and StencilCraft.
 - [`craft-openpgp`](crates/openpgp/README.md): OpenPGP as mail carries it: PGP/MIME and cleartext
   Digital signatures checked, attached Public keys and `Autocrypt:` headers read, a secret key
   file inspected without using it. Built on rPGP; no I/O, and every size and count is capped.
@@ -552,7 +556,7 @@ architecture: [docs/craft-framework.md](docs/craft-framework.md).
 - [`craft-theme`](crates/theme/README.md) and [`craft-theme-store`](crates/theme-store/README.md): the token model,
   the built-in themes and the suite's theme selection ([docs/suite-themes.md](docs/suite-themes.md)).
 - [`craft-host`](crates/host/README.md): the services an app installs once and every feature reads.
-- `craft-win32`: the window-procedure and window-handle Win32 calls that need `unsafe`, behind a safe API.
+- `craft-win32`: the window-procedure, window-handle and display colour-profile Win32 calls that need `unsafe`, behind a safe API.
 - Tools, not shipped in apps: `craft-ui-gallery` (the story viewer), `story-render` (one component's stories to
   PNG files), [`craft-design-lint`](crates/design-lint/README.md), `craft-ui-bench`, `craft-ui-test-kit`.
 
