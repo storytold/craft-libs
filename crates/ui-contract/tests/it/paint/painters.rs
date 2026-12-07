@@ -101,6 +101,49 @@ fn selected_handles_keep_their_geometry_and_disabled_handles_keep_the_disabled_l
     }
 }
 
+/// A canvas handle lights under the pointer and while pressed by default; at an app's `HandleHover::Plain` it keeps its
+/// resting fill in both, and selection still shows.
+#[trial]
+fn a_plain_handle_keeps_its_resting_fill_under_the_pointer_and_still_shows_selection() {
+    use craft_theme::{Contrast, ControlSize, Mode, Variant};
+    use craft_ui::primitives::HandleShape;
+    use craft_ui::runtime::env::{AppValues, Direction};
+    use craft_ui::style::{Flags, HandleHover, Ink, State, StateMix, StateSet};
+    use craft_ui::testing::{Frames, style};
+    use egui::Shape;
+
+    let tokens = style::tokens(Mode::Dark, Contrast::Standard);
+    let mut frames = Frames::new();
+    let look_at = |frames: &Frames, hover: HandleHover| {
+        let mut values = AppValues::default();
+        values.set(hover);
+        style::with_cx_values(&frames.ctx, &tokens, &values, Variant::SECONDARY, ControlSize::Md, |cx| cx.handle())
+    };
+    let (tint, plain) = (look_at(&frames, HandleHover::Tint), look_at(&frames, HandleHover::Plain));
+    let fill = |frames: &mut Frames, look: &craft_ui::style::HandleLook, state: &StateSet| {
+        let shapes = style::paint_frame(frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            draw.handle(look, HandleShape::Square, pos2(70.0, 80.0), state);
+        })
+        .0;
+        shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Rect(rect) => Some(rect.fill),
+                _ => None,
+            })
+            .expect("the handle has a fill")
+    };
+    let rest = StateSet::default();
+    let hover = StateSet::new(State::Hover, Flags::empty(), StateMix::new(1.0, 0.0, 0.0));
+    let pressed = StateSet::new(State::Pressed, Flags::empty(), StateMix::new(0.0, 1.0, 0.0));
+    let selected = StateSet::new(State::Rest, Flags::SELECTED, StateMix::REST);
+    assert_ne!(fill(&mut frames, &tint, &rest), fill(&mut frames, &tint, &hover), "a tinted handle lights under the pointer");
+    let plain_rest = fill(&mut frames, &plain, &rest);
+    assert_eq!(plain_rest, fill(&mut frames, &plain, &hover), "a plain handle keeps its fill under the pointer");
+    assert_eq!(plain_rest, fill(&mut frames, &plain, &pressed), "a plain handle keeps its fill while pressed");
+    assert_ne!(plain_rest, fill(&mut frames, &plain, &selected), "a plain handle still shows its selection");
+}
+
 #[trial]
 fn delegated_handles_keep_content_clips_and_dim_disabled_data() {
     use craft_ui::primitives::{ContentPainterCx, HandleShape};
@@ -1008,6 +1051,58 @@ fn a_docked_scroll_bar_keeps_its_width_at_rest_and_under_the_pointer() {
         let (_, hover_fill) = fill(State::Hover, StateMix::new(1.0, 0.0, 0.0));
         assert_ne!(thumb_fill, track_fill, "{axis:?}: the resting thumb shows on its track");
         assert_ne!(thumb_fill, hover_fill, "{axis:?}: the thumb takes a stronger colour under the pointer");
+    }
+}
+
+/// Under an app's `ScrollBarRest::Solid` a bar's track stays at rest under the pointer and only its thumb lights: the
+/// docked zoom bar's and a scroll area's. The zoom bar's grips sit inside its thumb with the thumb showing between
+/// them, even at the thumb's shortest, so the lit thumb is seen.
+#[trial]
+fn a_hovered_solid_bar_lights_its_thumb_between_the_grips_and_leaves_its_track_at_rest() {
+    use craft_behavior::{Axis, ScrollSpan};
+    use craft_theme::{Contrast, ControlSize, Mode, Variant};
+    use craft_ui::primitives::ScrollBar;
+    use craft_ui::runtime::env::AppValues;
+    use craft_ui::style::{Flags, ScrollBarKind, ScrollBarRest, State, StateMix, StateSet, ZoomEnds};
+    use egui::{Rect, Shape};
+
+    let tokens = craft_ui::testing::style::tokens(Mode::Dark, Contrast::Standard);
+    let mut values = AppValues::default();
+    values.set(ScrollBarRest::Solid).set(ZoomEnds::Grips);
+    let (zoom, area) =
+        craft_ui::testing::style::with_cx_values(&egui::Context::default(), &tokens, &values, Variant::SECONDARY, ControlSize::Md, |cx| {
+            (cx.scroll_bar_of(ScrollBarKind::Docked).zoom_ends(cx.tokens, cx.env::<ZoomEnds>()), cx.scroll_bar())
+        });
+    // A sliver of the content in view: the thumb is at its shortest.
+    let span = ScrollSpan::new(0.0..10_000.0, 0.0..1.0).resize_ends(1.0..=10_000.0);
+    let rest = StateSet::new(State::Rest, Flags::empty(), StateMix::REST);
+    let hover = StateSet::new(State::Hover, Flags::empty(), StateMix::new(1.0, 0.0, 0.0));
+    for (name, look) in [("zoom bar", &zoom), ("scroll area bar", &area)] {
+        let track = Rect::from_min_max(pos2(0.0, 100.0), pos2(400.0, 100.0 + look.thickness));
+        let fills = |state: &StateSet| match ScrollBar::shapes(look, track, Axis::X, false, &span, state).as_slice() {
+            [Shape::Rect(track), Shape::Rect(thumb), ..] => (track.fill, thumb.fill),
+            other => panic!("{name}: a track and a thumb first: {other:?}"),
+        };
+        let ((track_rest, thumb_rest), (track_hover, thumb_hover)) = (fills(&rest), fills(&hover));
+        assert_eq!(track_rest, track_hover, "{name}: the track stays at rest under the pointer");
+        assert_ne!(thumb_rest, thumb_hover, "{name}: the thumb lights under the pointer");
+    }
+    let shapes = ScrollBar::shapes(&zoom, Rect::from_min_max(pos2(0.0, 100.0), pos2(400.0, 100.0 + zoom.thickness)), Axis::X, false, &span, &hover);
+    let thumb = match shapes.get(1) {
+        Some(Shape::Rect(thumb)) => thumb.rect,
+        other => panic!("the thumb is a rect: {other:?}"),
+    };
+    let grips: Vec<(egui::Pos2, f32)> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Circle(circle) if circle.stroke.width > 0.0 => Some((circle.center, circle.radius + circle.stroke.width / 2.0)),
+            _ => None,
+        })
+        .collect();
+    let [(first, first_r), (last, last_r)] = grips.as_slice() else { panic!("a grip at each end: {shapes:?}") };
+    assert!(last.x - first.x > first_r + last_r + EPS, "the thumb shows between the grips: {grips:?} on {thumb:?}");
+    for (centre, outer) in &grips {
+        assert!(*outer < thumb.height() / 2.0 - EPS, "the thumb shows around a grip: {centre:?} r {outer} on {thumb:?}");
     }
 }
 

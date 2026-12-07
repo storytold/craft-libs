@@ -684,6 +684,32 @@ fn a_stamped_write_records_the_given_stamp() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+// A write reported with the digest of the bytes the app wrote keeps that digest when another app puts the same
+// bytes back as a new file before the app reports the write: the next Save does not ask. Other bytes of the same
+// length still ask.
+#[cfg(unix)]
+#[trial]
+fn a_write_reported_with_its_digest_saves_without_asking_after_the_same_bytes_return() {
+    let dir = scratch("stamped-digest");
+    let a = dir.join("a.pdf");
+    std::fs::write(&a, b"one").unwrap();
+    let (files, mut watch, mut flow) = (ScriptedFiles::default(), watch(), SaveFlow::new());
+    let id = save_as_write(&files, &watch, &mut flow, 7, &a, Compare::Bytes);
+    std::fs::write(&a, b"two").unwrap();
+    let stamp = FileStamp::at(&a);
+    replace(&a, b"two");
+    flow.written_id_stamped_digest(&mut watch, id, 7, &a, Compare::Bytes, stamp.map(|stamp| (stamp, craft_platform::watch::content_digest(b"two"))));
+    assert!(!flow.is_busy(), "the write freed the flow");
+    let write = SaveStep::Write { key: 7, path: a.clone(), target: SaveTarget::InPlace, file_type: None };
+    let step = flow.start(&files, &watch, document(Some(&a), "a.pdf"), SaveTarget::InPlace);
+    assert_eq!(after_check(&mut flow, step), write, "the same bytes as a new file");
+    flow.failed(&7);
+    replace(&a, b"six");
+    let step = flow.start(&files, &watch, document(Some(&a), "a.pdf"), SaveTarget::InPlace);
+    assert_eq!(after_check(&mut flow, step), SaveStep::AskChangedOnDisk { key: 7, path: a.clone() }, "other bytes of the same length");
+    std::fs::remove_dir_all(dir).ok();
+}
+
 // An email attachment's temporary copy (Outlook's cache, Apple Mail's downloads) is no place to
 // keep work: Save asks where, as for a new document, and the picker does not start in that folder.
 // The paths need not exist: the mail check comes before any look at the disk.

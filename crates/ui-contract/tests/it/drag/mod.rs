@@ -1749,3 +1749,59 @@ fn files_over_the_window_are_targeted_at_the_desktop_pointer_while_the_frame_has
     }
     assert_eq!(drag::mark(&windows.ctx), Some(DropMark::Into(row(0))), "without a platform pointer the frame's pointer targets");
 }
+
+/// A zone target that marks the upper half of the slot and names its mark as an access node.
+struct NamedMark;
+
+/// The script key the named mark's node takes.
+const MARK_KEY: &str = "script.dropPreview";
+
+impl DropTarget<Payload> for NamedMark {
+    type Drop = u32;
+
+    fn accept(&self, payload: &Payload, _: Pos2, _: DropOperation) -> Option<u32> {
+        Some(payload.0)
+    }
+
+    fn mark(&self, _: &u32) -> DropMark {
+        DropMark::Into(Rect::from_min_max(SLOT.min, Pos2::new(SLOT.max.x, SLOT.center().y)))
+    }
+
+    fn mark_node(&self, _: &u32) -> Option<(Arc<str>, Label)> {
+        Some((Arc::from(MARK_KEY), Label::Static("Drop preview")))
+    }
+}
+
+/// While a zone target's mark shows, its mark node is in the access tree under its key, at the mark's rect and offering
+/// no action; away from the zone the node goes.
+#[trial]
+fn a_zone_targets_shown_mark_is_a_keyed_read_only_node_at_the_mark() {
+    use craft_ui::testing::access::Declared;
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        let zone = craft_ui::contract::DropZone::new(ui.layer_id(), SLOT);
+        let _ = drag::zone_target(ui, egui::Id::unique("named zone"), zone, &NamedMark);
+    };
+    let mut frames = Frames::new();
+    let (from, open) = (CHIP.center(), Pos2::new(120.0, 200.0));
+    frames.frame(vec![moved(from)], &mut show);
+    frames.frame(vec![press(from)], &mut show);
+    for step in 1..=4 {
+        frames.frame(vec![moved(from + (SLOT.center() - from) * (step as f32 / 4.0))], &mut show);
+    }
+    frames.idle(1, &mut show);
+    let tree = frames.tree();
+    let nodes = tree.find_key(MARK_KEY);
+    assert_eq!(nodes.len(), 1, "the shown mark is one keyed node");
+    let mark = NamedMark.mark(&7);
+    let DropMark::Into(marked) = mark else { unreachable!("the target marks a rect") };
+    let bounds = tree.bounds_of(nodes[0]).expect("the mark node has bounds");
+    assert!(bounds.expand(0.5).contains_rect(marked) && marked.expand(0.5).contains_rect(bounds), "the node lies at the mark: {bounds:?}");
+    assert_eq!(tree.name_of(nodes[0]), Some("Drop preview"), "the node takes the target's name");
+    assert!(!tree.declares_key(nodes[0], Declared::Click) && !tree.declares_key(nodes[0], Declared::Focus), "the node offers no action");
+    frames.frame(vec![moved(open)], &mut show);
+    frames.idle(1, &mut show);
+    assert!(frames.tree().find_key(MARK_KEY).is_empty(), "away from the zone the mark node goes");
+    frames.frame(vec![release(open)], &mut show);
+}
