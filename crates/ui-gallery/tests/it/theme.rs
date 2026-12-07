@@ -658,6 +658,8 @@ fn the_basics_app_icons_select_lists_a_library_set_and_idle_frames_do_no_work() 
             .map(|(ty, _, _)| ty)
             .collect::<Vec<_>>()
     };
+    // The pointer leaves: a pointer resting on the select waits out its tooltip delay, which is not idle work.
+    fixture.frame(vec![pointer::gone()]);
     assert!(finish_jobs(fixture.ctx(), Duration::from_secs(10)), "the draft's jobs finish");
     let mut frames = 0;
     while fixture.repaint_requested() {
