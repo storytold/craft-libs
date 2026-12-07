@@ -1382,6 +1382,48 @@ fn palettes_hide_while_the_main_window_is_minimized() {
     }
 }
 
+/// Windows activates a palette window it shows again after the main window is restored: the main window, which has the
+/// focus as it is restored, gets the focus back once. A palette the user focuses later, or without a restore, keeps it.
+#[trial]
+fn a_palette_shown_again_after_a_restore_gives_the_focus_back_to_the_main_window() {
+    let focus_to_root = |out: &Out| out.commands.iter().filter(|(id, command)| *id == ViewportId::ROOT && *command == ViewportCommand::Focus).count();
+    // A main window minimized and restored with one palette open; returns the windows, a frame and the palette.
+    let restored = || {
+        let windows =
+            Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), Arc::new(FakeSystem::new())));
+        let frame = |windows: &Windows, minimized: bool, root_focused: bool| {
+            windows.root_info(ViewportInfo { minimized: Some(minimized), focused: Some(root_focused), ..ViewportInfo::default() });
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            })
+        };
+        let first = frame(&windows, false, true);
+        let tool = builder_titled(&first, "tool").0;
+        for _ in 0..3 {
+            assert_eq!(focus_to_root(&frame(&windows, false, true)), 0, "the palette open beside the focused main window");
+        }
+        for _ in 0..3 {
+            frame(&windows, true, false);
+        }
+        let shown = (0..3).any(|_| frame(&windows, false, true).commands.contains(&(tool, ViewportCommand::Visible(true))));
+        assert!(shown, "the main window restored: the palette is shown again");
+        (windows, frame, tool)
+    };
+
+    let (windows, frame, tool) = restored();
+    windows.focus(tool);
+    let back: usize = (0..4).map(|_| focus_to_root(&frame(&windows, false, false))).sum();
+    assert_eq!(back, 1, "the shown palette took the focus: the main window gets it back once");
+
+    let (windows, frame, tool) = restored();
+    for _ in 0..40 {
+        assert_eq!(focus_to_root(&frame(&windows, false, true)), 0, "the main window keeps the focus");
+    }
+    windows.focus(tool);
+    let back: usize = (0..4).map(|_| focus_to_root(&frame(&windows, false, false))).sum();
+    assert_eq!(back, 0, "a palette the user focuses well after the restore keeps the focus");
+}
+
 /// A tool window asks for the Windows tool-window style, and a document window, a tool window with a taskbar entry
 /// and a tool window whose spec turns into a document window's do not.
 #[trial]

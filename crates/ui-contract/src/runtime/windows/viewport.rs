@@ -181,6 +181,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         });
         return;
     }
+    hand_focus_back(ctx, viewport);
     // The window's pass read where it is now: a palette moved onto a popup or off it is decided again in the next frame.
     if yields_to_root_layers(ctx, viewport) != yields {
         ctx.request_repaint();
@@ -193,9 +194,37 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         (first || changed, changed)
     });
     if hidden && changed {
+        PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back = None);
         viewports::set_visible(ctx, viewport, false);
     } else if !hidden && reveal {
+        if changed {
+            // The OS activates a window it shows again: the window that had the focus gets it back.
+            let focused = viewports::reported(ctx).into_iter().find(|(id, facts)| *id != viewport && facts.focus_reported).map(|(id, _)| id);
+            let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
+            PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back = Some((focused.unwrap_or(owner), due)));
+        }
         viewports::set_visible(ctx, viewport, true);
+    }
+}
+
+/// Gives the focus back to the window that had it when the app's state showed `viewport` again, once `viewport`
+/// reports the focus within [`super::FOCUS_HANDOFF_WAIT`] of being shown.
+fn hand_focus_back(ctx: &Context, viewport: ViewportId) {
+    let now = crate::runtime::egui::pass::now(ctx);
+    let back = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let (to, due) = record.focus_back?;
+        if now > due {
+            record.focus_back = None;
+            return None;
+        }
+        let focused = record.facts.is_some_and(|facts| facts.focus_reported);
+        focused.then(|| {
+            record.focus_back = None;
+            to
+        })
+    });
+    if let Some(to) = back {
+        act(ctx, to, WindowAction::Focus);
     }
 }
 

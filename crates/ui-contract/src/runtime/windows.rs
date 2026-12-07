@@ -170,6 +170,10 @@ pub(crate) struct Record {
     /// Whether the window is hidden because the app's state hides it (a palette while the main window is minimized or
     /// the root window shows an app-modal layer or a popup over it).
     hidden: bool,
+    /// After the app's state showed the hidden window again: the window that had the OS focus then, and the pass time
+    /// until which the focus goes back to it if the shown window takes it ([`FOCUS_HANDOFF_WAIT`]). Showing a window
+    /// that was open before activates it on Windows and macOS.
+    focus_back: Option<(ViewportId, f64)>,
     /// The buttons that are down as the viewport's events left the input hook.
     buttons_down: Vec<egui::PointerButton>,
     /// The buttons whose releases the input hook added to the pass's events because the platform sent none.
