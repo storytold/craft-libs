@@ -7,9 +7,11 @@ use crate::scope::ModeLink;
 use crate::selection::{Selected, Selection};
 use crate::session::{CompanionEdit, EditRefused, SessionEdit, SessionKey, Sessions, ThemeSession};
 use craft_theme::app_icons::{AppIconSetDef, AppIconsEdit};
+use craft_theme::graph::DependencyGraph;
 use craft_theme::icon_pack::{IconPackDef, PackEdit};
-use craft_theme::{AppId, AppSizes, Appearance, Explained, ThemeDef, explain_sized};
+use craft_theme::{AppId, AppSizes, Appearance, Explained, Mode, ThemeDef, Variants, explain_sized};
 use craft_ui::contract::{MemoProps, PlainData, ThemeScope, Tracked};
+use craft_ui::runtime::derived::derived;
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::style::{AppIconArt, AppIconSet, AppIconSets, IconPack, IconPacks};
 use egui::{Context, Id};
@@ -57,6 +59,46 @@ pub fn explained(ctx: &Context, subject: &ThemeSubject<'_>) -> Arc<Explained> {
     craft_ui::runtime::derived::derived(ctx, explanation_id(), subject, || {
         explain_sized(subject.theme, subject.appearance, subject.app, subject.sizes)
     })
+}
+
+/// One mode of the shown theme explained, with the dependency graph of its roles.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct ModeExplained {
+    /// The mode.
+    pub mode: Mode,
+    /// The theme explained in that mode, in the shown contrast and scope.
+    pub explained: Arc<Explained>,
+    /// Which role reads which in that mode.
+    pub graph: DependencyGraph,
+}
+
+/// The modes the theme has, each explained: the shown mode's explanation is the panels' shared one, the other mode's is
+/// derived from the subject under one id and kept while it does not change, so every panel that asks shares it and a
+/// theme with one mode builds none. The Inspector and the Roles panel read their columns here.
+pub fn mode_views(ctx: &Context, subject: &ThemeSubject<'_>) -> Vec<Arc<ModeExplained>> {
+    let modes: &[Mode] = match subject.theme().variants {
+        Variants::Both => &[Mode::Light, Mode::Dark],
+        Variants::LightOnly => &[Mode::Light],
+        Variants::DarkOnly => &[Mode::Dark],
+    };
+    let shown = subject.theme().variants.mode_for(subject.appearance.mode);
+    modes
+        .iter()
+        .map(|&mode| {
+            if mode == shown {
+                // The panels' shared explanation; the view runs only when its inputs change, so its graph needs no cache.
+                let explained = explained(ctx, subject);
+                return Arc::new(ModeExplained { mode, graph: DependencyGraph::from_explained(&explained), explained });
+            }
+            let id = Id::NULL.with("craft-theme-editor.explained-other-mode");
+            derived(ctx, id, subject, || {
+                let appearance = Appearance { mode, ..subject.appearance };
+                let explained = Arc::new(explain_sized(subject.theme, appearance, subject.app, subject.sizes));
+                ModeExplained { mode, graph: DependencyGraph::from_explained(&explained), explained }
+            })
+        })
+        .collect()
 }
 
 /// A library collection of companions a theme draws from, which a preview shows with the session's draft of one of them

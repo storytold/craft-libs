@@ -143,7 +143,7 @@ impl Tokens {
 
     /// Filters the list to `token` and clicks its row.
     fn pick(&mut self, token: ColorToken) {
-        let field = self.fixture.by_label("Filter by path").expect("the filter is shown");
+        let field = self.fixture.by_label("Search roles").expect("the filter is shown");
         self.fixture.click(&field);
         self.fixture.key(egui::Key::A, egui::Modifiers::COMMAND).frame(vec![input::text(token.path())]).frame(Vec::new());
         let row = self.fixture.by_label(token.path()).unwrap_or_else(|| panic!("`{}` is listed", token.path()));

@@ -1,11 +1,12 @@
 //! The view of a colour role: its value and source in each mode, the chain it follows, and the contrast pairs it is in.
 
-use super::{Editing, InspectorOutput, ModeExplained, blocked_sources, srgba};
+use super::{Editing, InspectorOutput, blocked_sources, srgba};
 use crate::code::{SourceInput, SourceKind, derived_code, parse, rule_step, source_code, step_code, step_color};
 use crate::editing::{HeldColor, color_edits, session_edits};
 use crate::scope::{ModeLink, Modes, RoleWrite, Scope, role_edit};
 use crate::selection::{Selected, Selection};
 use crate::session::Compound;
+use crate::subject::ModeExplained;
 use craft_behavior::ColumnWidth;
 use craft_behavior::{EditEvent, IconId};
 use craft_color_ui::ui::ColorPopover;

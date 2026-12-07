@@ -11,13 +11,13 @@ use crate::changes::{Changes, ChangesSubject, CompanionChangesSubject, changed_t
 use crate::editing::{ReadOnly, Refusal};
 use crate::icon_sheet::IconSheet;
 use crate::icons::{IconRefusal, IconsAction, IconsPanel};
-use crate::inspector::{Editing, Inspector, Step, mode_views};
+use crate::inspector::{Editing, Inspector, Step};
 use crate::library::{self, LibraryAction};
 use crate::scope::{ModeLink, Scope};
 use crate::selection::{IconSlot, Selected, Selection};
 use crate::session::{SessionEdit, SessionKey};
-use crate::subject::{SuiteApp, ThemeSubject, ThemeWorkspace, explained, library_with_draft};
-use crate::{AppLayerEditor, Problems, ShownAppearance, TokenBrowser};
+use crate::subject::{SuiteApp, ThemeSubject, ThemeWorkspace, explained, library_with_draft, mode_views};
+use crate::{AppLayerEditor, Problems, RolesPanel, ShownAppearance};
 use craft_theme::app_icons::AppIconSetDef;
 use craft_theme::icon_pack::IconPackDef;
 use craft_theme::{AppId, AppSizes, Appearance, ThemeDef, ThemeId};
@@ -142,7 +142,9 @@ impl<'a> ThemePanels<'a> {
         match panel {
             ThemePanel::Tokens => {
                 let saved = session.saved();
-                let _ = MemoView::new(id, TokensProps { subject, saved, selection, reveal }, tokens_view).show(ui);
+                let read_only = ReadOnly::of(session.source());
+                let props = TokensProps { subject, saved, link, selection, reveal, edits: Outbox::new(&mut self.edits), read_only };
+                let _ = MemoView::new(id, props, tokens_view).show(ui);
             }
             ThemePanel::Detail => {
                 // Only a picked colour has an editor to follow a gesture; without one the detail keys on the draft alone.
@@ -266,27 +268,39 @@ impl<'a> ThemePanels<'a> {
     }
 }
 
-/// What the token browser reads and edits.
+/// What the Roles panel reads and edits.
 #[derive(MemoProps)]
 struct TokensProps<'a> {
     subject: ThemeSubject<'a>,
     /// The saved theme, which the edited marks differ from.
     saved: &'a Tracked<Arc<ThemeDef>>,
+    link: &'a Tracked<ModeLink>,
     selection: &'a mut Tracked<Selected>,
     reveal: &'a mut Tracked<Option<Selection>>,
+    edits: Outbox<'a, SessionEdit>,
+    #[memo_props(hash = "a plain enum")]
+    read_only: Option<ReadOnly>,
 }
 
 fn tokens_view(props: &mut TokensProps<'_>, ui: &mut Ui) {
-    let TokensProps { subject, saved, selection, reveal } = props;
-    let explained = explained(ui.ctx(), subject);
+    let TokensProps { subject, saved, link, selection, reveal, edits, read_only } = props;
+    let modes = mode_views(ui.ctx(), subject);
     let changed = changed_tokens(&changes(ui.ctx(), &ChangesSubject { draft: subject.theme, saved: *saved }));
     let revealed = (***reveal).clone();
+    let scope = scope_of(subject);
     let mut picked = selection.get().clone();
-    let mut browser = TokenBrowser::new(&explained, Bind::bound(&mut picked)).changed(&changed);
-    if let Some(row) = &revealed {
-        browser = browser.reveal(row);
+    let saved_def: &ThemeDef = saved;
+    let mut panel =
+        RolesPanel::new(&modes, subject.theme(), saved_def, &scope, subject.appearance.mode, ***link, Bind::bound(&mut picked)).changed(&changed);
+    if let Some(read_only) = *read_only {
+        panel = panel.read_only(read_only);
     }
-    browser.show(ui);
+    if let Some(row) = &revealed {
+        panel = panel.reveal(row);
+    }
+    for edit in panel.show(ui) {
+        edits.send(edit);
+    }
     select(selection, picked);
     if revealed.is_some() {
         reveal.edit(|reveal| *reveal = None);

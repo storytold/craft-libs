@@ -1,7 +1,7 @@
 //! The words the theme panels use for tokens, sources, sizes and counts.
 
 use craft_theme::edit::{Change, Key, PinSlot, Seed, ShapeField, Value};
-use craft_theme::{AppId, ColorToken, Contrast, Mode, Size, SizeLayer, SizeOrigin, SizeValue};
+use craft_theme::{AppId, ColorToken, Contrast, Mode, Size, SizeLayer, SizeValue};
 
 /// The count of a contrast job in words: "3 pairs below minimum" in Standard contrast, "3 pairs fail" in High, which
 /// must meet every minimum; `None` while the job runs.
@@ -32,16 +32,6 @@ pub const NEAREST_PASSING: &str = "Use nearest passing colour";
 pub(crate) fn group_of(token: ColorToken) -> &'static str {
     let path = token.path();
     path.split_once('.').map_or(path, |(group, _)| group)
-}
-
-/// The heading a size row is listed under.
-pub(crate) fn size_group(origin: &SizeOrigin) -> &'static str {
-    match origin.path.split_once('.').map_or(origin.path.as_str(), |(group, _)| group) {
-        "size" => "sizes",
-        "space" => "spacing",
-        "radius" => "corner radii",
-        _ => "type",
-    }
 }
 
 /// A size value as shown in a list and the detail.

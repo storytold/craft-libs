@@ -11,6 +11,7 @@ pub(crate) mod icons;
 pub(crate) mod inspector;
 pub(crate) mod listing;
 pub(crate) mod panels;
+pub(crate) mod roles;
 pub(crate) mod session;
 
 craft_ui::registry!();

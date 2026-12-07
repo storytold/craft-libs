@@ -1,8 +1,8 @@
 //! Stories of the theme panels, over the first built-in theme.
 
 use super::{
-    AppLayerEditor, Apps, Basics, Changes, Editing, Inspector, ModeLink, Modes, Problems, ReadOnly, Scope, Selected, Selection, SessionEdit,
-    ThemeSubject, TokenBrowser, mode_views,
+    AppLayerEditor, Apps, Basics, Changes, Editing, Inspector, ModeLink, Modes, Problems, ReadOnly, RolesPanel, Scope, Selected, Selection,
+    SessionEdit, ThemeSubject, mode_views,
 };
 use crate::editing::LayerHeader;
 use craft_theme::edit::{Change, Edit, PinSlot, Seed, apply, apply_all, diff};
@@ -25,28 +25,38 @@ static SIZES: LazyLock<Tracked<AppSizes>> = LazyLock::new(Tracked::default);
 /// The explanation of the first built-in theme; a built-in theme always explains.
 static EXPLAINED: LazyLock<Explained> = LazyLock::new(|| explain_sized(&builtins()[0], appearance(), None, &AppSizes::default()));
 
-/// The explanation of `craft.artcraft` with WordCraft's pins applied; the built-in theme and its app id always resolve.
-static WORDCRAFT_EXPLAINED: LazyLock<Explained> = LazyLock::new(|| {
-    let theme = builtins().iter().find(|theme| theme.id.as_str() == "craft.artcraft").expect("craft.artcraft is built in");
-    let app = AppId::parse("wordcraft").expect("wordcraft is an app id");
-    explain_sized(theme, appearance(), Some(&app), &AppSizes::default())
-});
+/// The app whose pins the app-layer stories show.
+static WORDCRAFT: LazyLock<AppId> = LazyLock::new(|| AppId::parse("wordcraft").expect("wordcraft is an app id"));
 
 /// The first built-in theme in the stories' appearance: the Problems view keys its contrast sweep on it.
 fn subject() -> ThemeSubject<'static> {
     ThemeSubject::new(&FIRST, appearance(), &SIZES)
 }
 
-#[story(TokenBrowser<'static>, covers = [])]
-fn token_browser(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    TokenBrowser::new(&EXPLAINED, data.bind("pick", Selection::None)).show(ui);
+#[story(RolesPanel<'static>, covers = [])]
+fn roles_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (theme, scope) = (subject().theme(), Scope::new(None, Contrast::Standard));
+    let _ = RolesPanel::new(
+        &mode_views(ui.ctx(), &subject()),
+        theme,
+        theme,
+        &scope,
+        appearance().mode,
+        ModeLink::Linked,
+        data.bind("pick", Selection::None),
+    )
+    .show(ui);
     StoryOutput::default()
 }
 
-// The browser over the app layer: WordCraft's accent and chrome pins show as the roles' values.
-#[story(TokenBrowser<'static>, covers = [])]
-fn token_browser_with_wordcraft_pins(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    TokenBrowser::new(&WORDCRAFT_EXPLAINED, data.bind("pins_pick", Selection::None)).show(ui);
+// The panel over the app layer: WordCraft's accent and chrome pins show as the roles' values.
+#[story(RolesPanel<'static>, covers = [])]
+fn roles_panel_with_wordcraft_pins(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let subject = subject().app(&WORDCRAFT);
+    let (theme, scope) = (subject.theme(), Scope::new(Some(WORDCRAFT.clone()), Contrast::Standard));
+    let modes = mode_views(ui.ctx(), &subject);
+    let panel = RolesPanel::new(&modes, theme, theme, &scope, appearance().mode, ModeLink::Linked, data.bind("pins_pick", Selection::None));
+    let _ = panel.show(ui);
     StoryOutput::default()
 }
 

@@ -8,61 +8,21 @@ use crate::editing::{ReadOnly, Refusal};
 use crate::scope::{ModeLink, Scope};
 use crate::selection::{Selected, Selection};
 use crate::session::SessionEdit;
-use crate::subject::{ThemeSubject, explained};
+use crate::subject::ModeExplained;
 use crate::words::{layer_words, value_words};
 use craft_behavior::{IconId, keyed};
 use craft_theme::graph::DependencyGraph;
-use craft_theme::{Appearance, ColorToken, Explained, Mode, Rgba, SizeOrigin, ThemeDef, Variants, explain_sized, where_it_shows};
+use craft_theme::{ColorToken, Rgba, SizeOrigin, ThemeDef, where_it_shows};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{Gap, Pattern, Props, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow};
-use craft_ui::runtime::derived::derived;
 use craft_ui::sections::Section;
 use craft_ui::style::TypeRole;
-use egui::{Context, Id, Ui};
+use egui::Ui;
 use std::collections::BTreeSet;
 use std::sync::Arc;
-
-/// One mode of the shown theme explained, with the dependency graph of its roles.
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub struct ModeExplained {
-    /// The mode.
-    pub mode: Mode,
-    /// The theme explained in that mode, in the shown contrast and scope.
-    pub explained: Arc<Explained>,
-    /// Which role reads which in that mode.
-    pub graph: DependencyGraph,
-}
-
-/// The modes the theme has, each explained: the shown mode's explanation is the other panels' shared one, the other
-/// mode's is derived from the subject and kept while it does not change.
-pub fn mode_views(ctx: &Context, subject: &ThemeSubject<'_>) -> Vec<Arc<ModeExplained>> {
-    let modes: &[Mode] = match subject.theme().variants {
-        Variants::Both => &[Mode::Light, Mode::Dark],
-        Variants::LightOnly => &[Mode::Light],
-        Variants::DarkOnly => &[Mode::Dark],
-    };
-    let shown = subject.theme().variants.mode_for(subject.appearance.mode);
-    modes
-        .iter()
-        .map(|&mode| {
-            if mode == shown {
-                // The panels' shared explanation; the view runs only when its inputs change, so its graph needs no cache.
-                let explained = explained(ctx, subject);
-                return Arc::new(ModeExplained { mode, graph: DependencyGraph::from_explained(&explained), explained });
-            }
-            let id = Id::NULL.with("craft-theme-editor.inspector.other-mode");
-            derived(ctx, id, subject, || {
-                let appearance = Appearance { mode, ..subject.appearance };
-                let explained = Arc::new(explain_sized(subject.theme, appearance, subject.app, subject.sizes));
-                ModeExplained { mode, graph: DependencyGraph::from_explained(&explained), explained }
-            })
-        })
-        .collect()
-}
 
 /// The roles a role may not take as its source: itself and every role that follows it, in any of `graphs`. A source from
 /// this set would close a loop.
