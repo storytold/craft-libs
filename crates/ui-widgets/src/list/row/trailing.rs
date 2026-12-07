@@ -4,6 +4,7 @@ use super::ListRow;
 use crate::contract::Hosted as HostedLeaf;
 use crate::primitives::{IconSpec, Span, TextRun};
 use crate::runtime::env::Label;
+use crate::style::StyleColor;
 use craft_theme::TypeRole;
 use egui::Vec2;
 
@@ -105,4 +106,9 @@ pub(in crate::list) struct Trailing<'a> {
 pub(super) fn trailing_run(text: &Label, strong: bool) -> TextRun<'_> {
     let span = Span::new(text.as_str()).muted();
     TextRun::spans(vec![if strong { span.strong() } else { span }]).role(TypeRole::Caption)
+}
+
+/// The run of a disabled part's `Strong` face: the strong caption in `ink`, the disabled text ink, not muted.
+pub(super) fn disabled_strong_run(text: &Label, ink: StyleColor) -> TextRun<'_> {
+    TextRun::spans(vec![Span::new(text.as_str()).strong()]).role(TypeRole::Caption).color(ink)
 }

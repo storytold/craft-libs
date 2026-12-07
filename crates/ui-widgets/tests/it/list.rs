@@ -2871,3 +2871,81 @@ fn a_field_label_row_keeps_a_detail_after_the_label_on_its_second_line() {
     assert!(row.expand(0.5).contains_rect(detail), "the row holds the detail: {detail:?} in {row:?}");
     assert!((row.height() - below.height()).abs() < 0.5, "the row keeps its two-line height: {row:?} {below:?}");
 }
+
+/// Where the text `label` is drawn in `shapes`.
+fn text_rect(shapes: &[egui::Shape], label: &str) -> Option<egui::Rect> {
+    shapes.iter().find_map(|shape| match shape {
+        egui::Shape::Vec(inner) => text_rect(inner, label),
+        egui::Shape::Text(shown) if shown.galley.text() == label => Some(shown.visual_bounding_rect()),
+        _ => None,
+    })
+}
+
+/// A trailing `fx` part that drags is no drag handle once disabled: a primary drag from it reports no `PartDrag`,
+/// while the same part enabled starts one.
+#[trial]
+fn a_disabled_trailing_part_starts_no_drag() {
+    use craft_ui::list::{RowDragSpot, TrailingFace, TrailingPart};
+    use craft_ui::testing::pointer;
+    let drags = |disabled: bool| {
+        let seen: Events = Rc::new(RefCell::new(Vec::new()));
+        let held = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            let out = List::new("Layers").show_items(ui, &source, &mut |key, _| {
+                let part = TrailingPart::new(0);
+                let row = ListRow::new(NAMES[*key])
+                    .trailing_part(part, TrailingFace::Strong("fx".into()), "Effects")
+                    .part_drag(RowDragSpot::Trailing(part), 7_u32);
+                if disabled { row.part_disabled(part) } else { row }
+            });
+            held.borrow_mut().extend(out.events);
+        });
+        fixture.room(Vec2::new(300.0, 200.0));
+        fixture.settle();
+        let from = text_rect(&fixture.frame_shapes(), "fx").expect("the part paints its text").center();
+        seen.borrow_mut().clear();
+        fixture.frame(vec![pointer::moved(from)]);
+        fixture.frame(vec![pointer::press(from)]);
+        for step in 1..=4 {
+            fixture.frame(vec![pointer::moved(from + Vec2::new(0.0, 10.0 * step as f32))]);
+        }
+        fixture.frame(vec![pointer::release(from + Vec2::new(0.0, 40.0))]);
+        fixture.settle();
+        seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Item(_, RowEvent::PartDrag(_)))).count()
+    };
+    assert!(drags(false) > 0, "the enabled part starts its drag");
+    assert_eq!(drags(true), 0, "the disabled part starts none");
+}
+
+/// A disabled `Strong` part paints its text in the disabled ink, as a disabled row's label, and its node is disabled;
+/// an enabled one keeps its ink and an enabled node.
+#[trial]
+fn a_disabled_strong_part_paints_the_disabled_ink_and_has_a_disabled_node() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    let part = TrailingPart::new(0);
+    let scene = move |ui: &mut egui::Ui| {
+        let rows = [
+            ListRow::new("Alpha").trailing_part(part, TrailingFace::Strong("fx".into()), "Effects"),
+            ListRow::new("Beta").trailing_part(part, TrailingFace::Strong("fy".into()), "More effects").part_disabled(part),
+            ListRow::new("Gamma").enabled(false),
+        ];
+        for (at, row) in rows.into_iter().enumerate() {
+            ui.push_id(at, |ui| craft_ui::testing::show_as_only_item(ui, row));
+        }
+    };
+    let mut frames = craft_ui::testing::Frames::new();
+    frames.idle(4, scene);
+    let shapes = frames.frame_shapes(scene);
+    let (enabled, disabled, row) = (ink_of(&shapes, "fx"), ink_of(&shapes, "fy"), ink_of(&shapes, "Gamma"));
+    assert_eq!(disabled, row, "the disabled part's text takes the disabled ink");
+    assert_ne!(enabled, disabled, "the enabled part's text keeps its own ink");
+    let (fixture, _) = rows_rig(Vec2::new(300.0, 200.0), |key| {
+        let row = ListRow::new(NAMES[key]).trailing_part(TrailingPart::new(0), TrailingFace::Strong("fx".into()), format!("Effects {key}"));
+        if key == 1 { row.part_disabled(TrailingPart::new(0)) } else { row }
+    });
+    let node = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} has a node")).node;
+    assert!(fixture.tree().is_disabled_key(node("Effects 1")), "the disabled part's node is disabled");
+    assert!(!fixture.tree().is_disabled_key(node("Effects 0")), "an enabled part's node is enabled");
+}

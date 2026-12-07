@@ -48,6 +48,8 @@ pub struct ListRowStyle {
 
     /// The frame at the edge of each thumbnail's slot, around its picture: `line.frame`, `stroke.thin` wide.
     pub(super) thumb_frame: StyleColor,
+    /// The text of a disabled trailing part's `Strong` face: `text.disabled`.
+    pub(super) part_disabled: StyleColor,
     /// The rule of a separator row and its room, as a menu's separator has.
     pub(super) separator: SeparatorRule,
     pub(super) sizes: Sizes,

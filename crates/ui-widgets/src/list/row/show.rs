@@ -121,6 +121,7 @@ impl Component for ListRow<'_> {
             cell_muted: TextLook::new(role, ink(muted)),
 
             thumb_frame: c(colors.line.frame),
+            part_disabled: c(text.disabled),
             separator: crate::display::divider::SeparatorRule::of(cx),
             sizes,
         }
@@ -553,10 +554,11 @@ impl Component for ListRow<'_> {
                     access.node(TRAILING_ICON.at(at as u64), Role::IMAGE).name = Name::Text(name.as_str().to_owned());
                 }
                 TrailingItem::Part { part, revealed, .. } if !Self::part_shown(cx, part.part(), *revealed, selected, self.menu_open) => {}
-                TrailingItem::Part { part, face, name, .. } => {
+                TrailingItem::Part { part, face, name, enabled, .. } => {
                     let name = self.part_name(*part, name, &words, label);
                     let node = access.node(part.part(), Role::BUTTON);
                     node.name = Name::Text(name.as_str().to_owned());
+                    node.enabled = *enabled;
                     if let TrailingFace::Disclosure { open } = face {
                         node.expanded(*open);
                     }
