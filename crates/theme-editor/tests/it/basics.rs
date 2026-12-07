@@ -312,7 +312,7 @@ fn a_zero_bevel_is_refused_at_the_edge_field_until_a_valid_width() {
         refusal.errors.0[0].message()
     };
     assert!(editor.shows(&message), "the refusal shows at the edge field");
-    editor.click("Bevel width");
+    // The focus stays in the width field.
     editor.retype("2");
     assert!(
         editor.workspace.borrow().sessions.get(&editor.theme).expect("the session is open").refused().is_none(),

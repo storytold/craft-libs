@@ -1,22 +1,22 @@
 //! The view of a colour role: its value and source in each mode, the chain it follows, and the contrast pairs it is in.
 
 use super::{Editing, InspectorOutput, blocked_sources, srgba};
-use crate::chip::app_badge;
+use crate::chip::Badge;
 use crate::code::{SourceInput, SourceKind, app_sets, derived_code, parse, rule_step, source_code, step_code, step_color};
 use crate::editing::{HeldColor, color_edits, session_edits};
 use crate::scope::{ModeLink, Modes, RoleWrite, Scope, role_edit};
 use crate::selection::{Selected, Selection};
-use crate::session::Compound;
+use crate::session::{Compound, SessionEdit};
 use crate::subject::ModeExplained;
 use craft_behavior::ColumnWidth;
-use craft_behavior::{EditEvent, IconId};
-use craft_color_ui::ui::ColorPopover;
+use craft_behavior::{EditEvent, EditEvents, IconId};
+use craft_color_ui::ui::{ColorPopover, PickedColor};
 use craft_theme::edit::{self, Edit, Key, Seed, Value};
 use craft_theme::variant::Tone;
-use craft_theme::{ColorToken, Mode, Rgba, ThemeDef};
+use craft_theme::{ColorToken, Explained, Mode, Rgba, ThemeDef};
 use craft_ui::buttons::{IconButton, Link};
 use craft_ui::choice::Swatch;
-use craft_ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
+use craft_ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, Outbox, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::Picture;
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Grid, Row, Stack};
@@ -100,11 +100,11 @@ fn options(token: ColorToken, blocked: &BTreeSet<ColorToken>) -> Vec<Entry<Strin
     steps.chain(roles).map(|code| Entry::new(code.clone(), code)).collect()
 }
 
-/// The colour a code stands for in `column`, for the swatch beside it in the list.
-fn code_color(column: &ModeExplained, code: &str) -> Option<Rgba> {
+/// The colour a code stands for in `explained`, for the swatch beside it in the list.
+fn code_color(explained: &Explained, code: &str) -> Option<Rgba> {
     match parse(code)? {
-        SourceInput::Role(role) => Some(column.explained.resolved.tokens.color(role)),
-        SourceInput::Step(seed, n) => Some(step_color(&column.explained.ramps, seed, n)),
+        SourceInput::Role(role) => Some(explained.resolved.tokens.color(role)),
+        SourceInput::Step(seed, n) => Some(step_color(&explained.ramps, seed, n)),
         SourceInput::Hex(color) => Some(color),
     }
 }
@@ -144,7 +144,7 @@ fn value_section(ui: &mut Ui, token: ColorToken, modes: &[Arc<ModeExplained>], e
             let columns: &'static [ColumnWidth] = if modes.len() > 1 { &TWO } else { &ONE };
             Grid::new(columns).gap(Gap::Tight).show(ui, |ui, _| {
                 for column in modes {
-                    column_view(ui, token, column, modes, editing, out);
+                    mode_column(ui, token, column, modes, editing, out);
                 }
             });
         });
@@ -153,7 +153,9 @@ fn value_section(ui: &mut Ui, token: ColorToken, modes: &[Arc<ModeExplained>], e
     }
 }
 
-fn column_view(
+/// The column of one mode, shown from the values it shows; what the user did in it comes back as [`ColumnInput`] and
+/// becomes edits here, where the theme is.
+fn mode_column(
     ui: &mut Ui,
     token: ColorToken,
     column: &Arc<ModeExplained>,
@@ -162,62 +164,171 @@ fn column_view(
     out: &mut InspectorOutput,
 ) {
     let Some(origin) = column.explained.color(token) else { return };
-    let label = column_label(editing, column.mode);
+    let mode = column.mode;
+    let label = column_label(editing, mode);
     let code = source_code(origin);
+    let mut input = Vec::new();
     let Some(editing) = editing else {
-        Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-            Text::new(label.clone()).shade(Shade::Muted).show(ui);
-            Swatch::new(format!("Colour {label}"), srgba(origin.value)).id_salt(("value", column.mode == Mode::Dark)).show(ui);
-            Text::new(code.code.clone()).show(ui);
-        });
+        let mut view = ColumnView { token, mode, label, value: origin.value, code: code.code, edit: None, input: Outbox::new(&mut input) };
+        column_view(&mut view, ui);
         return;
     };
-    let editable = editing.read_only.is_none();
-    let edit_modes = Modes::of(editing.link, column.mode);
-    let key = Key::Pin(editing.scope.slot(), column.mode, token);
-    let pin = match edit::read(editing.theme, &key) {
+    let edit_modes = Modes::of(editing.link, mode);
+    let pin = match edit::read(editing.theme, &Key::Pin(editing.scope.slot(), mode, token)) {
         Some(Value::Pin(entry)) => Some(entry),
         _ => None,
     };
-    let saved = held(editing.saved, editing.scope, column.mode, token);
-    let differs = held(editing.theme, editing.scope, column.mode, token) != saved;
+    let saved = held(editing.saved, editing.scope, mode, token);
+    let differs = held(editing.theme, editing.scope, mode, token) != saved;
     let graphs =
         edit_modes.in_theme(editing.theme).into_iter().filter_map(|mode| modes.iter().find(|other| other.mode == mode)).map(|other| &other.graph);
     let blocked = blocked_sources(graphs, token);
-    let options = options(token, &blocked);
-
     let app_scope = editing.app;
-    let app_value = app_scope.is_some() && app_sets(editing.theme, editing.scope, token);
+    let follows = if app_scope.is_some() { !app_sets(editing.theme, editing.scope, token) } else { code.kind.follows() };
+    let link_tip = if follows { format!("Set by hand: {}", origin.value.to_hex()) } else { format!("Follow {}", derived_code(origin)) };
+    let theme_value = app_scope
+        .and_then(|scope| scope.themed.iter().find(|other| other.mode == mode))
+        .and_then(|other| other.explained.color(token))
+        .map(|theme_origin| ThemeValue { color: theme_origin.value, code: source_code(theme_origin).code });
+    let edit = ColumnEdit {
+        editable: editing.read_only.is_none(),
+        shown: pin.and_then(|entry| entry.color).unwrap_or(origin.value),
+        blocked: blocked.clone(),
+        explained_at: Arc::as_ptr(&column.explained).addr(),
+        explained: Arc::clone(&column.explained),
+        follows,
+        link_tip,
+        differs,
+        moved_for: code.moved_for,
+        badge: app_scope.map(|scope| Badge::of(scope.app)),
+        theme_value,
+    };
+    let mut view = ColumnView { token, mode, label, value: origin.value, code: code.code, edit: Some(edit), input: Outbox::new(&mut input) };
+    // Shown in place: a memoized view cannot yet be a `Grid` cell in a measuring run in no room along x, where the
+    // cell after a fill column has no finite place.
+    column_view(&mut view, ui);
+    let set = |modes: Modes, write: RoleWrite| role_edit(editing.theme, editing.scope, modes, token, write);
+    for input in input {
+        match input {
+            ColumnInput::Picked(events) => {
+                out.edits.extend(color_edits(&events, "Set colour", |color: Rgba| set(edit_modes, RoleWrite::Color(color))))
+            }
+            ColumnInput::Source(events) => {
+                let accepted = |text: &String| match parse(text) {
+                    Some(SourceInput::Role(role)) if blocked.contains(&role) => None,
+                    Some(input) => Some(source_edit(editing, edit_modes, token, input, modes)),
+                    None => None,
+                };
+                out.edits.extend(session_edits(&events, "Set source", accepted));
+            }
+            ColumnInput::Link => {
+                let write = if follows { RoleWrite::Color(origin.value) } else { RoleWrite::Follow };
+                out.edits.push(SessionEdit::set(set(edit_modes, write), "Set source"));
+            }
+            ColumnInput::Revert => out.edits.push(SessionEdit::set(set(Modes::One(mode), saved_write(saved.clone())), "Revert")),
+            ColumnInput::ThemeValue => out.scope_all = true,
+        }
+    }
+}
+
+/// What a mode's column shows, and where its input goes.
+#[derive(MemoProps)]
+struct ColumnView<'a> {
+    token: ColorToken,
+    mode: Mode,
+    label: String,
+    /// The role's colour in the mode.
+    value: Rgba,
+    /// Its source as a code.
+    code: String,
+    /// The controls; without them the column shows its value read-only.
+    edit: Option<ColumnEdit>,
+    input: Outbox<'a, ColumnInput>,
+}
+
+/// What an editable column shows besides its value.
+#[derive(MemoProps)]
+struct ColumnEdit {
+    editable: bool,
+    /// The well's colour: the pin's own colour, else the value.
+    shown: Rgba,
+    /// The roles the source field refuses: each would close a loop.
+    blocked: BTreeSet<ColorToken>,
+    /// Where the mode's explanation is: a new draft is explained into a new `Arc`, so its address stands for its
+    /// content.
+    explained_at: usize,
+    /// The mode's explanation, from which the source list colours each offered code.
+    #[memo_props(covered_by = "explained_at", reason = "an explanation is never changed in place; a new one is a new Arc")]
+    explained: Arc<Explained>,
+    /// Whether the role follows its source; the link button breaks or restores that.
+    follows: bool,
+    link_tip: String,
+    /// Whether the mode's pin differs from the saved theme's: the column offers a revert.
+    differs: bool,
+    /// The foreground the contrast pass moved the role for.
+    moved_for: Option<ColorToken>,
+    /// In an app scope, the app's badge.
+    badge: Option<Badge>,
+    /// In an app scope, the theme's own value, which every other app shows.
+    theme_value: Option<ThemeValue>,
+}
+
+/// The theme's value of a role under an app's.
+#[derive(MemoProps)]
+struct ThemeValue {
+    color: Rgba,
+    code: String,
+}
+
+/// What the user did in a column.
+enum ColumnInput {
+    /// The well's colour moved.
+    Picked(EditEvents<PickedColor>),
+    /// The source field's edit.
+    Source(EditEvents<String>),
+    /// The link button was clicked.
+    Link,
+    /// The revert button was clicked.
+    Revert,
+    /// The theme value's link was clicked.
+    ThemeValue,
+}
+
+fn column_view(props: &mut ColumnView<'_>, ui: &mut Ui) {
+    let ColumnView { token, mode, label, value, code, edit, input } = props;
+    let (token, dark) = (*token, *mode == Mode::Dark);
+    let Some(edit) = edit else {
+        Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+            Text::new(label.clone()).shade(Shade::Muted).show(ui);
+            Swatch::new(format!("Colour {label}"), srgba(*value)).id_salt(("value", dark)).show(ui);
+            Text::new(code.clone()).show(ui);
+        });
+        return;
+    };
+    let ColumnEdit { editable, shown, blocked, explained, follows, link_tip, differs, moved_for, badge, theme_value, .. } = edit;
+    let editable = *editable;
+    let options = options(token, blocked);
     Stack::new().gap(Gap::Tight).show(ui, |ui, cx| {
         Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-            if let Some(scope) = app_scope {
-                app_badge(ui, scope.app);
+            if let Some(badge) = badge {
+                badge.show(ui);
             }
             Text::new(label.clone()).shade(Shade::Muted).show(ui);
         });
-        let shown = pin.and_then(|entry| entry.color).unwrap_or(origin.value);
-        let well = ColorPopover::new(format!("Colour {label}"), Bind::bound(cx.memory::<HeldColor>().of(shown))).wide().show(ui);
-        if editable {
-            out.edits.extend(color_edits(&well.events, "Set colour", |color: Rgba| {
-                role_edit(editing.theme, editing.scope, edit_modes, token, RoleWrite::Color(color))
-            }));
+        let well = ColorPopover::new(format!("Colour {label}"), Bind::bound(cx.memory::<HeldColor>().of(*shown))).wide().show(ui);
+        if editable && !well.events.is_empty() {
+            input.send(ColumnInput::Picked(well.events));
         }
         Row::new().gap(Gap::Tight).show(ui, |ui, cx| {
-            let combo = ComboBox::new(format!("Source {label}"), Bind::given(code.code.clone()), &options)
+            let combo = ComboBox::new(format!("Source {label}"), Bind::given(code.clone()), &options)
                 .enabled(editable)
                 .sizing(Sizing::FillWidth)
                 .edit_target(format!("{}{label}", token.path()))
-                .decorate(|text: &String, row| match code_color(column, text) {
+                .decorate(|text: &String, row| match code_color(explained, text) {
                     Some(color) => row.thumb(ThumbSize::Small, crate::chip::chip(color)),
                     None => row,
                 })
                 .show(ui);
-            let accepted = |text: &String| match parse(text) {
-                Some(SourceInput::Role(role)) if blocked.contains(&role) => None,
-                Some(input) => Some(source_edit(editing, edit_modes, token, input, modes)),
-                None => None,
-            };
-            out.edits.extend(session_edits(&combo.edit.events, "Set source", accepted));
             let refused = cx.memory::<Refused>();
             for event in combo.edit.events.iter() {
                 let text = match event {
@@ -237,38 +348,28 @@ fn column_view(
             {
                 Text::new(format!("⊘ {text}")).tone(Tone::Bad).tooltip("Would loop").show(ui);
             }
-
-            let follows = if app_scope.is_some() { !app_value } else { code.kind.follows() };
-            let (icon, tip) = if follows {
-                (IconId::new("link"), format!("Set by hand: {}", origin.value.to_hex()))
-            } else {
-                (IconId::new("unlink"), format!("Follow {}", derived_code(origin)))
-            };
-            if clicked(&IconButton::new(icon).label(format!("Source link {label}")).tooltip(tip).enabled(editable).show(ui)) {
-                let write = if follows { RoleWrite::Color(origin.value) } else { RoleWrite::Follow };
-                out.edits.push(crate::session::SessionEdit::set(role_edit(editing.theme, editing.scope, edit_modes, token, write), "Set source"));
+            if !combo.edit.events.is_empty() {
+                input.send(ColumnInput::Source(combo.edit.events));
             }
-            if differs && clicked(&IconButton::new(IconId::new("undo")).label(format!("Revert {label}")).tooltip("Revert").enabled(editable).show(ui))
+            let icon = IconId::new(if *follows { "link" } else { "unlink" });
+            if clicked(&IconButton::new(icon).label(format!("Source link {label}")).tooltip(link_tip.clone()).enabled(editable).show(ui)) {
+                input.send(ColumnInput::Link);
+            }
+            if *differs
+                && clicked(&IconButton::new(IconId::new("undo")).label(format!("Revert {label}")).tooltip("Revert").enabled(editable).show(ui))
             {
-                let write = saved_write(saved.clone());
-                out.edits
-                    .push(crate::session::SessionEdit::set(role_edit(editing.theme, editing.scope, Modes::One(column.mode), token, write), "Revert"));
+                input.send(ColumnInput::Revert);
             }
-            if code.moved_for.is_some() {
-                Text::new("◐")
-                    .shade(Shade::Muted)
-                    .tooltip(format!("Moved by the contrast pass to read on {}", code.moved_for.map_or("", ColorToken::path)))
-                    .show(ui);
+            if let Some(on) = moved_for {
+                Text::new("◐").shade(Shade::Muted).tooltip(format!("Moved by the contrast pass to read on {}", on.path())).show(ui);
             }
         });
-        if let Some(theme_origin) =
-            app_scope.and_then(|scope| scope.themed.iter().find(|other| other.mode == column.mode)).and_then(|other| other.explained.color(token))
-        {
+        if let Some(theme_value) = theme_value {
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                Swatch::new(format!("Theme colour {label}"), srgba(theme_origin.value)).id_salt(("theme-value", column.mode == Mode::Dark)).show(ui);
-                Text::new(source_code(theme_origin).code).shade(Shade::Muted).tooltip("The theme's value, which every other app shows").show(ui);
+                Swatch::new(format!("Theme colour {label}"), srgba(theme_value.color)).id_salt(("theme-value", dark)).show(ui);
+                Text::new(theme_value.code.clone()).shade(Shade::Muted).tooltip("The theme's value, which every other app shows").show(ui);
                 if clicked(&IconButton::new(IconId::new("link")).label(format!("Theme value {label}")).tooltip("Show in all apps").show(ui)) {
-                    out.scope_all = true;
+                    input.send(ColumnInput::ThemeValue);
                 }
             });
         }
@@ -276,15 +377,16 @@ fn column_view(
 }
 
 /// One link of a source chain.
-enum Link_ {
+#[derive(MemoProps)]
+enum Part {
     Role(ColorToken),
-    Step(Seed, usize),
+    Step(#[memo_props(hash = "a plain enum")] Seed, usize),
     Hex(String),
     Anchor(ColorToken),
 }
 
 /// The chain `token` follows in `column`: roles up to the seed step or colour at its end.
-fn chain(token: ColorToken, column: &ModeExplained) -> Vec<Link_> {
+fn chain(token: ColorToken, column: &ModeExplained) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut at = token;
     let mut seen = BTreeSet::from([token]);
@@ -292,18 +394,18 @@ fn chain(token: ColorToken, column: &ModeExplained) -> Vec<Link_> {
         let code = source_code(origin);
         match (code.kind, parse(&code.code)) {
             (_, Some(SourceInput::Role(next))) if seen.insert(next) => {
-                parts.push(Link_::Role(next));
+                parts.push(Part::Role(next));
                 at = next;
             }
             (SourceKind::Derived, Some(SourceInput::Step(seed, n))) => {
-                parts.push(Link_::Step(seed, n));
+                parts.push(Part::Step(seed, n));
                 if let Some(anchor) = origin.anchoring {
-                    parts.push(Link_::Anchor(anchor.on));
+                    parts.push(Part::Anchor(anchor.on));
                 }
                 break;
             }
             _ => {
-                parts.push(Link_::Hex(code.code));
+                parts.push(Part::Hex(code.code));
                 break;
             }
         }
@@ -311,49 +413,80 @@ fn chain(token: ColorToken, column: &ModeExplained) -> Vec<Link_> {
     parts
 }
 
+/// The chain of each mode: in an app scope that pins the role, the app's own colour is the first link and the
+/// theme's chain follows it.
 fn from_section(ui: &mut Ui, token: ColorToken, modes: &[Arc<ModeExplained>], editing: Option<&Editing<'_>>, out: &mut InspectorOutput) {
-    Section::fixed("From").show(ui, |ui, _| {
-        for column in modes {
-            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                Text::new(mode_glyph(column.mode)).shade(Shade::Muted).show(ui);
-                // The app's own colour is the first link; the theme's chain follows it.
-                let mut parts = chain(token, column);
-                if let Some((editing, scope)) = editing.and_then(|editing| editing.app.map(|scope| (editing, scope)))
-                    && let Some(Value::Pin(entry)) = held(editing.theme, editing.scope, column.mode, token)
-                {
-                    app_badge(ui, scope.app);
-                    if let (Some(color), None) = (entry.color, entry.reference) {
-                        let themed = scope.themed.iter().find(|other| other.mode == column.mode);
-                        parts = std::iter::once(Link_::Hex(color.to_hex()))
-                            .chain(themed.map(|themed| chain(token, themed)).unwrap_or_default())
-                            .collect();
-                    }
+    let rows = modes
+        .iter()
+        .map(|column| {
+            let mut row = FromRow { mode: column.mode, badge: None, parts: chain(token, column) };
+            if let Some((editing, scope)) = editing.and_then(|editing| editing.app.map(|scope| (editing, scope)))
+                && let Some(Value::Pin(entry)) = held(editing.theme, editing.scope, column.mode, token)
+            {
+                row.badge = Some(Badge::of(scope.app));
+                if let (Some(color), None) = (entry.color, entry.reference) {
+                    let themed = scope.themed.iter().find(|other| other.mode == column.mode);
+                    row.parts =
+                        std::iter::once(Part::Hex(color.to_hex())).chain(themed.map(|themed| chain(token, themed)).unwrap_or_default()).collect();
                 }
-                for part in parts {
+            }
+            row
+        })
+        .collect();
+    let mut select = Vec::new();
+    MemoView::new("craft-theme-editor.inspector.from", FromView { rows, select: Outbox::new(&mut select) }, from_view).show(ui);
+    if let Some(selection) = select.pop() {
+        out.select = Some(selection);
+    }
+}
+
+/// The source chains of the modes, and where a followed link goes.
+#[derive(MemoProps)]
+struct FromView<'a> {
+    rows: Vec<FromRow>,
+    select: Outbox<'a, Selection>,
+}
+
+/// One mode's chain, after the app's badge when the app pins the role.
+#[derive(MemoProps)]
+struct FromRow {
+    mode: Mode,
+    badge: Option<Badge>,
+    parts: Vec<Part>,
+}
+
+fn from_view(props: &mut FromView<'_>, ui: &mut Ui) {
+    let FromView { rows, select } = props;
+    Section::fixed("From").show(ui, |ui, _| {
+        for row in rows.iter() {
+            let dark = row.mode == Mode::Dark;
+            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                Text::new(mode_glyph(row.mode)).shade(Shade::Muted).show(ui);
+                if let Some(badge) = &row.badge {
+                    badge.show(ui);
+                }
+                for part in &row.parts {
                     Text::new("←").shade(Shade::Muted).show(ui);
                     match part {
-                        Link_::Role(role) => {
-                            if clicked(&Link::new(role.path()).id_salt((column.mode == Mode::Dark, role.path())).show(ui)) {
-                                out.select = Some(Selection::Role(role));
+                        Part::Role(role) => {
+                            if clicked(&Link::new(role.path()).id_salt((dark, role.path())).show(ui)) {
+                                select.send(Selection::Role(*role));
                             }
                         }
-                        Link_::Step(seed, n) => {
-                            let code = step_code(seed, n);
-                            if clicked(&Link::new(code.clone()).id_salt((column.mode == Mode::Dark, code)).show(ui)) {
-                                out.select = Some(Selection::Seed(seed));
+                        Part::Step(seed, n) => {
+                            let code = step_code(*seed, *n);
+                            if clicked(&Link::new(code.clone()).id_salt((dark, code)).show(ui)) {
+                                select.send(Selection::Seed(*seed));
                             }
                         }
-                        Link_::Hex(hex) => {
-                            Text::new(hex).show(ui);
+                        Part::Hex(hex) => {
+                            Text::new(hex.clone()).show(ui);
                         }
-                        Link_::Anchor(role) => {
+                        Part::Anchor(role) => {
                             if clicked(
-                                &Link::new(format!("⟂ {}", role.path()))
-                                    .tooltip("Kept at its distance from it")
-                                    .id_salt((column.mode == Mode::Dark, "anchor"))
-                                    .show(ui),
+                                &Link::new(format!("⟂ {}", role.path())).tooltip("Kept at its distance from it").id_salt((dark, "anchor")).show(ui),
                             ) {
-                                out.select = Some(Selection::Role(role));
+                                select.send(Selection::Role(*role));
                             }
                         }
                     }
@@ -363,29 +496,78 @@ fn from_section(ui: &mut Ui, token: ColorToken, modes: &[Arc<ModeExplained>], ed
     });
 }
 
+/// The contrast pairs `token` is in, from the first mode, each with its ratio in every mode.
 fn contrast_section(ui: &mut Ui, token: ColorToken, modes: &[Arc<ModeExplained>], out: &mut InspectorOutput) {
     let Some(first) = modes.first() else { return };
-    let pairs: Vec<_> = first.explained.pairs_of(token).map(|report| (report.pair.fg, report.pair.bg)).collect();
+    let tokens = &first.explained.resolved.tokens;
+    let pairs: Vec<_> = first
+        .explained
+        .pairs_of(token)
+        .map(|report| {
+            let (fg, bg) = (report.pair.fg, report.pair.bg);
+            let ratios = modes
+                .iter()
+                .filter_map(|column| {
+                    let report = column.explained.pairs.iter().find(|report| report.pair.fg == fg && report.pair.bg == bg)?;
+                    let pair = &report.pair;
+                    Some(Ratio { mode: column.mode, ratio: pair.ratio, minimum: pair.minimum, passes: pair.passes() })
+                })
+                .collect();
+            PairRow { fg, bg, colors: [tokens.color(fg), tokens.color(bg)], ratios }
+        })
+        .collect();
     if pairs.is_empty() {
         return;
     }
+    let mut select = Vec::new();
+    MemoView::new("craft-theme-editor.inspector.contrast", ContrastView { token, pairs, select: Outbox::new(&mut select) }, contrast_view).show(ui);
+    if let Some(selection) = select.pop() {
+        out.select = Some(selection);
+    }
+}
+
+/// The contrast pairs of a role, and where a followed link goes.
+#[derive(MemoProps)]
+struct ContrastView<'a> {
+    token: ColorToken,
+    pairs: Vec<PairRow>,
+    select: Outbox<'a, Selection>,
+}
+
+/// One pair: its roles, their colours in the first mode, and its ratio in each mode.
+#[derive(MemoProps)]
+struct PairRow {
+    fg: ColorToken,
+    bg: ColorToken,
+    /// The foreground's and the background's colour.
+    colors: [Rgba; 2],
+    ratios: Vec<Ratio>,
+}
+
+/// A pair's contrast in one mode.
+#[derive(MemoProps)]
+struct Ratio {
+    mode: Mode,
+    ratio: f64,
+    minimum: f64,
+    passes: bool,
+}
+
+fn contrast_view(props: &mut ContrastView<'_>, ui: &mut Ui) {
+    let ContrastView { token, pairs, select } = props;
     Section::fixed("Contrast").show(ui, |ui, _| {
-        for &(fg, bg) in &pairs {
-            let (other, side) = if fg == token { (bg, "on") } else { (fg, "under") };
+        for PairRow { fg, bg, colors: [fg_color, bg_color], ratios } in pairs.iter() {
+            let (other, side) = if *fg == *token { (*bg, "on") } else { (*fg, "under") };
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                let tokens = &first.explained.resolved.tokens;
-                Picture::painter(format!("{} on {}", fg.path(), bg.path()), ThumbAspect::new(3, 2), sample(tokens.color(fg), tokens.color(bg)))
+                Picture::painter(format!("{} on {}", fg.path(), bg.path()), ThumbAspect::new(3, 2), sample(*fg_color, *bg_color))
                     .id_salt((side, other.path()))
                     .show(ui);
                 if clicked(&Link::new(other.path()).id_salt((side, other.path(), "link")).show(ui)) {
-                    out.select = Some(Selection::Role(other));
+                    select.send(Selection::Role(other));
                 }
-                for column in modes {
-                    if let Some(report) = column.explained.pairs.iter().find(|report| report.pair.fg == fg && report.pair.bg == bg) {
-                        let pair = &report.pair;
-                        let mark = if pair.passes() { "✓" } else { "✗" };
-                        Text::new(format!("{} {:.1} {mark} {:.1}", mode_glyph(column.mode), pair.ratio, pair.minimum)).shade(Shade::Muted).show(ui);
-                    }
+                for Ratio { mode, ratio, minimum, passes } in ratios {
+                    let mark = if *passes { "✓" } else { "✗" };
+                    Text::new(format!("{} {ratio:.1} {mark} {minimum:.1}", mode_glyph(*mode))).shade(Shade::Muted).show(ui);
                 }
             });
         }

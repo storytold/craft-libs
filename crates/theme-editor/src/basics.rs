@@ -1,7 +1,7 @@
 //! The Basics panel: the theme's six seeds with their scales, its shape, the read-only sizes and its icon sets, each
 //! edited as the session's edits. Name, variants and contrast intent belong to Theme Info.
 
-use crate::editing::{HeldColor, LayerHeader, ReadOnly, Refusal, color_edits, refusal_help, refusal_message, session_edits};
+use crate::editing::{HeldColor, LayerHeader, ReadOnly, Refusal, color_edits, refusal_message, session_edits};
 use crate::scope::{ModeLink, Modes, Scope, seed_edit};
 use crate::selection::{Selection, ShapeKey};
 use crate::session::SessionEdit;
@@ -194,34 +194,20 @@ struct ShapeRow {
 }
 
 impl Form<'_> {
-    /// A field labelled `label` showing the values `shows` accepts, with the refusal of one of them as its help line,
-    /// else `help`.
-    pub(crate) fn field<R>(&self, ui: &mut Ui, label: &str, help: Option<Help>, shows: impl Fn(&Key) -> bool, mut body: impl FnMut(&mut Ui) -> R) {
-        let mut field = Field::new(label.to_owned());
-        if let Some(help) = refusal_help(self.refused, shows).or(help) {
-            field = field.help(help);
-        }
-        field.show(ui, |ui, _| body(ui));
-    }
-
-    /// The section of `app`, shown only in its scope: how its controls derive from the theme's. Its shape is the Shape
-    /// section's rows, which write the app's values over the theme's.
+    /// The section of `app`, shown only in its scope: how its controls derive from the theme's, as a view of that
+    /// value. Its shape is the Shape section's rows, which write the app's values over the theme's.
     fn app_section(&self, ui: &mut Ui, out: &mut BasicsOutput, app: &AppId) {
         let controls = self.theme.apps.get(app).map_or(ControlDerivation::default(), |section| section.controls);
-        let entries = [Entry::new(ControlDerivation::Preserve, "same"), Entry::new(ControlDerivation::Distinct, "distinct")];
+        let wanted = Key::AppControls(app.clone());
+        let help = refusal_message(self.refused, |key| *key == wanted)
+            .map_or(RowHelp::Text(CONTROLS_HELP.into()), |message| RowHelp::Refused(message.into()));
         Section::fixed(app.as_str().to_owned()).show(ui, |ui, _| {
-            Stack::new().fill_width().enabled(self.editable).show(ui, |ui, _| {
-                self.field(
-                    ui,
-                    "Controls",
-                    Some(Help::Text(CONTROLS_HELP.into())),
-                    |key| *key == Key::AppControls(app.clone()),
-                    |ui| {
-                        let shown = Segmented::new("Controls", Bind::given(controls), &entries).show(ui);
-                        out.edits.extend(session_edits(&shown.events, "Controls", |c| Some(Edit::SetAppControls { app: app.clone(), controls: *c })));
-                    },
-                );
-            });
+            let mut picked = Vec::new();
+            let view = ControlsView { controls, help: help.clone(), editable: self.editable, picked: Outbox::new(&mut picked) };
+            MemoView::new(("craft-theme-editor.basics.controls", app.as_str()), view, controls_view).show(ui);
+            for events in picked {
+                out.edits.extend(session_edits(&events, "Controls", |c| Some(Edit::SetAppControls { app: app.clone(), controls: *c })));
+            }
         });
     }
 
@@ -562,6 +548,29 @@ fn header_view(props: &mut HeaderView, ui: &mut Ui) {
     LayerHeader::new(&props.scope, props.modes, props.read_only).show(ui);
 }
 
+/// What an app's Controls field shows, and where its input goes.
+#[derive(MemoProps)]
+struct ControlsView<'a> {
+    #[memo_props(hash = "a plain enum")]
+    controls: ControlDerivation,
+    help: RowHelp,
+    editable: bool,
+    picked: Outbox<'a, EditEvents<ControlDerivation>>,
+}
+
+fn controls_view(props: &mut ControlsView<'_>, ui: &mut Ui) {
+    let ControlsView { controls, help, editable, picked } = props;
+    let entries = [Entry::new(ControlDerivation::Preserve, "same"), Entry::new(ControlDerivation::Distinct, "distinct")];
+    Stack::new().fill_width().enabled(*editable).show(ui, |ui, _| {
+        Field::new("Controls".to_owned()).help(help.help()).show(ui, |ui, _| {
+            let shown = Segmented::new("Controls", Bind::given(*controls), &entries).show(ui);
+            if !shown.events.is_empty() {
+                picked.send(shown.events);
+            }
+        });
+    });
+}
+
 /// What a seed row shows, and where its input goes.
 #[derive(MemoProps)]
 struct SeedRow<'a> {
@@ -623,7 +632,7 @@ fn seed_row(props: &mut SeedRow<'_>, ui: &mut Ui) {
 }
 
 /// A field's help line: a hint, or the refusal of its last edit.
-#[derive(MemoProps)]
+#[derive(Clone, MemoProps)]
 enum RowHelp {
     Text(Label),
     Refused(Label),

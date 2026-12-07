@@ -11,7 +11,7 @@ use craft_theme_editor::code::{SourceInput, SourceKind, parse, source_code};
 use craft_theme_editor::{ModeLink, Selection, SessionEdit, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace, blocked_sources};
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::layout_components::Row;
-use craft_ui::testing::{Fixture, input, trial};
+use craft_ui::testing::{Fixture, MemoRun, input, last_frame_memo_runs, last_pass_memo_runs, trial};
 use egui::Vec2;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -102,6 +102,28 @@ fn typing_a_code_sets_the_source_in_every_linked_mode_as_one_undo_step() {
     assert!(inspector.color(Mode::Light).is_some() && inspector.color(Mode::Dark).is_some(), "both modes hold a pin");
     assert!(inspector.undo(), "one step");
     assert!(inspector.pin(Mode::Light).is_none() && inspector.pin(Mode::Dark).is_none(), "the undo removes both");
+}
+
+/// Typing into a source field runs neither the From nor the Contrast section: in every frame until the code is whole,
+/// both replay and neither is called.
+#[trial]
+fn typing_in_a_source_field_replays_the_from_and_contrast_sections() {
+    let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
+    inspector.click("Source ☾");
+    let release = |key| egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE };
+    let frames = [vec![input::key_press(egui::Key::A, egui::Modifiers::COMMAND)], vec![release(egui::Key::A)], vec![input::text("accent-")]];
+    for (at, events) in frames.into_iter().enumerate() {
+        inspector.fixture.frame(events);
+        for view in ["::FromView", "::ContrastView"] {
+            let count = |runs: Vec<(&'static str, egui::Id, MemoRun)>, how: MemoRun| {
+                runs.into_iter().filter(|(ty, _, run)| *run == how && ty.contains(view)).count()
+            };
+            assert_eq!(count(last_pass_memo_runs(inspector.fixture.ctx()), MemoRun::Replayed), 1, "frame {at} replays {view}");
+            assert_eq!(count(last_frame_memo_runs(inspector.fixture.ctx()), MemoRun::Ran), 0, "frame {at} calls no {view}");
+        }
+    }
+    inspector.fixture.frame(vec![input::text("3")]).key(egui::Key::Enter, egui::Modifiers::NONE).frame(Vec::new());
+    assert!(inspector.color(Mode::Light).is_some() && inspector.color(Mode::Dark).is_some(), "the code is set in both modes");
 }
 
 #[trial]
