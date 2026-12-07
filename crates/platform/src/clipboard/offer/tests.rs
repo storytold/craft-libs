@@ -553,6 +553,20 @@ fn drop_files(names: &[&str], wide: bool) -> Vec<u8> {
     block
 }
 
+/// The shell's count of a Windows file list decides whether the list is copied at all.
+#[test]
+fn a_windows_file_count_past_the_limit_is_refused_before_the_copy() {
+    use super::file_count_within;
+    use crate::clipboard::types::ClipboardError;
+    const MAX: usize = 1024;
+    assert!(matches!(file_count_within(None, MAX), Ok(false)));
+    assert!(matches!(file_count_within(Some(0), MAX), Ok(false)));
+    assert!(matches!(file_count_within(Some(1), MAX), Ok(true)));
+    assert!(matches!(file_count_within(Some(MAX as u32), MAX), Ok(true)));
+    assert!(matches!(file_count_within(Some(MAX as u32 + 1), MAX), Err(ClipboardError::TooManyFiles { limit: MAX })));
+    assert!(matches!(file_count_within(Some(u32::MAX), MAX), Err(ClipboardError::TooManyFiles { limit: MAX })));
+}
+
 /// Ported from VectorCraft. A Windows file list is counted in its block before its names are read.
 #[test]
 fn a_windows_file_list_is_counted_before_its_names_are_read() {

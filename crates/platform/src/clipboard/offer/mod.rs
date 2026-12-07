@@ -318,6 +318,17 @@ fn utf16_text(prefix: &[u8], size: usize, limit: u64) -> Result<String, Clipboar
     Ok(text)
 }
 
+/// Whether a Windows file list the shell counted `count` files in may be copied with `limit` files at most: `Ok(true)`
+/// when it may, `Ok(false)` when there is no list to copy (no count, or no files), and `TooManyFiles` past `limit`.
+#[cfg(any(windows, test))]
+fn file_count_within(count: Option<u32>, limit: usize) -> Result<bool, ClipboardError> {
+    match count.map(usize::try_from) {
+        None | Some(Ok(0)) => Ok(false),
+        Some(Ok(count)) if count <= limit => Ok(true),
+        Some(_) => Err(ClipboardError::TooManyFiles { limit }),
+    }
+}
+
 /// The size of a Windows `DROPFILES` header.
 #[cfg(any(windows, test))]
 const DROPFILES_SIZE: usize = 20;

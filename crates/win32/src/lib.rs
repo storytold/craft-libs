@@ -1,5 +1,6 @@
 //! The Win32 calls that need `unsafe`, behind a safe API: subclassing a window's procedure with a handler, and
-//! making a window handle from its raw value, and copying an enhanced metafile's records. Windows only; the crate is empty elsewhere.
+//! making a window handle from its raw value, copying an enhanced metafile's records, and counting the clipboard's
+//! files. Windows only; the crate is empty elsewhere.
 //!
 //! This is the only crate (besides the benchmark's allocator) that allows `unsafe`; the design-lint rule
 //! `contract/unsafe-allow` names it. Every block says why it is sound.
@@ -77,6 +78,27 @@ pub fn clipboard_enhmetafile_bits(buffer: Option<&mut [u8]>) -> Option<u32> {
     // and it does for the whole call, since nothing here closes it. GDI writes at most `size` bytes, which is no
     // more than the length of `buffer`, and nothing with a null buffer.
     Some(unsafe { GetEnhMetaFileBits(handle, size, data) })
+}
+
+/// How many files the clipboard's file list (`CF_HDROP`) names, counted by the shell without copying the list. The
+/// calling thread must have the clipboard open: the list's handle is looked up and used in this one call and never
+/// leaves it. Returns `None` when no list handle can be had (the clipboard is not open on this thread, holds no file
+/// list, or its owner fails to render one).
+pub fn clipboard_file_count() -> Option<u32> {
+    use windows_sys::Win32::System::DataExchange::GetClipboardData;
+    use windows_sys::Win32::UI::Shell::DragQueryFileW;
+    /// `CF_HDROP`.
+    const CF_HDROP: u32 = 15;
+    // SAFETY: GetClipboardData takes no pointers and returns null when this thread does not have the clipboard open
+    // or it holds no file list.
+    let handle: *mut c_void = unsafe { GetClipboardData(CF_HDROP) };
+    if handle.is_null() {
+        return None;
+    }
+    // SAFETY: `handle` is the clipboard's file list, which stays valid while this thread keeps the clipboard open, and
+    // it does for the whole call. With the index 0xFFFFFFFF, DragQueryFileW writes nothing and returns the file count,
+    // so the null buffer and its length 0 are never used.
+    Some(unsafe { DragQueryFileW(handle, u32::MAX, std::ptr::null_mut(), 0) })
 }
 
 fn handlers<R>(f: impl FnOnce(&mut HashMap<isize, Handler>) -> R) -> R {

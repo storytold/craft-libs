@@ -15,8 +15,8 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use clipboard_win::{Clipboard, EnumFormats, formats as cf, raw};
 
 use super::{
-    MAX_FILE_LIST_BYTES, Plan, Primary, arboard_write, drop_files_within, read_enhmetafile_with, read_padded, read_stable, utf16_prefix, utf16_text,
-    wrap_cf_html,
+    MAX_FILE_LIST_BYTES, Plan, Primary, arboard_write, drop_files_within, file_count_within, read_enhmetafile_with, read_padded, read_stable,
+    utf16_prefix, utf16_text, wrap_cf_html,
 };
 use crate::clipboard::dib::{Copied, Decoded, opaque_bmp, png_image, read_dibs, read_result};
 use crate::clipboard::types::{ClipboardError, ClipboardImage, EMF, EPS, HTML, MATHML, PNG, RTF, SVG, TEXT, URI_LIST};
@@ -261,9 +261,9 @@ pub(super) fn text(_state: &mut State, limit: u64) -> Result<Option<String>, Cli
     utf16_text(&prefix, size.get(), limit).map(Some)
 }
 
-/// The copied files (`CF_HDROP`), counted in the list's block before any name is copied ([`drop_files_within`]):
-/// `TooLarge` when the block is larger than [`MAX_FILE_LIST_BYTES`], `TooManyFiles` when it names more than `limit`
-/// files, and
+/// The copied files (`CF_HDROP`), counted by the shell before the list's block is copied ([`file_count_within`]) and
+/// again in the copied block before any name is read ([`drop_files_within`]): `TooLarge` when the block is larger than
+/// [`MAX_FILE_LIST_BYTES`], `TooManyFiles` when it names more than `limit` files, and
 /// `Ok(None)` when the block cannot be read, is not a whole list, or its paths cannot be read.
 pub(super) fn files(_state: &mut State, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
     let _open = open()?;
@@ -273,6 +273,10 @@ pub(super) fn files(_state: &mut State, limit: usize) -> Result<Option<Vec<PathB
     let Some(size) = raw::size(cf::CF_HDROP) else { return Ok(None) };
     if size.get() > MAX_FILE_LIST_BYTES {
         return Err(ClipboardError::TooLarge { limit: MAX_FILE_LIST_BYTES as u64 });
+    }
+    // The shell counts the names in place, so a list past `limit` is refused before its block is copied.
+    if !file_count_within(craft_win32::clipboard_file_count(), limit)? {
+        return Ok(None);
     }
     let mut block = Vec::new();
     if raw::get_vec(cf::CF_HDROP, &mut block).is_err() {
