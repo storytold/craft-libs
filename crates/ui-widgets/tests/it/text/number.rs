@@ -823,6 +823,20 @@ fn a_whole_only_popup_slider_drags_in_whole_units_without_a_step() {
     }
 }
 
+#[trial]
+fn a_reversed_fractional_popup_slider_decreases_when_dragged_right() {
+    use craft_ui::contract::Role;
+    let story = craft_ui::testing::Story::new("reversed_popup_slider", |ui, data| {
+        let (min, max) = (0.0, 100.0);
+        NumberField::new("Opacity", data.bind("value", Some(50.0))).range(min..=max).popup_slider(max..=min).show(ui).into()
+    });
+    let mut fixture = craft_ui::testing::Fixture::story(&story);
+    fixture.settle();
+    let chevron = fixture.by_role(Role::BUTTON).first().expect("the chevron").center();
+    fixture.drag_at(chevron, Vec2::new(30.0, 0.0)).settle();
+    assert!(fixture.data().value("value", Some(50.0)).is_some_and(|value| value < 50.0));
+}
+
 /// The wheel over a field's open presets list scrolls the list, though the field keeps focus after Enter: the focused
 /// field's share of the wheel stops at a popup opened above it.
 #[trial]

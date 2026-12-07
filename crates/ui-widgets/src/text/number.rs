@@ -971,7 +971,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             if self.whole_only {
                 shown = shown.start().min(*shown.end()).ceil()..=shown.start().max(*shown.end()).floor();
             }
-            if !shown.is_empty() {
+            if !self.whole_only || !shown.is_empty() {
                 scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown).modifiers(self.pointer_modifiers));
             }
         }
