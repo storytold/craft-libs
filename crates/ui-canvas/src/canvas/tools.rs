@@ -9,7 +9,7 @@
 use super::navigate::{BirdsEyeView, FlickPan, NavigationOptions, PanRest, pan, whole_device_pixels};
 use super::readout::angle_row;
 use super::rotate::ViewTurn;
-use super::zoom_motion::{HoldZoom, RectZoom, ZoomDrag};
+use super::zoom_motion::{HoldZoom, ZoomDrag};
 use super::{CanvasTool, CanvasWords, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use crate::primitives::{Draw, PaintShape, StrokeWidth};
 use crate::runtime::env::Label;
@@ -835,21 +835,10 @@ impl CanvasTool for ZoomTool {
         }
         let mut view = space.view;
         let mut drag = drag;
+        // Shift held at the release fills the view with the rectangle.
+        drag.fill(pointer.mods.shift);
         drag.drag(&mut view, pointer.pos, size, ppp, &scheme);
-        // Shift held at the release fills the view with a rectangle on the document instead of fitting it; one that
-        // runs onto the pasteboard keeps the fit, and zooming out wins.
-        let on_document = drag.rect().is_some_and(|rect| {
-            [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].into_iter().all(|corner| {
-                let at = view.to_doc(corner);
-                (0.0..=size.width).contains(&at.x) && (0.0..=size.height).contains(&at.y)
-            })
-        });
-        let how = match (out, pointer.mods.shift && on_document) {
-            (true, _) => RectZoom::Out,
-            (false, true) => RectZoom::Fill,
-            (false, false) => RectZoom::Fit,
-        };
-        drag.release(&mut view, how, size, ppp, cx.slop, &scheme);
+        drag.release(&mut view, out, size, ppp, cx.slop, &scheme);
         cx.set_view(view);
     }
 

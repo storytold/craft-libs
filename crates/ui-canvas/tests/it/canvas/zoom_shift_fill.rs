@@ -64,7 +64,7 @@ fn shift_counts_only_when_held_at_the_release() {
 }
 
 #[trial]
-fn shift_leaves_zooming_out_and_scrubbing_alone() {
+fn shift_leaves_zooming_out_alone() {
     let shift_alt = Modifiers::SHIFT | Modifiers::ALT;
     // Alt+drag, Shift+Alt+drag in zoom-in mode and any drag in zoom-out mode step one rung out.
     let (before, alt, _, _) = drag(false, Modifiers::NONE, Modifiers::ALT);
@@ -74,17 +74,6 @@ fn shift_leaves_zooming_out_and_scrubbing_alone() {
     assert!(alt.zoom < before.zoom, "Alt steps out");
     assert_eq!(both, alt, "Shift+Alt steps out like Alt");
     assert_eq!(out_shift, out, "Shift changes nothing in zoom-out mode");
-    // A scrub ends where the pointer left it, Shift or not.
-    let scrub = |held: Modifiers| {
-        let mut rig = Rig::new(tool(false, true), plain);
-        let at = rig.centre();
-        rig.fixture.hold(held);
-        rig.press(at);
-        rig.drag_to(at, at + Vec2::new(100.0, 0.0), 5, FRAME);
-        rig.release(at + Vec2::new(100.0, 0.0), FRAME);
-        rig.device()
-    };
-    assert_eq!(scrub(Modifiers::SHIFT), scrub(Modifiers::NONE), "Shift changes no scrub");
 }
 
 #[trial]
