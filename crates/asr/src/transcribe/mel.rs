@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn impossible_feature_buffer_returns_an_error() {
-        let error = zeroed(usize::MAX / 8, "power spectrum").unwrap_err();
+        let error = zeroed(usize::MAX / 2, "power spectrum").unwrap_err();
         assert!(error.contains("not enough memory for the power spectrum"), "{error}");
         assert!(cells(usize::MAX, N_BINS, "power spectrum").is_err());
     }

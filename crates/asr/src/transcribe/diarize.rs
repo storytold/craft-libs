@@ -50,6 +50,23 @@ const FRAME_TICKS: i64 = TICKS_PER_SAMPLE * crate::transcribe::mel::HOP as i64;
 /// transcript instead of making a document-controlled amount of work.
 const MAX_CLUSTER_CHUNKS: usize = 256;
 
+/// Why [`diarize`] gave every word one speaker without comparing voices. The speaker keeps the plain
+/// name `Speaker 1`; an app that wants to tell the user shows its own (translated) notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Degraded {
+    /// More turns than the clustering bound (256); long interviews reach it.
+    TooManyTurns,
+    /// The voice features of the recording could not be allocated.
+    OutOfMemory,
+}
+
+/// What [`diarize`] did: the number of speakers, and why it fell back to one when it did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Labelling {
+    pub speakers: usize,
+    pub degraded: Option<Degraded>,
+}
+
 /// Word index ranges of the chunks.
 pub fn chunks(t: &Transcript, p: &Params) -> Vec<std::ops::Range<usize>> {
     let w = &t.words;
@@ -112,30 +129,30 @@ fn rms_distance(a: &[f32], b: &[f32]) -> f32 {
 }
 
 /// Label the speakers of `t` from `audio` (mono 16 kHz, the transcript's time base). Replaces
-/// `t.speakers` and every word's speaker; returns the number of speakers found.
-pub fn diarize(audio: &[f32], t: &mut Transcript, p: &Params) -> usize {
+/// `t.speakers` and every word's speaker; returns the number of speakers found, and why every word
+/// got one speaker when the voices could not be compared.
+pub fn diarize(audio: &[f32], t: &mut Transcript, p: &Params) -> Labelling {
     let ch = chunks(t, p);
     if t.words.is_empty() {
         t.speakers.clear();
-        return 0;
+        return Labelling { speakers: 0, degraded: None };
     }
-    let one = |t: &mut Transcript, reason: Option<&str>| {
-        let name = reason.map_or_else(|| "Speaker 1".to_string(), |why| format!("Speaker 1 (speaker labeling degraded: {why})"));
-        t.speakers = vec![Speaker { name }];
+    let one = |t: &mut Transcript, degraded: Option<Degraded>| {
+        t.speakers = vec![Speaker { name: "Speaker 1".into() }];
         for w in &mut t.words {
             w.speaker = Some(0);
         }
-        1
+        Labelling { speakers: 1, degraded }
     };
     if ch.len() < 2 {
         return one(t, None);
     }
     if ch.len() > MAX_CLUSTER_CHUNKS {
-        return one(t, Some("too many turns to cluster"));
+        return one(t, Some(Degraded::TooManyTurns));
     }
     let (frames, energy, mfcc) = match mfcc_frames(audio) {
         Ok(features) => features,
-        Err(_) => return one(t, Some("not enough memory for voice features")),
+        Err(_) => return one(t, Some(Degraded::OutOfMemory)),
     };
     // chunk vectors: mean and std of MFCC 1..N over voiced frames
     let dim = 2 * (N_MFCC - 1);
@@ -249,7 +266,7 @@ pub fn diarize(audio: &[f32], t: &mut Transcript, p: &Params) -> usize {
         }
     }
     t.speakers = (0..order.len()).map(|i| Speaker { name: format!("Speaker {}", i + 1) }).collect();
-    order.len()
+    Labelling { speakers: order.len(), degraded: None }
 }
 
 #[cfg(test)]
@@ -313,7 +330,7 @@ mod tests {
             audio.extend(&silence);
         }
         let mut t = Transcript { words, ..Default::default() };
-        let n = diarize(&audio, &mut t, &Params::default());
+        let n = diarize(&audio, &mut t, &Params::default()).speakers;
         assert_eq!(n, 2);
         for (k, &is_a) in turns.iter().enumerate() {
             let want = if is_a { 0 } else { 1 };
@@ -330,14 +347,14 @@ mod tests {
         let audio = voice(140.0, [(500.0, 90.0), (1500.0, 120.0)], 12.0, 1);
         let words = (0..20).map(|i| Word::new("x", seconds_tick(i as f64 * 0.6), seconds_tick(i as f64 * 0.6 + 0.4))).collect();
         let mut t = Transcript { words, ..Default::default() };
-        assert_eq!(diarize(&audio, &mut t, &Params::default()), 1);
+        assert_eq!(diarize(&audio, &mut t, &Params::default()).speakers, 1);
         assert!(t.words.iter().all(|w| w.speaker == Some(0)));
     }
 
     #[test]
     fn a_transcript_without_words_keeps_no_speakers() {
         let mut t = Transcript { speakers: vec![Speaker { name: "Speaker 1".into() }], ..Default::default() };
-        assert_eq!(diarize(&[], &mut t, &Params::default()), 0);
+        assert_eq!(diarize(&[], &mut t, &Params::default()).speakers, 0);
         assert!(t.speakers.is_empty(), "the old labels are replaced, as the docs say");
     }
 
@@ -372,8 +389,9 @@ mod tests {
     fn excessive_turns_fall_back_without_clustering() {
         let words = (0..=MAX_CLUSTER_CHUNKS).map(|i| Word::new("x", seconds_tick(i as f64 * 2.0), seconds_tick(i as f64 * 2.0 + 1.0))).collect();
         let mut t = Transcript { words, ..Default::default() };
-        assert_eq!(diarize(&[], &mut t, &Params::default()), 1);
+        assert_eq!(diarize(&[], &mut t, &Params::default()), Labelling { speakers: 1, degraded: Some(Degraded::TooManyTurns) });
         assert!(t.words.iter().all(|word| word.speaker == Some(0)));
-        assert!(t.speakers[0].name.contains("speaker labeling degraded"));
+        // the reason is returned, not written into a name the user sees, renames and exports
+        assert_eq!(t.speakers[0].name, "Speaker 1");
     }
 }
