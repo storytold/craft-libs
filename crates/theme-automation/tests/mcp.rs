@@ -167,6 +167,21 @@ async fn files_stay_inside_the_roots_and_the_library_needs_its_grant() {
     let result = call(&client, "theme_export", json!({ "id": "mine", "path": "copy.json" })).await;
     assert_eq!(refusal(&result)["error"], "exists");
 
+    let again = ok(&call(&client, "theme_export", json!({ "id": "mine", "path": "copy.json", "replace": true })).await);
+    assert_eq!(again["path"], first["path"]);
+
+    // An exported built-in imports as a new library theme based on it.
+    ok(&call(&client, "theme_export", json!({ "id": SUITE_DEFAULT, "path": "builtin.json" })).await);
+    std::fs::copy(setup.write.path().join("builtin.json"), setup.read.path().join("builtin.json")).unwrap();
+    let copy = ok(&call(&client, "theme_import", json!({ "path": "builtin.json" })).await);
+    let copy_id = copy["theme"].as_str().unwrap().to_owned();
+    assert!(!copy_id.starts_with("craft."), "{copy}");
+    let file = ok(&call(&client, "theme_inspect", json!({ "id": copy_id, "view": "file" })).await);
+    assert_eq!(file["file"]["based_on"]["id"], SUITE_DEFAULT, "{file}");
+    let on_disk =
+        Store::open(&SuiteDir::at(setup.library.path()), StoreOptions::new("mcp tests")).load_theme(&ThemeId::parse(&copy_id).unwrap()).unwrap();
+    assert_eq!(craft_theme::format::parse(&on_disk.bytes).unwrap().theme.id.as_str(), copy_id);
+
     // The exported file is a theme file: importing it from a read root works.
     std::fs::copy(setup.write.path().join("copy.json"), setup.read.path().join("in.json")).unwrap();
     let imported = ok(&call(&client, "theme_import", json!({ "path": "in.json" })).await);

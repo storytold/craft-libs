@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use craft_mcp::roots::{Access, Roots};
+use craft_theme::edit::copy_of;
 use craft_theme::format::{self, MAX_SHARED_THEME_BYTES};
 use craft_theme::{ThemeDef, ThemeId, builtins};
 use craft_theme_store::{SelectionChange, Store};
@@ -147,6 +148,14 @@ impl Host for Headless {
             Ok(true) => return Err(CommandError::invalid("too-large")),
             Ok(false) => std::fs::read(&path).map_err(|e| CommandError::invalid(format!("io: {e}")))?,
         };
+        // An exported built-in carries a reserved id: as a copy it becomes a library theme named like New Theme names one.
+        if as_copy
+            && let Ok(file) = format::parse_shared(&bytes)
+            && file.theme.id.is_builtin()
+        {
+            let theme = copy_of(&file.theme, &file.theme.name).ok_or_else(|| CommandError::invalid("name"))?;
+            return self.create(theme);
+        }
         let imported = store.import(&bytes, as_copy)?;
         let id = imported.record.theme.id;
         self.last = Some(id.clone());
