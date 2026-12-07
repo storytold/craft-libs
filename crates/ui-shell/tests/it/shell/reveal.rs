@@ -7,7 +7,7 @@ use craft_ui::display::Text;
 use craft_ui::runtime::env::{RevealEdge, RootEnv, WindowKey};
 use craft_ui::runtime::focus::{KeyUse, host_canvas};
 use craft_ui::runtime::frame::{ChromeToggle, request_chrome_toggle};
-use craft_ui::shell::{AppShell, ChromeState, ScreenMode, Slot, chrome_state};
+use craft_ui::shell::{AppShell, ChromeState, EDGE_REVEAL_STRIP, ScreenMode, Slot, chrome_state};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Frames, trial};
 use egui::{Event, Key, Modifiers, Pos2, Rect, Sense, ViewportId, pos2};
@@ -34,7 +34,8 @@ struct Seen {
     slots: Vec<&'static str>,
     revealed: bool,
     panels_hidden: bool,
-    body: Rect,
+    /// The shell's whole rect, edge strips included.
+    window: Rect,
     tools: Option<Rect>,
 }
 
@@ -47,6 +48,7 @@ fn pass(windows: &mut Frames, mode: &mut ScreenMode, events: Vec<Event>) -> Seen
 fn shell_pass(windows: &mut Frames, mode: &mut ScreenMode, events: Vec<Event>, delay_sides: bool) -> Seen {
     let mut seen = None;
     windows.frame(events, |ui| {
+        let window = ui.max_rect();
         let shell = AppShell::new(WindowKey::main())
             .screen_mode(Bind::bound(&mut *mode))
             .delay_side_reveal(delay_sides)
@@ -85,7 +87,7 @@ fn shell_pass(windows: &mut Frames, mode: &mut ScreenMode, events: Vec<Event>, d
             slots: out.regions.slots.iter().map(|(key, _)| *key).collect(),
             revealed: out.revealed,
             panels_hidden: out.panels_hidden,
-            body: out.regions.body,
+            window,
             tools: out.regions.slots.iter().find_map(|(key, rect)| (*key == "tools").then_some(*rect)),
         });
     });
@@ -154,7 +156,7 @@ impl Delayed {
         }
         let hidden = shell.after(0.0);
         assert!(hidden.slots.is_empty(), "the starting window shows the body only");
-        shell.window = hidden.body;
+        shell.window = hidden.window;
         shell
     }
 
@@ -215,7 +217,7 @@ fn returning_to_the_panel_cancels_hide_and_a_later_exit_gets_a_full_delay() {
     assert_eq!(shell.after(0.7).slots, ["tools"]);
     let rail = shell.after(0.2).tools.expect("the revealed rail has settled before exit");
     let inside = rail.center();
-    assert!(inside.x > shell.window.left() + 8.0, "return inside the rail, beyond the edge strip");
+    assert!(inside.x > shell.window.left() + EDGE_REVEAL_STRIP, "return inside the rail, beyond the edge strip");
     shell.frame(vec![moved(HERE)]);
     assert_eq!(shell.after(0.0).slots, ["tools"]);
     assert_eq!(shell.after(0.2).slots, ["tools"]);

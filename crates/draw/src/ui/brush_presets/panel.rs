@@ -112,8 +112,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
             mut state,
             mut diameter,
             max_size,
-            mut selected,
-            mut drop_zone,
+            selected,
+            drop_zone,
             import,
             delete_keys,
             label_double_click_rename,
@@ -145,15 +145,17 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
             }
             let mut browser = PresetBrowser::new(label.clone(), state.reborrowed(), source)
                 .toolbar(true)
+                .group_search(true)
+                .view_selection(true)
                 .reorder(PresetReorder::items_and_groups())
                 .thumb_range(BRUSH_THUMBS)
                 .delete_keys(delete_keys)
                 .label_double_click_rename(label_double_click_rename)
                 .footer(footer);
-            if let Some(key) = selected.take() {
+            if let Some(key) = selected.clone() {
                 browser = browser.selection(Bind::given(Selection::single(key)));
             }
-            if let Some(zone) = drop_zone.take() {
+            if let Some(zone) = drop_zone {
                 browser = browser.drop_zone(zone);
             }
             let listed = browser.show(ui);

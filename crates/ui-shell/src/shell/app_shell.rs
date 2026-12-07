@@ -9,8 +9,8 @@ pub(crate) mod stories;
 pub use self::dialogs::{ShellDialogsCx, WindowDialogs};
 use super::canvas_shell::slots as keys;
 use super::options_place::{FloatingBar, OptionsBarDrag, OptionsBarPlace, PlaceTarget};
-use super::regions::{Claim, SlotSize, layout};
-use super::reveal::{Aim, Reveal, Tracking};
+use super::regions::{Claim, SlotSize, layout, layout_with_cover};
+use super::reveal::{Aim, Reveal, Tracking, clear_strips};
 use super::screen_mode::{FollowBy, ScreenMode, ScreenModeCommands, ScreenModeFollow, ScreenModeSet};
 use super::title_bar::PageBand;
 use super::words::ShellWords;
@@ -942,10 +942,16 @@ impl<'a, S> AppShell<'a, S> {
                         overlay: !paged && covers(&placed.slot, only || (bars && placed.bars)),
                     })
                     .collect();
-                let regions = layout(cx.rect, &claims, rtl);
-                (visible, claims, regions)
+                let (mut regions, cover) = layout_with_cover(cx.rect, &claims, rtl);
+                // In standard screen mode the body leaves the edge reveal's strips free where they reveal hidden
+                // panels: both sides after Tab, the end after Shift+Tab.
+                if !paged && allow_reveal && mode == ScreenMode::Standard {
+                    let (start, end) = (bars, bars || kept.reveal.panels_hidden());
+                    regions.body = clear_strips(regions.body, cx.rect, start, end, rtl);
+                }
+                (visible, claims, regions, cover)
             };
-            let (mut visible, mut claims, mut regions) = plan(is_dropped);
+            let (mut visible, mut claims, mut regions, mut cover) = plan(is_dropped);
             // A press in the body folds the drop-down slot away; a press in the slot itself, which lies over the body,
             // is the slot's own. Only the pass that receives the press sees it: a rerun pass of the frame has none.
             if is_dropped
@@ -959,7 +965,7 @@ impl<'a, S> AppShell<'a, S> {
                     .any(|(placed, _)| regions.slots.iter().any(|(key, rect)| *key == placed.slot.key() && rect.contains(press.origin)))
             {
                 is_dropped = false;
-                (visible, claims, regions) = plan(is_dropped);
+                (visible, claims, regions, cover) = plan(is_dropped);
             }
             if is_dropped != dropped_before {
                 let event = EditEvent::set(Mixed::Same(dropped_before), is_dropped, Arc::from(""), None);
@@ -983,7 +989,12 @@ impl<'a, S> AppShell<'a, S> {
                 .with_tab_reveal(kept.reveal.tab())
                 .with_panels_hidden(chrome.panels_hidden)
                 .with_chrome_hidden(chrome.chrome_hidden)
+                .with_dock_flipped(kept.reveal.dock_flipped())
                 .with_reveals_key(sub(cx.id, "reveals"));
+            // Revealed panels start below the revealed bars that cover the body, not under them.
+            if only {
+                shell = shell.with_reveal_room(cover);
+            }
             // The room an embedded shell shows: its rect less what a scroll or a parent clips. Its dialogs are contained in
             // it.
             let region = cx.rect.intersect(ui.clip_rect());
