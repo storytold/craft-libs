@@ -5,7 +5,7 @@ use crate::contract::{PastEnd, Props as _, ShowContainer as _};
 use crate::primitives::IconSpec;
 use crate::sections::sample::body;
 use crate::sections::{Panel, Section};
-use crate::testing::{Drive, StoryData, StoryOutput, story};
+use crate::testing::{Drive, StoryData, StoryOutput, room_height, stage_fitting, story};
 use craft_behavior::IconId;
 use egui::Ui;
 use std::cell::Cell;
@@ -19,10 +19,13 @@ fn sections() -> Vec<JumpSection<u8>> {
 }
 
 /// A panel whose strip holds the jump tabs over its sections; `sections_shown` cuts the body to its first sections.
-/// `jump` asks the section of that key to start at the view's start, as a tab click does.
+/// `jump` asks the section of that key to start at the view's start, as a tab click does. The panel fills the room of
+/// its card, as a docked panel fills its dock, so a body taller than that room scrolls under the strip.
 fn jump_panel(ui: &mut Ui, sections_shown: usize, jump: Option<u8>) -> StoryOutput {
     let sections = sections();
     let jumped = Cell::new(jump);
+    let height = room_height(ui);
+    let room = stage_fitting(ui, |_| height);
     let shown = Panel::new("Properties")
         .past_end(PastEnd::WhenScrolling)
         .strip(|ui, cx| {
@@ -31,7 +34,7 @@ fn jump_panel(ui: &mut Ui, sections_shown: usize, jump: Option<u8>) -> StoryOutp
                 jumped.set(out.jumped);
             }
         })
-        .show(ui, |ui, _| {
+        .show_at(ui, room, |ui, _| {
             let jump = jumped.get();
             for section in sections.iter().take(sections_shown) {
                 JumpTabs::section(ui, &section.key, jump.as_ref(), 120.0, |ui| {
