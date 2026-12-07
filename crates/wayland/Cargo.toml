@@ -1,6 +1,6 @@
 [package]
 name = "craft-wayland"
-description = "The Wayland surface call that needs `unsafe`, behind a safe API, so no other crate allows `unsafe`."
+description = "The Wayland calls that need `unsafe` (unmapping a window, reading pen tablet events on its connection), behind a safe API, so no other crate allows `unsafe`."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,16 @@ raw-window-handle = "0.6"
 wayland-client = "0.31"
 # The window's own `wl_display` and `wl_surface` as a connection and a proxy, from their raw handles.
 wayland-backend = { version = "0.3", features = ["client_system"] }
+# The tablet v2 protocol (stable) and cursor-shape v1, for the pen reader. wayland-protocols builds cursor-shape v1 only
+# with both `staging` and `unstable`.
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+# The pen reader's bounded wait on the connection's socket.
+rustix = { version = "1", features = ["event"] }
+
+# The pen reader's tests run an in-process compositor.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-server = "0.31"
+wayland-protocols = { version = "0.32", features = ["server"] }
 
 # The workspace table with `unsafe_code` at `deny`: `lib.rs` allows it for this crate's FFI calls, and design-lint's
 # `contract/unsafe-allow` rule names this crate's source as one of the places that may. Cargo cannot override one

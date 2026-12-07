@@ -47,7 +47,7 @@ impl ClipboardProbe {
                 loop {
                     if wanted {
                         // This thread may wait here for a slow owner; the UI's never does.
-                        let verdict = backend.has(&mimes);
+                        let verdict = backend.has_in_background(&mimes);
                         if sent != Some(verdict) {
                             if verdict_tx.send(verdict).is_err() {
                                 break;

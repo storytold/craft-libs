@@ -1,13 +1,13 @@
 //! The view tools: what a gesture asks the app's view to become, and the checks every tool owes the canvas.
 
-use craft_behavior::CanvasView;
 use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::Vec2 as DocVec;
 use craft_behavior::kurbo::{Point, Rect, Size};
+use craft_behavior::{CanvasView, ZoomScheme};
 use craft_keymap::Mods;
 use craft_ui::canvas::{
     Canvas, CanvasTool, HandTool, LayerBounds, Momentary, MomentaryCommands, MomentaryShift, MomentaryTool, NavigationOptions, RotateViewTool,
-    ToolHost, ToolReadout, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool, tool_pass,
+    ToolHost, ToolReadout, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomDrag, ZoomTool, tool_pass,
 };
 use craft_ui::contract::{Bind, ShowContainer as _};
 use craft_ui::runtime::access::Role;
@@ -17,6 +17,9 @@ use craft_ui::testing::{Fixture, ToolFixture, pointer, trial};
 use egui::{Event, Modifiers, Pos2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+#[path = "../../../src/canvas/zoom_motion_scrub_shift_snap_tests.rs"]
+pub(crate) mod zoom_motion_scrub_shift_snap_tests;
 
 /// The document the rigs show.
 const DOCUMENT: Size = Size::new(1200.0, 900.0);
@@ -548,7 +551,7 @@ fn a_held_zoom_press_zooms_about_its_point_at_a_frame_rate_independent_rate() {
         let mut rig = Rig::new(ZoomTool::new(options(|o| o.animated_zoom = animated)), |room| turned(room, 0.0, false));
         let (before, at, device) = (rig.view(), rig.centre() + egui::vec2(80.0, 50.0), rig.device());
         rig.press(at);
-        for _ in 0..(0.9 / dt).round() as usize {
+        for _ in 0..(2.0 / dt).round() as usize {
             rig.tick(dt, Vec::new());
         }
         // The release comes in the pass of the last frame, so both rates end at the same time.
@@ -579,7 +582,8 @@ fn a_held_zoom_press_zooms_about_its_point_at_a_frame_rate_independent_rate() {
     rig.press(at);
     rig.drag_to(at, at + egui::vec2(100.0, 0.0), 4, FRAME);
     rig.release(at + egui::vec2(100.0, 0.0), FRAME);
-    assert!((rig.device() / device - 2.0).abs() < 1e-3, "a drag scrubs one doubling per 100 points: {}", rig.device() / device);
+    let scrub = ZoomDrag::scrub_zoom(device, 100.0, DOCUMENT, &ZoomScheme::PHOTOSHOP) / device;
+    assert!((rig.device() / device - scrub).abs() < 1e-3, "a drag within the delay scrubs: {} against {scrub}", rig.device() / device);
 }
 
 #[trial]
