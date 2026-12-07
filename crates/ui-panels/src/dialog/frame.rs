@@ -279,7 +279,7 @@ pub fn close_action(closable: bool) -> &'static [HeaderAction] {
 }
 
 /// The space between a dialog's regions: under the header's rule, above the footer and beside a column of buttons.
-const REGION_GAP: Gap = Gap::Section;
+pub(super) const REGION_GAP: Gap = Gap::Section;
 
 /// The header region of a dialog shell: the title row, a rule under it and the region gap before the body.
 #[doc(hidden)]

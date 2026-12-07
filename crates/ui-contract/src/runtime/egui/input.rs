@@ -552,10 +552,10 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                 }
                 Event::PointerGone => events.push(PointerEvent::Gone),
                 Event::WindowFocused(false) => focus_lost = true,
-                Event::Touch { id, phase, pos, force, .. } => {
+                Event::Touch { device_id, id, phase, pos, force } => {
                     touched = true;
                     touches.push(Finger { id: *id, phase: *phase, pos: *pos });
-                    let force = touch_force.feed(*id, *phase, *force);
+                    let force = touch_force.feed((*device_id, *id), *phase, *force);
                     // A contact that ends with a force keeps it for the release; one without keeps the pass's.
                     if *phase != TouchPhase::End || force.is_some() {
                         touch_sample = force.map(PointerSample::new);
@@ -643,15 +643,19 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
 /// at a light tap, and in a stroke's last moves as the pen lifts. A pen's contact then keeps the force it last reported,
 /// or 0 at its press, as the pen feed keeps the pressure the pen left with (`PenSource::drain`); read as no force, those
 /// moves would paint at a mouse's full pressure. A finger on a screen without force sensing reports none and stays at
-/// none, also after a pen: a pen is known by its own touch id, which keeps while it is in range.
+/// none, also after a pen: a pen is known by its own device and touch id, which keep while it is in range. A finger on
+/// another device that is given the same touch id is not that pen.
 #[derive(Default)]
 struct TouchForce {
-    /// The touch ids known as a pen's, oldest first: one moved with no contact down (a hover, which a finger never
+    /// The contacts known as a pen's, oldest first: one moved with no contact down (a hover, which a finger never
     /// makes) or reported a force.
-    pens: Vec<egui::TouchId>,
+    pens: Vec<TouchKey>,
     /// The contacts down, oldest first, with the force each last reported.
-    contacts: Vec<(egui::TouchId, Option<f32>)>,
+    contacts: Vec<(TouchKey, Option<f32>)>,
 }
+
+/// A touch contact: the device that reports it and its touch id on that device.
+type TouchKey = (egui::TouchDeviceId, egui::TouchId);
 
 impl crate::runtime::frame::Stored for TouchForce {}
 
@@ -661,7 +665,7 @@ impl TouchForce {
     const MOST_KEPT: usize = 16;
 
     /// Keeps `id` as a pen's.
-    fn pen(&mut self, id: egui::TouchId) {
+    fn pen(&mut self, id: TouchKey) {
         if !self.pens.contains(&id) {
             if self.pens.len() >= Self::MOST_KEPT {
                 self.pens.remove(0);
@@ -671,7 +675,7 @@ impl TouchForce {
     }
 
     /// The force of touch event `id` in `phase` that reported `force`, after the contact's earlier events.
-    fn feed(&mut self, id: egui::TouchId, phase: TouchPhase, force: Option<f32>) -> Option<f32> {
+    fn feed(&mut self, id: TouchKey, phase: TouchPhase, force: Option<f32>) -> Option<f32> {
         let force = force.filter(|force| force.is_finite()).map(|force| force.clamp(0.0, 1.0));
         let at = self.contacts.iter().position(|(contact, _)| *contact == id);
         match phase {
@@ -982,6 +986,24 @@ pub(crate) fn take_separator(ctx: &Context, commit_on: &[char]) -> bool {
             }
         }
         true
+    })
+}
+
+/// Takes the characters `keeps` refuses out of the text typed this pass, dropping a typed text left empty; returns
+/// whether it took any. Pasted text arrives as a paste event and is left alone.
+pub(crate) fn take_refused(ctx: &Context, keeps: &dyn Fn(char) -> bool) -> bool {
+    ctx.input_mut(|input| {
+        let mut took = false;
+        input.events.retain_mut(|event| {
+            let egui::Event::Text(text) = event else { return true };
+            if text.chars().all(keeps) {
+                return true;
+            }
+            took = true;
+            text.retain(keeps);
+            !text.is_empty()
+        });
+        took
     })
 }
 
