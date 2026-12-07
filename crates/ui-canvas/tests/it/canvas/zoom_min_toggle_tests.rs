@@ -1,13 +1,15 @@
 //! Zoom Tool clicks at the document floor, including a minimum between two ladder rungs.
 
 use super::{CanvasView, Modifiers, Point, Rig, Size, ViewCommands, ViewTarget, ZoomTool, options, pinned, trial};
-use craft_behavior::ZoomScheme;
+use craft_behavior::{ZoomFloor, ZoomScheme};
 
 #[trial]
 fn an_opted_in_zoom_out_click_alternates_at_the_floor_about_the_pointer() {
-    let scheme = ZoomScheme::PHOTOSHOP;
+    // Photoshop's own floor never goes below 0.1 %, the lowest rung, so a scheme whose floor reaches lower stands in.
     // 3000 x 2001: the minimum is just under the 0.1 % rung, inside the ladder's rung tolerance. 3000 x 3000: the
     // minimum is below the lowest rung, so the way back has no rung to step to.
+    let mut scheme = ZoomScheme::PHOTOSHOP;
+    scheme.floor = ZoomFloor::shorter_side_within(2.0, 0.0001, 0.5);
     for (document, rung) in [
         (Size::new(3000.0, 2000.0), 0.002),
         (Size::new(2000.0, 1500.0), 0.002),
@@ -33,7 +35,7 @@ fn an_opted_in_zoom_out_click_alternates_at_the_floor_about_the_pointer() {
             });
             let mut tool = ZoomTool::new(nav);
             tool.out = !alt;
-            let mut rig = Rig::scaled_document(tool, ppp, nav, document, start);
+            let mut rig = Rig::scoped_document(tool, ppp, nav, document, scheme, start);
             assert!((rig.ppp() - ppp).abs() < f32::EPSILON, "the viewport uses the requested scale");
             assert!((rig.device() / minimum - 1.0).abs() <= f64::from(f32::EPSILON), "{document:?}: starts at the document minimum");
             if alt {
