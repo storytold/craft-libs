@@ -233,7 +233,12 @@ fn rotate_locked(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
         let pid = std::process::id();
         let lock = open_lock(&dir.join(names.instance_lock(pid)))?;
         let state = try_hold(&lock);
-        let can_retire = !matches!(state, Ok(false));
+        // Another logger in this process writes the file. Appending without the lock would let a
+        // later start move the file aside, and prune it, while this logger still writes to it.
+        if let Ok(false) = state {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "instance log is in use by another logger"));
+        }
+        let can_retire = state.is_ok();
         let held = state.unwrap_or(false);
         let path = dir.join(names.instance_log(pid));
         // Appended to only after a hand-over under this pid (a Unix `exec` restart), whose run
@@ -306,22 +311,33 @@ fn retire_instance_log(dir: &Path, names: LogNames, pid: u32, path: &Path) -> st
     // A file that cannot be renamed (on Windows, another reader without delete sharing) is
     // copied; the caller then truncates the original.
     if std::fs::rename(path, &free).is_err() {
-        let temporary = free.with_extension("log.tmp");
-        let mut target = File::options().write(true).create_new(true).open(&temporary)?;
-        let copied: std::io::Result<()> = (|| {
-            let mut source = File::open(path)?;
-            std::io::copy(&mut source, &mut target)?;
-            Ok(())
-        })();
-        drop(target);
-        let copied = copied.and_then(|()| std::fs::rename(&temporary, &free));
-        if let Err(e) = copied {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(e);
-        }
+        copy_aside(path, &free)?;
     }
     let _ = File::options().write(true).open(&free).and_then(|f| f.set_modified(std::time::SystemTime::now()));
     Ok(Some(free))
+}
+
+/// Copy `path` to `free` through `<free>.tmp`. A temporary file left by a run under this pid that
+/// stopped during its copy is removed first; [`ROTATE_LOCK`] keeps other starts out meanwhile.
+#[cfg(not(target_arch = "wasm32"))]
+fn copy_aside(path: &Path, free: &Path) -> std::io::Result<()> {
+    let temporary = free.with_extension("log.tmp");
+    match std::fs::remove_file(&temporary) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut target = File::options().write(true).create_new(true).open(&temporary)?;
+    let copied: std::io::Result<()> = (|| {
+        let mut source = File::open(path)?;
+        std::io::copy(&mut source, &mut target)?;
+        Ok(())
+    })();
+    drop(target);
+    let copied = copied.and_then(|()| std::fs::rename(&temporary, free));
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    copied
 }
 
 /// How long a restart marker stays valid. An `exec` replacement opens its log within this time;
@@ -469,6 +485,18 @@ fn ends_with_cap_note(file: &File, len: u64, max_bytes: u64) -> Option<bool> {
     Some(body == note.as_bytes())
 }
 
+/// Whether an earlier run's log `file` (`len` bytes long), appended to after it could not be moved
+/// aside, can take none of `sink`'s records: it ends with the cap note, or its first kept record
+/// (one byte when none is kept) would take it past the size cap.
+#[cfg(not(target_arch = "wasm32"))]
+fn fallback_is_full(file: &File, len: u64, sink: &Sink) -> bool {
+    if ends_with_cap_note(file, len, sink.max_bytes).unwrap_or(len > sink.max_bytes) {
+        return true;
+    }
+    let first = sink.pending.first().map_or(1, |line| u64::try_from(line.len()).unwrap_or(u64::MAX));
+    len.saturating_add(first) > sink.max_bytes
+}
+
 impl Sink {
     #[cfg(not(target_arch = "wasm32"))]
     fn append(&mut self, line: &str) {
@@ -535,8 +563,8 @@ pub struct LogFile {
 /// chain is left alone and this start writes `<stem>-<pid>.log`: rotating would move that
 /// instance's live log away. It appends to that file only after a hand-over under the same pid
 /// (see [`AppLogger::hand_over`]). Otherwise it moves a non-empty file aside to
-/// `<stem>-<pid>.<n>.log` first, and appends when that move fails or another logger holds the
-/// file's lock. Instance logs of exited instances, and the moved-aside logs, are each pruned to
+/// `<stem>-<pid>.<n>.log` first, and appends when that move fails. While another logger in this
+/// process holds the file's lock, it returns an error with kind `WouldBlock`. Instance logs of exited instances, and the moved-aside logs, are each pruned to
 /// the newest [`KEEP`]. On a file system without locks every start rotates. [`ROTATE_LOCK`] serialises two starts at once.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn rotate(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
@@ -693,10 +721,10 @@ impl AppLogger {
             Ok(LogFile { path, file, owner, append_fallback }) => {
                 let mut sink = self.sink.lock().unwrap_or_else(PoisonError::into_inner);
                 let len = file.metadata().map_or(0, |m| m.len());
-                if append_fallback && ends_with_cap_note(&file, len, sink.max_bytes).unwrap_or(len > sink.max_bytes) {
+                if append_fallback && fallback_is_full(&file, len, &sink) {
                     drop(sink);
                     self.stderr_only();
-                    return Err(format!("{}: instance log is already capped", path.display()));
+                    return Err(format!("{}: instance log is full", path.display()));
                 }
                 sink.attach(file);
                 drop(sink);
@@ -706,7 +734,12 @@ impl AppLogger {
                 Ok(path)
             }
             Err(e) => {
-                self.stderr_only();
+                // This logger holds the instance log's lock from an earlier attach: it keeps
+                // writing to that file.
+                let attached = self.owner.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|held| !held.shared);
+                if !(attached && e.kind() == std::io::ErrorKind::WouldBlock) {
+                    self.stderr_only();
+                }
                 Err(format!("{}: {e}", dir.display()))
             }
         }

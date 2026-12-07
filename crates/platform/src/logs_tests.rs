@@ -668,21 +668,25 @@ fn pruning_keeps_the_new_archive_when_modification_times_tie() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// An instance log whose lock another logger in this process holds is appended to, never moved
-// aside or truncated under that logger.
+// An instance log whose lock another logger in this process holds is not opened by a second
+// logger: the start reports file logging unavailable, and the file is neither moved aside nor
+// truncated under the first logger.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_held_instance_log_is_appended_to_without_retirement() {
+fn a_held_instance_log_is_not_shared_with_a_second_logger() {
     let dir = temp_dir("held-instance");
     let primary = rotate(&dir, NAMES).expect("primary start");
     let mut first = rotate(&dir, NAMES).expect("instance start");
     first.file.write_all(b"first logger\n").expect("write first");
-    let mut next = rotate(&dir, NAMES).expect("same pid start");
-    assert_eq!(next.path, first.path);
-    assert_eq!(read(&first.path), "first logger\n", "the held file is not truncated");
-    first.file.write_all(b"first logger again\n").expect("write first again");
-    next.file.write_all(b"next logger\n").expect("write next");
-    assert_eq!(read(&first.path), "first logger\nfirst logger again\nnext logger\n");
+    let error = rotate(&dir, NAMES).expect_err("a second logger cannot take the held instance log");
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    let next = AppLogger::new(NAMES, Filter::parse("info"), false);
+    next.sink.lock().expect("sink").write("pending record\n");
+    assert!(next.attach_dir(&dir).is_err(), "attaching reports file logging unavailable");
+    let sink = next.sink.lock().expect("sink");
+    assert!(sink.file.is_none() && sink.pending.is_empty() && sink.capped, "the logger switches to stderr only");
+    drop(sink);
+    assert_eq!(read(&first.path), "first logger\n", "the held file is not truncated or written");
     assert!(
         !std::fs::read_dir(&dir).expect("list").flatten().any(|e| e.file_name().to_str().is_some_and(|n| NAMES.is_retired_log(n))),
         "a held instance log is not archived"
@@ -691,24 +695,60 @@ fn a_held_instance_log_is_appended_to_without_retirement() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// A start that can only append to an earlier run's capped instance log reports that file
-// logging is unavailable and keeps logging to standard error only.
+// A logger that already writes its instance log and attaches again keeps writing to that file.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_capped_append_fallback_reports_file_logging_unavailable() {
-    let dir = temp_dir("capped-fallback");
+fn reattaching_an_instance_log_keeps_writing_to_it() {
+    use log::Log;
+    let dir = temp_dir("reattach-instance");
     let primary = rotate(&dir, NAMES).expect("primary start");
-    let mut first = rotate(&dir, NAMES).expect("instance start");
-    let capped = cap_note(MAX_FILE_BYTES);
-    first.file.write_all(capped.as_bytes()).expect("cap instance");
-    let next = AppLogger::new(NAMES, Filter::parse("info"), false);
-    next.sink.lock().expect("sink").write("pending record\n");
-    assert!(next.attach_dir(&dir).is_err(), "a capped fallback cannot accept this run's records");
-    assert_eq!(read(&first.path), capped, "the capped file stays untouched");
-    let sink = next.sink.lock().expect("sink");
-    assert!(sink.file.is_none() && sink.pending.is_empty() && sink.capped, "the logger switches to stderr only");
-    drop(sink);
-    drop((primary, first, next));
+    let logger = AppLogger::new(NAMES, Filter::parse("info"), false);
+    let path = logger.attach_dir(&dir).expect("attach");
+    assert!(logger.attach_dir(&dir).is_err(), "the second attach reports the held log");
+    logger.log(&log::Record::builder().level(log::Level::Info).target("photocraft").args(format_args!("after reattach")).build());
+    assert!(read(&path).ends_with("photocraft: after reattach\n"), "records still reach the file");
+    drop((primary, logger));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// An earlier run's log that a start can only append to is full when it ends with the cap note,
+// or when this run's first record would take it past the cap, with or without a note.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_full_append_fallback_reports_file_logging_unavailable() {
+    let dir = temp_dir("capped-fallback");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("photocraft-1.log");
+    let check = |text: &str, pending: Option<&str>| {
+        std::fs::write(&path, text).expect("write");
+        let file = File::options().read(true).append(true).open(&path).expect("open");
+        let mut sink = Sink::new(32);
+        if let Some(line) = pending {
+            sink.write(line);
+        }
+        fallback_is_full(&file, u64::try_from(text.len()).expect("len"), &sink)
+    };
+    assert!(check(&cap_note(32), Some("x\n")), "a capped file is full");
+    assert!(check("0123456789012345678901234567890\n", Some("pending record\n")), "no room for the first record and no note");
+    assert!(check("01234567890123456789012345678901", None), "no room for any record");
+    assert!(!check("short\n", Some("pending record\n")), "a file with room takes the records");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A temporary copy left by a run that stopped during the copy fallback does not block the next
+// copy to the same archive name.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_leftover_temporary_copy_does_not_block_archiving() {
+    let dir = temp_dir("leftover-tmp");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let source = dir.join("photocraft-1.log");
+    let free = dir.join("photocraft-1.1.log");
+    std::fs::write(&source, "earlier run\n").expect("write source");
+    std::fs::write(free.with_extension("log.tmp"), "partial").expect("leftover");
+    copy_aside(&source, &free).expect("copy past the leftover temporary file");
+    assert_eq!(read(&free), "earlier run\n");
+    assert!(!free.with_extension("log.tmp").exists(), "the temporary file is gone");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
