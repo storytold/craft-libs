@@ -73,3 +73,13 @@ fn a_non_finite_offset_counts_as_zero_and_the_finite_one_still_moves() {
     brush.track(&view, pos2(START.x, START.y + 100.0));
     assert_eq!(brush.dimensions(), Some(BrushDimensions::new(13.0, 0.75)), "the vertical travel is kept, and a finite point after it adds nothing");
 }
+
+#[trial]
+fn each_offset_is_measured_from_the_reported_point() {
+    // 200 - 199.9 is not 0.1 in f32: an offset added back to the previous point would leave it a rounding step off,
+    // and the exact 3:1 movement (4, 12) that follows would count as vertical.
+    let (mut brush, view) = resize(0.5, true);
+    brush.track(&view, pos2(0.1, START.y));
+    let step = brush.finish(&view, pos2(4.1, START.y + 12.0)).expect("commit the exact 3:1 movement");
+    assert_eq!(step.dimensions.level, 0.5, "exactly 3:1 leaves the level");
+}

@@ -164,14 +164,20 @@ impl BrushResize {
 
     fn pointer_values(run: &mut ResizeRun, view: &CanvasView, at: Pos2) -> BrushDimensions {
         let Some(event) = &mut run.event else { return Self::values(run, view, at) };
-        // A non-finite offset counts as 0, as in the default mode; the finite one still moves, and the previous point
-        // keeps the last finite coordinate on each axis.
+        // A non-finite offset counts as 0, as in the default mode; the finite one still moves. The previous point takes
+        // each finite coordinate as reported (adding the offset back can miss it by a rounding step, which would move
+        // the next offset across a boundary) and keeps the last finite one on the other axis.
         let delta = at - event.previous;
         let (dx, dy) = (if delta.x.is_finite() { delta.x } else { 0.0 }, if delta.y.is_finite() { delta.y } else { 0.0 });
         if dx == 0.0 && dy == 0.0 {
             return run.now;
         }
-        event.previous += egui::vec2(dx, dy);
+        if delta.x.is_finite() {
+            event.previous.x = at.x;
+        }
+        if delta.y.is_finite() {
+            event.previous.y = at.y;
+        }
         let (dx, dy) = (f64::from(dx), f64::from(dy));
         let mut now = run.now;
         if dx.abs() >= 2.0 * dy.abs() {
