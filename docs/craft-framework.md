@@ -958,7 +958,7 @@ UI scaling omits sizes that would shrink the window below the app's minimum on t
 
 ### Built-in themes
 
-Eleven themes, 18 mode variants. The suite default is ArtCraft.
+Twelve themes, 20 mode variants. The suite default is ArtCraft.
 
 | Theme | Modes | Look |
 | --- | --- | --- |
@@ -973,6 +973,7 @@ Eleven themes, 18 mode variants. The suite default is ArtCraft.
 | Soft | light, dark | Low contrast (declared); corners rounder by +1 / +2 / +2 |
 | Classic | light | Square, bevelled; 1 pt bevel, all radii 0 |
 | Solarized Light | light | Warm cream, the light side of Solarized |
+| Tokyo Night | light, dark | Deep navy with bright blue, from a published palette |
 
 ### Generic or family placement
 
