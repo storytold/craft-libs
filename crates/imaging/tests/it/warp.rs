@@ -154,6 +154,41 @@ fn selected_warp_anchors_move_together_by_drag_and_arrow() {
 }
 
 #[trial]
+fn shift_drag_on_a_selected_anchor_moves_the_group() {
+    let before = WarpMesh::identity(RECT, 3, 3);
+    let mut h = harness(before.clone());
+    let start = h.screen(before.points[33]);
+    h.click(start, Modifiers::SHIFT);
+    h.click(h.screen(before.points[36]), Modifiers::SHIFT);
+    h.fixture.hold(Modifiers::SHIFT);
+    h.drag(start, start + shift(20.0, 10.0));
+    for index in [33, 36] {
+        assert_eq!(h.mesh().points[index] - before.points[index], doc_shift(20.0, 10.0));
+    }
+}
+
+#[trial]
+fn enter_can_select_anchors_for_a_keyboard_group_move() {
+    let before = WarpMesh::identity(RECT, 3, 3);
+    let mut h = harness(before.clone());
+    // Give the grid focus and use Enter to remove and then re-add its initial anchor.
+    h.click(h.screen(before.points[0]), Modifiers::NONE);
+    h.fixture.key(egui::Key::Enter, Modifiers::NONE);
+    h.fixture.key(egui::Key::Enter, Modifiers::NONE);
+    for _ in 0..3 {
+        h.fixture.key(egui::Key::PageDown, Modifiers::NONE);
+    }
+    assert_eq!(h.picked.get(), Some(3));
+    h.fixture.key(egui::Key::Enter, Modifiers::NONE);
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    let moved = h.mesh();
+    let delta = moved.points[0] - before.points[0];
+    assert!(delta.x > 0.0 && delta.y == 0.0);
+    assert_eq!(moved.points[3] - before.points[3], delta);
+    assert_eq!(moved.points[6], before.points[6]);
+}
+
+#[trial]
 fn warp_marquee_selects_only_enclosed_anchors_without_editing_the_mesh() {
     let before = WarpMesh::identity(RECT, 3, 3);
     let mut h = harness(before.clone());
@@ -169,7 +204,8 @@ fn warp_marquee_selects_only_enclosed_anchors_without_editing_the_mesh() {
     let nudged = h.mesh();
     let delta = nudged.points[33] - before.points[33];
     assert!(delta.x > 0.0 && delta.y == 0.0);
-    for index in before.anchors() {
+    let anchors = (0..before.points.len()).filter(|&index| before.anchor_of(index) == Some(index));
+    for index in anchors {
         let expected = if [33, 36, 63, 66].contains(&index) { delta } else { doc_shift(0.0, 0.0) };
         assert_eq!(nudged.points[index] - before.points[index], expected, "anchor {index}");
     }
