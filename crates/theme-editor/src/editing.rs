@@ -1,15 +1,15 @@
 //! What every editing panel shares: the scope and modes its edits go to, the edits it sends the session, the refusal of an
 //! edit the session could not take, and why a session takes no edits.
 
+use crate::code::{modes_marks, scope_code};
 use crate::document::ThemeCommands;
-use crate::scope::{Modes, Scope};
 use crate::session::{Compound, SessionEdit, ThemeSource};
 use craft_behavior::{EditEvent, EditEvents};
 use craft_color_ui::ui::PickedColor;
-use craft_theme::Rgba;
-use craft_theme::edit::Key;
+use craft_theme::edit::{Key, Modes, PinSlot, Scope, Seed, seed_overrides};
 use craft_theme::format::FormatErrors;
 use craft_theme::variant::Tone;
+use craft_theme::{ColorToken, Rgba, ThemeDef};
 use craft_ui::contract::{Pattern, PlainData, Show as _};
 use craft_ui::form::Help;
 use craft_ui::notices::{Notice, NoticeAction};
@@ -129,11 +129,18 @@ impl<'a> LayerHeader<'a> {
     /// Shows the scope line and the read-only notice.
     pub(crate) fn show(self, ui: &mut Ui) {
         let LayerHeader { scope, modes, read_only } = self;
-        let mut shown = scope.code();
-        shown.marks.splice(0..0, modes.code());
+        let mut shown = scope_code(scope);
+        shown.marks.splice(0..0, modes_marks(modes));
         shown.show(ui);
         read_only_notice(ui, read_only);
     }
+}
+
+/// "Let `seed` drive all": the overrides of `seed` ([`seed_overrides`]) reverted as one undo step. `None` when none of
+/// `roles` is pinned in `slot` in those modes.
+pub(crate) fn drive_all(theme: &ThemeDef, slot: &PinSlot, modes: Modes, seed: Seed, roles: &[ColorToken]) -> Option<SessionEdit> {
+    let changes = seed_overrides(theme, slot, modes, roles);
+    (!changes.is_empty()).then(|| SessionEdit::revert_changes(changes, crate::words::clear_overrides(seed)))
 }
 
 /// Why a session takes no edits, as a notice; a built-in theme's offers Save a Copy…. Nothing for an editable session.

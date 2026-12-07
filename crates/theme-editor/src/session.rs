@@ -14,6 +14,7 @@ use craft_theme::edit::{Change, Edit, Key, apply_all};
 use craft_theme::format::{self, FormatErrors, ThemeFile};
 use craft_theme::icon_pack::{IconPackDef, PackEdit};
 use craft_theme::{ThemeDef, ThemeId};
+pub use craft_theme_store::SessionKey;
 use craft_theme_store::{FileStamp, Snapshot};
 use craft_tracked::Tracked;
 use craft_ui::contract::PlainData;
@@ -21,55 +22,6 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::path::Path;
 use std::sync::Arc;
-
-/// The document a session edits, which keys it in [`Sessions`]: a built-in or library theme by its id, a theme file
-/// outside the library by its path. A file may hold a library theme's id (an exported copy opened back from disk) and
-/// still be a document of its own.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, PlainData)]
-#[non_exhaustive]
-pub enum SessionKey {
-    /// A built-in or library theme.
-    Theme(ThemeId),
-    /// A theme file outside the library.
-    File(Arc<Path>),
-}
-
-impl From<ThemeId> for SessionKey {
-    fn from(id: ThemeId) -> Self {
-        SessionKey::Theme(id)
-    }
-}
-
-impl From<&ThemeId> for SessionKey {
-    fn from(id: &ThemeId) -> Self {
-        SessionKey::Theme(id.clone())
-    }
-}
-
-impl From<&SessionKey> for SessionKey {
-    fn from(key: &SessionKey) -> Self {
-        key.clone()
-    }
-}
-
-impl SessionKey {
-    /// The parameters a command that names this document carries: `{"theme": id}` or `{"file": path}`.
-    pub fn params(&self) -> serde_json::Value {
-        match self {
-            SessionKey::Theme(id) => serde_json::json!({ "theme": id.as_str() }),
-            SessionKey::File(path) => serde_json::json!({ "file": path.to_string_lossy() }),
-        }
-    }
-
-    /// The document command parameters name, as [`params`](Self::params) writes them.
-    pub fn from_params(params: &serde_json::Value) -> Option<SessionKey> {
-        if let Some(path) = params.get("file").and_then(serde_json::Value::as_str) {
-            return Some(SessionKey::File(Arc::from(Path::new(path))));
-        }
-        let id = params.get("theme")?.as_str()?;
-        ThemeId::parse(id).ok().map(SessionKey::Theme)
-    }
-}
 
 /// Where a session's theme comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -768,19 +720,15 @@ impl ThemeSession {
     /// `theme` as a file with the unknown keys of the file the session's theme was read from, carrying the saved
     /// companions that file carries (what Duplicate copies).
     pub(crate) fn saved_file_of(&self, theme: ThemeDef) -> Result<ThemeFile, FormatErrors> {
-        let mut file = match &self.file {
-            Some(file) => file.clone(),
-            None => format::to_file(&theme)?,
-        };
-        file.theme = theme;
-        // A set stays embedded only while the theme still names it.
-        if file.embedded.icon_pack.as_ref().map(|pack| &pack.pack.id) != file.theme.icon_pack.as_ref() {
-            file.embedded.icon_pack = None;
+        Ok(self.base_file()?.with_theme(theme))
+    }
+
+    /// The file the session's theme was read from; a session without one (read-only) writes its saved theme's.
+    fn base_file(&self) -> Result<ThemeFile, FormatErrors> {
+        match &self.file {
+            Some(file) => Ok(file.clone()),
+            None => format::to_file(&self.saved),
         }
-        if file.embedded.app_icons.as_ref().map(|set| &set.set.id) != file.theme.app_icons.as_ref() {
-            file.embedded.app_icons = None;
-        }
-        Ok(file)
     }
 
     /// Puts into `file` the draft of each companion its theme names: what Save As to another folder embeds.
@@ -792,9 +740,10 @@ impl ThemeSession {
     /// What Save writes: the draft with the next version, as a file and as its text. A theme file outside the library
     /// carries the companions' drafts, each with its next version when it has changes.
     pub fn to_save(&self) -> Result<(ThemeFile, String), FormatErrors> {
-        let mut theme = (**self.draft).clone();
-        theme.version = self.saved.version.saturating_add(1);
-        let mut file = self.file_of(theme)?;
+        let mut file = self.base_file()?.next_save((**self.draft).clone());
+        if self.path().is_some() {
+            self.embed_drafts(&mut file);
+        }
         self.packs.embed_next(&mut file);
         self.sets.embed_next(&mut file);
         let text = format::write(&file)?;
@@ -871,10 +820,7 @@ impl ThemeSession {
 
     /// The saved theme as theme file text, with the unknown keys of its file.
     pub(crate) fn saved_file(&self) -> Result<String, FormatErrors> {
-        match &self.file {
-            Some(file) => format::write(file),
-            None => format::to_file(&self.saved).and_then(|file| format::write(&file)),
-        }
+        format::write(&self.base_file()?)
     }
 
     /// The companion `companion` the draft names, with changes or no file yet, as the draft record keeps it: its saved

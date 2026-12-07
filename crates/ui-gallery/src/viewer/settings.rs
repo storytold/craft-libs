@@ -92,7 +92,6 @@ impl GallerySettings {
         let (shown_theme, shown_file) = match viewer.shown() {
             SessionKey::Theme(id) => (id, None),
             SessionKey::File(path) => (env.theme_id(), Some(&**path)),
-            _ => (env.theme_id(), None),
         };
         let (theme, theme_file) = match viewer.wanted_file.as_deref().or(shown_file) {
             Some(path) => (String::new(), path.to_string_lossy().into_owned()),
@@ -253,7 +252,6 @@ fn written(documents: &[SessionKey]) -> Vec<String> {
         .filter_map(|document| match document {
             SessionKey::Theme(id) => Some(id.as_str().to_owned()),
             SessionKey::File(path) => Some(path.to_string_lossy().into_owned()),
-            _ => None,
         })
         .collect()
 }

@@ -4,12 +4,18 @@
 //! A [`Key`] names one editable value of a theme. [`read`] and [`write`] are the only code that
 //! knows where a value lives; edits, diffs and reverts all go through them. Every result is
 //! checked with [`ThemeDef::validate`], so an edit is refused exactly where a theme file would be.
+//!
+//! The editor's compound edits are built here too, for every caller alike (the editor's panels, the CLI and agents):
+//! [`role_edit`], [`seed_edit`] and [`shape_edit`] in a [`Scope`] and [`Modes`], [`seed_overrides`], [`base_diff`] and
+//! [`copy_of`].
 
 use crate::color::Rgba;
 use crate::format::FormatErrors;
-use crate::id::{AppIconSetId, AppId, IconPackId};
+use crate::id::{AppIconSetId, AppId, IconPackId, ThemeId};
 use crate::ramp::Mode;
-use crate::theme::{AppOverrides, ContrastIntent, EdgeSeed, ModePins, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants};
+use crate::theme::{
+    AppOverrides, BasedOn, Contrast, ContrastIntent, EdgeSeed, ModePins, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants,
+};
 use crate::tokens::{ColorToken, KnobShape, RadiusSet, StatusKind, WellShape};
 use crate::values::{ColorSource, ControlDerivation};
 
@@ -739,4 +745,155 @@ pub fn diff(saved: &ThemeDef, draft: &ThemeDef) -> Vec<Change> {
             Some(Change { key, kind, saved: s, draft: d })
         })
         .collect()
+}
+
+/// The pin map an editor writes: the theme's (all apps) or one app's, standard or high contrast.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
+#[non_exhaustive]
+pub struct Scope {
+    /// The app whose values edits write; `None` writes the theme's, which every app shows.
+    pub app: Option<AppId>,
+    /// High contrast writes the high-contrast pins.
+    pub contrast: Contrast,
+}
+
+impl Scope {
+    /// The scope of `app` (`None`: all apps) in `contrast`.
+    pub fn new(app: Option<AppId>, contrast: Contrast) -> Self {
+        Scope { app, contrast }
+    }
+
+    /// The pin map the scope writes.
+    pub fn slot(&self) -> PinSlot {
+        PinSlot { app: self.app.clone(), high_contrast: self.contrast == Contrast::High }
+    }
+}
+
+/// Whether an edit writes every mode of the theme (the ☀☾ link, on by default) or the one it is made in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
+pub enum ModeLink {
+    /// Edits write every mode.
+    #[default]
+    Linked,
+    /// Edits write the mode they are made in.
+    Unlinked,
+}
+
+/// The modes one edit writes: every mode the theme has (the ☀☾ link on), or one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
+pub enum Modes {
+    /// Every mode of the theme.
+    Linked,
+    /// One mode.
+    One(Mode),
+}
+
+impl Modes {
+    /// The modes an edit made in `mode` writes under `link`.
+    pub fn of(link: ModeLink, mode: Mode) -> Modes {
+        match link {
+            ModeLink::Linked => Modes::Linked,
+            ModeLink::Unlinked => Modes::One(mode),
+        }
+    }
+
+    /// The modes of `theme` an edit writes: a one-mode theme has one whichever is asked for.
+    pub fn in_theme(self, theme: &ThemeDef) -> Vec<Mode> {
+        match (self, theme.variants) {
+            (Modes::Linked, Variants::Both) => vec![Mode::Light, Mode::Dark],
+            (Modes::Linked, variants) => vec![variants.mode_for(Mode::Light)],
+            (Modes::One(mode), variants) => vec![variants.mode_for(mode)],
+        }
+    }
+}
+
+/// What a role edit writes in each mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
+pub enum RoleWrite {
+    /// A colour set by hand.
+    Color(Rgba),
+    /// The value of another role.
+    Reference(ColorToken),
+    /// No pin: the role follows its source again.
+    Follow,
+}
+
+/// `write` of `token` in `scope`, in each of `modes` the theme has: one change. A first value in an app's scope adds the
+/// app's section with it, and following the source again in its last value removes the section.
+pub fn role_edit(theme: &ThemeDef, scope: &Scope, modes: Modes, token: ColorToken, write: RoleWrite) -> Vec<Edit> {
+    modes
+        .in_theme(theme)
+        .into_iter()
+        .map(|mode| {
+            let slot = scope.slot();
+            match write {
+                RoleWrite::Color(color) => Edit::SetPin { slot, mode, token, color },
+                RoleWrite::Reference(target) => Edit::SetReference { slot, mode, token, target },
+                RoleWrite::Follow => Edit::ClearPin { slot, mode, token },
+            }
+        })
+        .collect()
+}
+
+/// `seed` set to `color` in `modes`: linked sets the seed and drops each mode's own value, so every mode shows `color`;
+/// one mode sets that mode's own value. A one-mode theme sets the seed. Seeds belong to the theme: no app or contrast
+/// has its own.
+pub fn seed_edit(theme: &ThemeDef, modes: Modes, seed: Seed, color: Rgba) -> Vec<Edit> {
+    match (modes, theme.variants) {
+        (Modes::One(mode), Variants::Both) => vec![Edit::SetModeSeed { mode, seed, color: Some(color) }],
+        _ => {
+            let mut edits = vec![Edit::SetSeed { seed, color }];
+            for mode in [Mode::Light, Mode::Dark] {
+                if read(theme, &Key::ModeSeed(mode, seed)).is_some() {
+                    edits.push(Edit::SetModeSeed { mode, seed, color: None });
+                }
+            }
+            edits
+        }
+    }
+}
+
+/// One shape field set for `app`: the theme's shape for all apps (`None`), else the app's own shape (merged over the
+/// theme's). Shape has no high-contrast value, so a [`Scope`]'s contrast does not matter to it.
+pub fn shape_edit(app: Option<&AppId>, value: ShapeValue) -> Edit {
+    match app {
+        None => Edit::SetShape(value),
+        Some(app) => Edit::SetAppShape { app: app.clone(), value },
+    }
+}
+
+/// The overrides of a seed: the pins of `roles` in `slot`, in each of `modes` the theme has, as changes whose revert
+/// ([`revert_changes`]) removes them, so the seed drives those roles again. The roles are the ones set by hand that the
+/// seed would drive ([`DependencyGraph::hand_set_under`](crate::graph::DependencyGraph::hand_set_under)). Empty when
+/// none of them is pinned in those modes.
+pub fn seed_overrides(theme: &ThemeDef, slot: &PinSlot, modes: Modes, roles: &[ColorToken]) -> Vec<Change> {
+    modes
+        .in_theme(theme)
+        .into_iter()
+        .flat_map(|mode| roles.iter().map(move |&token| Key::Pin(slot.clone(), mode, token)))
+        .filter_map(|key| {
+            let draft = read(theme, &key)?;
+            Some(Change { key, kind: ChangeKind::Added, saved: None, draft: Some(draft) })
+        })
+        .collect()
+}
+
+/// The differences between a theme's base and the theme, as reverting them would undo: a copy has its own name, author
+/// and description, which are not changes since the base.
+pub fn base_diff(base: &ThemeDef, draft: &ThemeDef) -> Vec<Change> {
+    let mut changes = diff(base, draft);
+    changes.retain(|change| !matches!(change.key, Key::Name | Key::Author | Key::Description));
+    changes
+}
+
+/// A new theme named `name` made of `base`: `base`'s definition under the name's id ([`ThemeId::slug`]) and the trimmed
+/// name, version 1, based on `base`. `None` when the name gives no id.
+pub fn copy_of(base: &ThemeDef, name: &str) -> Option<ThemeDef> {
+    let id = ThemeId::slug(name)?;
+    let mut theme = base.clone();
+    theme.based_on = Some(BasedOn { id: base.id.clone(), version: base.version });
+    theme.id = id;
+    theme.name = name.trim().to_owned();
+    theme.version = 1;
+    Some(theme)
 }

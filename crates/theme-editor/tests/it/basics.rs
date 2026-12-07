@@ -5,12 +5,13 @@ use crate::fixtures::{library_session, two_mode_session};
 use craft_behavior::edit_history::Step;
 use craft_behavior::{GestureId, MotionMode};
 use craft_host::{AppInfo, Host, ManualJobs};
+use craft_theme::edit::ModeLink;
 use craft_theme::edit::{Edit, Key, PinSlot, Seed, ShapeField};
 use craft_theme::graph::DependencyGraph;
 use craft_theme::{
     AppId, AppSizes, Appearance, ColorToken, Contrast, EdgeSeed, Mode, Radius, Rgba, Size, TextSize, ThemeDef, ThemeId, builtins, explain_sized,
 };
-use craft_theme_editor::{LibraryHost, ModeLink, Selection, SessionEdit, ShapeKey, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace};
+use craft_theme_editor::{LibraryHost, Selection, SessionEdit, ShapeKey, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace};
 use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Role, ShowContainer as _};
 use craft_ui::layout_components::Row;

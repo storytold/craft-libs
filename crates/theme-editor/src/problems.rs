@@ -5,18 +5,16 @@
 
 use super::chip::pair;
 use super::editing::{ReadOnly, Refusal, refusal_help};
-use super::fix_contrast::{self, fix_edit, fixes_for};
-use super::scope::Scope;
+use super::fix_contrast::{self, fix_edit};
 use super::selection::{ContrastPair, Selection as Picked};
 use super::session::SessionEdit;
-use super::subject::{ModeExplained, ThemeSubject};
+use super::subject::{ModeExplained, ThemeSubject, explained_modes};
 use super::uses::PlaceCounts;
 use super::words::{FIX, SHOW_IN_PREVIEW};
 use craft_behavior::{IconId, Selection, SelectionChange};
-use craft_theme::edit::Key;
-use craft_theme::{
-    AppId, AppSizes, Appearance, ColorToken, Contrast, ContrastCheck, Explained, Mode, Size, TextSize, ThemeDef, Variants, explain_sized,
-};
+use craft_theme::edit::{Key, Scope};
+use craft_theme::report::{self, IssueGroup, issue_groups};
+use craft_theme::{AppId, Appearance, ColorToken, Contrast, ThemeDef};
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{
     Bind, CollectionEvent, Pattern, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Tracked, WordSetCx as _, clicked,
@@ -52,83 +50,15 @@ pub struct ProblemsOutput {
     pub fix_closed: bool,
 }
 
-/// One failing pair across the theme's modes: the same foreground on the same background, in each mode that falls short.
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct IssueGroup {
-    /// The foreground role.
-    pub fg: ColorToken,
-    /// The background role.
-    pub bg: ColorToken,
-    /// The check in each mode the pair fails in.
-    pub checks: Vec<(Mode, ContrastCheck)>,
+/// A group's row text: `fg / bg  3.9 < 4.5  places`; the row marks the modes with icons.
+fn row_text(group: &IssueGroup, places: Option<u32>) -> String {
+    let at = places.map_or(String::new(), |places| format!("  {places}"));
+    format!("{} / {}  {:.1} < {:.1}{at}", group.fg.path(), group.bg.path(), group.ratio(), group.minimum())
 }
 
-impl IssueGroup {
-    /// The lowest ratio over the modes.
-    pub fn ratio(&self) -> f64 {
-        self.checks.iter().map(|(_, check)| check.ratio).fold(f64::INFINITY, f64::min)
-    }
-
-    /// The highest minimum over the modes.
-    pub fn minimum(&self) -> f64 {
-        self.checks.iter().map(|(_, check)| check.minimum).fold(0.0, f64::max)
-    }
-
-    /// The modes it fails in as words: `light dark`.
-    pub fn modes(&self) -> String {
-        self.checks.iter().map(|(mode, _)| crate::code::Mark::of_mode(*mode).word()).collect::<Vec<_>>().join(" ")
-    }
-
-    /// The pair as the report shows it: `fg / bg  3.9 < 4.5  modes  places`.
-    pub fn words(&self, places: Option<u32>) -> String {
-        let at = places.map_or(String::new(), |places| format!("  {places}"));
-        format!("{} / {}  {:.1} < {:.1}  {}{at}", self.fg.path(), self.bg.path(), self.ratio(), self.minimum(), self.modes())
-    }
-
-    /// The pair as the row's text: `fg / bg  3.9 < 4.5  places`; the row marks the modes with icons.
-    fn row_text(&self, places: Option<u32>) -> String {
-        let at = places.map_or(String::new(), |places| format!("  {places}"));
-        format!("{} / {}  {:.1} < {:.1}{at}", self.fg.path(), self.bg.path(), self.ratio(), self.minimum())
-    }
-
-    /// The pair as a selection.
-    pub fn pair(&self) -> ContrastPair {
-        ContrastPair { fg: self.fg, bg: self.bg }
-    }
-}
-
-/// The failing pairs of the modes `views` explain, each pair once with the modes it fails in.
-pub fn issue_groups(views: &[Arc<ModeExplained>]) -> Vec<IssueGroup> {
-    group_checks(views.iter().map(|view| (view.mode, view.explained.resolved.warnings.as_slice())))
-}
-
-/// The checks of each mode grouped by pair.
-fn group_checks<'a>(modes: impl Iterator<Item = (Mode, &'a [ContrastCheck])>) -> Vec<IssueGroup> {
-    let mut groups: Vec<IssueGroup> = Vec::new();
-    for (mode, checks) in modes {
-        for check in checks {
-            match groups.iter_mut().find(|group| (group.fg, group.bg) == (check.fg, check.bg)) {
-                Some(group) => group.checks.push((mode, *check)),
-                None => groups.push(IssueGroup { fg: check.fg, bg: check.bg, checks: vec![(mode, *check)] }),
-            }
-        }
-    }
-    groups
-}
-
-/// The failing pairs of `theme` in every mode it has at `contrast`, one line each: what Copy Report puts on the
-/// clipboard.
-pub(crate) fn report(theme: &ThemeDef, app: Option<&AppId>, sizes: &AppSizes, contrast: Contrast) -> String {
-    let explained: Vec<(Mode, Explained)> = modes(theme.variants)
-        .iter()
-        .map(|&mode| {
-            let appearance = Appearance { mode, contrast, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
-            (mode, explain_sized(theme, appearance, app, sizes))
-        })
-        .collect();
-    let groups = group_checks(explained.iter().map(|(mode, explained)| (*mode, explained.resolved.warnings.as_slice())));
-    groups.iter().map(|group| group.words(None)).collect::<Vec<_>>().join("\n")
+/// A group's pair as a selection.
+fn pair_of(group: &IssueGroup) -> ContrastPair {
+    ContrastPair { fg: group.fg, bg: group.bg }
 }
 
 /// The pairs below their minimum in every mode of the theme, grouped by pair, a table of the appearances with their
@@ -195,10 +125,10 @@ impl<'a> Problems<'a> {
     pub fn show(self, ui: &mut Ui) -> ProblemsOutput {
         let Problems { views, theme, subject, appearance, app, read_only, refused, fix_open, places } = self;
         let out = RefCell::new(ProblemsOutput::default());
-        let groups = issue_groups(views);
+        let groups = issue_groups(&explained_modes(views));
         let severity = if appearance.contrast == Contrast::High { Severity::Error } else { Severity::Warning };
         let findings: Vec<Finding> =
-            groups.iter().enumerate().map(|(at, group)| Finding::new(at as u64, severity, group.row_text(places.get(group.fg)))).collect();
+            groups.iter().enumerate().map(|(at, group)| Finding::new(at as u64, severity, row_text(group, places.get(group.fg)))).collect();
         let editable = read_only.is_none();
         Stack::new().fill().show(ui, |ui, cx| {
             let session = cx.memory::<Session>();
@@ -247,18 +177,18 @@ impl<'a> Problems<'a> {
                 };
                 if let Some(group) = key.and_then(|key| groups.get(key as usize)) {
                     cx.memory::<Session>().selected = Some((group.fg, group.bg));
-                    out.borrow_mut().picked = Some(Picked::Issue(group.pair()));
+                    out.borrow_mut().picked = Some(Picked::Issue(pair_of(group)));
                 }
             }
             if let Some(group) = shows.into_inner().and_then(|at| groups.get(at)) {
                 cx.memory::<Session>().selected = Some((group.fg, group.bg));
                 let mut out = out.borrow_mut();
-                out.picked = Some(Picked::Issue(group.pair()));
-                out.show = Some(group.pair());
+                out.picked = Some(Picked::Issue(pair_of(group)));
+                out.show = Some(pair_of(group));
             }
             if let Some(group) = fixes.into_inner().and_then(|at| groups.get(at)) {
                 let scope = Scope::new(app.cloned(), appearance.contrast);
-                let fixes = fixes_for(views, std::slice::from_ref(group));
+                let fixes = report::fixes(&explained_modes(views), std::slice::from_ref(group));
                 out.borrow_mut().edits.push(fix_edit(theme, &scope, &fixes, FIX));
             }
             if let Some(Help::Status(_, message)) = refusal_help(refused, |key| matches!(key, Key::Pin(..))) {
@@ -274,14 +204,5 @@ impl<'a> Problems<'a> {
             }
         });
         out.into_inner()
-    }
-}
-
-/// The modes a theme has.
-fn modes(variants: Variants) -> &'static [Mode] {
-    match variants {
-        Variants::Both => &[Mode::Light, Mode::Dark],
-        Variants::LightOnly => &[Mode::Light],
-        Variants::DarkOnly => &[Mode::Dark],
     }
 }

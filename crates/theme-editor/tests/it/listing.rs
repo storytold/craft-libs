@@ -1,9 +1,11 @@
 //! The theme list and the library's open flow, over an inline watch that reads the folder when it opens and again on
 //! `Op::Rescan`.
 
-use craft_theme::{ThemeId, builtins};
-use craft_theme_editor::{Held, SessionKey, Sessions, ThemeLibrary, ThemeList};
-use craft_theme_store::{Op, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+use craft_theme::edit::{Modes, Seed, seed_edit};
+use craft_theme::format;
+use craft_theme::{Rgba, ThemeId, builtins};
+use craft_theme_editor::{Held, SessionEdit, SessionKey, Sessions, ThemeLibrary, ThemeList};
+use craft_theme_store::{Op, Store, StoreError, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::Tracked;
 use craft_ui::testing::trial;
 use std::path::Path;
@@ -132,6 +134,54 @@ fn reopening_a_clean_session_takes_the_files_newer_version() {
     host.sync();
     let after = host.sessions.get(&id("alpha")).and_then(|session| session.stamp()).expect("A is editable");
     assert_ne!(after, before, "the session took the newer file");
+}
+
+/// A save by another process (a headless agent's command) of the shown theme reaches it while it has no edits. With
+/// unsaved edits the file is not taken, and the editor's own save of its draft meets a changed file.
+#[trial]
+fn a_headless_save_reaches_the_shown_clean_theme_and_not_a_dirty_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut owner = store(tmp.path());
+    owner.import(theme_json("mine").as_bytes(), false).unwrap();
+    let mut host = Host::over(tmp.path(), Some("mine"));
+    host.sync();
+    host.sync();
+    assert_eq!(host.shown, SessionKey::from(id("mine")));
+    let before = host.sessions.get(&id("mine")).expect("open").saved().version;
+
+    // The headless save: the library file renamed, at its next version, over the stamp it was read with.
+    let headless_save = |owner: &mut Store, name: &str| {
+        let file = format::parse(&owner.export(&id("mine")).unwrap()).unwrap();
+        let mut theme = file.theme.clone();
+        theme.name = name.to_owned();
+        let text = format::write(&file.next_save(theme)).unwrap();
+        let stamp = owner.theme_stamp(&id("mine")).unwrap().expect("the file is listed");
+        owner.save_theme(&id("mine"), text.as_bytes(), stamp).unwrap();
+    };
+    headless_save(&mut owner, "renamed");
+    host.rescan();
+    host.sync();
+    host.sync();
+    let session = host.sessions.get(&id("mine")).expect("open");
+    assert_eq!(session.draft().name, "renamed", "the clean session took the saved file");
+    assert_eq!(session.saved().version, before + 1);
+    assert!(!session.is_dirty());
+
+    let red = Rgba::rgb(0xC0, 0x30, 0x30);
+    let session = host.sessions.get_mut(&id("mine")).expect("open");
+    session.edit(SessionEdit::set(seed_edit(session.draft(), Modes::Linked, Seed::Accent, red), "Accent")).unwrap();
+    headless_save(&mut owner, "renamed again");
+    host.rescan();
+    host.sync();
+    host.sync();
+    let session = host.sessions.get(&id("mine")).expect("open");
+    assert!(session.is_dirty(), "the edits stay");
+    assert_eq!(session.draft().name, "renamed", "the dirty session did not take the file");
+    assert_eq!(session.draft().seeds.accent, red);
+
+    let (_, text) = session.to_save().unwrap();
+    let saved = owner.save_theme(&id("mine"), text.as_bytes(), session.stamp().expect("a library theme"));
+    assert!(matches!(saved, Err(StoreError::Changed(_))), "Save meets the changed file, which asks the conflict dialog");
 }
 
 /// A theme's base is the listed theme its `based_on` names, built-in or library; a base the list lacks or the theme

@@ -13,6 +13,7 @@ use crate::IdError;
 
 mod app_sizes;
 mod parse;
+mod save;
 mod sizes;
 mod validate;
 mod write;

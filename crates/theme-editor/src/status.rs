@@ -49,7 +49,7 @@ impl ThemeStatus<'_> {
         StatusSummary {
             base: self.subject.theme().based_on.as_ref().map(|base| base.id.to_string()),
             changes: changes(ctx, &self.changes).len(),
-            issues: crate::problems::issue_groups(&mode_views(ctx, &self.subject)).len(),
+            issues: craft_theme::report::issue_groups(&crate::subject::explained_modes(&mode_views(ctx, &self.subject))).len(),
             app: self.subject.app.cloned(),
             mode: self.subject.appearance.mode,
         }

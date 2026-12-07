@@ -4,12 +4,13 @@
 use crate::fixtures::{library_session, two_mode_session};
 use craft_behavior::MotionMode;
 use craft_behavior::edit_history::Step;
+use craft_theme::code::{SourceInput, SourceKind, parse, source_code};
+use craft_theme::edit::ModeLink;
 use craft_theme::edit::{self, Edit, Key, PinSlot, Seed, Value};
 use craft_theme::graph::DependencyGraph;
 use craft_theme::{AppId, Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeId, builtins};
-use craft_theme_editor::code::{SourceInput, SourceKind, parse, source_code};
 use craft_theme_editor::{
-    ModeLink, Selection, SessionEdit, ShowUses, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace, UseGroup, UsedBy, blocked_sources,
+    Selection, SessionEdit, ShowUses, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace, UseGroup, UsedBy, blocked_sources,
 };
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::layout_components::Row;

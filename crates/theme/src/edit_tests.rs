@@ -239,3 +239,17 @@ fn app_keys_read_write_diff_and_revert() {
     assert!(gone.iter().all(|c| c.kind == ChangeKind::Removed) && gone.len() == 2);
     assert!(gone[0].revert(&removed).unwrap().apps.contains_key(&app()));
 }
+
+#[test]
+fn a_linked_seed_edit_drops_the_mode_override() {
+    const RED: Rgba = Rgba::rgb(0xC0, 0x30, 0x30);
+    let theme = bare();
+    let dark = apply_all(&theme, &seed_edit(&theme, Modes::One(Mode::Dark), Seed::Accent, RED)).unwrap();
+    assert_eq!(dark.mode_seeds.dark.accent, Some(RED), "unlinked writes the mode's own value");
+    let blue = Rgba::rgb(0x30, 0x60, 0xC0);
+    let both = apply_all(&dark, &seed_edit(&dark, Modes::Linked, Seed::Accent, blue)).unwrap();
+    for mode in [Mode::Light, Mode::Dark] {
+        assert_eq!(both.seeds_for(mode).accent, blue, "{mode:?} shows the linked seed");
+    }
+    assert_eq!(both.mode_seeds.dark.accent, None, "the override is gone");
+}

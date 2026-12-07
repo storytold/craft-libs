@@ -25,6 +25,7 @@
 pub mod app_icons;
 mod app_sizes;
 mod builtins;
+pub mod code;
 pub mod color;
 mod color_model;
 pub mod contrast;
@@ -57,6 +58,8 @@ pub mod variant;
 mod app_icons_tests;
 #[cfg(test)]
 mod app_sizes_tests;
+#[cfg(test)]
+mod code_tests;
 #[cfg(test)]
 mod color_model_tests;
 #[cfg(test)]

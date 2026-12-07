@@ -107,8 +107,8 @@ pub(crate) fn change_words(change: &Change) -> String {
 /// (and the app's id for an app's value), `shape.radius`.
 pub(crate) fn change_code(change: &Change) -> Coded {
     match &change.key {
-        Key::Seed(seed) => Coded::new([], crate::code::seed_code(*seed)),
-        Key::ModeSeed(mode, seed) => Coded::new([Mark::of_mode(*mode)], crate::code::seed_code(*seed)),
+        Key::Seed(seed) => Coded::new([], craft_theme::code::seed_code(*seed)),
+        Key::ModeSeed(mode, seed) => Coded::new([Mark::of_mode(*mode)], craft_theme::code::seed_code(*seed)),
         Key::Pin(slot, mode, token) => {
             let marks = [Some(Mark::of_mode(*mode)), slot.high_contrast.then_some(Mark::HighContrast)].into_iter().flatten();
             let mut text = token.path().to_owned();
@@ -197,7 +197,7 @@ pub(crate) fn seed_tip(seed: Seed) -> &'static str {
 
 /// The label of the action that clears the overrides of a seed's roles.
 pub(crate) fn clear_overrides(seed: Seed) -> String {
-    format!("Clear overrides: {} drives these again", crate::code::seed_code(seed))
+    format!("Clear overrides: {} drives these again", craft_theme::code::seed_code(seed))
 }
 
 /// The count of a seed's overridden roles.

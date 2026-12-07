@@ -2,8 +2,9 @@
 
 use crate::fixtures::two_mode_session;
 use craft_behavior::edit_history::Step;
+use craft_theme::edit::{Modes, RoleWrite, Scope, role_edit};
 use craft_theme::{AppId, ColorToken, Contrast, Mode, Rgba};
-use craft_theme_editor::{Modes, RoleWrite, Scope, Selection, SessionEdit, ThemeList, ThemeWorkspace, WorkspaceCommands, role_edit};
+use craft_theme_editor::{Selection, SessionEdit, ThemeList, ThemeWorkspace, WorkspaceCommands};
 use craft_ui::runtime::commands::{CommandRef, CommandStates};
 use craft_ui::testing::trial;
 
