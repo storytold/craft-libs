@@ -1125,13 +1125,14 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             }
             frame::request_repaint_after(&ctx, hold.next_repeat(now) - now);
         }
-        while let Some((mv, mods)) = cx.intents().take_move() {
+        // Left and Right key presses stay with the text, which moves its caret with them.
+        while let Some((mv, mods)) = cx.intents().take_move_but_horizontal_keys(|_, _| true) {
             let (notches, scale) = match mv {
                 NavMove::Up => (1, key_scale(mods, fine_shows)),
                 NavMove::Down => (-1, key_scale(mods, fine_shows)),
                 NavMove::PageUp => (1, LARGE_STEPS),
                 NavMove::PageDown => (-1, LARGE_STEPS),
-                // AccessKit Increment and Decrement: the text keeps the horizontal arrows, so only those arrive.
+                // AccessKit Increment and Decrement.
                 NavMove::Forward => (1, 1.0),
                 NavMove::Back => (-1, 1.0),
                 _ => continue,

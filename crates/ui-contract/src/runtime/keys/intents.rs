@@ -18,6 +18,9 @@ pub struct Intents {
     /// The press or text each of `items` came from (`keys::Item::source`); read by index, so an item pushed without
     /// one has none.
     sources: Vec<Option<Source>>,
+    /// Whether each of `items` is a move from a Left or Right key press (`keys::Item::horizontal`); read by index, so
+    /// an item pushed without one is none.
+    horizontal_keys: Vec<bool>,
     reported: Vec<Option<Arc<crate::runtime::access::text::Report>>>,
     /// Only focusable numeric parts opt into the default move fallback; other parts have their own access actions.
     numeric_parts: Vec<PartRef>,
@@ -136,8 +139,19 @@ impl Intents {
     /// Takes the next move that `wanted` accepts, including the numeric request fallback of [`take_move`](Self::take_move);
     /// the others stay for a later taker, or for the scroll owner around a focused component when they scroll (9.2 rule 5).
     pub fn take_move_where(&mut self, wanted: impl Fn(NavMove, MoveMods) -> bool) -> Option<(NavMove, MoveMods)> {
+        self.take_move_matching(wanted, true)
+    }
+
+    /// Takes the next move that `wanted` accepts, as [`take_move_where`](Self::take_move_where) does, but leaves every
+    /// Left and Right key press: for a component whose text part moves its caret with those keys, while an AccessKit
+    /// Increment or Decrement on the component still arrives as a Forward or Back move.
+    pub fn take_move_but_horizontal_keys(&mut self, wanted: impl Fn(NavMove, MoveMods) -> bool) -> Option<(NavMove, MoveMods)> {
+        self.take_move_matching(wanted, false)
+    }
+
+    fn take_move_matching(&mut self, wanted: impl Fn(NavMove, MoveMods) -> bool, horizontal_keys: bool) -> Option<(NavMove, MoveMods)> {
         let (at, mv, mods) = self.items.iter().enumerate().find_map(|(at, (item, taken))| {
-            if *taken {
+            if *taken || (!horizontal_keys && self.horizontal_keys.get(at).copied().unwrap_or(false)) {
                 return None;
             }
             let (mv, mods) = move_of(item, &self.numeric_parts)?;
@@ -377,6 +391,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         (_, mv) => mv,
     };
     let sources = routed.items.iter().map(|item| item.source).collect();
+    let horizontal_keys = routed.items.iter().map(|item| item.horizontal && matches!(item.intent, Intent::Move(..))).collect();
     let reported = routed.items.iter().map(|item| item.reported.clone()).collect();
     let items = routed
         .items
@@ -389,6 +404,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
     Intents {
         items,
         sources,
+        horizontal_keys,
         reported,
         numeric_parts: routed.numeric_parts,
         took_arrows: Vec::new(),
