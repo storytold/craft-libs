@@ -326,3 +326,37 @@ fn the_dock_commands_read_their_short_labels_unless_the_app_names_them_by_panel(
     assert_eq!(dock_row_labels(DockCommandNames::Short), ["Float", "Float Tab Group", "Close", "Close Tab Group"]);
     assert_eq!(dock_row_labels(DockCommandNames::Panel), ["Undock Panel", "Undock Panel Group", "Close Panel", "Close Panel Group"]);
 }
+
+/// The widest thing painted inside the first panel menu button, short of the button's own face: its glyph.
+fn menu_glyph_width(config: DockConfig) -> f32 {
+    let (mut fixture, buttons) = menu_buttons(config.panel_menu_always(true).panel_menu_icon(craft_behavior::IconId::new("menu")));
+    let button = buttons.first().expect("a panel menu button").rect;
+    let mut stack: Vec<egui::Shape> = fixture.frame_shapes();
+    let mut widest: f32 = 0.0;
+    while let Some(shape) = stack.pop() {
+        if let egui::Shape::Vec(nested) = shape {
+            stack.extend(nested);
+            continue;
+        }
+        let bounds = shape.visual_bounding_rect();
+        if bounds.is_positive() && button.expand(0.5).contains_rect(bounds) && bounds.width() < button.width() - 1.0 {
+            widest = widest.max(bounds.width());
+        }
+    }
+    widest
+}
+
+/// A dock that asks for tool glyphs draws its panel menu mark at the icon size, larger than the control glyph it has by
+/// default, in a button of the same size.
+#[trial]
+fn a_dock_can_draw_its_panel_menu_glyph_at_the_icon_size() {
+    let control = menu_glyph_width(DockConfig::default());
+    let tool = menu_glyph_width(DockConfig::default().panel_menu_glyphs(craft_ui::style::GlyphRole::Tool));
+    assert!(control > 0.0 && tool > control + 2.0, "the tool glyph is the larger mark: {tool} against {control}");
+    let size = |config: DockConfig| menu_buttons(config.panel_menu_always(true)).1.first().map(|button| button.rect.size());
+    assert_eq!(
+        size(DockConfig::default()),
+        size(DockConfig::default().panel_menu_glyphs(craft_ui::style::GlyphRole::Tool)),
+        "the button keeps its size"
+    );
+}
