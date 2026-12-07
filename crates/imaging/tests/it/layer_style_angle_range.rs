@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use craft_behavior::{EditEvent, Mixed};
 use craft_imaging::layer_style::{EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, LayerStyle, LayerStyleDraft};
 use craft_imaging::ui::layer_style::LayerStyleDialog;
 use craft_ui::contract::Role;
@@ -102,11 +103,10 @@ fn the_other_angle_fields_keep_one_turn() {
     }
 }
 
-/// A shared light angle past Bevel & Emboss's −180..=180 (200, typed on Drop Shadow) shows there as the same angle
-/// inside the range (−160) and is not written back; one step up moves the shared angle one degree, to −159, rather
-/// than settling it at the range's end (180).
-#[trial]
-fn bevel_and_emboss_shows_a_shared_angle_past_its_range_as_the_same_angle_and_steps_one_degree() {
+/// A dialog on Bevel & Emboss over a Drop Shadow and a Bevel & Emboss whose angles, and the shared light angle, are
+/// 200 (typed on Drop Shadow, past Bevel & Emboss's −180..=180); its host applies every edit and keeps them.
+#[allow(clippy::type_complexity)]
+fn shared_angle_past_the_range() -> (Fixture, Rc<RefCell<LayerStyleDraft>>, Rc<RefCell<Vec<EditEvent<LayerStyle>>>>) {
     use craft_imaging::layer_style::LayerStylePage;
     let kinds = [EffectKind::DropShadow, EffectKind::BevelEmboss];
     let specs: Vec<EffectSpec> = kinds.iter().map(|kind| EffectSpec::photoshop(*kind)).collect();
@@ -122,7 +122,8 @@ fn bevel_and_emboss_shows_a_shared_angle_past_its_range_as_the_same_angle_and_st
     let mut draft = LayerStyleDraft::new(LayerStyle { effects, global_light: 200.0, ..LayerStyle::default() });
     draft.page = LayerStylePage::Effect(EffectId(2));
     let draft = Rc::new(RefCell::new(draft));
-    let shown = draft.clone();
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let (shown, kept) = (draft.clone(), edits.clone());
     let channels = ["R", "G", "B"].map(String::from).to_vec();
     let mut fixture = Fixture::new(move |ui| {
         let mut draft = shown.borrow_mut();
@@ -132,14 +133,21 @@ fn bevel_and_emboss_shows_a_shared_angle_past_its_range_as_the_same_angle_and_st
             if let Some(style) = event.value() {
                 draft.style = style.clone();
             }
+            kept.borrow_mut().push(event);
         }
     });
     fixture.room(ROOM).settle();
-    let angles = |draft: &LayerStyleDraft| {
-        let angle = |id| draft.style.effect(EffectId(id)).and_then(|effect| effect.params.number("angle"));
-        (draft.style.global_light, angle(1), angle(2))
-    };
-    assert_eq!(angles(&draft.borrow()), (200.0, Some(200.0), Some(200.0)), "showing the page writes nothing");
+    (fixture, draft, edits)
+}
+
+/// The shared light angle, Drop Shadow's angle and Bevel & Emboss's angle.
+fn angles(style: &LayerStyle) -> (f32, Option<f64>, Option<f64>) {
+    let angle = |id| style.effect(EffectId(id)).and_then(|effect| effect.params.number("angle"));
+    (style.global_light, angle(1), angle(2))
+}
+
+/// Clicks the Angle field and presses ArrowUp; what the field showed before.
+fn step_angle_up(fixture: &mut Fixture) -> Option<f64> {
     let field = fixture
         .by_role(Role::SPIN_BUTTON)
         .into_iter()
@@ -148,6 +156,37 @@ fn bevel_and_emboss_shows_a_shared_angle_past_its_range_as_the_same_angle_and_st
     let shows = fixture.tree().numeric_of(field.node).and_then(|numeric| numeric.value);
     fixture.click(&field).settle();
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
-    assert_eq!(angles(&draft.borrow()), (-159.0, Some(-159.0), Some(-159.0)), "one step moves the shared angle one degree");
+    shows
+}
+
+/// A shared light angle past Bevel & Emboss's −180..=180 (200, typed on Drop Shadow) shows there as the same angle
+/// inside the range (−160) and is not written back; one step up moves the shared angle one degree, to −159, rather
+/// than settling it at the range's end (180).
+#[trial]
+fn bevel_and_emboss_shows_a_shared_angle_past_its_range_as_the_same_angle_and_steps_one_degree() {
+    let (mut fixture, draft, _) = shared_angle_past_the_range();
+    assert_eq!(angles(&draft.borrow().style), (200.0, Some(200.0), Some(200.0)), "showing the page writes nothing");
+    let shows = step_angle_up(&mut fixture);
+    assert_eq!(angles(&draft.borrow().style), (-159.0, Some(-159.0), Some(-159.0)), "one step moves the shared angle one degree");
     assert_eq!(shows, Some(-160.0), "200 shows as the same angle inside −180..=180");
+}
+
+/// The step's edit keeps the stored angles as its value before (200, not the −160 the field shows), so undo and a
+/// cancel put back what the style held.
+#[trial]
+fn a_step_on_a_shown_wrapped_angle_keeps_the_stored_angle_as_its_before() {
+    let (mut fixture, _, edits) = shared_angle_past_the_range();
+    step_angle_up(&mut fixture);
+    let befores: Vec<_> = edits
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Set { before: Mixed::Same(before), .. } | EditEvent::Begin { before: Mixed::Same(before), .. } => Some(angles(before)),
+            _ => None,
+        })
+        .collect();
+    assert!(!befores.is_empty(), "the step reports its value before");
+    for before in befores {
+        assert_eq!(before, (200.0, Some(200.0), Some(200.0)), "the value before is the stored style");
+    }
 }
