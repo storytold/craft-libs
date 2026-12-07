@@ -159,6 +159,8 @@ pub(super) struct Ruled<V> {
     pub(super) whole_only: bool,
     pub(super) mixed: bool,
     pub(super) positive_only: bool,
+    /// A typed number outside the range is not applied as typed; it waits for the commit.
+    pub(super) outside_waits: bool,
     pub(super) names: Vec<(u32, String)>,
     /// The unit written before and after the number in the text itself (the status zoom's "100%", the inline look's
     /// "720 pt"): shown, typed over and read back with the number.
@@ -181,6 +183,7 @@ impl<V> Clone for Ruled<V> {
             whole_only: self.whole_only,
             mixed: self.mixed,
             positive_only: self.positive_only,
+            outside_waits: self.outside_waits,
             names: self.names.clone(),
             affixes: self.affixes.clone(),
             scale: self.scale,
@@ -308,6 +311,9 @@ impl<V: NumberValue> Codec for Ruled<V> {
 
     fn applies_as_typed(&self, text: &str) -> bool {
         let text = self.unwritten(text);
+        if self.outside_waits && matches!(self.inner.parse(text, &None), Ok(Some(number)) if !(self.rule.low..=self.rule.high).contains(&number)) {
+            return false;
+        }
         // The `+` an explicit-plus field writes is the number's own sign, so its own text is plain input there, as a
         // negative number's `-` is. An opted-in absolute-plus reader follows the same rule; otherwise `+` stays relative.
         let plain = match text.trim_start().strip_prefix('+') {

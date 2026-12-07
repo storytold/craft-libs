@@ -167,3 +167,47 @@ fn off_the_field_keeps_its_rule() {
         assert!(close(after.zoom, 100.0) && after.invalid.is_none(), "{entry}: {after:?}");
     }
 }
+
+/// Types `steps` one after another into a focused clamping zoom field at 100 % over [`LARGE`], settling after each, and
+/// returns the zoom in percent after every step, then after Enter.
+fn zooms_while_typing(steps: &[&str]) -> Vec<f64> {
+    let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let view = Rc::new(Cell::new(CanvasView::new(canvas, Point::new(LARGE.width / 2.0, LARGE.height / 2.0), 1.0)));
+    let pixels_per_point = Rc::new(Cell::new(1.0f32));
+    let (app, scale) = (view.clone(), pixels_per_point.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        scale.set(Env::of(ui).scale.0);
+        let out = ZoomField::new(ZOOM, Some(app.get()), LARGE).clamp_out_of_range(true).show(ui);
+        if let Some(landed) = out.view.landed() {
+            app.set(*landed);
+        }
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    let percent = || zoom::device(&view.get(), pixels_per_point.get()) * 100.0;
+    let mut zooms = Vec::new();
+    for step in steps {
+        fixture.type_text(step);
+        fixture.settle();
+        zooms.push(percent());
+    }
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    zooms.push(percent());
+    zooms
+}
+
+/// An entry outside the range waits for the commit while it is typed: the `0` that starts `0.25` keeps the view, and
+/// the last digit of `13000` keeps the `1300` % already applied. Enter then applies the nearest end.
+#[trial]
+fn an_entry_outside_the_range_waits_for_the_commit() {
+    let zooms = zooms_while_typing(&["0"]);
+    assert!(close(zooms[0], 100.0), "the typed 0 keeps the view: {zooms:?}");
+    assert!(zooms[1] < 1.0, "Enter applies the bottom: {zooms:?}");
+
+    let zooms = zooms_while_typing(&["1300", "0"]);
+    assert!(close(zooms[0], 1300.0), "an entry inside the range applies as typed: {zooms:?}");
+    assert!(close(zooms[1], 1300.0), "the entry past the top waits: {zooms:?}");
+    assert!(close(zooms[2], 12800.0), "Enter applies the top: {zooms:?}");
+}
