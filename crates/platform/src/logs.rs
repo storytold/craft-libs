@@ -268,11 +268,27 @@ const RESTART_MARKER_MAX: u64 = 256;
 
 /// This process's identity as the kernel records it, which an `exec` keeps and a new process
 /// under a reused pid does not share: the boot id and the process start time, read from `/proc`
-/// on Linux. `None` elsewhere or when either cannot be read.
+/// on Linux, and the start date and time `ps` reports on other Unix systems. `None` on Windows
+/// or when it cannot be read.
 #[cfg(not(target_arch = "wasm32"))]
 fn process_start() -> Option<String> {
-    if !cfg!(any(target_os = "linux", target_os = "android")) {
+    if cfg!(windows) {
         return None;
+    }
+    if !cfg!(any(target_os = "linux", target_os = "android")) {
+        // A fixed path, time zone and locale, so that the text is the same after an `exec` whose
+        // environment differs.
+        let out = std::process::Command::new("/bin/ps")
+            .args(["-o", "lstart=", "-p", &std::process::id().to_string()])
+            .env("TZ", "UTC0")
+            .env("LC_ALL", "C")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let start = String::from_utf8(out.stdout).ok()?;
+        let start = start.trim();
+        return (out.status.success() && !start.is_empty()).then(|| format!("ps {start}"));
     }
     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
     let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
@@ -284,13 +300,13 @@ fn process_start() -> Option<String> {
 }
 
 /// Whether the restart marker at `path` was left by this process before an `exec`, not under the
-/// same pid by an earlier process. Where [`process_start`] is known the marker must hold it, at
-/// any age; elsewhere the marker must be younger than [`RESTART_MARKER_AGE`].
+/// same pid by an earlier process: the marker must hold this process's [`process_start`], at any
+/// age. Where that cannot be read, no marker is ours and the log starts over.
 #[cfg(not(target_arch = "wasm32"))]
 fn restart_marker_is_ours(path: &Path) -> bool {
     use std::io::Read;
-    let Some(identity) = process_start() else { return marker_is_fresh(path) };
     let Ok(file) = File::open(path) else { return false };
+    let Some(identity) = process_start() else { return false };
     let mut recorded = String::new();
     if file.take(RESTART_MARKER_MAX + 1).read_to_string(&mut recorded).is_err()
         || u64::try_from(recorded.len()).unwrap_or(u64::MAX) > RESTART_MARKER_MAX

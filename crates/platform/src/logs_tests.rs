@@ -466,7 +466,8 @@ fn a_restart_under_the_same_pid_keeps_the_instance_log() {
     assert_eq!(replacement.attach_dir(&dir).expect("attach again"), instance);
     record(&replacement, "the replacement run");
     let text = read(&instance);
-    assert!(text.contains("photocraft: the run that failed\n"), "{text}");
+    // Without a process identity (Windows, which has no `exec`) the log starts over.
+    assert_eq!(text.contains("photocraft: the run that failed\n"), process_start().is_some(), "{text}");
     assert!(text.ends_with("photocraft: the replacement run\n"), "{text}");
     drop((primary, replacement));
     let _ = std::fs::remove_dir_all(&dir);
@@ -533,7 +534,7 @@ fn a_reused_pid_starts_its_instance_log_over() {
 
     // A marker left by an instance that ended between its hand-over and its `exec`: where the
     // process identity is known, one holding another process's identity (or an oversized one),
-    // and elsewhere one older than the time an `exec` takes. A marker holding this process's
+    // and elsewhere any marker, fresh or old. A marker holding this process's
     // identity is a delayed restart and is appended to at any age.
     let marker = dir.join(format!("photocraft-{}.restart", std::process::id()));
     let start_with_marker = |contents: &str, old: bool, kept: bool| {
@@ -557,7 +558,10 @@ fn a_reused_pid_starts_its_instance_log_over() {
             start_with_marker(&format!("{identity}\n{}", " ".repeat(1024)), false, false);
             start_with_marker(&identity, true, true);
         }
-        None => start_with_marker("", true, false),
+        None => {
+            start_with_marker("", false, false);
+            start_with_marker("", true, false);
+        }
     }
     drop(primary);
     let _ = std::fs::remove_dir_all(&dir);
