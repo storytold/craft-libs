@@ -84,3 +84,42 @@ fn check_reports_a_bad_file_and_schema_prints() {
     assert_eq!(code, 0);
     assert!(schema.contains("$schema"), "{schema}");
 }
+
+#[test]
+fn a_bad_automation_root_exits_2_before_serving() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (code, out, err) = cli(&dir, &["mcp", "--headless", "--automation-read-root", "/no/such/root"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(out.is_empty(), "stdout carries only the protocol: {out}");
+    let (code, _, _) = cli(&dir, &["mcp", "--headless", "--when-closed", "error"]);
+    assert_eq!(code, 2);
+}
+
+#[test]
+fn mcp_over_stdio_lists_the_tools() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_themecraft-cli"))
+        .args(["mcp", "--headless", "--library"])
+        .env("CRAFT_SUITE_DIR", dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"trial","version":"0"}}}"#;
+    let ready = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+    let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+    writeln!(stdin, "{init}\n{ready}\n{list}").expect("write");
+    let mut tools = String::new();
+    for _ in 0..2 {
+        tools = lines.next().expect("reply").expect("line");
+    }
+    drop(stdin);
+    let _ = child.wait();
+    assert!(tools.contains("command_batch") && tools.contains("theme_list"), "{tools}");
+}

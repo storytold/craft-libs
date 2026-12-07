@@ -23,10 +23,11 @@ path = "tests/cli.rs"
 [dependencies]
 clap = { workspace = true }
 craft-theme = { workspace = true }
-craft-theme-automation = { workspace = true }
+craft-theme-automation = { workspace = true, features = ["mcp"] }
 craft-theme-store = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

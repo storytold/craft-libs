@@ -6,6 +6,7 @@
 mod args;
 mod automation;
 mod error;
+mod mcp;
 mod output;
 
 use std::ffi::OsString;
@@ -47,6 +48,7 @@ where
         Command::Run { cmd, params, json } => automation::run(out, err, dir, cmd, params, *json),
         Command::Check { files, json } => automation::check(out, files, *json),
         Command::Schema => automation::schema(out),
+        Command::Mcp(mcp) => mcp::serve(dir, mcp),
     };
     match result {
         Ok(()) => 0,
