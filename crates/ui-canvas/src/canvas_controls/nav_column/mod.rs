@@ -140,24 +140,20 @@ fn button_rect(content: Rect, side: f32, gap: f32, index: usize) -> Rect {
 
 /// The phase this pass's press on a button reports, and the movement it carries. Only the primary button drags, as
 /// the views' own drags do. `DragStart` begins and `Drag` updates with the pass's own movement, so a pass with none
-/// (a second pass of a frame, or a held still button) reports nothing; a press that ends after passing slop commits
-/// or cancels, and one that never did reports nothing.
-fn drag_phase(press: &PressState) -> Option<(GesturePhase, Vec2)> {
+/// (a second pass of a frame, or a held still button) reports nothing. A press that ends on the button its drag
+/// began on (`began`, the press slot's record of the `Begin`) commits or cancels, and one that never began reports
+/// nothing. The slot decides, not `passed_slop`, which reads false on a `Release`.
+fn drag_phase(press: &PressState, began: bool) -> Option<(GesturePhase, Vec2)> {
     match press.phase {
         PressPhase::DragStart { start, .. } if start.button == PointerButton::Primary => Some((GesturePhase::Begin, Vec2::ZERO)),
         PressPhase::Drag { start, delta, .. } if start.button == PointerButton::Primary && delta != Vec2::ZERO => {
             Some((GesturePhase::Update, delta))
         }
-        PressPhase::Release { start, .. } if start.button == PointerButton::Primary && press.passed_slop() => {
-            Some((GesturePhase::Commit, Vec2::ZERO))
-        }
-        PressPhase::Cancel { start, .. } if start.button == PointerButton::Primary && press.passed_slop() => {
-            Some((GesturePhase::Cancel, Vec2::ZERO))
-        }
+        PressPhase::Release { start, .. } if start.button == PointerButton::Primary && began => Some((GesturePhase::Commit, Vec2::ZERO)),
+        PressPhase::Cancel { start, .. } if start.button == PointerButton::Primary && began => Some((GesturePhase::Cancel, Vec2::ZERO)),
         _ => None,
     }
 }
-
 
 impl Component for NavColumn<'_> {
     const ROLE: Role = Role::GROUP;
@@ -214,8 +210,9 @@ impl Component for NavColumn<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         for index in 0..self.buttons.len() {
+            let began = cx.press_slot::<DraggedButton>().is_some_and(|dragged| dragged.0 == index);
             let Some(result) = cx.part_if_declared(BUTTON.at(index as u64)) else { continue };
-            if let Some((phase, delta)) = drag_phase(&result.press) {
+            if let Some((phase, delta)) = drag_phase(&result.press, began) {
                 match phase {
                     GesturePhase::Begin => *cx.press_slot::<DraggedButton>() = Some(DraggedButton(index)),
                     GesturePhase::Commit | GesturePhase::Cancel => *cx.press_slot::<DraggedButton>() = None,
