@@ -371,7 +371,11 @@ impl ZoomDrag {
                 if !self.starts(pointer) {
                     return;
                 }
-                let start = *self.scrub_start.get_or_insert(pointer.x - self.anchor.x);
+                // The move that starts the scrub zooms nothing, also from a zoom outside the document's range.
+                let Some(start) = self.scrub_start else {
+                    self.scrub_start = Some(pointer.x - self.anchor.x);
+                    return;
+                };
                 // From the start the scrub counts the offset past it; from a limit it counts on from the limit.
                 let next = match self.scrub_limit {
                     Some((origin_x, limit)) => scheme.clamp(limit * Self::doublings(pointer.x - origin_x).exp2(), size),

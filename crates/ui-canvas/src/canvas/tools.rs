@@ -820,7 +820,9 @@ impl CanvasTool for ZoomTool {
         if hold.is_some_and(|hold| hold.zooming()) {
             return;
         }
-        if !self.dragged {
+        // A release that reaches a scrub's start with no drag pass in between (the last move came with it) is a scrub.
+        let scrubs = drag.rect().is_none() && drag.starts(pointer.pos);
+        if !self.dragged && !scrubs {
             // A click steps from the view the press found.
             let step = click_step(&start, anchor, out, size, &self.options, ppp, &scheme);
             let report = step.is_some();

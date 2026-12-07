@@ -60,6 +60,9 @@ fn a_scrub_starts_twelve_points_out_on_either_axis_and_counts_from_there() {
         let got = scrub(zoom, &moves);
         assert!((got / want - 1.0).abs() < 0.005, "{label}: {got} against the measured {want}");
     }
+    // The start move zooms nothing even from a zoom past the document's range.
+    let past = SCHEME.max_device() * 2.0;
+    assert_eq!(scrub(past, &along(&[12.0])), 1.0, "the start move from {past} leaves the zoom");
     // Out and back in 5 point moves ends below where it began: the start move's offset is not undone.
     let there_and_back = scrub(1.0, &steps(5.0, 100.0, Some(0.0)));
     assert!(there_and_back < 1.0, "+100 then -100 in 5 point moves ends below 100 %: {there_and_back}");
@@ -91,4 +94,13 @@ fn moves_short_of_the_start_leave_the_zoom_and_the_press_still_clicks_or_holds()
     let (still, _) = small(true, 1.2, false);
     assert!(still > 1.0, "the hold zooms: {still}");
     assert!((moved / still - 1.0).abs() < 1e-9, "small moves leave the hold zoom: {moved} against {still}");
+    // A release that reaches the start in the frame of its last move, after a drag short of it, is no click step.
+    let mut rig = Rig::new(ZoomTool::new(options(|o| (o.animated_zoom, o.scrubby_zoom) = (false, true))), hundred);
+    let (at, device) = (rig.centre(), rig.device());
+    rig.press(at);
+    rig.tick(FRAME, vec![pointer::moved(at + vec2(5.0, 0.0))]);
+    let to = at + vec2(13.0, 0.0);
+    rig.tick(FRAME, vec![pointer::moved(to), pointer::release(to)]);
+    rig.tick(FRAME, Vec::new());
+    assert_eq!(rig.device(), device, "a release that starts the scrub zooms nothing");
 }
