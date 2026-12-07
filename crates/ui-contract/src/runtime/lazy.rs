@@ -657,7 +657,8 @@ pub(crate) struct Replay {
 ///   what the pass was thrown away for;
 /// - the shown life of no component it showed ended (`memory::ended_since`): a replay would show memory state that is
 ///   gone;
-/// - no framework input its run read outside its props has moved (`runtime::inputs`), the scroll view a nested `Lazy`
+/// - no framework input its run read outside its props has moved (`runtime::inputs`), no shared column it read has
+///   another width in this pass (`layout_memory::columns_moved`), the scroll view a nested `Lazy`
 ///   child of it decided by is the same (moved with it, `moved`), no command waits for a command scope instance of
 ///   it, and no close waits for a layer it shows.
 pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view: Option<View>, key: Key, moving: &[Id]) -> Option<Replay> {
@@ -760,13 +761,14 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
 }
 
 /// Whether something a memoized view's run read outside its props moved since: a framework input it read has another
-/// generation, the scroll view a nested `Lazy` child decided by is another than the one it needs (`view`: the view it
+/// generation, a shared column it read has another width, the scroll view a nested `Lazy` child decided by is another than the one it needs (`view`: the view it
 /// needs and the view now, in a real run whose record replays only in that view; a measuring run lays the content out
 /// from offset zero, so its view is not the one the real run decided by), a command waits for one of its instances,
 /// or a close waits for a layer it shows.
 fn moved(ctx: &Context, settled: &Settled, view: Option<(Option<View>, Option<View>)>) -> bool {
     let facts = &settled.record.facts;
     inputs::moved(ctx, facts.inputs, &settled.seen)
+        || layout_memory::columns_moved(ctx, &facts.columns)
         || (facts.inputs.contains(Input::Scroll) && view.is_some_and(|(needs, now)| needs != now))
         || crate::runtime::commands::queued_for(ctx, &facts.instances)
         || crate::runtime::overlay::close_queued(ctx, &facts.layers)
