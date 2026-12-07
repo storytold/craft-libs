@@ -8,11 +8,11 @@ use super::options::options_bar;
 use super::persist::Persisted;
 use super::status;
 use super::variants::{VariantsEvent, VariantsIn};
-use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, RecentCommands, Viewer, Workspace};
+use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, PreviewModes, RecentCommands, Viewer, Workspace};
 use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_host::{AppInfo, Host};
 use craft_settings::Settings;
-use craft_theme::{AppId, AppSizes, ThemeId};
+use craft_theme::{AppId, AppSizes, ColorToken, Mode, ThemeId};
 use craft_theme_editor::{
     AppIconsHost, DialogOutcome, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RootTheme, SavesInFlight, SessionKey,
     SessionStatus, ShownDocument, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeWorkspace, Unsaved,
@@ -238,6 +238,7 @@ impl Gallery {
                 crate::viewer::preview_name(viewer.preview),
                 crate::viewer::workspace_name(viewer.workspace),
             ],
+            preview: viewer.preview_state.command_key(),
             dock: viewer.shown_dock().revision(),
         };
         let states = derived(ctx, egui::Id::NULL.with("craft-ui-gallery.command-states"), &key, || {
@@ -292,6 +293,8 @@ struct CommandsKey<'a> {
     apps: &'a Vec<AppId>,
     /// The saved names of the view values the View menu checks.
     view: [&'static str; 6],
+    /// The preview's values its View commands check and enable.
+    preview: [u8; 8],
     /// The dock the Window menu's items read.
     #[memo_props(hash = "a revision")]
     dock: Revision,
@@ -377,10 +380,18 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     if viewer.themes.app.as_ref().is_some_and(|app| !apps.contains(app)) {
         *viewer.themes.app = None;
     }
+    let appearance = viewer.shown_appearance(ui.ctx());
+    let rows = viewer.preview_rows();
+    let roles: Vec<ColorToken> = viewer.themes.selection.get().role().into_iter().collect();
+    let document = viewer.themes.sessions.get(viewer.shown()).map(|session| session.draft().id.clone());
+    let (state_before, preview_before) = (viewer.preview_state.clone(), viewer.preview);
+    let scope_app = (*viewer.themes.app).clone();
     let Viewer {
         env,
         workspace,
         preview,
+        preview_state,
+        specimens,
         scene_mode,
         components,
         browser,
@@ -397,7 +408,6 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         picked_theme,
         ..
     } = viewer;
-    let appearance = env.appearance(ui.ctx());
     let in_theme = workspace.is_theme();
     let dock: &mut Arc<Dock<_>> = match workspace {
         Workspace::Components => dock,
@@ -427,7 +437,14 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         theme: ThemePanels::new(themes, &theme, appearance),
         themes: theme_list,
         scope,
-        preview: *preview,
+        preview,
+        preview_state,
+        rows,
+        roles,
+        scope_app,
+        apps: apps.clone(),
+        specimens,
+        document,
         app: mock,
         scene_mode,
         components,
@@ -448,19 +465,36 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         config,
     )
     .show(ui);
-    let GalleryDock { mut opened, variants_out, theme: panels, .. } = content;
+    let GalleryDock { mut opened, variants_out, theme: panels, scope_app, .. } = content;
     let PanelsOutput { sizes, edits, appearance, library, icons, app_icons, .. } = panels.into_output();
     viewer.themes.library_actions.extend(library);
     viewer.themes.icon_actions.extend(icons);
     viewer.themes.app_icon_actions.extend(app_icons);
     if let Some(shown) = appearance {
-        env.mode = shown.mode.into();
-        env.contrast = shown.contrast.into();
-        env.density = shown.size;
+        if in_theme {
+            let state = &mut viewer.preview_state;
+            if state.modes != PreviewModes::Both {
+                state.modes = if shown.mode == Mode::Dark { PreviewModes::Dark } else { PreviewModes::Light };
+            }
+            state.contrast = shown.contrast;
+            state.density = shown.size;
+        } else {
+            env.mode = shown.mode.into();
+            env.contrast = shown.contrast.into();
+            env.density = shown.size;
+        }
         let app = shown.app.filter(|shown| apps.contains(shown));
         if app != *viewer.themes.app {
             *viewer.themes.app = app;
         }
+    }
+    // The context bar binds copies of the scope and plain values the panels read earlier in the pass.
+    if scope_app != *viewer.themes.app {
+        *viewer.themes.app = scope_app;
+        rerun_for_output(ui.ctx(), "the context bar changed the app scope the panels showed");
+    }
+    if viewer.preview_state != state_before || viewer.preview != preview_before {
+        rerun_for_output(ui.ctx(), "the context bar changed the preview the panels showed");
     }
     // A component opened from the theme workspace's Components preview opens in the Components workspace.
     let to_components = if in_theme { std::mem::take(&mut opened) } else { Vec::new() };
@@ -621,6 +655,10 @@ impl ShellApp for Gallery {
 
     fn output(&mut self, output: FrameOutput) {
         for fired in output.fired {
+            if self.viewer.hold_preview(&fired) {
+                self.command_ran = true;
+                continue;
+            }
             self.run_command(&fired.command);
         }
     }

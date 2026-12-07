@@ -65,14 +65,14 @@ fn idle_runs(fixture: &mut Fixture) -> Vec<String> {
     ran(fixture)
 }
 
-/// The Preview select offers both scenes, picking one shows it, and a saved "app" restores as Canvas app.
+/// The context bar's Scene select offers the scenes, picking one shows it, and a saved "app" restores as scene A.
 #[trial]
 fn the_preview_select_lists_the_scenes_and_a_saved_app_restores() {
     let (gallery, mut fixture) = shown(|settings| settings.preview = "components".to_owned());
     assert_eq!(gallery.borrow().viewer().preview, Preview::Components);
-    let options = open_select(&mut fixture, "Preview");
-    assert!(options.iter().any(|name| name == "Canvas app") && options.iter().any(|name| name == "Components"), "{options:?}");
-    pick_option(&mut fixture, "Canvas app");
+    let options = open_select(&mut fixture, "Scene");
+    assert!(options.iter().any(|name| name == SCENE_A) && options.iter().any(|name| name == "Components"), "{options:?}");
+    pick_option(&mut fixture, SCENE_A);
     assert_eq!(gallery.borrow().viewer().preview, Preview::CanvasApp);
     assert_eq!(GallerySettings::of(gallery.borrow().viewer()).preview, "app");
 
@@ -100,10 +100,14 @@ fn a_components_card_opens_its_tab_in_the_components_workspace() {
     assert_eq!(*viewer.browser.level, level, "the preview's level is its own");
 }
 
-/// The shell-mode switch changes the scene's mode, and the mode round-trips through the settings.
+/// Scene A's name in the Scene select.
+const SCENE_A: &str = "Canvas with Docked Panels";
+
+/// The shell-mode switch of the developer workspace's options bar changes the scene's mode, and the mode round-trips
+/// through the settings.
 #[trial]
 fn the_shell_mode_switch_changes_the_scene_and_is_saved() {
-    let (gallery, mut fixture) = shown(|_| {});
+    let (gallery, mut fixture) = shown(|settings| settings.workspace = "developer".to_owned());
     let tabs = |fixture: &Fixture| {
         fixture.by_role(Role::TAB).into_iter().any(|tab| fixture.tree().name_of(tab.node).is_some_and(|name| name.starts_with("Landscape.psd")))
     };

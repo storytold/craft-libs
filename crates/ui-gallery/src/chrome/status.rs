@@ -1,6 +1,6 @@
 //! The window's title and status bar for the theme workspaces. The status bar's items open the panel they count.
 
-use crate::viewer::{PanelId, Viewer};
+use crate::viewer::{PanelId, PreviewModes, Viewer};
 use craft_theme::{Mode, Variant};
 use craft_theme_editor::{ThemeSession, ThemeStatus};
 use craft_ui::bars::{Bar, BarKind};
@@ -22,15 +22,18 @@ pub(super) fn title(viewer: &Viewer) -> Title {
 #[derive(MemoProps)]
 struct StatusProps<'a> {
     status: ThemeStatus<'a>,
+    /// The preview shows both modes side by side.
+    both: bool,
     opened: Outbox<'a, PanelId>,
 }
 
 /// The status bar of the theme workspaces: base, changes, issues, scope and mode, each a button that opens its panel.
 pub(super) fn bar(ui: &mut Ui, viewer: &mut Viewer) {
-    let appearance = viewer.env.appearance(ui.ctx());
+    let appearance = viewer.shown_appearance(ui.ctx());
+    let both = viewer.preview_state.modes == PreviewModes::Both;
     let mut opened = Vec::new();
     if let Some(status) = viewer.themes.status(viewer.shown().clone(), appearance) {
-        let _ = MemoView::new("craft-ui-gallery.status", StatusProps { status, opened: Outbox::new(&mut opened) }, status_view).show(ui);
+        let _ = MemoView::new("craft-ui-gallery.status", StatusProps { status, both, opened: Outbox::new(&mut opened) }, status_view).show(ui);
     }
     for panel in opened {
         viewer.show_panel(panel);
@@ -55,7 +58,11 @@ fn status_view(props: &mut StatusProps<'_>, ui: &mut Ui) {
             Some(app) => item(ui, app.to_string(), "Only in this app", Variant::SECONDARY, PanelId::Basics),
             None => item(ui, "All apps".to_owned(), "Scope", Variant::GHOST, PanelId::Basics),
         }
-        let mode = if summary.mode == Mode::Light { "\u{2600}" } else { "\u{263E}" };
+        let mode = match (props.both, summary.mode) {
+            (true, _) => "\u{2600}\u{263E}",
+            (false, Mode::Light) => "\u{2600}",
+            (false, _) => "\u{263E}",
+        };
         item(ui, mode.to_owned(), "Mode shown", Variant::GHOST, PanelId::Preview);
     });
 }

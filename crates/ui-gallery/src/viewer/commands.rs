@@ -80,6 +80,30 @@ pub enum ViewCommands {
     /// The dark mode.
     #[command(label = "Dark", default = "Cmd+Alt+2")]
     Dark,
+    /// The light and dark modes side by side.
+    #[command(label = "Side by Side", default = "Cmd+Alt+3")]
+    SideBySide,
+    /// The saved theme in place of the document: while the key is held, or until run again from a menu or button.
+    #[command(label = "Before and After", kind = "momentary", default = "\\")]
+    BeforeAfter,
+    /// The theme the document is based on in place of the document, as Before and After shows the saved theme.
+    #[command(label = "Compare with Base", kind = "momentary", default = "Shift+\\")]
+    CompareBase,
+    /// Another theme beside the document, picked in a dialog.
+    #[command(label = "Compare with Theme…")]
+    CompareTheme,
+    /// Outline the places where the selection shows.
+    #[command(label = "Highlight Uses", kind = "toggle", default = "Cmd+Shift+H")]
+    HighlightUses,
+    /// Show the preview larger.
+    #[command(label = "Zoom In", default = "Cmd+=")]
+    ZoomIn,
+    /// Show the preview smaller.
+    #[command(label = "Zoom Out", default = "Cmd+-")]
+    ZoomOut,
+    /// Show the preview at the size of its room.
+    #[command(label = "Fit", default = "Cmd+0")]
+    ZoomFit,
     /// The contrast the `value` parameter names ([`ViewCommands::choice`]).
     #[command(label = "Contrast")]
     Contrast,
@@ -107,6 +131,18 @@ impl ViewCommands {
         (ViewCommands::SceneCanvas, Preview::CanvasApp),
         (ViewCommands::SceneIcons, Preview::Icons),
         (ViewCommands::SceneAppIcons, Preview::AppIcons),
+    ];
+
+    /// The commands only the theme workspaces' preview runs.
+    pub const PREVIEW: [ViewCommands; 8] = [
+        ViewCommands::SideBySide,
+        ViewCommands::BeforeAfter,
+        ViewCommands::CompareBase,
+        ViewCommands::CompareTheme,
+        ViewCommands::HighlightUses,
+        ViewCommands::ZoomIn,
+        ViewCommands::ZoomOut,
+        ViewCommands::ZoomFit,
     ];
 
     /// The workspace items, in menu order, with the workspace each shows.

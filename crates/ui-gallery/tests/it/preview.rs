@@ -106,6 +106,7 @@ fn theme_workspace(tmp: &Path, show_edits: bool) -> Shown {
             settings.theme = "mine".to_owned();
             settings.workspace = "developer".to_owned();
             settings.mode = "dark".to_owned();
+            settings.preview_modes = "dark".to_owned();
             settings.show_edits = show_edits;
             // Full motion whatever the host's reduced-motion setting: popovers fade in and out.
             settings.motion = "full".to_owned();
@@ -114,28 +115,22 @@ fn theme_workspace(tmp: &Path, show_edits: bool) -> Shown {
     )
 }
 
-/// Opens the Detail tab and picks `surface.panel` in Tokens (filtered to it).
+/// Opens the Inspector tab and picks `surface.panel` in Roles (searched for).
 fn pick_surface(fixture: &mut Fixture) {
     let tab = fixture.by_label("Inspector").expect("the Inspector tab");
     fixture.click(&tab);
-    let filter = fixture.by_label("Filter by path").expect("the Tokens filter");
-    fixture.click(&filter).frame(vec![input::text("surface.panel")]).frame(Vec::new());
-    // The row is the lowest text that reads `surface.panel`: the filter's own text is above it.
-    let row = fixture
-        .texts()
-        .iter()
-        .filter(|run| run.text == "surface.panel")
-        .max_by(|a, b| a.rect.center().y.total_cmp(&b.rect.center().y))
-        .expect("the token's row")
-        .rect
-        .center();
-    fixture.click_at(row);
+    let search = fixture.by_label("Search roles").expect("the Roles search");
+    fixture.click(&search).frame(vec![input::text("surface.panel")]).frame(Vec::new());
+    // The search also lists the roles whose source is `surface.panel`: the row is the tree item of that name.
+    let tree = fixture.tree();
+    let row = fixture.by_role(Role::TREE_ITEM).into_iter().find(|row| tree.name_of(row.node) == Some("surface.panel")).expect("the role's row");
+    fixture.click(&row);
 }
 
-/// Picks `surface.panel` and opens its pin popover in Detail.
+/// Picks `surface.panel` and opens the colour popover of its dark column in the Inspector.
 fn open_pin(fixture: &mut Fixture) {
     pick_surface(fixture);
-    let well = fixture.by_label("Pin colour").expect("the pin well in Detail");
+    let well = fixture.by_label("Colour \u{263E}").expect("the colour well in the Inspector");
     fixture.click(&well);
 }
 
@@ -143,18 +138,22 @@ fn open_pin(fixture: &mut Fixture) {
 /// the two apart.
 const FOLLOWED: ColorToken = ColorToken::SurfaceInverse;
 
-/// Makes `surface.panel` follow [`FOLLOWED`] in Detail's editor: one committed edit, from the Follow select.
+/// Makes `surface.panel` follow [`FOLLOWED`] in the Inspector: one committed edit, from its source field.
 fn follow_surface(fixture: &mut Fixture) {
     pick_surface(fixture);
     follow(fixture, FOLLOWED);
 }
 
-/// Makes the picked token follow `token`, from Detail's Follow select.
+/// Makes the picked role follow `token`: its code typed into the Inspector's source field and committed.
 fn follow(fixture: &mut Fixture, token: ColorToken) {
-    let select = fixture.by_label("Follow another token").expect("the Follow select in Detail");
-    fixture.click(&select);
-    let option = fixture.by_label(token.path()).expect("the token in the select's list");
-    fixture.click(&option);
+    let source = fixture.by_label("Source \u{263E}").expect("the source field in the Inspector");
+    fixture.click(&source);
+    fixture
+        .key(egui::Key::A, egui::Modifiers::COMMAND)
+        .frame(vec![input::text(token.path())])
+        .key(egui::Key::Enter, egui::Modifiers::NONE)
+        .frame(Vec::new())
+        .idle(2);
 }
 
 /// [`FOLLOWED`]'s colour in the saved theme, as the gallery shows it (Dark, standard contrast): what `surface.panel`
@@ -214,9 +213,11 @@ fn fills(fixture: &mut Fixture, region: egui::Rect) -> Vec<(f32, egui::Color32)>
     fills_in(fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape), region)
 }
 
-/// The chrome's `surface.panel`: the fill of the status bar, the largest shape in it.
+/// The chrome's `surface.panel`: the fill of the options bar, the largest shape in it. The developer and components
+/// workspaces both show the bar; the components workspace has no status bar.
 fn chrome(fixture: &mut Fixture) -> egui::Color32 {
-    fills(fixture, BAR).first().expect("the status bar paints a fill").1
+    let bar = fixture.by_label("Appearance").expect("the options bar").rect;
+    fills(fixture, bar).first().expect("the options bar paints a fill").1
 }
 
 /// The rect of the Preview panel's body: the dock tab's panel.
@@ -274,10 +275,18 @@ fn with_the_toggle_off_the_preview_shows_the_edit_and_the_chrome_does_not() {
     assert_eq!(chrome(&mut fixture), saved, "the chrome shows the saved colour");
 }
 
-/// The views that may run in a commit frame: the preview's (cards and the mock) and the theme panels keyed on the
-/// draft.
-const KEYED_ON_THE_DRAFT: [&str; 6] =
-    ["::StoryProps<", "craft_ui_gallery::mock::", "::TokensProps<", "::DetailProps<", "::ProblemsProps<", "::BasicsProps<"];
+/// The views that may run in a commit frame: the preview's (cards and the mock), the theme panels keyed on the draft
+/// (App sizes included) and the status bar, whose counts are keyed on it.
+const KEYED_ON_THE_DRAFT: [&str; 8] = [
+    "::StoryProps<",
+    "craft_ui_gallery::mock::",
+    "::TokensProps<",
+    "::DetailProps<",
+    "::ProblemsProps<",
+    "::BasicsProps<",
+    "::StatusProps<",
+    "::SizesProps<",
+];
 
 fn ran(fixture: &Fixture) -> Vec<&'static str> {
     last_frame_memo_runs(fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(ty, _, _)| ty).collect()
@@ -288,8 +297,12 @@ fn shown_ran(fixture: &Fixture) -> Vec<&'static str> {
     last_pass_memo_runs(fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(ty, _, _)| ty).collect()
 }
 
-/// The views of the theme dock's panel column: its tab rows and bars, and the theme panels in it.
-const IN_THE_THEME_DOCK: [&str; 7] = [
+/// The views of the developer dock's panel column (its tab rows and bars, and the theme panels in it, App sizes
+/// included) and the status bar,
+/// whose counts are keyed on the draft: each read the draft before the edit landed.
+const IN_THE_THEME_DOCK: [&str; 9] = [
+    "::StatusProps<",
+    "::SizesProps<",
     "::TabRow<'_, craft_ui_gallery::viewer::layout::PanelId>",
     "::BarProps<'_, craft_ui_gallery::viewer::layout::PanelId>",
     "::TokensProps<",
