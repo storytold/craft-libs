@@ -235,6 +235,8 @@ pub struct PreviewOutput {
     /// The well took the second press of a double click this pass. The pane returns to fit on it; a caller may
     /// also act on it (open the picture larger, say).
     pub double_clicked: bool,
+    /// The pane's primary press ended in a single click, whether or not it hit the picture.
+    pub(super) single_clicked: bool,
     /// The point of the picture a single click landed on this pass, in the picture's own units (its pixels when the
     /// texture's size is its pixel size) from its top-left corner; `None` when there was no click or it missed the
     /// picture. It is reported whether or not the click centres the view: an eyedropper or a locator reads it.
@@ -289,6 +291,7 @@ pub struct PreviewPane<'a> {
     moved: Option<PreviewView>,
     /// The well took the second press of a double click this pass.
     double_clicked: bool,
+    single_clicked: bool,
     /// The picture point a single click landed on this pass.
     clicked: Option<Pos2>,
     /// The picture point a primary press of a fixed view landed on or moved over this pass.
@@ -325,6 +328,7 @@ impl PreviewPane<'_> {
             thumbnail: false,
             moved: None,
             double_clicked: false,
+            single_clicked: false,
             clicked: None,
             pressed: None,
             overlay: None,
@@ -530,6 +534,7 @@ impl Component for PreviewPane<'_> {
                 self.double_clicked = true;
             }
             PressPhase::Release { start, pos, click: true, .. } if start.clicks < 2 => {
+                self.single_clicked = start.button == PointerButton::Primary;
                 self.clicked = Self::picture_point(pos, well, shown, texture.size);
                 if self.click_centres {
                     next.offset += well.center() - pos;
@@ -646,6 +651,7 @@ impl Component for PreviewPane<'_> {
             view: self.moved,
             shown,
             double_clicked: self.double_clicked,
+            single_clicked: self.single_clicked,
             clicked: self.clicked,
             pressed: self.pressed,
         }

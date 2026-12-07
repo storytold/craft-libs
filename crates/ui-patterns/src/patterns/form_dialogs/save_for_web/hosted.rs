@@ -49,6 +49,7 @@ pub struct HostedSaveForWeb {
     frame: u32,
     requests: HostRequests,
     saving: bool,
+    variant_pending: bool,
     /// Whether the dialog is open: bound to the dialog's `opened` prop.
     open: bool,
     /// The document's slices.
@@ -214,6 +215,7 @@ impl HostedSaveForWeb {
             frame: 0,
             requests: HostRequests::new(),
             saving: false,
+            variant_pending: false,
             open: true,
             slices: Vec::new(),
             slice_warning: None,
@@ -336,8 +338,11 @@ impl StackDialog for HostedSaveForWeb {
 
     /// Done (the `choice` field) answers at once with the settings and no path. Otherwise it answers only once the app
     /// answered the save request with a path, as the dialog's own Save… does: without a path it asks for the file
-    /// dialog as Save… does and answers none.
+    /// dialog as Save… does and answers none. While a variant choice is pending, retry after the next update.
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
+        if self.variant_pending {
+            return None;
+        }
         if std::mem::take(&mut self.done) {
             return Some(result_of(self.options.clone(), None, self.options.output_size(self.size), self.view, self.remember.clone()));
         }
@@ -543,6 +548,9 @@ impl StackDialog for HostedSaveForWeb {
             ..dialog
         };
         let mut shown = dialog.show(ui);
+        if !measuring {
+            self.variant_pending = shown.variant_pending;
+        }
         if let Some(last) = shown.wanted_variants.first() {
             self.taken = last.request.revision;
             self.wanted = shown.wanted_variants;

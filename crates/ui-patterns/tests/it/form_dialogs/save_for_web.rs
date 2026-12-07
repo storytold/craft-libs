@@ -642,28 +642,64 @@ fn pending_variant_is_invalidated_when_a_bound_option_changes() {
 }
 
 #[trial]
-fn deferred_save_is_dropped_when_save_becomes_unavailable() {
-    for optimize in [false, true] {
-        let (host, mut fixture) = ready_four_up(WebFormat::Png24);
-        let pane = variant_target(&fixture, "Optimized 3: ");
-        let save = fixture.by_label("Save\u{2026}").expect("Save button");
-        fixture.click(&pane).click(&save);
-        {
-            let mut host = host.borrow_mut();
-            let web = host.get_mut::<HostedSaveForWeb>().expect("open");
-            assert!(web.pick_path().is_none(), "Save is deferred");
-            if optimize {
-                web.set_json_field(fixture.ctx(), "optimizeOpen", true.into()).expect("open Optimize");
-            } else {
-                assert!(web.confirm(fixture.ctx()).is_none());
-                assert!(web.pick_path().is_some(), "the host already opened a path picker");
-            }
-        }
-        fixture.advance(1.0).settle();
+fn deferred_save_is_dropped_when_optimize_opens() {
+    let (host, mut fixture) = ready_four_up(WebFormat::Png24);
+    let pane = variant_target(&fixture, "Optimized 3: ");
+    let save = fixture.by_label("Save\u{2026}").expect("Save button");
+    fixture.click(&pane).click(&save);
+    {
         let mut host = host.borrow_mut();
         let web = host.get_mut::<HostedSaveForWeb>().expect("open");
-        assert!(web.pick_path().is_none(), "do not open a picker when Save is disabled: optimize={optimize}");
+        assert!(web.pick_path().is_none(), "Save is deferred");
+        web.set_json_field(fixture.ctx(), "optimizeOpen", true.into()).expect("open Optimize");
     }
+    fixture.advance(1.0).settle();
+    let mut host = host.borrow_mut();
+    let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+    assert!(web.pick_path().is_none(), "do not open a picker while Optimize is open");
+}
+
+#[trial]
+fn programmatic_save_waits_for_the_pending_variant() {
+    let (host, mut fixture) = ready_four_up(WebFormat::Png24);
+    let pane = variant_target(&fixture, "Optimized 3: ");
+    fixture.click(&pane);
+    {
+        let mut host = host.borrow_mut();
+        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+        assert!(web.confirm(fixture.ctx()).is_none());
+        assert!(web.pick_path().is_none(), "no picker while the variant is pending");
+    }
+    fixture.advance(1.0).settle();
+    let mut host = host.borrow_mut();
+    let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+    assert!(web.confirm(fixture.ctx()).is_none());
+    let path = web.pick_path().expect("the retried confirm opens a picker");
+    assert_eq!(path.file_name.as_deref(), Some("poster.gif"));
+}
+
+#[trial]
+fn keyboard_selects_a_ready_variant() {
+    let (host, mut fixture) = ready_four_up(WebFormat::Jpeg);
+    let choice = fixture.by_label("Use Optimized 2 settings").expect("the variant action");
+    fixture.access(AccessActionKind::Focus, &choice).idle(1);
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(current(&host).quality, 30);
+}
+
+#[trial]
+fn refit_does_not_adopt_a_variant_when_the_second_release_is_late() {
+    use craft_ui::testing::pointer;
+
+    let (host, mut fixture) = ready_four_up(WebFormat::Jpeg);
+    fixture.ctx().options_mut(|options| options.input_options.max_double_click_delay = 0.3);
+    let pane = variant_target(&fixture, "Optimized 2: ");
+    let point = pane.center();
+    fixture.press(&pane).release(&pane);
+    fixture.advance(0.1);
+    fixture.frame(vec![pointer::press(point)]);
+    fixture.advance(0.35).release(&pane).advance(1.0).settle();
+    assert_eq!(current(&host).quality, 60, "the release that follows refit does not adopt a variant");
 }
 
 #[trial]

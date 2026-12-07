@@ -188,6 +188,8 @@ craft_ui::words! {
         proxy: "saveForWeb.proxy" = "  ·  Proxy preview";
         /// `{name}` and `{number}`: the name of the 4-Up variant panes after the first.
         optimized_variant: template "saveForWeb.optimizedVariant" = "{name} {number}";
+        /// `{pane}` is the name of the alternative preview to adopt.
+        use_variant: template "saveForWeb.useVariant" = "Use {pane} settings";
         /// `{pane}`, `{first}` and `{second}`: the accessible name of a pane.
         pane_name: template "saveForWeb.paneName" = "{pane}: {first}, {second}";
         /// The pane waits for the app's encode.
@@ -473,6 +475,7 @@ pub struct SaveForWebOutput {
     pub frame: u32,
     /// The pane last clicked.
     pub selected: WebPane,
+    pub(super) variant_pending: bool,
     /// This pass's colour table edits.
     pub table: Vec<ColorTableEvent>,
     /// This pass's preset row events.
@@ -818,10 +821,10 @@ impl<'a> SaveForWebDialog<'a> {
                     || live.view != WebView::FourUp
                 {
                     live.pending_variant = None;
-                } else if !measuring && let Some(index) = variant_click {
-                    let delay = ui.ctx().options(|options| options.input_options.max_double_click_delay);
+                } else if !measuring && let Some(choice) = variant_click {
+                    let delay = if choice.wait_for_refit { ui.ctx().options(|options| options.input_options.max_double_click_delay) } else { 0.0 };
                     live.pending_variant =
-                        Some(PendingVariant { index, revision: live.revision, deadline: cx.now() + delay, select_optimized: true });
+                        Some(PendingVariant { index: choice.index, revision: live.revision, deadline: cx.now() + delay, select_optimized: true });
                 }
                 let variant = if !measuring {
                     live.pending_variant.take().and_then(|pending| {
@@ -962,6 +965,7 @@ impl<'a> SaveForWebDialog<'a> {
             size: pixels,
             frame: live.frame,
             selected: live.selected,
+            variant_pending: live.pending_variant.is_some(),
             table: reported.table,
             preset_events: reported.presets,
             browser_preview: browser_pressed,

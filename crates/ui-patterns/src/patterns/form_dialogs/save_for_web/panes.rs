@@ -73,14 +73,19 @@ struct Reported {
     moved: Option<PreviewView>,
     shown: Option<PreviewView>,
     clicked: Option<WebPane>,
-    variant: Option<usize>,
+    variant: Option<VariantChoice>,
     refit: bool,
     slice: Option<SliceClick>,
 }
 
+pub(super) struct VariantChoice {
+    pub index: usize,
+    pub wait_for_refit: bool,
+}
+
 /// The view tabs, the play and zoom rows and the panes; a click on a slice goes to `slice` and a press of Preview in
 /// Browser sets `browser`. A plain click on a 4-Up alternative returns its variant index.
-pub(super) fn show(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>, browser: &mut bool) -> Option<usize> {
+pub(super) fn show(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>, browser: &mut bool) -> Option<VariantChoice> {
     let words = panes.words;
     let tabs = [
         Entry::new(WebView::Original, words.original.clone()),
@@ -152,7 +157,7 @@ fn zoom_row(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, pressed: &mut bool)
 
 /// The panes of the view, two to a row, over the one shared view: the first view any pane reports is applied to all.
 /// The rows share the height the preview column has below the zoom row, which is the height of the settings beside it.
-fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>) -> Option<usize> {
+fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>) -> Option<VariantChoice> {
     let list = live.view.panes();
     let mut reported = Reported::default();
     Stack::new().fill().id_salt("panes").show(ui, |ui, _| {
@@ -208,14 +213,8 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
         if let (WebView::FourUp, WebPane::Encoded(index @ (1 | 2))) = (live.view, pane) {
             if let Some(slice) = hit.filter(|slice| add || !slice.automatic) {
                 reported.slice = Some(SliceClick { number: slice.number, add });
-            } else if !(add || mods.ctrl || mods.cmd || mods.alt)
-                && clicked(&shown.response)
-                && !shown.double_clicked
-                && !shown.response.double_clicked()
-                && !shown.response.triple_clicked()
-                && panes.pictures.variants[index].as_ref().is_some_and(|variant| variant.revision == live.revision && variant.picture.is_ok())
-            {
-                reported.variant = Some(index);
+            } else if !(add || mods.ctrl || mods.cmd || mods.alt) && shown.single_clicked && variant_ready(panes, live, index) {
+                reported.variant = Some(VariantChoice { index, wait_for_refit: true });
             }
         } else {
             if clicked(&shown.response) {
@@ -231,6 +230,13 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
         reported.shown.get_or_insert(shown.shown);
         Text::new(Label::from(first.clone())).role(TypeRole::Caption).shade(shade).id_salt("first").show(ui);
         Text::new(Label::from(second.clone())).role(TypeRole::Caption).shade(shade).id_salt("second").show(ui);
+        if let (WebView::FourUp, WebPane::Encoded(index @ (1 | 2))) = (live.view, pane) {
+            let title = pane_title(panes.words, pane);
+            let label = Label::from(panes.words.use_variant.fill(&[("pane", title.as_str())]));
+            if clicked(&Button::new(label).enabled(variant_ready(panes, live, index)).id_salt("choose-variant").show(ui)) {
+                reported.variant = Some(VariantChoice { index, wait_for_refit: false });
+            }
+        }
     });
 }
 
@@ -261,6 +267,10 @@ fn paint_slices(painter: &ContentPainterCx<'_>, view: CanvasTransform, picture: 
 }
 
 /// The pane's name in the accessible tree.
+fn variant_ready(panes: &Panes<'_>, live: &Live, index: usize) -> bool {
+    panes.pictures.variants[index].as_ref().is_some_and(|variant| variant.revision == live.revision && variant.picture.is_ok())
+}
+
 fn pane_title(words: &SaveForWebWords, pane: WebPane) -> String {
     match pane {
         WebPane::Original => words.original.as_str().to_owned(),
