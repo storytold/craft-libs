@@ -350,7 +350,7 @@ fn header(ui: &mut Ui, session: &mut Session, selected_seed: Option<Seed>, drive
         }
         entries.extend([
             Entry::new(Pick::Changed, "Changed").checked(session.changed),
-            Entry::new(Pick::ByHand, "Set by Hand").checked(session.by_hand),
+            Entry::new(Pick::ByHand, "Overrides").checked(session.by_hand),
             Entry::new(Pick::Failing, "Failing").checked(session.failing),
             Entry::new(Pick::New, "New Since Saved").checked(session.new),
             Entry::separator(),
@@ -497,9 +497,9 @@ fn role_row(
         (None, _) => row.trailing_named(source.code, "source"),
     };
     let (icon, tip) = if !SourceKind::follows(source.kind) {
-        ("unlink", format!("Set by hand. Make {} follow {}", info.token.path(), derived_code(info.shown)))
+        ("unlink", format!("Override. Make {} follow {}", info.token.path(), derived_code(info.shown)))
     } else {
-        ("link", format!("Follows {}. Set {} by hand", derived_code(info.shown), info.token.path()))
+        ("link", format!("Follows {}. Override {}", derived_code(info.shown), info.token.path()))
     };
     if read_only { row.trailing_icon(IconId::new(icon), tip) } else { row.trailing_part(LINK, TrailingFace::Icon(IconId::new(icon).into()), tip) }
 }
@@ -518,7 +518,7 @@ fn toggle_edit(info: &Info<'_>, theme: &ThemeDef, scope: &Scope, mode: Mode, lin
         let value = if covered == shown_mode { info.shown.value } else { info.other.map_or(info.shown.value, |other| other.value) };
         edits.extend(role_edit(theme, scope, Modes::One(covered), token, RoleWrite::Color(value)).edits().iter().cloned());
     }
-    SessionEdit::set(Compound::from(edits), format!("Set {} by hand", token.path()))
+    SessionEdit::set(Compound::from(edits), format!("Override {}", token.path()))
 }
 
 /// The visible rows in display order, as a collection source.

@@ -152,5 +152,5 @@ pub fn drive_all(theme: &ThemeDef, slot: &PinSlot, modes: Modes, seed: Seed, rol
             Some(Change { key, kind: ChangeKind::Added, saved: None, draft: Some(draft) })
         })
         .collect();
-    (!changes.is_empty()).then(|| SessionEdit::revert_changes(changes, crate::words::drive_all(seed)))
+    (!changes.is_empty()).then(|| SessionEdit::revert_changes(changes, crate::words::clear_overrides(seed)))
 }

@@ -192,7 +192,7 @@ fn mode_column(
     let blocked = blocked_sources(graphs, token);
     let app_scope = editing.app;
     let follows = if app_scope.is_some() { !app_sets(editing.theme, editing.scope, token) } else { code.kind.follows() };
-    let link_tip = if follows { format!("Set by hand: {}", origin.value.to_hex()) } else { format!("Follow {}", derived_code(origin)) };
+    let link_tip = if follows { format!("Override: {}", origin.value.to_hex()) } else { format!("Follow {}", derived_code(origin)) };
     let theme_value = app_scope
         .and_then(|scope| scope.themed.iter().find(|other| other.mode == mode))
         .and_then(|other| other.explained.color(token))

@@ -2,7 +2,6 @@
 //! edited as the session's edits. Name, variants and contrast intent belong to Theme Info.
 
 use crate::editing::{HeldColor, LayerHeader, ReadOnly, Refusal, color_edits, refusal_message, session_edits};
-use crate::role_menu::show_menu;
 use crate::scope::{ModeLink, Modes, Scope, drive_all, seed_edit};
 use crate::selection::{Selection, ShapeKey};
 use crate::session::SessionEdit;
@@ -23,7 +22,6 @@ use craft_ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, Outbox, Pattern,
 use craft_ui::display::{Icon, Shade, Text};
 use craft_ui::form::{Field, FieldGroup, Help};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::menu::MenuRow;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::{IconSet, IconSpec};
 use craft_ui::runtime::env::Label;
@@ -267,8 +265,7 @@ impl Form<'_> {
                         color: seed_color(theme, mode, seed),
                         steps: self.scale(seed),
                         failing: self.failing_pairs(&graph, seed),
-                        drives: graph.driven_by(seed).len(),
-                        by_hand: graph.hand_set_under(seed).into_iter().map(|token| token.path().to_owned()).collect(),
+                        overridden: graph.hand_set_under(seed).into_iter().map(|token| token.path().to_owned()).collect(),
                         on: matches!(self.selected, Some(Selection::Seed(s)) if *s == seed),
                         changed: self.seed_changed(seed),
                         editable: self.editable && !self.app_scope,
@@ -284,7 +281,7 @@ impl Form<'_> {
                                 out.edits.extend(color_edits(&events, &label, |color| seed_edit(theme, modes, seed, color)));
                             }
                             SeedInput::Selected => out.select = Some(Selection::Seed(seed)),
-                            SeedInput::DriveAll => {
+                            SeedInput::ClearOverrides => {
                                 let roles = graph.hand_set_under(seed);
                                 out.edits.extend(drive_all(theme, &self.slot, modes, seed, &roles));
                             }
@@ -645,9 +642,8 @@ struct SeedRow<'a> {
     steps: [Rgba; 12],
     /// The failing contrast pairs it drives, as `fg / bg`.
     failing: Vec<String>,
-    /// How many roles it drives, and which roles it would drive were they not set by hand.
-    drives: usize,
-    by_hand: Vec<String>,
+    /// The roles it would drive were they not overridden.
+    overridden: Vec<String>,
     /// Whether the row is the selection.
     on: bool,
     /// Whether the seed differs from the saved theme.
@@ -664,16 +660,12 @@ enum SeedInput {
     Picked(EditEvents<PickedColor>),
     /// The row's button was clicked.
     Selected,
-    /// Let the seed drive all: its menu row was picked.
-    DriveAll,
+    /// The clear-overrides button was clicked.
+    ClearOverrides,
 }
 
-/// The row of a seed's context menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct DriveAllRow;
-
 fn seed_row(props: &mut SeedRow<'_>, ui: &mut Ui) {
-    let SeedRow { seed, color, steps, failing, drives, by_hand, on, changed, editable, locked, input } = props;
+    let SeedRow { seed, color, steps, failing, overridden, on, changed, editable, locked, input } = props;
     let name = crate::code::seed_code(*seed);
     Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, cx| {
         Row::new().gap(Gap::Item).show(ui, |ui, _| {
@@ -692,21 +684,19 @@ fn seed_row(props: &mut SeedRow<'_>, ui: &mut Ui) {
             if button.clicks > 0 {
                 input.send(SeedInput::Selected);
             }
-            if !by_hand.is_empty() {
-                let rows = [MenuRow::Entry(Entry::new(DriveAllRow, crate::words::drive_all(*seed)).enabled(*editable))];
-                if show_menu(ui, &format!("{name} seed menu"), &button.response, &rows).is_some() {
-                    input.send(SeedInput::DriveAll);
-                }
-            }
             if *changed {
                 Icon::new(IconId::new("circle").into()).tone(Tone::Accent).show(ui);
             }
-            let line = Text::new(crate::words::drives_line(*drives, by_hand.len())).role(TypeRole::Caption).shade(Shade::Muted);
-            if by_hand.is_empty() {
-                line.show(ui);
-            } else {
-                let lead = if *drives == 0 { format!("{}\n", crate::words::ALL_BY_HAND) } else { String::new() };
-                line.tooltip(format!("{lead}{}\n{}", crate::words::BY_HAND, by_hand.join(", "))).show(ui);
+            if !overridden.is_empty() {
+                Text::new(crate::words::overrides_line(overridden.len()))
+                    .role(TypeRole::Caption)
+                    .shade(Shade::Muted)
+                    .tooltip(format!("{}\n{}", crate::words::OVERRIDES, overridden.join(", ")))
+                    .show(ui);
+                let clear = IconButton::new(IconId::new("undo")).label(crate::words::clear_overrides(*seed)).enabled(*editable).show(ui);
+                if clear.clicks > 0 {
+                    input.send(SeedInput::ClearOverrides);
+                }
             }
             if !failing.is_empty() {
                 let shown: Vec<_> = failing.iter().take(BADGE_PAIRS).cloned().collect();

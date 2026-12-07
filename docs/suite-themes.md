@@ -459,8 +459,8 @@ Developer workspace.
 ### Notation
 
 Panels show short codes, not sentences: `neutral-6` (a seed's scale step), `accent.solid` or `surface.panel` (a role),
-`#3A3A3A` (a colour set by hand), `artcraft` after the base icon (the base theme). A link icon on a role means it follows its source; a
-broken-link icon means it is set by hand. Tooltips carry the rest. `code.rs` formats every source code, so each panel
+`#3A3A3A` (an overridden colour), `artcraft` after the base icon (the base theme). A link icon on a role means it follows its source; a
+broken-link icon means it is an override. Tooltips carry the rest. `code.rs` formats every source code, so each panel
 writes one the same way. Edit › Copy Code copies the selected value's code.
 
 ### Selection and the Inspector

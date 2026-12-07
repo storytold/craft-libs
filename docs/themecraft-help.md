@@ -18,7 +18,7 @@ Built-in themes cannot be changed. Save a copy of one to start your own.
 | Part | Use |
 |---|---|
 | Menu bar | File, Edit, View, Theme, Window and Help |
-| Basics | The seeds and their scales, the shape. Each seed row says `drives 6 · 4 by hand`: the roles it moves, and the roles it would move that are set by hand (hover for the list) |
+| Basics | The seeds and their scales, the shape. A seed row with overridden roles says `4 overrides` (hover for the list); the reset button beside it clears them, so the seed drives them again |
 | Roles | Every colour role, with its colour in each mode |
 | Inspector | Details of what you selected |
 | Issues | Colours that are hard to read |
@@ -33,14 +33,14 @@ The bar over the preview picks the scene, the mode (Light, Dark or side by side)
 
 ## Change a colour
 
-1. Click a seed in Basics, or a role in Roles. The Inspector shows it. Editing a seed in Basics selects it too. The Seed inspector lists the roles it drives and, under a broken-link icon, the roles set by hand that it would drive; a seed whose roles are all set by hand changes nothing until they follow it again. **Let {seed} drive all** (the seed row's context menu, and the Inspector's by-hand list) removes those pins in one undo step.
+1. Click a seed in Basics, or a role in Roles. The Inspector shows it. Editing a seed in Basics selects it too. The Seed inspector lists the roles it drives and, under `N overrides` and a broken-link icon, the roles you overrode that it would drive; a seed whose roles are all overridden changes nothing until they follow it again. The reset button beside the override count (in the seed row and in the Inspector) clears those overrides in one undo step.
 2. Change the colour there. Every role that depends on it moves too.
 3. Undo with Edit › Undo (`Cmd+Z`).
 
 Next to each role is an icon:
 
 - A link icon: the role follows its source (`neutral-6`). It moves when the seed moves.
-- A broken-link icon: you set the role by hand (`#3A3A3A`). It stays where you put it.
+- A broken-link icon: you overrode the role (`#3A3A3A`). It stays where you put it.
 
 To make a role follow again, click its broken-link icon (tooltip `Follow neutral-6`). The revert arrow (↺) in the Inspector puts a mode back to its saved value.
 

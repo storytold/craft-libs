@@ -83,17 +83,17 @@ fn explained(theme: &ThemeDef, mode: Mode) -> craft_theme::Explained {
 }
 
 #[trial]
-fn the_link_toggle_sets_a_following_role_by_hand_at_its_current_value_as_one_undo_step() {
+fn the_link_toggle_overrides_a_following_role_at_its_current_value_as_one_undo_step() {
     let mut roles = Roles::new();
     let token = ColorToken::SurfaceRaised;
     let before = roles.draft();
     let values = [Mode::Light, Mode::Dark].map(|mode| explained(&before, mode).resolved.tokens.color(token));
     let rule = derived_code(explained(&before, Mode::Dark).colors.iter().find(|origin| origin.token == token).expect("the role is explained"));
     roles.search(token.path());
-    roles.click(&format!("Follows {rule}. Set {} by hand", token.path()));
+    roles.click(&format!("Follows {rule}. Override {}", token.path()));
     assert_eq!(roles.pin(Mode::Light, token), Some(values[0]), "light is set at its current value");
     assert_eq!(roles.pin(Mode::Dark, token), Some(values[1]), "and dark at its own");
-    roles.click(&format!("Set by hand. Make {} follow {rule}", token.path()));
+    roles.click(&format!("Override. Make {} follow {rule}", token.path()));
     assert_eq!((roles.pin(Mode::Light, token), roles.pin(Mode::Dark, token)), (None, None), "the broken link follows the source again");
     roles.undo();
     assert!(roles.pin(Mode::Light, token).is_some() && roles.pin(Mode::Dark, token).is_some(), "one undo brings back both pins");
@@ -189,7 +189,7 @@ fn in_an_app_scope_the_link_toggle_writes_the_app_slot_and_adds_its_section_in_o
     let rule = derived_code(explained(&before, Mode::Dark).colors.iter().find(|origin| origin.token == token).expect("the role is explained"));
     roles.workspace.borrow_mut().app.edit(|app| *app = Some(photocraft()));
     roles.search(token.path());
-    roles.click(&format!("Follows {rule}. Set {} by hand", token.path()));
+    roles.click(&format!("Follows {rule}. Override {}", token.path()));
     let draft = roles.draft();
     assert!(matches!(read(&draft, &Key::Pin(app_slot(), Mode::Dark, token)), Some(Value::Pin(_))), "the app's slot holds the pin");
     assert_eq!(roles.pin(Mode::Dark, token), None, "the theme's pins are unchanged");

@@ -12,7 +12,7 @@ use craft_color_ui::ui::{ColorPopover, PickedColor};
 use craft_theme::edit::{self, Key, Seed, Value};
 use craft_theme::graph::Reached;
 use craft_theme::{ColorToken, Explained, Mode, Rgba, Srgba, ThemeDef, explain_sized};
-use craft_ui::buttons::{Button, IconButton, Link};
+use craft_ui::buttons::{IconButton, Link};
 use craft_ui::choice::{Swatch, SwatchTable};
 use craft_ui::contract::{Bind, Gap, MemoProps, MemoView, Outbox, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::{Icon, Shade, Text};
@@ -278,8 +278,7 @@ struct DrivesView<'a> {
 
 fn drives_view(props: &mut DrivesView<'_>, ui: &mut Ui) {
     let DrivesView { count, families, steps, via, by_hand, seed, editable, drive_all, select } = props;
-    let title = if by_hand.is_empty() { format!("Drives {count}") } else { format!("Drives {count} · {} by hand", by_hand.len()) };
-    Section::fixed(title).show(ui, |ui, _| {
+    Section::fixed(format!("Drives {count}")).show(ui, |ui, _| {
         let families: Vec<String> = families.iter().map(|(name, count)| format!("{name} {count}")).collect();
         Text::new(families.join(" · ")).shade(Shade::Muted).show(ui);
         for (n, roles) in steps.iter() {
@@ -300,14 +299,15 @@ fn drives_view(props: &mut DrivesView<'_>, ui: &mut Ui) {
         }
         if !by_hand.is_empty() {
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                Icon::new(IconId::new("unlink").into()).tooltip(crate::words::BY_HAND).show(ui);
-                role_links(ui, "by-hand", by_hand, select);
+                Icon::new(IconId::new("unlink").into()).tooltip(crate::words::OVERRIDES).show(ui);
+                Text::new(crate::words::overrides_line(by_hand.len())).shade(Shade::Muted).show(ui);
+                if clicked(&IconButton::new(IconId::new("undo")).label(crate::words::clear_overrides(*seed)).enabled(*editable).show(ui)) {
+                    drive_all.send(());
+                }
             });
-            if clicked(&Button::new(crate::words::drive_all(*seed)).enabled(*editable).show(ui)) {
-                drive_all.send(());
-            }
+            Row::new().gap(Gap::Tight).show(ui, |ui, _| role_links(ui, "overrides", by_hand, select));
             if *count == 0 {
-                Text::new(crate::words::ALL_BY_HAND).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                Text::new(crate::words::ALL_OVERRIDDEN).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             }
         }
     });

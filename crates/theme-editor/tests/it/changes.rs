@@ -104,7 +104,7 @@ impl Panels {
         self.fixture.texts().iter().any(|painted| painted.text.starts_with(text))
     }
 
-    /// Whether the browser row of `token` is marked edited. The Set by Hand filter lists the pinned roles, groups open.
+    /// Whether the browser row of `token` is marked edited. The Overrides filter lists the pinned roles, groups open.
     fn marked(&self, token: ColorToken) -> bool {
         let row = self.fixture.by_label(token.path()).unwrap_or_else(|| panic!("no row for {}", token.path()));
         self.fixture.tree().description_of(row.node).is_some_and(|description| description.contains("edited"))
@@ -182,7 +182,7 @@ fn the_diff_builds_once_at_a_commit_and_never_during_a_drag() {
 fn the_browser_marks_a_changed_token_until_its_revert() {
     let mut panels = Panels::new(session_with_pin());
     panels.click("Filter");
-    panels.click("Set by Hand");
+    panels.click("Overrides");
     assert!(!panels.marked(ColorToken::TextNormal), "a token as saved is not marked");
     panels.set(text_pin(40));
     assert!(panels.marked(ColorToken::TextNormal), "the edited token is");
