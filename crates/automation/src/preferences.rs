@@ -18,7 +18,8 @@ pub fn preferences_method(state: &mut PreferencesState, pages: &[&str], method: 
 /// Checks the parameters of `ui.preferences.page` and selects its page.
 fn select(state: &mut PreferencesState, pages: &[&str], params: &Value) -> Result<Value, String> {
     let params = Params(params).only(None, &["page"])?;
-    let page = Params(&params).str_field("page")?.ok_or("missing `page`")?;
+    let checked = Params(&params);
+    let page = checked.str_field("page")?.ok_or("missing `page`")?;
     if !pages.contains(&page) {
         return Err(format!("unknown page `{page}` (pages: {})", pages.join(", ")));
     }
