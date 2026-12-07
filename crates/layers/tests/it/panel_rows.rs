@@ -267,6 +267,38 @@ fn a_double_click_on_a_thumbnail_activates_it_once() {
     assert!(thumb_activations(&named).is_empty(), "a double click on the name is no thumbnail activation: {named:?}");
 }
 
+/// Whether a rename field is open in the panel.
+fn renaming(fixture: &Fixture) -> bool {
+    !fixture.by_role(craft_ui::runtime::access::Role::TEXT_INPUT).is_empty()
+}
+
+/// A double click on a layer's name opens its rename field; one on the empty part of the row after the name activates
+/// the row instead (the app opens Layer Style there), as in the reference application.
+#[trial]
+fn a_double_click_renames_only_on_the_name_and_activates_the_row_elsewhere() {
+    let (mut fixture, app) = rig(tree());
+    take(&app);
+    let row = node(&fixture, "Background").rect;
+    let text = fixture.texts().iter().find(|run| run.text == "Background").map(|run| run.rect).expect("the layer's name is painted");
+    let blank = egui::pos2((text.right() + row.right()) / 2.0, text.center().y);
+    assert!(blank.x > text.right() + 20.0 && row.contains(blank), "room after the name: {text:?} in {row:?}");
+
+    fixture.click_at(blank).settle();
+    fixture.click_at(blank).settle();
+    let events = take(&app);
+    assert!(!renaming(&fixture), "no rename field after a double click beside the name");
+    assert!(
+        events.iter().any(|event| matches!(event, LayersEvent::Activate { row: LayerRowKey::Layer(3), on: ActivateOn::Row, .. })),
+        "the double click beside the name activates the row: {events:?}"
+    );
+
+    fixture.click_at(text.center()).settle();
+    fixture.click_at(text.center()).settle();
+    let events = take(&app);
+    assert!(renaming(&fixture), "a double click on the name opens its rename field");
+    assert!(!events.iter().any(|event| matches!(event, LayersEvent::Activate { .. })), "and activates nothing: {events:?}");
+}
+
 /// A double click whose two clicks arrive in one frame, on a Smart Filter row of a smart object that is not active,
 /// selects the row and then activates it, as two clicks in two frames do. No selection follows the activation: the app
 /// opens the filter's editor on the selection the activation found.

@@ -98,6 +98,7 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
                 shown.openers = self.item_openers(ui, ctx, id, enabled, openers);
             }
             let label = output.label_rect().unwrap_or(row);
+            self.keep_name(comp, &key, output.name_rect());
             self.report_item_output(ctx, id, &key, output);
             if renaming {
                 self.rename_row(comp, ui, (ctx, id, rtl), (at, &key), label);
