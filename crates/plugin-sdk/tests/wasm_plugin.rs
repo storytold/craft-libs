@@ -120,6 +120,8 @@ fn cargo_on_fixture(dir: &Path, lib_rs: &str, args: &[&str]) -> std::process::Ou
         .env("CARGO_TARGET_DIR", dir.join("target"))
         .env_remove("RUSTFLAGS")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        // The tests read the compiler's lines, and CI asks for colour.
+        .env("CARGO_TERM_COLOR", "never")
         .output()
         .expect("cargo starts")
 }
