@@ -402,3 +402,35 @@ fn a_held_ok_during_a_drag_files_the_open_stroke() {
     let workspace = hosted.host.get::<HostedWorkspace<LiquifyWorkspace>>().expect("a refused OK keeps it open").workspace();
     assert_eq!(workspace.session().steps().len(), 1, "the stroke is recorded once");
 }
+
+// Enter during an Alt + right-drag brush resize: the held OK cancels the resize, and the size it puts back is what the
+// workspace files and remembers, even when the app accepts before another pass runs. A refusal shows the app's reason.
+#[trial]
+fn a_held_ok_during_a_resize_files_and_remembers_the_brush_it_puts_back() {
+    for accept in [true, false] {
+        let workspace = LiquifyWorkspace::new(LiquifyOpen::new(DOCUMENT, "Photo")).remember(REMEMBERED);
+        let (mut fixture, app) = host_workspace(HostedWorkspace::new(workspace, source()).held_ok());
+        let size = |app: &Rc<RefCell<App>>| app.borrow().hosted().workspace().settings().brush.size;
+        let before = size(&app);
+        let at = canvas_point(&fixture, by(0.0, 0.0));
+        fixture.hold(Modifiers::ALT);
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::secondary(at, true)]);
+        fixture.frame(vec![pointer::moved(at + by(60.0, 0.0))]);
+        fixture.frame(vec![pointer::moved(at + by(120.0, 0.0))]);
+        assert_ne!(size(&app), before, "the drag resizes the brush");
+        fixture.hold(Modifiers::NONE);
+        fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+        let held = app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("OK waits").take_ok();
+        assert_eq!(held.map(|done| done.settings.brush.size), Some(before), "OK files the brush the resize puts back");
+        let answer = if accept { Ok(()) } else { Err(REFUSED.into()) };
+        app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("OK waits").answer_ok(answer);
+        fixture.settle();
+        let stored = saved_value::<Option<LiquifySettings>>(fixture.ctx(), &REMEMBERED);
+        assert_eq!(stored.map(|settings| settings.brush.size), Some(before), "the brush put back is remembered (accepted: {accept})");
+        assert_eq!(fixture.by_label(REFUSED).is_some(), !accept, "a refusal shows its reason (accepted: {accept})");
+    }
+}
+
+/// The reason the app gives for refusing a held OK.
+const REFUSED: &str = "The layer is no longer there.";

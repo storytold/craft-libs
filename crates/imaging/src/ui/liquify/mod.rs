@@ -69,6 +69,7 @@ use egui::{Color32, Context, Id, Ui};
 
 use craft_behavior::edit_history::Step;
 use craft_behavior::{CancelReason, Cursor, EditEvent, EditHistory, Mixed};
+use craft_theme::variant::Tone;
 use craft_ui::canvas::{NavigationOptions, PickStep, RasterSource, ToolHost, ViewCommands, tool_pick};
 use craft_ui::canvas_controls::brush::{BrushCursorOptions, TipFalloff};
 use craft_ui::choice::Checkbox;
@@ -77,15 +78,17 @@ use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowTitle, FullWindowView, FullWindowWorkspace,
     RasterOverlay, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
 };
+use craft_ui::display::Text;
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::Checker;
 use craft_ui::rails::{LastUsed, ToolRail, ToolSlot};
 use craft_ui::runtime::commands::{CommandSet as _, Commands as _, FirePhase};
-use craft_ui::runtime::env::Env;
+use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::style::TypeRole;
 
 use canvas::MaskAtTexel;
 use panel::backdrop_id;
@@ -286,6 +289,8 @@ pub struct LiquifyWorkspace {
     remember: Option<SaveKey>,
     /// The first pass has read the remembered settings.
     recalled: bool,
+    /// Why the app refused the last held OK, shown under the panel until OK is picked again.
+    failed: Option<Label>,
 }
 
 /// The parts of the workspace the canvas tool's gestures and the history change together: kept apart from the view so a
@@ -324,6 +329,7 @@ impl LiquifyWorkspace {
             preview: true,
             remember: None,
             recalled: false,
+            failed: None,
         }
     }
 
@@ -494,7 +500,13 @@ impl LiquifyWorkspace {
                 let mut guard = this.borrow_mut();
                 let work: &mut LiquifyWorkspace = &mut guard;
                 let Some(panel) = FullWindowSide::new(words.properties.clone())
-                    .show(ui, |ui, _| LiquifyPanel::new(Bind::bound(&mut work.edit.settings)).layers(&layers).show(ui))
+                    .show(ui, |ui, _| {
+                        let panel = LiquifyPanel::new(Bind::bound(&mut work.edit.settings)).layers(&layers).show(ui);
+                        if let Some(reason) = &work.failed {
+                            Text::new(reason.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
+                        }
+                        panel
+                    })
                     .inner
                 else {
                     return;
@@ -632,6 +644,13 @@ impl LiquifyWorkspace {
             work.timing = work.view.canvas.timing();
         });
         let this = this.into_inner();
+        // A held OK settles the gesture first, so a brush resize it cancels is undone before the settings are reported,
+        // remembered and filed.
+        let picked = hold_ok && shown.output.picked == Some(PICK_OK);
+        if picked {
+            this.failed = None;
+            this.settle_gesture(ui.ctx());
+        }
         if this.edit.settings != this.reported {
             this.reported = this.edit.settings.clone();
             this.edit.events.push(LiquifyEvent::SettingsChanged(this.reported.clone()));
@@ -641,10 +660,6 @@ impl LiquifyWorkspace {
         }
         // A held OK files the result and keeps the workspace open; Esc and Cancel close it either way.
         let (result, held) = if hold_ok {
-            let picked = shown.output.picked == Some(PICK_OK);
-            if picked {
-                this.settle_gesture(ui.ctx());
-            }
             (shown.output.closed.map(|_| DialogResult::Cancel), picked.then(|| this.done()))
         } else {
             (shown.output.result(|| this.done()), None)
@@ -835,5 +850,10 @@ impl FullWindowWorkspace for LiquifyWorkspace {
 
     fn confirm(&mut self, _ctx: &Context, _source: &Self::Source) -> Option<Self::Result> {
         Some(self.done())
+    }
+
+    /// The app refused the held OK: the workspace stays open and shows why.
+    fn ok_failed(&mut self, reason: Label) {
+        self.failed = Some(reason);
     }
 }
