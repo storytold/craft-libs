@@ -437,7 +437,6 @@ impl XRef {
             limits,
             control,
             dict_cache: Arc::new(Mutex::new(DictCache::default())),
-            object_stream_indexes: Arc::new(Mutex::new(ObjectStreamIndexes::default())),
         })));
 
         // We read the trailer twice, once to determine the encryption used and then a second
@@ -882,7 +881,7 @@ impl XRef {
                     };
                     let num_objects = dict.get::<usize>(N)?;
                     let first_offset = dict.get::<usize>(FIRST)?;
-                    read_object_stream_index(num_objects, first_offset, data)
+                    read_object_stream_index(num_objects, first_offset, data, ctx.control())
                 })?;
                 let object_stream = ObjectStream::with_offsets(offsets, data, &ctx);
                 if let Some(next) = object_stream.reference(index) {
@@ -1102,7 +1101,6 @@ impl TrailerData {
 #[derive(Debug, Clone)]
 struct SomeRepr {
     dict_cache: Arc<Mutex<DictCache>>,
-    object_stream_indexes: Arc<Mutex<ObjectStreamIndexes>>,
     data: Arc<Data>,
     map: Arc<RwLock<MapRepr>>,
     metadata: Arc<Metadata>,
@@ -1528,25 +1526,22 @@ fn get_decryptor(trailer_dict: &Dict<'_>, password: &[u8]) -> Result<Decryptor, 
     }
 }
 
-/// PdfCraft patch: (hayro-syntax (22)) each object stream's parsed `(object number, offset)`
-/// pairs ([`read_object_stream_index`]) by the stream's identifier, `None` for pairs that don't
-/// parse. Never cleared, like the decoded stream data they index (`Data`), which a repair keeps
-/// too. Bounded by that data: every pair takes at least three of its bytes.
-type ObjectStreamIndexes = FxHashMap<ObjectIdentifier, Option<Arc<Vec<(u32, usize)>>>>;
-
 /// The `(object number, offset)` pairs at the start of an object stream's decoded `data`, the
-/// offsets measured from the start of `data`. `None` when the pairs don't parse. Reads no
-/// further than the data holds, whatever `/N` claims.
+/// offsets measured from the start of `data`. `None` when the pairs don't parse, or when `control`
+/// cancels the read. Reads no further than the data holds, whatever `/N` claims.
 fn read_object_stream_index(
     num_objects: usize,
     first_offset: usize,
     data: &[u8],
+    control: Option<&crate::cancel::Control>,
 ) -> Option<Vec<(u32, usize)>> {
     let mut r = Reader::new(data);
+    r.set_control(control.cloned());
 
     let mut offsets = vec![];
 
     for _ in 0..num_objects {
+        crate::cancel::check(control)?;
         r.skip_white_spaces_and_comments();
         // Skip object number
         let obj_num = r.read_without_context::<u32>()?;
@@ -1581,24 +1576,7 @@ impl<'a> ObjectStream<'a> {
     fn offsets(inner: Stream<'_>, data: &[u8]) -> Option<Vec<(u32, usize)>> {
         let num_objects = inner.dict().get::<usize>(N)?;
         let first_offset = inner.dict().get::<usize>(FIRST)?;
-        let offsets = read_object_stream_index(num_objects, first_offset, data)?;
-
-        let mut r = Reader::new(data);
-        r.set_control(inner.dict().ctx().control().cloned());
-
-        let mut offsets = vec![];
-
-        for _ in 0..num_objects {
-            crate::cancel::check(inner.dict().ctx().control())?;
-            r.skip_white_spaces_and_comments();
-            // Skip object number
-            let obj_num = r.read_without_context::<u32>()?;
-            r.skip_white_spaces_and_comments();
-            let relative_offset = r.read_without_context::<usize>()?;
-            offsets.push((obj_num, first_offset.checked_add(relative_offset)?));
-        }
-
-        Some(offsets)
+        read_object_stream_index(num_objects, first_offset, data, inner.dict().ctx().control())
     }
 
     fn get<T>(&self, index: u32) -> Option<T>
@@ -1670,6 +1648,7 @@ fn parse_metadata(info_dict: &Dict<'_>) -> Metadata {
 mod tests {
     use super::*;
     use crate::Pdf;
+    use alloc::string::String;
 
     /// A file with an xref stream: `stored` are objects on their own, as they would follow
     /// `n 0 obj`, and `packed` says of each object in an object stream which stream and place.
@@ -1715,7 +1694,7 @@ mod tests {
 
     /// `/Type /ObjStm` around `members`, each stored at its offset, and `entries` of its own.
     fn object_stream_of(members: &[(u32, &[u8])], entries: &str) -> Vec<u8> {
-        let (mut head, mut body) = (alloc::string::String::new(), Vec::new());
+        let (mut head, mut body) = (String::new(), Vec::new());
         for (num, member) in members {
             head.push_str(&alloc::format!("{num} {} ", body.len()));
             body.extend_from_slice(member);
@@ -1783,7 +1762,7 @@ mod tests {
                 _ => alloc::format!("{} 0 R", member + 2),
             };
             let entry = |key, own: &'_ str| if keys.contains(&key) { next.clone() } else { own.into() };
-            let (n, first, length): (alloc::string::String, alloc::string::String, alloc::string::String) =
+            let (n, first, length): (String, String, String) =
                 (entry("N", "1"), entry("First", &first), entry("Length", &length));
             let body = alloc::format!("<< /Type /ObjStm /N {n} /First {first} /Length {length} >> stream\n{data}\nendstream");
             stored.push((stream, body.into_bytes()));
@@ -2076,7 +2055,7 @@ mod tests {
         use std::sync::Barrier;
         let bytes = Arc::new(object_stream_fixture(true));
         for _ in 0..10 {
-            let pdf = Arc::new(crate::Pdf::new(bytes.clone()).unwrap());
+            let pdf = Arc::new(Pdf::new(bytes.clone()).unwrap());
             let barrier = Arc::new(Barrier::new(16));
             let jobs: Vec<_> = (0..16)
                 .map(|_| {
@@ -2103,7 +2082,7 @@ mod tests {
     fn an_object_stream_and_its_first_member_are_both_enumerated() {
         // Both sit at (stream offset, 0) in `objects`' ordering; one object per location must
         // not cost either of them.
-        let pdf = crate::Pdf::new(object_stream_fixture(false)).unwrap();
+        let pdf = Pdf::new(object_stream_fixture(false)).unwrap();
         let objects: Vec<_> = pdf.xref().objects().into_iter().collect();
         assert!(objects.iter().any(|o| matches!(o, Object::Stream(_))));
         assert!(objects.iter().any(
@@ -2113,7 +2092,7 @@ mod tests {
 
     #[test]
     fn recursive_object_stream_locations_fail_without_recursing() {
-        let pdf = crate::Pdf::new(object_stream_fixture(true)).unwrap();
+        let pdf = Pdf::new(object_stream_fixture(true)).unwrap();
         let Inner::Some(repr) = &pdf.xref().0 else {
             panic!("real xref")
         };
@@ -2136,7 +2115,7 @@ mod tests {
     #[cfg(feature = "std")]
     #[test]
     fn concurrent_repair_and_read_retries_the_repaired_map() {
-        let pdf = Arc::new(crate::Pdf::new(object_stream_fixture(false)).unwrap());
+        let pdf = Arc::new(Pdf::new(object_stream_fixture(false)).unwrap());
         let Inner::Some(repr) = &pdf.xref().0 else {
             panic!("real xref")
         };
@@ -2171,7 +2150,7 @@ mod tests {
     #[test]
     fn poisoned_repair_lock_does_not_cascade_or_retry_repair() {
         use std::panic::{AssertUnwindSafe, catch_unwind};
-        let pdf = crate::Pdf::new(object_stream_fixture(false)).unwrap();
+        let pdf = Pdf::new(object_stream_fixture(false)).unwrap();
         let Inner::Some(repr) = &pdf.xref().0 else {
             panic!("real xref")
         };
@@ -2322,7 +2301,7 @@ mod tests {
                  3 {generation} obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >> endobj\n\
                  trailer << /Root 1 0 R >>\n%%EOF\n"
             );
-            let pdf = crate::Pdf::new(pdf.into_bytes()).unwrap();
+            let pdf = Pdf::new(pdf.into_bytes()).unwrap();
             assert_eq!(pdf.pages().len(), 1, "generation {generation}");
             assert_eq!(pdf.pages()[0].render_dimensions(), (200.0, 100.0), "generation {generation}");
         }
@@ -2330,7 +2309,7 @@ mod tests {
                    2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
                    42 3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >> endobj\n\
                    trailer << /Root 1 0 R >>\n%%EOF\n";
-        let pdf = crate::Pdf::new(pdf.as_bytes().to_vec()).unwrap();
+        let pdf = Pdf::new(pdf.as_bytes().to_vec()).unwrap();
         assert_eq!(pdf.pages()[0].render_dimensions(), (200.0, 100.0), "the header after a stray number");
     }
 
@@ -2343,7 +2322,7 @@ mod tests {
                    3 99999 obj << /Type /Page /MediaBox [0 0 200 100] /Contents 4 0 R >> endobj\n\
                    4 0 obj << /Length 0 >> stream\n\nendstream endobj\n\
                    trailer << /Root 1 0 R >>\n%%EOF\n";
-        let pdf = crate::Pdf::new(pdf.as_bytes().to_vec()).unwrap();
+        let pdf = Pdf::new(pdf.as_bytes().to_vec()).unwrap();
         assert_eq!(pdf.pages().len(), 1, "one page, not two");
 
         let twice = "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
@@ -2351,7 +2330,7 @@ mod tests {
                      3 1 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >> endobj\n\
                      3 1 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 150] >> endobj\n\
                      trailer << /Root 1 0 R >>\n%%EOF\n";
-        let pdf = crate::Pdf::new(twice.as_bytes().to_vec()).unwrap();
+        let pdf = Pdf::new(twice.as_bytes().to_vec()).unwrap();
         assert_eq!(pdf.pages()[0].render_dimensions(), (300.0, 150.0), "`3 0 R` reads the later body, as `3 1` does");
     }
 
@@ -2360,8 +2339,20 @@ mod tests {
     /// `+` there panics in a debug build and wraps in a release one.
     #[test]
     fn an_object_stream_offset_past_usize_is_malformed_not_a_panic() {
-        assert_eq!(read_object_stream_index(1, usize::MAX, b"5 1"), None);
-        assert_eq!(read_object_stream_index(1, 10, b"5 1"), Some(vec![(5, 11)]));
+        assert_eq!(read_object_stream_index(1, usize::MAX, b"5 1", None), None);
+        assert_eq!(read_object_stream_index(1, 10, b"5 1", None), Some(vec![(5, 11)]));
+    }
+
+    /// PdfCraft patch: an open that is canceled stops reading an object stream's index between
+    /// two pairs.
+    #[test]
+    fn a_canceled_open_stops_reading_an_object_stream_index() {
+        let pairs = b"5 0 6 2 7 4";
+        let (control, polls) = crate::cancel::stop_at(2);
+        assert_eq!(read_object_stream_index(3, 10, pairs, Some(&control)), None);
+        assert_eq!(polls.load(core::sync::atomic::Ordering::Relaxed), 2, "stopped at the second pair");
+        let (control, _) = crate::cancel::stop_at(usize::MAX);
+        assert_eq!(read_object_stream_index(3, 10, pairs, Some(&control)), Some(vec![(5, 10), (6, 12), (7, 14)]));
     }
 }
 

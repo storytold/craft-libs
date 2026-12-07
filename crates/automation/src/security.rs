@@ -277,18 +277,26 @@ fn token_conflict() -> AutomationError {
     AutomationError::BadRequest("use either a control token or a control token file, not both".into())
 }
 
-/// The most a Windows token file read takes: a token, its newline and room for stray whitespace.
-#[cfg(windows)]
+/// The most a token file read takes: a token, its newline and room for stray whitespace.
 const TOKEN_FILE_MAX_BYTES: u64 = 4096;
 
-/// Validates what was opened, not just the name: the file must be a regular file that no other
-/// local principal can read, so a group- or world-readable token is refused rather than trusted.
-fn read_token_file(path: &Path) -> Result<String, AutomationError> {
+/// Validates what was opened, not just the name: the file must be a regular file of at most
+/// 4096 bytes that no other local principal can read, so a group- or world-readable token is
+/// refused rather than trusted. Anything but a regular file is refused before it is opened (a FIFO
+/// would block the open).
+pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
     let io = |e: std::io::Error| AutomationError::Io(format!("{}: {e}", path.display()));
+    let not_regular = || AutomationError::Io(format!("{}: control token file is not a regular file", path.display()));
+    if !std::fs::metadata(path).map_err(io)?.is_file() {
+        return Err(not_regular());
+    }
     let file = std::fs::File::open(path).map_err(io)?;
     let meta = file.metadata().map_err(io)?;
     if !meta.is_file() {
-        return Err(AutomationError::Io(format!("{}: control token file is not a regular file", path.display())));
+        return Err(not_regular());
+    }
+    if meta.len() > TOKEN_FILE_MAX_BYTES {
+        return Err(AutomationError::Io(format!("{}: control token file is larger than {TOKEN_FILE_MAX_BYTES} bytes", path.display())));
     }
     #[cfg(unix)]
     {
@@ -319,7 +327,15 @@ fn read_token_file(path: &Path) -> Result<String, AutomationError> {
         String::from_utf8(bytes).map_err(|e| AutomationError::Io(format!("{}: {e}", path.display())))?
     };
     #[cfg(not(windows))]
-    let token = std::io::read_to_string(&file).map_err(io)?;
+    let token = {
+        use std::io::Read as _;
+        // The file can grow after the size check; the read stops one byte past the limit.
+        let token = std::io::read_to_string((&file).take(TOKEN_FILE_MAX_BYTES + 1)).map_err(io)?;
+        if token.len() as u64 > TOKEN_FILE_MAX_BYTES {
+            return Err(AutomationError::Io(format!("{}: control token file is larger than {TOKEN_FILE_MAX_BYTES} bytes", path.display())));
+        }
+        token
+    };
     let token = token.trim().to_owned();
     validate_token(&token)?;
     Ok(token)
@@ -353,6 +369,12 @@ fn create_token_file(path: &Path, token: &str) -> std::io::Result<()> {
         let mut file = options.open(path).map_err(|e| at(path, e))?;
         writeln!(file, "{token}").map_err(|e| at(path, e))
     }
+}
+
+/// The given server token: `supplied` (validated) or an existing `token_file`'s content, read with the file checks of
+/// [`server_token`]. Neither given, or a missing file, is an error; it never generates or writes a token.
+pub fn given_server_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<String, AutomationError> {
+    given_token(supplied, token_file)?.ok_or_else(|| AutomationError::BadRequest("a control token or token file is required".into()))
 }
 
 /// The server's token, lower-cased. Both given is
@@ -412,18 +434,20 @@ pub fn client_token(
     flags: &crate::args::FlagNames,
     env: &crate::args::EnvNames,
 ) -> Result<String, AutomationError> {
-    if supplied.is_some() && token_file.is_some() {
-        return Err(token_conflict());
-    }
-    if let Some(token) = supplied {
-        validate_token(token)?;
-        return Ok(token.to_ascii_lowercase());
-    }
-    match token_file {
-        Some(path) => read_token_file(path).map(|v| v.to_ascii_lowercase()),
-        None => {
-            Err(AutomationError::BadRequest(format!("bridge mode needs {}, {}, {}, or {}", flags.token, flags.token_file, env.token, env.token_file)))
+    given_token(supplied, token_file)?.ok_or_else(|| {
+        AutomationError::BadRequest(format!("bridge mode needs {}, {}, {}, or {}", flags.token, flags.token_file, env.token, env.token_file))
+    })
+}
+
+fn given_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<Option<String>, AutomationError> {
+    match (supplied, token_file) {
+        (Some(_), Some(_)) => Err(token_conflict()),
+        (Some(token), None) => {
+            validate_token(token)?;
+            Ok(Some(token.to_ascii_lowercase()))
         }
+        (None, Some(path)) => read_token_file(path).map(|token| Some(token.to_ascii_lowercase())),
+        (None, None) => Ok(None),
     }
 }
 

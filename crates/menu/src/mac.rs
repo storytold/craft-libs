@@ -22,7 +22,8 @@
 //! - Hide ([`crate::Builtin::Hide`]) and Hide Others ([`crate::Builtin::HideOthers`]) are custom items
 //!   calling `NSApplication hide:` and `hideOtherApplications:`, because the predefined ones always
 //!   take ⌘H and ⌥⌘H.
-//! - Standard items (Services, Show All, Minimize, Zoom, Bring All to Front, Close Window) and the
+//! - Standard items (Services, Show All, Minimize, Zoom, Bring All to Front, Close Window, Undo, Redo,
+//!   Cut, Copy, Paste, Delete and Select All) and the
 //!   Hide Others and Minimize built-ins use the system's localized titles when the app supplies no
 //!   translation, that is when the label is still the English name.
 //! - While a menu is open, changes wait until it closes.
@@ -240,6 +241,13 @@ fn lower_nodes(nodes: &[Node], targets: &mut HashMap<String, Target>, headings: 
                     Standard::Zoom => native::Platform::Zoom,
                     Standard::BringAllToFront => native::Platform::BringAllToFront,
                     Standard::CloseWindow => native::Platform::CloseWindow,
+                    Standard::Undo => native::Platform::Undo,
+                    Standard::Redo => native::Platform::Redo,
+                    Standard::Cut => native::Platform::Cut,
+                    Standard::Copy => native::Platform::Copy,
+                    Standard::Paste => native::Platform::Paste,
+                    Standard::Delete => native::Platform::Delete,
+                    Standard::SelectAll => native::Platform::SelectAll,
                 },
                 title: label_or_system(label, kind.english(), native::system_title),
             },
@@ -259,6 +267,27 @@ fn lower_nodes(nodes: &[Node], targets: &mut HashMap<String, Target>, headings: 
             }
         })
         .collect()
+}
+
+/// The in-window reachability opt-in must not enable native child commands or override a
+/// parent's explicit disabled state. This inspects the platform-free native description.
+#[cfg(feature = "suite")]
+#[craft_ui::testing::trial]
+fn disabled_child_opt_in_preserves_native_lowering() {
+    let submenu = || Node::submenu("Proof Setup", vec![Item::new("view.proof", "Working Space").enabled(false).into()]);
+    for opt_in in [false, true] {
+        for enabled in [false, true] {
+            let mut targets = HashMap::new();
+            let nodes = lower_nodes(&[submenu().open_with_disabled_children(opt_in).enabled(enabled)], &mut targets, &mut 0);
+            assert!(
+                matches!(nodes.as_slice(), [native::Node::Submenu { children, .. }] if
+                    if enabled { matches!(children.as_slice(), [native::Node::Item(item)] if !item.enabled) }
+                    else { children.is_empty() }
+                ),
+                "native parent and child states survive either opt-in value"
+            );
+        }
+    }
 }
 
 /// The label shown for `it`: Hide Others and Minimize take the system title when the app has no
@@ -318,6 +347,10 @@ impl Backend for Native {
         self.bar.tracking()
     }
 
+    fn system_panel_has_keys(&self) -> bool {
+        self.bar.system_panel_has_keys()
+    }
+
     fn attach(&mut self, dispatch: Dispatch) {
         let (ctx, targets, tx) = (self.ctx.clone(), self.targets.clone(), self.tx.clone());
         self.bar.set_handler(Arc::new(move |id: &str, chosen: native::Chosen| {
@@ -326,7 +359,10 @@ impl Backend for Native {
             if let Some(t) = target {
                 let h = chosen.held;
                 let mods = Mods { cmd: h.command, ctrl: h.control, alt: h.option, shift: h.shift };
-                let event = dispatch.chosen(&t.command, t.chord.as_ref(), t.layout_shortcut, chosen.key_down, mods, t.alternate.as_ref());
+                let event = match dispatch.chosen(&t.command, t.chord.as_ref(), t.layout_shortcut, chosen.key_down, mods, t.alternate.as_ref()) {
+                    Event::Key(chord) if chosen.repeat => Event::Repeat(chord),
+                    event => event,
+                };
                 // The receiver goes away only with the app.
                 let _ = tx.send(event);
             }

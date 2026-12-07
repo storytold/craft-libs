@@ -142,6 +142,29 @@ fn a_nested_body_can_have_different_children_in_its_least_probe() {
     assert!(saw.iter().any(|width| width.is_finite()) && saw.iter().any(|width| !width.is_finite()), "observed {saw:?}");
 }
 
+/// A body unit that a row too narrow for its units' leasts narrows runs in what is left of the row, never past its
+/// end: here the last unit asks for 100 beside a 180 block in a 200 room.
+#[trial]
+fn a_body_a_row_narrows_runs_inside_the_rows_end() {
+    let seen = Rc::new(Cell::new(None));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("outer").show(ui, |ui, _| {
+            let row_end = ui.max_rect().max.x;
+            Block::new(Vec2::new(180.0, LINE)).show(ui);
+            Panel::new().layout(BodyLayout::row()).id_salt("last").show(ui, |ui, _| {
+                if !is_measuring(ui.ctx()) {
+                    out.set(Some((ui.available_rect_before_wrap().max.x, row_end)));
+                }
+                Block::new(Vec2::new(100.0, LINE)).show(ui);
+            });
+        });
+    });
+    fixture.room(Vec2::new(200.0, 300.0)).settle();
+    let (end, row_end) = seen.get().expect("the last body showed");
+    assert!(end <= row_end + 0.5, "the last body's room ends at {end}, past the row's end {row_end}");
+}
+
 /// How many ideal measures a `Wrap` answered in measuring runs, without a room and in one.
 #[derive(Default)]
 struct Measures {
@@ -594,6 +617,44 @@ fn a_memoized_view_sits_on_the_rows_line() {
     fixture.room(Vec2::splat(400.0)).settle();
     for _ in 0..3 {
         fixture.settle();
+    }
+}
+
+/// A memoized view that holds the memoized short view.
+#[derive(MemoProps)]
+struct OuterShort {}
+
+fn outer_short(_: &mut OuterShort, ui: &mut Ui) -> Rect {
+    MemoView::new("inner short", Short {}, short).show(ui).unwrap_or(Rect::NOTHING)
+}
+
+/// A memoized view nested in another sits on the row's line once, as the same view shown alone does: only the outer
+/// view is the row's child, so only its room moves down to the line, and the inner view stays at the top of its
+/// content.
+#[trial]
+fn a_memoized_view_nested_in_another_sits_on_the_rows_line_once() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let rects = Cell::new((Rect::NOTHING, Rect::NOTHING));
+        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+            let tall = Block::new(Vec2::new(40.0, 60.0)).show(ui).rect;
+            let inner = MemoView::new("outer short", OuterShort {}, outer_short).show(ui);
+            rects.set((tall, inner.unwrap_or(Rect::NOTHING)));
+        });
+        if !is_measuring(ui.ctx()) && !ui.is_sizing_pass() {
+            shown.borrow_mut().push(rects.get());
+        }
+    });
+    fixture.room(Vec2::new(400.0, 80.0)).settle();
+    for _ in 0..3 {
+        fixture.settle();
+    }
+    let seen = seen.borrow();
+    assert!(seen.len() > 1, "the row showed in several passes: {seen:?}");
+    for (pass, (tall, inner)) in seen.iter().enumerate() {
+        assert!(inner.height() > 0.0, "pass {pass}: the inner view showed: {inner:?}");
+        assert!((inner.center().y - tall.center().y).abs() < SLACK, "pass {pass}: the inner view {inner:?} is off the line of {tall:?}");
     }
 }
 

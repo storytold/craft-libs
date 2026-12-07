@@ -82,6 +82,9 @@ pub fn double_click_action(frame: &Frame, setting: DoubleClick, maximized: bool)
 /// window's state; a root `Close` reaches the app's close decision and the platform quit in [`logic`]. Returns
 /// whether a command went out.
 pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
+    // A windowless root has no window: what is asked of it goes to the document that has the focus. A close is the
+    // root's own, which ends the app.
+    let viewport = if matches!(action, WindowAction::Close) { viewport } else { crate::runtime::egui::root::target(ctx, viewport) };
     if let WindowAction::SetOpacity(opacity) = action {
         return set_opacity(ctx, viewport, opacity);
     }
@@ -247,9 +250,18 @@ pub(super) fn route_hit_test(ctx: &Context, viewport: ViewportId) {
     }
 }
 
+/// Keeps `viewport`'s undecorated window borderless ([`NativeWindow::keep_borderless`]) once its OS window is found.
+/// Runs in each of the window's own passes while the app draws its frame: winit gives the window its caption styles
+/// back whenever it changes the window's flags.
+pub(super) fn keep_borderless(ctx: &Context, viewport: ViewportId) {
+    if let Some(native) = native_of(ctx, viewport) {
+        native.keep_borderless(viewports::current(ctx).fullscreen);
+    }
+}
+
 /// Gives the root window its OS window (`handle` finds it from eframe's window handle; it runs until the window is
-/// known) and routes its hit test while the app draws the frame. Runs each pass: a frame that becomes integrated later
-/// is routed then.
+/// known), and while the app draws the frame routes its hit test and keeps it borderless. Runs each pass: a frame that
+/// becomes integrated later is routed then.
 #[cfg(windows)]
 #[doc(hidden)]
 pub fn route_root(ctx: &Context, handle: impl FnOnce() -> Option<NativeWindow>) {
@@ -259,6 +271,7 @@ pub fn route_root(ctx: &Context, handle: impl FnOnce() -> Option<NativeWindow>) 
     }
     if matches!(shared(ctx, |shared| shared.root_frame.clone()), Some(Frame::Integrated(_))) {
         route_hit_test(ctx, ViewportId::ROOT);
+        keep_borderless(ctx, ViewportId::ROOT);
     }
 }
 

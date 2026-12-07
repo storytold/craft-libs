@@ -74,5 +74,64 @@
     "text.muted": "#b5b5ba",
     "text.normal": "#ececf0",
     "text.on_strong": "#0c0c0e"
+  },
+  "apps": {
+    "filmcraft": {
+      "shape": {
+        "button_radius": 4.0
+      },
+      "light": {
+        "accent.soft": "#e8e5fa",
+        "data.clip_neutral": "#becbe0",
+        "overlay.caret": "#ffffff",
+        "overlay.ghost": "#ffffff",
+        "overlay.guide": "#3da5ff",
+        "overlay.guide_drag": "#3da5ff",
+        "state.text_selection": "#2f6bdf",
+        "state.text_selection_ink": "#ffffff"
+      },
+      "dark": {
+        "accent.soft": "#202b40",
+        "accent.solid": "#2f6bdf",
+        "accent.strong": "#2f6bdf",
+        "accent.text": "#4096f3",
+        "data.clip_neutral": "#3a3a46",
+        "data.luma": "#ffffff",
+        "line.border": "#303030",
+        "line.control_edge": "#505050",
+        "line.divider": "#303030",
+        "line.focus": "#5794ec",
+        "overlay.caret": "#ffffff",
+        "overlay.ghost": "#ffffff",
+        "overlay.guide": "#3da5ff",
+        "overlay.guide_drag": "#3da5ff",
+        "state.hover": "#2c2c2c",
+        "state.match": "#2c2c2c",
+        "state.pressed": "#4b4b4b",
+        "state.selected": "#333333",
+        "state.stripe": "#212121",
+        "state.text_selection": "#2f6bdf",
+        "state.text_selection_ink": "#ffffff",
+        "status.info.bg": "#202b40",
+        "status.info.border": "#5794ec6e",
+        "status.info.fg": "#5794ec",
+        "status.info.on_neutral": "#5794ec",
+        "status.info.solid": "#5794ec",
+        "status.info.solid_hover": "#69a1ef",
+        "status.info.solid_pressed": "#7badf1",
+        "status.warn.solid": "#f0f04f",
+        "surface.background": "#000000",
+        "surface.canvas": "#1d1d1d",
+        "surface.chrome": "#1d1d1d",
+        "surface.lane": "#1d1d1d",
+        "surface.panel": "#1d1d1d",
+        "surface.sunken": "#0e0e0e",
+        "text.faint": "#bbbbbb",
+        "text.muted": "#d0d1d0",
+        "text.normal": "#d1d1d1",
+        "text.on_accent": "#ffffff",
+        "text.on_strong": "#ffffff"
+      }
+    }
   }
 }

@@ -70,6 +70,12 @@ craft_ui::words! {
         square: "shape.square" = "Square";
         /// The gear's radio that draws a box of a fixed width and height.
         fixed_size: "shape.fixedSize" = "Fixed Size";
+        /// The Star gear's outer radius (not a corner radius).
+        star_outer_radius: "shape.starOuterRadius" = "Outer Radius";
+        /// The Star gear's inner radius (not a corner radius).
+        star_inner_radius: "shape.starInnerRadius" = "Inner Radius";
+        /// An honest limit until the Star preview has a path-style host seam.
+        star_path_options_unavailable: "shape.starPathOptionsUnavailable" = "Path preview options are not available for Star yet.";
         /// The gear's radio that draws a box of a fixed width to height ratio.
         proportional: "shape.proportional" = "Proportional";
         /// The gear's check box that draws from the press as the centre.

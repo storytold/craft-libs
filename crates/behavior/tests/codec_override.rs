@@ -62,3 +62,27 @@ fn codec_override_preserves_formatting_filter_equality_and_all_default_grammars(
     assert_eq!(default.clone().or_parse(|text| (text == "Auto").then_some(99.0)).parse("Auto", &None), Ok(Some(99.0)));
     assert_eq!(default.zoom_typing().parse("8/4", &None), Ok(Some(200.0)));
 }
+
+#[test]
+fn filtered_decimal_reads_the_locale_separator_without_expressions_or_units() {
+    let comma = NumberCodec::new(Reader::new().decimal(',').unit("%", 0.01), 3).filtered_decimal();
+    for (text, want) in [(" a7% ", 7.0), ("-1,5%", -1.5), ("33.6", 336.0), ("1e2", 12.0), ("1+2", 12.0), ("+7", 7.0), ("٤7", 7.0)] {
+        assert_eq!(comma.parse(text, &Some(50.0)), Ok(Some(want)), "{text:?}");
+    }
+    assert_eq!(comma.format(&Some(12.5)), "12,5");
+    assert!(comma.filter('a'));
+    let point = NumberCodec::default().filtered_decimal();
+    assert_eq!(point.parse("33.6", &None), Ok(Some(33.6)));
+    assert_eq!(point.parse("33,6", &None), Ok(Some(336.0)));
+    assert_eq!(NumberCodec::default().parse("1+2", &None), Ok(Some(3.0)));
+}
+
+#[test]
+fn filtered_decimal_rejects_missing_digits_and_malformed_or_infinite_results() {
+    let codec = NumberCodec::default().or_parse(|_| Some(5.0)).filtered_decimal();
+    assert_eq!(codec.parse("  ", &None), Ok(None));
+    for text in ["abc", ".", "-", "-1-2", "1.2.3"] {
+        assert_eq!(codec.parse(text, &None), Err(NotAValue), "{text:?}");
+    }
+    assert_eq!(codec.parse(&"9".repeat(400), &None), Err(NotAValue));
+}
