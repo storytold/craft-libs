@@ -27,9 +27,10 @@ pub enum ScopeCells {
     /// Each cell a framed card, its name above the plot.
     #[default]
     Framed,
-    /// Each plot fills its cell edge to edge, its name a muted caption over the plot's top start corner, as an
-    /// editor's scopes panel shows them (FilmCraft's). The histogram stands on the level graticule as the waveform and
-    /// parade do, its numbers at both sides.
+    /// Each plot fills its cell edge to edge, its name a faint caption over the plot's top start corner, as an
+    /// editor's scopes panel shows them (FilmCraft's). The cells stand in one dark field, set apart by a hairline in the
+    /// border ink. The histogram stands on the level graticule as the waveform and parade do, its numbers at both
+    /// sides.
     Plot,
 }
 
@@ -200,13 +201,18 @@ impl<'a> VideoScopes<'a> {
                 if let Some(status) = &self.status {
                     // One field with the status, no cells and no captions.
                     if look == ScopeCells::Plot {
-                        let _ = ScopeWell { common: Common::new() }.show_at(ui, cx.rect);
+                        let _ = ScopeWell { common: Common::new(), edges: Vec::new() }.show_at(ui, cx.rect);
                     }
                     no_data(ui, look, status, cx.rect);
                     return;
                 }
                 if self.shown.is_empty() {
                     Text::new(words.no_scopes.clone()).show(ui);
+                }
+                // Under `Plot` the whole area is one dark field: the gaps between the cells read as part of it, and a
+                // hairline sets each cell apart.
+                if look == ScopeCells::Plot && !self.shown.is_empty() {
+                    let _ = ScopeWell { common: Common::new(), edges: Vec::new() }.show_at(ui, cx.rect);
                 }
                 for (&kind, rect) in self.shown.iter().zip(cells.iter().copied()) {
                     let (name, key, level) = match kind {
@@ -231,10 +237,6 @@ impl<'a> VideoScopes<'a> {
                         cell = cell.automation_key(part_key(owner, &format!("view.{key}")));
                     }
                     cell.show_at(ui, rect, |ui, cx| {
-                        // Under `Plot` the whole cell is the scope's well, so the cells read as one dark field.
-                        if look == ScopeCells::Plot {
-                            let _ = ScopeWell { common: Common::new() }.show_at(ui, rect);
-                        }
                         let plot_rect = match look {
                             ScopeCells::Framed => {
                                 let title = Text::new(name.clone()).role(TypeRole::Caption).show(ui);
@@ -302,9 +304,13 @@ impl<'a> VideoScopes<'a> {
                             }
                         }
                         if look == ScopeCells::Plot && !captioned {
-                            Text::new(name.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                            Text::new(name.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
                         }
                     });
+                }
+                // Over the plots, which fill their cells: each cell's edge.
+                if look == ScopeCells::Plot && self.shown.len() > 1 {
+                    let _ = ScopeWell { common: Common::new(), edges: cells.clone() }.show_at(ui, cx.rect);
                 }
             })
             .output
@@ -325,28 +331,31 @@ fn no_data(ui: &mut egui::Ui, look: ScopeCells, text: &Label, room: Rect) {
     }
 }
 
-/// A scope cell's well under [`ScopeCells::Plot`]: the cell filled square with the scopes' data well colour. Not
-/// interactive, and no node of its own.
+/// The scopes' well under [`ScopeCells::Plot`]: the area filled square with the scopes' data well colour, or, with
+/// `edges`, those cells' edges stroked at a hairline in the border ink. Not interactive, and no node of its own.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(sample = ScopeWell::sample)]
 struct ScopeWell {
     #[common]
     common: Common,
+    /// The cells whose edges it strokes in place of the fill.
+    edges: Vec<Rect>,
 }
 
 impl ScopeWell {
     /// A cell's well.
     fn sample() -> Self {
-        ScopeWell { common: Common::new() }
+        ScopeWell { common: Common::new(), edges: Vec::new() }
     }
 }
 
-/// The fill of a [`ScopeWell`].
+/// The fill and edge of a [`ScopeWell`].
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 struct ScopeWellStyle {
     #[style(metrics)]
     metrics: Metrics,
     well: StyleColor,
+    edge: StyleColor,
 }
 
 impl Component for ScopeWell {
@@ -359,7 +368,7 @@ impl Component for ScopeWell {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: ScopeWellStyleKey) -> ScopeWellStyle {
-        ScopeWellStyle { metrics: Metrics::new(), well: cx.color(cx.tokens.color.data.scope) }
+        ScopeWellStyle { metrics: Metrics::new(), well: cx.color(cx.tokens.color.data.scope), edge: cx.color(cx.tokens.color.line.border) }
     }
 
     fn sense(&self) -> Sense {
@@ -371,7 +380,12 @@ impl Component for ScopeWell {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        ui.draw().fill(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), cx.style.well);
+        if self.edges.is_empty() {
+            ui.draw().fill(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), cx.style.well);
+        }
+        for cell in &self.edges {
+            ui.draw().stroke_placed(&PaintShape::Rect(*cell, CornerRadius::ZERO), StrokePlace::Inside, StrokeWidth::Hairline, cx.style.edge);
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

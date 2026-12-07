@@ -128,6 +128,8 @@ pub struct LevelPlotStyle {
     metrics: Metrics,
     well: StyleColor,
     ring: StyleColor,
+    /// The lines between a parade's channels.
+    divider: StyleColor,
     caption: StyleColor,
     warn: StyleColor,
     tints: [StyleColor; 4],
@@ -197,7 +199,15 @@ impl Component for LevelPlot<'_> {
             metrics: Metrics::new(),
             well: cx.color(colors.data.scope),
             ring: cx.color(colors.text.faint.faded(RING_ALPHA)),
-            caption: cx.color(colors.text.muted),
+            // In an editor's scope cells (`ScopeCells::Plot`) the parade's channels stand apart by a quiet line in the
+            // border ink, as the cells do; elsewhere by the graticule's.
+            divider: if cx.env::<super::video::ScopeCells>() == super::video::ScopeCells::Plot {
+                cx.color(colors.line.border)
+            } else {
+                cx.color(colors.text.faint.faded(RING_ALPHA))
+            },
+            // The name inside the plot stands back in the faint ink, as an editor's scope names its plot.
+            caption: cx.color(colors.text.faint),
             warn: cx.color(colors.status.warn.fg),
             tints: [cx.color(colors.data.red), cx.color(colors.data.green), cx.color(colors.data.blue), cx.color(colors.data.luma)],
             inks: HistogramInks::new(cx),
@@ -276,7 +286,7 @@ impl Component for LevelPlot<'_> {
         let on_pixel = |at: f32| ((at * ppp).floor() + 0.5) / ppp;
         for channel in 1..parts {
             let x = on_pixel(plot.left() + plot.width() * channel as f32 / parts as f32);
-            draw.stroke(&PaintShape::Path(vec![pos2(x, plot.top()), pos2(x, plot.bottom())]), StrokeWidth::Hairline, style.ring);
+            draw.stroke(&PaintShape::Path(vec![pos2(x, plot.top()), pos2(x, plot.bottom())]), StrokeWidth::Hairline, style.divider);
         }
         let line = |value: f32, range: (f32, f32), label: String, right: Option<String>, color: StyleColor| {
             if !range.0.is_finite() || !range.1.is_finite() || range.1 <= range.0 {

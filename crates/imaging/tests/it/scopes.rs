@@ -338,3 +338,37 @@ fn a_vectorscope_target_box_takes_its_hue_and_stands_for_the_spoke_dot() {
     assert_eq!(boxes, 0, "no target, no red box");
     assert!(dots >= 1, "without targets the red spoke ends in its dot");
 }
+
+/// Under `ScopeCells::Plot` (FilmCraft's) the scopes stand in one dark field: the area is filled whole, so the gaps
+/// between the cells read as part of it, and each cell's edge is stroked over its plot.
+#[trial]
+fn plot_cells_stand_in_one_dark_field_set_apart_by_their_edges() {
+    let mut fixture = Fixture::new(move |ui| {
+        let frame = VideoScopeFrame::new(LevelScale::percent((0.0, 1.0), LevelCodes::None));
+        with_env(
+            ui,
+            |env| {
+                env.values.set(ScopeCells::Plot);
+            },
+            |ui| VideoScopes::new("Scopes", &[VideoScope::Parade, VideoScope::VectorscopeYuv], &frame).show(ui),
+        );
+    });
+    fixture.room(egui::vec2(400.0, 300.0)).settle();
+    let area = fixture.by_label("Scopes").expect("scopes").rect;
+    let shapes = fixture.frame_shapes();
+    fn walk<'a>(shapes: &'a [Shape], out: &mut Vec<&'a egui::epaint::RectShape>) {
+        for shape in shapes {
+            match shape {
+                Shape::Vec(inner) => walk(inner, out),
+                Shape::Rect(rect) => out.push(rect),
+                _ => {}
+            }
+        }
+    }
+    let mut rects = Vec::new();
+    walk(&shapes, &mut rects);
+    let field = rects.iter().find(|rect| rect.fill.a() > 0 && rect.rect.contains_rect(area.shrink(0.5))).expect("one fill covers the area");
+    let cells = video_scope_cells(area, 2);
+    let edged = rects.iter().filter(|rect| rect.stroke.width > 0.0 && cells.iter().any(|cell| cell.contains_rect(rect.rect))).count();
+    assert!(edged >= 2, "each cell's edge is stroked: {edged} over {:?}", field.rect);
+}
