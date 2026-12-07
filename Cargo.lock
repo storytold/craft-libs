@@ -4014,6 +4014,10 @@ version = "0.1.0"
 dependencies = [
  "craft-behavior",
  "craft-host",
+ "craft-jpeg",
+ "craft-pdf 0.1.0",
+ "craft-plist",
+ "craft-testkit",
  "craft-theme",
  "craft-ui",
  "craft-winprint-gdi",
@@ -4024,8 +4028,10 @@ dependencies = [
  "roxmltree 0.21.2",
  "serde",
  "serde_json",
+ "skrifa 0.47.0",
  "tempfile",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
  "winprint",
  "winsafe",
@@ -14556,7 +14562,7 @@ dependencies = [
 [[package]]
 name = "winprint"
 version = "0.2.1"
-source = "git+https://github.com/storytold/winprint.rs?rev=148d4a68ac16b2e8cfae21621ce71163d4747550#148d4a68ac16b2e8cfae21621ce71163d4747550"
+source = "git+https://github.com/storytold/winprint.rs?rev=96e4a323c54622a05e907c27cb90feb36fb380c7#96e4a323c54622a05e907c27cb90feb36fb380c7"
 dependencies = [
  "fmt-derive",
  "scopeguard",
