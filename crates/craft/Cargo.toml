@@ -944,6 +944,7 @@ table = ["dep:craft-table", "keymap"]
 
 tablet = ["dep:craft-tablet"]
 tablet-wayland = ["tablet", "craft-tablet/wayland"]
+tablet-wintab = ["tablet", "craft-tablet/wintab"]
 
 tar = ["dep:craft-tar"]
 tar-serde = ["tar", "craft-tar/serde"]
