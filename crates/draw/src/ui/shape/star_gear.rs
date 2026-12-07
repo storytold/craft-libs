@@ -162,7 +162,7 @@ fn preview_fields(
                 .unit_kind(UnitKind::Pixels)
                 .show(ui);
             alert = field.out_of_range.clone();
-            if let Some(width) = field.value().copied() {
+            if let Some(width) = field.edit.events.landed().copied() {
                 options.thickness = width.map(|value| value as f32);
                 changed = true;
             }

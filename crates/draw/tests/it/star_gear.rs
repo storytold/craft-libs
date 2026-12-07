@@ -39,7 +39,7 @@ fn star_fixed_fields_start_empty_enable_and_keep_their_choices_when_disabled_aga
         fixture.settle();
     }
     let radii = (state.borrow().0.outer_radius, state.borrow().0.inner_radius);
-    assert!(radii.0 > radii.1 && radii.1 > Some(0.0));
+    assert_eq!(radii, (Some(100.0), Some(40.0)));
     let unconstrained = fixture.by_label("Unconstrained").expect("the unconstrained radio");
     fixture.click(&unconstrained).idle(3);
     assert!(!state.borrow().0.fixed_size);
@@ -67,7 +67,7 @@ fn opted_in_preview_fields_edit_thickness_request_color_and_restore_default() {
     let width = fixture.by_label("Thickness").unwrap();
     assert!(!fixture.tree().is_disabled_key(width.node));
     fixture.click(&width).key(Key::A, Modifiers::COMMAND).type_text("4").key(Key::Enter, Modifiers::NONE).settle();
-    assert!(state.borrow().0.path_options.unwrap().thickness > Some(1.0));
+    assert_eq!(state.borrow().0.path_options.unwrap().thickness, Some(4.0));
     let color = fixture.by_label("Color").unwrap();
     fixture.click(&color).settle();
     assert_eq!(state.borrow().2.as_deref(), Some(STAR_PATH_OPTIONS_COLOR_KEY));
@@ -152,4 +152,26 @@ fn default_preview_color_is_not_mixed_and_host_color_seeds_the_picker() {
     assert_eq!(request.key, STAR_PATH_OPTIONS_COLOR_KEY);
     assert_eq!(request.color, Some(expected));
     assert!(state.0.path_options.unwrap().color.is_none(), "showing a themed default must not store a custom colour");
+}
+
+#[trial]
+fn cancelling_a_preview_thickness_scrub_restores_the_saved_value() {
+    let paths = craft_draw::ui::PathOptionsSettings { thickness: Some(2.0), ..Default::default() };
+    let value = StarGearOptions { path_options: Some(paths), ..Default::default() };
+    let state = Rc::new(RefCell::new((value, true)));
+    let shown = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = shown.borrow_mut();
+        let (value, open) = &mut *state;
+        StarGearPopover::new(Bind::bound(value), Bind::bound(open), 72.0).show(ui);
+    });
+    fixture.room(egui::vec2(900.0, 700.0)).settle();
+    let width = fixture.by_label("Thickness").expect("the preview width");
+    let (from, by) = (width.center(), egui::vec2(12.0, 0.0));
+    fixture.drag_hold_at(from, by).settle();
+    assert_ne!(state.borrow().0.path_options.unwrap().thickness, Some(2.0), "the scrub really previews another width");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(state.borrow().0.path_options.unwrap().thickness, Some(2.0), "Escape restores the saved width");
+    fixture.release_at(from + by).settle();
+    assert_eq!(state.borrow().0.path_options.unwrap().thickness, Some(2.0), "releasing a cancelled scrub cannot recommit it");
 }
