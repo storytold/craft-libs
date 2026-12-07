@@ -190,8 +190,9 @@ impl ListRow<'_> {
 
     /// Paints the label, detail and wrapped lines in the label band; returns the bottom of the text, where the component
     /// under it (`below`) starts after a gap. `hue` is the label's ink when a colour from data inks it; `document` is
-    /// the height of the label laid out as document text, for a row of `document_rows`.
-    pub(super) fn paint_text(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, label: Rect, hue: Option<StyleColor>, document: Option<f32>) -> f32 {
+    /// the height of the label laid out as document text, for a row of `document_rows`. Also returns the painted
+    /// name's rect: the label's line as far as its text reaches, or the whole label band when no plain text is painted.
+    pub(super) fn paint_text(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, label: Rect, hue: Option<StyleColor>, document: Option<f32>) -> (f32, Rect) {
         let style = cx.style;
         let sizes = &style.sizes;
         let rtl = cx.env.direction().is_rtl();
@@ -200,7 +201,9 @@ impl ListRow<'_> {
             draw.layout(&run, self.text_block(label, sizes, 0.0).0.width())
         });
         let lines = wrapped.as_ref().map_or(0.0, |layout| sizes.gap + layout.size().y);
+        let band = label;
         let (label, mut top) = self.text_block(label, sizes, lines + self.below_height(sizes));
+        let mut name = band;
         // A heading's detail sits at the end of the label's line and the title is cut to what it leaves.
         let beside = match (&self.detail, self.heading) {
             (Some(detail), true) => {
@@ -233,6 +236,7 @@ impl ListRow<'_> {
                         let shown = draw.layout(&run, room.width());
                         let x = draw.text_x(room, &run, &shown);
                         draw.galley(Pos2::new(x, room.top()), &shown);
+                        name = Rect::from_x_y_ranges(x..=x + shown.size().x, band.y_range());
                         if self.underline == LabelUnderline::Dashed {
                             // The line runs under the shown (elided) text only.
                             let y = room.top() + shown.size().y;
@@ -251,7 +255,9 @@ impl ListRow<'_> {
                             }
                         }
                     } else {
-                        draw.text(room, &run);
+                        let shown = draw.text(room, &run);
+                        let x = draw.text_x(room, &run, &shown);
+                        name = Rect::from_x_y_ranges(x..=x + shown.size().x, band.y_range());
                     }
                 }
             }
@@ -266,7 +272,7 @@ impl ListRow<'_> {
             let x = if rtl { label.right() - layout.size().x } else { label.left() };
             draw.galley(Pos2::new(x, top + sizes.gap), &layout);
         }
-        top + lines
+        (top + lines, name)
     }
 }
 

@@ -820,6 +820,12 @@ pub trait ItemOutput<E>: Outcome {
         None
     }
 
+    /// The rect of the item's painted name, as wide as the text: a double click on it renames, one in the blank space
+    /// after a short name does not. Defaults to the label rect.
+    fn name_rect(&self) -> Option<egui::Rect> {
+        self.label_rect()
+    }
+
     /// The lead item's resolved fill, which the collection uses as the background of its focus ring.
     fn lead_fill(&self) -> Option<craft_theme::Rgba> {
         None

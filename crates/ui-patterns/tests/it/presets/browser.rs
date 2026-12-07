@@ -839,6 +839,26 @@ fn a_double_click_beside_the_name_applies_the_preset() {
     }
 }
 
+/// A double click on a row in the blank space after a short name applies the preset (opens the group) and opens no
+/// rename: the name's own width decides what is on the label, not the room the row reserves for text.
+#[trial]
+fn a_double_click_right_of_a_short_name_applies_the_preset() {
+    for (key, name) in [(ALPHA, "Alpha"), (GROUP, "Group")] {
+        let (mut fixture, events) = label_rig(true);
+        let row = fixture.by_label(name).expect("the row is shown").rect;
+        let text = painted(&fixture, name);
+        let at = pos2(text.right() + 12.0, row.center().y);
+        assert!(!text.contains(at) && row.contains(at), "{name}: the point lies on the row, right of the name");
+        fixture.click_at(at).click_at(at).settle();
+        fixture.type_text("Renamed").key(Key::Enter, Modifiers::NONE).settle();
+        let events = events.borrow();
+        assert!(!events.iter().any(|event| matches!(event, PresetEvent::Rename { .. })), "{name}: no rename: {events:?}");
+        if key == ALPHA {
+            assert!(events.iter().any(|event| matches!(event, PresetEvent::Activate { key: ALPHA, .. })), "{name}: applies: {events:?}");
+        }
+    }
+}
+
 /// In the grid a double click on a group's header renames the group when opted in, and Enter reports the typed name.
 #[trial]
 fn a_double_click_on_a_grid_group_header_renames_the_group_when_opted_in() {
