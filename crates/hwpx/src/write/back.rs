@@ -1283,9 +1283,16 @@ impl Job<'_> {
         let alive = siblings.iter().filter(|&&s| s != p).filter_map(|&s| sec.node(s)).any(|s| !edits.iter().any(|e| e.0 == s.start && e.1 == s.end));
         // a paragraph holding section settings or objects stays, its text cleared; so does the
         // last paragraph of a cell or text box
-        let edit = if removable && alive { (node.start, node.end, String::new()) } else { cleared };
+        let clear = if removable && alive {
+            vec![(node.start, node.end, String::new())]
+        } else if plain.segments.len() > 1 {
+            // text split around objects: each group of text runs cleared, the objects between kept
+            plain.segments.iter().enumerate().map(|(k, &((s, e), _))| (s, e, if k == 0 { plain.tail.clone() } else { String::new() })).collect()
+        } else {
+            vec![cleared]
+        };
         if let Some(e) = self.edits.get_mut(m.1) {
-            e.push(edit);
+            e.extend(clear);
         }
         self.report.deleted += 1;
     }

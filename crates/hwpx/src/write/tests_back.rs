@@ -792,3 +792,22 @@ fn write_back_keeps_an_edited_exact_line_height() {
     });
     assert!(line.is_some_and(|v| (v - 32.4).abs() < 0.5), "{line:?}");
 }
+
+/// A deleted paragraph that holds a picture between two runs of text keeps the picture, its text
+/// cleared, as one with the picture in its text's run does. Before, the whole span from the first
+/// text to the last was cleared, the picture with it.
+#[test]
+fn a_deleted_paragraph_keeps_a_picture_between_its_texts() {
+    let pic = r#"<hp:pic id="1" zOrder="1" textWrap="IN_FRONT_OF_TEXT"><hp:offset x="0" y="0"/><hp:orgSz width="1000" height="1000"/><hp:curSz width="1000" height="1000"/><hc:img binaryItemIDRef="image1"/><hp:sz width="1000" height="1000"/><hp:pos treatAsChar="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/></hp:pic>"#;
+    let sec = format!(
+        r#"<hs:sec {NS} xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core"><hp:p><hp:run><hp:t>앞</hp:t></hp:run></hp:p><hp:p><hp:run><hp:t>왼쪽</hp:t></hp:run><hp:run>{pic}</hp:run><hp:run><hp:t>오른쪽</hp:t></hp:run></hp:p><hp:p><hp:run><hp:t>뒤</hp:t></hp:run></hp:p></hs:sec>"#
+    );
+    let original = package_with_manifest(&sec);
+    let mut doc = crate::read(&original).unwrap();
+    let at = doc.body.iter().position(|b| b.as_para().is_some_and(|p| p.text.contains("왼쪽"))).expect("the paragraph");
+    doc.body.remove(at);
+    let (bytes, _) = write_back(&original, &doc);
+    let out = zip_part(&bytes, "Contents/section0.xml");
+    assert!(!out.contains("왼쪽") && !out.contains("오른쪽"), "{out}");
+    assert_eq!(out.matches("<hp:pic ").count(), 1, "{out}");
+}
