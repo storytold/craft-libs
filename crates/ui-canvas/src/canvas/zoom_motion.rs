@@ -324,10 +324,9 @@ impl HoldZoom {
 
 /// A Zoom tool drag. With Scrubby Zoom on (Photoshop's default) the drag zooms continuously, right in and left out,
 /// [`DOUBLING`](Self::DOUBLING) points per doubling past a slower [`SLOW_START`](Self::SLOW_START), about the press
-/// point; at a zoom limit it counts on from the limit, and [`snap`](Self::snap) puts it on the nearest rung. Off, it draws a rectangle, which Space moves
-/// as a marquee ([`shift`](Self::shift)), and the release zooms to fit it (Alt: out, so the view steps one rung out
-/// about the press point). Whether a press is a drag or a
-/// click is the host's call (`drag` reached the tool or not), not the drag's.
+/// point; at a zoom limit it counts on from the limit, and [`snap`](Self::snap) puts it on the nearest rung. Off, it
+/// draws a rectangle, which Space moves as a marquee ([`shift`](Self::shift)), and the release zooms to fit it (Alt:
+/// out, so the view steps one rung out about the press point). Whether a press is a drag or a click is the host's call (`drag` reached the tool or not), not the drag's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ZoomDrag {
     anchor: Pos2,

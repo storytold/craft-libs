@@ -600,8 +600,8 @@ impl CanvasTool for HandTool {
 /// The Zoom tool: a click steps the ladder about the clicked point (Alt: out; Zoom Clicked Point to Center centres
 /// it), a press held still zooms continuously ([`HoldZoom`], Animated Zoom only), a drag scrubs or draws a zoom
 /// rectangle ([`ZoomDrag`], Scrubby Zoom; Shift at the release snaps a scrub to the nearest rung), which Space moves
-/// while held. Space held since the press (Cmd+Space lends the tool) sizes the rectangle until it is let go. The cursor is the magnifier, with a minus while the tool zooms out. At a
-/// zoom limit the view stays put. The tool reads the document's size from
+/// while held. Space held since the press (Cmd+Space lends the tool) sizes the rectangle until it is let go. The cursor
+/// is the magnifier, with a minus while the tool zooms out. At a zoom limit the view stays put. The tool reads the document's size from
 /// the canvas's [`CanvasSpace`](super::CanvasSpace) (the size given to [`Canvas::document`](super::Canvas::document));
 /// on a canvas given no document it does nothing.
 #[derive(Clone, Debug)]
