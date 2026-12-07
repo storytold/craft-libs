@@ -9,10 +9,11 @@ use craft_keymap::{Chord, Key as ChordKey, Mods, Overrides};
 use craft_ui::runtime::commands::{AppCatalog, Binding, ChromeCommand, CommandDef, CommandInput, CommandSet as _, EditCommands, Scope, TypingRule};
 use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::runtime::windows::{KeyEquivalent, WindowHost};
 use craft_ui::testing::focus::{Stop, intents_of, key_release, named_id, register_stop, widget};
 use craft_ui::testing::input::{key_press, text};
 use craft_ui::testing::{Frames, trial};
-use egui::{Event, ImeEvent, Key, Modifiers, Ui};
+use egui::{Event, ImeEvent, Key, Modifiers, Ui, ViewportId};
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -99,6 +100,25 @@ fn a_second_press_of_a_held_key_runs_no_shortcut_again() {
     assert!(!ran(&mut frames, &mut show, &field, vec![key_press(Key::S, Modifiers::NONE)]), "a second press with S still down is a repeat");
     frames.frame(vec![key_release(Key::S, Modifiers::NONE)], &mut show);
     assert!(ran(&mut frames, &mut show, &field, vec![key_press(Key::S, Modifiers::NONE)]), "a press after the release runs it again");
+}
+
+/// A held key equivalent's auto-repeat is a repeat, which runs no shortcut, and leaves the key free: the next tap of
+/// the chord runs it again. Guards against a repeat that the filter turned into a fresh press (each repeat of a held
+/// menu shortcut ran its command) and against one left down.
+#[trial]
+fn a_menu_key_equivalents_auto_repeat_runs_no_shortcut() {
+    let field = RefCell::new(Field::default());
+    let chord = Chord::new(Mods::CMD, ChordKey::S);
+    let mut frames = frames_for(chord);
+    let mut show = window(&field);
+    settle(&mut frames, &mut show, false);
+    let mut from_menu = |equivalent| {
+        WindowHost::of(&frames.ctx).key_equivalent(ViewportId::ROOT, equivalent);
+        ran(&mut frames, &mut show, &field, vec![Event::ModifiersChanged(Modifiers::COMMAND)])
+    };
+    assert!(from_menu(KeyEquivalent::Tap(chord)), "Cmd+S from the menu ran");
+    assert!(!from_menu(KeyEquivalent::Repeat(chord)), "its auto-repeat runs nothing");
+    assert!(from_menu(KeyEquivalent::Tap(chord)), "the next Cmd+S runs again");
 }
 
 /// In a focused field, a bound Alt chord that an input method types through (its commit follows the press) is typing:
