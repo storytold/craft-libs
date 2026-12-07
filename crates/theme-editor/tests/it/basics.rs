@@ -104,6 +104,12 @@ impl Editor {
         self.retype(hex);
     }
 
+    /// Sets accent.solid by hand in the shown mode, which the trial theme leaves to its seed.
+    fn pin_accent_solid(&mut self) {
+        let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::AccentSolid, color: Rgba::rgb(0x20, 0x40, 0x80) };
+        self.edit(SessionEdit::set(pin, "Pin"));
+    }
+
     fn shows(&self, text: &str) -> bool {
         self.fixture.texts().iter().any(|painted| painted.text.contains(text))
     }
@@ -430,9 +436,28 @@ fn in_an_apps_scope_the_controls_selector_writes_the_apps_derivation_and_a_field
 #[trial]
 fn editing_a_seed_selects_it_and_its_row_counts_what_it_drives_and_what_is_set_by_hand() {
     let mut editor = Editor::new(library_session());
+    editor.pin_accent_solid();
     assert!(editor.shows("drives "), "every seed row says how many roles it drives");
     assert!(editor.shows("by hand"), "a built-in pins accent.solid, so the accent row counts roles set by hand");
     editor.workspace.borrow_mut().selection.edit(|selection| selection.select(Selection::Seed(Seed::Neutral)));
     editor.type_accent("e0306a");
     assert_eq!(editor.workspace.borrow().selection.get(), &Selection::Seed(Seed::Accent), "the edit selects the seed");
+}
+
+#[trial]
+fn a_seed_row_s_menu_lets_the_seed_drive_all_in_one_undo_step() {
+    use craft_ui::testing::pointer;
+    let mut editor = Editor::new(library_session());
+    editor.pin_accent_solid();
+    let saved = editor.draft();
+    let button = editor.fixture.by_label("accent seed").expect("the accent row's button");
+    let at = button.center();
+    editor.fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]).settle();
+    editor.click("Let accent drive all");
+    let draft = editor.draft();
+    assert_ne!(draft.pins, saved.pins, "the pins the accent would drive are gone");
+    let mut workspace = editor.workspace.borrow_mut();
+    let session = workspace.sessions.get_mut(&editor.theme).expect("the session is open");
+    assert!(session.step(Step::Undo));
+    assert_eq!(**session.draft(), saved, "one undo restores the theme");
 }

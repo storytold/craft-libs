@@ -2,9 +2,9 @@
 //! compound edits that write a role, a seed or a shape field there as one undo step.
 
 use crate::session::Compound;
+use crate::session::SessionEdit;
 use craft_theme::ColorToken;
 use craft_theme::edit::{Change, ChangeKind, Edit, Key, PinSlot, Seed, ShapeValue, read};
-use crate::session::SessionEdit;
 use craft_theme::{AppId, Contrast, Mode, Rgba, ThemeDef, Variants};
 use craft_ui::contract::PlainData;
 

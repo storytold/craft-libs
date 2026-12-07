@@ -224,13 +224,13 @@ fn the_base_comparison_leaves_out_the_theme_s_identity() {
 #[trial]
 fn the_switch_names_the_saved_theme_and_the_base_and_a_summary_counts_the_changes() {
     let mut panels = Panels::new(session_with_pin());
-    assert!(panels.shows("Since last save"), "the saved comparison is named");
-    assert!(panels.shows("Since base"), "without a base the second segment is generic, and disabled");
-    assert!(panels.shows(" since you last saved"), "the summary says what the count is since");
+    assert!(panels.fixture.by_label("Since last save").is_some(), "the saved comparison is named");
+    assert!(panels.fixture.by_label("Since base").is_some(), "without a base the second segment is generic, and disabled");
+    assert!(panels.shows("No changes since you last saved"), "the saved theme has no changes yet");
     let base = renamed(&panels.saved());
     *panels.workspace.borrow_mut().base = Some(base);
     panels.fixture.settle();
-    assert!(panels.shows("Since Another name"), "the base segment names the base");
+    assert!(panels.fixture.by_label("Since Another name").is_some(), "the base segment names the base");
 }
 
 #[trial]

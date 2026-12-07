@@ -70,7 +70,7 @@ pub use paint_chip::{
     FillKind, GradientPreview, ImagePreview, Paint, PaintChip, PaintChipOutput, PaintChipSize, PaintEditor, PaintLink, PaintLinkKind, PaintList,
     PaintListEvent, PaintListOptions, PaintListOutput, PaintRow, PaintWords,
 };
-pub use pair::{DropAccepts, PairWell, SwatchPair, SwatchPairOutput, Well};
+pub use pair::{DropAccepts, PairWell, SwatchPair, SwatchPairOutput, Well, well_radius, well_side};
 pub use palette::{PaletteCell, SwatchPalette, SwatchPaletteOutput};
 pub use panel::{
     ColorPanel, ColorPanelAction, ColorPanelCommand, ColorPanelLayout, ColorPanelMenu, ColorPanelMode, ColorPanelOutput, ColorPanelRamp,

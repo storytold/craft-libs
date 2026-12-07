@@ -2,6 +2,8 @@
 //! components draw it (a slider thumb is a disc or a narrow tab, a well is a rounded square or a disc, an edge is flat
 //! or bevelled).
 
+use craft_color_ui::ui::{well_radius, well_side};
+use craft_ui::choice::SwatchMetrics;
 use craft_ui::primitives::Glyph;
 use craft_ui::style::UiTokens;
 use craft_ui::value_drag::TAB_WIDTH_IN_HEIGHTS;
@@ -41,19 +43,29 @@ impl Glyph for ShapeGlyph {
         let size = rect.size();
         let edge = Stroke::new(tokens.stroke.thin, color);
         let face = color.gamma_multiply(FACE);
-        // A square well's corners are the theme's `radius.sm` at the well's size (`icon.lg`); a tab thumb is a pill.
-        let well = UiTokens::corner(tokens.shape.radius.sm * side / tokens.size.icon.lg);
+        // A well's corners are a pair's, scaled from the well's size to the picture's; a tab thumb is a pill.
+        let well = |round: bool| {
+            let corners = well_radius(tokens, round, SwatchMetrics::themed_radius(tokens));
+            UiTokens::corner(f32::from(corners.nw) * side / well_side(tokens))
+        };
         let tab_corner = UiTokens::corner(tokens.shape.radius.pill.min(size.y * TAB_WIDTH_IN_HEIGHTS / 2.0));
         match self {
-            ShapeGlyph::KnobRound | ShapeGlyph::WellRound => {
+            ShapeGlyph::KnobRound => {
                 painter.circle(rect.center(), size.x / 2.0, face, edge);
             }
             ShapeGlyph::KnobTab => {
                 let tab = Rect::from_center_size(rect.center(), vec2(size.y * TAB_WIDTH_IN_HEIGHTS, size.y));
                 painter.rect(tab, tab_corner, face, edge, StrokeKind::Inside);
             }
-            ShapeGlyph::WellSquare => painter.rect(rect, well, face, edge, StrokeKind::Inside),
-            ShapeGlyph::EdgeFlat => painter.rect(rect, CornerRadius::ZERO, face, edge, StrokeKind::Inside),
+            ShapeGlyph::WellSquare => {
+                painter.rect(rect, well(false), face, edge, StrokeKind::Inside);
+            }
+            ShapeGlyph::WellRound => {
+                painter.rect(rect, well(true), face, edge, StrokeKind::Inside);
+            }
+            ShapeGlyph::EdgeFlat => {
+                painter.rect(rect, CornerRadius::ZERO, face, edge, StrokeKind::Inside);
+            }
             ShapeGlyph::EdgeBevel => {
                 painter.rect(rect, CornerRadius::ZERO, face, edge, StrokeKind::Inside);
                 painter.rect_stroke(rect.shrink(side * BEVEL), CornerRadius::ZERO, edge, StrokeKind::Inside);

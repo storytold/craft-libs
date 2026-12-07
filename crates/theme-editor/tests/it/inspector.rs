@@ -362,6 +362,8 @@ fn fix_in_the_contrast_section_moves_the_foreground_in_one_mode_only() {
 #[trial]
 fn let_a_seed_drive_all_unpins_the_roles_set_by_hand_in_one_undo_step() {
     let mut inspector = Inspector::new(library_session(), Contrast::Standard);
+    let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::AccentSolid, color: BLUE };
+    inspector.workspace.borrow_mut().apply(&inspector.theme, vec![SessionEdit::set(pin, "Pin")]);
     inspector.select_seed(Seed::Accent);
     let counts = |inspector: &Inspector| {
         let shown = inspector.workspace.borrow().sessions.get(&inspector.theme).expect("open").shown().clone();
@@ -370,7 +372,7 @@ fn let_a_seed_drive_all_unpins_the_roles_set_by_hand_in_one_undo_step() {
         (graph.driven_by(Seed::Accent).len(), graph.hand_set_under(Seed::Accent).len())
     };
     let (driven, by_hand) = counts(&inspector);
-    assert!(by_hand > 0, "a built-in pins roles the accent would drive");
+    assert!(by_hand > 0, "the pinned accent.solid is set by hand");
     inspector.click("Let accent drive all");
     let (after, left) = counts(&inspector);
     assert_eq!(left, 0, "no role is set by hand");
