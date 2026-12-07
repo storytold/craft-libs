@@ -131,14 +131,19 @@ impl Component for TitleFace {
         let surface = cx.command_row_look();
         let ink = cx.command_row_ink(tokens.color.text.normal);
         let control = cx.control();
-        let (surface, pad, height) = match (cx.env::<MenuTitleLook>(), cx.env::<MenuTitlePad>()) {
-            (MenuTitleLook::Button, _) => (surface.radius(UiTokens::corner(tokens.shape.radius.button)), tokens.space.gap.tight, cx.button_height()),
-            (MenuTitleLook::Row, MenuTitlePad::Regular) => (surface, tokens.space.pad.regular, control.height),
-            (MenuTitleLook::Row, MenuTitlePad::Control) => (surface, tokens.space.pad.control, control.height),
+        // A row title keeps under its label the room a text tab keeps for its underline (`tabs/tab.rs`), so a title
+        // beside text tabs sits on their line; a button title centres its label in its own face.
+        let underline = tokens.space.gap.tight + tokens.stroke.thick;
+        let (surface, pad, below, height) = match (cx.env::<MenuTitleLook>(), cx.env::<MenuTitlePad>()) {
+            (MenuTitleLook::Button, _) => {
+                (surface.radius(UiTokens::corner(tokens.shape.radius.button)), tokens.space.gap.tight, 0.0, cx.button_height())
+            }
+            (MenuTitleLook::Row, MenuTitlePad::Regular) => (surface, tokens.space.pad.regular, underline, control.height),
+            (MenuTitleLook::Row, MenuTitlePad::Control) => (surface, tokens.space.pad.control, underline, control.height),
         };
         TitleFaceStyle {
             surface,
-            metrics: Metrics::new().padding(craft_behavior::Insets::horizontal(pad)).min_size(Vec2::new(0.0, height)).gap(control.gap),
+            metrics: Metrics::new().padding(craft_behavior::Insets::new(pad, pad, 0.0, below)).min_size(Vec2::new(0.0, height)).gap(control.gap),
             focus: cx.focus_look(),
             text: TextLook::new(TypeRole::Label, ink.clone()),
             icon: IconLook::new(control.icon, ink),
