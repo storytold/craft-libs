@@ -29,8 +29,12 @@ struct Spec<'a> {
     postscript: &'a str,
     /// The typographic family (ID 16), with `family` as the legacy one (ID 1).
     typographic: Option<&'a str>,
+    /// The typographic subfamily (ID 17), with `style` as the legacy one (ID 2).
+    typographic_style: Option<&'a str>,
     /// `fvar` axes: tag, min, default, max.
     axes: &'a [(&'a [u8; 4], f32, f32, f32)],
+    /// One named instance each (with `axes`), its subfamily name the text given.
+    instances: &'a [&'a str],
 }
 
 impl Default for Spec<'_> {
@@ -47,14 +51,16 @@ impl Default for Spec<'_> {
             no_os2: false,
             postscript: "",
             typographic: None,
+            typographic_style: None,
             axes: &[],
+            instances: &[],
         }
     }
 }
 
 fn font_as(spec: &Spec<'_>) -> Vec<u8> {
     use write_fonts::FontBuilder;
-    use write_fonts::tables::fvar::{AxisInstanceArrays, Fvar, VariationAxisRecord};
+    use write_fonts::tables::fvar::{AxisInstanceArrays, Fvar, InstanceRecord, VariationAxisRecord};
     use write_fonts::tables::name::{Name, NameRecord};
     use write_fonts::tables::os2::{Os2, SelectionFlags};
     use write_fonts::types::{Fixed, NameId, Tag};
@@ -64,6 +70,11 @@ fn font_as(spec: &Spec<'_>) -> Vec<u8> {
     if let Some(t) = spec.typographic {
         texts.push((16, t.to_string()));
     }
+    if let Some(t) = spec.typographic_style {
+        texts.push((17, t.to_string()));
+    }
+    // Instance `i` names ID 300 + i.
+    texts.extend(spec.instances.iter().enumerate().map(|(i, t)| (300 + i as u16, t.to_string())));
     let mut records: Vec<NameRecord> = texts.into_iter().map(|(id, text)| NameRecord::new(3, 1, 0x409, NameId::new(id), text.into())).collect();
     records.sort_by_key(|r| r.name_id);
     let mut builder = FontBuilder::new();
@@ -110,7 +121,15 @@ fn font_as(spec: &Spec<'_>) -> Vec<u8> {
                 )
             })
             .collect();
-        builder.add_table(&Fvar::new(AxisInstanceArrays::new(axes, Vec::new()))).unwrap();
+        let instances = (0..spec.instances.len())
+            .map(|i| InstanceRecord {
+                subfamily_name_id: NameId::new(300 + i as u16),
+                flags: 0,
+                coordinates: spec.axes.iter().map(|&(_, _, default, _)| Fixed::from_f64(default.into())).collect(),
+                post_script_name_id: None,
+            })
+            .collect();
+        builder.add_table(&Fvar::new(AxisInstanceArrays::new(axes, instances))).unwrap();
     }
     builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
     builder.build()
@@ -917,10 +936,55 @@ fn a_variable_file_must_have_the_axes_its_entry_lists() {
     assert!(matches!(verify_face(&sans, &static_entry, &variable_bold), Err(VerifyError::Style { .. })));
 }
 
+// Invariant: an entry's style names (format 1.3) must each be a style name the font gives, exactly:
+// its typographic subfamily, its subfamily or a named instance's, among the first 256 instances
+// (breaks if: names stop being compared, a name the font doesn't give is accepted, a case-folded
+// match is accepted, the instances' names are not read, or instances past the 256th count).
+#[test]
+fn an_entrys_style_names_must_be_names_the_font_gives() {
+    let index = host_index_read();
+    let family = index.family("Test Var").unwrap();
+    let spec = Spec {
+        family: "Test Var",
+        style: "Regular",
+        typographic_style: Some("Lumberboy"),
+        postscript: "TestVar-Regular",
+        axes: &[(b"wght", 300.0, 400.0, 700.0)],
+        instances: &["Weight 450", "Bold"],
+        ..Spec::default()
+    };
+    let bytes = font_as(&spec);
+    let check = |bytes: &[u8], names: &[&str], postscript: bool| {
+        let mut file = family.files[0].clone();
+        file.size = bytes.len() as u64;
+        file.sha256 = sha256_hex(bytes);
+        file.names = names.iter().map(|n| n.to_string()).collect();
+        if !postscript {
+            file.postscript.clear();
+            file.axes = vec![Axis { tag: "wght".into(), min: 300.0, max: 700.0 }];
+        }
+        verify_face(family, &file, bytes)
+    };
+    for postscript in [true, false] {
+        assert_eq!(check(&bytes, &[], postscript), Ok(()), "an entry without names is held to none");
+        assert_eq!(check(&bytes, &["Lumberboy", "Weight 450", "Bold"], postscript), Ok(()));
+        assert_eq!(check(&bytes, &["Weight 450"], postscript), Ok(()), "the font may give more names than the entry lists");
+        assert_eq!(check(&bytes, &["Regular"], postscript), Ok(()), "the legacy subfamily");
+        assert_eq!(check(&bytes, &["Weight 450", "Bogus"], postscript), Err(VerifyError::Names { found: "Bogus".into() }));
+        assert!(matches!(check(&bytes, &["lumberboy"], postscript), Err(VerifyError::Names { .. })), "exact, not folded");
+    }
+    // An instance past the 256th gives no name: the format's builders stop there.
+    let many: Vec<String> = (0..257).map(|i| format!("Style {i}")).collect();
+    let texts: Vec<&str> = many.iter().map(String::as_str).collect();
+    let big = font_as(&Spec { instances: &texts, ..spec });
+    assert_eq!(check(&big, &["Style 255"], true), Ok(()));
+    assert!(matches!(check(&big, &["Style 256"], true), Err(VerifyError::Names { .. })));
+}
+
 // Invariant: damaged or hostile font bytes make `verify_face` answer, never panic: every prefix of
 // a font and each byte of it set to 0x00 and to 0xFF, each against two entries that list the
 // bytes' own size and sha256, so the checks after it are reached: one with a PostScript name and
-// one with none, which reaches the comparison of the style; the font has a `head` table, so that
+// one with none, which reaches the comparison of the style, both with style names; the font has a `head` table, so that
 // is mutated too (breaks if: a table read or a name record is trusted). One small font: the sweep is quadratic in its size.
 #[test]
 fn hostile_font_bytes_never_panic_verify_face() {
@@ -930,12 +994,15 @@ fn hostile_font_bytes_never_panic_verify_face() {
         weight: 700,
         mac_italic: true,
         typographic: Some("Test Sans"),
+        typographic_style: Some("Lumberboy"),
         axes: &[(b"wght", 300.0, 700.0, 700.0)],
+        instances: &["Weight 450"],
         ..Spec::default()
     });
     let check = |bytes: &[u8]| {
         let (family, mut file) = entry_for(&index, "Bold", bytes);
         file.axes = vec![Axis { tag: "wght".into(), min: 300.0, max: 700.0 }];
+        file.names = vec!["Lumberboy".into(), "Weight 450".into()];
         let mut bare = file.clone();
         bare.postscript.clear();
         (verify_face(&family, &file, bytes).is_ok(), verify_face(&family, &bare, bytes).is_ok())

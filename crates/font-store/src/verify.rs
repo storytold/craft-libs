@@ -1,5 +1,7 @@
 //! Checks a downloaded or installed file against its index entry.
 
+use std::collections::HashSet;
+
 use sha2::{Digest, Sha256};
 
 use skrifa::raw::FileRef;
@@ -66,6 +68,12 @@ pub enum VerifyError {
     /// The file is a collection, which an entry can't name a face of.
     #[error("the file is a font collection, and an index entry can't name one of its faces")]
     Collection,
+    /// The entry lists a style name that the font doesn't give.
+    #[error("the entry lists the style {found}, which the file doesn't give")]
+    Names {
+        /// The first style name the entry lists that the font doesn't give.
+        found: String,
+    },
 }
 
 /// The sha256 of `bytes`, in lowercase hex.
@@ -117,6 +125,8 @@ pub fn is_font(bytes: &[u8]) -> bool {
 /// Name records decoded per name ID. A `name` table holds at most 65,535 records (the format's
 /// limit, so scanning their headers is bounded) and a hostile one can repeat an ID in all of them.
 const MAX_NAME_RECORDS: usize = 64;
+/// The named instances whose names count: the most a file's `names` is built from (format 1.3).
+const MAX_INSTANCES: usize = 256;
 /// How closely a width percentage must agree.
 const WIDTH_TOLERANCE: f32 = 0.5;
 /// How closely an axis range must agree.
@@ -140,9 +150,9 @@ fn names(font: &FontRef<'_>, id: u16) -> Vec<String> {
 
 /// [`verify_font`] for one font, then that the font really is what `family`'s index entry says,
 /// whatever the index's author made of it. The host supplies the index and the sha256 together,
-/// so this catches an index that describes the wrong file by its family, axes or PostScript name,
-/// and, with no PostScript names listed, by its weight, width or italic flag. It is not a security
-/// boundary.
+/// so this catches an index that describes the wrong file by its family, axes, PostScript name or
+/// style names, and, with no PostScript names listed, by its weight, width or italic flag. It is
+/// not a security boundary.
 ///
 /// The bytes must be the entry's size and sha256 and one font with a `name` table and outlines
 /// (a collection is not checked and is [`VerifyError::Collection`]). Then
@@ -159,11 +169,17 @@ fn names(font: &FontRef<'_>, id: u16) -> Vec<String> {
 ///    the entry's weight, width and italic flag each equal one of the readings of the font's
 ///    raw `OS/2` and `head` fields that the index generators make (see the README). A comparison
 ///    is skipped for what the entry says a variable font covers: weight with a `wght` axis,
-///    width with a `wdth` axis, the italic flag with an `ital` axis.
+///    width with a `wdth` axis, the italic flag with an `ital` axis;
+/// 4. when the entry lists style `names` (format 1.3), each one is, exactly, a record of the font's
+///    typographic subfamily name (ID 17), of its subfamily name (ID 2), or of the subfamily name
+///    of one of its first 256 named instances ([`VerifyError::Names`]). The font may give more
+///    names than the entry lists, and the entry's order is not compared. This is checked
+///    whether or not PostScript names are listed.
 ///
-/// The work is bounded: one sha256 pass, one table directory, and for each of the name IDs 16, 1
-/// and 6, at most 65,535 record headers scanned, at most 64 records decoded and at most 1,025
-/// characters of each; only names of at most 1,024 characters are compared.
+/// The work is bounded: one sha256 pass, one table directory, and for each of the name IDs 16, 1,
+/// 6, 17, 2 and each distinct subfamily name ID of the first 256 named instances, at most 65,535
+/// record headers scanned, at most 64 records decoded and at most 1,025 characters of each; only
+/// names of at most 1,024 characters are compared.
 pub fn verify_face(family: &Family, file: &FontFile, bytes: &[u8]) -> Result<(), VerifyError> {
     check_bytes(file, bytes)?;
     if bytes.starts_with(b"ttcf") {
@@ -198,12 +214,38 @@ pub fn verify_face(family: &Family, file: &FontFile, bytes: &[u8]) -> Result<(),
 
     if !file.postscript.is_empty() {
         let have = names(&font, 6);
-        if have.iter().any(|n| file.postscript.iter().any(|p| p == n)) {
-            return Ok(());
+        if !have.iter().any(|n| file.postscript.iter().any(|p| p == n)) {
+            return Err(VerifyError::PostScript { found: have.first().cloned().unwrap_or_else(|| "(none)".into()) });
         }
-        return Err(VerifyError::PostScript { found: have.first().cloned().unwrap_or_else(|| "(none)".into()) });
+    } else {
+        check_style(file, &font)?;
     }
-    check_style(file, &font)
+    check_names(file, &font)
+}
+
+/// The entry's style names against the font's: each is a style name the font gives.
+fn check_names(file: &FontFile, font: &FontRef<'_>) -> Result<(), VerifyError> {
+    if file.names.is_empty() {
+        return Ok(());
+    }
+    // Several instances often share one name ID: each distinct ID is read once.
+    let mut ids = HashSet::from([StringId::TYPOGRAPHIC_SUBFAMILY_NAME.to_u16(), StringId::SUBFAMILY_NAME.to_u16()]);
+    ids.extend(font.named_instances().iter().take(MAX_INSTANCES).map(|i| i.subfamily_name_id().to_u16()));
+    // Each name the font gives strikes it from those still unmatched, one ID at a time, so what is
+    // held is one ID's records and the names of the entry.
+    let mut pending: HashSet<&str> = file.names.iter().map(String::as_str).collect();
+    for id in ids {
+        if pending.is_empty() {
+            break;
+        }
+        for name in names(font, id) {
+            pending.remove(name.as_str());
+        }
+    }
+    match file.names.iter().find(|n| pending.contains(n.as_str())) {
+        Some(stray) => Err(VerifyError::Names { found: stray.clone() }),
+        None => Ok(()),
+    }
 }
 
 /// The weight, width and italic flag of the entry against the readings of the font's raw
