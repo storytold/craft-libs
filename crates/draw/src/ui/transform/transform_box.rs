@@ -383,6 +383,13 @@ pub enum ApplyBy {
     Key,
     /// A double click inside the box.
     DoubleClick,
+    /// A secondary click beyond the overlay's opt-in context-menu reach. The host applies
+    /// the session without opening a menu; this is separate from its primary-click policy.
+    #[non_exhaustive]
+    SecondaryClickOutside {
+        /// Where the click landed, in document units.
+        at: Point,
+    },
     /// A click outside the box, at `at` in document units.
     #[non_exhaustive]
     ClickOutside {
@@ -1193,7 +1200,9 @@ impl TransformBox<'_> {
             declare(CENTRE.at(0), Some(BoxPart::Inside), HitShape::circle(centre.to_pos2(), style.hit), handle);
         }
         match self.rotate_zone {
-            RotateZone::Outside | RotateZone::Border { .. } if self.rules.allows(BoxPart::Outside) => {
+            // Declared also where the mode keeps the outside from rotating (Scale, Skew, Distort): a drag there changes
+            // nothing, a click applies the box. Content that refuses rotating declares no outside.
+            RotateZone::Outside | RotateZone::Border { .. } if self.rules.allow.rotate => {
                 for (corner, region) in outside_regions(&quad, within).into_iter().enumerate() {
                     declare(OUTSIDE.at(corner as u64), Some(BoxPart::Outside), HitShape::Polygon(region), HitPriority::new(HitLevel::Background, 0));
                 }
@@ -2053,7 +2062,7 @@ fn nearest_corner(screen: &BoxState, p: Pos2) -> (usize, f32) {
 }
 
 /// The distance from `p` to the nearest side of the box whose corners are `quad`, all on the screen.
-fn border_distance(quad: &[Point; 4], p: Pos2) -> f32 {
+pub(super) fn border_distance(quad: &[Point; 4], p: Pos2) -> f32 {
     let p = Point::new(f64::from(p.x), f64::from(p.y));
     (0..4)
         .map(|side| {

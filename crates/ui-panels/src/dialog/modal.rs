@@ -1,12 +1,12 @@
 //! `Dialog` (16.5): `DialogFrame`'s chrome on an egui layer: modal or modeless, movable by its header, with a
 //! focus trap, placement and size remembered under a `SaveKey`.
 
-use super::frame::{self, DialogOutput, FOOTER, FooterCx, FooterFn, FooterHooks, HEADER, SIDE_BUTTONS};
+use super::frame::{self, DialogOutput, FOOTER, FooterCx, FooterFn, FooterHooks, HEADER, REGION_GAP, SIDE_BUTTONS};
 use crate::contract::Remember as _;
 use crate::contract::overlay::{DragBounds, FloatPlace, OverlayFit, Place};
 use crate::contract::{
-    Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, FooterPlace, FooterRegion, HeaderRegion, Mount, Overlay, Pad,
-    Props as _, Role, SaveKey, Show as _, ShowContainer as _,
+    Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, FooterPlace, FooterRegion, Gap, HeaderRegion, Mount, Overlay,
+    Pad, Props as _, Role, SaveKey, Show as _, ShowContainer as _,
 };
 use crate::edit::outer::{self, OuterEnd};
 use crate::notices::{Notice, NoticeLayout};
@@ -208,6 +208,14 @@ impl<'a> Dialog<'a> {
         self
     }
 
+    /// Whether a rule and the region gap under it separate the title row from the body (on by default): off for a body
+    /// whose own first row heads it at once, such as a row of tabs.
+    #[must_use]
+    pub fn title_rule(mut self, on: bool) -> Self {
+        self.props.header = self.props.header.map(|header| header.rule(on).gap(if on { REGION_GAP } else { Gap::None }));
+        self
+    }
+
     /// A tool window: no modal layer and no backdrop; its edits are the app's normal edits.
     #[must_use]
     pub fn modeless(self) -> Self {
@@ -306,6 +314,14 @@ impl<'a> Dialog<'a> {
     #[must_use]
     pub fn roomy(mut self, on: bool) -> Self {
         self.props = self.props.pad(if on { crate::contract::Pad::Roomy } else { crate::contract::Pad::Dialog });
+        self
+    }
+
+    /// Resolves the dialog's frame, body, footer and every layer opened from it through `scope`: a prompt in an app's
+    /// brand accent.
+    #[must_use]
+    pub fn theme(mut self, scope: crate::runtime::env::ThemeScope) -> Self {
+        self.props = self.props.theme(scope);
         self
     }
 

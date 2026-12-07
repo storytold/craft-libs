@@ -62,6 +62,19 @@ pub trait Codec {
         true
     }
 
+    /// The rule a typed key meets on top of [`filter`](Self::filter) in a part that refuses keys
+    /// (`TextOptions::refuse_keys`); pasted and composed text never meets it. The default takes every key.
+    fn key_rule(&self, _c: char) -> bool {
+        true
+    }
+
+    /// Whether a key typed into a part that refuses keys (`TextOptions::refuse_keys`) reaches its text: it passes
+    /// [`filter`](Self::filter) and [`key_rule`](Self::key_rule), so a typed key is never taken that the draft would
+    /// then drop. Codecs implement those two, not this.
+    fn takes_key(&self, c: char) -> bool {
+        self.filter(c) && self.key_rule(c)
+    }
+
     /// Whether a paste the codec reads whole replaces the field's text, wherever the caret is.
     fn whole_paste(&self, _pasted: &str) -> bool {
         false
@@ -106,6 +119,10 @@ impl<C: Codec + ?Sized> Codec for &C {
 
     fn filter(&self, c: char) -> bool {
         (**self).filter(c)
+    }
+
+    fn key_rule(&self, c: char) -> bool {
+        (**self).key_rule(c)
     }
 
     fn whole_paste(&self, pasted: &str) -> bool {
@@ -172,9 +189,15 @@ pub struct NumberCodec {
     /// A lone percentage is that share of the start value ([`NumberCodec::share_of_start`]).
     share: bool,
     signed_zoom: bool,
+    /// Zoom typing reads `a:b` as a ratio too ([`NumberCodec::colon_ratio`]).
+    colon_ratio: bool,
     round_trip_f32: bool,
     /// A positive value is written with its `+` ([`NumberCodec::explicit_plus`]).
     plus: bool,
+    /// A leading plus is an absolute sign when reading typed values.
+    absolute_plus: bool,
+    /// Typed keys take only digits, `-` and `%` ([`NumberCodec::whole_percent_typing`]).
+    whole_percent: bool,
 }
 
 impl fmt::Debug for NumberCodec {
@@ -186,8 +209,11 @@ impl fmt::Debug for NumberCodec {
             .field("zoom", &self.zoom)
             .field("share", &self.share)
             .field("signed_zoom", &self.signed_zoom)
+            .field("colon_ratio", &self.colon_ratio)
             .field("round_trip_f32", &self.round_trip_f32)
             .field("plus", &self.plus)
+            .field("absolute_plus", &self.absolute_plus)
+            .field("whole_percent", &self.whole_percent)
             .field("custom", &self.custom.is_some())
             .field("primary", &self.primary.is_some())
             .finish()
@@ -212,8 +238,11 @@ impl PartialEq for NumberCodec {
             && self.zoom == other.zoom
             && self.share == other.share
             && self.signed_zoom == other.signed_zoom
+            && self.colon_ratio == other.colon_ratio
             && self.round_trip_f32 == other.round_trip_f32
             && self.plus == other.plus
+            && self.absolute_plus == other.absolute_plus
+            && self.whole_percent == other.whole_percent
             && same_custom
             && same_primary
     }
@@ -247,6 +276,13 @@ const STEP_TOLERANCE: f64 = 1e-9;
 const NUMBER_SAMPLE: &str = "0000.00";
 
 impl NumberCodec {
+    /// Reads a leading `+` as an absolute sign without changing how positive values are written.
+    /// The reader still handles expressions and relative multiplication/division.
+    pub fn leading_plus_absolute(mut self, on: bool) -> Self {
+        self.reader = self.reader.leading_plus_absolute(on);
+        self
+    }
+
     /// A codec reading with `reader` and writing at most `decimals` decimal places.
     pub fn new(reader: Reader, decimals: usize) -> Self {
         NumberCodec {
@@ -258,8 +294,11 @@ impl NumberCodec {
             zoom: false,
             share: false,
             signed_zoom: false,
+            colon_ratio: false,
             round_trip_f32: false,
             plus: false,
+            absolute_plus: false,
+            whole_percent: false,
         }
     }
 
@@ -280,6 +319,12 @@ impl NumberCodec {
         self
     }
 
+    /// A leading `+` is the number's sign: `+20` reads as 20 from any starting value.
+    pub fn absolute_plus(mut self) -> Self {
+        self.absolute_plus = true;
+        self
+    }
+
     /// The same codec writing every decimal place, trailing zeros included ("1.00"), as a field of a quantity shown
     /// at a set precision does.
     pub fn fixed(mut self) -> Self {
@@ -294,14 +339,29 @@ impl NumberCodec {
         self
     }
 
+    /// The same codec with the typing rules of a whole-percent field: only digits, `-` and `%` go in as typed keys, so
+    /// a typed letter or decimal separator never reaches the text ("a7b" types as "7", "5.5" as "55"). Pasted and
+    /// composed text and reading are unchanged ([`Codec::takes_key`]).
+    pub fn whole_percent_typing(mut self) -> Self {
+        self.whole_percent = true;
+        self
+    }
+
     /// Allow a leading minus in zoom input so the field can reject negative values instead of discarding the sign.
     pub fn signed_zoom(mut self) -> Self {
         self.signed_zoom = true;
         self
     }
 
-    /// The zoom reading of trimmed, non-empty `text`: the text before a second decimal separator, then `a/b` as a
-    /// percentage or a plain number. The filter keeps `+` and `*` out, so the reader's expressions never run.
+    /// Zoom typing that also takes `:` and reads the ratio `a:b` as `a/b` is read. Without it a typed colon is dropped.
+    pub fn colon_ratio(mut self) -> Self {
+        self.colon_ratio = true;
+        self
+    }
+
+    /// The zoom reading of trimmed, non-empty `text`: the text before a second decimal separator, then `a/b` (or, with
+    /// [`colon_ratio`](Self::colon_ratio), `a:b`) as a percentage, or a plain number. The filter keeps `+` and `*` out,
+    /// so the reader's expressions never run.
     fn read_zoom(&self, text: &str) -> Result<(f64, ParseNote), NotAValue> {
         let separator = self.reader.decimal_separator();
         let second = text.char_indices().filter(|&(_, c)| c == separator).nth(1).map(|(at, _)| at);
@@ -312,7 +372,8 @@ impl NumberCodec {
         if kept.strip_prefix('-').unwrap_or(kept).contains('-') {
             return Err(NotAValue);
         }
-        let number = match kept.split_once('/') {
+        let ratio = if self.colon_ratio { kept.split_once(['/', ':']) } else { kept.split_once('/') };
+        let number = match ratio {
             Some((part, whole)) => {
                 let part = self.reader.read(part, None)?;
                 let whole = self.reader.read(whole, None)?;
@@ -376,7 +437,7 @@ impl NumberCodec {
         }
         // Without an edit-start operand the reader already treats a leading `+` as a unary sign. Take that
         // path directly rather than retrying each shorter suffix, and leave signed shares as absolute amounts.
-        let absolute_plus = self.plus && trimmed.starts_with('+');
+        let absolute_plus = (self.plus || self.absolute_plus) && trimmed.starts_with('+');
         if self.share
             && !absolute_plus
             && let Some(share_of_start) = self.reader.share(trimmed)
@@ -484,10 +545,21 @@ impl Codec for NumberCodec {
         Ok((value, note))
     }
 
-    /// Zoom typing takes digits of any script the reader reads, `/` and the decimal separator, with an optional minus;
-    /// other fields take every character.
+    /// Zoom typing takes digits of any script the reader reads, `/` (and `:` with [`NumberCodec::colon_ratio`]) and the
+    /// decimal separator, with an optional minus; other fields take every character.
     fn filter(&self, c: char) -> bool {
-        !self.zoom || crate::quantity::digit(c).is_some() || (self.signed_zoom && c == '-') || c == '/' || c == self.reader.decimal_separator()
+        !self.zoom
+            || crate::quantity::digit(c).is_some()
+            || (self.signed_zoom && c == '-')
+            || c == '/'
+            || (self.colon_ratio && c == ':')
+            || c == self.reader.decimal_separator()
+    }
+
+    /// A whole-percent field takes typed digits of any script the reader reads, `-` and `%`, of what
+    /// [`filter`](Codec::filter) takes; a pasted or composed decimal keeps its separator and reads as on any field.
+    fn key_rule(&self, c: char) -> bool {
+        !self.whole_percent || crate::quantity::digit(c).is_some() || c == '-' || c == '%'
     }
 
     fn sample(&self, _current: &Option<f64>) -> Cow<'_, str> {

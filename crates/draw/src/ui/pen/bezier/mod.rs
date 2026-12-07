@@ -445,6 +445,8 @@ struct KeptKey {
     view: CanvasView,
     rect: Rect,
     reach: f32,
+    /// How far outside `rect` the kept handles of other paths were looked for.
+    handle_reach: f32,
     tool: BezierTool,
     anchors: AnchorsShown,
     handles: HandlesShown,
@@ -653,13 +655,14 @@ impl<'a> BezierOverlay<'a> {
         }
     }
 
-    /// Whether `kept` was made for this pass's paths of `revision` under `view`, `rect` and `reach`.
-    fn kept_for(&self, kept: &KeptShapes, revision: u64, view: &CanvasView, rect: Rect, reach: f32) -> bool {
+    /// Whether `kept` was made for this pass's paths of `revision` under `view`, `rect`, `reach` and `handle_reach`.
+    fn kept_for(&self, kept: &KeptShapes, revision: u64, view: &CanvasView, rect: Rect, reach: f32, handle_reach: f32) -> bool {
         let key = &kept.key;
         key.revision == revision
             && key.view == *view
             && key.rect == rect
             && key.reach.to_bits() == reach.to_bits()
+            && key.handle_reach.to_bits() == handle_reach.to_bits()
             && key.tool == self.tool
             && key.anchors == self.anchors
             && key.handles == self.handles
@@ -785,12 +788,19 @@ impl<'a> BezierOverlay<'a> {
         self.laid = Some(Laid { scene: Arc::clone(&kept.scene), paths: Vec::new(), revision, view: *view, rect, reach, tool: self.tool });
     }
 
-    /// The handles of anchors selected in paths the overlay does not edit, under `view`.
-    fn others(&self, paths: &[EditPath], selected: &SelectedAnchors, view: &CanvasView) -> Vec<Shown> {
+    /// The handles of anchors selected in paths the overlay does not edit, under `view`, that reach the screen area
+    /// `near`.
+    fn others(&self, paths: &[EditPath], selected: &SelectedAnchors, view: &CanvasView, near: Rect) -> Vec<Shown> {
         if self.anchors == AnchorsShown::Curvature {
             return Vec::new();
         }
-        (0..paths.len()).flat_map(|at| other_handles(paths, at, self.selection, selected, self.handles, view)).collect()
+        // A handle draws when its end is near the overlay, as the edited path's handles do, or its line from the
+        // anchor may cross it.
+        let reaches = |shown: &Shown| {
+            near.contains(shown.at)
+                || paths[shown.path].knot(shown.knot).is_some_and(|knot| Rect::from_two_pos(view.to_screen(knot.anchor), shown.at).intersects(near))
+        };
+        (0..paths.len()).flat_map(|at| other_handles(paths, at, self.selection, selected, self.handles, view)).filter(reaches).collect()
     }
 
     /// Whether the press on `item` is the tool's.
@@ -1582,13 +1592,14 @@ impl Component for BezierOverlay<'_> {
             return;
         }
         let Some(space) = canvas_space(&cx.env) else { return };
-        let reach = cx.style.reach;
+        let (reach, handle_reach) = (cx.style.reach, cx.style.handle_reach());
         let scene = match &held {
             Some(held) => self.scene_of(&held.start, None, &space.view, rect, reach),
             None => {
                 let Some(paths) = self.shown().or_else(|| cx.value().map(Vec::as_slice)) else { return };
-                let kept =
-                    self.revision.and_then(|revision| cx.recall::<Kept>().0.filter(|kept| self.kept_for(kept, revision, &space.view, rect, reach)));
+                let kept = self
+                    .revision
+                    .and_then(|revision| cx.recall::<Kept>().0.filter(|kept| self.kept_for(kept, revision, &space.view, rect, reach, handle_reach)));
                 match kept {
                     Some(kept) => {
                         self.reuse(&kept, &space.view, rect, reach);
@@ -1649,23 +1660,24 @@ impl Component for BezierOverlay<'_> {
                 paths
             }
         };
-        let (view, rect, reach) = (space.view, cx.rect, cx.style.reach);
+        let (view, rect, reach, handle_reach) = (space.view, cx.rect, cx.style.reach, cx.style.handle_reach());
         // Without a press, and before any edit of this pass (a reset of the binding makes one before this step), the
         // paths are the host's, which the revision names.
         self.kept = None;
         let unedited = held.is_none() && cx.edit_response().events.is_empty();
         if let Some(revision) = self.revision.filter(|_| unedited) {
-            let kept = cx.memory::<Kept>().0.clone().filter(|kept| self.kept_for(kept, revision, &view, rect, reach));
+            let kept = cx.memory::<Kept>().0.clone().filter(|kept| self.kept_for(kept, revision, &view, rect, reach, handle_reach));
             let kept = match kept {
                 Some(kept) => kept,
                 None => {
                     let scene = self.scene_of(paths, Some(revision), &view, rect, reach);
-                    let others = if scene.limited { Vec::new() } else { self.others(paths, &scene.selected, &view) };
+                    let others = if scene.limited { Vec::new() } else { self.others(paths, &scene.selected, &view, rect.expand(handle_reach)) };
                     let key = KeptKey {
                         revision,
                         view,
                         rect,
                         reach,
+                        handle_reach,
                         tool: self.tool,
                         anchors: self.anchors,
                         handles: self.handles,
@@ -1791,7 +1803,7 @@ impl Component for BezierOverlay<'_> {
         let others = match &kept {
             Some(kept) => &kept.others,
             None => {
-                built = self.others(paths, &scene.selected, &view);
+                built = self.others(paths, &scene.selected, &view, cx.rect.expand(style.handle_reach()));
                 &built
             }
         };
