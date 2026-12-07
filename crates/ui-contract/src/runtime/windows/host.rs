@@ -14,7 +14,7 @@ use crate::runtime::egui::{pass, screenshot, viewports};
 use crate::runtime::frame::PerViewport;
 use craft_behavior::placement::Placement;
 use craft_behavior::{Monitor, PointerButton};
-use craft_host::target::{Caps, ShellInfo, WindowState};
+use craft_host::target::{Caps, ShellInfo, WindowKind, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use craft_window::desktop::Desktop;
 use craft_window::policy::{Decision, Frame, LayoutWatch};
@@ -371,7 +371,8 @@ impl WindowHost {
     }
 
     /// The window that has the keys: the one the platform reports focused, else the main window. A key the platform
-    /// takes from the windows (a native menu's key equivalent) belongs to it.
+    /// takes from the windows (a native menu's key equivalent) belongs to it, or to the main window
+    /// ([`key_equivalent_window`](Self::key_equivalent_window)).
     pub fn key_window(&self) -> ViewportId {
         viewports::key_window(&self.ctx)
     }
@@ -380,6 +381,16 @@ impl WindowHost {
     /// stop types text, or egui focus is on a text edit the app drew itself.
     pub fn typing(&self) -> bool {
         crate::runtime::focus::typing(&self.ctx, self.key_window())
+    }
+
+    /// The window a native menu's key equivalent goes to as a key press: the [`key_window`](Self::key_window), except
+    /// a tool window ([`WindowSpec::tool`](super::WindowSpec::tool)) where no text field has the keys
+    /// ([`typing`](Self::typing)). From such a tool window the press goes to the main window, as it does while the
+    /// tool window's panel is docked there.
+    pub fn key_equivalent_window(&self) -> ViewportId {
+        let key = self.key_window();
+        let tool = PerViewport::<Record>::with_existing(&self.ctx, key, |record| record.kind == Some(WindowKind::Tool)).unwrap_or(false);
+        if tool && !self.typing() { ViewportId::ROOT } else { key }
     }
 
     /// `previous` (or a new record) updated to where `viewport`'s window is, recorded as an app window's saved
@@ -397,9 +408,10 @@ impl WindowHost {
         monitors(&self.ctx)
     }
 
-    /// The monitor `viewport`'s window lies on: the one its top-left corner is on, the rule its scale
-    /// ([`WindowFacts::scale`]) falls back to. `None` before the window has reported its rect, or where the platform
-    /// lists no monitor under the corner.
+    /// The monitor `viewport`'s window lies on: the one its top-left corner is on, at the window's own scale where the
+    /// platform reports it outside macOS, else at each monitor's scale, the rule its scale ([`WindowFacts::scale`])
+    /// falls back to. `None` before the window has reported its rect, or where the platform lists no monitor under the
+    /// corner.
     pub fn monitor_of(&self, viewport: ViewportId) -> Option<Monitor> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
         monitor_of(&self.ctx, &facts)
@@ -553,16 +565,32 @@ pub(super) fn monitors(ctx: &Context) -> Vec<Monitor> {
     system.map(|system| system.monitors()).unwrap_or_default()
 }
 
-/// The monitor the top-left corner of a window with `facts` lies on. A corner is on a monitor when its pixel position
-/// at that monitor's scale is inside the monitor.
+/// The monitor the top-left corner of a window with `facts` lies on. A window's rects are in its points at the
+/// interface zoom they were recorded at ([`viewports::Facts::zoom`]), so the corner is first taken to points at zoom 1.
+/// Outside macOS, when the platform reports the window's scale, the corner is on a monitor when its pixel position at
+/// that scale is inside the monitor: the window's points are its physical pixels over its own scale. On macOS, or with
+/// no scale reported, a corner is on a monitor when its pixel position at that monitor's scale is inside the monitor.
+/// A monitor's right and bottom edges are outside it, so a corner on the seam of two monitors is on the one it starts.
+/// At the window's own scale the corner is rounded to whole pixels first, since the window's points are whole pixels
+/// divided by a fractional scale.
 pub(super) fn monitor_of(ctx: &Context, facts: &viewports::Facts) -> Option<Monitor> {
-    let corner = facts.outer.or(facts.inner)?.min;
-    monitors(ctx).into_iter().find(|monitor| monitor.rect_px().contains(corner * monitor.scale))
+    let corner = facts.outer.or(facts.inner)?.min * facts.zoom.unwrap_or_else(|| ctx.zoom_factor());
+    let own = facts.native_scale.filter(|scale| scale.is_finite() && *scale > 0.0 && super::shell::os_of(ctx) != craft_host::target::Os::Mac);
+    let inside = |rect: Rect, point: Pos2| rect.min.x <= point.x && point.x < rect.max.x && rect.min.y <= point.y && point.y < rect.max.y;
+    let pixel = |monitor: &Monitor| own.map_or(corner * monitor.scale, |scale| (corner * scale).round());
+    monitors(ctx).into_iter().find(|monitor| inside(monitor.rect_px(), pixel(monitor)))
 }
 
 /// The scale of a window with `facts`: the platform's report, else the scale of its monitor ([`monitor_of`]).
 pub(super) fn scale_of(ctx: &Context, facts: &viewports::Facts) -> Option<f32> {
     facts.native_scale.or_else(|| monitor_of(ctx, facts).map(|monitor| monitor.scale))
+}
+
+/// The factor that takes a window's rects from its points to the desktop space all the app's windows share. On macOS
+/// a window's points are already the shared desktop points, whatever the backing scale of its display; elsewhere the
+/// shared space is physical pixels, at the window's own scale.
+pub(super) fn desktop_scale_of(ctx: &Context, facts: &viewports::Facts) -> f32 {
+    if super::shell::os_of(ctx) == craft_host::target::Os::Mac { 1.0 } else { scale_of(ctx, facts).unwrap_or(1.0) }
 }
 
 /// Records the pointer of the viewport a drag runs in, `local` in that viewport's coordinates, as a desktop

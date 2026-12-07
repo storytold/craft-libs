@@ -421,7 +421,7 @@ fn memo_rail() -> (Fixture, Rc<RefCell<Seen>>) {
         });
         let mut seen = shared.borrow_mut();
         seen.selected.extend(out.select);
-        seen.edit_clicks += usize::from(out.edit_toolbar.as_ref().is_some_and(crate::contract::clicked));
+        seen.edit_clicks += usize::from(out.edit_toolbar_clicked);
         seen.edit_toolbar = out.edit_toolbar.map(|response| response.rect);
     });
     fixture.room(Vec2::new(200.0, 600.0)).settle();

@@ -125,6 +125,10 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
         PaintedCursor::circle(12.0).marked(true, Some(CursorBadge::Add)),
         PaintedCursor::outline(vec![ring]).marked(true, None),
         PaintedCursor::Hand,
+        PaintedCursor::Grabbing,
+        PaintedCursor::Move,
+        PaintedCursor::resize(Vec2::new(1.0, -1.0)),
+        PaintedCursor::NotAllowed,
         PaintedCursor::zoom(true),
         PaintedCursor::tool(IconId::new("brush"), Vec2::new(4.0, 20.0), Some(CursorBadge::Copy)),
         PaintedCursor::turn(Vec2::new(1.0, 1.0)),
@@ -306,6 +310,7 @@ fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
         PaintedCursor::arrow(false),
         PaintedCursor::arrow(true),
         PaintedCursor::Hand,
+        PaintedCursor::Grabbing,
         PaintedCursor::Crosshair,
         PaintedCursor::PreciseCrosshair,
         PaintedCursor::tool(IconId::new("brush"), Vec2::new(4.0, 20.0), None),
@@ -521,6 +526,84 @@ fn a_turned_arrow_points_along_its_direction_about_the_hotspot() {
         assert!(seen.iter().all(|other| other.rgba != image.rgba), "{dir:?}: the art differs from the other directions");
         seen.push(image);
     }
+}
+
+/// How far the drawn pixels of `image` reach from its hotspot (left, up, right, down) and the sum of `dx * dy` over
+/// them: positive when the marks run down and right (y down), negative when they run up and right.
+fn spread(image: &CustomCursorImage) -> ([i32; 4], f32) {
+    let (side, [hx, hy]) = (i32::from(image.size[0]), image.hotspot.map(i32::from));
+    let (mut reach, mut skew) = ([0; 4], 0.0f32);
+    for (i, px) in image.rgba.chunks(4).enumerate() {
+        if px[3] > 0 {
+            let (dx, dy) = (i as i32 % side - hx, i as i32 / side - hy);
+            reach = [reach[0].max(-dx), reach[1].max(-dy), reach[2].max(dx), reach[3].max(dy)];
+            skew += (dx * dy) as f32;
+        }
+    }
+    (reach, skew)
+}
+
+/// The move pointer reaches as far each way from the hotspot; the resize pointer runs along its direction, a zero or
+/// non-finite one along x; the not-allowed pointer is a slashed circle centered on the hotspot, its slash rising to the
+/// right.
+#[trial]
+fn the_move_resize_and_not_allowed_pointers_center_on_the_hotspot_and_run_along_their_direction() {
+    for scale in [1.0, 2.0] {
+        let mut frames = frames(linux(), scale);
+        let mut image = |cursor: PaintedCursor| painted(&mut frames, cursor).image.expect("a window image");
+        let near = |a: i32, b: i32| (a - b).abs() <= 1;
+
+        let moved = image(PaintedCursor::Move);
+        let [hx, hy] = moved.hotspot.map(i32::from);
+        assert!(pixel(&moved, hx, hy)[3] > 0, "{scale}: the move pointer's shafts cross on the hotspot");
+        let ([left, up, right, down], _) = spread(&moved);
+        assert!(
+            near(left, right) && near(up, down) && near(left, up),
+            "{scale}: the move pointer reaches as far each way: {left} {up} {right} {down}"
+        );
+
+        let across = image(PaintedCursor::resize(Vec2::X));
+        let ([left, up, right, down], _) = spread(&across);
+        assert!(near(left, right) && left > 2 * up && right > 2 * down, "{scale}: a horizontal resize runs along x: {left} {up} {right} {down}");
+        let ([left, up, right, down], _) = spread(&image(PaintedCursor::resize(Vec2::Y)));
+        assert!(near(up, down) && up > 2 * left && down > 2 * right, "{scale}: a vertical resize runs along y: {left} {up} {right} {down}");
+        let (_, falling) = spread(&image(PaintedCursor::resize(Vec2::new(1.0, 1.0))));
+        let (_, rising) = spread(&image(PaintedCursor::resize(Vec2::new(1.0, -1.0))));
+        assert!(falling > 0.0 && rising < 0.0, "{scale}: a corner resize runs along its diagonal: {falling} {rising}");
+        for odd in [Vec2::ZERO, Vec2::new(f32::NAN, 1.0)] {
+            assert_eq!(image(PaintedCursor::resize(odd)).rgba, across.rgba, "{scale}: {odd:?} runs along x");
+        }
+
+        let barred = image(PaintedCursor::NotAllowed);
+        let [hx, hy] = barred.hotspot.map(i32::from);
+        assert!(pixel(&barred, hx, hy)[3] > 0, "{scale}: the slash crosses the hotspot");
+        let ([left, up, right, down], slash) = spread(&barred);
+        assert!(near(left, right) && near(up, down) && near(left, up), "{scale}: the circle is centered: {left} {up} {right} {down}");
+        assert!(slash < 0.0, "{scale}: the slash rises to the right: {slash}");
+    }
+}
+
+/// The hand closes into a fist while the primary or the middle button is down, and the grabbing hand is the fist with
+/// no button down.
+#[trial]
+fn the_hand_closes_for_the_primary_or_middle_button_and_the_grabbing_hand_is_always_closed() {
+    use craft_ui::testing::pointer::{middle, press, release};
+    let mut frames = frames(linux(), 1.0);
+    let mut with = |events: Vec<egui::Event>, cursor: PaintedCursor| {
+        frames.frame(events, |ui| cursor::request(ui.ctx(), Cursor::Painted(cursor.clone()), CursorPriority::Tool));
+        if let Some(mut paint) = frames.take_paint() {
+            paint.textures_delta.clear();
+        }
+        frames.cursor_image().cloned().expect("a window image").rgba
+    };
+    let open = with(vec![moved(AT)], PaintedCursor::Hand);
+    let fist = with(vec![moved(AT)], PaintedCursor::Grabbing);
+    assert!(open != fist, "the grabbing hand is closed with no button down");
+    assert!(with(vec![middle(AT, true)], PaintedCursor::Hand) == fist, "the hand closes while the middle button is down");
+    assert!(with(vec![middle(AT, false)], PaintedCursor::Hand) == open, "and opens when it comes up");
+    assert!(with(vec![press(AT)], PaintedCursor::Hand) == fist, "the hand closes while the primary button is down");
+    assert!(with(vec![release(AT)], PaintedCursor::Hand) == open, "and opens when it comes up");
+    assert!(with(vec![moved(AT)], PaintedCursor::Grabbing) == fist, "the grabbing hand stays closed");
 }
 
 /// A brush tip outline requested within a region (a canvas's view on the canvas's layer) is a mark on that canvas:

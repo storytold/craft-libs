@@ -319,6 +319,29 @@ pub struct SizeTokens {
     pub dialog: DialogSizes,
     /// Full-window pages.
     pub page: PageSizes,
+    /// The small labels a canvas draws on its marks: a smart guide's distance.
+    pub tag: TagSizes,
+}
+
+/// The small labels a canvas draws on its marks (a smart guide's distance), constant on screen at every zoom.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TagSizes {
+    /// The text size in points; it follows the text size setting as the type roles do.
+    pub text: f32,
+    /// The side of the square left out of each corner of the label's square fill, in whole physical pixels at every
+    /// display scale: 0 leaves the corners whole.
+    pub notch: f32,
+    /// From the label's left edge to its text.
+    pub pad_start: f32,
+    /// From the label's text to its right edge.
+    pub pad_end: f32,
+}
+
+impl TagSizes {
+    /// The text size multiplied by `factor` and rounded to `step` points, as the type roles are.
+    pub(crate) fn text_scaled(self, factor: f32, step: f32) -> TagSizes {
+        TagSizes { text: (self.text * factor / step).round() * step, ..self }
+    }
 }
 
 /// The sizes of a full-window page (a start page), in logical pixels.

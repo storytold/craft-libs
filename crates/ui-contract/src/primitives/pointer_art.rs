@@ -1,7 +1,7 @@
-//! The painted pointers (8.5): hand, magnifier, brush outline, tool icon, badges, the rotate, distort and skew
-//! pointers, the type pointers, the locator, the arrow, the path-text pointer and the crosshair with a tool icon. Their
-//! art is drawn in points around the hotspot, like an OS cursor bitmap, so its coordinates are data tables, not layout
-//! sizes.
+//! The painted pointers (8.5): hand, fist, move, resize, not-allowed, magnifier, brush outline, tool icon, badges, the
+//! rotate, distort and skew pointers, the type pointers, the locator, the arrow, the path-text pointer and the crosshair
+//! with a tool icon. Their art is drawn in points around the hotspot, like an OS cursor bitmap, so its coordinates are
+//! data tables, not layout sizes.
 
 mod art;
 
@@ -48,6 +48,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
             cursor,
             PaintedCursor::Arrow { .. }
                 | PaintedCursor::Hand
+                | PaintedCursor::Grabbing
                 | PaintedCursor::Crosshair
                 | PaintedCursor::PreciseCrosshair
                 | PaintedCursor::Tool { .. }
@@ -100,6 +101,10 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
         PaintedCursor::Crosshair => crosshair(&pen, env.tokens.size.icon.sm, edge, ink),
         PaintedCursor::PreciseCrosshair => precise_crosshair(&pen, edge, if monochrome { pen.fill } else { ink }),
         PaintedCursor::Hand => hand(&pen, closed),
+        PaintedCursor::Grabbing => hand(&pen, true),
+        PaintedCursor::Move => double_arrows(&pen, &[Vec2::X, Vec2::Y]),
+        PaintedCursor::Resize { dir, .. } => double_arrows(&pen, &[unit(*dir, Vec2::X)]),
+        PaintedCursor::NotAllowed => not_allowed(&pen),
         PaintedCursor::Zoom { out, .. } => zoom(&pen, *out),
         PaintedCursor::Tool { icon, hotspot, badge, .. } => {
             let side = if monochrome { ICON_UNITS } else { env.tokens.size.icon.md };
@@ -206,6 +211,13 @@ const SKEW_GAP: f32 = 4.0;
 const SKEW_HALF_LENGTH: f32 = 9.0;
 const SKEW_HEAD: f32 = 3.5;
 const SKEW_BACK: f32 = 2.5;
+/// The move and resize arrows: how far each arrowhead's tip lies from the pointer, its length and its half width.
+const DOUBLE_REACH: f32 = 10.0;
+const DOUBLE_HEAD: f32 = 4.0;
+const DOUBLE_HEAD_HALF: f32 = 3.5;
+/// The not-allowed pointer: the radius of its circle and the width of its line, in hairlines.
+const NOT_ALLOWED_RADIUS: f32 = 7.0;
+const NOT_ALLOWED_LINE: f32 = 2.0;
 /// The open hand: the offset of its box from the pointer, the palm's centre, half size and corner radius, the
 /// fingers' x and tip heights, where the fingers start, their radius, and the thumb's ends and radius.
 const HAND_SHIFT: [f32; 2] = [2.0, 0.5];
@@ -767,4 +779,26 @@ pub(crate) fn skew(pen: &Pen, dir: Vec2) {
             end - u * (sign * SKEW_BACK) - perp * SKEW_HEAD,
         ]);
     }
+}
+
+/// A double-headed arrow through the pointer along each unit direction of `axes`: the move pointer takes x and y, the
+/// resize pointer one direction. Every shaft's halo goes under every shaft, so where two cross neither cuts the other.
+pub(crate) fn double_arrows(pen: &Pen, axes: &[Vec2]) {
+    let shaft = DOUBLE_REACH - DOUBLE_HEAD;
+    let shafts: Vec<Line> = axes.iter().map(|&u| Line::Segment(-u * shaft, u * shaft)).collect();
+    pen.marks(&shafts);
+    for &u in axes {
+        for d in [u, -u] {
+            let (base, across) = (d * shaft, Vec2::new(-d.y, d.x) * DOUBLE_HEAD_HALF);
+            pen.polygon(vec![d * DOUBLE_REACH, base + across, base - across]);
+        }
+    }
+}
+
+/// The not-allowed pointer: a circle centered on the pointer with a slash from its lower left to its upper right, as the
+/// not-allowed badge draws it.
+pub(crate) fn not_allowed(pen: &Pen) {
+    let d = NOT_ALLOWED_RADIUS * std::f32::consts::FRAC_1_SQRT_2;
+    let lines = [Line::Circle(Vec2::ZERO, NOT_ALLOWED_RADIUS), Line::Segment(v([-d, d]), v([d, -d]))];
+    pen.lines(pen.thin * NOT_ALLOWED_LINE, pen.fill, &lines);
 }

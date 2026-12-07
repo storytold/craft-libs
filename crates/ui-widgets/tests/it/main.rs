@@ -26,6 +26,7 @@ pub(crate) mod layout;
 pub(crate) mod link;
 pub(crate) mod list;
 pub(crate) mod menu;
+pub(crate) mod meter;
 pub(crate) mod notices;
 pub(crate) mod overlay;
 pub(crate) mod part_rings;
@@ -34,6 +35,7 @@ pub(crate) mod picture;
 pub(crate) mod popover;
 pub(crate) mod runtime;
 pub(crate) mod segmented;
+pub(crate) mod semibold_tab_look;
 
 pub(crate) mod shrinking_tab_look;
 pub(crate) mod suite_rtl;

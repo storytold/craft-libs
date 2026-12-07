@@ -14,6 +14,8 @@ pub mod browser;
 /// Direct local-CUPS transport, independent of command-line spooler selection.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cups;
+/// Print as image: the pixel grid a printed region is drawn on.
+pub mod raster;
 pub mod spool;
 
 #[cfg(any(test, windows))]

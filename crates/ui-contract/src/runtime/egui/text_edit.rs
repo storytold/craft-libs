@@ -2,6 +2,7 @@
 
 use crate::primitives::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk, Wrap};
 use crate::runtime::env::Env;
+use craft_behavior::{Cursor, CursorIcon, CursorPriority};
 use craft_theme::TypeRole;
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::text_edit::TextEditState;
@@ -129,8 +130,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     let cut = cut.filter(|_| !multiline && galley.is_none());
     // The same font and optical size as a label of the same role: one text path.
     let tokens = &env.tokens;
-    // Behind selected text and the selected text itself: the field's roles.
-    let selection = (tokens.color.accent.soft, tokens.color.text.normal);
+    // Behind selected text and the selected text itself: the theme's selected-text fill, and the field's ink.
+    let selection = (tokens.color.state.text_selection, tokens.color.text.normal);
     let facts = crate::fonts::stack_facts(ui.ctx());
     let mut font_id = tokens.font(facts, role, mono);
     // A size of the caller's own keeps the role's face; the optical size follows the size the text is set at.
@@ -321,6 +322,11 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     if elided.get() && (output.response.is_pointer_button_down_on() || output.response.clicked()) {
         let full = if password { "\u{2022}".repeat(text.chars().count()) } else { text.clone() };
         uncut_selection(ui.ctx(), id, &output.galley.job.text, &full);
+    }
+    // egui's own text cursor lives in this pass's output only, which a settled view's replay does not repeat: ask for it
+    // through the cursor service too, whose requests a replay makes again, so a replayed field keeps its I-beam.
+    if focusable && pointer && output.response.hovered() {
+        crate::runtime::cursor::request(ui.ctx(), Cursor::System(CursorIcon::Text), CursorPriority::Hover);
     }
     // A multi-line text taller than its part scrolls inside it: the part is the view, and the text, which the clip
     // above cuts to the view, the content (S-L186: the text adapter owns the offset).

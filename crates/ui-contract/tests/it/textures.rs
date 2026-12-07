@@ -198,6 +198,28 @@ fn thumb_frame(frames: &mut Frames, thumbnails: &Thumbnails<u32>, source: &Lease
     state
 }
 
+/// A measuring run can ask at a size the real run never shows, so it neither renders nor queues: the real run does,
+/// once.
+#[trial]
+fn a_measuring_run_renders_and_queues_nothing() {
+    for mode in [RenderMode::Ready, RenderMode::Later] {
+        let mut frames = Frames::new();
+        let ctx = frames.ctx.clone();
+        let (thumbnails, jobs) = leased_thumbnails(&ctx, 1, 16, usize::MAX);
+        let (source, _lease) = LeasedThumb::new(1, mode);
+        frames.frame(Vec::new(), |ui| {
+            let asked = || thumbnails.state(ui.ctx(), &source, &1, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+            let state = craft_ui::testing::measuring_run(ui.ctx(), asked);
+            assert!(matches!(state, TextureState::Loading { .. }), "a measuring run gets the stand-in");
+        });
+        jobs.run_all();
+        assert_eq!(source.runs.load(Ordering::Relaxed), 0, "nothing rendered for the measuring run");
+        thumb_frame(&mut frames, &thumbnails, &source, 1);
+        jobs.run_all();
+        assert_eq!(source.runs.load(Ordering::Relaxed), 1, "the real run renders the picture once");
+    }
+}
+
 /// A lease follows the rendered revision, including cached empty and failed answers. A new pending revision
 /// must keep both its own identity and the old picture's identity until the replacement lands.
 #[trial]
