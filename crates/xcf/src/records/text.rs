@@ -198,8 +198,10 @@ pub enum Source<'a> {
 pub struct TextRecord<'a> {
     pub raw: &'a [u8],
     pub span: Span,
-    /// Effective paragraph policy. Duplicate direction forms use the safe Auto
-    /// default; call `interpreted_direction` before applying this interpretation.
+    /// Compatibility value, including the saved-direction fallback. When `base-dir-auto`
+    /// is omitted, this value does not establish effective paragraph policy. Use
+    /// `interpreted_direction()` for that policy and `base_direction` for saved writing
+    /// direction; duplicate forms retain the safe Auto compatibility default.
     pub direction: Direction,
     /// Saved writing/gravity direction, independent of paragraph autodetection.
     /// `None` means absent or uninterpretable; `interpreted_direction` distinguishes

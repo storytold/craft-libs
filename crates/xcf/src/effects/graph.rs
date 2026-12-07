@@ -545,7 +545,7 @@ impl<'b, 's> Decoder<'b, 's> {
                 Some(Token::Word(word)) => word.as_str(),
                 _ => "",
             };
-            if matches!(special, "id" | "ref") {
+            if matches!(special, "id" | "ref") && self.assignment() {
                 let defining = special == "id";
                 self.word()?;
                 self.equal()?;

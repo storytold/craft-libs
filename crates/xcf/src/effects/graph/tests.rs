@@ -925,3 +925,26 @@ fn choice_lookup_polls_before_reaching_a_late_match() {
     assert_eq!(before - budget.remaining_work(), 64 * comparison);
     assert_eq!(typed_value("target", kind, &mut budget, &|| true).unwrap(), Value::Choice(7));
 }
+
+#[test]
+fn bare_declared_directive_names_are_operations_without_assignments() {
+    // Consumer declarations are inert names, not an assertion about an external registry.
+    for bare in ["id", "ref"] {
+        let qualified = format!("gegl:{bare}");
+        let declarations = [Operation { name: &qualified, fields: &[] }];
+        for source in [bare, qualified.as_str()] {
+            let graph = parse(source, &declarations, &mut Budget::default(), &|| true).unwrap();
+            assert_eq!(graph.nodes.len(), 1, "the declaration creates an operation: {source}");
+            assert_eq!(graph.nodes[0].operation, source);
+            assert_eq!(graph.nodes[0].input, Some(Input::Source));
+            assert_eq!(graph.output, Input::Node(0));
+            assert!(graph.diagnostics.is_empty());
+        }
+        let source = format!("{bare} id=base ref=base");
+        let graph = parse(&source, &declarations, &mut Budget::default(), &|| true).unwrap();
+        assert_eq!(graph.nodes.len(), 1, "assignments remain directives after the operation");
+        assert_eq!(graph.labels, [Label { name: "base".into(), input: Input::Node(0) }]);
+        assert_eq!(graph.output, Input::Node(0));
+        assert!(graph.diagnostics.is_empty());
+    }
+}
