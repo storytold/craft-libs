@@ -723,7 +723,12 @@ impl DialogHost {
                 ui.painter().rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
                 let margin = egui::Margin::same(WINDOW_MARGIN);
                 let framed = egui::Frame::new().inner_margin(margin).show(ui, |ui| {
-                    crate::runtime::overlay::stack_place_from(ui, place, id, id.with(0usize), opener, |ui| dialog.show_erased(ui, stack))
+                    let (shown, drawn) = crate::runtime::overlay::stack_place_from(ui, place, id, id.with(0usize), opener, |ui| {
+                        (dialog.show_erased(ui, stack), ui.min_rect())
+                    });
+                    // The stack place is a child that takes no space in the frame; the frame measures what it drew.
+                    ui.expand_to_include_rect(drawn);
+                    shown
                 });
                 let shown = framed.inner;
                 let child = dialog.take_child_erased();

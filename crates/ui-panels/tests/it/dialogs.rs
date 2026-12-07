@@ -323,6 +323,42 @@ fn a_pass_that_draws_nothing_keeps_the_window_size() {
     assert!(size.is_none_or(|s| s.x > 100.0 && s.y > 100.0), "the window kept a usable size, not {size:?}");
 }
 
+/// A windowed dialog whose content outgrows the window's first size: the window grows to hold it.
+struct Tall;
+
+impl StackDialog for Tall {
+    type Result = u32;
+
+    fn id(&self) -> DialogId {
+        dialog_id("tall")
+    }
+
+    fn windowed(&self) -> bool {
+        true
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<u32>> {
+        ui.allocate_space(egui::vec2(700.0, 900.0));
+        None
+    }
+}
+
+/// The window takes the size of what the dialog drew, so content taller than the first size is not cut off.
+#[trial]
+fn a_windowed_dialog_window_grows_to_its_content() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Tall);
+    let ctx = frames.ctx.clone();
+    let window = egui::ViewportId::from_hash_of(("craft_windowed_dialog", egui::ViewportId::ROOT, id));
+    let size = || ctx.data(|m| m.get_temp::<egui::Vec2>(window.0));
+    frames.frame(Vec::new(), |_ui| host.run_windowed(&ctx));
+    let first = size();
+    frames.frame(Vec::new(), |_ui| host.run_windowed(&ctx));
+    let grown = size().expect("the window's size is stored");
+    assert!(grown.x >= 700.0 && grown.y >= 900.0, "the window holds the content, {grown:?} after {first:?}");
+}
+
 /// A windowed dialog asked to close without a `Context` (`close_by_id`, as closing its window would
 /// arrive) is cancelled at the next `run_windowed`.
 #[trial]
