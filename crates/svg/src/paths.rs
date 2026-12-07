@@ -191,18 +191,17 @@ fn apply_clip(
         .iter()
         .map(|(path, rule)| {
             (
-                vectorcraft_geom::PathData::from_bezpath(path),
+                craft_geom::PathData::from_bezpath(path),
                 match rule {
-                    FillRule::EvenOdd => vectorcraft_geom::FillRule::EvenOdd,
-                    FillRule::NonZero => vectorcraft_geom::FillRule::NonZero,
+                    FillRule::EvenOdd => craft_geom::FillRule::EvenOdd,
+                    FillRule::NonZero => craft_geom::FillRule::NonZero,
                 },
             )
         })
         .collect();
     let inputs: Vec<_> = pieces.iter().map(|(path, rule)| (path, *rule)).collect();
-    let region = vectorcraft_pathops::try_boolean_n(&inputs, |inside: &[bool]| inside.iter().any(|v| *v))
-        .map_err(|e| Error(format!("SVG clip-path: {e}")))?
-        .to_bezpath();
+    let region =
+        craft_pathops::try_boolean_n(&inputs, |inside: &[usize]| !inside.is_empty()).map_err(|e| Error(format!("SVG clip-path: {e}")))?.to_bezpath();
     clip_path_to_region(path, &region, has_fill, has_stroke, fill_rule, work_left, output_left).map_err(|e| Error(format!("SVG clip-path: {e}")))
 }
 
@@ -220,15 +219,15 @@ fn clip_path_to_region(
     }
     let mut out = BezPath::new();
     if has_fill {
-        let kept = vectorcraft_pathops::try_boolean(
-            &vectorcraft_geom::PathData::from_bezpath(path),
+        let kept = craft_pathops::try_boolean(
+            &craft_geom::PathData::from_bezpath(path),
             match fill_rule {
-                FillRule::EvenOdd => vectorcraft_geom::FillRule::EvenOdd,
-                FillRule::NonZero => vectorcraft_geom::FillRule::NonZero,
+                FillRule::EvenOdd => craft_geom::FillRule::EvenOdd,
+                FillRule::NonZero => craft_geom::FillRule::NonZero,
             },
-            &vectorcraft_geom::PathData::from_bezpath(region),
-            vectorcraft_geom::FillRule::NonZero,
-            vectorcraft_pathops::BoolOp::Intersect,
+            &craft_geom::PathData::from_bezpath(region),
+            craft_geom::FillRule::NonZero,
+            craft_pathops::BoolOp::Intersect,
             0.001,
         )
         .map_err(|e| e.to_string())?;
@@ -276,7 +275,7 @@ fn flatten_contours_with_limits(path: &BezPath, max_segments: usize, max_points:
     let tolerance = (bounds.width().max(bounds.height()) * 2e-4).max(1e-3);
     let mut contours: Vec<(Vec<Point>, bool)> = Vec::new();
     let mut total = 0usize;
-    vectorcraft_geom::flatten(path.iter(), tolerance, |el| {
+    craft_geom::flatten(path.iter(), tolerance, |el| {
         total = total.saturating_add(1);
         if total > max_points {
             return;
