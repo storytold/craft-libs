@@ -12,7 +12,7 @@ default = ["system"]
 # The platform's font service through fontique: CoreText on macOS, DirectWrite on Windows,
 # fontconfig on Linux and FreeBSD. The same version and features craft-ui's system fonts use, so
 # the apps build fontique once.
-system = ["dep:fontique"]
+system = ["dep:fontique", "dep:craft-font-os-windows"]
 
 [dependencies]
 harfrust = "0.13"
@@ -26,10 +26,18 @@ unicode-segmentation = "1.13"
 fontique = { version = "0.11.1", default-features = false, features = ["system", "fontconfig-dlopen"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
+# The files of the fonts GDI has loaded, which DirectWrite's collection doesn't always hold (system.rs).
+craft-font-os-windows = { workspace = true, optional = true }
 windows-registry = "0.6"
 
 [dev-dependencies]
 write-fonts = "0.54"
+
+[target.'cfg(windows)'.dev-dependencies]
+craft-font-os-windows = { workspace = true, features = ["test-support"] }
+
+[package.metadata.craft]
+reads = ["crates/font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf"]
 
 [lints]
 workspace = true
