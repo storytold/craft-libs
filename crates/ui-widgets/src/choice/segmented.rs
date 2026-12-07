@@ -3,22 +3,28 @@
 //! face that is flat and muted, with a hover fill, and takes the selection fill and edge while it is picked. The row is one Tab stop over its segments: arrows, Home and End move focus between them, Space,
 //! Enter or a click picks the focused one. In a column narrower than the strip, the segments that do not fit move to
 //! the next line (`SegmentedLayout::Wrap`, the default); in a row or bar, and with `SegmentedLayout::Row`, the strip
-//! keeps one line. Wrapped segments stay one Tab stop, in reading order.
+//! keeps one line. Wrapped segments stay one Tab stop, in reading order. With `SegmentedLayout::Fold` a strip that does
+//! not fit its room folds into one icon button that opens the entries as a menu.
 
+use super::words::ChoiceWords;
 use crate::buttons::ActiveLook;
 use crate::buttons::face::{self, FaceLook, FaceSpec};
-use crate::buttons::icon_button::MarkerStyle;
+use crate::buttons::icon_button::{MarkerStyle, paint_marker_on};
 use crate::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, MeasureCx, Name, PaintUi, PartsCx, Props as _, Role, SetPosition,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, MeasureCx, Name, OverlayUi, Overlays as _, PaintUi, PartsCx,
+    Props as _, Role, SetPosition, TooltipSpec, WordSetCx as _,
 };
+use crate::menu::Menu;
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
+use crate::style::{ComponentStyle, Flags, FocusLook, Hue, IconLook, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
 use craft_behavior::{Flow, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
 use craft_theme::{Rgba, Stateful, States};
 use egui::{Rect, Vec2, pos2, vec2};
 
 const SEGMENT: PartKey = PartKey::new("segment");
+/// The one button a folded strip shows.
+const FOLD: PartKey = PartKey::new("fold");
 
 /// The style of a segmented row.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -31,22 +37,27 @@ pub struct SegmentedStyle {
     /// Between neighbouring segments.
     gap: f32,
     height: f32,
-    /// The dot on the folded strip's icon button.
-    #[allow(dead_code)] // P3(assets-w3): as.F14
+    /// The side of the folded strip's icon, as a segment's icon is.
+    glyph: f32,
+    /// The dot on the folded strip's icon button while a value is picked.
     marker: MarkerStyle,
 }
 
 /// A row of segments over one value. A `Mixed` binding picks none.
 #[derive(crate::contract::Component, crate::contract::Props)]
-#[component(probe(Segmented<'static, u8>))]
+#[component(overlay, probe(Segmented<'static, u8>))]
 pub struct Segmented<'a, T: Value + 'static> {
     #[common]
     common: Common,
     value: Bind<'a, T>,
     entries: &'a [Entry<T>],
-    /// Whether the segments stay on one row or flow onto further rows when the room is narrower.
+    /// Whether the segments stay on one row, flow onto further rows or fold into a button when the room is narrower.
     #[prop]
     layout: SegmentedLayout,
+    /// The value of an optional row that picks no entry: picking the picked segment writes it.
+    none: Option<T>,
+    /// The folded button's cell in this pass, while the strip is folded.
+    folded: Option<Rect>,
 }
 
 /// How a [`Segmented`] row lays its segments out.
@@ -72,7 +83,7 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
     /// when it has an icon; separators are not segments.
     pub fn new(label: impl Into<Label>, value: Bind<'a, T>, entries: &'a [Entry<T>]) -> Self {
         debug_assert!(entries.iter().all(|entry| !entry.is_separator()), "a `Segmented` has no separators");
-        Segmented { common: Common::new(), value, entries, layout: SegmentedLayout::default() }.label(label)
+        Segmented { common: Common::new(), value, entries, layout: SegmentedLayout::default(), none: None, folded: None }.label(label)
     }
 
     fn part(at: usize) -> PartRef {
@@ -84,8 +95,7 @@ impl<'a, T: Value> Segmented<'a, Option<T>> {
     /// A row over an optional `value` named `label`, one segment per entry; picking the picked segment again writes
     /// `None`.
     pub fn optional(label: impl Into<Label>, value: Bind<'a, Option<T>>, entries: &'a [Entry<Option<T>>]) -> Self {
-        let _ = (label, value, entries);
-        todo!("as.F13")
+        Segmented { none: Some(None), ..Segmented::new(label, value, entries) }
     }
 }
 
@@ -95,9 +105,29 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
         self.entries.iter().position(|entry| entry.value() == Some(value))
     }
 
-    /// The face segment `entry` wears: icon only when the entry has an icon.
+    /// Writes the pick of `value` from a segment or the folded menu: picking the value held again writes `none` on an
+    /// optional row and nothing otherwise.
+    fn pick(&self, cx: &mut Cx<'_, Self>, value: &T) {
+        let next = if cx.value() == Some(value) { self.none.clone() } else { Some(value.clone()) };
+        if let Some(next) = next.filter(|next| cx.value() != Some(next)) {
+            cx.set(next);
+        }
+    }
+
+    /// Whether the held value is one of the entries' and not an optional row's `none`: the folded button's marker.
+    fn marked(&self, value: Option<&T>) -> bool {
+        self.position_of(value).is_some() && value != self.none.as_ref()
+    }
+
+    /// The face segment `entry` wears: icon only when the entry has an icon, its word in the entry's hue.
     fn face(entry: &Entry<T>) -> Segment {
-        Segment::new(entry.label().clone(), entry.icon_spec().cloned()).enabled(entry.is_enabled())
+        Segment::new(entry.label().clone(), entry.icon_spec().cloned()).hue(entry.hue_of()).enabled(entry.is_enabled())
+    }
+
+    /// Whether a `Fold` strip folds in `room`: its one line, `gap` between the segments `wants` wide, is wider. Measure
+    /// and parts both decide by it, so the size measured and the parts laid out agree.
+    fn folds(&self, wants: &[f32], room: f32, gap: f32) -> bool {
+        matches!(self.layout, SegmentedLayout::Fold { .. }) && place(wants, f32::INFINITY, gap).extent > room + 0.5
     }
 
     /// Each segment's width: its face's own measure.
@@ -106,11 +136,11 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
     }
 
     /// The segments measured and flowed into lines `room` wide. At the least proposal the room is the widest segment,
-    /// so each segment keeps its whole face. In a row or bar, and with `SegmentedLayout::Row`, the strip keeps one
-    /// line, so its least is the whole line and the row's shrink step never wraps it.
+    /// so each segment keeps its whole face. In a row or bar, and with `SegmentedLayout::Row` or an unfolded `Fold`, the
+    /// strip keeps one line, so the row's shrink step never wraps it (a `Fold` strip's least is its folded button).
     fn arrange(&self, cx: &MeasureCx<'_, Self>, room: f32) -> Placement {
         let wants = self.widths(cx);
-        let room = if self.layout == SegmentedLayout::Row || cx.in_row() {
+        let room = if matches!(self.layout, SegmentedLayout::Row | SegmentedLayout::Fold { .. }) || cx.in_row() {
             f32::INFINITY
         } else if cx.proposal == Proposal::Min {
             wants.iter().copied().fold(0.0, f32::max).min(room)
@@ -183,7 +213,6 @@ impl Placement {
 
 impl<T: Value + 'static> Component for Segmented<'_, T> {
     const ROLE: Role = Role::RADIO_GROUP;
-    const OVERLAYS: bool = true;
     type Style = SegmentedStyle;
     type Output = EditResponse<T>;
 
@@ -194,17 +223,23 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             focus: cx.focus_look(),
             gap: cx.tokens.space.gap.item,
             height: control.height,
+            glyph: cx.segment_control().icon,
             marker: MarkerStyle::of(cx),
         }
     }
 
-    /// The lines the segments take in the column's room: one line when the strip fits it, and always in a row.
+    /// The lines the segments take in the column's room: one line when the strip fits it, and always in a row. A
+    /// `Fold` strip whose line is wider than the room, and its least, is one square button the control height.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         // As a wrapping text: at a proposed width the lines that width holds, otherwise the column's room.
         let room = match cx.proposal {
             Proposal::Width(width) => width,
             _ => cx.column_room().unwrap_or(f32::INFINITY),
         };
+        let least_fold = cx.proposal == Proposal::Min && matches!(self.layout, SegmentedLayout::Fold { .. });
+        if least_fold || self.folds(&self.widths(cx), room, cx.style.gap) {
+            return Vec2::splat(cx.style.height);
+        }
         self.arrange(cx, room).size(cx.style.height, cx.style.gap)
     }
 
@@ -213,17 +248,35 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
     }
 
     /// A part per segment, flowed into the lines of `rect`. A `rect` with room for one line only keeps the segments on
-    /// that line. A segment with an icon, or one cut to its line, shows its label as its tooltip.
+    /// that line. A segment's tooltip is the reason it is disabled, else its description, else, for a segment with an
+    /// icon or one cut to its line, its label. A `Fold` strip whose line `rect` does not hold is one button that
+    /// toggles the menu of the entries.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let (gap, rtl) = (cx.style.gap, cx.flow.is_rtl());
+        let wants = self.widths(cx);
+        if self.folds(&wants, rect.width(), gap) {
+            let cell = Flow::new(rect, rtl).span(0.0, rect.height().min(rect.width()));
+            self.folded = Some(cell);
+            let label = cx.label();
+            cx.part(FOLD, cell).sense(Sense::CLICK | Sense::FOCUS).focusable().state_layer().tooltip(label).toggles("fold");
+            cx.roving(Roving::new(NavShape::Flat));
+            return;
+        }
         let one_line = self.layout == SegmentedLayout::Row || rect.height() < 2.0 * cx.style.height + gap - 0.5;
-        let placement = if one_line { place(&self.widths(cx), f32::INFINITY, gap) } else { self.arrange(cx, rect.width()) };
+        let placement = if one_line { place(&wants, f32::INFINITY, gap) } else { self.arrange(cx, rect.width()) };
         let current = self.position_of(cx.value());
         for (at, entry) in self.entries.iter().enumerate() {
             let cell = placement.rect(at, rect, gap, rtl);
             let mut part = cx.part(Self::part(at), cell);
-            if entry.icon_spec().is_some() || cell.width() < placement.wants[at] - 0.5 {
-                part = part.tooltip(entry.label().clone());
+            let named = entry.icon_spec().is_some() || cell.width() < placement.wants[at] - 0.5;
+            let tip = match (entry.why_disabled(), entry.description_text()) {
+                (Some(reason), _) => Some(TooltipSpec::new(reason.clone()).disabled_text(reason.clone())),
+                (None, Some(text)) if entry.is_enabled() => Some(TooltipSpec::new(text.clone())),
+                _ if named => Some(TooltipSpec::new(entry.label().clone())),
+                _ => None,
+            };
+            if let Some(tip) = tip {
+                part = part.tooltip(tip);
             }
             if !entry.is_enabled() {
                 continue;
@@ -242,16 +295,40 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let current = self.position_of(cx.value());
-        for (at, entry) in self.entries.iter().enumerate() {
+        let entries = self.entries;
+        for (at, entry) in entries.iter().enumerate() {
             let hit = cx.part_activated(Self::part(at)).is_some();
-            if let Some(value) = entry.value().filter(|_| entry.is_enabled() && hit && current != Some(at)) {
-                cx.set(value.clone());
+            if let Some(value) = entry.value().filter(|_| entry.is_enabled() && hit) {
+                self.pick(cx, value);
             }
         }
     }
 
+    /// The folded strip's menu: one radio row per entry, the held one checked, and an optional row's "Show all",
+    /// which writes `none`. A row that runs closes the menu.
+    fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
+        if self.folded.is_none() {
+            return;
+        }
+        let popup = cx.popup("fold");
+        let held = self.position_of(cx.value());
+        let mut rows: Vec<Entry<T>> = self.entries.iter().enumerate().map(|(at, entry)| entry.clone().checked(held == Some(at))).collect();
+        if let Some(none) = &self.none {
+            rows.push(Entry::separator());
+            rows.push(Entry::new(none.clone(), cx.words::<ChoiceWords>().show_all.clone()));
+        }
+        let name = cx.label();
+        let picked = ui.show(popup, crate::menu::layer(false), |ui, _| Menu::inline(name.clone()).values().pick(ui, &rows).picked).flatten();
+        if let Some(value) = picked {
+            self.pick(cx, &value);
+        }
+    }
+
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        if self.folded.is_some() {
+            access.node(FOLD, Role::BUTTON).name = Name::Text(cx.resolved.label.to_owned());
+            return;
+        }
         for (at, entry) in self.entries.iter().enumerate() {
             let node = access.node(Self::part(at), Role::RADIO_BUTTON);
             node.name = Name::Text(cx.env.resolve(entry.label()).as_str().to_owned());
@@ -259,7 +336,16 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
         }
     }
 
-    fn paint(&mut self, ui: &mut PaintUi<'_>, _: &Cx<'_, Self>) {
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if let (Some(cell), SegmentedLayout::Fold { icon }) = (self.folded, &self.layout) {
+            let label = cx.label();
+            ui.face(FOLD, Segment::new(label, Some(IconSpec::svg(icon.clone()))));
+            if self.marked(cx.value()) {
+                let glyph = Rect::from_center_size(cell.center(), Vec2::splat(cx.style.glyph));
+                paint_marker_on(&ui.draw(), glyph, cx.flow.is_rtl(), &cx.style.marker);
+            }
+            return;
+        }
         for (at, entry) in self.entries.iter().enumerate() {
             ui.face(Self::part(at), Self::face(entry));
         }
@@ -294,6 +380,8 @@ struct Segment {
     #[common]
     common: Common,
     icon: Option<IconSpec<'static>>,
+    /// The hue the word reads in while the segment is not picked.
+    hue: Option<Hue>,
 }
 
 impl Segment {
@@ -302,7 +390,12 @@ impl Segment {
     }
 
     fn new(label: Label, icon: Option<IconSpec<'static>>) -> Self {
-        Segment { common: Common::new(), icon }.label(label)
+        Segment { common: Common::new(), icon, hue: None }.label(label)
+    }
+
+    fn hue(mut self, hue: Option<Hue>) -> Self {
+        self.hue = hue;
+        self
     }
 
     fn spec<'s>(&'s self, label: &'s str) -> FaceSpec<'s> {
@@ -373,8 +466,23 @@ impl Component for Segment {
         face::measure(cx, &self.spec(cx.resolved.label))
     }
 
+    /// A hued segment's word reads in its hue at rest, under the pointer and pressed while it is not picked; the picked
+    /// ink and the disabled ink stay the style's.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &self.spec(cx.resolved.label), cx.content_rect);
+        let spec = self.spec(cx.resolved.label);
+        // The hue is no style key (it has no `Eq` or `Hash`), so its ink is read here, against the surface the
+        // unpicked segment shows, which has no fill of its own.
+        let Some(hue) = self.hue.filter(|_| cx.resolved.enabled) else {
+            face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &spec, cx.content_rect);
+            return;
+        };
+        let ink = ui.with_style(cx.resolved.variant, |scx| scx.hue_ink(hue, Rgba::from(scx.surface(cx.env.surface()).fill)));
+        let mut color = cx.style.text.color.clone();
+        color.off = States::new(ink, ink, ink, color.off.disabled);
+        let (mut text, mut icon) = (cx.style.text.clone(), cx.style.icon.clone());
+        text.color = color.clone();
+        icon.color = color;
+        face::paint(ui, cx, (&text, &icon), &cx.style.face, &spec, cx.content_rect);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> egui::Response {

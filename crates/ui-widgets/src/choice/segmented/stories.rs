@@ -7,7 +7,7 @@ use crate::runtime::env::{Message, with_env};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use craft_behavior::{IconId, Mixed};
 use craft_theme::ControlSize;
-use egui::Ui;
+use egui::{Key, Modifiers, Ui};
 
 /// The combine modes of the text stories, of which a story shows the first three or all five.
 const MODES: [&str; 5] = ["New", "Add", "Subtract", "Intersect", "Exclude"];
@@ -126,4 +126,66 @@ fn segmented_pressed_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         },
         |ui| text_row(ui, data, 3, 0, ControlSize::Md),
     )
+}
+
+/// The sizes of the optional stories, each picking `Some` size; `None` picks none.
+fn optional_sizes() -> [Entry<Option<u8>>; 3] {
+    [Entry::new(Some(1), "Small"), Entry::new(Some(2), "Medium"), Entry::new(Some(3), "Large")]
+}
+
+/// Picks the picked "Medium" again, which clears the row.
+fn pick_medium(fixture: &mut Fixture) {
+    if let Some(medium) = fixture.by_label("Medium") {
+        fixture.click(&medium);
+    }
+}
+
+/// An optional row, as a filter strip is: picking the picked segment again picks none.
+#[story(Segmented<'static, u8>, covers = [], drive = Drive::Custom(pick_medium), group = "Optional", title = "Optional")]
+fn segmented_optional(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = optional_sizes();
+    let (picked, picked_at) = data.value_at("size", Some(2u8));
+    let shown: StoryOutput = Segmented::optional("Size filter", picked_at.bind(&mut *picked), &entries).show(ui).into();
+    let name = (*picked).and_then(|size| entries.iter().find(|entry| entry.value() == Some(&Some(size))));
+    shown.readout(format!("Selected: {}", name.map_or("none", |entry| entry.label().as_str())))
+}
+
+/// A width the five modes do not fit on one line, so a folding row folds.
+const FOLDED: f32 = 120.0;
+
+/// Opens the first folded row's menu from the keyboard.
+fn open_fold(fixture: &mut Fixture) {
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+}
+
+/// Two folding rows in a room too narrow for their line, as a narrow shelf header shows them: each is one icon button
+/// whose menu lists the entries. The first has a mode picked, so its button carries the marker dot; the second is
+/// optional and picks none, so its menu ends with "Show all".
+#[story(Segmented<'static, u8>, covers = [], drive = Drive::Custom(open_fold), group = "Fold", title = "Folded")]
+fn segmented_folded(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    ui.set_max_width(FOLDED);
+    let modes = modes(5);
+    let sizes = optional_sizes();
+    crate::testing::memory::scoped(ui, |ui| {
+        let shown: StoryOutput = Segmented::new("Combine (folded)", data.bind("mode", 2u8), &modes)
+            .layout(SegmentedLayout::Fold { icon: IconId::new("filter") })
+            .show(ui)
+            .into();
+        let _ = Segmented::optional("Size (folded)", data.bind("size", None::<u8>), &sizes)
+            .layout(SegmentedLayout::Fold { icon: IconId::new("filter") })
+            .show(ui);
+        shown
+    })
+}
+
+/// Text segments that describe themselves, as a tool's mode strip does: each tooltip is the description, and the
+/// disabled segment's is the reason it is disabled.
+#[story(Segmented<'static, u8>, covers = [], drive = Drive::Never, group = "Text", title = "With descriptions")]
+fn segmented_with_descriptions(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = [
+        Entry::new(0u8, "Linear").description("Even steps between the stops"),
+        Entry::new(1u8, "Smooth").description("Eased steps between the stops").disabled_reason("Needs three stops or more"),
+    ];
+    Segmented::new("Interpolation", data.bind("interpolation", 0u8), &entries).show(ui).into()
 }

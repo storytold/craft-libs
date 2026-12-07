@@ -1,7 +1,8 @@
 //! `Segmented`'s layout: `SegmentedLayout::Row` keeps its segments on one row; `SegmentedLayout::Wrap` flows them onto
-//! further lines, a control high and `space.gap.item` apart, inside the room it is offered.
+//! further lines, a control high and `space.gap.item` apart, inside the room it is offered; `SegmentedLayout::Fold`
+//! folds into one button whose menu lists the entries. An optional row clears when its picked segment is picked again.
 
-use craft_ui::choice::{Segmented, SegmentedLayout};
+use craft_ui::choice::{ChoiceWords, Segmented, SegmentedLayout};
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Rect, Vec2};
@@ -17,7 +18,7 @@ fn shown(layout: SegmentedLayout) -> (Rect, Vec<Rect>, f32) {
     let id = Id::unique("segmented layout");
     let mut fixture = Fixture::new(move |ui| {
         let entries: Vec<Entry<u8>> = (0..).zip(NAMES).map(|(at, name)| Entry::new(at, name)).collect();
-        let _ = Segmented::new("Combine", Bind::given(0_u8), &entries).layout(layout.clone()).id(id).show(ui); // P3(assets-w3): as.F14
+        let _ = Segmented::new("Combine", Bind::given(0_u8), &entries).layout(layout.clone()).id(id).show(ui);
     });
     fixture.room(Vec2::new(ROOM, 300.0)).settle();
     let row = fixture.node_of(id).expect("the segmented row's node").rect;
@@ -100,4 +101,107 @@ fn a_segmented_row_in_a_narrow_room_wraps_without_cutting_a_segment() {
     assert!(last.rect.top() > segments[0].rect.top(), "the row wraps to a second line");
     fixture.click(&last).settle();
     assert_eq!(usize::from(picked.get()), MODES.len() - 1, "the wrapped last segment picks");
+}
+
+use craft_behavior::{IconId, Mixed, PartKey};
+use craft_ui::testing::Target;
+use egui::Shape;
+
+const SIZES: [&str; 3] = ["Small", "Medium", "Large"];
+
+/// The sizes of the optional trials, each picking `Some` of its place.
+fn optional_sizes() -> Vec<Entry<Option<u8>>> {
+    (0..).zip(SIZES).map(|(at, name)| Entry::new(Some(at), name)).collect()
+}
+
+/// A fixture showing an optional row over `picked`, laid out by `layout`, named "Size", with the id `id`.
+fn optional_row(picked: &Rc<Cell<Option<u8>>>, entries: fn() -> Vec<Entry<Option<u8>>>, layout: SegmentedLayout, id: Id) -> Fixture {
+    let held = Rc::clone(picked);
+    Fixture::new(move |ui| {
+        let entries = entries();
+        let mut value = held.get();
+        let _ = Segmented::optional("Size", Bind::bound(&mut value), &entries).layout(layout.clone()).id(id).show(ui);
+        held.set(value);
+    })
+}
+
+/// Picking the picked segment of an optional row writes `None`; picking another writes its value.
+#[trial]
+fn an_optional_row_clears_when_the_picked_segment_is_picked_again() {
+    let picked = Rc::new(Cell::new(Some(1_u8)));
+    let mut fixture = optional_row(&picked, optional_sizes, SegmentedLayout::Wrap, Id::unique("optional segmented"));
+    fixture.room(Vec2::new(600.0, 200.0)).settle();
+    let segment = |fixture: &Fixture, name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("the {name} segment"));
+    let large = segment(&fixture, "Large");
+    fixture.click(&large).settle();
+    assert_eq!(picked.get(), Some(2), "picking another segment writes its value");
+    // Apart in time, so the second click on the segment is no double click.
+    fixture.advance(1.0);
+    fixture.click(&large).settle();
+    assert_eq!(picked.get(), None, "picking the picked segment again picks none");
+    let medium = segment(&fixture, "Medium");
+    fixture.click(&medium).settle();
+    assert_eq!(picked.get(), Some(1), "a cleared row picks again");
+}
+
+/// How many circles `shapes` paint with their centre in `rect`: the marker dot is one.
+fn dots_in(shapes: &[Shape], rect: Rect) -> usize {
+    shapes
+        .iter()
+        .map(|shape| match shape {
+            Shape::Circle(circle) => usize::from(rect.contains(circle.center)),
+            Shape::Vec(inner) => dots_in(inner, rect),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// The reason the folded trial's last size is disabled.
+const TOO_LARGE: &str = "Too large for this layer";
+
+/// The folded trial's sizes: the last one disabled with a reason.
+fn sizes_one_disabled() -> Vec<Entry<Option<u8>>> {
+    let mut entries = optional_sizes();
+    if let Some(last) = entries.pop() {
+        entries.push(last.disabled_reason(TOO_LARGE));
+    }
+    entries
+}
+
+/// A `Fold` row in a room narrower than its line is one button, marked while a value is picked; its menu lists the
+/// entries, the held one checked and a disabled one with its reason, and an optional row's "Show all" picks none. In
+/// a room that holds the line, the row unfolds into its segments.
+#[trial]
+fn a_folded_row_opens_its_entries_and_show_all_clears() {
+    const NARROW: f32 = 100.0;
+    let id = Id::unique("folded segmented");
+    let picked = Rc::new(Cell::new(Some(1_u8)));
+    let mut fixture = optional_row(&picked, sizes_one_disabled, SegmentedLayout::Fold { icon: IconId::new("filter") }, id);
+    fixture.room(Vec2::new(NARROW, 300.0)).settle();
+    let fold = |fixture: &Fixture| fixture.part(id, PartKey::new("fold"));
+    let button: Target = fold(&fixture).expect("a room narrower than the line folds the row into one button");
+    assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "a folded row shows no segment");
+    let row = fixture.node_of(id).expect("the row's node").rect;
+    assert!(row.right() <= NARROW + 0.5, "the folded row fits its room: {row:?}");
+    assert!(dots_in(&fixture.frame_shapes(), button.rect) > 0, "the button carries the marker while a value is picked");
+
+    fixture.click(&button).settle();
+    let rows = fixture.by_role(Role::MENU_ITEM_RADIO);
+    assert!(rows.len() > SIZES.len(), "the menu lists every entry and then \"Show all\": {} rows", rows.len());
+    let tree = fixture.tree();
+    let row_of = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("the menu's {name} row")).node;
+    assert_eq!(tree.toggled_of(row_of("Medium")), Some(Mixed::Same(true)), "the held entry's row is checked");
+    assert_ne!(tree.toggled_of(row_of("Small")), Some(Mixed::Same(true)), "another entry's row is not");
+    assert!(tree.is_disabled_key(row_of("Large")), "a disabled entry's row is disabled");
+    assert_eq!(tree.description_of(row_of("Large")), Some(TOO_LARGE), "and tells why");
+    let words = ChoiceWords::default();
+    let show_all = fixture.by_label(words.show_all.as_str()).expect("an optional row's menu ends with \"Show all\"");
+    fixture.click(&show_all).settle();
+    assert_eq!(picked.get(), None, "\"Show all\" picks none");
+    let button = fold(&fixture).expect("the row stays folded");
+    assert_eq!(dots_in(&fixture.frame_shapes(), button.rect), 0, "with none picked the button has no marker");
+
+    fixture.room(Vec2::new(600.0, 300.0)).settle();
+    assert!(fold(&fixture).is_none(), "a room that holds the line unfolds the row");
+    assert_eq!(fixture.by_role(Role::RADIO_BUTTON).len(), SIZES.len(), "the unfolded row shows a segment per entry");
 }

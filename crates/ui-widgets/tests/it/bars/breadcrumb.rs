@@ -22,3 +22,78 @@ fn path_crumbs_keep_the_spelling_of_the_path() {
     assert_eq!(pairs("\\\\server\\share\\x"), expected(&[("server", "\\\\server"), ("share", "\\\\server\\share"), ("x", "\\\\server\\share\\x")]));
     assert!(pairs("").is_empty() && pairs("/").is_empty());
 }
+
+use craft_behavior::{Mixed, PartKey};
+use craft_ui::bars::BreadcrumbBar;
+use craft_ui::contract::{Entry, Props as _, Role, Show as _};
+use craft_ui::testing::Fixture;
+use egui::{Id, Vec2};
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// A fixture showing a bar with level menus over `names`, with the id `id`, in a room `width` wide. The first
+/// level's menu holds "Elsewhere" (10) and the checked "Here" (11), the middle levels have none, and the last crumb's
+/// trailing menu holds "Inside" (30). Every pick the bar reports lands in `picked`.
+fn level_bar(names: &'static [&'static str], width: f32, id: Id, picked: &Rc<Cell<Option<u8>>>) -> Fixture {
+    let held = Rc::clone(picked);
+    let mut fixture = Fixture::new(move |ui| {
+        let crumbs: Vec<Entry<u8>> = names.iter().zip(0u8..).map(|(name, at)| Entry::new(at, *name)).collect();
+        let menus: Vec<Vec<Entry<u8>>> = (0..names.len())
+            .map(|at| match at {
+                0 => vec![Entry::new(10, "Elsewhere"), Entry::new(11, "Here").checked(true)],
+                at if at + 1 == names.len() => vec![Entry::new(30, "Inside")],
+                _ => Vec::new(),
+            })
+            .collect();
+        if let Some(pick) = BreadcrumbBar::with_menus("Path", &crumbs, &menus).id(id).show(ui).picked {
+            held.set(Some(pick));
+        }
+    });
+    fixture.room(Vec2::new(width, 120.0)).settle();
+    fixture
+}
+
+fn level(at: u64) -> craft_behavior::PartRef {
+    PartKey::new("level").at(at)
+}
+
+/// With level menus the crumbs are labels that report nothing; a level button opens its level's menu, whose checked
+/// entry shows checked and whose pick the bar reports. The last crumb's trailing menu follows it, a level with no menu
+/// has no button, and the crumbs the ellipsis hides take their menus with them.
+#[trial]
+fn level_menus_open_from_the_separators_and_report_the_pick() {
+    let id = Id::unique("breadcrumb levels");
+    let picked = Rc::new(Cell::new(None::<u8>));
+    let mut fixture = level_bar(&["photos", "2026", "trip"], 800.0, id, &picked);
+    let photos = fixture.by_label("photos").expect("the root crumb");
+    assert_eq!(fixture.tree().role_of(photos.node), Some(Role::LABEL), "a crumb of a bar with level menus is a label");
+    fixture.click(&photos).settle();
+    assert_eq!(picked.get(), None, "a crumb reports nothing");
+
+    let first = fixture.part(id, level(0)).expect("the first level has a button");
+    assert!(fixture.part(id, level(1)).is_none(), "a level with no menu has no button");
+    let trailing = fixture.part(id, level(2)).expect("the last crumb's level has a trailing button");
+    let trip = fixture.by_label("trip").expect("the last crumb").rect;
+    assert!(first.rect.left() >= photos.rect.right() - 0.5, "a level button follows its crumb");
+    assert!(trailing.rect.left() >= trip.right() - 0.5, "the trailing button follows the last crumb");
+    let named = |node, crumb: &str| fixture.tree().name_of(node).is_some_and(|name| name.contains(crumb));
+    assert!(named(first.node, "photos") && named(trailing.node, "trip"), "each level button is named after its crumb");
+
+    fixture.click(&first).settle();
+    let here = fixture.by_label("Here").expect("the level's menu opens");
+    let elsewhere = fixture.by_label("Elsewhere").expect("the level's menu lists its entries");
+    assert_eq!(fixture.tree().toggled_of(here.node), Some(Mixed::Same(true)), "a checked entry shows checked");
+    assert_ne!(fixture.tree().toggled_of(elsewhere.node), Some(Mixed::Same(true)), "an unchecked one does not");
+    fixture.click(&elsewhere).settle();
+    assert_eq!(picked.get(), Some(10), "a pick in a level's menu reports in `picked`");
+
+    // Five crumbs in a room the bar of links already hides crumbs in (the hidden-crumbs story's).
+    const DEEP: [&str; 5] = ["photos", "2026", "trip", "day-one", "selects"];
+    let narrow_id = Id::unique("narrow levels");
+    let narrow = level_bar(&DEEP, 160.0, narrow_id, &picked);
+    let part = |part: craft_behavior::PartRef| narrow.part(narrow_id, part);
+    assert!(part(PartKey::new("hidden").into()).is_some(), "premise: the narrow room hides crumbs behind the ellipsis");
+    assert!(narrow.by_label("photos").is_none(), "premise: the root crumb is among them");
+    assert!(part(level(0)).is_none(), "a hidden crumb's level menu hides with it");
+    assert!(part(level(DEEP.len() as u64 - 1)).is_some(), "the trailing button stays");
+}

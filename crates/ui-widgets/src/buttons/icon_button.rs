@@ -52,6 +52,13 @@ pub(crate) fn paint_marker(draw: &Draw<'_>, center: Pos2, style: &MarkerStyle) {
     draw.stroke(&dot, StrokeWidth::Thin, style.edge);
 }
 
+/// Paints the marker dot of an icon: inside `glyph`, at its bottom end corner.
+pub(crate) fn paint_marker_on(draw: &Draw<'_>, glyph: egui::Rect, rtl: bool, style: &MarkerStyle) {
+    let radius = style.side / 2.0;
+    let x = if rtl { glyph.left() + radius } else { glyph.right() - radius };
+    paint_marker(draw, Pos2::new(x, glyph.bottom() - radius), style);
+}
+
 /// The style of an icon button.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[style(variants = [
@@ -296,9 +303,7 @@ impl Component for IconButton<'_> {
         }
         if cx.command.as_ref().is_some_and(|command| IconButton::shows_marker(command)) {
             let marker = MarkerStyle { side: cx.style.marker, color: cx.style.marker_color, edge: cx.style.marker_edge };
-            let radius = marker.side / 2.0;
-            let x = if rtl { glyph.left() + radius } else { glyph.right() - radius };
-            paint_marker(&draw, Pos2::new(x, glyph.bottom() - radius), &marker);
+            paint_marker_on(&draw, glyph, rtl, &marker);
         }
     }
 
