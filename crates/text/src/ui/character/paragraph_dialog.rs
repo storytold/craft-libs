@@ -16,12 +16,14 @@ use std::borrow::Cow;
 use std::cell::Cell;
 
 use crate::ui::length::{DocUnit, length_field, shown};
+use crate::ui::tabs_dialog::{TabStopsDialog, TabStopsResult, TabStopsWords};
 use craft_behavior::{Axis, EditEvent, Metrics, Mixed, NumberCodec, SelectionChange, keyed};
-use craft_theme::variant::Tone;
+use craft_theme::variant::{Tone, Variant};
+use craft_ui::buttons::Button;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{
     Bind, CollectionEvent, Common, Component, Cx, Entry, FieldLayout, MeasureCx, PaintUi, Props as _, Role, Show as _, ShowCollection as _,
-    ShowContainer as _, SideLabel,
+    ShowContainer as _, SideLabel, Sizing,
 };
 use craft_ui::dialog::{
     ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, HeldAnswer, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field,
@@ -29,6 +31,7 @@ use craft_ui::dialog::{
 use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup, Help};
 use craft_ui::layout_components::Stack;
+use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::TextRun;
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
@@ -277,6 +280,8 @@ pub enum ParagraphTab {
     LineAndPageBreaks,
     /// Asian Typography.
     AsianTypography,
+    /// Tabs, when the dialog has the page ([`ParagraphDialog::tabs_page`]).
+    Tabs,
 }
 
 /// OK's answer: the format, and whether Tabs… was pressed (the app applies the format, then opens
@@ -288,6 +293,8 @@ pub struct ParagraphAnswer {
     pub format: ParagraphFormat,
     /// Whether Tabs… was pressed.
     pub open_tabs: bool,
+    /// The Tabs page's stops, when the dialog has the page ([`ParagraphDialog::tabs_page`]).
+    pub tabs: Option<TabStopsResult>,
 }
 
 /// The Paragraph dialog.
@@ -316,6 +323,11 @@ pub struct ParagraphDialog {
     tab: ParagraphTab,
     /// Whether OK files its answer for the app to judge instead of closing.
     hold: bool,
+    /// Whether the dialog draws only its content (pages and buttons), for a window of its own that has the title and
+    /// the close button (`DialogHost::run_windowed`).
+    bare: bool,
+    /// The Tabs page, which takes the place of the Tabs… button.
+    tabs: Option<TabStopsDialog>,
     held: HeldAnswer<ParagraphAnswer>,
 }
 
@@ -337,6 +349,8 @@ impl ParagraphDialog {
             word: false,
             tab: ParagraphTab::default(),
             hold: false,
+            bare: false,
+            tabs: None,
             held: HeldAnswer::new(),
         }
     }
@@ -366,6 +380,11 @@ impl ParagraphDialog {
     pub fn format(&self) -> &ParagraphFormat {
         &self.format
     }
+
+    /// The Tabs page's dialog, when the dialog has the page.
+    pub fn tabs_page_mut(&mut self) -> Option<&mut TabStopsDialog> {
+        self.tabs.as_mut()
+    }
 }
 
 /// The largest length Word takes, points.
@@ -392,6 +411,9 @@ const SAMPLE_LINES: usize = 3;
 const PREVIEW_SAMPLES: f32 = 6.0;
 /// The index of the OK button among the dialog's buttons.
 const OK: usize = 0;
+/// The width of the pages and of the button column when the dialog draws only its content ([`ParagraphDialog::bare`]).
+const BARE_PAGE_WIDTH: f32 = 440.0;
+const BARE_BUTTON_WIDTH: f32 = 96.0;
 /// The index of the Tabs… button among the dialog's buttons.
 const TABS: usize = 2;
 /// The index of the Cancel button among the dialog's buttons.
@@ -646,6 +668,31 @@ impl ParagraphDialog {
         self.word && self.format.breaks.is_some() && self.format.asian.is_some()
     }
 
+    /// Whether the Tabs page shows, in place of the Tabs… button: only with the pages' strip to reach it.
+    fn tabs_shown(&self) -> bool {
+        self.tabs.is_some() && self.paged()
+    }
+
+    /// Whether the dialog's values are still those of the refused `answer`: the format and the Tabs page's stops.
+    fn matches(&self, answer: &ParagraphAnswer) -> bool {
+        answer.format == self.format && self.tabs.as_ref().zip(answer.tabs.as_ref()).is_none_or(|(tabs, refused)| tabs.matches(refused))
+    }
+
+    /// Adds a Tabs page showing `tabs`'s content, in place of the Tabs… button when the dialog shows Word's pages (a
+    /// dialog without them keeps the button); OK's answer carries its stops ([`ParagraphAnswer::tabs`]). For a dialog in a window of its own, where a second window for Tabs would be one
+    /// window too many.
+    #[must_use]
+    pub fn tabs_page(mut self, tabs: TabStopsDialog) -> Self {
+        self.tabs = Some(tabs);
+        self
+    }
+
+    /// Whether a tab stop's position edit is under way on the Tabs page shown: an edit left behind on another page
+    /// does not hold Enter and Escape there.
+    fn tabs_editing(&self) -> bool {
+        self.paged() && self.tab == ParagraphTab::Tabs && self.tabs.as_ref().is_some_and(TabStopsDialog::editing)
+    }
+
     fn body(&mut self, ui: &mut Ui, scope: &Scope<'_>, valid: &Cell<bool>) {
         let words = scope.words;
         valid.set(true);
@@ -653,9 +700,10 @@ impl ParagraphDialog {
         if paged {
             self.tab_strip(ui, words);
         }
-        match self.tab {
-            ParagraphTab::LineAndPageBreaks if paged => self.breaks_page(ui, words),
-            ParagraphTab::AsianTypography if paged => self.asian_page(ui, words),
+        match (self.tab, self.tabs.as_mut()) {
+            (ParagraphTab::LineAndPageBreaks, _) if paged => self.breaks_page(ui, words),
+            (ParagraphTab::AsianTypography, _) if paged => self.asian_page(ui, words),
+            (ParagraphTab::Tabs, Some(tabs)) if paged => tabs.page(ui),
             _ => self.indents_page(ui, scope, valid),
         }
         if !self.out_of_range().is_empty() {
@@ -686,8 +734,10 @@ impl ParagraphDialog {
             (ParagraphTab::IndentsAndSpacing, words.indents_and_spacing.as_str().to_owned()),
             (ParagraphTab::LineAndPageBreaks, words.line_and_page_breaks.as_str().to_owned()),
             (ParagraphTab::AsianTypography, words.asian_typography.as_str().to_owned()),
+            (ParagraphTab::Tabs, Env::of(ui).words::<TabStopsWords>().title.as_str().to_owned()),
         ];
-        let source = keyed(&tabs[..], |tab: &(ParagraphTab, String)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
+        let tabs = &tabs[..if self.tabs.is_some() { 4 } else { 3 }];
+        let source = keyed(tabs, |tab: &(ParagraphTab, String)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
         let strip = TabStrip::new(words.title.clone()).kind(TabKind::Text).shown(self.tab).natural_height(true);
         let out = strip
             .show_items(ui, &source, &mut |key, _| Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(String::new, |tab| tab.1.clone())));
@@ -852,8 +902,9 @@ impl ParagraphDialog {
         }
     }
 
-    fn answer(&self, open_tabs: bool) -> ParagraphAnswer {
-        ParagraphAnswer { format: self.format.clone(), open_tabs }
+    fn answer(&mut self, open_tabs: bool) -> ParagraphAnswer {
+        let tabs = self.tabs.as_mut().map(TabStopsDialog::result);
+        ParagraphAnswer { format: self.format.clone(), open_tabs, tabs }
     }
 }
 
@@ -885,6 +936,61 @@ impl ParagraphDialog {
     pub fn held_ok(mut self) -> Self {
         self.hold = true;
         self
+    }
+
+    /// Draws only the content: the pages and a column of OK, Cancel and Tabs…, without the dialog's frame, title and
+    /// close button, for a window of its own that has them (`DialogHost::run_windowed`). Enter is OK, Esc Cancel.
+    #[must_use]
+    pub fn bare(mut self, on: bool) -> Self {
+        self.bare = on;
+        self
+    }
+
+    /// The bare content: the pages beside the button column; the button picked, if any.
+    fn show_bare(
+        &mut self,
+        ui: &mut Ui,
+        scope: &Scope<'_>,
+        valid: &Cell<bool>,
+        labels: &[Label],
+        waiting: bool,
+        refusal: Option<Label>,
+    ) -> Option<usize> {
+        let mut picked = None;
+        // The body applies this pass's edits before the keys are read: the state before it says whether a key ended a
+        // tab stop's position edit, the state after whether one began.
+        let editing = self.tabs_editing();
+        // The pages take a fixed width, as the dialog's do, so a window that follows its content keeps one width and
+        // follows only the height of the page shown (the preview fills what it is given).
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(BARE_PAGE_WIDTH);
+                self.body(ui, scope, valid);
+                if let Some(reason) = refusal {
+                    Notice::new(Tone::Bad, reason).layout(NoticeLayout::Inline).show(ui);
+                }
+            });
+            ui.vertical(|ui| {
+                ui.set_width(BARE_BUTTON_WIDTH);
+                let enabled = valid.get() && !waiting;
+                for (at, label) in labels.iter().cloned().enumerate() {
+                    let button = Button::new(label).sizing(Sizing::FillWidth).enabled(at == CANCEL || enabled);
+                    let button = if at == OK { button.variant(Variant::PRIMARY) } else { button };
+                    if button.show(ui).clicks == 1 {
+                        picked = Some(at);
+                    }
+                }
+            });
+        });
+        let editing = editing || self.tabs_editing();
+        let keys = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        picked.or(match keys {
+            // An Enter or Escape that begins or ends a tab stop's position edit is the edit's, not the dialog's.
+            _ if editing => None,
+            (_, true) => Some(CANCEL),
+            (true, _) if valid.get() && !waiting => Some(OK),
+            _ => None,
+        })
     }
 
     /// The answer OK filed, once, for the app to judge.
@@ -931,13 +1037,35 @@ impl StackDialog for ParagraphDialog {
         let scope = Scope { words: &words, units: &units };
         let valid = Cell::new(self.out_of_range().is_empty());
         let waiting = self.held.is_waiting();
-        let refused = self.held.refusal().map(|(reason, answer)| (reason.clone(), answer.format.clone()));
+        let refused = self.held.refusal().map(|(reason, answer)| (reason.clone(), answer.clone()));
         let unchanged = Cell::new(true);
+        // With the Tabs page, its button goes.
+        let buttons = if self.tabs_shown() { 2 } else { 3 };
         let buttons = [
             FooterButton::new(common.ok.clone(), DialogRole::Accept).stays_open(self.hold),
             FooterButton::new(common.cancel.clone(), DialogRole::Cancel),
             FooterButton::new(words.tabs.clone(), DialogRole::Other).stays_open(self.hold),
-        ];
+        ]
+        .into_iter()
+        .take(buttons);
+        if self.bare {
+            let labels = [common.ok.clone(), common.cancel.clone(), words.tabs.clone()];
+            let labels = &labels[..if self.tabs_shown() { 2 } else { 3 }];
+            let notice = refused.as_ref().filter(|(_, answer)| self.matches(answer)).map(|(reason, _)| reason.clone());
+            let picked = self.show_bare(ui, &scope, &valid, labels, waiting, notice);
+            // A refused answer stands until a field changes, as in the dialog.
+            if refused.as_ref().is_some_and(|(_, answer)| !self.matches(answer)) {
+                self.held.clear_refusal();
+            }
+            return match picked {
+                Some(CANCEL) => Some(DialogResult::Cancel),
+                Some(at) if valid.get() => {
+                    let answer = self.answer(at == TABS);
+                    self.settle(answer).map(DialogResult::Ok)
+                }
+                _ => None,
+            };
+        }
         let shown = Dialog::new(words.title.clone())
             .button_place(ButtonPlace::Side)
             .buttons(buttons)
@@ -951,8 +1079,8 @@ impl StackDialog for ParagraphDialog {
             .refusal(|| refused.as_ref().filter(|_| unchanged.get()).map(|(reason, _)| reason.clone()))
             .show(ui, |ui, _| {
                 self.body(ui, &scope, &valid);
-                if let Some((_, format)) = &refused {
-                    unchanged.set(*format == self.format);
+                if let Some((_, answer)) = &refused {
+                    unchanged.set(self.matches(answer));
                 }
             });
         if refused.is_some() && !unchanged.get() {

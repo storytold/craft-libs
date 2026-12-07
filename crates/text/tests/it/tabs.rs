@@ -130,3 +130,58 @@ fn a_held_ok_stays_open_until_answered_and_a_refusal_shows_until_a_value_changes
     let answer = result.borrow().clone().expect("the accepted answer closes the dialog");
     assert_eq!(answer.stops.len(), 1, "the dialog closes with the answer it filed");
 }
+
+/// Drawn bare, for a window of its own that has the title and close button, the dialog shows its stops and its Cancel
+/// and OK without its own close box, and OK still answers.
+#[trial]
+fn a_bare_tabs_dialog_has_no_close_box_of_its_own_and_ok_answers() {
+    let (framed, _, _) = shown(TabStopsDialog::new(vec![stop(72.0, TabAlign::Left, TabLeader::None)], 36.0));
+    assert!(framed.by_label("Close").is_some(), "the dialog over a window has its own close box");
+
+    let (mut fixture, _, result) = shown(TabStopsDialog::new(vec![stop(72.0, TabAlign::Left, TabLeader::None)], 36.0).bare(true));
+    assert!(fixture.by_label("Close").is_none(), "the bare dialog leaves the close box to its window");
+    assert!(fixture.by_label("Cancel").is_some(), "Cancel is shown");
+    press(&mut fixture, "OK");
+    assert!(result.borrow().is_some(), "OK answered");
+}
+
+/// In the bare dialog the Enter or Escape that ends a stop's position edit ends only the edit: the dialog stays open, an
+/// Enter keeps the typed position and an Escape the one the edit began from.
+#[trial]
+fn a_key_that_ends_a_position_edit_in_the_bare_dialog_does_not_settle_it() {
+    let stops = vec![stop(72.0, TabAlign::Left, TabLeader::None)];
+    let (mut fixture, _, result) = shown(TabStopsDialog::new(stops.clone(), 36.0).bare(true));
+    press(&mut fixture, "Tab stop position:");
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("108").key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(result.borrow().is_none(), "the Enter that ends the edit does not answer");
+    press(&mut fixture, "OK");
+    let answer = result.borrow().clone().expect("OK answered");
+    assert_eq!(answer.stops, vec![stop(108.0, TabAlign::Left, TabLeader::None)], "the edit kept the typed position");
+
+    let cancelled = Rc::new(RefCell::new(false));
+    let dialog = Rc::new(RefCell::new(TabStopsDialog::new(stops, 36.0).bare(true)));
+    let (shown, seen) = (dialog.clone(), cancelled.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if let Some(DialogResult::Cancel) = shown.borrow_mut().show(ui, &DialogStack::default()) {
+            *seen.borrow_mut() = true;
+        }
+    });
+    fixture.idle(30);
+    press(&mut fixture, "Tab stop position:");
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("108").key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(!*cancelled.borrow(), "the Escape that ends the edit does not cancel the dialog");
+    assert_eq!(dialog.borrow_mut().result().stops, vec![stop(72.0, TabAlign::Left, TabLeader::None)], "Escape restored the position");
+}
+
+/// A bare dialog's refused answer shows its reason, as the framed dialog does, until a value changes.
+#[trial]
+fn a_bare_dialog_shows_a_refusal_until_a_value_changes() {
+    let (mut fixture, dialog, _) = shown(TabStopsDialog::new(Vec::new(), 36.0).held_ok().bare(true));
+    press(&mut fixture, "OK");
+    assert!(dialog.borrow_mut().take_ok().is_some(), "OK filed its result");
+    dialog.borrow_mut().answer_ok(Err("Not allowed".into()));
+    fixture.idle(4);
+    assert!(fixture.by_label("Not allowed").is_some(), "the refusal is shown");
+    press(&mut fixture, "Set");
+    assert!(fixture.by_label("Not allowed").is_none(), "an edit ends the refusal");
+}
