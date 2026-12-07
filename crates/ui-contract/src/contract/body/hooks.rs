@@ -1565,15 +1565,18 @@ impl BodyHooks<'_> {
         // A container that takes its width from its content holds a fill-width child of its header at its measured
         // width and shows it across the header's band in the real run too, as it does in its body.
         let column = !self.wide();
-        let header_env = (!plan.real || column).then(|| {
-            plan.region_env.derive_local(|scoped| {
-                if !plan.real {
-                    scoped.first_line = Some(plan.first.0);
-                }
-                scoped.content_column |= column;
-            })
+        // A header is as high as its content: its band is placed from what the measuring run found, so that run has
+        // no height to give it (a band of none). The room along y is unbounded there, as in a body that scrolls along
+        // y, so a container that fills the header's width (a strip of tabs) takes its content's height in both runs,
+        // not the band's.
+        let header_env = plan.region_env.derive_local(|scoped| {
+            if !plan.real {
+                scoped.first_line = Some(plan.first.0);
+            }
+            scoped.content_column |= column;
+            scoped.unbounded.1 = true;
         });
-        let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: header_env.as_ref().unwrap_or(&plan.region_env), gap: plan.gap };
+        let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: &header_env, gap: plan.gap };
         let closed = self.header_region(comp, ui, &mut bcx, &frame, plan.regions.header, (trailing, inset, header_parts));
         plan.close = plan.close.or(closed);
         for stop in after_header {
