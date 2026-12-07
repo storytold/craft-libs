@@ -580,7 +580,9 @@ pub struct ListRow<'a> {
     #[prop(name = "lead_column")]
     pub(super) lead: Option<LeadColumn<'a>>,
     pub(super) label_field: Option<Hosted<'a>>,
-    /// The trailing items stand right after the label's text rather than at the end edge (`trailing_after_label`).
+    /// The trailing items stand a gap after the label's text instead of at the row's end edge, while they fit: a row
+    /// whose actions belong to its name (FilmCraft's Project Colors: Sunset, Edit, Remove). Off by default.
+    #[prop]
     pub(super) trailing_after_label: bool,
     pub(super) label_chip: Option<(craft_theme::Srgba, Label)>,
     /// The label chip stands in a column of its own at the label cell's start, before the tree indent, and a row
@@ -1127,14 +1129,6 @@ impl<'a> ListRow<'a> {
     #[must_use]
     pub fn lead_text(self, text: impl Into<Label>, widest: impl Into<Label>) -> Self {
         self.lead_column(LeadColumn::new(widest).text(text))
-    }
-
-    /// The trailing items stand a gap after the label's text instead of at the row's end edge, while they fit: a row
-    /// whose actions belong to its name (FilmCraft's Project Colors: Sunset, Edit, Remove). Off by default.
-    #[must_use]
-    pub fn trailing_after_label(mut self, on: bool) -> Self {
-        self.trailing_after_label = on;
-        self
     }
 
     /// The label band shows `field` at the band's width; the row grows as the field wraps, and the label stays the

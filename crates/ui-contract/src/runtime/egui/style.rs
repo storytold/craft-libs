@@ -71,7 +71,7 @@ pub enum EguiStyle {
     /// egui's style is the app's: the framework leaves its theme preference, visuals and fills as the app set them.
     #[default]
     App,
-    /// egui's style follows the pass's theme ([`set_theme_visuals`]): egui shows its style of the theme's mode, with
+    /// egui's style follows the pass's theme (`set_theme_visuals`): egui shows its style of the theme's mode, with
     /// the theme's panel, window and well fills, so an app's own egui body takes the theme the framework draws in.
     Theme,
 }

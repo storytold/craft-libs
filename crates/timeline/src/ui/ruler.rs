@@ -443,6 +443,7 @@ pub struct TimelineRuler<'a> {
 /// ruler draws only the part inside it, and the view around it draws the head whole over the headers
 /// ([`Overlay::head`](super::view::Overlay::head)), as a video editor's head stands whole at time zero.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct RulerHead {
     /// The head's outline, in screen points.
     pub shape: Vec<Pos2>,

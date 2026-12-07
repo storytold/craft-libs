@@ -117,6 +117,7 @@ data.selection = #97a8f759
 data.clip_caption = #6b4f8fff
 data.clip_caption_selected = #8c6cb4ff
 data.clip_neutral = #40404bff
+data.pane_gap = #000000ff
 caption.close_hover = #c84856ff
 caption.close_pressed = #c84856e6
 caption.close_text = #ffffffff

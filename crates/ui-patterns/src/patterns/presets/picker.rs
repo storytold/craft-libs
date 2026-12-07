@@ -498,7 +498,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 // Presets with no picture are known by their names: a grid of them is blank tiles.
                 let pictured =
                     source.paints_thumbs() || source.rows(ui.ctx(), &Env::of(ui)).iter().any(|row| !row.is_group() && row.preview.is_some());
-                let (view, list_style) = if pictured { (view, PresetListStyle::Zoom) } else { (PresetView::List, PresetListStyle::TextOnly) };
+                let (view, list_style) = if pictured { (view, list_style) } else { (PresetView::List, PresetListStyle::TextOnly) };
                 let mut browser = PresetBrowser::new(label.clone(), state.reborrowed(), source)
                     .cell_shape(cell_shape)
                     .view_lock(view)

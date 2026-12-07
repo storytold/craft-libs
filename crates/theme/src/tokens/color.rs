@@ -292,6 +292,9 @@ pub struct DataColors {
     /// The body of a clip that stands for where a clip sits rather than which clip it is, with no colour label: an
     /// inspector's lane header, a transition's mini timeline. Follows `surface.raised` unless pinned.
     pub clip_neutral: Rgba,
+    /// The bar between two stacked panes of a timeline that parts them as a video editor does (its video and audio
+    /// tracks): black unless pinned.
+    pub pane_gap: Rgba,
 }
 
 /// Custom window caption (title bar) colours.
@@ -437,6 +440,7 @@ impl ColorTokens {
                 clip_caption: c,
                 clip_caption_selected: c,
                 clip_neutral: c,
+                pane_gap: c,
             },
             caption: CaptionColors { close_hover: c, close_pressed: c, close_text: c, disc: c, inactive: c, pressed: c },
             edge: EdgeColors { light: c, dark: c },
@@ -720,6 +724,8 @@ color_tokens! {
     DataClipCaptionSelected = "data.clip_caption_selected" => data.clip_caption_selected;
     /// `data.clip_neutral`
     DataClipNeutral = "data.clip_neutral" => data.clip_neutral;
+    /// `data.pane_gap`
+    DataPaneGap = "data.pane_gap" => data.pane_gap;
     /// `caption.close_hover`
     CaptionCloseHover = "caption.close_hover" => caption.close_hover;
     /// `caption.close_pressed`
