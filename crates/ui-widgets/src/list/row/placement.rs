@@ -206,6 +206,8 @@ pub(super) struct Widths {
     pub(super) items: Vec<ItemWidth>,
     /// The leading text's slot.
     pub(super) lead: Option<f32>,
+    /// The label's own text width, for a row whose trailing items follow its label (`ListRow::trailing_after_label`).
+    pub(super) label_text: Option<f32>,
 }
 
 /// The run of a leading text, without its colour.
@@ -458,7 +460,7 @@ impl ListRow<'_> {
                 super::LeadLine::Field(field) => width.max(field.size.map_or(0.0, |size| size.least)),
             })
         });
-        Widths { items, lead }
+        Widths { items, lead, label_text: None }
     }
 
     /// The room a `StripeLook::Bar` stripe takes before the label: its inset and its width. An `Edge` stripe takes none.
@@ -660,7 +662,15 @@ impl ListRow<'_> {
         let overflow = if in_cell { 0.0 } else { (base + column + leading_width + sizes.min_label - label_end).max(0.0) };
         let label_end = label_end + overflow;
         let indent = indent_given.min((label_end - base - column - leading_width - sizes.min_label).max(0.0));
-        let mut from_end = 0.0;
+        let label_start = base + indent + column + leading_width;
+        // A row whose trailing items follow its label stands them a gap past the label's text, while they fit before the
+        // end; the label keeps the room up to them.
+        let shift = match widths.label_text.filter(|_| self.trailing_after_label && used > 0.0) {
+            Some(text) => (label_end - (label_start + text.max(sizes.min_label))).max(0.0),
+            None => 0.0,
+        };
+        let label_end = label_end - shift;
+        let mut from_end = shift;
         let mut given = given.into_iter();
         let items = kept
             .iter()
@@ -675,7 +685,6 @@ impl ListRow<'_> {
             .collect();
         let column_start = base + indent + if self.leading_first { leading_width } else { 0.0 };
         let leading_start = base + indent + if self.leading_first { 0.0 } else { column };
-        let label_start = base + indent + column + leading_width;
         let disclosure_rect = self.group.is_some().then(|| inner.span(column_start, disclosure));
         let marker_rect = (marker > 0.0).then(|| inner.span(column_start + disclosure, marker));
         let check_rect = (check > 0.0).then(|| inner.span(column_start + disclosure + marker, sizes.icon));
@@ -799,7 +808,10 @@ pub fn placement_under_fixed_sizes(row: &ListRow<'_>, width: f32, rtl: bool) -> 
         bar_corner: CornerRadius::same(2),
         stroke: StrokeTokens { thin: 1.0, medium: 1.5, thick: 2.0, heavy: 3.0, ..StrokeTokens::default() },
     };
-    let widths = row.widths(&sizes, &|run| FIXED_ADVANCE * run.full_text().chars().count() as f32);
+    let mut widths = row.widths(&sizes, &|run| FIXED_ADVANCE * run.full_text().chars().count() as f32);
+    if row.trailing_after_label {
+        widths.label_text = Some(FIXED_ADVANCE * row.common.label.as_str().chars().count() as f32);
+    }
     let placed = row.place(&sizes, &widths, Rect::from_min_size(Pos2::ZERO, Vec2::new(width, sizes.row)), rtl);
     RowPlacement { label: placed.label, items: placed.items, disclosure: placed.disclosure, min_label: sizes.min_label }
 }

@@ -251,7 +251,10 @@ impl Component for ListRow<'_> {
         }
         self.adopt_facts(&cx.env, cx.resolved.id);
         self.measure_hosted(cx);
-        let widths = self.widths(&cx.style.sizes, &|run| cx.layout_at(run, f32::INFINITY).size().x);
+        let mut widths = self.widths(&cx.style.sizes, &|run| cx.layout_at(run, f32::INFINITY).size().x);
+        if self.trailing_after_label {
+            widths.label_text = Some(cx.layout_at(&self.label_run(cx.resolved.label).role(cx.style.text.role), f32::INFINITY).size().x);
+        }
         let placed = self.place(&cx.style.sizes, &widths, rect, cx.flow.is_rtl());
         self.record_cell_bounds(&placed);
         self.toggle_parts(&placed, cx);
@@ -627,7 +630,10 @@ impl Component for ListRow<'_> {
             let body = Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + self.room_above(sizes)).min(rect.bottom())), rect.max);
             ui.draw().fill(&PaintShape::Rect(body, style.surface.radius), cx.resolve(card));
         }
-        let widths = self.widths(sizes, &|run| ui.draw().layout(run, f32::INFINITY).size().x);
+        let mut widths = self.widths(sizes, &|run| ui.draw().layout(run, f32::INFINITY).size().x);
+        if self.trailing_after_label {
+            widths.label_text = Some(ui.draw().layout(&self.label_run(cx.resolved.label).role(style.text.role), f32::INFINITY).size().x);
+        }
         let placed = self.place(sizes, &widths, rect, rtl);
         self.label_rect = placed.label;
         if self.lead_fill.is_some()
