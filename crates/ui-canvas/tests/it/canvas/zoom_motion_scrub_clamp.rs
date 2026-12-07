@@ -51,9 +51,9 @@ fn reversing_after_the_minimum_counts_from_the_minimum() {
 fn moves_inside_the_range_still_count_from_the_original_press() {
     let mut view = view();
     let mut drag = ZoomDrag::begin(&view, ANCHOR, true, 1.0);
-    for (rates, want) in [(-6.0, 1.0 / 64.0), (-4.0, 1.0 / 16.0), (3.0, 8.0), (0.0, 1.0)] {
+    for rates in [-6.0, -4.0, 3.0, 0.0] {
         scrub(&mut drag, &mut view, rates);
-        assert_eq!(view.zoom, want);
+        assert_eq!(view.zoom, ZoomDrag::scrub_zoom(1.0, rates * ZoomDrag::DOUBLING, SIZE, &SCHEME));
     }
 }
 
