@@ -238,7 +238,7 @@ numerator of the ratio (it was the whole multiplier before 50 % and 150 % were s
 | timescale | 8 | u32 | time units per second: 25 600 at 25 fps, 30 720 at 30 fps, **23 976 at 29.97 and 23.976 fps**; fps = timescale / frame duration exactly as typed (29.97 is `23976 / 800`, not `30000 / 1001`) | 000, 031, 229, 230 | V |
 | work area start | 28 | u32 | in time units | 035 (25 600 = 1 s) | V |
 | work area end | 36 | u32 | start + duration in time units; `0xffff_ffff` = the whole composition | 000, 035 (76 800 = 3 s) | V |
-| duration | 44 | u32 | in time units. **A duration is snapped to whole frames: 5 s at 29.97 fps is 120 000 units = 150 frames = 5.005005 s, at 23.976 fps 120 frames** | 000, 031, 032 (256 000), 229, 230 | V |
+| duration | 44 / 48 | u32 / u32 | seconds as numerator / denominator; in corpus samples the denominator matches the timescale. A duration is snapped to whole frames. A reporter found a template with a different denominator (720 / 24 for 30 s versus timescale 23 976); this case is reported but not in our corpus. A zero or absent denominator falls back to the timescale. | 000, 031, 032, 229, 230; reported storytold/effectcraft#4502 | V for corpus, E for reported case |
 | background | 52..54 | u8 R, G, B | **8 bits per channel**: 0.5 is stored as 128 and reads back as 128/255 = 0.50196 | 000, 033, 231 | V |
 | motion blur | 139 bit `0x08` | flag | the composition's switch | 038 | V |
 | width, height | 140, 142 | u16, u16 | | 000, 030 (1280 x 720) | V |
