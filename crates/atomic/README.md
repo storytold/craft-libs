@@ -63,6 +63,25 @@ let path = Path::new("export.png");
 write_new(path, b"png bytes...").expect("exclusive write");
 ```
 
+### Checking Before the File Is Put in Place
+
+`atomic_write_checked` and `write_new_checked` call the check before creating the temporary
+file. After writing and flushing it, `atomic_write_checked` checks right before each rename
+attempt, and `write_new_checked` checks right before creating the hard link. On volumes without
+hard links, `write_new_checked` checks again right before creating the destination for the copy;
+once the copy starts, the check does not stop it. The check is given the destination a symbolic
+link names, in its folder with the folder's links resolved at the time of each call; a folder
+that cannot be resolved is returned as an error. A check error leaves the destination
+unchanged and is returned unchanged. The temporary file is removed on a best-effort basis: if the
+removal fails, the file stays beside the destination until `sweep_temp_files` removes it.
+
+On Linux, Android, FreeBSD and Apple platforms, `atomic_write_checked` opens the destination's
+folder once and creates, renames and flushes through that open folder. A folder replaced after it
+is opened does not receive the file. When the folder moved while the file was written, the check
+is called with its new path, and a check error is then returned as a "the folder moved" error
+instead of unchanged. Where the system does not report a moved folder's new path (FreeBSD, or
+Linux without `/proc`), the check is not called again and the save fails with that error.
+
 ### Removing Orphaned Staging Files
 
 ```rust

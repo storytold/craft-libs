@@ -287,7 +287,7 @@ impl WriteOptions {
         path: &Path,
         write_fn: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> io::Result<()> {
-        replace_with_options(fs, retry, path, self.new_file_permissions, write_fn)
+        replace_with_options(fs, retry, path, self.new_file_permissions, write_fn, None)
     }
 
     /// [`write_new`] with this new-file permission policy; never replaces an existing file.
@@ -307,7 +307,7 @@ impl WriteOptions {
 
     /// Stream exclusive creation through an injected filesystem with this policy.
     pub fn write_new_with_custom(self, fs: &dyn AtomicFs, path: &Path, write_fn: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-        create_with_options(fs, path, self.new_file_permissions, write_fn)
+        create_with_options(fs, path, self.new_file_permissions, write_fn, None)
     }
 }
 
@@ -336,21 +336,58 @@ pub fn atomic_write_custom(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, b
     replace(fs, retry, path, |f| f.write_all(bytes))
 }
 
+/// [`atomic_write_with`] with `check`, which is called with the file that will be written (the
+/// file a symbolic link names, in its folder with the folder's links resolved again at each call;
+/// a folder that cannot be resolved is returned as an error) before the
+/// temporary file is created, and again after the temporary file is filled and flushed, right
+/// before each attempt to rename it over that file (a held file retries the rename on Windows).
+/// An error from `check` is returned as it is (except for a folder that moved, below) and `path`
+/// is left unchanged. Removing the temporary file is best effort: if that removal fails, the
+/// temporary file stays beside `path`. Use it to stop a save that was canceled while it was
+/// written, or to ask again whether the file may still be written.
+///
+/// On Linux, Android, FreeBSD and Apple platforms the folder that holds the file is opened once,
+/// and `check` gets the path that open folder has. The temporary file, the rename and the folder
+/// flush go through that open folder and never look its path up again: a folder replaced (or
+/// swapped for a link) after it is opened does not receive the file, and a link put at the file's
+/// name meanwhile is replaced, not followed. A folder that moved while the file was written is
+/// checked at its new path; when that check fails, or the system does not report the new path,
+/// the save fails with an error saying the folder moved, in place of the check's error. A move
+/// between that last check and the rename is not caught. A path written as a folder (`name/`,
+/// `name/.`), or a link that leads to one, is refused with [`io::ErrorKind::InvalidInput`].
+pub fn atomic_write_checked(
+    path: &Path,
+    write_fn: impl FnOnce(&mut File) -> io::Result<()>,
+    check: impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+    {
+        anchored::replace_checked(path, write_fn, &check)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple")))]
+    {
+        replace_with_options(&RealFs, RenameRetry::platform(), path, NewFilePermissions::default(), write_fn, Some(&check))
+    }
+}
 /// The replace path behind every `atomic_write*` function: stage the new content beside the
 /// target, then rename it over the target.
 fn replace(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    replace_with_options(fs, retry, path, NewFilePermissions::default(), fill)
+    replace_with_options(fs, retry, path, NewFilePermissions::default(), fill, None)
 }
 
+/// `check`, when given, is called with the resolved target before staging and again after the
+/// stage is flushed, right before the rename (see [`atomic_write_checked`]).
 fn replace_with_options(
     fs: &dyn AtomicFs,
     retry: RenameRetry,
     path: &Path,
     new_permissions: NewFilePermissions,
     fill: impl FnOnce(&mut File) -> io::Result<()>,
+    check: Option<Check<'_>>,
 ) -> io::Result<()> {
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
+    run_check(check, &dir, &target)?;
     let existing = std::fs::metadata(&target).ok();
     let existed = existing.is_some();
     if existing.as_ref().is_some_and(|m| m.is_file()) {
@@ -358,8 +395,20 @@ fn replace_with_options(
     }
 
     let tmp = stage(fs, &dir, &name, path, existing.as_ref().map(|m| (target.as_path(), m)), new_permissions, fill)?;
-
-    if let Err(e) = retry_rename(retry, || fs.rename(&tmp, &target)) {
+    // Checked before every rename attempt, retries included; a refusal is never retried.
+    let refused = std::cell::Cell::new(None);
+    let renamed = retry_rename(retry, || match run_check(check, &dir, &target) {
+        Ok(()) => fs.rename(&tmp, &target),
+        Err(e) => {
+            refused.set(Some(e));
+            Ok(())
+        }
+    });
+    if let Some(e) = refused.take() {
+        let _ = fs.remove(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = renamed {
         let _ = fs.remove(&tmp);
         return Err(rename_error(e, path, existed));
     }
@@ -402,6 +451,20 @@ fn split(target: &Path, path: &Path) -> io::Result<(PathBuf, String)> {
         _ => PathBuf::from("."),
     };
     Ok((dir, name.to_string_lossy().into_owned()))
+}
+
+/// A caller's check on the file about to be put in place.
+type Check<'a> = &'a dyn Fn(&Path) -> io::Result<()>;
+
+/// Calls a caller's check, when there is one, with the target in its folder with the folder's
+/// links resolved at the time of the call. The target's file name is passed as it is, never in
+/// its lossy UTF-8 form. A folder that cannot be resolved is an error.
+fn run_check(check: Option<Check<'_>>, dir: &Path, target: &Path) -> io::Result<()> {
+    match (check, target.file_name()) {
+        (Some(check), Some(name)) => check(&std::fs::canonicalize(dir)?.join(name)),
+        (Some(_), None) => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", target.display()))),
+        (None, _) => Ok(()),
+    }
 }
 
 /// Give `perms` the replaced file's group, or drop its group bits when the stage cannot join
@@ -578,7 +641,7 @@ const MAX_XATTR_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 /// bookkeeping stays hidden (no `XATTR_SHOWCOMPRESSION`).
 #[cfg(target_os = "macos")]
 fn copy_xattrs(target: &Path, stage: &File) -> io::Result<()> {
-    use rustix::fs::{Mode, OFlags, XattrFlags, fgetxattr, fgetxattr_query, flistxattr, fsetxattr, open};
+    use rustix::fs::{Mode, OFlags, open};
     use rustix::io::Errno;
 
     // Never read through a link: the target is already resolved, and a link swapped in since
@@ -592,9 +655,18 @@ fn copy_xattrs(target: &Path, stage: &File) -> io::Result<()> {
     if !source.metadata()?.is_file() {
         return Ok(());
     }
+    copy_xattrs_from(&source, stage)
+}
+
+/// The stage receives bounded extended attributes from the open source file.
+#[cfg(target_os = "macos")]
+fn copy_xattrs_from(source: &File, stage: &File) -> io::Result<()> {
+    use rustix::fs::{XattrFlags, fgetxattr, fgetxattr_query, flistxattr, fsetxattr};
+    use rustix::io::Errno;
+
     let names_too_long = || io::Error::other("the extended attribute names exceed 64 KiB");
     let mut names = vec![0u8; MAX_XATTR_NAMES_BYTES];
-    let len = match flistxattr(&source, names.as_mut_slice()) {
+    let len = match flistxattr(source, names.as_mut_slice()) {
         Ok(len) => len,
         Err(Errno::NOTSUP) => return Ok(()),
         Err(Errno::RANGE) => return Err(names_too_long()),
@@ -611,11 +683,11 @@ fn copy_xattrs(target: &Path, stage: &File) -> io::Result<()> {
         }
         let name = std::ffi::CString::new(name).map_err(|_| io::Error::other("an extended attribute name is not valid"))?;
         // An empty read buffer reads zero bytes in rustix, not the size: query it explicitly.
-        let size = fgetxattr_query(&source, &name)?;
+        let size = fgetxattr_query(source, &name)?;
         if size > MAX_XATTR_VALUE_BYTES || size > MAX_XATTR_TOTAL_BYTES.saturating_sub(total) {
             return Err(io::Error::other("the extended attributes exceed 16 MiB per value or 64 MiB in total"));
         }
-        let value = read_xattr_value(size, |buffer| Ok(fgetxattr(&source, &name, buffer)?), || Ok(fgetxattr_query(&source, &name)?))?;
+        let value = read_xattr_value(size, |buffer| Ok(fgetxattr(source, &name, buffer)?), || Ok(fgetxattr_query(source, &name)?))?;
         fsetxattr(stage, &name, &value, XattrFlags::empty())?;
         total = total.saturating_add(value.len());
     }
@@ -628,10 +700,14 @@ fn copy_xattrs(target: &Path, stage: &File) -> io::Result<()> {
 /// can't be copied without opening the file. The names are read without following a link, by path.
 #[cfg(target_os = "macos")]
 fn unreadable_has_no_attributes(target: &Path) -> io::Result<()> {
-    use rustix::fs::llistxattr;
+    unreadable_attributes(|names| rustix::fs::llistxattr(target, names))
+}
+
+#[cfg(target_os = "macos")]
+fn unreadable_attributes(list: impl FnOnce(&mut [u8]) -> rustix::io::Result<usize>) -> io::Result<()> {
     use rustix::io::Errno;
     let mut names = vec![0u8; MAX_XATTR_NAMES_BYTES];
-    match llistxattr(target, names.as_mut_slice()) {
+    match list(names.as_mut_slice()) {
         Ok(0) | Err(Errno::NOTSUP | Errno::ACCESS | Errno::NOENT) => Ok(()),
         Ok(len) if names.get(..len).is_some_and(|names| names.split(|b| *b == 0).all(|name| name.is_empty() || name == b"com.apple.provenance")) => {
             Ok(())
@@ -683,32 +759,60 @@ pub fn write_new_custom(fs: &dyn AtomicFs, path: &Path, bytes: &[u8]) -> io::Res
     create(fs, path, |f| f.write_all(bytes))
 }
 
+/// [`write_new_with`] with `check`, called before creating the temporary file and, after filling
+/// and flushing it, right before creating the hard link. On volumes without hard links, `check`
+/// is called again right before creating the destination for the copy. Once the copy starts,
+/// `check` does not stop it. A check error removes any temporary file, leaves the destination
+/// unchanged, and is returned unchanged. As in [`atomic_write_checked`], `check` gets the target
+/// with its folder's links resolved, and removing the temporary file is best effort.
+pub fn write_new_checked(path: &Path, write_fn: impl FnOnce(&mut File) -> io::Result<()>, check: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
+    create_with_options(&RealFs, path, NewFilePermissions::default(), write_fn, Some(&check))
+}
+
 /// The create path behind every `write_new*` function: stage the content beside the target,
 /// then give it the target's name with a hard link, which fails rather than replace a file that
 /// appeared in the meantime. Volumes without hard links get a copy into a newly created file.
 fn create(fs: &dyn AtomicFs, path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    create_with_options(fs, path, NewFilePermissions::default(), fill)
+    create_with_options(fs, path, NewFilePermissions::default(), fill, None)
 }
 
+/// `check` is called as in [`replace_with_options`], the second time right before the link.
 fn create_with_options(
     fs: &dyn AtomicFs,
     path: &Path,
     new_permissions: NewFilePermissions,
     fill: impl FnOnce(&mut File) -> io::Result<()>,
+    check: Option<Check<'_>>,
 ) -> io::Result<()> {
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
+    run_check(check, &dir, &target)?;
     if target.exists() {
         return Err(write_error(io::Error::from(io::ErrorKind::AlreadyExists), path, &dir, true));
     }
 
     let tmp = stage(fs, &dir, &name, path, None, new_permissions, fill)?;
+    if let Err(e) = run_check(check, &dir, &target) {
+        let _ = fs.remove(&tmp);
+        return Err(e);
+    }
 
+    // Where hard links fail, the copy creates the file: checked again right before it.
+    let mut refused = None;
     let placed = match fs.hard_link(&tmp, &target) {
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => copy_new(fs, &tmp, &target, new_permissions),
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => match run_check(check, &dir, &target) {
+            Ok(()) => copy_new(fs, &tmp, &target, new_permissions),
+            Err(e) => {
+                refused = Some(e);
+                Ok(())
+            }
+        },
         linked => linked,
     };
     let _ = fs.remove(&tmp);
+    if let Some(e) = refused {
+        return Err(e);
+    }
     if let Err(e) = placed {
         // A file that appeared in the meantime is someone else's and stays as it is.
         let existed = e.kind() == io::ErrorKind::AlreadyExists;
@@ -987,6 +1091,9 @@ fn rename_error(e: io::Error, path: &Path, existed: bool) -> io::Error {
 fn is_cross_device(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::CrossesDevices || (cfg!(unix) && e.raw_os_error() == Some(18)) || (cfg!(windows) && e.raw_os_error() == Some(17))
 }
+
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+mod anchored;
 
 #[cfg(test)]
 mod tests;
