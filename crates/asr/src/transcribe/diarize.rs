@@ -63,6 +63,23 @@ const MAX_CHUNKS: usize = 8_192;
 /// minutes) is read window by window.
 const MAX_CHUNK_FRAMES: usize = 6_000;
 
+/// Why [`diarize`] gave every word one speaker without comparing voices. The speaker keeps the plain
+/// name `Speaker 1`; an app that wants to tell the user shows its own (translated) notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Degraded {
+    /// More turns than the diarization bound (8,192); very long recordings reach it.
+    TooManyTurns,
+    /// The voice features of the recording could not be allocated.
+    OutOfMemory,
+}
+
+/// What [`diarize`] did: the number of speakers, and why it fell back to one when it did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Labelling {
+    pub speakers: usize,
+    pub degraded: Option<Degraded>,
+}
+
 /// Word index ranges of the chunks.
 pub fn chunks(t: &Transcript, p: &Params) -> Vec<std::ops::Range<usize>> {
     let w = &t.words;
@@ -105,22 +122,15 @@ fn dct_table() -> &'static [f32] {
     })
 }
 
-fn zeroed(len: usize) -> Result<Vec<f32>, String> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(len).map_err(|_| "not enough memory for speaker features".to_string())?;
-    out.resize(len, 0.0);
-    Ok(out)
-}
-
 /// Per 10 ms frame of `audio`: the number of frames, each frame's energy (dB, the sum of its mel
 /// energies; negative infinity for a frame with no signal at all, so that digital silence is told
 /// from quiet sound before any log floor) and its `N_MFCC` MFCCs (the DCT-II of the log mel
 /// energies), frame-major. An error when the memory for them cannot be had.
 fn mfcc_frames(audio: &[f32]) -> Result<(usize, Vec<f32>, Vec<f32>), String> {
-    let (frames, mel) = crate::transcribe::mel::mel_energies(audio, N_MELS);
+    let (frames, mel) = crate::transcribe::mel::mel_energies(audio, N_MELS)?;
     // per frame: log energies (dB-ish) and the DCT-II of the log mel
-    let mut energy = zeroed(frames)?;
-    let mut mfcc = zeroed(frames.checked_mul(N_MFCC).ok_or_else(|| "the speaker features are too large".to_string())?)?;
+    let mut energy = crate::transcribe::mel::zeroed(frames, "speaker features")?;
+    let mut mfcc = crate::transcribe::mel::zeroed(frames.checked_mul(N_MFCC).ok_or("speaker features are too large")?, "speaker features")?;
     let dct = dct_table();
     let mut lm = [0f32; N_MELS];
     for f in 0..frames {
@@ -259,29 +269,30 @@ fn sample_chunks(n: usize, weight: &[f32]) -> Vec<usize> {
 }
 
 /// Label the speakers of `t` from `audio` (mono 16 kHz, the transcript's time base). Replaces
-/// `t.speakers` and every word's speaker; returns the number of speakers found.
-pub fn diarize(audio: &[f32], t: &mut Transcript, p: &Params) -> usize {
+/// `t.speakers` and every word's speaker; returns the number of speakers found, and why every word
+/// got one speaker when the voices could not be compared.
+pub fn diarize(audio: &[f32], t: &mut Transcript, p: &Params) -> Labelling {
     diarize_with_limit(audio, t, p, MAX_CHUNKS)
 }
 
-fn diarize_with_limit(audio: &[f32], t: &mut Transcript, p: &Params, max_chunks: usize) -> usize {
+fn diarize_with_limit(audio: &[f32], t: &mut Transcript, p: &Params, max_chunks: usize) -> Labelling {
     let ch = chunks(t, p);
     if t.words.is_empty() {
         t.speakers.clear();
-        return 0;
+        return Labelling { speakers: 0, degraded: None };
     }
-    let one = |t: &mut Transcript| {
+    let one = |t: &mut Transcript, degraded: Option<Degraded>| {
         t.speakers = vec![Speaker { name: "Speaker 1".into() }];
         for w in &mut t.words {
             w.speaker = Some(0);
         }
-        1
+        Labelling { speakers: 1, degraded }
     };
     if ch.len() < 2 {
-        return one(t);
+        return one(t, None);
     }
     if ch.len() > max_chunks {
-        return one(t);
+        return one(t, Some(Degraded::TooManyTurns));
     }
     let frames = audio.len() / crate::transcribe::mel::HOP;
     // chunk vectors: mean and std of MFCC 1..N over the chunk's voiced frames, computed chunk by
@@ -297,7 +308,7 @@ fn diarize_with_limit(audio: &[f32], t: &mut Transcript, p: &Params, max_chunks:
         let b = ((t.words[c.end - 1].end.0 / FRAME_TICKS).max(0) as usize).min(frames).max(a);
         // without the memory for a window's features, every word stays with one speaker
         let Ok(cv) = chunk_voice(audio, a, b) else {
-            return one(t);
+            return one(t, Some(Degraded::OutOfMemory));
         };
         for k in 1..N_MFCC {
             sum[k] += cv.sum[k];
@@ -324,7 +335,9 @@ fn diarize_with_limit(audio: &[f32], t: &mut Transcript, p: &Params, max_chunks:
     let m = sample.len();
     let vec_of = |s: usize| vecs.get(sample.get(s).copied().unwrap_or(0)).map(Vec::as_slice).unwrap_or(&[]);
     // UPGMA average-linkage agglomerative clustering via Lance-Williams distance updates
-    let mut dist = vec![0f32; m * m];
+    let Ok(mut dist) = crate::transcribe::mel::zeroed(m * m, "speaker distances") else {
+        return one(t, Some(Degraded::OutOfMemory));
+    };
     for i in 0..m {
         for j in i + 1..m {
             let d = rms_distance(vec_of(i), vec_of(j));
@@ -423,7 +436,7 @@ fn diarize_with_limit(audio: &[f32], t: &mut Transcript, p: &Params, max_chunks:
         members[near].extend(s);
     }
     if members.len() <= 1 {
-        return one(t);
+        return one(t, None);
     }
     // number speakers by first appearance
     for (ci, c) in members.iter().enumerate() {
@@ -446,7 +459,7 @@ fn diarize_with_limit(audio: &[f32], t: &mut Transcript, p: &Params, max_chunks:
         }
     }
     t.speakers = (0..order.len()).map(|i| Speaker { name: format!("Speaker {}", i + 1) }).collect();
-    order.len()
+    Labelling { speakers: order.len(), degraded: None }
 }
 
 #[cfg(test)]
@@ -509,7 +522,7 @@ mod tests {
             audio.extend(&silence);
         }
         let mut t = Transcript { words, ..Default::default() };
-        let n = diarize(&audio, &mut t, &Params::default());
+        let n = diarize(&audio, &mut t, &Params::default()).speakers;
         assert_eq!(n, 2);
         for (k, &is_a) in turns.iter().enumerate() {
             let want = if is_a { 0 } else { 1 };
@@ -526,14 +539,14 @@ mod tests {
         let audio = voice(140.0, [(500.0, 90.0), (1500.0, 120.0)], 12.0, 1);
         let words = (0..20).map(|i| Word::new("x", seconds_tick(i as f64 * 0.6), seconds_tick(i as f64 * 0.6 + 0.4))).collect();
         let mut t = Transcript { words, ..Default::default() };
-        assert_eq!(diarize(&audio, &mut t, &Params::default()), 1);
+        assert_eq!(diarize(&audio, &mut t, &Params::default()).speakers, 1);
         assert!(t.words.iter().all(|w| w.speaker == Some(0)));
     }
 
     #[test]
     fn a_transcript_without_words_keeps_no_speakers() {
         let mut t = Transcript { speakers: vec![Speaker { name: "Speaker 1".into() }], ..Default::default() };
-        assert_eq!(diarize(&[], &mut t, &Params::default()), 0);
+        assert_eq!(diarize(&[], &mut t, &Params::default()).speakers, 0);
         assert!(t.speakers.is_empty(), "the old labels are replaced, as the docs say");
     }
 
@@ -572,7 +585,7 @@ mod tests {
         let (audio, mut t) = dialogue(&turns, 0.35, 0.35, 0.1);
         assert!(chunks(&t, &p).len() > MAX_CLUSTER_CHUNKS);
         let n = diarize(&audio, &mut t, &p);
-        assert_eq!(n, 2);
+        assert_eq!(n, Labelling { speakers: 2, degraded: None });
         assert_eq!(wrong_turns(&t, &turns), 0, "turns labelled with the wrong speaker");
         t.check().unwrap();
     }
@@ -614,7 +627,7 @@ mod tests {
         let turns: Vec<bool> = (0..512).map(|k| k % 2 == 0).collect();
         let (audio, mut t) = dialogue(&turns, 0.25, 0.25, 0.1);
         assert_eq!(chunks(&t, &p).len(), 512);
-        assert_eq!(diarize(&audio, &mut t, &p), 2);
+        assert_eq!(diarize(&audio, &mut t, &p), Labelling { speakers: 2, degraded: None });
         assert_eq!(wrong_turns(&t, &turns), 0, "turns labelled with the wrong speaker");
         t.check().unwrap();
     }
@@ -628,7 +641,7 @@ mod tests {
         let turns: Vec<bool> = (0..512).map(|k| k % 2 == 0).collect();
         let (audio, mut t) = dialogue(&turns, 0.2, 0.4, 0.1);
         assert_eq!(chunks(&t, &p).len(), 512);
-        assert_eq!(diarize(&audio, &mut t, &p), 2);
+        assert_eq!(diarize(&audio, &mut t, &p), Labelling { speakers: 2, degraded: None });
         assert_eq!(wrong_turns(&t, &turns), 0, "turns labelled with the wrong speaker");
         t.check().unwrap();
     }
@@ -702,7 +715,7 @@ mod tests {
         }
         let mut t = Transcript { words, ..Default::default() };
         assert!(chunks(&t, &p).len() > MAX_CLUSTER_CHUNKS);
-        assert_eq!(diarize(&audio, &mut t, &p), 2);
+        assert_eq!(diarize(&audio, &mut t, &p), Labelling { speakers: 2, degraded: None });
         let wrong = voiced_turns.iter().filter(|&&(k, is_a)| t.words[k * 3].speaker != Some(if is_a { 0 } else { 1 })).count();
         assert_eq!(wrong, 0, "voiced turns labelled with the wrong speaker");
         t.check().unwrap();
@@ -746,21 +759,23 @@ mod tests {
     #[test]
     fn the_chunk_limit_alone_keeps_a_two_voice_file_at_one_speaker() {
         // Test the exact limit boundary on two real voices (at `limit` it clusters into 2 speakers;
-        // at `limit + 1` of the same audio it returns 1 speaker), plus verify `diarize` applies
-        // `MAX_CHUNKS` directly without needing an 8,192-chunk debug DFT pass.
+        // at `limit + 1` of the same audio it returns 1 speaker with `Degraded::TooManyTurns`),
+        // plus verify `diarize` applies `MAX_CHUNKS` directly without needing an 8,192-chunk debug
+        // DFT pass.
         let p = Params { chunk_gap: seconds_tick(0.02), min_chunk: seconds_tick(0.05), ..Default::default() };
         let limit = MAX_CLUSTER_CHUNKS + 16;
         let turns: Vec<usize> = (0..=limit).map(|k| k % 2).collect();
         let (audio, mut over) = conversation(&[VOICE_A, VOICE_B], &turns, 0.12, 0.03, 1);
         let mut at = Transcript { words: over.words[..limit].to_vec(), ..Default::default() };
         assert_eq!(chunks(&at, &p).len(), limit);
-        assert_eq!(diarize_with_limit(&audio, &mut at, &p, limit), 2);
+        assert_eq!(diarize_with_limit(&audio, &mut at, &p, limit), Labelling { speakers: 2, degraded: None });
         assert_eq!(wrong_turns_of(&at, &turns[..limit], 1, &[0, 1]), 0, "turns labelled with the wrong speaker");
         at.check().unwrap();
 
         assert_eq!(chunks(&over, &p).len(), limit + 1);
-        assert_eq!(diarize_with_limit(&audio, &mut over, &p, limit), 1);
+        assert_eq!(diarize_with_limit(&audio, &mut over, &p, limit), Labelling { speakers: 1, degraded: Some(Degraded::TooManyTurns) });
         assert_eq!(over.speakers.len(), 1);
+        assert_eq!(over.speakers[0].name, "Speaker 1");
         assert!(over.words.iter().all(|word| word.speaker == Some(0)));
         over.check().unwrap();
 
@@ -769,8 +784,10 @@ mod tests {
             (0..=MAX_CHUNKS).map(|i| Word::new("x", seconds_tick(i as f64 * 0.15), seconds_tick(i as f64 * 0.15 + 0.12))).collect();
         let mut huge = Transcript { words, ..Default::default() };
         assert_eq!(chunks(&huge, &p).len(), MAX_CHUNKS + 1);
-        assert_eq!(diarize(&[], &mut huge, &p), 1);
+        assert_eq!(diarize(&[], &mut huge, &p), Labelling { speakers: 1, degraded: Some(Degraded::TooManyTurns) });
         assert_eq!(huge.speakers.len(), 1);
+        // the reason is returned, not written into a name the user sees, renames and exports
+        assert_eq!(huge.speakers[0].name, "Speaker 1");
         assert!(huge.words.iter().all(|word| word.speaker == Some(0)));
         huge.check().unwrap();
     }
@@ -778,12 +795,13 @@ mod tests {
     #[test]
     fn a_long_transcript_over_no_audio_is_one_speaker() {
         // more chunks than are clustered and not a sample of audio: nothing is voiced, nothing is
-        // sampled, and every word still gets the one speaker
+        // sampled, and every word still gets the one speaker (not degraded: no turn limit hit)
         let words: Vec<Word> = (0..300).map(|i| Word::new("x", seconds_tick(i as f64 * 2.0), seconds_tick(i as f64 * 2.0 + 1.0))).collect();
         let mut t = Transcript { words, ..Default::default() };
         assert!(chunks(&t, &Params::default()).len() > MAX_CLUSTER_CHUNKS);
-        assert_eq!(diarize(&[], &mut t, &Params::default()), 1);
+        assert_eq!(diarize(&[], &mut t, &Params::default()), Labelling { speakers: 1, degraded: None });
         assert!(t.words.iter().all(|word| word.speaker == Some(0)));
+        assert_eq!(t.speakers[0].name, "Speaker 1");
     }
 
     /// 320 turns of 0.3 s, A B A B..., with voice C taking every `every`th turn.
@@ -800,7 +818,7 @@ mod tests {
         // folds into the nearer of the two, over all chunks, and A and B keep every turn of theirs
         let (p, turns, audio, mut t) = three_voices(40);
         assert_eq!(chunks(&t, &p).len(), 320);
-        assert_eq!(diarize(&audio, &mut t, &p), 2);
+        assert_eq!(diarize(&audio, &mut t, &p), Labelling { speakers: 2, degraded: None });
         assert_eq!(wrong_turns_of(&t, &turns, 3, &[0, 1]), 0, "turns of the two main voices labelled with the wrong speaker");
         assert!(t.words.iter().all(|w| matches!(w.speaker, Some(0 | 1))));
         t.check().unwrap();
@@ -811,7 +829,7 @@ mod tests {
         // the same three voices with C on 40 turns of 320, 12.5 % of the speech: a speaker of its own
         let (p, turns, audio, mut t) = three_voices(8);
         assert_eq!(chunks(&t, &p).len(), 320);
-        assert_eq!(diarize(&audio, &mut t, &p), 3);
+        assert_eq!(diarize(&audio, &mut t, &p), Labelling { speakers: 3, degraded: None });
         assert_eq!(wrong_turns_of(&t, &turns, 3, &[0, 1, 2]), 0, "turns labelled with the wrong speaker");
         t.check().unwrap();
     }
@@ -879,7 +897,7 @@ mod tests {
             let turns: Vec<usize> = (0..n).map(|k| usize::from(!matches!(k % 5, 0 | 2 | 3))).collect();
             let (audio, mut t) = conversation(&[VOICE_A, near], &turns, 0.35, 0.1, 3);
             assert_eq!(chunks(&t, &p).len(), n);
-            assert_eq!(diarize(&audio, &mut t, &p), 2, "{n} turns");
+            assert_eq!(diarize(&audio, &mut t, &p), Labelling { speakers: 2, degraded: None }, "{n} turns");
             assert_eq!(wrong_turns_of(&t, &turns, 3, &[0, 1]), 0, "{n} turns: turns labelled with the wrong speaker");
             t.check().unwrap();
         }

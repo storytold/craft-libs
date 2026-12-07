@@ -5,7 +5,6 @@ pub(super) mod rows;
 use super::collection::{CollectionEvent, ColumnLayout, LeadSource, ShownRow};
 use super::{Collection, ItemFn};
 use crate::runtime::egui::areas;
-use crate::runtime::keys::ITEM_NODE;
 use craft_behavior::{Axis, GestureId, ItemSource, ScrollPos, TypeAhead};
 use egui::{Pos2, Rect, Ui, Vec2};
 use std::ops::Range;
@@ -29,6 +28,7 @@ fn with_item_facts<R>(ui: &mut Ui, at: crate::runtime::access::SetPosition, body
         aligns: Vec::new(),
         pressed: None,
         menu_open: false,
+        view: egui::Rect::EVERYTHING,
     };
     let installed = Env::install_for(ui, Env::of(ui).derive_local(|scoped| scoped.item_facts = Some(Arc::new(facts))));
     let shown = body(ui, id);
@@ -73,9 +73,9 @@ pub(crate) use header::HeaderFacts;
 #[doc(hidden)]
 pub use header::{RowToggle, put_toggle_names};
 pub use press::item_part_open;
+pub use request::{cancel_rename, rename_pending, request_rename};
 #[doc(hidden)]
-pub use request::lead_position;
-pub use request::{cancel_rename, request_rename};
+pub use request::{lead_position, lead_slack};
 
 use drag::Drags;
 use header::Header;
@@ -113,6 +113,9 @@ const TOGGLE_CELL: craft_behavior::PartKey = craft_behavior::PartKey::new("toggl
 /// (`pointer::parts_under`) name the row it is over, under the row's own shapes, so a memoized view around the
 /// collection replays while the pointer moves within one row.
 const ROW: craft_behavior::PartKey = craft_behavior::PartKey::new("items_row");
+/// The part an item row's own access node stands for in the collection: AccessKit requests on the row's node reach
+/// the collection under this part, the index being the row's item hash.
+pub(crate) use crate::runtime::keys::ITEM_NODE;
 
 /// The part of a collection that stands for the section row `key` (`ItemSource::section_stop`): the item step builds
 /// no row for it, so the access node that AccessKit focus goes to while the section holds the lead, and the pointer
@@ -130,6 +133,15 @@ struct Scrolled {
     x: f64,
     /// The same position named by content: the offset follows it while the heights of rows before its row change.
     anchor: Option<crate::runtime::lazy::Anchor>,
+}
+
+/// Whether an end-anchored collection's offset was left short of its end, so it no longer follows the end, whether
+/// the framework or the app holds the offset; and the offset of the end at the last pass, where a bound distance from
+/// the end (`ContentAlign::End`) stands until the pass knows its view.
+#[derive(Clone, Default)]
+struct LeftEnd {
+    left: bool,
+    end: Option<f64>,
 }
 
 #[derive(Clone)]
@@ -253,6 +265,20 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     offset_at_read: f64,
     offset_x: f64,
     offset_x_at_read: f64,
+    /// The empty room before the first row, inside the scroll range (`CollectionProps::lead_room`): the rows' offset
+    /// runs from minus it.
+    lead_room: f32,
+    /// The offset follows the end of the rows while they change (`CollectionProps::scroll_anchor`).
+    end_anchor: bool,
+    /// Rows shorter than the view sit against its end (`CollectionProps::content_align`).
+    end_align: bool,
+    /// The bound scroll of rows aligned to their end, as the distance from the end: `Some` from the read step until
+    /// `geometry` places it as an offset in the view it then knows (`place_from_end`).
+    from_end: Option<f64>,
+    /// The distance from the end the binding held at the read step; `None` for an offset from the start.
+    from_end_at_read: Option<f64>,
+    /// The offset sits at the end this pass: the collection is end-anchored and the user did not leave the end.
+    follows_end: bool,
     /// The scroll position named by content, kept with an offset the framework holds (`Scrolled`).
     anchor: Option<crate::runtime::lazy::Anchor>,
     anchor_at_read: Option<crate::runtime::lazy::Anchor>,
@@ -339,6 +365,12 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             offset_at_read: 0.0,
             offset_x: 0.0,
             offset_x_at_read: 0.0,
+            lead_room: 0.0,
+            end_anchor: false,
+            end_align: false,
+            from_end: None,
+            from_end_at_read: None,
+            follows_end: false,
             anchor: None,
             anchor_at_read: None,
             column_layout_at_read: None,

@@ -10,6 +10,7 @@
 
 pub(crate) mod crop;
 // The full-window dialog family; `dialog` re-exports it.
+mod display_part;
 pub(crate) mod full_window;
 pub(crate) mod full_window_parts;
 mod march;
@@ -28,6 +29,7 @@ mod tool_host;
 pub use crate::canvas_data::{Guide, GuideColor, GuideDrag, GuideKey, GuideLine, NavigatorOptions, NavigatorSettings, ProxyColor};
 pub use craft_behavior::{FRAME_STEP_MAX, frame_step};
 pub use crop::{CropApply, CropOutside, CropOverlay, CropOverlayOutput, CropScope, CropShield, CropStyle, ShieldColor, paint_outside};
+pub use display_part::CanvasBody;
 pub(crate) use march::{MARCH_SECONDS, MARCH_TICK, march_shift};
 pub use readout::{ShowReadouts, hud, readout};
 pub use space::{CanvasSpace, RulerText, canvas_space, pixel_aligned, ruler_guide, with_canvas_space};
@@ -72,7 +74,7 @@ pub(crate) mod rotate;
 mod tools;
 mod zoom_motion;
 
-pub use momentary::{Momentary, MomentaryCommands, MomentaryShift, MomentaryTool};
+pub use momentary::{Momentary, MomentaryCommands, MomentaryKeys, MomentaryShift, MomentaryTool};
 pub use navigate::{
     Autoscroll, BirdsEyeView, FlickPan, MiddleAutoscrollFeel, MiddleButton, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey, TurnAxis,
     WheelAction, WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
@@ -84,8 +86,8 @@ pub use zoom_motion::{EaseToken, HoldZoom, ZoomAnimation, ZoomDrag, easing_view}
 pub(crate) mod rulers;
 pub(crate) mod scrollbars;
 pub use rulers::{
-    CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, RulerCommands, RulerMargins, RulerPart, RulerTick, Rulers,
-    RulersOutput, StepLadder, TickRule,
+    CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, RulerCommands, RulerMargins, RulerNumbers, RulerPart,
+    RulerTick, Rulers, RulersOutput, StepLadder, TickRule,
 };
 pub use scrollbars::{CanvasScrollbars, CanvasScrollbarsOutput, ShownBars};
 
@@ -103,6 +105,7 @@ pub use navigator::NavigatorStyle;
 #[doc(hidden)]
 pub mod navigator_panel;
 
+use crate::canvas_controls::{SmartGuides, SmartLine};
 use crate::contract::{
     Bind, Common, Component, Container, ContainerProps, Cx, EditorHandle, EditorStep, Focus as _, NoValue, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Role, Sizing,
@@ -188,7 +191,7 @@ pub struct Canvas<'a> {
     given: Option<CanvasView>,
     /// The document the view shows: its size in document units (a `Size` is enough), and the artboard and resolution
     /// some view commands need ([`ViewTarget`]). With a view and a document, the canvas fits a view
-    /// never shown, keeps the wheel's zoom inside the document's zoom range, keeps the document in view with Overscroll
+    /// never shown or while `fitted` is set, keeps the wheel's zoom inside the document's zoom range, keeps the document in view with Overscroll
     /// off, and applies the view commands routed to it ([`ViewCommands`]); without either, the view commands are
     /// disabled for it, and so is each command whose fact the target lacks.
     #[prop(into)]
@@ -279,6 +282,10 @@ pub struct Canvas<'a> {
     /// [`CanvasSpace`] ([`CanvasSpace::precise`]), where the tool and the body's controls read it.
     #[prop]
     precise_cursors: bool,
+    /// Whether the view is fitted: the canvas fits it on this pass's content rect, inside the rulers, before input, as it
+    /// fits a view never shown; the pass's input then moves from the fitted view.
+    #[prop]
+    fitted: bool,
     /// The view of this pass, after the canvas folded in its input.
     settled: Option<Settled>,
     /// The Menu key or Shift+F10 reached the focused canvas this pass.
@@ -302,6 +309,9 @@ pub struct Canvas<'a> {
     tool_regions: Vec<ToolRegion>,
     /// The slot the body's paint reserved for the picture, published in the [`CanvasSpace`]; none in a measuring pass.
     picture: Option<crate::primitives::PaintSlot>,
+    /// The slot the body's paint reserved over the picture and under every control, for the controls on the
+    /// `CanvasLayer::UnderControls` layer; none in a measuring pass.
+    underlay: Option<crate::primitives::PaintSlot>,
     /// What the canvas shows, as a key the app makes of it (the document, and the graph or page of it on view): in the
     /// first pass that shows a key and whenever it changes, the canvas takes the keyboard, so an opened document's keys
     /// work at once. It waits while a popup or modal layer it is not drawn in takes the keys (the dialog that opened
@@ -396,6 +406,7 @@ impl<'a> Canvas<'a> {
             tool_wheel: None,
             pasteboard: PasteboardColor::Default,
             precise_cursors: false,
+            fitted: false,
             rulers: None,
             ruler_zero: Point::ZERO,
             snap: None,
@@ -406,6 +417,7 @@ impl<'a> Canvas<'a> {
             follows_pointer: false,
             tool_regions: Vec::new(),
             picture: None,
+            underlay: None,
             shown: None,
         }
         .label(label)
@@ -420,7 +432,7 @@ impl<'a> Canvas<'a> {
     /// The canvas sets the view's rect to its own rect, inside the rulers while they show ([`with_rulers`](Self::with_rulers)),
     /// so the body and the reported view carry this pass's rect. A view whose rect has no area (`CanvasView::new(Rect::NOTHING, ..)`,
     /// a document never shown) opens fitted: Fit on Screen in the first pass the canvas has area and a document. A
-    /// canvas with no area (a minimized window) leaves the view as it is, so a restore does not refit.
+    /// canvas with `fitted` set fits on every pass before input. A canvas with no area (a minimized window) leaves the view as it is.
     ///
     /// The body reads the view as a [`CanvasSpace`] with [`canvas_space`]: the view on screen, part way through a
     /// zoom that eases. Its controls register parts in the canvas root's screen space through
@@ -568,7 +580,9 @@ impl<'a> Canvas<'a> {
         if area.width() > 0.0 && area.height() > 0.0 {
             let never_shown = !(view.rect.width() > 0.0 && view.rect.height() > 0.0);
             view.rect = area;
-            if never_shown && let Some(document) = self.target(cx) {
+            if (never_shown || self.fitted)
+                && let Some(document) = self.target(cx)
+            {
                 ViewCommands::FitOnScreen.apply(&mut view, &document, None, pixels_per_point, &scheme);
             }
         }
@@ -1108,6 +1122,25 @@ impl<'a> Canvas<'a> {
     }
 
     /// The tool host's input of this pass: settled in `update`, so the body and `finish` read the same.
+    /// The smart kinds of the snap lines the body's canvas controls snapped to in this pass, over the body, while the
+    /// canvas's snap shows smart guides: the one drawing of a control's snapped lines, as the tool host draws a tool's.
+    fn paint_snapped(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let lines = space::take_snapped(&cx.response.ctx, cx.response.id);
+        if lines.is_empty() {
+            return;
+        }
+        let pass = self.tool_pass(cx);
+        let (Some(space), Some(snap)) = (pass.space, pass.snap) else { return };
+        if !snap.options().smart_guides {
+            return;
+        }
+        let visible = space.view.visible();
+        let smart: Vec<SmartLine> = lines.iter().filter(|line| line.kind.is_smart()).map(|line| SmartLine::of(line, visible)).collect();
+        if !smart.is_empty() {
+            ui.child("snapped", cx.content_rect, SmartGuides::new(&smart, &[]).on_canvas(space));
+        }
+    }
+
     fn tool_pass(&self, cx: &Cx<'_, Self>) -> ToolPass {
         // A press that stopped an autoscroll is the autoscroll's until its release.
         let press = if self.settled.is_some_and(|settled| settled.swallowing) { PressState::IDLE } else { self.background_press(cx).0 };
@@ -1365,12 +1398,13 @@ impl Component for Canvas<'_> {
     }
 
     /// Reserves the slot the picture paints into, under every canvas control of the body (`CanvasSpace::paint_picture`),
-    /// and shows the rulers over the canvas's rect.
+    /// then the slot of the controls on the `CanvasLayer::UnderControls` layer, and shows the rulers over the canvas's rect.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if let Some(ground) = self.ground {
             ui.draw().data_fill(&crate::primitives::PaintShape::Rect(cx.content_rect, egui::CornerRadius::ZERO), ground);
         }
         self.picture = Some(ui.reserve_slot(cx.content_rect));
+        self.underlay = Some(ui.reserve_slot(cx.content_rect));
         if let Some(rulers) = self.strips.take() {
             let pass = self.tool_pass(cx);
             self.ruler_output = Some(ui.child(RULERS, cx.rect, rulers.on_canvas(pass.space, pass.snap)));
@@ -1379,12 +1413,15 @@ impl Component for Canvas<'_> {
 
     /// The mark of a running middle-button autoscroll, over the body's picture and controls, clipped to the canvas.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        self.paint_snapped(ui, cx);
         let (Some(at), Some((fill, ink))) = (self.settled.and_then(|settled| settled.mark), cx.style.mark) else { return };
         ui.clipped(cx.content_rect, |ui| navigate::paint_mark(&ui.draw(), at, fill, ink));
     }
 
     /// The view of this pass, kept for the body and `finish`.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // The body hands its controls' snap lines to this pass afresh.
+        let _ = space::take_snapped(&cx.response.ctx, cx.response.id);
         let ctx = &cx.response.ctx;
         let screen = ctx.layer_transform_to_global(cx.response.layer_id).map_or(cx.visible, |map| map * cx.visible);
         remember_middle_canvas(ctx, cx.core.id, screen);
@@ -1425,6 +1462,7 @@ impl Component for Canvas<'_> {
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
         let pass = self.tool_pass(cx);
         space::publish(values, pass.space);
+        crate::contract::publish_canvas_underlay(values, self.underlay);
         snap::publish(values, pass.snap.clone());
         space::publish_ruler_guide(values, self.ruler_output.as_ref().and_then(|output| output.guide));
         tool_host::publish(values, (!measure::active(&cx.response.ctx)).then_some(pass));

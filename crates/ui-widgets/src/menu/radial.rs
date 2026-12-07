@@ -1379,6 +1379,7 @@ impl Component for Ring<'_> {
                     enabled: cx.resolved.enabled && item.enabled,
                     focusable: cx.resolved.enabled && item.enabled,
                     clickable: cx.resolved.enabled && !cx.resolved.read_only && item.enabled,
+                    context_menu: false,
                     active: cx.resolved.enabled
                         && item.enabled
                         && cx.is_focused()
