@@ -1017,6 +1017,26 @@ fn a_click_on_the_box_moves_nothing_and_a_jittery_click_outside_applies_the_box_
 }
 
 #[trial]
+fn where_the_mode_keeps_the_outside_from_rotating_a_drag_there_changes_nothing_and_a_click_still_applies() {
+    for (name, rules) in [
+        ("Scale", BoxRules::in_mode(TransformMode::Scale)),
+        ("Skew", BoxRules::in_mode(TransformMode::Skew)),
+        ("Distort", BoxRules::in_mode(TransformMode::Distort)),
+    ] {
+        let mut h = harness(BoxState::from_rect(RECT), |config| config.rules = rules);
+        drag(&mut h, Point::new(340.0, 260.0), Point::new(200.0, 300.0));
+        assert_eq!(h.state(), BoxState::from_rect(RECT), "{name}: a drag outside leaves the box as it was");
+        assert_eq!(h.host.borrow().applied, 0, "{name}: a drag outside applies nothing");
+        let outside = h.screen(Point::new(340.0, 260.0));
+        frame(&mut h, vec![pointer::press(outside)]);
+        frame(&mut h, vec![pointer::release(outside)]);
+        frame(&mut h, Vec::new());
+        assert_eq!(h.state(), BoxState::from_rect(RECT), "{name}: the click moves nothing");
+        assert_eq!(h.host.borrow().applied, 1, "{name}: the click outside applies the box");
+    }
+}
+
+#[trial]
 fn inside_click_reports_press_point_but_drag_does_not() {
     let mut h = upright();
     let point = Point::new(150.0, 120.0);
