@@ -19,12 +19,16 @@ pub struct EditRun<V> {
     pub composing: bool,
     /// The gesture the run is, for the undo step it names.
     pub gesture: GestureId,
+    /// The number [`TypingRun::rewrite`] read from the draft before the codec held it to its range
+    /// ([`ParseNote::held`]). The rewrite replaced the draft with the held value's text, so a commit of that text reports
+    /// what the typed entry would have, until an edit changes the draft.
+    pub rewrote_held: Option<f64>,
 }
 
 impl<V: Clone> EditRun<V> {
     /// No run is open; `start` is the value shown.
     pub fn new(start: V) -> Self {
-        EditRun { start, draft: None, error: None, rejected: None, composing: false, gesture: GestureId::default() }
+        EditRun { start, draft: None, error: None, rejected: None, composing: false, gesture: GestureId::default(), rewrote_held: None }
     }
 
     /// A run is open.
@@ -149,6 +153,9 @@ impl<C: Codec> TypingRun<C> {
             draft.truncate(at);
         }
         run.rejected = None;
+        if run.draft.as_deref() != Some(draft.as_str()) {
+            run.rewrote_held = None;
+        }
         let parsed = self.codec.parse(&draft, &run.start);
         run.error = parsed.as_ref().err().copied();
         let applies = C::DRAFTS_ARE_VALUES || self.live || self.codec.applies_as_typed(&draft);
@@ -161,11 +168,14 @@ impl<C: Codec> TypingRun<C> {
     }
 
     /// Replaces the draft with the codec's normal form of the value it reads (`Codec::normalise`, as a commit
-    /// shows it); whether it read one. The run stays open, so nothing applies.
+    /// shows it); whether it read one. The run stays open, so nothing applies. An entry the codec held to its range
+    /// keeps the number it typed in [`EditRun::rewrote_held`], so the commit that follows still reports it.
     pub fn rewrite(&self, run: &mut EditRun<C::Value>) -> bool {
         let Some(draft) = run.draft.as_deref() else { return false };
-        let Ok(value) = self.codec.parse(draft, &run.start) else { return false };
+        let Ok((value, note)) = self.codec.parse_tagged(draft, &run.start) else { return false };
         let normal = self.codec.normalise(draft, &value);
+        // A second rewrite of the rewritten text reads no held number, so it keeps the first one's.
+        run.rewrote_held = note.held.or(run.rewrote_held);
         run.draft = Some(normal);
         run.error = None;
         run.rejected = None;
@@ -182,9 +192,10 @@ impl<C: Codec> TypingRun<C> {
     pub fn commit_tagged(&self, run: &mut EditRun<C::Value>) -> (Ended<C::Value>, ParseNote) {
         let Some(draft) = run.draft.as_deref() else { return (Ended::Idle, ParseNote::default()) };
         match self.codec.parse_tagged(draft, &run.start) {
-            Ok((value, note)) => {
+            Ok((value, mut note)) => {
                 run.draft = None;
                 run.error = None;
+                note.held = note.held.or(run.rewrote_held.take());
                 (Ended::Commit(value), note)
             }
             Err(error) => {
@@ -237,6 +248,59 @@ mod tests {
         assert_eq!(typing.commit(&mut run), Ended::Idle);
         typing.edit(&mut run, &Some(5.0), "9");
         assert_eq!(typing.escape(&mut run), Escaped::Restore(Some(5.0)));
+    }
+
+    /// A number that stays within `0..=10`: a larger entry applies the top and notes what was typed.
+    #[derive(Clone)]
+    struct Held;
+
+    impl Codec for Held {
+        type Value = f64;
+
+        fn format(&self, v: &f64) -> String {
+            v.to_string()
+        }
+
+        fn parse(&self, text: &str, start: &f64) -> Result<f64, NotAValue> {
+            self.parse_tagged(text, start).map(|(value, _)| value)
+        }
+
+        fn parse_tagged(&self, text: &str, _start: &f64) -> Result<(f64, ParseNote), NotAValue> {
+            let typed: f64 = text.parse().map_err(|_| NotAValue)?;
+            let mut note = ParseNote::default();
+            if typed > 10.0 {
+                note.held = Some(typed);
+            }
+            Ok((typed.min(10.0), note))
+        }
+    }
+
+    /// A rewrite shows the held value's text, and the commit of that text still reports the number that was typed, until the
+    /// draft is edited again (storytold/photocraft#21736).
+    #[test]
+    fn a_commit_after_a_rewrite_reports_the_number_the_codec_held() {
+        let typing = TypingRun::new(Held);
+        let mut straight = EditRun::new(1.0);
+        typing.edit(&mut straight, &1.0, "50");
+        let direct = typing.commit_tagged(&mut straight).1;
+        assert!(direct.held.is_some(), "the codec held the entry");
+
+        let mut run = EditRun::new(1.0);
+        typing.edit(&mut run, &1.0, "50");
+        assert!(typing.rewrite(&mut run));
+        assert_ne!(run.draft.as_deref(), Some("50"), "the draft shows the held value");
+        let (ended, note) = typing.commit_tagged(&mut run);
+        assert_eq!(ended, Ended::Commit(10.0));
+        assert_eq!(note.held, direct.held, "the same number is reported as when committed straight");
+
+        typing.edit(&mut run, &1.0, "50");
+        typing.rewrite(&mut run);
+        typing.edit(&mut run, &1.0, "5");
+        assert_eq!(typing.commit_tagged(&mut run).1.held, None, "an edit after the rewrite drops it");
+
+        typing.edit(&mut run, &1.0, "5");
+        typing.rewrite(&mut run);
+        assert_eq!(typing.commit_tagged(&mut run).1.held, None, "an entry inside the range reports nothing");
     }
 
     /// A field's value can change under a half-typed draft (a panel's selection changes): the draft and the value the

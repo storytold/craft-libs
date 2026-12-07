@@ -36,6 +36,8 @@ struct After {
 #[derive(Clone, Copy)]
 enum Commit {
     Enter,
+    /// Tab, which rewrites the draft as the field would show it, and then Enter.
+    TabThenEnter,
     /// A press on the button beside the field, which takes the focus.
     FocusLoss,
 }
@@ -77,6 +79,10 @@ fn commit_from(document: Size, start: f64, clamp: bool, entry: &str, commit: Com
     fixture.type_text(entry);
     match commit {
         Commit::Enter => {
+            fixture.key(Key::Enter, Modifiers::NONE);
+        }
+        Commit::TabThenEnter => {
+            fixture.key(Key::Tab, Modifiers::NONE);
             fixture.key(Key::Enter, Modifiers::NONE);
         }
         Commit::FocusLoss => {
@@ -145,6 +151,24 @@ fn an_entry_committed_by_focus_loss_alerts_as_with_enter() {
         let entered = enter_from(small, start, true, entry);
         assert!(close(left.zoom, entered.zoom), "{entry}: the same zoom applies: {left:?} {entered:?}");
         assert!(left.invalid.is_some() && left.invalid == entered.invalid, "{entry}: the same alert: {left:?} {entered:?}");
+    }
+}
+
+/// Tab before Enter rewrites the draft to the number the zoom applies, and the alert the entry earns still opens, as with
+/// Enter alone (storytold/photocraft#21736).
+#[trial]
+fn tab_before_enter_keeps_the_range_alert() {
+    let small = Size::new(10.0, 10.0);
+    for (document, start, entry) in [(small, 0.1, "15"), (LARGE, 1.0, "99999"), (LARGE, 1.0, "-50")] {
+        let tabbed = commit_from(document, start, true, entry, Commit::TabThenEnter);
+        let entered = enter_from(document, start, true, entry);
+        assert!(close(tabbed.zoom, entered.zoom), "{entry}: the same zoom applies: {tabbed:?} {entered:?}");
+        assert!(entered.invalid.is_some() && tabbed.invalid == entered.invalid, "{entry}: the same alert: {tabbed:?} {entered:?}");
+        assert_eq!(tabbed.message, entered.message, "{entry}: the same message");
+    }
+    for (entry, zoom) in [("250", 250.0), ("1/2", 50.0)] {
+        let after = commit_from(LARGE, 1.0, true, entry, Commit::TabThenEnter);
+        assert!(close(after.zoom, zoom) && after.invalid.is_none(), "{entry}: an entry inside the range stays quiet: {after:?}");
     }
 }
 

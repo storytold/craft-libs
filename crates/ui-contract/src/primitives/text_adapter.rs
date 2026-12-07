@@ -83,6 +83,9 @@ pub(crate) struct TextState {
     pub invalid: bool,
     /// The text a commit left, shown for the pass after it.
     pub normalised: Option<String>,
+    /// The number a Tab rewrite read before the codec held it to its range (`EditRun::rewrote_held`), kept while the
+    /// run stays open.
+    pub rewrote_held: Option<f64>,
     pub preedit: Option<Preedit>,
     /// The rows of last pass's text, for mapping an AccessKit selection back to characters; kept only while
     /// AccessKit runs.
