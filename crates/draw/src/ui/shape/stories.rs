@@ -3,7 +3,7 @@
 
 use super::{
     Arrowheads, ArrowheadsPopover, BoxConstraintsPopover, LiveShape, ShapeAppearance, ShapeBar, ShapeChange, ShapePanel, ShapeToolSettings,
-    StrokeCells, VectorMode, VectorModeSelect,
+    StarGearOptions, StarGearPopover, StrokeCells, VectorMode, VectorModeSelect,
 };
 use crate::ui::shape_drag::{BoxConstraints, ShapeKind};
 use craft_behavior::EditEvent;
@@ -207,6 +207,27 @@ fn box_constraints_popover_open(ui: &mut Ui, data: &mut StoryData) -> StoryOutpu
         *data.value("box", BoxConstraints::default()) = *next;
     }
     StoryOutput::default()
+}
+
+fn star_gear(ui: &mut Ui, data: &mut StoryData, initial: StarGearOptions) -> StoryOutput {
+    let value = *data.value("star-gear", initial);
+    let mut open = *data.value("star-gear-open", true);
+    let out = StarGearPopover::new(Bind::given(value), Bind::bound(&mut open), DOCUMENT_PIXELS_PER_INCH).show(ui);
+    *data.value("star-gear-open", true) = open;
+    if let Some(next) = out.edit.as_ref().and_then(|event| event.value()) {
+        *data.value("star-gear", initial) = *next;
+    }
+    StoryOutput { id: Some(out.response.id), ..StoryOutput::default() }
+}
+
+#[story(StarGearPopover<'static>, covers = [Default], drive = Drive::Never)]
+fn star_gear_popover_open(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    star_gear(ui, data, StarGearOptions::default())
+}
+
+#[story(StarGearPopover<'static>, covers = [Open], drive = Drive::Never)]
+fn star_gear_popover_fixed_size(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    star_gear(ui, data, StarGearOptions { fixed_size: true, ..StarGearOptions::default() })
 }
 
 #[story(VectorModeSelect<'static>, covers = [Default], drive = Drive::Never)]

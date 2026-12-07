@@ -25,12 +25,12 @@ use crate::runtime::Shift;
 use crate::runtime::commands::{CommandRef, CommandSet as _, CommandState, Commands as _, focus_within};
 use crate::runtime::derived::derived;
 use crate::runtime::drag;
-use crate::runtime::env::{Env, Label, RevealEdge, ShellCx, ShellEntry, in_room};
+use crate::runtime::env::{BodyMode, Env, Label, RevealEdge, ShellCx, ShellEntry, in_room};
 use crate::runtime::memory::Remember as _;
 use crate::runtime::windows::{ResizeEdge, WindowHost};
 use crate::sections::{HeaderAction, Panel};
 use craft_behavior::dock::{
-    Action, Column, DockEdge, DockError, Group, Layout, Location, Node, PanelPlace, Permissions, SplitSize, Workspace, node_at,
+    Action, Column, DockEdge, DockError, Floating, Group, Layout, Location, Node, PanelPlace, Permissions, SplitSize, Workspace, node_at,
 };
 use craft_behavior::overlay::Side;
 use craft_behavior::{CancelReason, DockSide, EditEvent, EditEvents, Flow, GestureId, GesturePhase, Mixed, Proposal};
@@ -390,6 +390,9 @@ struct Report<P> {
     split: EditEvents<Layout<P>>,
     /// Whether a memoized column ran this pass rather than replaying ([`column_view`]).
     column_ran: bool,
+    /// The docks that lie over the canvas in body-only mode, each with its frame: the tree lays them out and the area
+    /// shows them after the views shown apart from the tree, so they show over the canvas.
+    over: Vec<(DockEdge, Rect)>,
 }
 
 /// A group the area showed: its shown panel, its rect and, where it is a `DockGroup` (not a host's view), its id.
@@ -1156,6 +1159,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             picks: Vec::new(),
             split: EditEvents::new(),
             column_ran: false,
+            over: Vec::new(),
         },
         dock: id,
         apart_depth: crate::runtime::open_depth(ctx),
@@ -1164,10 +1168,24 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let key = GeometryKey { view: scene.view, sizes, config };
     let docks = derived(ctx, id.with("geometry"), &key, || DockGeometry::of(&scene));
     let label = Label::from(body.words::<DockWords>().panels.as_str().to_owned());
-    let tree = TreeAt { room: body.rect, label, open: open.clone(), shell: shell.clone(), geometry: docks, frames: MemoKey::of(&key) };
+    let tree = TreeAt { room: body.rect, label, open: open.clone(), shell: shell.clone(), geometry: Arc::clone(&docks), frames: MemoKey::of(&key) };
     pass.tree(ui, tree);
     // The host views shown apart from the tree, at the rects the tree reserved (its run's, or its replay's moved with
     // the record): each runs on its own, and what it reads of the pointer is no fact of the tree's record.
+    for group in std::mem::take(&mut pass.report.apart) {
+        pass.group_apart(ui, body, &group);
+    }
+    // The docks that lie over the canvas show after it, so they paint over it and take the pointer there.
+    for (edge, rect) in std::mem::take(&mut pass.report.over) {
+        let Some(path) = layout.dock_path(edge) else { continue };
+        let Some(Node::Dock { columns, .. }) = layout.root.as_ref().and_then(|root| node_at(root, &path)) else { continue };
+        let (natural, cards) = docks.dock(edge);
+        let flow = Flow::new(body.rect, rtl);
+        // The dock holds its rect against the canvas beneath: a press on its empty body is the dock's.
+        crate::runtime::pointer::hold_ground(ui, id.with(("over dock", edge)), rect);
+        pass.dock(ui, body, DockPlan { edge, columns, rect, flow, open: open.clone(), natural, cards });
+    }
+    // A group of those docks whose host view shows apart from the tree shows after its dock, over the canvas too.
     for group in std::mem::take(&mut pass.report.apart) {
         pass.group_apart(ui, body, &group);
     }
@@ -1850,7 +1868,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// a version, else run in this pass. The host views shown apart from the tree (`DockPanels::group_view_apart`) are
     /// reported, by the run or its replay, and shown after it (`show_area`).
     fn tree(&mut self, ui: &mut Ui, at: TreeAt<P>) {
-        let Some(key) = self.tree_key(&at) else {
+        // In body-only mode the tree runs every pass: it hands the docks over the canvas to the area, which shows them.
+        let body_only = at.shell.as_ref().is_some_and(|shell| shell.body_mode() == BodyMode::Only);
+        let Some(key) = self.tree_key(&at).filter(|_| !body_only) else {
             self.show_tree(ui, &at);
             return;
         };
@@ -1871,7 +1891,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let dock_width = |columns: &[Column<P>]| scene.natural(columns).iter().map(|(width, _)| *width).sum::<f32>();
         let stripless = |panel: &P| scene.spec(panel).canvas;
         let rules = FrameRules::new(&limits).dock_width(&dock_width).stripless(&stripless).dock_gap(scene.sizes.dock_gap);
-        let area = SplitArea::new(at.label.clone(), Bind::given(scene.layout.clone()), rules, at.frames).show(ui, |ui, split| {
+        // In body-only mode revealed docks lie over the canvas, which keeps its place.
+        let body_only = at.shell.as_ref().is_some_and(|shell| shell.body_mode() == BodyMode::Only);
+        let rules = if body_only { rules.docks_over() } else { rules };
+        // The frames' revision holds the rules, so the frames follow the window into and out of body-only mode.
+        let mut revision = MemoKey::new();
+        at.frames.key(&mut revision);
+        body_only.key(&mut revision);
+        let area = SplitArea::new(at.label.clone(), Bind::given(scene.layout.clone()), rules, revision.finish()).show(ui, |ui, split| {
             DockTargets::<P>::register_room(&ctx, scene.dock, split.rect);
             // The leaves of this run only: a measuring run of the area lays them out too, and registers nothing.
             let mut leaves: Vec<(Vec<bool>, Rect)> = Vec::new();
@@ -1884,12 +1911,23 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 self.leaf(ui, split, node, rect);
             }
             let flow = Flow::new(split.rect, scene.rtl);
+            // In body-only mode a revealed dock starts below the revealed bars that cover the body, not under them.
+            let room = at.shell.as_ref().filter(|_| body_only).map(ShellCx::reveal_room);
             for (edge, rect) in split.dock_frames() {
+                // A dock the covering bars leave no room for does not show.
+                let Some(rect) = room.map_or(Some(rect), |room| below_cover(rect, room)) else { continue };
                 let Some(path) = scene.layout.dock_path(edge) else { continue };
                 let Some(Node::Dock { columns, .. }) = scene.layout.root.as_ref().and_then(|root| node_at(root, &path)) else { continue };
                 leaves.push((path.clone(), rect));
                 if let Some(shell) = at.shell.as_ref().filter(|shell| shell.revealed()) {
                     shell.reveal_rect(&ctx, if edge == DockEdge::Start { RevealEdge::Start } else { RevealEdge::End }, rect);
+                }
+                if body_only {
+                    // The area shows it once, from the pass's real run; a measuring run lays it out only.
+                    if crate::runtime::measure::effect(ui.ctx(), "dock::over_report") {
+                        self.report.over.push((edge, rect));
+                    }
+                    continue;
                 }
                 let (natural, cards) = at.geometry.dock(edge);
                 self.dock(ui, split, DockPlan { edge, columns, rect, flow, open: at.open.clone(), natural, cards });
@@ -2089,6 +2127,86 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             _ => change.rect.top(),
         };
         Some(Rect::from_min_size(Pos2::new(left, top), size))
+    }
+
+    /// How the floating `window` of panels with `specs` shows ([`native::opening`]; `group` is its group's id and
+    /// whether it continues a move), with its column's width and, for a column with steps ([`stepped`]), its content's
+    /// height at that width. Such a column shows at its steps' width and its content's height under `chrome`, the
+    /// chrome of an OS window (`DockSizes::window_chrome`), and opens at that size. One that opens taller than its
+    /// monitor's work area wraps to the fewest steps whose content fits it ([`Self::wrap_to_room`]) and is placed at
+    /// their size in the same pass, which may be the last before the window's place is recorded. A window whose saved
+    /// place the work area moved it from records the place it opens at.
+    fn window_opening(
+        &mut self,
+        ui: &mut Ui,
+        body: &mut BodyCx<'_>,
+        window: &Floating<P>,
+        specs: &[PanelSpec],
+        group: (Id, bool),
+        chrome: f32,
+    ) -> (native::Opening, f32, Option<f32>) {
+        let scene = self.scene;
+        let ctx = ui.ctx().clone();
+        let spec_of = |panel: &P| scene.spec(panel).clone();
+        let width = scene.sizes.expanded_width(&window.column, &spec_of);
+        let content = self.stepped_height(ui, body, &window.column, width, true);
+        let shown = content.map(|content| Vec2::new(width, content + chrome));
+        let opening = native::opening(&ctx, scene.config, window, specs, group, shown);
+        let wrapped = window
+            .panels()
+            .next()
+            .and_then(|first| self.wrap_to_room(ui, body, &window.column, first, shown.map(|shown| shown.y), (opening.room, chrome)));
+        let (opening, width, content) = match wrapped {
+            Some(width) => {
+                let content = self.stepped_height(ui, body, &window.column, width, true);
+                let wrapped = content.map(|content| Vec2::new(width, content + chrome));
+                // The window stays on the monitor whose work area it wrapped to fit.
+                (native::rewrapped(&ctx, scene.config, window, specs, group, wrapped, shown), width, content)
+            }
+            None => (opening, width, content),
+        };
+        // A saved place the work area moved the window from, or saved at another scale than the one it opens at, is
+        // recorded as the place it opens at, at that scale, which it keeps.
+        let saved = opening.room.and(window.native.as_ref()).filter(|saved| saved.position().is_some());
+        if let (Some(saved), Some(scale)) = (saved, opening.scale) {
+            let mut at_scale = window.clone();
+            if let Some(native) = at_scale.native.as_mut() {
+                native.scale = scale;
+            }
+            let moved = saved.position().is_some_and(|at| (Pos2::from(at) - opening.rect.min).length() > 0.5);
+            if (moved || saved.scale != scale)
+                && let Some(rect) = native::in_app(&ctx, opening.rect)
+            {
+                self.report.actions.extend(native::dropped(&ctx, &at_scale, rect));
+            }
+        }
+        (opening, width, content)
+    }
+
+    /// Wraps the stepped `column`, whose first panel is `first`, to the fewest steps above its own whose content fits
+    /// `room` (the most steps when none fits), the
+    /// height of its monitor's work area ([`native::Opening::room`]), when its OS window opens `height` tall, more
+    /// than `room`: the window's `chrome` (`DockSizes::window_chrome`) above its content. The width of the steps it
+    /// wraps to. A column that fits keeps its steps, a wrap never lowers them, and without a height or a room nothing
+    /// changes.
+    fn wrap_to_room(
+        &mut self,
+        ui: &mut Ui,
+        body: &mut BodyCx<'_>,
+        column: &Column<P>,
+        first: &P,
+        height: Option<f32>,
+        (room, chrome): (Option<f32>, f32),
+    ) -> Option<f32> {
+        let scene = self.scene;
+        let spec_of = |panel: &P| scene.spec(panel).clone();
+        let (Some(height), Some(room)) = (height, room) else { return None };
+        let (grid, steps) = scene.sizes.stepped(column, &spec_of).filter(|_| height > room + 0.5)?;
+        let to = grid.steps_above_for_height(steps, room - chrome, |width| self.stepped_height(ui, body, column, width, true).unwrap_or(0.0));
+        (to > steps).then(|| {
+            self.report.actions.push(Action::set_column_steps(first.clone(), to));
+            grid.width(to)
+        })
     }
 
     /// The height of the groups of an expanded stepped column ([`stepped`]) measured at `width`, the width of its
@@ -2388,7 +2506,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// width, at its rect's place: a drag of its side sets the most steps that fit the width, one of its top or
     /// bottom the fewest whose content fits the height, and the window keeps its place; a drag of its left side keeps
     /// its right edge. An OS window takes that rect at once ([`native::place`]); the app runs its grips, so the OS
-    /// sizes it no other way.
+    /// sizes it no other way. An OS window that is not yet at a recorded place opens at that size inside the work area
+    /// of its monitor, and one taller than the work area first wraps to the fewest steps whose content fits it.
     fn windows(
         &mut self,
         ui: &mut Ui,
@@ -2411,14 +2530,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let dock = scene.dock.with(("floating", window.id));
             let group_id = dock.with("window");
             let continued = scene.continue_move.filter(|(panel, _)| window.panels().any(|held| held == *panel)).map(|(_, grab)| grab);
-            let opening = native::opening(&ctx, scene.config, window, &specs, group_id, continued.is_some());
             // An OS window lays out at its own monitor's scale, which sizes its chrome; one in the app window at the
-            // main window's.
-            let scale = opening
-                .spec
-                .as_ref()
-                .and_then(|_| WindowHost::of(&ctx).viewport_of(group_id))
-                .and_then(|viewport| native::pixels_per_point(&ctx, viewport));
+            // main window's. A grip title row draws no rule under it.
+            let ruled = !scene.config.floating_grip;
+            let os_scale = WindowHost::of(&ctx).viewport_of(group_id).and_then(|viewport| native::pixels_per_point(&ctx, viewport));
+            let os_chrome = os_scale.map_or(scene.sizes, |scale| scene.sizes.at_scale(scale)).window_chrome_ruled(false, ruled);
+            let (opening, width, content) = self.window_opening(ui, body, window, &specs, (group_id, continued.is_some()), os_chrome);
+            let scale = opening.spec.as_ref().and(os_scale);
             let window_sizes = scale.map_or(scene.sizes, |scale| scene.sizes.at_scale(scale));
             let movable = rights.iter().all(|rights| rights.movable);
             // The title row is the column's bar: its double arrow and Close; the menu opens from a context request on
@@ -2447,11 +2565,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let in_app = opening.spec.as_ref().and_then(|_| native::in_app(&ctx, opening.rect)).unwrap_or(opening.rect);
             let (began_rect, began_edge) = began.map_or((in_app, window.edge), |began| (began.rect, began.edge));
             let edge = began_edge.unwrap_or_else(|| WindowColumn::nearer_edge(began_rect, scene.bounds, scene.rtl));
-            let width = scene.sizes.expanded_width(&window.column, &spec_of);
             let shape = if window.column.iconic {
                 let size = Vec2::new(scene.sizes.width(&window.column, &spec_of), IconicSizes::of(&ctx).icons_height(&window.column));
                 WindowColumn::collapsed(edge, size, scene.sizes.iconic_bounds(&window.column, &spec_of))
-            } else if let Some(content) = self.stepped_height(ui, body, &window.column, width, true) {
+            } else if let Some(content) = content {
                 WindowColumn::fitted(edge, Vec2::new(width, content))
             } else if let Some(strips) = scene.sizes.minimized_height(&window.column) {
                 WindowColumn::minimized(edge, strips)
@@ -2538,9 +2655,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 cross_window::accept_cross_window(&ctx);
                 self.report.actions.push(dropped.action);
             }
-            // The height above the window's body at its scale: the title row, the rule under it, and in the app window
-            // the band over it.
-            let chrome = window_sizes.window_chrome(opening.spec.is_none());
+            // The height above the window's body at its scale: the title row, the rule under it unless the row is a
+            // grip, and in the app window the band over it.
+            let chrome = window_sizes.window_chrome_ruled(opening.spec.is_none(), ruled);
             // A resize of a window whose column has steps: the steps it sets, and the window's rect at them.
             let resized = output
                 .placed
@@ -2727,4 +2844,11 @@ fn rail_grip<P: Clone + Hash + Send + Sync + 'static>(props: &mut RailGrip<'_, P
     // The grip takes no room in flow; the run covers the strip, so the pointer over it runs it again.
     ui.expand_to_include_rect(strip);
     held.response.id
+}
+
+/// `rect`, a dock's frame, cut to the rows of `room`: what the bars covering the body leave of it. `None` when that
+/// leaves no height.
+fn below_cover(rect: Rect, room: Rect) -> Option<Rect> {
+    let (top, bottom) = (rect.top().max(room.top()), rect.bottom().min(room.bottom()));
+    (bottom > top).then(|| Rect::from_x_y_ranges(rect.x_range(), top..=bottom))
 }
