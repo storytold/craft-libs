@@ -104,8 +104,8 @@ fn typing_a_code_sets_the_source_in_every_linked_mode_as_one_undo_step() {
     assert!(inspector.pin(Mode::Light).is_none() && inspector.pin(Mode::Dark).is_none(), "the undo removes both");
 }
 
-/// Typing into a source field runs neither the From nor the Contrast section: in every frame until the code is whole,
-/// both replay and neither is called.
+/// Typing into a source field runs neither the From nor the Contrast section, nor the other mode's column: in every
+/// frame until the code is whole, they replay and none is called.
 #[trial]
 fn typing_in_a_source_field_replays_the_from_and_contrast_sections() {
     let mut inspector = Inspector::new(two_mode_session(), Contrast::Standard);
@@ -121,6 +121,12 @@ fn typing_in_a_source_field_replays_the_from_and_contrast_sections() {
             assert_eq!(count(last_pass_memo_runs(inspector.fixture.ctx()), MemoRun::Replayed), 1, "frame {at} replays {view}");
             assert_eq!(count(last_frame_memo_runs(inspector.fixture.ctx()), MemoRun::Ran), 0, "frame {at} calls no {view}");
         }
+        // The ☀ column is shown first, before the ☾ column typed in.
+        let columns = |runs: Vec<(&'static str, egui::Id, MemoRun)>| runs.into_iter().filter(|(ty, ..)| ty.contains("::ColumnView"));
+        let light = columns(last_pass_memo_runs(inspector.fixture.ctx())).next().expect("the mode columns are views");
+        assert_eq!(light.2, MemoRun::Replayed, "frame {at} replays the ☀ column");
+        let ran = columns(last_frame_memo_runs(inspector.fixture.ctx())).filter(|(_, id, run)| *id == light.1 && *run == MemoRun::Ran).count();
+        assert_eq!(ran, 0, "frame {at} calls only the edited column");
     }
     inspector.fixture.frame(vec![input::text("3")]).key(egui::Key::Enter, egui::Modifiers::NONE).frame(Vec::new());
     assert!(inspector.color(Mode::Light).is_some() && inspector.color(Mode::Dark).is_some(), "the code is set in both modes");

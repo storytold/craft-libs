@@ -148,14 +148,13 @@ fn colour_section(ui: &mut Ui, seed: Seed, modes: &[Arc<ModeExplained>], editing
                     let mode = column.mode;
                     let value = editing.map_or_else(|| step_color(&column.explained.ramps, seed, 1), |editing| seed_value(editing.theme, mode, seed));
                     let mut picked = Vec::new();
-                    let mut view = SeedColumn {
+                    let view = SeedColumn {
                         mode,
                         value,
                         well: editing.is_some_and(|editing| editing.read_only.is_none()),
                         picked: Outbox::new(&mut picked),
                     };
-                    // Shown in place, as the role's columns are (`role::mode_column`).
-                    seed_column(&mut view, ui);
+                    MemoView::new(("craft-theme-editor.inspector.seed-column", mode), view, seed_column).show(ui);
                     if let Some(editing) = editing {
                         let edit_modes = Modes::of(editing.link, mode);
                         for events in picked {
