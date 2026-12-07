@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use craft_asr::transcribe::{Options, Transcriber, models, word_error_rate};
+use craft_asr::transcribe::{Options, Transcriber, WordErrorCounts, models, word_error_counts};
 use craft_testkit::skip::skip;
 
 /// Set to `1` where the weights and speech samples are provided, so their absence fails the test.
@@ -80,21 +80,22 @@ fn tiny_model_transcribes_public_domain_speech() {
     }
     let w = craft_asr::transcribe::whisper::Whisper::load(&dir, "whisper-tiny").unwrap();
     let opts = Options { language: Some("en".into()), diarize: false, ..Default::default() };
-    let (mut errs, mut words) = (0.0, 0usize);
+    let mut total = WordErrorCounts::default();
     for (p, reference) in samples.iter().take(8) {
         let audio = read_f32(p);
         let t = w.transcribe(&audio, &opts, &mut |_, _| true).unwrap();
         let hyp = t.text();
-        let n = reference.split_whitespace().count();
-        errs += word_error_rate(reference, &hyp) * n as f64;
-        words += n;
+        let counts = word_error_counts(reference, &hyp);
+        total.edits += counts.edits;
+        total.reference_words += counts.reference_words;
         // word times: in order, inside the audio
         let end = craft_asr::transcribe::sample_tick(audio.len() as i64);
         t.check().unwrap();
         assert!(t.words.iter().all(|x| x.end <= end), "{}", p.display());
     }
+    let words = total.reference_words;
     assert!(words > 0, "the speech samples' reference texts have no words, so the WER would read 0%");
-    let wer = errs / words as f64;
+    let wer = total.rate();
     eprintln!("whisper-tiny WER {:.1}% over {words} words", wer * 100.0);
     assert!(wer < 0.25, "WER {wer}");
 }
