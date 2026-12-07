@@ -125,6 +125,11 @@ pub(crate) fn restart(ctx: &Context, widget: Id) {
     let _ = ime::take_leaving(ctx, widget);
 }
 
+/// Discards the undo history of the text widget `widget`, keeping its text, caret and focus.
+pub(crate) fn clear_history(ctx: &Context, widget: Id) {
+    text_edit::clear_history(ctx, widget);
+}
+
 /// The keys the text part keeps, from its options and whether it holds a draft (`drafting`).
 pub(crate) fn keys_of(base: KeyUse, options: &TextOptions, drafting: bool) -> KeyUse {
     // A part whose Tab inserts or reports keeps Tab, so the focus service never moves focus on it. A part whose Tab
