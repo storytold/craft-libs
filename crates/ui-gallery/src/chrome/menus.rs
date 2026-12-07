@@ -4,7 +4,7 @@
 //! through `apply_state`, so both show the same.
 
 use crate::viewer::{GalleryCommands, PanelCommands, RecentCommands, ViewCommands};
-use craft_menu::{Item, ItemRole, ItemState, LayoutOptions, Menu, MenuBar, MenuBarUi, MenuRole, NativeMenu, Node, Target};
+use craft_menu::{HelpLabels, HelpMenu, Item, ItemRole, ItemState, LayoutOptions, Menu, MenuBar, MenuBarUi, MenuRole, NativeMenu, Node, Target};
 use craft_theme::AppId;
 use craft_theme_editor::{ThemeCommands, WorkspaceCommands};
 use craft_ui::contract::{CommandSet, MemoProps, Revision, Tracked};
@@ -13,6 +13,20 @@ use egui::Ui;
 
 /// The app's name in the menus the layouts add (About, Hide, Quit).
 const APP_NAME: &str = "ThemeCraft";
+
+/// The page ThemeCraft Help opens. It resolves once the editor lands upstream.
+const HELP_URL: &str = "https://github.com/storytold/craft-libs/blob/main/docs/themecraft-help.md";
+
+/// The Help menu's rows. Keyboard Shortcuts… is left out: craft-menu's `ShortcutsDialog` edits an app-owned `Keymap`
+/// (`ShortcutsDialog::new(&mut Keymap)`), which the gallery does not keep.
+fn help_menu() -> HelpMenu {
+    HelpMenu::new(APP_NAME).help_center(HELP_URL)
+}
+
+/// The URL the Help row `command` opens, `None` for any other command.
+pub(super) fn help_url(command: &CommandRef) -> Option<String> {
+    help_menu().url(command).map(str::to_owned)
+}
 
 /// What the menus list besides the commands: the apps of the Scope menu and the recent documents, with their labels.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -128,7 +142,7 @@ fn radio(command: impl Into<CommandRef>, label: impl Into<String>) -> Node {
     Item::new(command, label).radio(false).into()
 }
 
-/// The menus over `lists`: File, Edit, View, Theme and Window.
+/// The menus over `lists`: File, Edit, View, Theme, Window and Help.
 fn model(lists: &MenuLists) -> MenuBar {
     let recent: Vec<Node> = lists
         .recent
@@ -220,5 +234,5 @@ fn model(lists: &MenuLists) -> MenuBar {
     );
     let panels = PanelCommands::PANELS.into_iter().map(|(command, _)| Item::new(command, label_of(command)).check(false).into());
     let window = Menu::new("Window", panels.chain([Node::Separator, item(GalleryCommands::ResetLayout)]).collect()).role(MenuRole::Window);
-    MenuBar::new(vec![file, edit, view, theme, window])
+    MenuBar::new(vec![file, edit, view, theme, window, help_menu().menu(&HelpLabels::default())])
 }

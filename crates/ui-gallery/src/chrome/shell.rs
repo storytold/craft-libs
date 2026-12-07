@@ -3,7 +3,7 @@
 use super::card::Look;
 use super::dock::GalleryDock;
 use super::inspect::Inspect;
-use super::menus::{MenuLists, Menus};
+use super::menus::{MenuLists, Menus, help_url};
 use super::options::options_bar;
 use super::persist::Persisted;
 use super::status;
@@ -421,6 +421,9 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let selected = front_component(viewer).map(PanelId::component);
     let theme = viewer.open_session();
     step_session(cx, viewer, &theme);
+    if let Some(url) = viewer.open_url.take() {
+        cx.open_url(&url, true);
+    }
     viewer.derive_shown_sets(ui.ctx());
     viewer.derive_draft_libraries(ui.ctx());
     let scope = viewer.draft_scope();
@@ -663,6 +666,8 @@ impl Gallery {
         } else if EditCommands::from_ref(command) == Some(EditCommands::Copy) {
             // No text part took the copy: `logic` copies the selected value's hex, in the mode shown.
             self.copy_value = true;
+        } else if let Some(url) = help_url(command) {
+            self.viewer.open_url = Some(url);
         } else if self.viewer.run_menu(command) {
             self.command_ran = true;
         }

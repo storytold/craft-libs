@@ -182,6 +182,8 @@ pub struct Viewer {
     pub wanted_theme: Option<ThemeId>,
     /// The theme file the settings name, until the window opens it.
     pub wanted_file: Option<PathBuf>,
+    /// A page a command asked to open; the window's body opens it once, through its context.
+    pub open_url: Option<String>,
     /// The document the theme workspace edits; the root shows its saved theme.
     shown: SessionKey,
     /// Whether the theme workspace shows the open draft in the editor's own chrome too, by putting it at the root.
@@ -251,6 +253,7 @@ impl Viewer {
             accent: AccentAxis::default(),
             wanted_theme: None,
             wanted_file: None,
+            open_url: None,
             shown: SessionKey::Theme(ThemeId::suite_default()),
             show_edits: false,
             shown_sets: Arc::default(),
