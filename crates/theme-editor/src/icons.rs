@@ -333,8 +333,8 @@ pub(crate) fn dropped(files: &dyn Files, file: &OsFile, limit: usize) -> Result<
 /// files, and sends each drawing that passes the checks to the session as a pack edit.
 #[derive(Default)]
 pub struct IconsHost {
-    /// Picks in flight, with the icon each is for.
-    picks: Picks<String>,
+    /// Picks in flight, with the document and icon each is for.
+    picks: Picks<(SessionKey, String)>,
 }
 
 impl IconsHost {
@@ -349,7 +349,7 @@ impl IconsHost {
         match action {
             IconsAction::Pick(name) => {
                 let request = PickRequest::open("icon").title("Replace Icon").filter("SVG image", &["svg"]);
-                self.picks.ask(files, request, name);
+                self.picks.ask(files, request, (document.clone(), name));
             }
             IconsAction::Dropped(name, file) => {
                 let bytes = dropped(files, &file, MAX_DRAWING_BYTES);
@@ -358,10 +358,10 @@ impl IconsHost {
         }
     }
 
-    /// Takes the answers of the picks in flight and sends what was picked.
-    pub fn poll(&mut self, files: &dyn Files, workspace: &mut ThemeWorkspace, document: &SessionKey) {
-        for (name, file, bytes) in self.picks.answered(files, MAX_DRAWING_BYTES) {
-            replace(workspace, document, name, &file, bytes);
+    /// Takes the answers of the picks in flight and sends what was picked to the document each was asked for.
+    pub fn poll(&mut self, files: &dyn Files, workspace: &mut ThemeWorkspace) {
+        for ((document, name), file, bytes) in self.picks.answered(files, MAX_DRAWING_BYTES) {
+            replace(workspace, &document, name, &file, bytes);
         }
     }
 }

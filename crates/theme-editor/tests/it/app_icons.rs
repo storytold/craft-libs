@@ -55,7 +55,7 @@ impl Panel {
             for action in out.app_icons {
                 host.run(action, &*service, &mut workspace, &key);
             }
-            host.poll(&*service, &mut workspace, &key);
+            host.poll(&*service, &mut workspace);
         });
         fixture.host(Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).build()));
         fixture.room(Vec2::new(480.0, 700.0)).settle();

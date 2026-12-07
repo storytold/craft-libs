@@ -240,8 +240,8 @@ impl ThemeWorkspace {
                     | AppIconsEdit::SetSmall { app, .. }
                     | AppIconsEdit::RemoveSmall { app, .. }
                     | AppIconsEdit::SetApp { app, .. }
-                    | AppIconsEdit::RemoveApp { app } => app.clone(),
-                    _ => return,
+                    | AppIconsEdit::RemoveApp { app } => Some(app.clone()),
+                    _ => None,
                 }),
                 _ => None,
             };
@@ -275,11 +275,12 @@ impl ThemeWorkspace {
                     let reason = errors.0.first().map_or_else(|| errors.to_string(), craft_theme::format::FormatError::message);
                     match (pack, icons) {
                         (Some(icon), _) => *self.icon_refusal = Some(IconRefusal { icon, reason }),
-                        (None, Some(app)) => *self.app_icon_refusal = Some(AppIconRefusal { app: Some(app), reason }),
+                        (None, Some(app)) => *self.app_icon_refusal = Some(AppIconRefusal { app, reason }),
                         (None, None) => session.set_refused(key.map(|key| Refusal { key, errors })),
                     }
                 }
-                Err(_) => return,
+                // A refusal without a reason to show (read-only, no companion) leaves the rest of the batch to be judged.
+                Err(_) => {}
             }
         }
     }

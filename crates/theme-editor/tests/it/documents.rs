@@ -502,7 +502,7 @@ fn a_file_save_embeds_the_edited_pack_and_leaves_the_library() {
 
 /// New pack on a theme that names a built-in set: the theme names an empty pack whose base is that set, as one undo
 /// step. Save adds the pack to the library under a free id (the library already has `shared-icons`) and the saved
-/// theme names that id.
+/// theme names that id. An undo after the save steps that pack, never the other theme's `shared-icons`.
 #[trial]
 fn a_new_pack_keeps_the_theme_s_set_as_its_base_and_save_adds_it_under_a_free_id() {
     let dir = tempfile::tempdir().unwrap();
@@ -532,6 +532,65 @@ fn a_new_pack_keeps_the_theme_s_set_as_its_base_and_save_adds_it_under_a_free_id
     assert_eq!(read_theme(&library_file(dir.path(), "mine")).icon_pack.map(|id| id.as_str().to_owned()), Some("shared-icons-2".to_owned()));
     assert_eq!(pack_file(dir.path(), "shared-icons").icons.get("close").map(|svg| svg.to_string()), Some("<svg id='other'/>".to_owned()));
     assert!(!desk.shown_session().is_dirty(), "notes: {:?}", desk.notes);
+
+    let session = desk.sessions.get_mut(&desk.shown).expect("the shown document is open");
+    assert!(session.step(Step::Undo), "the icon edit undoes");
+    assert_eq!(session.draft().icon_pack.as_ref().map(|id| id.as_str()), Some("shared-icons-2"), "the step names the saved pack");
+    assert!(session.is_dirty());
+    desk.passes(2);
+    let pack = desk.shown_session().pack().as_deref().cloned().expect("the session holds the saved pack");
+    assert_eq!((pack.id.as_str(), pack.icons.len()), ("shared-icons-2", 0), "the draft is the saved pack without the edit");
+    desk.run(ThemeCommands::Save);
+    desk.passes(3);
+    assert!(desk.notes.is_empty(), "notes: {:?}", desk.notes);
+    assert!(pack_file(dir.path(), "shared-icons-2").icons.is_empty(), "the undone edit is saved into the theme's pack");
+    assert_eq!(pack_file(dir.path(), "shared-icons").icons.get("close").map(|svg| svg.to_string()), Some("<svg id='other'/>".to_owned()));
+    assert_eq!(read_theme(&library_file(dir.path(), "mine")).icon_pack.map(|id| id.as_str().to_owned()), Some("shared-icons-2".to_owned()));
+}
+
+/// Save As to another folder that is the library folder adds the theme as Save As into the library does: the edited
+/// library pack is saved first and a new app-icon set is added, and the new theme names both; the original document
+/// drops its draft.
+#[trial]
+fn save_as_to_the_library_folder_by_its_path_writes_the_companion_drafts_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = desk_with_pack(dir.path());
+    replace_close(&mut desk, "<svg id='new'/>");
+    let session = desk.sessions.get_mut(&desk.shown).expect("the shown document is open");
+    session.edit(SessionEdit::new_app_icons("New app icons")).expect("the theme names no set");
+    let from = desk.shown.clone();
+    desk.run(ThemeCommands::SaveAs);
+    desk.files.queue(Picked::Saved { path: library_file(dir.path(), "copy"), file_type: None });
+    desk.name("Copy", Place::Elsewhere);
+    desk.passes(3);
+    assert!(desk.notes.is_empty(), "notes: {:?}", desk.notes);
+    let pack = pack_file(dir.path(), "rounded");
+    assert_eq!((pack.version, pack.icons.get("close").map(|svg| svg.to_string())), (2, Some("<svg id='new'/>".to_owned())));
+    let copy = read_theme(&library_file(dir.path(), "copy"));
+    assert_eq!(copy.icon_pack.map(|id| id.as_str().to_owned()), Some("rounded".to_owned()));
+    let set = copy.app_icons.expect("the copy names the new set");
+    assert_eq!(set_file(dir.path(), set.as_str()).id, set, "the set is in the library");
+    assert!(!desk.sessions.get(&from).expect("the original stays open").is_dirty(), "the original drops its draft");
+}
+
+/// Duplicate of a theme file copies its saved pack, not the edits its draft holds.
+#[trial]
+fn duplicate_of_a_theme_file_carries_its_saved_pack() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = elsewhere.path().join("shared.json");
+    std::fs::write(&path, shared_json("shared", "rounded", Some("<svg id='own'/>"))).unwrap();
+    let mut desk = Desk::over(dir.path(), None);
+    desk.open(&path);
+    replace_close(&mut desk, "<svg id='new'/>");
+    desk.run(ThemeCommands::Duplicate);
+    let copy = elsewhere.path().join("copy.json");
+    desk.files.queue(Picked::Saved { path: copy.clone(), file_type: None });
+    desk.name("Shared copy", Place::Elsewhere);
+    assert!(desk.notes.is_empty(), "notes: {:?}", desk.notes);
+    assert!(embedded_close(&copy).is_some_and(|close| close.contains("own") && !close.contains("new")), "{:?}", embedded_close(&copy));
+    let original = desk.sessions.get(SessionKey::File(Arc::from(path.as_path()))).expect("the original stays open");
+    assert!(original.is_pack_dirty(), "the original keeps its edit");
 }
 
 /// An app-icon set file text whose one entry, PhotoCraft's, has the master `master`.

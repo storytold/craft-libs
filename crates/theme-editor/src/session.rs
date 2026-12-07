@@ -237,6 +237,19 @@ pub enum EditRefused {
     Invalid(FormatErrors),
 }
 
+/// What the document commands read of a session: whether it has changes, and whether an undo or a redo would change
+/// it. The session writes it with each change, so a reader keys on its revision instead of comparing the drafts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PlainData)]
+#[non_exhaustive]
+pub struct SessionStatus {
+    /// The theme draft or a companion's draft has changes, or a companion has no file yet.
+    pub dirty: bool,
+    /// An undo would change the drafts.
+    pub can_undo: bool,
+    /// A redo would change the drafts.
+    pub can_redo: bool,
+}
+
 /// The document's value in the undo history: the theme and the drafts of the companions it names.
 #[derive(Clone, PartialEq)]
 struct Doc {
@@ -272,6 +285,7 @@ pub struct ThemeSession {
     gesture: Option<GestureId>,
     /// The last edit the session refused, until a later edit is taken.
     refused: Tracked<Option<Refusal>>,
+    status: Tracked<SessionStatus>,
 }
 
 impl ThemeSession {
@@ -279,7 +293,7 @@ impl ThemeSession {
         let packs = Drafted::new(file.as_ref(), &theme);
         let sets = Drafted::new(file.as_ref(), &theme);
         let doc = Doc { theme: Arc::clone(&theme), pack: (*packs.draft).clone(), icons: (*sets.draft).clone() };
-        ThemeSession {
+        let mut session = ThemeSession {
             source,
             file,
             history: EditHistory::new(&doc),
@@ -290,7 +304,10 @@ impl ThemeSession {
             sets,
             gesture: None,
             refused: Tracked::new(None),
-        }
+            status: Tracked::default(),
+        };
+        session.settle();
+        session
     }
 
     /// A read-only session of the built-in theme `theme`.
@@ -451,7 +468,24 @@ impl ThemeSession {
 
     /// Whether the document has changes: the theme draft or a companion's draft.
     pub fn is_dirty(&self) -> bool {
-        self.is_theme_dirty() || self.is_pack_dirty() || self.is_app_icons_dirty()
+        self.status.dirty
+    }
+
+    /// Whether the document has changes and whether an undo or a redo would change it, written with each change.
+    pub fn status(&self) -> &Tracked<SessionStatus> {
+        &self.status
+    }
+
+    /// Writes the status from the drafts and the history, when it changed: after every change of either.
+    fn settle(&mut self) {
+        let status = SessionStatus {
+            dirty: self.is_theme_dirty() || self.is_pack_dirty() || self.is_app_icons_dirty(),
+            can_undo: self.history.can_undo(),
+            can_redo: self.history.can_redo(),
+        };
+        if *self.status != status {
+            *self.status = status;
+        }
     }
 
     /// A count that moves with every write of the theme draft or a companion's draft: the document's revision.
@@ -520,6 +554,8 @@ impl ThemeSession {
             SessionEdit::Companion { edit: CompanionEdit::IconPack(edit), label } => self.companion_edit::<PackKind>(&edit, label)?,
             SessionEdit::Companion { edit: CompanionEdit::AppIcons(edit), label } => self.companion_edit::<SetKind>(&edit, label)?,
         }
+        // A gesture's Begin and Cancel change the history alone.
+        self.settle();
         Ok(())
     }
 
@@ -557,14 +593,17 @@ impl ThemeSession {
     /// Makes `doc` the drafts, writing each tracked value only when it changes, so an edit that changes nothing moves
     /// no revision. The theme draft takes the saved theme's version; each companion's draft is the draft of the
     /// library file of its kind the theme names (that file's saved version when `doc` holds none of it) and takes its
-    /// saved version.
-    fn write_doc(&mut self, doc: Doc) {
+    /// saved version. A new companion the store saved under another id is named by that id.
+    fn write_doc(&mut self, mut doc: Doc) {
+        self.packs.follow_renames(&mut doc);
+        self.sets.follow_renames(&mut doc);
         let theme = self.with_saved_version(doc.theme);
         self.packs.normalise(&theme, doc.pack);
         self.sets.normalise(&theme, doc.icons);
         if *self.draft != theme {
             *self.draft = theme;
         }
+        self.settle();
     }
 
     /// `theme` with the saved theme's version: a value from before the last save (an undo step, a gesture that ran
@@ -585,12 +624,12 @@ impl ThemeSession {
 
     /// An undo would change the draft.
     pub fn can_undo(&self) -> bool {
-        self.history.can_undo()
+        self.status.can_undo
     }
 
     /// A redo would change the draft.
     pub fn can_redo(&self) -> bool {
-        self.history.can_redo()
+        self.status.can_redo
     }
 
     /// Steps the drafts back or forward, ending a running gesture. False when there is nowhere to go.
@@ -634,14 +673,21 @@ impl ThemeSession {
     /// `theme` as a file with the unknown keys of the file the session's theme was read from. A theme file outside the
     /// library carries the drafts of the companions the theme names.
     pub(crate) fn file_of(&self, theme: ThemeDef) -> Result<ThemeFile, FormatErrors> {
+        let mut file = self.saved_file_of(theme)?;
+        if self.path().is_some() {
+            self.embed_drafts(&mut file);
+        }
+        Ok(file)
+    }
+
+    /// `theme` as a file with the unknown keys of the file the session's theme was read from, carrying the saved
+    /// companions that file carries (what Duplicate copies).
+    pub(crate) fn saved_file_of(&self, theme: ThemeDef) -> Result<ThemeFile, FormatErrors> {
         let mut file = match &self.file {
             Some(file) => file.clone(),
             None => format::to_file(&theme)?,
         };
         file.theme = theme;
-        if self.path().is_some() {
-            self.embed_drafts(&mut file);
-        }
         // A set stays embedded only while the theme still names it.
         if file.embedded.icon_pack.as_ref().map(|pack| &pack.pack.id) != file.theme.icon_pack.as_ref() {
             file.embedded.icon_pack = None;
@@ -735,6 +781,7 @@ impl ThemeSession {
         self.set_refused(None);
         self.write_doc(Doc { theme, pack: None, icons: None });
         self.history = EditHistory::new(&self.doc());
+        self.settle();
     }
 
     /// The saved theme as theme file text, with the unknown keys of its file.

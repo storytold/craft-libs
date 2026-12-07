@@ -12,16 +12,17 @@ use craft_host::{AppInfo, Host};
 use craft_settings::Settings;
 use craft_theme::{AppId, AppSizes};
 use craft_theme_editor::{
-    AppIconsHost, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RootTheme, SessionKey, ShownDocument, SuiteApp,
-    ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeWorkspace, parse_sizes,
+    AppIconsHost, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RootTheme, SavesInFlight, SessionKey, SessionStatus,
+    ShownDocument, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeWorkspace, parse_sizes,
 };
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
-use craft_ui::contract::{Bind, BodyCx, CommandSet as _, Revision, Tracked};
+use craft_ui::contract::{Bind, BodyCx, CommandSet as _, MemoProps, Revision, Tracked};
 use craft_ui::docking::DockConfig;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::popover::DropVeil;
 use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::commands::{CommandInput, CommandState, CommandStates, EditCommands};
+use craft_ui::runtime::derived::derived;
 use craft_ui::runtime::drag::OsFile;
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::runtime::frame::{self, FrameInput, FrameOutput};
@@ -68,10 +69,8 @@ pub struct Gallery {
     noted: HashSet<String>,
     /// A command changed the viewer since the settings were last compared.
     command_ran: bool,
-    /// The app-scope command states: the front component's stories' and the theme document commands', with that
-    /// component and which document commands apply. Rebuilt only when either changes, so an idle frame keeps one
-    /// revision.
-    command_states: (Option<&'static str>, [bool; ThemeCommands::ALL.len()], [bool; 2], Tracked<CommandStates>),
+    /// The app-scope command states the runtime reads, and the derived build they were last written from.
+    command_states: (Arc<CommandStates>, Tracked<CommandStates>),
 }
 
 impl Gallery {
@@ -126,7 +125,7 @@ impl Gallery {
             ran_documents: Vec::new(),
             noted: HashSet::new(),
             command_ran: false,
-            command_states: (None, [false; ThemeCommands::ALL.len()], [false; 2], Tracked::default()),
+            command_states: (Arc::default(), Tracked::default()),
         }
     }
 
@@ -190,6 +189,37 @@ impl Gallery {
         }
     }
 
+    /// Keeps the app-scope command states current: the stories' of the component whose tab is in front, and the theme
+    /// document commands' and Undo and Redo's for the shown document. They are built again only when what they read
+    /// changed (that component, the shown document, its session's status, the saves in flight), and reach the runtime
+    /// as the next frame's input. App-scope command states are one input per frame, so only the stories of the
+    /// component shown reach it; the Overview, the Theme dock and a frame with no such tab give none.
+    fn follow_command_states(&mut self, ctx: &egui::Context) {
+        let Gallery { viewer, documents, host, .. } = self;
+        let (front, shown, sessions) = (front_component(viewer), viewer.shown(), &viewer.themes.sessions);
+        let key = CommandsKey { front, shown, status: sessions.get(shown).map(ThemeSession::status), saves: documents.saves() };
+        let states = derived(ctx, egui::Id::NULL.with("craft-ui-gallery.command-states"), &key, || {
+            let browser = &viewer.browser;
+            let stories = front
+                .into_iter()
+                .flat_map(|type_name| browser.catalog.stories_of(type_name).iter().map(|&at| &browser.catalog.entries[at].registration.story));
+            let mut states = craft_ui::testing::Story::command_states(stories);
+            for command in ThemeCommands::ALL {
+                states.set(command, CommandState::new().enabled(documents.is_enabled(command, sessions, shown, host.files())));
+            }
+            let session = sessions.get(shown);
+            states.set(EditCommands::Undo, CommandState::new().enabled(session.is_some_and(ThemeSession::can_undo)));
+            states.set(EditCommands::Redo, CommandState::new().enabled(session.is_some_and(ThemeSession::can_redo)));
+            states
+        });
+        if !Arc::ptr_eq(&states, &self.command_states.0) {
+            *self.command_states.1 = (*states).clone();
+            self.command_states.0 = states;
+            // `frame_input` takes the new states, in the next frame.
+            ctx.request_repaint();
+        }
+    }
+
     /// Shows what the settings and a dropped file have to say, once each, as toasts.
     fn announce(&mut self, ctx: &egui::Context) {
         let drafts = self.drafts.as_mut().and_then(craft_theme_editor::Drafts::take_note);
@@ -200,6 +230,16 @@ impl Gallery {
             }
         }
     }
+}
+
+/// What the app-scope command states are built from.
+#[derive(MemoProps)]
+struct CommandsKey<'a> {
+    front: Option<&'static str>,
+    #[memo_props(hash = "a theme id or a path")]
+    shown: &'a SessionKey,
+    status: Option<&'a Tracked<SessionStatus>>,
+    saves: &'a Tracked<SavesInFlight>,
 }
 
 /// The app the gallery runs as, which the App icons panel lists with the icon the app ships.
@@ -437,26 +477,7 @@ fn rerun_for_output(ctx: &egui::Context, reason: &'static str) {
 
 impl ShellApp for Gallery {
     fn frame_input(&mut self) -> FrameInput {
-        // App-scope command states are one input per frame, so only the stories of the component shown reach it; the
-        // Overview, the Theme dock and a frame with no such tab give none.
-        let browser = &self.viewer.browser;
-        let front = front_component(&self.viewer);
-        let (sessions, shown, files) = (&self.viewer.themes.sessions, self.viewer.shown(), self.host.files());
-        let documents = ThemeCommands::ALL.map(|command| self.documents.is_enabled(command, sessions, shown, files));
-        let history = sessions.get(shown).map_or([false; 2], |session| [session.can_undo(), session.can_redo()]);
-        if front != self.command_states.0 || documents != self.command_states.1 || history != self.command_states.2 {
-            let stories = front
-                .into_iter()
-                .flat_map(|type_name| browser.catalog.stories_of(type_name).iter().map(|&at| &browser.catalog.entries[at].registration.story));
-            let mut states = craft_ui::testing::Story::command_states(stories);
-            for (command, enabled) in ThemeCommands::ALL.into_iter().zip(documents) {
-                states.set(command, CommandState::new().enabled(enabled));
-            }
-            states.set(EditCommands::Undo, CommandState::new().enabled(history[0]));
-            states.set(EditCommands::Redo, CommandState::new().enabled(history[1]));
-            self.command_states = (front, documents, history, Tracked::new(states));
-        }
-        FrameInput::new(self.viewer.env.clone()).commands(CommandInput::new().states(&self.command_states.3)).host(Arc::clone(&self.host))
+        FrameInput::new(self.viewer.env.clone()).commands(CommandInput::new().states(&self.command_states.1)).host(Arc::clone(&self.host))
     }
 
     fn output(&mut self, output: FrameOutput) {
@@ -533,11 +554,11 @@ impl ShellApp for Gallery {
         for action in std::mem::take(&mut self.viewer.themes.icon_actions) {
             self.icons_host.run(action, files, &mut self.viewer.themes, &shown);
         }
-        self.icons_host.poll(files, &mut self.viewer.themes, &shown);
+        self.icons_host.poll(files, &mut self.viewer.themes);
         for action in std::mem::take(&mut self.viewer.themes.app_icon_actions) {
             self.app_icons_host.run(action, files, &mut self.viewer.themes, &shown);
         }
-        self.app_icons_host.poll(files, &mut self.viewer.themes, &shown);
+        self.app_icons_host.poll(files, &mut self.viewer.themes);
         for out in std::mem::take(&mut self.ran_documents) {
             self.take_documents(out, ctx);
         }
@@ -575,6 +596,9 @@ impl ShellApp for Gallery {
 
     fn close_requested(&mut self) -> CloseDecision {
         self.persisted.save();
+        if let Some(drafts) = self.drafts.as_mut() {
+            drafts.flush(&self.viewer.themes.sessions);
+        }
         CloseDecision::Close
     }
 
@@ -624,6 +648,7 @@ impl ShellApp for Gallery {
         if self.viewer.sync_root() {
             ui.ctx().request_repaint();
         }
+        self.follow_command_states(ui.ctx());
         self.announce(ui.ctx());
         // The controls change the viewer only on input, and a command only in `output`: a pass with neither has
         // nothing new to save.

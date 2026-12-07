@@ -207,12 +207,17 @@ impl Drafts {
     }
 
     /// The sessions of the drafts earlier runs left, read through `files`, the newest record of each document. Each
-    /// record's key is adopted, so the session's next write replaces it; an older record of the same theme is removed.
+    /// record's key is adopted, so the session's next write replaces it; an older record of the same theme is removed,
+    /// and so is a record no session comes from, with a note. A record that cannot be read now stays for the next run.
     pub fn restore(&mut self, files: &dyn Files) -> Vec<ThemeSession> {
         let mut restored: Vec<ThemeSession> = Vec::new();
         for left in self.store.leftovers(files) {
-            let session = left.bytes.as_deref().and_then(|bytes| serde_json::from_slice::<Record>(bytes).ok()).and_then(|record| record.restore());
-            let Some(session) = session else { continue };
+            let Some(bytes) = left.bytes.as_deref() else { continue };
+            let Some(session) = serde_json::from_slice::<Record>(bytes).ok().and_then(|record| record.restore()) else {
+                self.store.remove(&left);
+                self.note = Some("A theme draft could not be restored and was removed".to_owned());
+                continue;
+            };
             if restored.iter().any(|kept| kept.key() == session.key()) {
                 self.store.remove(&left);
                 continue;
@@ -247,10 +252,7 @@ impl Drafts {
             let Some((session, revision)) = editable.iter().zip(&docs).find(|(_, d)| d.id == doc).map(|(session, d)| (*session, d.revision)) else {
                 continue;
             };
-            let written = Record::of(session)
-                .ok_or_else(|| "the draft is not a valid theme".to_owned())
-                .and_then(|record| serde_json::to_vec(&record).map_err(|error| error.to_string()));
-            let bytes = match written {
+            let bytes = match record_bytes(session) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     let _ = self.sent.send(Written { doc, revision, result: Err(error) });
@@ -275,6 +277,20 @@ impl Drafts {
         self.timer.deadline()
     }
 
+    /// Writes the record of every editable session with changes now, on this thread: what the app does as it quits, so
+    /// the edits of the last interval are kept too. A write already running for such a session writes nothing.
+    pub fn flush(&mut self, sessions: &Sessions) {
+        for session in sessions.iter().filter(|session| !session.is_read_only() && session.is_dirty()) {
+            let doc = self.doc(session.key());
+            self.invalidate(doc);
+            let (revision, name) = (session.revision(), session.id().as_str().to_owned());
+            match record_bytes(session).and_then(|bytes| self.store.write(doc, &name, revision, &bytes)) {
+                Ok(()) => self.timer.mark_autosaved(doc, revision),
+                Err(error) => self.note = Some(error),
+            }
+        }
+    }
+
     /// Removes the record of the session of `key`, whose draft was saved or dropped.
     pub fn discard(&mut self, key: impl Into<SessionKey>) {
         if let Some(&doc) = self.docs.get(&key.into()) {
@@ -288,4 +304,10 @@ impl Drafts {
     pub fn take_note(&mut self) -> Option<String> {
         self.note.take()
     }
+}
+
+/// The record of `session`'s draft, as the store keeps it.
+fn record_bytes(session: &ThemeSession) -> Result<Vec<u8>, String> {
+    let record = Record::of(session).ok_or_else(|| "the draft is not a valid theme".to_owned())?;
+    serde_json::to_vec(&record).map_err(|error| error.to_string())
 }

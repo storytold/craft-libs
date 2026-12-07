@@ -23,14 +23,14 @@ use craft_theme::format::{self, ThemeFile};
 use craft_theme::{AppIconSetId, IconPackId, ModePins, ModeSeeds, ThemeDef, ThemeId, Variants, app_icons, builtins, icon_pack};
 use craft_theme_store::{FileStamp, Op, OpOutput, StoreError, SuiteClient};
 use craft_ui::choice::Segmented;
-use craft_ui::contract::{Bind, CommandSet, Entry, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, CommandSet, Entry, PlainData, Show as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, Prompt, StackDialog, dialog_id};
 use craft_ui::form::{Field, Help};
 use craft_ui::patterns::form_dialogs::FormDialog;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::text::TextField;
 use egui::Ui;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -468,7 +468,10 @@ struct Embedding {
 pub struct ThemeDocuments {
     asked: Vec<DocumentDialog>,
     naming: Option<Naming>,
+    /// The conflict the open question is about.
     conflict: Option<Conflict>,
+    /// Conflicts that came while a question was open, with their questions, asked in turn.
+    waiting_conflicts: VecDeque<(Conflict, ConflictDialog)>,
     picks: Vec<(PickId, PickFor)>,
     imports: BTreeMap<u64, Then>,
     /// New themes the store imported, waiting for the library to list them.
@@ -483,8 +486,18 @@ pub struct ThemeDocuments {
     companion_saving: Option<CompanionSaving>,
     /// New companions on their way into the library, by import request.
     companion_imports: BTreeMap<u64, CompanionSaving>,
-    /// New companions the store imported under the id given, waiting for the library to list them with their stamps.
-    companion_listing: Vec<(CompanionSaving, String)>,
+    saves: Tracked<SavesInFlight>,
+}
+
+/// The saves the document steps wait for, which hold Save back: a library save (a theme, or a companion before it), and
+/// the theme files waiting for library sets to embed.
+#[derive(Clone, Debug, Default, PartialEq, PlainData)]
+#[non_exhaustive]
+pub struct SavesInFlight {
+    /// A save into the library runs.
+    pub library: bool,
+    /// The theme files whose save waits for the library's copies of the sets they name.
+    pub files: Vec<SessionKey>,
 }
 
 impl ThemeDocuments {
@@ -495,7 +508,8 @@ impl ThemeDocuments {
 
     /// Whether `command` applies to the document `shown` now: Save to an editable document with changes and no save in
     /// flight, Save As and Duplicate to any open document, Add to Library to a theme file, Open while the file service
-    /// can pick.
+    /// can pick. It reads the sessions' [`status`](ThemeSession::status) and [`saves`](Self::saves), so a caller keys on
+    /// their revisions.
     pub fn is_enabled(&self, command: ThemeCommands, sessions: &Sessions, shown: &SessionKey, files: &dyn Files) -> bool {
         let session = sessions.get(shown);
         match command {
@@ -503,17 +517,39 @@ impl ThemeDocuments {
             ThemeCommands::Open => files.can_pick(),
             ThemeCommands::Save => {
                 session.is_some_and(|session| !session.is_read_only() && session.is_dirty())
-                    && self.saving.is_none()
-                    && !self.is_saving_companion()
-                    && !self.is_embedding(shown)
+                    && !self.saves.library
+                    && !self.saves.files.contains(shown)
             }
             ThemeCommands::SaveAs | ThemeCommands::Duplicate => session.is_some(),
             ThemeCommands::AddToLibrary => session.is_some_and(|session| session.path().is_some()),
         }
     }
 
+    /// The saves in flight, written when they change.
+    pub fn saves(&self) -> &Tracked<SavesInFlight> {
+        &self.saves
+    }
+
+    /// Writes the saves in flight, when they changed: at the end of each step.
+    fn settle(&mut self) {
+        let saves = SavesInFlight {
+            library: self.saving.is_some() || self.is_saving_companion(),
+            files: self
+                .embedding
+                .iter()
+                .filter_map(|pending| match &pending.landing {
+                    Landing::Save { key, .. } => Some(key.clone()),
+                    _ => None,
+                })
+                .collect(),
+        };
+        if *self.saves != saves {
+            *self.saves = saves;
+        }
+    }
+
     fn is_saving_companion(&self) -> bool {
-        self.companion_saving.is_some() || !self.companion_imports.is_empty() || !self.companion_listing.is_empty()
+        self.companion_saving.is_some() || !self.companion_imports.is_empty()
     }
 
     fn is_embedding(&self, key: &SessionKey) -> bool {
@@ -522,6 +558,12 @@ impl ThemeDocuments {
 
     /// Starts `command` on the document `cx` shows.
     pub fn run(&mut self, command: ThemeCommands, cx: DocumentCx<'_>) -> DocumentsOutput {
+        let out = self.start(command, cx);
+        self.settle();
+        out
+    }
+
+    fn start(&mut self, command: ThemeCommands, cx: DocumentCx<'_>) -> DocumentsOutput {
         let mut out = DocumentsOutput::default();
         let shown = cx.shown.clone();
         match command {
@@ -590,6 +632,12 @@ impl ThemeDocuments {
 
     /// Takes the name dialog's answer; `None` when it was cancelled.
     pub fn named(&mut self, answer: Option<NameAnswer>, cx: DocumentCx<'_>) -> DocumentsOutput {
+        let out = self.take_name(answer, cx);
+        self.settle();
+        out
+    }
+
+    fn take_name(&mut self, answer: Option<NameAnswer>, cx: DocumentCx<'_>) -> DocumentsOutput {
         let mut out = DocumentsOutput::default();
         let (Some(naming), Some(answer)) = (self.naming.take(), answer) else { return out };
         let Some(id) = slug(&answer.name) else { return out };
@@ -603,7 +651,8 @@ impl ThemeDocuments {
                     theme.name = answer.name.trim().to_owned();
                     theme.version = 1;
                     let from = (save_as && !session.is_read_only()).then(|| from.clone());
-                    Ok(session.file_of(theme).and_then(|file| made(file, from)))
+                    let file = if save_as { session.file_of(theme) } else { session.saved_file_of(theme) };
+                    Ok(file.and_then(|file| made(file, from)))
                 }
                 None => Err(()),
             },
@@ -617,27 +666,9 @@ impl ThemeDocuments {
             Err(()) => return out,
         };
         let place = if naming == Naming::New { Place::Library } else { answer.place };
-        let mut made = made;
-        let save_as = match &naming {
-            Naming::SaveAs(from) => cx.sessions.get(from).filter(|session| !session.is_read_only()).map(|session| (from.clone(), session)),
-            _ => None,
-        };
         match place {
-            Place::Library => {
-                // The new theme names the companions' drafts, so they are written first, as Save writes them.
-                if let Some((from, session)) = save_as
-                    && let Some((file, source)) = session.next_to_save(None)
-                {
-                    self.save_companion(cx.suite, source, CompanionSaving { key: from, file, then: After::Import(made) }, &mut out);
-                    return out;
-                }
-                self.import(cx.suite, made.text, Then::Show(made.from));
-            }
+            Place::Library => self.to_library(made, cx, &mut out),
             Place::Elsewhere => {
-                // A theme file outside the library carries the companions' drafts.
-                if let Some((_, session)) = save_as {
-                    session.embed_drafts(&mut made.file);
-                }
                 let name = format!("{}.json", made.file.theme.id.as_str());
                 let mut request =
                     PickRequest::save("theme").title("Save Theme").filter("Theme", &["json"]).suggested_extension("json").file_name(name);
@@ -647,7 +678,8 @@ impl ThemeDocuments {
                     request = request.directory(folder);
                 }
                 if cx.files.browser_saves() {
-                    self.write_embedding(made.file, Landing::Browser { request }, cx, &mut out);
+                    let (file, _) = outside(made, cx.sessions);
+                    self.write_embedding(file, Landing::Browser { request }, cx, &mut out);
                 } else {
                     self.picks.push((cx.files.pick(request), PickFor::Save(made)));
                 }
@@ -656,22 +688,35 @@ impl ThemeDocuments {
         out
     }
 
-    /// Takes the conflict dialog's answer; `None` when it was cancelled.
+    /// Takes the conflict dialog's answer; `None` when it was cancelled. A conflict that waited asks next.
     pub fn resolved(&mut self, choice: Option<ConflictChoice>, cx: DocumentCx<'_>) -> DocumentsOutput {
         let mut out = DocumentsOutput::default();
-        let (Some(conflict), Some(choice)) = (self.conflict.take(), choice) else { return out };
+        if let (Some(conflict), Some(choice)) = (self.conflict.take(), choice) {
+            self.resolve(conflict, choice, cx, &mut out);
+        }
+        if self.conflict.is_none()
+            && let Some((conflict, dialog)) = self.waiting_conflicts.pop_front()
+        {
+            self.conflict = Some(conflict);
+            self.asked.push(DocumentDialog::Conflict(dialog));
+        }
+        self.settle();
+        out
+    }
+
+    fn resolve(&mut self, conflict: Conflict, choice: ConflictChoice, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
         let key = match conflict {
             Conflict::Theme(key) => key,
             Conflict::Companion(saving) => {
                 if choice == ConflictChoice::Overwrite {
-                    self.overwrite_companion(saving, cx, &mut out);
+                    self.overwrite_companion(saving, cx, out);
                 }
-                return out;
+                return;
             }
         };
         match choice {
-            ConflictChoice::Reload => self.reload(&key, cx, &mut out),
-            ConflictChoice::Overwrite => self.overwrite(&key, cx, &mut out),
+            ConflictChoice::Reload => self.reload(&key, cx, out),
+            ConflictChoice::Overwrite => self.overwrite(&key, cx, out),
             ConflictChoice::SaveAs => {
                 if let Some(session) = cx.sessions.get(&key) {
                     let name = session.draft().name.clone();
@@ -679,12 +724,17 @@ impl ThemeDocuments {
                 }
             }
         }
-        out
     }
 
     /// Takes the answers that came in: picks, imports, reloads and the library save. The host calls it each frame
     /// after [`ThemeLibrary::sync`], which takes the suite's new snapshot.
-    pub fn poll(&mut self, mut cx: DocumentCx<'_>) -> DocumentsOutput {
+    pub fn poll(&mut self, cx: DocumentCx<'_>) -> DocumentsOutput {
+        let out = self.take_answers(cx);
+        self.settle();
+        out
+    }
+
+    fn take_answers(&mut self, mut cx: DocumentCx<'_>) -> DocumentsOutput {
         let mut out = DocumentsOutput::default();
         let picks = std::mem::take(&mut self.picks);
         for (pick, purpose) in picks {
@@ -722,8 +772,14 @@ impl ThemeDocuments {
             }
         }
         self.take_store_answers(&mut cx, &mut out);
+        let snapshot = Arc::clone(cx.suite.snapshot());
         let listing = std::mem::take(&mut self.listing);
         for (id, from) in listing {
+            // The snapshot that carries an import's result lists its file: one that lists it no more lost it since.
+            if !snapshot.index.iter().any(|entry| entry.id == id) {
+                out.notes.push(gone_note(id.as_str()));
+                continue;
+            }
             if cx.list.get(&id).is_none() {
                 self.listing.push((id, from));
                 continue;
@@ -867,15 +923,23 @@ impl ThemeDocuments {
 
     fn ask_conflict(&mut self, key: &SessionKey, sessions: &Sessions) {
         let name = sessions.get(key).map(|session| session.draft().name.clone()).unwrap_or_default();
-        self.conflict = Some(Conflict::Theme(key.clone()));
-        self.asked.push(DocumentDialog::Conflict(ConflictDialog { id: dialog_id("theme.conflict"), name, companion: None, open: true }));
+        self.ask_about(Conflict::Theme(key.clone()), ConflictDialog { id: dialog_id("theme.conflict"), name, companion: None, open: true });
     }
 
     fn ask_companion_conflict(&mut self, saving: CompanionSaving) {
         let name = saving.file.name().to_owned();
         let companion = Some(saving.file.companion());
-        self.conflict = Some(Conflict::Companion(saving));
-        self.asked.push(DocumentDialog::Conflict(ConflictDialog { id: dialog_id("theme.conflict"), name, companion, open: true }));
+        self.ask_about(Conflict::Companion(saving), ConflictDialog { id: dialog_id("theme.conflict"), name, companion, open: true });
+    }
+
+    /// Asks `dialog` about `conflict` now, or once the questions asked before it are answered.
+    fn ask_about(&mut self, conflict: Conflict, dialog: ConflictDialog) {
+        if self.conflict.is_some() {
+            self.waiting_conflicts.push_back((conflict, dialog));
+        } else {
+            self.conflict = Some(conflict);
+            self.asked.push(DocumentDialog::Conflict(dialog));
+        }
     }
 
     /// Writes the companion of `saving`, from `source`, to the library: over its file, against the stamp it was read
@@ -928,17 +992,18 @@ impl ThemeDocuments {
         for request in requests {
             let Some(result) = snapshot.result(request) else { continue };
             let Some(saving) = self.companion_imports.remove(&request) else { continue };
-            match result {
-                Ok(output) => {
-                    if let Some(id) = imported_id(output) {
-                        self.companion_listing.push((saving, id.to_owned()));
-                    }
+            let id = match result {
+                Ok(output) => match imported_id(output) {
+                    Some(id) => id.to_owned(),
+                    None => continue,
+                },
+                Err(error) => {
+                    out.notes.push(format!("The {} was not added to the library: {error}", saving.file.companion().noun()));
+                    continue;
                 }
-                Err(error) => out.notes.push(format!("The {} was not added to the library: {error}", saving.file.companion().noun())),
-            }
-        }
-        let listing = std::mem::take(&mut self.companion_listing);
-        for (saving, id) in listing {
+            };
+            // The snapshot that carries the import's result lists the file under the id the store gave: one that does
+            // not lost it since.
             match library_stamp(&snapshot, saving.file.companion(), &id) {
                 Some(stamp) => {
                     let CompanionSaving { key, file, then } = saving;
@@ -946,7 +1011,7 @@ impl ThemeDocuments {
                         self.companion_landed(CompanionSaving { key, file, then }, CompanionSource::library(stamp), cx, out);
                     }
                 }
-                None => self.companion_listing.push((saving, id)),
+                None => out.notes.push(gone_note(&id)),
             }
         }
     }
@@ -1116,11 +1181,21 @@ impl ThemeDocuments {
     /// path is in the library folder, else as a theme file that opens as its own document.
     fn save_made_to(&mut self, path: &Path, made: Made, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
         if cx.suite.is_library_file(path) {
-            self.import(cx.suite, made.text, Then::Show(made.from));
+            self.to_library(made, cx, out);
             return;
         }
-        let Made { file, from, .. } = made;
+        let (file, from) = outside(made, cx.sessions);
         self.write_embedding(file, Landing::New { path: path.to_path_buf(), from }, cx, out);
+    }
+
+    /// Adds the new theme `made` to the library. It names the companion drafts of the session it came from (Save As),
+    /// so those with changes or no file yet are written first, as Save writes them.
+    fn to_library(&mut self, made: Made, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
+        let next = made.from.as_ref().and_then(|from| Some((from.clone(), cx.sessions.get(from)?.next_to_save(None)?)));
+        match next {
+            Some((key, (file, source))) => self.save_companion(cx.suite, source, CompanionSaving { key, file, then: After::Import(made) }, out),
+            None => self.import(cx.suite, made.text, Then::Show(made.from)),
+        }
     }
 }
 
@@ -1154,9 +1229,24 @@ fn land(file: ThemeFile, landing: Landing, cx: DocumentCx<'_>, out: &mut Documen
     }
 }
 
+/// The note for a file the store added that the library no longer lists (another app removed it).
+fn gone_note(id: &str) -> String {
+    format!("{id} was added to the library but is no longer in it")
+}
+
 /// The note for a set the theme names that the library does not hold.
 fn missing_note(file: &ThemeFile, kind: &str, id: &str) -> String {
     format!("{} names the {kind} {id}, which is not in the library; the file is saved without it", file.theme.name)
+}
+
+/// The theme file of `made` as a file outside the library holds it: with the drafts of the companions it names, from
+/// the session it came from (Save As); and that session.
+fn outside(made: Made, sessions: &Sessions) -> (ThemeFile, Option<SessionKey>) {
+    let Made { mut file, from, .. } = made;
+    if let Some(session) = from.as_ref().and_then(|from| sessions.get(from)) {
+        session.embed_drafts(&mut file);
+    }
+    (file, from)
 }
 
 /// A shorter-lived copy of `cx`, for a step inside a step.

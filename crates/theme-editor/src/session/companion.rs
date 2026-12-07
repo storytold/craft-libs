@@ -160,6 +160,7 @@ pub(super) trait Kind: Sized {
     fn named(theme: &ThemeDef) -> Option<&Self::Id>;
     fn set_named(theme: &mut ThemeDef, id: Self::Id);
     fn id(def: &Self::Def) -> &Self::Id;
+    fn set_id(def: &mut Self::Def, id: Self::Id);
     fn parse_id(text: &str) -> Option<Self::Id>;
     fn version(def: &Self::Def) -> u32;
     fn set_version(def: &mut Self::Def, version: u32);
@@ -200,6 +201,9 @@ impl Kind for PackKind {
     }
     fn id(def: &IconPackDef) -> &IconPackId {
         &def.id
+    }
+    fn set_id(def: &mut IconPackDef, id: IconPackId) {
+        def.id = id;
     }
     fn parse_id(text: &str) -> Option<IconPackId> {
         IconPackId::parse_user(text).ok()
@@ -287,6 +291,9 @@ impl Kind for SetKind {
     fn id(def: &AppIconSetDef) -> &AppIconSetId {
         &def.id
     }
+    fn set_id(def: &mut AppIconSetDef, id: AppIconSetId) {
+        def.id = id;
+    }
     fn parse_id(text: &str) -> Option<AppIconSetId> {
         AppIconSetId::parse_user(text).ok()
     }
@@ -368,13 +375,16 @@ pub(super) struct Drafted<K: Kind> {
     /// The saved value of the companion the theme draft names, which the draft differs from.
     pub(super) saved: Tracked<Option<Arc<K::Def>>>,
     bases: BTreeMap<K::Id, Base<K>>,
+    /// New companions the store saved under another id (theirs was taken), by the id they had: the undo history still
+    /// names that one.
+    renamed: BTreeMap<K::Id, K::Id>,
 }
 
 impl<K: Kind> Drafted<K> {
     /// The companion `theme` names, from the copy `file` carries (only a theme file outside the library carries one;
     /// it is the companion's saved value).
     pub(super) fn new(file: Option<&ThemeFile>, theme: &ThemeDef) -> Self {
-        let mut drafted = Drafted { draft: Tracked::new(None), saved: Tracked::new(None), bases: BTreeMap::new() };
+        let mut drafted = Drafted { draft: Tracked::new(None), saved: Tracked::new(None), bases: BTreeMap::new(), renamed: BTreeMap::new() };
         if let Some(file) = file {
             drafted.take_embedded(file);
         }
@@ -406,6 +416,17 @@ impl<K: Kind> Drafted<K> {
         }
     }
 
+    /// Makes `doc` name the saved companion in place of a new one the store saved under another id, in the theme and
+    /// in the part: an undo step from before that save names the new one's id.
+    pub(super) fn follow_renames(&self, doc: &mut Doc) {
+        let Some(new) = K::named(&doc.theme).cloned() else { return };
+        let Some(saved) = self.renamed.get(&new) else { return };
+        K::set_named(Arc::make_mut(&mut doc.theme), saved.clone());
+        if let Some(part) = K::part(doc).as_mut().filter(|part| *K::id(part) == new) {
+            K::set_id(Arc::make_mut(part), saved.clone());
+        }
+    }
+
     /// Makes `part` the draft of the companion `theme` names, or that companion's saved value when `part` is another
     /// one or none, with the saved version number; writes each tracked value only when it changes.
     pub(super) fn normalise(&mut self, theme: &ThemeDef, part: Option<Arc<K::Def>>) {
@@ -429,17 +450,17 @@ impl<K: Kind> Drafted<K> {
     }
 
     /// A new empty companion for `theme`, held as a base with no file: id `<theme-slug><suffix>`, with `-2`, `-3`…
-    /// past ids the session holds (the store gives a free one at Save).
+    /// past ids the session holds or held (the store gives a free one at Save).
     pub(super) fn add_new(&mut self, theme: &ThemeDef) -> Result<Arc<K::Def>, FormatErrors> {
         /// The longest stem with its suffix that leaves room for a `-<n>` within an id's 64 bytes.
         const STEM: usize = 58;
         let mut stem = crate::document::slug(&theme.name).map_or_else(|| "theme".to_owned(), |slug| slug.as_str().to_owned());
         stem.truncate(STEM - K::SUFFIX.len());
         let stem = format!("{}{}", stem.trim_end_matches('-'), K::SUFFIX);
-        let id = (1..=self.bases.len() + 1)
+        let id = (1..=self.bases.len() + self.renamed.len() + 1)
             .map(|n| if n == 1 { stem.clone() } else { format!("{stem}-{n}") })
             .filter_map(|text| K::parse_id(&text))
-            .find(|id| !self.bases.contains_key(id))
+            .find(|id| !self.bases.contains_key(id) && !self.renamed.contains_key(id))
             .ok_or_else(|| FormatErrors(vec![FormatError { path: vec!["id".to_owned()], kind: ErrorKind::BadValue { expected: "an id" } }]))?;
         let def = K::fresh(theme, id.clone());
         K::validate(&def)?;
@@ -513,7 +534,8 @@ impl<K: Kind> Drafted<K> {
     }
 
     /// Takes a finished save: `file`, from `source`, is that companion's saved value. When the store gave a new
-    /// companion another id, `doc` names that one in place of the new one, and its draft is the file.
+    /// companion another id, `doc` names that one in place of the new one, and its draft is the file; undo steps that name
+    /// the new one name the saved one from then on.
     pub(super) fn saved(&mut self, doc: &mut Doc, file: K::File, source: CompanionSource) {
         let id = K::id(K::def(&file)).clone();
         if let Some(named) = K::named(&doc.theme).cloned()
@@ -521,6 +543,7 @@ impl<K: Kind> Drafted<K> {
             && self.bases.get(&named).is_some_and(|base| base.source == CompanionSource::New)
         {
             self.bases.remove(&named);
+            self.renamed.insert(named, id.clone());
             K::set_named(Arc::make_mut(&mut doc.theme), id.clone());
             *K::part(doc) = Some(Arc::new(K::def(&file).clone()));
         }

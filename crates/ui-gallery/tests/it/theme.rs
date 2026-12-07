@@ -597,8 +597,9 @@ fn a_damaged_library_file_shows_its_path_under_file_problems() {
 const ROUNDED_PACK: &str = r#"{"schema":"craft-icon-pack","schema_version":1,"id":"rounded","name":"Rounded","icons":{"close":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect x=\"4\" y=\"4\" width=\"16\" height=\"16\"/></svg>"}}"#;
 
 /// Basics' Icons select offers the library's packs by name; picking one names it in the draft, and the session takes
-/// the pack as its pack draft. Then, once the pick's animations end, idle frames run no view and do no pack work: the
-/// draft's packs and the shown packs are not derived again, and the root keeps its packs.
+/// the pack as its pack draft. Then, once the pick's animations end, idle frames over the edited theme run no view and
+/// derive nothing (the command states, the draft's packs, the shown packs), the session's status keeps its revision,
+/// and the root keeps its packs.
 #[trial]
 fn the_basics_icons_select_lists_a_library_pack_and_idle_frames_do_no_pack_work() {
     let tmp = tempfile::tempdir().unwrap();
@@ -638,14 +639,22 @@ fn the_basics_icons_select_lists_a_library_pack_and_idle_frames_do_no_pack_work(
         fixture.idle(1);
     }
     let held = Arc::clone(gallery.borrow().viewer().env.loaded_icon_packs());
-    let derived = [egui::Id::NULL.with("craft-theme-editor.draft-library"), egui::Id::NULL.with("craft-ui-gallery.shown-sets")];
+    let status = |gallery: &Gallery| gallery.viewer().themes.sessions.get(&id).expect("the theme's session").status().revision();
+    let before = status(&gallery.borrow());
+    assert!(
+        gallery.borrow().viewer().themes.sessions.get(&id).is_some_and(|session| session.is_dirty() && session.can_undo()),
+        "the pick is an edit"
+    );
     for _ in 0..2 {
         fixture.idle(1);
         let ran: Vec<_> = last_frame_memo_runs(fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(name, ..)| name).collect();
         assert!(ran.is_empty(), "an idle frame runs no view: {ran:?}");
-        assert!(!last_frame_derived_builds(fixture.ctx()).iter().any(|(built, _)| derived.contains(built)), "no pack value is derived again");
+        // The command states, the draft's packs and the shown sets follow what they read; none is derived again.
+        let built = last_frame_derived_builds(fixture.ctx());
+        assert!(built.is_empty(), "an idle frame derives nothing: {built:?}");
         assert!(Arc::ptr_eq(gallery.borrow().viewer().env.loaded_icon_packs(), &held), "the root keeps its packs");
     }
+    assert_eq!(status(&gallery.borrow()), before, "idle frames leave the session's status");
 }
 
 const AURORA_SET: &str = r#"{"schema":"craft-app-icons","schema_version":1,"id":"aurora-icons","name":"Aurora app icons","apps":{"photocraft":{"master":{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"><rect width=\"64\" height=\"64\"/></svg>"}}}}"#;

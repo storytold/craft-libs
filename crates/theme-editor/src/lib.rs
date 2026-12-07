@@ -39,8 +39,8 @@ pub use browser::TokenBrowser;
 pub use changes::{Changes, CompanionRow};
 pub use detail::{Editing, TokenDetail};
 pub use document::{
-    ConflictChoice, ConflictDialog, DocumentCx, DocumentDialog, DocumentsOutput, NameAnswer, NameDialog, Place, ShownDocument, ThemeCommands,
-    ThemeDocuments, slug,
+    ConflictChoice, ConflictDialog, DocumentCx, DocumentDialog, DocumentsOutput, NameAnswer, NameDialog, Place, SavesInFlight, ShownDocument,
+    ThemeCommands, ThemeDocuments, slug,
 };
 pub use drafts::Drafts;
 pub use editing::{EditLayer, ReadOnly, Refusal};
@@ -53,7 +53,8 @@ pub use panels::{PanelsOutput, ThemePanel, ThemePanels};
 pub use problems::{Problems, ProblemsOutput, ShownAppearance};
 pub use rows::Row;
 pub use session::{
-    Companion, CompanionEdit, CompanionFile, CompanionSource, EditRefused, SessionEdit, SessionKey, Sessions, ThemeSession, ThemeSource,
+    Companion, CompanionEdit, CompanionFile, CompanionSource, EditRefused, SessionEdit, SessionKey, SessionStatus, Sessions, ThemeSession,
+    ThemeSource,
 };
 pub use subject::{DraftLibrary, Pick, SuiteApp, ThemeSubject, ThemeWorkspace, draft_library, explained};
 pub use words::{appearance_words, count_words};

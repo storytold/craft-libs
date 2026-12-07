@@ -272,7 +272,7 @@ type Target = (AppId, Option<SmallSize>);
 /// dropped files, checks each as the apps will and sends the drawings that pass to the session as set edits.
 #[derive(Default)]
 pub struct AppIconsHost {
-    picks: Picks<Target>,
+    picks: Picks<(SessionKey, Target)>,
 }
 
 impl AppIconsHost {
@@ -284,9 +284,9 @@ impl AppIconsHost {
     /// Runs `action` for the session of `document`: a pick waits for its answer ([`poll`](Self::poll)), a dropped file
     /// is read and sent at once.
     pub fn run(&mut self, action: AppIconsAction, files: &dyn Files, workspace: &mut ThemeWorkspace, document: &SessionKey) {
-        let pick = |picks: &mut Picks<Target>, target: Target| {
+        let pick = |picks: &mut Picks<(SessionKey, Target)>, target: Target| {
             let request = PickRequest::open("app-icon").title("Replace App Icon").filter("SVG or PNG image", &["svg", "png"]);
-            picks.ask(files, request, target);
+            picks.ask(files, request, (document.clone(), target));
         };
         match action {
             AppIconsAction::PickMaster(app) => pick(&mut self.picks, (app, None)),
@@ -302,11 +302,11 @@ impl AppIconsHost {
         }
     }
 
-    /// Takes the answers of the picks in flight and sends what was picked.
-    pub fn poll(&mut self, files: &dyn Files, workspace: &mut ThemeWorkspace, document: &SessionKey) {
+    /// Takes the answers of the picks in flight and sends what was picked to the document each was asked for.
+    pub fn poll(&mut self, files: &dyn Files, workspace: &mut ThemeWorkspace) {
         // The limit depends on the slot: the largest of them reads, and `replace` checks the slot's own.
-        for (target, file, bytes) in self.picks.answered(files, MAX_PNG_MASTER_BYTES) {
-            replace(workspace, document, target, &file, bytes);
+        for ((document, target), file, bytes) in self.picks.answered(files, MAX_PNG_MASTER_BYTES) {
+            replace(workspace, &document, target, &file, bytes);
         }
     }
 }

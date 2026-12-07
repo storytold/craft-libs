@@ -1,11 +1,11 @@
 //! The Icons panel with its host: New pack, an SVG picked or dropped onto the picked icon replaces it in the pack
 //! draft and a broken one is refused with its reason at the icon, and the grid's search finds the replaced icons.
 
-use crate::fixtures::{DiskFiles, library_session};
+use crate::fixtures::{DiskFiles, THEME, library_session, stamped};
 use craft_host::{AppInfo, Host, Picked};
 use craft_theme::icon_pack::PackEdit;
 use craft_theme::{Appearance, Contrast, Mode, Size, TextSize, ThemeId};
-use craft_theme_editor::{IconsHost, SessionEdit, SessionKey, ThemePanel, ThemePanels, ThemeWorkspace};
+use craft_theme_editor::{IconsAction, IconsHost, SessionEdit, SessionKey, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
@@ -42,7 +42,7 @@ impl Panel {
             for action in out.icons {
                 host.run(action, &*service, &mut workspace, &key);
             }
-            host.poll(&*service, &mut workspace, &key);
+            host.poll(&*service, &mut workspace);
         });
         fixture.host(Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).build()));
         fixture.room(Vec2::new(400.0, 560.0)).settle();
@@ -150,4 +150,30 @@ fn the_search_filters_the_grid_by_name_and_by_the_replaced_mark() {
     panel.fixture.type_text("replaced").settle();
     assert!(panel.fixture.by_label("check").is_some(), "the replaced icon is found by its mark");
     assert!(panel.fixture.by_label("chevron_down").is_none(), "an icon the pack does not draw is not");
+}
+
+/// A Replace… pick lands in the document it was asked for, whichever document is shown when its answer arrives.
+#[trial]
+fn a_replace_pick_lands_in_the_document_it_was_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().join("square.svg");
+    std::fs::write(&good, GOOD).unwrap();
+    let (_, stamp) = stamped();
+    let other = craft_theme::format::parse(THEME.replace("trial-theme", "other-theme").as_bytes()).expect("the other theme parses");
+    let mut workspace = ThemeWorkspace::new();
+    let asked = workspace.sessions.open(library_session()).key();
+    let shown = workspace.sessions.open(ThemeSession::library(other, stamp)).key();
+    for key in [&asked, &shown] {
+        workspace.apply(key.clone(), vec![SessionEdit::new_pack("New pack")]);
+    }
+    let files = DiskFiles::default();
+    let mut host = IconsHost::new();
+    files.queue(Picked::Paths(vec![good]));
+    host.run(IconsAction::Pick("close".to_owned()), &files, &mut workspace, &asked);
+    host.poll(&files, &mut workspace);
+    let close = |key: &SessionKey| {
+        workspace.sessions.get(key).and_then(|session| (**session.pack()).clone()).and_then(|pack| pack.icons.get("close").cloned())
+    };
+    assert_eq!(close(&asked).as_deref(), Some(GOOD), "the document the pick was asked for takes the drawing");
+    assert_eq!(close(&shown), None, "the other document is untouched");
 }
