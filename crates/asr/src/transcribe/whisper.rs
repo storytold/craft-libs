@@ -44,9 +44,19 @@ const N_FRAMES: usize = 3000;
 /// Mel frames per timestamp step (0.02 s).
 const FRAMES_PER_TS: usize = 2;
 const SAMPLES_PER_FRAME: usize = crate::transcribe::mel::HOP;
+const SAMPLE_RATE_USIZE: usize = crate::transcribe::SAMPLE_RATE as usize;
 const MAX_TOKENS: usize = 224;
 /// More than the total alignment heads in any published Whisper architecture.
 const MAX_ALIGNMENT_HEADS: usize = 4_096;
+
+fn reserve_audio_buffer(samples: usize, padding: usize) -> Result<Vec<f32>, SpeechError> {
+    let capacity = samples.checked_add(padding).ok_or_else(|| SpeechError::Model("audio is too large to analyse".into()))?;
+    let mut audio = Vec::new();
+    audio
+        .try_reserve_exact(capacity)
+        .map_err(|error| SpeechError::Model(format!("not enough memory to analyse {} min of audio: {error}", samples / SAMPLE_RATE_USIZE / 60)))?;
+    Ok(audio)
+}
 
 fn merr(e: candle_core::Error) -> SpeechError {
     SpeechError::Model(e.to_string())
@@ -322,14 +332,17 @@ impl Transcriber for Whisper {
         let mut m = self.model.lock().unwrap_or_else(|e| e.into_inner());
         let n_mels = m.cfg.num_mel_bins;
         let content_frames = audio.len() / SAMPLES_PER_FRAME;
-        let mut padded = audio.to_vec();
-        padded.extend(std::iter::repeat_n(0.0, N_FRAMES * SAMPLES_PER_FRAME));
+        let padding = N_FRAMES * SAMPLES_PER_FRAME;
+        let mut padded = reserve_audio_buffer(audio.len(), padding)?;
+        padded.extend_from_slice(audio);
+        padded.extend(std::iter::repeat_n(0.0, padding));
         if !progress(0.0, "Analysing audio") {
             return Err(SpeechError::Cancelled);
         }
         let trace = std::env::var_os("CRAFT_ASR_TRACE").is_some();
         let clock = std::time::Instant::now();
-        let (frames, mel) = crate::transcribe::mel::log_mel(&padded, n_mels);
+        let (frames, mel) = crate::transcribe::mel::log_mel(&padded, n_mels).map_err(SpeechError::Model)?;
+        drop(padded);
         if trace {
             eprintln!("mel {:.3}s", clock.elapsed().as_secs_f64());
         }
@@ -404,6 +417,14 @@ impl Transcriber for Whisper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_buffer_allocation_failures_are_reported() {
+        assert!(matches!(reserve_audio_buffer(usize::MAX, 1), Err(SpeechError::Model(message)) if message.contains("too large")));
+        assert!(
+            matches!(reserve_audio_buffer(usize::MAX / 2, 0), Err(SpeechError::Model(message)) if message.contains("not enough memory to analyse"))
+        );
+    }
 
     fn config(layers: usize, heads: usize) -> Config {
         Config {
