@@ -82,6 +82,53 @@ fn selected_path_requires_active_symmetry_target_and_permission_while_legacy_row
     assert!(fixture.by_label("Selected Path").is_none());
 }
 
+#[trial]
+fn last_used_follows_off_and_hide_ends_the_menu_named_show_while_hidden() {
+    use craft_draw::ui::symmetry::{SymmetryChoice, SymmetryCommand, SymmetryMenu};
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::{cell::RefCell, rc::Rc};
+
+    let open = |current: SymmetryChoice, last_used: bool, hidden: bool| {
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&picked);
+        let mut fixture = Fixture::new(move |ui| {
+            let menu = SymmetryMenu::new("Symmetry", &current).selection_marks(false).last_used(last_used).selected_path(false);
+            if let Some(command) = menu.can_transform(true).hidden(hidden).show(ui).command {
+                seen.borrow_mut().push(command);
+            }
+        });
+        fixture.settle();
+        let button = fixture.by_label("Set painting symmetry options").expect("the symmetry button");
+        fixture.click(&button).settle();
+        (fixture, picked)
+    };
+
+    let (mut fixture, picked) = open(SymmetryChoice::Off, true, false);
+    let rows = fixture.by_role(Role::MENU_ITEM);
+    let names: Vec<_> = rows.iter().filter_map(|row| fixture.tree().name_of(row.node)).collect();
+    let off = names.iter().position(|name| *name == "Symmetry Off").expect("Symmetry Off");
+    let last = names.iter().position(|name| *name == "Last Used Symmetry").expect("Last Used Symmetry");
+    let vertical = names.iter().position(|name| *name == "Vertical").expect("the types");
+    let transform = names.iter().position(|name| *name == "Transform Symmetry").expect("Transform Symmetry");
+    let hide = names.iter().position(|name| *name == "Hide Symmetry").expect("Hide Symmetry");
+    assert!(off < last && last < vertical && transform < hide, "{names:?}");
+    assert_eq!(hide, names.len() - 1, "Hide Symmetry is the last row");
+    let hide = fixture.by_label("Hide Symmetry").expect("the hide row");
+    assert!(fixture.tree().is_disabled_key(hide.node), "nothing to hide while symmetry is off");
+    let last = fixture.by_label("Last Used Symmetry").expect("the last used row");
+    fixture.click(&last).settle();
+    assert_eq!(*picked.borrow(), [SymmetryCommand::LastUsed]);
+
+    let (mut fixture, picked) = open(SymmetryChoice::Mode(SymmetryMode::Vertical), false, true);
+    assert!(fixture.by_label("Hide Symmetry").is_none(), "the row reads Show Symmetry while hidden");
+    let last = fixture.by_label("Last Used Symmetry").expect("the last used row stays discoverable");
+    assert!(fixture.tree().is_disabled_key(last.node));
+    let show = fixture.by_label("Show Symmetry").expect("the show row");
+    fixture.click(&show).settle();
+    assert_eq!(*picked.borrow(), [SymmetryCommand::ToggleHidden]);
+}
+
 /// Every mode on 100 x 100 and 101 x 53 gives segments inside the page; a horizontal axis at y -5 gives none.
 #[trial]
 fn segments_clip_to_the_page_and_vanish_when_the_centre_line_misses_it() {
@@ -89,7 +136,12 @@ fn segments_clip_to_the_page_and_vanish_when_the_centre_line_misses_it() {
         for mode in SymmetryMode::ALL {
             let s = Symmetry::new(mode, Point::new(size.width / 2.0, size.height / 2.0), 0.0).expect("a valid symmetry");
             let segments = s.segments(size);
-            assert_eq!(segments.len(), if mode == SymmetryMode::Dual { 2 } else { 1 });
+            let expected = match mode {
+                SymmetryMode::Dual => 2,
+                SymmetryMode::Radial | SymmetryMode::Mandala => usize::from(mode.default_count()),
+                _ => 1,
+            };
+            assert_eq!(segments.len(), expected, "{mode:?}");
             for line in segments {
                 for p in [line.p0, line.p1] {
                     assert!(p.x >= -1e-9 && p.x <= size.width + 1e-9 && p.y >= -1e-9 && p.y <= size.height + 1e-9);
@@ -195,4 +247,109 @@ fn the_handles_move_the_centre_and_turn_in_steps_with_shift() {
     assert!((turned.rotation - 45.0).abs() < 1e-6, "Shift rounds the rotation to a multiple of the step from 0: {}", turned.rotation);
     assert_eq!(turned.rotation % TURN_STEP_DEGREES, 0.0);
     assert_eq!(turned.center, moved.center, "turning keeps the centre");
+}
+
+/// Radial and Mandala on 800 x 600 draw one spoke per segment from the centre (400, 300), 225 long, the first straight
+/// up and the rest clockwise 360°/count apart, as measured in the reference application: Radial 6 ends at (400, 75),
+/// (594.9, 187.5), (594.9, 412.5), (400, 525), (205.1, 412.5), (205.1, 187.5); Mandala 4 up, right, down, left.
+#[trial]
+fn radial_and_mandala_spokes_run_from_the_centre_one_per_segment() {
+    let page = Size::new(800.0, 600.0);
+    let near = |a: Point, b: (f64, f64)| (a.x - b.0).abs() < 0.1 && (a.y - b.1).abs() < 0.1;
+    let radial = Symmetry::new(SymmetryMode::Radial, Point::new(400.0, 300.0), 0.0).and_then(|s| s.with_count(6)).expect("Radial 6");
+    let ends = [(400.0, 75.0), (594.9, 187.5), (594.9, 412.5), (400.0, 525.0), (205.1, 412.5), (205.1, 187.5)];
+    let spokes = radial.segments(page);
+    assert_eq!(spokes.len(), ends.len());
+    for (spoke, end) in spokes.iter().zip(ends) {
+        assert!(near(spoke.p0, (400.0, 300.0)) && near(spoke.p1, end), "{spoke:?} ends at {end:?}");
+    }
+    let mandala = Symmetry::new(SymmetryMode::Mandala, Point::new(400.0, 300.0), 0.0).and_then(|s| s.with_count(4)).expect("Mandala 4");
+    let ends = [(400.0, 75.0), (625.0, 300.0), (400.0, 525.0), (175.0, 300.0)];
+    let spokes = mandala.segments(page);
+    assert_eq!(spokes.len(), ends.len());
+    for (spoke, end) in spokes.iter().zip(ends) {
+        assert!(near(spoke.p1, end), "{spoke:?} ends at {end:?}");
+    }
+}
+
+/// The counts each mode takes: Radial 2 to 12 (5 to start), Mandala 3 to 10 (3 to start); a count outside is refused,
+/// and a straight mode ignores one. A symmetry stored without a count reads as the mode's default.
+#[trial]
+fn segment_counts_stay_inside_each_modes_range() {
+    let at = |mode| Symmetry::new(mode, Point::new(10.0, 10.0), 0.0).expect("a valid symmetry");
+    for (mode, low, high, start) in [(SymmetryMode::Radial, 2, 12, 5), (SymmetryMode::Mandala, 3, 10, 3)] {
+        assert_eq!(at(mode).count, start, "{mode:?}");
+        assert!(at(mode).with_count(low - 1).is_none() && at(mode).with_count(high + 1).is_none(), "{mode:?}");
+        assert_eq!(at(mode).with_count(high).map(|s| s.axes().len()), Some(usize::from(high)), "{mode:?}");
+    }
+    assert_eq!(at(SymmetryMode::Dual).with_count(7).map(|s| s.axes().len()), Some(2));
+    let stored: Symmetry = serde_json::from_str(r#"{"mode":"radial","center":{"x":10.0,"y":10.0},"rotation":0.0}"#).expect("an old stored symmetry");
+    assert_eq!((stored.count, stored.axes().len()), (5, 5), "the default is stored, not 0");
+    let wild: Symmetry =
+        serde_json::from_str(r#"{"mode":"mandala","center":{"x":10.0,"y":10.0},"rotation":0.0,"count":40}"#).expect("a stored symmetry");
+    assert_eq!(wild.count, 3, "a count outside the range reads as the default");
+    for count in ["256", "-1", "4.5", "1e9"] {
+        let json = format!(r#"{{"mode":"radial","center":{{"x":10.0,"y":10.0}},"rotation":0.0,"count":{count}}}"#);
+        let read: Symmetry = serde_json::from_str(&json).unwrap_or_else(|e| panic!("count {count} still loads: {e}"));
+        assert_eq!(read.count, 5, "count {count} reads as Radial's default");
+    }
+}
+
+/// A drag of the centre in Transform Symmetry keeps the segment count: Radial 7 stays Radial 7.
+#[trial]
+fn moving_a_radial_centre_keeps_its_segment_count() {
+    use craft_draw::ui::symmetry::{SymmetryHandles, SymmetryTransform};
+    use craft_ui::canvas::Canvas;
+    use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
+    use craft_ui::testing::Fixture;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let page = Size::new(400.0, 300.0);
+    let start = Symmetry::new(SymmetryMode::Radial, Point::new(200.0, 150.0), 0.0).and_then(|s| s.with_count(7)).expect("Radial 7");
+    let session = Rc::new(RefCell::new(SymmetryTransform::begin(start)));
+    let shown = Rc::clone(&session);
+    let mut fixture = Fixture::new(move |ui| {
+        let view = craft_behavior::CanvasView::new(ui.available_rect_before_wrap(), Point::new(200.0, 150.0), 1.0);
+        let mut preview = shown.borrow().preview();
+        let canvas = Canvas::new("Document")
+            .view(view)
+            .show(ui, |ui, body| SymmetryHandles::new("Symmetry", Bind::bound(&mut preview), page).session().show_at(ui, body.rect));
+        if let Some(out) = canvas.inner {
+            out.edit.events.iter().for_each(|event| shown.borrow_mut().apply(event));
+        }
+    });
+    fixture.settle();
+    let centre = fixture.by_role(Role::BUTTON)[0];
+    fixture.drag_at(centre.center(), egui::vec2(30.0, -20.0));
+    let moved = session.borrow().preview();
+    assert_ne!(moved.center, start.center, "the drag moved the centre");
+    assert_eq!(moved.count, 7);
+}
+
+/// The menu lists Radial... and Mandala... after the straight modes, and picking one reports its mode.
+#[trial]
+fn the_menu_offers_radial_and_mandala_after_the_straight_modes() {
+    use craft_draw::ui::symmetry::{SymmetryChoice, SymmetryCommand, SymmetryMenu};
+    use craft_ui::testing::Fixture;
+    use std::{cell::RefCell, rc::Rc};
+
+    let picked = Rc::new(RefCell::new(None));
+    let seen = Rc::clone(&picked);
+    let mut fixture = Fixture::new(move |ui| {
+        let current = SymmetryChoice::Off;
+        if let Some(command) = SymmetryMenu::new("Symmetry", &current).show(ui).command {
+            *seen.borrow_mut() = Some(command);
+        }
+    });
+    fixture.settle();
+    let button = fixture.by_label("Set painting symmetry options").expect("the symmetry button");
+    fixture.click(&button).settle();
+    let rows = fixture.by_role(craft_ui::contract::Role::MENU_ITEM_RADIO);
+    let names: Vec<_> = rows.iter().filter_map(|row| fixture.tree().name_of(row.node)).collect();
+    let at = |name: &str| names.iter().position(|n| *n == name).unwrap_or_else(|| panic!("{name} in {names:?}"));
+    assert!(at("Diagonal") < at("Radial...") && at("Radial...") < at("Mandala..."), "{names:?}");
+    let mandala = fixture.by_label("Mandala...").expect("the Mandala row");
+    fixture.click(&mandala).settle();
+    assert_eq!(*picked.borrow(), Some(SymmetryCommand::Mode(SymmetryMode::Mandala)));
 }
