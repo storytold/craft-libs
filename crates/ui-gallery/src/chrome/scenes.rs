@@ -74,7 +74,7 @@ fn show_scene(dock: &mut GalleryDock<'_>, ui: &mut Ui, scene: Preview) {
         Preview::Browse => crate::mock_apps::browse::show(ui),
         Preview::NodeGraph => crate::mock_apps::node_graph::show(ui),
         Preview::Reader => crate::mock_apps::reader::show(ui),
-        Preview::Launcher => crate::mock_apps::launcher::show(ui),
+        Preview::Launcher => crate::mock_apps::launcher::show(ui, dock.theme.apps()),
         Preview::Icons => dock.theme.icon_sheet(ui),
         Preview::AppIcons => dock.theme.app_icon_sheet(ui),
     }

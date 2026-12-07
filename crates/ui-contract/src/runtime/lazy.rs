@@ -540,9 +540,13 @@ pub(crate) fn decide(ctx: &Context, id: Id, view: &View, at: impl FnOnce(Vec2) -
         let skip = match entry.decided {
             Some((decided_in, skip)) if decided_in == pass_nr => skip,
             _ => {
-                let shown = entry.sizes[1].or(entry.sizes[0]).map_or(estimate, |measured| measured.size);
+                let known = entry.sizes[1].or(entry.sizes[0]).map(|measured| measured.size);
+                let shown = known.unwrap_or(estimate);
                 let focus = entry.focus.stop_ids().any(|stop| targets.contains(&Some(stop)));
-                let skip = !focus && !at(shown).intersects(view.rect);
+                // A child never sized has no extent to compare, only a start: it runs, and is measured, when that start
+                // is within a point of the view (`intersects` is strict, and layout rounds the two apart).
+                let placed = if known.is_some() { at(shown) } else { at(shown).expand(1.0) };
+                let skip = !focus && !placed.intersects(view.rect);
                 entry.decided = Some((pass_nr, skip));
                 skip
             }
