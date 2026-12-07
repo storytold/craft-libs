@@ -398,8 +398,8 @@ pub fn solve_t_for_y(c: CubicBez, y: f64) -> f64 {
 
     let eps = 1e-12;
     let roots = cubic.roots_between(0.0, 1.0, eps);
-    if !roots.is_empty() {
-        return roots[0];
+    if let Some(&t) = roots.first() {
+        return polish_root(cubic, t);
     }
 
     // There are situations (discovered by fuzzing) where because of rounding
@@ -415,6 +415,42 @@ pub fn solve_t_for_y(c: CubicBez, y: f64) -> f64 {
     } else {
         1.0
     }
+}
+
+/// Craft patch (root polish): takes the root `t` of `cubic` that polycool's `roots_between` gives
+/// [`solve_t_for_y`] back to within rounding, with at most `POLISH_STEPS` Newton steps.
+///
+/// `roots_between` stops once a step is at most its `x_error` (1e-12 there), and its safeguard can
+/// give up a root it has reached: when a Newton step lands on the root and the next step is below
+/// one ulp, the iterate does not move, the safeguard takes it for one that left the bracket (whose
+/// end it now is), and the search bisects away from the root until a half bracket is under
+/// `x_error`. The root it gives is then up to `x_error` off, which is `x_error` times the curve's
+/// speed in position: 1.2e-6 on a line 1.3e6 long, more than the sweep's tolerance there. A step
+/// is kept only while it lowers the residual and moves `t` by at most `MAX_POLISH_STEP`, so a root
+/// that is right stays and the polish never leaves the root it was given for another.
+fn polish_root(cubic: Cubic, t: f64) -> f64 {
+    const POLISH_STEPS: usize = 4;
+    const MAX_POLISH_STEP: f64 = 1e-10;
+    if !t.is_finite() {
+        return t;
+    }
+    let deriv = cubic.deriv();
+    let (mut t, mut val) = (t, cubic.eval(t));
+    for _ in 0..POLISH_STEPS {
+        if val == 0.0 {
+            break;
+        }
+        let next = t - val / deriv.eval(t);
+        if !(0.0..=1.0).contains(&next) || (next - t).abs() > MAX_POLISH_STEP {
+            break;
+        }
+        let next_val = cubic.eval(next);
+        if next_val.abs() >= val.abs() {
+            break;
+        }
+        (t, val) = (next, next_val);
+    }
+    t
 }
 
 /// Finds the x coordinate at which `c` crosses through `y`.
@@ -1727,6 +1763,110 @@ mod test {
     #[test]
     fn solve_for_t_arbtest() {
         arbtest::arbtest(arbtests::solve_for_t);
+    }
+
+    // Craft patch (root polish): over random y-monotone cubics of sizes from 1 to 1e7, the point
+    // `solve_t_for_y` gives is at the height asked for, to within rounding of the curve's size.
+    // Without the polish, polycool's root finder left some roots up to its `x_error` (1e-12) off in
+    // `t`, which is that times the curve's speed in height.
+    #[test]
+    fn solve_for_t_survey_residual_is_rounding_sized() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut worst: (f64, Option<CubicBez>, f64) = (0.0, None, 0.0);
+        for i in 0..20_000 {
+            let scale = 10f64.powi(i % 8);
+            let mut ys = [next(), next(), next(), next()];
+            ys.sort_by(f64::total_cmp);
+            let c = CubicBez::new(
+                (next() * scale, ys[0] * scale),
+                (next() * scale, ys[1] * scale),
+                (next() * scale, ys[2] * scale),
+                (next() * scale, ys[3] * scale),
+            );
+            if c.p0.y >= c.p3.y {
+                continue;
+            }
+            let y = c.p0.y + (c.p3.y - c.p0.y) * next();
+            let t = solve_t_for_y(c, y);
+            let residual = (c.eval(t).y - y).abs() / scale;
+            if residual > worst.0 {
+                worst = (residual, Some(c), y);
+            }
+        }
+        assert!(
+            worst.0 < 1e-13,
+            "relative residual {:e} at y = {:?} on {:?}",
+            worst.0,
+            worst.2,
+            worst.1
+        );
+    }
+
+    // A straight edge written as a cubic, 1.3e6 tall, and a round cap's arc it crosses once, at
+    // y = -1212.11649112 (found by fuzzing an EMF writer that cuts fills with these booleans).
+    fn long_line_and_arc() -> (CubicBez, CubicBez) {
+        let line = CubicBez::new(
+            (1296016.9535921856, -1294543.0464078144),
+            (864340.9535921856, -862867.0464078144),
+            (432664.95359218563, -431191.04640781437),
+            (988.9535921857288, 484.95359218572855),
+        );
+        let arc = CubicBez::new(
+            (2670.6351791592638, -1230.6351791592638),
+            (2721.247127370228, -1180.023230948299),
+            (2721.247127370228, -1097.9650496866752),
+            (2670.6351791592638, -1047.3531014757104),
+        );
+        (line, arc)
+    }
+
+    // Craft patch (root polish). polycool's root finder takes a Newton step onto the root of
+    // y(t) = -1212.1164906668191 on the long line (t = 0.9986895495056074), takes the next step,
+    // below one ulp, for one that leaves its bracket, and bisects away from the root until a step
+    // is under 1e-12: t = 0.9986895495047003, 9.1e-13 short, which is 1.17e-6 along the line, more
+    // than the sweep's tolerance there (1e-6).
+    #[test]
+    fn solve_for_t_on_a_long_line() {
+        let (line, _) = long_line_and_arc();
+        // Every point of the line has x + y = k, to the rounding of its control points (4e-10).
+        let k = line.p0.x + line.p0.y;
+        let y = -1212.1164906668191;
+        let x = solve_x_for_y(line, y);
+        assert!(
+            (x + y - k).abs() < 1e-8,
+            "x = {x:?} is {:e} off the line",
+            x + y - k
+        );
+        let n = 1000;
+        for i in 0..=n {
+            let y = line.p0.y + (line.p3.y - line.p0.y) * (f64::from(i) / f64::from(n));
+            let x = solve_x_for_y(line, y);
+            assert!(
+                (x + y - k).abs() < 1e-8,
+                "y = {y:?}: x = {x:?} is {:e} off the line",
+                x + y - k
+            );
+        }
+    }
+
+    // The same pair through the comparison. Its definite orders are right (at y = -1212.1164906668191
+    // the line is 7.6e-7 left of the arc, past the sure tolerance of 5e-7), but the debug check of
+    // each one placed the line with the root above, 4.1e-7 right of the arc, and panicked.
+    #[test]
+    fn long_line_against_arc() {
+        let (line, arc) = long_line_and_arc();
+        let order = intersect_cubics(line, arc, 5e-7, 1e-6);
+        assert_eq!(order.order_at(-1225.0), Order::Right);
+        assert_eq!(order.order_at(-1100.0), Order::Left);
+        let flipped = intersect_cubics(arc, line, 5e-7, 1e-6);
+        assert_eq!(flipped.order_at(-1225.0), Order::Left);
+        assert_eq!(flipped.order_at(-1100.0), Order::Right);
     }
 
     #[test]
