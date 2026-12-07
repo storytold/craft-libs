@@ -340,6 +340,375 @@ fn attaching_to_an_unusable_directory_reports_an_error_and_keeps_logging() {
     std::fs::remove_file(blocked).expect("remove the blocked path");
 }
 
+// A clock far past chrono's year range keeps its full year through the 400-year cycle, never a
+// reset to the epoch. Windows' SystemTime holds only up to about year 30828, so the test runs on
+// the other native targets.
+#[cfg(all(not(windows), not(target_arch = "wasm32")))]
+#[test]
+fn timestamps_far_past_year_9999_keep_their_full_year() {
+    use std::time::Duration;
+    // `u64::MAX / 2` seconds is `i64::MAX` seconds.
+    let at = |secs: u64| web_time::UNIX_EPOCH.checked_add(Duration::from_secs(secs)).expect("representable on this target");
+    assert_eq!(timestamp(at(u64::MAX / 2)), "292277026596-12-04T15:30:07.000Z");
+    assert_eq!(timestamp(at(10_000_000_000_000)), "318857-05-20T17:46:40.000Z");
+}
+
+// A line carries the time, the padded level, the thread, the target and the message; a message's
+// own trailing newline is dropped and its inner lines stay.
+#[test]
+fn a_line_carries_time_level_thread_target_and_message() {
+    assert_eq!(
+        format_line("2026-10-08T07:59:17.728Z", log::Level::Info, "main", "photocraft", "rendering with Mesa (Vulkan, IntegratedGpu)"),
+        "2026-10-08T07:59:17.728Z INFO  [main] photocraft: rendering with Mesa (Vulkan, IntegratedGpu)\n"
+    );
+    assert!(format_line("t", log::Level::Error, "w", "x", "a\nb\n").ends_with("x: a\nb\n"));
+}
+
+// The logger applies its filter before anything is kept: a record logged before the directory is
+// known reaches the file first, a filtered-out record never does, and later records follow.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_logger_filters_records_and_writes_them_to_the_attached_file() {
+    use log::Log;
+    let dir = temp_dir("logger");
+    let logger = AppLogger::new(NAMES, Filter::parse(&NAMES.default_filter()), false);
+    let record = |level, target: &'static str, msg: &'static str| {
+        logger.log(&log::Record::builder().level(level).target(target).args(format_args!("{msg}")).build());
+    };
+    record(log::Level::Info, "photocraft", "before the settings directory");
+    record(log::Level::Info, "wgpu_core::device", "too chatty");
+    let path = logger.attach_dir(&dir).expect("attach");
+    assert_eq!(path, dir.join(NAMES.file()));
+    record(log::Level::Warn, "wgpu_hal::vulkan", "a real warning");
+    record(log::Level::Error, "photocraft_gpu::guard", "recovered from a panic: boom");
+    record(log::Level::Debug, "photocraft", "below info");
+    let text = read(&path);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert!(lines[0].contains(" INFO  [") && lines[0].ends_with("photocraft: before the settings directory"), "{text}");
+    assert!(lines[1].ends_with("wgpu_hal::vulkan: a real warning"), "{text}");
+    assert!(lines[2].contains(" ERROR [") && lines[2].ends_with("photocraft_gpu::guard: recovered from a panic: boom"), "{text}");
+    assert!(logger.enabled(&log::Metadata::builder().level(log::Level::Info).target("photocraft_ui").build()));
+    assert!(!logger.enabled(&log::Metadata::builder().level(log::Level::Info).target("naga").build()));
+    drop(logger);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A run that hands its log over to the instance it starts in its place (a restart) keeps running,
+// yet the new instance rotates that run's log to app.1.log instead of writing app-<pid>.log.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_handed_over_log_rotates_on_the_next_start() {
+    use log::Log;
+    let dir = temp_dir("hand-over");
+    let first = AppLogger::new(NAMES, Filter::parse("info"), false);
+    let record = |logger: &AppLogger, msg: &'static str| {
+        logger.log(&log::Record::builder().level(log::Level::Info).target("photocraft").args(format_args!("{msg}")).build());
+    };
+    assert_eq!(first.attach_dir(&dir).expect("attach"), dir.join(NAMES.file()));
+    record(&first, "the run that failed");
+    first.hand_over();
+    record(&first, "after the hand-over");
+    let current = read(&dir.join(NAMES.file()));
+    assert!(current.contains("photocraft: the run that failed\n"), "{current}");
+    assert!(current.ends_with("photocraft: after the hand-over\n"), "{current}");
+    let next = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(next.attach_dir(&dir).expect("attach again"), dir.join(NAMES.file()));
+    let previous = read(&dir.join("photocraft.1.log"));
+    assert!(previous.contains("photocraft: the run that failed\n"), "{previous}");
+    assert!(previous.ends_with("photocraft: after the hand-over\n"), "{previous}");
+    record(&first, "after the next attach");
+    let previous = read(&dir.join("photocraft.1.log"));
+    assert!(previous.ends_with("photocraft: after the next attach\n"), "{previous}");
+    record(&next, "the replacement run");
+    let current = read(&dir.join(NAMES.file()));
+    assert!(!current.contains("photocraft: after the next attach\n"), "{current}");
+    assert!(current.ends_with("photocraft: the replacement run\n"), "{current}");
+    assert!(!dir.join(format!("photocraft-{}.log", std::process::id())).exists());
+    drop((first, next));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A side-by-side instance that hands over keeps its pid log's lock, so another start does not prune
+// that log while it is written, and a replacement with the same pid (a Unix restart) appends to
+// the log instead of truncating the failed run's records.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_restart_under_the_same_pid_keeps_the_instance_log() {
+    use log::Log;
+    let dir = temp_dir("pid-restart");
+    let record = |logger: &AppLogger, msg: &'static str| {
+        logger.log(&log::Record::builder().level(log::Level::Info).target("photocraft").args(format_args!("{msg}")).build());
+    };
+    let primary = rotate(&dir, NAMES).expect("primary start");
+    let instance = dir.join(format!("photocraft-{}.log", std::process::id()));
+    let second = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(second.attach_dir(&dir).expect("attach"), instance);
+    record(&second, "the run that failed");
+    second.hand_over();
+
+    // Finished instance logs newer than the handed-over one: pruning keeps only KEEP of them.
+    let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    File::options().write(true).open(&instance).expect("open").set_modified(old).expect("age");
+    for n in 1..=KEEP + 1 {
+        std::fs::write(dir.join(format!("photocraft-{}.log", u32::MAX - u32::try_from(n).expect("n"))), "done").expect("write");
+    }
+    let lock = File::options().read(true).write(true).open(dir.join(format!("photocraft-{}.lock", std::process::id()))).expect("lock");
+    assert!(!try_hold(&lock).expect("try lock"), "a handed-over instance log stays locked, so no other start prunes it");
+    drop(lock);
+    // An `exec` closes the old image's lock before the replacement reopens the log; a start
+    // pruning in between leaves this process's log alone.
+    drop(second);
+    prune_instance_logs(&dir, NAMES);
+    assert!(instance.exists(), "this process's own instance log is not pruned");
+
+    let replacement = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(replacement.attach_dir(&dir).expect("attach again"), instance);
+    record(&replacement, "the replacement run");
+    let text = read(&instance);
+    // Without a process identity (Windows, which has no `exec`) the log starts over.
+    assert_eq!(text.contains("photocraft: the run that failed\n"), process_start().is_some(), "{text}");
+    assert!(text.ends_with("photocraft: the replacement run\n"), "{text}");
+    drop((primary, replacement));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Another process's instance log whose lock is released for an `exec` restart, marked by its
+// restart marker, is not pruned before the replacement reopens it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pruning_keeps_another_instance_log_that_is_restarting() {
+    let dir = temp_dir("prune-restarting");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let pid = u32::MAX - 100;
+    let restarting = dir.join(format!("photocraft-{pid}.log"));
+    std::fs::write(&restarting, "before exec").expect("write");
+    let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    File::options().write(true).open(&restarting).expect("open").set_modified(old).expect("age");
+    std::fs::write(dir.join(format!("photocraft-{pid}.restart")), "").expect("marker");
+    for n in 1..=KEEP + 1 {
+        std::fs::write(dir.join(format!("photocraft-{}.log", u32::MAX - u32::try_from(n).expect("n"))), "done").expect("write");
+    }
+    prune_instance_logs(&dir, NAMES);
+    assert!(restarting.exists(), "a log with a restart marker is not pruned");
+    let others = (1..=KEEP + 1).filter(|&n| dir.join(format!("photocraft-{}.log", u32::MAX - u32::try_from(n).expect("n"))).exists()).count();
+    assert_eq!(others, KEEP, "finished logs past KEEP are still pruned");
+
+    // A marker left by a handover whose replacement never started stops protecting the log.
+    File::options().write(true).open(dir.join(format!("photocraft-{pid}.restart"))).expect("open").set_modified(old).expect("age");
+    prune_instance_logs(&dir, NAMES);
+    assert!(!restarting.exists(), "a log with a stale restart marker is pruned");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A fresh start whose pid matches a finished instance's log (the operating system reused the pid)
+// starts that log over instead of appending to an unrelated run; so does a start after a
+// hand-over that was taken back.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_reused_pid_starts_its_instance_log_over() {
+    use log::Log;
+    let dir = temp_dir("pid-reuse");
+    let record = |logger: &AppLogger, msg: &'static str| {
+        logger.log(&log::Record::builder().level(log::Level::Info).target("photocraft").args(format_args!("{msg}")).build());
+    };
+    let primary = rotate(&dir, NAMES).expect("primary start");
+    let instance = dir.join(format!("photocraft-{}.log", std::process::id()));
+    std::fs::write(&instance, "an unrelated finished run\n").expect("write");
+
+    let fresh = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(fresh.attach_dir(&dir).expect("attach"), instance);
+    record(&fresh, "the new run");
+    assert_eq!(read(&instance).lines().map(|l| l.ends_with("photocraft: the new run")).collect::<Vec<_>>(), [true]);
+
+    fresh.hand_over();
+    assert!(fresh.take_back(), "an instance log keeps its own lock");
+    drop(fresh);
+    let after = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(after.attach_dir(&dir).expect("attach again"), instance);
+    record(&after, "after a taken-back hand-over");
+    let text = read(&instance);
+    assert!(!text.contains("the new run"), "{text}");
+    assert!(text.ends_with("photocraft: after a taken-back hand-over\n"), "{text}");
+    drop(after);
+
+    // A marker left by an instance that ended between its hand-over and its `exec`: where the
+    // process identity is known, one holding another process's identity (or an oversized one),
+    // and elsewhere any marker, fresh or old. A marker holding this process's
+    // identity is a delayed restart and is appended to at any age.
+    let marker = dir.join(format!("photocraft-{}.restart", std::process::id()));
+    let start_with_marker = |contents: &str, old: bool, kept: bool| {
+        std::fs::write(&instance, "the run that left the marker\n").expect("write");
+        std::fs::write(&marker, contents).expect("marker");
+        if old {
+            let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+            File::options().write(true).open(&marker).expect("open").set_modified(at).expect("age");
+        }
+        let next = AppLogger::new(NAMES, Filter::parse("info"), false);
+        assert_eq!(next.attach_dir(&dir).expect("attach after a marker"), instance);
+        record(&next, "the next run");
+        let text = read(&instance);
+        assert_eq!(text.contains("the run that left the marker"), kept, "{contents:?} old={old}: {text}");
+        assert!(text.ends_with("photocraft: the next run\n"), "{text}");
+        assert!(!marker.exists(), "the marker is removed");
+    };
+    match process_start() {
+        Some(identity) => {
+            start_with_marker("another boot 1", false, false);
+            start_with_marker(&format!("{identity}\n{}", " ".repeat(1024)), false, false);
+            start_with_marker(&identity, true, true);
+        }
+        None => {
+            start_with_marker("", false, false);
+            start_with_marker("", true, false);
+        }
+    }
+    drop(primary);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A file appended to counts the bytes it already holds toward the size cap.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_appended_file_counts_its_bytes_toward_the_cap() {
+    let dir = temp_dir("append-cap");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("photocraft-1.log");
+    std::fs::write(&path, "12345678\n").expect("write");
+    let mut sink = Sink::new(16);
+    sink.attach(File::options().append(true).open(&path).expect("open"));
+    sink.write("abcdefghij\n");
+    assert_eq!(read(&path), "12345678\nlog file reached 16 bytes; later records go to standard error only\n");
+    drop(sink);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A file capped by an earlier run gets no second cap note when a restart attaches it again, even
+// when one oversized line capped it well below the size cap; a file below the cap still appends.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_capped_file_stays_capped_after_a_restart() {
+    let dir = temp_dir("restart-capped");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let open = |path: &Path| File::options().create(true).read(true).append(true).open(path).expect("open");
+    let note = "log file reached 16 bytes; later records go to standard error only\n";
+
+    let full = dir.join("photocraft-1.log");
+    let mut first = Sink::new(16);
+    first.attach(open(&full));
+    first.write("12345678\n");
+    first.write("abcdefghij\n");
+    drop(first);
+    let capped = read(&full);
+    assert_eq!(capped, format!("12345678\n{note}"));
+    for _ in 0..3 {
+        let mut again = Sink::new(16);
+        again.write("kept before attaching\n");
+        again.attach(open(&full));
+        again.write("x\n");
+        drop(again);
+    }
+    assert_eq!(read(&full), capped, "one cap note and no growth");
+
+    let oversized = dir.join("photocraft-2.log");
+    let mut first = Sink::new(16);
+    first.attach(open(&oversized));
+    first.write("a line far longer than the cap\n");
+    drop(first);
+    assert_eq!(read(&oversized), note, "capped at 0 bytes of records");
+    let mut again = Sink::new(16);
+    again.attach(open(&oversized));
+    again.write("x\n");
+    drop(again);
+    assert_eq!(read(&oversized), note);
+
+    let below = dir.join("photocraft-3.log");
+    std::fs::write(&below, "1234\n").expect("write");
+    let mut again = Sink::new(16);
+    again.attach(open(&below));
+    again.write("5678\n");
+    drop(again);
+    assert_eq!(read(&below), "1234\n5678\n");
+
+    // A write-only handle at the end of the file keeps its position through the check.
+    let write_only = dir.join("photocraft-4.log");
+    let earlier = format!("{}\n", "1".repeat(99));
+    std::fs::write(&write_only, &earlier).expect("write");
+    let mut file = File::options().write(true).open(&write_only).expect("open");
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::End(0)).expect("seek");
+    let mut again = Sink::new(1000);
+    again.attach(file);
+    again.write("5678\n");
+    drop(again);
+    assert_eq!(read(&write_only), format!("{earlier}5678\n"));
+
+    // A capped file past the cap stays unchanged through a write-only reopen.
+    for _ in 0..2 {
+        let mut again = Sink::new(16);
+        again.attach(File::options().append(true).open(&full).expect("open"));
+        again.write("x\n");
+        drop(again);
+    }
+    assert_eq!(read(&full), capped);
+
+    // A file past the cap but shorter than the cap note stays unchanged through a write-only
+    // reopen.
+    let short = dir.join("photocraft-6.log");
+    let short_text = format!("{}\n", "2".repeat(19));
+    std::fs::write(&short, &short_text).expect("write");
+    let mut again = Sink::new(16);
+    again.write("kept before attaching\n");
+    again.attach(File::options().append(true).open(&short).expect("open"));
+    again.write("x\n");
+    drop(again);
+    assert_eq!(read(&short), short_text);
+
+    // One oversized first record caps a file well below a larger cap; a restart adds nothing.
+    let below_cap = dir.join("photocraft-7.log");
+    let big_note = "log file reached 1000 bytes; later records go to standard error only\n";
+    let mut first = Sink::new(1000);
+    first.attach(open(&below_cap));
+    first.write(&format!("{}\n", "y".repeat(1200)));
+    drop(first);
+    assert_eq!(read(&below_cap), big_note);
+    assert!(big_note.len() < 1000);
+    let mut again = Sink::new(1000);
+    again.write("kept before attaching\n");
+    again.attach(open(&below_cap));
+    again.write("x\n");
+    drop(again);
+    assert_eq!(read(&below_cap), big_note);
+
+    // A readable file past the cap without a note gets one note, and no more after a restart.
+    let unnoted = dir.join("photocraft-5.log");
+    std::fs::write(&unnoted, &earlier).expect("write");
+    for _ in 0..2 {
+        let mut again = Sink::new(16);
+        again.attach(open(&unnoted));
+        again.write("x\n");
+        drop(again);
+    }
+    assert_eq!(read(&unnoted), format!("{earlier}{note}"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A restart that fails to start the replacement takes the owner lock back, so the next start
+// writes its own pid log and leaves this run's live log in place.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_failed_restart_takes_the_log_back() {
+    let dir = temp_dir("take-back");
+    let first = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(first.attach_dir(&dir).expect("attach"), dir.join(NAMES.file()));
+    first.hand_over();
+    assert!(first.take_back(), "nobody else holds the lock");
+    let next = rotate(&dir, NAMES).expect("next start");
+    assert_eq!(next.path, dir.join(format!("photocraft-{}.log", std::process::id())));
+    assert!(!dir.join("photocraft.1.log").exists(), "the live log was not rotated away");
+    drop((first, next));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_poisoned_sink_still_logs() {
     use log::Log;
