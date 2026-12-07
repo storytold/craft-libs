@@ -11,6 +11,8 @@ pub(crate) mod preview;
 pub(crate) mod preview_host;
 pub(crate) mod registry;
 pub(crate) mod scene_ribbon;
+#[cfg(feature = "timeline")]
+pub(crate) mod scene_timeline;
 pub(crate) mod scenes;
 pub(crate) mod theme;
 pub(crate) mod viewer;
