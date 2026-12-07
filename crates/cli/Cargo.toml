@@ -15,6 +15,10 @@ path = "src/lib.rs"
 name = "craft"
 path = "src/main.rs"
 
+[package.metadata.craft]
+# `craft new` points a new plug-in at the SDK of the checkout this tool was built from.
+reads = ["crates/plugin-sdk"]
+
 [dependencies]
 craft-command.workspace = true
 craft-plugin-abi.workspace = true
