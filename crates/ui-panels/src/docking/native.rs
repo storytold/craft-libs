@@ -12,8 +12,8 @@ use crate::runtime::windows::{WindowAction, WindowHost, WindowSpec};
 use crate::runtime::{drag, overlay, pointer};
 use craft_behavior::dock::{Action, Floating};
 use craft_behavior::placement::{Defaults, monitor_of, place};
-use craft_behavior::{Buttons, GesturePhase};
-use craft_host::target::WindowKind;
+use craft_behavior::{Buttons, GesturePhase, Monitor};
+use craft_host::target::{Os, WindowKind};
 use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 
 /// How far the OS-reported size of a window may differ from the one the dock model keeps before the difference is a
@@ -114,26 +114,42 @@ fn restored<P>(ctx: &Context, window: &Floating<P>, shown: Option<Vec2>, chosen_
     let at = placed.position().map(Pos2::from).or_else(|| main.map(|facts| facts.inner.min + window.rect.min.to_vec2()));
     let rect = Rect::from_min_size(at.unwrap_or(window.rect.min), shown.unwrap_or(Vec2::from(placed.normal.size)));
     let Some(size) = shown else { return (rect, None, None) };
-    // The rect's corner in desktop pixels: a saved place's at the placement's scale, and a place in the main window's
-    // points at the main window's scale and the interface zoom. A placement with no place can name another monitor,
+    // The scale that takes the rect to a monitor's desktop pixels: a saved place's is the placement's scale. A place in
+    // the main window's points is at the interface zoom and, on macOS, where points are shared desktop points, at that
+    // monitor's own scale; elsewhere at the main window's scale. A placement with no place can name another monitor,
     // whose scale is not the one the main window's points are in.
     let zoom = ctx.zoom_factor();
     let saved_place = placed.position().is_some();
-    let main_scale = main.and_then(|facts| facts.scale).filter(|scale| scale.is_finite() && *scale > 0.0);
-    let scale = if saved_place { placed.scale } else { main_scale.unwrap_or(placed.scale) * zoom };
+    let positive = |scale: f32| (scale.is_finite() && scale > 0.0).then_some(scale);
+    let main_scale = main.and_then(|facts| facts.scale).and_then(positive).unwrap_or(placed.scale);
+    let mac = host.shell().os == Os::Mac;
+    let scale_on = |monitor: &Monitor| {
+        if saved_place {
+            placed.scale
+        } else if mac {
+            positive(monitor.scale).unwrap_or(main_scale) * zoom
+        } else {
+            main_scale * zoom
+        }
+    };
     // A saved place is on its saved monitor. A window with none is on the monitor under its top-left corner, which a
     // wrap to more steps does not move, else on the one that shows most of it.
     let by_key = placed.monitor.as_ref().filter(|_| saved_place).and_then(|key| monitors.iter().find(|monitor| monitor.key == *key));
-    let corner = rect.min * scale;
     let under_corner = || {
         monitors.iter().find(|monitor| {
-            let bounds = monitor.rect_px();
+            let (bounds, corner) = (monitor.rect_px(), rect.min * scale_on(monitor));
             bounds.min.x <= corner.x && corner.x < bounds.max.x && bounds.min.y <= corner.y && corner.y < bounds.max.y
         })
     };
-    let Some(on) = by_key.or_else(under_corner).or_else(|| monitor_of(&monitors, Rect::from_min_max(corner, rect.max * scale))) else {
+    let most = || {
+        let scale = if saved_place { placed.scale } else { main_scale * zoom };
+        monitor_of(&monitors, Rect::from_min_max(rect.min * scale, rect.max * scale))
+    };
+    let Some(on) = by_key.or_else(under_corner).or_else(most) else {
         return (rect, None, None);
     };
+    let scale = scale_on(on);
+    let corner = rect.min * scale;
     // The window lays out at its monitor's own scale and the interface zoom: its content's room is the work area in
     // those points, and it covers its size in them in pixels.
     let own = if on.scale.is_finite() && on.scale > 0.0 { on.scale * zoom } else { placed.scale * zoom };
