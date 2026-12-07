@@ -24,6 +24,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Role::METER` and `Access::orientation` (the axis along which a value increases) let a component report an
   accessibility meter role and orientation. Faces and collection members forward the orientation to their sub-nodes.
 
+### craft-font-manager: bounds of the font picker's reads and queued steps
+
+- The closed field's queue of arrow and wheel input that waits on font reads holds at most 64 passes of input; a pass
+  past that is dropped. The per-family read of the Appearance filter's outline properties is bounded by the number of
+  glyph outlines it draws (about 56), not by time, and a family whose read fails is cached as unreadable for the catalog
+  generation (a rescan reads it again). Both are documented on `Typing::steps` and `read_shape`; the panic wrapper around
+  a read now says why it stays.
+
 ### craft-prproj (new)
 
 - `read` turns a Premiere project (`.prproj`, gzip or plain XML) into an app-free `Document`: bins and project items,
