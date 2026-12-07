@@ -1689,6 +1689,15 @@ impl Param {
         }
     }
 
+    /// A Browse answer may exceed typing budgets without changing its filename. Remember the whole accepted
+    /// path, but keep the same type checks and leave automation's [`Param::accepts`] budget checks intact.
+    pub(crate) fn accepts_remembered(&self, key: &str, value: &FieldValue) -> bool {
+        if self.key == key && self.browse.is_some() && matches!(self.kind, ParamKind::Text { .. }) {
+            return self.kind.fits(value);
+        }
+        self.accepts(key, value)
+    }
+
     /// The key a [`Param::files`] row stores its folder under: `"{key}.folder"`.
     pub(crate) fn folder_key(&self) -> String {
         format!("{}.folder", self.key)

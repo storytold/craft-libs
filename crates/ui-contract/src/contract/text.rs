@@ -598,9 +598,14 @@ fn splice_of_ime(ctx: &egui::Context, state: &TextState, widget: egui::Id, draft
             });
             let end = if composing.is_some() { start } else { start + removed };
             let accepted = utf16_insert(draft, start..end, typed, limit);
-            // Only an accepted commit identical to the displayed preedit leaves reported selection offsets unchanged.
             if state.preedit.as_ref().is_some_and(|p| p.text == accepted) {
                 return None;
+            }
+            // An identical commit cut by the budget keeps its displayed prefix. Only the removed suffix shifts
+            // reported selections, including selections inside that retained prefix.
+            if state.preedit.as_ref().is_some_and(|p| p.text == typed.as_ref()) {
+                let retained = accepted.chars().count();
+                return Some(Splice { start: start + retained, removed: removed.saturating_sub(retained), inserted: 0 });
             }
             Some(Splice { start, removed, inserted: accepted.chars().count() })
         }

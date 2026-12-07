@@ -1777,6 +1777,25 @@ fn an_unchanged_ime_commit_preserves_a_selection_inside_the_preedit() {
     }
 }
 
+/// A truncated identical commit preserves selection of the prefix that is still displayed.
+#[trial]
+fn a_truncated_identical_ime_commit_preserves_a_selection_inside_its_retained_prefix() {
+    for (limit, marked, expected) in [(2, "abc", "Yb"), (3, "😀bc", "Yb")] {
+        for (anchor, focus) in [(0, 1), (1, 0)] {
+            let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(limit), ..TextOptions::default() }, false);
+            value.borrow_mut().clear();
+            fixture.settle();
+            fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+            fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: marked.into(), active_range_chars: None })]).settle();
+            let mut events = vec![Event::Ime(egui::ImeEvent::Commit(marked.into()))];
+            events.extend(select(&fixture, id, anchor, focus));
+            events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+            fixture.frame(events).settle();
+            assert_eq!(&*value.borrow(), expected, "preedit {marked:?}, selection {anchor}..{focus}");
+        }
+    }
+}
+
 /// A commit may equal the preedit before the budget is applied but remove all or part of it afterwards.
 #[trial]
 fn an_ime_commit_cut_by_the_utf16_budget_maps_the_reported_selection_past_the_preedit() {
