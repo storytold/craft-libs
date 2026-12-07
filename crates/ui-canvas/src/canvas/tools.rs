@@ -710,11 +710,12 @@ impl CanvasTool for HandTool {
 
 /// The Zoom tool: a click steps the ladder about the clicked point (Alt: out; Zoom Clicked Point to Center centres
 /// it), a press held still zooms continuously ([`HoldZoom`], Animated Zoom only), a drag scrubs or draws a zoom
-/// rectangle ([`ZoomDrag`], Scrubby Zoom; Shift at the release snaps a scrub to the nearest rung), which Space moves
-/// while held. Space held since the press (Cmd+Space lends the tool) sizes the rectangle until it is let go. The cursor
-/// is the magnifier, with a minus while the tool zooms out. At a zoom limit the view stays put. The tool reads the document's size from
-/// the canvas's [`CanvasSpace`](super::CanvasSpace) (the size given to [`Canvas::document`](super::Canvas::document));
-/// on a canvas given no document it does nothing.
+/// rectangle ([`ZoomDrag`], Scrubby Zoom, once the pointer is [`ZoomDrag::START`] points away; Shift at the release
+/// snaps a scrub to the nearest rung), which Space moves while held. Space held since the press (Cmd+Space lends the
+/// tool) sizes the rectangle until it is let go. The cursor is the magnifier, with a minus while the tool zooms out. At a
+/// zoom limit the view stays put. The tool reads the document's size from the canvas's
+/// [`CanvasSpace`](super::CanvasSpace) (the size given to [`Canvas::document`](super::Canvas::document)); on a canvas
+/// given no document it does nothing.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ZoomTool {
@@ -730,7 +731,8 @@ pub struct ZoomTool {
     press: Option<(CanvasView, f64, Pos2)>,
     /// The pointer at the last drag sample.
     last: Pos2,
-    /// The host called `drag` in this press: the pointer moved past the arena's slop.
+    /// The press is a drag: the host called `drag` (the pointer moved past the arena's slop) and, for a scrub, the
+    /// pointer reached [`ZoomDrag::START`].
     dragged: bool,
     /// Space moves the rectangle while held: it was up at the press, or let go since.
     space_moves: bool,
@@ -910,9 +912,11 @@ impl CanvasTool for ZoomTool {
             drag.shift(&view, pointer.pos - self.last);
         }
         self.last = pointer.pos;
-        self.dragged = true;
+        // A scrub starts only once the pointer is far enough from the press; short of that the press is still a click
+        // or a hold.
+        self.dragged |= self.drag.as_ref().is_some_and(|drag| drag.starts(pointer.pos));
         // A hold that has not started zooming is a drag now.
-        if self.hold.as_ref().is_some_and(|hold| !hold.zooming()) {
+        if self.dragged && self.hold.as_ref().is_some_and(|hold| !hold.zooming()) {
             self.hold = None;
         }
         self.advance(pointer.pos, pointer.mods, pointer.time, cx);
@@ -930,7 +934,9 @@ impl CanvasTool for ZoomTool {
         if hold.is_some_and(|hold| hold.zooming()) {
             return;
         }
-        if !self.dragged {
+        // A release that reaches a scrub's start with no drag pass in between (the last move came with it) is a scrub.
+        let scrubs = drag.rect().is_none() && drag.starts(pointer.pos);
+        if !self.dragged && !scrubs {
             // A click steps from the view the press found.
             let step = click_step(&start, anchor, out, size, &self.options, ppp, &scheme);
             let report = step.is_some();

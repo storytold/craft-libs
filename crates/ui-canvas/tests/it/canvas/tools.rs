@@ -21,6 +21,9 @@ use std::rc::Rc;
 #[path = "../../../src/canvas/zoom_motion_scrub_shift_snap_tests.rs"]
 pub(crate) mod zoom_motion_scrub_shift_snap_tests;
 
+#[path = "../../../src/canvas/zoom_motion_scrub_start_tests.rs"]
+pub(crate) mod zoom_motion_scrub_start_tests;
+
 /// The document the rigs show.
 const DOCUMENT: Size = Size::new(1200.0, 900.0);
 
@@ -582,7 +585,8 @@ fn a_held_zoom_press_zooms_about_its_point_at_a_frame_rate_independent_rate() {
     rig.press(at);
     rig.drag_to(at, at + egui::vec2(100.0, 0.0), 4, FRAME);
     rig.release(at + egui::vec2(100.0, 0.0), FRAME);
-    let scrub = ZoomDrag::scrub_zoom(device, 100.0, DOCUMENT, &ZoomScheme::PHOTOSHOP) / device;
+    // The first move, 25 points out, starts the scrub; the other 75 zoom.
+    let scrub = ZoomDrag::scrub_zoom(device, 75.0, DOCUMENT, &ZoomScheme::PHOTOSHOP) / device;
     assert!((rig.device() / device - scrub).abs() < 1e-3, "a drag within the delay scrubs: {} against {scrub}", rig.device() / device);
 }
 
