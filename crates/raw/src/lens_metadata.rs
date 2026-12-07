@@ -78,12 +78,15 @@ pub struct SonyCaptureGainsQ12 {
     /// or copy the shared sequence to each plane for the single-sequence layout.
     /// The measured RX1 Off descriptor leaves all phases at unity.
     pub gains_q12: [[u16; 32]; 4],
-    /// Eight adjacent four-word groups, including unknown/sentinel values.
-    /// The single-sequence layout has no such groups and leaves these zero.
-    pub parameters: [[u16; 4]; 8],
+    /// Eight adjacent four-word groups, including unknown/sentinel values. Kept only where at least seven of
+    /// the groups repeat one value across the four channels, as on every measured body but the ILCE-6500,
+    /// whose revision-0x91 record holds other, capture-dependent bytes there. `None` there and for the
+    /// single-sequence layout, which has no such groups. Older archived arrays deserialize as `Some`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<[[u16; 4]; 8]>,
     /// Sixteen signed native attenuation words, distinct from the capture gains.
-    /// Some 2048-byte compact-camera records mark this slot absent and contain unrelated
-    /// bytes there. Older archived arrays deserialize as `Some` without a format migration.
+    /// Compact-camera records of the 2048- and 2300-byte layouts mark this slot absent and contain
+    /// unrelated bytes there. Older archived arrays deserialize as `Some` without a format migration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_shading: Option<[i16; 16]>,
     /// Three layout-specific descriptor bytes, preserved without assigning processing-history semantics.
