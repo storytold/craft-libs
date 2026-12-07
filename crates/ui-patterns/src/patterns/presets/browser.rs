@@ -460,7 +460,7 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     #[prop(quantity = "room the host's panel offers, in points")]
     room_height: Option<f32>,
     /// The columns of tiles the grid asks for where it takes its width from its content (a popover): its width holds
-    /// this many tiles. 0 asks for none.
+    /// this many tiles. 0 asks for one tile's width.
     #[prop]
     columns: u16,
     /// What the browser shows when `rows` is empty, in place of the default words.
