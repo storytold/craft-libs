@@ -414,9 +414,16 @@ fn ticks(s: Option<&str>, fallback: Tick) -> Result<Tick> {
 
 /// Width and height of a `FrameRect` (`left,top,right,bottom`).
 fn frame_rect_size(rect: &str) -> Result<(u32, u32)> {
-    let v: Vec<i64> =
-        rect.split(',').map(|f| f.trim().parse::<i64>()).collect::<std::result::Result<_, _>>().map_err(|_| error("invalid frame rectangle"))?;
-    let [left, top, right, bottom] = v[..] else { return Err(error("invalid frame rectangle")) };
+    // Exactly four fields, read without collecting however many a hostile value holds.
+    let mut fields = rect.split(',');
+    let mut v = [0i64; 4];
+    for slot in &mut v {
+        *slot = fields.next().and_then(|f| f.trim().parse().ok()).ok_or_else(|| error("invalid frame rectangle"))?;
+    }
+    if fields.next().is_some() {
+        return Err(error("invalid frame rectangle"));
+    }
+    let [left, top, right, bottom] = v;
     let w = u32::try_from(right.checked_sub(left).ok_or_else(|| error("invalid frame rectangle"))?).map_err(|_| error("invalid frame rectangle"))?;
     let h = u32::try_from(bottom.checked_sub(top).ok_or_else(|| error("invalid frame rectangle"))?).map_err(|_| error("invalid frame rectangle"))?;
     Ok((w, h))
