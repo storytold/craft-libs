@@ -477,7 +477,7 @@ Use the first step that works.
 
 ### 4.7 Themes
 
-Ten built-in themes with 17 mode variants; the suite default is ArtCraft. A two-mode theme is one theme with a variant per mode, and a mode can carry a partial `seeds` override so each mode derives its own colours. Picking a two-variant theme sets both modes. A theme can name an icon pack that replaces the base icons it covers. The gallery is also the base of a theme editor. The themes are listed in [Appendix A](#built-in-themes).
+Sixteen built-in themes with 26 mode variants; the suite default is ArtCraft. A two-mode theme is one theme with a variant per mode, and a mode can carry a partial `seeds` override so each mode derives its own colours. Picking a two-variant theme sets both modes. A theme can name an icon pack that replaces the base icons it covers. The gallery is also the base of a theme editor. The themes are listed in [Appendix A](#built-in-themes).
 
 ## 5. Foundations
 
@@ -891,7 +891,7 @@ The library replaces upstream's `craft-ui` crate, and changes public items in `c
 
 | Area | State |
 | --- | --- |
-| Token model, ten built-in themes, store, bridge | built |
+| Token model, sixteen built-in themes, store, bridge | built |
 | Primitives, controls, composites, patterns | built |
 | Canvas shell, docking with iconic column and flyouts, title bar | built |
 | Dialog frame, prompts, full-window dialogs, preferences window, typed dialog stack | built |
@@ -944,7 +944,7 @@ The strong accent pair fills the menu highlight, primary buttons and solid accen
 
 | Setting | Options | Changes | Stored |
 | --- | --- | --- | --- |
-| Theme | 10 built-ins or a JSON file, per mode (`theme_light`, `theme_dark`) | Colours; shape for four themes | Suite |
+| Theme | 16 built-ins or a JSON file, per mode (`theme_light`, `theme_dark`) | Colours; shape for seven themes | Suite |
 | Mode | light, dark, system | Palette | Suite |
 | Contrast | standard, high, system (default) | Contrast minimums | Suite |
 | Size | Compact, Comfortable | Heights, padding, gaps, type, corners | Suite |
@@ -958,7 +958,7 @@ UI scaling omits sizes that would shrink the window below the app's minimum on t
 
 ### Built-in themes
 
-Eleven themes, 18 mode variants. The suite default is ArtCraft.
+Sixteen themes, 26 mode variants. The suite default is ArtCraft.
 
 | Theme | Modes | Look |
 | --- | --- | --- |
@@ -972,7 +972,12 @@ Eleven themes, 18 mode variants. The suite default is ArtCraft.
 | Breeze | light, dark | Flat; 5 px corners |
 | Soft | light, dark | Low contrast (declared); corners rounder by +1 / +2 / +2 |
 | Classic | light | Square, bevelled; 1 pt bevel, all radii 0 |
+| VectorCraft Modern | light, dark | Cool blue-grey, coral accent; bar grips |
+| VectorCraft Modern Medium | light, dark | VectorCraft Modern with mid-tone panels |
 | Solarized Light | light | Warm cream, the light side of Solarized |
+| Tokyo Night | light, dark | Deep navy with bright blue in dark, light blue-grey with deeper blue in light; from a published palette |
+| Nord | dark | Cool arctic blue-greys, from a published palette |
+| One Dark | dark | Blue-grey with soft syntax colours, from a published palette
 
 ### Generic or family placement
 
@@ -1663,7 +1668,7 @@ The theme model: colour, scale and token primitives, semantic tokens, contrast r
 | Module | Holds | State |
 | --- | --- | --- |
 | `app_sizes` | An app's size overrides (`sizes.json`) | exists |
-| `builtins` | The ten built-in themes | exists |
+| `builtins` | The sixteen built-in themes | exists |
 | `color`, `color_model` | sRGB, OKLab and OKLCH with gamut mapping; colour models a picker edits in; hex helpers | exists |
 | `contrast` | WCAG contrast and repair | exists |
 | `derive`, `ramp` | Seeds to ramps to tokens; 12-step ramps | exists |

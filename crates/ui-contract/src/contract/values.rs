@@ -654,6 +654,9 @@ pub struct EditResponse<T> {
     pub text_lost_focus: bool,
     /// The edit was abandoned with Escape.
     pub escaped: bool,
+    /// A text part's edit ended on text that does not parse, which the part let go of: focus left it, or Enter in a
+    /// field with `cancel_rejected_submit`. The part restores the value the edit started with.
+    pub rejected: bool,
     /// A text part holds text that does not parse: the value is the last one that did, and a form that commits the
     /// value refuses to until the text parses or is abandoned.
     pub unparsed: bool,
@@ -701,6 +704,7 @@ impl<T> EditResponse<T> {
             left_by_tab: None,
             text_lost_focus: false,
             escaped: false,
+            rejected: false,
             unparsed: false,
             validity,
             shown: None,
@@ -726,6 +730,7 @@ impl<T> EditResponse<T> {
             left_by_tab: None,
             text_lost_focus: false,
             escaped: false,
+            rejected: false,
             unparsed: false,
             validity: Validity::Ok,
             shown,
@@ -769,6 +774,7 @@ impl<T: Clone> EditResponse<T> {
             left_by_tab: self.left_by_tab,
             text_lost_focus: self.text_lost_focus,
             escaped: self.escaped,
+            rejected: self.rejected,
             unparsed: self.unparsed,
             validity,
             shown,
@@ -818,6 +824,12 @@ pub trait ItemOutput<E>: Outcome {
     /// The rect of the item's label, where a rename editor goes; `None` puts it over the whole row.
     fn label_rect(&self) -> Option<egui::Rect> {
         None
+    }
+
+    /// The rect of the item's painted name, as wide as the text: a double click on it renames, one in the blank space
+    /// after a short name does not. Defaults to the label rect.
+    fn name_rect(&self) -> Option<egui::Rect> {
+        self.label_rect()
     }
 
     /// The lead item's resolved fill, which the collection uses as the background of its focus ring.

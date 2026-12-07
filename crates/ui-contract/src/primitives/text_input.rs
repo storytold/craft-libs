@@ -79,6 +79,9 @@ pub struct TextOptions {
     /// goes on to the enclosing scope. A live filter keeps its query this way. Ignored with `clear_on_escape`, and on a
     /// disabled or read-only part.
     pub keep_on_escape: bool,
+    /// Enter in text the codec does not read ends the edit as leaving the field does: the typing run is cancelled
+    /// (`CancelReason::Refused`) and the part shows its value again. Off, the text stays for the user to correct.
+    pub cancel_rejected_submit: bool,
     /// Monospace text.
     pub mono: bool,
     /// The type role the text is set in; a monospace text takes the mono role's face and size instead.
@@ -107,6 +110,12 @@ pub struct TextOptions {
     pub commit_on: &'static [char],
     /// Apply a pending draft before a routed value step, without claiming Alt+Arrow for fine steps.
     pub commit_before_step: bool,
+    /// A typed character the codec's `takes_key` refuses is taken out before it reaches the text, so it neither
+    /// replaces the selection nor moves the caret; it goes silently, without refusing the pass, so the app plays no
+    /// alert. Off, the character replaces the
+    /// selection and the codec's `filter` then drops it. Pasted and composed text is not typing: it meets only the
+    /// codec's `filter`.
+    pub refuse_keys: bool,
     /// Whether the part edits and takes focus. A disabled part shows its text in the disabled text colour while the
     /// rest of the component stays enabled.
     pub enabled: bool,
@@ -193,6 +202,7 @@ impl Default for TextOptions {
             edit_target: None,
             clear_on_escape: false,
             keep_on_escape: false,
+            cancel_rejected_submit: false,
             mono: false,
             role: TypeRole::Body,
             size: None,
@@ -205,6 +215,7 @@ impl Default for TextOptions {
             replace_selection: None,
             commit_on: &[],
             commit_before_step: false,
+            refuse_keys: false,
             enabled: true,
             steps_value: false,
             select_on_focus: false,

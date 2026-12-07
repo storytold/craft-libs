@@ -133,10 +133,11 @@ pub(super) fn key_scale(mods: MoveMods, fine_shows: bool) -> f64 {
     }
 }
 
-/// Whether `text` is a plain number rather than an expression or a relative input, which apply on commit only.
+/// Whether `text` is a plain number rather than an expression, a ratio (`a/b`, `a:b`) or a relative input, which apply
+/// on commit only.
 fn is_plain(text: &str) -> bool {
     let text = text.trim();
-    !text.starts_with(['+', '*', '/']) && text.chars().skip(1).all(|c| !matches!(c, '+' | '-' | '*' | '/' | '(' | ')'))
+    !text.starts_with(['+', '*', '/', ':']) && text.chars().skip(1).all(|c| !matches!(c, '+' | '-' | '*' | '/' | ':' | '(' | ')'))
 }
 
 /// The field's codec with what a committed value is held to: the range, the step grid when typed values snap, and
@@ -323,6 +324,10 @@ impl<V: NumberValue> Codec for Ruled<V> {
 
     fn filter(&self, c: char) -> bool {
         self.inner.filter(c) || (!self.names.is_empty() && c.is_alphabetic())
+    }
+
+    fn key_rule(&self, c: char) -> bool {
+        self.inner.key_rule(c)
     }
 
     fn normalise(&self, text: &str, v: &V) -> String {
