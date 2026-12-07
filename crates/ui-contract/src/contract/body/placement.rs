@@ -53,25 +53,33 @@ fn dropped_id(id: Id) -> Id {
     sub(id, "dropped")
 }
 
+/// Whether the layer of `overlay` keeps where the user dropped it (`Dropped`): a movable layer hung from its anchor
+/// whose caller gives no offset. A caller that offsets the place keeps the move itself, so the layer follows its anchor
+/// at the caller's offset.
+fn keeps_drop(overlay: &crate::contract::Overlay) -> bool {
+    overlay.movable && matches!(overlay.place, Place::Anchored { offset: None, .. })
+}
+
 /// The one store of a layer's placement: the saved tier when `save` is set, else shown memory. A layer whose overlay
 /// is `placed` has the caller's rect instead: the slot reads it and writes nothing, since the caller owns the
 /// placement and learns of the user's changes from `PlacementChange` reports. A layer hung from its anchor stores only
-/// its size there; where the user moved or resized it to stays for the rest of that opening (`Dropped`), and the next
-/// opening places it from its anchor at the stored size again. While the user drags the move band, the layer host
-/// shows the layer at the drag's rect whatever the slot holds ([`shown_placement`]).
+/// its size there; where the user moved or resized it to stays for the rest of that opening (`Dropped`) unless the
+/// caller offsets its place and so keeps the move itself, and the next opening places it from its anchor at the stored
+/// size again. While the user drags the move band, the layer host shows the layer at the drag's rect whatever the slot
+/// holds ([`shown_placement`]).
 pub(super) struct PlacementSlot<'s> {
     stage: &'s mut MemoryStage,
     id: Id,
     save: Option<&'s SaveKey>,
     controlled: Option<Placement>,
     anchored: bool,
-    movable: bool,
+    keeps_drop: bool,
 }
 
 impl<'s> PlacementSlot<'s> {
     pub(super) fn new(stage: &'s mut MemoryStage, id: Id, save: Option<&'s SaveKey>, overlay: &crate::contract::Overlay) -> Self {
         let anchored = matches!(overlay.place, Place::Anchored { .. });
-        PlacementSlot { stage, id, save, controlled: Placement::given(overlay), anchored, movable: overlay.movable }
+        PlacementSlot { stage, id, save, controlled: Placement::given(overlay), anchored, keeps_drop: keeps_drop(overlay) }
     }
 
     fn stored(&mut self) -> &mut Placement {
@@ -85,7 +93,7 @@ impl<'s> PlacementSlot<'s> {
         match &self.controlled {
             Some(placement) => placement.clone(),
             None if self.anchored => {
-                let pos = if self.movable { self.stage.session::<Dropped>(dropped_id(self.id)).pos } else { None };
+                let pos = if self.keeps_drop { self.stage.session::<Dropped>(dropped_id(self.id)).pos } else { None };
                 Placement { pos, size: self.stored().size }
             }
             None => self.stored().clone(),
@@ -94,13 +102,13 @@ impl<'s> PlacementSlot<'s> {
 
     /// Stores `placement`. A movable layer hung from its anchor keeps the position for this opening only: a cancel
     /// that restores the placement from before its first move or resize puts it back on its anchor. One the user
-    /// cannot move keeps no position, so it follows its anchor.
+    /// cannot move, or whose caller offsets it, keeps no position, so it follows its anchor.
     pub(super) fn write(&mut self, placement: Placement) {
         if self.controlled.is_some() {
             return;
         }
         if self.anchored {
-            if self.movable {
+            if self.keeps_drop {
                 self.stage.session::<Dropped>(dropped_id(self.id)).pos = placement.pos;
             }
             *self.stored() = Placement { pos: None, ..placement };
@@ -111,15 +119,15 @@ impl<'s> PlacementSlot<'s> {
 }
 
 /// The placement of `id` as the last pass left it, with the position a movable layer hung from its anchor was dropped
-/// at in this opening. In the pass the layer appears (it was hidden in the last pass), the position of its last
-/// opening is forgotten, so each opening places it from its anchor. A layer opened again during its exit fade is not
-/// hidden in between, so it keeps the position.
+/// at in this opening ([`keeps_drop`]). In the pass the layer appears (it was hidden in the last pass), the position
+/// of its last opening is forgotten, so each opening places it from its anchor. A layer opened again during its exit
+/// fade is not hidden in between, so it keeps the position.
 fn placement_with_drop(ctx: &Context, id: Id, save: Option<&SaveKey>, overlay: &crate::contract::Overlay) -> Placement {
     let mut placement = placement_of(ctx, id, save);
     if !matches!(overlay.place, Place::Anchored { .. }) {
         return placement;
     }
-    if !overlay.movable {
+    if !keeps_drop(overlay) {
         placement.pos = None;
         return placement;
     }
