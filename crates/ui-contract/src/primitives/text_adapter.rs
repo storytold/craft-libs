@@ -65,6 +65,10 @@ impl Preedit {
 #[derive(Clone, Default)]
 pub(crate) struct TextState {
     pub edit_target: Option<egui::IdSalt>,
+    /// A composition started, changed or ended in this pass (the IME engine gave the part a preedit or a commit), so
+    /// the typed text of the pass may be the composition's own payload (the web host can deliver it as typed text). A
+    /// deletion alone is no composition.
+    pub ime_this_pass: bool,
     pub draft: Option<String>,
     /// The value when the run began (a `K::Value`).
     pub start: Option<Arc<dyn Any + Send + Sync>>,
@@ -164,6 +168,8 @@ pub(crate) struct AdapterIn<'a> {
     pub rect: Rect,
     pub shown: &'a str,
     pub options: &'a TextOptions,
+    /// Whether a typed key reaches the text (`Codec::takes_key`), for `TextOptions::refuse_keys`.
+    pub takes_key: &'a dyn Fn(char) -> bool,
     pub keys: KeyUse,
     pub read_only: bool,
     pub enabled: bool,
@@ -455,6 +461,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
         changed = true;
     }
     let edits = ime::take(ctx, widget, input.read_only);
+    state.ime_this_pass = edits.iter().any(|edit| matches!(edit, EditorInput::Preedit { .. } | EditorInput::ImeCommit));
     if !input.focused {
         return changed;
     }
@@ -543,6 +550,15 @@ pub(crate) fn select(ctx: &Context, id: Id, anchor: usize, caret: usize) {
 /// Forgets the Undo/Redo history of the text widget `id`.
 pub(crate) fn clear_history(ctx: &Context, id: Id) {
     text_edit::clear_history(ctx, id);
+}
+
+/// Takes the typed characters the codec's `takes_key` refuses out of this pass's input before the widget sees them,
+/// when the part asks for it (`TextOptions::refuse_keys`). The keys go silently: the pass is not refused, so the app
+/// plays no alert (photocraft#17610 measured none). A composition and a paste keep their text.
+fn refuse_keys(ctx: &Context, input: &AdapterIn<'_>, composing: bool) {
+    if input.focused && !input.read_only && input.options.refuse_keys && !composing {
+        let _ = egui_input::take_refused(ctx, input.takes_key);
+    }
 }
 
 /// `TextOptions::arrows_from_end`: before the widget reads a plain Left or Right, a selection of the whole text
@@ -671,6 +687,9 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         arrows_from_end(ctx, widget, base.chars().count());
     }
     let separated = input.focused && !input.read_only && state.preedit.is_none() && egui_input::take_separator(ctx, input.options.commit_on);
+    // A composition that starts or ends in this pass may deliver its text as a typed text (the web host can): that text
+    // is composed, so it is kept whole.
+    refuse_keys(ctx, &input, state.preedit.is_some() || state.ime_this_pass);
     // The part keeps Tab (`keys_of`), so the focus service left it here; it is taken before the widget would insert it.
     // Shift+Tab is `Some(false)` from the take itself, never read from held modifiers. The take reads the frame's
     // events, which only its first pass carries, so a second pass takes no Tab.
