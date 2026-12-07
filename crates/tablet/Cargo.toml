@@ -1,6 +1,6 @@
 [package]
 name = "craft-tablet"
-description = "Pen tablet pressure on X11 and Xwayland: an XInput2 raw-event reader (pure Rust, no libxcb) and the valuator-to-pressure mapping, for apps whose windowing layer reports a pen as a mouse."
+description = "Pen tablet input on X11, Xwayland and native Wayland: an XInput2 raw-event reader (pure Rust, no libxcb), a Wayland tablet v2 reader on the window's own connection, and the mappings for pressure, tilt, barrel rotation, airbrush wheel and eraser end, for apps whose windowing layer reports a pen as a mouse or not at all."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,16 @@ repository.workspace = true
 [lints]
 workspace = true
 
-# The reader runs on Linux only; the pressure mapping in `xi` builds everywhere.
+[dependencies]
+# The window handed to `spawn_wayland_pen`.
+raw-window-handle = "0.6"
+
+# The readers run on Linux only; the mappings in `pen`, `xi` and `wayland` build everywhere.
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", default-features = false, features = ["xinput"] }
+craft-wayland = { workspace = true, optional = true }
+
+[features]
+# The native Wayland reader (`spawn_wayland_pen`). It links libwayland-client, so a build without it needs no Wayland
+# development files.
+wayland = ["dep:craft-wayland"]

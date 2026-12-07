@@ -119,7 +119,14 @@ pub struct GrayImage {
     pub default_value: u8,
 }
 
-fn interleave(mode: ColorMode, color: &[Cow<'_, [u8]>], alpha: Option<&[u8]>, palette: &[u8], n: usize) -> Result<Vec<u8>> {
+fn interleave(
+    mode: ColorMode,
+    color: &[Cow<'_, [u8]>],
+    alpha: Option<&[u8]>,
+    palette: &[u8],
+    n: usize,
+    cmyk_table: Option<&[[u8; 256]]>,
+) -> Result<Vec<u8>> {
     if color.len() != color_channel_count(mode)? || color.iter().any(|p| p.len() != n) || alpha.is_some_and(|p| p.len() != n) {
         return Err(PsdError::invalid("channel size mismatch"));
     }
@@ -163,9 +170,13 @@ fn interleave(mode: ColorMode, color: &[Cow<'_, [u8]>], alpha: Option<&[u8]>, pa
                 (q(r), q(g), q(b))
             }
             ColorMode::Cmyk => {
-                let k = u32::from(color[3][i]);
+                let sample = |c: u8| match (cmyk_table, alpha) {
+                    (Some(table), Some(alpha)) => table[usize::from(alpha[i])][usize::from(c)],
+                    _ => c,
+                };
+                let k = u32::from(sample(color[3][i]));
                 let f = |c: u8| ((u32::from(c) * k + 127) / 255) as u8;
-                (f(color[0][i]), f(color[1][i]), f(color[2][i]))
+                (f(sample(color[0][i])), f(sample(color[1][i])), f(sample(color[2][i])))
             }
             m => return Err(PsdError::Unsupported(format!("rgba8 for color mode {m:?}"))),
         };
@@ -202,26 +213,26 @@ fn unmatte_u8_table() -> Vec<[u8; 256]> {
 
 fn unmatte_to_u8(color: &[u8], alpha: &[u8], depth: u16) -> Result<Vec<u8>> {
     let convert = |c: f32, a: f32| {
-        let straight = if a > 0.0 { (c + a - 1.0) / a } else { c };
+        let straight = if a > 0.0 { (c - 1.0 + a) / a } else { c };
         (straight.clamp(0.0, 1.0) * 255.0).round() as u8
     };
-    Ok(match depth {
-        16 => color
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .zip(alpha.as_chunks::<2>().0)
-            .map(|(c, a)| convert(f32::from(u16::from_be_bytes(*c)) / 65535.0, f32::from(u16::from_be_bytes(*a)) / 65535.0))
-            .collect(),
-        32 => color
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(alpha.as_chunks::<4>().0)
-            .map(|(c, a)| convert(f32::from_be_bytes(*c), f32::from_be_bytes(*a)))
-            .collect(),
-        d => return Err(PsdError::Unsupported(format!("RGB composite depth {d}"))),
-    })
+    let mut out = Vec::new();
+    out.try_reserve_exact(color.len() / usize::from(depth / 8).max(1)).map_err(|_| PsdError::OutOfMemory("not enough memory for the composite"))?;
+    match depth {
+        16 => out.extend(
+            color
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(alpha.as_chunks::<2>().0)
+                .map(|(c, a)| convert(f32::from(u16::from_be_bytes(*c)) / 65535.0, f32::from(u16::from_be_bytes(*a)) / 65535.0)),
+        ),
+        32 => out.extend(
+            color.as_chunks::<4>().0.iter().zip(alpha.as_chunks::<4>().0).map(|(c, a)| convert(f32::from_be_bytes(*c), f32::from_be_bytes(*a))),
+        ),
+        d => return Err(PsdError::Unsupported(format!("composite depth {d}"))),
+    }
+    Ok(out)
 }
 
 /// A borrowed view of a layer with the file context needed to decode it.
@@ -293,7 +304,7 @@ impl<'a> Layer<'a> {
             }
             None => None,
         };
-        let data = interleave(mode, &color, alpha.as_deref(), &[], n)?;
+        let data = interleave(mode, &color, alpha.as_deref(), &[], n, None)?;
         Ok(RgbaImage { left: rect.left, top: rect.top, width: w as u32, height: h as u32, data })
     }
 
@@ -335,7 +346,7 @@ impl PsdFile {
     /// The merged composite as RGBA8. Supports RGB, grayscale, CMYK, indexed,
     /// duotone (as gray), bitmap and Lab (D50, to sRGB) at all depths. Alpha comes from the first
     /// extra channel when [`PsdFile::merged_has_alpha`] is true. Removes the
-    /// white matte from RGB composites before reducing precision.
+    /// white matte from RGB, grayscale and CMYK composites before reducing precision.
     pub fn composite_rgba8(&self) -> Result<RgbaImage> {
         let h = &self.header;
         h.validate()?;
@@ -360,10 +371,16 @@ impl PsdFile {
             let bytes = all.get(i * plane..(i + 1) * plane).ok_or_else(|| PsdError::invalid("channel size mismatch"))?;
             if h.depth == 8 { Ok(Cow::Borrowed(bytes)) } else { plane_to_u8(bytes, h.depth, w, hh).map(Cow::Owned) }
         };
+        // Gray and CMYK (stored inverted, so white is no ink) are matted on their stored samples
+        // like RGB. At 8 bits RGB and gray come off after interleaving (gray is copied into
+        // R, G and B unchanged); CMYK's come off during conversion. A 1-bit image's alpha
+        // has no partial values, so it has no matte to remove.
+        let matted = matches!(h.color_mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk) && h.depth >= 8;
+        let cmyk_table = (h.color_mode == ColorMode::Cmyk && h.depth == 8 && alpha_bytes.is_some()).then(unmatte_u8_table);
         let mut color = Vec::with_capacity(cc);
         for i in 0..cc {
             color.push(
-                if h.color_mode == ColorMode::Rgb
+                if matted
                     && h.depth != 8
                     && let Some(alpha) = alpha_bytes
                 {
@@ -375,8 +392,8 @@ impl PsdFile {
             );
         }
         let alpha = if self.merged_has_alpha() { Some(get(cc)?) } else { None };
-        let mut data = interleave(h.color_mode, &color, alpha.as_deref(), &self.color_mode_data, n)?;
-        if h.color_mode == ColorMode::Rgb && h.depth == 8 && alpha.is_some() {
+        let mut data = interleave(h.color_mode, &color, alpha.as_deref(), &self.color_mode_data, n, cmyk_table.as_deref())?;
+        if matches!(h.color_mode, ColorMode::Rgb | ColorMode::Grayscale) && h.depth == 8 && alpha.is_some() {
             let table = unmatte_u8_table();
             for pixel in data.as_chunks_mut::<4>().0 {
                 let row = &table[usize::from(pixel[3])];
@@ -477,9 +494,9 @@ mod tests {
     #[test]
     fn rgb_interleave_checks_planes_and_preserves_alpha() {
         let color = [Cow::Borrowed(&[1, 2][..]), Cow::Borrowed(&[3, 4][..]), Cow::Borrowed(&[5, 6][..])];
-        assert_eq!(interleave(ColorMode::Rgb, &color, Some(&[7, 8]), &[], 2).unwrap(), [1, 3, 5, 7, 2, 4, 6, 8]);
-        assert_eq!(interleave(ColorMode::Rgb, &color, None, &[], 2).unwrap(), [1, 3, 5, 255, 2, 4, 6, 255]);
-        assert!(interleave(ColorMode::Rgb, &color[..2], None, &[], 2).is_err());
-        assert!(interleave(ColorMode::Rgb, &color, Some(&[7]), &[], 2).is_err());
+        assert_eq!(interleave(ColorMode::Rgb, &color, Some(&[7, 8]), &[], 2, None).unwrap(), [1, 3, 5, 7, 2, 4, 6, 8]);
+        assert_eq!(interleave(ColorMode::Rgb, &color, None, &[], 2, None).unwrap(), [1, 3, 5, 255, 2, 4, 6, 255]);
+        assert!(interleave(ColorMode::Rgb, &color[..2], None, &[], 2, None).is_err());
+        assert!(interleave(ColorMode::Rgb, &color, Some(&[7]), &[], 2, None).is_err());
     }
 }

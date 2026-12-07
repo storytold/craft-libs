@@ -581,26 +581,27 @@ impl<'a> ParamDialog<'a> {
     }
 
     /// The part of `fields` a remembering dialog saves: numbers, angles, choices, check boxes, colours, blend modes and
-    /// patterns of the remembered rows and their unit choices; grids, points, channels, free text, files and custom
-    /// rows start from their defaults. A colour row whose default follows the document opts out with
+    /// patterns of the remembered rows and their unit choices; text opts in with [`Param::remember_text`].
+    /// Grids, points, channels, files and custom rows start from their defaults. A colour row whose default follows the document opts out with
     /// [`Param::not_remembered`].
     pub fn remembered(params: &[Param], fields: &DialogFields) -> DialogFields {
         let kept = |param: &Param| {
             param.is_remembered()
                 && param.footer_on().is_none()
-                && matches!(
-                    param.kind,
-                    ParamKind::Range { .. }
-                        | ParamKind::Angle { .. }
-                        | ParamKind::Int { .. }
-                        | ParamKind::Number { .. }
-                        | ParamKind::Bool { .. }
-                        | ParamKind::Choice { .. }
-                        | ParamKind::Radio { .. }
-                        | ParamKind::Color { .. }
-                        | ParamKind::Blend { .. }
-                        | ParamKind::Pattern { .. }
-                )
+                && (param.remembers_text()
+                    || matches!(
+                        param.kind,
+                        ParamKind::Range { .. }
+                            | ParamKind::Angle { .. }
+                            | ParamKind::Int { .. }
+                            | ParamKind::Number { .. }
+                            | ParamKind::Bool { .. }
+                            | ParamKind::Choice { .. }
+                            | ParamKind::Radio { .. }
+                            | ParamKind::Color { .. }
+                            | ParamKind::Blend { .. }
+                            | ParamKind::Pattern { .. }
+                    ))
         };
         let units = params.iter().filter(|param| param.is_remembered()).filter_map(Param::unit_key);
         // A choice row's colour option keeps its colour with the choice.
