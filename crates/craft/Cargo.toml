@@ -245,6 +245,7 @@ craft-tablet = { workspace = true, optional = true }
 craft-crop-geom = { workspace = true, optional = true }
 craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
+craft-asr = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -329,6 +330,10 @@ android-res = ["dep:craft-android-res"]
 
 anicraft-format = ["dep:craft-anicraft-format"]
 
+asr = ["dep:craft-asr"]
+asr-candle = ["asr", "craft-asr/candle"]
+asr-download = ["asr", "craft-asr/download"]
+
 assuan = ["dep:craft-assuan"]
 
 atomic = ["dep:craft-atomic"]
@@ -401,6 +406,7 @@ cloud-ui-esign = ["cloud-ui", "craft-cloud-ui/esign"]
 cloud-ui-share = ["cloud-ui", "craft-cloud-ui/share"]
 
 cms = ["dep:craft-cms"]
+cms-serde = ["cms", "craft-cms/serde"]
 
 codepage = ["dep:craft-codepage"]
 
@@ -526,6 +532,7 @@ font-catalog-system = ["font-catalog", "craft-font-catalog/system"]
 font-manager = ["dep:craft-font-manager"]
 
 font-os-windows = ["dep:craft-font-os-windows"]
+font-os-windows-test-support = ["font-os-windows", "craft-font-os-windows/test-support"]
 
 font-store = ["dep:craft-font-store"]
 font-store-bundled-index = ["font-store", "craft-font-store/bundled-index"]
@@ -920,6 +927,7 @@ svg-tree-text = ["svg", "craft-svg/tree-text"]
 table = ["dep:craft-table", "keymap"]
 
 tablet = ["dep:craft-tablet"]
+tablet-wayland = ["tablet", "craft-tablet/wayland"]
 
 tar = ["dep:craft-tar"]
 tar-serde = ["tar", "craft-tar/serde"]
