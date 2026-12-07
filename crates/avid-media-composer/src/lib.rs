@@ -1,0 +1,24 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
+//! Media Composer files.
+//!
+//! - [`bin`]: read-only indexing of a bin (`.avb`) and decoding of its supported objects:
+//!   identities, attributes, descriptors, media locations, timeline wrappers and the effect,
+//!   parameter, picture and matte objects listed in the README. Raw payloads stay borrowed, and
+//!   unknown objects stay accessible undecoded.
+//!
+//! This crate reads files. Turning a bin into an application's project is the application's
+//! policy. See the README for evidence, coverage and limits.
+
+pub mod bin;
+
+/// Errors from reading Media Composer files.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// The file is malformed, outside a supported version, or past a reader limit.
+    #[error("{0}")]
+    Other(String),
+}
+
+/// Result type for this crate.
+pub type Result<T> = std::result::Result<T, Error>;
