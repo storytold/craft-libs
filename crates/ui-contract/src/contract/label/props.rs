@@ -254,6 +254,34 @@ impl crate::runtime::env::EnvValue for InspectorLabelColumn {
     }
 }
 
+/// The least width of a form's shared caption column ([`LabelScheme::Form`]), in points, as
+/// [`InspectorLabelColumn`] is an inspector's: the column is as wide as its widest shown caption but no narrower than
+/// this, so a form with short captions keeps its controls where a fixed-column form had them (FilmCraft's export
+/// settings). Zero (the default) leaves the column measured from its captions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
+pub struct FormLabelColumn(f32);
+
+impl FormLabelColumn {
+    /// The column measured from its captions alone (the default).
+    pub const MEASURED: FormLabelColumn = FormLabelColumn(0.0);
+
+    /// A column at least `points` wide; a negative or non-finite width is none.
+    pub fn at_least(points: f32) -> Self {
+        FormLabelColumn(if points.is_finite() { points.max(0.0) } else { 0.0 })
+    }
+
+    /// The least width in points.
+    pub const fn least(self) -> f32 {
+        self.0
+    }
+}
+
+impl crate::runtime::env::EnvValue for FormLabelColumn {
+    fn root() -> Self {
+        FormLabelColumn::MEASURED
+    }
+}
+
 /// Where a row that shows no caption before its control starts in a form ([`LabelScheme::Form`]) whose labelled rows
 /// share a label column: a check box row (its label after its mark) and a row whose label is hidden. An inspector's
 /// row whose label is hidden stays in its value column under either. An app sets it once at its root

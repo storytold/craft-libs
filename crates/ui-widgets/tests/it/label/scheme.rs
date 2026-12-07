@@ -310,6 +310,35 @@ fn an_inspector_label_column_floor_holds_its_controls_in_place() {
     assert!((form - floored_form).abs() <= SLACK, "a form keeps its column: {form} vs {floored_form}");
 }
 
+/// `FormLabelColumn::at_least` keeps a form's caption column at least that wide; an inspector ignores it.
+#[trial]
+fn a_form_caption_column_floor_moves_its_controls_out() {
+    let start = |floor: craft_ui::contract::FormLabelColumn, scheme: LabelScheme| {
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(floor);
+                },
+                |ui| {
+                    FieldGroup::new("Shape").labels(scheme).show(ui, |ui, _| {
+                        Field::new(SHORT).show(ui, |ui, _| {
+                            NumberField::new(SHORT, Bind::given(Some(8.0))).show(ui);
+                        });
+                    });
+                },
+            );
+        });
+        fixture.room(egui::vec2(360.0, 300.0)).settle();
+        control(&fixture, SHORT).min.x
+    };
+    let measured = craft_ui::contract::FormLabelColumn::MEASURED;
+    let floor = craft_ui::contract::FormLabelColumn::at_least(140.0);
+    assert!(start(measured, LabelScheme::Form) < 140.0, "a short caption leaves a narrow column");
+    assert!(start(floor, LabelScheme::Form) >= 140.0, "the floor widens the form's column");
+    assert!((start(measured, LabelScheme::Inspector) - start(floor, LabelScheme::Inspector)).abs() <= SLACK, "an inspector keeps its column");
+}
+
 /// A form's two rows with the captions placed by `align` and, with `bare`, no colon.
 fn aligned(align: craft_ui::contract::CaptionAlign, bare: bool) -> Fixture {
     let mut fixture = Fixture::new(move |ui| {
