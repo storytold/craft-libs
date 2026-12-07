@@ -43,8 +43,13 @@ pub struct WindowFacts {
 pub enum KeyEquivalent {
     /// The press of `chord`. The platform delivers the key-up itself.
     Press(Chord),
-    /// A press and its release of `chord`: a click that stands for the key, so no key-up follows.
+    /// A press and its release of `chord`: a click that stands for the key, or a key equivalent whose key-up never
+    /// reaches egui (AppKit took its key-down, and egui-winit passes on no key-up of a key-down it didn't deliver).
+    /// A key-up of the key already in the input stands for the release.
     Tap(Chord),
+    /// A [`KeyEquivalent::Tap`] whose press is the auto-repeat of the held key, so the key stage's repeat rules apply
+    /// to it.
+    Repeat(Chord),
     /// The platform's copy command: egui's copy event.
     Copy,
     /// The platform's cut command: egui's cut event.
