@@ -11,14 +11,14 @@ use craft_ui::canvas::AppPaint;
 use craft_ui::canvas::NavigatorPreview;
 use craft_ui::choice::Swatch;
 use craft_ui::contract::{
-    Bind, LabelScheme, LeastWidth, MemoProps, MemoView, Props as _, Remember as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _,
-    Tracked, bind_tracked,
+    Bind, Gap, LabelScheme, LeastWidth, MemoProps, MemoView, Props as _, Remember as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _,
+    Sizing, Tracked, bind_tracked,
 };
 use craft_ui::display::{Picture, PictureSize, Text};
 use craft_ui::form::{Field, FieldGroup, SliderField};
 use craft_ui::graph::{Node, NodeFooter, NodeGraph, NodeHeader, NodeId, NodeKind, PortDirection, PortLabels, PortRef, Wire};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::list::{ThumbAspect, ThumbSize};
+use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::canvas::NavigatorPanel;
 use craft_ui::style::{DataColor, StyleCx};
 use craft_ui::text::NumberField;
@@ -154,7 +154,7 @@ pub fn show(ui: &mut Ui) {
         let _ = MemoView::new("graph", props, graph).show(ui);
         Stack::new().width(LeastWidth::DockColumn).fill().show(ui, |ui, _| {
             let scene = cx.keep::<Scene>();
-            Row::new().show(ui, |ui, _| {
+            Row::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
                 panel(ui, "2D View", |ui| {
                     let _ = MemoView::new("view2d", Still, view_2d).show(ui);
                 });
@@ -173,7 +173,7 @@ pub fn show(ui: &mut Ui) {
 
 /// A panel: its name over its body.
 fn panel(ui: &mut Ui, name: &'static str, mut body: impl FnMut(&mut Ui)) {
-    Stack::new().show(ui, |ui, _| {
+    Stack::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
         Text::new(name).show(ui);
         body(ui);
     });
@@ -222,7 +222,7 @@ fn view_2d(_: &mut Still, ui: &mut Ui) {
             }
         }
     })
-    .extent(PictureSize::Thumb(ThumbSize::Large))
+    .extent(PictureSize::Fill)
     .show(ui);
 }
 
@@ -236,7 +236,7 @@ fn view_3d(_: &mut Still, ui: &mut Ui) {
         cx.painter.circle_filled(centre, radius, style.color(colors.accent.solid).egui());
         cx.painter.circle_filled(centre - vec2(radius, radius) * 0.3, radius * 0.45, style.color(colors.accent.on_soft).egui().gamma_multiply(0.45));
     })
-    .extent(PictureSize::Thumb(ThumbSize::Large))
+    .extent(PictureSize::Fill)
     .show(ui);
 }
 

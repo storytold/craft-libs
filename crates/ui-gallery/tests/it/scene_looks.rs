@@ -47,3 +47,17 @@ fn the_reader_form_fields_are_a_control_row_high() {
     let name = fixture.by_label("Name").expect("the name field");
     assert!(name.rect.height() >= 20.0, "the field shows its text: {:?}", name.rect);
 }
+
+/// Every control of the node graph's right column lies inside its panel.
+#[trial]
+fn the_node_graph_right_column_fits_its_panel() {
+    let mut fixture = Fixture::new(craft_ui_gallery::mock_apps::node_graph::show);
+    fixture.room(vec2(800.0, 1000.0)).settle().idle(3);
+    let panel = fixture.shown();
+    for name in ["2D View", "3D View", "Base colour", "Scale", "Roughness", "Intensity", "Seed"] {
+        let control = fixture.by_label(name).unwrap_or_else(|| panic!("{name} is shown"));
+        assert!(panel.contains_rect(control.rect), "{name} {:?} lies inside the panel {panel:?}", control.rect);
+    }
+    let (two, three) = (fixture.by_label("2D View").expect("2D").rect, fixture.by_label("3D View").expect("3D").rect);
+    assert!(!two.expand(1.0).intersects(three.shrink(1.0)) && two.right() <= three.left(), "the headings do not touch: {two:?} {three:?}");
+}
