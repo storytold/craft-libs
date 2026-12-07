@@ -17,6 +17,10 @@ craft_ui::words! {
         horizontal: "symmetry.horizontal" = "Horizontal";
         dual: "symmetry.dual" = "Dual Axis";
         diagonal: "symmetry.diagonal" = "Diagonal";
+        radial: "symmetry.radial" = "Radial...";
+        mandala: "symmetry.mandala" = "Mandala...";
+        radial_name: "symmetry.radialName" = "Radial";
+        mandala_name: "symmetry.mandalaName" = "Mandala";
         work_path: "symmetry.workPath" = "Work Path";
         selected_path: "symmetry.selectedPath" = "Selected Path";
         transform: "symmetry.transform" = "Transform Symmetry";
@@ -63,7 +67,8 @@ impl SymmetryPathRow {
 pub enum SymmetryCommand {
     /// Symmetry Off.
     Off,
-    /// A straight mode at the document's centre (the app's command sets it).
+    /// A mode at the document's centre (the app's command sets it). For Radial and Mandala, whose rows end in "...",
+    /// the app first asks for the segment count.
     Mode(SymmetryMode),
     /// Symmetry from the path keyed so.
     FromPath(String),
@@ -93,7 +98,8 @@ impl Outcome for SymmetryMenuOutput {
 
 /// The painting symmetry button: an icon button named "Set painting symmetry options", pressed while a symmetry is
 /// on, with the current mode's or path's name as its description. A press opens a [`Menu`]: Symmetry Off (checked
-/// while off, disabled then), a separator, Vertical, Horizontal, Dual Axis and Diagonal with their glyphs, a separator
+/// while off, disabled then), a separator, Vertical, Horizontal, Dual Axis and Diagonal with their glyphs, Radial... and
+/// Mandala... (no glyph; their ellipsis says a dialog follows), a separator
 /// and one row per path (checked when it is the source) when there are paths, a separator, then Transform Symmetry
 /// (enabled only with [`can_transform`](Self::can_transform)). Every row but Transform Symmetry is disabled without
 /// [`can_set`](Self::can_set) (no document, or a job running on it).
@@ -161,18 +167,19 @@ impl<'a> SymmetryMenu<'a> {
         entries.push(Entry::separator());
         for mode in SymmetryMode::ALL {
             let (label, icon) = match mode {
-                SymmetryMode::Vertical => (&words.vertical, "symmetry_vertical"),
-                SymmetryMode::Horizontal => (&words.horizontal, "symmetry_horizontal"),
-                SymmetryMode::Dual => (&words.dual, "symmetry_dual"),
-                SymmetryMode::Diagonal => (&words.diagonal, "symmetry_diagonal"),
+                SymmetryMode::Vertical => (&words.vertical, Some("symmetry_vertical")),
+                SymmetryMode::Horizontal => (&words.horizontal, Some("symmetry_horizontal")),
+                SymmetryMode::Dual => (&words.dual, Some("symmetry_dual")),
+                SymmetryMode::Diagonal => (&words.diagonal, Some("symmetry_diagonal")),
+                SymmetryMode::Radial => (&words.radial, None),
+                SymmetryMode::Mandala => (&words.mandala, None),
             };
             let chosen = *current == SymmetryChoice::Mode(mode);
-            entries.push(
-                Entry::new(SymmetryCommand::Mode(mode), label.clone())
-                    .icon(IconId::new(icon))
-                    .checked(self.selection_marks && chosen)
-                    .enabled(self.can_set),
-            );
+            let mut entry = Entry::new(SymmetryCommand::Mode(mode), label.clone()).checked(self.selection_marks && chosen).enabled(self.can_set);
+            if let Some(icon) = icon {
+                entry = entry.icon(IconId::new(icon));
+            }
+            entries.push(entry);
         }
         if self.selected_path.is_none() && !self.paths.is_empty() {
             entries.push(Entry::separator());
@@ -198,6 +205,8 @@ impl<'a> SymmetryMenu<'a> {
                 SymmetryMode::Horizontal => words.horizontal.as_str().to_owned(),
                 SymmetryMode::Dual => words.dual.as_str().to_owned(),
                 SymmetryMode::Diagonal => words.diagonal.as_str().to_owned(),
+                SymmetryMode::Radial => words.radial_name.as_str().to_owned(),
+                SymmetryMode::Mandala => words.mandala_name.as_str().to_owned(),
             }),
             SymmetryChoice::Path(key) => Some(self.paths.iter().find(|row| row.key == *key).map_or_else(|| key.clone(), |row| row.label.clone())),
         };
