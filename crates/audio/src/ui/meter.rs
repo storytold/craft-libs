@@ -4,13 +4,13 @@ use std::ops::RangeInclusive;
 
 use craft_behavior::{Axis, Metrics, PartKey, Proposal, Sense};
 use craft_theme::{
-    Stateful, Variant,
+    Mix as _, Stateful, Variant,
     variant::{Emphasis, Tone},
 };
 use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, Name, Numeric, PaintUi, Props, Role, Styled as _};
-use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
+use craft_ui::primitives::{HAlign, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, Ink, StyleColor, StyleCx, TrackLook, TypeRole};
+use craft_ui::style::{ComponentStyle, Ink, StyleColor, StyleCx, TrackLook, TypeRole, UiTokens};
 use egui::{CornerRadius, Rect, Response, Vec2, pos2};
 
 #[cfg(feature = "suite")]
@@ -27,6 +27,26 @@ pub struct LevelMeterStyle {
     warn: Stateful<StyleColor>,
     bad: Stateful<StyleColor>,
     thin: f32,
+    /// The app's meter look ([`MeterLook`]).
+    look: MeterLook,
+    /// What the video look's good zone darkens toward at the floor: the shadow's ink, opaque, in either mode.
+    shade: StyleColor,
+}
+
+/// How meters and meter bridges draw, app-wide. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum MeterLook {
+    /// Flat zone tones; a bridge's well holds its bars inside a hairline edge, its scale beside it ticked to the bars,
+    /// its names and readout values from the start edge.
+    #[default]
+    Standard,
+    /// FilmCraft's, as production drew its Audio Meters: the good zone shading from a darker tone at the floor up to the
+    /// good tone at the warning threshold; one edgeless well holding the bars and the scale, the bars a gap in from its
+    /// edges; the scale's numbers small, faint and against the well's end with no ticks; the names centred under their
+    /// bars; the readout across the bridge, its captions faint and its values in figures against its end.
+    Video,
 }
 
 /// A bar over a dBFS range (default −60…0) filled from its start, each stretch in its zone's tone, with a peak line and an
@@ -76,6 +96,8 @@ impl Component for LevelMeter {
             warn: fill(Tone::Warn),
             bad: fill(Tone::Bad),
             thin: cx.tokens.stroke.thin,
+            look: cx.env::<MeterLook>(),
+            shade: cx.color(cx.tokens.color.surface.shadow.with_alpha(u8::MAX)),
         }
     }
 
@@ -150,10 +172,29 @@ impl Component for LevelMeter {
                 Rect::from_min_max(pos2(bar.min.x, bar.max.y - b * bar.height()), pos2(bar.max.x, bar.max.y - a * bar.height()))
             }
         };
-        for (a, b, color) in [(0.0, warn, &cx.style.good), (warn, bad, &cx.style.warn), (bad, end, &cx.style.bad)] {
-            if b > a {
-                draw.fill(&PaintShape::Rect(span(a, b), CornerRadius::ZERO), cx.resolve(color));
+        let video = cx.style.look == MeterLook::Video;
+        for (zone, (a, b, color)) in [(0.0, warn, &cx.style.good), (warn, bad, &cx.style.warn), (bad, end, &cx.style.bad)].into_iter().enumerate() {
+            if b <= a {
+                continue;
             }
+            if video && zone == 0 {
+                // The good zone shades in steps from a darker tone at the floor up to the good tone at the warning
+                // threshold, as production's meters did.
+                let top = cx.resolve(color);
+                let floor = top.mix(cx.style.shade, SHADE_AT_FLOOR);
+                let whole = share(self.zones.warn).max(f32::EPSILON);
+                let steps = (b / whole * SHADE_STEPS as f32).ceil().max(1.0) as usize;
+                for step in 0..steps {
+                    let from = whole * step as f32 / SHADE_STEPS as f32;
+                    let to = (whole * (step + 1) as f32 / SHADE_STEPS as f32).min(b);
+                    if to > from {
+                        let ink = floor.mix(top, (to / whole).clamp(0.0, 1.0));
+                        draw.fill(&PaintShape::Rect(span(from, to), CornerRadius::ZERO), ink);
+                    }
+                }
+                continue;
+            }
+            draw.fill(&PaintShape::Rect(span(a, b), CornerRadius::ZERO), cx.resolve(color));
         }
         if let Some(peak) = self.peak.filter(|peak| peak.is_finite()) {
             let length = if horizontal { bar.width() } else { bar.height() };
@@ -195,6 +236,16 @@ impl LevelMeter {
         self
     }
 }
+
+/// The size of [`MeterLook::Video`]'s scale numbers and unit against the caption's, as production's small scale.
+const SCALE_TEXT: f32 = 0.8;
+/// The size of [`MeterLook::Video`]'s readout captions against the caption's.
+const READOUT_TEXT: f32 = 0.86;
+
+/// How far toward the shadow's ink the good zone's floor shades in [`MeterLook::Video`].
+const SHADE_AT_FLOOR: f32 = 0.28;
+/// The steps the good zone shades in, from the floor to the warning threshold.
+const SHADE_STEPS: usize = 32;
 
 /// Zone thresholds in dB: from `warn` up the bar shows the warning tone, from `bad` up the bad tone.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -274,9 +325,23 @@ pub struct MeterBridgeStyle {
     least_height: f32,
     scale_height: f32,
     readout_padding: f32,
+    /// The app's meter look ([`MeterLook`]).
+    look: MeterLook,
+    /// The quieter ink of the video look's scale, names and captions: `text.faint`.
+    faint: Stateful<StyleColor>,
+    /// How far the video look's well reaches past its bars: the control gap.
+    inset: f32,
+    /// The size of the video look's scale numbers and readout values, against their role's.
+    scale_text: f32,
+    /// The size of the video look's readout captions, against the caption's.
+    readout_text: f32,
+    /// The corners of the video look's readout box: the control radius.
+    corner: CornerRadius,
 }
 
 struct Arrangement {
+    /// The video look's one well round the bars and the scale.
+    well: Option<Rect>,
     bars: Vec<Rect>,
     feet: Vec<Rect>,
     scale: Vec<(String, Rect)>,
@@ -298,12 +363,19 @@ impl MeterBridge<'_> {
 
     // Each scale label is one line high. The first candidate step with enough space between centres fits.
     fn arrange(&self, room: Rect, style: &MeterBridgeStyle, rtl: bool) -> Arrangement {
+        let video = style.look == MeterLook::Video;
+        // The video look's well reaches `inset` past the bars and the scale; the standard look's is the bars' own.
+        // A bridge too small for the inset gives it up, so its bars keep a share of the room.
+        let inset = if video { style.inset.min(room.width().max(0.0) / 4.0) } else { 0.0 };
         let gap = style.gap;
         let line = style.line;
         let width = room.width().max(0.0);
         let height = room.height().max(0.0);
         let n = self.channels.len();
-        let label_width = self.scale_width(style);
+        // The video look's scale numbers are set small: their column and their lines shrink with them.
+        let small = if video { style.scale_text } else { 1.0 };
+        let label_width = self.scale_width(style) * small;
+        let scale_line = line * small;
         // A narrow bridge keeps its scale and narrows its bars, down to a heavy stroke, and the gaps between them, down
         // to a hairline, before the scale goes: a surround strip's six bars stand beside their scale.
         let least_bars = n as f32 * style.thinnest.min(style.track.thickness);
@@ -312,37 +384,47 @@ impl MeterBridge<'_> {
         let with_units = style.label_width + style.units_width + style.readout_padding;
         let read_height = style.readout_height;
         let readout = if self.readout.is_some() && height >= read_height + style.least_height && width >= plain {
-            Some((
-                Rect::from_min_size(
-                    pos2(room.min.x, room.max.y - read_height),
-                    Vec2::new(if width >= with_units { with_units } else { plain }, read_height),
-                ),
-                width >= with_units,
-            ))
+            // The video look's readout runs across the bridge, its values against its end.
+            let box_width = if video {
+                width
+            } else if width >= with_units {
+                with_units
+            } else {
+                plain
+            };
+            Some((Rect::from_min_size(pos2(room.min.x, room.max.y - read_height), Vec2::new(box_width, read_height)), width >= with_units))
         } else {
             None
         };
         let bottom = readout.map_or(room.max.y, |(r, _)| (r.min.y - gap).max(room.min.y));
         let feet_height = if !self.names.is_empty() && bottom - room.min.y >= style.feet_height { line } else { 0.0 };
-        let bars_bottom = (bottom - feet_height).max(room.min.y);
+        let well_bottom = (bottom - feet_height).max(room.min.y);
+        // The bars and the scale stand inside the well's inset; in the video look the bars' ends stand at least half a
+        // line in, so the numbers centred on their levels, 0 dB on the bars' top, stay in the well.
+        let ends = if video { inset.max(scale_line / 2.0).min((well_bottom - room.min.y).max(0.0) / 4.0) } else { 0.0 };
+        let inner = Rect::from_min_max(
+            pos2(room.min.x + inset, room.min.y + ends),
+            pos2((room.max.x - inset).max(room.min.x + inset), (well_bottom - ends).max(room.min.y + ends)),
+        );
+        let bars_bottom = inner.max.y;
         let scale = self.scale.as_ref().filter(|scale| {
             scale.range.start().is_finite()
                 && scale.range.end().is_finite()
                 && scale.range.end() > scale.range.start()
-                && width >= min_bars + gap + label_width
+                && inner.width() >= min_bars + gap + label_width
         });
-        let available_height = (bars_bottom - room.min.y).max(0.0);
+        let available_height = (bars_bottom - inner.min.y).max(0.0);
         let step = scale.and_then(|scale| {
             scale.steps.iter().copied().find(|step| {
                 step.is_finite()
                     && *step > 0.0
-                    && (available_height - line).max(0.0) * *step / (scale.range.end() - scale.range.start()) >= line
+                    && (available_height - scale_line).max(0.0) * *step / (scale.range.end() - scale.range.start()) >= scale_line
                     && available_height >= style.scale_height
             })
         });
         let scale_width = if step.is_some() { label_width + gap } else { 0.0 };
         let scale_start = scale.is_some_and(|s| matches!(s.side, ScaleSide::Start)) != rtl;
-        let (bars_left, bars_right) = if scale_start { (room.min.x + scale_width, room.max.x) } else { (room.min.x, room.max.x - scale_width) };
+        let (bars_left, bars_right) = if scale_start { (inner.min.x + scale_width, inner.max.x) } else { (inner.min.x, inner.max.x - scale_width) };
         // The gaps give way first: they narrow toward a hairline while the bars keep their least.
         let span = (bars_right - bars_left).max(0.0);
         let bar_gap = if n > 1 {
@@ -357,34 +439,44 @@ impl MeterBridge<'_> {
         for i in 0..n {
             let column = if rtl { n - 1 - i } else { i };
             let x = bars_left + column as f32 * (bar_width + bar_gap);
-            bars.push(Rect::from_min_max(pos2(x, room.min.y), pos2(x + bar_width, bars_bottom)));
+            bars.push(Rect::from_min_max(pos2(x, inner.min.y), pos2(x + bar_width, bars_bottom)));
             if feet_height > 0.0 {
-                feet.push(Rect::from_min_max(pos2(x, bars_bottom), pos2(x + bar_width, bottom)));
+                feet.push(Rect::from_min_max(pos2(x, well_bottom), pos2(x + bar_width, bottom)));
             }
         }
         let mut labels = Vec::new();
         if let (Some(scale), Some(step)) = (scale, step) {
             let lo = *scale.range.start();
             let hi = *scale.range.end();
-            let x = if scale_start { room.min.x } else { bars_right + gap };
+            let x = if scale_start { inner.min.x } else { bars_right + gap };
+            // The video look's numbers end against the well's end, wherever the bars leave the column's start.
+            let column = if video && !scale_start { (inner.max.x - x).max(label_width) } else { label_width };
             let mut value = hi;
             // Starting at the high end keeps 0 dB at the top even when the range is not a multiple of the step.
             while value >= lo {
-                let y = room.min.y + line / 2.0 + (hi - value) / (hi - lo) * (available_height - line);
-                if y + line / 2.0 > bars_bottom {
+                // The video look centres each number on its level on the bars, kept inside the well; the standard look
+                // spreads them so the first and last stand within the bars' height.
+                let y = if video {
+                    inner.min.y + (hi - value) / (hi - lo) * available_height
+                } else {
+                    inner.min.y + line / 2.0 + (hi - value) / (hi - lo) * (available_height - line)
+                };
+                if y + scale_line / 2.0 > if video { well_bottom } else { bars_bottom } {
                     break;
                 }
-                labels.push((format!("{value}"), Rect::from_min_size(pos2(x, y - line / 2.0), Vec2::new(label_width, line))));
+                labels.push((format!("{value}"), Rect::from_min_size(pos2(x, y - scale_line / 2.0), Vec2::new(column, scale_line))));
                 value -= step;
             }
         }
         let unit = if step.is_some() && feet_height > 0.0 {
-            let x = if scale_start { room.min.x } else { bars_right + gap };
-            Some(Rect::from_min_size(pos2(x, bars_bottom), Vec2::new(label_width.max(style.unit_width), line)))
+            let x = if scale_start { inner.min.x } else { bars_right + gap };
+            let column = if video && !scale_start { (inner.max.x - x).max(label_width) } else { label_width };
+            Some(Rect::from_min_size(pos2(x, well_bottom), Vec2::new(column.max(style.unit_width), line)))
         } else {
             None
         };
-        Arrangement { bars, feet, scale: labels, unit, readout }
+        let well = (video && n > 0).then(|| Rect::from_min_max(room.min, pos2(room.max.x, well_bottom)));
+        Arrangement { well, bars, feet, scale: labels, unit, readout }
     }
 }
 
@@ -400,6 +492,8 @@ impl Component for MeterBridge<'_> {
     fn style(cx: &StyleCx<'_>, _: MeterBridgeStyleKey) -> MeterBridgeStyle {
         let control = cx.control();
         let look = cx.variant_look();
+        // The video look's readout values are set in figures of one width.
+        let value_role = if cx.env::<MeterLook>() == MeterLook::Video { TypeRole::Mono } else { TypeRole::Caption };
         MeterBridgeStyle {
             metrics: Metrics::new(),
             track: craft_ui::display::bar_track(cx),
@@ -420,13 +514,19 @@ impl Component for MeterBridge<'_> {
             scale_sign: cx.text_width(TypeRole::Caption, "-"),
             unit_width: cx.text_width(TypeRole::Caption, "dB"),
             label_width: cx.text_width(TypeRole::Caption, "TP"),
-            value_width: cx.text_width(TypeRole::Caption, "−88.8"),
-            units_width: cx.text_width(TypeRole::Caption, "−88.8 dBTP"),
+            value_width: cx.text_width(value_role, "−88.8"),
+            units_width: cx.text_width(value_role, "−88.8 dBTP"),
             readout_height: cx.tokens.typography.caption.line_height * 4.0 + control.gap * 2.0,
             feet_height: cx.tokens.typography.caption.line_height * 5.0,
             least_height: cx.tokens.typography.caption.line_height * 8.0,
             scale_height: cx.tokens.typography.caption.line_height * 2.0,
             readout_padding: control.gap * 3.0,
+            look: cx.env::<MeterLook>(),
+            faint: Stateful::new(cx.color(cx.tokens.color.text.faint)),
+            inset: control.gap,
+            scale_text: SCALE_TEXT,
+            readout_text: READOUT_TEXT,
+            corner: UiTokens::corner(cx.tokens.shape.radius.control),
         }
     }
 
@@ -439,14 +539,17 @@ impl Component for MeterBridge<'_> {
         // surround strip's six bars beside a fader) keeps it, scale and all, inside the row.
         let least = n * style.thinnest.min(style.track.thickness) + (n - 1.0).max(0.0) * style.hairline;
         let full = n * (style.track.thickness + style.gap);
+        let video = style.look == MeterLook::Video;
+        let inset = if video { 2.0 * style.inset } else { 0.0 };
+        let ends = if video { 2.0 * style.inset.max(style.line * style.scale_text / 2.0) } else { 0.0 };
         let bars = match (cx.proposal, cx.room) {
             (Proposal::Min, _) => least,
-            (_, Some(room)) => full.min(room - scale).max(least),
+            (_, Some(room)) => full.min(room - scale - inset).max(least),
             _ => full,
         };
         Vec2::new(
-            bars + scale,
-            if self.readout.is_some() { style.readout_height + style.gap } else { 0.0 } + if self.names.is_empty() { 0.0 } else { style.line },
+            bars + scale + inset,
+            ends + if self.readout.is_some() { style.readout_height + style.gap } else { 0.0 } + if self.names.is_empty() { 0.0 } else { style.line },
         )
     }
     fn fills(&self) -> Option<Axis> {
@@ -473,9 +576,12 @@ impl Component for MeterBridge<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let parts = self.arrange(cx.content_rect, cx.style, cx.flow.is_rtl());
         let range = self.scale.as_ref().map_or(-60.0..=0.0, |s| s.range.clone());
+        let video = cx.style.look == MeterLook::Video;
         // One sunken well holds every bar, as a mixer's meter bridge draws it; the bars stand in it without edges of
-        // their own.
-        if let Some(well) = parts.bars.iter().copied().reduce(|a, b| a.union(b)) {
+        // their own. The video look's well is edgeless and holds the scale too.
+        if let Some(well) = parts.well {
+            ui.draw().fill(&PaintShape::Rect(well, CornerRadius::ZERO), cx.resolve(&cx.style.track.unfilled));
+        } else if let Some(well) = parts.bars.iter().copied().reduce(|a, b| a.union(b)) {
             let well = PaintShape::Rect(well, CornerRadius::ZERO);
             let draw = ui.draw();
             draw.fill(&well, cx.resolve(&cx.style.track.unfilled));
@@ -495,7 +601,14 @@ impl Component for MeterBridge<'_> {
         }
         let draw = ui.draw();
         let color = cx.resolve(&cx.style.text);
+        // The video look's scale, names, unit and captions stand back in the faint ink.
+        let quiet = if video { cx.resolve(&cx.style.faint) } else { color };
         for (text, rect) in &parts.scale {
+            if video {
+                let run = TextRun::new(text.as_str()).role(TypeRole::Caption).size_scale(cx.style.scale_text).align(HAlign::End).color(quiet);
+                draw.text(*rect, &run.elide());
+                continue;
+            }
             draw.text(*rect, &TextRun::new(text.as_str()).role(TypeRole::Caption).color(color).elide());
             if let (Some(first), Some(last)) = (parts.bars.first(), parts.bars.last()) {
                 let left = first.min.x.min(last.min.x);
@@ -507,7 +620,8 @@ impl Component for MeterBridge<'_> {
             }
         }
         if let Some(rect) = parts.unit {
-            draw.text(rect, &TextRun::new("dB").role(TypeRole::Caption).color(color));
+            let run = TextRun::new("dB").role(TypeRole::Caption).color(quiet);
+            draw.text(rect, &if video { run.size_scale(cx.style.scale_text).align(HAlign::End) } else { run });
         }
         // The names stand under their bars all together or not at all: a row missing some (a surround bridge's LFE, Ls
         // and Rs under narrow bars) would name the wrong channels to a glance.
@@ -515,7 +629,10 @@ impl Component for MeterBridge<'_> {
             .names
             .iter()
             .zip(&parts.feet)
-            .map(|(name, rect)| (TextRun::new(cx.env.resolve(name).as_str().to_owned()).role(TypeRole::Caption).color(color), *rect))
+            .map(|(name, rect)| {
+                let run = TextRun::new(cx.env.resolve(name).as_str().to_owned()).role(TypeRole::Caption).color(quiet);
+                (if video { run.align(HAlign::Center) } else { run }, *rect)
+            })
             .collect();
         if names.iter().all(|(run, rect)| draw.layout(run, f32::INFINITY).size().x <= rect.width()) {
             for (run, rect) in &names {
@@ -523,18 +640,26 @@ impl Component for MeterBridge<'_> {
             }
         }
         if let (Some(readout), Some((rect, units))) = (self.readout, parts.readout) {
-            draw.fill(&PaintShape::Rect(rect, CornerRadius::ZERO), cx.resolve(&cx.style.track.unfilled));
+            let corner = if video { cx.style.corner } else { CornerRadius::ZERO };
+            draw.fill(&PaintShape::Rect(rect, corner), cx.resolve(&cx.style.track.unfilled));
             for (i, (row, value)) in readout_rows(readout, units).into_iter().enumerate() {
                 let y = rect.min.y + cx.style.gap + i as f32 * cx.style.line;
                 let left = Rect::from_min_size(pos2(rect.min.x + cx.style.gap, y), Vec2::new(cx.style.label_width, cx.style.line));
                 let right = Rect::from_min_max(pos2(left.max.x + cx.style.gap, y), pos2(rect.max.x - cx.style.gap, y + cx.style.line));
-                draw.text(left, &TextRun::new(row.label()).role(TypeRole::Caption).color(color));
+                let label = TextRun::new(row.label()).role(TypeRole::Caption).color(quiet);
+                draw.text(left, &if video { label.size_scale(cx.style.readout_text) } else { label });
                 let ink = match row {
                     ReadoutRow::Integrated => cx.resolve(&cx.style.accent),
                     ReadoutRow::TruePeak if readout.true_peak > readout.true_peak_danger => cx.resolve(&cx.style.bad),
                     _ => color,
                 };
-                draw.text(right, &TextRun::new(value).role(TypeRole::Caption).color(ink).elide());
+                // The video look sets the values in figures of one width against the box's end, so they line up.
+                let run = if video {
+                    TextRun::new(value).role(TypeRole::Mono).size_scale(cx.style.scale_text).align(HAlign::End)
+                } else {
+                    TextRun::new(value).role(TypeRole::Caption)
+                };
+                draw.text(right, &run.color(ink).elide());
             }
         }
     }

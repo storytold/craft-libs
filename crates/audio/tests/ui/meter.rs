@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use craft_audio::ui::meter::{ChannelLevel, LevelMeter, LoudnessReadout, MeterBridge, MeterScale, ScaleSide};
+use craft_audio::ui::meter::{ChannelLevel, LevelMeter, LoudnessReadout, MeterBridge, MeterLook, MeterScale, ScaleSide};
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Rect, Shape, pos2, vec2};
@@ -325,4 +325,76 @@ fn a_true_peak_over_its_limit_reads_red_on_the_panel() {
     let (over, plain) = ink(-0.4);
     assert_ne!(over, plain, "a true peak over the limit stands apart");
     assert!(over.r() > over.g() && over.r() > over.b(), "and reads red: {over:?}");
+}
+
+/// In the video look nothing of a bridge overlaps at any size either: its well's inset and its centred scale numbers
+/// stay inside the room.
+#[trial]
+fn no_part_of_a_video_bridge_overlaps_at_any_size() {
+    let size = Rc::new(Cell::new(vec2(200.0, 400.0)));
+    let count = Rc::new(Cell::new(2));
+    let (shown_size, shown_count) = (size.clone(), count.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        bridge(shown_count.get()).show_at(ui, Rect::from_min_size(pos2(20.0, 20.0), shown_size.get()));
+    });
+    fixture.root_value(MeterLook::Video);
+    fixture.room(vec2(450.0, 850.0));
+    for channels in [2, 6] {
+        count.set(channels);
+        for w in (20..=400).step_by(19) {
+            for h in (10..=800).step_by(37) {
+                let room = Rect::from_min_size(pos2(20.0, 20.0), vec2(w as f32, h as f32));
+                size.set(room.size());
+                let shapes = fixture.frame_shapes();
+                let mut texts = Vec::new();
+                text_shapes(&shapes, &mut texts);
+                let bars: Vec<_> = ["L", "R", "C", "LFE", "Ls", "Rs"]
+                    .iter()
+                    .take(channels)
+                    .filter_map(|name| fixture.tree().find_key(&format!("meters.channel.{name}")).first().and_then(|n| fixture.tree().bounds_of(*n)))
+                    .collect();
+                assert_eq!(bars.len(), channels);
+                for (i, a) in texts.iter().enumerate() {
+                    assert!(room.expand(0.5).contains_rect(*a), "{room:?}: {a:?}");
+                    for b in texts.iter().skip(i + 1).chain(bars.iter()) {
+                        let overlap = a.intersect(*b);
+                        assert!(overlap.width() <= 0.0 || overlap.height() <= 0.0, "{room:?}: {a:?} overlaps {b:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The video look (FilmCraft's Audio Meters, as production drew them) holds the bars and the scale in one well that
+/// reaches past them, and shades the good zone from a darker tone at the floor up to the good tone.
+#[trial]
+fn a_video_bridge_holds_bars_and_scale_in_one_well_and_shades_its_good_zone() {
+    static LOUD: [ChannelLevel; 2] = [ChannelLevel { level: -6.0, peak: -6.0 }; 2];
+    let room = Rect::from_min_size(pos2(20.0, 20.0), vec2(120.0, 400.0));
+    let mut fixture = Fixture::new(move |ui| {
+        MeterBridge::new("Meters", &LOUD)
+            .names(vec!["L".into(), "R".into()])
+            .scale(MeterScale { range: -57.0..=0.0, steps: &[3.0, 6.0, 12.0, 24.0], side: ScaleSide::End })
+            .automation_key("meters")
+            .show_at(ui, room);
+    });
+    fixture.root_value(MeterLook::Video);
+    fixture.room(vec2(300.0, 450.0)).settle();
+    let shapes = fixture.frame_shapes();
+    let mut painted = Vec::new();
+    fills(&shapes, &mut painted);
+    let tree = fixture.tree();
+    let bounds = |key: &str| tree.find_key(key).first().and_then(|node| tree.bounds_of(*node)).unwrap_or_else(|| panic!("{key} shows"));
+    let (left, right, scale) = (bounds("meters.channel.L"), bounds("meters.channel.R"), bounds("meters.scale"));
+    let held = left.union(right).union(scale);
+    let well = painted.iter().find(|(rect, _)| rect.contains_rect(held)).map(|(rect, _)| *rect).expect("one well holds the bars and the scale");
+    assert!(well.min.y < left.min.y && well.min.x < left.min.x && well.max.y > left.max.y, "the well reaches past the bars: {well:?} {left:?}");
+    let shades: Vec<_> = painted.iter().filter(|(rect, _)| left.contains_rect(*rect) && (rect.width() - left.width()).abs() < 0.5).collect();
+    let lowest = shades.iter().max_by(|a, b| a.0.max.y.total_cmp(&b.0.max.y)).expect("the bar is filled");
+    let below_warning = shades.iter().filter(|(rect, _)| rect.max.y <= lowest.0.max.y).filter(|(_, color)| color.g() > color.r()).collect::<Vec<_>>();
+    let top = below_warning.iter().min_by(|a, b| a.0.min.y.total_cmp(&b.0.min.y)).expect("the good zone shows");
+    let luma = |color: Color32| u32::from(color.r()) + u32::from(color.g()) + u32::from(color.b());
+    assert!(below_warning.len() > 2, "the good zone shades in steps: {below_warning:?}");
+    assert!(luma(lowest.1) < luma(top.1), "the floor of the good zone is darker than its top: {:?} {:?}", lowest.1, top.1);
 }
