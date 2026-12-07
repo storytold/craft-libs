@@ -18,7 +18,7 @@ use std::ops::Range;
 const SIZES: [(&str, ControlSize); 2] = [("Sm", ControlSize::Sm), ("Md", ControlSize::Md)];
 const LAYER_LONG: &str = "A layer name long enough to scroll inside the field while the caret moves along it";
 const LONG: &str = "A name that runs on well past the end of the field, so the field scrolls its text under the caret";
-const PATH: &str = "/Users/shared/Projects/Brick Wall/Exports/brick_wall_basecolor.png";
+const PATH: &str = "/srv/projects/Brick Wall/Exports/brick_wall_basecolor.png";
 
 /// A row of the states story, in the group's inspector rows.
 fn row(label: &'static str) -> Field<'static> {

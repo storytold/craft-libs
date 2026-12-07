@@ -14,7 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// A value far longer than the field.
-const PATH: &str = "/Users/shared/Projects/Brick Wall/Exports/brick_wall_basecolor.png";
+const PATH: &str = "/srv/projects/Brick Wall/Exports/brick_wall_basecolor.png";
 /// The last characters of [`PATH`], which a start cut keeps.
 const TAIL: &str = "basecolor.png";
 
