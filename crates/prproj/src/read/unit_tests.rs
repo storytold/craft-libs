@@ -392,6 +392,8 @@ fn nesting_depth_is_checked_even_with_shortcuts_to_shared_sequences() {
         effects: vec![],
         motion: BTreeMap::new(),
         motion_keys: BTreeMap::new(),
+        opacity: None,
+        blend_mode: None,
         transitions: vec![],
     };
     let mut seqs = Vec::new();

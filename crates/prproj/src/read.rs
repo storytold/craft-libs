@@ -216,6 +216,14 @@ pub struct Item {
     /// Animated Motion controls, with their source-time keyframes.
     #[serde(default)]
     pub motion_keys: BTreeMap<String, Param>,
+    /// Its static Opacity in percent, 0 to 100; none when the clip has no Opacity component or
+    /// the value is animated, unreadable or out of range (reported).
+    #[serde(default)]
+    pub opacity: Option<f64>,
+    /// Its stored blend mode number, which [`blend_mode_name`] names when it is known; none when
+    /// the clip has no Opacity component or the value is animated or unreadable (reported).
+    #[serde(default)]
+    pub blend_mode: Option<u32>,
     /// Its head and tail transitions.
     pub transitions: Vec<SourceTransition>,
 }
@@ -548,6 +556,25 @@ fn motion_parameter(n: Node<'_, '_>) -> Option<&'static str> {
 /// A parameter's static value: `CurrentValue`, else the value in its `StartKeyframe` record.
 fn static_parameter_value<'a>(n: Node<'a, '_>) -> Option<Cow<'a, str>> {
     child_text(n, "CurrentValue").or_else(|| Some(Cow::Owned(child_text(n, "StartKeyframe")?.split(',').nth(1)?.trim().to_owned())))
+}
+
+/// The blend mode a clip's stored blend mode number (Opacity's `ParameterID` 3) stands for, for
+/// the numbers that are known:
+/// - 10 is Screen: an observation note records one user-owned clip that stores 10 and shows Screen.
+/// - 0 (Normal) and 15 (Overlay) are inferred, not observed. Adobe's public help page "Blend mode
+///   options" lists the modes in groups; numbering them from 0 and leaving one number unused
+///   between groups puts Screen at 10, as observed, and the last mode at the parameter's stored
+///   upper bound, 31.
+///
+/// Every other number is none: an app should leave such a clip at normal blending rather than
+/// guess.
+pub fn blend_mode_name(number: u32) -> Option<&'static str> {
+    match number {
+        0 => Some("Normal"),
+        10 => Some("Screen"),
+        15 => Some("Overlay"),
+        _ => None,
+    }
 }
 
 /// Premiere stores ticks per frame, not frames per second. Compare rational fps distances
@@ -912,6 +939,8 @@ struct Components {
     effects: Vec<String>,
     motion: BTreeMap<String, String>,
     motion_keys: BTreeMap<String, Param>,
+    opacity: Option<f64>,
+    blend_mode: Option<u32>,
     audio: BTreeMap<String, Param>,
     color: Vec<ColorComponent>,
     graphic: bool,
@@ -1192,6 +1221,8 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             graphic: parts.graphic,
             disabled,
             motion_keys: parts.motion_keys,
+            opacity: parts.opacity,
+            blend_mode: parts.blend_mode,
             media_path: source.media_path,
             synthetic: source.synthetic,
             adjustment_layer: source.adjustment_layer,
@@ -1248,6 +1279,8 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
         }
         if matches!(match_name, Some("AE.ADBE Motion" | "ADBE Motion")) {
             self.motion_params(c, parts)?;
+        } else if kind == "video" && match_name == Some("AE.ADBE Opacity") {
+            self.opacity_params(c, label, parts)?;
         } else if kind == "video" && is_color_component(c) {
             parts.color.push(color::read(c, &self.objects.ids, self.work, self.report)?);
         } else if kind == "audio" && match_name.is_some_and(|m| m.starts_with("Internal Volume") || m.starts_with("Internal Channel Volume")) {
@@ -1302,6 +1335,46 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
                         parts.motion.insert(key.to_string(), v.to_string());
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Opacity's percent (`ParameterID` 1) and blend mode number (`ParameterID` 3), when static.
+    /// The parameters' names are in the user's language and are not matched. An animated,
+    /// unreadable or out-of-range value, and a blend mode number [`blend_mode_name`] does not
+    /// know, are reported: no user-owned project seen animates either control.
+    fn opacity_params(&mut self, c: Node<'a, 'i>, label: &str, parts: &mut Components) -> Result<()> {
+        for ptr in c.descendants().filter(|n| n.has_tag_name("Param")) {
+            let Some(p) = referred(Some(ptr), &self.objects.ids, "ObjectRef") else { continue };
+            spend(self.work, p)?;
+            let control = match child_text(p, "ParameterID").as_deref() {
+                Some("1") => "Opacity",
+                Some("3") => "blend mode",
+                _ => continue,
+            };
+            if child_text(p, "IsTimeVarying").is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1") {
+                warning(self.report, format!("{label}: animated {control} is not read"));
+                continue;
+            }
+            let Some(value) = static_parameter_value(p).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()) else {
+                warning(self.report, format!("{label}: {control} could not be read"));
+                continue;
+            };
+            if control == "Opacity" {
+                if (0.0..=100.0).contains(&value) {
+                    parts.opacity = Some(value);
+                } else {
+                    warning(self.report, format!("{label}: Opacity {value} is outside 0 to 100; not read"));
+                }
+            } else if value.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&value) {
+                let number = value as u32;
+                if blend_mode_name(number).is_none() {
+                    warning(self.report, format!("{label}: blend mode number {number} is not known; the clip is left at normal blending"));
+                }
+                parts.blend_mode = Some(number);
+            } else {
+                warning(self.report, format!("{label}: {control} could not be read"));
             }
         }
         Ok(())
