@@ -6,8 +6,10 @@ use crate::runtime::frame::ChromeToggle;
 use crate::shell::{ScreenMode, Slot};
 use egui::{Id, Pos2, Rect, pos2};
 
-/// The width of the strip along a window edge where the pointer reveals the edge's hidden slots.
-pub(crate) const EDGE_REVEAL_STRIP: f32 = 8.0;
+/// The width of the strip along a window edge where the pointer reveals the edge's hidden slots. In standard screen mode
+/// the shell keeps the body out of the strips where they reveal hidden panels; a host that hides more of a side's panels
+/// than the shell knows of (the tools with the panels beside them) leaves its side's strip free the same width.
+pub const EDGE_REVEAL_STRIP: f32 = 10.0;
 const SHOW_DELAY: f64 = 0.65;
 const FULL_SCREEN_END_SHOW_DELAY: f64 = 0.7;
 const HIDE_DELAY: f64 = 0.85;
@@ -20,6 +22,8 @@ const HIDE_DELAY: f64 = 0.85;
 ///   go, the title and status slots stay, and Tab shows them again. The window does not become body-only.
 /// - `panels_hidden`: the panels are hidden and the tools and bars stay (Shift+Tab).
 /// - `tab`: in body-only mode, Tab shows the slots built to reveal until the next Tab.
+/// - `dock`: in body-only mode, Shift+Tab flipped the end dock against the Tab reveal: it shows alone without the Tab
+///   reveal and hides under it. Tab while it is set shows everything.
 /// - `edges`: in body-only mode the pointer at the top, start or end edge shows the slots of that edge.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Reveal {
@@ -27,6 +31,7 @@ pub(crate) struct Reveal {
     chrome: bool,
     panels_hidden: bool,
     tab: bool,
+    dock: bool,
     edges: [bool; 3],
     deadlines: [Option<f64>; 3],
     shown: Vec<(RevealEdge, Rect)>,
@@ -107,7 +112,9 @@ impl Reveal {
         match toggle {
             ChromeToggle::Panels if host_only => {
                 if allow_reveal {
-                    self.tab = !self.tab;
+                    // While Shift+Tab left the dock apart from the rest, Tab shows everything.
+                    self.tab = self.dock || !self.tab;
+                    self.dock = false;
                     self.pinned = None;
                     if self.tab {
                         self.edges = [false; 3];
@@ -125,7 +132,18 @@ impl Reveal {
                 self.panels_hidden = false;
                 self.end_reveal();
             }
-            ChromeToggle::PanelsKeepTools if !host_only && !(self.hidden || self.chrome) => self.panels_hidden = !self.panels_hidden,
+            // With the pointer in the end strip the edge reveal shows the dock again right after a Shift+Tab that hid
+            // it, as it does after Shift+Tab in normal mode: the pointer at an edge always shows that edge's panels.
+            ChromeToggle::PanelsKeepTools if host_only => {
+                if allow_reveal {
+                    self.dock = !self.dock;
+                    self.edges = [false; 3];
+                    self.pinned = None;
+                }
+            }
+            ChromeToggle::PanelsKeepTools if !(self.hidden || self.chrome) => self.panels_hidden = !self.panels_hidden,
+            // Under the Tab reveal, Shift+Tab's hidden dock shows again and the bars stay.
+            ChromeToggle::ShowPanels if self.tab && self.dock => self.dock = false,
             ChromeToggle::ShowPanels => {
                 if self.hidden || self.chrome || self.panels_hidden {
                     self.hidden = false;
@@ -159,6 +177,7 @@ impl Reveal {
 
     fn end_reveal(&mut self) {
         self.tab = false;
+        self.dock = false;
         self.edges = [false; 3];
         self.cancel_dwell();
         self.pinned = None;
@@ -181,6 +200,12 @@ impl Reveal {
     /// Whether the Tab reveal is on.
     pub(crate) fn tab(&self) -> bool {
         self.tab
+    }
+
+    /// Whether Shift+Tab flipped the end dock in body-only mode: it shows alone without the Tab reveal and hides under
+    /// it.
+    pub(crate) fn dock_flipped(&self) -> bool {
+        self.dock
     }
 
     /// Whether the user hid every panel, tool and bar.
@@ -366,6 +391,21 @@ impl Reveal {
     pub(crate) fn record(&mut self, shown: Vec<(RevealEdge, Rect)>) {
         self.shown = shown;
     }
+}
+
+/// `body` less the strips of [`EDGE_REVEAL_STRIP`] along the start (`start`) and end (`end`) sides of `window`, so
+/// the pointer in a strip is over no part of the body.
+pub(crate) fn clear_strips(body: Rect, window: Rect, start: bool, end: bool, rtl: bool) -> Rect {
+    let (left, right) = if rtl { (end, start) } else { (start, end) };
+    let mut cleared = body;
+    if left {
+        cleared.min.x = cleared.min.x.max(window.min.x + EDGE_REVEAL_STRIP);
+    }
+    if right {
+        cleared.max.x = cleared.max.x.min(window.max.x - EDGE_REVEAL_STRIP);
+    }
+    cleared.max.x = cleared.max.x.max(cleared.min.x);
+    cleared
 }
 
 /// The strip of [`EDGE_REVEAL_STRIP`] along `edge` of `window`.

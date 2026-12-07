@@ -1155,6 +1155,34 @@ fn a_click_where_the_magnetic_outline_began_closes_it() {
     assert!(points.len() >= 3 && points.iter().all(|&p| on_circle(p)), "a click where the outline began closes: {points:?}");
 }
 
+// The close square is ±3 screen points on each screen axis, also on a rotated view: at 45°, 2.5 points off on both
+// axes shows the close badge and a click there closes; 4 points off along the screen's x axis does neither
+// (photocraft#19895).
+#[trial]
+fn the_magnetic_close_square_stays_upright_on_a_rotated_view() {
+    use craft_behavior::CursorBadge;
+    let turned = |room: ScreenRect| same_points(room).rotation(45.0);
+    let tool = MagneticLassoTool::new(Circle { log: Rc::new(Log::default()) });
+    let mut rig = ToolFixture::with_view("Magnetic Lasso", Owned::new(tool, Fake::empty()), turned, |_, _| {});
+    focus(&mut rig);
+    let centre = rig.canvas().center();
+    let off = |dx: f64, dy: f64| (f64::from(centre.x) + dx, f64::from(centre.y) + dy);
+    click(&mut rig, off(0.0, 0.0), NONE);
+    for p in [off(40.0, 0.0), off(40.0, 40.0), off(0.0, 40.0), off(0.0, 10.0)] {
+        drag_to(&mut rig, p, NONE);
+    }
+    drag_to(&mut rig, off(4.0, 0.0), NONE);
+    assert_ne!(pointer_badge(cursor_now(&mut rig)), Some(CursorBadge::Close), "4 screen points off along x");
+    drag_to(&mut rig, off(2.5, 2.5), NONE);
+    assert_eq!(pointer_badge(cursor_now(&mut rig)), Some(CursorBadge::Close), "2.5 screen points off on both axes");
+    rig.fixture().advance(1.0);
+    click(&mut rig, off(4.0, 0.0), NONE);
+    assert!(rig.tool_mut().events().is_empty(), "a click 4 screen points off fastens a point");
+    rig.fixture().advance(1.0);
+    click(&mut rig, off(2.5, 2.5), NONE);
+    assert!(committed_polygon(&rig.tool_mut().events()).len() >= 3, "a click 2.5 screen points off on both axes closes");
+}
+
 // `[` and `]` change the width by 1 within 1..=256 while an outline is open.
 
 // With `pressure_width` on, a pen sample at pressure 0.5 halves the searched width (minus one); a mouse sample never
@@ -1500,6 +1528,50 @@ fn a_marquee_outline_drag_shows_the_plain_arrow() {
     down(&mut lasso, (150.0, 150.0), NONE);
     drag_to(&mut lasso, (170.0, 160.0), NONE);
     assert_eq!(cursor_now(&mut lasso), Some(Cursor::Painted(PaintedCursor::BlackArrow)), "the Lasso has its own outline arrow");
+}
+
+// While Alt and the button draw a freehand segment of an open Polygonal Lasso outline, the pointer shows the Lasso's
+// icon with the badge the first click latched (none after a plain start, a plus after a Shift start), as the reference
+// application measured; after the release the polygon icon returns. An outline begun with Alt was not measured and
+// keeps the polygon icon (photocraft#20371).
+#[trial]
+fn a_polygonal_lasso_alt_drag_shows_the_lasso_icon() {
+    use craft_behavior::{Cursor, CursorBadge, IconId, PaintedCursor};
+    use craft_ui::primitives::ToolIcon;
+    fn shown(cursor: Option<Cursor>) -> (IconId, Option<CursorBadge>) {
+        match cursor {
+            Some(Cursor::Painted(PaintedCursor::PointerTool { icon, badge, .. })) => (icon, badge),
+            other => panic!("an arrow with a tool icon, got {other:?}"),
+        }
+    }
+    let away = Rect::new(300.0, 250.0, 320.0, 270.0);
+    let polygon = || ToolIcon::PolygonalLasso.icon();
+    for (probe, start, badge, lasso, what) in [
+        (Fake::empty(), Modifiers::NONE, None, true, "a plain start"),
+        (Fake::selected(away), Modifiers::NONE, None, true, "a plain start over a selection"),
+        (Fake::selected(away), Modifiers::SHIFT, Some(CursorBadge::Add), true, "a Shift start"),
+        (Fake::empty(), Modifiers::ALT, None, false, "an Alt start"),
+    ] {
+        let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), probe);
+        focus(&mut rig);
+        hold(&mut rig, start);
+        click(&mut rig, (100.0, 100.0), Mods { shift: start.shift, alt: start.alt, ..NONE });
+        hold(&mut rig, Modifiers::NONE);
+        click(&mut rig, (200.0, 100.0), NONE);
+        assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: between clicks");
+        hold(&mut rig, Modifiers::ALT);
+        assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: Alt with the button up");
+        down(&mut rig, (200.0, 150.0), Mods::ALT);
+        drag_to(&mut rig, (220.0, 170.0), Mods::ALT);
+        assert_eq!(shown(cursor_now(&mut rig)), (if lasso { ToolIcon::Lasso.icon() } else { polygon() }, badge), "{what}: Alt with the button down");
+        if lasso {
+            drag_to(&mut rig, (101.0, 101.0), Mods::ALT);
+            assert_eq!(shown(cursor_now(&mut rig)), (ToolIcon::Lasso.icon(), badge), "{what}: over the first vertex");
+        }
+        up(&mut rig, (220.0, 170.0), Mods::ALT);
+        assert!(matches!(rig.tool().phase(), SelectPhase::Outline { .. }), "{what}: the outline stays open");
+        assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: after the release");
+    }
 }
 
 // While the Lasso draws straight segments (Alt held, the button up) the pointer shows the Polygonal Lasso's icon, as

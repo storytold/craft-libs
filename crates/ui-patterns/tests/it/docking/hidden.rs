@@ -160,7 +160,7 @@ fn showing_a_transient_edge_keeps_the_hidden_canvas_allocation() {
     let standard = ShellCx::detached(WindowKey::main(), BodyMode::Normal, room);
     let only = ShellCx::detached(WindowKey::main(), BodyMode::Only, room);
     let chrome = standard.clone().with_chrome_hidden(true);
-    for hidden in [chrome, only] {
+    for (hidden, body_only) in [(chrome, false), (only, true)] {
         let (base_panels, base_canvas) = layout_under(hidden.clone(), false, true);
         assert_eq!(base_panels, BTreeSet::from([CANVAS]));
         for (side, panel) in [(RevealEdge::Start, TOOLBAR), (RevealEdge::End, LAYERS)] {
@@ -168,7 +168,14 @@ fn showing_a_transient_edge_keeps_the_hidden_canvas_allocation() {
             let (panels, canvas) = layout_under(visible.clone(), false, true);
             assert_eq!(panels, BTreeSet::from([CANVAS, panel]), "the actual edge panel is drawn");
             assert_eq!(canvas, base_canvas, "its temporary reveal keeps the protected canvas size and origin");
-            assert_ne!(layout_under(visible, false, false).1, base_canvas, "default docks still reserve space");
+            // Without the overlay a standard-mode reveal reserves its dock's space; in body-only mode revealed docks lie
+            // over the canvas anyway.
+            let default_canvas = layout_under(visible, false, false).1;
+            if body_only {
+                assert_eq!(default_canvas, base_canvas, "body-only docks lie over the canvas");
+            } else {
+                assert_ne!(default_canvas, base_canvas, "default docks still reserve space");
+            }
         }
     }
 
