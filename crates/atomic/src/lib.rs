@@ -337,12 +337,17 @@ pub fn atomic_write_custom(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, b
 }
 
 /// [`atomic_write_with`] with `check`, which is called with the file that will be written (the
-/// file a symbolic link names, in its folder with the folder's links resolved again at each call;
-/// a folder that cannot be resolved is returned as an error) before the
+/// file a symbolic link names, in its folder with the folder's links resolved once, before the
+/// first call; the write uses that path throughout, and fails with "the folder moved" when the
+/// folder no longer resolves to itself or its Unix device and inode change at a later call;
+/// other targets compare only the path. A folder that cannot be resolved, a path
+/// written as a folder, and on Windows a file name that ends with a dot or a space, contains
+/// `:`, or uses a reserved device name (case-insensitive, including extensions and spaces before
+/// the extension), are returned as errors) before the
 /// temporary file is created, and again after the temporary file is filled and flushed, right
 /// before each attempt to rename it over that file (a held file retries the rename on Windows).
 /// An error from `check` is returned as it is and `path` is left unchanged. Removing the temporary
-/// file is best effort: if that removal fails, the temporary file stays beside `path`. Use
+/// file is best effort: if that removal fails, the temporary file stays in the staging folder. Use
 /// it to stop a save that was canceled while it was written, or to ask again whether the file may
 /// still be written.
 pub fn atomic_write_checked(
@@ -370,7 +375,8 @@ fn replace_with_options(
 ) -> io::Result<()> {
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
-    run_check(check, &dir, &target)?;
+    let (dir, target, identity) = checked_target(check, dir, target)?;
+    run_check(check, &dir, &target, identity)?;
     let existing = std::fs::metadata(&target).ok();
     let existed = existing.is_some();
     if existing.as_ref().is_some_and(|m| m.is_file()) {
@@ -380,7 +386,7 @@ fn replace_with_options(
     let tmp = stage(fs, &dir, &name, path, existing.as_ref().map(|m| (target.as_path(), m)), new_permissions, fill)?;
     // Checked before every rename attempt, retries included; a refusal is never retried.
     let refused = std::cell::Cell::new(None);
-    let renamed = retry_rename(retry, || match run_check(check, &dir, &target) {
+    let renamed = retry_rename(retry, || match run_check(check, &dir, &target, identity) {
         Ok(()) => fs.rename(&tmp, &target),
         Err(e) => {
             refused.set(Some(e));
@@ -400,7 +406,8 @@ fn replace_with_options(
         restore_kept_attributes(&target, replaced);
     }
 
-    sync_written_dir(fs, &dir, path)
+    // A checked write reports the file it wrote, which a moved folder link no longer names.
+    sync_written_dir(fs, &dir, if check.is_some() { &target } else { path })
 }
 
 /// Flush `dir` after `path` was put in place in it. A folder that can't be flushed on this file
@@ -439,15 +446,72 @@ fn split(target: &Path, path: &Path) -> io::Result<(PathBuf, String)> {
 /// A caller's check on the file about to be put in place.
 type Check<'a> = &'a dyn Fn(&Path) -> io::Result<()>;
 
-/// Calls a caller's check, when there is one, with the target in its folder with the folder's
-/// links resolved at the time of the call. The target's file name is passed as it is, never in
-/// its lossy UTF-8 form. A folder that cannot be resolved is an error.
-fn run_check(check: Option<Check<'_>>, dir: &Path, target: &Path) -> io::Result<()> {
-    match (check, target.file_name()) {
-        (Some(check), Some(name)) => check(&std::fs::canonicalize(dir)?.join(name)),
-        (Some(_), None) => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", target.display()))),
-        (None, _) => Ok(()),
+#[cfg(unix)]
+type FolderIdentity = (u64, u64);
+#[cfg(not(unix))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FolderIdentity;
+
+/// The device and inode of `_dir` on Unix; elsewhere a placeholder that always compares equal.
+fn folder_identity(_dir: &Path) -> io::Result<FolderIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = std::fs::metadata(_dir)?;
+        Ok((metadata.dev(), metadata.ino()))
     }
+    #[cfg(not(unix))]
+    {
+        Ok(FolderIdentity)
+    }
+}
+
+/// For a checked write, the folder with its links resolved and the target in it, so the stage,
+/// the rename, the cleanup and the folder flush use the path the check gets. The target's file
+/// name is kept as it is, never in its lossy UTF-8 form. A folder that cannot be resolved is an
+/// error. An unchecked write keeps `dir` and `target` as they are.
+fn checked_target(check: Option<Check<'_>>, dir: PathBuf, target: PathBuf) -> io::Result<(PathBuf, PathBuf, Option<FolderIdentity>)> {
+    if check.is_none() {
+        return Ok((dir, target, None));
+    }
+    // `file_name` drops a trailing `/` or `/.`, which would turn a folder path into a file path.
+    let spelled = target.as_os_str().as_encoded_bytes();
+    let folder_form = |sep: &[u8]| spelled.ends_with(sep) || spelled.ends_with(&[sep, b"."].concat());
+    if folder_form(b"/") || (cfg!(windows) && folder_form(b"\\")) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", target.display())));
+    }
+    let name = target.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", target.display())))?;
+    #[cfg(windows)]
+    {
+        // Verbatim paths keep trailing dots, spaces and device names; `:` starts a stream or a drive-relative path.
+        let bytes = name.as_encoded_bytes();
+        let upper = name.to_string_lossy().to_ascii_uppercase();
+        let stem = upper.split('.').next().unwrap_or_default().trim_end_matches(' ');
+        let device = matches!(stem, "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+            || matches!(
+                stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")),
+                Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+            );
+        if bytes.ends_with(b".") || bytes.ends_with(b" ") || bytes.contains(&b':') || device {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file name Windows can save", target.display())));
+        }
+    }
+    let dir = std::fs::canonicalize(&dir)?;
+    let identity = folder_identity(&dir)?;
+    let target = dir.join(name);
+    Ok((dir, target, Some(identity)))
+}
+
+/// Calls a caller's check, when there is one, with `target` from [`checked_target`]. When `dir`
+/// no longer resolves to itself or its Unix device and inode change, the write is refused.
+fn run_check(check: Option<Check<'_>>, dir: &Path, target: &Path, identity: Option<FolderIdentity>) -> io::Result<()> {
+    let Some(check) = check else {
+        return Ok(());
+    };
+    if std::fs::canonicalize(dir).ok().as_deref() != Some(dir) || folder_identity(dir).ok() != identity {
+        return Err(io::Error::other(format!("{}: the folder moved", dir.display())));
+    }
+    check(target)
 }
 
 /// Give `perms` the replaced file's group, or drop its group bits when the stage cannot join
@@ -756,13 +820,14 @@ fn create_with_options(
 ) -> io::Result<()> {
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
-    run_check(check, &dir, &target)?;
+    let (dir, target, identity) = checked_target(check, dir, target)?;
+    run_check(check, &dir, &target, identity)?;
     if target.exists() {
         return Err(write_error(io::Error::from(io::ErrorKind::AlreadyExists), path, &dir, true));
     }
 
     let tmp = stage(fs, &dir, &name, path, None, new_permissions, fill)?;
-    if let Err(e) = run_check(check, &dir, &target) {
+    if let Err(e) = run_check(check, &dir, &target, identity) {
         let _ = fs.remove(&tmp);
         return Err(e);
     }
@@ -770,7 +835,7 @@ fn create_with_options(
     // Where hard links fail, the copy creates the file: checked again right before it.
     let mut refused = None;
     let placed = match fs.hard_link(&tmp, &target) {
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => match run_check(check, &dir, &target) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => match run_check(check, &dir, &target, identity) {
             Ok(()) => copy_new(fs, &tmp, &target, new_permissions),
             Err(e) => {
                 refused = Some(e);
@@ -789,7 +854,8 @@ fn create_with_options(
         return Err(write_error(e, path, &dir, existed));
     }
 
-    sync_written_dir(fs, &dir, path)
+    // As in `replace_with_options`, a checked write reports the file it wrote.
+    sync_written_dir(fs, &dir, if check.is_some() { &target } else { path })
 }
 
 /// Copy `tmp` into `target`, which must not exist yet, and flush it. A partly written `target` is

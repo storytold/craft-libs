@@ -999,6 +999,182 @@ fn the_check_gets_the_target_with_folder_links_resolved() {
     assert!(seen[split..].iter().all(|s| Some(s) == want_new.as_ref()), "{seen:?}");
 }
 
+/// Points the folder link `link` at `to` while the stage is flushed, between the two checks.
+#[cfg(unix)]
+struct Repointing {
+    link: PathBuf,
+    to: PathBuf,
+}
+
+#[cfg(unix)]
+impl AtomicFs for Repointing {
+    fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File> {
+        RealFs.create_new(path, permissions)
+    }
+    fn sync(&self, file: &File) -> io::Result<()> {
+        std::fs::remove_file(&self.link)?;
+        std::os::unix::fs::symlink(&self.to, &self.link)?;
+        RealFs.sync(file)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFs.rename(from, to)
+    }
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFs.hard_link(from, to)
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        RealFs.remove(path)
+    }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        RealFs.sync_dir(dir)
+    }
+    fn set_permissions(&self, file: &File, perms: std::fs::Permissions) -> io::Result<()> {
+        RealFs.set_permissions(file, perms)
+    }
+    fn set_group(&self, file: &File, gid: u32) -> io::Result<()> {
+        RealFs.set_group(file, gid)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checked_write_writes_to_the_path_it_checked_when_a_folder_link_moves() {
+    let d = TempDir::new("checked_link_moves");
+    let (checked, other) = (d.0.join("checked"), d.0.join("other"));
+    assert!(std::fs::create_dir(&checked).is_ok() && std::fs::create_dir(&other).is_ok());
+    let link = d.0.join("linked");
+    assert!(std::os::unix::fs::symlink(&checked, &link).is_ok());
+    let want = std::fs::canonicalize(&checked).ok();
+    let seen = std::cell::RefCell::new(Vec::new());
+    let check = |target: &Path| {
+        seen.borrow_mut().push(target.to_path_buf());
+        Ok(())
+    };
+    let fs = Repointing { link: link.clone(), to: other.clone() };
+    let replaced = replace_with_options(&fs, NO_RETRY, &link.join("doc.craft"), NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check));
+    assert!(replaced.is_ok(), "{replaced:?}");
+    assert!(std::os::unix::fs::symlink(&checked, d.0.join("linked2")).is_ok());
+    let fs = Repointing { link: d.0.join("linked2"), to: other.clone() };
+    let created =
+        create_with_options(&fs, &d.0.join("linked2").join("new.craft"), NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check));
+    assert!(created.is_ok(), "{created:?}");
+    let seen = seen.into_inner();
+    let allowed = want.map(|w| [w.join("doc.craft"), w.join("new.craft")]);
+    assert!(seen.iter().all(|s| allowed.as_ref().is_some_and(|a| a.contains(s))), "{seen:?}");
+    assert_eq!(std::fs::read(checked.join("doc.craft")).ok(), Some(b"new".to_vec()));
+    assert_eq!(std::fs::read(checked.join("new.craft")).ok(), Some(b"new".to_vec()));
+    assert!(std::fs::read_dir(&other).map(|mut e| e.next().is_none()).unwrap_or(false), "nothing goes to the folder the link moved to");
+    assert_no_temp(&checked);
+    assert_no_temp(&other);
+}
+
+/// Replaces the resolved folder while the stage is flushed and removes stages from the moved folder.
+#[cfg(unix)]
+struct ReplacingFolder {
+    dir: PathBuf,
+    moved: PathBuf,
+}
+
+#[cfg(unix)]
+impl AtomicFs for ReplacingFolder {
+    fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File> {
+        RealFs.create_new(path, permissions)
+    }
+    fn sync(&self, file: &File) -> io::Result<()> {
+        std::fs::rename(&self.dir, &self.moved)?;
+        std::fs::create_dir(&self.dir)?;
+        RealFs.sync(file)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFs.rename(from, to)
+    }
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFs.hard_link(from, to)
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        let relative = path.strip_prefix(&self.dir).map_err(io::Error::other)?;
+        RealFs.remove(&self.moved.join(relative))
+    }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        RealFs.sync_dir(dir)
+    }
+    fn set_permissions(&self, file: &File, perms: std::fs::Permissions) -> io::Result<()> {
+        RealFs.set_permissions(file, perms)
+    }
+    fn set_group(&self, file: &File, gid: u32) -> io::Result<()> {
+        RealFs.set_group(file, gid)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checked_write_refuses_a_replacement_of_the_resolved_folder() {
+    for create in [false, true] {
+        let d = TempDir::new("checked_folder_replaced");
+        let dir = d.0.join("checked");
+        assert!(std::fs::create_dir(&dir).is_ok());
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let target = dir.join("doc.craft");
+        if !create {
+            assert!(std::fs::write(&target, ORIGINAL).is_ok());
+        }
+        let fs = ReplacingFolder { dir: dir.clone(), moved: d.0.join("moved") };
+        let calls = Cell::new(0);
+        let check = |_: &Path| {
+            calls.set(calls.get() + 1);
+            Ok(())
+        };
+        let result = if create {
+            create_with_options(&fs, &target, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check))
+        } else {
+            replace_with_options(&fs, NO_RETRY, &target, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check))
+        };
+        assert!(result.as_ref().is_err_and(|e| e.to_string().contains("the folder moved")), "{create}: {result:?}");
+        assert_eq!(calls.get(), 1);
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        if create {
+            assert!(!fs.moved.join("doc.craft").exists());
+        } else {
+            assert_eq!(std::fs::read(fs.moved.join("doc.craft")).ok(), Some(ORIGINAL.to_vec()));
+        }
+        assert_no_temp(&dir);
+        assert_no_temp(&fs.moved);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_checked_write_refuses_windows_device_names() {
+    let d = TempDir::new("checked_device_names");
+    let check = |_: &Path| Ok(());
+    for name in ["NUL.txt", "con", "COM1.log", "LPT9", "nUl .txt", "CoM1  .log", "lpt9 .txt", "PRN", "AUX", "COM¹.txt", "LPT³"] {
+        let result = checked_target(Some(&check), d.0.clone(), d.0.join(name));
+        assert!(result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::InvalidInput), "{name}: {result:?}");
+    }
+    for name in ["console.txt", "COM0.log", "COM10.log", "LPT0", "LPT10", "document.NUL"] {
+        assert!(checked_target(Some(&check), d.0.clone(), d.0.join(name)).is_ok(), "{name}");
+    }
+    assert_no_temp(&d.0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checked_write_refuses_a_path_written_as_a_folder() {
+    let d = TempDir::new("checked_folder_form");
+    let existing = d.0.join("doc.craft");
+    assert!(std::fs::write(&existing, ORIGINAL).is_ok());
+    let allow = |_: &Path| Ok(());
+    for spelled in ["doc.craft/", "doc.craft/.", "new.craft/", "new.craft/."] {
+        let p = PathBuf::from(format!("{}/{spelled}", d.0.display()));
+        let saved = atomic_write_checked(&p, |f| f.write_all(b"new"), allow);
+        let created = write_new_checked(&p, |f| f.write_all(b"new"), allow);
+        assert!(saved.is_err() && created.is_err(), "{spelled}: {saved:?} {created:?}");
+    }
+    assert_eq!(std::fs::read(&existing).ok(), Some(ORIGINAL.to_vec()));
+    assert!(!d.0.join("new.craft").exists());
+    assert_no_temp(&d.0);
+}
+
 #[test]
 fn the_check_runs_for_a_bare_file_name_in_the_current_folder() {
     let seen = std::cell::RefCell::new(Vec::new());
