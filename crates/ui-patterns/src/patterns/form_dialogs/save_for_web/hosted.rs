@@ -51,6 +51,7 @@ pub struct HostedSaveForWeb {
     saving: bool,
     variant_pending: bool,
     confirm_after_variant: bool,
+    accepted_after_variant: Option<(Option<u64>, SaveForWebResult)>,
     /// Whether the dialog is open: bound to the dialog's `opened` prop.
     open: bool,
     /// The document's slices.
@@ -218,6 +219,7 @@ impl HostedSaveForWeb {
             saving: false,
             variant_pending: false,
             confirm_after_variant: false,
+            accepted_after_variant: None,
             open: true,
             slices: Vec::new(),
             slice_warning: None,
@@ -313,6 +315,7 @@ impl HostedSaveForWeb {
 
     /// The host cancelled its picker or file dialog: the requests not taken yet are dropped and Save… works again.
     pub fn cancel_requests(&mut self) {
+        self.accepted_after_variant = None;
         self.confirm_after_variant = false;
         self.saving = false;
         self.requests.cancel();
@@ -371,7 +374,11 @@ impl StackDialog for HostedSaveForWeb {
 
     /// Waiting while the file dialog Save… asked for is open.
     fn held_state(&self) -> Option<HeldOk> {
-        (self.saving || self.confirm_after_variant).then_some(HeldOk::Waiting)
+        if self.accepted_after_variant.is_some() {
+            Some(HeldOk::Accepted)
+        } else {
+            (self.saving || self.confirm_after_variant).then_some(HeldOk::Waiting)
+        }
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {
@@ -526,6 +533,13 @@ impl StackDialog for HostedSaveForWeb {
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<SaveForWebResult>> {
         // A measuring run keeps the host's answers and the inputs: the real run of the pass takes them.
         let measuring = crate::runtime::measure::active(ui.ctx());
+        let frame = crate::runtime::frame::running(ui.ctx()).map(|pass| pass.frame_nr);
+        if !measuring
+            && self.accepted_after_variant.as_ref().is_some_and(|(accepted_frame, _)| *accepted_frame != frame)
+            && let Some((_, result)) = self.accepted_after_variant.take()
+        {
+            return Some(DialogResult::Ok(result));
+        }
         let answers = if measuring { Vec::new() } else { self.requests.take_answers() };
         let mut shown = {
             let dialog = SaveForWebDialog::new(self.name.clone(), self.size, self.pictures.clone(), Bind::bound(&mut self.options))
@@ -580,14 +594,14 @@ impl StackDialog for HostedSaveForWeb {
         self.zoom = shown.zoom;
         self.selection = shown.selection;
         self.optimize_state = shown.optimize_state;
-        if !measuring
-            && shown.result.is_none()
-            && shown.closed.is_none()
-            && self.confirm_after_variant
-            && !self.variant_pending
-            && let Some(result) = self.confirm(ui.ctx())
-        {
-            return Some(DialogResult::Ok(result));
+        if !measuring && shown.result.is_none() && shown.closed.is_none() && self.confirm_after_variant && !self.variant_pending {
+            if !self.done && self.optimize_state.is_some() {
+                self.confirm_after_variant = false;
+            } else if let Some(result) = self.confirm(ui.ctx()) {
+                // The automation control channel polls accepted answers before the next dialog pass closes them.
+                self.accepted_after_variant = Some((frame, result));
+                ui.ctx().request_repaint();
+            }
         }
         match (shown.result, shown.closed) {
             (Some(result), _) => Some(DialogResult::Ok(result)),
