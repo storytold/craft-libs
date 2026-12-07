@@ -295,6 +295,8 @@ pub struct ToolContext<'a> {
     requests: ToolRequests,
     over_drop_target: bool,
     pointer_moved: bool,
+    /// How many eases the canvas's tools asked for before this call: the next ease's number.
+    eases: u64,
 }
 
 /// What a paint call needs to march ants: the motion mode and the ants' dash length.
@@ -355,6 +357,7 @@ impl<'a> ToolContext<'a> {
             requests: ToolRequests::default(),
             over_drop_target: false,
             pointer_moved: false,
+            eases: 0,
         }
     }
 
@@ -377,6 +380,17 @@ impl<'a> ToolContext<'a> {
     pub fn pointer(mut self, pointer: Option<ToolPointer>) -> Self {
         self.pointer = pointer;
         self
+    }
+
+    /// How many eases the canvas's tools asked for before this call, so [`ease_view`](Self::ease_view) numbers the next.
+    pub(crate) fn eases(mut self, asked: u64) -> Self {
+        self.eases = asked;
+        self
+    }
+
+    /// How many eases the canvas's tools asked for, this call's included.
+    pub(crate) fn eases_asked(&self) -> u64 {
+        self.eases
     }
 
     /// The host's event-derived movement fact for this pass, independent of hover and held position.
@@ -494,7 +508,8 @@ impl<'a> ToolContext<'a> {
     /// longer once another ease replaced it or it ended.
     pub fn ease_view(&mut self, view: CanvasView, anchor: Option<(Point, Pos2)>) -> EaseToken {
         self.set_view(view);
-        let token = EaseToken::next();
+        let token = EaseToken::numbered(self.eases);
+        self.eases += 1;
         self.requests.ease = Some(ViewEase { anchor, token });
         token
     }
