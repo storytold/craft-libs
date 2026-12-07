@@ -25,6 +25,12 @@ pub fn level_db(normalized: f64) -> f64 {
     20.0 * normalized.log10() + 15.0
 }
 
+/// A parameter's static value: `CurrentValue` (an explicit one wins, false included), else the
+/// value field of its `StartKeyframe`.
+fn static_value<'a>(p: Node<'a, '_>) -> Option<Cow<'a, str>> {
+    value(p, "CurrentValue").or_else(|| Some(Cow::Owned(value(p, "StartKeyframe")?.split(',').nth(1)?.trim().to_owned())))
+}
+
 /// `match_name` is the caller's (`MatchName`, else `FilterMatchName`), so both agree on which
 /// control this component is.
 pub(super) fn read<'a, 'i>(
@@ -47,16 +53,14 @@ pub(super) fn read<'a, 'i>(
             (false, Some("1")) => "channel_volume.left",
             (false, Some("2")) => "channel_volume.right",
             (_, Some("0")) => {
-                if value(p, "CurrentValue").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) || value(p, "Keyframes").is_some() {
+                if static_value(p).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) || value(p, "Keyframes").is_some() {
                     warning(report, "intrinsic audio mute/bypass automation not imported");
                 }
                 continue;
             }
             _ => continue,
         };
-        let Some(raw) = value(p, "CurrentValue").or_else(|| Some(Cow::Owned(value(p, "StartKeyframe")?.split(',').nth(1)?.to_owned()))) else {
-            continue;
-        };
+        let Some(raw) = static_value(p) else { continue };
         let mut param = Param::new(level(&raw)?);
         if let Some(keys) = value(p, "Keyframes") {
             for entry in keys.split(';').filter(|s| !s.trim().is_empty()) {

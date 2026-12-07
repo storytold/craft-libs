@@ -103,3 +103,22 @@ fn a_stored_frame_rect_wins_over_an_unreadable_preview_size() {
         read_test(fixture().replace(">1080</MZ.Sequence.PreviewFrameSizeWidth>", ">unknown</MZ.Sequence.PreviewFrameSizeWidth>").as_bytes()).is_err()
     );
 }
+
+#[test]
+fn a_mute_stored_only_as_a_start_keyframe_is_reported() {
+    use super::fidelity_tests::fixture as audio_fixture;
+    let with_mute = |stored: &str| {
+        audio_fixture()
+            .replace("<Param Index=\"1\" ObjectRef=\"level\"/>", "<Param Index=\"0\" ObjectRef=\"mute\"/><Param Index=\"1\" ObjectRef=\"level\"/>")
+            .replace(
+                "</PremiereData>",
+                &format!("<AudioComponentParam ObjectID=\"mute\"><Name>Mute</Name>{stored}</AudioComponentParam></PremiereData>"),
+            )
+    };
+    let warned = |stored: &str| read_test(with_mute(stored).as_bytes()).unwrap().1.mentions("mute/bypass");
+    assert!(warned("<CurrentValue>true</CurrentValue>"));
+    assert!(warned("<StartKeyframe>-100,1,0,0</StartKeyframe>"));
+    assert!(!warned("<StartKeyframe>-100,0,0,0</StartKeyframe>"));
+    // An explicit CurrentValue stays authoritative.
+    assert!(!warned("<CurrentValue>false</CurrentValue><StartKeyframe>-100,1,0,0</StartKeyframe>"));
+}
