@@ -91,6 +91,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
             tip_marks(&pen, *centre || marks_only, None, pen.thin, pen.fill);
             themed_badge(&mut pen, themed, *badge);
         }
+        PaintedCursor::Strokes { strokes, .. } => outline(&pen, strokes, OutlineWeight::ExtraBold),
         PaintedCursor::Circle { radius, weight, centre, badge, .. } => {
             if !marks_only {
                 tip_ring(&pen, *radius, *weight, ink);
