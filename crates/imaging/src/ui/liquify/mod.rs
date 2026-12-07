@@ -402,6 +402,16 @@ impl LiquifyWorkspace {
         self.edit.restore_all();
     }
 
+    /// Before a held OK files the steps: the stroke in progress (Enter during a drag) ends and is recorded, so the steps
+    /// hold what the canvas shows, and any other gesture is cancelled. While OK waits the canvas runs the Hand, which
+    /// would never end a gesture the Liquify tool still holds.
+    fn settle_gesture(&mut self, ctx: &Context) {
+        if let Some(event) = self.view.canvas.end_stroke() {
+            self.edit.absorb(event);
+        }
+        self.edit.cancel_gesture(Some(ctx), &mut self.view, CancelReason::Dismissed);
+    }
+
     /// The result OK answers.
     fn done(&self) -> LiquifyDone {
         LiquifyDone { steps: self.edit.session.steps().to_vec(), settings: self.edit.settings.clone() }
@@ -631,7 +641,11 @@ impl LiquifyWorkspace {
         }
         // A held OK files the result and keeps the workspace open; Esc and Cancel close it either way.
         let (result, held) = if hold_ok {
-            (shown.output.closed.map(|_| DialogResult::Cancel), (shown.output.picked == Some(PICK_OK)).then(|| this.done()))
+            let picked = shown.output.picked == Some(PICK_OK);
+            if picked {
+                this.settle_gesture(ui.ctx());
+            }
+            (shown.output.closed.map(|_| DialogResult::Cancel), picked.then(|| this.done()))
         } else {
             (shown.output.result(|| this.done()), None)
         };

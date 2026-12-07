@@ -383,3 +383,22 @@ fn a_held_ok_takes_no_stroke_or_undo_until_the_app_answers() {
     drag(&mut fixture, primary, at, at + by(0.0, 60.0));
     assert!(steps(&app) > 1, "a refused OK takes strokes again");
 }
+
+// Enter during a drag: a held OK ends the stroke in progress and files it, so the app applies what the canvas shows,
+// and a refused OK leaves no stroke open behind the Hand that runs while OK waits.
+#[trial]
+fn a_held_ok_during_a_drag_files_the_open_stroke() {
+    let workspace = LiquifyWorkspace::new(LiquifyOpen::new(DOCUMENT, "Photo"));
+    let (mut fixture, app) = host_workspace(HostedWorkspace::new(workspace, source()).held_ok());
+    let at = canvas_point(&fixture, by(-40.0, 0.0));
+    open_stroke(&mut fixture, at);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let held = app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("open").take_ok();
+    assert_eq!(held.map(|done| done.steps.len()), Some(1), "OK files the stroke in progress");
+    fixture.frame(vec![pointer::release(at + by(30.0, 0.0))]);
+    app.borrow_mut().host.get_mut::<HostedWorkspace<LiquifyWorkspace>>().expect("open").answer_ok(Err("refused".into()));
+    fixture.settle();
+    let hosted = app.borrow();
+    let workspace = hosted.host.get::<HostedWorkspace<LiquifyWorkspace>>().expect("a refused OK keeps it open").workspace();
+    assert_eq!(workspace.session().steps().len(), 1, "the stroke is recorded once");
+}
