@@ -127,3 +127,22 @@ fn a_builtin_session_sends_no_edits() {
     detail.click("Pin colour");
     assert_eq!(detail.read(&Detail::pin_key(PinSlot::theme())), before);
 }
+
+#[trial]
+fn reset_after_a_green_neutral_seed_leaves_the_panel_derived_and_not_black() {
+    let mut detail = Detail::new(library_session(), Contrast::Standard);
+    let seed = Edit::SetSeed { seed: edit::Seed::Neutral, color: Rgba::rgb(0x2e, 0x8b, 0x57) };
+    let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: TOKEN, color: Rgba::rgb(0x33, 0x66, 0x99) };
+    detail.workspace.borrow_mut().apply(&detail.theme, vec![SessionEdit::set(seed, "Seed"), SessionEdit::set(pin, "Pin")]);
+    detail.fixture.frame(Vec::new());
+    detail.click("Reset to derived");
+    detail.fixture.frame(Vec::new()).frame(Vec::new());
+    assert_eq!(detail.read(&Detail::pin_key(PinSlot::theme())), None);
+    let workspace = detail.workspace.borrow();
+    let shown = workspace.sessions.get(&detail.theme).expect("open").shown();
+    let explained = craft_theme::explain(shown, appearance(Contrast::Standard), None);
+    for token in [TOKEN, OTHER, ColorToken::SurfaceBackground, ColorToken::SurfaceSunken] {
+        let value = explained.color(token).expect("explained").value;
+        assert!(value.to_oklch().l > 0.04, "{token:?} is {value:?}");
+    }
+}
