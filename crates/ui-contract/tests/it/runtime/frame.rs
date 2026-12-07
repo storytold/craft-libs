@@ -336,6 +336,42 @@ fn a_control_behind_a_modal_keeps_its_look_under_a_clear_backdrop() {
     assert_eq!(enabled(ModalBackdrop::Clear), (true, true), "under the clear backdrop the blocked control keeps its enabled look behind the modal");
 }
 
+/// The fills of the rects a modal layer's cover paints under `backdrop`, set around the modal as a dialog sets it: a
+/// shaded backdrop paints black at its own alpha whatever the theme's scrim, a clear one nothing.
+#[trial]
+fn a_shaded_backdrop_dims_the_window_in_black_at_its_alpha() {
+    use craft_ui::runtime::env::with_env;
+    use craft_ui::style::ModalBackdrop;
+    let covers = |backdrop: ModalBackdrop| {
+        let show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(backdrop);
+                },
+                |ui| {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::dialog()));
+                    Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+                },
+            );
+        };
+        let mut frames = Frames::new();
+        frames.idle(30, show);
+        let mut fills = Vec::new();
+        let mut stack = frames.frame_shapes(show);
+        while let Some(shape) = stack.pop() {
+            match shape {
+                egui::Shape::Vec(nested) => stack.extend(nested),
+                egui::Shape::Rect(rect) if rect.rect.width() > 300.0 && rect.fill.r() == 0 && rect.fill.a() > 0 => fills.push(rect.fill),
+                _ => {}
+            }
+        }
+        fills
+    };
+    assert!(covers(ModalBackdrop::Shade(100)).contains(&egui::Color32::from_black_alpha(100)), "the shade dims the window in black at 100");
+    assert!(covers(ModalBackdrop::Clear).is_empty(), "a clear backdrop paints no cover");
+}
+
 /// fx.F23's count relation: a frame given a new gate closure that answers as the last one did resolves every reader to
 /// what it was shown, so no settled view runs, in a frame's first pass or in a discard pass the frame reruns. A gate
 /// that answers otherwise runs the region.
