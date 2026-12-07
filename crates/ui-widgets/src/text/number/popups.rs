@@ -66,8 +66,19 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let start = cx.value().and_then(NumberValue::number).unwrap_or_else(|| self.settle_stored((range.start() + range.end()) / 2.0));
         let mut shown = start;
         let name = cx.label();
-        let step = self.step.filter(|_| self.snap_popup_slider).map(|step| self.to_stored(step));
+        let step = self.step.filter(|_| self.snap_popup_slider);
         let (rule, scale) = (self.rule(), self.scale);
+        let (range, step) = if self.whole_only {
+            let first = self.to_shown(*range.start()).max(rule.low).ceil();
+            let last = self.to_shown(*range.end()).min(rule.high).floor();
+            if first > last {
+                return;
+            }
+            let whole_step = step.filter(|step| step.is_finite() && *step >= 1.0 && step.fract() == 0.0).unwrap_or(1.0);
+            (self.to_stored(first)..=self.to_stored(last), Some(self.to_stored(whole_step)))
+        } else {
+            (range.clone(), step.map(|step| self.to_stored(step)))
+        };
         let edit = ui.show(popup, Overlay::popover(), |ui, _| {
             let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
             match step {
@@ -76,7 +87,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             }
         });
         if let Some(edit) = edit {
-            cx.adopt(&edit, &V::of_number(start), |value, mine| *mine = V::of_number(rule.settle(*value * scale) / scale));
+            cx.adopt(&edit, &V::of_number(start), |value, mine| {
+                *mine = V::of_number({
+                    let shown = *value * scale;
+                    let shown = if self.whole_only { shown.round() } else { shown };
+                    rule.settle(shown) / scale
+                })
+            });
         }
     }
 }

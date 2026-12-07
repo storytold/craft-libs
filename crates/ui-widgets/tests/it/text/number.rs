@@ -782,6 +782,35 @@ fn a_popup_slider_drag_on_a_given_value_runs_one_pass_a_frame() {
     assert!(passes.iter().all(|&n| n == 1), "slider drag frames ran {passes:?} passes");
 }
 
+#[trial]
+fn a_whole_only_popup_slider_drags_in_whole_units_without_a_step() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::pointer::moved;
+
+    for whole_only in [true, false] {
+        let model = std::rc::Rc::new(Cell::new(50.0));
+        let host = model.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let field = NumberField::new("Opacity", Bind::given(Some(host.get()))).range(0.0..=100.0).popup_slider(0.0..=100.0);
+            let field = if whole_only { field.whole_only() } else { field };
+            if let Some(value) = field.show(ui).edit.events.value().copied().flatten() {
+                host.set(value);
+            }
+        });
+        fixture.settle();
+        let chevron = fixture.by_role(Role::BUTTON).first().expect("the chevron").center();
+        fixture.drag_hold_at(chevron, Vec2::new(10.0, 0.0)).settle();
+        let before = model.get();
+        let mut fractional = false;
+        for shift in [15.3, 20.7, 25.4, 31.2, 37.8] {
+            fixture.frame(vec![moved(chevron + Vec2::new(shift, 0.0))]);
+            fractional |= model.get().fract() != 0.0;
+        }
+        assert!(model.get() > before, "the pointer moved the slider");
+        assert_eq!(fractional, !whole_only);
+    }
+}
+
 /// The wheel over a field's open presets list scrolls the list, though the field keeps focus after Enter: the focused
 /// field's share of the wheel stops at a popup opened above it.
 #[trial]
