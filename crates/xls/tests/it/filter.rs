@@ -97,6 +97,15 @@ fn string_operands_take_their_text_from_the_tail_in_order() {
 }
 
 #[test]
+fn an_empty_string_operand_still_has_its_flag_byte_in_the_tail() {
+    // The string of a string DOPER is an XLUnicodeStringNoCch, whose flag byte is there even for zero characters.
+    let cols = columns(&[af(0, 0, [string(2, 0), string(5, 3)], &["", "abc"])]);
+    let FilterCriteria::Compare { first, second, .. } = &cols[0].criteria else { panic!("{:?}", cols[0].criteria) };
+    assert_eq!(*first, cond(Operator::Equal, FilterValue::Text(String::new())));
+    assert_eq!(*second, Some(cond(Operator::NotEqual, FilterValue::Text("abc".into()))));
+}
+
+#[test]
 fn blanks_non_blanks_booleans_and_errors() {
     let cols = columns(&[af(0, 0, [special(0x0C), special(0x0E)], &[]), af(1, 0, [bool_or_error(2, 1, false), bool_or_error(2, 0x2A, true)], &[])]);
     let FilterCriteria::Compare { first, second, .. } = &cols[0].criteria else { panic!() };

@@ -37,13 +37,9 @@ fn condition(d: &[u8; 10], c: &mut Cursor<'_, '_>) -> Result<Option<FilterCondit
         VT_NUMBER => FilterValue::Number(f64::from_le_bytes([d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9]])),
         VT_STRING => {
             let cch = usize::from(d[6]);
-            // An empty string has no characters, and no flag byte before them.
-            FilterValue::Text(if cch == 0 {
-                String::new()
-            } else {
-                let high = c.u8()? & 1 != 0;
-                c.chars(cch, high)?
-            })
+            // The text is an XLUnicodeStringNoCch: its flag byte is there even for zero characters.
+            let high = c.u8()? & 1 != 0;
+            FilterValue::Text(c.chars(cch, high)?)
         }
         VT_BOOL_ERROR if d[3] != 0 => FilterValue::Error(cell_error(d[2])),
         VT_BOOL_ERROR => FilterValue::Bool(d[2] != 0),
