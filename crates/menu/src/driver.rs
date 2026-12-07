@@ -23,8 +23,11 @@ pub enum Event {
     /// equivalent the app's key handling doesn't know ([`crate::Item::layout_shortcut`]): the
     /// item's command.
     Click(CommandRef),
-    /// A key equivalent was pressed: the shortcut, to be handled as the key press it was.
+    /// A key equivalent was pressed: the shortcut, to be handled as the key press it was. No key-up
+    /// of it reaches egui, so the driver adds the release too.
     Key(Chord),
+    /// A held key equivalent repeated: the shortcut, to be handled as the auto-repeat it was, with its release too.
+    Repeat(Chord),
     /// An item whose shortcut a text field handles itself (Edit › Copy, Undo) was clicked while a
     /// text field has the keys: the shortcut, to be handled as a press and release of it.
     Tap(Chord),
@@ -378,10 +381,13 @@ impl NativeMenu {
     /// clicks wait for [`NativeMenu::take_clicks`].
     ///
     /// The window host's input filter owns the edits to egui's input (`ctx`'s [`WindowHost`]): this hands it the
-    /// key equivalents, for the window that has the keys ([`WindowHost::key_window`]), and whether a native menu is
-    /// open. They reach the frame that is running: called before the frame (eframe's `App::raw_input_hook`), the
-    /// filter reads them when the frame's input is taken; called inside it (`App::update`), the filter repeats the
-    /// pass with them in its input.
+    /// key equivalents, and whether a native menu is open. A key press goes to [`WindowHost::key_equivalent_window`]:
+    /// the window that has the keys, or the main window when that is a tool window where no text field has the keys.
+    /// The main window then gets the press and its release, since the key-up reaches the tool window. ⌘C and ⌘X as
+    /// [`ClipboardKeys::Egui`] events, and every key while [`Gate::recording_shortcut`] is on, go to the window that
+    /// has the keys ([`WindowHost::key_window`]). They reach the frame that is running: called before the
+    /// frame (eframe's `App::raw_input_hook`), the filter reads them when the frame's input is taken; called inside it
+    /// (`App::update`), the filter repeats the pass with them in its input.
     /// A click or Escape in the window closes an open native menu. AppKit can deliver it to the
     /// window while the menu is still open (asynchronous menu presentation), so while the backend reports one
     /// open, the filter takes the click or Escape out of the input: it closes the menu without starting a canvas
@@ -389,10 +395,12 @@ impl NativeMenu {
     /// backend reports no menu open again, so a backend that wrongly keeps reporting one open costs one click, not
     /// every click. The filter asks for the menu to close here, on the call after the click.
     ///
-    /// AppKit takes only the key-down: winit still delivers the key-up (it forwards key-ups while
-    /// ⌘ is held). So a key equivalent adds just its press, ahead of its key-up when that is
-    /// already queued. Adding a made-up release as well sends two key-ups; in PhotoCraft, which
-    /// reads a ⌘V release without a press as an image paste, that made ⌘V paste three times.
+    /// AppKit takes only the key-down. winit forwards the key-up, but egui-winit passes on only the
+    /// key-ups of key-downs it delivered itself, so egui never sees it. A key equivalent is
+    /// therefore a tap, its press and its release: with the press alone the runtime kept the key
+    /// held and read the next press of the same shortcut as a repeat, which runs nothing (#3895). A
+    /// key-up already queued stands for the release, so there are never two; in PhotoCraft, which
+    /// reads a ⌘V release without a press as an image paste, two made ⌘V paste three times.
     /// ⌘C, ⌘X and ⌘V follow [`ClipboardKeys`].
     pub fn poll(&mut self, ctx: &egui::Context) {
         let host = WindowHost::of(ctx);
@@ -405,8 +413,8 @@ impl NativeMenu {
         host.menu_open(root, self.backend.tracking());
         for e in self.backend.drain() {
             match e {
-                Event::Key(chord) => self.add_key(&host, &chord, false),
-                Event::Tap(chord) => self.add_key(&host, &chord, true),
+                Event::Key(chord) | Event::Tap(chord) => self.add_key(&host, &chord, false),
+                Event::Repeat(chord) => self.add_key(&host, &chord, true),
                 Event::Click(command) => self.clicks.push(command),
                 Event::Handled(_) => {}
                 // A menu opening changes nothing the menus show, so it does not re-sync them.
@@ -424,20 +432,26 @@ impl NativeMenu {
         std::mem::take(&mut self.opened)
     }
 
-    /// `tap`: a press and its release, for a click that stands for the key (no key-up follows).
-    fn add_key(&mut self, host: &WindowHost, chord: &Chord, tap: bool) {
+    /// A press of `chord` and its release: no key-up follows a key equivalent ([`NativeMenu::poll`]) or a click
+    /// that stands for the key. A `repeat` is the auto-repeat of a held key equivalent: a repeat press and its
+    /// release, so the key stage's repeat rules apply to it.
+    fn add_key(&mut self, host: &WindowHost, chord: &Chord, repeat: bool) {
+        let tap = if repeat { KeyEquivalent::Repeat(*chord) } else { KeyEquivalent::Tap(*chord) };
         let clipboard = self.clipboard == ClipboardKeys::Egui && chord.mods == Mods::CMD && !self.gate.recording_shortcut;
-        let equivalent = match chord.key {
-            Key::C if clipboard => KeyEquivalent::Copy,
-            Key::X if clipboard => KeyEquivalent::Cut,
+        let key_window = host.key_window();
+        let (equivalent, to) = match chord.key {
+            Key::C if clipboard => (KeyEquivalent::Copy, key_window),
+            Key::X if clipboard => (KeyEquivalent::Cut, key_window),
             Key::V if clipboard => {
                 self.paste = true;
                 return;
             }
-            _ if tap => KeyEquivalent::Tap(*chord),
-            _ => KeyEquivalent::Press(*chord),
+            // While a shortcut is recorded the press goes to the window with the keys, for the recorder; else to the
+            // window the equivalent belongs to (a tool window's own shortcuts).
+            _ if self.gate.recording_shortcut => (tap, key_window),
+            _ => (tap, host.key_equivalent_window()),
         };
-        host.key_equivalent(host.key_window(), equivalent);
+        host.key_equivalent(to, equivalent);
     }
 
     /// The commands clicked since the last call that the gate ([`NativeMenu::set_gate`]) allows

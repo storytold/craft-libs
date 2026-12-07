@@ -655,6 +655,42 @@ fn a_grid_in_a_measured_stack_keeps_its_rows_and_what_follows_them() {
     assert!(clicked.get(), "the button under the grid takes a click");
 }
 
+/// Regression: a host had no size of the grid's cells, so it sized a pane around the grid or asked for its pictures
+/// from a guess. In a column `column_width` wide the grid shows one column of cards whose pictures are
+/// `cell_picture_side`; a narrower column shrinks them.
+#[craft_ui::testing::trial]
+fn a_column_of_the_grids_column_width_holds_one_card_at_its_picture_side() {
+    let shown = Shown::shared();
+    let sizes = Rc::new(Cell::new((0.0_f32, 0.0_f32)));
+    let (held, held_sizes) = (shown.clone(), sizes.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..4).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        held.borrow_mut().tiles.clear();
+        let grid = TileGrid::new("Library").zoom(GridZoom::Fixed(1.5));
+        held_sizes.set((grid.column_width(ui), grid.cell_picture_side(ui)));
+        let _ = grid.show_items(ui, &source, &mut |key, icx| {
+            held.borrow_mut().tiles.insert(*key, icx.rect);
+            Tile::new(format!("Tile {key}")).thumb(ThumbAspect::SQUARE, |_, _| {})
+        });
+    });
+    fixture.room(Vec2::new(800.0, 2000.0));
+    fixture.settle();
+    let (column, side) = sizes.get();
+    assert!(column > side && side > 0.0, "a column holds a card's picture and what the tile adds: {column} {side}");
+
+    fixture.room(Vec2::new(column, 2000.0));
+    fixture.settle();
+    let (first, second) = (shown.borrow().tile(0), shown.borrow().tile(1));
+    assert!(second.top() >= first.bottom(), "one card per row: {first:?} {second:?}");
+    assert!(first.width() >= side - EPS, "the card keeps its picture side: {first:?} {side}");
+
+    fixture.room(Vec2::new(column - 2.0 * GAP, 2000.0));
+    fixture.settle();
+    let narrow = shown.borrow().tile(0);
+    assert!(narrow.width() < first.width(), "a narrower column shrinks the card: {narrow:?} {first:?}");
+}
+
 /// Tiles of the shown grids: enough rows to scroll several views.
 const TILES: usize = 120;
 
@@ -715,16 +751,6 @@ fn a_wheel_zoom_keeps_the_tile_under_the_pointer_in_place() {
     let start = zoom.get();
     fixture.frame(vec![pointer::zoom_wheel(120.0)]).settle();
     assert!(zoom.get() != start, "the wheel zoom moved the bound value from {start}");
-    {
-        let seen = shown.borrow();
-        let mut keys: Vec<usize> = seen.tiles.keys().copied().collect();
-        keys.sort_unstable();
-        eprintln!(
-            "DIAG a_wheel_zoom_keeps_the_tile_under_the_pointer_in_place: key {key} before {before:?} zoom {start} -> {} view {:?} shown {keys:?}",
-            zoom.get(),
-            seen.view
-        );
-    }
     let after = shown.borrow().tile(key);
     assert!((after.top() - before.top()).abs() <= 1.0, "the tile under the pointer keeps its top: {before:?} to {after:?}");
 

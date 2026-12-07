@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 use std::time::{Duration, SystemTime};
 
 use crate::scan::{self, Face, FaceInfo, Source, norm, style_italic, style_weight, style_width};
-use crate::{FontEnv, Os, font_dirs, font_store_dir};
+use crate::{FaceData, FontEnv, Os, font_dirs, font_store_dir};
 
 /// Lists font files that the platform's font service knows outside the font folders. Called by
 /// every scan.
@@ -73,7 +73,7 @@ pub struct Limits {
     pub max_file_bytes: u64,
     /// The most faces read from one file (a collection).
     pub max_faces_per_file: u32,
-    /// The most added faces the catalog holds in all.
+    /// The most added faces the catalog holds in all, excluding static fonts.
     pub max_added_faces: usize,
 }
 
@@ -413,6 +413,8 @@ struct Config {
     confined_dirs: Vec<PathBuf>,
     listers: Vec<Lister>,
     font_service: bool,
+    /// Scans on Windows read the fonts the registry lists, and change checks compare them ([`Catalog::with_registry`]).
+    registry: bool,
 }
 
 /// A file found by a scan, remembered so a rescan reads only files that changed.
@@ -443,8 +445,20 @@ struct Stamp {
 #[derive(Default)]
 struct Added {
     faces: Vec<Face>,
-    blobs: HashMap<u64, Arc<[u8]>>,
+    /// How many of `faces` are static fonts' ([`Catalog::add_static`]), which [`Limits::max_added_faces`] doesn't count.
+    static_faces: usize,
+    blobs: HashMap<u64, Blob>,
     next_blob: u64,
+    /// Static blobs ([`Catalog::add_static`]) whose faces have not been read yet, in the order they were added.
+    pending: Vec<(u64, Source)>,
+}
+
+/// The bytes of fonts added as bytes.
+enum Blob {
+    /// Bytes the catalog holds ([`Catalog::add_bytes`]).
+    Shared(Arc<[u8]>),
+    /// Static bytes ([`Catalog::add_static`]), and the copy [`Catalog::load`] made of them while one is held.
+    Static(&'static [u8], Option<Weak<[u8]>>),
 }
 
 /// A family's faces, loaded once ([`Catalog::load_family`]).
@@ -474,6 +488,8 @@ pub struct Catalog {
     /// Locked while [`Catalog::publish`] moves the generation on, so it and the history agree.
     history: Mutex<History>,
     added: Mutex<Added>,
+    /// `added` holds static blobs whose faces have not been read. Changed only while `added` is locked.
+    pending: AtomicBool,
     loaded: Mutex<HashMap<String, FamilyLoad>>,
     /// The bytes of each file read, while a face of it is loaded. A file's own lock is held while it is read, so faces of
     /// one collection loading on several threads read it once and share the bytes.
@@ -510,6 +526,7 @@ impl Catalog {
                 confined_dirs: Vec::new(),
                 listers: Vec::new(),
                 font_service: cfg!(feature = "system"),
+                registry: cfg!(feature = "system"),
             }),
             index: RwLock::new(Arc::new(Index::default())),
             ready: OnceLock::new(),
@@ -520,6 +537,7 @@ impl Catalog {
             generation: AtomicU64::new(0),
             history: Mutex::new(History::default()),
             added: Mutex::new(Added::default()),
+            pending: AtomicBool::new(false),
             loaded: Mutex::new(HashMap::new()),
             files: Mutex::new(HashMap::new()),
         }
@@ -537,10 +555,26 @@ impl Catalog {
     }
 
     /// Whether scans ask the platform's font service (CoreText, DirectWrite, fontconfig) for the
-    /// font files it knows: on by default with the `system` feature, which provides it.
+    /// font files it knows: on by default with the `system` feature, which provides it. It also
+    /// turns the registry's font list on or off ([`Catalog::with_registry`]).
     #[must_use]
     pub fn with_font_service(self, on: bool) -> Self {
-        self.write_config().font_service = on && cfg!(feature = "system");
+        {
+            let mut config = self.write_config();
+            config.font_service = on && cfg!(feature = "system");
+            config.registry = config.font_service;
+        }
+        self
+    }
+
+    /// Whether scans on Windows read the font files the registry lists, and
+    /// [`Catalog::installed_fonts_changed`] reports a change to that list. An app that lists the
+    /// font service's files itself ([`Catalog::with_lister`]) and turns the font service off turns
+    /// this back on after [`Catalog::with_font_service`], so a font registered from a folder no
+    /// scan has read is still picked up by the next check.
+    #[must_use]
+    pub fn with_registry(self, on: bool) -> Self {
+        self.write_config().registry = on;
         self
     }
 
@@ -658,7 +692,7 @@ impl Catalog {
 
     /// Whether fonts were installed or removed since the last scan: a folder the scan read (or
     /// the folder of a file the font service named) changed, a missing one appeared, the app's
-    /// folders changed, or on Windows the registry's font list changed. It looks at folders,
+    /// folders changed, or on Windows the registry's font list changed ([`Catalog::with_registry`]). It looks at folders,
     /// not files, so it costs far less than a scan. `false` before the first scan.
     ///
     /// Fonts a font service registers from a folder no scan has seen are found by the next
@@ -674,7 +708,7 @@ impl Catalog {
         if stamp.dirs.iter().any(|(p, t)| modified(p) != *t) {
             return true;
         }
-        self.read_config().font_service && self.env.os == Os::Windows && stamp.registered != crate::registry::registered_font_files()
+        self.read_config().registry && self.env.os == Os::Windows && stamp.registered != crate::registry::registered_font_files()
     }
 
     /// Whether the font store's folders ([`font_store_dir`]) changed since the last scan: the
@@ -713,8 +747,12 @@ impl Catalog {
         self.id
     }
 
-    /// Counts the catalog's changes: each scan, and each face added or removed.
+    /// Counts the catalog's changes: each scan, and each face added or removed. After the first scan, it first reads
+    /// the static fonts added since ([`Catalog::add_static`]), so a change check sees them.
     pub fn generation(&self) -> u64 {
+        if self.is_ready() {
+            self.publish_pending();
+        }
         self.generation.load(Ordering::Acquire)
     }
 
@@ -725,8 +763,11 @@ impl Catalog {
     /// that far (it keeps the last 64 changes of the family set, and the first scan of a large
     /// system clears it): re-resolve everything then.
     pub fn changes_since(&self, generation: u64) -> Changes {
+        if self.is_ready() {
+            self.publish_pending();
+        }
         let history = lock(&self.history);
-        let now = self.generation();
+        let now = self.generation.load(Ordering::Acquire);
         if generation >= now {
             return Changes { generation: now, ..Changes::default() };
         }
@@ -757,7 +798,41 @@ impl Catalog {
 
     fn snapshot(&self) -> Arc<Index> {
         self.ensure();
+        self.publish_pending();
         Arc::clone(&self.index.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Read and publish the static fonts added since the last scan ([`Catalog::add_static`]), if any.
+    fn publish_pending(&self) {
+        if self.pending.load(Ordering::Acquire) {
+            let mut added = lock(&self.added);
+            if self.read_pending(&mut added) {
+                let scanned = self.scanned();
+                self.publish(Index::build(&added.faces, &scanned));
+            }
+            self.pending.store(false, Ordering::Release);
+        }
+    }
+
+    /// Read the faces of the static blobs not read yet ([`Catalog::add_static`]) into the added faces. Returns
+    /// whether any face was added. The caller clears [`Catalog::pending`] once it has published them, so a lookup that
+    /// sees the flag waits for them.
+    fn read_pending(&self, added: &mut Added) -> bool {
+        let before = added.faces.len();
+        for (blob, source) in std::mem::take(&mut added.pending) {
+            let Some(&Blob::Static(bytes, _)) = added.blobs.get(&blob) else { continue };
+            let mut faces = scan::data_faces(bytes, u32::MAX, None, source);
+            if faces.is_empty() {
+                added.blobs.remove(&blob);
+                continue;
+            }
+            for f in &mut faces {
+                f.info.blob = Some(blob);
+            }
+            added.static_faces += faces.len();
+            added.faces.extend(faces);
+        }
+        added.faces.len() > before
     }
 
     fn publish(&self, index: Index) {
@@ -841,10 +916,20 @@ impl Catalog {
         index.face(i).map(|f| f.info.clone())
     }
 
-    /// The data of `face`, read from its file (shared with other faces of the file still loaded).
+    /// The data of `face`, read from its file (shared with other faces of the file still loaded). A face added with
+    /// [`Catalog::add_static`] gets a copy of its static bytes, shared while it is held; [`Catalog::face_data`] uses
+    /// them without copying.
     pub fn load(&self, face: &FaceInfo) -> Result<FontData, FontFileError> {
         if let Some(blob) = face.blob {
-            let bytes = lock(&self.added).blobs.get(&blob).cloned().ok_or(FontFileError::Gone)?;
+            let mut added = lock(&self.added);
+            let bytes = match added.blobs.get_mut(&blob).ok_or(FontFileError::Gone)? {
+                Blob::Shared(bytes) => Arc::clone(bytes),
+                Blob::Static(bytes, copy) => copy.as_ref().and_then(Weak::upgrade).unwrap_or_else(|| {
+                    let held: Arc<[u8]> = Arc::from(*bytes);
+                    *copy = Some(Arc::downgrade(&held));
+                    held
+                }),
+            };
             return Ok(FontData { bytes, index: face.index });
         }
         let path = face.path.as_deref().ok_or(FontFileError::Gone)?;
@@ -853,6 +938,17 @@ impl Catalog {
             return Ok(FontData { bytes: font.into(), index: 0 });
         }
         Ok(FontData { bytes: self.file_bytes(path)?, index: face.index })
+    }
+
+    /// [`Catalog::load`] as [`FaceData`]: a face added with [`Catalog::add_static`] uses its static bytes, without
+    /// a copy.
+    pub fn face_data(&self, face: &FaceInfo) -> Result<FaceData, FontFileError> {
+        if let Some(blob) = face.blob
+            && let Some(&Blob::Static(bytes, _)) = lock(&self.added).blobs.get(&blob)
+        {
+            return Ok(FaceData::from_static(bytes, face.index));
+        }
+        self.load(face).map(FaceData::from)
     }
 
     fn file_bytes(&self, path: &Path) -> Result<Arc<[u8]>, FontFileError> {
@@ -902,16 +998,38 @@ impl Catalog {
             return Err(FontFileError::NotAFont);
         }
         let mut added = lock(&self.added);
-        if added.faces.len() + faces.len() > limits.max_added_faces {
+        if added.faces.len() - added.static_faces + faces.len() > limits.max_added_faces {
             return Err(FontFileError::TooManyFaces { max: limits.max_added_faces });
         }
         let blob = added.next_blob;
         added.next_blob += 1;
-        added.blobs.insert(blob, bytes.into());
+        added.blobs.insert(blob, Blob::Shared(bytes.into()));
         for f in &mut faces {
             f.info.blob = Some(blob);
         }
         Ok(self.push_added(added, faces))
+    }
+
+    /// Add the faces of a font file the app carries in its binary (a font or a collection) for this session, as
+    /// `source`, without copying its bytes. The faces are not read here. The catalog reads pending faces on the next of
+    /// these calls: a lookup that searches the faces, [`Catalog::faces`] or [`Catalog::families`], a scan (including
+    /// one already running, and the first scan on its own thread when [`Catalog::scan_in_background`] started it), a
+    /// [`Catalog::rescan`], a successful [`Catalog::add_bytes`] or [`Catalog::add_file`] call, and
+    /// [`Catalog::generation`] or [`Catalog::changes_since`] once the first scan has finished. Until one of
+    /// these happens, the faces stay unread. Faces added later with [`Catalog::add_bytes`] or [`Catalog::add_file`] come
+    /// after these. Returns
+    /// [`FontFileError::NotAFont`] when `bytes` is neither a font nor a collection; [`Limits`] do not apply.
+    pub fn add_static(&self, bytes: &'static [u8], source: Source) -> Result<(), FontFileError> {
+        if scan::face_count(bytes) == 0 {
+            return Err(FontFileError::NotAFont);
+        }
+        let mut added = lock(&self.added);
+        let blob = added.next_blob;
+        added.next_blob += 1;
+        added.blobs.insert(blob, Blob::Static(bytes, None));
+        added.pending.push((blob, source));
+        self.pending.store(true, Ordering::Release);
+        Ok(())
     }
 
     /// Add the faces of the font file at `path` for this session, as `source`, read in place.
@@ -931,7 +1049,7 @@ impl Catalog {
             return Err(FontFileError::NotAFont);
         }
         let added = lock(&self.added);
-        if added.faces.len() + faces.len() > limits.max_added_faces {
+        if added.faces.len() - added.static_faces + faces.len() > limits.max_added_faces {
             return Err(FontFileError::TooManyFaces { max: limits.max_added_faces });
         }
         Ok(self.push_added(added, faces))
@@ -939,18 +1057,28 @@ impl Catalog {
 
     fn push_added(&self, mut added: MutexGuard<'_, Added>, faces: Vec<Face>) -> Vec<FaceInfo> {
         let infos = faces.iter().map(|f| f.info.clone()).collect();
+        // Faces added before these come before them.
+        self.read_pending(&mut added);
         added.faces.extend(faces);
         let scanned = self.scanned();
         self.publish(Index::build(&added.faces, &scanned));
+        self.pending.store(false, Ordering::Release);
         infos
     }
 
-    /// Remove every added face of `source` (a closed document's fonts). Returns how many.
+    /// Remove every added face of `source` (a closed document's fonts). Returns how many. Static fonts of `source`
+    /// whose faces were not read yet ([`Catalog::add_static`]) are removed too, and not counted.
     pub fn remove_added(&self, source: Source) -> usize {
         let mut added = lock(&self.added);
         let before = added.faces.len();
         added.faces.retain(|f| f.info.source != source);
-        let blobs: HashSet<u64> = added.faces.iter().filter_map(|f| f.info.blob).collect();
+        added.static_faces =
+            added.faces.iter().filter(|f| f.info.blob.is_some_and(|b| matches!(added.blobs.get(&b), Some(Blob::Static(..))))).count();
+        added.pending.retain(|(_, s)| *s != source);
+        if added.pending.is_empty() {
+            self.pending.store(false, Ordering::Release);
+        }
+        let blobs: HashSet<u64> = added.faces.iter().filter_map(|f| f.info.blob).chain(added.pending.iter().map(|(b, _)| *b)).collect();
         added.blobs.retain(|b, _| blobs.contains(b));
         let removed = before - added.faces.len();
         if removed > 0 {
@@ -967,9 +1095,9 @@ impl Catalog {
 
     fn scan_now(&self, refresh: bool) {
         let mut state = lock(&self.scan);
-        let (app_dirs, confined_dirs, listers, service) = {
+        let (app_dirs, confined_dirs, listers, service, registry) = {
             let c = self.read_config();
-            (c.app_dirs.clone(), c.confined_dirs.clone(), c.listers.clone(), c.font_service)
+            (c.app_dirs.clone(), c.confined_dirs.clone(), c.listers.clone(), c.font_service, c.registry)
         };
         let ignore_case = self.env.os == Os::Windows;
         let mut roots: Vec<(PathBuf, Source)> = font_dirs(&self.env).into_iter().map(|d| (d, Source::System)).collect();
@@ -980,10 +1108,10 @@ impl Catalog {
         let mut registered = Vec::new();
         if service {
             named.extend(crate::system::font_files(refresh));
-            if self.env.os == Os::Windows {
-                registered = crate::registry::registered_font_files();
-                named.extend(registered.iter().cloned());
-            }
+        }
+        if registry && self.env.os == Os::Windows {
+            registered = crate::registry::registered_font_files();
+            named.extend(registered.iter().cloned());
         }
         for lister in &listers {
             named.extend(lister());
@@ -1044,7 +1172,7 @@ impl Catalog {
         }
         // A rescan that read no file and lost none keeps the index and its generation, so the caches keyed on the
         // generation (the picker's family infos and samples) stay.
-        let unchanged = !read && state.files.is_empty() && self.generation() > 0;
+        let unchanged = !read && state.files.is_empty() && self.generation.load(Ordering::Acquire) > 0;
         if !unchanged {
             let mut by_path: Vec<(&PathBuf, &Cached)> = files.iter().collect();
             by_path.sort_by(|a, b| a.0.cmp(b.0));
@@ -1054,12 +1182,13 @@ impl Catalog {
         drop(state);
 
         *lock(&self.stamp) = Stamp { app_dirs, dirs: walk.dirs, store_dirs, registered };
-        if unchanged {
-            return;
+        let mut added = lock(&self.added);
+        let read = self.read_pending(&mut added);
+        if !unchanged || read {
+            let scanned = self.scanned();
+            self.publish(Index::build(&added.faces, &scanned));
         }
-        let added = lock(&self.added);
-        let scanned = self.scanned();
-        self.publish(Index::build(&added.faces, &scanned));
+        self.pending.store(false, Ordering::Release);
     }
 }
 

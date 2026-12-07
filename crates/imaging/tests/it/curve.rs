@@ -239,6 +239,37 @@ fn a_click_that_grabs_a_point_outside_the_plot_keeps_it() {
     assert_eq!(rig.selected.get(), Some(1));
 }
 
+/// In a column narrower than the plot width (a narrow panel), the graph narrows to the column: its last point stays
+/// inside the room, not past its end.
+#[trial]
+fn a_graph_in_a_column_narrower_than_a_plot_stays_inside_it() {
+    let plot = style::tokens(Mode::Light, Contrast::Standard).size.plot;
+    let room = Vec2::new((plot.width + plot.height) / 2.0, plot.width * f32::from(TALL_PLOTS));
+    let mut fixture = Fixture::new(|ui| {
+        let mut value = Curve::smooth(IDENTITY.to_vec());
+        let _ = CurveEditor::new("Curve", Bind::bound(&mut value)).bars(false).fields(false).show(ui);
+    });
+    fixture.room(room);
+    fixture.settle();
+    let last = fixture.by_label("Point 2 of 2").expect("the last point").center();
+    assert!(last.x <= fixture.shown().left() + room.x, "the graph's end {last:?} lies inside the room {room:?}");
+}
+
+/// A value curve's accent channel draws in every theme's accent, apart from the neutral text-coloured curve and from
+/// every data channel's.
+#[trial]
+fn an_accent_curve_draws_in_the_accent_apart_from_the_other_channels() {
+    let ctx = egui::Context::default();
+    for (theme, tokens) in style::themes_at(Contrast::Standard) {
+        style::with_cx(&ctx, &tokens, craft_theme::Variant::SECONDARY, craft_theme::ControlSize::Md, |cx| {
+            let accent = ChannelColor::Accent.curve(cx);
+            assert_eq!(accent, cx.color(cx.tokens.color.accent.solid), "{theme}: the accent curve is the accent");
+            let neutral = ChannelColor::Neutral.curve(cx);
+            assert_ne!(accent, neutral, "{theme}: the accent curve is not the neutral one");
+        });
+    }
+}
+
 /// Shown in a panel, the editor's rect holds the whole editor: the Input and Output fields and the hint lie under the
 /// graph and inside the area the editor took, not clipped below it.
 #[trial]

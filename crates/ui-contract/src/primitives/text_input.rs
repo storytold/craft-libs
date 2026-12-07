@@ -79,6 +79,9 @@ pub struct TextOptions {
     /// goes on to the enclosing scope. A live filter keeps its query this way. Ignored with `clear_on_escape`, and on a
     /// disabled or read-only part.
     pub keep_on_escape: bool,
+    /// Enter in text the codec does not read ends the edit as leaving the field does: the typing run is cancelled
+    /// (`CancelReason::Refused`) and the part shows its value again. Off, the text stays for the user to correct.
+    pub cancel_rejected_submit: bool,
     /// Monospace text.
     pub mono: bool,
     /// The type role the text is set in; a monospace text takes the mono role's face and size instead.
@@ -105,6 +108,12 @@ pub struct TextOptions {
     /// Typing one of these characters commits the draft, as Enter does without submitting; the character is not
     /// inserted. Pasted and composed text is not typing.
     pub commit_on: &'static [char],
+    /// A typed character the codec's `takes_key` refuses is taken out before it reaches the text, so it neither
+    /// replaces the selection nor moves the caret; it goes silently, without refusing the pass, so the app plays no
+    /// alert. Off, the character replaces the
+    /// selection and the codec's `filter` then drops it. Pasted and composed text is not typing: it meets only the
+    /// codec's `filter`.
+    pub refuse_keys: bool,
     /// Whether the part edits and takes focus. A disabled part shows its text in the disabled text colour while the
     /// rest of the component stays enabled.
     pub enabled: bool,
@@ -144,6 +153,9 @@ pub struct TextOptions {
     /// A press on a part declared `holds_drafts`, or on a popup layer above the field, leaves the focused draft
     /// unapplied.
     pub holds_drafts: bool,
+    /// With `holds_drafts`, a held press leaves the draft and its caret as typed, where it otherwise writes the draft in
+    /// the codec's form and selects it: a field whose draft is a search query.
+    pub holds_as_typed: bool,
     /// Set from the codec by `PartsCx::text`, never by hosts: a pasted text that this says is whole replaces all the
     /// text instead of the selection. It gets the paste as copied; the codec trims it.
     // PLAN: no `Send + Sync`: `Codec` and `PartsCx::text`'s codec are not `Send`.
@@ -186,6 +198,7 @@ impl Default for TextOptions {
             edit_target: None,
             clear_on_escape: false,
             keep_on_escape: false,
+            cancel_rejected_submit: false,
             mono: false,
             role: TypeRole::Body,
             size: None,
@@ -197,6 +210,7 @@ impl Default for TextOptions {
             complete_on_enter: false,
             replace_selection: None,
             commit_on: &[],
+            refuse_keys: false,
             enabled: true,
             steps_value: false,
             select_on_focus: false,
@@ -211,6 +225,7 @@ impl Default for TextOptions {
             unparsed: None,
             own_menu: false,
             holds_drafts: false,
+            holds_as_typed: false,
             whole_paste: None,
             submit_key: SubmitKey::CommandEnter,
             resting: None,
@@ -241,6 +256,7 @@ impl std::fmt::Debug for TextOptions {
             .field("tab", &self.tab)
             .field("caret", &self.caret)
             .field("holds_drafts", &self.holds_drafts)
+            .field("holds_as_typed", &self.holds_as_typed)
             .finish_non_exhaustive()
     }
 }

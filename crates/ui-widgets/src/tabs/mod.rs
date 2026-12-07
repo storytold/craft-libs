@@ -18,5 +18,9 @@ pub use document::{DocumentTab, DocumentTabs, DocumentTabsEvent, DocumentTabsOut
 pub use strip::{StripEnd, StripLayout, TabRoles, TabStrip, TabStripOutput, TabStripStyle, TornOff};
 pub use words::StripWords;
 
+mod content_entry;
+pub use content_entry::{ContentEntry, ContentEntryFrame};
+mod presence;
+pub use presence::{TabPresence, TabPresenceFrame};
 mod underline;
 pub use underline::{SlidingUnderline, UnderlineFrame};

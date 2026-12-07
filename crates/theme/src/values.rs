@@ -346,6 +346,10 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::OverlayMarquee => Fixed(Rgba::WHITE),
         // Guides sit on the document, not the panel, so they keep one colour in both modes.
         T::OverlayGuide => Fixed(Rgba::rgb(0x4a, 0xff, 0xff)),
+        // The live line of a guide drag is dark grey in both modes, as in PhotoCraft (photocraft#19591).
+        T::OverlayGuideDrag => Fixed(Rgba::rgb(0x33, 0x33, 0x33)),
+        // A selected guide is pure blue in both modes, as in PhotoCraft, not the theme's accent (photocraft#19592).
+        T::OverlayGuideSelected => Fixed(Rgba::rgb(0x00, 0x00, 0xff)),
         // Drawn over the document, not the panel, so one colour in both modes (PhotoCraft's default).
         T::OverlayGrid => Fixed(Rgba::rgb(0x8c, 0x8c, 0x8c)),
         T::OverlayCheckerLight => Fixed(Rgba::rgb(0xfa, 0xfa, 0xfa)),
@@ -559,6 +563,14 @@ pub const MOTION_OUTLINE_MS: u32 = 120;
 /// Easing of a selection outline's glide. GridCraft's `ease_out` is `1 - (1 - t)^3` (0.875 at the
 /// half way); `Standard` reaches 0.878 there and is the closest of the three curves.
 pub const MOTION_OUTLINE_EASING: Easing = Easing::Standard;
+
+/// Duration of a canvas view's zoom step, in milliseconds: the reference application's animated zoom step lands
+/// 170-200 ms after its click or key, the same in and out (photocraft#18683).
+pub const MOTION_ZOOM_STEP_MS: u32 = 185;
+
+/// Easing of a canvas view's zoom step: it speeds up and stops at its zoom, as the reference application's step does
+/// (photocraft#18683).
+pub const MOTION_ZOOM_STEP_EASING: Easing = Easing::Accelerate;
 
 /// How far switched content slides in, in points (WordCraft's ribbon `CONTENT_SWITCH_SLIDE`, 14 points).
 pub const MOTION_SLIDE_PT: u32 = 14;

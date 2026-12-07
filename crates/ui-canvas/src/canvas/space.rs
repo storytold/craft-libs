@@ -5,7 +5,7 @@
 //! control reads it with [`canvas_space`]; the canvas's tool reads it with `ToolContext::space`, handed over by
 //! `CanvasOutput::space`.
 
-use super::PasteboardColor;
+use super::{EaseToken, PasteboardColor};
 use crate::contract::{Component, Cx, Focus as _, Pointer as _};
 use crate::primitives::PaintSlot;
 use crate::runtime::env::{AppValues, EnvValue, EnvView, UnitKind, Units};
@@ -28,6 +28,7 @@ pub struct CanvasSpace {
     pub pixels_per_point: f32,
     target: CanvasView,
     easing: bool,
+    ease_token: Option<EaseToken>,
     follows_pointer: bool,
     keys: BodyKeys,
     document: Option<Size>,
@@ -44,6 +45,7 @@ pub struct CanvasSpace {
     picture: Option<PaintSlot>,
     wheel: Option<(craft_behavior::Wheel, Option<crate::runtime::wheel::ClaimToken>)>,
     zoom_anchor: Option<Pos2>,
+    rotation_reset: bool,
     pinch_pan: Vec2,
 }
 
@@ -56,6 +58,7 @@ impl CanvasSpace {
             pixels_per_point,
             target: view,
             easing: false,
+            ease_token: None,
             follows_pointer: false,
             keys: BodyKeys::default(),
             document: None,
@@ -69,6 +72,7 @@ impl CanvasSpace {
             picture: None,
             wheel: None,
             zoom_anchor: None,
+            rotation_reset: false,
             pinch_pan: Vec2::ZERO,
         }
     }
@@ -76,6 +80,18 @@ impl CanvasSpace {
     /// The wheel share the canvas read this pass, for a body that pages by wheel to read once.
     pub fn wheel(&self) -> Option<craft_behavior::Wheel> {
         self.wheel.map(|(wheel, _)| wheel)
+    }
+
+    /// An explicit Reset Rotation ends a Rotate View drag, even if the angle was already zero. Keep the action
+    /// separate from the angle so a normal drag through zero continues.
+    pub(crate) fn rotation_reset(&self) -> bool {
+        self.rotation_reset
+    }
+
+    #[must_use]
+    pub(crate) fn with_rotation_reset(mut self, reset: bool) -> Self {
+        self.rotation_reset = reset;
+        self
     }
 
     /// This space with the wheel share the canvas read.
@@ -109,12 +125,15 @@ impl CanvasSpace {
         self.target = view;
         self.view = self.on_screen(view);
         self.easing = false;
+        self.ease_token = None;
     }
 
-    /// Shows `shown`, part way to the target while a zoom eases, by the same rule as [`set_view`](Self::set_view).
-    pub(crate) fn ease_through(&mut self, shown: CanvasView) {
+    /// Shows `shown`, part way to the target while a zoom eases, by the same rule as [`set_view`](Self::set_view);
+    /// `token` names a tool's ease.
+    pub(crate) fn ease_through(&mut self, shown: CanvasView, token: Option<EaseToken>) {
         self.view = self.on_screen(shown);
         self.easing = true;
+        self.ease_token = token;
     }
 
     fn on_screen(&self, view: CanvasView) -> CanvasView {
@@ -276,6 +295,13 @@ impl CanvasSpace {
     /// Whether a zoom eases in this pass, so `view` is part way to [`target`](Self::target).
     pub fn easing(&self) -> bool {
         self.easing
+    }
+
+    /// The token of the ease running in this pass when a tool started it
+    /// ([`ToolContext::ease_view`](super::ToolContext::ease_view)): a tool tells its own ease from another with the
+    /// same target. `None` while nothing eases, or a view command, the app or the Navigator eases.
+    pub fn ease_token(&self) -> Option<EaseToken> {
+        self.ease_token
     }
 
     /// The screen point the wheel or a pinch zoomed about in this pass, in the canvas root's screen space; `None` when
@@ -526,8 +552,10 @@ pub(super) fn publish(values: &mut AppValues, space: Option<CanvasSpace>) {
 /// A canvas control registers its parts in the canvas root's screen space: it maps document geometry with
 /// `space.view.to_screen` (and screen positions back with `to_doc`) and shows itself at the canvas rect, so it works
 /// under any rotation, flip or aspect. The body's layer transform exists only for an unrotated, unmirrored,
-/// square view (`CanvasView::layer_transform`), for bodies of node-graph components that keep canvas-space geometry;
-/// a control that registers in screen space must not also read through it.
+/// square view (`CanvasView::layer_transform`), for bodies of node-graph components that keep canvas-space geometry:
+/// it applies from the body's min, so a document point shown through it lands where `to_screen` puts it, and a
+/// collection shown through it builds the items its transformed viewport shows. A control that registers in screen
+/// space must not also read through it.
 pub fn canvas_space(env: &EnvView<'_>) -> Option<CanvasSpace> {
     env.get::<InCanvas>().0
 }
