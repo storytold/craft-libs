@@ -388,8 +388,9 @@ impl StackDialog for MarkerDialog {
             .shaped(|dialog| dialog.button_place(ButtonPlace::Side));
         if review {
             // The Review answers Done, and opens to have its marker named: its Name field takes the focus whatever the
-            // root's `DialogFocus` says. The Basic fields keep the dialog's OK and its focus.
-            dialog = dialog.ok_label(words.done.clone()).opens_on_field(true);
+            // root's `DialogFocus` says, and keeps Done accented in a footer at the start edge, as FilmCraft draws it. The
+            // Basic fields keep the dialog's OK and its focus.
+            dialog = dialog.ok_label(words.done.clone()).opens_on_field(true).accent_ok(true);
         }
         if let Some(key) = &self.automation_key {
             dialog = dialog.automation_key(Arc::clone(key));
