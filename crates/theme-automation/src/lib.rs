@@ -8,12 +8,18 @@
 //! paths only inside the automation roots unless trusted. The window host (in the theme editor) commits each change as
 //! one undo step in the open draft.
 
+#[cfg(feature = "mcp")]
+pub mod args;
+#[cfg(feature = "mcp")]
+pub mod budgets;
 pub mod commands;
 mod error;
 mod headless;
 mod host;
 mod ops;
 mod plan;
+#[cfg(feature = "mcp")]
+pub mod server;
 
 pub use commands::{COMMANDS, CommandSpec, Effect, check_bytes, describe, entry_matches, find, list_entry, run, run_batch};
 pub use error::{Code, CommandError};
@@ -21,6 +27,9 @@ pub use headless::{Files, Headless};
 pub use host::{Committed, Host, Listed, Loaded, Origin, Route, SessionInfo};
 pub use ops::{FOLLOW, Op, Source, contrast_code, key_code, parse_contrast, parse_mode, parse_seed, value_json};
 pub use plan::{Planned, Step, borrowed, explained_modes, fix_proposals, plan};
+
+#[cfg(feature = "mcp")]
+pub use server::{Backend, ServeError, ThemecraftMcp};
 
 #[cfg(test)]
 mod tests;
