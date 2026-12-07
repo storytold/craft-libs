@@ -4,14 +4,16 @@
 use craft_theme::{AppId, Variant};
 use craft_theme_editor::SuiteApp;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Gap, MemoProps, MemoView, Pad, PlainData, Props as _, Scroll, Show as _, ShowContainer as _, Tracked, bind_tracked};
+use craft_ui::contract::{
+    Bind, Gap, MemoProps, MemoView, Pad, PlainData, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, Tracked, bind_tracked,
+};
 use craft_ui::display::{AppIcon, AppIconSize, Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::sections::Section;
 use craft_ui::shell::{RecentFile, RecentList, RecentSort, RecentView, StartLayout, StartScreen, Template};
 use craft_ui::style::{SurfaceKind, TypeRole};
 use craft_ui::text::TextField;
-use egui::{Id, Ui};
+use egui::Ui;
 use std::path::PathBuf;
 
 /// The suite's apps a launcher lists beside the ones the host lists; their icons come from the scope's app-icon set.
@@ -43,13 +45,28 @@ struct Launcher {
     selected: String,
 }
 
-/// What the scene's view reads. The apps are keyed by id, name and shipped icon.
+/// What the launcher view reads. The apps are keyed by id, name and shipped icon.
 #[derive(MemoProps)]
-struct Props<'a> {
+struct LauncherProps<'a> {
     #[memo_props(covered_by = "keys", reason = "keys holds the id, name and icon key of every app")]
     apps: &'a [SuiteApp],
-    keys: Vec<(String, String, u64)>,
+    keys: Vec<AppKey>,
     state: &'a mut Tracked<Launcher>,
+}
+
+/// What the start page view reads: the selected app, keyed by id, name and shipped icon.
+#[derive(MemoProps)]
+struct PageProps<'a> {
+    #[memo_props(covered_by = "key", reason = "key holds the id, name and icon key of the app")]
+    app: Option<&'a SuiteApp>,
+    key: Option<AppKey>,
+}
+
+/// An app's id, name and shipped icon key.
+type AppKey = (String, String, u64);
+
+fn key_of(app: &SuiteApp) -> AppKey {
+    (app.id.as_str().to_owned(), app.name.clone(), app.shipped.as_ref().map_or(0, |art| art.key()))
 }
 
 /// Shows the scene in the room `ui` gives it, listing `apps` (the host's) and then the suite's others.
@@ -62,26 +79,39 @@ pub fn show(ui: &mut Ui, apps: &[SuiteApp]) {
             }
         }
     }
-    let keys = rows.iter().map(|row| (row.id.as_str().to_owned(), row.name.clone(), row.shipped.as_ref().map_or(0, |art| art.key()))).collect();
-    let key = Id::NULL.with("gallery.scene.launcher");
-    let mut state: Tracked<Launcher> = ui.data_mut(|data| data.remove_temp(key)).unwrap_or_default();
-    let before = state.revision();
-    let _ = MemoView::new(key, Props { apps: &rows, keys, state: &mut state }, view).show(ui);
-    if state.revision() != before {
-        ui.ctx().request_repaint();
-    }
-    ui.data_mut(|data| data.insert_temp(key, state));
+    Stack::new().fill().show(ui, |ui, cx| {
+        let state = cx.keep::<Tracked<Launcher>>();
+        let selected = selected_in(&rows, state);
+        let page = PageProps { app: selected, key: selected.map(key_of) };
+        Row::new().fill().gap(Gap::Section).pad(Pad::Regular).show(ui, |ui, _| {
+            let props = LauncherProps { apps: &rows, keys: rows.iter().map(key_of).collect(), state };
+            let _ = MemoView::new("gallery.scene.launcher.tiles", props, launcher_view).show(ui);
+            let _ = MemoView::new("gallery.scene.launcher.page", page, page_view).show(ui);
+        });
+    });
 }
 
-fn view(props: &mut Props<'_>, ui: &mut Ui) {
-    let Props { apps, state, .. } = props;
+/// The apps the search keeps.
+fn shown_in<'a>(apps: &'a [SuiteApp], state: &Launcher) -> Vec<&'a SuiteApp> {
     let needle = state.search.to_lowercase();
-    let shown: Vec<&SuiteApp> = apps.iter().filter(|app| app.name.to_lowercase().contains(&needle)).collect();
-    let selected = shown.iter().find(|app| app.id.as_str() == state.selected).or(shown.first()).copied();
-    Row::new().fill().gap(Gap::Section).pad(Pad::Regular).show(ui, |ui, _| {
-        launcher(ui, state, &shown, selected);
-        start_page(ui, selected);
-    });
+    apps.iter().filter(|app| app.name.to_lowercase().contains(&needle)).collect()
+}
+
+/// The selected app: the chosen one when the search keeps it, else the first the search keeps.
+fn selected_in<'a>(apps: &'a [SuiteApp], state: &Launcher) -> Option<&'a SuiteApp> {
+    let shown = shown_in(apps, state);
+    shown.iter().find(|app| app.id.as_str() == state.selected).or(shown.first()).copied()
+}
+
+fn launcher_view(props: &mut LauncherProps<'_>, ui: &mut Ui) {
+    let LauncherProps { apps, state, .. } = props;
+    let shown = shown_in(apps, state);
+    let selected = selected_in(apps, state);
+    launcher(ui, state, &shown, selected);
+}
+
+fn page_view(props: &mut PageProps<'_>, ui: &mut Ui) {
+    start_page(ui, props.app);
 }
 
 /// The launcher window: search and sign-in, the app tiles, the recent files.
