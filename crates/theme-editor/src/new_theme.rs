@@ -2,10 +2,11 @@
 //! library), with its thumbnail; the details column holds the name and the base. Create makes a copy of the picked
 //! theme under the new name, based on it ([`ThemeDocuments`](crate::ThemeDocuments) puts it into the library).
 
-use crate::code::{Coded, Mark, base_code};
+use crate::code::{Coded, Mark};
 use crate::listing::{ListedTheme, ThemeList, ThemeOrigin};
 use crate::thumbnail::Specimens;
-use craft_theme::{BasedOn, ThemeDef, ThemeId};
+use craft_theme::ThemeId;
+use craft_theme::code::base_code;
 use craft_ui::contract::{Bind, ShowContainer as _};
 use craft_ui::form::Field;
 use craft_ui::patterns::form_dialogs::{
@@ -19,7 +20,7 @@ use std::sync::Arc;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NewTheme {
-    /// The new theme's name; its id is the name's [`slug`](crate::slug).
+    /// The new theme's name; its id is the name's [`ThemeId::slug`].
     pub name: String,
     /// The id of the theme the new one copies and is based on.
     pub base: String,
@@ -29,18 +30,6 @@ impl NewTheme {
     /// A new theme named `name`, copying the theme `base`.
     pub fn new(name: impl Into<String>, base: &ThemeId) -> Self {
         NewTheme { name: name.into(), base: base.as_str().to_owned() }
-    }
-
-    /// The theme the new one is made of: `base`'s definition under the new id and name, version 1, based on `base`.
-    /// `None` when the name gives no id.
-    pub(crate) fn theme(&self, base: &ThemeDef) -> Option<ThemeDef> {
-        let id = crate::slug(&self.name)?;
-        let mut theme = base.clone();
-        theme.based_on = Some(BasedOn { id: base.id.clone(), version: base.version });
-        theme.id = id;
-        theme.name = self.name.trim().to_owned();
-        theme.version = 1;
-        Some(theme)
     }
 }
 
@@ -82,7 +71,7 @@ impl DocumentSettings for NewTheme {
     }
 
     fn fits(&self) -> bool {
-        crate::slug(&self.name).is_some() && !self.base.is_empty()
+        ThemeId::slug(&self.name).is_some() && !self.base.is_empty()
     }
 
     fn open(&mut self, _: &(), _untitled: &str) {}

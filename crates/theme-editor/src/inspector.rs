@@ -15,13 +15,13 @@ pub use part::{Resolved, resolve, roles_of};
 use crate::app_icons::{AppIconRefusal, AppIconsAction};
 use crate::editing::{ReadOnly, Refusal};
 use crate::icons::{IconRefusal, IconsAction};
-use crate::scope::{ModeLink, Scope};
 use crate::selection::{Selected, Selection};
 use crate::session::SessionEdit;
 use crate::subject::{ModeExplained, SuiteApp};
 use crate::words::{layer_words, value_words};
 use craft_behavior::{IconId, keyed};
 use craft_theme::app_icons::AppIconSetDef;
+use craft_theme::edit::{ModeLink, Scope};
 use craft_theme::graph::DependencyGraph;
 use craft_theme::icon_pack::IconPackDef;
 use craft_theme::{ColorToken, Explained, Mode, Rgba, SizeOrigin, ThemeDef, where_it_shows};
@@ -286,7 +286,7 @@ fn title(ctx: &egui::Context, selection: &Selection) -> String {
     match selection {
         Selection::Part(part) => part::component_of(ctx, part).unwrap_or("part").to_owned(),
         Selection::None => "—".to_owned(),
-        Selection::Seed(seed) => crate::code::seed_code(*seed).to_owned(),
+        Selection::Seed(seed) => craft_theme::code::seed_code(*seed).to_owned(),
         Selection::Role(token) => token.path().to_owned(),
         Selection::Issue(pair) => pair.fg.path().to_owned(),
         Selection::Shape(key) => format!("{key:?}").to_lowercase(),

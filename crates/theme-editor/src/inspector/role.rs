@@ -2,16 +2,17 @@
 
 use super::{Editing, InspectorOutput, blocked_sources, srgba};
 use crate::chip::Badge;
-use crate::code::{Mark, SourceInput, SourceKind, app_sets, derived_code, parse, rule_step, source_code, step_code, step_color};
+use crate::code::Mark;
 use crate::editing::{HeldColor, color_edits, session_edits};
-use crate::scope::{ModeLink, Modes, RoleWrite, Scope, role_edit};
 use crate::selection::{ContrastPair, Selected, Selection};
-use crate::session::{Compound, SessionEdit};
-use crate::subject::ModeExplained;
+use crate::session::SessionEdit;
+use crate::subject::{ModeExplained, explained_modes};
 use craft_behavior::ColumnWidth;
 use craft_behavior::{EditEvent, EditEvents, IconId};
 use craft_color_ui::ui::{ColorPopover, PickedColor};
-use craft_theme::edit::{self, Edit, Key, Seed, Value};
+use craft_theme::code::{SourceInput, SourceKind, app_sets, derived_code, parse, source_code, source_edits, step_code, step_color};
+use craft_theme::edit::{self, Key, Seed, Value};
+use craft_theme::edit::{ModeLink, Modes, RoleWrite, Scope, role_edit};
 use craft_theme::variant::Tone;
 use craft_theme::{ColorToken, Explained, Mode, Rgba, ThemeDef};
 use craft_ui::buttons::{Button, IconButton, Link};
@@ -61,29 +62,6 @@ pub(super) fn changed(editing: &Editing<'_>, modes: &[Arc<ModeExplained>], token
 /// What a column's text was last refused for: the typed role would loop.
 #[derive(Clone, Default)]
 struct Refused(Option<(ColorToken, String)>);
-
-/// The edit that sets `token`'s source to `input` in `modes`: a step is the role's own rule where it is, else the step's
-/// colour in each mode's scale.
-fn source_edit(editing: &Editing<'_>, modes: Modes, token: ColorToken, input: SourceInput, columns: &[Arc<ModeExplained>]) -> Compound {
-    let mut edits: Vec<Edit> = Vec::new();
-    for mode in modes.in_theme(editing.theme) {
-        let write = match input {
-            SourceInput::Hex(color) => RoleWrite::Color(color),
-            SourceInput::Role(target) => RoleWrite::Reference(target),
-            SourceInput::Step(seed, n) => {
-                let Some(column) = columns.iter().find(|column| column.mode == mode) else { continue };
-                let Some(origin) = column.explained.color(token) else { continue };
-                if rule_step(origin.source) == Some((seed, n)) {
-                    RoleWrite::Follow
-                } else {
-                    RoleWrite::Color(step_color(&column.explained.ramps, seed, n))
-                }
-            }
-        };
-        edits.extend(role_edit(editing.theme, editing.scope, Modes::One(mode), token, write).edits().iter().cloned());
-    }
-    edits.into()
-}
 
 /// The write that restores the saved theme's pin.
 fn saved_write(saved: Option<Value>) -> RoleWrite {
@@ -221,7 +199,7 @@ fn mode_column(
             ColumnInput::Source(events) => {
                 let accepted = |text: &String| match parse(text) {
                     Some(SourceInput::Role(role)) if blocked.contains(&role) => None,
-                    Some(input) => Some(source_edit(editing, edit_modes, token, input, modes)),
+                    Some(input) => Some(source_edits(editing.theme, editing.scope, edit_modes, token, input, &explained_modes(modes))),
                     None => None,
                 };
                 out.edits.extend(session_edits(&events, "Set source", accepted));

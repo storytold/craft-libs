@@ -2,10 +2,9 @@
 //! link that says whether it follows that source or is set by hand.
 
 use super::chip::chip;
-use super::code::{Mark, SourceKind, app_code, app_sets, derived_code, moved_code, reached_code, seed_code, source_code};
+use super::code::Mark;
 use super::editing::ReadOnly;
 use super::role_menu::{RoleFacts, RoleMenu, copy as copy_role, role_rows, show_menu};
-use super::scope::{ModeLink, Modes, RoleWrite, Scope, role_edit};
 use super::selection::Selection as EditorSelection;
 use super::session::{Compound, SessionEdit};
 use super::subject::{ModeExplained, SuiteApp};
@@ -13,7 +12,9 @@ use super::uses::ShowUses;
 use super::words::group_of;
 use craft_behavior::IconId;
 use craft_behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
+use craft_theme::code::{SourceKind, app_code, app_sets, derived_code, moved_code, reached_code, seed_code, source_code};
 use craft_theme::edit::{self, Key as PinKey, Seed, Value};
+use craft_theme::edit::{ModeLink, Modes, RoleWrite, Scope, role_edit};
 use craft_theme::graph::{DependencyGraph, Reached};
 use craft_theme::{ColorOrigin, ColorToken, Explained, Mode, Rgba, ThemeDef};
 use craft_ui::buttons::{Button, IconButton, PopupMark};
@@ -516,7 +517,7 @@ fn toggle_edit(info: &Info<'_>, theme: &ThemeDef, scope: &Scope, mode: Mode, lin
     let mut edits = Vec::new();
     for covered in modes.in_theme(theme) {
         let value = if covered == shown_mode { info.shown.value } else { info.other.map_or(info.shown.value, |other| other.value) };
-        edits.extend(role_edit(theme, scope, Modes::One(covered), token, RoleWrite::Color(value)).edits().iter().cloned());
+        edits.extend(role_edit(theme, scope, Modes::One(covered), token, RoleWrite::Color(value)));
     }
     SessionEdit::set(Compound::from(edits), format!("Override {}", token.path()))
 }

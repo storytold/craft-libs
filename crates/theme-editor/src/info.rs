@@ -2,7 +2,7 @@
 //! contrast intent are edited (OK writes the changed ones as one undo step); id, version and base are read only. A
 //! built-in theme shows every row read only.
 
-use crate::code::base_code;
+use craft_theme::code::base_code;
 use craft_theme::edit::{Edit, Meta};
 use craft_theme::{ContrastIntent, ThemeDef, Variants};
 use craft_ui::patterns::form_dialogs::{DialogFields, HostedPropertiesDialog, Param, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow};

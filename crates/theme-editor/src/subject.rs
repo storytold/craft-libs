@@ -3,10 +3,10 @@
 use crate::app_icons::{AppIconRefusal, AppIconsAction};
 use crate::editing::Refusal;
 use crate::icons::{IconRefusal, IconsAction};
-use crate::scope::ModeLink;
 use crate::selection::{Selected, Selection};
 use crate::session::{CompanionEdit, EditRefused, SessionEdit, SessionKey, Sessions, ThemeSession};
 use craft_theme::app_icons::{AppIconSetDef, AppIconsEdit};
+use craft_theme::edit::ModeLink;
 use craft_theme::graph::DependencyGraph;
 use craft_theme::icon_pack::{IconPackDef, PackEdit};
 use craft_theme::{AppId, AppSizes, Appearance, Explained, Mode, ThemeDef, Variants, explain_sized};
@@ -71,6 +71,11 @@ pub struct ModeExplained {
     pub explained: Arc<Explained>,
     /// Which role reads which in that mode.
     pub graph: DependencyGraph,
+}
+
+/// Each of `views` as its mode and explanation: what [`craft_theme::report`] and [`craft_theme::code::source_edits`] read.
+pub(crate) fn explained_modes(views: &[Arc<ModeExplained>]) -> Vec<(Mode, &Explained)> {
+    views.iter().map(|view| (view.mode, &*view.explained)).collect()
 }
 
 /// The modes the theme has, each explained: the shown mode's explanation is the panels' shared one, the other mode's is

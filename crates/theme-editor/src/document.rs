@@ -24,8 +24,9 @@ use crate::session::{Companion, CompanionFile, CompanionSource, SessionKey, Sess
 use crate::thumbnail::Specimens;
 use crate::{info, stroke};
 use craft_host::{Files, PickId, PickRequest, Picked, WriteIntent};
+use craft_theme::edit::copy_of;
 use craft_theme::format::{self, ThemeFile};
-use craft_theme::{AppIconSetId, BasedOn, IconPackId, ThemeId, app_icons, icon_pack};
+use craft_theme::{AppIconSetId, IconPackId, ThemeId, app_icons, icon_pack};
 use craft_theme_store::{FileStamp, Op, OpOutput, StoreError, SuiteClient};
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, CommandSet, Entry, PlainData, Show as _, ShowContainer as _, Tracked};
@@ -164,27 +165,6 @@ fn library_stamp(snapshot: &craft_theme_store::Snapshot, companion: Companion, i
     }
 }
 
-/// The id of a theme named `name`: lowercase ASCII letters and digits, every other run one `-`, at most 64 bytes.
-/// It has no `.`, so it is never a built-in's `craft.` id; a name the id rules refuse as it stands (a Windows device
-/// name) gets `-theme`. `None` when the name has no letter or digit.
-pub fn slug(name: &str) -> Option<ThemeId> {
-    const MAX_ID: usize = 64;
-    let mut slug = String::new();
-    for c in name.chars().flat_map(char::to_lowercase) {
-        if c.is_ascii_alphanumeric() {
-            slug.push(c);
-        } else if !slug.is_empty() && !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
-    slug.truncate(MAX_ID);
-    let slug = slug.trim_end_matches('-');
-    if slug.is_empty() {
-        return None;
-    }
-    ThemeId::parse_user(slug).or_else(|_| ThemeId::parse_user(&format!("{slug}-theme"))).ok()
-}
-
 /// Where Save As and Save a Copy write the new theme.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -200,7 +180,7 @@ pub enum Place {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct NameAnswer {
-    /// The name as typed; the id is its [`slug`].
+    /// The name as typed; the id is its [`ThemeId::slug`].
     pub name: String,
     /// Where the theme goes; New always goes into the library.
     pub place: Place,
@@ -259,7 +239,7 @@ impl StackDialog for NameDialog {
         let offers_place = self.offers_place;
         let places = [Entry::new(Place::Library, "In the library"), Entry::new(Place::Elsewhere, "Another folder…")];
         let shown = FormDialog::new(self.title, Bind::bound(&mut self.value)).opened(Bind::bound(&mut self.open)).show(ui, |ui, _, value| {
-            let id = slug(&value.name);
+            let id = ThemeId::slug(&value.name);
             let help = match &id {
                 Some(id) => Help::Text(format!("Id: {}", id.as_str()).into()),
                 None => Help::Text("The name needs a letter or a digit".into()),
@@ -286,7 +266,7 @@ impl StackDialog for NameDialog {
     }
 
     fn confirm(&mut self, _: &egui::Context) -> Option<NameAnswer> {
-        slug(&self.value.name).is_some().then(|| self.value.clone())
+        ThemeId::slug(&self.value.name).is_some().then(|| self.value.clone())
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {
@@ -825,7 +805,7 @@ impl ThemeDocuments {
             out.notes.push(format!("{} is no longer listed", answer.base));
             return out;
         };
-        let Some(theme) = answer.theme(&base.theme) else { return out };
+        let Some(theme) = copy_of(&base.theme, &answer.name) else { return out };
         match format::to_file(&theme).and_then(|file| made(file, None)) {
             Ok(made) => self.to_library(made, cx, &mut out),
             Err(error) => out.notes.push(format!("The theme cannot be written: {error}")),
@@ -919,18 +899,15 @@ impl ThemeDocuments {
     fn take_name(&mut self, answer: Option<NameAnswer>, cx: DocumentCx<'_>) -> DocumentsOutput {
         let mut out = DocumentsOutput::default();
         let (Some(naming), Some(answer)) = (self.naming.take(), answer) else { return out };
-        let Some(id) = slug(&answer.name) else { return out };
         let made = match &naming {
             Naming::SaveAs(from) | Naming::SaveCopy(from) => match cx.sessions.get(from) {
                 Some(session) => {
                     let save_as = matches!(naming, Naming::SaveAs(_));
-                    let mut theme = if save_as { (***session.draft()).clone() } else { (***session.saved()).clone() };
-                    // A copy is based on the theme it was copied from, even when that theme has a base of its own.
-                    theme.based_on = Some(BasedOn { id: session.saved().id.clone(), version: session.saved().version });
-                    theme.id = id;
-                    theme.name = answer.name.trim().to_owned();
+                    // A copy is based on the theme it was copied from, even when that theme has a base of its own; the
+                    // draft keeps the saved theme's id and version.
+                    let base = if save_as { session.draft() } else { session.saved() };
+                    let Some(theme) = copy_of(base, &answer.name) else { return out };
                     let theme_name = theme.name.clone();
-                    theme.version = 1;
                     let from = (save_as && !session.is_read_only()).then(|| from.clone());
                     let file = if save_as { session.file_of(theme) } else { session.saved_file_of(theme) };
                     // A copy of a theme that can be edited leaves it shown; a copy of a read-only one is shown.

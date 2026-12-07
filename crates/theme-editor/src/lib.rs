@@ -29,7 +29,6 @@ mod panels;
 pub(crate) mod problems;
 mod role_menu;
 mod roles;
-mod scope;
 mod selection;
 mod session;
 mod shape_glyph;
@@ -48,7 +47,7 @@ pub use changes::{Changes, ChangesOutput, CompanionRow, Since};
 pub use commands::WorkspaceCommands;
 pub use document::{
     ConflictChoice, ConflictDialog, DocumentCx, DocumentDialog, DocumentsOutput, NameAnswer, NameDialog, NewThemeDialog, Place, SavesInFlight,
-    ShownDocument, ThemeCommands, ThemeDocuments, slug,
+    ShownDocument, ThemeCommands, ThemeDocuments,
 };
 pub use drafts::Drafts;
 pub use editing::{ReadOnly, Refusal};
@@ -59,10 +58,9 @@ pub use library::{DeleteAnswer, DeleteDialog, DialogOutcome, LibraryAction, Libr
 pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList, ThemeOrigin};
 pub use new_theme::{NewTheme, ThemeCard};
 pub use panels::{PanelsOutput, ThemePanel, ThemePanels};
-pub use problems::{IssueGroup, Problems, ProblemsOutput, issue_groups};
+pub use problems::{Problems, ProblemsOutput};
 pub use role_menu::{RoleFacts, RoleMenu, copy as copy_role, role_rows, role_rows_with, show_menu};
 pub use roles::RolesPanel;
-pub use scope::{ModeLink, Modes, RoleWrite, Scope, role_edit, seed_edit, shape_edit};
 pub use selection::{ContrastPair, IconSlot, Outlined, PickedPart, Selected, Selection, ShapeKey};
 pub use session::{
     Companion, CompanionEdit, CompanionFile, CompanionSource, Compound, EditRefused, SessionEdit, SessionKey, SessionStatus, Sessions, ThemeSession,

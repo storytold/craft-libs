@@ -6,11 +6,12 @@
 //! [`LibraryHost`] runs them on the suite client: Delete asks for confirmation on the window's dialog host, then sends
 //! the store operation and shows the store's refusal at the item's row.
 
-use crate::code::{Coded, Mark, base_code};
+use crate::code::{Coded, Mark};
 use crate::commands::WorkspaceCommands;
 use crate::listing::{ThemeList, ThemeOrigin};
 use crate::thumbnail::{Specimen, Specimens};
 use craft_behavior::{IconId, keyed};
+use craft_theme::code::base_code;
 use craft_theme::{AppIconSetId, IconPackId, SuiteChoice, ThemeId, Variants};
 use craft_theme_store::{AppIconsEntry, FileId, Op, PackEntry, SelectionChange, Snapshot, StoreError, SuiteClient};
 use craft_ui::bars::BreadcrumbBar;

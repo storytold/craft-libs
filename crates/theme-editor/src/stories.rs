@@ -1,11 +1,11 @@
 //! Stories of the theme panels, over the first built-in theme.
 
 use super::{
-    AppLayerEditor, Basics, Changes, Editing, Inspector, ModeLink, Modes, Problems, ReadOnly, RolesPanel, Scope, Selected, Selection, SessionEdit,
-    Since, ThemeSubject, mode_views,
+    AppLayerEditor, Basics, Changes, Editing, Inspector, Problems, ReadOnly, RolesPanel, Selected, Selection, SessionEdit, Since, ThemeSubject,
+    mode_views,
 };
 use crate::editing::LayerHeader;
-use craft_theme::edit::{Change, Edit, PinSlot, Seed, apply, apply_all, diff};
+use craft_theme::edit::{Change, Edit, ModeLink, Modes, PinSlot, Scope, Seed, apply, apply_all, diff};
 use craft_theme::{AppId, AppSizes, Appearance, ColorToken, Contrast, Explained, Mode, Size, TextSize, ThemeDef, builtins, explain_sized};
 use craft_ui::contract::Tracked;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};

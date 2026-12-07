@@ -5,7 +5,7 @@
 use super::words::{change_code, value_color, value_text};
 use craft_behavior::IconId;
 use craft_theme::app_icons::{self, AppIconSetDef, AppIconsChange, Drawing};
-use craft_theme::edit::{Change, Key, ShapeField, Value, diff};
+use craft_theme::edit::{Change, Key, ShapeField, Value, base_diff, diff};
 use craft_theme::icon_pack::{self, IconPackDef, PackChange};
 use craft_theme::variant::Tone;
 use craft_theme::{ColorToken, Srgba, ThemeDef};
@@ -107,14 +107,6 @@ pub enum Since {
 pub(crate) struct BaseSubject<'a> {
     pub(crate) draft: &'a Tracked<Arc<ThemeDef>>,
     pub(crate) base: &'a Tracked<Option<Arc<ThemeDef>>>,
-}
-
-/// The differences between the base and the draft, as reverting them would undo: a copy has its own name, author and
-/// description, which are not changes since the base.
-pub(crate) fn base_diff(base: &ThemeDef, draft: &ThemeDef) -> Vec<Change> {
-    let mut changes = diff(base, draft);
-    changes.retain(|change| !matches!(change.key, Key::Name | Key::Author | Key::Description));
-    changes
 }
 
 /// The differences between the base and the draft, built once per pair of values; empty without a base.

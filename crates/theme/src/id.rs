@@ -175,6 +175,27 @@ impl ThemeId {
         ThemeId(Arc::from(s))
     }
 
+    /// The id of a theme named `name`: lowercase ASCII letters and digits, every other run one `-`, at most 64 bytes.
+    /// It has no `.`, so it is never a built-in's `craft.` id; a name the id rules refuse as it stands (a Windows device
+    /// name) gets `-theme`. `None` when the name has no letter or digit.
+    pub fn slug(name: &str) -> Option<ThemeId> {
+        const MAX_ID: usize = 64;
+        let mut slug = String::new();
+        for c in name.chars().flat_map(char::to_lowercase) {
+            if c.is_ascii_alphanumeric() {
+                slug.push(c);
+            } else if !slug.is_empty() && !slug.ends_with('-') {
+                slug.push('-');
+            }
+        }
+        slug.truncate(MAX_ID);
+        let slug = slug.trim_end_matches('-');
+        if slug.is_empty() {
+            return None;
+        }
+        ThemeId::parse_user(slug).or_else(|_| ThemeId::parse_user(&format!("{slug}-theme"))).ok()
+    }
+
     /// The id of the suite's default theme ([`SUITE_DEFAULT`]).
     pub fn suite_default() -> Self {
         Self::from_static(SUITE_DEFAULT)

@@ -46,6 +46,7 @@ mod dir;
 #[cfg(not(target_arch = "wasm32"))]
 mod disk;
 pub(crate) mod selection;
+mod session_key;
 mod store;
 pub mod testing;
 pub(crate) mod watch;
@@ -62,6 +63,7 @@ pub use craft_theme::format::{FormatError, FormatErrors, MAX_THEME_BYTES};
 pub use craft_theme::icon_pack;
 pub use dir::{DirSource, SUITE_DIR_ENV, SuiteDir};
 pub use selection::{Accepted, MAX_SELECTION_BYTES, SELECTION_SCHEMA_VERSION, SelectionChange, SelectionError};
+pub use session_key::SessionKey;
 pub use store::{
     AppIconsEntry, AppIconsLibrary, AppIconsRecord, FileId, Imported, ImportedAppIcons, ImportedPack, LOCK_TIMEOUT, Library, PackEntry, PackLibrary,
     PackRecord, ParseCounts, Problem, Saved, Store, StoreError, StoreOptions, ThemeEntry, ThemeRecord,

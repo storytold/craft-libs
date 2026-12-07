@@ -2,12 +2,12 @@
 //! The host routes them to [`ThemeWorkspace::run`] and takes their states from [`ThemeWorkspace::command_states`].
 //! [`ThemeWorkspace::copy`] answers Edit › Copy while no text part takes it.
 
-use crate::changes::base_diff;
 use crate::library::LibraryAction;
 use crate::listing::{ThemeList, ThemeOrigin};
 use crate::selection::Selection;
 use crate::session::{SessionEdit, SessionKey};
 use crate::subject::ThemeWorkspace;
+use craft_theme::edit::base_diff;
 use craft_theme::edit::{Edit, Key, Meta, Value, read};
 use craft_theme::{AppId, Contrast, Mode, ThemeDef, ThemeId, Variants, resolve};
 use craft_theme_store::FileId;
@@ -183,7 +183,7 @@ impl ThemeWorkspace {
             WorkspaceCommands::FixContrast => self.fix_contrast.edit(|open| *open = true),
             WorkspaceCommands::CopyReport => {
                 let theme = self.sessions.get(shown)?.shown();
-                return Some(crate::problems::report(theme, (*self.app).as_ref(), &self.sizes, contrast));
+                return Some(craft_theme::report::issues_text(theme, (*self.app).as_ref(), &self.sizes, contrast));
             }
             WorkspaceCommands::ChangesSinceSaved => self.changes_against.edit(|since| *since = crate::changes::Since::Saved),
             WorkspaceCommands::ChangesSinceBase => self.changes_against.edit(|since| *since = crate::changes::Since::Base),
@@ -264,7 +264,7 @@ impl ThemeWorkspace {
 /// The code Copy Code copies for `selection`: a role's or a seed's.
 fn code_of(selection: &Selection) -> Option<String> {
     match selection {
-        Selection::Seed(seed) => Some(crate::code::seed_code(*seed).to_owned()),
+        Selection::Seed(seed) => Some(craft_theme::code::seed_code(*seed).to_owned()),
         _ => selection.role().map(|role| role.path().to_owned()),
     }
 }

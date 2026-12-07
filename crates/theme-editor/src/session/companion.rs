@@ -5,7 +5,7 @@ use super::{Doc, ThemeSession};
 use craft_theme::app_icons::{self, AppIconSetDef, AppIconSetFile, AppIconsEdit};
 use craft_theme::format::{ErrorKind, FormatError, FormatErrors, ThemeFile};
 use craft_theme::icon_pack::{self, IconPackDef, IconPackFile, PackEdit};
-use craft_theme::{AppIconSetId, IconPackId, ThemeDef};
+use craft_theme::{AppIconSetId, IconPackId, ThemeDef, ThemeId};
 use craft_theme_store::{FileStamp, Snapshot};
 use craft_tracked::Tracked;
 use std::collections::BTreeMap;
@@ -454,7 +454,7 @@ impl<K: Kind> Drafted<K> {
     pub(super) fn add_new(&mut self, theme: &ThemeDef) -> Result<Arc<K::Def>, FormatErrors> {
         /// The longest stem with its suffix that leaves room for a `-<n>` within an id's 64 bytes.
         const STEM: usize = 58;
-        let mut stem = crate::document::slug(&theme.name).map_or_else(|| "theme".to_owned(), |slug| slug.as_str().to_owned());
+        let mut stem = ThemeId::slug(&theme.name).map_or_else(|| "theme".to_owned(), |slug| slug.as_str().to_owned());
         stem.truncate(STEM - K::SUFFIX.len());
         let stem = format!("{}{}", stem.trim_end_matches('-'), K::SUFFIX);
         let id = (1..=self.bases.len() + self.renamed.len() + 1)

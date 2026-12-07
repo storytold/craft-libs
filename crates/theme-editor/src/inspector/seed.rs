@@ -2,14 +2,15 @@
 //! them moved.
 
 use super::{Editing, InspectorOutput, srgba};
-use crate::code::{Mark, step_code, step_color};
+use crate::code::Mark;
 use crate::editing::{HeldColor, color_edits};
-use crate::scope::{ModeLink, Modes, seed_edit};
 use crate::selection::Selection;
 use crate::subject::{ModeExplained, ThemeSubject};
 use craft_behavior::{ColumnWidth, EditEvents, IconId};
 use craft_color_ui::ui::{ColorPopover, PickedColor};
+use craft_theme::code::{step_code, step_color};
 use craft_theme::edit::{self, Key, Seed, Value};
+use craft_theme::edit::{ModeLink, Modes, seed_edit};
 use craft_theme::graph::Reached;
 use craft_theme::{ColorToken, Explained, Mode, Rgba, Srgba, ThemeDef, explain_sized};
 use craft_ui::buttons::{IconButton, Link};
@@ -142,7 +143,7 @@ pub(super) fn seed_view(ui: &mut Ui, seed: Seed, modes: &[Arc<ModeExplained>], e
     if let (Some(editing), Some(())) = (editing, drive_all.pop())
         && let Some(first) = modes.first()
     {
-        let edit = crate::scope::drive_all(editing.theme, &editing.scope.slot(), Modes::of(editing.link, first.mode), seed, &drives.by_hand);
+        let edit = crate::editing::drive_all(editing.theme, &editing.scope.slot(), Modes::of(editing.link, first.mode), seed, &drives.by_hand);
         out.edits.extend(edit);
     }
     if let Some(selection) = select.pop() {

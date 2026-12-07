@@ -3,9 +3,9 @@
 use crate::fixtures::two_mode_session;
 use craft_behavior::edit_history::Step;
 use craft_behavior::{GestureId, MotionMode};
-use craft_theme::edit::{Edit, Key, PinSlot, Seed};
+use craft_theme::edit::{Edit, Key, ModeLink, Modes, PinSlot, RoleWrite, Scope, Seed, role_edit};
 use craft_theme::{AppId, Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeDef};
-use craft_theme_editor::{ModeLink, Modes, RoleWrite, Scope, Selection, SessionEdit, ThemePanel, ThemePanels, ThemeWorkspace, role_edit, seed_edit};
+use craft_theme_editor::{Selection, SessionEdit, ThemePanel, ThemePanels, ThemeWorkspace};
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::layout_components::Row;
 use craft_ui::testing::{Fixture, input, trial};
@@ -102,21 +102,6 @@ fn an_app_scoped_edit_adds_and_prunes_the_app_section() {
     session.edit(SessionEdit::set(red, "Panel")).unwrap();
     assert_eq!(pin(session.draft(), &high.slot(), Mode::Dark), Some(RED), "high contrast writes the app's high-contrast pins");
     assert_eq!(pin(session.draft(), &scope.slot(), Mode::Dark), None, "and not its standard ones");
-}
-
-#[trial]
-fn a_linked_seed_edit_drops_the_mode_override() {
-    let mut session = two_mode_session();
-    let dark = seed_edit(session.draft(), Modes::One(Mode::Dark), Seed::Accent, RED);
-    session.edit(SessionEdit::set(dark, "Accent")).unwrap();
-    assert_eq!(session.draft().mode_seeds.dark.accent, Some(RED), "unlinked writes the mode's own value");
-    let blue = Rgba::rgb(0x30, 0x60, 0xC0);
-    let both = seed_edit(session.draft(), Modes::Linked, Seed::Accent, blue);
-    session.edit(SessionEdit::set(both, "Accent")).unwrap();
-    for mode in [Mode::Light, Mode::Dark] {
-        assert_eq!(session.draft().seeds_for(mode).accent, blue, "{mode:?} shows the linked seed");
-    }
-    assert_eq!(session.draft().mode_seeds.dark.accent, None, "the override is gone");
 }
 
 /// The Tokens panel over a library session; the browser writes the workspace's selection.

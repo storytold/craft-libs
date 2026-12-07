@@ -1,14 +1,13 @@
 //! The Basics panel: the theme's six seeds with their scales, its shape, the read-only sizes and its icon sets, each
 //! edited as the session's edits. Name, variants and contrast intent belong to Theme Info.
 
-use crate::editing::{HeldColor, LayerHeader, ReadOnly, Refusal, color_edits, refusal_message, session_edits};
-use crate::scope::{ModeLink, Modes, Scope, drive_all, seed_edit};
+use crate::editing::{HeldColor, LayerHeader, ReadOnly, Refusal, color_edits, drive_all, refusal_message, session_edits};
 use crate::selection::{Selection, ShapeKey};
 use crate::session::SessionEdit;
 use crate::shape_glyph::ShapeGlyph;
 use craft_behavior::{EditEvents, IconId};
 use craft_color_ui::ui::{ColorPopover, PickedColor};
-use craft_theme::edit::{Edit, Key, Meta, PinSlot, Seed, ShapeField, ShapeValue, Value, read};
+use craft_theme::edit::{Edit, Key, Meta, ModeLink, Modes, PinSlot, Scope, Seed, ShapeField, ShapeValue, Value, read, seed_edit, shape_edit};
 use craft_theme::graph::DependencyGraph;
 use craft_theme::variant::Tone;
 use craft_theme::{
@@ -272,12 +271,12 @@ impl Form<'_> {
                         locked: self.app_scope,
                         input: Outbox::new(&mut input),
                     };
-                    MemoView::new(("craft-theme-editor.basics.seed", crate::code::seed_code(seed)), row, seed_row).show(ui);
+                    MemoView::new(("craft-theme-editor.basics.seed", craft_theme::code::seed_code(seed)), row, seed_row).show(ui);
                     for input in input {
                         match input {
                             SeedInput::Picked(events) => {
                                 out.select = Some(Selection::Seed(seed));
-                                let label = format!("{} seed", crate::code::seed_code(seed));
+                                let label = format!("{} seed", craft_theme::code::seed_code(seed));
                                 out.edits.extend(color_edits(&events, &label, |color| seed_edit(theme, modes, seed, color)));
                             }
                             SeedInput::Selected => out.select = Some(Selection::Seed(seed)),
@@ -666,7 +665,7 @@ enum SeedInput {
 
 fn seed_row(props: &mut SeedRow<'_>, ui: &mut Ui) {
     let SeedRow { seed, color, steps, failing, overridden, on, changed, editable, locked, input } = props;
-    let name = crate::code::seed_code(*seed);
+    let name = craft_theme::code::seed_code(*seed);
     Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, cx| {
         Row::new().gap(Gap::Item).show(ui, |ui, _| {
             let held = cx.memory::<HeldColor>().of(*color);
@@ -959,14 +958,6 @@ fn shape_key(app: Option<&AppId>, field: ShapeField) -> Key {
     match app {
         None => Key::Shape(field),
         Some(id) => Key::AppShape(id.clone(), field),
-    }
-}
-
-/// The edit of a shape field of the theme (`app` is `None`) or of an app's own shape.
-fn shape_edit(app: Option<&AppId>, value: ShapeValue) -> Edit {
-    match app {
-        None => Edit::SetShape(value),
-        Some(id) => Edit::SetAppShape { app: id.clone(), value },
     }
 }
 
