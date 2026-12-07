@@ -213,15 +213,25 @@ fn max_width_caps_the_width_a_wrapping_text_measures() {
 }
 
 /// A capped wrapping text that a layout widens past its cap (`Sizing::FillWidth`) still paints wrapped at the cap,
-/// as it measured, rather than on the wider room's lines.
+/// as it measured, rather than on the wider room's lines, from its start edge in either direction.
 #[trial]
 fn max_width_holds_when_the_layout_gives_more_room() {
     use craft_ui::contract::Sizing;
     const TEXT: &str = "A note long enough to run past the reading measure when nothing else limits the width it takes.";
-    let mut fixture = Fixture::new(|ui| {
-        SelectableText::new("Note", TEXT).multiline().max_width(200.0).sizing(Sizing::FillWidth).show(ui);
-    });
-    fixture.room(Vec2::new(1600.0, 400.0)).settle();
-    let run = fixture.texts().iter().find(|run| run.text == TEXT).expect("the note was painted").clone();
-    assert!(run.rect.width() <= 200.5, "the note wraps at its cap: {:?}", run.rect);
+    use craft_ui::runtime::env::Direction;
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let seen = Rc::new(Cell::new(Rect::NOTHING));
+        let shown = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            shown.set(SelectableText::new("Note", TEXT).multiline().max_width(200.0).sizing(Sizing::FillWidth).show(ui).rect);
+        });
+        fixture.direction(direction).room(Vec2::new(1600.0, 400.0)).settle();
+        let run = fixture.texts().iter().find(|run| run.text == TEXT).expect("the note was painted").clone();
+        assert!(run.rect.width() <= 200.5, "{direction:?}: the note wraps at its cap: {:?}", run.rect);
+        // It starts at its paragraph's start edge: the left in left-to-right text, the right in right-to-left.
+        let room = seen.get();
+        assert!(room.width() > 1000.0, "the layout widens the text past its cap: {room:?}");
+        let start = if direction == Direction::Rtl { (room.right() - run.rect.right()).abs() } else { (run.rect.left() - room.left()).abs() };
+        assert!(start < 20.0, "{direction:?}: the note keeps to its start edge: {:?} in {room:?}", run.rect);
+    }
 }

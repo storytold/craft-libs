@@ -119,10 +119,11 @@ impl Component for SelectableText<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         // A layout may give the text more room than it measured (`Sizing::FillWidth`): a capped wrapping text still
-        // wraps at its cap, from the start edge, as it measured.
+        // wraps at its cap, from its paragraph's start edge (the text's direction, which `Draw` aligns it by), as it
+        // measured.
         let mut rect = cx.content_rect;
         if let Some(width) = self.max_width.filter(|width| self.wrap != Wrap::Line && rect.width() > *width) {
-            if cx.env.direction().is_rtl() {
+            if cx.env.text_direction().is_rtl() {
                 rect.min.x = rect.max.x - width;
             } else {
                 rect.max.x = rect.min.x + width;
