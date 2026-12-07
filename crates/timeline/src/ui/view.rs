@@ -275,6 +275,10 @@ pub struct TimelineViewStyle {
     end_room: f32,
     /// The room a fit leaves past the sequence's end, as a share of the width.
     fit_margin: f32,
+    /// What the fit leaves out of the time area's width at its end edge: under [`TimelineLook::Video`] the panes'
+    /// vertical bar's gutter, as thick as the zoom bar's row, so the fit scales time as a video editor whose bars
+    /// stand in a gutter beside the lanes does; else none.
+    fit_gutter: f32,
     /// The bar takes its own row under the panes ([`TimelineLook::Video`]); else it floats over the time area's
     /// bottom edge.
     own_row: bool,
@@ -810,7 +814,7 @@ impl<'a> TimelineView<'a> {
                 TimeCommand::ZoomIn => self.zoom(next, KEY_ZOOM, self.playhead, width),
                 TimeCommand::ZoomOut => self.zoom(next, 1.0 / KEY_ZOOM, self.playhead, width),
                 TimeCommand::Fit => {
-                    self.fit_all(next, width, cx.style.end_room, cx.style.fit_margin);
+                    self.fit_all(next, (width - cx.style.fit_gutter).max(0.0), cx.style.end_room, cx.style.fit_margin);
                     self.fit_asked = true;
                 }
             }
@@ -832,6 +836,7 @@ impl Component for TimelineView<'_> {
         // A video editor's zoom bar is docked in its own row; the standard one floats over the time area's bottom.
         let bar = if video { cx.scroll_bar_of(ScrollBarKind::Docked) } else { cx.scroll_bar() };
         let playhead = if video { cx.tokens.color.line.focus } else { cx.tokens.color.accent.solid };
+        let fit_gutter = if video { bar.thickness } else { 0.0 };
         TimelineViewStyle {
             metrics: Metrics::new(),
             // The bar's thumb ends zoom; the app's root look says whether they show grips.
@@ -847,6 +852,7 @@ impl Component for TimelineView<'_> {
             drop_edge: cx.color(cx.tokens.color.accent.solid),
             end_room: end_room(cx.tokens),
             fit_margin: if video { VIDEO_FIT_MARGIN_SHARE } else { FIT_MARGIN_SHARE },
+            fit_gutter,
             own_row: video,
             snap_ends: video,
             ants: video,
@@ -921,7 +927,7 @@ impl Component for TimelineView<'_> {
         let mut next = target;
         let fitted = self.is_fitted(cx);
         if fitted {
-            self.fit_all(&mut next, width, cx.style.end_room, cx.style.fit_margin);
+            self.fit_all(&mut next, (width - cx.style.fit_gutter).max(0.0), cx.style.end_room, cx.style.fit_margin);
         }
         // What the user's own moves (wheel, keys, bar, auto-scroll) start from: a fitted view stays fitted until
         // one of them changes it.
