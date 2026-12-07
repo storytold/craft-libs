@@ -89,8 +89,8 @@ fn the_theme_menus_shortcuts_fire_their_commands() {
     assert_eq!(fired_all(&fixture), [CommandRef::from(PanelCommands::CheckContrast)], "Cmd+Shift+K fires Check Contrast");
     fixture.key(egui::Key::F, egui::Modifiers::COMMAND).settle();
     assert_eq!(fired_all(&fixture), [CommandRef::from(WorkspaceCommands::Find)], "Cmd+F fires Find");
-    fixture.key(egui::Key::OpenBracket, egui::Modifiers::COMMAND).settle();
-    assert_eq!(fired_all(&fixture), [CommandRef::from(WorkspaceCommands::Back)], "Cmd+[ fires Back");
+    fixture.key(egui::Key::OpenBracket, egui::Modifiers::COMMAND | egui::Modifiers::ALT).settle();
+    assert_eq!(fired_all(&fixture), [CommandRef::from(WorkspaceCommands::Back)], "Cmd+Alt+[ fires Back");
     for names in [["Theme", "Fix Contrast\u{2026}"], ["Theme", "Revert All to Base"], ["Edit", "Find\u{2026}"], ["View", "Forward"]] {
         fixture.click(&menu_item(&fixture, names[0])).settle();
         let _ = menu_item(&fixture, names[1]);

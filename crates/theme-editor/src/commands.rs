@@ -70,10 +70,10 @@ pub enum WorkspaceCommands {
     #[command(label = "Find\u{2026}", default = "Cmd+F")]
     Find,
     /// Steps the selection back to the one before.
-    #[command(label = "Back", default = "Cmd+[")]
+    #[command(label = "Back", default = "Cmd+Alt+[")]
     Back,
     /// Steps the selection forward again after a Back.
-    #[command(label = "Forward", default = "Cmd+]")]
+    #[command(label = "Forward", default = "Cmd+Alt+]")]
     Forward,
 }
 
@@ -195,7 +195,11 @@ impl ThemeWorkspace {
                 }
             }
             WorkspaceCommands::RevertAllToBase => {
-                let changes = (*self.base).as_deref().zip(self.sessions.get(shown)).map(|(base, session)| base_diff(base, &***session.draft())).unwrap_or_default();
+                let changes = (*self.base)
+                    .as_deref()
+                    .zip(self.sessions.get(shown))
+                    .map(|(base, session)| base_diff(base, &***session.draft()))
+                    .unwrap_or_default();
                 if !changes.is_empty() {
                     self.apply(shown, vec![SessionEdit::revert_changes(changes, "Revert all changes since base")]);
                 }

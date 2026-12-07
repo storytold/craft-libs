@@ -509,7 +509,7 @@ the earlier version while the key is held, and Compare with Theme… shows anoth
 |---|---|---|
 | Edit | Find… (focuses the Roles search) | Cmd+F |
 | View | Scene › Components, States, A-G | Cmd+1 … Cmd+9 |
-| View | Back, Forward (the Inspector's selection history) | Cmd+[ , Cmd+] |
+| View | Back, Forward (the Inspector's selection history) | Cmd+Alt+[ , Cmd+Alt+] |
 | Theme | Check Contrast (shows Issues), Fix Contrast…, Revert All to Base | Cmd+Shift+K, none, none |
 | Window | Basics, Roles, Inspector, Preview, Issues | Cmd+Alt+Shift+1 … 5 (Cmd+Alt+1 … 3 are Mode) |
 

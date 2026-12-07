@@ -107,7 +107,8 @@ impl<'a> Basics<'a> {
     /// Shows the form across the room offered, scrolling. Returns the edits made and what was selected in this pass.
     pub fn show(self, ui: &mut Ui) -> BasicsOutput {
         let Basics { theme, explained, scope, mode, size, read_only, refused, packs, app_icon_sets, saved, link, selected } = self;
-        let form = Form { theme, explained, mode, size, refused, saved, link, selected, editable: read_only.is_none(), app_scope: scope.app.is_some() };
+        let form =
+            Form { theme, explained, mode, size, refused, saved, link, selected, editable: read_only.is_none(), app_scope: scope.app.is_some() };
         let mut out = BasicsOutput::default();
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| {
             let header = HeaderView { scope: scope.clone(), modes: Modes::of(link, theme.variants.mode_for(mode)), read_only };

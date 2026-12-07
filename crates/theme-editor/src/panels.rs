@@ -313,7 +313,7 @@ impl<'a> ThemePanels<'a> {
         }
         // A scope the Inspector asked for runs through the workspace's one scope command.
         for command in std::mem::take(&mut self.scope) {
-            self.workspace.run(&command, &self.document);
+            self.workspace.run(&command, &self.document, self.appearance.contrast);
         }
     }
 

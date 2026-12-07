@@ -71,7 +71,8 @@ pub(crate) fn fixes_for(views: &[Arc<ModeExplained>], groups: &[IssueGroup]) -> 
                 let tokens = &view.explained.resolved.tokens;
                 let old = tokens.color(group.fg);
                 let mut color = old.with_alpha(255);
-                let checks: Vec<_> = same.iter().flat_map(|group| group.checks.iter()).filter(|(mode, _)| *mode == view.mode).map(|(_, check)| check).collect();
+                let checks: Vec<_> =
+                    same.iter().flat_map(|group| group.checks.iter()).filter(|(mode, _)| *mode == view.mode).map(|(_, check)| check).collect();
                 for _ in 0..ROUNDS {
                     let mut moved = false;
                     for check in &checks {
@@ -133,7 +134,9 @@ fn proposals(ctx: &egui::Context, subject: &ThemeSubject<'_>, views: &[Arc<ModeE
             let pairs: Vec<&IssueGroup> = groups.iter().filter(|group| group.fg == fix.fg).collect();
             fix.left = pairs
                 .iter()
-                .filter(|group| results.iter().any(|(_, explained)| explained.resolved.warnings.iter().any(|check| check.fg == group.fg && check.bg == group.bg)))
+                .filter(|group| {
+                    results.iter().any(|(_, explained)| explained.resolved.warnings.iter().any(|check| check.fg == group.fg && check.bg == group.bg))
+                })
                 .count();
             fix.fixes = pairs.len() - fix.left;
         }

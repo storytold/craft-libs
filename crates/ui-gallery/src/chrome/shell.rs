@@ -16,8 +16,8 @@ use craft_settings::Settings;
 use craft_theme::{AppId, AppSizes, ColorToken, Mode, ThemeId};
 use craft_theme_editor::{
     AppIconsHost, DialogOutcome, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RootTheme, SavesInFlight, Selection,
-    SessionKey, SessionStatus, ShownDocument, Since, SuiteApp, ThemeCommands, ThemeStatus, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeSource,
-    ThemeWorkspace, Unsaved, WorkspaceCommands, parse_sizes,
+    SessionKey, SessionStatus, ShownDocument, Since, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeSource,
+    ThemeStatus, ThemeWorkspace, Unsaved, WorkspaceCommands, parse_sizes,
 };
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Bind, BodyCx, CommandSet as _, MemoProps, Revision, Tracked};
