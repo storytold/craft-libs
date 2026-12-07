@@ -1856,6 +1856,23 @@ fn run_grid<R>(
     let ctx = ui.ctx().clone();
     let rtl = env.direction.is_rtl();
     let layout = child::column_layout(rtl);
+    // The grid knows the control height of its scope: `Controls` and `Toggle` columns become fixed widths from it, as
+    // a table's columns do. Columns with neither are used as given.
+    let resolved: Cow<[ColumnWidth]> = if columns.iter().any(|width| matches!(width, ColumnWidth::Controls(_) | ColumnWidth::Toggle)) {
+        let control = env.control(env.size);
+        Cow::Owned(
+            (columns.iter())
+                .map(
+                    |&width| {
+                        if width == ColumnWidth::Toggle { ColumnWidth::Fixed(control.height + control.gap) } else { width.in_unit(control.height) }
+                    },
+                )
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(columns)
+    };
+    let columns = &resolved[..];
     // One sweep of the cells in `ui` over `columns`, with the cursor `make` given the flow of `ui`'s layout and the
     // column groups opened at `seed`; returns what the cursor measured, and from a measuring sweep the groups' widths
     // when they have to settle (`ColumnGroup::grid`).
