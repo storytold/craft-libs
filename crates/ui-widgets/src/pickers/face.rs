@@ -36,6 +36,9 @@ pub struct SelectFaceStyle {
     caption_gap: f32,
     /// The field look the chevron is placed by.
     field: FieldStyle,
+    /// The field look a mark is placed by: its glyph at `size.icon.md`, the size of the icons beside it in an app's
+    /// header, where the chevron keeps the control's glyph size.
+    marked: FieldStyle,
 }
 
 /// How a select face is sized.
@@ -144,6 +147,11 @@ impl<'a> SelectFace<'a> {
         self.leading.iter().map(|icon| Adornment::glyph(icon.clone())).collect()
     }
 
+    /// The field look the trailing glyph is placed by: the mark's, else the chevron's.
+    fn trailing_field<'s>(&self, style: &'s SelectFaceStyle) -> &'s FieldStyle {
+        if self.mark.is_some() { &style.marked } else { &style.field }
+    }
+
     /// The trailing glyph: the mark, else the chevron.
     fn chevron(&self, arrow: crate::controls::disclosure::DropdownArrow) -> Adornment {
         match &self.mark {
@@ -193,6 +201,7 @@ impl Component for SelectFace<'_> {
             thumb: if chip { cx.tokens.size.icon.sm } else { cx.tokens.size.thumb.sm },
             caption: TextLook::new(TypeRole::Caption, cx.host_muted_ink(Stateful::new(caption).off(States::new(caption, caption, caption, off)))),
             caption_gap: cx.tokens.space.gap.tight,
+            marked: field.clone().glyph_side(cx.tokens.size.icon.md),
             field,
         }
     }
@@ -219,7 +228,7 @@ impl Component for SelectFace<'_> {
             (Some(_), false) => cx.style.thumb,
             (Some(_), true) => cx.style.thumb + cx.style.caption_gap + caption.y,
         };
-        let beside = self.lead(cx.style, caption.x) + reserve(&cx.style.field, &self.leading_glyphs(), &[self.chevron(cx.env.get())]);
+        let beside = self.lead(cx.style, caption.x) + reserve(self.trailing_field(cx.style), &self.leading_glyphs(), &[self.chevron(cx.env.get())]);
         if self.fit && self.name {
             // A fitted box is at most a field length, padding included; a longer text elides, down to its readable
             // least.
@@ -251,7 +260,7 @@ impl Component for SelectFace<'_> {
             flow = if self.name { rest.take_start(cx.style.field.metrics().gap).1 } else { rest };
         }
         let leading = self.leading_glyphs();
-        let placed = place(flow.rect(), &cx.style.field, &leading, std::slice::from_ref(&chevron), rtl);
+        let placed = place(flow.rect(), self.trailing_field(cx.style), &leading, std::slice::from_ref(&chevron), rtl);
         let look = if self.placeholder { &cx.style.placeholder } else { &cx.style.text };
         if let (Some(rect), Some(icon)) = (placed.leading.first(), leading.first()) {
             icon.paint(ui, *rect, cx.resolve(&cx.style.chevron.color), look.role);

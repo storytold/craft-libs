@@ -188,3 +188,25 @@ fn a_mark_select_is_its_caption_and_mark_with_no_least_width() {
     let roles = face_roles(SelectLook::Mark);
     assert!(!roles.is_empty() && roles.iter().all(|role| *role == TypeRole::Caption), "its face takes the caption role: {roles:?}");
 }
+
+/// A mark select's mark stands at the icon size (`size.icon.md`), as the icons beside it in an app's header do, where
+/// the chevron it replaces keeps the control's smaller glyph.
+#[trial]
+fn a_mark_select_shows_its_mark_at_the_icon_size() {
+    let width = |marked: bool| {
+        let width = Rc::new(Cell::new(0.0));
+        let seen = width.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let entries = [Entry::new(0u8, "Edit")];
+            let mut select = Select::new("Workspace", Bind::given(0u8), &entries).look(SelectLook::Mark).size(ControlSize::Sm);
+            if marked {
+                select = select.mark(craft_ui::primitives::IconSpec::svg(craft_behavior::IconId::new("workspaces")));
+            }
+            seen.set(select.show(ui).response.rect.width());
+        });
+        fixture.settle();
+        width.get()
+    };
+    let (marked, chevron) = (width(true), width(false));
+    assert!(marked - chevron >= 4.0, "the mark takes the 16-point icon box, wider than the chevron's: {marked} against {chevron}");
+}
