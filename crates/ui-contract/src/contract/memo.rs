@@ -1044,7 +1044,7 @@ impl MemoProps for craft_behavior::ZoomScheme {
                 key.write_u32(1);
                 zoom.key(key);
             }
-            craft_behavior::ZoomFloor::ShorterSideWithin { pixels, least, most } => {
+            craft_behavior::ZoomFloor::ShorterSideWithin { pixels, least, most, .. } => {
                 key.write_u32(2);
                 for value in [pixels, least, most] {
                     value.key(key);

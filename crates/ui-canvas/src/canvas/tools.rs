@@ -825,7 +825,7 @@ fn click_step(
     let (minimum, maximum) = (scheme.min(size), scheme.max_device());
     let valid_floor = match scheme.floor {
         craft_behavior::ZoomFloor::ShorterSide(value) | craft_behavior::ZoomFloor::Fixed(value) => value.is_finite() && value > 0.0,
-        craft_behavior::ZoomFloor::ShorterSideWithin { pixels, least, most } => {
+        craft_behavior::ZoomFloor::ShorterSideWithin { pixels, least, most, .. } => {
             [pixels, least, most].iter().all(|value| value.is_finite() && *value > 0.0)
         }
         _ => false,

@@ -64,7 +64,9 @@ pub enum ZoomFloor {
     /// A fixed zoom in scheme units.
     Fixed(f64),
     /// The document's shorter side is `pixels` device pixels, but the zoom never above `most` nor below `least`, in
-    /// scheme units: a tiny document can still zoom out below 100 %, a huge one stops at a readable zoom.
+    /// scheme units: a tiny document can still zoom out below 100 %, a huge one stops at a readable zoom. Built with
+    /// [`ZoomFloor::shorter_side_within`].
+    #[non_exhaustive]
     ShorterSideWithin {
         /// The device pixels the shorter side shows at.
         pixels: f64,
@@ -73,6 +75,14 @@ pub enum ZoomFloor {
         /// The greatest least zoom, in scheme units.
         most: f64,
     },
+}
+
+impl ZoomFloor {
+    /// [`ZoomFloor::ShorterSideWithin`]: the shorter side `pixels` device pixels, kept between `least` and `most` in
+    /// scheme units.
+    pub const fn shorter_side_within(pixels: f64, least: f64, most: f64) -> Self {
+        ZoomFloor::ShorterSideWithin { pixels, least, most }
+    }
 }
 
 /// A zoom range and its Zoom In and Out rungs in scheme units (1 = its 100 %); `hundred` is the device zoom of
