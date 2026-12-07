@@ -998,8 +998,11 @@ impl<S: DocumentSettings> HostedNewDocument<S> {
 
     /// Replaces the Saved tab's library, for example after the host refuses a preset edit.
     /// Keeps the draft settings and recalculates the selected Saved card on the next pass.
+    /// Discards pending edits to the previous library. Take any edits to process first with
+    /// [`take_preset_events`](Self::take_preset_events).
     pub fn set_saved_presets(&mut self, library: PresetLibrary<S>) {
         self.saved = library;
+        self.events.clear();
         self.reset_saved_card = true;
     }
 

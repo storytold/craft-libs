@@ -228,16 +228,30 @@ fn replacing_hosted_saved_presets_keeps_the_draft() {
         let dialog = host.get_mut::<HostedNewDocument>().unwrap();
         assert!(matches!(dialog.take_preset_events().as_slice(), [NamedPresetEvent::Create { name, .. }] if name == "Rejected"));
         let draft = dialog.options().clone();
-        dialog.set_saved_presets(saved);
+        dialog.set_saved_presets(saved.clone());
         draft
     };
     fixture.idle(10);
     assert!(shows(&fixture, "Accepted"));
     assert!(!shows(&fixture, "Rejected"));
-    let mut host = host.borrow_mut();
-    let dialog = host.get_mut::<HostedNewDocument>().unwrap();
-    assert_eq!(dialog.options(), &draft);
-    assert!(dialog.take_preset_events().is_empty());
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument>().unwrap();
+        assert_eq!(dialog.options(), &draft);
+        assert!(dialog.take_preset_events().is_empty());
+    }
+
+    save_preset(&mut fixture, "Superseded");
+    assert!(shows(&fixture, "Superseded"));
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument>().unwrap();
+        dialog.set_saved_presets(saved);
+        assert!(dialog.take_preset_events().is_empty(), "replacement drops edits to the previous library");
+    }
+    fixture.idle(10);
+    assert!(shows(&fixture, "Accepted"));
+    assert!(!shows(&fixture, "Superseded"));
 }
 
 #[trial]
