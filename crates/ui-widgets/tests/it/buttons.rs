@@ -1874,19 +1874,20 @@ fn a_muted_ink_button_reads_set_aside_and_still_activates() {
 }
 
 /// A header's quick action (`GlyphRole::Header`) draws its glyph at the icon size, not a control's glyph size, on a
-/// square of that glyph with a control's padding round it, as FilmCraft's header did.
+/// square of that glyph with a control's padding round it, a tight gap wider so neighbours an item gap apart stand 38
+/// points apart, as FilmCraft's header did.
 #[trial]
 fn a_header_icon_button_draws_the_icon_size_on_a_padded_square() {
-    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, 0.0_f32, 0.0_f32, 0.0_f32)));
+    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, 0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32)));
     let held = seen.clone();
     let mut fixture = Fixture::new(move |ui| {
         let tokens = Env::of(ui).tokens.tokens().clone();
         let plain = IconButton::new(IconId::new("search")).label("Plain").show(ui).rect;
         let header = IconButton::new(IconId::new("search")).label("Header").glyphs(craft_ui::style::GlyphRole::Header).show(ui).rect;
-        held.set((plain, header, tokens.size.icon.md, tokens.space.pad.control, tokens.size.icon.glyph_md));
+        held.set((plain, header, tokens.size.icon.md, tokens.space.pad.control, tokens.size.icon.glyph_md, tokens.space.gap.tight));
     });
     fixture.room(vec2(400.0, 200.0)).settle();
-    let (plain, header, icon, pad, glyph) = seen.get();
+    let (plain, header, icon, pad, glyph, tight) = seen.get();
     let sides: Vec<f32> = fixture
         .styles_of(std::any::type_name::<IconButton<'static>>())
         .iter()
@@ -1895,7 +1896,10 @@ fn a_header_icon_button_draws_the_icon_size_on_a_padded_square() {
     assert!(sides.iter().any(|side| (side - icon).abs() <= 0.01), "the header button's glyph is the icon size {icon}: {sides:?}");
     assert!(icon > glyph, "the icon size is larger than a control's glyph: {icon} vs {glyph}");
     let side = icon + 2.0 * pad;
-    assert!((header.width() - side).abs() <= 0.5 && (header.height() - side).abs() <= 0.5, "the header button is {side} square: {header:?}");
+    assert!(
+        (header.width() - side - tight).abs() <= 0.5 && (header.height() - side).abs() <= 0.5,
+        "the header button is {side} high and a tight gap wider: {header:?}"
+    );
     assert!(plain.width() > 0.0, "the plain button shows beside it: {plain:?}");
 }
 
