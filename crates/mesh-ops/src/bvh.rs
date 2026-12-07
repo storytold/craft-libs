@@ -59,6 +59,8 @@ thread_local! {
     static NEAREST_FALLBACKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many triangles `nearest` evaluated with exact arithmetic on this thread.
     static EXACT_TRIANGLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The most fallback candidates one `nearest` query on this thread held at once.
+    static SPARE_PEAK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Most triangles one tree holds: its node indices (up to twice the triangle count) are `u32`.
@@ -480,7 +482,9 @@ impl Bvh {
         // An estimate that rounds to the cutoff or past it can still lie within it, so the
         // fallback starts unbounded and is checked against the cutoff exactly at the end.
         let (mut fallback_d2, mut fallback) = (f64::INFINITY, None);
-        // `spare` holds the candidates seen from the first contender overflow on.
+        // `spare` holds the fallback candidates seen from the first contender overflow on: for each
+        // set of corners the first in fallback order, and of those the first
+        // `MAX_NEAREST_CONTENDERS + 1` in fallback order, which are all the fallback can reach.
         let mut spare: Option<Vec<NearestCandidate>> = None;
         let mut contenders = [(0_usize, 0_u32, 0.0_f64, 0.0_f64); MAX_NEAREST_CONTENDERS];
         // The visiting ordinal of each contender, and the count of triangles visited so far.
@@ -520,7 +524,9 @@ impl Bvh {
                             fallback = Some(c);
                         }
                         if let Some(spare) = &mut spare {
-                            spare.push(c);
+                            keep_spare(spare, c, &self.tris);
+                            #[cfg(test)]
+                            SPARE_PEAK.with(|n| n.set(n.get().max(spare.len())));
                         }
                     }
                     bound = bound.min(hi);
@@ -537,8 +543,10 @@ impl Bvh {
                                 let dd = (q - pd).length_squared();
                                 Some((dd, ord, k, hi, Hit { t: dd.sqrt() as f32, tri: orig, u: u as f32, v: v as f32 }))
                             };
-                            let mut kept: Vec<_> = contenders.iter().zip(&contender_ords).filter_map(estimate).collect();
-                            kept.extend(candidate);
+                            let mut kept = Vec::with_capacity(MAX_NEAREST_CONTENDERS + 1);
+                            for c in contenders.iter().zip(&contender_ords).filter_map(estimate).chain(candidate) {
+                                keep_spare(&mut kept, c, &self.tris);
+                            }
                             spare = Some(kept);
                         }
                         count = retain_contenders(&mut contenders, bound);
@@ -908,6 +916,31 @@ fn closest_on_triangle(p: DVec3, t: &[Vec3; 3]) -> Option<(DVec3, f64, f64)> {
 const SQUARES_SLACK: f64 = 16.0 * f64::EPSILON;
 /// Absolute slack for sums that end in the subnormal range: four of the smallest subnormals.
 const SUBNORMAL_SLACK: f64 = f64::from_bits(4);
+
+/// Adds `c` to the [`Bvh::nearest`] fallback candidates in `spare`. The fallback tries candidates
+/// in order of `f64` squared distance and then visiting order, and a triangle with the corners of
+/// one it already tried gives the same result, so `spare` keeps only the first candidate of each
+/// set of corners. The fallback returns or stops by the `MAX_NEAREST_CONTENDERS + 1`th set, so
+/// `spare` keeps that many sets at most, in fallback order, dropping the last one.
+fn keep_spare(spare: &mut Vec<NearestCandidate>, c: NearestCandidate, tris: &[[Vec3; 3]]) {
+    let order = |a: &NearestCandidate, b: &NearestCandidate| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+    let full = spare.len() > MAX_NEAREST_CONTENDERS;
+    // A candidate that sorts after the last one kept when `spare` is full cannot enter it.
+    if full && spare.last().is_some_and(|last| order(&c, last).is_ge()) {
+        return;
+    }
+    let corners = tris.get(c.2);
+    if let Some(k) = spare.iter().position(|kept| tris.get(kept.2) == corners) {
+        if spare.get(k).is_some_and(|same| order(&c, same).is_ge()) {
+            return;
+        }
+        spare.remove(k);
+    } else if full {
+        spare.pop();
+    }
+    let at = spare.partition_point(|kept| order(kept, &c).is_lt());
+    spare.insert(at, c);
+}
 
 /// Keeps the contenders whose lower bound is at most `bound`, in visiting order, and returns
 /// how many there are.
@@ -1727,6 +1760,8 @@ mod tests {
     fn nearest_point_matches_brute_force() {
         let m = primitives::builtin("torus").unwrap();
         let bvh = Bvh::new(&m);
+        // Build the oracle from the original mesh, independently of the BVH's reordered triangles.
+        let triangles: Vec<_> = (0..m.triangle_count()).map(|t| m.tri(t).unwrap().map(|i| m.positions[i])).collect();
         let mut seed = 7u32;
         let mut rnd = move || {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -1735,11 +1770,9 @@ mod tests {
         for _ in 0..200 {
             let p = Vec3::new(rnd(), rnd(), rnd());
             let hit = bvh.nearest(p, f32::MAX, &|_| true).unwrap();
-            let brute = (0..m.triangle_count())
-                .map(|t| {
-                    let [a, b, c] = m.tri(t).unwrap().map(|i| m.positions[i]);
-                    closest_on_triangle(p.as_dvec3(), &[a, b, c]).map_or(f32::MAX, |(q, ..)| (q - p.as_dvec3()).length() as f32)
-                })
+            let brute = triangles
+                .iter()
+                .map(|triangle| closest_on_triangle(p.as_dvec3(), triangle).map_or(f32::MAX, |(q, ..)| (q - p.as_dvec3()).length() as f32))
                 .fold(f32::MAX, f32::min);
             assert!((hit.t - brute).abs() < 1e-5, "{} vs {brute}", hit.t);
             let [a, b, c] = m.tri(hit.tri as usize).unwrap().map(|i| m.positions[i]);
@@ -1789,17 +1822,18 @@ mod tests {
 
     #[test]
     fn matches_brute_force() {
-        let m = primitives::material_ball();
+        let m = primitives::material_ball().unwrap();
         let bvh = Bvh::new(&m);
+        // Keep every source triangle in mesh order; the oracle must not use the BVH's copy.
+        let triangles: Vec<_> = (0..m.triangle_count()).map(|t| m.tri(t).unwrap().map(|i| m.positions[i])).collect();
         for i in 0..200 {
             let a = i as f32 * 0.731;
             let o = Vec3::new(a.cos() * 6.0, (i as f32 * 0.37).sin() * 3.0 + 1.0, a.sin() * 6.0);
             let d = (Vec3::new(0.0, 1.0, 0.0) + Vec3::new((a * 3.1).sin(), (a * 1.7).cos(), (a * 2.3).sin()) * 0.6 - o).normalize();
             let fast = bvh.closest(o, d, 1e9).map(|h| h.t);
             let mut slow: Option<f32> = None;
-            for t in 0..m.triangle_count() {
-                let [x, y, z] = m.tri(t).unwrap();
-                if let Some((tt, _, _)) = Bvh::hit_tri(&[m.positions[x], m.positions[y], m.positions[z]], o, d) {
+            for triangle in &triangles {
+                if let Some((tt, _, _)) = Bvh::hit_tri(triangle, o, d) {
                     let tt = tt as f32;
                     slow = Some(slow.map_or(tt, |s: f32| s.min(tt)));
                 }
@@ -2308,6 +2342,34 @@ mod tests {
     }
 
     #[test]
+    fn nearest_point_fallback_keeps_a_bounded_number_of_candidates() {
+        // Every face is a distinct triangle at the same distance from the query, so each one
+        // after the contenders overflow is a fallback candidate.
+        let count = MAX_NEAREST_CONTENDERS * 8;
+        let mut positions = Vec::new();
+        for k in 0..count {
+            let x = k as f32 * 1.0e-3;
+            positions.extend([Vec3::new(x, 0.0, 0.0), Vec3::new(x + 4.0, 0.0, 0.0), Vec3::new(x, 4.0, 0.0)]);
+        }
+        let indices = (0..count as u32 * 3).collect();
+        let bvh = Bvh::new(&Mesh { positions, indices, ..Mesh::default() });
+        let p = Vec3::new(1.0, 0.5, 1.0);
+        let visited = std::cell::RefCell::new(Vec::new());
+        NEAREST_FALLBACKS.with(|n| n.set(0));
+        SPARE_PEAK.with(|n| n.set(0));
+        let hit = bvh.nearest(p, f32::INFINITY, &|orig| {
+            visited.borrow_mut().push(orig);
+            true
+        });
+        assert_eq!(visited.borrow().len(), count);
+        assert_eq!(NEAREST_FALLBACKS.with(std::cell::Cell::get), 1);
+        // Every face ties, so the first one visited is nearest.
+        assert_eq!(hit.map(|h| h.tri), visited.borrow().first().copied());
+        let peak = SPARE_PEAK.with(std::cell::Cell::get);
+        assert!(peak <= MAX_NEAREST_CONTENDERS + 1, "the fallback held {peak} candidates");
+    }
+
+    #[test]
     fn nearest_point_cap_counts_only_contenders_that_can_still_win() {
         // The coincident faces share one centroid, so the tree's first split puts the last,
         // small triangle in a subtree of its own. The coincident faces' box holds the query and
@@ -2361,6 +2423,24 @@ mod tests {
             let hit = bvh.nearest(p, 1.0, &|_| true);
             assert_eq!(hit.map(|hit| hit.tri), Some(count as u32), "count = {count}");
         }
+    }
+
+    #[test]
+    fn nearest_point_fallback_keeps_every_candidate_it_can_check() {
+        // Distinct triangles arrive in reverse fallback order, each followed by a copy with the
+        // same corners that sorts after it. The fallback can reach the first
+        // MAX_NEAREST_CONTENDERS + 1 sets of corners, so exactly those stay, one candidate each.
+        let sets = MAX_NEAREST_CONTENDERS * 2;
+        let tris: Vec<[Vec3; 3]> = (0..sets).flat_map(|k| [[Vec3::X * k as f32, Vec3::Y, Vec3::Z]; 2]).collect();
+        let hit = Hit { t: 0.0, tri: 0, u: 0.0, v: 0.0 };
+        let mut spare = Vec::new();
+        for (ord, i) in (0..tris.len()).rev().enumerate() {
+            let d2 = (i / 2) as f64 + if i % 2 == 0 { 0.0 } else { 0.5 };
+            keep_spare(&mut spare, (d2, ord, i, f64::INFINITY, hit), &tris);
+        }
+        let kept: Vec<usize> = spare.iter().map(|c| c.2).collect();
+        let first: Vec<usize> = (0..=MAX_NEAREST_CONTENDERS).map(|k| k * 2).collect();
+        assert_eq!(kept, first);
     }
 
     #[test]
