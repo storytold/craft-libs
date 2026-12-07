@@ -44,6 +44,13 @@ pub struct BrushesPanel<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'st
     /// Shows the footer's Import action.
     #[prop]
     import: bool,
+    /// Delete and Backspace delete the selected preset or group (on by default). Off, the keys go on to the app; the
+    /// row menu's Delete still deletes.
+    #[prop]
+    delete_keys: bool,
+    /// A double click on a preset's or a group's name renames it in place (off by default).
+    #[prop]
+    label_double_click_rename: bool,
 }
 
 /// What [`BrushesPanel::show`] returns.
@@ -77,12 +84,34 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
         diameter: Bind<'a, f64>,
         max_size: f64,
     ) -> Self {
-        BrushesPanel { label: label.into(), source, state, diameter, max_size, selected: None, drop_zone: None, import: false }
+        BrushesPanel {
+            label: label.into(),
+            source,
+            state,
+            diameter,
+            max_size,
+            selected: None,
+            drop_zone: None,
+            import: false,
+            delete_keys: true,
+            label_double_click_rename: false,
+        }
     }
 
     /// Shows the panel.
     pub fn show(self, ui: &mut Ui) -> BrushesPanelOutput<K> {
-        let BrushesPanel { label, source, mut state, mut diameter, max_size, mut selected, mut drop_zone, import } = self;
+        let BrushesPanel {
+            label,
+            source,
+            mut state,
+            mut diameter,
+            max_size,
+            mut selected,
+            mut drop_zone,
+            import,
+            delete_keys,
+            label_double_click_rename,
+        } = self;
         let words = Env::of(ui).words::<BrushPresetWords>();
         let shown = Stack::new().label(label.clone()).fill().show(ui, |ui, _| {
             let size = BrushSizeField::new(words.size.clone(), diameter.reborrowed(), max_size).show(ui);
@@ -94,6 +123,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
                 .toolbar(true)
                 .reorder(PresetReorder::items_and_groups())
                 .thumb_range(BRUSH_THUMBS)
+                .delete_keys(delete_keys)
+                .label_double_click_rename(label_double_click_rename)
                 .footer(footer);
             if let Some(key) = selected.take() {
                 browser = browser.selection(Bind::given(Selection::single(key)));

@@ -1392,6 +1392,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     fn can_rename_section(&self, key: &K) -> bool {
         self.can_rename_groups
             && self.group_heads == GroupHeads::Titled
+            && self.can_rename(key)
             && self.groups.iter().any(|group| group.key == *key && !group.title.trim().is_empty())
     }
 
