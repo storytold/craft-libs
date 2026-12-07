@@ -55,8 +55,11 @@ pub(super) fn dismissal(
         // The modal's press, not one beside this layer.
     } else if dismiss.outside == Outside::Absorb {
         // A layer that appears in this pass opened after the press was made, so the press is not outside it: `opening`
-        // is what tells it from the layers the record stands for.
-        if overlay::absorbed_press(ctx).is_some() && !overlay::opening(ctx, layer.id) {
+        // is what tells it from the layers the record stands for. While a child that lets presses through stands on top
+        // of the family (a popover a flyout's button opened on the dialog host), the hook takes none: a press beside
+        // the family reaches the pass and closes this layer as it closes the child.
+        let outside = overlay::absorbed_press(ctx).is_some() || (!overlay::absorbs_presses(ctx) && press_outside(ctx, layer, rect, anchor));
+        if outside && !overlay::opening(ctx, layer.id) {
             return Some(CloseReason::Outside);
         }
     } else if press_outside(ctx, layer, rect, anchor) {

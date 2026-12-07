@@ -847,6 +847,13 @@ pub(crate) fn absorbed_press_raw(ctx: &Context) -> Option<Pos2> {
     with_persist(ctx, pass::current_viewport(ctx), |persist| persist.outside_press)
 }
 
+/// Whether the input hook takes the running pass's presses outside the top layer family (`absorb_presses`): the top
+/// layer of that family absorbs them. While it does not, a press beside an absorbing layer under that top reaches the
+/// pass. Read beside a press, whose read (`Input::Press`) runs the views that show layers.
+pub(crate) fn absorbs_presses(ctx: &Context) -> bool {
+    with_persist(ctx, pass::current_viewport(ctx), |persist| persist.absorb_zone.is_some())
+}
+
 /// Whether a close is queued for one of the layers `ids`: only a run of the layer's owner takes it, so a memoized view
 /// that showed one of them runs while it waits.
 pub(crate) fn close_queued(ctx: &Context, ids: &[Id]) -> bool {
