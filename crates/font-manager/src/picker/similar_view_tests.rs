@@ -150,6 +150,16 @@ fn the_similar_toggle_stays_off_without_a_reference_family() {
     assert!(!fixture.texts().iter().any(|shown| shown.text.starts_with("Similar to")), "no label names nobody");
 }
 
+/// The guard looks at what the reference says, not at how many bytes it is: a field of spaces names no family,
+/// so the toggle there stays off.
+#[trial]
+fn a_blank_field_gives_the_similar_view_no_reference() {
+    let (mut fixture, filters) = rig_on("   ", FontFilters::default());
+    click_similar(&mut fixture);
+    assert_eq!(similar_of(&filters), None, "a blank reference keeps the view off");
+    assert!(!fixture.texts().iter().any(|shown| shown.text.starts_with("Similar to")), "no label names nobody");
+}
+
 /// A pointer that left the rows ended its own preview, so the toggle it presses has only the field's family to
 /// take: the hovered row reaches the view through the lead, not through a pointer that has gone.
 #[trial]

@@ -316,7 +316,7 @@ fn filter_bar(ui: &mut egui::Ui, filters: &mut FontFilters, hide_classes: &mut b
         if similar != filters.similar.is_some() {
             // A view needs a family to be similar to: an empty reference (no row under the lead and no family in
             // the field) leaves the filter off rather than naming nobody.
-            filters.similar = similar.then_some(current).filter(|reference| !reference.is_empty()).map(str::to_owned);
+            filters.similar = similar.then_some(current).filter(|reference| !reference.trim().is_empty()).map(str::to_owned);
         }
         // The similar view lists families like one, so its filter row says which one the list starts from.
         if let Some(reference) = filters.similar.as_ref() {
