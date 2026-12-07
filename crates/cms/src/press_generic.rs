@@ -233,7 +233,9 @@ impl GenericCmyk {
         }
         // The curve's increase at 40% is 0.96·g − 0.192·v, so `v` follows from the 40% value.
         let skew = [0, 1, 2, 3].map(|i| (0.96 * params.tvi50[i] - params.tvi40[i]) / 0.192);
-        if skew.iter().any(|v| !v.is_finite()) {
+        // The curve's inner term runs from u − v at no ink to u + v at full ink; both must be finite.
+        let overflows = (0..4).any(|i| !(params.tvi50[i] - skew[i]).is_finite() || !(params.tvi50[i] + skew[i]).is_finite());
+        if skew.iter().any(|v| !v.is_finite()) || overflows {
             return Err(CmsError::InvalidArgument(format!("press model {:?} has a tone value increase out of range", params.name)));
         }
         let peak = [0, 1, 2, 3].map(|i| curve_peak(params.tvi50[i], skew[i]));

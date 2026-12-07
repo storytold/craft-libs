@@ -199,6 +199,16 @@ fn generic_cmyk_tone_curves_never_fall() {
     assert!(GenericCmyk::new(p).is_err());
 }
 
+/// A tone value increase whose curve overflows at no ink or full ink is rejected, so every model
+/// the constructor accepts gives paper white for no ink.
+#[test]
+fn generic_cmyk_rejects_a_tone_curve_that_overflows() {
+    let mut p = swop_like();
+    p.tvi50[0] = -2e38;
+    p.tvi40[0] = -2.3e38;
+    assert!(matches!(GenericCmyk::new(p), Err(CmsError::InvalidArgument(_))));
+}
+
 /// More of any ink never makes a Generic CMYK color lighter, in any XYZ channel: on a 10% grid of
 /// builds within the 300% ink limit, adding 10% of one ink keeps X, Y and Z or lowers them.
 #[test]
