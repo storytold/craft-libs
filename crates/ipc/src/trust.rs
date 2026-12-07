@@ -460,6 +460,37 @@ mod tests {
     }
 
     #[test]
+    fn writable_ancestor_cannot_replace_a_private_program_directory() {
+        let ancestor = scratch("ancestor");
+        let bin = ancestor.join("install/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let app = program(&bin, 0o755);
+        assert!(check_executable(&app).is_ok());
+        std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(check_executable(&app).is_err(), "a safe immediate parent does not protect its ancestors");
+        std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        assert!(check_executable(&app).is_ok(), "sticky ancestor protects the owned install directory");
+        std::fs::remove_dir_all(&ancestor).unwrap();
+    }
+
+    #[test]
+    fn symlink_target_ancestors_are_checked_too() {
+        let good = scratch("ancestor-link");
+        let ancestor = scratch("ancestor-target");
+        let bin = ancestor.join("install/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let target = program(&bin, 0o755);
+        let link = good.join("app");
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(check_executable(&link).is_err());
+        std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(check_executable(&link).is_ok());
+        std::fs::remove_dir_all(good).unwrap();
+        std::fs::remove_dir_all(ancestor).unwrap();
+    }
+
+    #[test]
     fn system_programs_pass() {
         assert!(check_executable(Path::new("/usr/bin/env")).is_ok() || check_executable(Path::new("/bin/sh")).is_ok());
     }
