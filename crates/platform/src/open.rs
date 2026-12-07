@@ -428,7 +428,28 @@ pub fn open_external(target: &str) -> Result<(), String> {
 pub fn open_external(target: &str) -> Result<(), String> {
     let mut command = open_command(std::env::consts::OS, target)?;
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    command.spawn().map(|_| ()).map_err(|e| e.to_string())
+    start(command).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// How [`open_external`] and [`open_with`] start their process, without waiting for it. Outside Windows the ended
+/// process is reaped ([`spawn_reaped`]) and its reaper is returned; on Windows dropping the child closes its handle,
+/// so nothing is left behind and there is no reaper.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn start(mut command: Command) -> std::io::Result<Option<std::thread::JoinHandle<Option<std::process::ExitStatus>>>> {
+    if cfg!(windows) { command.spawn().map(|_| None) } else { spawn_reaped(command).map(Some) }
+}
+
+/// Starts `command` and waits for it on its own thread, so the ended process is reaped instead of staying a zombie
+/// until the app exits. The thread starts first: when it can't, the error is returned and nothing is started. The
+/// handle gives the exit status once the process has ended (`None` when it could not be started or waited for).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn spawn_reaped(mut command: Command) -> std::io::Result<std::thread::JoinHandle<Option<std::process::ExitStatus>>> {
+    let (send, receive) = std::sync::mpsc::channel::<std::process::Child>();
+    let reaper = std::thread::Builder::new().name("craft-reap".into()).spawn(move || receive.recv().ok().and_then(|mut child| child.wait().ok()))?;
+    let child = command.spawn()?;
+    // The reaper holds the receiver until it gets the child, so the send can't fail.
+    let _ = send.send(child);
+    Ok(reaper)
 }
 
 /// Opens `target` in the application at `app` (Edit Original's chosen application), never through a shell: on
@@ -487,7 +508,9 @@ fn launch(app: &Path, target: &Path) -> std::io::Result<()> {
 /// The editor itself runs, so waiting would last until it closes.
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
 fn launch(app: &Path, target: &Path) -> std::io::Result<()> {
-    Command::new(app).arg(target).spawn().map(|_| ())
+    let mut command = Command::new(app);
+    command.arg(target);
+    start(command).map(|_| ())
 }
 
 /// Whether `path` names an application the platform can launch: an `.app` folder on macOS, an `.exe` file on
