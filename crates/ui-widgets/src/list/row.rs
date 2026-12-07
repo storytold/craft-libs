@@ -479,6 +479,8 @@ pub struct ListRow<'a> {
     /// The row's menu button was clicked: its rect, where the menu hangs.
     pub(super) menu: Option<Rect>,
     pub(super) label_rect: Rect,
+    /// Where the label's text is painted this pass: inside `label_rect`, as wide as the text.
+    pub(super) name_rect: Rect,
     /// The lead fill resolved during paint, when the row's state is available.
     pub(super) lead_fill: Option<craft_theme::Rgba>,
     pub(super) lead_focus_bounds: Option<egui::Rect>,
@@ -583,6 +585,7 @@ impl<'a> ListRow<'a> {
             open: None,
             menu: None,
             label_rect: Rect::NOTHING,
+            name_rect: Rect::NOTHING,
             lead_fill: None,
             lead_focus_bounds: None,
             cell_bounds: Vec::new(),

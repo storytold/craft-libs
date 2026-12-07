@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use craft_font_catalog::{Catalog, FaceInfo, LocalizedName, Outlines, is_private_family};
+use craft_font_catalog::{Catalog, FaceData, FaceInfo, LocalizedName, Outlines, is_private_family};
 use craft_host::Wake;
 use craft_host::queue::{JobQueue, Priority, QueueOptions};
 use craft_host::target::Runtime;
@@ -119,8 +119,8 @@ impl ReadKind {
 
     fn read(self, catalog: &Catalog, face: &FaceInfo) -> FontRead {
         match self {
-            Self::Shape => FontRead::Shape(read_shape(catalog, face).unwrap_or_default()),
-            Self::Scripts => FontRead::Scripts(read_scripts(catalog, face).unwrap_or_default()),
+            Self::Shape => FontRead::Shape(read_shape(catalog, face, &mut |_| {}).unwrap_or_default()),
+            Self::Scripts => FontRead::Scripts(read_scripts(catalog, face, &mut |_| {}).unwrap_or_default()),
         }
     }
 }
@@ -398,7 +398,11 @@ impl FamilyInfos {
                 if cancel.is_cancelled() {
                     return kind.empty();
                 }
-                // A read that panics delivers the empty read, so its key leaves `waiting` like any other.
+                // This wrapper is kept on purpose. The job queue contains a panic on its lane but drops the job's result, so
+                // a read that panicked would stay in `waiting` for ever and the list would stay on "Font information is
+                // loading." until the next input. The wrapper turns it into the empty read (the family counts as
+                // unreadable) so the key leaves `waiting` like any other. The panic itself is not hidden: the panic hook
+                // still reports it. On WebAssembly a panic aborts, and no wrapper changes that.
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kind.read(&catalog, &face))).unwrap_or_else(|_| kind.empty())
             });
         }
@@ -434,12 +438,13 @@ impl FamilyInfos {
         }
     }
 
-    /// What the family's regular face's outlines show, read on first use; nothing when the face can't be read.
+    /// What the family's regular face's outlines show, read on first use (here, on the calling thread: the headless
+    /// listing); nothing when the face can't be read, which stays cached for this catalog generation.
     pub(super) fn shape(&self, catalog: &Catalog, family: &str) -> Shape {
         if let Some(shape) = lock(&self.shapes).get(family) {
             return *shape;
         }
-        let shape = self.families.get(family).and_then(|i| read_shape(catalog, &i.regular)).unwrap_or_default();
+        let shape = self.families.get(family).and_then(|i| read_shape(catalog, &i.regular, &mut |_| {})).unwrap_or_default();
         lock(&self.shapes).insert(family.to_owned(), shape);
         shape
     }
@@ -478,7 +483,7 @@ impl FamilyInfos {
         if let Some(scripts) = lock(&self.scripts).get(family) {
             return scripts.clone();
         }
-        let scripts = self.families.get(family).and_then(|i| read_scripts(catalog, &i.regular)).unwrap_or_default();
+        let scripts = self.families.get(family).and_then(|i| read_scripts(catalog, &i.regular, &mut |_| {})).unwrap_or_default();
         lock(&self.scripts).insert(family.to_owned(), scripts.clone());
         scripts
     }
@@ -595,13 +600,22 @@ const INDIC_BLOCKS: [(FontScript, u32); 9] = [
 const INDIC_KA: u32 = 0x15;
 const INDIC_AA: u32 = 0x3E;
 
+/// The data of `face` for reading its tables: a face the app carries in its binary is read in place, without a copy.
+/// `seen` gets the bytes the read uses.
+fn face_data(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) -> Option<FaceData> {
+    let data = catalog.face_data(face).ok()?;
+    seen(data.bytes());
+    Some(data)
+}
+
 /// The scripts a face covers: Latin, the basic Latin letters in its `cmap`; East Asian, its East Asian Windows code
 /// pages, CJK/kana/Hangul Unicode ranges, CJK ideographs in `cmap`, or a CJK localized name; Japanese, the JIS code
 /// page, the kana or CJK Unicode ranges of its `OS/2` table, or a Japanese family name; Thai, ก and า in its `cmap`;
-/// an Indic script, its letter KA and vowel sign AA in its `cmap` (no code page covers these scripts).
-fn read_scripts(catalog: &Catalog, face: &FaceInfo) -> Option<Vec<FontScript>> {
-    let data = catalog.load(face).ok()?;
-    let font = FontRef::from_index(&data.bytes, data.index).ok()?;
+/// an Indic script, its letter KA and vowel sign AA in its `cmap` (no code page covers these scripts). `seen` gets the
+/// bytes the read uses.
+fn read_scripts(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) -> Option<Vec<FontScript>> {
+    let data = face_data(catalog, face, seen)?;
+    let font = FontRef::from_index(data.bytes(), data.index()).ok()?;
     let map = font.charmap();
     let mapped = |c: char| map.map(c).is_some();
     let latin = ('A'..='Z').chain('a'..='z').all(&mapped);
@@ -746,10 +760,17 @@ fn panose_contrast(panose: [u8; 10]) -> Option<Grade> {
 
 /// The x-height, contrast, case and figures of a face at its variation location (a named instance's), from its
 /// `OS/2` metrics (with `MVAR`'s deltas) and the outlines of `x`, `H`, `o`, `0` and the Latin letters. `None` when the
-/// face can't be loaded or states no units per em.
-fn read_shape(catalog: &Catalog, face: &FaceInfo) -> Option<Shape> {
-    let data = catalog.load(face).ok()?;
-    let font = FontRef::from_index(&data.bytes, data.index).ok()?;
+/// face can't be loaded or states no units per em. `seen` gets the bytes the read uses.
+///
+/// The work per family is bounded by count, not by time: at most four glyph outlines for the height, contrast and
+/// figures, and for the case at most 52 more (each small letter with a glyph of its own, and its capital). Each outline
+/// is drawn by skrifa, which reports malformed data as an error. There is no time limit, so a face with unusually
+/// large glyphs costs its outlines' size times that count on one host job lane. A read that fails (the face cannot
+/// be loaded or parsed, or states no units per em) is final for the [`FamilyInfos`] that holds it, which lives for one
+/// catalog generation: the family is left out while an outline property is chosen, and a rescan reads it again.
+fn read_shape(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) -> Option<Shape> {
+    let data = face_data(catalog, face, seen)?;
+    let font = FontRef::from_index(data.bytes(), data.index()).ok()?;
     let em = f32::from(font.head().ok()?.units_per_em());
     if em <= 0.0 {
         return None;
@@ -1101,4 +1122,16 @@ pub fn replaced_reads_hold(jobs: &Arc<craft_host::ManualJobs>) -> (usize, usize)
     let replacement: Arc<dyn craft_host::Jobs> = Arc::new(craft_host::ManualJobs::new());
     let _ = Reads::follow(&mut slot, replacement);
     (before, Arc::strong_count(&context))
+}
+
+/// The bytes the picker's script read and shape read of `face` used (`None` for a read that did not go through
+/// [`face_data`]), and the scripts it read.
+#[doc(hidden)]
+#[cfg(feature = "screen-testing")]
+pub fn table_reads(catalog: &Catalog, face: &FaceInfo) -> (Option<*const u8>, Option<*const u8>, Vec<FontScript>) {
+    let mut scripts_from = None;
+    let scripts = read_scripts(catalog, face, &mut |bytes| scripts_from = Some(bytes.as_ptr())).unwrap_or_default();
+    let mut shape_from = None;
+    let _ = read_shape(catalog, face, &mut |bytes| shape_from = Some(bytes.as_ptr()));
+    (scripts_from, shape_from, scripts)
 }
