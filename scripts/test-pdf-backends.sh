@@ -3,7 +3,8 @@
 # keep Cargo's standalone lock resolution from modifying the vendored source.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-test_root=$(mktemp -d "${TMPDIR:-/tmp}/craft-pdf-backends.XXXXXX")
+# `cd` and `pwd` drop a doubled `/` (TMPDIR=/tmp/), so the path matches the manifest paths Cargo prints.
+test_root=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/craft-pdf-backends.XXXXXX")" && pwd)
 trap 'rm -rf "$test_root"' EXIT
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
 patches=()
@@ -30,8 +31,12 @@ test_backend() {
   shift
   list=$(patches_for "$backend")
   while IFS= read -r config; do
-    used+=(--config "$config")
+    if [ -n "$config" ]; then used+=(--config "$config"); fi
   done <<<"$list"
+  if [ "${#used[@]}" -eq 0 ]; then
+    echo "test-pdf-backends.sh: cargo metadata lists none of the vendored backends for $backend" >&2
+    return 1
+  fi
   cargo test --manifest-path "$test_root/$backend/Cargo.toml" "$@" "${used[@]}"
 }
 for backend in hayro-syntax hayro-interpret hayro hayro-jbig2 hayro-cmap hayro-postscript; do

@@ -1648,6 +1648,7 @@ fn parse_metadata(info_dict: &Dict<'_>) -> Metadata {
 mod tests {
     use super::*;
     use crate::Pdf;
+    use alloc::string::String;
 
     /// A file with an xref stream: `stored` are objects on their own, as they would follow
     /// `n 0 obj`, and `packed` says of each object in an object stream which stream and place.

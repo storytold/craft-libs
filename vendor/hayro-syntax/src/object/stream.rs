@@ -608,6 +608,7 @@ mod tests {
     use crate::object::Stream;
     use crate::reader::Reader;
     use crate::reader::{ReaderContext, ReaderExt};
+    use alloc::vec::Vec;
 
     #[test]
     fn stream() {

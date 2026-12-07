@@ -342,6 +342,7 @@ impl PdfVersion {
 #[cfg(test)]
 mod tests {
     use crate::pdf::{Pdf, PdfVersion};
+    use alloc::vec::Vec;
 
     #[test]
     fn issue_49() {
