@@ -36,6 +36,14 @@ fn concave_pieces_share_a_gap_their_boxes_cannot() {
         assert!(p.x >= 0.0 && p.y >= 0.0, "{}, {}", p.x, p.y);
         assert!(p.x + 60.0 <= area.width() + 1e-6 && p.y + 60.0 <= area.height() + 1e-6, "{}, {}", p.x, p.y);
     }
+
+    // The Ls are disjoint: no cell of the 1-unit grid is inside both. Both parts are the same L
+    // with bounds at the origin, so a placement's x and y are its offset.
+    let in_l = |i: i64, j: i64| (0..60).contains(&i) && (0..60).contains(&j) && (i < 20 || j < 20);
+    let (a, b) = (&out.placed[0], &out.placed[1]);
+    let (dx, dy) = ((b.x - a.x).round() as i64, (b.y - a.y).round() as i64);
+    let overlap = (0..60).any(|i| (0..60).any(|j| in_l(i, j) && in_l(i - dx, j - dy)));
+    assert!(!overlap, "the Ls overlap: offset {dx}, {dy}");
 }
 
 #[test]
@@ -44,6 +52,8 @@ fn a_grid_past_the_cell_limit_is_declined() {
     let parts = [Part { paths: &paths, bounds: paths[0].bounding_box() }];
     // 10 000 × 10 000 cells is far past the limit: the caller falls back instead of waiting.
     assert!(pack(&parts, &[0.0], Rect::new(0.0, 0.0, 10_000.0, 10_000.0), 1.0, 0.0).is_none());
-    // So is a cell that is not a size.
-    assert!(pack(&parts, &[0.0], Rect::new(0.0, 0.0, 80.0, 100.0), 0.0, 0.0).is_none());
+    // So is a cell that is not a size. Without the guard a NaN cell would go on to place the
+    // part, and a negative cell on a negative-sized area would give a grid of 80 × 100 cells.
+    assert!(pack(&parts, &[0.0], Rect::new(0.0, 0.0, 80.0, 100.0), f64::NAN, 0.0).is_none());
+    assert!(pack(&parts, &[0.0], Rect::new(0.0, 0.0, -80.0, -100.0), -1.0, 0.0).is_none());
 }

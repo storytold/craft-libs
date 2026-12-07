@@ -6,7 +6,7 @@
 use kurbo::{Affine, BezPath, PathEl, Rect, Shape};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
-/// A part to pack: its paths and the tight bounds they occupy in the document.
+/// A part to pack: its paths and the tight bounds they occupy, in the caller's units.
 pub struct Part<'a> {
     pub paths: &'a [BezPath],
     pub bounds: Rect,
@@ -57,8 +57,14 @@ struct Prepared {
 
 /// Packs `parts` into `area` with `cell`-sized voxels and `spacing` between solids (both in the
 /// caller's units).
-/// Returns `None` when the page/cell grid is too large to be useful; callers fall back to the
-/// bounding-box skyline.
+///
+/// With a `spacing`, every part also keeps half of it (rounded up to whole cells) clear at each
+/// edge of `area`, so a caller that needs parts to reach the edges must grow `area` by the
+/// spacing on each axis.
+///
+/// Returns `None` when there is no usable grid, so callers can fall back to the bounding-box
+/// skyline: when `cell` is not a positive finite size, when `area` is narrower or shorter than
+/// one cell, or when the grid is too large to be useful.
 pub fn pack(parts: &[Part<'_>], angles: &[f64], area: Rect, cell: f64, spacing: f64) -> Option<Outcome> {
     if cell <= 0.0 || !cell.is_finite() {
         return None;
@@ -71,9 +77,7 @@ pub fn pack(parts: &[Part<'_>], angles: &[f64], area: Rect, cell: f64, spacing: 
     if cols_f * rows_f > MAX_CELLS as f64 {
         return None;
     }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let cols = cols_f as usize;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let rows = rows_f as usize;
     let radius = if spacing > 0.0 { (spacing / (2.0 * cell)).ceil() as usize } else { 0 };
     let part_budget = MAX_PREP_CELLS / parts.len().max(1);
