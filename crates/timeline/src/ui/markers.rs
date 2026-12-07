@@ -388,6 +388,18 @@ impl<'a> MarkerStrip<'a> {
         let point = if square_tip { top + (height - half).max(0.0) } else { top + height * MARKER_POINT };
         vec![pos2(x - half, top), pos2(x + half, top), pos2(x + half, point), pos2(x, top + height), pos2(x - half, point)]
     }
+
+    /// The two halves of a square-tipped flag `width` wide and `height` tall that end a range marker from `x` to `end`:
+    /// the half before `x`, its point on `x`, and the half after `end`, its point on `end`.
+    fn split_flag(x: f32, end: f32, top: f32, width: f32, height: f32) -> (Vec<Pos2>, Vec<Pos2>) {
+        let half = width / 2.0;
+        let point = top + (height - half).max(0.0);
+        let bottom = top + height;
+        (
+            vec![pos2(x - half, top), pos2(x, top), pos2(x, bottom), pos2(x - half, point)],
+            vec![pos2(end, top), pos2(end + half, top), pos2(end + half, point), pos2(end, bottom)],
+        )
+    }
 }
 
 impl Component for MarkerStrip<'_> {
@@ -610,7 +622,9 @@ impl Component for MarkerStrip<'_> {
             let x = axis.x_of(start, rect.left());
             let end = (length > Tick::ZERO).then(|| axis.x_of(start + length, rect.left()));
             if let Some(end) = end {
-                let bar = Rect::from_min_max(pos2(x, rect.top()), pos2(end, rect.top() + height));
+                // A video editor's band is as tall as the flag's shoulder, its ends the flag's halves.
+                let band = if style.square_tip { (height - style.flag_width / 2.0).max(0.0) } else { height };
+                let bar = Rect::from_min_max(pos2(x, rect.top()), pos2(end, rect.top() + band));
                 draw.data_fill(&PaintShape::Rect(bar, CornerRadius::ZERO), DataColor::new(paint_of(marker).gamma_multiply(Opacity::SPAN)));
             }
             if marker.name.is_empty() || style.names == MarkerNames::Tooltip {
@@ -630,6 +644,14 @@ impl Component for MarkerStrip<'_> {
         for &(marker, start, length) in &placed {
             let x = axis.x_of(start, rect.left());
             let color = DataColor::new(paint_of(marker));
+            if style.square_tip && length > Tick::ZERO {
+                // A video editor's range marker splits its flag: the half before its start, the half after its end.
+                let end = axis.x_of(start + length, rect.left());
+                let (start_half, end_half) = Self::split_flag(x, end, rect.top(), style.flag_width, height);
+                draw.data_fill(&PaintShape::Polygon(start_half), color);
+                draw.data_fill(&PaintShape::Polygon(end_half), color);
+                continue;
+            }
             draw.data_fill(&PaintShape::Polygon(Self::flag(x, rect.top(), style.flag_width, height, style.square_tip)), color);
             if length > Tick::ZERO {
                 let end = axis.x_of(start + length, rect.left());
