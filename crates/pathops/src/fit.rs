@@ -440,12 +440,29 @@ mod tests {
 
     /// Largest distance from a point of `pts` to the nearest of the cubics `cs`, or infinity when
     /// a point is more than `reach` from the bounding box of every cubic.
+    /// The boxes are sorted by their left edges, so each point looks only at the boxes whose left
+    /// edge lies within the widest box's width to its left. Boxes more than 8 times as wide as the
+    /// median are kept apart and looked at for every point, so that a few long curves do not widen
+    /// that window for all of them.
     fn farthest(pts: &[Point], cs: &[CubicBez], reach: f64) -> f64 {
         use kurbo::ParamCurveExtrema;
-        let boxes: Vec<_> = cs.iter().map(|c| c.bounding_box().inflate(reach, reach)).collect();
+        let boxes: Vec<_> = cs.iter().map(|c| (c.bounding_box().inflate(reach, reach), c)).collect();
+        let mut widths: Vec<f64> = boxes.iter().map(|(b, _)| b.width()).collect();
+        widths.sort_by(f64::total_cmp);
+        let wide = widths.get(widths.len() / 2).map_or(f64::INFINITY, |median| 8.0 * median);
+        let (wide, mut narrow): (Vec<_>, Vec<_>) = boxes.into_iter().partition(|(b, _)| b.width() > wide);
+        narrow.sort_by(|a, b| a.0.x0.total_cmp(&b.0.x0));
+        let span = narrow.iter().map(|(b, _)| b.width()).fold(0.0, f64::max);
         pts.iter()
             .map(|&p| {
-                cs.iter().zip(&boxes).filter(|(_, b)| b.contains(p)).map(|(c, _)| c.nearest(p, 1e-9).distance_sq.sqrt()).fold(f64::INFINITY, f64::min)
+                let end = narrow.partition_point(|(b, _)| b.x0 <= p.x);
+                let start = narrow[..end].partition_point(|(b, _)| b.x0 < p.x - span);
+                narrow[start..end]
+                    .iter()
+                    .chain(&wide)
+                    .filter(|(b, _)| b.contains(p))
+                    .map(|(_, c)| c.nearest(p, 1e-9).distance_sq.sqrt())
+                    .fold(f64::INFINITY, f64::min)
             })
             .fold(0.0, f64::max)
     }

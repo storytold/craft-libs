@@ -4,7 +4,7 @@
 //! canvas's press, hover and keys to the trait's calls; pointer positions are screen points, and the tool maps
 //! them to document units with the canvas's view ([`ToolContext::space`]), so it holds no copy of the view.
 
-use super::{CanvasSpace, MARCH_SECONDS, MARCH_TICK, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
+use super::{CanvasSpace, MARCH_SECONDS, MARCH_TICK, NavigationOptions, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
 use crate::canvas_controls::Measure;
 use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Tooltip};
 use crate::primitives::{ContentPainterCx, Draw};
@@ -283,6 +283,7 @@ pub struct ToolContext<'a> {
     pub invert_wheel_zoom: bool,
     space: Option<CanvasSpace>,
     view_target: Option<ViewTarget>,
+    navigation: Option<NavigationOptions>,
     gesture: Option<GestureId>,
     down: &'a [Key],
     painter: Option<&'a ContentPainterCx<'a>>,
@@ -341,6 +342,7 @@ impl<'a> ToolContext<'a> {
             slop: 0.0,
             space,
             view_target: None,
+            navigation: None,
             gesture: None,
             down: &[],
             caps_lock: false,
@@ -367,6 +369,12 @@ impl<'a> ToolContext<'a> {
 
     pub(crate) fn view_target(mut self, target: Option<ViewTarget>) -> Self {
         self.view_target = target;
+        self
+    }
+
+    /// The canvas's navigation choices, whose Overscroll [`limit_to_scroll_range`](Self::limit_to_scroll_range) reads.
+    pub(crate) fn navigation(mut self, navigation: NavigationOptions) -> Self {
+        self.navigation = Some(navigation);
         self
     }
 
@@ -482,6 +490,20 @@ impl<'a> ToolContext<'a> {
         self.requests.ease = None;
         if let Some(space) = self.space.as_mut() {
             space.set_view(view);
+        }
+    }
+
+    /// Keeps `view` inside the pasteboard range the scroll bars reach with Overscroll on, where a thumb at either end of
+    /// its track leaves 100 screen points of the document in view: for a tool that scrolls the view itself (the
+    /// Eyedropper's drag past the edge). With Overscroll off in the host it also applies the host's own clamp, so the
+    /// view the tool samples through is the one the host keeps. A canvas without a document, and a turned view, are left
+    /// as they are.
+    pub fn limit_to_scroll_range(&self, view: &mut CanvasView) {
+        if let Some(document) = self.space.and_then(|space| space.document()) {
+            super::CanvasScrollbars::clamp_overscroll(view, kurbo::Rect::from_origin_size(Point::ZERO, document));
+        }
+        if let Some(navigation) = &self.navigation {
+            *view = super::clamped(*view, self.view_target, navigation);
         }
     }
 
@@ -888,6 +910,17 @@ pub trait CanvasTool {
         button == PointerButton::Primary
     }
 
+    /// With a stand-in's key held ([`ToolHost::stand_in`](super::ToolHost::stand_in)) and no gesture running, whether
+    /// this tool, though it takes the primary press, lends hover, cursor and paint at `cx.pointer` to the stand-in:
+    /// where it would answer the press [`ToolAction::Ignored`], so the pointer shows what a press there does (the
+    /// Eyedropper takes a Command press on a colour sampler and leaves the rest to the Move stand-in). Asked once a
+    /// pass, after [`each_pass`](Self::each_pass), and only of a tool that takes the press; one that does not lends
+    /// always. While lent, the keys go to the stand-in too (Escape, Enter, the arrows and claimed chords), as for a tool
+    /// that does not take the press: a key the stand-in declines does not reach this tool. Default: `false`.
+    fn lends(&self, _cx: &ToolContext<'_>) -> bool {
+        false
+    }
+
     /// Whether a drag into the band inside the canvas edge or past it asks the app to scroll the view (marquees,
     /// lassos, brushes, crop: yes; the Hand and Zoom tools: no). Default: `true`.
     fn autoscrolls(&self) -> bool {
@@ -985,6 +1018,10 @@ impl<T: CanvasTool + ?Sized> CanvasTool for &mut T {
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
         (**self).takes(button, mods)
+    }
+
+    fn lends(&self, cx: &ToolContext<'_>) -> bool {
+        (**self).lends(cx)
     }
 
     fn autoscrolls(&self) -> bool {

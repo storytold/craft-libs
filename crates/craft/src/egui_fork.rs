@@ -11,7 +11,8 @@ pub const WINIT_GIT: &str = "https://github.com/storytold/winit.git";
 /// adds, so an app that moves the egui pin moves this pin with it.
 pub const WINIT_REV: &str = "3fd7ae64762f82a73b78bd24f453f82c4291067d";
 
-/// The packages the workspace patches to the fork (the `[patch.crates-io]` entries that name [`GIT`]).
+/// The egui-family packages an app takes from the fork. The workspace's `[patch.crates-io]` names
+/// [`GIT`] for the ones its own crate graph uses.
 pub const PACKAGES: &[&str] = &[
     "ecolor",
     "eframe",
