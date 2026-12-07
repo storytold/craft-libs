@@ -59,6 +59,9 @@ pub struct DockConfig {
     /// Without `side_edge_zones`, the body of a frame or floating group that takes no tabs takes no drop: a
     /// release there floats as over no target.
     pub new_dock_zones: bool,
+    /// The panel menu starts with a Tab Group submenu of the tabs of the panel's group, the active one checked, and a
+    /// separator; picking a tab makes it the group's active panel.
+    pub tab_group_item: bool,
     /// Group menu item Close Other Panels in Group.
     pub close_others_item: bool,
     /// Group menu item Maximize Frame / Restore Frame Size, for groups of the split tree.
@@ -138,6 +141,7 @@ impl Default for DockConfig {
             side_edge_zones: false,
             drop_edges: DockSides::ALL,
             new_dock_zones: true,
+            tab_group_item: false,
             close_others_item: false,
             maximize_item: false,
             float_on_empty_drop: true,
@@ -209,6 +213,13 @@ impl DockConfig {
     #[must_use]
     pub fn new_dock_zones(mut self, on: bool) -> Self {
         self.new_dock_zones = on;
+        self
+    }
+
+    /// The Tab Group submenu at the top of the panel menu on or off.
+    #[must_use]
+    pub fn tab_group_item(mut self, on: bool) -> Self {
+        self.tab_group_item = on;
         self
     }
 
