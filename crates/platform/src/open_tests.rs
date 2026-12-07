@@ -380,4 +380,6 @@ fn open_url_with_refuses_input_it_cannot_hand_to_a_browser() {
     assert_eq!(kind(&missing, "-rf"), ErrorKind::InvalidInput, "an option-like URL");
     assert_eq!(kind(&missing, ""), ErrorKind::InvalidInput, "an empty URL");
     assert_eq!(kind(&missing, "https://x.test/\u{0}"), ErrorKind::InvalidInput, "a URL with a control character");
+    #[cfg(windows)]
+    assert_eq!(kind(&missing, "https://x.test/\" --flag \""), ErrorKind::InvalidInput, "a URL with a double quote");
 }

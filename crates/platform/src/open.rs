@@ -438,8 +438,9 @@ pub fn open_external(target: &str) -> Result<(), String> {
 /// runs on the host through `flatpak-spawn --host`, since the sandbox may not see the host's paths; the helper gets
 /// the same brief wait, so a failure to reach the host is reported and a helper left running is reaped once it ends.
 ///
-/// A relative `browser`, a URL a browser would read as an option, and (outside a sandbox) a path that is not an
-/// application ([`is_application`]) are `InvalidInput`. Outside a sandbox a missing `browser` is
+/// A relative `browser`, an empty URL, one a browser would read as an option or one holding a control character (on
+/// Windows also `"`, as in [`open_with`]), and (outside a sandbox) a path that is not an application
+/// ([`is_application`]) are `InvalidInput`. Outside a sandbox a missing `browser` is
 /// [`ErrorKind::NotFound`](std::io::ErrorKind::NotFound), so a caller can fall back to [`open_external`]. Inside a
 /// sandbox the host starts the browser itself, so the browser's path is not checked; a `flatpak-spawn` that exits in
 /// error within the wait is `ErrorKind::Other` with what it wrote to standard error.
@@ -449,7 +450,7 @@ pub fn open_url_with(browser: &Path, url: &str) -> std::io::Result<()> {
     if !browser.is_absolute() {
         return Err(Error::new(ErrorKind::InvalidInput, "the browser path must be absolute"));
     }
-    if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) {
+    if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) || (cfg!(windows) && url.contains('"')) {
         return Err(Error::new(ErrorKind::InvalidInput, "the URL can't be passed to a browser"));
     }
     if in_flatpak_sandbox() {
