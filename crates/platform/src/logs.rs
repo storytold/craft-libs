@@ -122,6 +122,21 @@ impl LogNames {
         }
         digits.parse().ok()
     }
+
+    /// An earlier run's [`Self::instance_log`] that a start under the same pid moved aside instead
+    /// of appending to it: `<stem>-<pid>.<n>.log`, with `n` from 1.
+    fn retired_log(&self, pid: u32, n: u32) -> String {
+        format!("{}-{pid}.{n}.log", self.stem)
+    }
+
+    /// Whether `name` is a [`Self::retired_log`] name.
+    fn is_retired_log(&self, name: &str) -> bool {
+        let Some(rest) = name.strip_prefix(self.stem).and_then(|r| r.strip_prefix('-')).and_then(|r| r.strip_suffix(".log")) else {
+            return false;
+        };
+        let Some((pid, n)) = rest.split_once('.') else { return false };
+        [pid, n].iter().all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    }
 }
 
 /// Per-target level filter parsed from env_logger-style directives.
@@ -211,20 +226,31 @@ fn try_hold(file: &File) -> std::io::Result<bool> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn rotate_locked(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
-    prune_instance_logs(dir, names);
+    prune_instance_logs(dir, names, None);
     let owner = open_lock(&dir.join(names.owner_lock()))?;
     let state = try_hold(&owner);
     if let Ok(false) = state {
         let pid = std::process::id();
         let lock = open_lock(&dir.join(names.instance_lock(pid)))?;
-        let held = try_hold(&lock).unwrap_or(false);
+        let state = try_hold(&lock);
+        let can_retire = !matches!(state, Ok(false));
+        let held = state.unwrap_or(false);
         let path = dir.join(names.instance_log(pid));
         // Appended to only after a hand-over under this pid (a Unix `exec` restart), whose run
-        // wrote this file. Any other start truncates it: an operating system that reuses the pid
-        // of a finished instance must not add a new run to that instance's log, even when that
-        // instance ended between its hand-over and its `exec` and left its marker behind.
+        // wrote this file. Otherwise, when this start holds the lock, it moves a non-empty file
+        // aside to `<stem>-<pid>.<n>.log` and starts a new one: an operating system that reuses the pid of a finished instance
+        // must not add a new run to that instance's log, even when that instance ended between
+        // its hand-over and its `exec` and left its marker behind. The earlier records are kept
+        // when the marker was never written or cannot be checked (no process identity), and
+        // when neither a move nor a copy works the new run is appended to the file instead.
         let marker = dir.join(names.restart_marker(pid));
-        let restart = restart_marker_is_ours(&marker);
+        let trusted_restart = restart_marker_is_ours(&marker);
+        let retired = if !trusted_restart && can_retire { retire_instance_log(dir, names, pid, &path) } else { Ok(None) };
+        let restart = trusted_restart || !can_retire || retired.is_err();
+        if let Ok(Some(archived)) = &retired {
+            // Keep the moved-aside logs within KEEP, counting the one just added.
+            prune_instance_logs(dir, names, Some(archived));
+        }
         let _ = std::fs::remove_file(&marker);
         // Readable as well, so that attaching can see whether the earlier run capped the file.
         // A file that allows writing but not reading is still written, without that check.
@@ -242,7 +268,7 @@ fn rotate_locked(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
             Ok(file) => file,
             Err(_) => open(false)?,
         };
-        return Ok(LogFile { path, file, owner: held.then_some(lock) });
+        return Ok(LogFile { path, file, owner: held.then_some(lock), append_fallback: restart && !trusted_restart });
     }
     // This start holds the owner lock (or the file system has no locks).
     let held = state.unwrap_or(false);
@@ -254,7 +280,48 @@ fn rotate_locked(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
     }
     let path = dir.join(names.numbered(0));
     let file = File::create(&path)?;
-    Ok(LogFile { path, file, owner: held.then_some(owner) })
+    Ok(LogFile { path, file, owner: held.then_some(owner), append_fallback: false })
+}
+
+/// The most [`LogNames::retired_log`] names a start tries for one pid.
+#[cfg(not(target_arch = "wasm32"))]
+const RETIRED_NAMES: u32 = 1000;
+
+/// Move the non-empty instance log at `path` to the first free [`LogNames::retired_log`] name.
+/// Returns the archive path, or `None` for a missing or empty file. A file that cannot be
+/// archived or is not a regular file returns an error. The archive's modification time is set
+/// to now.
+#[cfg(not(target_arch = "wasm32"))]
+fn retire_instance_log(dir: &Path, names: LogNames, pid: u32, path: &Path) -> std::io::Result<Option<PathBuf>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if !m.is_file() => return Err(std::io::Error::other("instance log is not a regular file")),
+        Ok(m) if m.len() > 0 => {}
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let Some(free) = (1..=RETIRED_NAMES).map(|n| dir.join(names.retired_log(pid, n))).find(|p| std::fs::symlink_metadata(p).is_err()) else {
+        return Err(std::io::Error::other("no free instance log archive name"));
+    };
+    // A file that cannot be renamed (on Windows, another reader without delete sharing) is
+    // copied; the caller then truncates the original.
+    if std::fs::rename(path, &free).is_err() {
+        let temporary = free.with_extension("log.tmp");
+        let mut target = File::options().write(true).create_new(true).open(&temporary)?;
+        let copied: std::io::Result<()> = (|| {
+            let mut source = File::open(path)?;
+            std::io::copy(&mut source, &mut target)?;
+            Ok(())
+        })();
+        drop(target);
+        let copied = copied.and_then(|()| std::fs::rename(&temporary, &free));
+        if let Err(e) = copied {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(e);
+        }
+    }
+    let _ = File::options().write(true).open(&free).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    Ok(Some(free))
 }
 
 /// How long a restart marker stays valid. An `exec` replacement opens its log within this time;
@@ -328,13 +395,20 @@ fn marker_is_fresh(path: &Path) -> bool {
 /// lock is held belongs to a running instance and stays. Failures are ignored: pruning only
 /// saves disk space.
 #[cfg(not(target_arch = "wasm32"))]
-fn prune_instance_logs(dir: &Path, names: LogNames) {
+fn prune_instance_logs(dir: &Path, names: LogNames, protected: Option<&Path>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut finished: Vec<(SystemTime, u32)> = Vec::new();
+    // Logs moved aside by `retire_instance_log` belong to finished runs and have no lock.
+    let mut retired: Vec<(SystemTime, PathBuf)> = Vec::new();
     // This process's own log is never pruned: after a Unix `exec` restart its lock is released
     // until the replacement reopens the log.
     let own = std::process::id();
     for entry in entries.flatten() {
+        if entry.file_name().to_str().is_some_and(|n| names.is_retired_log(n)) {
+            let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(web_time::UNIX_EPOCH);
+            retired.push((modified, entry.path()));
+            continue;
+        }
         let Some(pid) = entry.file_name().to_str().and_then(|n| names.instance_pid(n)).filter(|&pid| pid != own) else { continue };
         // A missing lock file means nobody holds it; an unknown lock state counts as running.
         let running = match OpenOptions::new().read(true).write(true).open(dir.join(names.instance_lock(pid))) {
@@ -355,6 +429,14 @@ fn prune_instance_logs(dir: &Path, names: LogNames) {
         let _ = std::fs::remove_file(dir.join(names.instance_log(pid)));
         let _ = std::fs::remove_file(dir.join(names.instance_lock(pid)));
         let _ = std::fs::remove_file(dir.join(names.restart_marker(pid)));
+    }
+    retired.sort_unstable_by(|a, b| {
+        let a_protected = protected == Some(a.1.as_path());
+        let b_protected = protected == Some(b.1.as_path());
+        b_protected.cmp(&a_protected).then_with(|| b.cmp(a))
+    });
+    for (_, path) in retired.iter().skip(KEEP) {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -442,6 +524,8 @@ pub struct LogFile {
     /// The held lock that marks `path` as in use, until the logger is dropped; `None` where the
     /// file system has no locks.
     owner: Option<File>,
+    /// The new run appends to an earlier run's instance log that could not be moved aside.
+    append_fallback: bool,
 }
 
 /// Open a log file in `dir` (created if missing).
@@ -450,9 +534,10 @@ pub struct LogFile {
 /// dropped) and the file is fresh and empty. While another instance holds the owner lock, the
 /// chain is left alone and this start writes `<stem>-<pid>.log`: rotating would move that
 /// instance's live log away. It appends to that file only after a hand-over under the same pid
-/// (see [`AppLogger::hand_over`]) and truncates it otherwise. Instance logs of
-/// exited instances are pruned to the newest [`KEEP`]. On a file system without locks every start
-/// rotates. [`ROTATE_LOCK`] serialises two starts at once.
+/// (see [`AppLogger::hand_over`]). Otherwise it moves a non-empty file aside to
+/// `<stem>-<pid>.<n>.log` first, and appends when that move fails or another logger holds the
+/// file's lock. Instance logs of exited instances, and the moved-aside logs, are each pruned to
+/// the newest [`KEEP`]. On a file system without locks every start rotates. [`ROTATE_LOCK`] serialises two starts at once.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn rotate(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
     // pc: apps/photocraft/src/logging.rs:177 (rotate_locked :186, prune_instance_logs :214)
@@ -605,8 +690,16 @@ impl AppLogger {
     pub fn attach_dir(&self, dir: &Path) -> Result<PathBuf, String> {
         // pc: apps/photocraft/src/logging.rs:328 with filmcraft: apps/filmcraft/src/logging.rs:244 (stderr_only on error)
         match rotate(dir, self.names) {
-            Ok(LogFile { path, file, owner }) => {
-                self.sink.lock().unwrap_or_else(PoisonError::into_inner).attach(file);
+            Ok(LogFile { path, file, owner, append_fallback }) => {
+                let mut sink = self.sink.lock().unwrap_or_else(PoisonError::into_inner);
+                let len = file.metadata().map_or(0, |m| m.len());
+                if append_fallback && ends_with_cap_note(&file, len, sink.max_bytes).unwrap_or(len > sink.max_bytes) {
+                    drop(sink);
+                    self.stderr_only();
+                    return Err(format!("{}: instance log is already capped", path.display()));
+                }
+                sink.attach(file);
+                drop(sink);
                 let shared = path == dir.join(self.names.file());
                 let restart = (!shared).then(|| dir.join(self.names.restart_marker(std::process::id())));
                 *self.owner.lock().unwrap_or_else(PoisonError::into_inner) = owner.map(|file| HeldLock { file, shared, handed_over: false, restart });
@@ -633,7 +726,8 @@ impl AppLogger {
     /// go. An instance writing `<app>-<pid>.log` keeps that log's lock until it exits, so no other
     /// start prunes the log while it is written, and leaves `<app>-<pid>.restart` beside it; a
     /// replacement with the same pid (a Unix `exec`) finds that marker and appends to the log. Any
-    /// other start under that pid truncates it. Call this after [`Self::attach_dir`] has returned.
+    /// other start under that pid moves the log aside to `<app>-<pid>.<n>.log`. Call this after
+    /// [`Self::attach_dir`] has returned.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn hand_over(&self) {
         let mut owner = self.owner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -644,8 +738,8 @@ impl AppLogger {
         if held.shared {
             let _ = held.file.unlock();
         } else if let Some(marker) = &held.restart {
-            // Without the marker the replacement starts a fresh log, which loses only the
-            // failed run's records.
+            // Without the marker the replacement moves this log aside to `<app>-<pid>.<n>.log`
+            // and starts a new one, so no records are lost.
             // It holds this process's start time where that can be read, which the replacement
             // compares with its own.
             let _ = std::fs::write(marker, process_start().unwrap_or_default());

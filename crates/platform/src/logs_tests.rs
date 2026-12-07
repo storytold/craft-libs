@@ -459,7 +459,7 @@ fn a_restart_under_the_same_pid_keeps_the_instance_log() {
     // An `exec` closes the old image's lock before the replacement reopens the log; a start
     // pruning in between leaves this process's log alone.
     drop(second);
-    prune_instance_logs(&dir, NAMES);
+    prune_instance_logs(&dir, NAMES, None);
     assert!(instance.exists(), "this process's own instance log is not pruned");
 
     let replacement = AppLogger::new(NAMES, Filter::parse("info"), false);
@@ -489,14 +489,14 @@ fn pruning_keeps_another_instance_log_that_is_restarting() {
     for n in 1..=KEEP + 1 {
         std::fs::write(dir.join(format!("photocraft-{}.log", u32::MAX - u32::try_from(n).expect("n"))), "done").expect("write");
     }
-    prune_instance_logs(&dir, NAMES);
+    prune_instance_logs(&dir, NAMES, None);
     assert!(restarting.exists(), "a log with a restart marker is not pruned");
     let others = (1..=KEEP + 1).filter(|&n| dir.join(format!("photocraft-{}.log", u32::MAX - u32::try_from(n).expect("n"))).exists()).count();
     assert_eq!(others, KEEP, "finished logs past KEEP are still pruned");
 
     // A marker left by a handover whose replacement never started stops protecting the log.
     File::options().write(true).open(dir.join(format!("photocraft-{pid}.restart"))).expect("open").set_modified(old).expect("age");
-    prune_instance_logs(&dir, NAMES);
+    prune_instance_logs(&dir, NAMES, None);
     assert!(!restarting.exists(), "a log with a stale restart marker is pruned");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -564,6 +564,151 @@ fn a_reused_pid_starts_its_instance_log_over() {
         }
     }
     drop(primary);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A restart whose marker could not be written, or holds no process identity (what a hand-over
+// writes where `process_start` is `None`), starts a new instance log but keeps the earlier run's
+// records in `<stem>-<pid>.<n>.log`, which pruning counts like other finished logs.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_restart_without_a_trusted_marker_keeps_the_earlier_records() {
+    use log::Log;
+    let dir = temp_dir("untrusted-marker");
+    let record = |logger: &AppLogger, msg: &'static str| {
+        logger.log(&log::Record::builder().level(log::Level::Info).target("photocraft").args(format_args!("{msg}")).build());
+    };
+    let primary = rotate(&dir, NAMES).expect("primary start");
+    let pid = std::process::id();
+    let instance = dir.join(format!("photocraft-{pid}.log"));
+    let marker = dir.join(format!("photocraft-{pid}.restart"));
+    let restart = |label: &'static str, before: &'static str, after: &'static str| {
+        let next = AppLogger::new(NAMES, Filter::parse("info"), false);
+        assert_eq!(next.attach_dir(&dir).expect("attach"), instance, "{label}");
+        record(&next, after);
+        let text = read(&instance);
+        assert!(text.ends_with(&format!("photocraft: {after}\n")), "{label}: {text}");
+        let mut kept = text;
+        for entry in std::fs::read_dir(&dir).expect("list").flatten() {
+            if entry.file_name().to_str().is_some_and(|n| NAMES.is_retired_log(n)) {
+                kept.push_str(&read(&entry.path()));
+            }
+        }
+        assert!(kept.contains(&format!("photocraft: {before}\n")), "{label}: the earlier records are kept: {kept}");
+        next
+    };
+
+    // The marker cannot be written: a directory is in its place.
+    let first = AppLogger::new(NAMES, Filter::parse("info"), false);
+    assert_eq!(first.attach_dir(&dir).expect("attach"), instance);
+    record(&first, "the run whose marker failed");
+    std::fs::create_dir_all(&marker).expect("block the marker");
+    first.hand_over();
+    drop(first);
+    let second = restart("failed marker", "the run whose marker failed", "after a failed marker");
+    let _ = std::fs::remove_dir_all(&marker);
+    second.hand_over();
+    // The marker holds no process identity, as on a system where it cannot be read.
+    std::fs::write(&marker, "").expect("empty marker");
+    drop(second);
+    drop(restart("no identity", "after a failed marker", "after an empty marker"));
+
+    // Moved-aside logs are pruned to the newest KEEP, the one a start adds included.
+    let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    for n in 3..=u32::try_from(KEEP).expect("KEEP") + 4 {
+        let path = dir.join(format!("photocraft-{pid}.{n}.log"));
+        std::fs::write(&path, "done").expect("write");
+        File::options().write(true).open(&path).expect("open").set_modified(old).expect("age");
+    }
+    // The log moved aside now is kept even when it was last written before the others.
+    File::options().write(true).open(&instance).expect("open").set_modified(old).expect("age");
+    drop(restart("pruning", "after an empty marker", "after pruning"));
+    let retired =
+        std::fs::read_dir(&dir).expect("list").flatten().filter(|e| e.file_name().to_str().is_some_and(|n| NAMES.is_retired_log(n))).count();
+    assert_eq!(retired, KEEP, "moved-aside logs past KEEP are pruned");
+    assert!(instance.exists(), "the live instance log is not a moved-aside log");
+    drop(primary);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The log a start has just moved aside is kept when pruning, even against archives with newer or
+// equal modification times; an older archive is removed instead.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pruning_keeps_the_new_archive_when_modification_times_tie() {
+    let dir = temp_dir("archive-ties");
+    let primary = rotate(&dir, NAMES).expect("primary start");
+    let pid = std::process::id();
+    let instance = dir.join(NAMES.instance_log(pid));
+    std::fs::write(&instance, "earlier run\n").expect("write instance");
+    let future = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(4_102_444_800);
+    for n in 2..=u32::try_from(KEEP).expect("KEEP") + 1 {
+        let path = dir.join(NAMES.retired_log(pid, n));
+        std::fs::write(&path, "older archive\n").expect("write archive");
+        File::options().write(true).open(&path).expect("open").set_modified(future).expect("date archive");
+    }
+    let next = rotate(&dir, NAMES).expect("next start");
+    let archived = dir.join(NAMES.retired_log(pid, 1));
+    assert_eq!(read(&archived), "earlier run\n", "rotation protects its new archive even against future timestamps");
+    assert!(!dir.join(NAMES.retired_log(pid, 2)).exists(), "an older archive is evicted instead");
+
+    for n in 1..=u32::try_from(KEEP).expect("KEEP") + 1 {
+        let path = dir.join(NAMES.retired_log(pid, n));
+        if n != 1 {
+            std::fs::write(&path, "older archive\n").expect("write archive");
+        }
+        File::options().write(true).open(&path).expect("open").set_modified(future).expect("tie archive times");
+    }
+    prune_instance_logs(&dir, NAMES, Some(&archived));
+    assert_eq!(read(&archived), "earlier run\n", "a path tie cannot evict the protected archive");
+    let retired =
+        std::fs::read_dir(&dir).expect("list").flatten().filter(|e| e.file_name().to_str().is_some_and(|n| NAMES.is_retired_log(n))).count();
+    assert_eq!(retired, KEEP, "the protected archive counts toward KEEP");
+    drop((primary, next));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// An instance log whose lock another logger in this process holds is appended to, never moved
+// aside or truncated under that logger.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_held_instance_log_is_appended_to_without_retirement() {
+    let dir = temp_dir("held-instance");
+    let primary = rotate(&dir, NAMES).expect("primary start");
+    let mut first = rotate(&dir, NAMES).expect("instance start");
+    first.file.write_all(b"first logger\n").expect("write first");
+    let mut next = rotate(&dir, NAMES).expect("same pid start");
+    assert_eq!(next.path, first.path);
+    assert_eq!(read(&first.path), "first logger\n", "the held file is not truncated");
+    first.file.write_all(b"first logger again\n").expect("write first again");
+    next.file.write_all(b"next logger\n").expect("write next");
+    assert_eq!(read(&first.path), "first logger\nfirst logger again\nnext logger\n");
+    assert!(
+        !std::fs::read_dir(&dir).expect("list").flatten().any(|e| e.file_name().to_str().is_some_and(|n| NAMES.is_retired_log(n))),
+        "a held instance log is not archived"
+    );
+    drop((primary, first, next));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A start that can only append to an earlier run's capped instance log reports that file
+// logging is unavailable and keeps logging to standard error only.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_capped_append_fallback_reports_file_logging_unavailable() {
+    let dir = temp_dir("capped-fallback");
+    let primary = rotate(&dir, NAMES).expect("primary start");
+    let mut first = rotate(&dir, NAMES).expect("instance start");
+    let capped = cap_note(MAX_FILE_BYTES);
+    first.file.write_all(capped.as_bytes()).expect("cap instance");
+    let next = AppLogger::new(NAMES, Filter::parse("info"), false);
+    next.sink.lock().expect("sink").write("pending record\n");
+    assert!(next.attach_dir(&dir).is_err(), "a capped fallback cannot accept this run's records");
+    assert_eq!(read(&first.path), capped, "the capped file stays untouched");
+    let sink = next.sink.lock().expect("sink");
+    assert!(sink.file.is_none() && sink.pending.is_empty() && sink.capped, "the logger switches to stderr only");
+    drop(sink);
+    drop((primary, first, next));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
