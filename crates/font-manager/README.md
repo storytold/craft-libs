@@ -38,6 +38,10 @@ The layout follows Adobe Fonts' and Google Fonts' browse pages.
   characters once typing pauses. A card the service draws offers no Preview; one whose subset
   failed does, and so does its details sheet. The arrow keys step through the cards and Enter
   opens one.
+- **Install all shown**, above the cards: installs the families the list shows that aren't installed,
+  one at a time, after a question with their number, size and sources. While they install, the
+  button stops it: the family under way finishes and the rest are left out. A line above the cards
+  counts them, and each card keeps its own progress and Retry.
 - **Sample toolbar**: a preset (a sentence in the language filtered by, else the family's own
   sample from the index, by its `sample_script`; the alphabet; numerals), the sample text, and the
   size.
@@ -102,7 +106,7 @@ panel.ui(ui);
 ## Network use
 
 No font is installed or downloaded whole until the user allows it. Downloads are off by default; the
-first Install or Preview asks first. With a preview service set and previews on (a user setting, on by
+first Install or Preview asks first, and Install all shown always asks. With a preview service set and previews on (a user setting, on by
 default), the panel fetches the small preview subsets of the fonts it shows without asking; with
 previews off it uses only those in the disk cache. Files come from each source's repositories at the commit or tag its index
 records, through jsDelivr (raw GitHub as the fallback), and each is checked against the index's

@@ -4,7 +4,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -30,6 +30,7 @@ use craft_ui::sections::{DialogRole, FooterButton};
 use egui::{Context, Response, Ui};
 
 use crate::axes::AxisValues;
+use crate::panel::batch::{Batch, BatchPlan};
 use crate::panel::browse::{FontsBrowseWords, Texts};
 use crate::panel::details::DetailsSheet;
 use crate::panel::i18n::LANGUAGES;
@@ -77,6 +78,10 @@ craft_ui::words! {
         consent_text_host: template "fontsPanel.consentTextHost" = "Craft Font Manager downloads {family} ({size}) from {host}, the server of {source}, a source you added, and checks every file before using it.";
         consent_note: "fontsPanel.consentNote" = "Downloads stay allowed until you turn them off.";
         consent_allow: "fontsPanel.consentAllow" = "Download";
+        batch_title: template "fontsPanel.batchTitle" = "Install {families}?";
+        batch_text: template "fontsPanel.batchText" = "Craft Font Manager downloads {families} ({size}), and checks every file before using it.";
+        batch_sources: template "fontsPanel.batchSources" = "The files come from {sources}.";
+        batch_source_host: template "fontsPanel.batchSourceHost" = "{source} ({host})";
     }
 }
 
@@ -269,6 +274,8 @@ pub struct FontsPanel {
     pub(crate) query: Query,
     pub(crate) show: Show,
     pub(crate) results: Vec<usize>,
+    /// The results not installed, one per family name.
+    pub(crate) installable: Vec<usize>,
     results_for: Option<(Query, Show, Option<String>, Option<u64>)>,
     /// Only this source's families (a source ID).
     pub(crate) source: Option<String>,
@@ -286,7 +293,8 @@ pub struct FontsPanel {
     pub(crate) installed: Vec<InstalledFamily>,
     /// Installed faces by lower-case family name, every source together.
     pub(crate) installed_by_name: HashMap<String, Vec<FaceInfo>>,
-    installed_generation: Option<u64>,
+    /// The catalog generation [`FontsPanel::installed`] was read from: `None` until the first scan has finished.
+    pub(crate) installed_generation: Option<u64>,
     pub(crate) installed_text: String,
     pub(crate) origin: Origin,
     /// [`FontsPanel::installed_shown`] and what it was worked out for.
@@ -303,6 +311,14 @@ pub struct FontsPanel {
     pub(crate) legal: LegalTexts,
     pub(crate) jobs: Jobs,
     pub(crate) asking: Option<Pending>,
+    /// Families to install together, waiting for the answer.
+    pub(crate) asking_batch: Option<BatchPlan>,
+    /// Families being installed together, or what came of them until that is dismissed.
+    pub(crate) batch: Option<Batch>,
+    /// The last pass the focus was on the button that installs or stops them, or on its question.
+    pub(crate) batch_focus: Option<u64>,
+    /// The cards take the focus when they next show.
+    pub(crate) focus_cards: bool,
     /// By lower-case family name.
     pub(crate) failed: HashMap<String, Failure>,
     /// The last problem that belongs to no family.
@@ -326,7 +342,7 @@ pub(crate) fn family_key(source: &str, family: &str) -> String {
 }
 
 /// The host of an https URL.
-fn url_host(url: &str) -> Option<&str> {
+pub(crate) fn url_host(url: &str) -> Option<&str> {
     url.strip_prefix("https://")?.split(['/', '?', '#']).next().filter(|h| !h.is_empty())
 }
 
@@ -389,6 +405,7 @@ impl FontsPanel {
             query: Query::default(),
             show: Show::All,
             results: Vec::new(),
+            installable: Vec::new(),
             results_for: None,
             source: None,
             source_counts: Vec::new(),
@@ -412,6 +429,10 @@ impl FontsPanel {
             legal: LegalTexts::new(),
             jobs: Jobs::new(),
             asking: None,
+            asking_batch: None,
+            batch: None,
+            batch_focus: None,
+            focus_cards: false,
             failed: HashMap::new(),
             notice: None,
             not_copied: HashMap::new(),
@@ -446,6 +467,7 @@ impl FontsPanel {
         self.results_for = None;
         self.detail = None;
         self.asking = None;
+        self.asking_batch = None;
         if let Ok(c) = &self.catalogue
             && self.source.as_ref().is_some_and(|s| c.index.source(s).is_none())
         {
@@ -631,7 +653,10 @@ impl FontsPanel {
     }
 
     fn poll_jobs(&mut self) {
-        for (job, result) in self.jobs.poll() {
+        for (id, job, result) in self.jobs.poll() {
+            if let Some(batch) = &mut self.batch {
+                batch.ended(id, result.is_err());
+            }
             let key = family_key(&job.source, &job.family);
             match result {
                 Ok(Finished::Installed(copied)) => {
@@ -778,6 +803,13 @@ impl FontsPanel {
         self.show_counts = by_state;
         self.source_counts = by_source;
         self.results = c.search.families(&c.index, &self.query).into_iter().filter(|&i| shows(self.show, i) && from(i, &self.source)).collect();
+        let mut names = HashSet::new();
+        self.installable = self
+            .results
+            .iter()
+            .copied()
+            .filter(|&i| !installed(i) && c.index.families().get(i).is_some_and(|f| names.insert(f.family.to_lowercase())))
+            .collect();
         self.results_for = Some(key);
     }
 
@@ -828,10 +860,14 @@ impl FontsPanel {
     }
 
     fn download(&mut self, host: Option<&Arc<Host>>, pending: Pending) {
-        if !self.downloads_allowed() {
-            return;
+        if self.downloads_allowed() {
+            self.start_download(host, pending);
         }
-        let Ok(c) = &self.catalogue else { return };
+    }
+
+    /// Starts the job of `pending`, whose download the caller knows to be allowed, and returns its ID.
+    pub(crate) fn start_download(&mut self, host: Option<&Arc<Host>>, pending: Pending) -> Option<u64> {
+        let Ok(c) = &self.catalogue else { return None };
         let index = Arc::clone(&c.index);
         if let Some(f) = index.families().get(pending.family()) {
             self.failed.remove(&family_key(&f.source, &f.family));
@@ -841,7 +877,7 @@ impl FontsPanel {
             Pending::InstallFile(i, path) => Request::InstallFile(index, i, path),
             Pending::Preview(i) => Request::Preview(index, i),
         };
-        self.jobs.start(host, Arc::clone(&self.installer), Arc::clone(&self.catalog), request);
+        self.jobs.start(host, Arc::clone(&self.installer), Arc::clone(&self.catalog), request)
     }
 
     /// Removes store files: a whole family, or the files of some of its styles.
@@ -919,8 +955,8 @@ impl Outcome for FontsPanelOutput {
 /// opens its details sheet; the download consent is a prompt.
 ///
 /// - **Keys.** The Find command (Cmd or Ctrl+F) focuses the search field. The cards are one Tab stop: Up and Down move
-///   between them, Enter opens the focused one. Escape closes the details sheet, and answers the consent prompt with
-///   Cancel; Enter answers it with Download.
+///   between them, Enter opens the focused one. Escape closes the details sheet, and answers the consent prompt and
+///   the question before installing all shown with Cancel; Enter answers them with Download and Install.
 /// - **State.** The model is the host's [`FontsPanel`]; the view keeps nothing of its own between passes.
 #[must_use = "show the panel with `show`"]
 #[derive(craft_ui::contract::Pattern)]
@@ -983,6 +1019,7 @@ impl<'a> FontsPanelView<'a> {
             craft_ui::runtime::frame::request_repaint_after(ui.ctx(), seconds);
         }
         panel.consent_prompt(ui, &env, &words, host.as_ref());
+        panel.batch_prompt(ui, &env, &texts, &env.units(), host.as_ref());
         panel.save_settings(host.as_ref());
         FontsPanelOutput { response: shown.output }
     }
