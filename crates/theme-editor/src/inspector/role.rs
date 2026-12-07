@@ -123,7 +123,7 @@ pub(super) fn role_view(
     }
     value_section(ui, token, modes, editing, out);
     from_section(ui, token, modes, editing, out);
-    // Used by (U8) has its place here: a section over the traced places of the role.
+    super::used_by::used_by(ui, editing);
     contrast_section(ui, token, modes, out);
 }
 

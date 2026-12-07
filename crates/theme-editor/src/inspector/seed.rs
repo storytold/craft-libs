@@ -123,6 +123,7 @@ pub(super) fn seed_view(ui: &mut Ui, seed: Seed, modes: &[Arc<ModeExplained>], e
     {
         MemoView::new("craft-theme-editor.inspector.edit", EditView { mode, rows, was, is, select: Outbox::new(&mut select) }, edit_view).show(ui);
     }
+    super::used_by::used_by(ui, editing);
     if let Some(selection) = select.pop() {
         out.select = Some(selection);
     }

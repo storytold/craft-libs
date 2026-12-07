@@ -45,6 +45,8 @@ pub struct GalleryDock<'a> {
     pub rows: (Row, Option<Row>),
     /// The roles whose places the preview outlines.
     pub roles: Vec<ColorToken>,
+    /// The preview's regions trace their components' styles (see `scenes::traces`).
+    pub traced: bool,
     /// The app scope the context bar shows; the shell takes a change after the dock.
     pub scope_app: Option<AppId>,
     /// The apps the scope offers.
