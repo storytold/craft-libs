@@ -800,3 +800,9 @@ the Nord palette, https://github.com/nordtheme/nord at 1cef71605416a222e57225b54
 (src/nord.css), under the MIT License: Copyright (c) 2016-present Sven Greb
 <development@svengreb.de> (https://www.svengreb.de). The upstream licence text is retained
 in licenses/nord/LICENSE.txt.
+crates/theme/themes/one-dark.json (the craft.one-dark built-in theme) takes its colour values
+from Atom's One Dark UI and syntax themes, https://github.com/atom/atom at
+1c3bd35ce238dc0491def9e1780d04748d8e18af (packages/one-dark-ui, packages/one-dark-syntax), under
+the MIT License: Copyright (c) 2014 GitHub Inc. (one-dark-ui) and Copyright (c) 2016 GitHub Inc.
+(one-dark-syntax). The upstream licence texts are retained in
+licenses/one-dark/one-dark-ui-LICENSE.txt and licenses/one-dark/one-dark-syntax-LICENSE.txt.
