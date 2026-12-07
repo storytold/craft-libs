@@ -346,6 +346,9 @@ impl StackDialog for HostedSaveForWeb {
     /// answered the save request with a path, as the dialog's own Save… does: without a path it asks for the file
     /// dialog as Save… does and answers none. A pending variant holds the confirmation until the choice resolves.
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
+        if let Some((_, result)) = self.accepted_after_variant.take() {
+            return Some(result);
+        }
         if self.variant_pending {
             self.confirm_after_variant = true;
             return None;

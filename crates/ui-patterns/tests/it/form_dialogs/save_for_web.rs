@@ -679,23 +679,29 @@ fn programmatic_save_waits_for_the_pending_variant() {
 
 #[trial]
 fn automation_waits_through_a_deferred_done_and_sees_acceptance_before_close() {
-    let (host, mut fixture) = ready_four_up(WebFormat::Png24);
-    let pane = variant_target(&fixture, "Optimized 3: ");
-    fixture.click(&pane);
-    let id = {
-        let mut host = host.borrow_mut();
-        let id = host.get_mut::<HostedSaveForWeb>().expect("open").id();
-        host.set_json_field(fixture.ctx(), id, "choice", "done".into()).unwrap();
-        assert!(!host.confirm_by_id(fixture.ctx(), id));
-        assert_eq!(host.held_state(id), Some(craft_ui::dialog::HeldOk::Waiting));
-        id
-    };
-    fixture.advance(1.0).frame(Vec::new());
-    assert_eq!(host.borrow().held_state(id), Some(craft_ui::dialog::HeldOk::Accepted));
-    fixture.settle();
-    let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("Done returns the settings");
-    assert_eq!(result.options.format, WebFormat::Gif);
-    assert!(result.path.is_none());
+    for confirm_again in [false, true] {
+        let (host, mut fixture) = ready_four_up(WebFormat::Png24);
+        let pane = variant_target(&fixture, "Optimized 3: ");
+        fixture.click(&pane);
+        let id = {
+            let mut host = host.borrow_mut();
+            let id = host.get_mut::<HostedSaveForWeb>().expect("open").id();
+            host.set_json_field(fixture.ctx(), id, "choice", "done".into()).unwrap();
+            assert!(!host.confirm_by_id(fixture.ctx(), id));
+            assert_eq!(host.held_state(id), Some(craft_ui::dialog::HeldOk::Waiting));
+            id
+        };
+        fixture.advance(1.0).frame(Vec::new());
+        assert_eq!(host.borrow().held_state(id), Some(craft_ui::dialog::HeldOk::Accepted));
+        if confirm_again {
+            assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id), "a second confirmation returns the accepted Done result");
+        } else {
+            fixture.settle();
+        }
+        let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("Done returns the settings");
+        assert_eq!(result.options.format, WebFormat::Gif);
+        assert!(result.path.is_none());
+    }
 }
 
 #[trial]
