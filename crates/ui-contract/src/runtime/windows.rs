@@ -141,10 +141,14 @@ pub(crate) struct Shared {
     /// The pass time until which a closed popup window's focus is on its way to the window it was opened from
     /// ([`FOCUS_HANDOFF_WAIT`]); cleared once a window of the app reports the focus.
     focus_handoff: Option<f64>,
-    /// The popup windows that opened to take the OS focus, and the windows a palette shown again hands the focus back
-    /// to, each with the pass time until which the focus is on its way to it ([`FOCUS_HANDOFF_WAIT`]); each is dropped
-    /// once its window reports the focus, closes or is no longer shown, or its wait is over.
+    /// The popup windows that opened to take the OS focus, each with the pass time until which the focus is on its way
+    /// to it ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window reports the focus, closes or is no longer shown,
+    /// or its wait is over.
     focus_opening: Vec<(ViewportId, f64)>,
+    /// The windows a palette shown again hands the focus back to, each with that palette and the pass time until which
+    /// the focus is on its way ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window reports the focus, closes or
+    /// is no longer shown, a third window has the focus, the user moves the focus, or its wait is over.
+    focus_returning: Vec<(ViewportId, ViewportId, f64)>,
 }
 
 /// One viewport's window record.
@@ -678,7 +682,12 @@ pub(crate) fn cycle_tool_window(ctx: &Context, current: ViewportId, forward: boo
     });
     let blocked = |viewport| overlay::modal_viewport(ctx, viewport).is_some();
     if let Some(viewport) = tool_window_focus_target(owner, current, &tools, forward, blocked) {
-        PerViewport::<Record>::with(ctx, viewport, |record| record.announce_focus = true);
+        // The user moved the focus: a palette shown again keeps it, and no focus is on its way back.
+        PerViewport::<Record>::with(ctx, viewport, |record| {
+            record.announce_focus = true;
+            record.focus_back = None;
+        });
+        shared(ctx, |shared| shared.focus_returning.clear());
         act(ctx, viewport, WindowAction::Focus);
     }
 }
@@ -1187,8 +1196,13 @@ fn follow_activity(ctx: &Context) {
             shared.focus_handoff = None;
         }
         shared.focus_opening.retain(|(popup, due)| windows.contains(popup) && !reported.contains(popup) && now < *due);
+        shared.focus_returning.retain(|(to, from, due)| {
+            let elsewhere = reported.iter().any(|window| window != to && window != from);
+            windows.contains(to) && !reported.contains(to) && !elsewhere && now < *due
+        });
         let opening = shared.focus_opening.iter().map(|(_, due)| *due);
-        shared.focus_handoff.into_iter().chain(opening).filter(|due| now < *due).reduce(f64::max)
+        let returning = shared.focus_returning.iter().map(|(_, _, due)| *due);
+        shared.focus_handoff.into_iter().chain(opening).chain(returning).filter(|due| now < *due).reduce(f64::max)
     });
     if let Some(due) = handoff.filter(|_| unfocused) {
         repaint::request_after(ctx, ViewportId::ROOT, due - now);

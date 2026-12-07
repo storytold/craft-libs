@@ -1449,6 +1449,97 @@ fn a_palette_shown_again_after_a_restore_gives_the_focus_back_to_the_main_window
         let level = builder_titled(&frame(&windows, false, false), "tool").1.window_level;
         assert_eq!(level, Some(egui::WindowLevel::AlwaysOnTop), "the focus is on its way to the main window");
     }
+
+    // Ctrl+F6 moves the focus to the shown palette before it takes the focus: the user's move stands.
+    let (windows, _, tool) = restored();
+    windows.root_info(ViewportInfo { minimized: Some(false), focused: Some(true), ..ViewportInfo::default() });
+    let ctrl_f6 = craft_ui::testing::input::key_press(egui::Key::F6, egui::Modifiers::CTRL);
+    craft_ui::runtime::frame::take_output(&windows.ctx);
+    let cycled = windows.frame(vec![ctrl_f6], vec![], |ui| {
+        Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+    });
+    // The app takes the frame's output before the next frame, which acts on the fired Ctrl+F6.
+    craft_ui::runtime::frame::take_output(&windows.ctx);
+    let next = frame(&windows, false, true);
+    assert!([cycled, next].iter().any(|out| out.commands.contains(&(tool, ViewportCommand::Focus))), "Ctrl+F6 focuses the palette");
+    windows.focus(tool);
+    let back: usize = (0..4).map(|_| focus_to_root(&frame(&windows, false, false))).sum();
+    assert_eq!(back, 0, "a palette the user focused with Ctrl+F6 keeps the focus");
+}
+
+/// Two palettes shown again after a restore: the one that takes the focus gives it back once, the other gives none
+/// back when it takes the focus later, and a third window that takes the focus ends the wait for the main window.
+#[trial]
+fn a_third_window_taking_the_focus_ends_the_focus_return() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), Arc::new(FakeSystem::new())));
+    let frame = |minimized: bool, root_focused: bool| {
+        windows.root_info(ViewportInfo { minimized: Some(minimized), focused: Some(root_focused), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            Palette::new("other", Some(WindowSpec::tool())).show(ui, |_, _| {});
+        })
+    };
+    let focus_to_root = |out: &Out| out.commands.iter().filter(|(id, command)| *id == ViewportId::ROOT && *command == ViewportCommand::Focus).count();
+    let first = frame(false, true);
+    let tool = builder_titled(&first, "tool").0;
+    let other = builder_titled(&first, "other").0;
+    for _ in 0..3 {
+        frame(false, true);
+    }
+    for _ in 0..3 {
+        frame(true, false);
+    }
+    let shown = (0..3).any(|_| frame(false, true).commands.contains(&(tool, ViewportCommand::Visible(true))));
+    assert!(shown, "the main window restored: the palettes are shown again");
+    windows.focus(tool);
+    assert_eq!(focus_to_root(&frame(false, false)), 1, "the shown palette took the focus: the main window gets it back");
+    windows.focus(other);
+    let back: usize = (0..3).map(|_| focus_to_root(&frame(false, false))).sum();
+    assert_eq!(back, 0, "the other palette took the focus from the first: it gives none back");
+    windows.focus(ViewportId::from_hash_of("no window"));
+    for _ in 0..2 {
+        frame(false, false);
+    }
+    let away = builder_titled(&frame(false, false), "tool").1.window_level;
+    assert_ne!(away, Some(egui::WindowLevel::AlwaysOnTop), "a third window took the focus: none is on its way to the main window");
+}
+
+/// On Wayland a palette shown again does not ask for the user's attention for the main window.
+#[trial]
+fn a_palette_shown_again_on_wayland_asks_no_attention_for_the_main_window() {
+    let windows = Windows::with(InstallSpec::new(
+        ShellInfo::default().os(Os::Linux).backend(Backend::Wayland).caps(Caps::native(Os::Linux)),
+        Arc::new(FakeSystem::new()),
+    ));
+    let frame = |minimized: bool, root_focused: bool| {
+        windows.root_info(ViewportInfo { minimized: Some(minimized), focused: Some(root_focused), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+        })
+    };
+    let first = frame(false, true);
+    let tool = builder_titled(&first, "tool").0;
+    for _ in 0..3 {
+        frame(false, true);
+    }
+    for _ in 0..3 {
+        frame(true, false);
+    }
+    let shown = (0..3).any(|_| frame(false, true).commands.contains(&(tool, ViewportCommand::Visible(true))));
+    assert!(shown, "the main window restored: the palette is shown again");
+    windows.focus(tool);
+    let to_root: usize = (0..4)
+        .map(|_| {
+            frame(false, false)
+                .commands
+                .iter()
+                .filter(|(id, command)| {
+                    *id == ViewportId::ROOT && matches!(command, ViewportCommand::Focus | ViewportCommand::RequestUserAttention(_))
+                })
+                .count()
+        })
+        .sum();
+    assert_eq!(to_root, 0, "the main window gets no attention request");
 }
 
 /// A tool window asks for the Windows tool-window style, and a document window, a tool window with a taskbar entry
