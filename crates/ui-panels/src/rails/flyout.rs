@@ -23,6 +23,20 @@ use std::sync::Arc;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+/// What the release of the press that opened a [`FlyoutButton`]'s flyout does away from the flyout and the button. An
+/// app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum FlyoutReleaseAway {
+    /// The flyout closes and picks nothing, as the reference application's flyouts do (photocraft#17831).
+    #[default]
+    Closes,
+    /// The flyout stays open and picks nothing: only a release over a row or the tear-off bar ends it. FilmCraft's,
+    /// whose tool flyouts stayed open.
+    StaysOpen,
+}
+
 /// The face over the whole button.
 const FACE: PartKey = PartKey::new("face");
 /// Tool slots reveal their flyout after 150 ms; other popup holds keep the shared default.
@@ -184,6 +198,9 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     /// when the tool is not the shown one, opens its flyout.
     #[prop(vis = "pub(crate)")]
     reveal_row: Option<usize>,
+    /// The key the flyout's rows are keyed under: `<row_keys>.<tool key>`.
+    #[prop(vis = "pub(crate)")]
+    row_keys: Option<std::sync::Arc<str>>,
     /// The index of the tool among `tools` whose row wears the target mark while the flyout is open.
     #[prop(vis = "pub(crate)")]
     marked_row: Option<usize>,
@@ -221,6 +238,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             idle_icon: None,
             context_selects: false,
             reveal_row: None,
+            row_keys: None,
             marked_row: None,
             resolved: None,
             laid: None,
@@ -472,6 +490,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let idle = self.idle(cx.resolved.selected == Some(true));
         let popup = cx.popup("menu");
         let (tools, shown, tips, marked, tear_off) = (self.tools, self.shown, self.tips, self.marked_row, self.tear_off);
+        let row_keys = self.row_keys.clone();
         let lead = self.lead_row.clone().map(|label| (label, self.idle_glyph()));
         let name = self.laid.as_ref().and_then(|laid| laid.resolved.get(laid.shown)).and_then(Option::as_ref).map(|resolved| resolved.label.clone());
         let name = name.map_or(Label::Empty, Label::Shared);
@@ -498,6 +517,10 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                         let mut item = MenuItem::command(tool.command.clone()).check(tool.id == *shown && !idle);
                         if let Some(icon) = &tool.icon {
                             item = item.icon(icon.clone());
+                        }
+                        // A keyed tool's row is `<row keys>.<tool key>`; a tool without a key has none.
+                        if let (Some(owner), Some(key)) = (row_keys.as_deref(), tool.key.as_deref()) {
+                            item = item.automation_key(crate::runtime::access::part_key(owner, key));
                         }
                         let row = match tips.filter(|tips| tips.has(&tool.id)) {
                             Some(tips) => item.show_with_tip(ui, |ui| tips.show(&tool.id, ui)),
@@ -534,10 +557,13 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         } else if let Some(pointer) = torn {
             self.torn_off = Some(pointer);
             popup.close(cx);
-        } else if released.is_some_and(|pos| !flyout.contains(pos) && !cx.rect.contains(pos)) {
+        } else if released.is_some_and(|pos| !flyout.contains(pos) && !cx.rect.contains(pos))
+            && cx.env.get::<FlyoutReleaseAway>() == FlyoutReleaseAway::Closes
+        {
             // The press that opened the flyout, released away from it and from the button, closes it and picks
-            // nothing, as the reference application's flyouts do (photocraft#17831). With the pointer away from the
-            // rail, nothing else runs its view again to show the flyout closed.
+            // nothing, as the reference application's flyouts do (photocraft#17831); `FlyoutReleaseAway::StaysOpen`
+            // keeps it open. With the pointer away from the rail, nothing else runs its view again to show the
+            // flyout closed.
             popup.close_and_refresh(cx);
         }
     }

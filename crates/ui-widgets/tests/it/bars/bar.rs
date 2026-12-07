@@ -6,22 +6,28 @@ use craft_behavior::IconId;
 use craft_behavior::kurbo::Size;
 use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
-use craft_ui::bars::{Bar, BarKind, BreadcrumbBar, StatusItem, StatusMessage, StatusProgress, StatusReadout, StatusValues, path_crumbs};
+use craft_ui::bars::{
+    Bar, BarGroup, BarKind, BreadcrumbBar, StatusItem, StatusMessage, StatusMessageLook, StatusProgress, StatusReadout, StatusValues, path_crumbs,
+};
 use craft_ui::buttons::{Button, IconButton, Link};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::Text;
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
+use craft_ui::runtime::commands::EditCommands;
+use craft_ui::runtime::env::with_env;
 use craft_ui::style::GlyphRole;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::layout::Block;
+use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, shrink_least_runs, trial};
 use craft_ui::text::TextField;
-use egui::{Rect, Vec2};
+use egui::{Event, Key, Modifiers, Rect, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 const SLACK: f32 = 0.5;
 
@@ -268,6 +274,34 @@ fn header(width: f32) -> Vec<Rect> {
     });
     fixture.room(Vec2::new(width, 80.0)).settle();
     seen.borrow().clone()
+}
+
+/// A row that fills a bar of two rows spans the bar, so its members spread to both edges: a bin header's count sits at
+/// the end edge after a search field at the field length.
+#[trial]
+fn a_row_that_fills_a_two_row_bar_spans_it() {
+    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let bar = Bar::new("Header", BarKind::Tool).rows(std::num::NonZeroU8::MIN.saturating_add(1)).show(ui, |ui, _| {
+            Text::new("Path").show(ui);
+            Row::new().fill_width().align(craft_ui::contract::RowAlign::SpaceBetween).show(ui, |ui, _| {
+                let mut search = String::new();
+                let field = TextField::search("Search", Bind::bound(&mut search)).show(ui).response.rect;
+                let count = Text::new("12 items").show(ui).rect;
+                (field, count)
+            })
+        });
+        if let Some((field, count)) = bar.inner.and_then(|row| row.inner) {
+            out.set((bar.output.response.rect, field, count));
+        }
+    });
+    fixture.room(Vec2::new(600.0, 120.0)).settle();
+    let (bar, field, count) = seen.get();
+    assert!(
+        count.max.x > bar.center().x && count.min.x > field.max.x + field.width(),
+        "the count stays beside the field: {field:?} {count:?} in {bar:?}"
+    );
 }
 
 #[trial]
@@ -912,4 +946,395 @@ fn a_narrow_status_bar_drops_its_ranked_trailing_members_before_it_cuts_its_mess
         shown.iter().any(|(_, [_, message, position, _])| position.is_none() && message.is_some_and(|rect| rect.width() < whole - SLACK)),
         "a narrow bar drops the position, then cuts the message"
     );
+}
+
+/// A status bar `width` wide whose trailing group shows an export's progress with the time `left` holds; `bar` gets
+/// the progress bar's rect.
+fn time_left_fixture(left: Rc<Cell<Duration>>, bar: Rc<Cell<Rect>>) -> Fixture {
+    Fixture::new(move |ui| {
+        Bar::new("Status", BarKind::Status)
+            .trailing(|ui, _| {
+                let output = StatusProgress::new("Exporting", Some(0.46)).remaining(Some(left.get())).cancel("Cancel").show(ui);
+                bar.set(output.response.rect);
+            })
+            .show(ui, |ui, _| {
+                Text::new("Ready").show(ui);
+            });
+    })
+}
+
+/// A keyed task keys its bar and its cancel button under its key, and a click on the keyed cancel reports the cancel.
+#[trial]
+fn a_keyed_task_keys_its_bar_and_cancel_under_its_key() {
+    let cancelled = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&cancelled);
+    let mut fixture = Fixture::new(move |ui| {
+        Bar::new("Status", BarKind::Status)
+            .trailing(|ui, _| {
+                let output = StatusProgress::new("Exporting", Some(0.46)).cancel("Cancel").automation_key("status.job").show(ui);
+                seen.set(seen.get() || output.cancelled);
+            })
+            .show(ui, |ui, _| {
+                Text::new("Ready").show(ui);
+            });
+    });
+    fixture.settle();
+    let one = |fixture: &Fixture, key: &str| {
+        let keyed = fixture.tree().find_key(key);
+        let [node] = keyed.as_slice() else { panic!("{key} names one node, not {}", keyed.len()) };
+        fixture.target(*node).unwrap_or_else(|| panic!("{key} is on screen"))
+    };
+    let bar = one(&fixture, "status.job.progress");
+    let cancel = one(&fixture, "status.job.cancel");
+    assert!(craft_ui::testing::relations::left_of(bar.rect, cancel.rect), "the bar leads, the cancel follows: {:?} {:?}", bar.rect, cancel.rect);
+    fixture.click(&cancel).settle();
+    assert!(cancelled.get(), "the keyed cancel cancels the task");
+}
+
+/// The time left after an export's percentage goes from hours to seconds while the bar's start stays where it was, so
+/// the progress does not jump as its estimate shortens (production reserved the longest clock's room).
+#[trial]
+fn status_progress_start_holds_while_the_time_left_changes() {
+    let (left, bar) = (Rc::new(Cell::new(Duration::from_secs(9 * 3600 + 59 * 60 + 59))), Rc::new(Cell::new(Rect::NOTHING)));
+    let mut fixture = time_left_fixture(Rc::clone(&left), Rc::clone(&bar));
+    fixture.room(Vec2::new(900.0, 80.0)).settle();
+    let (long, long_texts) = (bar.get(), fixture.texts().iter().map(|run| run.text.clone()).collect::<Vec<_>>());
+    left.set(Duration::from_secs(1));
+    fixture.settle();
+    let short_texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(short_texts.iter().any(|text| !long_texts.contains(text)), "the time left did not change its text: {short_texts:?}");
+    let short = bar.get();
+    assert!(long.width() > 0.0, "the progress bar shows");
+    assert!((short.left() - long.left()).abs() < SLACK, "the bar's start moved from {} to {} as the time left shortened", long.left(), short.left());
+}
+
+/// A status bar `width` wide showing `message` after a readout.
+fn message_fixture(message: StatusMessage, width: f32) -> Fixture {
+    message_fixture_in(StatusMessageLook::Body, message, width)
+}
+
+/// [`message_fixture`] in an app whose status messages read in `look`.
+fn message_fixture_in(look: StatusMessageLook, message: StatusMessage, width: f32) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(look);
+            },
+            |ui| {
+                Bar::new("Status", BarKind::Status).show(ui, |ui, _| {
+                    Text::new("Doc: 25M/30M").show(ui);
+                    message.show(ui);
+                });
+            },
+        );
+    });
+    fixture.room(Vec2::new(width, 80.0)).settle();
+    fixture
+}
+
+/// A message that starts its status bar has no member before it for its rule to separate: it starts where any first
+/// member starts, at the bar's padding, and keeps that place while the trailing group or the width changes.
+#[trial]
+fn a_status_message_that_starts_the_bar_drops_its_rule_and_its_room() {
+    const MESSAGE: &str = "Rendering on the CPU";
+    let start = |first_is_message: bool, width: f32| {
+        let mut fixture = Fixture::new(move |ui| {
+            Bar::new("Status", BarKind::Status).show(ui, |ui, _| {
+                if first_is_message {
+                    StatusMessage::new(MESSAGE).show(ui);
+                } else {
+                    Text::new(MESSAGE).show(ui);
+                }
+            });
+        });
+        fixture.room(Vec2::new(width, 80.0)).settle();
+        fixture.texts().iter().find(|run| run.text == MESSAGE).map(|run| run.rect.left()).expect("the first member is painted")
+    };
+    let (message, text) = (start(true, 600.0), start(false, 600.0));
+    assert!((message - text).abs() < SLACK, "a leading message starts at {message}, a leading text at {text}: the rule kept its room");
+    assert!((start(true, 300.0) - message).abs() < SLACK, "the leading message moved with the bar's width");
+
+    // After a member, the message keeps its rule's room: it starts farther past the readout than members spaced
+    // without a rule.
+    let after = message_fixture(StatusMessage::new(MESSAGE), 600.0);
+    let shown = |fixture: &Fixture, text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect).expect("painted");
+    let gap_with_rule = shown(&after, MESSAGE).left() - shown(&after, "Doc: 25M/30M").right();
+    let mut plain = Fixture::new(|ui| {
+        Bar::new("Status", BarKind::Status).show(ui, |ui, _| {
+            Text::new("Doc: 25M/30M").show(ui);
+            Text::new(MESSAGE).show(ui);
+        });
+    });
+    plain.room(Vec2::new(600.0, 80.0)).settle();
+    let gap_plain = shown(&plain, MESSAGE).left() - shown(&plain, "Doc: 25M/30M").right();
+    assert!(gap_with_rule > gap_plain + SLACK, "the rule after a readout lost its room: {gap_with_rule} against {gap_plain}");
+}
+
+/// In the Caption look, a message too long for its status bar ends in an ellipsis, shows whole in its tooltip, and a
+/// press, Select All and Copy copy it whole; a message with a command is a link, which offers no text to select. In the
+/// default Body look the message is plain text, as it always was: there is nothing to select.
+#[trial]
+fn a_status_message_selects_and_copies_its_whole_text() {
+    const LONG: &str = "Couldn't save /projects/2026/posters/summer-festival/poster-final-v12.indd: the disk is full";
+    let mut plain = message_fixture(StatusMessage::new(LONG).tone(Tone::Bad), 360.0);
+    let at = plain.texts().iter().find(|run| run.text == LONG).map(|run| run.rect).expect("the message is painted");
+    plain.click_at(at.center());
+    plain.key(Key::A, Modifiers::COMMAND);
+    plain.frame(vec![Event::Copy]);
+    assert!(plain.copied().is_empty(), "the default look's message copied {:?}: it is no selectable text", plain.copied());
+
+    let mut fixture = message_fixture_in(StatusMessageLook::Caption, StatusMessage::new(LONG).tone(Tone::Bad), 360.0);
+    let cut = fixture.texts().iter().find(|run| run.text == LONG).cloned().expect("the message is painted");
+    assert!(cut.elided, "the message fits a 360-point bar: the trial needs it cut");
+
+    fixture.frame(vec![moved(cut.rect.center())]);
+    fixture.advance(craft_ui::contract::tooltip::DELAY);
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == LONG && !run.elided), "the cut message does not show whole in a tooltip");
+
+    fixture.click_at(cut.rect.center());
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.frame(vec![Event::Copy]);
+    assert_eq!(fixture.copied(), [LONG], "Select All and Copy did not copy the whole message");
+
+    let mut link = message_fixture_in(StatusMessageLook::Caption, StatusMessage::new("Rendering on the CPU").command(EditCommands::Undo), 900.0);
+    assert!(link.press_only_stops().is_empty(), "the link form offers text to select");
+    let shown = link.texts().iter().find(|run| run.text == "Rendering on the CPU").map(|run| run.rect).expect("the link is painted");
+    link.click_at(shown.center());
+    link.key(Key::A, Modifiers::COMMAND);
+    link.frame(vec![Event::Copy]);
+    assert!(link.copied().is_empty(), "the link form copied {:?}", link.copied());
+}
+
+/// A message that fits its bar is painted whole, in either look, also after a shorter message stood in its place: it
+/// is cut only where the bar runs out of room.
+#[trial]
+fn a_message_that_fits_its_bar_is_not_cut() {
+    const LONG: &str = "8 media file(s) are missing; File > Link Media… reconnects them";
+    // A much shorter message, and one a hair narrower than the next.
+    for before in ["Ready", "3 media file(s) are missing; File > Link Media… reconnects them"] {
+        for look in [StatusMessageLook::Body, StatusMessageLook::Caption] {
+            for job in [true, false] {
+                let message = Rc::new(Cell::new(before));
+                let shown = Rc::clone(&message);
+                let mut fixture = Fixture::new(move |ui| {
+                    let text = shown.get();
+                    with_env(
+                        ui,
+                        |overrides| {
+                            overrides.values.set(look);
+                        },
+                        |ui| {
+                            Bar::new("Status", BarKind::Status)
+                                .trailing(|ui, _| {
+                                    if job {
+                                        StatusProgress::new("Exporting…", Some(0.4)).cancel("Cancel").show(ui);
+                                    }
+                                })
+                                .show(ui, |ui, _| {
+                                    StatusMessage::new(text).show(ui);
+                                });
+                        },
+                    );
+                });
+                fixture.room(Vec2::new(1440.0, 80.0)).settle();
+                message.set(LONG);
+                fixture.settle();
+                let painted = fixture.texts().iter().find(|run| run.text == LONG).cloned().expect("the message is painted");
+                assert!(
+                    !painted.elided,
+                    "{look:?}, job {job}, after {before:?}: the message was cut at {} in a 1440-point bar",
+                    painted.rect.width()
+                );
+            }
+        }
+    }
+}
+
+/// The rects of a start readout, two middle buttons and an end readout in a bar `width` wide whose middle drops.
+fn middle_drops(width: f32) -> [Rect; 4] {
+    let seen = Rc::new(Cell::new([Rect::NOTHING; 4]));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut rects = [Rect::NOTHING; 4];
+        Bar::new("Monitor controls", BarKind::Options).show_middle_drops(ui, |ui, group| match group {
+            BarGroup::Start => rects[0] = Text::new("00:00:01:12").show(ui).rect,
+            BarGroup::Middle => {
+                rects[1] = Button::new("Fit").show(ui).rect;
+                rects[2] = Button::new("Settings").show(ui).rect;
+            }
+            _ => rects[3] = Text::new("00:00:30:00").show(ui).rect,
+        });
+        out.set(rects);
+    });
+    fixture.room(Vec2::new(width, 300.0)).settle();
+    seen.get()
+}
+
+/// The rect of the bar and of its one button, under a picture or not.
+fn bar_and_member(under_picture: bool) -> (Rect, Rect) {
+    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut member = Rect::NOTHING;
+        let bar = Bar::new("Monitor controls", BarKind::Options);
+        let bar = if under_picture { bar.under_picture() } else { bar };
+        let shown = bar.show(ui, |ui, _| member = Button::new("Fit").show(ui).rect);
+        out.set((shown.response.rect, member));
+    });
+    fixture.room(Vec2::new(600.0, 300.0)).settle();
+    seen.get()
+}
+
+#[trial]
+fn a_bar_under_a_picture_keeps_its_side_pad_and_drops_the_pad_above_and_below() {
+    let (bar, member) = bar_and_member(false);
+    let (under, under_member) = bar_and_member(true);
+    assert!(under.height() < bar.height(), "a bar under a picture ({under:?}) is no shorter than a standard bar ({bar:?})");
+    assert!(under_member.height() >= member.height() - SLACK, "its member shrank: {under_member:?} against {member:?}");
+    assert!(under_member.min.y - under.min.y < member.min.y - bar.min.y, "its member stands as far below its top: {under:?} {under_member:?}");
+    assert!(
+        (under_member.min.x - under.min.x - (member.min.x - bar.min.x)).abs() < SLACK,
+        "its side pad changed: {under:?} {under_member:?} against {bar:?} {member:?}"
+    );
+}
+
+#[trial]
+fn a_bar_whose_middle_drops_keeps_one_line_while_it_fits_and_centres_the_middle_below_when_not() {
+    let wide = middle_drops(900.0);
+    let line = wide[0].center().y;
+    assert!(wide.iter().all(|rect| (rect.center().y - line).abs() < SLACK), "a wide bar holds its groups on one line: {wide:?}");
+    assert!(wide[0].max.x <= wide[1].min.x && wide[2].max.x <= wide[3].min.x, "the groups are out of reading order: {wide:?}");
+    // Narrower than the three groups side by side, wider than the readouts.
+    let width = (wide[3].width() + wide[0].width()) + (wide[2].max.x - wide[1].min.x) / 2.0 + 40.0;
+    let narrow = middle_drops(width);
+    let (start, end) = (narrow[0], narrow[3]);
+    assert!((start.center().y - end.center().y).abs() < SLACK, "the start and end groups left the first line: {narrow:?}");
+    assert!(start.max.x <= end.min.x, "the start and end groups overlap: {narrow:?}");
+    let middle = narrow[1].union(narrow[2]);
+    assert!(middle.min.y >= start.max.y.max(end.max.y), "the middle group did not move under the first line: {narrow:?}");
+    assert!((middle.center().x - width / 2.0).abs() < 2.0, "the middle line is not centred in {width}: {middle:?}");
+    for rect in narrow {
+        assert!(rect.min.x >= -SLACK && rect.max.x <= width + SLACK, "{rect:?} lies past the bar's edge at {width}");
+    }
+    // At the narrowest width the groups still never overlap.
+    let tightest = middle_drops(start.width() + end.width() + 8.0);
+    for (at, a) in tightest.iter().enumerate() {
+        for b in &tightest[at + 1..] {
+            assert!(!a.shrink(0.5).intersects(b.shrink(0.5)), "{a:?} overlaps {b:?} at the narrowest width");
+        }
+    }
+}
+
+/// The height of each option row of the open list of a select over three scales, shown in a status bar or not.
+fn scale_rows(in_status_bar: bool) -> Vec<f32> {
+    let select = |ui: &mut egui::Ui| {
+        let entries = [Entry::new(0u8, "8 Bit"), Entry::new(1u8, "Float"), Entry::new(2u8, "HDR")];
+        Select::new("Signal scale", Bind::given(0u8), &entries).show(ui);
+    };
+    let mut fixture = Fixture::new(move |ui| {
+        if in_status_bar {
+            Bar::new("Status", BarKind::Status).trailing(|ui, _| select(ui)).show(ui, |ui, _| Text::new("Ready").show(ui));
+        } else {
+            select(ui);
+        }
+    });
+    fixture.room(Vec2::new(480.0, 400.0)).settle();
+    let field = *fixture.by_role(Role::COMBO_BOX).first().expect("the select");
+    fixture.click(&field).settle();
+    fixture.by_role(Role::LIST_BOX_OPTION).iter().map(|option| option.rect.height()).collect()
+}
+
+/// A pick list opened from a status bar's small controls is a layer of its own: its rows stand as tall as those of
+/// the same list opened outside any bar, not at the bar's small size.
+#[trial]
+fn a_select_in_a_status_bar_opens_its_list_at_the_standard_row_height() {
+    let plain = scale_rows(false);
+    let in_bar = scale_rows(true);
+    assert_eq!(in_bar.len(), 3, "the bar's list shows its three options: {in_bar:?}");
+    assert_eq!(plain.len(), 3, "the plain list shows its three options: {plain:?}");
+    for (bar, standard) in in_bar.iter().zip(&plain) {
+        assert!((bar - standard).abs() < SLACK, "a row of the status bar's list is {bar} tall, the standard list's {standard}");
+    }
+}
+
+/// A press on a bar's bare surface, held and then released: whether the held press counted as captured (Escape goes
+/// to it and tooltips wait for it), and whether the bar reported the click as `surface_clicked`.
+fn surface_press(press: craft_ui::bars::BarBackgroundPress) -> (bool, bool) {
+    use craft_ui::testing::pointer::{self, release};
+    let shown = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, false)));
+    let out = Rc::clone(&shown);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut button = Rect::NOTHING;
+        let bar = Bar::new("Status", BarKind::Status).background_press(press).show(ui, |ui, _| {
+            button = Button::new("Open").show(ui).rect;
+        });
+        let clicked = out.get().2 || bar.output.surface_clicked;
+        out.set((bar.output.response.rect, button, clicked));
+    });
+    fixture.room(Vec2::new(400.0, 80.0)).settle();
+    let (bar, button, _) = shown.get();
+    let at = egui::pos2(bar.right() - 8.0, bar.center().y);
+    assert!(bar.contains(at) && !button.contains(at), "the press lands on the bar's bare surface: {at:?} in {bar:?}, past {button:?}");
+    fixture.frame(vec![moved(at), pointer::press(at)]).settle();
+    let captured = pointer::press_captured(fixture.ctx());
+    fixture.frame(vec![release(at)]).settle();
+    (captured, shown.get().2)
+}
+
+/// A bar that lets background presses pass through holds none of a press on its bare surface and reports no click
+/// there; one that takes surface clicks reports it.
+#[trial]
+fn a_pass_through_bar_holds_no_surface_press_and_a_click_bar_reports_its_click() {
+    use craft_ui::bars::BarBackgroundPress;
+    assert_eq!(surface_press(BarBackgroundPress::PassThrough), (false, false), "the press passes through the bar");
+    let (_, clicked) = surface_press(BarBackgroundPress::Click);
+    assert!(clicked, "a bar that takes surface clicks reports one");
+}
+
+/// A neutral status message reads in the faint ink by default, quieter than the bar's other text, and in the muted ink
+/// under `StatusMessageLook::Caption` (FilmCraft's).
+#[trial]
+fn a_neutral_status_message_reads_faint_by_default_and_muted_in_the_caption_look() {
+    use craft_ui::display::Shade;
+    use craft_ui::text::SelectableText;
+    fn ink(show: impl Fn(&mut egui::Ui) + 'static) -> craft_ui::style::TextLook {
+        let mut fixture = Fixture::new(show);
+        fixture.settle();
+        // The default look shows plain text; the Caption look selectable text.
+        let style = [std::any::type_name::<SelectableText<'static>>(), std::any::type_name::<craft_ui::display::Text>()]
+            .into_iter()
+            .find_map(|name| fixture.styles_of(name).into_iter().next())
+            .expect("the text resolved its style");
+        style.looks.texts.first().cloned().expect("the text has a text look")
+    }
+    let message = |look: Option<StatusMessageLook>| {
+        ink(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    if let Some(look) = look {
+                        overrides.values.set(look);
+                    }
+                },
+                |ui| {
+                    Bar::new("Status", BarKind::Status).show(ui, |ui, _| {
+                        StatusMessage::new("Ready").show(ui);
+                    });
+                },
+            );
+        })
+    };
+    let shaded = |shade: Shade| {
+        ink(move |ui| {
+            SelectableText::new("Ready", "Ready").shade(shade).show(ui);
+        })
+    };
+    let (faint, muted, normal) = (shaded(Shade::Faint), shaded(Shade::Muted), shaded(Shade::Normal));
+    assert_ne!(faint.color, normal.color, "the theme tells the faint ink from the normal one");
+    let default = message(None);
+    assert_eq!(default.color, faint.color, "a neutral message reads faint by default");
+    assert_eq!(message(Some(StatusMessageLook::Body)).color, faint.color, "the Body look is the default");
+    assert_eq!(message(Some(StatusMessageLook::Caption)).color, muted.color, "the Caption look reads muted");
 }
