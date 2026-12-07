@@ -71,7 +71,7 @@ impl IconicSizes {
         let size = &cx.tokens.size;
         let gap = &cx.tokens.space.gap;
         let (grip, band, separator) = match cx.env::<IconGroupSeparator>() {
-            IconGroupSeparator::Grip => (super::group::grip_strip(cx.tokens), 0.0, gap.tight),
+            IconGroupSeparator::Grip => (super::group::grip_strip(cx), 0.0, gap.tight),
             IconGroupSeparator::Rule => (0.0, gap.inline, gap.stack + cx.rule(RuleKind::Edge).width.points(cx.frame_ctx().pixels_per_point())),
         };
         IconicSizes { column: DockSizes::style(cx), cell: size.rail.button, grip, band, separator, labels: size.rail.width * LABELS_IN_RAIL_WIDTHS }
@@ -110,8 +110,8 @@ pub enum IconicMode {
 #[env(style)]
 #[non_exhaustive]
 pub enum IconGroupSeparator {
-    /// Each group has a grip strip above its first icon, which shows the dock's grip marks (`shape.grip`, in
-    /// `line.grip`) and drags the group.
+    /// Each group has a grip strip above its first icon, which shows the dock's grip marks (in `line.grip`, unless
+    /// the app sets [`DockGripMarks::Hidden`](super::DockGripMarks::Hidden)) and drags the group.
     #[default]
     Grip,
     /// No grip strips: a group's first icon stands right under the column's bar, and an edge rule (`line.border`) lies
