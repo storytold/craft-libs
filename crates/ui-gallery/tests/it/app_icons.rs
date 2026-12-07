@@ -32,7 +32,7 @@ fn says(fixture: &Fixture, words: &str) -> bool {
 }
 
 /// The theme workspace over a library theme naming the set, with the App icons preview and panel in front; the running
-/// app has no entry in the set, and a Replace master… pick answers with the square.
+/// app has no entry in the set, and a Replace… pick answers with the square.
 #[trial]
 fn a_replaced_app_icon_shows_in_the_preview_while_the_root_keeps_the_library_set_and_frames_idle() {
     let tmp = tempfile::tempdir().unwrap();
@@ -58,15 +58,16 @@ fn a_replaced_app_icon_shows_in_the_preview_while_the_root_keeps_the_library_set
     }
     assert!(says(&fixture, "Trial (shipped)"), "the running app shows the icon it ships");
 
-    let edit = fixture.by_label("Edit").expect("the running app's row");
-    fixture.access(AccessActionKind::ScrollIntoView, &edit).settle();
-    let edit = fixture.by_label("Edit").expect("the running app's row");
-    fixture.click(&edit).settle();
-    let replace = fixture.by_label("Replace master…").expect("Replace master… on the picked app");
+    // The app's source cell picks its icon; the Inspector then shows it with Replace….
+    let cell = fixture.by_label("Trial").expect("the running app's source cell");
+    fixture.access(AccessActionKind::ScrollIntoView, &cell).settle();
+    let cell = fixture.by_label("Trial").expect("the running app's source cell");
+    fixture.click(&cell).settle();
+    let replace = fixture.by_label("Replace…").expect("Replace… in the Inspector on the picked app");
     fixture.access(AccessActionKind::ScrollIntoView, &replace).settle();
-    let replace = fixture.by_label("Replace master…").expect("Replace master… on the picked app");
+    let replace = fixture.by_label("Replace…").expect("Replace… in the Inspector on the picked app");
     fixture.click(&replace).settle();
-    assert_eq!(files.requests().len(), 1, "Replace master… asked for a file");
+    assert_eq!(files.requests().len(), 1, "Replace… asked for a file");
     assert!(says(&fixture, "Trial (replaced)"), "the preview follows the replace");
     let library = Arc::clone(gallery.borrow().viewer().env.loaded_app_icon_sets());
     let aurora = library.get(&AppIconSetId::parse_user("aurora").unwrap()).expect("the library's set");

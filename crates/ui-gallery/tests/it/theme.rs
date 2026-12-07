@@ -5,7 +5,7 @@ use crate::menus::menu_item;
 use craft_behavior::Mixed;
 use craft_host::target::Os;
 use craft_settings::{Location, OpenOptions, SettingsStore};
-use craft_theme::{AppSizes, ContrastChoice, ContrastIntent, Size, ThemeId};
+use craft_theme::{AppSizes, ContrastChoice, Radius, Size, ThemeId};
 use craft_theme_editor::SessionKey;
 use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::runtime::access::Role;
@@ -72,23 +72,25 @@ fn an_edit_in_basics_reaches_the_open_session_and_undoes_from_the_shell() {
     let mut fixture = app_fixture(Rc::clone(&gallery));
     fixture.room(egui::vec2(1400.0, 900.0)).settle();
     let id = ThemeId::parse_user("mine").unwrap();
-    let intent = |gallery: &Gallery| {
+    let buttons = |gallery: &Gallery| {
         let session = gallery.viewer().themes.sessions.get(&id).expect("the library theme is open");
         assert!(!session.is_read_only(), "its file arrived");
-        session.draft().contrast_intent
+        session.draft().shape.and_then(|shape| shape.button_radius)
     };
-    assert_eq!(intent(&gallery.borrow()), ContrastIntent::Standard);
+    assert_eq!(buttons(&gallery.borrow()), None, "the theme leaves the buttons' radius to the density");
 
-    let low = fixture.by_label("Low").expect("the Basics panel is in front");
-    fixture.click(&low).settle();
-    assert_eq!(intent(&gallery.borrow()), ContrastIntent::Low, "the edit reached the session");
-    let low = fixture.by_label("Low").expect("the Basics panel shows");
-    assert_eq!(fixture.tree().toggled_of(low.node), Some(Mixed::Same(true)), "the field shows the new value");
+    // The density's buttons are full, so the toggle turns Full off and the draft names a radius.
+    let full = fixture.by_label("Full").expect("the Basics panel's Buttons row is in front");
+    assert_eq!(fixture.tree().toggled_of(full.node), Some(Mixed::Same(true)));
+    fixture.click(&full).settle();
+    assert!(buttons(&gallery.borrow()).is_some_and(|radius| radius < Radius::Full.px()), "the edit reached the session");
+    let full = fixture.by_label("Full").expect("the Basics panel shows");
+    assert_eq!(fixture.tree().toggled_of(full.node), Some(Mixed::Same(false)), "the field shows the new value");
 
     fixture.key(egui::Key::Z, egui::Modifiers::COMMAND).settle();
-    assert_eq!(intent(&gallery.borrow()), ContrastIntent::Standard, "Cmd+Z restores it");
-    let low = fixture.by_label("Low").expect("the Basics panel shows");
-    assert_eq!(fixture.tree().toggled_of(low.node), Some(Mixed::Same(false)), "and the field shows it");
+    assert_eq!(buttons(&gallery.borrow()), None, "Cmd+Z restores it");
+    let full = fixture.by_label("Full").expect("the Basics panel shows");
+    assert_eq!(fixture.tree().toggled_of(full.node), Some(Mixed::Same(true)), "and the field shows it");
 }
 
 /// The 1400x900 theme workspace with the Problems tab in front and its appearance counts in.
@@ -247,18 +249,18 @@ fn the_conflict_question_orders_its_buttons_by_role_for_the_platform() {
     let (gallery, mut fixture) = theme_workspace(tmp.path(), "mine");
     let id = ThemeId::parse_user("mine").unwrap();
     assert!(gallery.borrow().viewer().themes.sessions.get(&id).is_some_and(|session| !session.is_read_only()), "the theme's file arrived");
-    let low = fixture.by_label("Low").expect("the Basics panel is in front");
-    fixture.click(&low).settle();
+    let full = fixture.by_label("Full").expect("the Basics panel is in front");
+    fixture.click(&full).settle();
 
     let mut other = library_store(tmp.path());
     let stamp = other.theme_stamp(&id).unwrap().expect("listed");
     let rewritten = LIBRARY_THEME.replace(r#""name":"Mine""#, r#""name":"Mine, by another app""#);
     other.save_theme(&id, rewritten.as_bytes(), stamp).expect("the other app saves");
 
-    let file = fixture.by_label("File").expect("the theme workspace's bar has the File menu");
-    fixture.click(&file).settle();
-    let save = fixture.by_label("Save").expect("the File menu offers Save");
-    fixture.click(&save).settle();
+    for name in ["File", "Save"] {
+        let item = menu_item(&fixture, name);
+        fixture.click(&item).settle();
+    }
 
     let answers = [
         ("Reload", DialogRole::Alternate),
@@ -310,23 +312,24 @@ fn edited_labels(gallery: &Gallery) -> Vec<String> {
 fn edit_menu_undo_and_redo_step_the_draft_and_the_theme_select_marks_it_edited() {
     let (gallery, mut fixture, _tmp) = mine_workspace();
     let id = ThemeId::parse_user("mine").unwrap();
-    let intent = |gallery: &Gallery| gallery.viewer().themes.sessions.get(&id).expect("open").draft().contrast_intent;
+    let buttons_set =
+        |gallery: &Gallery| gallery.viewer().themes.sessions.get(&id).expect("open").draft().shape.and_then(|shape| shape.button_radius).is_some();
     assert!(edited_labels(&gallery.borrow()).is_empty(), "nothing is edited yet");
-    let low = fixture.by_label("Low").expect("the Basics panel is in front");
-    fixture.click(&low).settle();
-    assert_eq!(intent(&gallery.borrow()), ContrastIntent::Low);
+    let full = fixture.by_label("Full").expect("the Basics panel is in front");
+    fixture.click(&full).settle();
+    assert!(buttons_set(&gallery.borrow()));
     assert_eq!(edited_labels(&gallery.borrow()), ["Mine (edited)"], "the edit marks the theme");
     for name in ["Edit", "Undo"] {
         let item = menu_item(&fixture, name);
         fixture.click(&item).settle();
     }
-    assert_eq!(intent(&gallery.borrow()), ContrastIntent::Standard, "Undo returns the saved value");
+    assert!(!buttons_set(&gallery.borrow()), "Undo returns the saved value");
     assert!(edited_labels(&gallery.borrow()).is_empty(), "back at the saved state the mark goes");
     for name in ["Edit", "Redo"] {
         let item = menu_item(&fixture, name);
         fixture.click(&item).settle();
     }
-    assert_eq!(intent(&gallery.borrow()), ContrastIntent::Low, "Redo makes the edit again");
+    assert!(buttons_set(&gallery.borrow()), "Redo makes the edit again");
     assert_eq!(edited_labels(&gallery.borrow()).len(), 1);
 }
 
@@ -454,13 +457,27 @@ fn click_label(fixture: &mut Fixture, label: &str) {
     fixture.click(&target).settle();
 }
 
+/// The Library panel drilled into the level `title` ("Themes", "Icon sets" or "App-icon sets"): Back to the tiles
+/// first when a level is open, then the tile.
+fn drill_into(fixture: &mut Fixture, title: &str) {
+    if let Some(back) = fixture.by_label("Back") {
+        fixture.click(&back).settle();
+    }
+    click_label(fixture, title);
+}
+
 /// The Library panel lists a theme, a pack and an app-icon set of the suite folder, and the suite's own as in use.
 #[trial]
 fn the_library_panel_lists_the_themes_the_pack_and_the_app_icon_set() {
     let tmp = tempfile::tempdir().unwrap();
     let (_gallery, mut fixture) = library_panel(tmp.path());
-    for label in ["Open Spare", "Delete Spare", "Delete rounded", "Delete aurora"] {
-        reach(&mut fixture, label);
+    for (level, labels) in
+        [("Themes", &["Open Spare", "Delete Spare"][..]), ("Icon sets", &["Delete rounded"]), ("App-icon sets", &["Delete aurora"])]
+    {
+        drill_into(&mut fixture, level);
+        for label in labels {
+            reach(&mut fixture, label);
+        }
     }
 }
 
@@ -471,11 +488,13 @@ fn delete_is_confirmed_and_refused_while_the_suite_uses_the_file() {
     let tmp = tempfile::tempdir().unwrap();
     let (gallery, mut fixture) = library_panel(tmp.path());
     let spare = ThemeId::parse_user("spare").unwrap();
+    drill_into(&mut fixture, "Themes");
     click_label(&mut fixture, "Delete Spare");
     let cancel = fixture.by_label("Cancel").expect("the delete question has Cancel");
     fixture.click(&cancel).settle();
     assert!(gallery.borrow().viewer().theme_list.get(&spare).is_some(), "Cancel deleted nothing");
 
+    drill_into(&mut fixture, "Icon sets");
     click_label(&mut fixture, "Delete rounded");
     let delete = fixture.by_label("Delete").expect("the delete question has Delete");
     fixture.click(&delete).settle();
@@ -485,6 +504,7 @@ fn delete_is_confirmed_and_refused_while_the_suite_uses_the_file() {
     reach(&mut fixture, &reason);
     assert!(tmp.path().join("icons").join("rounded.json").exists(), "the pack stays");
 
+    drill_into(&mut fixture, "Themes");
     click_label(&mut fixture, "Delete Spare");
     let delete = fixture.by_label("Delete").expect("the delete question has Delete");
     fixture.click(&delete).settle();
@@ -505,11 +525,12 @@ fn suite_slots(dir: &Path) -> [Option<String>; 2] {
 fn use_in_apps_changes_the_suite_selection_slots_of_the_themes_modes() {
     let tmp = tempfile::tempdir().unwrap();
     let (_gallery, mut fixture) = library_panel(tmp.path());
-    click_label(&mut fixture, "Use Spare in apps");
+    drill_into(&mut fixture, "Themes");
+    click_label(&mut fixture, "Use Spare in All Apps");
     fixture.settle();
     let chosen = suite_slots(tmp.path());
     assert_eq!(chosen, [Some("spare".to_owned()), Some("spare".to_owned())], "both modes");
-    click_label(&mut fixture, "Use Mine in apps");
+    click_label(&mut fixture, "Use Mine in All Apps");
     fixture.settle();
     let chosen = suite_slots(tmp.path());
     assert_eq!(chosen, [Some("spare".to_owned()), Some("mine".to_owned())], "a dark-only theme sets the dark slot");
@@ -520,6 +541,7 @@ fn use_in_apps_changes_the_suite_selection_slots_of_the_themes_modes() {
 fn open_in_the_library_panel_shows_the_theme_s_session() {
     let tmp = tempfile::tempdir().unwrap();
     let (gallery, mut fixture) = library_panel(tmp.path());
+    drill_into(&mut fixture, "Themes");
     click_label(&mut fixture, "Open Spare");
     fixture.settle();
     let spare = ThemeId::parse_user("spare").unwrap();
@@ -533,6 +555,7 @@ fn open_in_the_library_panel_shows_the_theme_s_session() {
 fn a_damaged_library_file_shows_its_path_under_file_problems() {
     let tmp = tempfile::tempdir().unwrap();
     let (_gallery, mut fixture) = library_panel(tmp.path());
+    drill_into(&mut fixture, "App-icon sets");
     reach(&mut fixture, "Delete aurora");
     let found = (0..40).any(|_| {
         fixture.frame(vec![pointer::wheel(-120.0)]).settle();

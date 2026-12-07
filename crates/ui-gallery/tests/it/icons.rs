@@ -25,14 +25,16 @@ fn pack() -> String {
     format!(r#"{{"schema":"craft-icon-pack","schema_version":1,"id":"rounded","name":"Rounded","icons":{{"{}":"{drawing}"}}}}"#, icon_names()[0])
 }
 
-/// The mark the Icons preview's row of `name` shows: the painted text on the row's line, left of the dock.
-fn mark_of(fixture: &Fixture, name: &str, dock: f32) -> Option<String> {
+/// The mark the Icons preview's row of `name` shows: the painted text on the row's line, in the preview between the
+/// start column and the end column (`columns`: the start column's right edge and the end column's left edge).
+fn mark_of(fixture: &Fixture, name: &str, columns: (f32, f32)) -> Option<String> {
+    let in_preview = |rect: egui::Rect| rect.min.x >= columns.0 && rect.max.x <= columns.1;
     let texts = fixture.texts();
-    let row = texts.iter().find(|painted| painted.text == name && painted.rect.max.x < dock)?.rect;
+    let row = texts.iter().find(|painted| painted.text == name && in_preview(painted.rect))?.rect;
     texts
         .iter()
         .find(|painted| {
-            painted.rect.max.x < dock
+            in_preview(painted.rect)
                 && (painted.text == "replaced" || painted.text == "fallback")
                 && painted.rect.center().y > row.min.y
                 && painted.rect.center().y < row.max.y
@@ -63,28 +65,33 @@ fn the_icons_preview_marks_replaced_and_fallback_icons_follows_a_replace_and_idl
     let tab = |fixture: &Fixture, name: &str| {
         fixture.by_role(Role::TAB).into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some(name)).expect("the tab")
     };
-    // The dock column starts at its first group's first tab.
-    let dock = tab(&fixture, "Basics").rect.min.x;
+    // The start column holds Basics, Roles, Icons and App icons; the end column starts at the Inspector's tab.
+    let tree = fixture.tree();
+    let group = std::iter::successors(tree.parent_of_key(tab(&fixture, "Basics").node), |key| tree.parent_of_key(*key))
+        .find(|key| tree.role_of(*key) == Some(Role::TAB_PANEL))
+        .expect("the start column's group");
+    let start = tree.bounds_of(group).expect("the group has bounds").max.x;
+    let columns = (start, tab(&fixture, "Inspector").rect.min.x);
     let icons = tab(&fixture, "Icons");
     fixture.click(&icons).settle();
 
     let (first, second) = (icon_names()[0], icon_names()[1]);
-    assert_eq!(mark_of(&fixture, first, dock).as_deref(), Some("replaced"), "the pack draws the first icon");
-    assert_eq!(mark_of(&fixture, second, dock).as_deref(), Some("fallback"), "the pack does not draw the second");
+    assert_eq!(mark_of(&fixture, first, columns).as_deref(), Some("replaced"), "the pack draws the first icon");
+    assert_eq!(mark_of(&fixture, second, columns).as_deref(), Some("fallback"), "the pack does not draw the second");
 
     let search = fixture.by_label("Search icons").expect("the grid's search field");
     // The grid is below the fold of the panel's scroll.
     fixture.access(AccessActionKind::ScrollIntoView, &search).settle();
     let search = fixture.by_label("Search icons").expect("the grid's search field");
     fixture.click(&search).type_text(second).settle();
-    // The sheet has a row of that name too: the cell is the one in the dock.
+    // The sheet has a row of that name too: the cell is the one in the start column.
     let tree = fixture.tree();
     let cell = tree
         .keys()
         .into_iter()
         .filter(|key| tree.name_of(*key) == Some(second))
         .filter_map(|key| fixture.target(key))
-        .find(|cell| cell.rect.min.x >= dock)
+        .find(|cell| cell.rect.max.x <= columns.0)
         .expect("the second icon's cell");
     fixture.access(AccessActionKind::ScrollIntoView, &cell).settle();
     let cell = fixture.target(cell.node).expect("the cell, scrolled into view");
@@ -94,7 +101,7 @@ fn the_icons_preview_marks_replaced_and_fallback_icons_follows_a_replace_and_idl
     let replace = fixture.by_label("Replace…").expect("Replace… on the picked icon");
     fixture.click(&replace).settle();
     assert_eq!(files.requests().len(), 1, "Replace… asked for a file");
-    assert_eq!(mark_of(&fixture, second, dock).as_deref(), Some("replaced"), "the sheet follows the replace");
+    assert_eq!(mark_of(&fixture, second, columns).as_deref(), Some("replaced"), "the sheet follows the replace");
 
     // Animations of the clicks end before the frames are idle.
     for _ in 0..30 {
