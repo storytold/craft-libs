@@ -789,3 +789,16 @@ fn new_hwpx_exact_line_heights_read_back_as_written() {
     let split = line_heights_back(&exact_para(&[("큰 글자 문단", 18.0, false), (&format!("{pb}작은 글자 문단"), 10.0, false)], 32.4));
     assert!(split.len() == 2 && near(&split, 32.4), "{split:?}");
 }
+
+/// A prefix is bound on the root element once: a declaration written with spaces around `=` is
+/// found, and a comment holding `<` before the root is skipped whole.
+#[test]
+fn prefixes_are_bound_once_on_the_root() {
+    let uri = "http://www.hancom.co.kr/hwpml/2011/core";
+    let spaced = format!(r#"<?xml version="1.0"?><hs:sec xmlns:hs="s" xmlns:hc = "{uri}"><hc:x/></hs:sec>"#);
+    let out = crate::write::bind_prefixes(spaced, &[("hc", uri)]);
+    assert_eq!(out.matches("xmlns:hc").count(), 1, "{out}");
+    let commented = r#"<?xml version="1.0"?><!-- an <example/> --><hs:sec xmlns:hs="s"><hc:x/></hs:sec>"#.to_string();
+    let out = crate::write::bind_prefixes(commented, &[("hc", uri)]);
+    assert!(out.contains(&format!(r#"<hs:sec xmlns:hc="{uri}""#)), "{out}");
+}
