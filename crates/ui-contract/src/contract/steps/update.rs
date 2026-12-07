@@ -1,13 +1,12 @@
 //! Step 9, update: activation, gestures and edit intents around `C::update`, and what it leaves untaken.
 
-use super::label::scrub_press;
+use super::erased::ValueSteps;
 use super::scroll_owner::route_to_scroll_owner;
 use crate::contract::cx::CxCore;
-use crate::contract::cx::gesture_key;
-use crate::contract::{Component, Cx, Resolved, ValueOf};
+use crate::contract::{Component, Cx, EscapeEdit, Resolved};
 use crate::runtime::focus::{self};
 use crate::runtime::keys;
-use craft_behavior::{CancelReason, Gesture, GesturePhase, Input, Intent, PartRef, PressCancel};
+use craft_behavior::{CancelReason, GesturePhase, Input, Intent, PartRef, PressCancel};
 
 /// Whether the component takes activations (a click, a key, AccessKit `Click`): a disabled or read-only one drops them.
 pub(crate) fn takes_activation(resolved: &Resolved<'_>) -> bool {
@@ -23,6 +22,10 @@ pub(crate) fn key_activation(ctx: &egui::Context) -> crate::contract::Activation
 
 /// Step 9, update, the part the library writes: the keyboard activation.
 pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
+    if super::label::click_blocked(core) && !core.activation.is_some_and(|activation| activation.by_key) {
+        core.activation = None;
+        core.response.flags.remove(egui::response::Flags::CLICKED);
+    }
     if core.intents.take(craft_behavior::Intent::Activate) && takes_activation(core.resolved) {
         core.activation = Some(key_activation(&core.ctx));
     }
@@ -35,13 +38,15 @@ pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
 }
 
 /// Step 9, before the component: a gesture cancelled under its press is live again once the press is released.
-pub(crate) fn gesture_gate<C: Component>(comp: &C, cx: &mut Cx<'_, C>) {
-    let held = cx.core.press_held() || scrub_press(comp, cx).is_some_and(|(press, _)| press.phase.button_down());
-    let slot = gesture_key(cx.core.id);
-    let gesture = cx.core.memory.shown::<Gesture<ValueOf<C>>>(slot);
-    if gesture.dead && !held {
-        gesture.dead = false;
-    }
+pub(crate) fn gesture_gate<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
+    gesture_gate_in(&mut cx.steps(comp));
+}
+
+/// [`gesture_gate`] apart from the component type.
+fn gesture_gate_in(v: &mut dyn ValueSteps<'_>) {
+    let held = v.core_ref().press_held()
+        || v.scrub_press().is_some_and(|(press, _)| press.phase.button_down() && !super::label::scrub_press_blocked(v.core_ref(), press));
+    v.revive_gesture(held);
 }
 
 /// Step 9, the edit intents the library takes before `C::update`: Escape or a cancelled press ends a running gesture
@@ -49,27 +54,30 @@ pub(crate) fn gesture_gate<C: Component>(comp: &C, cx: &mut Cx<'_, C>) {
 /// that. In a dialog Escape is the dialog's Cancel, which discards the gesture with the dialog's other edits: a gesture
 /// there ends on a cancelled press only.
 pub(crate) fn edit_intents<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
-    use crate::contract::cx::Edit as _;
-    if cx.gesture().is_some_and(|phase| matches!(phase, GesturePhase::Begin | GesturePhase::Update)) {
+    edit_intents_in(&mut cx.steps(comp), C::INPUT, C::ESCAPE);
+}
+
+/// [`edit_intents`] apart from the component type. `input` and `escape` are the component's `INPUT` and `ESCAPE`.
+fn edit_intents_in(v: &mut dyn ValueSteps<'_>, input: Input, escape: EscapeEdit) {
+    if v.gesture().is_some_and(|phase| matches!(phase, GesturePhase::Begin | GesturePhase::Update)) {
+        let core = v.core();
         // Typing in a dialog whose Escape closes it ends with the dialog: the typing is cancelled and the Escape is
         // left for the dialog, so one Escape cancels both (`focus::escape_closes_dialog`).
-        let dialog_escape = !cx.core.escape_to_list
-            && matches!(C::INPUT, Input::Text)
-            && cx.core.intents.untaken(&Intent::Cancel)
-            && focus::escape_closes_dialog(&cx.core.ctx);
-        let escapes = !cx.core.escape_to_list && !crate::runtime::keys::focus_in_modal_dialog(&cx.core.ctx);
+        let dialog_escape =
+            !core.escape_to_list && matches!(input, Input::Text) && core.intents.untaken(&Intent::Cancel) && focus::escape_closes_dialog(&core.ctx);
+        let escapes = !core.escape_to_list && !crate::runtime::keys::focus_in_modal_dialog(&core.ctx);
         let reason = if dialog_escape {
             // A dialog that keeps typing on Escape (`FocusPolicy::escape_keeps_typing`) commits it instead.
-            if focus::escape_keeps_typing(&cx.core.ctx) {
-                cx.commit();
+            if focus::escape_keeps_typing(&core.ctx) {
+                v.commit();
             } else {
-                cx.cancel(CancelReason::Escape);
+                v.cancel(CancelReason::Escape);
             }
             None
-        } else if escapes && cx.core.intents.take(Intent::Cancel) {
+        } else if escapes && core.intents.take(Intent::Cancel) {
             Some(CancelReason::Escape)
         } else {
-            cx.core.press_cancelled().map(|reason| match reason {
+            core.press_cancelled().map(|reason| match reason {
                 PressCancel::Escape => CancelReason::Escape,
                 PressCancel::Removed => CancelReason::Removed,
                 PressCancel::Host => CancelReason::HostChanged,
@@ -77,24 +85,23 @@ pub(crate) fn edit_intents<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
             })
         };
         match reason {
-            Some(CancelReason::Escape) if C::ESCAPE == crate::contract::EscapeEdit::Commit => cx.commit(),
-            Some(reason) => cx.cancel(reason),
+            Some(CancelReason::Escape) if escape == EscapeEdit::Commit => v.commit(),
+            Some(reason) => v.cancel(reason),
             None => {}
         }
     }
-    let reset = cx.core.intents.take_reset();
-    let double = double_click(cx.core).filter(|_| !matches!(C::INPUT, Input::Text | Input::Editor));
+    let core = v.core();
+    let reset = core.intents.take_reset();
+    let double = double_click(core).filter(|_| !matches!(input, Input::Text | Input::Editor));
     if reset.is_some() || double.is_some() {
         let part = match reset {
-            Some(whole) => cx.core.active.filter(|_| !whole),
+            Some(whole) => core.active.filter(|_| !whole),
             None => double.flatten(),
         };
-        if let Some(part) = part.filter(|part| cx.core.own_reset_parts.contains(&(part.key, part.index))) {
-            cx.core.reset_part = Some(part);
-        } else if let Some(reset) = comp.bind().and_then(|bind| bind.reset_value().cloned())
-            && cx.value() != Some(&reset)
-        {
-            cx.set(reset);
+        if let Some(part) = part.filter(|part| core.own_reset_parts.contains(&(part.key, part.index))) {
+            core.reset_part = Some(part);
+        } else {
+            v.reset();
         }
     }
 }
@@ -102,12 +109,14 @@ pub(crate) fn edit_intents<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
 /// A second press of a double click went down on the component's root (`Some(None)`) or one of its value parts
 /// (`Some(Some(part))`) this pass (10.2).
 fn double_click(core: &CxCore<'_>) -> Option<Option<PartRef>> {
-    if core.press.double_pressed() {
+    if core.press.double_pressed() && !super::label::scrub_press_blocked(core, core.press) {
         return Some(None);
     }
     core.value_parts
         .iter()
-        .find(|key| core.results.get(key).is_some_and(|result| result.press.double_pressed()))
+        .find(|key| {
+            core.results.get(key).is_some_and(|result| result.press.double_pressed() && !super::label::scrub_press_blocked(core, result.press))
+        })
         .map(|&(key, index)| Some(PartRef { key, index }))
 }
 

@@ -3,6 +3,7 @@
 
 use craft_ui::buttons::Link;
 use craft_ui::contract::{Role, Show as _};
+use craft_ui::display::{Shade, Text};
 use craft_ui::testing::focus::{egui_focused, key_release};
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Frames, input, pointer, trial};
@@ -31,6 +32,29 @@ const LABEL: &str = "Show where this tool is now";
 const AFTER: &str = " to find it again later on.";
 
 /// A paragraph with the link in it, `width` wide: 100 is narrow enough that the sentence and the link wrap.
+/// A link in the muted shade reads in the muted text's ink, not the accent: the status bar's language readout sat in
+/// the accent beside its muted slide counter.
+#[trial]
+fn a_link_in_the_muted_shade_reads_as_muted_text() {
+    fn ink<C>(show: impl Fn(&mut egui::Ui) + 'static) -> craft_ui::style::TextLook {
+        let mut fixture = craft_ui::testing::Fixture::new(show);
+        fixture.settle();
+        let style = fixture.styles_of(std::any::type_name::<C>()).into_iter().next().expect("the control resolved its style");
+        style.looks.texts.first().cloned().expect("the control has a text look")
+    }
+    let muted = ink::<Link>(|ui| {
+        Link::new("English").shade(Shade::Muted).show(ui);
+    });
+    let accent = ink::<Link>(|ui| {
+        Link::new("English").show(ui);
+    });
+    let text = ink::<Text>(|ui| {
+        Text::new("Slide 1 of 3").shade(Shade::Muted).show(ui);
+    });
+    assert_ne!(muted.color.off.rest, accent.color.off.rest, "the muted link leaves the accent");
+    assert_eq!(muted.color.off.rest, text.color.off.rest, "the muted link reads in the muted text's ink");
+}
+
 fn sentence(frames: &mut Frames, width: f32) -> (Rect, impl FnMut(&mut egui::Ui) + use<>) {
     let shown = std::rc::Rc::new(Cell::new(Rect::NOTHING));
     let seen = shown.clone();

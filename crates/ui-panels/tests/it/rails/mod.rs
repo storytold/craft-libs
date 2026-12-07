@@ -2,6 +2,7 @@
 //! click, a press dragged away, the flyout's tear-off bar and the window a torn-off group floats in.
 
 pub(crate) mod drawer;
+pub(crate) mod extras;
 pub(crate) mod locate;
 pub(crate) mod work;
 
@@ -202,6 +203,101 @@ fn a_tool_groups_button_is_one_node_that_reports_and_opens_the_flyout() {
     assert_eq!(named(&fixture).len(), 1, "the open flyout leaves one node named after the tool");
 }
 
+/// A tool group's corner triangle is drawn with sides of at least 4 points in every density, and the corner a press
+/// opens the flyout from holds the whole triangle.
+#[trial]
+fn a_tool_groups_corner_triangle_is_large_enough_to_see_and_press() {
+    for density in [craft_theme::Size::Compact, craft_theme::Size::Comfortable] {
+        let owner = Rc::new(Cell::new(None));
+        let seen = owner.clone();
+        let all = tools(&[UNDO, REDO]);
+        let mut fixture = Fixture::new(move |ui| {
+            let out = FlyoutButton::new(&all, &UNDO).show(ui);
+            seen.set(Some(out.response.id));
+        });
+        fixture.density(density).settle();
+        let button = fixture.by_label("Undo").expect("the rail button").rect;
+        let shapes = fixture.frame_shapes();
+        // Antialiasing moves the opaque vertices inward and the transparent fringe outward by the same amount, so the
+        // triangle's own outline lies halfway between the two.
+        let triangles: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::default() => {
+                    let opaque =
+                        Rect::from_points(&mesh.vertices.iter().filter(|vertex| vertex.color.a() > 0).map(|vertex| vertex.pos).collect::<Vec<_>>());
+                    let fringe = mesh.calc_bounds();
+                    Some(Rect::from_min_max(opaque.min.lerp(fringe.min, 0.5), opaque.max.lerp(fringe.max, 0.5)))
+                }
+                _ => None,
+            })
+            .filter(|bounds| button.contains_rect(*bounds) && bounds.width() < button.width() / 2.0 && bounds.min.x > button.center().x)
+            .collect();
+        let [triangle] = triangles[..] else { panic!("{density:?}: one corner triangle, not {triangles:?}") };
+        assert!(triangle.width() >= 3.9 && triangle.height() >= 3.9, "{density:?}: the triangle {triangle:?} is too small to see");
+        let mark = fixture.part_rect(owner.get().expect("the flyout button shows"), PartKey::new("mark")).expect("the corner mark");
+        assert!(mark.expand(0.5).contains_rect(triangle), "{density:?}: the press area {mark:?} does not hold the triangle {triangle:?}");
+        assert!(!mark.contains(button.center()), "{density:?}: the press area {mark:?} covers the middle of the button {button:?}");
+        let glyph = glyph_bounds(&shapes, button);
+        assert!(!mark.intersects(glyph.shrink(0.5)), "{density:?}: the press area {mark:?} overlaps the glyph {glyph:?}");
+    }
+}
+
+/// The bounds of the textured glyph mesh drawn on `button`.
+fn glyph_bounds(shapes: &[egui::Shape], button: Rect) -> Rect {
+    let glyphs: Vec<Rect> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh.calc_bounds()),
+            _ => None,
+        })
+        .filter(|bounds| button.contains_rect(*bounds))
+        .collect();
+    let [glyph] = glyphs[..] else { panic!("one glyph on the button, not {glyphs:?}") };
+    glyph
+}
+
+/// The color of the opaque vertices of the corner triangle and of the glyph drawn on `button`.
+fn corner_and_glyph_colors(shapes: &[egui::Shape], button: Rect) -> (egui::Color32, egui::Color32) {
+    let mut corner = None;
+    let mut glyph = None;
+    for shape in shapes {
+        let egui::Shape::Mesh(mesh) = shape else { continue };
+        let bounds = mesh.calc_bounds();
+        if !button.contains_rect(bounds) {
+            continue;
+        }
+        let Some(vertex) = mesh.vertices.iter().find(|vertex| vertex.color.a() > 0) else { continue };
+        if mesh.texture_id != egui::TextureId::default() {
+            glyph = Some(vertex.color);
+        } else if bounds.width() < button.width() / 2.0 && bounds.min.x > button.center().x {
+            corner = Some(vertex.color);
+        }
+    }
+    (corner.expect("a corner triangle"), glyph.expect("a glyph"))
+}
+
+/// A tool group's corner triangle is drawn in the glyph's resting ink, selected or not, and keeps that ink while the
+/// face is drawn unavailable.
+#[trial]
+fn a_tool_groups_corner_triangle_is_drawn_in_the_glyphs_ink() {
+    for selected in [false, true] {
+        let colors = |enabled: bool| {
+            let all = tools(&[UNDO, REDO, CUT]);
+            let mut fixture = Fixture::new(move |ui| {
+                FlyoutButton::new(&all, &UNDO).selected(selected).enabled(enabled).show(ui);
+            });
+            fixture.settle();
+            let button = fixture.by_role(Role::BUTTON).first().map(|node| node.rect).expect("the rail button");
+            corner_and_glyph_colors(&fixture.frame_shapes(), button)
+        };
+        let (corner, glyph) = colors(true);
+        assert_eq!(corner, glyph, "selected {selected}: the triangle is drawn in {corner:?}, the glyph in {glyph:?}");
+        let (dimmed, _) = colors(false);
+        assert_eq!(dimmed, glyph, "selected {selected}: the unavailable triangle is drawn in {dimmed:?}, not the glyph's ink {glyph:?}");
+    }
+}
+
 /// A rail button tells assistive technology which tool is the current one: the current tool's button is pressed and
 /// every other tool's button is not, as it paints.
 #[trial]
@@ -316,6 +412,25 @@ fn alt_click_steps_a_slot_and_a_modified_click_is_never_a_double_click() {
     assert_eq!(rig.doubles.get(), 0, "a plain click after an Alt-click starts a new run");
     rig.fixture.click(&target);
     assert_eq!(rig.doubles.get(), 1, "two plain clicks are a double click");
+}
+
+/// The primary button going down or up at `pos` with `modifiers` in the event itself.
+fn primary_with(pos: Pos2, pressed: bool, modifiers: Modifiers) -> egui::Event {
+    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers }
+}
+
+/// A quick Alt-click whose Alt is up again before the frame ends still steps the slot: the click reads the modifiers
+/// of its release, not the ones held when the frame runs.
+#[trial]
+fn an_alt_click_whose_alt_goes_up_in_the_same_frame_steps_the_slot() {
+    let mut rig = rig(true);
+    let at = button(&rig).center();
+    // Nothing is held when the frame runs; the press and the release carry Alt.
+    rig.fixture.hold(Modifiers::NONE);
+    rig.fixture.frame(vec![moved(at), primary_with(at, true, Modifiers::ALT), primary_with(at, false, Modifiers::ALT)]);
+    rig.fixture.idle(2);
+    assert_eq!(*rig.selected.borrow(), [REDO], "the Alt-click picks the next tool, not the shown one");
+    assert!(rig.fixture.by_role(Role::MENU).is_empty(), "an Alt-click opens no flyout");
 }
 
 /// The name of the flyout's tear-off bar.
@@ -440,6 +555,20 @@ fn the_flyout_tear_off_bar_is_not_clipped_and_draws_its_grip() {
         assert!(clip.width() >= bar.width() - 0.5, "the bar's clip is as wide as the bar, not cut by the flyout's edge: {clip:?} for {bar:?}");
         assert!(clip.contains_rect(*line), "the grip line paints inside its clip: {line:?} under {clip:?}");
     }
+}
+
+/// An open flyout with its tear-off bar runs each idle frame once, and the bar runs down the whole height of the rows
+/// beside it.
+#[trial]
+fn an_open_flyout_with_its_tear_off_bar_runs_each_idle_frame_once() {
+    let mut rig = tear_rig(true);
+    let at = first_button(&rig.fixture).center();
+    open_by_context(&mut rig.fixture, at);
+    let passes: Vec<usize> = (0..8).map(|_| rig.fixture.frame(Vec::new()).passes()).collect();
+    assert_eq!(passes, [1; 8], "each idle frame of the open flyout runs one pass");
+    let bar = bar(&rig.fixture).rect;
+    let rows = rig.fixture.by_role(Role::MENU).into_iter().next().expect("the flyout shows its rows").rect;
+    assert!((bar.top() - rows.top()).abs() <= 0.5 && (bar.bottom() - rows.bottom()).abs() <= 0.5, "the bar {bar:?} runs down the rows {rows:?}");
 }
 
 /// Where the pointer holds the window a group floats in, from its top left: on its title row.

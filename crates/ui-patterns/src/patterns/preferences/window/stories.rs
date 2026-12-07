@@ -239,3 +239,104 @@ fn preferences_window_live(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     *data.value("live_demo", Demo::default()) = demo;
     result
 }
+
+/// Live preferences show OK and Cancel.
+#[story(PreferencesWindow<'static>, covers = [], drive = Drive::Never)]
+fn preferences_window_live_cancel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut open = *data.value("open", false);
+    if clicked(&Button::new("Open preferences").show(ui)) {
+        open = true;
+    }
+    let mut demo = data.value("demo", Demo::default()).clone();
+    let mut result = StoryOutput::default();
+    if open {
+        let state = data.value("state", PreferencesState::default());
+        let shown = PreferencesWindow::new(Bind::bound(state))
+            .mode(PreferencesMode::LiveCancel)
+            .layout(PreferencesLayout::Cards)
+            .embedded()
+            .show(ui, &mut demo);
+        open = shown.closed.is_none();
+        result = shown.into();
+    }
+    *data.value("open", false) = open;
+    *data.value("demo", Demo::default()) = demo;
+    result
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct ResetDemo {
+    snap: bool,
+    saved_snap: bool,
+    resettable: bool,
+}
+
+impl PreferencesModel for ResetDemo {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        let page = PageSpec::new("general", "General", vec![RowSpec::new("snap", "Snap to grid", RowKind::Bool(self.snap))]);
+        vec![if self.resettable { page } else { page.resettable(false) }]
+    }
+
+    fn set(&mut self, _: &str, value: PrefValue) {
+        if let PrefValue::Bool(on) = value {
+            self.snap = on;
+        }
+    }
+
+    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+
+    fn reset_page(&mut self, _: &str) {
+        self.snap = false;
+    }
+}
+
+impl PreferencesDraft for ResetDemo {
+    fn differs(&self) -> bool {
+        self.snap != self.saved_snap
+    }
+
+    fn apply(&mut self) -> Result<(), String> {
+        self.saved_snap = self.snap;
+        Ok(())
+    }
+
+    fn cancel(&mut self) {
+        self.snap = self.saved_snap;
+    }
+}
+
+fn reset_window(ui: &mut Ui, data: &mut StoryData, resettable: bool) -> StoryOutput {
+    let mut open = *data.value("open", false);
+    if clicked(&Button::new("Open preferences").show(ui)) {
+        open = true;
+    }
+    let mut model = data.value("model", ResetDemo { snap: true, saved_snap: true, resettable }).clone();
+    let mut result = StoryOutput::default();
+    if open {
+        let state = data.value("state", PreferencesState::default());
+        let shown = PreferencesWindow::new(Bind::bound(state)).mode(PreferencesMode::LiveCancel).embedded().show(ui, &mut model);
+        open = shown.closed.is_none();
+        result = shown.into();
+    }
+    *data.value("open", false) = open;
+    *data.value("model", ResetDemo::default()) = model;
+    result
+}
+
+/// A page whose Reset Section action is available.
+#[story(PreferencesWindow<'static>, covers = [], drive = Drive::Never)]
+fn preferences_window_reset_section(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    reset_window(ui, data, true)
+}
+
+/// A page whose host does not offer Reset Section.
+#[story(PreferencesWindow<'static>, covers = [], drive = Drive::Never)]
+fn preferences_window_without_reset_section(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    reset_window(ui, data, false)
+}

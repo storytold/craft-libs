@@ -1,6 +1,7 @@
 //! Stories of `ParamRows`.
 
-use super::{DialogFields, ParamRows};
+use super::{DialogFields, ParamRows, RadioLayout};
+use crate::contract::LabelScheme;
 use crate::runtime::requests::PathKind;
 
 use crate::contract::Show as _;
@@ -204,6 +205,25 @@ fn param_rows_with_radio_details(ui: &mut Ui, data: &mut StoryData) -> StoryOutp
     );
     let params = [Param::new("quality", "Quality", kind)];
     rows_story(ui, data, &params, |_| {})
+}
+
+/// A document form's radio rows in each `RadioLayout`: the caption beside its options on one line, then the caption
+/// over its options, one per line.
+#[story(ParamRows<'static>, covers = [], drive = Drive::Never)]
+fn param_rows_document_radio_layouts(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let kind = || {
+        ParamKind::radio(
+            vec![("theme".to_owned(), "Use Destination Theme".into()), ("source".to_owned(), "Keep Source Formatting".into())],
+            Some("theme".to_owned()),
+        )
+    };
+    let (line, column) = ([Param::new("line", "Paste as", kind())], [Param::new("column", "As", kind())]);
+    let _ = ParamRows::new("Line", &line, data.bind("line", DialogFields::new())).labels(LabelScheme::Inline).show(ui);
+    ParamRows::new("Column", &column, data.bind("column", DialogFields::new()))
+        .labels(LabelScheme::Inline)
+        .radios(RadioLayout::Column)
+        .show(ui)
+        .into()
 }
 
 /// Rows disabled by their values: Black Ink shows checked while Paper is on, Gap takes input only with dashes, and

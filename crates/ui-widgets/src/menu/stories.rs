@@ -1,6 +1,6 @@
 //! Stories of the menu rows and the menu.
 
-use super::{Alternate, Menu, MenuIcon, MenuIconRow, MenuItem, PanelMenu, PanelRow};
+use super::{Alternate, Menu, MenuIcon, MenuIconRow, MenuItem, PanelMenu, PanelRow, ValueMark};
 use crate::buttons::{Button, IconButton};
 use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use crate::display::Divider;
@@ -257,6 +257,29 @@ fn menu_of_values(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         output.clicked |= ran;
         output
     })
+}
+
+/// The value menu under `ValueMark::Fill`: no radio marks, the current value in the selection fill.
+#[story(Menu<'static>, covers = [], drive = Drive::Never)]
+fn menu_of_values_filled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ValueMark::Fill);
+        },
+        |ui| {
+            in_row(ui, |ui| {
+                let opener = Button::new("Zoom").show(ui);
+                let entries =
+                    [Entry::new(0u8, "Fit in Window").checked(true), Entry::new(1, "Fill Screen"), Entry::separator(), Entry::new(2, "100%")];
+                let picked = Menu::new("Zoom").values().open(data.bind("open", true)).opened_by(&opener, Trigger::Click).pick(ui, &entries);
+                let ran = picked.picked.is_some();
+                let mut output = StoryOutput::from(picked);
+                output.clicked |= ran;
+                output
+            })
+        },
+    )
 }
 
 /// A menu opened from a button with a formatting bar above it in its own layer, its list open.

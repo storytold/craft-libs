@@ -29,8 +29,12 @@ pub struct BodyCx<'a> {
     gate_mixed: bool,
     close: Option<CloseReason>,
     exiting: bool,
+    footer_across: bool,
+    footer_retry: bool,
     field_message: Option<(Message, craft_theme::variant::Tone)>,
     owner: Option<BodyOwner<'a>>,
+    /// The base id `Remember` reads memory under, when it is not `id` (`read_memory_of`).
+    memory_base: Option<Id>,
 }
 
 impl<'a> BodyCx<'a> {
@@ -48,7 +52,36 @@ impl<'a> BodyCx<'a> {
         memory.claim(id);
         let (gate_mixed, field_message, owner) =
             shared.map_or((false, None, None), |shared| (shared.gate_mixed, shared.field_message, Some(shared.owner)));
-        BodyCx { id, env, resolved, rect, memory, open, gate, gate_mixed, close: None, exiting: false, field_message, owner }
+        BodyCx {
+            id,
+            env,
+            resolved,
+            rect,
+            memory,
+            open,
+            gate,
+            gate_mixed,
+            close: None,
+            exiting: false,
+            footer_across: false,
+            footer_retry: false,
+            field_message,
+            owner,
+            memory_base: None,
+        }
+    }
+
+    /// Makes `Remember` read the memory of the body whose base id is `base`, or this body's own with `None`, and
+    /// returns the base it replaces. `id`, `key`, `derived` and the ids of labelled children stay this body's. A probe
+    /// that measures a body under an id of its own uses it to show the controls with the state of the body it measures
+    /// for. Only a peek stage, which writes nothing back, reads another body's memory: on any other stage the call
+    /// leaves the base as it is and returns `None`.
+    #[doc(hidden)]
+    pub fn read_memory_of(&mut self, base: Option<Id>) -> Option<Id> {
+        if !self.memory.is_peek() {
+            return None;
+        }
+        std::mem::replace(&mut self.memory_base, base)
     }
 
     /// Asks the platform to open `url`, in a new tab where the platform has tabs and `new_tab` is set: the opener
@@ -69,6 +102,35 @@ impl<'a> BodyCx<'a> {
     pub(crate) fn with_exiting(mut self, exiting: bool) -> Self {
         self.exiting = exiting;
         self
+    }
+
+    pub(crate) fn with_footer_fit(mut self, across: bool, retry: bool) -> Self {
+        self.footer_across = across;
+        self.footer_retry = retry;
+        self
+    }
+
+    /// Whether a footer placed in the end region lays its buttons out in a row this pass, because the end region's
+    /// column with the footer in it is taller than the room: in a row the buttons stay inside the room.
+    pub fn footer_across(&self) -> bool {
+        self.footer_across
+    }
+
+    /// Records the labels of the footer's buttons as this pass shows them, after the host changed them: the fit of the
+    /// buttons in a row ([`Container::footer_reflow_labels`]) is keyed on these labels in later passes, and a change
+    /// asks for another pass when the column did not fit the room or the footer uses a row. A measuring run records nothing.
+    pub fn shown_footer_labels(&mut self, labels: Vec<Label>) {
+        if self.memory.is_peek() {
+            return;
+        }
+        let shown = self.memory.shown::<Vec<Label>>(crate::runtime::memory::sub(self.resolved.id, "footer labels"));
+        if *shown != labels {
+            let changed = !shown.is_empty();
+            *shown = labels;
+            if changed && self.footer_retry {
+                crate::runtime::frame::request_repaint(self.memory.ctx());
+            }
+        }
     }
 
     /// Whether the container has closed and its body only stays on screen while it fades out. `is_open` reads true
@@ -239,6 +301,10 @@ impl StageAccess for BodyCx<'_> {
     }
 
     fn base(&self) -> Id {
+        self.memory_base.unwrap_or(self.id)
+    }
+
+    fn key_base(&self) -> Id {
         self.id
     }
 }

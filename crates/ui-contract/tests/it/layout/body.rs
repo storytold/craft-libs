@@ -597,6 +597,44 @@ fn a_memoized_view_sits_on_the_rows_line() {
     }
 }
 
+/// A memoized view that holds the memoized short view.
+#[derive(MemoProps)]
+struct OuterShort {}
+
+fn outer_short(_: &mut OuterShort, ui: &mut Ui) -> Rect {
+    MemoView::new("inner short", Short {}, short).show(ui).unwrap_or(Rect::NOTHING)
+}
+
+/// A memoized view nested in another sits on the row's line once, as the same view shown alone does: only the outer
+/// view is the row's child, so only its room moves down to the line, and the inner view stays at the top of its
+/// content.
+#[trial]
+fn a_memoized_view_nested_in_another_sits_on_the_rows_line_once() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let rects = Cell::new((Rect::NOTHING, Rect::NOTHING));
+        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+            let tall = Block::new(Vec2::new(40.0, 60.0)).show(ui).rect;
+            let inner = MemoView::new("outer short", OuterShort {}, outer_short).show(ui);
+            rects.set((tall, inner.unwrap_or(Rect::NOTHING)));
+        });
+        if !is_measuring(ui.ctx()) && !ui.is_sizing_pass() {
+            shown.borrow_mut().push(rects.get());
+        }
+    });
+    fixture.room(Vec2::new(400.0, 80.0)).settle();
+    for _ in 0..3 {
+        fixture.settle();
+    }
+    let seen = seen.borrow();
+    assert!(seen.len() > 1, "the row showed in several passes: {seen:?}");
+    for (pass, (tall, inner)) in seen.iter().enumerate() {
+        assert!(inner.height() > 0.0, "pass {pass}: the inner view showed: {inner:?}");
+        assert!((inner.center().y - tall.center().y).abs() < SLACK, "pass {pass}: the inner view {inner:?} is off the line of {tall:?}");
+    }
+}
+
 /// A wrapping `SpaceBetween` row whose children fit on one line spreads them over its room: the first starts at the
 /// row's start, the last ends at its end, and the short child sits at the middle of the tall one's line. Too narrow
 /// for one line, it wraps the last child onto a second line from the row's start. The children keep their ids when

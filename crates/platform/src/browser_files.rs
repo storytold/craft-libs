@@ -100,9 +100,9 @@ impl BrowserFiles {
         Self { state: Arc::new(Mutex::new(State::default())), wake: Wake::new(wake), limits: PickLimits::DEFAULT, page_save: None }
     }
 
-    /// The service whose [`Files::write`] goes to the page embedding the app (a host that saves the document back
-    /// itself, as a file manager's viewer does) whenever `save` answers; otherwise, and with no `save`, a write
-    /// downloads the bytes.
+    /// The service whose [`Files::save`] and [`Files::write`] go first to the page embedding the app,
+    /// which keeps the document's file. When `save` answers `None`, the browser picker or download handles the save.
+    /// Installing this callback makes [`Files::saves_to_page`] true.
     pub fn page_saves(self, save: impl Fn(&str, &[u8], bool) -> Option<Result<(), String>> + Send + Sync + 'static) -> Self {
         Self { page_save: Some(Arc::new(save)), ..self }
     }
@@ -138,7 +138,9 @@ fn mime_for(name: &str) -> &'static str {
     match name.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
         Some("pdf") => "application/pdf",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         Some("odt") => "application/vnd.oasis.opendocument.text",
         Some("ott") => "application/vnd.oasis.opendocument.text-template",
@@ -179,6 +181,18 @@ fn write_name(path: &Path) -> String {
     if base.is_empty() { "document".to_owned() } else { base.to_owned() }
 }
 
+/// The pick answer when the embedding page took a save, `None` when no page did.
+pub(crate) fn page_saved(page: Option<&PageSaveFn>, name: &str, bytes: &[u8], save_as: bool) -> Option<Picked> {
+    page_answer(page, name, bytes, save_as).map(|answer| match answer {
+        Ok(()) => Picked::Saved { path: name.into(), file_type: None },
+        Err(error) => Picked::Failed(error),
+    })
+}
+
+fn page_answer(page: Option<&PageSaveFn>, name: &str, bytes: &[u8], save_as: bool) -> Option<Result<(), String>> {
+    page.and_then(|save| save(name, bytes, save_as))
+}
+
 /// A write's route: the embedding page when `page` answers (`Ok(true)`), else `download` (`Ok(false)`).
 pub(crate) fn page_or_download(
     page: Option<&PageSaveFn>,
@@ -187,7 +201,7 @@ pub(crate) fn page_or_download(
     save_as: bool,
     download: impl FnOnce() -> Result<(), String>,
 ) -> Result<bool, FileError> {
-    match page.and_then(|save| save(name, bytes, save_as)) {
+    match page_answer(page, name, bytes, save_as) {
         Some(answer) => answer.map(|()| true).map_err(FileError::Other),
         None => download().map(|()| false).map_err(FileError::Other),
     }
@@ -349,6 +363,9 @@ impl Files for BrowserFiles {
 
     fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId {
         let name = save_name(&request);
+        if let Some(picked) = page_saved(self.page_save.as_deref(), &name, &bytes, request.save_as) {
+            return self.answer_now(picked);
+        }
         let mime = mime_for(&name);
         let ext = Path::new(&name)
             .extension()
@@ -384,5 +401,9 @@ impl Files for BrowserFiles {
 
     fn browser_saves(&self) -> bool {
         true
+    }
+
+    fn saves_to_page(&self) -> bool {
+        self.page_save.is_some()
     }
 }

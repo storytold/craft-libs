@@ -72,6 +72,9 @@ pub struct Wheel {
     /// scroll speed. It travels with the zoom share, so a taker can count the notches or lines of a Ctrl+wheel that
     /// zooms without the zoom speed; zero for a native pinch and for a wheel without the modifier.
     pub zoom_lines: Vec2,
+    /// A zoom-modifier wheel event in this share was finer than a whole line, or was folded into a pinch before
+    /// the pass's events were summed. It travels with the zoom share; summed shares keep it if either had it.
+    pub zoom_fine: bool,
     /// The running gesture's `zoom_lines` gathered so far, this share included, for the taker that owns the gesture;
     /// another taker's share gathers only itself, as with `gathered`.
     pub zoom_gathered: Vec2,
@@ -106,8 +109,20 @@ pub struct Wheel {
     /// taker that owns the gesture; another taker's share holds its own `mods`.
     pub held: Mods,
     /// A wheel event of the running gesture, or one less than [`GESTURE_GAP`] seconds before it began, arrived while a
-    /// modal layer held the wheel: the turn began or went on under the modal, and it stays marked until it ends.
+    /// modal layer held the wheel: the turn began or went on under the modal, and it stays marked until it ends. An
+    /// app's own modal window marks it too (`CanvasSpace::mark_wheel_modal`).
     pub modal: bool,
+    /// The owner claimed an earlier share of the running gesture (`CanvasSpace::claim_wheel`): it takes the gesture
+    /// for itself. For the taker that owns the gesture; another taker's share is never claimed.
+    pub claimed: bool,
+    /// The `scroll` of the running gesture's shares the owner claimed before this one. Motion the owner did not
+    /// claim is not counted.
+    pub claimed_gathered: Vec2,
+    /// The `zoom_lines` of the running gesture's shares the owner claimed before this one.
+    pub claimed_zoom_gathered: Vec2,
+    /// The motion the owner said it used up (`spent`) with its claims of the running gesture so far, in its own
+    /// unit: `claimed_gathered` or `claimed_zoom_gathered` less this is what the claimed shares left over.
+    pub claimed_spent: Vec2,
 }
 
 /// The eased motion of a canvas's line wheel: notches gather into owed motion that later passes pay out.
@@ -241,6 +256,7 @@ impl Wheel {
             lines: Vec2::ZERO,
             zoom: 1.0,
             zoom_lines: Vec2::ZERO,
+            zoom_fine: false,
             zoom_gathered: Vec2::ZERO,
             mods,
             unit,
@@ -256,6 +272,10 @@ impl Wheel {
             moved: false,
             held: mods,
             modal: false,
+            claimed: false,
+            claimed_gathered: Vec2::ZERO,
+            claimed_zoom_gathered: Vec2::ZERO,
+            claimed_spent: Vec2::ZERO,
         }
     }
 
@@ -269,6 +289,13 @@ impl Wheel {
     #[must_use]
     pub const fn zoom_lines(mut self, lines: Vec2) -> Self {
         self.zoom_lines = lines;
+        self
+    }
+
+    /// The same gesture with whether a zoom-modifier wheel event was fine or folded into a pinch (`Wheel::zoom_fine`).
+    #[must_use]
+    pub const fn zoom_fine(mut self, fine: bool) -> Self {
+        self.zoom_fine = fine;
         self
     }
 
@@ -455,14 +482,17 @@ impl<O> WheelTaker<O> {
 
     /// The taker a shape with `sense` registers, `None` when `sense` has no wheel bit: `WHEEL` takes both scroll
     /// axes and zoom; `WHEEL_X`, `WHEEL_Y` and `WHEEL_ZOOM` take one share each and combine; `WHEEL_ZOOMS_VIEW`
-    /// makes a zoom zone.
+    /// makes a zoom zone; `WHEEL_Y_FOCUSED` takes the vertical share and makes the taker gated, so every axis it takes
+    /// waits for focus or arming.
     pub fn for_sense(owner: O, rect: Rect, sense: Sense) -> Option<Self> {
         let all = sense.contains(Sense::WHEEL);
+        let focused = sense.contains(Sense::WHEEL_Y_FOCUSED);
         let taker = WheelTaker::new(owner, rect)
             .horizontal(all || sense.contains(Sense::WHEEL_X))
-            .vertical(all || sense.contains(Sense::WHEEL_Y))
+            .vertical(all || focused || sense.contains(Sense::WHEEL_Y))
             .zoom(all || sense.contains(Sense::WHEEL_ZOOM))
-            .zooms_view(sense.contains(Sense::WHEEL_ZOOMS_VIEW));
+            .zooms_view(sense.contains(Sense::WHEEL_ZOOMS_VIEW))
+            .gated(focused);
         (taker.horizontal || taker.vertical || taker.zoom || taker.zooms_view).then_some(taker)
     }
 
@@ -601,10 +631,12 @@ fn for_field(wheel: &Wheel) -> bool {
     !(mods.alt || mods.cmd || mods.ctrl) && (wheel.scroll.y != 0.0 || (mods.shift && wheel.scroll.x != 0.0))
 }
 
-/// Whether `wheel` carries a pinch, a touch zoom, a rotation or a two-finger pan: the zoom share's values.
+/// Whether `wheel` carries a pinch, fine zoom motion, a touch zoom, a rotation or a two-finger pan: the zoom share's
+/// values, including fine motion whose deltas canceled.
 fn pinches(wheel: &Wheel) -> bool {
     wheel.zoom != 1.0
         || wheel.zoom_lines != Vec2::ZERO
+        || wheel.zoom_fine
         || wheel.touch_zoom != 1.0
         || wheel.rotation != 0.0
         || wheel.touch_rotation != 0.0
@@ -617,6 +649,7 @@ const fn scroll_only(wheel: Wheel) -> Wheel {
     Wheel {
         zoom: 1.0,
         zoom_lines: Vec2::ZERO,
+        zoom_fine: false,
         zoom_gathered: Vec2::ZERO,
         touch_zoom: 1.0,
         rotation: 0.0,
@@ -798,6 +831,7 @@ fn split_at<O: Copy + PartialEq>(
                 share.scroll += part.scroll;
                 share.zoom *= part.zoom;
                 share.zoom_lines += part.zoom_lines;
+                share.zoom_fine |= part.zoom_fine;
                 share.touch_zoom *= part.touch_zoom;
                 share.rotation += part.rotation;
                 share.touch_rotation += part.touch_rotation;

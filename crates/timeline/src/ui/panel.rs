@@ -17,6 +17,7 @@ use crate::markers::MarkerColor;
 use crate::model::{ClipId, ClipInfo, TimelineModel, TrackId, TrackInfo, TrackKind};
 use crate::time::{Tick, TimeRange};
 use crate::timecode::TimeFormat;
+use craft_behavior::dock::SplitSize;
 use craft_behavior::{
     Axis, ColumnKey, ColumnWidth, CursorIcon, CursorPriority, EditEvent, EditEvents, GestureId, IconId, MarqueeSelect, Metrics, Mixed, Proposal,
     SelectionChange,
@@ -603,7 +604,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 }
                 if both {
                     // The rules read nothing that changes: their revision is fixed.
-                    let split = SplitArea::pair(words.tracks.clone(), Axis::Y, (Side::Upper, Side::Lower), share, rules, 0)
+                    let split = SplitArea::pair(words.tracks.clone(), Axis::Y, (Side::Upper, Side::Lower), SplitSize::Ratio(share), rules, 0)
                         .divider_label(words.divider.clone())
                         .show(ui, |ui, body| {
                             for (side, rect) in body.group_frames::<Side>() {
@@ -611,7 +612,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
                                 Stack::new().show_at(ui, rect, |ui, _| show_pane(ui, side, indices));
                             }
                         });
-                    edits.extend(split.output.share().into_iter().map(TimelineEdit::Divider));
+                    let to_share = |size: SplitSize| if let SplitSize::Ratio(edited) = size { edited } else { share };
+                    edits.extend(split.output.pair_size().map(to_share).into_iter().map(TimelineEdit::Divider));
                 }
                 let placed = placed_rows(&panes, &tracks, &reports.shown);
                 if let Some((dragged, pointer)) = reports.drag {
@@ -813,7 +815,7 @@ fn toolbar_row(ui: &mut Ui, words: &TimelineWords, snap: bool, linked_selection:
             .show(ui);
         let add_marker = IconButton::new(IconSpec::svg(IconId::new("flag"))).label(words.add_marker.clone()).show(ui).response;
         let settings = IconButton::new(IconSpec::svg(IconId::new("settings"))).label(words.settings.clone()).show(ui).response;
-        (snap, linked, add_marker, settings)
+        (snap.edit, linked.edit, add_marker, settings)
     });
     shown.inner.map(|(snap, linked_selection, add_marker, settings)| TimelineToolbar { snap, linked_selection, add_marker, settings })
 }
