@@ -50,6 +50,7 @@ pub struct HostedSaveForWeb {
     requests: HostRequests,
     saving: bool,
     variant_pending: bool,
+    confirm_after_variant: bool,
     /// Whether the dialog is open: bound to the dialog's `opened` prop.
     open: bool,
     /// The document's slices.
@@ -216,6 +217,7 @@ impl HostedSaveForWeb {
             requests: HostRequests::new(),
             saving: false,
             variant_pending: false,
+            confirm_after_variant: false,
             open: true,
             slices: Vec::new(),
             slice_warning: None,
@@ -311,6 +313,7 @@ impl HostedSaveForWeb {
 
     /// The host cancelled its picker or file dialog: the requests not taken yet are dropped and Save… works again.
     pub fn cancel_requests(&mut self) {
+        self.confirm_after_variant = false;
         self.saving = false;
         self.requests.cancel();
     }
@@ -338,11 +341,13 @@ impl StackDialog for HostedSaveForWeb {
 
     /// Done (the `choice` field) answers at once with the settings and no path. Otherwise it answers only once the app
     /// answered the save request with a path, as the dialog's own Save… does: without a path it asks for the file
-    /// dialog as Save… does and answers none. While a variant choice is pending, retry after the next update.
+    /// dialog as Save… does and answers none. A pending variant holds the confirmation until the choice resolves.
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
         if self.variant_pending {
+            self.confirm_after_variant = true;
             return None;
         }
+        self.confirm_after_variant = false;
         if std::mem::take(&mut self.done) {
             return Some(result_of(self.options.clone(), None, self.options.output_size(self.size), self.view, self.remember.clone()));
         }
@@ -366,7 +371,7 @@ impl StackDialog for HostedSaveForWeb {
 
     /// Waiting while the file dialog Save… asked for is open.
     fn held_state(&self) -> Option<HeldOk> {
-        self.saving.then_some(HeldOk::Waiting)
+        (self.saving || self.confirm_after_variant).then_some(HeldOk::Waiting)
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {
@@ -573,6 +578,15 @@ impl StackDialog for HostedSaveForWeb {
         self.zoom = shown.zoom;
         self.selection = shown.selection;
         self.optimize_state = shown.optimize_state;
+        if !measuring
+            && shown.result.is_none()
+            && shown.closed.is_none()
+            && self.confirm_after_variant
+            && !self.variant_pending
+            && let Some(result) = self.confirm(ui.ctx())
+        {
+            return Some(DialogResult::Ok(result));
+        }
         match (shown.result, shown.closed) {
             (Some(result), _) => Some(DialogResult::Ok(result)),
             (None, Some(_)) => {

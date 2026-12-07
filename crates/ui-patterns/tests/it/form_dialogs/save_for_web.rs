@@ -564,7 +564,6 @@ fn ready_four_up(format: WebFormat) -> (Rc<RefCell<DialogHost>>, Fixture) {
     let mut options = SaveForWebOptions::default();
     options.format = format;
     let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
-    fixture.ctx().options_mut(|options| options.input_options.max_double_click_delay = 0.8);
     let tab = fixture.by_label("4-Up").expect("the 4-Up tab");
     fixture.click(&tab).settle();
     {
@@ -604,7 +603,6 @@ fn variant_adoption_keeps_a_newer_pane_selection_and_requires_a_plain_click() {
         }
     });
     fixture.room(Vec2::new(1400.0, 1000.0)).settle();
-    fixture.ctx().options_mut(|options| options.input_options.max_double_click_delay = 0.8);
     let tab = fixture.by_label("4-Up").expect("the 4-Up tab");
     fixture.click(&tab).advance(1.0).settle();
 
@@ -666,15 +664,16 @@ fn programmatic_save_waits_for_the_pending_variant() {
     fixture.click(&pane);
     {
         let mut host = host.borrow_mut();
+        let id = host.get_mut::<HostedSaveForWeb>().expect("open").id();
+        assert!(!host.confirm_by_id(fixture.ctx(), id));
+        assert!(matches!(host.held_state(id), Some(craft_ui::dialog::HeldOk::Waiting)));
         let web = host.get_mut::<HostedSaveForWeb>().expect("open");
-        assert!(web.confirm(fixture.ctx()).is_none());
         assert!(web.pick_path().is_none(), "no picker while the variant is pending");
     }
     fixture.advance(1.0).settle();
     let mut host = host.borrow_mut();
     let web = host.get_mut::<HostedSaveForWeb>().expect("open");
-    assert!(web.confirm(fixture.ctx()).is_none());
-    let path = web.pick_path().expect("the retried confirm opens a picker");
+    let path = web.pick_path().expect("the held confirmation opens the picker without a retry");
     assert_eq!(path.file_name.as_deref(), Some("poster.gif"));
 }
 
@@ -692,7 +691,6 @@ fn refit_does_not_adopt_a_variant_when_the_second_release_is_late() {
     use craft_ui::testing::pointer;
 
     let (host, mut fixture) = ready_four_up(WebFormat::Jpeg);
-    fixture.ctx().options_mut(|options| options.input_options.max_double_click_delay = 0.3);
     let pane = variant_target(&fixture, "Optimized 2: ");
     let point = pane.center();
     fixture.press(&pane).release(&pane);

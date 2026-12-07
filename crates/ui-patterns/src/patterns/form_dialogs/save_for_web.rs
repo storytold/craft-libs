@@ -822,7 +822,7 @@ impl<'a> SaveForWebDialog<'a> {
                 {
                     live.pending_variant = None;
                 } else if !measuring && let Some(choice) = variant_click {
-                    let delay = if choice.wait_for_refit { ui.ctx().options(|options| options.input_options.max_double_click_delay) } else { 0.0 };
+                    let delay = if choice.wait_for_refit { craft_behavior::press::MULTI_CLICK_TIME } else { 0.0 };
                     live.pending_variant =
                         Some(PendingVariant { index: choice.index, revision: live.revision, deadline: cx.now() + delay, select_optimized: true });
                 }
