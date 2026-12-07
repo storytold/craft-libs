@@ -11,6 +11,8 @@ use craft_xml::{El, Local, Writer, value};
 use crate::read::{ang, pt};
 use crate::{emu_to_pt, pt_to_emu};
 
+pub mod render;
+
 /// A 3-D rotation in degrees (`a:rot` in a camera or light rig).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
