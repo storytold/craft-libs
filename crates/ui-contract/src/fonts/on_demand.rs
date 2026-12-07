@@ -160,7 +160,7 @@ impl OnDemandFonts {
         let Some((_, total)) = self.face_counts.iter().find(|(p, _)| p == path) else {
             return false;
         };
-        let registered = self.registered.iter().filter(|(_, p, _)| p == path).count();
+        let registered = self.registered.iter().filter(|(_, p, i)| p == path && *i < *total).count();
         registered >= usize::try_from(*total).unwrap_or(usize::MAX)
     }
 

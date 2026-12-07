@@ -478,6 +478,32 @@ fn registered_path_index_pair_is_excluded_even_when_covers_repeats_it() {
 }
 
 #[trial]
+fn shrunken_collection_still_loads_unregistered_face_below_new_count() {
+    let face0 = super::synthetic_ttf("Shrunk0", &[('ب', true)], false);
+    let face1 = super::synthetic_ttf("Shrunk1", &[('ع', true)], false);
+    let col = write("shrunk.ttc", &collection(&[&face0, &face1]));
+    let other = write("shrunk-other.ttf", &super::synthetic_ttf("ShrunkOther", &[('ب', true)], false));
+    let files = Files::new(vec![("Arab", vec![col.clone(), other.clone()])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+
+    show(&mut frames, "ع");
+    assert!(draws(&frames, 'ع'));
+    assert_eq!(registered(&frames), [(col.clone(), 1)]);
+
+    let shrunk = super::synthetic_ttf("ShrunkSingle", &[('پ', true)], false);
+    std::fs::write(&col, &shrunk).expect("overwrite shrunk collection");
+
+    show(&mut frames, "ب");
+    assert!(draws(&frames, 'ب'));
+    assert_eq!(registered(&frames), [(col.clone(), 1), (other.clone(), 0)]);
+
+    show(&mut frames, "پ");
+    assert!(draws(&frames, 'پ'));
+    assert_eq!(registered(&frames), [(col.clone(), 1), (other, 0), (col, 0)]);
+}
+
+#[trial]
 fn on_demand_coverage_matches_active_renderer_for_bitmap_color_and_outline_glyphs() {
     let bitmap = super::synthetic_bitmap_ttf("BitmapCJK", '日');
     let colr = super::synthetic_ttf("ColrCJK", &[('日', false)], true);
