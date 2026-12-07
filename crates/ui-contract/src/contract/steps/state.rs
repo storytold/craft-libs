@@ -4,6 +4,7 @@ use super::paint::surface_ink;
 use crate::contract::run::ErasedPass;
 use crate::contract::{Component, Cx, Hover, Validity};
 use crate::runtime::access::scope;
+use crate::runtime::env::Forced;
 use crate::runtime::motion::{Drives as _, spec};
 use crate::style::{Flags, Ink, StateSet, StyleView};
 use craft_behavior::Input;
@@ -84,8 +85,13 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
     }
     core.sync_focus();
     // A faded component shows no hover or press: its rest look is its disabled look.
+    let forced = core.env.forced();
     let (hovered, pressed) = if core.faded { (false, false) } else { (core.response.hovered(), core.press.phase.is_press()) };
-    let (focused, visible) = (core.focus.focused, core.focus.visible);
+    // A forced state changes the look only: the hover report and the click below read the real pointer.
+    let (shows_hover, shows_press) =
+        if core.faded { (false, false) } else { (hovered || forced == Some(Forced::Hover), pressed || forced == Some(Forced::Pressed)) };
+    let forced_focus = forced == Some(Forced::Focused);
+    let (focused, visible) = (core.focus.focused || forced_focus, core.focus.visible || forced_focus);
     if focused {
         flags |= Flags::FOCUSED;
     }
@@ -97,9 +103,9 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
         State::Disabled
     } else if !core.resolved.enabled {
         State::Rest
-    } else if pressed || flags.contains(Flags::OPEN) {
+    } else if shows_press || flags.contains(Flags::OPEN) {
         State::Pressed
-    } else if hovered {
+    } else if shows_hover {
         State::Hover
     } else {
         State::Rest
@@ -120,7 +126,7 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
     }
     // An open control (`Flags::OPEN`) shows the press it counts as.
     let open = flags.contains(Flags::OPEN) && core_live;
-    let t = ease(p, [hovered, pressed || open, flags.intersects(Flags::ON)]);
+    let t = ease(p, [shows_hover, shows_press || open, flags.intersects(Flags::ON)]);
     let core = p.core();
     core.state = StateSet::new(state, flags, t);
     core.ink = surface_ink(style.surface(), &core.state, inherited);

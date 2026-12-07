@@ -76,28 +76,15 @@ fn the_preview_select_lists_the_scenes_and_a_saved_app_restores() {
     assert_eq!(gallery.borrow().viewer().preview, Preview::CanvasApp);
     assert_eq!(GallerySettings::of(gallery.borrow().viewer()).preview, "app");
 
-    let (gallery, _fixture) = shown(|settings| settings.preview = "app".to_owned());
-    assert_eq!(gallery.borrow().viewer().preview, Preview::CanvasApp);
-}
+    open_select(&mut fixture, "Scene");
+    pick_option(&mut fixture, "States");
+    assert_eq!(gallery.borrow().viewer().preview, Preview::States);
+    assert_eq!(GallerySettings::of(gallery.borrow().viewer()).preview, "states");
 
-/// The Components preview shows Controls cards; a card's Open shows that component's tab in the Components workspace
-/// and leaves the browser's level alone.
-#[trial]
-fn a_components_card_opens_its_tab_in_the_components_workspace() {
-    let (gallery, mut fixture) = shown(|settings| {
-        settings.preview = "components".to_owned();
-        settings.level = "Controls".to_owned();
-    });
-    let level = (*gallery.borrow().viewer().browser.level).clone();
-    let opens: Vec<_> = fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Open")).collect();
-    assert!(!opens.is_empty(), "the preview shows Controls cards");
-    fixture.click(&opens[0]).settle();
-    let gallery = gallery.borrow();
-    let viewer = gallery.viewer();
-    assert_eq!(viewer.workspace, Workspace::Components);
-    let type_name = viewer.selected_type().expect("the opened component is selected");
-    assert_ne!(viewer.dock.layout().panel_state(&PanelId::component(type_name)), PanelState::Hidden, "its tab is shown");
-    assert_eq!(*viewer.browser.level, level, "the preview's level is its own");
+    for (saved, scene) in [("app", Preview::CanvasApp), ("states", Preview::States)] {
+        let (gallery, _fixture) = shown(|settings| settings.preview = saved.to_owned());
+        assert_eq!(gallery.borrow().viewer().preview, scene);
+    }
 }
 
 /// Scene A's name in the Scene select.
@@ -131,18 +118,14 @@ fn an_idle_frame_of_scene_a_runs_no_memo_view() {
     assert!(runs.is_empty(), "an idle frame of scene A ran {runs:?}");
 }
 
-/// An idle frame of the Components preview runs no memoized view. Button's stories animate a loading spinner without
-/// end, which runs its card in every frame, so the preview is scrolled past the Button cards.
+/// An idle frame of the Components and States scenes runs no memoized view.
 #[trial]
-fn an_idle_frame_of_the_components_preview_runs_no_memo_view() {
-    let (_gallery, mut fixture) = shown(|settings| settings.preview = "components".to_owned());
-    let body = fixture.by_label("Open").expect("the preview shows cards").rect.center();
-    fixture.frame(vec![pointer::moved(body)]);
-    for _ in 0..4 {
-        fixture.frame(vec![pointer::wheel(-2_000.0)]);
+fn an_idle_frame_of_the_components_and_states_scenes_runs_no_memo_view() {
+    for scene in ["components", "states"] {
+        let (_gallery, mut fixture) = shown(|settings| settings.preview = scene.to_owned());
+        let runs = idle_runs(&mut fixture);
+        assert!(runs.is_empty(), "an idle frame of the {scene} scene ran {runs:?}");
     }
-    let runs = idle_runs(&mut fixture);
-    assert!(runs.is_empty(), "an idle frame of the Components preview ran {runs:?}");
 }
 
 /// An idle frame of the Components workspace's Overview runs no memoized view; it shows the Slider cards (Button's

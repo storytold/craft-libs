@@ -67,7 +67,8 @@ fn show_scene(dock: &mut GalleryDock<'_>, ui: &mut Ui, scene: Preview) {
         Preview::CanvasApp => {
             EditorMock::new("Preview", &mut *dock.app).screen_mode(Bind::bound(&mut *dock.scene_mode)).show(ui);
         }
-        Preview::Components => dock.centre_body(ui, &PanelId::Preview),
+        Preview::Components => super::sampler::show_components(ui),
+        Preview::States => super::sampler::show_states(ui),
         Preview::Timeline => crate::mock_apps::timeline::show(ui),
         Preview::Ribbon => crate::mock_apps::ribbon::show(ui),
         Preview::Browse => crate::mock_apps::browse::show(ui),

@@ -244,6 +244,7 @@ pub(crate) fn preview_name(preview: Preview) -> &'static str {
     match preview {
         Preview::CanvasApp => "app",
         Preview::Components => "components",
+        Preview::States => "states",
         Preview::Timeline => "timeline",
         Preview::Ribbon => "ribbon",
         Preview::Browse => "browse",

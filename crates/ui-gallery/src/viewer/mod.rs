@@ -21,5 +21,5 @@ pub use picks::{CardState, Cells, DialogState, by_level, entry_of, levels};
 pub use preview::{Against, PreviewFacts, PreviewModes, PreviewState, Row, Side, ZOOM_STEPS, preview_region};
 pub use settings::{GallerySettings, SCENE_MODES};
 pub(crate) use settings::{preview_name, workspace_name};
-pub use state::{AccentAxis, Browser, CHANGES_FLASH, ChangesFlash, ComponentsPreview, Preview, SAMPLE_ACCENT, Viewer, Workspace};
+pub use state::{AccentAxis, Browser, CHANGES_FLASH, ChangesFlash, Preview, SAMPLE_ACCENT, Viewer, Workspace};
 pub use tree::{TreeKey, TreeRow, TreeRows, groups, level_named, open_level, open_level_of_selection, rows, slug};

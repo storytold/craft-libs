@@ -84,8 +84,10 @@ pub enum Preview {
     /// Scene A, the canvas application: a mock editor with title bar, menus, rails, rulers, docked and floating panels.
     #[default]
     CanvasApp,
-    /// The Controls level's overview.
+    /// A curated sampler of representative controls, so each colour role and shape field shows somewhere.
     Components,
+    /// The sampler's controls in every state: rest, hover, pressed, selected, focused, disabled, window inactive.
+    States,
     /// Scene B, full-frame panels with a timeline (FilmCraft, EffectCraft, SoundCraft): viewer, project browser, tracks, effect controls.
     Timeline,
     /// Scene C, the ribbon document (WordCraft, GridCraft, DeckCraft): ribbon tabs and groups, a page, a sheet, a slide strip.
@@ -117,25 +119,6 @@ pub enum AccentAxis {
 
 /// The sample user accent of [`AccentAxis::Sample`]: copper, deeper on light and brighter on dark.
 pub const SAMPLE_ACCENT: AccentSeeds = AccentSeeds { light: Rgba::rgb(0xae, 0x54, 0x19), dark: Rgba::rgb(0xe5, 0x8a, 0x4e) };
-
-/// What the Components preview shows: the Overview's own values, so the preview never moves the browser's level or
-/// filter.
-#[derive(Debug)]
-#[non_exhaustive]
-pub struct ComponentsPreview {
-    /// The text that narrows the components; always empty.
-    pub filter: Tracked<String>,
-    /// The level shown, by its title.
-    pub level: Tracked<String>,
-    /// The selection the cards last followed.
-    pub followed: Tracked<Option<Option<&'static str>>>,
-}
-
-impl Default for ComponentsPreview {
-    fn default() -> Self {
-        ComponentsPreview { filter: Tracked::default(), level: Tracked::new(Level::Controls.title().to_owned()), followed: Tracked::default() }
-    }
-}
 
 /// How long Highlight Changes outlines the changed places after an edit.
 pub const CHANGES_FLASH: f64 = 1.5;
@@ -179,8 +162,6 @@ pub struct Viewer {
     pub specimens: Specimens,
     /// The screen mode the scene previews show.
     pub scene_mode: ScreenMode,
-    /// What the Components preview shows.
-    pub components: ComponentsPreview,
     /// The Variants view of the target story, over the front centre tab, while one is open.
     pub variants: Option<VariantAxis>,
     /// The centre tab the Variants view is open in.
@@ -260,7 +241,6 @@ impl Viewer {
             preview_state: PreviewState::default(),
             specimens: Specimens::default(),
             scene_mode: ScreenMode::default(),
-            components: ComponentsPreview::default(),
             variants: None,
             variants_tab: None,
             more_open: false,

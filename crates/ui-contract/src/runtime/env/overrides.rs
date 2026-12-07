@@ -188,6 +188,21 @@ pub enum WheelScope {
     Directional,
 }
 
+/// A look state forced on the components of a scope, for previews and specimens that show every state side by side.
+/// Selected, disabled and the value states are the components' own props and are never forced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Forced {
+    /// Each component's root shows its hover look.
+    Hover,
+    /// Each component's root shows its pressed look.
+    Pressed,
+    /// Each component's root shows its keyboard focus ring.
+    Focused,
+    /// The window is inactive: selection and focus looks dim.
+    WindowInactive,
+}
+
 /// Changes to the inherited values for a stretch of code.
 #[derive(Default)]
 #[non_exhaustive]
@@ -214,6 +229,8 @@ pub struct Overrides {
     pub values: AppValues,
     /// The child `Ui`'s id salt, as `ui.push_id` gives it: the ids of what it shows derive from it.
     pub id_salt: Option<egui::Id>,
+    /// A look state forced on every component inside (`forced_state`).
+    pub forced: Option<Forced>,
 }
 
 /// How a scope changes the built-in text: the only override path for words.
@@ -236,6 +253,12 @@ impl Overrides {
         }
         if self.read_only == Some(true) {
             scoped.read_only = true;
+        }
+        if let Some(forced) = self.forced {
+            scoped.forced = Some(forced);
+            if forced == Forced::WindowInactive {
+                scoped.inherited_mut().active = false;
+            }
         }
         if let Some(wheel) = self.wheel
             && scoped.wheel != WheelScope::Gated
@@ -287,6 +310,12 @@ pub fn with_env<R>(ui: &mut Ui, set: impl FnOnce(&mut Overrides), body: impl FnO
         let _restore = Restore { ctx: &ctx, installed: Some(Env::install_for(child, inner)) };
         body(child)
     })
+}
+
+/// Runs `body` with `state` forced on every component inside: the one way to show a look state without the pointer or
+/// the keyboard being there. For previews and specimens (a theme editor's States grid), never for live UI.
+pub fn forced_state<R>(ui: &mut Ui, state: Forced, body: impl FnOnce(&mut Ui) -> R) -> R {
+    with_env(ui, |set| set.forced = Some(state), body)
 }
 
 /// Runs `body` in a child `Ui` held to `rect` and clipped to it, as a layout room of its own: the flow grid, content

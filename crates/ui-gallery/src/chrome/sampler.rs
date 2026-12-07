@@ -1,0 +1,185 @@
+//! The Components scene and the States scene: a few representative controls, chosen so that the roles and shape fields
+//! of a theme show somewhere, once as a sampler and once in every state side by side. The full stories stay in the
+//! Components workspace.
+
+use craft_behavior::ColumnWidth;
+use craft_theme::Variant;
+use craft_theme::variant::Tone;
+use craft_ui::buttons::{Button, ToggleButton};
+use craft_ui::choice::{Checkbox, Radio, RadioGroup, Segmented, Switch};
+use craft_ui::contract::{Bind, Entry, MemoProps, MemoView, Props as _, Remember as _, Show as _, ShowContainer as _};
+use craft_ui::display::{Badge, Divider, Kbd, Progress, Shade, Text};
+use craft_ui::form::SliderField;
+use craft_ui::layout_components::{Grid, Row, Stack};
+use craft_ui::notices::Notice;
+use craft_ui::pickers::Select;
+use craft_ui::runtime::env::{Forced, forced_state};
+use craft_ui::style::SurfaceKind;
+use craft_ui::text::{NumberField, TextField};
+use egui::Ui;
+
+/// The values the specimens edit.
+#[derive(Clone, Debug, PartialEq)]
+struct Samples {
+    on: bool,
+    choice: u8,
+    number: Option<f64>,
+    text: String,
+    level: f64,
+}
+
+impl Default for Samples {
+    fn default() -> Self {
+        Samples::new(false)
+    }
+}
+
+impl Samples {
+    /// Fresh values; `selected` sets every value that has an on state to on.
+    fn new(selected: bool) -> Self {
+        Samples {
+            on: selected,
+            choice: u8::from(selected),
+            number: Some(12.0),
+            text: "Layer 1".to_owned(),
+            level: if selected { 70.0 } else { 30.0 },
+        }
+    }
+}
+
+/// One control of the sampler: its row label and how it shows with the values and `enabled`.
+struct Specimen {
+    name: &'static str,
+    show: fn(&mut Ui, &mut Samples, bool),
+}
+
+const CHOICES: [(u8, &str); 3] = [(0, "Left"), (1, "Centre"), (2, "Right")];
+
+fn choices() -> Vec<Entry<u8>> {
+    CHOICES.iter().map(|(value, label)| Entry::new(*value, *label)).collect()
+}
+
+const SPECIMENS: [Specimen; 13] = [
+    Specimen { name: "Primary", show: |ui, _, enabled| drop(Button::new("Apply").variant(Variant::PRIMARY).enabled(enabled).show(ui)) },
+    Specimen { name: "Secondary", show: |ui, _, enabled| drop(Button::new("Cancel").enabled(enabled).show(ui)) },
+    Specimen { name: "Ghost", show: |ui, _, enabled| drop(Button::new("More").variant(Variant::GHOST).enabled(enabled).show(ui)) },
+    Specimen { name: "Danger", show: |ui, _, enabled| drop(Button::new("Delete").variant(Variant::DANGER).enabled(enabled).show(ui)) },
+    Specimen { name: "Toggle", show: |ui, s, enabled| drop(ToggleButton::new("Bold", Bind::bound(&mut s.on)).enabled(enabled).show(ui)) },
+    Specimen { name: "Checkbox", show: |ui, s, enabled| drop(Checkbox::new(Bind::bound(&mut s.on)).label("Snap to grid").enabled(enabled).show(ui)) },
+    Specimen { name: "Switch", show: |ui, s, enabled| drop(Switch::new(Bind::bound(&mut s.on)).label("Show rulers").enabled(enabled).show(ui)) },
+    Specimen {
+        name: "Radio",
+        show: |ui, s, enabled| {
+            let _ = RadioGroup::new("Align", Bind::bound(&mut s.choice)).show(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    for (value, label) in CHOICES {
+                        Radio::new(value).label(label).enabled(enabled).show(ui);
+                    }
+                });
+            });
+        },
+    },
+    Specimen {
+        name: "Segmented",
+        show: |ui, s, enabled| drop(Segmented::new("Align", Bind::bound(&mut s.choice), &choices()).enabled(enabled).show(ui)),
+    },
+    Specimen { name: "Select", show: |ui, s, enabled| drop(Select::new("Align", Bind::bound(&mut s.choice), &choices()).enabled(enabled).show(ui)) },
+    Specimen { name: "Number", show: |ui, s, enabled| drop(NumberField::new("Size", Bind::bound(&mut s.number)).enabled(enabled).show(ui)) },
+    Specimen {
+        name: "Slider",
+        show: |ui, s, enabled| drop(SliderField::new("Opacity", Bind::bound(&mut s.level), 0.0..=100.0).enabled(enabled).show(ui)),
+    },
+    Specimen { name: "Text", show: |ui, s, enabled| drop(TextField::new("Name", Bind::bound(&mut s.text)).enabled(enabled).show(ui)) },
+];
+
+/// The surfaces the sampler places its controls on, so each surface role shows.
+const SURFACES: [SurfaceKind; 9] = [
+    SurfaceKind::Background,
+    SurfaceKind::Chrome,
+    SurfaceKind::Panel,
+    SurfaceKind::Raised,
+    SurfaceKind::Sunken,
+    SurfaceKind::Well,
+    SurfaceKind::Popup,
+    SurfaceKind::Dialog,
+    SurfaceKind::Frame,
+];
+
+/// The sampler, in a memoized view that runs again only when its scope changes: a few controls on each surface, then
+/// every control, a notice of each tone and the display components.
+pub fn show_components(ui: &mut Ui) {
+    let _ = MemoView::new("craft-ui-gallery.sampler", (), |_: &mut (), ui: &mut Ui| {
+        Stack::new().show(ui, |ui, cx| {
+            let samples = cx.keep::<Samples>();
+            for surface in SURFACES {
+                Stack::new().surface(surface).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        for specimen in &SPECIMENS[..3] {
+                            (specimen.show)(ui, samples, true);
+                        }
+                    });
+                });
+            }
+            for specimen in &SPECIMENS {
+                (specimen.show)(ui, samples, true);
+            }
+            Divider::horizontal().show(ui);
+            for tone in [Tone::Info, Tone::Good, Tone::Warn, Tone::Bad] {
+                Notice::new(tone, "Saved to the library").show(ui);
+            }
+            Row::new().show(ui, |ui, _| {
+                Badge::new("New").show(ui);
+                Kbd::new("Cmd+S").show(ui);
+                Text::new("Muted").shade(Shade::Muted).show(ui);
+            });
+            Progress::new(0.4).show(ui);
+        });
+    })
+    .show(ui);
+}
+
+/// One column of the States grid: its header, the state it forces, whether the values are on and whether the controls
+/// are enabled. Selected and disabled are the controls' own props; the others are forced.
+struct Column {
+    name: &'static str,
+    forced: Option<Forced>,
+    selected: bool,
+    enabled: bool,
+}
+
+const COLUMNS: [Column; 7] = [
+    Column { name: "Rest", forced: None, selected: false, enabled: true },
+    Column { name: "Hover", forced: Some(Forced::Hover), selected: false, enabled: true },
+    Column { name: "Pressed", forced: Some(Forced::Pressed), selected: false, enabled: true },
+    Column { name: "Selected", forced: None, selected: true, enabled: true },
+    Column { name: "Focused", forced: Some(Forced::Focused), selected: false, enabled: true },
+    Column { name: "Disabled", forced: None, selected: false, enabled: false },
+    Column { name: "Inactive", forced: Some(Forced::WindowInactive), selected: true, enabled: true },
+];
+
+const GRID: [ColumnWidth; 8] = [ColumnWidth::fill(1.0); 8];
+
+/// The States grid: the sampler's controls in every state, one row per control.
+pub fn show_states(ui: &mut Ui) {
+    let _ = MemoView::new("craft-ui-gallery.states", (), |_: &mut (), ui: &mut Ui| {
+        Grid::new(&GRID).fill_width().show(ui, |ui, _| {
+            Text::new("").show(ui);
+            for column in &COLUMNS {
+                Text::new(column.name).shade(Shade::Muted).show(ui);
+            }
+            for specimen in &SPECIMENS {
+                Text::new(specimen.name).shade(Shade::Muted).show(ui);
+                for column in &COLUMNS {
+                    Stack::new().show(ui, |ui, _| {
+                        let mut samples = Samples::new(column.selected);
+                        match column.forced {
+                            Some(forced) => forced_state(ui, forced, |ui| (specimen.show)(ui, &mut samples, column.enabled)),
+                            None => (specimen.show)(ui, &mut samples, column.enabled),
+                        }
+                    });
+                }
+            }
+        });
+    })
+    .show(ui);
+}
