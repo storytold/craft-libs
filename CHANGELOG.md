@@ -144,6 +144,8 @@ Breaking (migrate as shown):
   `interchange::Project`, as its FCP7 XML, FCPXML and OTIO readers do: bins, media, generated media, subclips,
   adjustment layers, every sequence with nested clips, links, markers, Motion, levels in dB, Lumetri through the
   app's catalog and joined transitions. What the model has no place for is reported or kept in `ext` under `"prproj"`.
+- The report counts audio effects the file identifies only by GUID on one line instead of one line per GUID, and a
+  `CompoundProjectItem` is read as a group of its clip project items instead of reported as not imported.
 
 ### craft-ui-panels: one unsaved-changes dialog
 

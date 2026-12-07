@@ -963,6 +963,34 @@ fn bins_and_their_items_are_read() {
     let empty = r#"<PremiereData><Project ObjectID="p"><RootProjectItem ObjectURef="r"/></Project><RootProjectItem ObjectUID="r"/></PremiereData>"#;
     assert!(matches!(read_test(empty.as_bytes()), Err(Error::Empty)));
 }
+#[test]
+fn a_compound_project_item_groups_clip_items_and_is_not_reported_as_lost() {
+    // Hand-written: an unnamed compound item listed before the bins refers to one clip item a
+    // bin lists and one nothing else lists.
+    let xml = bins_fixture()
+        .replace(r#"<Item Index="0" ObjectURef="footage"/>"#, r#"<Item Index="9" ObjectURef="compound"/><Item Index="0" ObjectURef="footage"/>"#)
+        .replace(
+            "</PremiereData>",
+            r#"<CompoundProjectItem ObjectUID="compound"><ProjectItem/><EditingProjectItem ObjectURef="camera-item"/><AdditionalProjectItemsVector><Item ObjectURef="loose-item"/></AdditionalProjectItemsVector></CompoundProjectItem>
+<ClipProjectItem ObjectUID="loose-item"><ProjectItem><Name>Loose</Name></ProjectItem><MasterClip ObjectURef="loose-master"/></ClipProjectItem>
+<MasterClip ObjectUID="loose-master"><Clips><Clip Index="0" ObjectRef="loose-clip"/></Clips><Name>Loose</Name></MasterClip>
+<VideoClip ObjectID="loose-clip"><Clip><Source ObjectRef="loose-source"/></Clip></VideoClip>
+<VideoMediaSource ObjectID="loose-source"><MediaSource><Media ObjectURef="loose-media"/></MediaSource></VideoMediaSource>
+<Media ObjectUID="loose-media"><Title>loose.mov</Title><ActualMediaFilePath>/missing/loose.mov</ActualMediaFilePath></Media></PremiereData>"#,
+        );
+    let (tree, report) = read_test(xml.as_bytes()).unwrap();
+    assert!(!report.mentions("CompoundProjectItem"), "{report:?}");
+    let bin_of = |name: &str| {
+        let entry = tree.items.iter().find(|e| e.name == name).unwrap_or_else(|| panic!("{name} read"));
+        entry.bin.map(|b| tree.bins[b].name.as_str())
+    };
+    assert_eq!(bin_of("Camera A"), Some("Selects"), "a member a bin lists stays in that bin");
+    assert_eq!(bin_of("Loose"), None, "a member nothing else lists is read beside the compound, at the root");
+    // A compound that refers to no clip item is still reported.
+    let hollow = xml.replace(r#"<EditingProjectItem ObjectURef="camera-item"/>"#, "").replace(r#"<Item ObjectURef="loose-item"/>"#, "");
+    let (_, report) = read_test(hollow.as_bytes()).unwrap();
+    assert!(report.mentions("CompoundProjectItem") && report.mentions("not imported"), "{report:?}");
+}
 // Hand-written: one file cut on a video and an audio track, its master clip filed in a bin.
 // `groups` orders the sequence's track groups, so either kind of clip can come first.
 fn av_fixture(groups: &str) -> String {
