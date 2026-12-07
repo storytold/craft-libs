@@ -989,6 +989,24 @@ pub(crate) fn take_separator(ctx: &Context, commit_on: &[char]) -> bool {
     })
 }
 
+/// Takes the characters `keeps` refuses out of the text typed this pass, dropping a typed text left empty; returns
+/// whether it took any. Pasted text arrives as a paste event and is left alone.
+pub(crate) fn take_refused(ctx: &Context, keeps: &dyn Fn(char) -> bool) -> bool {
+    ctx.input_mut(|input| {
+        let mut took = false;
+        input.events.retain_mut(|event| {
+            let egui::Event::Text(text) = event else { return true };
+            if text.chars().all(keeps) {
+                return true;
+            }
+            took = true;
+            text.retain(keeps);
+            !text.is_empty()
+        });
+        took
+    })
+}
+
 /// The most characters one text, paste or IME event carries into a component.
 pub const INPUT_TEXT_LIMIT: usize = 1 << 20;
 

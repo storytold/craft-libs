@@ -69,28 +69,34 @@ use egui::{Color32, Context, Id, Ui};
 
 use craft_behavior::edit_history::Step;
 use craft_behavior::{CancelReason, Cursor, EditEvent, EditHistory, Mixed};
+use craft_theme::variant::Tone;
 use craft_ui::canvas::{NavigationOptions, PickStep, RasterSource, ToolHost, ViewCommands, tool_pick};
 use craft_ui::canvas_controls::brush::{BrushCursorOptions, TipFalloff};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Pattern, Props as _, Show as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::{
-    FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowTitle, FullWindowView, FullWindowWorkspace, RasterOverlay,
-    WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
+    DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowTitle, FullWindowView, FullWindowWorkspace,
+    RasterOverlay, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
 };
+use craft_ui::display::Text;
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::Checker;
 use craft_ui::rails::{LastUsed, ToolRail, ToolSlot};
 use craft_ui::runtime::commands::{CommandSet as _, Commands as _, FirePhase};
-use craft_ui::runtime::env::Env;
+use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::style::TypeRole;
 
 use canvas::MaskAtTexel;
 use panel::backdrop_id;
 
 use crate::ui::warp::MeshLines;
+
+/// OK's index among the footer buttons.
+const PICK_OK: usize = 0;
 
 /// Photoshop's default Mask Color for Liquify's freeze mask: red at half opacity. The mask source is white with the
 /// frozen amount as alpha, so the tint carries the colour. It is data the user's Mask Color setting replaces, not a
@@ -283,6 +289,8 @@ pub struct LiquifyWorkspace {
     remember: Option<SaveKey>,
     /// The first pass has read the remembered settings.
     recalled: bool,
+    /// Why the app refused the last held OK, shown under the panel until OK is picked again.
+    failed: Option<Label>,
 }
 
 /// The parts of the workspace the canvas tool's gestures and the history change together: kept apart from the view so a
@@ -321,6 +329,7 @@ impl LiquifyWorkspace {
             preview: true,
             remember: None,
             recalled: false,
+            failed: None,
         }
     }
 
@@ -399,6 +408,16 @@ impl LiquifyWorkspace {
         self.edit.restore_all();
     }
 
+    /// Before a held OK files the steps: the stroke in progress (Enter during a drag) ends and is recorded, so the steps
+    /// hold what the canvas shows, and any other gesture is cancelled. While OK waits the canvas runs the Hand, which
+    /// would never end a gesture the Liquify tool still holds.
+    fn settle_gesture(&mut self, ctx: &Context) {
+        if let Some(event) = self.view.canvas.end_stroke() {
+            self.edit.absorb(event);
+        }
+        self.edit.cancel_gesture(Some(ctx), &mut self.view, CancelReason::Dismissed);
+    }
+
     /// The result OK answers.
     fn done(&self) -> LiquifyDone {
         LiquifyDone { steps: self.edit.session.steps().to_vec(), settings: self.edit.settings.clone() }
@@ -430,8 +449,10 @@ impl LiquifyWorkspace {
     /// Undo and redo report [`LiquifyEvent::Replay`] in the same pass.
     ///
     /// The events of the methods that ran between passes come first. A second pass of a frame reports only what its
-    /// own input did, since the first pass took the frame's steps and commands.
-    fn pass(&mut self, ui: &mut Ui, source: &dyn LiquifySource, open: Bind<'_, bool>) -> WorkspacePass<LiquifyEvent, LiquifyDone> {
+    /// own input did, since the first pass took the frame's steps and commands. OK is the host's held OK when the app
+    /// asks for one (`hold_ok`): the pass reports the result as `held` and the app answers it.
+    fn pass(&mut self, ui: &mut Ui, cx: WorkspaceCx<'_, dyn LiquifySource>) -> WorkspacePass<LiquifyEvent, LiquifyDone> {
+        let WorkspaceCx { source, open, hold_ok, ok_waits, .. } = cx;
         // pc: crates/ui-egui/src/dialogs/liquify_ui.rs:950 `show` (title, strip, panel, footer,
         // preview, brush circle); :730 `history_keys`; :740 `keys`.
         if !std::mem::replace(&mut self.recalled, true)
@@ -461,7 +482,10 @@ impl LiquifyWorkspace {
         let mut shown = FullWindowDialog::new(title)
             .command_scope(LiquifyCommands::SCOPE)
             .opened(open)
-            .buttons([FooterButton::new(common.ok.clone(), DialogRole::Accept), FooterButton::new(common.cancel.clone(), DialogRole::Cancel)])
+            .buttons([
+                FooterButton::new(common.ok.clone(), DialogRole::Accept).stays_open(hold_ok).enabled(!ok_waits),
+                FooterButton::new(common.cancel.clone(), DialogRole::Cancel),
+            ])
             .footer(|ui, _| {
                 let _ = Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
                     let mut guard = this.borrow_mut();
@@ -476,15 +500,22 @@ impl LiquifyWorkspace {
                 let mut guard = this.borrow_mut();
                 let work: &mut LiquifyWorkspace = &mut guard;
                 let Some(panel) = FullWindowSide::new(words.properties.clone())
-                    .show(ui, |ui, _| LiquifyPanel::new(Bind::bound(&mut work.edit.settings)).layers(&layers).show(ui))
+                    .show(ui, |ui, _| {
+                        let panel = LiquifyPanel::new(Bind::bound(&mut work.edit.settings)).layers(&layers).show(ui);
+                        if let Some(reason) = &work.failed {
+                            Text::new(reason.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
+                        }
+                        panel
+                    })
                     .inner
                 else {
                     return;
                 };
-                if let Some(op) = panel.global {
+                // While OK waits for the app, the filed strokes are what it applies: no edit may follow them.
+                if let Some(op) = panel.global.filter(|_| !ok_waits) {
                     work.edit.record_global(None, op);
                 }
-                if panel.restore_all {
+                if panel.restore_all && !ok_waits {
                     work.edit.restore_all();
                 }
                 if let Some(of) = panel.backdrop_wanted {
@@ -497,8 +528,10 @@ impl LiquifyWorkspace {
                 let mut guard = this.borrow_mut();
                 let work: &mut LiquifyWorkspace = &mut guard;
                 // Before the canvas runs, so an undo during a releasing stroke cancels it instead of undoing.
-                while let Some(step) = cx.take_step(work.edit.history.can_undo(), work.edit.history.can_redo()) {
-                    work.edit.step(Some(&ctx), &mut work.view, step);
+                while let Some(step) = cx.take_step(work.edit.history.can_undo() && !ok_waits, work.edit.history.can_redo() && !ok_waits) {
+                    if !ok_waits {
+                        work.edit.step(Some(&ctx), &mut work.view, step);
+                    }
                 }
                 work.view.canvas.navigate(work.navigation);
                 while let Some((command, _)) = cx.take_command::<ViewCommands>() {
@@ -529,6 +562,7 @@ impl LiquifyWorkspace {
                             LiquifyCommands::Larger => work.edit.settings.brush = work.edit.settings.brush.larger(),
                             LiquifyCommands::Preview => work.set_preview(!work.preview),
                             LiquifyCommands::ShowMask => work.edit.settings.show_mask = !work.edit.settings.show_mask,
+                            LiquifyCommands::InvertMask | LiquifyCommands::ClearMask if ok_waits => {}
                             LiquifyCommands::InvertMask => work.edit.record_global(Some(&mut work.view), LiquifyGlobal::InvertAll),
                             LiquifyCommands::ClearMask => work.edit.record_global(Some(&mut work.view), LiquifyGlobal::MaskNone),
                             _ => {}
@@ -585,6 +619,8 @@ impl LiquifyWorkspace {
                             match work.edit.settings.tool {
                                 LiquifyTool::Hand => canvas.tool(&mut tools.hand).show(ui),
                                 LiquifyTool::Zoom => canvas.tool(&mut tools.zoom).show(ui),
+                                // While OK waits, the canvas only navigates, so no stroke follows the filed ones.
+                                _ if ok_waits => canvas.tool(&mut tools.hand).show(ui),
                                 _ => {
                                     let mut tool = tools.tool(&mut work.edit.settings, &work.edit.cursor_options);
                                     canvas.tool(&mut tool).show(ui)
@@ -608,6 +644,13 @@ impl LiquifyWorkspace {
             work.timing = work.view.canvas.timing();
         });
         let this = this.into_inner();
+        // A held OK settles the gesture first, so a brush resize it cancels is undone before the settings are reported,
+        // remembered and filed.
+        let picked = hold_ok && shown.output.picked == Some(PICK_OK);
+        if picked {
+            this.failed = None;
+            this.settle_gesture(ui.ctx());
+        }
         if this.edit.settings != this.reported {
             this.reported = this.edit.settings.clone();
             this.edit.events.push(LiquifyEvent::SettingsChanged(this.reported.clone()));
@@ -615,9 +658,14 @@ impl LiquifyWorkspace {
                 set_saved_value(ui.ctx(), key, Some(this.reported.clone()));
             }
         }
-        let result = shown.output.result(|| this.done());
+        // A held OK files the result and keeps the workspace open; Esc and Cancel close it either way.
+        let (result, held) = if hold_ok {
+            (shown.output.closed.map(|_| DialogResult::Cancel), picked.then(|| this.done()))
+        } else {
+            (shown.output.result(|| this.done()), None)
+        };
         let events = std::mem::take(&mut this.edit.events);
-        WorkspacePass::new(shown.output.response, events).result(result).canvas(this.view.canvas_id)
+        WorkspacePass::new(shown.output.response, events).held(held).result(result).canvas(this.view.canvas_id)
     }
 
     /// What OK applies.
@@ -736,8 +784,8 @@ impl Edit {
 /// The name the history gives its steps.
 const HISTORY_NAME: &str = "Liquify";
 
-/// The workspace on the app's dialog host. OK answers at once (no held OK): the steps and settings are the whole
-/// answer. The key `filter.liquify` is the command the workspace answers for.
+/// The workspace on the app's dialog host. OK answers at once, or, when the app holds it, waits for the app to apply
+/// the steps (a failed apply keeps the workspace open). The key `filter.liquify` is the command the workspace answers for.
 impl FullWindowWorkspace for LiquifyWorkspace {
     type Source = dyn LiquifySource;
     type Event = LiquifyEvent;
@@ -746,8 +794,7 @@ impl FullWindowWorkspace for LiquifyWorkspace {
     const KEY: &'static str = "filter.liquify";
 
     fn show(&mut self, ui: &mut Ui, cx: WorkspaceCx<'_, Self::Source>) -> WorkspacePass<Self::Event, Self::Result> {
-        let WorkspaceCx { source, open, .. } = cx;
-        self.pass(ui, source, open)
+        self.pass(ui, cx)
     }
 
     /// The settings (the brush keys at the top level) and `preview`.
@@ -803,5 +850,10 @@ impl FullWindowWorkspace for LiquifyWorkspace {
 
     fn confirm(&mut self, _ctx: &Context, _source: &Self::Source) -> Option<Self::Result> {
         Some(self.done())
+    }
+
+    /// The app refused the held OK: the workspace stays open and shows why.
+    fn ok_failed(&mut self, reason: Label) {
+        self.failed = Some(reason);
     }
 }
