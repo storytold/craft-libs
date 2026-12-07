@@ -65,6 +65,9 @@ impl Preedit {
 #[derive(Clone, Default)]
 pub(crate) struct TextState {
     pub edit_target: Option<egui::IdSalt>,
+    /// The IME engine gave this pass edits for the part (a composition started, changed or ended in it), so the typed
+    /// text of the pass may be the composition's own payload (the web host can deliver it as typed text).
+    pub ime_this_pass: bool,
     pub draft: Option<String>,
     /// The value when the run began (a `K::Value`).
     pub start: Option<Arc<dyn Any + Send + Sync>>,
@@ -457,6 +460,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
         changed = true;
     }
     let edits = ime::take(ctx, widget, input.read_only);
+    state.ime_this_pass = !edits.is_empty();
     if !input.focused {
         return changed;
     }
@@ -682,7 +686,9 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         arrows_from_end(ctx, widget, base.chars().count());
     }
     let separated = input.focused && !input.read_only && state.preedit.is_none() && egui_input::take_separator(ctx, input.options.commit_on);
-    refuse_keys(ctx, &input, state.preedit.is_some());
+    // A composition that starts or ends in this pass may deliver its text as a typed text (the web host can): that text
+    // is composed, so it is kept whole.
+    refuse_keys(ctx, &input, state.preedit.is_some() || state.ime_this_pass);
     // The part keeps Tab (`keys_of`), so the focus service left it here; it is taken before the widget would insert it.
     // Shift+Tab is `Some(false)` from the take itself, never read from held modifiers. The take reads the frame's
     // events, which only its first pass carries, so a second pass takes no Tab.
