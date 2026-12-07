@@ -29,7 +29,6 @@ Grouped by gallery level, then shape, then name.
 | `Pasteboard` | Leaf | `craft_ui_canvas::canvas::pasteboard` | The pasteboard and page frames under a document |
 | `Picture` | Leaf | `craft_ui_widgets::display::picture` | A picture of an image the caller makes (`new`), of what a content painter paints (`painter`) or of an SVG asset (`svg`); all sit in a rect of the same token sizes |
 | `PixelGrid` | Leaf | `craft_ui_canvas::canvas_controls::pixel_grid` | The pixel grid over a raster document |
-| `PlaceMarks` | Leaf | `craft_ui_widgets::display::place_marks` | Outlines over places, drawn where it is shown with `show_at` (the rect of the picture the places are in) and cut to that rect |
 | `RasterDisplay` | Leaf | `craft_ui_canvas::canvas::raster` | The document display of one canvas: the document drawn through the view of the [`Canvas`](super::Canvas) it is shown in, at the canvas rect |
 | `RotateView` | Leaf | `craft_ui_canvas::canvas::rotate` | The compass of a turned view: a dial whose needle points where the document's up lies on screen |
 | `Rulers` | Leaf | `craft_ui_canvas::canvas::rulers` | The rulers of a canvas: ticks and labels counted from a zero point, level whatever the view's rotation, a pointer marker, the guide drag-out and the zero point's corner |
@@ -44,6 +43,7 @@ Grouped by gallery level, then shape, then name.
 | `TipText` | Leaf | `craft_ui_contract::contract::tooltip` | The text of a tooltip, on a popup surface |
 | `Canvas` | Body | `craft_ui_canvas::canvas` | A canvas: a pasteboard the caller's canvas controls and the active tool share |
 | `Grid` | Body | `craft_ui_widgets::layout_components` | Children row-major over a column list: a child in flow takes the next cell |
+| `PlaceMarks` | Body | `craft_ui_widgets::display::place_marks` | Outlines over places, drawn where it is shown with [`show_over`](PlaceMarks::show_over) (the rect of the picture the places are in) and cut to that rect |
 | `Row` | Body | `craft_ui_widgets::layout_components` | Children side by side |
 | `SplitViews` | Body | `craft_ui_canvas::canvas::split` | One canvas area shown as views of one document, or a grid of panes the caller fills (one document each), in the panes of a [`SplitLayout`] |
 | `Stack` | Body | `craft_ui_widgets::layout_components` | Children one under another |
