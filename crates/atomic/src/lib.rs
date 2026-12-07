@@ -341,16 +341,33 @@ pub fn atomic_write_custom(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, b
 /// a folder that cannot be resolved is returned as an error) before the
 /// temporary file is created, and again after the temporary file is filled and flushed, right
 /// before each attempt to rename it over that file (a held file retries the rename on Windows).
-/// An error from `check` is returned as it is and `path` is left unchanged. Removing the temporary
-/// file is best effort: if that removal fails, the temporary file stays beside `path`. Use
-/// it to stop a save that was canceled while it was written, or to ask again whether the file may
-/// still be written.
+/// An error from `check` is returned as it is (except for a folder that moved, below) and `path`
+/// is left unchanged. Removing the temporary file is best effort: if that removal fails, the
+/// temporary file stays beside `path`. Use it to stop a save that was canceled while it was
+/// written, or to ask again whether the file may still be written.
+///
+/// On Linux, Android, FreeBSD and Apple platforms the folder that holds the file is opened once,
+/// and `check` gets the path that open folder has. The temporary file, the rename and the folder
+/// flush go through that open folder and never look its path up again: a folder replaced (or
+/// swapped for a link) after it is opened does not receive the file, and a link put at the file's
+/// name meanwhile is replaced, not followed. A folder that moved while the file was written is
+/// checked at its new path; when that check fails, or the system does not report the new path,
+/// the save fails with an error saying the folder moved, in place of the check's error. A move
+/// between that last check and the rename is not caught. A path written as a folder (`name/`,
+/// `name/.`), or a link that leads to one, is refused with [`io::ErrorKind::InvalidInput`].
 pub fn atomic_write_checked(
     path: &Path,
     write_fn: impl FnOnce(&mut File) -> io::Result<()>,
     check: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    replace_with_options(&RealFs, RenameRetry::platform(), path, NewFilePermissions::default(), write_fn, Some(&check))
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+    {
+        anchored::replace_checked(path, write_fn, &check)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple")))]
+    {
+        replace_with_options(&RealFs, RenameRetry::platform(), path, NewFilePermissions::default(), write_fn, Some(&check))
+    }
 }
 /// The replace path behind every `atomic_write*` function: stage the new content beside the
 /// target, then rename it over the target.
@@ -624,7 +641,7 @@ const MAX_XATTR_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 /// bookkeeping stays hidden (no `XATTR_SHOWCOMPRESSION`).
 #[cfg(target_os = "macos")]
 fn copy_xattrs(target: &Path, stage: &File) -> io::Result<()> {
-    use rustix::fs::{Mode, OFlags, XattrFlags, fgetxattr, fgetxattr_query, flistxattr, fsetxattr, open};
+    use rustix::fs::{Mode, OFlags, open};
     use rustix::io::Errno;
 
     // Never read through a link: the target is already resolved, and a link swapped in since
@@ -638,9 +655,18 @@ fn copy_xattrs(target: &Path, stage: &File) -> io::Result<()> {
     if !source.metadata()?.is_file() {
         return Ok(());
     }
+    copy_xattrs_from(&source, stage)
+}
+
+/// The stage receives bounded extended attributes from the open source file.
+#[cfg(target_os = "macos")]
+fn copy_xattrs_from(source: &File, stage: &File) -> io::Result<()> {
+    use rustix::fs::{XattrFlags, fgetxattr, fgetxattr_query, flistxattr, fsetxattr};
+    use rustix::io::Errno;
+
     let names_too_long = || io::Error::other("the extended attribute names exceed 64 KiB");
     let mut names = vec![0u8; MAX_XATTR_NAMES_BYTES];
-    let len = match flistxattr(&source, names.as_mut_slice()) {
+    let len = match flistxattr(source, names.as_mut_slice()) {
         Ok(len) => len,
         Err(Errno::NOTSUP) => return Ok(()),
         Err(Errno::RANGE) => return Err(names_too_long()),
@@ -657,11 +683,11 @@ fn copy_xattrs(target: &Path, stage: &File) -> io::Result<()> {
         }
         let name = std::ffi::CString::new(name).map_err(|_| io::Error::other("an extended attribute name is not valid"))?;
         // An empty read buffer reads zero bytes in rustix, not the size: query it explicitly.
-        let size = fgetxattr_query(&source, &name)?;
+        let size = fgetxattr_query(source, &name)?;
         if size > MAX_XATTR_VALUE_BYTES || size > MAX_XATTR_TOTAL_BYTES.saturating_sub(total) {
             return Err(io::Error::other("the extended attributes exceed 16 MiB per value or 64 MiB in total"));
         }
-        let value = read_xattr_value(size, |buffer| Ok(fgetxattr(&source, &name, buffer)?), || Ok(fgetxattr_query(&source, &name)?))?;
+        let value = read_xattr_value(size, |buffer| Ok(fgetxattr(source, &name, buffer)?), || Ok(fgetxattr_query(source, &name)?))?;
         fsetxattr(stage, &name, &value, XattrFlags::empty())?;
         total = total.saturating_add(value.len());
     }
@@ -674,10 +700,14 @@ fn copy_xattrs(target: &Path, stage: &File) -> io::Result<()> {
 /// can't be copied without opening the file. The names are read without following a link, by path.
 #[cfg(target_os = "macos")]
 fn unreadable_has_no_attributes(target: &Path) -> io::Result<()> {
-    use rustix::fs::llistxattr;
+    unreadable_attributes(|names| rustix::fs::llistxattr(target, names))
+}
+
+#[cfg(target_os = "macos")]
+fn unreadable_attributes(list: impl FnOnce(&mut [u8]) -> rustix::io::Result<usize>) -> io::Result<()> {
     use rustix::io::Errno;
     let mut names = vec![0u8; MAX_XATTR_NAMES_BYTES];
-    match llistxattr(target, names.as_mut_slice()) {
+    match list(names.as_mut_slice()) {
         Ok(0) | Err(Errno::NOTSUP | Errno::ACCESS | Errno::NOENT) => Ok(()),
         Ok(len) if names.get(..len).is_some_and(|names| names.split(|b| *b == 0).all(|name| name.is_empty() || name == b"com.apple.provenance")) => {
             Ok(())
@@ -1061,6 +1091,9 @@ fn rename_error(e: io::Error, path: &Path, existed: bool) -> io::Error {
 fn is_cross_device(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::CrossesDevices || (cfg!(unix) && e.raw_os_error() == Some(18)) || (cfg!(windows) && e.raw_os_error() == Some(17))
 }
+
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+mod anchored;
 
 #[cfg(test)]
 mod tests;
