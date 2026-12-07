@@ -343,6 +343,10 @@ pub struct ColorPicker<'a> {
     /// FF80C0."), as FilmCraft's colour editor said; without it the reason shows only as the field's tooltip.
     #[prop(into)]
     incomplete_hex_note: Option<Label>,
+    /// The picker's first show leaves the keyboard focus where it is instead of on the hex field with its text
+    /// selected: FilmCraft's colour editors opened with nothing focused.
+    #[prop]
+    hex_unfocused: bool,
     /// The Full layout's compare block: the colour being edited over this one, the colour the host started from; a
     /// click on it sets it again, with the model values it carries. Without it the block shows the colour at the
     /// picker's first show.
@@ -383,6 +387,7 @@ impl<'a> ColorPicker<'a> {
             eyedropper_busy: false,
             keeps_incomplete_hex: false,
             incomplete_hex_note: None,
+            hex_unfocused: false,
             compare: None,
             compare_none: false,
             warnings: Vec::new(),
@@ -451,6 +456,7 @@ impl<'a> ColorPicker<'a> {
             eyedropper_busy,
             keeps_incomplete_hex,
             incomplete_hex_note,
+            hex_unfocused,
             compare,
             compare_none,
             warnings,
@@ -491,6 +497,7 @@ impl<'a> ColorPicker<'a> {
             eyedropper_busy,
             keeps_incomplete_hex,
             incomplete_hex_note,
+            hex_unfocused,
             key: automation_key.as_ref().map(|key| key.to_string()),
             retry_panel: layout == ColorPickerLayout::Compact && available && panel_error.is_some(),
             panel_error: panel_error.map(Label::from),
@@ -602,7 +609,7 @@ impl<'a> Run<'_, 'a> {
         let held_model = self.shown_model.as_ref().and_then(|held| held.read(&mut *body)).and_then(|held| held.same().copied()).flatten();
         let wanted = if self.shown_model.is_some() { held_model } else { memo.model };
         let model = wanted.filter(|id| self.models.iter().any(|m| m.id() == *id)).or_else(|| self.models.first().map(|m| m.id()));
-        let focus_hex = first_show && body.resolved.enabled;
+        let focus_hex = first_show && body.resolved.enabled && !self.parts.hex_unfocused;
         let held = self.value.read(&mut *body).and_then(|held| held.same().copied());
         // A host that stores the colour alone gives back neither the model values (the hue of a grey) nor, through its
         // own units, the exact colour the picker emitted; showing that instead would read to the children as the host

@@ -465,6 +465,9 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
         GlyphRole::Header => side + 2.0 * cx.tokens.space.pad.control,
         _ => super::row_height(cx, cx.control().height),
     };
+    // A header's quick action is a tight gap wider than high, so neighbours an item apart stand 38 points apart
+    // (FilmCraft's header pitch) where their faces keep the glyph's square.
+    let header_room = if cx.glyph_role() == GlyphRole::Header { cx.tokens.space.gap.tight } else { 0.0 };
     let mut ink = off.text.clone();
     if let Some(rest) = rest {
         ink.off.rest = cx.color(rest);
@@ -472,7 +475,7 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
     let radius = tile_corners(cx, &off);
     IconFace {
         surface: on_surface(cx, &off, on).radius(radius),
-        metrics: Metrics::new().min_size(Vec2::splat(square)),
+        metrics: Metrics::new().min_size(Vec2::new(square + header_room, square)),
         glyph: IconLook::new(side, ink.on(on.text.off)),
     }
 }

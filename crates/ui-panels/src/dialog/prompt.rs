@@ -260,6 +260,10 @@ pub struct Prompt<'a> {
     no_default: bool,
     /// With `no_default`, the focus starts on no button rather than on Cancel.
     no_first_focus: bool,
+    /// The least width of the prompt's content in place of its look's (`Dialog::least_width`): a prompt an app keeps at
+    /// the width its old interface gave it.
+    #[prop]
+    box_width: Option<crate::contract::LeastWidth>,
 }
 
 impl<'a> Prompt<'a> {
@@ -287,6 +291,7 @@ impl<'a> Prompt<'a> {
             layer_role: LayerRole::Plain,
             no_default: false,
             no_first_focus: false,
+            box_width: None,
         }
     }
 
@@ -299,8 +304,9 @@ impl<'a> Prompt<'a> {
         self
     }
 
-    /// With [`no_default`](Self::no_default), the focus starts on no button: Enter still answers nothing, and Tab
-    /// reaches the buttons. For an app whose revert question focuses nothing first (`RevertAnswerLook::Accent`).
+    /// The focus starts on no button; Tab reaches the buttons and Enter answers as it would (nothing, with
+    /// [`no_default`](Self::no_default)). For an app whose revert question focuses nothing first
+    /// (`RevertAnswerLook::Accent`), and a save question in the form dialogs' look (`SaveQuestionLook::Dialog`).
     #[must_use]
     pub(super) fn no_first_focus(mut self) -> Self {
         self.no_first_focus = true;
@@ -366,8 +372,22 @@ impl<'a> Prompt<'a> {
 
     /// Shows the prompt.
     pub fn show(self, ui: &mut Ui) -> PromptOutput {
-        let Prompt { title, message, answers, extras, icon, open, escape, alert, dismiss, automation_key, layer_role, no_default, no_first_focus } =
-            self;
+        let Prompt {
+            title,
+            message,
+            answers,
+            extras,
+            icon,
+            open,
+            escape,
+            alert,
+            dismiss,
+            automation_key,
+            layer_role,
+            no_default,
+            no_first_focus,
+            box_width,
+        } = self;
         let escape_at = escape_answer(&answers, escape);
         let enter_at = if no_default { None } else { default_answer(&answers) };
         // A prompt with no default by design focuses Cancel, and its footer keeps Enter from every button.
@@ -423,6 +443,9 @@ impl<'a> Prompt<'a> {
             // The dialog look keeps a stack's own gap between its parts.
             Gap::Row
         };
+        if let Some(width) = box_width {
+            dialog = dialog.least_width(width);
+        }
         let mut extras = extras;
         let show = |ui: &mut Ui| {
             dialog.show(ui, |ui, _| {

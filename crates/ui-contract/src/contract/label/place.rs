@@ -1,7 +1,9 @@
 //! Where the label and its control sit: the beside, above and after placements and the gap.
 
 use super::leaf::{LabelLeaf, colon};
-use super::props::{CaptionAlign, CaptionColumn, FieldLayout, InspectorLabelColumn, LabelGap, LabelKind, LabelScheme, UncaptionedRows};
+use super::props::{
+    CaptionAlign, CaptionColumn, FieldLayout, FormLabelColumn, InspectorLabelColumn, LabelGap, LabelKind, LabelScheme, UncaptionedRows,
+};
 use super::step::LabelIn;
 use crate::contract::Show;
 use crate::runtime::access::scope::{self};
@@ -152,8 +154,13 @@ fn beside_column(
     mut natural: Vec2,
 ) -> Beside {
     // An inspector's column keeps at least the width the env asks for ([`InspectorLabelColumn`]).
-    let floor =
-        if !glyph && env.values.get::<LabelScheme>() == LabelScheme::Inspector { env.values.get::<InspectorLabelColumn>().least() } else { 0.0 };
+    // A form's keeps the width its own value asks for ([`FormLabelColumn`]).
+    let floor = match env.values.get::<LabelScheme>() {
+        _ if glyph => 0.0,
+        LabelScheme::Inspector => env.values.get::<InspectorLabelColumn>().least(),
+        LabelScheme::Form => env.values.get::<FormLabelColumn>().least(),
+        _ => 0.0,
+    };
     let own = natural.x.max(floor);
     // An inline form shares no label column unless it asks for one ([`CaptionColumn`]): each caption is as wide as its
     // own text.

@@ -38,6 +38,8 @@ pub(super) struct Body<'a> {
     pub eyedropper_busy: bool,
     pub keeps_incomplete_hex: bool,
     pub incomplete_hex_note: Option<Label>,
+    /// The first show leaves the hex field unfocused (`ColorPicker::hex_unfocused`).
+    pub hex_unfocused: bool,
     pub key: Option<String>,
     pub panel_error: Option<Label>,
     pub retry_panel: bool,

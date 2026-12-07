@@ -79,7 +79,7 @@ pub use render_queue::{
     RenderStatus, format_eta,
 };
 pub use ruler::{
-    InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerLook, SplitMarks, TimeTick, TimelineRuler, TimelineRulerResponse, ruler_ladder,
+    InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerHead, RulerLook, SplitMarks, TimeTick, TimelineRuler, TimelineRulerResponse, ruler_ladder,
     ruler_ticks,
 };
 pub use script::{

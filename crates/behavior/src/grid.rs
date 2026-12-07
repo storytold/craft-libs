@@ -88,7 +88,11 @@ impl GridCursor {
     /// does not go below it. A `Fill` column raised to its least takes the difference from the other `Fill` columns.
     pub fn new(flow: Flow, columns: &[ColumnWidth], gap: Vec2, last: &GridMeasure) -> Self {
         // A column's least is what its cells took at their least, and at least what the app gave it.
-        let least = |i: usize| last.least.get(i).copied().unwrap_or(0.0).max(columns.get(i).map_or(0.0, |column| column.least()));
+        // A column that gives way takes only the app's least.
+        let least = |i: usize| {
+            let own = columns.get(i).map_or(0.0, |column| column.least());
+            if columns.get(i).is_some_and(|column| column.gives_way()) { own } else { last.least.get(i).copied().unwrap_or(0.0).max(own) }
+        };
         let content: Vec<f32> = (0..columns.len()).map(|i| last.columns.get(i).copied().unwrap_or(0.0).max(least(i))).collect();
         let mut widths = resolve_columns(columns, &content, flow.rect().width(), gap.x);
         keep_fill_least(columns, &mut widths, least);
@@ -357,6 +361,16 @@ mod tests {
         assert_eq!(raised[1], 2.0 * raised[2], "the other fill columns keep their weights");
         assert_eq!(raised[3], shares[3], "the content column keeps its width");
         assert_eq!(raised.iter().sum::<f32>(), 300.0, "the row fills the grid and no more");
+    }
+
+    #[test]
+    fn a_fill_column_that_gives_way_goes_below_its_cells_least_and_the_others_keep_their_least() {
+        let columns = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0).giving_way(), ColumnWidth::fill(1.0)];
+        let last = GridMeasure::new(vec![0.0, 0.0, 0.0], vec![10.0]).with_least(vec![100.0, 200.0, 100.0]);
+        let widths = row_widths(&columns, &last);
+        assert!(widths[0] >= 100.0 && widths[2] >= 100.0, "the other columns keep their least: {widths:?}");
+        assert!(widths[1] < 200.0, "the giving column goes below its cells' least: {widths:?}");
+        assert_eq!(widths.iter().sum::<f32>(), 300.0, "the row stays inside the grid");
     }
 
     #[test]

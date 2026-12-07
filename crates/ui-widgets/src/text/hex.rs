@@ -26,6 +26,19 @@ pub enum HexPrefix {
     Hash,
 }
 
+/// Whether a hex field reads one digit a channel (`F80`) as a colour. An app sets it once at its root
+/// (`RootEnv::values`); every hex field in the scope reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum HexShorthand {
+    /// The shorthand reads, each digit doubled (`F80` is #FF8800).
+    #[default]
+    Read,
+    /// Only the full digits are a colour: three digits are no colour yet, as FilmCraft's colour editor asked for six.
+    Refused,
+}
+
 /// A colour's hexadecimal digits, uppercase: `RRGGBB`, or `RGB` with one digit per channel, each channel on its
 /// nearest doubled digit (a web colour). With `alpha` the alpha digits follow (`RRGGBBAA`, `RGBA`). Under
 /// [`HexPrefix::Hash`] a `#` comes first; under [`HexPrefix::None`] the field's row shows it before the field.
@@ -42,11 +55,13 @@ pub struct HexCodec {
     alpha: bool,
     /// Whether the text starts with the `#`.
     prefix: HexPrefix,
+    /// Whether the one-digit shorthand of a two-digit codec reads.
+    shorthand: HexShorthand,
 }
 
 impl Default for HexCodec {
     fn default() -> Self {
-        HexCodec { digits: 2, alpha: false, prefix: HexPrefix::None }
+        HexCodec { digits: 2, alpha: false, prefix: HexPrefix::None, shorthand: HexShorthand::Read }
     }
 }
 
@@ -54,6 +69,12 @@ impl HexCodec {
     /// Where the `#` stands: [`HexPrefix::None`] (the default) or in the text.
     pub fn prefix(mut self, prefix: HexPrefix) -> Self {
         self.prefix = prefix;
+        self
+    }
+
+    /// Whether one digit a channel reads as a colour ([`HexShorthand`]).
+    pub fn shorthand(mut self, shorthand: HexShorthand) -> Self {
+        self.shorthand = shorthand;
         self
     }
 
@@ -90,7 +111,7 @@ impl HexCodec {
 
     /// Whether `digits` are the shorthand of a two-digit codec: one digit a channel, each read doubled.
     fn is_shorthand(&self, digits: &str) -> bool {
-        self.digits == 2 && digits.len() == self.channels()
+        self.digits == 2 && self.shorthand == HexShorthand::Read && digits.len() == self.channels()
     }
 }
 
@@ -171,7 +192,7 @@ impl<'a> TextField<'a, HexCodec> {
     pub fn hex(label: impl Into<Label>, value: Bind<'a, Rgba>) -> Self {
         let mut field = TextField::with_codec(label, value, HexCodec::default()).mono().unparsed(NOT_HEX);
         field.empty = Some(Rgba::rgb(0, 0, 0));
-        field.settle = Some(|codec: &mut HexCodec, env: &EnvView<'_>| *codec = codec.prefix(env.get()));
+        field.settle = Some(|codec: &mut HexCodec, env: &EnvView<'_>| *codec = codec.prefix(env.get()).shorthand(env.get()));
         field
     }
 

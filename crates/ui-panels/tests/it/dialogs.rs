@@ -1953,6 +1953,52 @@ fn a_start_footer_stands_cancel_first_at_the_start_edge() {
     assert!(!variants.contains(&craft_theme::Variant::PRIMARY), "no accented button: {variants:?}");
 }
 
+/// FilmCraft's end-edge footer (`DialogFooterLook::End`): Cancel, Don't Save, Save in the start order, at the end edge,
+/// Save accented.
+#[trial]
+fn an_end_footer_stands_the_start_order_at_the_end_edge() {
+    let (dialog, [cancel, dont, save], variants) = start_footer(Some(craft_ui::sections::DialogFooterLook::End));
+    assert!(cancel.left() < dont.left() && dont.left() < save.left(), "Cancel, Don't Save, Save: {cancel:?} {dont:?} {save:?}");
+    assert!(dialog.right() - save.right() < 20.0, "Save at the end edge: {save:?} in {dialog:?}");
+    assert!(variants.contains(&craft_theme::Variant::PRIMARY), "Save is accented: {variants:?}");
+}
+
+/// A footer that orders by start places stands its buttons by them under `DialogFooterLook::End` too: OK, then Cancel.
+#[trial]
+fn an_end_footer_keeps_the_start_places() {
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Export Frame")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("Cancel", DialogRole::Cancel).start_place(1), FooterButton::new("OK", DialogRole::Accept).start_place(0)])
+            .show(ui, |ui, _| {
+                Text::new("A body wide enough to leave room before the buttons at the end edge.").show(ui);
+            });
+    });
+    fixture.root_value(craft_ui::sections::DialogFooterLook::End);
+    fixture.os(Os::Windows);
+    fixture.settle();
+    assert_eq!(left_to_right(&fixture, &["Cancel", "OK"]), ["OK", "Cancel"], "OK, then Cancel, on every OS");
+}
+
+/// `DialogHost::key_env` shows the dialogs of one key with their own app values: an end-edge footer in an app whose
+/// root stands its footers at the start.
+#[trial]
+fn a_hosts_key_env_reaches_the_dialogs_of_that_key() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    fixture.root_value(craft_ui::sections::DialogFooterLook::Start);
+    fixture.os(Os::Linux);
+    host.borrow_mut().key_env("unsaved", |values| {
+        values.set(craft_ui::sections::DialogFooterLook::End);
+    });
+    host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").automation_key("unsaved")));
+    fixture.idle(6);
+    let variants: Vec<craft_theme::Variant> =
+        fixture.styles_of(std::any::type_name::<craft_ui::buttons::Button<'static>>()).iter().map(|style| style.variant).collect();
+    assert!(variants.contains(&craft_theme::Variant::PRIMARY), "the keyed dialog's Save is accented: {variants:?}");
+}
+
 /// Under FilmCraft's footer (`DialogFooterLook::Start`) the unsaved question reads Cancel, Don't Save, Save from the
 /// start edge on every platform, as its old form dialog did, whatever places its buttons fix.
 #[trial]
@@ -2004,4 +2050,47 @@ fn a_dialogs_footer_content_holds_the_start_edge_apart_from_its_buttons() {
         assert!(cancel.left() - import.right() > 40.0, "{look:?}: room between the groups: {import:?} {cancel:?}");
         assert!(dialog.width() < 700.0, "{look:?}: the dialog keeps the width its body asks for: {dialog:?}");
     }
+}
+
+/// A prompt's `box_width` keeps its content at least that wide in either prompt look.
+#[trial]
+fn a_prompts_box_width_holds_its_width() {
+    for message in [false, true] {
+        let width = |box_width: Option<f32>| {
+            let mut fixture = Fixture::new(move |ui| {
+                let prompt = Prompt::new("Clip Mismatch", "This clip does not match.").answers([FooterButton::new("OK", DialogRole::Accept)]);
+                let prompt = match box_width {
+                    Some(points) => prompt.box_width(craft_ui::contract::LeastWidth::Points(points as u16)),
+                    None => prompt,
+                };
+                let _ = prompt.show(ui);
+            });
+            if message {
+                fixture.root_value(craft_ui::dialog::PromptLook::Message);
+            }
+            fixture.room(vec2(1200.0, 800.0)).settle();
+            fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect.width()).expect("the prompt shows")
+        };
+        let (own, held) = (width(None), width(Some(600.0)));
+        assert!(held >= 600.0 && held > own, "message look {message}: {own} then {held}");
+    }
+}
+
+/// `DialogButtonSize` gives a dialog's footer buttons its least width and its height.
+#[trial]
+fn a_dialog_button_size_sizes_the_footer_buttons() {
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Preferences")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("OK", DialogRole::Accept)])
+            .show(ui, |ui, _| {
+                Text::new("General").show(ui);
+            });
+    });
+    fixture.root_value(craft_ui::buttons::DialogButtonSize::new(82.0, 30.0));
+    fixture.settle();
+    let ok = fixture.by_label("OK").expect("the OK button").rect;
+    assert!(ok.width() >= 82.0, "OK is at least 82 across: {ok:?}");
+    assert!((ok.height() - 30.0).abs() < 0.5, "OK is 30 high: {ok:?}");
 }

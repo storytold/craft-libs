@@ -234,6 +234,38 @@ pub enum ButtonFrame {
     Dropdown,
 }
 
+/// The least size of a dialog's footer buttons, in points, over the size set's (`size.dialog.button` across and
+/// `size.dialog.button_height` high): a dialog that keeps its old interface's buttons (FilmCraft's Preferences, 82 by
+/// 30). Zero in either axis (the default) keeps the size set's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, EnvValue, MemoProps)]
+#[env(style)]
+pub struct DialogButtonSize(f32, f32);
+
+impl DialogButtonSize {
+    /// Buttons at least `width` across and exactly `height` high; zero keeps the size set's in that axis.
+    pub const fn new(width: f32, height: f32) -> Self {
+        DialogButtonSize(width, height)
+    }
+
+    /// The least width, `0` for the size set's.
+    pub const fn width(self) -> f32 {
+        self.0
+    }
+
+    /// The height, `0` for the size set's.
+    pub const fn height(self) -> f32 {
+        self.1
+    }
+}
+
+impl std::hash::Hash for DialogButtonSize {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // (lengths folded into the style key by their bits: `f32` has no `Hash` of its own)
+        std::hash::Hash::hash(&self.0.to_bits(), state);
+        std::hash::Hash::hash(&self.1.to_bits(), state);
+    }
+}
+
 /// The filled neutral variant a push button takes under [`PushButtonLook::Filled`]: `surface.control` with no edge at
 /// rest.
 pub const FILLED: craft_theme::Variant = craft_theme::Variant::look(craft_theme::Emphasis::Filled, craft_theme::variant::Tone::Neutral);
