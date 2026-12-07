@@ -6,7 +6,8 @@ use std::sync::Arc;
 use craft_docx::{XmlKind, read_xml, sniff_xml, write_wordml2003};
 use craft_wordmodel::numbering::ListKind;
 use craft_wordmodel::para::NoteKind;
-use craft_wordmodel::props::{Align, CharProps, NumRef, Rgb, TextColor};
+use craft_wordmodel::props::{Align, CharProps, NumRef, ParaProps, PropChange, Rgb, RowProps, TableProps, TextColor};
+use craft_wordmodel::section::SectionProps;
 use craft_wordmodel::table::{Cell, Table};
 use craft_wordmodel::{Block, Comment, Document, InlineObject, Paragraph, PartKind, Revision, RevisionKind, para_block};
 
@@ -277,4 +278,89 @@ fn headers_past_the_inlined_byte_budget_fail_the_export() {
     d.body = blocks;
     let out = write_wordml2003(&d);
     assert!(matches!(out, Err(craft_docx::DocxError::Limit(_))), "expected a limit error, got {:?}", out.map(|x| x.len()));
+}
+
+#[test]
+fn formatting_revisions_round_trip_through_wordml2003() {
+    let mut d = Document::new();
+    let rev = |d: &mut Document, author: &str, date: &str| -> u32 {
+        let idx = d.revisions.len() as u32;
+        d.revisions.push(Revision { kind: RevisionKind::Format, author: author.into(), date: date.into(), move_name: None, date_utc: None });
+        idx
+    };
+    let r_char = rev(&mut d, "Alice", "2026-10-01T00:00:00Z");
+    let r_para = rev(&mut d, "Alice", "2026-10-01T00:00:00Z");
+    let r_tbl = rev(&mut d, "Bob", "2026-10-02T00:00:00Z");
+    let r_row = rev(&mut d, "Bob", "2026-10-02T00:00:00Z");
+    let r_cell = rev(&mut d, "Bob", "2026-10-02T00:00:00Z");
+    let r_sect = rev(&mut d, "Carol", "2026-10-03T00:00:00Z");
+
+    let mut p = Paragraph::new();
+    p.insert_text(
+        0,
+        "formatted",
+        &CharProps {
+            bold: Some(true),
+            fmt_change: PropChange::boxed(r_char, CharProps { size: Some(10.0), ..Default::default() }),
+            ..Default::default()
+        },
+    )
+    .expect("insert_text");
+    p.props = ParaProps {
+        align: Some(Align::Center),
+        fmt_change: PropChange::boxed(r_para, ParaProps { align: Some(Align::Left), ..Default::default() }),
+        ..Default::default()
+    };
+
+    let mut tbl = Table::new(1, 1, 200.0);
+    tbl.props = TableProps {
+        align: Some(Align::Center),
+        fmt_change: PropChange::boxed(r_tbl, TableProps { align: Some(Align::Left), ..Default::default() }),
+        ..Default::default()
+    };
+    tbl.rows[0].props = RowProps { cant_split: true, fmt_change: PropChange::boxed(r_row, RowProps::default()), ..Default::default() };
+    tbl.rows[0].cells[0] = Cell::with_text("A1");
+    tbl.rows[0].cells[0].props.shading = Some(Rgb(255, 255, 0));
+    tbl.rows[0].cells[0].props.fmt_change = PropChange::boxed(r_cell, Default::default());
+
+    d.body = vec![para_block(p), Arc::new(Block::Table(tbl))];
+    d.last_section.landscape = true;
+    d.last_section.fmt_change = PropChange::boxed(r_sect, SectionProps { landscape: false, ..Default::default() });
+
+    let xml = write_wordml2003(&d).expect("write");
+    let text = std::str::from_utf8(&xml).expect("utf-8");
+    assert_eq!(text.matches("Word.Formatting").count(), 6, "expected 6 Word.Formatting annotations");
+
+    let back = read_xml(&xml).expect("read");
+    let ps = paras(&back);
+    let rc = ps[0].props_of_char(0).fmt_change.as_deref().expect("rPrChange");
+    assert_eq!(back.revisions[rc.rev as usize].author, "Alice");
+    assert_eq!(rc.old.size, Some(10.0));
+
+    let pc = ps[0].props.fmt_change.as_deref().expect("pPrChange");
+    assert_eq!(back.revisions[pc.rev as usize].author, "Alice");
+    assert_eq!(pc.old.align, Some(Align::Left));
+
+    let tbl_back = back
+        .body
+        .iter()
+        .find_map(|b| match b.as_ref() {
+            Block::Table(t) => Some(t),
+            _ => None,
+        })
+        .expect("table");
+    let tc = tbl_back.props.fmt_change.as_deref().expect("tblPrChange");
+    assert_eq!(back.revisions[tc.rev as usize].author, "Bob");
+    assert_eq!(tc.old.align, Some(Align::Left));
+
+    let trc = tbl_back.rows[0].props.fmt_change.as_deref().expect("trPrChange");
+    assert_eq!(back.revisions[trc.rev as usize].author, "Bob");
+
+    let tcc = tbl_back.rows[0].cells[0].props.fmt_change.as_deref().expect("tcPrChange");
+    assert_eq!(back.revisions[tcc.rev as usize].author, "Bob");
+
+    let sc = back.last_section.fmt_change.as_deref().expect("sectPrChange");
+    assert_eq!(back.revisions[sc.rev as usize].author, "Carol");
+    assert_eq!(back.revisions[sc.rev as usize].date, "2026-10-03T00:00:00Z");
+    assert!(!sc.old.landscape);
 }

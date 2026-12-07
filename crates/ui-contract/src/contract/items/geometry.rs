@@ -3,7 +3,7 @@
 use super::{ItemsHooks, ROW};
 use crate::contract::{Collection, Cx, PartsCx};
 use craft_behavior::{Flow, HitLevel, HitPriority, ItemLayout, ScrollPos, SelectionModel};
-use egui::{Context, Id, Pos2, Rect};
+use egui::{Context, Id, Pos2, Rect, Vec2};
 
 impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// The rect of the rows: the content rect below the header row.
@@ -29,22 +29,9 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         self.row_parts.iter().find(|(hash, ..)| part.index == Some(*hash)).map(|&(_, at, _)| at)
     }
 
-    /// Whether the scroll bar shows over the rows' rect `view`: the rows scroll and run past its height.
-    pub(super) fn shows_bar(&self, view: Rect) -> bool {
-        self.scrolls && !self.in_view && self.content.y > view.height()
-    }
-
     /// The rows' rect `view` less the scroll bar's track while the bar shows.
     pub(super) fn clear_of_bar(&self, view: Rect, thickness: f32, rtl: bool) -> Rect {
-        if !self.shows_bar(view) {
-            return view;
-        }
-        let track = bar_track(view, thickness, rtl);
-        if rtl {
-            Rect::from_min_max(Pos2::new(track.max.x, view.min.y), view.max)
-        } else {
-            Rect::from_min_max(view.min, Pos2::new(track.min.x, view.max.y))
-        }
+        clear_of_bar(view, shows_bar(self.scrolls && !self.in_view, self.content, view), thickness, rtl)
     }
 
     /// How far the rows scroll down in a view `view` high: nowhere in a view's body, which pans them instead.
@@ -131,6 +118,24 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let edges = section.edges.iter().map(|&x| edge(x)).collect();
             craft_behavior::GridSection::new(self.to_screen(layout, view, section.rect, rtl), section.columns.clone(), edges)
         }))
+    }
+}
+
+/// Whether the scroll bar shows over the rows' rect `view`: the rows scroll and their `content` runs past its height.
+pub(super) fn shows_bar(scrolls: bool, content: Vec2, view: Rect) -> bool {
+    scrolls && content.y > view.height()
+}
+
+/// The rows' rect `view` less the scroll bar's track of `thickness` while the bar `shows`.
+pub(super) fn clear_of_bar(view: Rect, shows: bool, thickness: f32, rtl: bool) -> Rect {
+    if !shows {
+        return view;
+    }
+    let track = bar_track(view, thickness, rtl);
+    if rtl {
+        Rect::from_min_max(Pos2::new(track.max.x, view.min.y), view.max)
+    } else {
+        Rect::from_min_max(view.min, Pos2::new(track.min.x, view.max.y))
     }
 }
 

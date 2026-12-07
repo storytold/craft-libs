@@ -33,6 +33,12 @@ pub struct Intents {
 }
 
 impl Intents {
+    /// Makes the first activation consumed by the component pipeline available in arrival order again.
+    /// A component can then read it with navigation through [`take_where`](Self::take_where).
+    pub fn restore_activation(&mut self) {
+        self.pass_on(Intent::Activate);
+    }
+
     /// Takes an AccessKit Click on the component's own node or on `part`'s, once per pass: a text part reports it as
     /// a click on the text, as it reports a pointer click.
     pub(crate) fn take_access_click_on(&mut self, part: PartRef) -> bool {
@@ -189,6 +195,31 @@ impl Intents {
     /// The first intent not yet taken, in the order the runtime routed them; reads without taking.
     pub fn peek(&self) -> Option<&Intent> {
         self.items.iter().find(|(_, taken)| !taken).map(|(item, _)| item)
+    }
+
+    /// Takes the next untaken intent that `wanted` accepts in arrival order, leaving unmatched intents untaken.
+    /// Taking an arrow move also records it for the runtime's held-key tracking.
+    pub fn take_where(&mut self, wanted: impl Fn(&Intent) -> bool) -> Option<Intent> {
+        self.take_where_placed(wanted).map(|(intent, _)| intent)
+    }
+
+    /// Like [`take_where`](Self::take_where), and also returns the intent's place among the frame's events, which a
+    /// claimed chord carries too (`keys::take_first_claimed_placed`); an intent of no one event has none and comes first.
+    pub fn take_where_placed(&mut self, wanted: impl Fn(&Intent) -> bool) -> Option<(Intent, Option<usize>)> {
+        let at = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, (item, taken))| !taken && wanted(item))
+            .min_by_key(|(at, _)| self.sources.get(*at).copied().flatten().map(|source| source.place))
+            .map(|(at, _)| at)?;
+        self.items[at].1 = true;
+        let intent = self.items[at].0.clone();
+        if let Intent::Move(mv @ (NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down), _) = &intent {
+            self.took_arrows.push(*mv);
+        }
+        let place = self.sources.get(at).copied().flatten().map(|source| source.place);
+        Some((intent, place))
     }
 
     /// Takes the next edit command.
@@ -622,7 +653,7 @@ pub(crate) fn take_every_escape(ctx: &Context) -> bool {
             taken |= routed.items.len() != before;
         }
         let before = stage.claimed.len();
-        stage.claimed.retain(|(_, chord)| chord.key != Key::Escape);
+        stage.claimed.retain(|(_, chord, _)| chord.key != Key::Escape);
         taken || stage.claimed.len() != before
     })
 }
