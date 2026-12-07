@@ -61,3 +61,15 @@ fn vertical_travel_keeps_fractional_steps_and_discards_travel_past_limits() {
     let both = other.finish(&view, START + vec2(10.0, 10.0)).expect("default resize still measures both axes from the press");
     assert_eq!(both.dimensions, BrushDimensions::new(33.0, 0.03));
 }
+
+#[trial]
+fn a_non_finite_offset_counts_as_zero_and_the_finite_one_still_moves() {
+    let (mut brush, view) = resize(0.5, true);
+    let step = brush.finish(&view, pos2(START.x + 10.0, f32::NAN)).expect("commit a movement with a non-finite offset");
+    assert_eq!(step.dimensions, BrushDimensions::new(33.0, 0.5), "the horizontal travel is kept");
+
+    let (mut brush, view) = resize(0.5, true);
+    brush.track(&view, pos2(f32::INFINITY, START.y + 100.0));
+    brush.track(&view, pos2(START.x, START.y + 100.0));
+    assert_eq!(brush.dimensions(), Some(BrushDimensions::new(13.0, 0.75)), "the vertical travel is kept, and a finite point after it adds nothing");
+}
