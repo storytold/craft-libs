@@ -176,8 +176,8 @@ fn the_start_handle_keeps_todays_reach_at_every_zoom() {
         assert_eq!(z.press(start, vec2(-10.0, 0.0)), Some(LinePart::Start), "zoom {zoom}: a press inside today's start zone is the start's");
         assert_eq!(
             z.press(start, vec2(-12.0, 0.0)),
-            Some(LinePart::Stop(0)),
-            "zoom {zoom}: 12 px is past the start's own reach, so the wider stop zone takes it, not a grown start handle"
+            None,
+            "zoom {zoom}: 12 px is past the start's own reach and past the reach of the stop sitting on it: today's, not a grown zone"
         );
         let end = z.at(1.0);
         assert_eq!(z.press(end, vec2(22.0, 0.0)), Some(LinePart::End), "zoom {zoom}: the measured end reach is screen points at any zoom");
@@ -194,6 +194,25 @@ fn a_colour_stop_reaches_22_px_along_and_across_the_line() {
     assert_eq!(z.press(stop, vec2(22.0, 0.0)), Some(LinePart::Stop(1)), "along the line, where the line band reaches too");
     assert_eq!(z.press(stop, vec2(0.0, -23.0)), None, "and no farther across");
     assert_eq!(z.press(stop, vec2(23.0, 0.0)), Some(LinePart::Line), "farther along the line the press is the line's");
+}
+
+/// The 22 px stop zone is for a colour stop not at an end. A stop that sits on the start or the end point keeps its
+/// previous, theme marker reach: a press in the ring between the start handle's reach and 22 px out from the start
+/// takes nothing, and near the end only the measured end zone takes. A stop in the middle of the line keeps 22 px.
+#[trial]
+fn a_stop_sitting_on_an_end_keeps_its_old_reach() {
+    let mut z = zones(flat(), 1.0);
+    let start = z.at(0.0);
+    assert_eq!(z.press(start, vec2(-10.0, 0.0)), Some(LinePart::Start), "inside the start's own reach is the start's");
+    assert_eq!(z.press(start, vec2(-12.0, 0.0)), None, "12 px out from the start, past its reach: its stop on the point does not widen it");
+    assert_eq!(z.press(start, vec2(-20.0, 0.0)), None, "20 px out, inside what a free stop's 22 px zone would cover, stays the canvas's");
+    assert_eq!(z.press(start, vec2(0.0, -15.0)), None, "and the stop on the start does not reach across the line either");
+    let end = z.at(1.0);
+    assert_eq!(z.press(end, vec2(22.0, 0.0)), Some(LinePart::End), "near the end it is the end's own measured zone that takes, not the stop on it");
+    assert_eq!(z.press(end, vec2(23.0, 0.0)), None, "and nothing of the overlay reaches past that zone");
+    let stop = z.at(0.5);
+    assert_eq!(z.press(stop, vec2(0.0, -22.0)), Some(LinePart::Stop(1)), "a stop in the middle of the line still takes 22 px across");
+    assert_eq!(z.press(stop, vec2(22.0, 0.0)), Some(LinePart::Stop(1)), "and 22 px along the line");
 }
 
 /// The line takes a press within 7 screen px of it between the handle zones, on either side.
@@ -276,10 +295,11 @@ fn an_overlapping_press_still_goes_to_the_end_then_the_start_then_a_stop_then_a_
     assert_eq!(z.press(z.at(0.0), Vec2::ZERO), Some(LinePart::Start), "the start, where its stop and it all reach");
     assert_eq!(z.press(z.at(0.375), Vec2::ZERO), Some(LinePart::Line), "the line where only it reaches");
     assert_eq!(z.press(z.at(0.25), Vec2::ZERO), Some(LinePart::Line), "on the line, where its midpoint's diamond stands beside it");
-    // A midpoint pushed up close to stop 0: its diamond lies inside the stop's zone, and the stop keeps the press.
-    let near = GradientStops::new(vec![ColorStop::new(0.0, black()).with_midpoint(0.05), ColorStop::new(0.5, black()), ColorStop::new(1.0, black())]);
+    // A midpoint pushed up close to the free stop at half the line: its diamond lies inside that stop's zone, and the
+    // stop keeps the press. (A stop sitting on the start keeps its old reach, so it is not the one to pin this with.)
+    let near = GradientStops::new(vec![ColorStop::new(0.0, black()), ColorStop::new(0.5, black()).with_midpoint(0.05), ColorStop::new(1.0, black())]);
     let mut z = zones_with(flat(), 1.0, near);
-    assert_eq!(z.press(z.at(0.025), vec2(0.0, -18.0)), Some(LinePart::Stop(0)), "the stop keeps a press its neighbour's diamond also covers");
+    assert_eq!(z.press(z.at(0.5125), vec2(0.0, -18.0)), Some(LinePart::Stop(1)), "the stop keeps a press its neighbour's diamond also covers");
 }
 
 /// A line with no length on screen keeps taking presses: it has no side facing the top, so its midpoint diamond stands

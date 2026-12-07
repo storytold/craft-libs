@@ -117,7 +117,13 @@ impl GradientOverlay<'_> {
         let radius = |part: LinePart| match part {
             LinePart::Start => Marker::reach(&style.marker, MarkerSize::Large),
             LinePart::End => END_REACH,
-            LinePart::Stop(_) => STOP_REACH,
+            LinePart::Stop(i) => {
+                // The measured 22 px stop zone is for a stop not at an end: a stop that sits on the start or the end
+                // point keeps its old theme marker reach, so the end and start zones stay the only wider thing near
+                // an end.
+                let at = at_screen(start, end, value.stops.color[i].location, self.reverse);
+                if at == start || at == end { Marker::reach(&style.marker, MarkerSize::Regular) } else { STOP_REACH }
+            }
             LinePart::Line | LinePart::Midpoint(_) => 0.0,
         };
         let at = |part: LinePart| -> Pos2 {
