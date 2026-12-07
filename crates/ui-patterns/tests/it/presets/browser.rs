@@ -850,12 +850,15 @@ fn a_double_click_right_of_a_short_name_applies_the_preset() {
         let at = pos2(text.right() + 12.0, row.center().y);
         assert!(!text.contains(at) && row.contains(at), "{name}: the point lies on the row, right of the name");
         fixture.click_at(at).click_at(at).settle();
+        let applied = events.borrow().iter().any(|event| match event {
+            PresetEvent::Activate { key: seen, .. } => *seen == key,
+            PresetEvent::Open(change) => change.key == key,
+            _ => false,
+        });
+        assert!(applied, "{name}: the double click applies: {:?}", events.borrow());
         fixture.type_text("Renamed").key(Key::Enter, Modifiers::NONE).settle();
         let events = events.borrow();
         assert!(!events.iter().any(|event| matches!(event, PresetEvent::Rename { .. })), "{name}: no rename: {events:?}");
-        if key == ALPHA {
-            assert!(events.iter().any(|event| matches!(event, PresetEvent::Activate { key: ALPHA, .. })), "{name}: applies: {events:?}");
-        }
     }
 }
 
