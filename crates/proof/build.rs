@@ -2,11 +2,11 @@
 //!
 //! `CRAFT_I18N_DIR`, an absolute path to a craft-i18n checkout: `$OUT_DIR/language_data.rs` holds
 //! one constant per file in [`FILES`], each an `include_str!`/`include_bytes!` of
-//! `$CRAFT_I18N_DIR/language-data/<path>`. Unset, or not a checkout, or a file missing (a warning
-//! for the last two): that constant is empty, and the crate has no embedded Language data for it
-//! (English spelling falls back to an installed Hunspell dictionary or the crate's own copy of the
-//! Moby word list, and hyphenation that needs the data is off). With `CRAFT_I18N_REQUIRED=1`
-//! (releases) any of those is an error instead.
+//! `$CRAFT_I18N_DIR/language-data/<path>`. Unset, or not a checkout, or a file missing (a warning):
+//! that constant is empty, and the crate has no embedded Language data for it (English spelling
+//! falls back to an installed Hunspell dictionary or the crate's own copy of the Moby word list, and
+//! hyphenation that needs the data is off). With `CRAFT_I18N_REQUIRED=1` (releases) any of those
+//! is an error instead.
 //!
 //! When every file in [`FILES`] this build embeds (English and the [`opted_in`] locales) is
 //! there, the `craft_proof_data` cfg is set (the tests that pin results of the data use it). A
@@ -88,10 +88,12 @@ fn main() {
             }
         },
         None => {
-            // Unset is a supported build (a fork, docs.rs, offline) and prints nothing; a release
-            // sets CRAFT_I18N_REQUIRED=1.
             if required {
                 println!("cargo::error=CRAFT_I18N_REQUIRED=1 but CRAFT_I18N_DIR is unset: a release must embed the Language data");
+            } else {
+                println!(
+                    "cargo::warning=CRAFT_I18N_DIR is unset: craft-proof embeds no Language data (English spelling falls back to system Hunspell or the built-in Moby word list; no hyphenation)"
+                );
             }
             None
         }

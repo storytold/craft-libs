@@ -60,7 +60,7 @@ The word lists and patterns live in [craft-i18n](https://github.com/storytold/cr
 (`language-data/`), not here. `build.rs` embeds them at build time:
 
 - `CRAFT_I18N_DIR=<absolute path to a craft-i18n checkout>` embeds `language-data/`.
-- Unset (a fork, docs.rs, offline): the crate builds, without a warning, with no embedded Language
+- Unset (a fork, docs.rs, offline): the crate builds with a warning and no embedded Language
   data. English spelling then falls back as below, hyphenation that needs the data is off, and
   grammar and the Hunspell languages work as before.
 - `CRAFT_I18N_REQUIRED=1` (releases) makes a missing directory or file an error.
