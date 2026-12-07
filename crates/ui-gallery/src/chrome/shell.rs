@@ -508,14 +508,14 @@ impl ShellApp for Gallery {
         let synced = self.library.sync(&mut self.suite, held);
         if synced.synced {
             let Viewer { env, themes, .. } = &mut self.viewer;
-            let packs = IconPacks::follow(&*themes.icon_packs, self.suite.snapshot().active_packs.iter().map(|record| &*record.pack));
+            let packs = IconPacks::follow(&*themes.icon_packs, self.suite.snapshot().active_packs.iter().map(|record| &record.pack));
             if !Arc::ptr_eq(&packs, &*themes.icon_packs) {
                 *themes.icon_packs = Arc::clone(&packs);
                 env.set_icon_packs(&packs);
                 // `frame_input` took the root's environment before this ran, so the packs reach the screen next frame.
                 ctx.request_repaint();
             }
-            let sets = AppIconSets::follow(&*themes.app_icon_sets, self.suite.snapshot().active_app_icons.iter().map(|record| &*record.set));
+            let sets = AppIconSets::follow(&*themes.app_icon_sets, self.suite.snapshot().active_app_icons.iter().map(|record| &record.set));
             if !Arc::ptr_eq(&sets, &*themes.app_icon_sets) {
                 *themes.app_icon_sets = Arc::clone(&sets);
                 env.set_app_icon_sets(&sets);
