@@ -198,7 +198,11 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             }
         }
         FieldKind::Angle { min, max } => {
-            let value = shown.number(key).unwrap_or(0.0);
+            // A value outside the field's range (a shared light angle of 200 from Drop Shadow, on Bevel & Emboss's
+            // −180..=180) shows as the same angle inside it, so a step moves it one degree; nothing is written until
+            // an edit.
+            let raw = shown.number(key).unwrap_or(0.0);
+            let value = if (*min..=*max).contains(&raw) || *max - *min < 360.0 { raw } else { (raw - *min).rem_euclid(360.0) + *min };
             let edits = Field::new(label.clone())
                 .id_salt(key)
                 .show(ui, |ui, _| {
