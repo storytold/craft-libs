@@ -249,6 +249,13 @@ craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
+craft-cli = { workspace = true, optional = true }
+craft-command = { workspace = true, optional = true }
+craft-command-derive = { workspace = true, optional = true }
+craft-plugin-abi = { workspace = true, optional = true }
+craft-plugin-host = { workspace = true, optional = true }
+craft-plugin-sdk = { workspace = true, optional = true }
+craft-plugin-sdk-macros = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -404,6 +411,8 @@ cdr-synth = ["cdr", "craft-cdr/synth"]
 
 cfb = ["dep:craft-cfb"]
 
+cli = ["dep:craft-cli"]
+
 cloud = ["dep:craft-cloud"]
 
 cloud-local = ["dep:craft-cloud-local"]
@@ -424,6 +433,12 @@ color-transform = ["dep:craft-color-transform"]
 
 color-ui = ["dep:craft-color-ui", "keymap", "settings", "window", "platform"]
 color-ui-drawingml = ["color-ui", "craft-color-ui/drawingml"]
+
+command = ["dep:craft-command"]
+command-keymap = ["command", "craft-command/keymap"]
+command-testing = ["command", "craft-command/testing"]
+
+command-derive = ["dep:craft-command-derive"]
 
 control = ["dep:craft-control"]
 control-agents = ["control", "craft-control/agents"]
@@ -815,6 +830,21 @@ plist = ["dep:craft-plist"]
 
 plotter = ["dep:craft-plotter"]
 plotter-serde = ["plotter", "craft-plotter/serde"]
+
+plugin-abi = ["dep:craft-plugin-abi"]
+
+plugin-host = ["dep:craft-plugin-host"]
+plugin-host-browser = ["plugin-host", "craft-plugin-host/browser"]
+plugin-host-deterministic = ["plugin-host", "craft-plugin-host/deterministic"]
+plugin-host-indirect-dispatch = ["plugin-host", "craft-plugin-host/indirect-dispatch"]
+plugin-host-legacy-v1 = ["plugin-host", "craft-plugin-host/legacy-v1"]
+plugin-host-link = ["plugin-host", "craft-plugin-host/link"]
+plugin-host-wasmi = ["plugin-host", "craft-plugin-host/wasmi"]
+plugin-host-wasmtime = ["plugin-host", "craft-plugin-host/wasmtime"]
+
+plugin-sdk = ["dep:craft-plugin-sdk"]
+
+plugin-sdk-macros = ["dep:craft-plugin-sdk-macros"]
 
 png = ["dep:craft-png"]
 
