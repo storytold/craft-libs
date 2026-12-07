@@ -1,0 +1,31 @@
+[package]
+name = "craft-ai-vlm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Local and BYO vision-language recognition for the Craft suite — image bytes in, text or JSON out"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ureq = { version = "3", features = ["json"], optional = true }
+
+[features]
+default = ["http"]
+# The OpenAI-compatible HTTP transport (and the local llama.cpp server adapter).
+http = ["dep:ureq"]
+# A local Qwen3-VL GGUF model served by llama.cpp on loopback. Implies `http`.
+local = ["http"]
+# The verified HTTPS download loop for model files.
+download = ["http"]
+
+[dev-dependencies]
+tempfile = "3"
