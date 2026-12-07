@@ -282,10 +282,19 @@ impl<V: Value> ValueCx<'_, '_, V> {
         let ended = slot.ended(false);
         let running = std::mem::replace(slot, ended);
         // The commit is the user's confirmation, so it reports even when the value never changed (L-117); such a
-        // gesture announced no `Begin` (L-86), and its commit carries before == after.
+        // gesture announced no `Begin` (L-86), and its commit carries before == after. A gesture whose change arrives
+        // only with its commit (a marquee that sets the value on release) announces its `Begin` there, before the
+        // commit, so every changing gesture has one.
         let (id, Some(before)) = (running.id, running.before) else { return };
         match (running.proposal, before) {
-            (Some(after), before) => self.events.push(EditEvent::commit(id, before, after)),
+            (Some(after), before) => {
+                let changes = !matches!(&before, Mixed::Same(held) if *held == after);
+                if running.reported.is_none() && changes {
+                    let (label, doc_key) = (self.core.label_arc(), self.core.resolved.doc_key);
+                    self.events.push(EditEvent::begin(id, before.clone(), label, doc_key));
+                }
+                self.events.push(EditEvent::commit(id, before, after));
+            }
             (None, Mixed::Same(held)) => self.events.push(EditEvent::commit(id, Mixed::Same(held.clone()), held)),
             (None, Mixed::Mixed) => self.events.push(EditEvent::cancel(id, CancelReason::Dismissed, Some(Mixed::Mixed))),
         }
