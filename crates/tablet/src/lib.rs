@@ -165,6 +165,75 @@ where
     }
 }
 
+/// A running native Wayland pointer reader. Dropping it stops the reader thread and waits for it to end.
+#[derive(Debug)]
+pub struct WaylandPointer {
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    tablet: craft_wayland::Tablet,
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    queue: wayland_reader::Queue,
+}
+
+impl WaylandPointer {
+    /// The actions since the last drain, in order, each with the protocol id of its tool.
+    pub fn drain(&self) -> Vec<(u32, wayland::pointer::Action)> {
+        #[cfg(all(target_os = "linux", feature = "wayland"))]
+        {
+            std::mem::take(&mut *self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+        }
+        #[cfg(not(all(target_os = "linux", feature = "wayland")))]
+        {
+            Vec::new()
+        }
+    }
+
+    /// Shows `cursor` for the tools over the window, now and whenever one comes in over it (the default arrow until
+    /// this is called). Needs the compositor's `wp_cursor_shape_manager_v1`; without it the compositor keeps its own
+    /// cursor.
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    pub fn set_cursor(&self, cursor: craft_wayland::Cursor) {
+        self.tablet.set_cursor(cursor);
+    }
+}
+
+/// Starts reading the pen of the native Wayland `window` as pointer actions, in a thread named `thread_name`, through
+/// the tablet v2 protocol on the window's own connection.
+///
+/// Each tool's events go through a [`wayland::pointer::Tool`], which turns them into the moves (each with its
+/// [`Sample`]), button presses and releases, and leaves the app's pointer needs, in order: unlike [`PenEvent`]'s
+/// per-frame state, a press and release within one frame both arrive. The reader queues them, at most a few thousand
+/// with the oldest moves giving way first, for [`WaylandPointer::drain`], and calls `wake` from the reader thread when
+/// it queued some. Only the window's own surface gets actions; the app's other surfaces get none.
+///
+/// Like [`spawn_wayland_pen`], the compositor stops moving the app's pointer with the pen while the reader runs, the
+/// reader keeps `window` alive until it stops, `on_closed` runs once when it ends, and it returns an error and starts
+/// nothing for a window that is not a native Wayland window or a compositor without the tablet protocol. Without the
+/// `wayland` feature it returns [`Error::Unavailable`] on Linux, and [`Error::Unsupported`] elsewhere.
+pub fn spawn_wayland_pointer<W>(
+    thread_name: &str,
+    window: Arc<W>,
+    wake: impl Fn() + Send + 'static,
+    on_closed: impl FnOnce() + Send + 'static,
+) -> Result<WaylandPointer, Error>
+where
+    W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
+{
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    {
+        wayland_reader::spawn_pointer(thread_name, window, wake, on_closed).map(|(tablet, queue)| WaylandPointer { tablet, queue })
+    }
+    #[cfg(all(target_os = "linux", not(feature = "wayland")))]
+    {
+        let _ = (thread_name, window, wake, on_closed);
+        Err(Error::Unavailable("craft-tablet was built without its `wayland` feature".to_owned()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (thread_name, window, wake, on_closed);
+        Err(Error::Unsupported)
+    }
+}
+
 #[cfg(all(test, any(not(target_os = "linux"), not(feature = "wayland"))))]
 mod tests {
     use raw_window_handle::{DisplayHandle, HandleError, WindowHandle};
@@ -195,6 +264,13 @@ mod tests {
     #[test]
     fn the_wayland_reader_needs_its_feature() {
         let started = spawn_wayland_pen("test-tablet", Arc::new(NoWindow), |_, _| {}, || {});
+        assert!(matches!(&started, Err(Error::Unavailable(reason)) if reason.contains("`wayland` feature")), "{started:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_wayland_pointer_needs_its_feature() {
+        let started = spawn_wayland_pointer("test-tablet", Arc::new(NoWindow), || {}, || {});
         assert!(matches!(&started, Err(Error::Unavailable(reason)) if reason.contains("`wayland` feature")), "{started:?}");
     }
 }

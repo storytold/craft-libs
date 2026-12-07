@@ -125,7 +125,9 @@ impl Reader {
                 _ => Update::Keep,
             };
             if let Update::Set(sample) = update {
-                on_update(sample);
+                // A panic in the app's callback must not end the reader thread, which nothing joins: the pen would
+                // silently become a mouse. The next event calls it again.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_update(sample)));
             }
         }
     }
