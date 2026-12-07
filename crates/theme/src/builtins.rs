@@ -19,6 +19,8 @@ pub(super) const SOURCES: [(&str, &str); 12] = [
     ("breeze", include_str!("../themes/breeze.json")),
     ("classic", include_str!("../themes/classic.json")),
     ("soft", include_str!("../themes/soft.json")),
+    // PLAN: an `apps` block takes pins and no seeds, so TextureCraft's bad and warn hues pin only
+    // `status.*.solid` there; the other status tokens keep the theme's ramps.
     ("vectorcraft-modern", include_str!("../themes/vectorcraft-modern.json")),
     ("vectorcraft-modern-medium", include_str!("../themes/vectorcraft-modern-medium.json")),
 ];

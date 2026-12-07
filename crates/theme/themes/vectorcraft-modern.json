@@ -103,6 +103,22 @@
         "state.selected": "#24444f",
         "state.text_selection": "#4cc6de8c"
       }
+    },
+    "texturecraft": {
+      "light": {
+        "status.bad.solid": "#e0554a",
+        "status.warn.solid": "#e0b040",
+        "surface.canvas": "#272b31",
+        "text.faint": "#525966",
+        "text.muted": "#434955"
+      },
+      "dark": {
+        "status.bad.solid": "#e0554a",
+        "status.warn.solid": "#e0b040",
+        "surface.canvas": "#272b31",
+        "text.faint": "#a9b0bc",
+        "text.muted": "#bfc6d1"
+      }
     }
   }
 }
