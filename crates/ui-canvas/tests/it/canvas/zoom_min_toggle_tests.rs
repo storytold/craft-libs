@@ -6,9 +6,16 @@ use craft_behavior::ZoomScheme;
 #[trial]
 fn an_opted_in_zoom_out_click_alternates_at_the_floor_about_the_pointer() {
     let scheme = ZoomScheme::PHOTOSHOP;
-    for (document, rung) in
-        [(Size::new(3000.0, 2000.0), 0.002), (Size::new(2000.0, 1500.0), 0.002), (Size::new(10.0, 10.0), 0.25), (Size::new(4.0, 4.0), 2.0 / 3.0)]
-    {
+    // 3000 x 2001: the minimum is just under the 0.1 % rung, inside the ladder's rung tolerance. 3000 x 3000: the
+    // minimum is below the lowest rung, so the way back has no rung to step to.
+    for (document, rung) in [
+        (Size::new(3000.0, 2000.0), 0.002),
+        (Size::new(2000.0, 1500.0), 0.002),
+        (Size::new(10.0, 10.0), 0.25),
+        (Size::new(4.0, 4.0), 2.0 / 3.0),
+        (Size::new(3000.0, 2001.0), 0.001),
+        (Size::new(3000.0, 3000.0), 0.001),
+    ] {
         let minimum = scheme.min(document);
         // Model an app that stores the device zoom in f32 at a non-default interface scale.
         let ppp = 2.0;
