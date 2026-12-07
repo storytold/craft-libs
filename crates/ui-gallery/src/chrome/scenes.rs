@@ -14,6 +14,7 @@ use crate::viewer::{PanelId, Preview, PreviewState, Side};
 use craft_behavior::dock::SplitSize;
 use craft_behavior::{Axis, CanvasTransform};
 use craft_theme::ColorToken;
+use craft_theme_editor::PickedPart;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SizeLimits};
 use craft_ui::display::{Mark, MarkLine, PlaceMarks};
 use craft_ui::docking::tree::FrameRules;
@@ -41,8 +42,10 @@ pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui) {
         bar.show(ui);
         let mut layout = SidesLayout::of(dock.preview_state);
         layout.traced = dock.traced;
+        layout.picked = dock.picked;
         show_sides(ui, &mut layout, &sides, &roles, &mut |ui, _| show_scene(dock, ui, scene));
         layout.store(dock.preview_state);
+        dock.pick_out = layout.pick_out;
     });
     compare::picker(ui, dock.preview_state, dock.themes, dock.specimens, dock.document.as_ref());
 }
@@ -50,7 +53,7 @@ pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui) {
 /// Whether the preview's regions trace their components' styles: for the outlines (Highlight Uses) or for what the
 /// selection's views read from the records (the Used by line).
 pub(super) fn traces(state: &PreviewState, selection: &craft_theme_editor::Selection) -> bool {
-    state.uses || craft_theme_editor::traces_for(selection)
+    state.uses || state.pick || craft_theme_editor::traces_for(selection)
 }
 
 /// The scene `scene` shows, under whatever scope its side set.
@@ -79,6 +82,12 @@ pub struct SidesLayout {
     pub zoom: f32,
     /// The regions trace their components' styles (Highlight Uses is on).
     pub traced: bool,
+    /// The pick tool is on: the sides take the pointer, outline the element under it and pick it on a click.
+    pub pick: bool,
+    /// The part the editor has selected, outlined where it shows.
+    pub picked: Option<PickedPart>,
+    /// The part a click picked in this pass.
+    pub pick_out: Option<PickedPart>,
     /// The light side's share when both modes show.
     pub modes_split: SplitSize,
     /// The document row's share when another theme shows.
@@ -88,11 +97,20 @@ pub struct SidesLayout {
 impl SidesLayout {
     /// The layout `state` asks for.
     pub fn of(state: &PreviewState) -> Self {
-        SidesLayout { zoom: state.zoom(), traced: state.uses, modes_split: state.modes_split, themes_split: state.themes_split }
+        SidesLayout {
+            zoom: state.zoom(),
+            traced: state.uses,
+            pick: state.pick,
+            picked: None,
+            pick_out: None,
+            modes_split: state.modes_split,
+            themes_split: state.themes_split,
+        }
     }
 
     /// Keeps the dividers' shares in `state`.
     pub fn store(self, state: &mut PreviewState) {
+        state.pick = self.pick;
         state.modes_split = self.modes_split;
         state.themes_split = self.themes_split;
     }
@@ -102,15 +120,20 @@ impl SidesLayout {
 /// them. The places where `roles` show get dashed outlines.
 pub fn show_sides(ui: &mut Ui, layout: &mut SidesLayout, sides: &[Side], roles: &[ColorToken], scene: &mut dyn FnMut(&mut Ui, &Side)) {
     let rows = sides.iter().map(|side| side.row + 1).max().unwrap_or(0);
-    let SidesLayout { zoom, traced, mut modes_split, mut themes_split } = *layout;
+    let SidesLayout { zoom, traced, pick, picked, mut modes_split, mut themes_split, .. } = *layout;
+    // Escape ends the tool: the framework's record of this pass's Escape presses.
+    let pick = pick && craft_ui::runtime::keys::escape_places(ui.ctx()).is_empty();
+    layout.pick = pick;
+    let mut io = PickIo { tool: pick, picked, out: None };
+    let io = &mut io;
     Stack::new().fill().show(ui, |ui, _| {
         let rect = ui.max_rect();
         let mut row = |ui: &mut Ui, row: usize, rect: Rect| {
             let in_row: Vec<&Side> = sides.iter().filter(|side| side.row == row).collect();
             match in_row.as_slice() {
-                [one] => show_side(ui, rect, one, zoom, traced, roles, scene),
+                [one] => show_side(ui, rect, one, zoom, traced, roles, io, scene),
                 [first, second] => pair(ui, rect, Axis::X, row, &mut modes_split, &mut |ui, at, rect| {
-                    show_side(ui, rect, if at == 0 { first } else { second }, zoom, traced, roles, scene);
+                    show_side(ui, rect, if at == 0 { first } else { second }, zoom, traced, roles, io, scene);
                 }),
                 _ => {}
             }
@@ -123,6 +146,7 @@ pub fn show_sides(ui: &mut Ui, layout: &mut SidesLayout, sides: &[Side], roles: 
     });
     layout.modes_split = modes_split;
     layout.themes_split = themes_split;
+    layout.pick_out = io.out;
 }
 
 /// Two bodies along `axis` in `rect` with a divider between them, sized by `share`, which a drag of the divider moves.
@@ -149,7 +173,16 @@ fn pair(ui: &mut Ui, rect: Rect, axis: Axis, salt: usize, share: &mut SplitSize,
 
 /// One side at `rect`: the scene in the side's scope, recorded as the side's region, then the outlines over it. A
 /// zoomed side lays the scene out in its room divided by the zoom and shows it scaled to fill the room.
-fn show_side(ui: &mut Ui, rect: Rect, side: &Side, zoom: f32, traced: bool, roles: &[ColorToken], scene: &mut dyn FnMut(&mut Ui, &Side)) {
+fn show_side(
+    ui: &mut Ui,
+    rect: Rect,
+    side: &Side,
+    zoom: f32,
+    traced: bool,
+    roles: &[ColorToken],
+    io: &mut PickIo,
+    scene: &mut dyn FnMut(&mut Ui, &Side),
+) {
     let key = side.region();
     let mut body = |ui: &mut Ui| {
         let room = ui.max_rect();
@@ -157,15 +190,55 @@ fn show_side(ui: &mut Ui, rect: Rect, side: &Side, zoom: f32, traced: bool, role
             Stack::new().fill().theme(side.scope.clone()).show_at(ui, room, |ui, _| scene(ui, side));
         };
         let (_, recorded) = if traced { inspect::record_traced(ui, key, run) } else { inspect::record(ui, key, run) };
-        let marks = recorded.map(|recorded| marks(&recorded, roles)).unwrap_or_default();
+        let mut marks = recorded.as_ref().map(|recorded| marks(recorded, roles)).unwrap_or_default();
+        let mut tag = None;
+        let (mut picking, mut clicked_on) = (false, None);
+        if let Some(recorded) = &recorded {
+            if let Some(part) = io.picked.filter(|part| part.region == key) {
+                if let Some(at) = element_at(recorded, part.element) {
+                    marks.push(Mark::new(recorded.elements[at].rect, MarkLine::Solid));
+                }
+            }
+            // Cmd/Ctrl picks once without the tool. While picking, the marks' picture takes the pointer.
+            if io.tool || ui.input(|input| input.modifiers.command) {
+                picking = true;
+                let outward = ui.input(|input| input.modifiers.alt);
+                let hover = craft_ui::runtime::pointer::hover_point_in(ui.ctx(), recorded.to_screen(ui.ctx(), room));
+                let target = hover.and_then(|at| recorded.innermost_at(ui.ctx(), at)).map(|at| if outward { recorded.parent_of(at) } else { at });
+                if let Some(at) = target {
+                    let element = &recorded.elements[at];
+                    marks.push(Mark::new(element.rect, MarkLine::Solid));
+                    tag = Some((element.rect, element.component.to_owned()));
+                    clicked_on = Some(PickedPart::new(key, side.mode, element.id));
+                }
+            }
+        }
         // The outlines are drawn outside the side's scope: in the editor's accent, whatever theme the side shows.
-        if !marks.is_empty() {
-            PlaceMarks::new(marks).zoom(zoom).show_at(ui, room);
+        if !marks.is_empty() || picking {
+            let mut outlines = PlaceMarks::new(marks).zoom(zoom).picking(picking);
+            if let Some(tag) = tag {
+                outlines = outlines.tag(tag);
+            }
+            if craft_ui::contract::clicked(&outlines.show_at(ui, room)) {
+                io.out = clicked_on.or(io.out);
+            }
         }
     };
     let stack = Stack::new().fill().id_salt(key);
     let stack = if zoom == 1.0 { stack } else { stack.transform(CanvasTransform::new(zoom, Vec2::ZERO)) };
     stack.show_at(ui, rect, |ui, _| body(ui));
+}
+
+/// What the sides' pick tool reads and writes in one pass.
+struct PickIo {
+    tool: bool,
+    picked: Option<PickedPart>,
+    out: Option<PickedPart>,
+}
+
+/// The component with id `id` in `recorded`.
+fn element_at(recorded: &Recorded, id: egui::Id) -> Option<usize> {
+    recorded.elements.iter().position(|element| element.id == id && element.part.is_none())
 }
 
 /// The places of `recorded` where one of `roles` shows: every component (not its parts, which carry the same trace)

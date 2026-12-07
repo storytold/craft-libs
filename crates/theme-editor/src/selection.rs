@@ -2,8 +2,9 @@
 
 use craft_theme::app_icons::SmallSize;
 use craft_theme::edit::Seed;
-use craft_theme::{AppId, ColorToken};
+use craft_theme::{AppId, ColorToken, Mode};
 use craft_ui::contract::PlainData;
+use egui::Id;
 
 /// One shape field, as the Basics panel lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PlainData)]
@@ -54,6 +55,28 @@ impl ContrastPair {
     }
 }
 
+/// One element of a preview side, as the Inspector's part view shows it: the side's inspected region, the mode the side
+/// shows and the component's id in the region's record. The record resolves it each frame, so it follows re-layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PlainData)]
+#[non_exhaustive]
+pub struct PickedPart {
+    /// The inspected region of the side the part is in.
+    #[plain_data(assume = "an id is a hash")]
+    pub region: Id,
+    /// The mode the side shows.
+    pub mode: Mode,
+    /// The component's id.
+    #[plain_data(assume = "an id is a hash")]
+    pub element: Id,
+}
+
+impl PickedPart {
+    /// The part `element` of the side showing `mode` in `region`.
+    pub fn new(region: Id, mode: Mode, element: Id) -> Self {
+        PickedPart { region, mode, element }
+    }
+}
+
 /// What the editor has selected.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PlainData)]
 #[non_exhaustive]
@@ -65,6 +88,8 @@ pub enum Selection {
     Seed(Seed),
     /// A colour role.
     Role(ColorToken),
+    /// An element of the preview.
+    Part(PickedPart),
     /// A shape field.
     Shape(ShapeKey),
     /// A size, read-only, by its path such as `size.control.md`.
@@ -78,6 +103,14 @@ pub enum Selection {
 }
 
 impl Selection {
+    /// The preview element the selection is.
+    pub fn part(&self) -> Option<&PickedPart> {
+        match self {
+            Selection::Part(part) => Some(part),
+            _ => None,
+        }
+    }
+
     /// The colour role the selection shows: a role, or a contrast pair's foreground.
     pub fn role(&self) -> Option<ColorToken> {
         match self {

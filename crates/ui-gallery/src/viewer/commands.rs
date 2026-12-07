@@ -113,6 +113,9 @@ pub enum ViewCommands {
     /// Outline the places where the selection shows.
     #[command(label = "Highlight Uses", kind = "toggle", default = "Cmd+Shift+H")]
     HighlightUses,
+    /// Pick an element of the preview: while it is on, hover outlines the element under the pointer and a click selects it.
+    #[command(label = "Pick Tool", kind = "toggle", default = "I")]
+    PickTool,
     /// Show the preview larger.
     #[command(label = "Zoom In", default = "Cmd+=")]
     ZoomIn,
@@ -158,12 +161,13 @@ impl ViewCommands {
     ];
 
     /// The commands only the theme workspaces' preview runs.
-    pub const PREVIEW: [ViewCommands; 8] = [
+    pub const PREVIEW: [ViewCommands; 9] = [
         ViewCommands::SideBySide,
         ViewCommands::BeforeAfter,
         ViewCommands::CompareBase,
         ViewCommands::CompareTheme,
         ViewCommands::HighlightUses,
+        ViewCommands::PickTool,
         ViewCommands::ZoomIn,
         ViewCommands::ZoomOut,
         ViewCommands::ZoomFit,

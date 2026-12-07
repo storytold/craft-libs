@@ -14,9 +14,9 @@ use craft_host::{AppInfo, Host};
 use craft_settings::Settings;
 use craft_theme::{AppId, AppSizes, Mode, ThemeId};
 use craft_theme_editor::{
-    AppIconsHost, DialogOutcome, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RootTheme, SavesInFlight, SessionKey,
-    SessionStatus, ShownDocument, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeWorkspace, Unsaved,
-    WorkspaceCommands, parse_sizes,
+    AppIconsHost, DialogOutcome, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RootTheme, SavesInFlight, Selection,
+    SessionKey, SessionStatus, ShownDocument, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeWorkspace,
+    Unsaved, WorkspaceCommands, parse_sizes,
 };
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Bind, BodyCx, CommandSet as _, MemoProps, Revision, Tracked};
@@ -295,7 +295,7 @@ struct CommandsKey<'a> {
     /// The saved names of the view values the View menu checks.
     view: [&'static str; 6],
     /// The preview's values its View commands check and enable.
-    preview: [u8; 8],
+    preview: [u8; 9],
     /// The dock the Window menu's items read.
     #[memo_props(hash = "a revision")]
     dock: Revision,
@@ -384,6 +384,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let appearance = viewer.shown_appearance(ui.ctx());
     let rows = viewer.preview_rows();
     let traced = super::scenes::traces(&viewer.preview_state, viewer.themes.selection.get());
+    let picked = viewer.themes.selection.get().part().copied();
     let document = viewer.themes.sessions.get(viewer.shown()).map(|session| session.draft().id.clone());
     let (state_before, preview_before) = (viewer.preview_state.clone(), viewer.preview);
     let scope_app = (*viewer.themes.app).clone();
@@ -449,6 +450,8 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         rows,
         roles,
         traced,
+        picked,
+        pick_out: None,
         scope_app,
         apps: apps.clone(),
         specimens,
@@ -473,7 +476,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         config,
     )
     .show(ui);
-    let GalleryDock { mut opened, variants_out, theme: panels, scope_app, .. } = content;
+    let GalleryDock { mut opened, variants_out, theme: panels, scope_app, pick_out, .. } = content;
     let PanelsOutput { sizes, edits, appearance, library, icons, app_icons, .. } = panels.into_output();
     viewer.themes.library_actions.extend(library);
     viewer.themes.icon_actions.extend(icons);
@@ -495,6 +498,10 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         if app != *viewer.themes.app {
             *viewer.themes.app = app;
         }
+    }
+    if let Some(part) = pick_out {
+        viewer.themes.selection.edit(|selected| selected.select(Selection::Part(part)));
+        rerun_for_output(ui.ctx(), "the preview picked a part the panels showed");
     }
     // The context bar binds copies of the scope and plain values the panels read earlier in the pass.
     if scope_app != *viewer.themes.app {

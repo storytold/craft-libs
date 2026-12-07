@@ -72,6 +72,7 @@ impl<'a> ContextBar<'a> {
                 Select::new("Density", Bind::bound(&mut state.density), &densities).sizing(Sizing::Content).show(ui);
                 Select::new("Scope", Bind::bound(&mut *app), &scopes).sizing(Sizing::Content).show(ui);
                 Divider::vertical().show(ui);
+                ToggleButton::command(ViewCommands::PickTool).icon(IconId::new("target")).icon_only().show(ui);
                 ToggleButton::command(ViewCommands::BeforeAfter).icon(IconId::new("contrast")).icon_only().show(ui);
                 ToggleButton::command(ViewCommands::HighlightUses).icon(IconId::new("eye")).icon_only().show(ui);
             });

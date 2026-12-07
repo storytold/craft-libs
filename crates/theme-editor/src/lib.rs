@@ -50,7 +50,7 @@ pub use document::{
 pub use drafts::Drafts;
 pub use editing::{ReadOnly, Refusal};
 pub use icons::{IconRefusal, IconsAction, IconsHost};
-pub use inspector::{Before, Editing, IconsContext, Inspector, InspectorOutput, Step, blocked_sources};
+pub use inspector::{Before, Editing, IconsContext, Inspector, InspectorOutput, Resolved, Step, blocked_sources, resolve, roles_of};
 pub use layer::{AppLayerEditor, parse_sizes};
 pub use library::{DeleteAnswer, DeleteDialog, DialogOutcome, LibraryAction, LibraryHost, LibraryLevel, LibraryState, Unsaved};
 pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList, ThemeOrigin};
@@ -59,7 +59,7 @@ pub use panels::{PanelsOutput, ThemePanel, ThemePanels};
 pub use problems::{Problems, ProblemsOutput, ShownAppearance};
 pub use roles::RolesPanel;
 pub use scope::{ModeLink, Modes, RoleWrite, Scope, role_edit, seed_edit, shape_edit};
-pub use selection::{ContrastPair, IconSlot, Selected, Selection, ShapeKey};
+pub use selection::{ContrastPair, IconSlot, PickedPart, Selected, Selection, ShapeKey};
 pub use session::{
     Companion, CompanionEdit, CompanionFile, CompanionSource, Compound, EditRefused, SessionEdit, SessionKey, SessionStatus, Sessions, ThemeSession,
     ThemeSource,
