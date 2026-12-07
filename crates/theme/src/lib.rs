@@ -33,6 +33,7 @@ pub mod dump;
 pub mod edit;
 mod explain;
 pub mod format;
+pub mod graph;
 pub mod icon_pack;
 mod id;
 mod identify;
@@ -43,6 +44,7 @@ pub mod report;
 mod resolve;
 pub mod scale;
 pub mod selection;
+mod shows;
 pub mod sizes;
 mod stateful;
 mod theme;
@@ -63,6 +65,8 @@ mod edit_tests;
 mod explain_tests;
 #[cfg(test)]
 mod format_tests;
+#[cfg(test)]
+mod graph_tests;
 #[cfg(test)]
 mod icon_pack_tests;
 #[cfg(test)]
@@ -99,6 +103,7 @@ pub use selection::{
     AppChoice, AppDefaults, ComponentSet, ContrastChoice, Fallback, ModeChoice, MotionChoice, Selection, Shown, SuiteChoice, SystemAppearance,
     ThemePair, resolve_selection, theme_for,
 };
+pub use shows::where_it_shows;
 pub use stateful::{FlagMask, Flags, Mix, Resolve, StateMix, Stateful};
 pub use theme::{
     AccentSeeds, AppOverrides, Appearance, Contrast, ContrastIntent, EdgeSeed, InterfaceFont, ModePins, ModeSeeds, PinLayer, Pins, RadiusOffset,
