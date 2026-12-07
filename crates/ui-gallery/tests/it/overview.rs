@@ -473,7 +473,9 @@ fn a_story_data_edit_runs_one_card() {
 fn scrolling_runs_only_the_cards_entering_the_view() {
     let gallery = gallery_at("Composites");
     let mut fixture = shown(gallery);
-    fixture.room(Vec2::new(1400.0, 900.0)).settle().idle(2);
+    // The window's title bar and status bar take height from the Overview: 1000 leaves it room for two whole rows of
+    // cards, so some card stays wholly in view while the others scroll.
+    fixture.room(Vec2::new(1400.0, 1000.0)).settle().idle(2);
     let header = fixture.by_label("Open").expect("a card header").center();
     fixture.frame(vec![pointer::moved(header)]).settle();
     let listed = listed("Composites", "").len();
