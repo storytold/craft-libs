@@ -147,3 +147,11 @@ fn sequence_count_and_bin_depth_are_bounded() {
     assert!(tree.bins.len() < 200);
     assert!(report.mentions("nested deeper than 64"), "{report:?}");
 }
+
+#[test]
+fn a_sequence_identifier_is_bounded() {
+    // Items that use a sequence copy its identifier, so a long one is refused at the index.
+    let long = |len: usize| project(1, 0).replace(r#"ObjectUID="sequence-0""#, &format!(r#"ObjectUID="{}""#, "s".repeat(len)));
+    assert!(read_test(long(4096).as_bytes()).is_ok());
+    assert!(read_test(long(4097).as_bytes()).unwrap_err().to_string().contains("sequence identifier is too long"));
+}

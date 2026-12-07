@@ -206,7 +206,7 @@ fn repeated_effect_warnings_keep_late_media_diagnostics_visible() {
     let effects: Vec<_> = report.entries.iter().filter(|entry| entry.message.contains("effect Example effect not rendered")).collect();
     assert_eq!(effects.len(), 1);
     assert!(effects[0].message.contains("2000"));
-    assert!(!report.mentions("further import diagnostics omitted"));
+    assert!(!report.mentions("further diagnostics omitted"));
 }
 #[test]
 fn self_nesting_refused_and_ambiguous_media_stays_offline() {

@@ -80,7 +80,8 @@ sequences, or cyclic, is an error.
   replaced by `RelativePath` resolved against the folder; a `RelativePath` that names a drive
   (`..\..\C:\...`) is never used. `Document::relative_media` keeps each path's relative fallback
   and `Document::saved_media` the path as saved, for an app's media search. Finding files on disk
-  is the app's.
+  is the app's. Every path is untrusted text from the file: it may be absolute, climb out of the
+  project folder with `..`, or name a `\\server` share, and an app must check it before opening it.
 - **Generated media**: a decimal "path" that is a four-character code (`BLAK` black video, `COLR`
   colour matte, `BARS` bars and tone, `TRNV` transparent video, `LEAD` counting leader, ...). It is
   `synthetic`, never a path. `GRFV` is a graphic's canvas (`graphic`); `SCPF` is the source of

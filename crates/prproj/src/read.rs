@@ -368,7 +368,7 @@ fn limited_report(report: &mut Report, level: Level, message: String) {
     if report.entries.len() < 1024 {
         report.push(level, message);
     } else if report.entries.len() == 1024 {
-        report.warn("further import diagnostics omitted; inspect the original snapshot");
+        report.warn("further diagnostics omitted after 1,024");
     }
 }
 /// Charge a visit of `node` to the work budget: its node count plus one unit per 64 bytes. Running
@@ -743,6 +743,10 @@ impl<'a, 'i> Objects<'a, 'i> {
                 sequence_count += 1;
                 let name = child_text(n, "Name").ok_or_else(|| error("sequence without name"))?;
                 let uid = n.attribute("ObjectUID").filter(|uid| !uid.is_empty()).ok_or_else(|| error("sequence without ObjectUID"))?;
+                // Every item that uses the sequence copies this identifier into `nested_sequence`.
+                if uid.len() > 4096 {
+                    return Err(error("sequence identifier is too long"));
+                }
                 objects.names.entry(name).and_modify(|entry| *entry = None).or_insert(Some(uid));
             }
             if n.has_tag_name("Media") {
@@ -1374,6 +1378,9 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
         }
         if let Some(path) = &media_path {
             *self.work = self.work.checked_sub(path.len() / 64).ok_or_else(|| error("media reference work limit exceeded"))?;
+        }
+        if let Some(uid) = &nested_sequence {
+            *self.work = self.work.checked_sub(uid.len() / 64).ok_or_else(|| error("sequence reference work limit exceeded"))?;
         }
         let media_markers = if media_path.is_some() { self.media_markers(master, label, skipped)? } else { Vec::new() };
         Ok(ItemSource { media_path, synthetic, adjustment_layer, nested_sequence, media_markers })

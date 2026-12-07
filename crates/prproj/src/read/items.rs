@@ -145,6 +145,9 @@ impl<'a, 'i> Walk<'a, 'i, '_> {
             reference(pointer, self.ids, self.uids).filter(|n| n.has_tag_name("Sequence"))
         }) {
             entry.nested_sequence = sequence.attribute("ObjectUID").map(str::to_string);
+            if let Some(uid) = &entry.nested_sequence {
+                *self.work = self.work.checked_sub(uid.len() / 64).ok_or_else(|| error("sequence reference work limit exceeded"))?;
+            }
             return Ok(entry.nested_sequence.is_some().then_some(entry));
         }
         // A subclip's boundaries are on the media source that has them; otherwise the first media source.

@@ -94,10 +94,7 @@ pub(super) fn read<'a, 'i>(
         };
         if url_dropped {
             let name = &marker.name;
-            warning(
-                report,
-                format!("{context}: marker {name} URL is over {MAX_URL_BYTES} bytes or has control characters; left in the original snapshot"),
-            );
+            warning(report, format!("{context}: marker {name} URL is over {MAX_URL_BYTES} bytes or has control characters; URL not kept"));
         }
         out.push(marker);
     }
