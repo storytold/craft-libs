@@ -5,7 +5,7 @@ use craft_behavior::IconId;
 use craft_theme::Variant;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Gap, Outbox, Pad, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, Outbox, Pad, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Picture, PictureSize, Text};
 use craft_ui::form::{Field, FieldGroup, SliderField};
 use craft_ui::layout_components::{Row, Stack};
@@ -192,23 +192,39 @@ fn slide_face(cx: &ContentPainterCx, at: Rect, which: usize) {
     rect(cx, shape, |c| c.accent.solid);
 }
 
-/// The slide strip: one thumbnail per slide, the shown one in the primary look.
+/// The slide strip: one thumbnail per slide, the shown one in the primary look. Each thumbnail is its own view, so a
+/// pointer over one runs that one alone.
 pub(super) fn slide_strip(ui: &mut Ui, shown: usize, picked: &mut Outbox<'_, usize>) {
+    let mut sent = Vec::new();
     Stack::new().sizing(Sizing::FillHeight).gap(Gap::Tight).show(ui, |ui, _| {
         for which in 0..SLIDES {
-            let thumb = Picture::painter(format!("Slide {}", which + 1), ThumbAspect::new(SLIDE_ASPECT.0, SLIDE_ASPECT.1), move |cx, at| {
-                slide_face(cx, at, which)
-            });
-            let variant = if which == shown { Variant::PRIMARY } else { Variant::GHOST };
-            let button = Button::new(format!("Slide {}", which + 1))
-                .picture(ThumbAspect::new(SLIDE_ASPECT.0, SLIDE_ASPECT.1), thumb)
-                .variant(variant)
-                .show(ui);
-            if button.clicks > 0 {
-                picked.send(which);
-            }
+            let props = SlideThumb { which, shown: which == shown, picked: Outbox::new(&mut sent) };
+            let _ = MemoView::new(("ribbon-scene.slide", which), props, slide_thumb).show(ui);
         }
     });
+    for which in sent {
+        picked.send(which);
+    }
+}
+
+/// One thumbnail of the slide strip.
+#[derive(MemoProps)]
+struct SlideThumb<'a> {
+    which: usize,
+    shown: bool,
+    picked: Outbox<'a, usize>,
+}
+
+fn slide_thumb(props: &mut SlideThumb<'_>, ui: &mut Ui) {
+    let which = props.which;
+    let thumb =
+        Picture::painter(format!("Slide {}", which + 1), ThumbAspect::new(SLIDE_ASPECT.0, SLIDE_ASPECT.1), move |cx, at| slide_face(cx, at, which));
+    let variant = if props.shown { Variant::PRIMARY } else { Variant::GHOST };
+    let button =
+        Button::new(format!("Slide {}", which + 1)).picture(ThumbAspect::new(SLIDE_ASPECT.0, SLIDE_ASPECT.1), thumb).variant(variant).show(ui);
+    if button.clicks > 0 {
+        props.picked.send(which);
+    }
 }
 
 /// The task pane at the end edge.

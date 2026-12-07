@@ -4,7 +4,7 @@ use super::Frames;
 use crate::primitives::{Draw, DrawEnv, PaintRecord};
 use crate::runtime::env::{AppValues, Scale};
 use crate::runtime::pass_state;
-use crate::style::{ComponentStyle, EnvKey, Ink, StyleCx, StyleKey, StyleTrace, UiTokens, resolve_style};
+use crate::style::{ComponentStyle, EnvKey, Ink, StyleCx, StyleKey, UiTokens, resolve_style};
 use craft_host::target::Os;
 use craft_i18n::Direction;
 use craft_theme::{Appearance, Contrast, ControlSize, Mode, Size, TextSize, Variant, Variants, builtins, resolve};
@@ -115,7 +115,7 @@ pub fn trace_of<K: StyleKey, S: ComponentStyle>(
     cx: &StyleCx<'_>,
     key: K,
     default: for<'a> fn(&StyleCx<'a>, K) -> S,
-) -> Arc<StyleTrace> {
+) -> crate::style::Traced {
     crate::style::resolve_trace(cx, key, ctx, default, "Trial", crate::style::PropSurfaces::default())
 }
 

@@ -14,7 +14,7 @@ use craft_ui::list::{List, ListRow, RowEvent, ThumbSize, TrailingFace, TrailingP
 use craft_ui::runtime::inspect::{self, Recorded};
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::sections::Section;
-use craft_ui::style::{SlotSource, SlotState, State, StyleTrace};
+use craft_ui::style::{SlotSource, SlotState, State, StyleColor, StyleTrace};
 use egui::{Context, Ui};
 use std::sync::Arc;
 
@@ -34,6 +34,11 @@ impl Resolved {
     pub fn trace(&self) -> Option<&Arc<StyleTrace>> {
         self.recorded.elements[self.at].trace.as_ref()
     }
+
+    /// The colour each slot of the trace shows, in its order.
+    pub fn colors(&self) -> Option<&Arc<[StyleColor]>> {
+        self.recorded.elements[self.at].colors.as_ref()
+    }
 }
 
 /// Finds `part` in the record its region holds now, read as a value.
@@ -43,11 +48,16 @@ pub fn resolve(ctx: &Context, part: &PickedPart) -> Option<Resolved> {
     Some(Resolved { recorded, at })
 }
 
-/// The roles a picked part's style takes in any state.
+/// The roles a picked part's style takes in any state, read from its region's traces: a value edit leaves them.
 pub fn roles_of(ctx: &Context, part: &PickedPart) -> Vec<craft_theme::ColorToken> {
-    let Some(resolved) = resolve(ctx, part) else { return Vec::new() };
-    let Some(trace) = resolved.trace() else { return Vec::new() };
-    craft_theme::ColorToken::ALL.iter().copied().filter(|token| trace.names(*token)).collect()
+    let Some(traces) = inspect::traces(ctx, part.region) else { return Vec::new() };
+    let Some(traced) = traces.element(part.element) else { return Vec::new() };
+    craft_theme::ColorToken::ALL.iter().copied().filter(|token| traced.trace.names(*token)).collect()
+}
+
+/// The component type of a picked part, read from its region's traces.
+pub fn component_of(ctx: &Context, part: &PickedPart) -> Option<&'static str> {
+    inspect::traces(ctx, part.region)?.element(part.element).map(|traced| traced.trace.component)
 }
 
 /// The state the strip shows, kept while the part view is open.
@@ -85,7 +95,7 @@ pub(super) fn part_view(ui: &mut Ui, part: &PickedPart, out: &mut InspectorOutpu
         return;
     };
     elements_section(ui, part, &resolved, out);
-    let Some(trace) = resolved.trace().cloned() else { return };
+    let (Some(trace), Some(colors)) = (resolved.trace().cloned(), resolved.colors().cloned()) else { return };
     Stack::new().gap(Gap::Section).show(ui, |ui, cx| {
         let states = states_of(&trace);
         let chosen = cx.memory::<Chosen>();
@@ -104,7 +114,7 @@ pub(super) fn part_view(ui: &mut Ui, part: &PickedPart, out: &mut InspectorOutpu
             now = Some(bound);
         }
         chosen.0 = now;
-        colours_section(ui, part.mode, &trace, now, out);
+        colours_section(ui, part.mode, &trace, &colors, now, out);
     });
 }
 
@@ -150,13 +160,13 @@ fn elements_section(ui: &mut Ui, part: &PickedPart, resolved: &Resolved, out: &m
 }
 
 /// One colour row per slot in `state`: the colour, and the role it takes with the link to it.
-fn colours_section(ui: &mut Ui, _mode: Mode, trace: &StyleTrace, state: Option<SlotState>, out: &mut InspectorOutput) {
-    let mut rows: Vec<(u64, &craft_ui::style::TraceSlot)> = Vec::new();
-    for slot in &trace.slots {
+fn colours_section(ui: &mut Ui, _mode: Mode, trace: &StyleTrace, colors: &[StyleColor], state: Option<SlotState>, out: &mut InspectorOutput) {
+    let mut rows: Vec<(u64, &craft_ui::style::TraceSlot, StyleColor)> = Vec::new();
+    for (slot, &color) in trace.slots.iter().zip(colors) {
         let shown = Some(slot.state) == state
             || (slot.state == SlotState::Any && !trace.slots.iter().any(|other| other.slot == slot.slot && Some(other.state) == state));
-        if shown && !rows.iter().any(|(_, row)| row.slot == slot.slot) {
-            rows.push((rows.len() as u64, slot));
+        if shown && !rows.iter().any(|(_, row, _)| row.slot == slot.slot) {
+            rows.push((rows.len() as u64, slot, color));
         }
     }
     Section::fixed("Colours").show(ui, |ui, _| {
@@ -168,8 +178,8 @@ fn colours_section(ui: &mut Ui, _mode: Mode, trace: &StyleTrace, state: Option<S
             .sizing(Sizing::Content)
             .selection(Bind::bound(&mut none));
         let shown = list.show_items(ui, &source, &mut |key, _| {
-            let Some((_, slot)) = rows.iter().find(|row| row.0 == *key) else { return ListRow::spacer() };
-            let color = rgba_of(slot.color);
+            let Some(&(_, slot, color)) = rows.iter().find(|row| row.0 == *key) else { return ListRow::spacer() };
+            let color = rgba_of(color);
             let row = ListRow::new(slot.slot.clone()).thumb(ThumbSize::Small, chip(color));
             match slot.source {
                 SlotSource::Role(token) => {
@@ -188,7 +198,7 @@ fn colours_section(ui: &mut Ui, _mode: Mode, trace: &StyleTrace, state: Option<S
                 if part != LINK {
                     continue;
                 }
-                if let Some((_, slot)) = rows.iter().find(|row| row.0 == key) {
+                if let Some((_, slot, _)) = rows.iter().find(|row| row.0 == key) {
                     if let SlotSource::Role(token) | SlotSource::Faded(token, _) = slot.source {
                         out.select = Some(Selection::Role(token));
                     }

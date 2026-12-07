@@ -56,8 +56,10 @@ mod scene {
     use std::borrow::Cow;
 
     const SEQUENCE_SECONDS: f64 = 30.0;
-    /// The seconds the timeline shows when the scene starts.
-    const SHOWN_SECONDS: f64 = 32.0;
+    /// The zoom the scene opens at, in points per second: about 32 s across the timeline panel of a 1280 pt room. A
+    /// fixed value, not a fit in the timeline's first run: a fit there would change the view after the Effect
+    /// Controls strip showed it, and the strip would ease its zoom over the frames after.
+    const OPEN_ZOOM: f64 = 32.0;
     const RATE: FrameRate = FrameRate::FPS_29_97;
 
     const V1: TrackId = TrackId(1);
@@ -127,7 +129,6 @@ mod scene {
         playhead: Tick,
         #[plain_data(assume = "a plain value type of the timeline crate")]
         view: TimeView,
-        fitted: bool,
     }
 
     #[derive(Clone, PlainData)]
@@ -349,7 +350,7 @@ mod scene {
             let key = |id: u64, at: f64, interpolation| KeyframeMark::new(KeyframeId::new(id), secs(at), interpolation);
             State {
                 sequence: Tracked::new(Sequence::sample()),
-                clock: Tracked::new(Clock { playhead: secs(5.0), view: TimeView::new(Tick::ZERO, 24.0), fitted: false }),
+                clock: Tracked::new(Clock { playhead: secs(5.0), view: TimeView::new(Tick::ZERO, OPEN_ZOOM) }),
                 transport: Tracked::new(Transport { playing: false, looping: false }),
                 browser: Tracked::new(Browser { view: BrowserView::Thumbnails, media: Selection::single(1) }),
                 effects: Tracked::new(Effects {
@@ -453,13 +454,6 @@ mod scene {
 
     /// The timeline panel: it reads the clips, the playhead, the view and whether playback runs.
     fn timeline_view(props: &mut TimelineProps<'_>, ui: &mut Ui) {
-        if !props.clock.fitted {
-            let view = TimeView::fit(span(0.0, SHOWN_SECONDS), ui.available_width(), 0.0);
-            props.clock.edit(|clock| {
-                clock.view = view;
-                clock.fitted = true;
-            });
-        }
         let (playhead, view, playing) = (props.clock.playhead, props.clock.view, props.transport.playing);
         let mut model = Model { sequence: &props.sequence, playhead, view };
         let mut panel = Timeline::new("Timeline", &mut model).follow(FollowMode::Page, playing);

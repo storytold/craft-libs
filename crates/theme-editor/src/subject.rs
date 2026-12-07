@@ -199,8 +199,6 @@ pub(crate) fn library_with_draft<L: DraftLibrary>(ctx: &Context, draft: &Tracked
 #[derive(Default)]
 #[non_exhaustive]
 pub struct ThemeWorkspace {
-    /// The uses of the preview's records, kept between frames.
-    pub uses: crate::uses::UsesCache,
     /// One session per document opened in this run.
     pub sessions: Sessions,
     /// The selection every panel shows, with its back and forward history.

@@ -8,7 +8,7 @@ use crate::runtime::egui::areas::Layer;
 use crate::runtime::egui::sizing::{Rerun, request_discard};
 use crate::runtime::reads::{self, BindKey};
 use crate::runtime::{focus, measure, pass_state, pointer};
-use crate::style::StyleTrace;
+use crate::style::{StyleColor, StyleTrace, Traced};
 use craft_behavior::PartRef;
 use craft_keymap::CommandRef;
 use egui::{Context, Id, IdMap, IdSet, Rect, Ui};
@@ -182,6 +182,8 @@ pub struct Element {
     /// Where each colour of the component's style comes from: set in a traced region ([`record_traced`]), on the
     /// component and on each of its parts.
     pub trace: Option<Arc<StyleTrace>>,
+    /// The colour each slot of `trace` shows, in its order.
+    pub colors: Option<Arc<[StyleColor]>>,
 }
 
 impl Element {
@@ -219,6 +221,52 @@ pub struct Recorded {
     pub elements: Vec<Element>,
     /// The hit areas, in the tree order of their components, a component's from the top start.
     pub hits: Vec<HitArea>,
+    traces: Arc<RegionTraces>,
+}
+
+/// Where the colours of a region's components come from: each traced component of the record with its style trace.
+/// It holds no colour value and no box, so a value edit, a new layout or a hover leaves it equal; the region keeps
+/// the same `Arc` while it is equal ([`traces`]).
+#[derive(Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct RegionTraces {
+    /// The traced components (not their parts, which carry the same trace), in tree order.
+    pub elements: Vec<TracedElement>,
+}
+
+/// A traced component of a region.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TracedElement {
+    /// Its place in the region's record (`Recorded::elements`).
+    pub at: usize,
+    /// The component.
+    pub id: Id,
+    /// Its style trace.
+    pub trace: Arc<StyleTrace>,
+}
+
+impl RegionTraces {
+    fn of(elements: &[Element]) -> RegionTraces {
+        let traced = elements.iter().enumerate().filter(|(_, element)| element.part.is_none());
+        let elements =
+            traced.filter_map(|(at, element)| Some(TracedElement { at, id: element.id, trace: Arc::clone(element.trace.as_ref()?) })).collect();
+        RegionTraces { elements }
+    }
+
+    /// The traced component `id`.
+    pub fn element(&self, id: Id) -> Option<&TracedElement> {
+        self.elements.iter().find(|element| element.id == id)
+    }
+}
+
+/// By identity: the region keeps one `Arc` while its traces stay equal, and a new one only for different traces. A key
+/// made from it stays sound while its holder keeps the `Arc` (a derived value built from the traces holds them), so no
+/// later value can take its address.
+impl crate::contract::MemoProps for RegionTraces {
+    fn key(&self, key: &mut crate::contract::MemoKey) {
+        key.feed_hash(&std::ptr::from_ref(self).addr());
+    }
 }
 
 /// A replay at another place keeps the record its run made, moved with it.
@@ -227,7 +275,7 @@ impl crate::runtime::Shift for Arc<Recorded> {
         let elements =
             self.elements.iter().map(|element| Element { rect: by.rect(element.rect), content: by.rect(element.content), ..element.clone() });
         let hits = self.hits.iter().map(|hit| HitArea { rect: by.rect(hit.rect), bounds: by.rect(hit.bounds), ..hit.clone() });
-        Arc::new(Recorded { layer: self.layer, elements: elements.collect(), hits: hits.collect() })
+        Arc::new(Recorded { layer: self.layer, elements: elements.collect(), hits: hits.collect(), traces: Arc::clone(&self.traces) })
     }
 
     fn snapped(&self, to: &Self, within: f32) -> Self {
@@ -244,11 +292,16 @@ impl crate::runtime::Shift for Arc<Recorded> {
             bounds: hit.bounds.snapped(&to.bounds, within),
             ..hit.clone()
         });
-        Arc::new(Recorded { layer: self.layer, elements: elements.collect(), hits: hits.collect() })
+        Arc::new(Recorded { layer: self.layer, elements: elements.collect(), hits: hits.collect(), traces: Arc::clone(&self.traces) })
     }
 }
 
 impl Recorded {
+    /// Where the colours of the region's components come from.
+    pub fn traces(&self) -> &Arc<RegionTraces> {
+        &self.traces
+    }
+
     /// The rect of the element at `index` where Tab stops on it: its hit area when it has one, else its box.
     pub fn stop_rect(&self, index: usize) -> Option<Rect> {
         let element = self.elements.get(index)?;
@@ -357,20 +410,44 @@ fn record_in<R>(ui: &mut Ui, key: Id, traced: bool, body: impl FnOnce(&mut Ui) -
     if let Some(noted) = noted {
         crate::runtime::replay::withdraw(&ctx, noted, replay_step);
     }
-    let recorded = Arc::new(finish(&ctx, open));
+    let recorded = settle(&ctx, key, finish(&ctx, open));
     keep(&ctx, key, &recorded);
     // A memoized view that replays this region keeps its record as the run left it.
     crate::runtime::replay::journal(&ctx, || (key, Arc::clone(&recorded)), |ctx, (key, recorded)| keep(ctx, *key, recorded));
     (out, Some(recorded))
 }
 
-/// Keeps `recorded` as the record of the region `key`.
+/// `recorded` as the region `key` keeps it: the kept `Arc` when the record is equal to it, else a new one that keeps
+/// the kept traces' `Arc` when only colours or boxes changed. A reader that keys on either `Arc` sees a change exactly
+/// when the content changed.
+fn settle(ctx: &Context, key: Id, mut recorded: Recorded) -> Arc<Recorded> {
+    let kept = pass_state::with::<Log, _>(ctx, |log| log.kept.get(&key).and_then(|kept| kept.recorded.clone()));
+    let Some(kept) = kept else { return Arc::new(recorded) };
+    if *kept.traces == *recorded.traces {
+        recorded.traces = Arc::clone(&kept.traces);
+    }
+    if *kept == recorded { kept } else { Arc::new(recorded) }
+}
+
+/// Keeps `recorded` as the record of the region `key`: the record's readers see an edit when it is another `Arc`, and
+/// the traces' readers ([`traces`]) when its traces are.
 fn keep(ctx: &Context, key: Id, recorded: &Arc<Recorded>) {
-    write(ctx, key, |kept| {
-        let changed = kept.recorded.as_deref() != Some(&**recorded);
-        kept.recorded = Some(Arc::clone(recorded));
-        changed
+    let pass = ctx.cumulative_pass_nr();
+    let (record, traces) = pass_state::with::<Log, _>(ctx, |log| {
+        log.kept.retain(|_, kept| kept.pass + KEEP_PASSES >= pass);
+        let kept = log.kept.entry(key).or_default();
+        kept.pass = pass;
+        let old = kept.recorded.replace(Arc::clone(recorded));
+        let record = !old.as_ref().is_some_and(|old| Arc::ptr_eq(old, recorded));
+        let traces = !old.as_ref().is_some_and(|old| Arc::ptr_eq(&old.traces, &recorded.traces));
+        (record, traces)
     });
+    if record {
+        edited(ctx, BindKey::Record(key), key);
+    }
+    if traces {
+        edited(ctx, BindKey::Record(traces_key(key)), key);
+    }
 }
 
 /// The latest record of the region `key`, read as a value: when the region shows later in the pass with a different
@@ -378,6 +455,18 @@ fn keep(ctx: &Context, key: Id, recorded: &Arc<Recorded>) {
 pub fn recorded(ctx: &Context, key: Id) -> Option<Arc<Recorded>> {
     note_read(ctx, key);
     pass_state::with::<Log, _>(ctx, |log| log.kept.get(&key).and_then(|kept| kept.recorded.clone()))
+}
+
+/// The traces of the latest record of the region `key`, read as a value: when the region shows later in the pass with
+/// other traces, the pass runs again. A value edit, a new layout or a hover leaves them as they were, so a reader that
+/// needs only where the colours come from reads this instead of [`recorded`].
+pub fn traces(ctx: &Context, key: Id) -> Option<Arc<RegionTraces>> {
+    note_read(ctx, traces_key(key));
+    pass_state::with::<Log, _>(ctx, |log| log.kept.get(&key).and_then(|kept| kept.recorded.as_ref().map(|recorded| Arc::clone(&recorded.traces))))
+}
+
+fn traces_key(key: Id) -> Id {
+    key.with("traces")
 }
 
 /// The element of the region `key` its list points at (the row under the pointer), read as a value.
@@ -407,20 +496,6 @@ fn pointer_key(key: Id) -> Id {
 
 fn note_read(ctx: &Context, key: Id) {
     reads::note(ctx, BindKey::Record(key), Id::NULL, measure::active(ctx), &[]);
-}
-
-/// Keeps what `edit` writes under `key`, and reruns the pass when it changed a record read earlier in the pass.
-fn write(ctx: &Context, key: Id, edit: impl FnOnce(&mut Kept) -> bool) {
-    let pass = ctx.cumulative_pass_nr();
-    let changed = pass_state::with::<Log, _>(ctx, |log| {
-        log.kept.retain(|_, kept| kept.pass + KEEP_PASSES >= pass);
-        let kept = log.kept.entry(key).or_default();
-        kept.pass = pass;
-        edit(kept)
-    });
-    if changed {
-        edited(ctx, BindKey::Record(key), key);
-    }
 }
 
 /// Notes an edit of the record `read` that `editor` made: a settled memoized view that read it runs, and so does the
@@ -483,8 +558,8 @@ fn finish(ctx: &Context, open: Open) -> Recorded {
                 let Some(owner) = index.get(&(id, None)).copied() else { continue };
                 let rect = hits.iter().find(|hit| hit.owner == id && hit.part == part).map_or(elements[owner].rect, |hit| hit.rect);
                 let depth = elements[owner].depth + 1;
-                let (component, trace) = (elements[owner].component, elements[owner].trace.clone());
-                let element = Element { id, part, component, depth, rect, content: rect, facts: None, stop: None, command: None, trace };
+                let (component, trace, colors) = (elements[owner].component, elements[owner].trace.clone(), elements[owner].colors.clone());
+                let element = Element { id, part, component, depth, rect, content: rect, facts: None, stop: None, command: None, trace, colors };
                 let at = owner + 1;
                 elements.insert(at, element);
                 for old in index.values_mut() {
@@ -498,7 +573,8 @@ fn finish(ctx: &Context, open: Open) -> Recorded {
         };
         elements[at].stop = Some(stop + 1);
     }
-    Recorded { layer: open.layer, elements, hits }
+    let traces = Arc::new(RegionTraces::of(&elements));
+    Recorded { layer: open.layer, elements, hits, traces }
 }
 
 /// Names each node without a name of its own by the nodes of the region that label it, as a screen reader reads it.
@@ -535,7 +611,7 @@ enum Step {
     /// [`note_text_value`].
     TextValue { id: Id, value: String },
     /// [`note_trace`].
-    Trace { id: Id, trace: Arc<StyleTrace> },
+    Trace { id: Id, traced: Traced },
 }
 
 /// A replay at another place moves the boxes the step records.
@@ -578,6 +654,7 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                     stop: None,
                     command: None,
                     trace: None,
+                    colors: None,
                 };
                 open.stack.push(open.elements.len());
                 open.elements.push((element, *layer));
@@ -595,13 +672,14 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                 let index = open.stack[at];
                 open.elements[index].0.command = command.clone();
             }
-            Step::Trace { id, trace } => {
+            Step::Trace { id, traced } => {
                 if !open.traced {
                     return false;
                 }
                 let Some(at) = open.stack.iter().rposition(|index| open.elements[*index].0.id == *id) else { return true };
-                let index = open.stack[at];
-                open.elements[index].0.trace = Some(Arc::clone(trace));
+                let element = &mut open.elements[open.stack[at]].0;
+                element.trace = Some(Arc::clone(&traced.trace));
+                element.colors = Some(Arc::clone(&traced.colors));
             }
             Step::Facts { id, part, rect, facts } => {
                 let Some(owner) = open.elements.iter_mut().rev().find(|(element, _)| element.id == *id) else { return true };
@@ -615,7 +693,8 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                         owner.0.facts = Some(facts);
                     }
                     Some(part) => {
-                        let (component, depth, trace) = (owner.0.component, owner.0.depth + 1, owner.0.trace.clone());
+                        let (component, depth) = (owner.0.component, owner.0.depth + 1);
+                        let (trace, colors) = (owner.0.trace.clone(), owner.0.colors.clone());
                         open.parts.retain(|element| !(element.id == *id && element.part == Some(*part)));
                         open.parts.push(Element {
                             id: *id,
@@ -628,6 +707,7 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                             stop: None,
                             command: None,
                             trace,
+                            colors,
                         });
                     }
                 }
@@ -686,8 +766,8 @@ pub(crate) fn open_element(ui: &Ui, id: Id, component: &'static str) -> bool {
 
 /// Gives the open record of the component `id` its style trace, in a traced region; a replay of a memoized view
 /// around it gives it again.
-pub(crate) fn note_trace(ctx: &Context, id: Id, trace: Arc<StyleTrace>) {
-    run(ctx, Step::Trace { id, trace });
+pub(crate) fn note_trace(ctx: &Context, id: Id, traced: Traced) {
+    run(ctx, Step::Trace { id, traced });
 }
 
 /// Ends the record [`open_element`] started for `id`, with the box the component took and the box inside its padding.

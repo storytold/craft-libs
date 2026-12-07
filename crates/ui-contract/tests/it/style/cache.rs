@@ -81,11 +81,11 @@ fn a_trace_costs_one_traced_style_run_per_type_and_key() {
     let frames = Frames::new();
     let tokens = tokens(Mode::Light, Contrast::Standard);
     with_cx(&frames.ctx, &tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
-        let first = trace_of(&frames.ctx, cx, FirstKey, accent);
+        let first = trace_of(&frames.ctx, cx, FirstKey, accent).trace;
         assert_eq!(BUILDS.load(Ordering::SeqCst), 2, "the first trace builds the style and its traced twin");
         assert_eq!(first.slot("fill", SlotState::Any).map(|slot| slot.source), Some(SlotSource::Role(ColorToken::AccentSolid)));
         for _ in 0..2 {
-            assert!(Arc::ptr_eq(&trace_of(&frames.ctx, cx, FirstKey, accent), &first), "a later trace is the cached one");
+            assert!(Arc::ptr_eq(&trace_of(&frames.ctx, cx, FirstKey, accent).trace, &first), "a later trace is the cached one");
         }
         let _ = style_of(&frames.ctx, cx, FirstKey, accent);
     });

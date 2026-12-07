@@ -123,23 +123,21 @@ pub const SAMPLE_ACCENT: AccentSeeds = AccentSeeds { light: Rgba::rgb(0xae, 0x54
 /// How long Highlight Changes outlines the changed places after an edit.
 pub const CHANGES_FLASH: f64 = 1.5;
 
-/// The last document revision seen and the time the flash after it ends.
+/// The time the flash of Highlight Changes after the latest edit ends.
 #[derive(Clone, Debug, Default)]
 pub struct ChangesFlash {
-    seen: Option<(craft_theme::ThemeId, u64)>,
     until: f64,
 }
 
 impl ChangesFlash {
-    /// Takes in the document `id` at `revision` at time `now` (seconds): an edit of the same document starts a flash.
-    /// Returns whether `id` is a document not seen before, and the seconds left of the flash, if one runs.
-    pub fn observe(&mut self, id: &craft_theme::ThemeId, revision: u64, now: f64) -> (bool, Option<f64>) {
-        let opened = self.seen.as_ref().is_none_or(|(seen, _)| seen != id);
-        if self.seen.as_ref().is_some_and(|(seen, at)| seen == id && *at != revision) {
-            self.until = now + CHANGES_FLASH;
-        }
-        self.seen = Some((id.clone(), revision));
-        (opened, (now < self.until).then(|| self.until - now))
+    /// Starts a flash at the time `now` (seconds), for an edit the session reported.
+    pub fn start(&mut self, now: f64) {
+        self.until = now + CHANGES_FLASH;
+    }
+
+    /// The seconds left at `now` of the flash, if one runs.
+    pub fn left(&self, now: f64) -> Option<f64> {
+        (now < self.until).then(|| self.until - now)
     }
 }
 
@@ -354,6 +352,19 @@ impl Viewer {
         }
         self.shown = key;
         self.root_draft = None;
+        // A document just shown has no edit for Highlight Changes to flash.
+        if let Some(session) = self.themes.sessions.get_mut(&self.shown) {
+            let _ = session.take_edited();
+        }
+        // A theme file from outside the library opens on its changes against the base theme it names, any other
+        // document on its changes against the saved one.
+        let session = self.themes.sessions.get(&self.shown);
+        let received = session.is_some_and(|session| matches!(session.source(), craft_theme_editor::ThemeSource::File { .. }));
+        let based = session.is_some_and(|session| self.theme_list.base(session.draft()).is_some());
+        let since = if received && based { craft_theme_editor::Since::Base } else { craft_theme_editor::Since::Saved };
+        if *self.themes.changes_against != since {
+            *self.themes.changes_against = since;
+        }
     }
 
     /// Takes the document `settings` name after `restore_env` set the root: the theme they name, or the theme file,

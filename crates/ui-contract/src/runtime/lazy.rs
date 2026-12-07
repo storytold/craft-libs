@@ -71,6 +71,14 @@ impl View {
         Vec2::new(if self.axes.0 { along } else { 0.0 }, if self.axes.1 { along } else { 0.0 })
     }
 
+    /// `rect` spanning the view across the axes the area does not scroll: a child no pass sized has no extent there
+    /// yet, so only its place along the scrolled axes decides whether it meets the view.
+    fn across(&self, rect: Rect) -> Rect {
+        let x = if self.axes.0 { rect.x_range() } else { self.rect.x_range() };
+        let y = if self.axes.1 { rect.y_range() } else { self.rect.y_range() };
+        Rect::from_x_y_ranges(x, y)
+    }
+
     /// The view moved by `offset`, with its area.
     fn moved(self, offset: Vec2) -> View {
         View { rect: self.rect.translate(offset), content: self.content.translate(offset), ..self }
@@ -543,9 +551,7 @@ pub(crate) fn decide(ctx: &Context, id: Id, view: &View, at: impl FnOnce(Vec2) -
                 let known = entry.sizes[1].or(entry.sizes[0]).map(|measured| measured.size);
                 let shown = known.unwrap_or(estimate);
                 let focus = entry.focus.stop_ids().any(|stop| targets.contains(&Some(stop)));
-                // A child never sized has no extent to compare, only a start: it runs, and is measured, when that start
-                // is within a point of the view (`intersects` is strict, and layout rounds the two apart).
-                let placed = if known.is_some() { at(shown) } else { at(shown).expand(1.0) };
+                let placed = if known.is_some() { at(shown) } else { view.across(at(shown)) };
                 let skip = !focus && !placed.intersects(view.rect);
                 entry.decided = Some((pass_nr, skip));
                 skip

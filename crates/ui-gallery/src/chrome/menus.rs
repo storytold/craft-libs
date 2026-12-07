@@ -7,9 +7,10 @@ use crate::viewer::{GalleryCommands, PanelCommands, RecentCommands, ViewCommands
 use craft_menu::{HelpLabels, HelpMenu, Item, ItemRole, ItemState, LayoutOptions, Menu, MenuBar, MenuBarUi, MenuRole, NativeMenu, Node, Target};
 use craft_theme::AppId;
 use craft_theme_editor::{ThemeCommands, WorkspaceCommands};
-use craft_ui::contract::{CommandSet, MemoProps, Revision, Tracked};
+use craft_ui::contract::{CommandSet, MemoProps, Tracked};
 use craft_ui::patterns::form_dialogs::{AboutInfo, AboutLink};
 use craft_ui::runtime::commands::{CommandRef, CommandStates, EditCommands, QuitCommand};
+use craft_ui::runtime::derived::derived;
 use egui::Ui;
 
 /// The app's name in the menus the layouts add (About, Hide, Quit).
@@ -48,15 +49,12 @@ pub struct MenuLists {
     pub recent: Vec<(CommandRef, String)>,
 }
 
-/// The menu bar: its model, the model laid out for the window bar, and the native bar on macOS.
+/// The menu bar: its model and the native bar on macOS. The window bar lays the model out when the model or the shell
+/// changed.
 pub struct Menus {
     model: Tracked<MenuBar>,
     lists: MenuLists,
-    /// The model laid out for the window bar, and the target and model revision it was laid out for.
-    laid: (Tracked<MenuBar>, Option<(Target, Revision)>),
-    /// The native bar, the model with the keymap's shortcuts and the command states applied, and the model revision
-    /// that copy was taken at.
-    native: Option<(NativeMenu, Tracked<MenuBar>, Revision)>,
+    native: Option<NativeMenu>,
 }
 
 impl Menus {
@@ -64,15 +62,14 @@ impl Menus {
     pub fn install(ctx: &egui::Context) -> Menus {
         let mut menus = Menus::new();
         let laid = craft_menu::mac_layout(&menus.model, &LayoutOptions::new(APP_NAME)).bar;
-        let revision = menus.model.revision();
-        menus.native = craft_menu::mac::install(ctx, &laid).map(|native| (native, menus.model.clone(), revision));
+        menus.native = craft_menu::mac::install(ctx, &laid);
         menus
     }
 
     /// The menus over empty lists, without a native bar.
     pub fn new() -> Menus {
         let lists = MenuLists::default();
-        Menus { model: Tracked::new(model(&lists)), lists, laid: (Tracked::default(), None), native: None }
+        Menus { model: Tracked::new(model(&lists)), lists, native: None }
     }
 
     /// Builds the model again when `lists` changed.
@@ -86,39 +83,39 @@ impl Menus {
     /// The window bar, in the title bar's menu slot. Where the OS shows the menus it draws nothing.
     pub fn show(&mut self, ui: &mut Ui) {
         let target = Target::of_shell(craft_ui::runtime::env::Env::of(ui).view().shell());
-        let key = (target, self.model.revision());
-        if self.laid.1 != Some(key) {
-            *self.laid.0 = craft_menu::layout(&self.model, target, &LayoutOptions::new(APP_NAME)).bar;
-            self.laid.1 = Some(key);
-        }
-        MenuBarUi::new(&self.laid.0).show(ui);
+        let model = &self.model;
+        let laid = derived(ui.ctx(), egui::Id::NULL.with("craft-ui-gallery.menus.window-bar"), &(target, model), || {
+            Tracked::new(craft_menu::layout(model, target, &LayoutOptions::new(APP_NAME)).bar)
+        });
+        MenuBarUi::new(&laid).show(ui);
     }
 
     /// The native bar's frame: its key equivalents go to egui, `modal` greys the app's items, and the clicked commands
     /// come back for the app to run as window-bar clicks. The items follow `states`. Nothing without a native bar.
-    pub fn native_frame(&mut self, ctx: &egui::Context, modal: bool, states: &CommandStates) -> Vec<CommandRef> {
-        let Some((native, bar, taken)) = self.native.as_mut() else { return Vec::new() };
+    pub fn native_frame(&mut self, ctx: &egui::Context, modal: bool, states: &Tracked<CommandStates>) -> Vec<CommandRef> {
+        let Menus { model, native, .. } = self;
+        let Some(native) = native.as_mut() else { return Vec::new() };
         native.poll(ctx);
         let typing = craft_ui::runtime::windows::WindowHost::of(ctx).typing();
         native.set_gate(craft_menu::Gate::default().modal(modal).text_editing(typing));
         let clicks = native.take_clicks(ctx);
-        if *taken != self.model.revision() {
-            *bar = self.model.clone();
-            *taken = self.model.revision();
-        }
-        // Both write the bar, and move its revision, only when an item changes.
-        if let Some(keymap) = craft_ui::runtime::commands::keymap(ctx) {
-            craft_menu::apply_keymap(bar, &keymap);
-        }
-        craft_menu::apply_state(bar, |command| match states.get(command) {
-            Some(state) => {
-                ItemState::default().enabled(state.is_enabled()).checked(state.is_checked()).title(state.title_ref().map(|title| title.to_string()))
-            }
-            None => ItemState::default(),
-        });
-        let key = NativeKey { bar, keymap: craft_ui::runtime::commands::keymap_generation(ctx) };
+        let key = NativeKey { model, states, keymap: craft_ui::runtime::commands::keymap_generation(ctx) };
         let keys = |chord: &craft_menu::Chord| craft_ui::runtime::commands::holder(ctx, chord);
-        let _clashes = native.sync_with(&key, || craft_menu::mac_layout(bar, &LayoutOptions::new(APP_NAME).keys(&keys)));
+        let _clashes = native.sync_with(&key, || {
+            // The model with the keymap's shortcuts and the command states applied.
+            let mut bar = model.clone();
+            if let Some(keymap) = craft_ui::runtime::commands::keymap(ctx) {
+                craft_menu::apply_keymap(&mut bar, &keymap);
+            }
+            craft_menu::apply_state(&mut bar, |command| match states.get(command) {
+                Some(state) => ItemState::default()
+                    .enabled(state.is_enabled())
+                    .checked(state.is_checked())
+                    .title(state.title_ref().map(|title| title.to_string())),
+                None => ItemState::default(),
+            });
+            craft_menu::mac_layout(&bar, &LayoutOptions::new(APP_NAME).keys(&keys))
+        });
         clicks
     }
 }
@@ -129,10 +126,11 @@ impl Default for Menus {
     }
 }
 
-/// What the native layout reads: the bar with its states and shortcuts applied, and the keymap's generation.
+/// What the native layout reads: the model, the command states and the keymap's generation.
 #[derive(MemoProps)]
 struct NativeKey<'a> {
-    bar: &'a Tracked<MenuBar>,
+    model: &'a Tracked<MenuBar>,
+    states: &'a Tracked<CommandStates>,
     keymap: u64,
 }
 

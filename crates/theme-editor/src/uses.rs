@@ -1,15 +1,16 @@
 //! Where the roles show: [`RoleUses`], the places of every colour role in the traced regions of the preview, and the
 //! one list of roles the preview highlights for a selection.
 //!
-//! The uses come from the style traces of the records (`StyleTrace`), which sentinel tokens make independent of the
-//! theme's values: a value edit changes the records' colours but not which role a slot takes, so the uses are kept
-//! while their content is the same.
+//! The uses come from the regions' traces (`RegionTraces`), which sentinel tokens make independent of the theme's
+//! values: a value edit changes the records' colours but not their traces, so the region keeps its traces' `Arc` and
+//! the uses derived from them are kept.
 
 use crate::selection::Selection;
 use craft_theme::ColorToken;
 use craft_theme::graph::DependencyGraph;
 use craft_ui::contract::MemoProps;
-use craft_ui::runtime::inspect::Recorded;
+use craft_ui::runtime::derived::derived;
+use craft_ui::runtime::inspect::RegionTraces;
 use craft_ui::style::SlotState;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -38,15 +39,20 @@ pub struct Use {
     pub place: Place,
 }
 
-/// Every role's uses in the records of the preview's sides.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Every role's uses in the records of the preview's sides, and the places each role shows in.
+#[derive(Clone, Debug, Default)]
 pub struct RoleUses {
     by_role: BTreeMap<ColorToken, Vec<Use>>,
+    places: PlaceCounts,
+    /// The traces the uses were collected from: held so that no other traces take their address while the uses are
+    /// kept under them (`RegionTraces` keys by identity).
+    #[expect(dead_code, reason = "held for the identity of the derived key, never read")]
+    sources: Vec<Arc<RegionTraces>>,
 }
 
 /// The number of places each role shows in, for the Issues rows: the roles with no place are absent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PlaceCounts(Vec<(ColorToken, u32)>);
+pub struct PlaceCounts(Arc<[(ColorToken, u32)]>);
 
 impl PlaceCounts {
     /// The places of `token`: `None` while the records show none.
@@ -57,7 +63,7 @@ impl PlaceCounts {
 
 impl std::hash::Hash for PlaceCounts {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        for (role, places) in &self.0 {
+        for (role, places) in self.0.iter() {
             role.path().hash(state);
             places.hash(state);
         }
@@ -85,26 +91,37 @@ impl UsesSummary {
 }
 
 impl RoleUses {
-    /// The uses in `records`, one per side: every component element (not its parts, which carry its trace) with its
-    /// trace's slots that take a role, faded or not.
-    pub fn of(records: &[Arc<Recorded>]) -> RoleUses {
+    /// The uses in `traces`, one per side: every traced component with its trace's slots that take a role, faded or
+    /// not.
+    pub fn of(traces: &[Arc<RegionTraces>]) -> RoleUses {
         let mut by_role: BTreeMap<ColorToken, Vec<Use>> = BTreeMap::new();
-        for (side, record) in records.iter().enumerate() {
-            for (element, at) in record.elements.iter().enumerate() {
-                let Some(trace) = at.trace.as_ref().filter(|_| at.part.is_none()) else { continue };
-                for slot in &trace.slots {
+        for (side, region) in traces.iter().enumerate() {
+            for traced in &region.elements {
+                for slot in &traced.trace.slots {
                     if let craft_ui::style::SlotSource::Role(token) | craft_ui::style::SlotSource::Faded(token, _) = slot.source {
                         by_role.entry(token).or_default().push(Use {
-                            component: trace.component,
+                            component: traced.trace.component,
                             slot: slot.slot.clone(),
                             state: slot.state,
-                            place: Place { side, element },
+                            place: Place { side, element: traced.at },
                         });
                     }
                 }
             }
         }
-        RoleUses { by_role }
+        let mut uses = RoleUses { by_role, places: PlaceCounts::default(), sources: traces.to_vec() };
+        uses.places = PlaceCounts(uses.by_role.keys().map(|role| (*role, uses.summary(&[*role]).places)).collect());
+        uses
+    }
+
+    /// The uses of `traces`, one per side, kept while every side keeps its traces: a value edit builds none.
+    pub fn derive(ctx: &egui::Context, traces: &[Arc<RegionTraces>]) -> Arc<RoleUses> {
+        derived(ctx, RoleUses::derived_id(), &traces, || RoleUses::of(traces))
+    }
+
+    /// The id [`derive`](Self::derive) keeps the uses under, which the runtime's build counts name.
+    pub fn derived_id() -> egui::Id {
+        egui::Id::NULL.with("craft-theme-editor.role-uses")
     }
 
     /// The uses of `token`.
@@ -113,8 +130,8 @@ impl RoleUses {
     }
 
     /// The distinct places of every role.
-    pub fn place_counts(&self) -> PlaceCounts {
-        PlaceCounts(self.by_role.keys().map(|role| (*role, self.summary(&[*role]).places)).collect())
+    pub fn place_counts(&self) -> &PlaceCounts {
+        &self.places
     }
 
     /// The counts over the union of `roles`: a place that shows two of them counts once.
@@ -130,29 +147,6 @@ impl RoleUses {
             }
         }
         UsesSummary { places: places.len() as u32, uses, components: components.len() as u32 }
-    }
-}
-
-/// The uses of the records last given, kept between frames.
-#[derive(Default)]
-pub struct UsesCache {
-    records: Vec<Arc<Recorded>>,
-    uses: Arc<RoleUses>,
-}
-
-impl UsesCache {
-    /// The uses of `records`, one per side. They are collected only when a record is a new one, and the kept value is
-    /// returned (the same `Arc`) while the collected uses equal it: a value edit makes new records with the same uses.
-    pub fn update(&mut self, records: &[Arc<Recorded>]) -> Arc<RoleUses> {
-        let same = self.records.len() == records.len() && self.records.iter().zip(records).all(|(kept, new)| Arc::ptr_eq(kept, new));
-        if !same {
-            let collected = RoleUses::of(records);
-            if collected != *self.uses {
-                self.uses = Arc::new(collected);
-            }
-            self.records = records.to_vec();
-        }
-        Arc::clone(&self.uses)
     }
 }
 

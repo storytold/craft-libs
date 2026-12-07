@@ -10,6 +10,7 @@ use super::surface::{BandFill, band_color, surface_style};
 use super::tokens::UiTokens;
 use craft_theme::{ColorToken, ColorTokens, Edge, Rgba, Tokens};
 use egui::Color32;
+use std::sync::Arc;
 
 /// The channel levels of the sentinels: none is 0 or 255, so black, white and transparent never read as a role, and
 /// two sentinels stay apart down to an alpha of about 6.
@@ -80,7 +81,7 @@ pub fn decode(traced: StyleColor, real: StyleColor, colors: &ColorTokens) -> Slo
     if traced == real { SlotSource::Fixed } else { SlotSource::Computed }
 }
 
-/// One colour of a traced style.
+/// One colour of a traced style: where it comes from, not its value, so a value edit leaves the slot as it was.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct TraceSlot {
@@ -90,11 +91,10 @@ pub struct TraceSlot {
     pub state: SlotState,
     /// Where the colour comes from.
     pub source: SlotSource,
-    /// The colour the component shows.
-    pub color: StyleColor,
 }
 
-/// Where every colour of one component's style comes from: the real style's slots, in field order.
+/// Where every colour of one component's style comes from: the real style's slots, in field order. It holds no
+/// colour value; the colours the slots show are [`Traced::colors`].
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct StyleTrace {
@@ -102,6 +102,16 @@ pub struct StyleTrace {
     pub component: &'static str,
     /// The slots.
     pub slots: Vec<TraceSlot>,
+}
+
+/// A component's style trace and the colours its slots show, one per slot in the trace's order.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Traced {
+    /// Where each colour comes from.
+    pub trace: Arc<StyleTrace>,
+    /// The colour each slot of `trace` shows.
+    pub colors: Arc<[StyleColor]>,
 }
 
 /// What a container paints from its props rather than its style: its surface and the band behind its header. A
@@ -137,7 +147,7 @@ impl StyleTrace {
         (real, tokens): (&S, &UiTokens),
         (traced, traced_tokens): (&S, &UiTokens),
         painted: PropSurfaces,
-    ) -> Self {
+    ) -> Traced {
         let mut under_trace: Vec<(String, SlotState, StyleColor)> = Vec::new();
         let mut keep = |slot: super::look::ColorSlot<'_>| under_trace.push((slot.slot.to_string(), slot.state, slot.color));
         let mut walk = ColorWalk::new(traced_tokens, &mut keep);
@@ -145,6 +155,7 @@ impl StyleTrace {
         painted.visit_colors(&mut walk);
         let colors = &tokens.color;
         let mut slots = Vec::new();
+        let mut shown = Vec::new();
         let mut decode_slot = |slot: super::look::ColorSlot<'_>| {
             let (name, state) = (slot.slot.to_string(), slot.state);
             // The walks run in field order, so the partner is almost always at the same place.
@@ -154,12 +165,13 @@ impl StyleTrace {
                 .filter(|(n, s, _)| *n == name && *s == state)
                 .or_else(|| under_trace.iter().find(|(n, s, _)| *n == name && *s == state));
             let source = partner.map_or(SlotSource::Computed, |&(_, _, color)| decode(color, slot.color, colors));
-            slots.push(TraceSlot { slot: name, state, source, color: slot.color });
+            slots.push(TraceSlot { slot: name, state, source });
+            shown.push(slot.color);
         };
         let mut walk = ColorWalk::new(tokens, &mut decode_slot);
         real.visit_colors(&mut walk);
         painted.visit_colors(&mut walk);
-        StyleTrace { component, slots }
+        Traced { trace: Arc::new(StyleTrace { component, slots }), colors: shown.into() }
     }
 
     /// The slot at the path `slot` in `state`.

@@ -50,7 +50,7 @@ pub use surround::SurroundLook;
 pub use tokens::UiTokens;
 pub(crate) use tokens::log_once;
 pub(crate) use trace::PropSurfaces;
-pub use trace::{SlotSource, StyleTrace, TraceSlot, decode};
+pub use trace::{SlotSource, StyleTrace, TraceSlot, Traced, decode};
 
 #[doc(hidden)]
 pub use cache::resolve_style;

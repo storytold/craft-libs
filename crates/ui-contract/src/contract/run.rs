@@ -18,7 +18,7 @@ use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::reads::{self, BindKey, Sample};
 use crate::runtime::{commands, focus, inspect, keys, memory};
-use crate::style::{Ink, StateSet, StyleCx, StyleTrace, StyleView, UiTokens};
+use crate::style::{Ink, StateSet, StyleCx, StyleView, Traced, UiTokens};
 use craft_behavior::{Flow, Input, KeyRole, NavMove, PartRef, PressState, Proposal, Roving, Sense};
 use craft_theme::Variant;
 use egui::{Context, Id, Pos2, Rect, Response, Ui, Vec2};
@@ -532,7 +532,7 @@ pub(crate) trait Erased {
     /// Step 2.
     fn style(&mut self, ctx: &Context, scx: &StyleCx<'_>) -> Arc<dyn StyleView>;
     /// Step 2 in a traced region: where each colour of the style `scx` gives comes from.
-    fn style_trace(&self, ctx: &Context, scx: &StyleCx<'_>) -> Arc<StyleTrace>;
+    fn style_trace(&self, ctx: &Context, scx: &StyleCx<'_>) -> Traced;
     /// Step 4: keeps the shown value, and outside a sizing pass the cancels it read. Returns whether the binding is mixed.
     fn value(&mut self, stage: &mut MemoryStage, id: Id, command: Option<&ResolvedCommand>, sizing: bool) -> bool;
     /// Step 4 as a measure reads it: a peek. Returns whether the binding is mixed.
@@ -690,7 +690,7 @@ struct Pass<'p, 'r, 'a> {
     place: &'r Env,
     style: &'r dyn StyleView,
     /// The style trace, in a traced region.
-    style_trace: Option<&'r Arc<StyleTrace>>,
+    style_trace: Option<&'r Traced>,
     resolved: &'r Resolved<'r>,
     trace: Trace<'r>,
     tip: Option<TipFn<'r>>,
@@ -1029,7 +1029,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     p.real = true;
     let inspected = p.trace.recording() && inspect::open_element(ui, id, facts.name);
     if inspected && let Some(trace) = p.style_trace {
-        inspect::note_trace(&ctx, id, Arc::clone(trace));
+        inspect::note_trace(&ctx, id, trace.clone());
     }
     let e = &mut *p.p;
     // An inert run skips the parts step and leaves early, so it declares no parts: its parts read idle.
@@ -1598,7 +1598,7 @@ struct Begun {
     step1: steps::EnvStep,
     style: Arc<dyn StyleView>,
     /// The style trace, in a traced region.
-    style_trace: Option<Arc<StyleTrace>>,
+    style_trace: Option<Traced>,
     id: Id,
 }
 

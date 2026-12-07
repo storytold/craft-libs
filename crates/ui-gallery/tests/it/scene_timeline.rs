@@ -16,32 +16,23 @@ fn ran_names(fixture: &Fixture) -> Vec<&'static str> {
     last_frame_memo_runs(fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(name, ..)| name).collect()
 }
 
+/// The scene, settled, then two idle frames.
 fn scene() -> Fixture {
     let mut fixture = Fixture::new(timeline::show);
-    fixture.room(vec2(1280.0, 800.0)).settle();
-    quiet(&mut fixture);
+    fixture.room(vec2(1280.0, 800.0)).settle().idle(2);
     fixture
 }
 
-/// Idles until a frame runs no view: the views take a few frames to reach their sizes and settle a selection's fade.
-fn quiet(fixture: &mut Fixture) {
-    for _ in 0..64 {
-        fixture.idle(1);
-        if ran(fixture).is_empty() && !fixture.repaint_requested() {
-            break;
-        }
-    }
-}
-
-/// The program viewer is an image named by its status line.
+/// The program viewer is an image named by its status line. The scene is quiet by the second idle frame after it
+/// settled: that frame runs no view and asks for no repaint.
 #[trial]
-fn the_scene_shows_its_panels_and_an_idle_frame_runs_nothing() {
-    let mut fixture = scene();
+fn the_scene_shows_its_panels_and_is_quiet_two_idle_frames_after_it_settled() {
+    let fixture = scene();
     for label in ["Timeline", "Sequence 01 \u{b7} 00:00:05:00", "Program transport", "Opacity", "Master Left", "Fader A1", "V1", "A1"] {
         assert!(fixture.by_label(label).is_some(), "the scene shows {label}");
     }
-    fixture.idle(3);
-    assert!(ran(&fixture).is_empty(), "an idle frame runs no view: {:?}", ran_names(&fixture));
+    assert!(ran(&fixture).is_empty(), "the second idle frame runs no view: {:?}", ran_names(&fixture));
+    assert!(!fixture.repaint_requested(), "and asks for no repaint");
 }
 
 /// Picking a media tile reruns the project panel alone.

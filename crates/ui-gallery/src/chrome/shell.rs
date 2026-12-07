@@ -15,8 +15,8 @@ use craft_menu::HelpCommand;
 use craft_settings::Settings;
 use craft_theme::{AppId, AppSizes, ColorToken, Mode, ThemeId};
 use craft_theme_editor::{
-    AppIconsHost, DialogOutcome, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RootTheme, SavesInFlight, Selection,
-    SessionKey, SessionStatus, ShownDocument, Since, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeSource,
+    AppIconsHost, DialogOutcome, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RoleUses, RootTheme, SavesInFlight,
+    Selection, SessionKey, SessionStatus, ShownDocument, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession,
     ThemeStatus, ThemeWorkspace, Unsaved, WorkspaceCommands, parse_sizes,
 };
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
@@ -400,17 +400,12 @@ fn preview_marks(ui: &Ui, viewer: &mut Viewer, appearance: craft_theme::Appearan
     };
     let key = viewer.shown().clone();
     let now = ui.input(|input| input.time);
-    let (opened, left) = match viewer.themes.sessions.get(&key) {
-        Some(session) => viewer.changes_flash.observe(session.id(), session.revision(), now),
-        None => (false, None),
-    };
-    // A base theme the draft names is the one the Changes panel compares with; a file received from outside the library
-    // opens on that comparison, any other document on the saved one.
-    let base = viewer.themes.sessions.get(&key).and_then(|session| viewer.theme_list.base(session.draft()).map(|base| Arc::clone(&base.theme)));
-    if opened {
-        let received = viewer.themes.sessions.get(&key).is_some_and(|session| matches!(session.source(), ThemeSource::File { .. }));
-        *viewer.themes.changes_against = if received && base.is_some() { Since::Base } else { Since::Saved };
+    if viewer.themes.sessions.get_mut(&key).is_some_and(ThemeSession::take_edited) {
+        viewer.changes_flash.start(now);
     }
+    let left = viewer.changes_flash.left(now);
+    // A base theme the draft names is the one the Changes panel compares with.
+    let base = viewer.themes.sessions.get(&key).and_then(|session| viewer.theme_list.base(session.draft()).map(|base| Arc::clone(&base.theme)));
     let same = match (&*viewer.themes.base, &base) {
         (Some(held), Some(next)) => Arc::ptr_eq(held, next),
         (None, None) => true,
@@ -499,11 +494,18 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     };
     let variants_in = (*variants).zip(variants_tab.clone()).map(|(axis, tab)| (tab, VariantsIn::new(axis, window)));
     let sides = preview_state.sides(rows.0.clone(), rows.1.clone());
-    let records: Vec<_> = sides.iter().filter_map(|side| inspect::recorded(ui.ctx(), side.region())).collect();
-    let uses = themes.uses.update(&records);
+    // The traces, not the records: a value edit or a new layout leaves them, so reading them before the sides show
+    // reruns no pass.
+    let traces: Vec<_> = sides.iter().filter_map(|side| inspect::traces(ui.ctx(), side.region())).collect();
+    let uses = RoleUses::derive(ui.ctx(), &traces);
     let panels = ThemePanels::new(themes, &theme, appearance);
     let roles = panels.highlighted_roles(ui.ctx());
-    let panels = panels.uses(uses.summary(&roles)).places(uses.place_counts());
+    // The context bar counts the places Highlight Uses outlines; a shown issue's role has its own mark.
+    let places = preview_state.uses.then(|| {
+        let outlined: Vec<ColorToken> = roles.iter().copied().filter(|role| Some(*role) != issue).collect();
+        uses.summary(&outlined).places as usize
+    });
+    let panels = panels.uses(uses.summary(&roles)).places(uses.place_counts().clone());
     let mut content = GalleryDock {
         browser,
         inspect,
@@ -516,6 +518,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         preview_state,
         rows,
         roles,
+        places,
         traced,
         picked,
         pick_out: None,

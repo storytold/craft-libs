@@ -6,7 +6,7 @@ use craft_behavior::Mixed;
 use craft_host::target::Os;
 use craft_settings::{Location, OpenOptions, SettingsStore};
 use craft_theme::{AppSizes, Contrast, Radius, Size, ThemeId};
-use craft_theme_editor::SessionKey;
+use craft_theme_editor::{RoleUses, SessionKey};
 use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::pending::finish_jobs;
@@ -352,6 +352,22 @@ fn edit_menu_undo_and_redo_step_the_draft_and_the_theme_select_marks_it_edited()
     }
     assert!(buttons_set(&gallery.borrow()), "Redo makes the edit again");
     assert_eq!(edited_labels(&gallery.borrow()).len(), 1);
+}
+
+/// With Highlight Uses on, Cmd+Z of an edit, which the shell applies before the dock shows, runs one pass and builds
+/// no uses: the panels read the sides' traces before the sides show, and a value edit changes the records' colours and
+/// boxes but not their traces.
+#[trial]
+fn an_undo_in_a_traced_preview_runs_one_pass_and_builds_no_uses() {
+    let (_gallery, mut fixture, _tmp) = mine_workspace();
+    let uses = fixture.by_label("Highlight Uses").expect("the context bar's Highlight Uses");
+    fixture.click(&uses).settle();
+    let full = fixture.by_label("Full").expect("the Basics panel's Buttons row");
+    fixture.click(&full).settle();
+    fixture.key(egui::Key::Z, egui::Modifiers::COMMAND);
+    let built: Vec<_> = last_frame_derived_builds(fixture.ctx()).into_iter().filter(|(id, _)| *id == RoleUses::derived_id()).collect();
+    assert_eq!(fixture.passes(), 1, "the undo frame runs one pass");
+    assert!(built.is_empty(), "the undo builds no uses: {built:?}");
 }
 
 /// The developer bar's Accent axis reaches the scope of the preview's document row, which every side resolves under.
