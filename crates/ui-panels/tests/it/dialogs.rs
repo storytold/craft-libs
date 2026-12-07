@@ -2051,3 +2051,46 @@ fn a_dialogs_footer_content_holds_the_start_edge_apart_from_its_buttons() {
         assert!(dialog.width() < 700.0, "{look:?}: the dialog keeps the width its body asks for: {dialog:?}");
     }
 }
+
+/// A prompt's `box_width` keeps its content at least that wide in either prompt look.
+#[trial]
+fn a_prompts_box_width_holds_its_width() {
+    for message in [false, true] {
+        let width = |box_width: Option<f32>| {
+            let mut fixture = Fixture::new(move |ui| {
+                let prompt = Prompt::new("Clip Mismatch", "This clip does not match.").answers([FooterButton::new("OK", DialogRole::Accept)]);
+                let prompt = match box_width {
+                    Some(points) => prompt.box_width(craft_ui::contract::LeastWidth::Points(points as u16)),
+                    None => prompt,
+                };
+                let _ = prompt.show(ui);
+            });
+            if message {
+                fixture.root_value(craft_ui::dialog::PromptLook::Message);
+            }
+            fixture.room(vec2(1200.0, 800.0)).settle();
+            fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect.width()).expect("the prompt shows")
+        };
+        let (own, held) = (width(None), width(Some(600.0)));
+        assert!(held >= 600.0 && held > own, "message look {message}: {own} then {held}");
+    }
+}
+
+/// `DialogButtonSize` gives a dialog's footer buttons its least width and its height.
+#[trial]
+fn a_dialog_button_size_sizes_the_footer_buttons() {
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Preferences")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("OK", DialogRole::Accept)])
+            .show(ui, |ui, _| {
+                Text::new("General").show(ui);
+            });
+    });
+    fixture.root_value(craft_ui::buttons::DialogButtonSize::new(82.0, 30.0));
+    fixture.settle();
+    let ok = fixture.by_label("OK").expect("the OK button").rect;
+    assert!(ok.width() >= 82.0, "OK is at least 82 across: {ok:?}");
+    assert!((ok.height() - 30.0).abs() < 0.5, "OK is 30 high: {ok:?}");
+}
