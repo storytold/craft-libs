@@ -1,7 +1,7 @@
 //! Nesting: packing shapes onto a sheet or a roll so they use as little material as possible.
 //!
 //! - [`skyline`]: bottom-left packing of axis-aligned boxes. Fast, and blind to a shape's outline.
-//! - [`voxel`] (feature `voxel`, on by default): each shape rasterised to a cell mask and packed
+//! - `voxel` (feature `voxel`, on by default): each shape rasterised to a cell mask and packed
 //!   by column heights, so a concave shape can settle into another's gap. Slower, bounded by a
 //!   cell budget. Turn the feature off to use the skyline without tiny-skia.
 //!
