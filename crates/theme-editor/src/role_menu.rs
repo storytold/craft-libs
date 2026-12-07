@@ -31,7 +31,7 @@ pub enum RoleMenu {
 pub struct RoleFacts<'a> {
     /// The scope's app, when the scope is an app's.
     pub app: Option<&'a str>,
-    /// In all apps: whether the role is set by hand, which the Set by Hand / Follow Source row toggles; `None` for a
+    /// In all apps: whether the role is set by hand, which the Override / Follow Source row toggles; `None` for a
     /// place that cannot edit the role (a part's colour row), which has no such row.
     pub by_hand: Option<bool>,
     /// In an app scope: whether the app sets the role itself.
@@ -62,7 +62,7 @@ pub fn role_rows_with<T: Clone + PartialEq>(facts: RoleFacts<'_>, wrap: impl Fn(
         }
         (Some(app), _) => rows.push(Entry::new(wrap(RoleMenu::SetForApp), format!("Set for {app}\u{2026}")).enabled(facts.editable).into()),
         (None, Some(by_hand)) => {
-            rows.push(Entry::new(wrap(RoleMenu::Toggle), if by_hand { "Follow Source" } else { "Set by Hand" }).enabled(facts.editable).into());
+            rows.push(Entry::new(wrap(RoleMenu::Toggle), if by_hand { "Follow Source" } else { "Override" }).enabled(facts.editable).into());
         }
         (None, None) => {}
     }

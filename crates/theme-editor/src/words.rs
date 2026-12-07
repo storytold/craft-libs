@@ -177,11 +177,11 @@ pub(crate) fn value_color(value: Option<&Value>) -> Option<craft_theme::Rgba> {
     }
 }
 
-/// The tooltip of the mark that lists the roles a seed would drive were they not set by hand.
-pub const BY_HAND: &str = "Set by hand: the seed would drive these roles if they followed it";
+/// The tooltip of the mark that lists the overridden roles a seed would drive were they not overridden.
+pub const OVERRIDES: &str = "Overrides: the seed would drive these roles if they followed it";
 
-/// What the Seed inspector says of a seed whose roles are all set by hand.
-pub const ALL_BY_HAND: &str = "Every role this seed would drive is set by hand, so changing it changes nothing here.";
+/// What the Seed inspector says of a seed whose roles are all overridden.
+pub const ALL_OVERRIDDEN: &str = "Every role this seed would drive is overridden, so changing it changes nothing here.";
 
 /// What a seed does, as the tooltip of its button in Basics.
 pub(crate) fn seed_tip(seed: Seed) -> &'static str {
@@ -195,14 +195,14 @@ pub(crate) fn seed_tip(seed: Seed) -> &'static str {
     }
 }
 
-/// The label of the action that unpins every role a seed would drive.
-pub(crate) fn drive_all(seed: Seed) -> String {
-    format!("Let {} drive all", crate::code::seed_code(seed))
+/// The label of the action that clears the overrides of a seed's roles.
+pub(crate) fn clear_overrides(seed: Seed) -> String {
+    format!("Clear overrides: {} drives these again", crate::code::seed_code(seed))
 }
 
-/// The text of a seed's drive count: the roles it moves and those set by hand.
-pub(crate) fn drives_line(drives: usize, by_hand: usize) -> String {
-    if by_hand == 0 { format!("drives {drives}") } else { format!("drives {drives} · {by_hand} by hand") }
+/// The count of a seed's overridden roles.
+pub(crate) fn overrides_line(overrides: usize) -> String {
+    if overrides == 1 { "1 override".to_owned() } else { format!("{overrides} overrides") }
 }
 
 /// What a Shape row changes, as the tooltip of its control.
