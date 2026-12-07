@@ -7,7 +7,7 @@ use craft_theme::{AppIconSetId, AppId, AppSizes, Appearance, Contrast, GroupValu
 use egui::{CornerRadius, FontFamily, FontId};
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Runs `log` the first time `key` is seen: lookups repeat on every repaint and every resolve.
 pub(crate) fn log_once(key: String, log: impl FnOnce()) {
@@ -62,6 +62,8 @@ pub struct UiTokens {
     /// The library app-icon set the theme names.
     app_icons: Option<Arc<AppIconSet>>,
     key: u64,
+    /// The trace set of this one, built on first use and shared by the set's clones.
+    traced: Arc<OnceLock<UiTokens>>,
 }
 
 /// Two sets are equal when their content keys are: equal sets share a key.
@@ -99,7 +101,19 @@ impl UiTokens {
     fn with_icons(tokens: Arc<Tokens>, contrast: Contrast, density: Size, icons: Icons, app_icons: Option<Arc<AppIconSet>>) -> Self {
         let groups = Arc::new(GroupValues::new());
         let key = content_key(&tokens, &groups, contrast, density, &icons, app_icons.as_deref());
-        UiTokens { key, tokens, groups, contrast, density, icons, app_icons }
+        UiTokens { key, tokens, groups, contrast, density, icons, app_icons, traced: Arc::default() }
+    }
+
+    /// The trace set of this one: every colour role holds a sentinel of its own (`style::trace`), everything else is
+    /// this set's. Built once per set. Its key is this key with a trace mark folded in, as the traced style
+    /// context's `EnvKey` is, so the style and token-group caches keep traced entries beside the real ones.
+    pub fn traced(&self) -> &UiTokens {
+        self.traced.get_or_init(|| UiTokens {
+            tokens: Arc::new(super::trace::traced_tokens(&self.tokens)),
+            key: traced_key(self.key),
+            traced: Arc::default(),
+            ..self.clone()
+        })
     }
 
     /// What SVG icons are drawn from.
@@ -182,6 +196,16 @@ impl UiTokens {
     pub fn corner(px: f32) -> CornerRadius {
         CornerRadius::same(px.round().clamp(0.0, 255.0) as u8)
     }
+}
+
+/// What the keys of a trace set and of a traced style context fold in.
+pub(crate) const TRACE_MARK: u64 = 0x7472_6163_6564;
+
+fn traced_key(key: u64) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    TRACE_MARK.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The key of a token set: the hash of its resolved values, which are all `f32` and so have no `Hash`.

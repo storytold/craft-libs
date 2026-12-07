@@ -253,6 +253,12 @@ impl<'a> StyleCx<'a> {
         crate::runtime::motion::peek_exiting(self.ctx, id, policy, name, spec, &listed)
     }
 
+    /// The same context on the trace set of its tokens (`UiTokens::traced`), with the trace mark folded into its key,
+    /// so the styles it builds are cached beside the real ones.
+    pub(crate) fn traced(&self) -> StyleCx<'a> {
+        StyleCx { tokens: self.tokens.traced(), key: self.key.folded(super::tokens::TRACE_MARK), ..*self }
+    }
+
     /// The same context with another variant.
     #[doc(hidden)]
     pub fn with_variant(&self, variant: Variant) -> StyleCx<'a> {

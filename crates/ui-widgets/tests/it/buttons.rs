@@ -5,8 +5,8 @@
 
 use craft_behavior::{IconId, PartKey};
 use craft_host::target::Os;
-use craft_theme::ControlSize;
 use craft_theme::Variant;
+use craft_theme::{ColorToken, ControlSize, State};
 use craft_ui::buttons::{
     Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, PushButtonLook, SplitButton, SplitMenu,
     SplitMenuEnablement, ToggleButton,
@@ -21,6 +21,8 @@ use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Commands as _, Dispatch, Scope};
 use craft_ui::runtime::env::{Env, InBar, in_room, with_env};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::runtime::inspect;
+use craft_ui::style::{SlotSource, SlotState};
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::layout::in_region;
@@ -1599,4 +1601,29 @@ fn a_buttons_style_lists_its_colours_by_slot_and_state() {
     }
     assert!(slots.iter().any(|(slot, _)| slot == "face.muted"), "the nested face's colours: {slots:?}");
     assert!(slots.iter().any(|(slot, _)| slot == "focus.stroke"), "the focus ring's colour: {slots:?}");
+}
+
+/// A primary Button's style traces in a traced region: its fill to `accent.strong` and its disabled fill, the solid
+/// colour dimmed towards the disabled fill, to a computed colour. In a plain region its element carries no trace.
+#[trial]
+fn a_primary_buttons_fill_traces_to_accent_strong_and_its_dimmed_disabled_fill_to_computed() {
+    let mut frames = Frames::new();
+    let key = Id::NULL.with("trial.buttons.trace");
+    let shown = |frames: &mut Frames, traced: bool| {
+        let mut recorded = None;
+        frames.frame(Vec::new(), |ui| {
+            let button = |ui: &mut Ui| {
+                let _ = Button::new("Copy").variant(Variant::PRIMARY).show(ui);
+            };
+            recorded = if traced { inspect::record_traced(ui, key, button).1 } else { inspect::record(ui, key, button).1 };
+        });
+        let recorded = recorded.expect("the region ran");
+        let button = recorded.elements.iter().find(|element| element.component == "Button" && element.part.is_none()).expect("the button");
+        button.trace.clone()
+    };
+    let trace = shown(&mut frames, true).expect("a traced region traces the button's style");
+    let fill = |state| trace.slot("surface.fill", SlotState::Off(state)).map(|slot| slot.source);
+    assert_eq!(fill(State::Rest), Some(SlotSource::Role(ColorToken::AccentStrong)));
+    assert_eq!(fill(State::Disabled), Some(SlotSource::Computed), "the dimmed fill is a mix towards `state.disabled_fill`");
+    assert_eq!(shown(&mut frames, false), None, "a plain region's elements carry no trace");
 }

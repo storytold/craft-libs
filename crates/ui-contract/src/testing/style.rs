@@ -4,7 +4,7 @@ use super::Frames;
 use crate::primitives::{Draw, DrawEnv, PaintRecord};
 use crate::runtime::env::{AppValues, Scale};
 use crate::runtime::pass_state;
-use crate::style::{ComponentStyle, EnvKey, Ink, StyleCx, StyleKey, UiTokens, resolve_style};
+use crate::style::{ComponentStyle, EnvKey, Ink, StyleCx, StyleKey, StyleTrace, UiTokens, resolve_style};
 use craft_host::target::Os;
 use craft_i18n::Direction;
 use craft_theme::{Appearance, Contrast, ControlSize, Mode, Size, TextSize, Variant, Variants, builtins, resolve};
@@ -106,6 +106,17 @@ pub fn with_cx<R>(ctx: &Context, tokens: &UiTokens, variant: Variant, size: Cont
 /// The cached style for `key` in `cx`, built by `default` on a miss.
 pub fn style_of<K: StyleKey, S: ComponentStyle>(ctx: &Context, cx: &StyleCx<'_>, key: K, default: for<'a> fn(&StyleCx<'a>, K) -> S) -> Arc<S> {
     resolve_style(cx, key, ctx, default)
+}
+
+/// The cached style trace for `key` in `cx`, as a traced region asks for it, built from the styles `default` gives on
+/// a miss.
+pub fn trace_of<K: StyleKey, S: ComponentStyle>(
+    ctx: &Context,
+    cx: &StyleCx<'_>,
+    key: K,
+    default: for<'a> fn(&StyleCx<'a>, K) -> S,
+) -> Arc<StyleTrace> {
+    crate::style::resolve_trace(cx, key, ctx, default, "Trial")
 }
 
 /// The base id of the face painted for `part` of the composite `id`.

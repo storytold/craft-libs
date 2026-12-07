@@ -15,9 +15,11 @@ mod surface;
 mod surround;
 pub(crate) mod text_measure;
 mod tokens;
+mod trace;
 
 pub use app_icons::{AppIconArt, AppIconDrawing, AppIconSet, AppIconSets};
 pub(crate) use app_icons::{Art, SetEntry, small_index};
+pub(crate) use cache::resolve_trace;
 pub use cache::{Accepted, accepted_variant};
 pub use craft_behavior::{ControlMetrics, Insets, Metrics};
 #[doc(hidden)]
@@ -47,6 +49,7 @@ pub use surface::{BandFill, SurfaceEdge, SurfaceStyle};
 pub use surround::SurroundLook;
 pub use tokens::UiTokens;
 pub(crate) use tokens::log_once;
+pub use trace::{SlotSource, StyleTrace, TraceSlot, decode};
 
 #[doc(hidden)]
 pub use cache::resolve_style;

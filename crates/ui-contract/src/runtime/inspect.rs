@@ -1,12 +1,14 @@
 //! Decision records and findings. Inspected regions ([`record`]) collect pipeline steps. Fixture frames also collect
 //! contract findings. The region's record is what the debug inspector draws: every component shown in it
-//! with its box and access facts, the hit areas the sensing core registered and the focus stops in Tab order.
+//! with its box and access facts, the hit areas the sensing core registered and the focus stops in Tab order. A traced
+//! region ([`record_traced`]) also gives each element the style trace of its component.
 
 use crate::runtime::egui::areas;
 use crate::runtime::egui::areas::Layer;
 use crate::runtime::egui::sizing::{Rerun, request_discard};
 use crate::runtime::reads::{self, BindKey};
 use crate::runtime::{focus, measure, pass_state, pointer};
+use crate::style::StyleTrace;
 use craft_behavior::PartRef;
 use craft_keymap::CommandRef;
 use egui::{Context, Id, IdMap, IdSet, Rect, Ui};
@@ -38,7 +40,35 @@ pub(crate) struct Log {
 
 /// Whether an explicit inspector region is collecting elements and their pipeline steps.
 pub(crate) fn recording(ctx: &Context) -> bool {
-    pass_state::with::<Log, _>(ctx, |log| !log.open.is_empty())
+    region(ctx) != Region::None
+}
+
+/// The kind of inspected region a component shows in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Region {
+    /// No region is open.
+    None,
+    /// The innermost open region records ([`record`]).
+    Recorded,
+    /// The innermost open region records and traces styles ([`record_traced`]).
+    Traced,
+}
+
+/// The kind of the innermost open region.
+pub(crate) fn region(ctx: &Context) -> Region {
+    pass_state::with::<Log, _>(ctx, |log| match log.open.last() {
+        None => Region::None,
+        Some(open) if open.traced => Region::Traced,
+        Some(_) => Region::Recorded,
+    })
+}
+
+/// The type name of a component without its path or generic arguments: `Select<'_, alloc::string::String>` is
+/// `Select`.
+pub(crate) fn component_name(type_name: &'static str) -> &'static str {
+    // Generic arguments go first: they hold paths of their own.
+    let name = type_name.split('<').next().unwrap_or(type_name);
+    name.rsplit("::").next().unwrap_or(name)
 }
 
 #[cfg(feature = "testing")]
@@ -149,6 +179,9 @@ pub struct Element {
     pub stop: Option<usize>,
     /// The command bound to the control, when it has one.
     pub command: Option<CommandRef>,
+    /// Where each colour of the component's style comes from: set in a traced region ([`record_traced`]), on the
+    /// component and on each of its parts.
+    pub trace: Option<Arc<StyleTrace>>,
 }
 
 impl Element {
@@ -249,6 +282,8 @@ struct Open {
     labels: Vec<(Id, Id)>,
     /// The text value noted for each component, kept for its facts, which may arrive later in the pass.
     text_values: IdMap<String>,
+    /// The region traces the styles of its components ([`record_traced`]).
+    traced: bool,
 }
 
 #[derive(Default)]
@@ -271,12 +306,31 @@ const KEEP_PASSES: u64 = 4;
 /// whether a region is open is part of a memoized view's key (`contract::MemoView`), so a view settled outside a
 /// region runs again in the pass that shows it inside one, and its run records the region's elements.
 pub fn record<R>(ui: &mut Ui, key: Id, body: impl FnOnce(&mut Ui) -> R) -> (R, Option<Arc<Recorded>>) {
+    record_in(ui, key, false, body)
+}
+
+/// [`record`], with each element carrying the style trace of its component ([`Element::trace`]): where each colour
+/// of its style comes from. A component's trace is worked out once per style type and key and cached with its
+/// style, and the region kind is part of a memoized view's key, as the open region is, so a view settled in a plain
+/// region runs once when shown in a traced one and replays its traces after that.
+pub fn record_traced<R>(ui: &mut Ui, key: Id, body: impl FnOnce(&mut Ui) -> R) -> (R, Option<Arc<Recorded>>) {
+    record_in(ui, key, true, body)
+}
+
+fn record_in<R>(ui: &mut Ui, key: Id, traced: bool, body: impl FnOnce(&mut Ui) -> R) -> (R, Option<Arc<Recorded>>) {
     let ctx = ui.ctx().clone();
     if ui.is_sizing_pass() || measure::active(&ctx) {
         return (body(ui), None);
     }
-    let open =
-        Open { layer: ui.layer_id(), elements: Vec::new(), parts: Vec::new(), stack: Vec::new(), labels: Vec::new(), text_values: IdMap::default() };
+    let open = Open {
+        layer: ui.layer_id(),
+        elements: Vec::new(),
+        parts: Vec::new(),
+        stack: Vec::new(),
+        labels: Vec::new(),
+        text_values: IdMap::default(),
+        traced,
+    };
     let noted = crate::runtime::replay::mark(&ctx);
     pass_state::with::<Log, _>(&ctx, |log| log.open.push(open));
     let out = body(ui);
@@ -412,8 +466,8 @@ fn finish(ctx: &Context, open: Open) -> Recorded {
                 let Some(owner) = index.get(&(id, None)).copied() else { continue };
                 let rect = hits.iter().find(|hit| hit.owner == id && hit.part == part).map_or(elements[owner].rect, |hit| hit.rect);
                 let depth = elements[owner].depth + 1;
-                let element =
-                    Element { id, part, component: elements[owner].component, depth, rect, content: rect, facts: None, stop: None, command: None };
+                let (component, trace) = (elements[owner].component, elements[owner].trace.clone());
+                let element = Element { id, part, component, depth, rect, content: rect, facts: None, stop: None, command: None, trace };
                 let at = owner + 1;
                 elements.insert(at, element);
                 for old in index.values_mut() {
@@ -463,6 +517,8 @@ enum Step {
     Label { node: Id, label: Id },
     /// [`note_text_value`].
     TextValue { id: Id, value: String },
+    /// [`note_trace`].
+    Trace { id: Id, trace: Arc<StyleTrace> },
 }
 
 /// A replay at another place moves the boxes the step records.
@@ -504,6 +560,7 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                     facts: None,
                     stop: None,
                     command: None,
+                    trace: None,
                 };
                 open.stack.push(open.elements.len());
                 open.elements.push((element, *layer));
@@ -521,6 +578,14 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                 let index = open.stack[at];
                 open.elements[index].0.command = command.clone();
             }
+            Step::Trace { id, trace } => {
+                if !open.traced {
+                    return false;
+                }
+                let Some(at) = open.stack.iter().rposition(|index| open.elements[*index].0.id == *id) else { return true };
+                let index = open.stack[at];
+                open.elements[index].0.trace = Some(Arc::clone(trace));
+            }
             Step::Facts { id, part, rect, facts } => {
                 let Some(owner) = open.elements.iter_mut().rev().find(|(element, _)| element.id == *id) else { return true };
                 match part {
@@ -533,7 +598,7 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                         owner.0.facts = Some(facts);
                     }
                     Some(part) => {
-                        let (component, depth) = (owner.0.component, owner.0.depth + 1);
+                        let (component, depth, trace) = (owner.0.component, owner.0.depth + 1, owner.0.trace.clone());
                         open.parts.retain(|element| !(element.id == *id && element.part == Some(*part)));
                         open.parts.push(Element {
                             id: *id,
@@ -545,6 +610,7 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                             facts: Some(facts.clone()),
                             stop: None,
                             command: None,
+                            trace,
                         });
                     }
                 }
@@ -598,10 +664,13 @@ pub(crate) fn open_element(ui: &Ui, id: Id, component: &'static str) -> bool {
     if measure::active(ctx) {
         return false;
     }
-    // The type's own name: generic arguments go first, so `Select<'_, alloc::string::String>` is `Select`.
-    let component = component.split('<').next().unwrap_or(component);
-    let component = component.rsplit("::").next().unwrap_or(component);
-    run(ctx, Step::Open { id, component, layer: ui.layer_id() })
+    run(ctx, Step::Open { id, component: component_name(component), layer: ui.layer_id() })
+}
+
+/// Gives the open record of the component `id` its style trace, in a traced region; a replay of a memoized view
+/// around it gives it again.
+pub(crate) fn note_trace(ctx: &Context, id: Id, trace: Arc<StyleTrace>) {
+    run(ctx, Step::Trace { id, trace });
 }
 
 /// Ends the record [`open_element`] started for `id`, with the box the component took and the box inside its padding.

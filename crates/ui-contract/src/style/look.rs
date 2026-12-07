@@ -422,8 +422,6 @@ pub(crate) trait StyleView: Send + Sync {
     fn focus(&self) -> Option<&FocusLook>;
     fn texts(&self) -> Vec<&TextLook>;
     fn metrics(&self) -> Metrics;
-    #[expect(dead_code, reason = "the style trace walks the pipeline's cached styles through it")]
-    fn visit_colors(&self, out: &mut dyn FnMut(ColorSlot<'_>));
     fn as_any(&self) -> &dyn std::any::Any;
 }
 
@@ -442,10 +440,6 @@ impl<S: ComponentStyle> StyleView for S {
 
     fn metrics(&self) -> Metrics {
         ComponentStyle::metrics(self)
-    }
-
-    fn visit_colors(&self, out: &mut dyn FnMut(ColorSlot<'_>)) {
-        ComponentStyle::visit_colors(self, out);
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

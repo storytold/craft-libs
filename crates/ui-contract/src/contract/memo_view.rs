@@ -207,8 +207,9 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
         let mut key = MemoKey::of_view(ctx);
         key.feed_hash(&P::identity());
         key.write(&(show as usize).to_le_bytes());
-        // A run inside an inspected region records the steps that a replay adds to the region.
-        key.write(&[u8::from(crate::runtime::inspect::recording(ctx))]);
+        // A run inside an inspected region records the steps that a replay adds to the region, and a run inside a
+        // traced one the style traces as well.
+        key.write(&[crate::runtime::inspect::region(ctx) as u8]);
         let (scope, scope_follows) = env.scope_key(ctx);
         key.write(&scope.to_le_bytes());
         props.key(&mut key);
