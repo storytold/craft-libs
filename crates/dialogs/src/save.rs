@@ -371,13 +371,13 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
 
     /// The write `id` of `key` to `path` succeeded, as [`written_comparing`](Self::written_comparing)
     /// says, with the target and comparison of that write alone, whether it is still running or its
-    /// save was canceled. A successful running write removes canceled writes of the same document.
-    /// Other documents' writes stay outstanding. An id the flow no longer holds leaves the watcher
-    /// and the pending save untouched.
+    /// save was canceled. A successful running write removes canceled writes of the same document,
+    /// except a [`SaveTarget::Copy`], which removes only its own entry. Other documents' writes stay
+    /// outstanding. An id the flow no longer holds leaves the watcher and the pending save untouched.
     pub fn written_id(&mut self, watch: &mut FileWatch<D>, id: WriteId, key: D, path: &Path, compare: Compare) {
         let completes_running = self.running_write() == Some(id);
         let Some(finished) = self.take_id(id) else { return };
-        if completes_running {
+        if completes_running && finished.target != SaveTarget::Copy {
             self.canceled_writes.retain(|write| write.key != finished.key);
         }
         Self::record(watch, key, path, Some(&finished), compare);

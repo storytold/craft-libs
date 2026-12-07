@@ -505,6 +505,28 @@ fn a_failed_write_id_leaves_another_write_of_the_document() {
     assert!(!watch.wait_for_digest(&7), "the Save As kept its target and the app's comparison");
     flow.written_id(&mut watch, copy, 7, &a, Compare::Bytes);
     assert!(!watch.wait_for_digest(&7), "the failed Copy's stale success left the watcher unchanged");
+    std::fs::write(&a, [0u8, 1]).unwrap();
+    assert!(watch.check_stamp(&7, &a).wait(), "the Save As recorded the file's stamp");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+// A Copy that succeeds while a canceled Save As of the same document still writes leaves that write
+// outstanding: its later success, reported by id, records the document's file.
+#[trial]
+fn a_copy_success_keeps_a_canceled_write_of_the_document() {
+    let dir = scratch("copy-keeps-canceled");
+    let (a, b) = (dir.join("a.pdf"), dir.join("b.pdf"));
+    std::fs::write(&a, [0u8]).unwrap();
+    std::fs::write(&b, [0u8]).unwrap();
+    let (files, mut watch, mut flow) = (ScriptedFiles::default(), watch(), SaveFlow::new());
+    let save_as = save_as_write(&files, &watch, &mut flow, 7, &a, Compare::Bytes);
+    assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+    let copy = save_write(&files, &watch, &mut flow, 7, &b, SaveTarget::Copy, Compare::Bytes);
+    flow.written_id(&mut watch, copy, 7, &b, Compare::Bytes);
+    assert!(!flow.is_busy(), "the Copy freed the flow");
+    assert!(!watch.wait_for_digest(&7), "the Copy did not record its path");
+    flow.written_id(&mut watch, save_as, 7, &a, Compare::Bytes);
+    assert!(watch.wait_for_digest(&7), "the canceled Save As recorded its version when it finished");
     std::fs::remove_dir_all(dir).ok();
 }
 

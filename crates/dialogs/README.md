@@ -27,7 +27,8 @@ save was canceled takes `running_write` with the `Write` step and reports with `
 `failed_id`, so each result applies to its own write. If the app cancels before starting the write
 (for example, in a format options dialog), it calls `cancel` and then `abandoned` with that id.
 `written_id` ignores ids that are no longer outstanding. A successful running write reported by id
-also removes canceled writes of the same document. With `written` or `written_comparing`, a
+also removes canceled writes of the same document, except a Save a Copy, which removes only its own
+entry. With `written` or `written_comparing`, a
 completion for the running write removes canceled writes of the same document to the same path
 after applying their comparison policy to that completion.
 
