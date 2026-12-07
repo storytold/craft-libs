@@ -56,6 +56,16 @@ ignored"), so `\737` decodes to `0xDF` instead of being dropped; code comments l
 registry hashes. Consuming workspaces need a `hayro-postscript` patch entry beside the other
 Hayro entries.
 
+`hayro-syntax` and `hayro-jbig2` take `hayro-ccitt` 0.5.0, and `craft-stream-codecs` the same,
+where all three had 0.3.0. Its decoder hands over each row's black spans (`Decoder::push_row`,
+which replaces the pixel and line callbacks) and recovers at the next end-of-line code, taking
+fill of any length before one. Group 3 data whose rows pad with more than 24 zero fill bits before
+their end-of-line code decoded to the first row and nothing after it with 0.3.0, which left the
+fax of PdfCraft #8911 blank. This is a craft-libs change (the `Cargo.toml` of each vendored
+reader is edited); the readers' own `PdfCraft patch` comments are unchanged.
+Tests: `filter::ccitt::tests::fill_before_an_end_of_line_does_not_hide_the_next_row` in
+`hayro-syntax` and `ccitt::tests::rows_after_long_fill_decode` in `craft-stream-codecs`.
+
 Changes ported from PdfCraft pull requests that were open when they were ported, under the
 same MIT OR Apache-2.0 license. Code comments keep the pull request's patch numbers, except
 where noted below.
