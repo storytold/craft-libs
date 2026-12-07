@@ -15,6 +15,7 @@ pub use captions::{Caption, CaptionRegions, WindowHit};
 mod regions;
 
 pub use regions::{Slot, SlotSize};
+pub use reveal::EDGE_REVEAL_STRIP;
 
 // App shell, canvas panel, screen modes and reveal.
 pub(crate) mod app_shell;

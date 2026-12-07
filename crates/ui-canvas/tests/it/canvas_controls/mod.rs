@@ -1,6 +1,7 @@
 //! The canvas controls: `Guides`, `SmartGuides`, selection outlines, grids and brush overlays on a `Canvas`.
 
 pub(crate) mod brush;
+pub(crate) mod brush_resize_axis;
 
 pub(crate) mod caps_lock_precise_brush_tip;
 

@@ -1,12 +1,12 @@
 //! `Dialog` (16.5): `DialogFrame`'s chrome on an egui layer: modal or modeless, movable by its header, with a
 //! focus trap, placement and size remembered under a `SaveKey`.
 
-use super::frame::{self, DialogOutput, FOOTER, FooterCx, FooterFn, FooterHooks, HEADER, SIDE_BUTTONS};
+use super::frame::{self, DialogOutput, FOOTER, FooterCx, FooterFn, FooterHooks, HEADER, REGION_GAP, SIDE_BUTTONS};
 use crate::contract::Remember as _;
 use crate::contract::overlay::{DragBounds, FloatPlace, OverlayFit, Place};
 use crate::contract::{
-    Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, FooterPlace, FooterRegion, HeaderRegion, Mount, Overlay, Pad,
-    Props as _, Role, SaveKey, Show as _, ShowContainer as _,
+    Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, FooterPlace, FooterRegion, Gap, HeaderRegion, Mount, Overlay,
+    Pad, Props as _, Role, SaveKey, Show as _, ShowContainer as _,
 };
 use crate::edit::outer::{self, OuterEnd};
 use crate::notices::{Notice, NoticeLayout};
@@ -205,6 +205,14 @@ impl<'a> Dialog<'a> {
     pub fn fills_os_window(mut self) -> Self {
         self.props.pad = Pad::None;
         self.props.header = self.props.header.map(|header| header.os_title(true));
+        self
+    }
+
+    /// Whether a rule and the region gap under it separate the title row from the body (on by default): off for a body
+    /// whose own first row heads it at once, such as a row of tabs.
+    #[must_use]
+    pub fn title_rule(mut self, on: bool) -> Self {
+        self.props.header = self.props.header.map(|header| header.rule(on).gap(if on { REGION_GAP } else { Gap::None }));
         self
     }
 

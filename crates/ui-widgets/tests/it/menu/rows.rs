@@ -685,7 +685,7 @@ fn label_starts(icons: MenuIcons) -> (f32, f32) {
                 let opener = Button::new("File").show(ui);
                 Menu::new("File menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
                     MenuItem::new("New").icon(craft_behavior::IconId::new("image")).show(ui);
-                    MenuItem::new("Rulers").check(true).show(ui);
+                    MenuItem::new("Rulers").icon(craft_behavior::IconId::new("image")).check(true).show(ui);
                 });
             },
         );
@@ -697,9 +697,9 @@ fn label_starts(icons: MenuIcons) -> (f32, f32) {
     (start("New"), start("Rulers"))
 }
 
-/// An app whose menus show no icons (`MenuIcons::Hidden`, FilmCraft's) reserves no icon column: a row's labels start
-/// nearer the menu's edge than with icons shown, and a checked row keeps its mark column, so its label still starts
-/// after the mark, where the icon row's does.
+/// An app whose menus show no icons (`MenuIcons::Hidden`, FilmCraft's) reserves no icon slot: with a row that has both
+/// a check and an icon, the lead column holds two slots while icons show and one, the mark's, while they are hidden, so
+/// every row's label starts nearer the menu's edge and the labels still line up after the mark.
 #[trial]
 fn hidden_menu_icons_drop_the_icon_column_and_keep_the_mark_column() {
     let (new_shown, rulers_shown) = label_starts(MenuIcons::Shown);
