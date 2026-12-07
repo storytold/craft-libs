@@ -61,9 +61,11 @@ impl Outcome for TitleBarOutput {
 ///   [`title_when_native`](TitleBar::title_when_native), the title.
 /// - **Inset (macOS).** The content starts after the traffic lights. A double click follows the system setting.
 /// - **Integrated.** The caption buttons of the window's layout sit at the two ends, flush with the window's edges.
-///   A double click maximizes or restores.
+///   A double click follows the desktop's setting (GNOME's `action-double-click-titlebar`), and elsewhere
+///   maximizes or restores.
 ///
-/// An end with no caption buttons or lights keeps the content `space.pad.regular` off the window's edge.
+/// An end with no caption buttons or lights keeps the content `space.pad.regular` off the window's edge. The leading
+/// controls, and the trailing controls of a fitted bar, stand `space.gap.item` apart.
 ///
 /// In full screen the bar shows no captions and reserves no room. The free area is the container's move band:
 /// pressing and dragging it moves the window, and a double click acts as above.
@@ -207,7 +209,7 @@ impl<'a> TitleBar<'a> {
             .surface(SurfaceKind::Chrome)
             .pad(Pad::None)
             .sizing(Sizing::FillWidth)
-            .body_gap(Gap::Row)
+            .body_gap(Gap::Item)
             .layout(BodyLayout::row())
             .header(HeaderRegion::new().band(DragBand::Move).inline(true))
             .end(EndRegion::new());
@@ -263,9 +265,9 @@ impl<'a> TitleBar<'a> {
         mut trailing: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a,
     ) -> TitleBarOutput {
         self.props = self.props.end(EndRegion::new().fit(true));
-        // The ranked members fit as units of the first row in the end region.
+        // The ranked members fit as units of the first row in the end region, `space.gap.item` apart.
         self.trailing(move |ui: &mut Ui, cx: &mut BodyCx<'_>| {
-            let _ = Row::new().show(ui, |ui, _| trailing(ui, cx));
+            let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| trailing(ui, cx));
         })
         .show(ui, leading)
         .output

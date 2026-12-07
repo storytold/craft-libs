@@ -74,12 +74,22 @@ impl<T> ToolSlot<T> {
 
 /// The tips of a rail's tools: where a tool `has` one, its button (and the flyout's row) shows it in place of the
 /// command tooltip.
+///
+/// The rail's grid replays its last run while the pointer is away from it and its inputs are unchanged. Its key holds
+/// which tools `has` a tip and the [`revision`](ToolTips::revision); a tip's body shows only while the pointer rests on
+/// a button, and the grid runs in every pass the pointer is over it.
 pub trait ToolTips<T> {
     /// Whether `tool` has a tip.
     fn has(&self, tool: &T) -> bool;
 
     /// Shows the tip of `tool`.
     fn show(&self, tool: &T, ui: &mut Ui);
+
+    /// A number the host changes when a tip's body changes while the tip may show without the pointer over the rail.
+    /// `0` unless the host sets one.
+    fn revision(&self) -> u64 {
+        0
+    }
 }
 
 /// The tool each slot showed last. Plain data the host keeps with its workspace.

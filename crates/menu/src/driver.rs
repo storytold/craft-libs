@@ -3,10 +3,12 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use craft_keymap::{Chord, CommandRef, Key, Mods};
 use craft_ui::contract::{MemoKey, MemoProps};
 use craft_ui::menu::Alternate;
+use craft_ui::runtime::motion::Instant;
 use craft_ui::runtime::windows::{KeyEquivalent, WindowAction, WindowHost};
 
 use crate::layout::{Clash, Layout};
@@ -203,6 +205,67 @@ pub trait Backend {
     fn attach(&mut self, dispatch: Dispatch);
 }
 
+/// How long a backend waits after a failed rebuild before it tries the same menus once more
+/// ([`RebuildRetry`]).
+pub const REBUILD_RETRY: Duration = Duration::from_secs(1);
+
+/// When a backend tries again to build menus the platform could not build. New menus are always
+/// built. When their build fails, the same menus are tried once more [`REBUILD_RETRY`] after the
+/// failure; when that fails too, they are not tried again until they change.
+///
+/// The driver syncs a backend only when the menus' key, the gate or a menu event calls for it
+/// ([`NativeMenu::sync_with`]), so a backend keeps the menus it could not build and tries them
+/// again itself, for example from [`Backend::drain`], asking egui for a frame when the retry is
+/// due.
+#[derive(Debug)]
+pub struct RebuildRetry<B> {
+    /// The menus whose build failed, and when to try them again (`None`: their retry failed too).
+    failed: Option<(B, Option<Instant>)>,
+}
+
+impl<B> Default for RebuildRetry<B> {
+    fn default() -> RebuildRetry<B> {
+        RebuildRetry { failed: None }
+    }
+}
+
+/// What [`RebuildRetry::attempt`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Attempt {
+    /// The menus were built.
+    Built,
+    /// The menus were not built: their build failed, or their retry is not due yet. Try them again
+    /// after this long.
+    Retry(Duration),
+    /// The build failed and so did its retry: these menus are not built again until they change.
+    Failed,
+}
+
+impl<B: Clone + PartialEq> RebuildRetry<B> {
+    /// Build `bar` with `build` (which returns whether it succeeded) unless `bar` failed before
+    /// and its retry is not due, and record the outcome. `clock` gives the time. It is read again
+    /// after a failed build, so the delay starts when the build fails.
+    pub fn attempt(&mut self, bar: &B, clock: impl Fn() -> Instant, build: impl FnOnce() -> bool) -> Attempt {
+        let now = clock();
+        let retrying = match &self.failed {
+            Some((failed, at)) if failed == bar => match at {
+                Some(at) if now < *at => return Attempt::Retry(at.saturating_duration_since(now)),
+                Some(_) => true,
+                None => return Attempt::Failed,
+            },
+            _ => false,
+        };
+        if build() {
+            self.failed = None;
+            return Attempt::Built;
+        }
+        let at = if retrying { None } else { clock().checked_add(REBUILD_RETRY) };
+        self.failed = Some((bar.clone(), at));
+        if at.is_some() { Attempt::Retry(REBUILD_RETRY) } else { Attempt::Failed }
+    }
+}
+
 /// The native menu bar, while the app uses one (its in-window menus are hidden then).
 pub struct NativeMenu {
     backend: Box<dyn Backend>,
@@ -315,10 +378,13 @@ impl NativeMenu {
     /// clicks wait for [`NativeMenu::take_clicks`].
     ///
     /// The window host's input filter owns the edits to egui's input (`ctx`'s [`WindowHost`]): this hands it the
-    /// key equivalents, for the window that has the keys ([`WindowHost::key_window`]), and whether a native menu is
-    /// open. They reach the frame that is running: called before the frame (eframe's `App::raw_input_hook`), the
-    /// filter reads them when the frame's input is taken; called inside it (`App::update`), the filter repeats the
-    /// pass with them in its input.
+    /// key equivalents, and whether a native menu is open. A key press goes to [`WindowHost::key_equivalent_window`]:
+    /// the window that has the keys, or the main window when that is a tool window where no text field has the keys.
+    /// The main window then gets the press and its release, since the key-up reaches the tool window. ⌘C and ⌘X as
+    /// [`ClipboardKeys::Egui`] events, and every key while [`Gate::recording_shortcut`] is on, go to the window that
+    /// has the keys ([`WindowHost::key_window`]). They reach the frame that is running: called before the
+    /// frame (eframe's `App::raw_input_hook`), the filter reads them when the frame's input is taken; called inside it
+    /// (`App::update`), the filter repeats the pass with them in its input.
     /// A click or Escape in the window closes an open native menu. AppKit can deliver it to the
     /// window while the menu is still open (asynchronous menu presentation), so while the backend reports one
     /// open, the filter takes the click or Escape out of the input: it closes the menu without starting a canvas
@@ -361,20 +427,25 @@ impl NativeMenu {
         std::mem::take(&mut self.opened)
     }
 
-    /// `tap`: a press and its release, for a click that stands for the key (no key-up follows).
+    /// `tap`: a press and its release, for a click that stands for the key (no key-up follows). A press that goes to
+    /// another window than the one with the keys is a tap too: its key-up reaches the window with the keys.
     fn add_key(&mut self, host: &WindowHost, chord: &Chord, tap: bool) {
         let clipboard = self.clipboard == ClipboardKeys::Egui && chord.mods == Mods::CMD && !self.gate.recording_shortcut;
-        let equivalent = match chord.key {
-            Key::C if clipboard => KeyEquivalent::Copy,
-            Key::X if clipboard => KeyEquivalent::Cut,
+        let key_window = host.key_window();
+        let (equivalent, to) = match chord.key {
+            Key::C if clipboard => (KeyEquivalent::Copy, key_window),
+            Key::X if clipboard => (KeyEquivalent::Cut, key_window),
             Key::V if clipboard => {
                 self.paste = true;
                 return;
             }
-            _ if tap => KeyEquivalent::Tap(*chord),
-            _ => KeyEquivalent::Press(*chord),
+            _ if self.gate.recording_shortcut => (if tap { KeyEquivalent::Tap(*chord) } else { KeyEquivalent::Press(*chord) }, key_window),
+            _ => {
+                let to = host.key_equivalent_window();
+                (if tap || to != key_window { KeyEquivalent::Tap(*chord) } else { KeyEquivalent::Press(*chord) }, to)
+            }
         };
-        host.key_equivalent(host.key_window(), equivalent);
+        host.key_equivalent(to, equivalent);
     }
 
     /// The commands clicked since the last call that the gate ([`NativeMenu::set_gate`]) allows

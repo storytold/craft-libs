@@ -2,7 +2,7 @@
 
 use crate::contract::overlay::{Anchor, Dismiss, OverlayFit};
 use crate::contract::{
-    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, NoValue, Outcome, Overlay, POPUP_PAD, Pad, Props as _, Role, SaveKey,
+    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, NoValue, Outcome, Overlay, POPOVER_PAD, Pad, Props as _, Role, SaveKey,
     Trigger,
 };
 use crate::runtime::env::Label;
@@ -84,7 +84,7 @@ pub struct Popover<'a> {
 impl<'a> Popover<'a> {
     /// A popover named `label`, open while `open` is true.
     pub fn new(label: impl Into<Label>, open: Bind<'a, bool>) -> Self {
-        let props = ContainerProps::new().surface(SurfaceKind::Popup).pad(POPUP_PAD).mount(Mount::Layer(Overlay::popover()));
+        let props = ContainerProps::new().surface(SurfaceKind::Popup).pad(POPOVER_PAD).mount(Mount::Layer(Overlay::popover()));
         Popover { common: Common::new(), props, open, closed: None }.label(label)
     }
 
@@ -173,6 +173,16 @@ impl<'a> Popover<'a> {
         self.overlay(|overlay| {
             let focus = overlay.focus.initial(initial);
             overlay.focus(focus)
+        })
+    }
+
+    /// Keeps the popover open under a modal layer opened above it ([`Dismiss::modal`] off): a range alert its field
+    /// raised shows over it, and the popover is still open after OK.
+    #[must_use]
+    pub fn stays_under_modal(self) -> Self {
+        self.overlay(|mut overlay| {
+            overlay.dismiss = overlay.dismiss.modal(false);
+            overlay
         })
     }
 

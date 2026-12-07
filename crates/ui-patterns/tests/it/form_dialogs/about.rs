@@ -4,8 +4,9 @@
 use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, StackDialog as _};
 use craft_ui::patterns::form_dialogs::{
-    AboutAppTab, AboutDialog, AboutInfo, AboutLayout, AboutLink, AboutTab, Contributor, Credits, HostedAbout, ModelCredit,
+    AboutAppTab, AboutDialog, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, AboutWords, Contributor, Credits, HostedAbout, ModelCredit,
 };
+use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, access, trial};
 use egui::Vec2;
 use serde_json::json;
@@ -88,6 +89,28 @@ fn the_listed_about_tab_stands_one_item_to_a_line_and_closes_with_close() {
     assert_eq!(links.borrow().as_slice(), ["https://example.org".to_owned()]);
 }
 
+// In every layout the tab strip stands apart from the first line of the About tab by more than the gap between two
+// lines of one block.
+#[trial]
+fn every_about_layout_sets_its_tabs_apart_from_the_content() {
+    for (layout, first) in [(AboutLayout::Centred, "An image editor."), (AboutLayout::Listed, "PhotoCraft"), (AboutLayout::Column, "PhotoCraft")] {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = AboutDialog::new(&INFO, &CREDITS).layout(layout).show(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        let tabs = fixture.by_role(Role::TAB).into_iter().map(|tab| tab.rect).reduce(|a, b| a.union(b)).expect("the tabs show");
+        let painted = |text: &str| {
+            fixture.texts().iter().filter(|painted| painted.text == text && painted.rect.top() >= tabs.bottom()).map(|painted| painted.rect).next()
+        };
+        let line = painted(first).expect("the first line shows under the tabs");
+        let gap = line.top() - tabs.bottom();
+        let row = painted("Version 1.0").expect("the version shows");
+        let blurb = painted("An image editor.").expect("the blurb shows");
+        let step = (row.top() - blurb.bottom()).abs().min((blurb.top() - row.bottom()).abs());
+        assert!(gap > step + 1.0, "{layout:?}: the tabs stand apart from the content: {gap} against {step}");
+    }
+}
+
 // The listed layout sets its three blocks apart, as WordCraft's About: the gap from the blurb to the first link and
 // from the last link to the built-with line is wider than the gap between two lines of one block.
 #[trial]
@@ -142,6 +165,37 @@ fn the_centred_about_sets_its_blocks_apart_and_centres_the_button_and_links() {
     assert!(blurb.left() < chat.left() - 10.0, "the blurb still starts at the start edge");
 }
 
+// The column layout, as DeckCraft's About: the name, version, each blurb line, the links one to a line and the
+// built-with line stand in that order, every one centred in the dialog, and the button is Close.
+#[trial]
+fn the_column_about_centres_every_line_in_order_and_closes_with_close() {
+    let info = AboutInfo::new("DeckCraft", "Slides in Rust.\nAn open-source project, not affiliated with anyone.", "1.0")
+        .community(AboutLink::new("Chat", "https://chat.example"))
+        .links([AboutLink::new("Website", "https://example.org")])
+        .built_with("MIT");
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Column).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert!(fixture.by_label("OK").is_none() && fixture.by_label("Close").is_some(), "Close closes the column dialog");
+    let painted = |text: &str| fixture.texts().iter().find(|painted| painted.text == text).map(|painted| painted.rect).expect("the text shows");
+    let [chat, website] = ["Chat", "Website"].map(|name| fixture.by_label(name).expect("every link shows").rect);
+    let lines = [
+        painted("DeckCraft"),
+        painted("Version 1.0"),
+        painted("Slides in Rust."),
+        painted("An open-source project, not affiliated with anyone."),
+        chat,
+        website,
+        painted("MIT"),
+    ];
+    assert!(lines.windows(2).all(|pair| pair[0].bottom() <= pair[1].top()), "one line under another, in order: {lines:?}");
+    let middle = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect.center().x;
+    for line in lines {
+        assert!((line.center().x - middle).abs() < 1.0, "every line is centred: {line:?} against {middle}");
+    }
+}
+
 /// The listed layout is a wide dialog (`LeastWidth::WideDialog`), as WordCraft's About: wider than the centred one
 /// with the same text.
 #[trial]
@@ -156,6 +210,24 @@ fn the_listed_about_is_a_wide_dialog() {
     };
     let (listed, centred) = (width(AboutLayout::Listed), width(AboutLayout::Centred));
     assert!(listed > centred + 200.0, "the listed About is a wide dialog: {listed} against {centred}");
+}
+
+/// The column layout keeps its About tab narrow, as DeckCraft's, and opens its credit tables as wide as the listed
+/// layout's, so their toolbars and columns show whole.
+#[trial]
+fn the_column_abouts_credit_tabs_are_wider_than_its_about_tab() {
+    let width = |tab: AboutTab| {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = AboutDialog::new(&INFO, &CREDITS).layout(AboutLayout::Column).tab(Bind::given(tab)).show(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect.width()
+    };
+    let about = width(AboutTab::About);
+    for tab in [AboutTab::Contributors, AboutTab::Models] {
+        let credits = width(tab);
+        assert!(credits > about + 200.0, "{tab:?} is a wide dialog: {credits} against About's {about}");
+    }
 }
 
 /// The listed layout's tabs are tab faces, as WordCraft's About's strip: each title is set in from its tab's start edge.
@@ -242,6 +314,62 @@ fn about_tab_is_a_field() {
     assert_eq!(fields, Some(json!({ "tab": "contributors" })), "the field lists the tab a click picked");
 }
 
+/// The header cell of the column `head`.
+fn header(fixture: &Fixture, head: &str) -> craft_ui::testing::Target {
+    fixture.by_role(Role::COLUMN_HEADER).into_iter().find(|cell| fixture.tree().name_of(cell.node) == Some(head)).expect("the table has the column")
+}
+
+/// Drags the end edge of the column `head` by `by` and returns the column's width before and after.
+fn drag_edge(fixture: &mut Fixture, head: &str, by: f32) -> (f32, f32) {
+    let before = header(fixture, head).rect;
+    fixture.drag_at(egui::Pos2::new(before.max.x - 1.0, before.center().y), Vec2::new(by, 0.0)).idle(10);
+    (before.width(), header(fixture, head).rect.width())
+}
+
+/// The text the tooltip of the column `head` paints after the pointer rests on its header.
+fn header_tip(fixture: &mut Fixture, head: &str) -> String {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::testing::pointer;
+    let before: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    let cell = header(fixture, head);
+    fixture.frame(vec![pointer::moved(cell.rect.center())]);
+    fixture.advance(DELAY * 2.0).settle();
+    let mut fresh: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).filter(|text| !before.contains(text)).collect();
+    fresh.dedup();
+    fresh.join(" ")
+}
+
+/// The Models table's columns resize by a drag of a header's edge, and the header's tooltip names only that, since the
+/// table neither sorts nor moves its columns.
+#[trial]
+fn the_models_tables_columns_resize_by_their_header_edge() {
+    let credits = Credits::new(Vec::new(), vec![ModelCredit::new("Anthropic", "Writer", "2").work(4, 100, 10)], 4);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&INFO, &credits).tab(Bind::given(AboutTab::Models)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let (before, after) = drag_edge(&mut fixture, "Company", 60.0);
+    assert!(after > before + 30.0, "a drag of the Company edge widens the column: {before} to {after}");
+    let (before, after) = drag_edge(&mut fixture, "Company", -40.0);
+    assert!(after < before - 20.0, "a drag back narrows it: {before} to {after}");
+    assert_eq!(header_tip(&mut fixture, "Company"), "Drag its edge to resize it.", "the tooltip names only the resize");
+}
+
+/// The Contributors table's columns resize by a drag of a header's edge, and the header's tooltip names the sort and
+/// the resize, without a move the table does not offer.
+#[trial]
+fn the_contributors_tables_columns_resize_by_their_header_edge() {
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&INFO, &CREDITS).tab(Bind::given(AboutTab::Contributors)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let table = fixture.by_label("Table").expect("the View control offers Table");
+    fixture.click(&table).idle(30);
+    let (before, after) = drag_edge(&mut fixture, "Name", 60.0);
+    assert!(after > before + 30.0, "a drag of the Name edge widens the column: {before} to {after}");
+    assert_eq!(header_tip(&mut fixture, "Name"), "Click to sort. Drag its edge to resize it.", "the tooltip names the sort and the resize");
+}
+
 /// Guards the app tabs of the About dialog: an app tab is listed after Models, `tab` takes its name and shows its
 /// body, a click on it reports its name in the field, and a name that is neither built in nor an app tab's is refused.
 #[trial]
@@ -282,6 +410,69 @@ fn an_app_tab_shows_after_models_and_is_a_tab_field_value() {
     assert!(refused.is_err(), "a name that is no tab's is refused");
 }
 
+/// The tab titles in the strip, in order.
+fn tab_titles(fixture: &Fixture) -> Vec<String> {
+    fixture.by_role(Role::TAB).iter().filter_map(|tab| access::name(fixture.tree(), tab.node).map(str::to_owned)).collect()
+}
+
+/// Whether a painted run of text holds `text`.
+fn painted(fixture: &Fixture, text: &str) -> bool {
+    fixture.texts().iter().any(|painted| painted.text.contains(text))
+}
+
+/// Guards the Licenses tab: it follows Models and comes before an app tab, it opens on the first license's text, and
+/// the License picker shows the license picked in it in place of the first.
+#[trial]
+fn the_licenses_tab_follows_models_and_shows_the_picked_license() {
+    let licenses = [AboutLicense::new("MIT License", "Permission is hereby granted"), AboutLicense::new("Font License", "Reserved Font Name")];
+    let mut app = [AboutAppTab::new("languageData", "Languages", |_| {})];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&INFO, &CREDITS).tab(Bind::given(AboutTab::Licenses)).licenses(&licenses).app_tabs(&mut app).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert_eq!(tab_titles(&fixture), ["About", "Contributors", "Models", "Licenses", "Languages"], "Licenses follows Models");
+    assert!(painted(&fixture, "Permission is hereby granted"), "the tab opens on the first license");
+    assert!(!painted(&fixture, "Reserved Font Name"), "one license shows at a time");
+
+    let picker =
+        fixture.by_role(Role::COMBO_BOX).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("License")).expect("the picker");
+    fixture.click(&picker).idle(4);
+    let font = fixture.by_label("Font License").expect("the picker lists the second license");
+    fixture.click(&font).idle(10);
+    assert!(painted(&fixture, "Reserved Font Name"), "the picked license shows");
+    assert!(!painted(&fixture, "Permission is hereby granted"), "in place of the first");
+}
+
+/// Guards the Licenses tab's absence: without licenses the strip has no Licenses tab and the hosted dialog's `tab`
+/// field refuses its name; with them `tab` takes the name, shows the text without a picker for one license, and lists
+/// it back.
+#[trial]
+fn the_licenses_tab_shows_only_with_licenses_and_is_a_tab_field_value() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let info = AboutInfo::new("PhotoCraft", "An image editor.", "1.0");
+    let id = host.borrow_mut().open(HostedAbout::new(info.clone(), CREDITS.clone()));
+    fixture.idle(10);
+    assert!(!tab_titles(&fixture).iter().any(|title| title == "Licenses"), "no Licenses tab without licenses");
+    let ctx = fixture.ctx().clone();
+    assert!(host.borrow_mut().set_json_field(&ctx, id, "tab", json!("licenses")).is_err(), "`tab` refuses Licenses without licenses");
+    host.borrow_mut().close_by_id(id);
+    fixture.idle(4);
+
+    let licensed = HostedAbout::new(info, CREDITS.clone()).licenses([AboutLicense::new("MIT License", "Permission is hereby granted")]);
+    let id = host.borrow_mut().open(licensed);
+    fixture.idle(10);
+    assert!(tab_titles(&fixture).iter().any(|title| title == "Licenses"), "the Licenses tab shows with licenses");
+    host.borrow_mut().set_json_field(&ctx, id, "tab", json!("licenses")).expect("`tab` takes the Licenses tab's name");
+    fixture.idle(4);
+    assert!(painted(&fixture, "Permission is hereby granted"), "setting `tab` shows the license");
+    assert!(fixture.by_role(Role::COMBO_BOX).is_empty(), "one license needs no picker");
+    let fields = host.borrow().get::<HostedAbout>().and_then(|about| about.json_fields());
+    assert_eq!(fields, Some(json!({ "tab": "licenses" })));
+}
+
 /// The contributors of the order trial: a capitalised login with a display name, an undated (pull request only)
 /// contributor, and one with a real name.
 static PEOPLE: LazyLock<Credits> = LazyLock::new(|| {
@@ -315,6 +506,51 @@ fn sort_by(fixture: &mut Fixture, head: &str) {
         .find(|cell| fixture.tree().name_of(cell.node) == Some(head))
         .expect("the table has the column");
     fixture.click(&cell).idle(30);
+}
+
+/// Timestamps and date-only credits share a calendar day; an absent date stays visibly undated.
+#[trial]
+fn a_commit_time_shows_as_its_day_and_no_date_as_a_mark() {
+    let credits = Credits::new(
+        vec![
+            Contributor::new("timestamp").active("2026-10-07T18:45:23Z", "2026-10-07T18:45:23Z"),
+            Contributor::new("day").active("2026-10-07", "2026-10-07"),
+            Contributor::new("undated"),
+        ],
+        Vec::new(),
+        0,
+    );
+    let labels = Rc::new(RefCell::new((String::new(), String::new())));
+    let resolved = labels.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let words = Env::of(ui).words::<AboutWords>();
+        *resolved.borrow_mut() = (words.table.as_str().to_owned(), words.head_first.as_str().to_owned());
+        let _ = AboutDialog::new(&INFO, &credits).tab(Bind::given(AboutTab::Contributors)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).settle();
+    let (table_label, first_label) = labels.borrow().clone();
+    let table = fixture.by_label(&table_label).expect("the table view choice");
+    fixture.click(&table).settle();
+    let tree = fixture.tree();
+    // Header nodes and cell indices both follow the table's declared column order.
+    let column = fixture
+        .by_role(Role::COLUMN_HEADER)
+        .iter()
+        .position(|head| tree.name_of(head.node) == Some(first_label.as_str()))
+        .expect("the first-commit column");
+    let day_cell = |login: &str| {
+        let row = fixture.by_label(login).expect("the contributor row");
+        let cell = tree
+            .children_of(row.node)
+            .into_iter()
+            .find(|node| tree.role_of(*node) == Some(Role::CELL) && tree.grid_of(*node).column_index == Some(column))
+            .expect("the row's first-commit cell");
+        tree.name_of(cell).expect("the displayed date or mark").to_owned()
+    };
+    let (timestamp, day, undated) = (day_cell("@timestamp"), day_cell("@day"), day_cell("@undated"));
+    assert!(day.chars().any(|ch| ch.is_ascii_digit()), "a supplied day shows a date");
+    assert_eq!(timestamp, day, "the time of day does not change the displayed calendar day");
+    assert!(!undated.is_empty() && !undated.chars().any(|ch| ch.is_ascii_digit()), "an absent date shows a mark without a date");
 }
 
 /// Guards the contributors' order: names compare without the `@` and without case, a display name sorts among the

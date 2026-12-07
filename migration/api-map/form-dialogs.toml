@@ -404,7 +404,7 @@ note = "The close action is named by the dialog title row; `closable(false)` rem
 type = "ParamDialog"
 old = "footer_extra(FnMut(&mut Ui) + Send + 'static)"
 new = ""
-note = "A footer line is `footer_note(impl Into<Label>)`; footer buttons that keep the dialog open are `extra_buttons(Vec<(String, Label)>)`, reported as `ParamDialogOutput::action` (hosted: `HostedParamDialog::take_action`), the channel a custom row's `CustomContext::request_action` shares."
+note = "A footer line is `footer_note(impl Into<Label>)`; `extra_buttons(Vec<(String, FooterButton)>)` keep the dialog open with `.stays_open(true)` and report `ParamDialogOutput::action` (hosted: `HostedParamDialog::take_action`), the channel a custom row's `CustomContext::request_action` shares; a closing one names itself in `ParamResult::button`."
 
 [[setter]]
 type = "ParamDialog"
@@ -528,7 +528,7 @@ new = "below(impl Fn(&mut Ui, &DialogFields))"
 type = "ParamDialog"
 old = "footer_extra(impl FnMut(&mut Ui))"
 new = ""
-note = "A footer line is `footer_note(impl Into<Label>)`; footer buttons that keep the dialog open are `extra_buttons(Vec<(String, Label)>)`, reported as `ParamDialogOutput::action` (hosted: `HostedParamDialog::take_action`), the channel a custom row's `CustomContext::request_action` shares."
+note = "A footer line is `footer_note(impl Into<Label>)`; `extra_buttons(Vec<(String, FooterButton)>)` keep the dialog open with `.stays_open(true)` and report `ParamDialogOutput::action` (hosted: `HostedParamDialog::take_action`), the channel a custom row's `CustomContext::request_action` shares; a closing one names itself in `ParamResult::button`."
 
 [[setter]]
 type = "ParamDialog"

@@ -21,7 +21,7 @@ use crate::primitives::{TextKey, TextOptions, TextRun};
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
 use crate::text::{Adornment, place, reserve};
-use craft_behavior::{HitLevel, HitPriority, NavMove, PartKey, PlainText, Preview, Selection, Sense};
+use craft_behavior::{HitLevel, HitPriority, NavMove, PartKey, PlainText, Preview, Proposal, Selection, Sense};
 use craft_i18n::matcher::Matcher;
 use egui::{Rect, Response, Vec2};
 
@@ -38,6 +38,7 @@ fn text_key() -> TextKey<String> {
 /// list put in, and the option text the open list previews.
 #[derive(Clone, Default)]
 struct Typing {
+    edit_target: Option<egui::IdSalt>,
     draft: Option<String>,
     keyed: Option<Keyed>,
     /// The option text the preview shows; a pass reports a preview only when this changes.
@@ -92,6 +93,7 @@ pub struct ComboBox<'a> {
     /// Shown while the text is empty.
     #[prop(into)]
     placeholder: Option<Label>,
+    edit_target: Option<egui::IdSalt>,
     /// Adds the host's content to each option's row.
     #[prop(func = "Fn(&String, ListRow<'a>) -> ListRow<'a>")]
     decorate: Option<RowDress<'a, String>>,
@@ -113,12 +115,23 @@ impl<'a> ComboBox<'a> {
             value,
             options,
             placeholder: None,
+            edit_target: None,
             decorate: None,
             empty: String::new(),
             preview: Preview::Unchanged,
             compact: false,
         }
         .label(label)
+    }
+
+    /// Identifies the target of this field's edit, for a control reused across drawings or selections.
+    /// Changing the key discards the previous draft, editor Undo/Redo and input-method composition even when the
+    /// two bound values are equal, and closes the list with the option it previews, so a later Enter does not
+    /// commit either to the new target. The field keeps its identity and focus.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
     }
 
     /// Previews `text`, led by the pointer or by the keys. The pass reports it only when the previewed text changes,
@@ -144,6 +157,7 @@ impl<'a> ComboBox<'a> {
     fn text_options(&self) -> TextOptions {
         let mut options = TextOptions::new();
         options.placeholder = self.placeholder.clone();
+        options.edit_target = self.edit_target;
         options
     }
 
@@ -191,14 +205,16 @@ impl Component for ComboBox<'_> {
     }
 
     /// The widest of the current text, the placeholder and the options, and the room of the chevron: the field keeps
-    /// its size whichever option is picked.
+    /// its size whichever option is picked. At its least, as a text field, it shows a short part of its text and
+    /// scrolls the rest, so only the chevron's room counts.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let current = cx.value().map_or("", String::as_str);
         let placeholder = self.placeholder.as_ref().map_or("", Label::as_str);
         let texts = self.options.iter().filter_map(|option| option.value().map(String::as_str)).chain([current, placeholder]);
         let widest = texts.map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max);
+        let text = if cx.proposal == Proposal::Min { 0.0 } else { widest.x };
         let name = cx.words::<PickerWords>().combo_options.clone();
-        Vec2::new(widest.x + reserve(cx.style, &[], &Self::trailing(name, cx.env.get())), widest.y)
+        Vec2::new(text + reserve(cx.style, &[], &Self::trailing(name, cx.env.get())), widest.y)
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -235,13 +251,16 @@ impl Component for ComboBox<'_> {
         let list = cx.popup("options");
         let draft = cx.text(&text_key()).and_then(|outcome| outcome.draft.clone());
         let typing = cx.memory::<Typing>();
+        let target_changed = typing.edit_target != self.edit_target;
+        typing.edit_target = self.edit_target;
         let by_keys = typing.keyed.as_ref().is_some_and(|keyed| draft.as_ref() == Some(&keyed.shown));
-        let changed = !by_keys && typing.draft != draft;
-        if changed {
+        if target_changed || (!by_keys && typing.draft != draft) {
             typing.keyed = None;
             typing.draft.clone_from(&draft);
-        }
-        if changed {
+            if target_changed {
+                // A list opened directly can have an option preview without a typed filter.
+                self.end_preview(cx);
+            }
             match &draft {
                 Some(text) if self.matches_any(cx, text) => list.open(cx),
                 _ => list.close(cx),
@@ -252,20 +271,20 @@ impl Component for ComboBox<'_> {
         }
         // A list closed by any path (a pick, Escape, a click outside, the draft ending) ends its preview.
         self.end_preview(cx);
-        let text = cx.value().cloned().unwrap_or_default();
         while let Some((step, mods)) = cx.intents().take_move() {
             let forward = match step {
                 NavMove::Down if !mods.fine => true,
                 NavMove::Up if !mods.fine => false,
                 _ => continue,
             };
-            if let Some(value) = self.neighbour(&text, forward).and_then(|at| self.options[at].value()) {
+            let text = cx.value().map_or("", String::as_str);
+            if let Some(value) = self.neighbour(text, forward).and_then(|at| self.options[at].value()) {
                 cx.set(value.clone());
             }
         }
         if let Some(wheel) = cx.take_wheel()
             && wheel.scroll.y != 0.0
-            && let Some(value) = self.neighbour(&text, wheel.scroll.y < 0.0).and_then(|at| self.options[at].value())
+            && let Some(value) = self.neighbour(cx.value().map_or("", String::as_str), wheel.scroll.y < 0.0).and_then(|at| self.options[at].value())
         {
             cx.set(value.clone());
         }

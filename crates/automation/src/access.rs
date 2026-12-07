@@ -164,6 +164,34 @@ pub fn resolve(tree: &AccessTree, target: &NodeTarget, action: Declared) -> Resu
     Ok(key)
 }
 
+/// The rect of the one reported node `target` names in `viewport`'s kept tree, for a request that points at the node
+/// instead of acting on it (`ui.move {label}`): an id must be a reported node; a label matches the reported nodes
+/// whose label equals it, ignoring case, and exactly one must match. A node with no area is [`NO_PLACE`].
+pub fn node_rect(host: &WindowHost, viewport: ViewportId, target: &NodeTarget) -> Result<Rect, String> {
+    let tree = host.access_tree_view(viewport).ok_or_else(|| NO_TREE.to_owned())?;
+    let reported = tree.keys();
+    let key = match target {
+        NodeTarget::Id(raw) => {
+            let key = NodeKey::from_raw(*raw);
+            if !reported.contains(&key) {
+                return Err(format!("no widget with id {raw} on screen (run ui.inspect again)"));
+            }
+            key
+        }
+        NodeTarget::Label(label) => {
+            let wanted = label.to_lowercase();
+            let named: Vec<NodeKey> =
+                reported.iter().copied().filter(|key| tree.name_of(*key).is_some_and(|name| name.to_lowercase() == wanted)).collect();
+            match named.as_slice() {
+                [one] => *one,
+                [] => return Err(format!("no widget labelled {label:?} on screen (try ui.inspect with query)")),
+                many => return Err(format!("{} widgets are labelled {label:?}; name one by id", many.len())),
+            }
+        }
+    };
+    tree.bounds_of(key).filter(|rect| rect.is_finite() && rect.width() > 0.0 && rect.height() > 0.0).ok_or_else(|| NO_PLACE.to_owned())
+}
+
 /// The accesskit role's name as agents' scripts read it (`Button`, `CheckBox`).
 fn role_name(tree: &AccessTree, key: NodeKey) -> Option<String> {
     match tree.role_of(key)? {

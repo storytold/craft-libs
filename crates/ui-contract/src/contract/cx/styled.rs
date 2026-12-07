@@ -81,12 +81,14 @@ impl CxCore<'_> {
                 flags |= Flags::FOCUS_VISIBLE;
             }
         }
+        // A part whose popup is open (`Flags::OPEN`: a split button's arrow while its menu shows) shows pressed, as a
+        // control does.
         let pressed = result.pressed();
         let state = if !self.looks_enabled() || result.inactive {
             craft_theme::State::Disabled
         } else if !self.resolved.enabled {
             craft_theme::State::Rest
-        } else if pressed {
+        } else if pressed || flags.contains(Flags::OPEN) {
             craft_theme::State::Pressed
         } else if hovered {
             craft_theme::State::Hover
@@ -94,7 +96,10 @@ impl CxCore<'_> {
             craft_theme::State::Rest
         };
         let on = flags.intersects(Flags::ON);
-        let t = craft_theme::StateMix::new(f32::from(u8::from(hovered)), f32::from(u8::from(pressed)), f32::from(u8::from(on)));
+        // An open part shows the press it counts as, where the state above is live (enabled, not inactive).
+        let open = flags.contains(Flags::OPEN) && self.looks_enabled() && !result.inactive && self.resolved.enabled;
+        let shows_pressed = pressed || open;
+        let t = craft_theme::StateMix::new(f32::from(u8::from(hovered)), f32::from(u8::from(shows_pressed)), f32::from(u8::from(on)));
         StateSet::new(state, flags, t)
     }
 }

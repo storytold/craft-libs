@@ -10,6 +10,44 @@ use super::tokens::{ColorToken, StatusKind};
 use Bg::{HaloOver, Token};
 use ColorToken as T;
 
+/// Control derivation selected by an app section, without changing other apps' pinned palettes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ControlDerivation {
+    /// Filled controls share the hover fill and standard contrast preserves pins.
+    #[default]
+    Preserve,
+    /// Controls rest on the panel and enforce their contrast pairs, including pins.
+    Distinct,
+}
+
+// PLAN: unowned crates/theme/src/lib.rs should re-export ControlDerivation for programmatic app overrides.
+impl ControlDerivation {
+    /// An absent app section keeps the default derivation.
+    pub(super) fn for_app(theme: &crate::ThemeDef, app: Option<&crate::AppId>) -> Self {
+        app.and_then(|id| theme.apps.get(id)).map_or(Self::Preserve, |overrides| overrides.controls)
+    }
+
+    /// The option changes only the resting control source; the default hover alias stays intact.
+    pub(super) fn source(self, token: ColorToken, mode: Mode) -> ColorSource {
+        if self == Self::Distinct && token == T::SurfaceControl { ColorSource::Same(T::SurfacePanel) } else { source(token, mode) }
+    }
+
+    /// The ordinary contrast pass also corrects the opt-in control edge and handle boundary.
+    pub(super) fn rules(self) -> std::borrow::Cow<'static, [PairRule]> {
+        if self == Self::Preserve {
+            return std::borrow::Cow::Borrowed(RULES);
+        }
+        let mut rules = vec![rule(&[T::LineControlEdge], CONTROL_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1)];
+        rules.extend_from_slice(RULES);
+        for rule in &mut rules {
+            if rule.fgs == [T::OverlayHandleStroke] {
+                rule.standard = NON_TEXT_MIN.0;
+            }
+        }
+        std::borrow::Cow::Owned(rules)
+    }
+}
+
 /// Where a colour token's default value comes from: a ramp step, a mix of two steps, a fixed
 /// colour, or other tokens. [`explain`](crate::explain) reports it per token.
 ///
@@ -300,6 +338,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::StateMatchCurrent => Faded(T::StatusWarnSolid, 0x6e),
         T::StateStripe => Faded(T::StateHover, 0x40),
         T::OverlayStroke => Accent(9),
+        T::OverlayCursor => Same(T::OverlayStroke),
         T::OverlayLine => Same(T::AccentSolid),
         T::OverlayHalo => Fixed(Rgba::BLACK.with_alpha(alpha(0.6))),
         T::OverlayHandleFill => Fixed(Rgba::WHITE),
@@ -307,6 +346,10 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::OverlayMarquee => Fixed(Rgba::WHITE),
         // Guides sit on the document, not the panel, so they keep one colour in both modes.
         T::OverlayGuide => Fixed(Rgba::rgb(0x4a, 0xff, 0xff)),
+        // The live line of a guide drag is dark grey in both modes, as in PhotoCraft (photocraft#19591).
+        T::OverlayGuideDrag => Fixed(Rgba::rgb(0x33, 0x33, 0x33)),
+        // A selected guide is pure blue in both modes, as in PhotoCraft, not the theme's accent (photocraft#19592).
+        T::OverlayGuideSelected => Fixed(Rgba::rgb(0x00, 0x00, 0xff)),
         // Drawn over the document, not the panel, so one colour in both modes (PhotoCraft's default).
         T::OverlayGrid => Fixed(Rgba::rgb(0x8c, 0x8c, 0x8c)),
         T::OverlayCheckerLight => Fixed(Rgba::rgb(0xfa, 0xfa, 0xfa)),
@@ -457,7 +500,7 @@ pub(super) const RULES: &[PairRule] = &[
             TEXT_MIN.1,
         )
     },
-    rule(&[T::OverlayStroke], HALO_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
+    rule(&[T::OverlayStroke, T::OverlayCursor], HALO_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
     // A selected anchor is a handle filled with its outline colour: the outline on the fill is the
     // only mark of the selection. Standard keeps the accent PhotoCraft outlines its handles in.
     rule(&[T::OverlayHandleStroke], &[Token(T::OverlayHandleFill)], STATE_CUE_MIN.0, STATE_CUE_MIN.1),
