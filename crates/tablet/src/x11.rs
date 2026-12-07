@@ -3,7 +3,8 @@
 //! Adapted from PhotoCraft's `photocraft-tablet` (`crates/tablet/src/x11.rs`, storytold/photocraft
 //! at `b609bc7`, MIT OR Apache-2.0), by way of TextureCraft (storytold/texturecraft#818). Unlike it,
 //! events are keyed by `sourceid`, the physical device, as storytold/photocraft#6871 found Xwayland
-//! needs, and a master's copy of a pen's raw event is read once ([`RawCopies`]).
+//! needs, a master's copy of a pen's raw event is read once ([`RawCopies`]), and Xwayland's virtual mouse beside a
+//! pen's event does not end the pen ([`PenCompanions`], from storytold/texturecraft#1015).
 
 use std::collections::HashMap;
 
@@ -15,7 +16,7 @@ use x11rb::rust_connection::RustConnection;
 
 use crate::Error;
 use crate::pen::{Device, Sample, State, Update};
-use crate::xi::{self, RawCopies, Rediscovery, fp3232, valuators};
+use crate::xi::{self, PenCompanions, RawCopies, Rediscovery, fp3232, valuators};
 
 /// `XIAllDevices`: slaves included.
 const ALL_DEVICES: u16 = 0;
@@ -81,6 +82,7 @@ impl Reader {
     fn run(&mut self, conn: &RustConnection, retry_kinds: bool, on_update: &mut dyn FnMut(Option<Sample>)) {
         let mut rediscovery = Rediscovery::default();
         let mut copies = RawCopies::default();
+        let mut companions = PenCompanions::default();
         if retry_kinds {
             rediscovery.request();
         }
@@ -116,6 +118,10 @@ impl Reader {
                 Event::XinputRawButtonRelease(_) => 2,
                 _ => 0,
             };
+            let time = match &event {
+                Event::XinputRawMotion(e) | Event::XinputRawButtonPress(e) | Event::XinputRawButtonRelease(e) => e.time,
+                _ => 0,
+            };
             let update = match event {
                 Event::XinputRawMotion(e) | Event::XinputRawButtonPress(e) | Event::XinputRawButtonRelease(e)
                     if copies.is_copy(e.deviceid, e.sourceid, e.time, kind) =>
@@ -135,7 +141,7 @@ impl Reader {
                 }
                 _ => Update::Keep,
             };
-            if let Update::Set(sample) = update {
+            if let Update::Set(sample) = companions.filter(time, kind, update) {
                 // A panic in the app's callback must not end the reader thread, which nothing joins: the pen would
                 // silently become a mouse. The next event calls it again.
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_update(sample)));

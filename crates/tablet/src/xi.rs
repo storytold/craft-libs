@@ -182,9 +182,48 @@ impl RawCopies {
     }
 }
 
+/// Keeps Xwayland's virtual mouse from ending the pen. Xwayland sends a raw event from its pointer device beside each
+/// raw event of a pen, at the same server time; read as another pointer moving, it would clear the pen's reading right
+/// after every sample. Found by Alexander Kirilov (@sashokbg) in storytold/texturecraft#1015.
+#[derive(Debug, Default)]
+pub struct PenCompanions {
+    /// The server time and event type of the last raw event that read as a pen.
+    last_pen: Option<(u32, u8)>,
+}
+
+impl PenCompanions {
+    /// Passes `update`, the reading of a raw event at server time `time` with event type `kind`, on, except that
+    /// another pointer at the time and type of the last pen event is kept rather than ending the pen.
+    pub fn filter(&mut self, time: u32, kind: u8, update: crate::pen::Update) -> crate::pen::Update {
+        use crate::pen::Update;
+        match update {
+            Update::Set(Some(_)) => self.last_pen = Some((time, kind)),
+            Update::Set(None) if self.last_pen == Some((time, kind)) => return Update::Keep,
+            Update::Set(None) => self.last_pen = None,
+            Update::Keep => {}
+        }
+        update
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xwaylands_mouse_beside_a_pen_event_does_not_end_the_pen() {
+        use crate::pen::{Sample, Update};
+        let pen = Update::Set(Some(Sample { pressure: 0.5, ..Default::default() }));
+        let mut companions = PenCompanions::default();
+        assert_eq!(companions.filter(100, 0, pen), pen);
+        assert_eq!(companions.filter(100, 0, Update::Set(None)), Update::Keep, "the virtual mouse's event beside it");
+        assert_eq!(companions.filter(101, 0, pen), pen);
+        assert_eq!(companions.filter(101, 1, Update::Set(None)), Update::Set(None), "another event type is a mouse");
+        assert_eq!(companions.filter(101, 1, Update::Set(None)), Update::Set(None), "and stays one");
+        assert_eq!(companions.filter(102, 0, pen), pen);
+        assert_eq!(companions.filter(103, 0, Update::Set(None)), Update::Set(None), "a mouse moving later ends the pen");
+        assert_eq!(companions.filter(103, 0, Update::Keep), Update::Keep, "an unknown device changes nothing");
+    }
 
     /// The pen (19) and its master (2) each send the same event; only one is read, whichever comes first.
     #[test]
