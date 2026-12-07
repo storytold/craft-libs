@@ -907,6 +907,35 @@ fn a_closed_polygonal_lasso_outline_reopens_and_recloses() {
     assert!(rig.tool_mut().tool().can_reopen());
 }
 
+// A reopened outline that is escaped can be reopened again, and a two-point line closed with Enter reopens too.
+#[trial]
+fn polygonal_lasso_history_keeps_every_closed_outline() {
+    let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::selected(Rect::new(300.0, 250.0, 350.0, 290.0)));
+    focus(&mut rig);
+    for point in [(100.0, 100.0), (200.0, 100.0), (260.0, 120.0)] {
+        click(&mut rig, point, NONE);
+    }
+    press_key(&mut rig, Key::Enter, Modifiers::NONE);
+    rig.tool_mut().events();
+    {
+        let mut owned = rig.tool_mut();
+        let tool = owned.tool();
+        assert!(tool.reopen());
+    }
+    press_key(&mut rig, Key::Escape, Modifiers::NONE);
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle);
+    assert!(rig.tool_mut().tool().can_reopen() && rig.tool_mut().tool().reopen(), "escaped, it can be reopened again");
+    assert_eq!(outline(&mut rig), [(100.0, 100.0), (200.0, 100.0), (260.0, 120.0)]);
+    press_key(&mut rig, Key::Escape, Modifiers::NONE);
+    // A two-point line: Enter commits it, and it reopens with its points.
+    click(&mut rig, (20.0, 20.0), NONE);
+    click(&mut rig, (80.0, 20.0), NONE);
+    press_key(&mut rig, Key::Enter, Modifiers::NONE);
+    assert!(!rig.tool_mut().events().is_empty(), "the line is committed");
+    assert!(rig.tool_mut().tool().reopen(), "a two-point line reopens");
+    assert_eq!(outline(&mut rig), [(20.0, 20.0), (80.0, 20.0)]);
+}
+
 // The closed outline is forgotten when a new outline begins, another document is active, or on a reset.
 #[trial]
 fn a_closed_polygonal_lasso_outline_is_forgotten() {

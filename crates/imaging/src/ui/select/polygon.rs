@@ -37,11 +37,12 @@ use super::{Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectionPr
 ///
 /// Vertex history, for an app's Edit › Undo and Redo while the tool owns them: [`undo_vertex`](Self::undo_vertex)
 /// retracts as Backspace does and [`redo_vertex`](Self::redo_vertex) puts the retracted vertices back in order (every
-/// retract counts; a new vertex forgets them). The last outline closed is remembered as it was just before the close
-/// (points, straight segments, operation): after undoing its selection the app calls [`reopen`](Self::reopen) to
-/// carry on drawing it, and [`reclose`](Self::reclose) drops it again for a redo of that selection. The memory lasts
-/// until the next outline begins, another document is active, [`reset`](Self::reset) or
-/// [`forget_closed`](Self::forget_closed); the app decides whether its history still allows a reopen.
+/// retract counts; a new vertex forgets them). The last outline closed (a two-point line included) is remembered as
+/// it was just before the close (points, straight segments, operation): after undoing its selection the app calls
+/// [`reopen`](Self::reopen) to carry on drawing it, and [`reclose`](Self::reclose) drops it again for a redo of that
+/// selection. Escaping a reopened outline keeps the memory. It lasts until the next outline begins or closes, another
+/// document is active, [`reset`](Self::reset) or [`forget_closed`](Self::forget_closed); the app decides whether its
+/// history still allows a reopen.
 #[derive(Clone, Debug)]
 pub struct PolygonLassoTool {
     draft: OutlineDraft,
@@ -164,19 +165,14 @@ impl PolygonLassoTool {
             return false;
         }
         let Some((point, straight)) = self.undone.pop() else { return false };
-        let (mut points, mut indices) = (self.draft.points().to_vec(), self.draft.straight().to_vec());
-        if straight {
-            indices.push(points.len());
-        }
-        points.push(point);
-        self.draft.cancel();
-        self.draft.reopen(points, indices);
-        true
+        // In place, so a Shift or Alt still held from the outline's first press stays latched.
+        self.draft.restore(point, straight).is_some()
     }
 
-    /// Whether [`reopen`](Self::reopen) acts: an outline closed since the last one began, and none is open.
+    /// Whether [`reopen`](Self::reopen) acts: an outline closed since the last one began, and none is open. A reopened
+    /// outline that was then dropped (Escape, its last vertex retracted) counts: it can be reopened again.
     pub fn can_reopen(&self) -> bool {
-        !self.draft.is_open() && self.closed.is_some()
+        !self.draft.is_open() && (self.closed.is_some() || self.reopened.is_some())
     }
 
     /// Opens the last closed outline again as it was just before the close, with its operation, waiting for the next
@@ -185,7 +181,7 @@ impl PolygonLassoTool {
         if !self.can_reopen() {
             return false;
         }
-        let Some(closed) = self.closed.take() else { return false };
+        let Some(closed) = self.closed.take().or_else(|| self.reopened.take()) else { return false };
         if self.draft.reopen(closed.points.clone(), closed.straight.clone()).is_none() {
             return false;
         }
@@ -237,7 +233,7 @@ impl PolygonLassoTool {
     fn take(&mut self, event: Option<DraftEvent>, has_selection: bool, document: u64, before: usize) {
         match &event {
             Some(DraftEvent::Started { .. }) => self.forget_closed(),
-            Some(DraftEvent::Closed { points, straight, .. }) => {
+            Some(DraftEvent::Closed { points, straight, .. } | DraftEvent::ClosedLine { points, straight, .. }) => {
                 let closed = ClosedOutline { points: points.clone(), straight: straight.clone(), operation: self.operation, document };
                 self.closed = Some(closed);
                 self.reopened = None;
