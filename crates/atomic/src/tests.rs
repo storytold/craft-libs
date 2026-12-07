@@ -45,6 +45,8 @@ struct Faulty {
     locked_renames: Cell<u32>,
     renames: Cell<u32>,
     permission_error: Option<io::ErrorKind>,
+    /// Simulate a volume without hard links.
+    no_hard_links: bool,
     /// Fail the folder flush after the file is in place with this kind.
     sync_dir_error: Option<io::ErrorKind>,
     /// Simulate a network filesystem exposing the same fixed mode on every new file.
@@ -87,6 +89,9 @@ impl AtomicFs for Faulty {
     }
     fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.events.borrow_mut().push("hard_link");
+        if self.no_hard_links {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "injected: no hard links"));
+        }
         RealFs.hard_link(from, to)
     }
     fn remove(&self, path: &Path) -> io::Result<()> {
@@ -781,4 +786,264 @@ fn sweep_of_a_missing_folder_is_an_error() {
     let d = TempDir::new("sweep_missing");
     let err = sweep_temp_files(&d.0.join("absent"), std::time::Duration::ZERO).err().map(|e| e.kind());
     assert_eq!(err, Some(io::ErrorKind::NotFound));
+}
+
+/// The error a check gives for work canceled while the file was written.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct Canceled;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::fmt::Display for Canceled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("canceled")
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::error::Error for Canceled {}
+
+/// A check that passes until `cancel` is set, then fails with [`Canceled`]; it counts its calls.
+#[cfg(not(target_arch = "wasm32"))]
+fn cancel_check<'a>(cancel: &'a Cell<bool>, calls: &'a Cell<u32>) -> impl Fn(&Path) -> io::Result<()> + 'a {
+    move |_| {
+        calls.set(calls.get() + 1);
+        if cancel.get() { Err(io::Error::other(Canceled)) } else { Ok(()) }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_save_canceled_while_it_is_written_keeps_the_original() {
+    let d = TempDir::new("checked_cancel");
+    let p = d.0.join("doc.craft");
+    std::fs::write(&p, ORIGINAL).ok();
+    let (cancel, calls) = (Cell::new(false), Cell::new(0));
+    let e = atomic_write_checked(
+        &p,
+        |f| {
+            cancel.set(true);
+            f.write_all(b"new content")
+        },
+        cancel_check(&cancel, &calls),
+    );
+    assert!(e.err().and_then(|e| e.into_inner()).is_some_and(|e| e.is::<Canceled>()), "the check's error is returned as it is");
+    assert_eq!(calls.get(), 2);
+    assert_eq!(std::fs::read(&p).ok(), Some(ORIGINAL.to_vec()));
+    assert_no_temp(&d.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_refused_check_stops_the_save_before_anything_is_written() {
+    let d = TempDir::new("checked_refused");
+    let p = d.0.join("doc.craft");
+    let (cancel, calls) = (Cell::new(true), Cell::new(0));
+    let filled = Cell::new(false);
+    let e = atomic_write_checked(
+        &p,
+        |_| {
+            filled.set(true);
+            Ok(())
+        },
+        cancel_check(&cancel, &calls),
+    );
+    assert!(e.is_err());
+    assert!(!filled.get(), "the content was written although the check refused the save");
+    assert_eq!(calls.get(), 1);
+    assert!(!p.exists());
+    assert_no_temp(&d.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_save_canceled_while_the_rename_is_retried_keeps_the_original() {
+    let d = TempDir::new("checked_retry");
+    let p = d.0.join("doc.craft");
+    std::fs::write(&p, ORIGINAL).ok();
+    let fs = Faulty { locked_renames: Cell::new(1), ..Default::default() };
+    let (cancel, calls) = (Cell::new(false), Cell::new(0));
+    let check = |target: &Path| {
+        // Canceled once the first rename has failed on a held file.
+        cancel.set(fs.renames.get() > 0);
+        cancel_check(&cancel, &calls)(target)
+    };
+    let e = replace_with_options(
+        &fs,
+        RenameRetry { attempts: 3, first_delay_ms: 0 },
+        &p,
+        NewFilePermissions::default(),
+        |f| f.write_all(b"new"),
+        Some(&check),
+    );
+    assert!(e.err().and_then(|e| e.into_inner()).is_some_and(|e| e.is::<Canceled>()), "the check's error is returned as it is");
+    assert_eq!(fs.renames.get(), 1);
+    assert_eq!(std::fs::read(&p).ok(), Some(ORIGINAL.to_vec()));
+    assert_no_temp(&d.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_refused_check_is_not_retried_as_a_held_file() {
+    let d = TempDir::new("checked_no_retry");
+    let p = d.0.join("doc.craft");
+    std::fs::write(&p, ORIGINAL).ok();
+    let fs = Faulty::default();
+    let calls = Cell::new(0);
+    let check = |_: &Path| {
+        calls.set(calls.get() + 1);
+        if calls.get() > 1 { Err(io::Error::new(io::ErrorKind::PermissionDenied, "no longer allowed")) } else { Ok(()) }
+    };
+    let e = replace_with_options(
+        &fs,
+        RenameRetry { attempts: 3, first_delay_ms: 0 },
+        &p,
+        NewFilePermissions::default(),
+        |f| f.write_all(b"new"),
+        Some(&check),
+    );
+    assert_eq!(e.map_err(|e| e.to_string()), Err("no longer allowed".to_string()));
+    assert_eq!(calls.get(), 2);
+    assert_eq!(fs.renames.get(), 0);
+    assert_eq!(std::fs::read(&p).ok(), Some(ORIGINAL.to_vec()));
+    assert_no_temp(&d.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_new_file_canceled_before_its_copy_is_not_created() {
+    let d = TempDir::new("checked_new_copy");
+    let p = d.0.join("doc.craft");
+    let fs = Faulty { no_hard_links: true, ..Default::default() };
+    let (cancel, calls) = (Cell::new(false), Cell::new(0));
+    let check = |target: &Path| {
+        // Canceled once the hard link has failed.
+        cancel.set(fs.events.borrow().contains(&"hard_link"));
+        cancel_check(&cancel, &calls)(target)
+    };
+    let e = create_with_options(&fs, &p, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check));
+    assert!(e.err().and_then(|e| e.into_inner()).is_some_and(|e| e.is::<Canceled>()), "the check's error is returned as it is");
+    assert_eq!(calls.get(), 3);
+    assert!(!p.exists());
+    assert_no_temp(&d.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_checked_new_file_is_copied_where_hard_links_fail() {
+    let d = TempDir::new("checked_new_copied");
+    let p = d.0.join("doc.craft");
+    let fs = Faulty { no_hard_links: true, ..Default::default() };
+    let (cancel, calls) = (Cell::new(false), Cell::new(0));
+    assert!(create_with_options(&fs, &p, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&cancel_check(&cancel, &calls))).is_ok());
+    assert_eq!(calls.get(), 3);
+    assert_eq!(std::fs::read(&p).ok(), Some(b"new".to_vec()));
+    assert_no_temp(&d.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_checked_save_that_passes_replaces_the_file() {
+    let d = TempDir::new("checked_pass");
+    let p = d.0.join("doc.craft");
+    std::fs::write(&p, ORIGINAL).ok();
+    let (cancel, calls) = (Cell::new(false), Cell::new(0));
+    assert!(atomic_write_checked(&p, |f| f.write_all(b"new content"), cancel_check(&cancel, &calls)).is_ok());
+    // Twice, or more where a held file makes the rename retry (Windows).
+    assert!(calls.get() >= 2);
+    assert_eq!(std::fs::read(&p).ok(), Some(b"new content".to_vec()));
+    assert_no_temp(&d.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_new_file_canceled_while_it_is_written_is_not_created() {
+    let d = TempDir::new("checked_new_cancel");
+    let p = d.0.join("doc.craft");
+    let (cancel, calls) = (Cell::new(false), Cell::new(0));
+    let e = write_new_checked(
+        &p,
+        |f| {
+            cancel.set(true);
+            f.write_all(b"new content")
+        },
+        cancel_check(&cancel, &calls),
+    );
+    assert!(e.err().and_then(|e| e.into_inner()).is_some_and(|e| e.is::<Canceled>()), "the check's error is returned as it is");
+    assert_eq!(calls.get(), 2);
+    assert!(!p.exists());
+    assert_no_temp(&d.0);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_check_gets_the_target_with_folder_links_resolved() {
+    let d = TempDir::new("checked_folder_link");
+    let real = d.0.join("real");
+    std::fs::create_dir(&real).ok();
+    let linked = d.0.join("linked");
+    std::os::unix::fs::symlink(&real, &linked).ok();
+    let want = std::fs::canonicalize(&real).map(|r| r.join("doc.craft")).ok();
+    let seen = std::cell::RefCell::new(Vec::new());
+    let check = |target: &Path| {
+        seen.borrow_mut().push(target.to_path_buf());
+        Ok(())
+    };
+    assert!(atomic_write_checked(&linked.join("doc.craft"), |f| f.write_all(b"new"), check).is_ok());
+    let split = seen.borrow().len();
+    assert!(write_new_checked(&linked.join("new.craft"), |f| f.write_all(b"new"), check).is_ok());
+    let want_new = want.as_ref().and_then(|w| w.parent()).map(|r| r.join("new.craft"));
+    let seen = seen.into_inner();
+    assert!(split >= 2 && seen.len() >= split + 2, "{seen:?}");
+    assert!(seen[..split].iter().all(|s| Some(s) == want.as_ref()), "{seen:?}");
+    assert!(seen[split..].iter().all(|s| Some(s) == want_new.as_ref()), "{seen:?}");
+}
+
+#[test]
+fn the_check_runs_for_a_bare_file_name_in_the_current_folder() {
+    let seen = std::cell::RefCell::new(Vec::new());
+    let check = |target: &Path| {
+        seen.borrow_mut().push(target.to_path_buf());
+        Ok(())
+    };
+    let d = TempDir::new("checked_bare_name");
+    let Ok(before) = std::env::current_dir() else {
+        panic!("no current folder");
+    };
+    assert!(std::env::set_current_dir(&d.0).is_ok());
+    let want = std::fs::canonicalize(".").ok();
+    let saved = atomic_write_checked(Path::new("doc.craft"), |f| f.write_all(b"new"), check);
+    let split = seen.borrow().len();
+    let created = write_new_checked(Path::new("new.craft"), |f| f.write_all(b"new"), check);
+    let _ = std::env::set_current_dir(before);
+    assert!(saved.is_ok(), "{saved:?}");
+    assert!(created.is_ok(), "{created:?}");
+    let want = want.map(|w| (w.join("doc.craft"), w.join("new.craft")));
+    let seen = seen.into_inner();
+    assert!(split >= 2 && seen.len() >= split + 2, "{seen:?}");
+    assert!(seen[..split].iter().all(|s| want.as_ref().is_some_and(|w| *s == w.0)), "{seen:?}");
+    assert!(seen[split..].iter().all(|s| want.as_ref().is_some_and(|w| *s == w.1)), "{seen:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_check_gets_a_file_name_that_is_not_utf8_unchanged() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let d = TempDir::new("checked_bytes_name");
+    let name = OsStr::from_bytes(b"doc\xff.craft");
+    let new_name = OsStr::from_bytes(b"new\xff.craft");
+    let seen = std::cell::RefCell::new(Vec::new());
+    let check = |target: &Path| {
+        seen.borrow_mut().push(target.file_name().map(OsStr::to_os_string));
+        Ok(())
+    };
+    assert!(atomic_write_checked(&d.0.join(name), |f| f.write_all(b"new"), check).is_ok());
+    let split = seen.borrow().len();
+    assert!(write_new_checked(&d.0.join(new_name), |f| f.write_all(b"new"), check).is_ok());
+    let seen = seen.into_inner();
+    assert!(split >= 2 && seen.len() >= split + 2, "{seen:?}");
+    assert!(seen[..split].iter().all(|s| s.as_deref() == Some(name)), "{seen:?}");
+    assert!(seen[split..].iter().all(|s| s.as_deref() == Some(new_name)), "{seen:?}");
 }
