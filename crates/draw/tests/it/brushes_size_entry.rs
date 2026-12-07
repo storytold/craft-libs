@@ -92,6 +92,16 @@ fn brushes_size_text_that_is_not_a_number_is_refused_on_enter_and_reported() {
 }
 
 #[trial]
+fn brushes_size_a_number_start_too_long_to_read_is_refused_whole() {
+    let (mut fixture, host) = fixture(false);
+    enter(&mut fixture, &format!("{}120abc", "0".repeat(24)));
+    let host = host.borrow();
+    assert_eq!(host.rejected, 1, "refused, not cut to its leading zeros");
+    assert_eq!(host.diameter, 45.0, "the size stays");
+    assert!(host.clamped.is_empty());
+}
+
+#[trial]
 fn brushes_size_valid_and_leading_number_entries_are_not_reported() {
     for (typed, kept) in [("120", 120.0), ("5000", 5000.0), ("12abc", 12.0), ("1,234abc", 1234.0)] {
         let (mut fixture, host) = fixture(false);

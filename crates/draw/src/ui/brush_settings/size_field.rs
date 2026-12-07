@@ -96,15 +96,15 @@ const LEADING_NUMBER_CHARS: usize = 24;
 
 /// The number `text` starts with: the longest start ending in a digit that `reader` reads, so the locale's digit
 /// groups and decimal separator count ("1,234abc" is 1234 in English); `None` when no start reads. Only the start
-/// before the first letter counts, at most [`LEADING_NUMBER_CHARS`] characters, so long entries cost little.
+/// before the first letter counts; one longer than [`LEADING_NUMBER_CHARS`] is refused whole, never cut, so a long
+/// entry costs one scan and cannot commit part of its number.
 fn leading_number(text: &str, reader: &Reader) -> Option<f64> {
     let text = text.trim_start();
-    let end = text
-        .char_indices()
-        .take(LEADING_NUMBER_CHARS)
-        .find(|(_, c)| c.is_alphabetic())
-        .map_or_else(|| text.char_indices().nth(LEADING_NUMBER_CHARS).map_or(text.len(), |(at, _)| at), |(at, _)| at);
+    let end = text.char_indices().find(|(_, c)| c.is_alphabetic()).map_or(text.len(), |(at, _)| at);
     let text = &text[..end];
+    if text.chars().count() > LEADING_NUMBER_CHARS {
+        return None;
+    }
     text.char_indices()
         .filter(|(_, c)| c.is_ascii_digit())
         .map(|(at, c)| &text[..at + c.len_utf8()])
