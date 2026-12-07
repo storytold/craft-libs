@@ -12,8 +12,8 @@ pub(crate) enum Command {
 /// Where the loop sends its work: the mouse, or a recorder in tests.
 pub(crate) trait Sink {
     fn stop(&mut self);
-    /// Plays `pulse`. Returns the repeats the device can't play by itself, and the time from one
-    /// playback's start to the next, for the loop to trigger one at a time.
+    /// Plays `pulse`. Returns the repeats the device can't play by itself, and how long to wait
+    /// after each trigger has gone out before the next, for the loop to trigger one at a time.
     fn start(&mut self, pulse: &Pulse) -> Option<(u8, Duration)>;
     /// One more playback of `pulse`, without repeats. `false` ends the repeats: the device went
     /// away or haptics were turned off.

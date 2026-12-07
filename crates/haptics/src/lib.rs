@@ -133,10 +133,11 @@ impl Pulse {
         self
     }
 
-    /// Plays the waveform `repeats` more times after the first, `period` apart from one start to
-    /// the next (zero: the waveform's own length). A mouse that repeats by itself caps both at its
-    /// own limits ([`Capabilities::max_repeats`]); on any other this crate triggers each repeat, and
-    /// [`Haptics::stop`] or a newer pulse ends them.
+    /// Plays the waveform `repeats` more times after the first, `period` apart (zero: the
+    /// waveform's own length). A mouse that repeats by itself spaces them from one start to the
+    /// next and caps both at its own limits ([`Capabilities::max_repeats`]). On any other this
+    /// crate triggers each repeat a full `period` after the previous one went out, so a slow send
+    /// can widen a gap but never narrow it; [`Haptics::stop`] or a newer pulse ends them.
     pub fn repeat(mut self, repeats: u8, period: Duration) -> Self {
         self.repeats = repeats;
         self.period = period;
