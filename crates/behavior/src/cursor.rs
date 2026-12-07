@@ -79,6 +79,8 @@ pub enum CursorBadge {
     Subtract,
     /// An intersection mark.
     Intersect,
+    /// The eight-arm intersection mark used beside a precise selection crosshair.
+    IntersectStar,
     /// A copy mark.
     Copy,
     /// A not-allowed mark.
