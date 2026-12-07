@@ -11,7 +11,7 @@ use super::{
 use crate::color::Rgba;
 use crate::scale::Radius;
 use crate::theme::{
-    AppOverrides, ContrastIntent, EdgeSeed, ModePins, ModeSeeds, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants,
+    AppOverrides, BasedOn, ContrastIntent, EdgeSeed, ModePins, ModeSeeds, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants,
 };
 use crate::tokens::{ColorToken, KnobShape, RadiusSet, Status, WellShape};
 use crate::{AppIconSetId, AppId, IconPackId, IdError, ThemeId, app_icons, icon_pack};
@@ -180,6 +180,7 @@ impl Parser {
         let id = self.id(raw, ThemeId::parse);
         let name = self.name(raw);
         let version = self.version(raw);
+        let based_on = self.based_on(raw);
         let variants =
             self.choice(raw, "variants", Variants::Both, &[("both", Variants::Both), ("light", Variants::LightOnly), ("dark", Variants::DarkOnly)]);
         let contrast_intent =
@@ -200,6 +201,7 @@ impl Parser {
             name: name.unwrap_or_else(|| id.as_str().to_owned()),
             id,
             version,
+            based_on: based_on?,
             seeds: seeds?,
             mode_seeds: mode_seeds?,
             shape: shape?,
@@ -323,6 +325,16 @@ impl Parser {
         Some(Seeds { neutral: neutral?, accent: accent?, status: status? })
     }
 
+    /// `Some(None)` is a theme made from scratch; the base's `id` is required and its `version` defaults to 1.
+    fn based_on(&mut self, raw: &Map<String, Value>) -> Option<Option<BasedOn>> {
+        let Some(base) = self.optional_object(raw, "based_on") else { return Some(None) };
+        self.at("based_on", |p| {
+            let id = p.id(base, ThemeId::parse);
+            let version = p.version(base);
+            Some(Some(BasedOn { id: id?, version }))
+        })
+    }
+
     /// `Some(None)` is a theme without its own shape.
     fn shape(&mut self, raw: &Map<String, Value>) -> Option<Option<ShapeSeed>> {
         let Some(shape) = self.optional_object(raw, "shape") else { return Some(None) };
@@ -391,14 +403,14 @@ impl Parser {
         Some(RadiusSet { sm: 0.0, control: control?, surface: surface?, window: window?, panel: panel?, button: button?, pill })
     }
 
-    /// The radius offsets; each key is optional and defaults to 0.
+    /// The radius offsets; each key is optional, and a missing one is not set.
     fn radius_offset(&mut self, r: &Map<String, Value>) -> Option<RadiusOffset> {
         let mut get = |key: &str| match r.get(key) {
-            None | Some(Value::Null) => Some(0.0),
-            Some(v) => self.at(key, |p| p.offset(v)),
+            None | Some(Value::Null) => Some(None),
+            Some(v) => self.at(key, |p| p.offset(v)).map(Some),
         };
-        let (control, surface, window) = (get("control"), get("surface"), get("window"));
-        Some(RadiusOffset { control: control?, surface: surface?, window: window? })
+        let (control, surface, window, panel) = (get("control"), get("surface"), get("window"), get("panel"));
+        Some(RadiusOffset { control: control?, surface: surface?, window: window?, panel: panel? })
     }
 
     /// A signed length in logical pixels.

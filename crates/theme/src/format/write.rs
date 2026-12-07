@@ -9,12 +9,13 @@ use crate::tokens::{KnobShape, WellShape};
 use crate::{app_icons, icon_pack};
 
 /// Top-level keys in the order a file lists them; other keys follow, sorted.
-const TOP_ORDER: [&str; 16] = [
+const TOP_ORDER: [&str; 17] = [
     "schema",
     "schema_version",
     "id",
     "name",
     "version",
+    "based_on",
     "variants",
     "contrast_intent",
     "icon_pack",
@@ -75,6 +76,15 @@ fn update(raw: &mut Map<String, Value>, t: &ThemeDef) {
     raw.insert("id".to_owned(), t.id.as_str().into());
     raw.insert("name".to_owned(), t.name.as_str().into());
     raw.insert("version".to_owned(), t.version.into());
+    match &t.based_on {
+        None => {
+            raw.remove("based_on");
+        }
+        Some(base) => with_object(raw, "based_on", |m| {
+            m.insert("id".to_owned(), base.id.as_str().into());
+            m.insert("version".to_owned(), base.version.into());
+        }),
+    }
     let variants = match t.variants {
         Variants::Both => "both",
         Variants::LightOnly => "light",
@@ -150,8 +160,11 @@ fn update_shape(shape: &mut Map<String, Value>, s: &ShapeSeed) {
             shape.remove("radius_offset");
         }
         Some(o) => with_object(shape, "radius_offset", |m| {
-            for (key, v) in [("control", o.control), ("surface", o.surface), ("window", o.window)] {
-                m.insert(key.to_owned(), length(v));
+            for (key, v) in [("control", o.control), ("surface", o.surface), ("window", o.window), ("panel", o.panel)] {
+                match v {
+                    None => m.remove(key),
+                    Some(v) => m.insert(key.to_owned(), number(v)),
+                };
             }
         }),
     }

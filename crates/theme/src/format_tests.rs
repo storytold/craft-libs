@@ -97,25 +97,90 @@ fn round_trip_keeps_values_and_unknown_keys() {
     assert_eq!(format::write(&again).unwrap(), text, "writing is stable");
 }
 
-/// An app's own `shape` replaces the theme's for that app only (WordCraft's rounded-rectangle buttons under
-/// ArtCraft's capsules), and it is written back.
+/// The resolved shape of `theme` for `app` at `size`.
+fn shape_at(theme: &ThemeDef, app: Option<&AppId>, size: Size) -> ShapeTokens {
+    let appearance = Appearance { size, ..super::semantic_tests::app(Mode::Light, Contrast::Standard) };
+    crate::resolve(theme, appearance, app).tokens.shape
+}
+
+fn builtin(id: &str) -> &'static ThemeDef {
+    builtins().iter().find(|t| t.id.as_str() == id).unwrap()
+}
+
+/// An app's own `shape` merges over the theme's field by field for that app only (WordCraft's rounded-rectangle
+/// buttons under ArtCraft's capsules), radius offsets tier by tier; it is written back and checked as a theme's.
 #[test]
-fn an_apps_own_shape_replaces_the_themes_for_that_app() {
+fn an_apps_shape_merges_over_the_themes_key_by_key() {
     let mut v = full();
-    v["apps"]["photocraft"]["shape"] = json!({ "button_radius": 4 });
+    v["shape"] = json!({ "wells": "round", "radius_offset": { "control": 1 } });
+    v["apps"]["photocraft"]["shape"] = json!({ "button_radius": 4, "radius_offset": { "panel": 2 } });
     let file = parse_value(&v).unwrap();
     let id = AppId::parse("photocraft").unwrap();
-    assert_eq!(file.theme.apps.get(&id).and_then(|app| app.shape).and_then(|shape| shape.button_radius), Some(4.0));
-    let appearance = super::semantic_tests::app(Mode::Light, Contrast::Standard);
-    let own = crate::resolve(&file.theme, appearance, Some(&id)).tokens.shape.radius.button;
-    let theirs = crate::resolve(&file.theme, appearance, None).tokens.shape.radius.button;
-    assert_eq!(own, 4.0, "the app's buttons take its own radius");
-    assert_ne!(theirs, 4.0, "other apps keep the theme's");
+    let own = shape_at(&file.theme, Some(&id), Size::Comfortable);
+    let theirs = shape_at(&file.theme, None, Size::Comfortable);
+    assert_eq!((own.radius.button, own.radius.panel), (4.0, 2.0), "the app's own values");
+    assert_eq!((own.radius.control, own.wells), (7.0, WellShape::Round), "the theme's values the app leaves unset");
+    assert_eq!((theirs.radius.button, theirs.radius.panel), (crate::scale::Radius::Full.px(), 0.0), "other apps keep the theme's");
     let written: Value = serde_json::from_str(&format::write(&file).unwrap()).unwrap();
-    assert_eq!(written.pointer("/apps/photocraft/shape/button_radius"), Some(&json!(4.0)));
+    assert_eq!(written.pointer("/apps/photocraft/shape"), Some(&json!({ "button_radius": 4.0, "radius_offset": { "panel": 2.0 } })));
     let mut bad = full();
     bad["apps"]["photocraft"]["shape"] = json!({ "button_radius": -1 });
     assert!(!errors(&bad).is_empty(), "an app's shape is checked as a theme's");
+
+    let artcraft = builtin("craft.artcraft");
+    let wordcraft = AppId::parse("wordcraft").unwrap();
+    assert_eq!(shape_at(artcraft, Some(&wordcraft), Size::Comfortable).radius.button, 4.0, "WordCraft keeps its buttons");
+}
+
+/// `radius_offset.panel` rounds docked panels at every Size, a tier left out is not set and not written, and Soft's
+/// offsets resolve as they always have.
+#[test]
+fn radius_offsets_round_panels_at_every_size_and_keep_old_files() {
+    let mut v = full();
+    v["shape"] = json!({ "radius_offset": { "control": 1, "panel": 2 } });
+    let file = parse_value(&v).unwrap();
+    let (comfortable, compact) = (shape_at(&file.theme, None, Size::Comfortable).radius, shape_at(&file.theme, None, Size::Compact).radius);
+    assert_eq!((comfortable.panel, compact.panel), (2.0, 2.0));
+    assert_eq!((comfortable.control, compact.control), (7.0, 4.0));
+    assert_eq!((comfortable.surface, compact.surface), (8.0, 4.0), "an unset tier keeps the preset's");
+    let written: Value = serde_json::from_str(&format::write(&file).unwrap()).unwrap();
+    assert_eq!(written.pointer("/shape/radius_offset"), Some(&json!({ "control": 1.0, "panel": 2.0 })));
+
+    let soft = builtin("craft.soft");
+    let radii = |size| {
+        let r = shape_at(soft, None, size).radius;
+        [r.control, r.surface, r.window, r.panel, r.button]
+    };
+    assert_eq!(radii(Size::Comfortable), [7.0, 10.0, 14.0, 0.0, 7.0]);
+    assert_eq!(radii(Size::Compact), [4.0, 6.0, 8.0, 0.0, 7.0]);
+}
+
+/// A theme copied from another names its base; the key is written back with its unknown keys, a theme without one
+/// writes nothing, and a base without a well-formed id is an error at its key.
+#[test]
+fn based_on_round_trips_and_is_checked() {
+    let file = parse_value(&full()).unwrap();
+    assert_eq!(file.theme.based_on, None);
+    assert!(!format::write(&file).unwrap().contains("based_on"));
+
+    let mut v = full();
+    v["based_on"] = json!({ "id": "craft.artcraft", "version": 3, "x_base": 1 });
+    let file = parse_value(&v).unwrap();
+    assert_eq!(file.theme.based_on, Some(BasedOn { id: ThemeId::parse("craft.artcraft").unwrap(), version: 3 }));
+    let written: Value = serde_json::from_str(&format::write(&file).unwrap()).unwrap();
+    assert_eq!(written.pointer("/based_on"), Some(&json!({ "id": "craft.artcraft", "version": 3, "x_base": 1 })));
+    v["based_on"] = json!({ "id": "craft.artcraft" });
+    assert_eq!(parse_value(&v).unwrap().theme.based_on.map(|b| b.version), Some(1), "version defaults to 1");
+
+    for (bad, at) in
+        [(json!({ "version": 2 }), "based_on.id: "), (json!({ "id": "Bad Id" }), "based_on.id: "), (json!("craft.artcraft"), "based_on: ")]
+    {
+        let mut v = full();
+        v["based_on"] = bad.clone();
+        let e = errors(&v);
+        assert_eq!(e.len(), 1, "{bad}: {e:?}");
+        assert!(e[0].starts_with(at), "{bad}: {e:?}");
+    }
 }
 
 /// A pack set on a file without one is written; clearing it removes the key and keeps the file's unknown keys; a

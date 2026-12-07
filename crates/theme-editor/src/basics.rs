@@ -404,10 +404,11 @@ const RADII: [RadiusPart; 6] = [
 type OffsetPart = (&'static str, fn(&RadiusOffset) -> f32, fn(&mut RadiusOffset, f32));
 
 /// The tiers a radius offset moves.
-const OFFSETS: [OffsetPart; 3] = [
-    ("Control", |o| o.control, |o, v| o.control = v),
-    ("Surface", |o| o.surface, |o, v| o.surface = v),
-    ("Window", |o| o.window, |o, v| o.window = v),
+const OFFSETS: [OffsetPart; 4] = [
+    ("Control", |o| o.control.unwrap_or(0.0), |o, v| o.control = Some(v)),
+    ("Surface", |o| o.surface.unwrap_or(0.0), |o, v| o.surface = Some(v)),
+    ("Window", |o| o.window.unwrap_or(0.0), |o, v| o.window = Some(v)),
+    ("Panel", |o| o.panel.unwrap_or(0.0), |o, v| o.panel = Some(v)),
 ];
 
 /// A seed's name in the form.

@@ -1268,6 +1268,7 @@ fn new_theme(id: ThemeId, name: &str) -> Result<ThemeFile, format::FormatErrors>
         id,
         name: name.to_owned(),
         version: 1,
+        based_on: None,
         seeds,
         mode_seeds: ModeSeeds::default(),
         shape: None,

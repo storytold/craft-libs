@@ -341,6 +341,7 @@ fn build(scheme: Scheme, brightness: Brightness) -> Arc<ThemeDef> {
         id: theme_id(id),
         name: if is_quiet { "Quiet" } else { "Flat" }.into(),
         version: 1,
+        based_on: None,
         seeds: Seeds {
             neutral: rgb(p.panel),
             accent: rgb(p.accent),

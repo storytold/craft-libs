@@ -165,7 +165,10 @@ fn an_edit_names_the_key_diff_reports_for_it() {
         (&base, Edit::SetReference { slot: PinSlot::theme(), mode: Mode::Light, token: ColorToken::AccentHover, target: ColorToken::AccentSolid }),
         (&pinned, Edit::ClearPin { slot: slot.clone(), mode: Mode::Light, token: ColorToken::TextMuted }),
         (&base, Edit::SetShape(ShapeValue::Radius(Some(radius)))),
-        (&base, Edit::SetShape(ShapeValue::RadiusOffset(Some(RadiusOffset { control: 1.0, surface: 2.0, window: 3.0 })))),
+        (
+            &base,
+            Edit::SetShape(ShapeValue::RadiusOffset(Some(RadiusOffset { control: Some(1.0), surface: Some(2.0), window: Some(3.0), panel: None }))),
+        ),
         (&base, Edit::SetShape(ShapeValue::ButtonRadius(Some(999.0)))),
         (&base, Edit::SetShape(ShapeValue::Edge(Some(EdgeSeed::Bevel { width: 2.0 })))),
         (&base, Edit::SetShape(ShapeValue::Knob(Some(KnobShape::Tab)))),

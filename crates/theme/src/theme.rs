@@ -16,6 +16,9 @@ pub struct ThemeDef {
     pub name: String,
     /// The author's revision of the theme; 1 for a new theme.
     pub version: u32,
+    /// The theme this one was copied from; `None` for a theme made from scratch. Only a record: nothing is
+    /// inherited from the base at run time.
+    pub based_on: Option<BasedOn>,
     /// The colours every token derives from.
     pub seeds: Seeds,
     /// Per-mode seeds that replace the matching `seeds` fields in that mode.
@@ -51,12 +54,30 @@ pub struct AppOverrides {
     pub pins: ModePins,
     /// Fixed colours per mode used only with [`Contrast::High`].
     pub high_contrast: ModePins,
-    /// The app's own shape, in place of the theme's `shape` for that app (an app whose buttons are rounded
-    /// rectangles under a theme of capsules). `None` keeps the theme's.
+    /// The app's own shape, merged over the theme's `shape` field by field for that app (an app whose buttons are
+    /// rounded rectangles under a theme of capsules); see [`ShapeSeed::over`]. `None` keeps the theme's.
     pub shape: Option<ShapeSeed>,
 }
 
+/// The theme a theme was copied from, and that theme's revision when it was copied.
+#[derive(Clone, Debug, PartialEq, Eq, craft_ui_macros::PlainData)]
+pub struct BasedOn {
+    /// The base theme's id.
+    pub id: ThemeId,
+    /// The base theme's `version` at the time of the copy.
+    pub version: u32,
+}
+
 impl ThemeDef {
+    /// The shape in force for `app`: the app's own shape merged over the theme's, or the theme's.
+    pub fn shape_for(&self, app: Option<&AppId>) -> Option<ShapeSeed> {
+        let own = app.and_then(|id| self.apps.get(id)).and_then(|a| a.shape);
+        match (own, self.shape) {
+            (Some(own), Some(theme)) => Some(own.over(theme)),
+            (own, theme) => own.or(theme),
+        }
+    }
+
     /// The seeds `mode` derives from: the theme's `seeds` with that mode's overrides applied.
     pub fn seeds_for(&self, mode: Mode) -> Seeds {
         let o = self.mode_seeds.get(mode);
@@ -260,7 +281,7 @@ pub enum PinLayer {
 pub struct ShapeSeed {
     /// Replaces every radius of the preset.
     pub radius: Option<RadiusSet>,
-    /// Added to the control, surface and window radii in force (the preset's, or `radius`), so a
+    /// Added to the control, surface, window and panel radii in force (the preset's, or `radius`), so a
     /// theme keeps its own shape at every Size. A result below 0 is 0; a "full" radius stays full.
     pub radius_offset: Option<RadiusOffset>,
     /// Replaces the button radius in force (the preset's, or `radius`'s); 999 gives pills.
@@ -273,26 +294,61 @@ pub struct ShapeSeed {
     pub wells: Option<WellShape>,
 }
 
-/// Per-tier additions to the corner radii, in logical pixels.
+impl ShapeSeed {
+    /// This shape over `base`, field by field: each field this shape sets wins, and `radius_offset` merges tier by
+    /// tier. `radius` and `edge` are taken whole.
+    #[must_use]
+    pub fn over(self, base: ShapeSeed) -> ShapeSeed {
+        let radius_offset = match (self.radius_offset, base.radius_offset) {
+            (Some(own), Some(base)) => Some(own.over(base)),
+            (own, base) => own.or(base),
+        };
+        ShapeSeed {
+            radius: self.radius.or(base.radius),
+            radius_offset,
+            button_radius: self.button_radius.or(base.button_radius),
+            edge: self.edge.or(base.edge),
+            knob: self.knob.or(base.knob),
+            wells: self.wells.or(base.wells),
+        }
+    }
+}
+
+/// Per-tier additions to the corner radii, in logical pixels. A tier left `None` is not set: it adds nothing, and an
+/// app's shape leaves the theme's value for it in force.
 #[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct RadiusOffset {
     /// Added to `control`.
-    pub control: f32,
+    pub control: Option<f32>,
     /// Added to `surface`.
-    pub surface: f32,
+    pub surface: Option<f32>,
     /// Added to `window`.
-    pub window: f32,
+    pub window: Option<f32>,
+    /// Added to `panel`.
+    pub panel: Option<f32>,
 }
 
 impl RadiusOffset {
-    /// `radius` with the offsets added; `panel`, `button` and `pill` are not offset.
+    /// `radius` with the offsets added; `button` and `pill` are not offset.
     pub fn apply(self, radius: RadiusSet) -> RadiusSet {
-        let add = |r: f32, d: f32| if r >= crate::scale::Radius::Full.px() { r } else { (r + d).max(0.0) };
+        let add = |r: f32, d: Option<f32>| if r >= crate::scale::Radius::Full.px() { r } else { (r + d.unwrap_or(0.0)).max(0.0) };
         RadiusSet {
             control: add(radius.control, self.control),
             surface: add(radius.surface, self.surface),
             window: add(radius.window, self.window),
+            panel: add(radius.panel, self.panel),
             ..radius
+        }
+    }
+
+    /// These offsets with each tier they leave unset taken from `base`.
+    #[must_use]
+    pub fn over(self, base: RadiusOffset) -> RadiusOffset {
+        RadiusOffset {
+            control: self.control.or(base.control),
+            surface: self.surface.or(base.surface),
+            window: self.window.or(base.window),
+            panel: self.panel.or(base.panel),
         }
     }
 }

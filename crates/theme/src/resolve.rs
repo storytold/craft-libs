@@ -180,8 +180,7 @@ fn resolve_concrete(theme: &ThemeDef, appearance: Appearance, app: Option<&AppId
     let mut preset = set.base;
     sizes.apply_base(appearance.size, &mut preset);
 
-    // An app's own shape replaces the theme's for that app.
-    let seed = app.and_then(|id| theme.apps.get(id)).and_then(|own| own.shape).or(theme.shape);
+    let seed = theme.shape_for(app);
     let radius = seed.and_then(|s| s.radius).unwrap_or(preset.radius);
     let radius = seed.and_then(|s| s.radius_offset).map_or(radius, |o| o.apply(radius));
     let radius = RadiusSet { button: seed.and_then(|s| s.button_radius).unwrap_or(radius.button), ..radius };
