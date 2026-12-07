@@ -430,6 +430,30 @@ fn an_enhanced_metafile_is_copied_within_the_limit() {
     assert_eq!(read(&records, true, 40), (None, 0));
 }
 
+/// An enhanced metafile whose handle cannot be retrieved is passed over, so a read that asks for text or a bitmap
+/// after it still finds them; one over the limit is `TooLarge`.
+#[test]
+fn an_enhanced_metafile_that_cannot_be_retrieved_is_passed_over() {
+    use super::read_enhmetafile_with;
+    use crate::clipboard::types::ClipboardError;
+    let records: Vec<u8> = (0..40).collect();
+    let read = |held: Option<&[u8]>, limit: u64| {
+        read_enhmetafile_with(
+            |buffer| {
+                let records = held?;
+                if let Some(buffer) = buffer {
+                    buffer.copy_from_slice(records);
+                }
+                Some(records.len() as u32)
+            },
+            limit,
+        )
+    };
+    assert!(matches!(read(None, 40), Ok(None)));
+    assert!(matches!(read(Some(&records), 39), Err(ClipboardError::TooLarge { limit: 39 })));
+    assert_eq!(read(Some(&records), 40).ok().flatten(), Some(records.clone()));
+}
+
 /// Ported from VectorCraft. Clipboard data is copied only when the size the clipboard gives is from 1 byte to the
 /// limit, and the copy is not asked for otherwise.
 #[test]

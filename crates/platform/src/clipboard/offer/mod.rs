@@ -275,6 +275,20 @@ fn enhmetafile_bits(mut bits: impl FnMut(Option<&mut [u8]>) -> u32, limit: usize
     })
 }
 
+/// The enhanced metafile the clipboard holds, as the bytes of an EMF file ([`enhmetafile_bits`]). `bits` is
+/// `GetEnhMetaFileBits` on the clipboard's handle, `None` when the handle cannot be retrieved. A metafile that
+/// cannot be retrieved gives `Ok(None)`, so a read that asks for other formats after it goes on to them; one of
+/// more than `limit` bytes gives `TooLarge`.
+#[cfg(any(windows, test))]
+fn read_enhmetafile_with(mut bits: impl FnMut(Option<&mut [u8]>) -> Option<u32>, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    let Some(size) = bits(None) else { return Ok(None) };
+    if u64::from(size) > limit {
+        return Err(ClipboardError::TooLarge { limit });
+    }
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    Ok(enhmetafile_bits(|buffer| bits(buffer).unwrap_or(0), limit))
+}
+
 /// How many bytes of a UTF-16 block of `size` bytes are copied to read text of at most `limit` bytes of UTF-8: every
 /// two bytes of UTF-16 are at least one byte of UTF-8, so the text and its NUL lie within `2 * limit + 2` bytes, and
 /// nothing past them is copied however large the block is.

@@ -15,7 +15,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use clipboard_win::{Clipboard, EnumFormats, formats as cf, raw};
 
 use super::{
-    MAX_FILE_LIST_BYTES, Plan, Primary, arboard_write, drop_files_within, enhmetafile_bits, read_padded, read_stable, utf16_prefix, utf16_text,
+    MAX_FILE_LIST_BYTES, Plan, Primary, arboard_write, drop_files_within, read_enhmetafile_with, read_padded, read_stable, utf16_prefix, utf16_text,
     wrap_cf_html,
 };
 use crate::clipboard::dib::{Copied, Decoded, opaque_bmp, png_image, read_dibs, read_result};
@@ -236,20 +236,15 @@ fn copy_bitmap(format: u32, limit: u64) -> Copied {
 }
 
 /// The enhanced metafile the clipboard holds, as the bytes of an EMF file, at most `limit` of them; its size is
-/// asked first and nothing is copied when it is 0 or over `limit` ([`enhmetafile_bits`]).
+/// asked first and nothing is copied when it is 0 or over `limit`. A metafile that cannot be retrieved gives `Ok(None)`
+/// ([`read_enhmetafile_with`]).
 fn read_enhmetafile(limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
     let _open = open()?;
     if !raw::is_format_avail(cf::CF_ENHMETAFILE) {
         return Ok(None);
     }
     // `_open` keeps the clipboard open for both calls, so both read the same metafile.
-    let size = craft_win32::clipboard_enhmetafile_bits(None)
-        .ok_or_else(|| ClipboardError::Other("the clipboard's enhanced metafile could not be retrieved".to_owned()))?;
-    if u64::from(size) > limit {
-        return Err(ClipboardError::TooLarge { limit });
-    }
-    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    Ok(enhmetafile_bits(|buffer| craft_win32::clipboard_enhmetafile_bits(buffer).unwrap_or(0), limit))
+    read_enhmetafile_with(craft_win32::clipboard_enhmetafile_bits, limit)
 }
 
 /// The clipboard's text (`CF_UNICODETEXT`) up to its first NUL, at most `limit` bytes of UTF-8. Only the start of
