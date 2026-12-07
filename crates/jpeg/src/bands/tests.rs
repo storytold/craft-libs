@@ -675,14 +675,23 @@ fn four_component_samples_are_ink_amounts() {
 }
 
 /// `decode` reads a frame in bands only where that gives the whole-image decode's result:
-/// segments after the scan that the whole-image decode parses and ignores keep the band path;
-/// ones it acts on or refuses, damaged data and a frame over its own limit send the file to it.
+/// segments after the scan that the whole-image decode parses and ignores, and damaged data past
+/// the first MCU, keep the band path; segments it acts on or refuses, data that fails at once
+/// and a frame over its own limit send the file to it.
 #[test]
 fn decode_reads_in_bands_only_where_the_result_is_the_same() {
     let s = Stream { restart: 4, ..Stream::new(61, 45, &[(2, 2), (1, 1), (1, 1)], 0, 3) }.encode();
     let body = &s[..s.len() - 2];
     let with = |tail: &[u8]| [body, tail].concat();
     let table = [&[0xFF, 0xDB, 0x00, 0x43, 0x00][..], &[1; 64], &[0xFF, 0xD9]].concat();
+    // Damaged data in a file with restart intervals: the bands do not resume at the next marker,
+    // as the whole-image decode does not.
+    let mut flipped = s.clone();
+    let at = flipped.len() / 2;
+    flipped[at] ^= 0x5A;
+    assert!(decode(&flipped, &Limits::default(), None).is_ok_and(|d| d.damaged));
+    let sos = s.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+    let data = sos + 2 + usize::from(u16::from_be_bytes([s[sos + 2], s[sos + 3]]));
     let cases = [
         (s.clone(), true, "the plain file"),
         (with(&[0xFF, 0xE1, 0x00, 0x04, 0x01, 0x02, 0xFF, 0xD9]), true, "application data after the scan"),
@@ -691,7 +700,9 @@ fn decode_reads_in_bands_only_where_the_result_is_the_same() {
         (with(&[0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]), false, "another scan"),
         (with(&[0xFF, 0xC0, 0x00, 0x02]), false, "another frame"),
         (with(&[0xFF, 0xE1, 0x00, 0x40]), false, "a segment past the end"),
-        (s[..s.len() * 3 / 4].to_vec(), false, "data cut short"),
+        (s[..s.len() * 3 / 4].to_vec(), true, "data cut short"),
+        (flipped, true, "a corrupt byte"),
+        (s[..data].to_vec(), false, "no data: the first MCU fails"),
     ];
     for (t, banded, what) in &cases {
         assert_eq!(super::decode_whole(t, &Limits::default(), None).is_some(), *banded, "{what}");

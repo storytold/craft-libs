@@ -340,6 +340,8 @@ impl<'a> Bands<'a> {
             fresh: true,
             skip_to: 0,
             damaged: false,
+            resume: true,
+            first_bad: None,
         }
     }
 }
@@ -378,6 +380,11 @@ pub struct Reader<'b> {
     /// MCUs before this one are left at zero coefficients (damaged data).
     skip_to: usize,
     damaged: bool,
+    /// Whether decoding resumes at the next restart marker after damaged data; without it the
+    /// rest of the scan stays at zero, as in the whole-image decode.
+    resume: bool,
+    /// The MCU of the first code that did not decode, if any.
+    first_bad: Option<usize>,
 }
 
 impl<'b> Reader<'b> {
@@ -459,7 +466,12 @@ impl<'b> Reader<'b> {
                             // The rest of the restart interval (or of the scan) stays at zero;
                             // the partly decoded block is kept, as the whole-image decode keeps it.
                             self.damaged = true;
-                            self.skip_to = i.checked_div(b.restart).map_or(usize::MAX, |k| (k + 1) * b.restart);
+                            self.first_bad.get_or_insert(i);
+                            self.skip_to = match b.restart {
+                                0 => usize::MAX,
+                                _ if !self.resume => usize::MAX,
+                                n => (i / n + 1) * n,
+                            };
                         }
                         idct_block(&blk, self.dec.last, &c.q, &self.idct, 255.0, out, c.stride);
                     }
@@ -537,9 +549,11 @@ impl<'b> Reader<'b> {
 /// without the whole-image buffers of coefficients and reconstructed samples, which cost more
 /// to fill than the decoding itself. `None` wherever the whole-image decode could give
 /// something else, which then decodes the file itself: when it would refuse the frame against
-/// `limits`, when the data is damaged (it does not resume at restart markers, and it refuses a
-/// scan that fails at once), or when anything after the scan would change its result (another
-/// scan or frame, a segment it cannot parse or that runs past the end).
+/// `limits`, when the data fails at its first MCU (which it refuses), or when anything after the
+/// scan would change its result (another scan or frame, a segment it cannot parse or that runs
+/// past the end). Damaged data past the first MCU is decoded here as there: the rest of the scan
+/// at zero coefficients (no resuming at restart markers), [`Decoded::damaged`] set. Data left
+/// over after the last MCU, which [`Reader::damaged`] reports, is not damage to it.
 pub(crate) fn decode_whole(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>) -> Option<Decoded> {
     let bands = Bands::new(bytes, limits, adobe_transform).ok()?;
     check_frame(&bands.header, limits).ok()?;
@@ -550,11 +564,14 @@ pub(crate) fn decode_whole(bytes: &[u8], limits: &Limits, adobe_transform: Optio
     let (w, h, nc) = (bands.width, bands.height, bands.comps.len());
     let mut out = vec![0u8; w * h * nc];
     let mut reader = bands.reader();
+    reader.resume = false;
     reader.decode_into(&mut out).ok()?;
-    if reader.damaged() {
-        return None;
-    }
-    Some(Decoded { width: w as u32, height: h as u32, components: nc as u8, samples: Samples::U8(out), damaged: false })
+    let damaged = match reader.first_bad {
+        None => false,
+        Some(0) => return None,
+        Some(_) => true,
+    };
+    Some(Decoded { width: w as u32, height: h as u32, components: nc as u8, samples: Samples::U8(out), damaged })
 }
 
 /// Whether the marker segments from `i` on, as the whole-image decode reads them after a scan,
