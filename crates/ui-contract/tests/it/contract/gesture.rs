@@ -108,12 +108,11 @@ fn a_canceled_gesture_shows_and_binds_the_value_it_began_with() {
     assert!(show(Step::Cancel, &mut value).events.is_empty(), "a cancel with no gesture reports nothing");
 }
 
-/// A gesture's `Begin` comes in the pass of its first proposal that changes the value, together with that proposal's
-/// `Update`; opening a gesture and proposing the value it began with report nothing, and a gesture that never changes
-/// the value reports only its commit, with the value it began with on both sides (L-117: the commit is the user's
-/// confirmation).
+/// A gesture that changes nothing is still a gesture: `begin` reports its `Begin`, and its commit carries the value it
+/// began with on both sides, so an undo merge can tell it opened no step (L-125) while other readers still see that
+/// the user acted.
 #[trial]
-fn a_gesture_begins_with_its_first_changing_proposal() {
+fn an_unchanged_gesture_begins_and_commits_its_start_value() {
     let mut frames = Frames::new();
     let mut value = 4u8;
     let mut show = |step: Step, value: &mut u8| {
@@ -124,22 +123,14 @@ fn a_gesture_begins_with_its_first_changing_proposal() {
         });
         out.unwrap().events.iter().cloned().collect::<Vec<EditEvent<u8>>>()
     };
-    assert!(show(Step::Begin, &mut value).is_empty(), "opening a gesture reports nothing");
-    assert!(show(Step::Propose(4), &mut value).is_empty(), "a proposal of the start value reports nothing");
-    let changed = show(Step::Propose(6), &mut value);
+    let began = show(Step::Begin, &mut value);
+    assert!(matches!(began.as_slice(), [EditEvent::Begin { before: Mixed::Same(4), .. }]), "begin reports the gesture: {began:?}");
+    let ended = show(Step::Commit, &mut value);
     assert!(
-        matches!(changed.as_slice(), [EditEvent::Begin { before: Mixed::Same(4), .. }, EditEvent::Update { value: 6, .. }]),
-        "the first change brings the Begin, with the start value, and its Update: {changed:?}"
+        matches!(ended.as_slice(), [EditEvent::Commit { before: Mixed::Same(4), after: 4, .. }]),
+        "an unchanged gesture commits its start value on both sides: {ended:?}"
     );
-    assert!(matches!(show(Step::Commit, &mut value).as_slice(), [EditEvent::Commit { .. }]), "the announced gesture commits");
-    assert_eq!(value, 6, "the binding took the change");
-    assert!(show(Step::Begin, &mut value).is_empty(), "a second gesture opens silently");
-    assert!(show(Step::Propose(6), &mut value).is_empty(), "it proposes only the value it began with");
-    let unchanged = show(Step::Commit, &mut value);
-    assert!(
-        matches!(unchanged.as_slice(), [EditEvent::Commit { before: Mixed::Same(6), after: 6, .. }]),
-        "a gesture that changed nothing reports only its commit, unchanged: {unchanged:?}"
-    );
+    assert_eq!(value, 4, "the binding keeps its value");
 }
 
 /// The note a gesture sets is readable outside the pass while the gesture runs, a refused proposal leaves the last
