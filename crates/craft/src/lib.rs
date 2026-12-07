@@ -331,6 +331,8 @@ pub use craft_print as print;
 pub use craft_proof as proof;
 #[cfg(feature = "proto")]
 pub use craft_proto as proto;
+#[cfg(feature = "prproj")]
+pub use craft_prproj as prproj;
 #[cfg(feature = "ps")]
 pub use craft_ps as ps;
 #[cfg(feature = "psd")]

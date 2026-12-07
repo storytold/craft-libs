@@ -1873,6 +1873,7 @@ dependencies = [
  "craft-print",
  "craft-proof",
  "craft-proto",
+ "craft-prproj",
  "craft-ps",
  "craft-psd",
  "craft-pst",
@@ -2071,6 +2072,7 @@ name = "craft-atomic"
 version = "0.1.0"
 dependencies = [
  "rustix 1.1.6",
+ "winapi-util",
 ]
 
 [[package]]
@@ -4031,6 +4033,20 @@ dependencies = [
  "log",
  "proptest",
  "zeroize",
+]
+
+[[package]]
+name = "craft-prproj"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "craft-testkit",
+ "craft-timeline",
+ "flate2",
+ "roxmltree 0.21.2",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

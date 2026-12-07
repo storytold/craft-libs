@@ -135,6 +135,7 @@ craft-plotter = { workspace = true, optional = true }
 craft-png = { workspace = true, optional = true }
 craft-pptx = { workspace = true, optional = true }
 craft-prc = { workspace = true, optional = true }
+craft-prproj = { workspace = true, optional = true }
 craft-psd = { workspace = true, optional = true }
 craft-pst = { workspace = true, optional = true }
 craft-raster-codecs = { workspace = true, optional = true }
@@ -823,6 +824,8 @@ print = ["dep:craft-print"]
 proof = ["dep:craft-proof"]
 
 proto = ["dep:craft-proto"]
+
+prproj = ["dep:craft-prproj"]
 
 ps = ["dep:craft-ps"]
 ps-read = ["ps", "craft-ps/read"]
