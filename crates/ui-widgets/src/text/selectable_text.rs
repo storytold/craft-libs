@@ -118,7 +118,17 @@ impl Component for SelectableText<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        ui.selectable_text(TEXT, cx.content_rect, &self.run(cx.style.text.role).color(cx.resolve(&cx.style.text.color)));
+        // A layout may give the text more room than it measured (`Sizing::FillWidth`): a capped wrapping text still
+        // wraps at its cap, from the start edge, as it measured.
+        let mut rect = cx.content_rect;
+        if let Some(width) = self.max_width.filter(|width| self.wrap != Wrap::Line && rect.width() > *width) {
+            if cx.env.direction().is_rtl() {
+                rect.min.x = rect.max.x - width;
+            } else {
+                rect.max.x = rect.min.x + width;
+            }
+        }
+        ui.selectable_text(TEXT, rect, &self.run(cx.style.text.role).color(cx.resolve(&cx.style.text.color)));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
