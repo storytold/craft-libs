@@ -4,7 +4,9 @@ A `.prproj` is gzip-compressed XML (plain XML is read too) with root `PremiereDa
 is a direct child of the root and carries an `ObjectID` or an `ObjectUID`; objects point to each
 other with `ObjectRef` (to an `ObjectID`) or `ObjectURef` (to an `ObjectUID`). The reader indexes
 both maps once and follows only the reference chains below; display names never resolve a
-reference, except for the warned title fallback described under Sources.
+reference, except for the warned title fallback described under Sources. A value is an element's
+text before its first child element, trimmed; comments inside it are skipped, so
+`shoot<!-- x -->.mov` reads as `shoot.mov`.
 
 Everything here comes from structural observations of user-owned project XML and the MIT-licensed
 LLM Video Editor parser (see Origin). No Adobe application code, proprietary documentation or
@@ -25,7 +27,8 @@ group.
 - **Sample rate**: `AudioTrackGroup/TrackGroup/FrameRate` is ticks per sample (it must divide the
   tick rate; 8 kHz to 384 kHz). None when absent.
 - **Frame size**: the video track group's `FrameRect` (`left,top,right,bottom`, a sibling of the
-  inner `TrackGroup`), else `MZ.Sequence.PreviewFrameSizeWidth/Height`, else 1920 × 1080. The
+  inner `TrackGroup`), else `MZ.Sequence.PreviewFrameSizeWidth/Height` (read only without a
+  `FrameRect`), else 1920 × 1080. The
   preview size can differ from the frame (a 2560 × 1440 sequence previewing at 1920 × 1080). At
   most 32,768 per side and 268,435,456 pixels.
 - **Work area**: `MZ.WorkOutPoint`.
@@ -75,10 +78,12 @@ corruption elsewhere.
 `SequenceSource/Sequence` → `Sequence` (a nested sequence, by ObjectUID). Nesting deeper than 64
 sequences, or cyclic, is an error.
 
-- **Media path**: `ActualMediaFilePath`, else `FilePath`, resolved against the project folder. A
-  path saved on the other system family (POSIX against a Windows drive or share, or the reverse) is
+- **Media path**: `ActualMediaFilePath` (an empty one counts as absent), else `FilePath`, resolved
+  against the project folder. A path saved on the other system family (POSIX against a Windows
+  drive or share, `\\server\share` or `//server/share`, or the reverse) is
   replaced by `RelativePath` resolved against the folder; a `RelativePath` that names a drive
   (`..\..\C:\...`) is never used. `Document::relative_media` keeps each path's relative fallback
+  (none when media saved the same path with different relative paths)
   and `Document::saved_media` the path as saved, for an app's media search. Finding files on disk
   is the app's. Every path is untrusted text from the file: it may be absolute, climb out of the
   project folder with `..`, or name a `\\server` share, and an app must check it before opening it.
@@ -89,7 +94,8 @@ sequences, or cyclic, is an error.
 - **Adjustment layers**: a video clip whose `SubClip/MasterClip` has `IsAdjustmentLayer`, over
   generated black video.
 - **Title fallback**: when the chain cannot be resolved, a unique media title or sequence name
-  equal to the clip's label is used, with a warning; an ambiguous title is refused and reported. A
+  equal to the clip's label is used, with a warning; an ambiguous title (media naming different
+  paths, or a path and media without one) is refused and reported. A
   chain that resolves to `Media` without a stored path stays without one: another media item with
   the same title is a different file.
 
@@ -102,7 +108,8 @@ sequences, or cyclic, is an error.
 - `ClipProjectItem` → `MasterClip`, named by its `Name` (a rename in the panel), else the panel
   item's. Its clips' sources give a nested sequence, media, generated media or an adjustment layer.
   A media source whose `Content` holds `StartBoundary`/`EndBoundary` (media ticks) and
-  `BoundariesAreHard` makes it a subclip; unreadable or inverted boundaries skip it with a warning.
+  `BoundariesAreHard` makes it a subclip; unreadable or inverted boundaries, or only one of the
+  two, skip it with a warning.
   Graphic canvases and caption sources are not panel items.
 
 A project with bins or panel items but no sequence is still a document; one with neither is
@@ -140,7 +147,8 @@ identifying as `AE.Impact_Blur_FX`).
 - **Intrinsic audio** (`Internal Volume …`, `Internal Channel Volume …`), matched by `Param@Index`
   because `Name` is localised (`Nivel`, `Izquierda`, `Derecha`): Volume is Mute 0, Level 1; Channel
   Volume is Bypass 0, Left 1, Right 2. Levels are normalised 0..1: 0.17782794 is 0 dB and zero is
-  silence (`level_db`). Mute and bypass automation is reported, not read.
+  silence (`level_db`). An active mute or bypass (`CurrentValue`, else the `StartKeyframe` value)
+  and mute or bypass automation are reported, not read.
 - **Lumetri** (`AE.ADBE Lumetri`, `ADBE Lumetri`), on video clips: scalar controls by stable
   `ParameterID` (works when `ParameterControlType` is omitted and labels repeat): 3 `basic_on`,
   7 `temperature`, 8 `tint`, 11 `exposure`, 12 `contrast`, 13 `highlights`, 14 `shadows`,
