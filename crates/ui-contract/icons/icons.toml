@@ -55,7 +55,7 @@ stroke_drawings = [
     "stroke-align-inside", "stroke-align-outside", "stroke-cap-butt", "stroke-cap-round",
     "stroke-cap-square", "stroke-join-bevel", "stroke-join-miter", "stroke-join-round", "symmetry-diagonal",
     "symmetry-dual", "symmetry-horizontal", "symmetry-vertical", "sync-lock", "text-align-bottom",
-    "text-align-middle", "text-align-top", "track-mic", "track-sync-lock"
+    "text-align-middle", "text-align-top", "track-lock-open", "track-mic", "track-sync-lock"
 ]
 
 [[set]]
@@ -2309,6 +2309,11 @@ phosphor = "sync-lock"
 name = "track_sync_lock"
 directional = false
 phosphor = "track-sync-lock"  # drawn: a padlock with a check (a video editor's track header sync lock)
+
+[[icon]]
+name = "track_lock_open"
+directional = false
+phosphor = "track-lock-open"  # drawn: a padlock whose shackle is lifted clear of its body, open on one side (a video editor's unlocked track)
 
 [[icon]]
 name = "track_mic"

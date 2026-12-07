@@ -33,7 +33,7 @@ use craft_ui::primitives::{IconSpec, PaintShape, RectSide, RuleKind, TextRun};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, DataColor, Flags, Stateful, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
+use craft_ui::style::{ComponentStyle, DataColor, Flags, GlyphRole, Stateful, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
 use egui::{CornerRadius, Pos2, Rect, Response, Ui, Vec2};
 use std::sync::Arc;
 
@@ -213,9 +213,8 @@ pub struct HeaderColumns {
     /// The targeting column's width: under `HeaderLayout::LabelTarget` its widest name tile, and at least a switch's;
     /// else a switch's.
     pub target: f32,
-    /// The room each glyph and lettered switch column and each host button column adds past its face's own, so
-    /// neighbouring faces stand apart (`TimelineLook::Video`, as a video editor spaces its header's buttons); 0 under
-    /// the standard look. A lettered face keeps its measured width in its wider cell.
+    /// The room the colour strip's column adds before the first switch under `TimelineLook::Video`, so the switches
+    /// stand where a video editor's header puts them, one control height apart; 0 under the standard look.
     pub spread: f32,
     /// How the headers lay out the name and the targeting switch.
     pub layout: HeaderLayout,
@@ -228,8 +227,6 @@ pub struct HeaderColumns {
     /// buttons its own tracks have. The headers are as wide as the widest pane's; [`for_tracks`](Self::for_tracks) gives
     /// a pane its own columns. Empty under the other layout and in a pane's own columns.
     lines: Vec<PaneLine>,
-    /// What a lettered switch's cell adds to its face's width ([`face_spread`]).
-    letter_room: f32,
 }
 
 /// The switches after the targeting one and the host buttons that the tracks of one pane have, in header order.
@@ -284,9 +281,11 @@ impl HeaderColumns {
                 patch_face(&words, layout, &sample, true).id_salt(("header.patch", at)).measure_in(ui, Proposal::Ideal).x
             })
             .fold(switch, f32::max);
-        // The lettered Mute and Solo faces, as wide as their letter with the button's sides.
+        // The lettered Mute and Solo faces, as wide as their letter with the button's sides; under the video look
+        // every header button stands one control height from the next, a lettered one too (`HeaderFaces`).
+        let video = env.get::<TimelineLook>() == TimelineLook::Video;
         let letters = match env.get::<SwitchFaces>() {
-            SwitchFaces::Letters => [SwitchMeaning::Mute, SwitchMeaning::Solo]
+            SwitchFaces::Letters if !video => [SwitchMeaning::Mute, SwitchMeaning::Solo]
                 .into_iter()
                 .enumerate()
                 .map(|(at, meaning)| letter_face(&words, meaning, false).id_salt(("header.letter", at)).measure_in(ui, Proposal::Ideal).x)
@@ -332,21 +331,9 @@ impl HeaderColumns {
         } else {
             Vec::new()
         };
-        let (spread, letter_room) = face_spread(&env.tokens, env.get::<TimelineLook>());
-        let mut header = HeaderColumns {
-            switches,
-            name: 0.0,
-            switch,
-            patch,
-            letters,
-            target,
-            spread,
-            letter_room,
-            layout,
-            actions,
-            switch_parts: Vec::new(),
-            lines,
-        };
+        let spread = HeaderFaces::of(&env.tokens, env.get::<TimelineLook>()).spread;
+        let mut header =
+            HeaderColumns { switches, name: 0.0, switch, patch, letters, target, spread, layout, actions, switch_parts: Vec::new(), lines };
         header.name = match dragged {
             Some(width) => (width - header.extent()).max(0.0),
             // The detail line runs under the switches after the targeting one, and a pane's name column takes what its
@@ -374,26 +361,25 @@ impl HeaderColumns {
         header
     }
 
-    /// The colour strip's width.
+    /// The colour strip's column width: the strip and the [`spread`](Self::spread) after it.
     pub fn strip(&self) -> f32 {
-        self.switch * STRIP_SHARE
+        self.switch * STRIP_SHARE + self.spread
     }
 
     /// The width of the switch column `key`: the source patch's own, the lettered and the targeting switches' own, else
-    /// one switch; a glyph or lettered switch with the [`spread`](Self::spread) between faces.
+    /// one switch.
     pub fn switch_width(&self, key: &ColumnKey) -> f32 {
         match () {
             _ if *key == SOURCE_PATCH => self.patch,
-            _ if *key == MUTE || *key == SOLO => self.letters + self.letter_room,
-            _ if *key == TARGET && self.layout == HeaderLayout::LabelTarget => self.target,
-            _ if *key == TARGET => self.target + self.spread,
-            _ => self.switch + self.spread,
+            _ if *key == MUTE || *key == SOLO => self.letters,
+            _ if *key == TARGET => self.target,
+            _ => self.switch,
         }
     }
 
-    /// The width of a host button's column: one switch with the [`spread`](Self::spread).
+    /// The width of a host button's column: one switch.
     pub fn action_width(&self) -> f32 {
-        self.switch + self.spread
+        self.switch
     }
 
     /// The number of switch columns every pane has: under `HeaderLayout::LabelTarget` those up to the targeting one,
@@ -450,18 +436,31 @@ impl HeaderColumns {
     }
 }
 
-/// The room between neighbouring header faces under `look`, as `(spread, letter_room)`: under `TimelineLook::Video` a
-/// glyph switch's or host button's cell is a switch wide and the tight gap more, and a lettered switch's cell adds to
-/// its face's width the room a glyph's face leaves in such a cell, so every face on the line stands the same distance
-/// from the next, as a video editor spaces its header's buttons; under the standard look the faces fill their cells
-/// as before, `(0, 0)`.
-fn face_spread(tokens: &UiTokens, look: TimelineLook) -> (f32, f32) {
-    match look {
-        TimelineLook::Video => {
-            let spread = tokens.space.gap.tight;
-            (spread, spread + (tokens.size.control.md - tokens.size.control.sm).max(0.0))
+/// How the header's switch and button faces sit in their cells under a timeline look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HeaderFaces {
+    /// The room the colour strip's column adds before the first switch ([`HeaderColumns::spread`]).
+    spread: f32,
+    /// The side of a glyph face in its cell, and the height of a lettered Mute or Solo face.
+    side: f32,
+    /// Whether the faces are a video editor's: every header button one control height from the next, each face that
+    /// height less the control pad (so neighbouring faces stand the pad apart), a lettered face as high and as wide as
+    /// its cell leaves with the tight gap each side; the output eye and the keyframe lane switch drawn bare.
+    video: bool,
+}
+
+impl HeaderFaces {
+    /// The faces under `look`: under `TimelineLook::Video` a video editor's, the strip's column a half control wide
+    /// so the patch, the lock and the targeting tile stand at a control height's pitch from the header's start;
+    /// else the small control's square in a cell its measured width.
+    fn of(tokens: &UiTokens, look: TimelineLook) -> HeaderFaces {
+        let (md, sm) = (tokens.size.control.md, tokens.size.control.sm);
+        match look {
+            TimelineLook::Video => {
+                HeaderFaces { spread: md * (0.5 - STRIP_SHARE), side: (md - tokens.space.pad.control).clamp(0.0, sm), video: true }
+            }
+            _ => HeaderFaces { spread: 0.0, side: sm, video: false },
         }
-        _ => (0.0, 0.0),
     }
 }
 
@@ -845,6 +844,11 @@ pub struct TrackRowStyle {
     hover: StyleColor,
     /// Under `TimelineLook::Video`, the sync lock's bare glyph while on and while off: muted, and faint off.
     sync_lock: (StyleColor, StyleColor),
+    /// Under `TimelineLook::Video`, a host's plain toggle button's bare glyph (the keyframe lane switch) while on and
+    /// while off: the track keyframe line's yellow, and the disabled ink off.
+    lane_switch: (StyleColor, StyleColor),
+    /// The room after the colour strip in its column ([`HeaderColumns::spread`]), left unpainted.
+    strip_spread: f32,
     /// Between the strip and the name, and the indent of one level of depth.
     pad: f32,
     /// The reach of a height edge each side of the row's boundary.
@@ -931,6 +935,17 @@ impl<'r> TrackRow<'r> {
             .collect()
     }
 
+    /// The painted colour strip: the strip column, less the [`HeaderColumns::spread`] after it under the video look.
+    fn colour_strip(&self, cx: &Cx<'_, Self>) -> Option<Rect> {
+        let cell = self.cell(&STRIP)?;
+        let width = (cell.width() - cx.style.strip_spread).max(0.0);
+        Some(if cx.flow.is_rtl() {
+            Rect::from_x_y_ranges(cell.right() - width..=cell.right(), cell.y_range())
+        } else {
+            Rect::from_x_y_ranges(cell.left()..=cell.left() + width, cell.y_range())
+        })
+    }
+
     /// The face rect of a switch or a button in `cell`: a square of `side` at its centre, inside the cell.
     fn face_in(cell: Rect, side: f32) -> Rect {
         Rect::from_center_size(cell.center(), Vec2::splat(side)).intersect(cell)
@@ -997,6 +1012,8 @@ impl Component for TrackRow<'_> {
             badge_fill: cx.color(color.data.clip_caption),
             hover: cx.color(color.state.hover),
             sync_lock: (cx.color(color.text.muted), cx.color(color.text.faint)),
+            lane_switch: (cx.color(color.data.yellow), cx.color(color.text.disabled)),
+            strip_spread: HeaderFaces::of(cx.tokens, cx.env::<TimelineLook>()).spread,
             pad: name_pad(cx.tokens),
             edge: cx.tokens.size.hit.target / 2.0,
             divider_reach: divider_reach(cx),
@@ -1035,10 +1052,9 @@ impl Component for TrackRow<'_> {
             let header = detail.map_or(name, |detail| name.union(detail));
             cx.part(HEADER, header).sense(Sense::CLICK).pointer_only("the host's track height command");
         }
-        let side = cx.tokens.size.control.sm;
+        let faces = HeaderFaces::of(cx.tokens, cx.env.get::<TimelineLook>());
+        let side = faces.side;
         let lettered = cx.env.get::<SwitchFaces>() == SwitchFaces::Letters;
-        // A lettered face keeps its measured width in a cell the spread look widened (`face_spread`).
-        let (_, letter_room) = face_spread(cx.tokens, cx.env.get::<TimelineLook>());
         let target_at = SWITCHES.iter().position(|(column, _)| *column == TARGET);
         for (at, (key, look)) in SWITCHES.iter().enumerate() {
             let (Some(cell), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
@@ -1048,9 +1064,13 @@ impl Component for TrackRow<'_> {
             // square. The labelled targeting switch and source patch are tiles the row's height, clear of the row's rule.
             let face = if labelled && (*key == TARGET || *key == SOURCE_PATCH) {
                 cell.shrink2(Vec2::new(0.0, cx.tokens.space.gap.tight))
+            } else if text && faces.video && switch_meaning(key).is_some() {
+                // A video editor's lettered Mute and Solo stand at the glyph faces' pitch, their tiles as wide as the
+                // cell leaves with the tight gap each side, so the letter shows whole and the tiles stand apart.
+                let width = (cell.width() - 2.0 * cx.tokens.space.gap.tight).max(side);
+                Rect::from_center_size(cell.center(), Vec2::new(width, side)).intersect(cell)
             } else if text {
-                let width = if switch_meaning(key).is_some() { cell.width() - letter_room } else { cell.width() };
-                Rect::from_center_size(cell.center(), Vec2::new(width.max(0.0), side)).intersect(cell)
+                Rect::from_center_size(cell.center(), Vec2::new(cell.width(), side)).intersect(cell)
             } else {
                 Self::face_in(cell, side)
             };
@@ -1218,10 +1238,10 @@ impl Component for TrackRow<'_> {
             let palette: LabelPalette = label_palette(&cx.env);
             let tint = palette.0[usize::from(label.0) % palette.0.len()];
             draw.data_fill(&PaintShape::Rect(headers, CornerRadius::ZERO), DataColor::new(tint.gamma_multiply(Opacity::TINT)));
-            if let Some(strip) = self.cell(&STRIP) {
+            if let Some(strip) = self.colour_strip(cx) {
                 draw.data_fill(&PaintShape::Rect(strip, CornerRadius::ZERO), DataColor::new(tint));
             }
-        } else if let Some(strip) = self.cell(&STRIP).filter(|_| cx.part(LABEL).hovered) {
+        } else if let Some(strip) = self.colour_strip(cx).filter(|_| cx.part(LABEL).hovered) {
             draw.fill(&PaintShape::Rect(strip, CornerRadius::ZERO), style.hover);
         }
         draw.edge_rule(RuleKind::Divider, headers, RectSide::Bottom);
@@ -1272,7 +1292,15 @@ impl Component for TrackRow<'_> {
         }
         let words = cx.words::<TimelineWords>();
         let video = cx.env.get::<TimelineLook>() == TimelineLook::Video;
+        // A video editor's switch glyphs take a standard control's glyph in their small faces, as production drew them.
+        let glyph_size = if video { ControlSize::Md } else { ControlSize::Sm };
         for (at, (key, look)) in SWITCHES.iter().enumerate() {
+            let look = match *look {
+                // A video editor's open lock lifts its shackle clear of the body, open on one side.
+                SwitchFace::Icons(on_icon, _) if video && *key == LOCK => SwitchFace::Icons(on_icon, "track_lock_open"),
+                other => other,
+            };
+            let look = &look;
             let (Some(_), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
             let face = match *look {
                 SwitchFace::Text => {
@@ -1296,14 +1324,21 @@ impl Component for TrackRow<'_> {
                         .on_icon(glyph.color(lit))
                         .icon_only()
                         .active_look(ActiveLook::Bare)
-                        .size(ControlSize::Sm)
+                        .size(glyph_size)
                 }
+                // A video editor's output switch is its eye alone, open or struck out, on no plate.
+                SwitchFace::Icons(on_icon, off_icon) if video && *key == OUTPUT => ToggleButton::new(switch_name(&words, key), Bind::given(on))
+                    .icon(IconSpec::svg(IconId::new(off_icon)))
+                    .on_icon(IconSpec::svg(IconId::new(on_icon)))
+                    .icon_only()
+                    .active_look(ActiveLook::Bare)
+                    .size(glyph_size),
                 SwitchFace::Icons(on_icon, off_icon) => {
                     let face = ToggleButton::new(switch_name(&words, key), Bind::given(on))
                         .icon(IconSpec::svg(IconId::new(off_icon)))
                         .on_icon(IconSpec::svg(IconId::new(on_icon)))
                         .icon_only()
-                        .size(ControlSize::Sm);
+                        .size(glyph_size);
                     match switch_meaning(key) {
                         Some(meaning) => face.meaning(meaning),
                         None => face,
@@ -1315,14 +1350,28 @@ impl Component for TrackRow<'_> {
         for (at, action, _) in self.action_cells() {
             let icon = IconSpec::svg(IconId::new(action.icon));
             match action.on {
+                // A video editor's plain toggle (the keyframe lane switch) is its glyph alone, in the keyframe line's
+                // yellow while on and the disabled ink while off.
+                Some(on) if video && action.kind == ActionKind::Plain => {
+                    let (lit, rest) = style.lane_switch;
+                    let face = ToggleButton::new(action.label.to_owned(), Bind::given(on))
+                        .icon(icon.clone().color(rest))
+                        .on_icon(icon.color(lit))
+                        .icon_only()
+                        .active_look(ActiveLook::Bare)
+                        .size(ControlSize::Sm);
+                    ui.face(ACTION.at(at), face);
+                }
                 Some(on) => {
                     let face = ToggleButton::new(action.label.to_owned(), Bind::given(on)).icon(icon).icon_only().size(ControlSize::Sm);
                     // An armed record button lights as the record switch does under the status tones; unarmed it is
-                    // the header's plain glyph, not the transport Record's tinted rest.
+                    // the header's plain glyph, not the transport Record's tinted rest. A video editor's record glyph
+                    // (a microphone) fills its face at the tool glyph's size.
                     let face = match action.kind {
                         ActionKind::Record if on => face.meaning(SwitchMeaning::Record),
                         ActionKind::Record | ActionKind::Plain => face,
                     };
+                    let face = if video && action.kind == ActionKind::Record { face.glyphs(GlyphRole::Tool) } else { face };
                     ui.face(ACTION.at(at), face);
                 }
                 None => ui.face(ACTION.at(at), IconButton::new(icon).label(action.label.to_owned()).size(ControlSize::Sm)),

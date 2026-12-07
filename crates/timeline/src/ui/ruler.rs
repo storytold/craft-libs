@@ -302,7 +302,8 @@ pub struct TimelineRulerStyle {
     marker_reach: f32,
     /// How many label heights apart labelled ticks stand at least.
     label_gap: f32,
-    /// Under [`TimelineLook::Video`]: the room over the marker row's flags, and the major ticks' length and the gap
+    /// Under [`TimelineLook::Video`]: the room over the marker row's flags (an empty row a marker strip high and a
+    /// small inset, as production's ruler stood under the timecode's room), and the major ticks' length and the gap
     /// under them, over the render bar. The other looks use none of them.
     marker_inset: f32,
     tick_depth: f32,
@@ -434,6 +435,19 @@ pub struct TimelineRuler<'a> {
     in_out_drag: Option<DragEvent<InOutDrag>>,
     snapped: Option<Tick>,
     context: Option<Tick>,
+    /// The pentagon head as this pass painted it, where it reaches past the ruler's ends ([`RulerHead`]).
+    overhang: Option<RulerHead>,
+}
+
+/// The playhead's pentagon head where it reaches past an end of the ruler (the playhead at the sequence's start): the
+/// ruler draws only the part inside it, and the view around it draws the head whole over the headers
+/// ([`Overlay::head`](super::view::Overlay::head)), as a video editor's head stands whole at time zero.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RulerHead {
+    /// The head's outline, in screen points.
+    pub shape: Vec<Pos2>,
+    /// Its fill.
+    pub color: StyleColor,
 }
 
 impl<'a> TimelineRuler<'a> {
@@ -458,6 +472,7 @@ impl<'a> TimelineRuler<'a> {
             in_out_drag: None,
             snapped: None,
             context: None,
+            overhang: None,
         }
         .label(label)
         .ltr_axis()
@@ -685,7 +700,9 @@ impl TimelineRuler<'_> {
 /// of `rect`, on the tick row, so it leaves the markers and the tick labels clear; nothing rises above it, and the
 /// playhead's line runs down from its point, through the lanes the view draws below. Under the standard look a
 /// triangle hanging from the top edge over a line through the ruler.
-fn paint_head(ui: &PaintUi<'_>, cx: &Cx<'_, TimelineRuler<'_>>, axis: &TimeAxis, shown: Tick, rect: Rect, pentagon: bool) {
+///
+/// Returns the pentagon head when it reaches past either end of `rect`, so the view draws it whole.
+fn paint_head(ui: &PaintUi<'_>, cx: &Cx<'_, TimelineRuler<'_>>, axis: &TimeAxis, shown: Tick, rect: Rect, pentagon: bool) -> Option<RulerHead> {
     let style = cx.style;
     let draw = ui.draw();
     let x = axis.x_of(shown, rect.left());
@@ -695,7 +712,7 @@ fn paint_head(ui: &PaintUi<'_>, cx: &Cx<'_, TimelineRuler<'_>>, axis: &TimeAxis,
         let half = style.head_side / 2.0;
         let point = rect.top() + style.head_side;
         draw.fill(&PaintShape::Polygon(vec![Pos2::new(x - half, rect.top()), Pos2::new(x + half, rect.top()), Pos2::new(x, point)]), style.head);
-        return;
+        return None;
     }
     let half = style.head_width / 2.0;
     let tip = rect.bottom();
@@ -704,7 +721,9 @@ fn paint_head(ui: &PaintUi<'_>, cx: &Cx<'_, TimelineRuler<'_>>, axis: &TimeAxis,
     let shoulder = (tip - half).max(top);
     let head =
         vec![Pos2::new(x - half, top), Pos2::new(x + half, top), Pos2::new(x + half, shoulder), Pos2::new(x, tip), Pos2::new(x - half, shoulder)];
-    draw.fill(&PaintShape::Polygon(head), style.head);
+    let overhangs = x - half < rect.left() || x + half > rect.right();
+    draw.fill(&PaintShape::Polygon(head.clone()), style.head);
+    (overhangs && x >= rect.left() - half && x <= rect.right() + half).then_some(RulerHead { shape: head, color: style.head })
 }
 
 /// A curly brace over `band`'s height with its waist on `x`, its arms reaching `depth` toward `inward` (1 is right).
@@ -793,7 +812,9 @@ impl Component for TimelineRuler<'_> {
             // the bar's top edge: as thick as its caps
             marker_reach: cx.tokens.stroke.thick,
             label_gap: if video { VIDEO_LABEL_GAP_LINES } else { LABEL_GAP_LINES },
-            marker_inset: cx.tokens.stroke.thick,
+            // a video editor's ruler stands on its lanes under the timecode's room: an empty row a marker strip high
+            // over its flags, and their small inset
+            marker_inset: cx.tokens.size.icon.sm + cx.tokens.stroke.thick,
             tick_depth: cx.tokens.size.icon.glyph_sm,
             tick_gap: cx.tokens.stroke.thin,
             video,
@@ -1029,11 +1050,14 @@ impl Component for TimelineRuler<'_> {
         let left = rect.left();
         let rate = axis.format.rate;
         let shown = cx.value().copied().unwrap_or(Tick::ZERO);
+        // A video editor's timeline ruler stands its labels over a short tick row; an inspector's lane header keeps the
+        // labels beside their ticks over the whole tick body, as its small ruler always did.
+        let video_rows = style.video && self.look == RulerLook::Timeline;
 
         if self.look == RulerLook::Monitor {
             self.paint_monitor(ui, cx, &axis, rect);
             // A monitor's head is the pentagon in every look: its scrub part is that shape.
-            paint_head(ui, cx, &axis, shown, rect, true);
+            let _ = paint_head(ui, cx, &axis, shown, rect, true);
             return;
         }
         let color = cx.resolve(&style.label.color);
@@ -1042,7 +1066,7 @@ impl Component for TimelineRuler<'_> {
             let to = self.in_out.1.map_or(axis.end, |out| out + rate.frame_duration());
             // A video editor's range shades the tick row under the labels, not the labels; the standard one the whole
             // tick body.
-            let shaded = if style.video { tick_row(body, style) } else { body };
+            let shaded = if video_rows { tick_row(body, style) } else { body };
             let span =
                 Rect::from_min_max(Pos2::new(axis.x_of(from, left), shaded.top()), Pos2::new(axis.x_of(to, left), shaded.bottom())).intersect(rect);
             draw.fill(&shape(span), style.shade);
@@ -1075,13 +1099,13 @@ impl Component for TimelineRuler<'_> {
         }
 
         let ticks = ruler_ticks(&axis, rect.width(), spaced_ladder(rate.timecode_base(), style.line, style.label_gap));
-        if style.video {
+        if video_rows {
             self.paint_video_ticks(ui, cx, &axis, &ticks, rect, body);
         } else {
             let marks: Vec<TickMark> = ticks.iter().map(|tick| TickMark::new(axis.x_of(tick.at, left) - left, tick.rank)).collect();
             ui.content_painter(cx).ticks(body, TickEdge::Bottom, RulerFace::Edge, &marks);
         }
-        for (tick, text) in ticks.iter().filter(|_| !style.video).filter_map(|tick| tick.label.as_ref().map(|text| (tick, text))) {
+        for (tick, text) in ticks.iter().filter(|_| !video_rows).filter_map(|tick| tick.label.as_ref().map(|text| (tick, text))) {
             let layout = draw.layout(&TextRun::new(text.as_str()).role(style.label.role).color(color), f32::INFINITY);
             let at = Pos2::new(axis.x_of(tick.at, left) + style.pad, body.top());
             let text_rect = Rect::from_min_size(at, layout.size());
@@ -1105,7 +1129,8 @@ impl Component for TimelineRuler<'_> {
             draw.galley(at, &layout);
         }
 
-        paint_head(ui, cx, &axis, shown, rect, style.video);
+        // The timeline's video look hands a head that reaches past the ruler's ends to the view, to draw whole.
+        self.overhang = paint_head(ui, cx, &axis, shown, rect, style.video).filter(|_| self.look == RulerLook::Timeline);
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
@@ -1236,6 +1261,7 @@ impl Component for TimelineRuler<'_> {
             snapped_at: self.snapped,
             context: self.context,
             in_out: self.in_out_drag,
+            head: self.overhang,
         }
     }
 }
@@ -1257,6 +1283,9 @@ pub struct TimelineRulerResponse {
     /// Under [`MarkerPlacement::InRuler`], where the marker strip goes: the ruler's marker row, reaching over the top
     /// edge of the rows under it; `None` beside, and for the lane look.
     pub markers: Option<Rect>,
+    /// Under `TimelineLook::Video`, the playhead's head where it reaches past the ruler's ends, for the view to draw
+    /// whole ([`Overlay::head`](super::view::Overlay::head)).
+    pub head: Option<RulerHead>,
 }
 
 /// How a [`TimelineRuler`] looks.

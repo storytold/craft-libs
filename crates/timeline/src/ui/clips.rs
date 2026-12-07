@@ -356,6 +356,8 @@ pub struct ClipLook {
     separator: StyleColor,
     /// The stripes of a locked track.
     hatch: StyleColor,
+    /// The shade over a video editor's locked caption lane, at `Opacity::SPAN`: its captions stay readable under it.
+    locked_shade: StyleColor,
     /// The clip's name; the disabled state is a disabled clip's.
     name: Stateful<StyleColor>,
     /// The body of a clip in a [`ClipFill::Neutral`] lane.
@@ -438,6 +440,7 @@ impl ClipLook {
             outline: cx.color(if video { tokens.color.text.on_strong } else { tokens.color.accent.solid }),
             separator: cx.color(tokens.color.surface.canvas),
             hatch: cx.color(tokens.color.text.faint),
+            locked_shade: cx.color(tokens.color.surface.scrim),
             name: {
                 let on_strong = cx.color(tokens.color.text.on_strong);
                 let disabled = cx.color(tokens.color.text.disabled);
@@ -1377,7 +1380,10 @@ impl<'a> ClipLane<'a> {
             }
             // A video editor's locked track is striped over its whole lane, its empty time as well as its clips; the
             // standard one over its clips.
-            if self.locked && look.video {
+            // A video editor's locked caption lane is shaded instead, so its captions' text stays readable.
+            if self.locked && look.video && self.fill == ClipFill::Caption {
+                draw.faded(Opacity::SPAN, |draw| draw.fill(&PaintShape::Rect(lane, CornerRadius::ZERO), look.locked_shade));
+            } else if self.locked && look.video {
                 stripes(&draw, lane, look);
             } else if self.locked {
                 for (_, _, body, _) in faces.iter().filter(|(_, ghost, _, _)| !ghost) {

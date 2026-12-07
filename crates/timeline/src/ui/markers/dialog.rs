@@ -379,17 +379,22 @@ impl StackDialog for MarkerDialog {
         let english = TimelineWords::default();
         let presets: Vec<Option<Arc<str>>> = (0..LABELS).map(|n| self.key(&format!("preset.{}", english.label_name(MarkerColor(n))))).collect();
         let customs: Vec<Option<Arc<str>>> = self.custom_colors.iter().map(|(_, color)| self.key(&format!("custom.{}", hex(*color)))).collect();
+        // The Review's buttons stand in a column beside the form, and across its foot in a window too narrow for two
+        // columns, so the form keeps the width its rows need, as FilmCraft stacks the dialog there.
+        let narrow = review && ui.ctx().content_rect().width() < env.tokens.size.dialog.columns;
+        let place = if narrow { ButtonPlace::Foot } else { ButtonPlace::Side };
         let mut dialog = FormDialog::new(title, Bind::bound(&mut self.draft))
             .ok_key("apply")
             .outer_gesture(true)
             .extra_buttons(extras.iter().map(|(_, label, part, enabled)| {
                 FooterButton::new((*label).clone(), DialogRole::Other).key(*part).enabled(*enabled).stays_open(true)
             }))
-            .shaped(|dialog| dialog.button_place(ButtonPlace::Side));
+            .shaped(move |dialog| dialog.button_place(place));
         if review {
             // The Review answers Done, and opens to have its marker named: its Name field takes the focus whatever the
-            // root's `DialogFocus` says. The Basic fields keep the dialog's OK and its focus.
-            dialog = dialog.ok_label(words.done.clone()).opens_on_field(true);
+            // root's `DialogFocus` says, and keeps Done accented in a footer at the start edge, as FilmCraft draws it. The
+            // Basic fields keep the dialog's OK and its focus.
+            dialog = dialog.ok_label(words.done.clone()).opens_on_field(true).accent_ok(true);
         }
         if let Some(key) = &self.automation_key {
             dialog = dialog.automation_key(Arc::clone(key));

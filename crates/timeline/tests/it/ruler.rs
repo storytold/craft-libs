@@ -1132,6 +1132,54 @@ fn the_standard_head_hangs_from_the_top_and_the_video_head_stands_on_the_ticks()
     assert!(video.top() > ruler.top() + 0.5 && (video.bottom() - ruler.bottom()).abs() < head.height(), "it stands low: {video:?} in {ruler:?}");
 }
 
+/// An inspector's lane header (`RulerLook::Lane`) keeps its labels beside their ticks inside the ruler under the
+/// video look too: the video timeline ruler's labels over a short tick row would rise past its top edge.
+#[trial]
+fn a_lane_ruler_keeps_its_labels_whole_under_the_video_look() {
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let mut playhead = secs(5.0);
+        let format = TimeFormat::timecode(FrameRate::FPS_30);
+        TimelineView::new("Time", Bind::bound(&mut view), format, secs(600.0)).strip().show(ui, |ui, _| {
+            TimelineRuler::new("Time ruler", Bind::bound(&mut playhead)).look(RulerLook::Lane).show(ui);
+        });
+    });
+    fixture.root_value(TimelineLook::Video).room(vec2(WIDTH, 120.0)).settle();
+    let ruler = fixture.by_label("Time ruler").expect("the ruler").rect;
+    let labels: Vec<Rect> = fixture.texts().iter().filter(|run| run.text.matches(':').count() == 3).map(|run| run.rect).collect();
+    assert!(!labels.is_empty(), "the lane ruler is labelled");
+    for label in labels {
+        assert!(label.top() >= ruler.top() - 0.5, "a label stands inside the ruler: {label:?} in {ruler:?}");
+    }
+}
+
+/// Under the video look the playhead's head at the sequence's start reaches past the ruler's start: the ruler hands
+/// the whole head to the view to draw over the headers; elsewhere it hands none.
+#[trial]
+fn the_video_head_at_the_start_is_handed_to_the_view_whole() {
+    for (at, reaches) in [(0.0, true), (5.0, false)] {
+        let head = Rc::new(RefCell::new(None));
+        let seen = head.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+            let mut playhead = secs(at);
+            let format = TimeFormat::timecode(FrameRate::FPS_30);
+            TimelineView::new("Time", Bind::bound(&mut view), format, secs(600.0)).strip().show(ui, |ui, _| {
+                *seen.borrow_mut() = TimelineRuler::new("Time ruler", Bind::bound(&mut playhead)).show(ui).head;
+            });
+        });
+        fixture.root_value(TimelineLook::Video).room(vec2(WIDTH, 120.0)).settle();
+        let ruler = fixture.by_label("Time ruler").expect("the ruler").rect;
+        let handed = head.borrow().clone();
+        assert_eq!(handed.is_some(), reaches, "at {at} s the head is handed on: {handed:?}");
+        if let Some(head) = handed {
+            let left = head.shape.iter().map(|point| point.x).fold(f32::INFINITY, f32::min);
+            assert!(left < ruler.left(), "the handed head reaches past the ruler's start: {left} against {ruler:?}");
+            assert_eq!(head.shape.len(), 5, "the whole pentagon");
+        }
+    }
+}
+
 /// A work-area drag whose ruler turns read-only or disabled mid-drag still ends, as cancelled, and leaves nothing for
 /// a later drag: the host never holds a begun drag open.
 #[trial]
