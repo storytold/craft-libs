@@ -140,7 +140,7 @@ An app with its own eframe `App` calls the hooks in `craft::ui::shell::embed`. `
 
 | When | eframe method | Call |
 | --- | --- | --- |
-| Once, when the app is created | with the `CreationContext` | `embed::install(ctx, InstallSpec, &UiFonts)`: the runtime, then the app's fonts. Returns the font `Stack`. With feature `app`, `listed_monitors(cc)` supplies the optional window system passed in `InstallSpec`. |
+| Once, when the app is created | with the `CreationContext` | `embed::install(ctx, InstallSpec, &UiFonts)`: the runtime, then the app's fonts. Returns the font `Stack`. With feature `app`, `listed_monitors(cc)` supplies the optional window system passed in `InstallSpec`: it lists the monitors again each second, with the work area the taskbar leaves free on Windows, and lists none on macOS while the displays have different scales. |
 | Each frame | `raw_input_hook` | `embed::before_input(ctx, \|output\| { ...; input })`: the closure receives the `FrameOutput` of the frame before (fired commands, announcements, chrome toggles) and returns the `FrameInput` for this frame (`RootEnv`, command states, the `Host`). eframe runs the hook for the main window only: an app that drops the window system's input there (an agent-driven session) sets `FrameInput::window_input(WindowInput::Dropped)` too, and the runtime drops it in every other OS window it hosts, before injected input joins. macOS Control+Click is the runtime's in every window; the app does not map it. |
 | Each frame | `logic`, after the app's own logic | `embed::logic(ctx, \|\| decision)`: the root window's close path. The closure runs only when the root window was asked to close, and returns `CloseDecision::Close` or `Hold`. |
 | Each pass | `ui`, before the app's UI | `embed::before_ui(ctx, frame)`: hands the runtime the root's native window (eframe's `Frame`, or any `raw_window_handle::HasWindowHandle`) on Windows, where the runtime answers the window's hit test (resize edges, the title bar's move area, snap layouts on the maximize button), and fits the root window to its monitor once. Native only; it needs no eframe feature of the facade. |
@@ -251,7 +251,7 @@ graph TD
 | Crate | Layer | Holds | Also depends on |
 | --- | --- | --- | --- |
 | `craft-ui-contract` | 2 to 4 | The runtime (per-pass services and the one egui adapter), style, fonts, primitives, the component contract and its pipeline, layout services, and the test kit (`testing`) | `craft-host`, `craft-keymap`, `craft-window`, `craft-quit`, `craft-i18n`, `craft-font-catalog`, `craft-fonts-build`, `craft-ui-macros` |
-| `craft-ui-widgets` | 5 | Components: buttons, choices, display, forms, lists, menus, notices, text fields, value drags, pickers, tabs, tables, graphs, bars, and the layout components `Stack`, `Row`, `Grid` | |
+| `craft-ui-widgets` | 5 | Components: buttons, choices, display, forms, lists, menus, notices, text fields, value drags, pickers, tabs, tables, graphs, bars, level meters, and the layout components `Stack`, `Row`, `Grid` | |
 | `craft-ui-panels` | 5 | Sections, dialogs and the dialog host, docking, rails, and the canvas data patterns read without the canvas | `craft-quit` |
 | `craft-ui-canvas` | 5 and 6 | `Canvas` with its tool host, tools, rulers and navigator; the canvas controls; the full-window dialogs that show a canvas | |
 | `craft-ui-patterns` | 6 | Ready-made dialogs (form dialogs, PDF export), presets, preferences, dock areas and panels | `craft-pdf` (the PDF export dialog) |
@@ -368,7 +368,7 @@ Content runs in every pass, and its sizes come from this pass. Layouts also read
 
 ### 3.7 One egui revision
 
-`craft-libs` pins one revision of an egui fork for every egui crate (`[patch.crates-io]` in the root `Cargo.toml`). Two revisions in one build would give two incompatible `Tokens` and `Ui` types. `craft::egui_fork::{GIT, REV}` name the fork and revision, and `craft::egui_fork::check_lockfile` checks that an app's `Cargo.lock` takes every egui package from them; an app's `xtask` calls it. An app must also patch egui to the same fork, because `[patch]` applies only at the workspace root.
+`craft-libs` pins one revision of an egui fork for every egui crate (`[patch.crates-io]` in the root `Cargo.toml`). Two revisions in one build would give two incompatible `Tokens` and `Ui` types. `craft::egui_fork::{GIT, REV}` name the fork and revision, and `craft::egui_fork::check_lockfile` checks that an app's `Cargo.lock` takes every egui package from them; an app's `xtask` calls it. The egui revision's egui-winit calls `with_tool_window`, which only the pinned winit fork revision has, so `craft::egui_fork::{WINIT_GIT, WINIT_REV}` name that winit revision and `check_lockfile` checks winit too. An app must also patch egui and winit to the same forks, because `[patch]` applies only at the workspace root. An app that moves its egui pin without moving its winit pin fails to compile on Windows.
 
 **The fork.** The library pins `github.com/storytold/egui` branch `next` at `dcd4de1f`. That revision is the storytold egui fork's revision on craft-libs `main` (`6d518fc7`) plus 28 commits the framework needs:
 
@@ -958,7 +958,7 @@ UI scaling omits sizes that would shrink the window below the app's minimum on t
 
 ### Built-in themes
 
-Eleven themes, 19 mode variants. The suite default is ArtCraft.
+Twelve themes, 20 mode variants. The suite default is ArtCraft.
 
 | Theme | Modes | Look |
 | --- | --- | --- |
@@ -972,6 +972,7 @@ Eleven themes, 19 mode variants. The suite default is ArtCraft.
 | Breeze | light, dark | Flat; 5 px corners |
 | Soft | light, dark | Low contrast (declared); corners rounder by +1 / +2 / +2 |
 | Classic | light | Square, bevelled; 1 pt bevel, all radii 0 |
+| Solarized Light | light | Warm cream, the light side of Solarized |
 | Tokyo Night | light, dark | Deep navy with bright blue, from a published palette |
 
 ### Generic or family placement
@@ -1125,17 +1126,15 @@ Crash-safe atomic file writing. One module at the root; exists.
 
 #### craft-audio
 
-Audio file I/O and codecs (WAV and AIFF read and write, FLAC encoding) and waveform peaks, from upstream ([README](../crates/audio/README.md)). Step 8 adds the audio device, meter ballistics and the mixer UI.
+Audio file I/O and codecs (WAV and AIFF read and write, FLAC encoding) and waveform peaks, from upstream ([README](../crates/audio/README.md)). Step 8 adds the audio device and the mixer UI. The level meter and its peak hold are in `craft-ui-widgets` (`meter`).
 
 | Module | Holds | State |
 | --- | --- | --- |
 | `buffer`, `layout`, `pcm`, `read`, `track`, `wav`, `write` | Sample buffers, channel layouts, file reading and writing | exists |
 | `peaks` | Waveform peaks | exists |
 | `db` | dB value text | planned, step 8 |
-| `meter` | Meter ballistics | planned, step 8 |
 | `output` | Output stream and device setup | planned, step 8 |
 | `ui::controls` | Fader and pan knob | planned, step 8 |
-| `ui::meter` | Level meter | planned, step 8 |
 | `ui::mixer` | Channel strip mixer | planned, step 8 |
 | `ui::panner` | Surround panner | planned, step 8 |
 | `ui::piano_roll` | Piano-roll note editor | planned, step 8 |
@@ -1808,6 +1807,7 @@ Test kits the library crates' integration binaries share: components written wit
 | `layout_components` | `Stack`, `Row`, `Grid` | exists |
 | `list` | `List` and its rows: `ListRow`, `FindingsList`, `EventList`, `UndoList` | exists |
 | `menu` | Menu presets with `MenuItem` rows, menu-bar keys and mnemonics | exists |
+| `meter` | `LevelMeter` on a `MeterScale`, `PeakHold`, `amplitude_to_db`, `db_to_amplitude` | exists |
 | `notices` | `Notice`, the settings notices and the notice center | exists |
 | `pickers` | `Select`, `ComboBox`, `TreePicker`, `Autocomplete`, `DatePicker`, `IconPicker` | exists |
 | `popover` | `Popover`, `PopupList`, `Tooltip`, `DropVeil` | exists |

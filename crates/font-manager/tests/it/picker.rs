@@ -509,6 +509,141 @@ fn the_closed_fields_wheel_steps_one_family_per_line_through_the_filtered_order_
     assert_eq!(seen.borrow().picks, [(all[2].clone(), None)]);
 }
 
+/// A huge or non-finite wheel delta takes at most one pass over the stops. The step counter fails the test on the
+/// first step past the last stop, so a walk that would run on stops there.
+#[trial]
+fn a_huge_or_non_finite_wheel_delta_takes_at_most_one_pass_over_the_stops() {
+    let len = 3;
+    let cases = [
+        (1e30, Some(0)),
+        (-1e30, Some(2)),
+        (f64::MAX, Some(0)),
+        (-3.0, Some(2)),
+        (1.4, Some(0)),
+        (f64::INFINITY, Some(1)),
+        (f64::NEG_INFINITY, Some(1)),
+        (f64::NAN, Some(1)),
+    ];
+    for (along, reached) in cases {
+        let mut steps = 0;
+        let stop = craft_font_manager::picker::wheel_walk(len, Some(1), along, |stop, forward| {
+            steps += 1;
+            assert!(steps <= len, "a delta of {along} took more than one pass over {len} stops");
+            stop.map(|at: usize| if forward { (at + 1).min(len - 1) } else { at.saturating_sub(1) })
+        });
+        assert_eq!(stop, reached, "a delta of {along}");
+    }
+}
+
+#[trial]
+fn an_arrow_and_an_opposite_wheel_notch_in_one_pass_stay_two_edits() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let (mut fx, seen) = rig(three_faces(), vec![]);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    let down = Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let up = Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed: false, repeat: false, modifiers: Modifiers::NONE };
+    fx.frame(vec![down, wheel_lines(1.0)]);
+    fx.frame(vec![up]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[0], "the wheel steps back to the start");
+    assert_eq!(seen.borrow().picks, [(all[1].clone(), None), (all[0].clone(), None)], "the arrow and the wheel each pick once");
+}
+
+#[trial]
+fn a_deferred_wheel_notch_replays_before_the_next_arrow() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    for replay_on_idle in [false, true] {
+        let (mut fx, seen) = rig(three_faces(), vec![]);
+        seen.borrow_mut().family = all[0].clone();
+        aim_at_field(&mut fx);
+        let down = Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let up = Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed: false, repeat: false, modifiers: Modifiers::NONE };
+        fx.frame(vec![down.clone(), wheel_lines(1.0)]);
+        assert_eq!(seen.borrow().family, all[1], "the first arrow steps forward");
+        if replay_on_idle {
+            fx.frame(vec![]);
+            assert_eq!(seen.borrow().family, all[0], "the idle frame replays the deferred wheel notch");
+            assert_eq!(seen.borrow().picks, [(all[1].clone(), None)], "the wheel run stays open on the idle frame");
+        }
+        fx.frame(vec![up.clone(), down]);
+        assert_eq!(seen.borrow().family, all[0], "the deferred wheel steps back before the next arrow");
+        fx.frame(vec![up]);
+        fx.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(seen.borrow().family, all[1], "the second arrow steps forward again");
+        assert_eq!(
+            seen.borrow().picks,
+            [(all[1].clone(), None), (all[0].clone(), None), (all[1].clone(), None)],
+            "the arrows and the deferred wheel each pick once"
+        );
+    }
+}
+
+#[trial]
+fn queued_arrows_survive_a_wheel_commit_that_clears_the_host_row() {
+    let catalog = three_faces();
+    let all = listed(&catalog, &FontFilters::default(), &[]);
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let filtered = Rc::clone(&filters);
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let shown = Rc::clone(&seen);
+    let mut current_host = Some("document".to_owned());
+    let rows = [HostFontRow::face("document", "Document Sans", None)];
+    let mut fx = Fixture::new(move |ui| {
+        let mut seen = shown.borrow_mut();
+        let mut filters = filtered.borrow_mut();
+        let groups = [HostFontGroup::new(None, &rows)];
+        let mut picker = FontPicker::new("Font family", Bind::bound(&mut seen.family), &catalog).filters(Bind::bound(&mut filters)).host(&groups);
+        if let Some(key) = &current_host {
+            picker = picker.current_host(key.clone());
+        }
+        let out = picker.show(ui);
+        if let Some(family) = out.picked {
+            current_host = None;
+            seen.picks.push((family, out.picked_style));
+        }
+        seen.host_picks.extend(out.host_picked);
+    });
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert_eq!(seen.borrow().family, all[0], "the wheel proposes the first family from the host row");
+    assert!(seen.borrow().picks.is_empty(), "the wheel has not committed");
+
+    filters.borrow_mut().script = Some(FontScript::Latin);
+    fx.key(Key::ArrowDown, Modifiers::NONE);
+    fx.key(Key::ArrowDown, Modifiers::NONE);
+    assert!(jobs.waiting() > 0, "the arrows wait for font information");
+    assert!(seen.borrow().picks.is_empty(), "the wheel stays open while the arrows wait");
+    jobs.run_all();
+    fx.settle();
+    assert_eq!(seen.borrow().family, all[2], "both queued arrows advance after the host row clears");
+    assert_eq!(seen.borrow().picks, [(all[0].clone(), None), (all[2].clone(), None)], "the wheel and queued arrows each commit once");
+    assert!(seen.borrow().host_picks.is_empty(), "the queued arrows pick families");
+}
+
+#[trial]
+fn a_host_family_change_discards_the_deferred_wheel_notch_after_an_arrow() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let (mut fx, seen) = rig(three_faces(), vec![]);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    let down = Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let up = Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed: false, repeat: false, modifiers: Modifiers::NONE };
+    fx.frame(vec![down, wheel_lines(1.0)]);
+    assert_eq!(seen.borrow().family, all[1], "the arrow steps forward before the wheel replays");
+    seen.borrow_mut().family = all[2].clone();
+    fx.frame(vec![up]);
+    assert_eq!(seen.borrow().family, all[2], "the deferred wheel leaves the host's replacement family unchanged");
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[2]);
+    assert_eq!(seen.borrow().picks, [(all[1].clone(), None)], "only the arrow picks a family");
+}
+
 #[trial]
 fn a_script_filter_keeps_only_the_families_whose_face_covers_the_script() {
     let catalog = three_faces();
@@ -1641,9 +1776,16 @@ fn east_asian_script_filter_keeps_cjk_faces_and_narrows_a_plain_picker() {
             .filters(Bind::given(filters.clone()))
             .show(ui);
     });
+    // The script reads run as host jobs; the trial runs them itself before reading the rows.
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
     fx.in_room(Room::Window);
     fx.settle();
     open(&mut fx);
+    while jobs.run_all() > 0 {
+        fx.settle();
+    }
 
     let words = FontPickerWords::default();
     assert!(!present(&fx, words.clear_all.as_str()), "plain picker keeps the filter bar hidden");
@@ -1668,6 +1810,10 @@ fn the_toolbar_script_select_filters_by_script() {
             .scripts(&[FontScript::Latin, FontScript::Devanagari])
             .show(ui);
     });
+    // The script reads run as host jobs; the trial runs them itself, so the list is read when it is checked.
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
     fx.in_room(Room::Window);
     fx.settle();
     open(&mut fx);
@@ -1680,6 +1826,10 @@ fn the_toolbar_script_select_filters_by_script() {
     fx.click(&devanagari);
     fx.settle();
     assert_eq!(picked.borrow().script, Some(FontScript::Devanagari), "the pick is the filters' script");
+    while jobs.run_all() > 0 {
+        fx.settle();
+    }
+    assert!(present(&fx, "Test Devanagari"), "the Devanagari family is listed once the reads finished");
     assert!(inters(&fx) < before, "a Latin-only family leaves the list ({} of {before} left)", inters(&fx));
 }
 

@@ -1981,6 +1981,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn style(cx: &StyleCx<'_>, key: Self::StyleKey) -> Self::Style`. Pure function of the resolved context and the key.
   - `fn padding(&self, _rect: Rect, style: &Self::Style) -> craft_behavior::Insets`. The insets from `rect` to the content rect where the component is shown: the style's padding.
   - `fn measure(&mut self, _cx: &MeasureCx<'_, Self>) -> Vec2`. Content size only; the pipeline adds padding and minimum size.
+  - `fn inert(&self) -> bool`. Whether the component takes no space and skips painting, accessibility and interaction, including at an explicit rect.
   - `fn fills(&self) -> Option<craft_behavior::Axis>`. The axis along which the component takes all the room the flow offers when that is more than it measured, as a container with `Sizing::Fill` does: the width when its caller set `Sizing::FillWidth` (a search field before a count) or `Sizing::Fill` (which takes the height as well).
   - `fn cut_first(&self) -> bool`. Whether the content is made to be cut where it does not fit: an elided line or a path.
   - `fn sense(&self) -> Sense`. The root's sense; the shape's default unless a canvas control.
@@ -2802,9 +2803,10 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn gesture(&self) -> Option<GestureId>`. The first gesture of the running sweep, which a host that groups a sweep's edits as one undo step uses as the id of all of them. `None` between sweeps.
   - `pub fn feed<K: Clone>(&mut self, edit: &EditEvent<ToggleEdit<K>>) -> Option<SweepStep<K>>`. The step for `edit`, if it asks the host for one. `Commit` repeats what its `Update` already applied.
 - `craft_ui::contract::SweepStep`: `pub enum SweepStep<K> { Flip(ToggleEdit<K>), ShowOnly(ToggleEdit<K>), Restore(ToggleEdit<K>), UndoShowOnly(ToggleEdit<K>), Claimed(ToggleEdit<K>) }`. What a host does for one toggle event, from [`SweepApply::feed`].
-- `craft_ui::contract::ThemeScope`: `pub struct ThemeScope`. Token-changing values for a container: the container itself (its surface, header, rules, scroll bars, pads and focus ring), its regions and body, and every layer opened from them resolve their tokens from another theme definition, mode, contrast or density.
+- `craft_ui::contract::ThemeScope`: `pub struct ThemeScope`. Token-changing values for a container: the container itself (its surface, header, rules, scroll bars, pads and focus ring), its regions and body, and every layer opened from them resolve their tokens from another theme definition, accent, mode, contrast or density.
   - `pub fn new() -> Self`. A scope that changes nothing: every value is inherited.
   - `pub fn theme(mut self, def: Arc<ThemeDef>) -> Self`. Resolves from `def`: a draft in a theme editor, a theme in a preview card.
+  - `pub fn accent(mut self, seeds: AccentSeeds) -> Self`. Seeds the accent with `seeds` over whichever theme resolves, as the root's accent does: an app's brand colour on its update prompt.
   - `pub fn mode(mut self, mode: Mode) -> Self`. Resolves in `mode`: a plot that is dark in every theme, a preview of the other mode.
   - `pub fn contrast(mut self, contrast: Contrast) -> Self`. Resolves under `contrast`.
   - `pub fn density(mut self, density: Size) -> Self`. Resolves at the density preset `density`.
@@ -3648,6 +3650,7 @@ Per-pass and per-frame services and the one egui adapter.
 `Role`, the access facts of a component and the AccessKit emitter (chapter 12).
 
 - `craft_ui::runtime::access::Access`: `pub struct Access`. The facts a component adds to its AccessKit node: what the pipeline cannot derive from the label, the flags and the parts.
+  - `pub fn orientation(&mut self, axis: craft_behavior::Axis) -> &mut Self`. The axis along which the value increases.
   - `pub fn role(&mut self, role: Role) -> &mut Self`. The role of this instance, one of the component's `ALT_ROLES`.
   - `pub fn name(&mut self, name: Name) -> &mut Self`. How the node is named, when the label is not the name.
   - `pub fn description(&mut self, text: impl Into<String>) -> &mut Self`. A description, over the bound command's hint and the tooltip.
@@ -4160,9 +4163,10 @@ One-shot screenshot slots and the facts a screenshot is measured against.
 - `craft_ui::runtime::env::StyleValue`: `pub trait StyleValue: EnvValue + Hash`. Marker for values `style` may read. `Hash`, because the value is folded into the style key.
 - `craft_ui::runtime::env::SystemReader`: re-export of `craft_platform::appearance::SystemReader` (outside these crates).
 - `craft_ui::runtime::env::SystemState`: `pub struct SystemState { pub appearance: SystemAppearance, pub generation: u64 }`. The OS's appearance now, and the generation that rises each time it changes.
-- `craft_ui::runtime::env::ThemeScope`: `pub struct ThemeScope`. Token-changing values for a container: the container itself (its surface, header, rules, scroll bars, pads and focus ring), its regions and body, and every layer opened from them resolve their tokens from another theme definition, mode, contrast or density.
+- `craft_ui::runtime::env::ThemeScope`: `pub struct ThemeScope`. Token-changing values for a container: the container itself (its surface, header, rules, scroll bars, pads and focus ring), its regions and body, and every layer opened from them resolve their tokens from another theme definition, accent, mode, contrast or density.
   - `pub fn new() -> Self`. A scope that changes nothing: every value is inherited.
   - `pub fn theme(mut self, def: Arc<ThemeDef>) -> Self`. Resolves from `def`: a draft in a theme editor, a theme in a preview card.
+  - `pub fn accent(mut self, seeds: AccentSeeds) -> Self`. Seeds the accent with `seeds` over whichever theme resolves, as the root's accent does: an app's brand colour on its update prompt.
   - `pub fn mode(mut self, mode: Mode) -> Self`. Resolves in `mode`: a plot that is dark in every theme, a preview of the other mode.
   - `pub fn contrast(mut self, contrast: Contrast) -> Self`. Resolves under `contrast`.
   - `pub fn density(mut self, density: Size) -> Self`. Resolves at the density preset `density`.
@@ -4744,7 +4748,7 @@ The wheel service (8.6): takers register their view rects, the begin hook splits
   - `pub fn install_hit_sink(&self, viewport: ViewportId) -> HitSink`. The hit-test sink of `viewport`'s window, made on the first call.
   - `pub fn pointer_in(&self, viewport: ViewportId) -> Option<Pos2>`. The desktop pointer in the coordinates of `viewport`, when it lies inside that window.
 - `craft_ui::runtime::windows::WindowLevel`: `pub enum WindowLevel { Normal, Palette, AlwaysOnTop }`. Where a window stands in the stack of windows.
-- `craft_ui::runtime::windows::WindowSpec`: `pub struct WindowSpec { pub kind: WindowKind, pub chrome: Option<WindowChrome>, pub captions: Option<Captions>, pub level: WindowLevel, pub taskbar: bool, pub shown_after_first_paint: bool, pub takes_focus: bool, pub passes_pointer: bool, pub hands_on_cancel: bool }`. How an OS window opens (21.2): what it is for, who draws its frame, where it stands and whether it has a taskbar entry.
+- `craft_ui::runtime::windows::WindowSpec`: `pub struct WindowSpec { pub kind: WindowKind, pub chrome: Option<WindowChrome>, pub captions: Option<Captions>, pub level: WindowLevel, pub taskbar: bool, pub shown_after_first_paint: bool, pub takes_focus: bool, pub passes_pointer: bool, pub hands_on_cancel: bool, pub over_full_screen: bool, pub transparent: bool }`. How an OS window opens (21.2): what it is for, who draws its frame, where it stands and whether it has a taskbar entry.
   - `pub fn tool() -> Self`. A tool window (a native dock window): its own title row in place of the OS title bar (`craft_window::policy::tool_frame`), no caption buttons, a palette level, no taskbar entry.
   - `pub fn popup() -> Self`. A popup window: a layer opened from a palette window (a flyout, menu or tooltip) in an OS window of its own.
   - `pub fn document() -> Self`. A document window with the installed decision's frame.
@@ -4758,6 +4762,8 @@ The wheel service (8.6): takers register their view rects, the begin hook splits
   - `pub fn takes_focus(mut self, takes_focus: bool) -> Self`. Sets whether the window takes OS focus when it opens.
   - `pub fn passes_pointer(mut self, passes_pointer: bool) -> Self`. Sets whether pointer input passes through the window to the window below it (a tooltip's).
   - `pub fn hands_on_cancel(mut self, hands_on_cancel: bool) -> Self`. Sets whether an Escape nothing in the window takes is the Cancel of the window it was opened from.
+  - `pub fn over_full_screen(mut self, over_full_screen: bool) -> Self`. Sets whether the window opens in an OS window of its own also from a full-screen (or, on Wayland, maximized) window, where a window otherwise shows as a layer in its opener: a window that stands beside a full-screen one, as a presenter's window beside its show, usually on another display.
+  - `pub fn transparent(mut self, transparent: bool) -> Self`. Sets whether the window is transparent where its content draws nothing.
 - `craft_ui::runtime::windows::act`: `pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool`. Sends `action` to `viewport`.
 - `craft_ui::runtime::windows::double_click_action`: `pub fn double_click_action(frame: &Frame, setting: DoubleClick, maximized: bool) -> Option<WindowAction>`. What a double click on a window's free move band (its title bar, or the strip a modal leaves over it) asks of the window in `frame`: an integrated or macOS inset frame follows the system setting `setting` (zoom, the default, maximizes or restores; GNOME's setting comes from `craft_window::desktop::double_click`); a native frame is the OS's.
 

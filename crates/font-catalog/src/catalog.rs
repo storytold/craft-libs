@@ -413,6 +413,8 @@ struct Config {
     confined_dirs: Vec<PathBuf>,
     listers: Vec<Lister>,
     font_service: bool,
+    /// Scans on Windows read the fonts the registry lists, and change checks compare them ([`Catalog::with_registry`]).
+    registry: bool,
 }
 
 /// A file found by a scan, remembered so a rescan reads only files that changed.
@@ -524,6 +526,7 @@ impl Catalog {
                 confined_dirs: Vec::new(),
                 listers: Vec::new(),
                 font_service: cfg!(feature = "system"),
+                registry: cfg!(feature = "system"),
             }),
             index: RwLock::new(Arc::new(Index::default())),
             ready: OnceLock::new(),
@@ -552,10 +555,26 @@ impl Catalog {
     }
 
     /// Whether scans ask the platform's font service (CoreText, DirectWrite, fontconfig) for the
-    /// font files it knows: on by default with the `system` feature, which provides it.
+    /// font files it knows: on by default with the `system` feature, which provides it. It also
+    /// turns the registry's font list on or off ([`Catalog::with_registry`]).
     #[must_use]
     pub fn with_font_service(self, on: bool) -> Self {
-        self.write_config().font_service = on && cfg!(feature = "system");
+        {
+            let mut config = self.write_config();
+            config.font_service = on && cfg!(feature = "system");
+            config.registry = config.font_service;
+        }
+        self
+    }
+
+    /// Whether scans on Windows read the font files the registry lists, and
+    /// [`Catalog::installed_fonts_changed`] reports a change to that list. An app that lists the
+    /// font service's files itself ([`Catalog::with_lister`]) and turns the font service off turns
+    /// this back on after [`Catalog::with_font_service`], so a font registered from a folder no
+    /// scan has read is still picked up by the next check.
+    #[must_use]
+    pub fn with_registry(self, on: bool) -> Self {
+        self.write_config().registry = on;
         self
     }
 
@@ -673,7 +692,7 @@ impl Catalog {
 
     /// Whether fonts were installed or removed since the last scan: a folder the scan read (or
     /// the folder of a file the font service named) changed, a missing one appeared, the app's
-    /// folders changed, or on Windows the registry's font list changed. It looks at folders,
+    /// folders changed, or on Windows the registry's font list changed ([`Catalog::with_registry`]). It looks at folders,
     /// not files, so it costs far less than a scan. `false` before the first scan.
     ///
     /// Fonts a font service registers from a folder no scan has seen are found by the next
@@ -689,7 +708,7 @@ impl Catalog {
         if stamp.dirs.iter().any(|(p, t)| modified(p) != *t) {
             return true;
         }
-        self.read_config().font_service && self.env.os == Os::Windows && stamp.registered != crate::registry::registered_font_files()
+        self.read_config().registry && self.env.os == Os::Windows && stamp.registered != crate::registry::registered_font_files()
     }
 
     /// Whether the font store's folders ([`font_store_dir`]) changed since the last scan: the
@@ -1076,9 +1095,9 @@ impl Catalog {
 
     fn scan_now(&self, refresh: bool) {
         let mut state = lock(&self.scan);
-        let (app_dirs, confined_dirs, listers, service) = {
+        let (app_dirs, confined_dirs, listers, service, registry) = {
             let c = self.read_config();
-            (c.app_dirs.clone(), c.confined_dirs.clone(), c.listers.clone(), c.font_service)
+            (c.app_dirs.clone(), c.confined_dirs.clone(), c.listers.clone(), c.font_service, c.registry)
         };
         let ignore_case = self.env.os == Os::Windows;
         let mut roots: Vec<(PathBuf, Source)> = font_dirs(&self.env).into_iter().map(|d| (d, Source::System)).collect();
@@ -1089,10 +1108,10 @@ impl Catalog {
         let mut registered = Vec::new();
         if service {
             named.extend(crate::system::font_files(refresh));
-            if self.env.os == Os::Windows {
-                registered = crate::registry::registered_font_files();
-                named.extend(registered.iter().cloned());
-            }
+        }
+        if registry && self.env.os == Os::Windows {
+            registered = crate::registry::registered_font_files();
+            named.extend(registered.iter().cloned());
         }
         for lister in &listers {
             named.extend(lister());

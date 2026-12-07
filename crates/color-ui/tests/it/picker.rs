@@ -14,7 +14,7 @@ use craft_ui::contract::{Bind, EditResponse, Role, ShowContainer as _};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog, dialog_id};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::Row;
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Label, Scale};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, vec2};
 
@@ -507,6 +507,58 @@ fn the_color_picker_dialogs_swatch_view_marks_the_current_colour_and_a_pick_is_a
     assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "swatches", serde_json::json!(true)), Ok(()));
     fixture.idle(4);
     assert!(fixture.texts().iter().any(|run| run.text == "No swatches"), "an empty library shows the notice");
+}
+
+/// A library with more swatches than one row of the dialog holds wraps them into rows inside the dialog, at interface
+/// scales 1 and 2: the dialog is as wide as it is for a short library and stays inside the window, every swatch lies
+/// inside the dialog, and a click on the last swatch picks it.
+#[trial]
+fn the_color_picker_dialogs_swatch_view_wraps_a_long_library_inside_the_dialog() {
+    const COUNT: u16 = 120;
+    let swatches: Vec<(Label, Srgba)> = (0..COUNT)
+        .map(|i| {
+            let t = f32::from(i) / f32::from(COUNT);
+            (Label::from(format!("Swatch {i}")), Srgba::rgb(t, 0.5, 1.0 - t))
+        })
+        .collect();
+    let last = swatches.last().map(|(_, color)| *color).expect("a swatch");
+    let id = dialog_id(("color-picker", "fill"));
+    let room = vec2(900.0, 1000.0);
+    for scale in [1.0, 2.0] {
+        let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&dialogs);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(room).scale(Scale::new(scale));
+        let libraries = vec![PickerLibrary::new("Few", vec![(Label::from("Red"), SWATCH_RED)]), PickerLibrary::new("Many", swatches.clone())];
+        let dialog = ColorPickerDialog::new("fill", "Fill", SWATCH_RED).swatch_view(PickerSwatches::new(libraries, "No swatches"));
+        dialogs.borrow_mut().open(dialog);
+        fixture.idle(6);
+        let ctx = fixture.ctx().clone();
+        assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "swatches", serde_json::json!(true)), Ok(()));
+        fixture.idle(6);
+        let few = fixture.by_role(Role::DIALOG).first().expect("the dialog").rect;
+        assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "library", serde_json::json!(1)), Ok(()));
+        fixture.idle(30);
+        let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog").rect;
+        assert!(near(dialog.width(), few.width()), "scale {scale}: a long library keeps the dialog's width: {dialog:?} against {few:?}");
+        assert!(
+            Rect::from_min_size(egui::Pos2::ZERO, room).expand(SLACK).contains_rect(dialog),
+            "scale {scale}: the dialog {dialog:?} stays inside the window"
+        );
+        let table = fixture.by_role(Role::LIST_BOX).first().expect("the swatch table").rect;
+        assert!(dialog.expand(SLACK).contains_rect(table), "scale {scale}: the swatch table {table:?} lies inside the dialog {dialog:?}");
+        let first = fixture.by_label("Swatch 0").expect("the first swatch").rect;
+        let end = fixture.by_label(&format!("Swatch {}", COUNT - 1)).expect("the last swatch");
+        assert!(dialog.expand(SLACK).contains_rect(end.rect), "scale {scale}: the last swatch {:?} lies inside the dialog {dialog:?}", end.rect);
+        assert!(end.rect.top() > first.bottom(), "scale {scale}: the swatches wrap into more than one row");
+        let end = fixture.visible(&end).expect("the last swatch can be seen");
+        fixture.click(&end).idle(4);
+        assert_eq!(
+            swatch_answer(&dialogs, &fixture),
+            Some((last.to_hex(), Some(PickedSwatch::new(1, usize::from(COUNT - 1))))),
+            "scale {scale}: a click on the last swatch picks it"
+        );
+    }
 }
 
 const SWATCH_RED: Srgba = Srgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
@@ -1303,4 +1355,59 @@ fn compact_field_number(values: [f32; 3], channel: &str) -> String {
 fn the_compact_pickers_percent_channels_show_the_decimals_they_declare() {
     assert_eq!(compact_field_number([210.0, 66.7, 60.0], "Saturation"), "67");
     assert_eq!(compact_field_number([210.0, 66.7, 60.0], "Hue"), "210", "a degree channel keeps its whole degrees");
+}
+
+/// Regression: a host that stores the colour in its own units (linear light, as a material editor does) and gives it
+/// back as a plain colour gave the picker neither the hue of a grey nor the exact colour it emitted, so the area read
+/// the host as changing the value under its drag and cancelled it: the drag did not edit live and did not set the
+/// colour. From a grey and from a colour, the drag now edits live and the release keeps what it showed.
+#[trial]
+fn a_drag_edits_a_host_that_stores_the_colour_in_linear_light() {
+    use craft_behavior::EditEvent;
+    fn to_linear(v: f32) -> f32 {
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    }
+    fn to_srgb(v: f32) -> f32 {
+        if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.max(0.0).powf(1.0 / 2.4) - 0.055 }
+    }
+    for start in [[0.5, 0.5, 0.5], [0.2, 0.4, 0.6]] {
+        let host = Rc::new(std::cell::Cell::new(start.map(to_linear)));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| {
+            let [r, g, b] = shown.get().map(to_srgb);
+            let events = ColorPopover::new("Fill", Bind::given(PickedColor::rgb(Srgba::rgb(r, g, b)))).show(ui).events;
+            for event in events.iter() {
+                let picked = match event {
+                    EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. } | EditEvent::Set { after: value, .. } => value,
+                    EditEvent::Cancel { before: Some(Mixed::Same(before)), .. } => before,
+                    _ => continue,
+                };
+                shown.set(picked.color.to_rgb_array().map(to_linear));
+            }
+        });
+        fixture.room(vec2(600.0, 700.0));
+        fixture.settle();
+        let well = fixture.by_label("Fill").expect("the well");
+        fixture.click(&well).idle(4);
+        let area = fixture.by_label("Saturation and brightness").expect("the popover's area").rect;
+        let from = area.center();
+        fixture.frame(vec![egui::Event::PointerMoved(from)]);
+        fixture.frame(vec![egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }]);
+        let mut seen = vec![host.get()];
+        for share in [vec2(-0.3, -0.3), vec2(0.0, -0.4), vec2(0.35, 0.2)] {
+            fixture.frame(vec![egui::Event::PointerMoved(from + area.size() * share)]);
+            fixture.frame(Vec::new());
+            seen.push(host.get());
+        }
+        assert!(seen.windows(2).all(|pair| pair[0] != pair[1]), "start {start:?}: each move edits the colour live: {seen:?}");
+        let live = host.get();
+        fixture.release_at(from + area.size() * vec2(0.35, 0.2));
+        fixture.settle();
+        assert_eq!(host.get(), live, "start {start:?}: the release keeps the colour the drag showed");
+    }
 }
