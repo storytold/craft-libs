@@ -353,6 +353,12 @@ impl SnapTargets {
         self.targets.push(target);
     }
 
+    /// Add an object [`equal_gaps`](Self::equal_gaps) measures, without snap lines of its own: for a layer whose edges
+    /// the app adds itself as other lines than [`add_rect`](Self::add_rect)'s (point type: glyph edges and baseline).
+    pub fn add_object(&mut self, rect: Rect) {
+        self.objects.push(rect.abs());
+    }
+
     /// Add a rectangle's four edges as `edge` targets and its two centre lines as `center`
     /// targets, each spanning the rectangle: how the app adds each layer (`LayerEdge`, `LayerCenter`) and the
     /// selection (`Selection` for both) to the targets [`with_document`](Self::with_document) built.
@@ -437,11 +443,11 @@ impl SnapTargets {
         self.targets.is_empty()
     }
 
-    /// The equal gaps `moved` makes with the objects ([`add_rect`](Self::add_rect) with `LayerEdge` edges), as Smart
-    /// Guides mark them: in a row (along `Axis::X`) and in a column (along `Axis::Y`), three objects where each
-    /// neighbouring pair overlaps across the run and the two gaps between them are equal to the pixel, `moved` first,
-    /// last or in the middle. Object sizes do not matter. Both gaps of each such run, none when the
-    /// gaps differ or touch.
+    /// The equal gaps `moved` makes with the objects ([`add_rect`](Self::add_rect) with `LayerEdge` edges and
+    /// [`add_object`](Self::add_object)), as Smart Guides mark them: in a row (along `Axis::X`) and in a column (along
+    /// `Axis::Y`), three objects where each neighbouring pair overlaps across the run and the two gaps between them are
+    /// equal to the pixel, `moved` first, last or in the middle. Object sizes do not matter. Both gaps of each such run,
+    /// none when the gaps differ or touch.
     pub fn equal_gaps(&self, moved: Rect) -> Vec<EqualGap> {
         let moved = moved.abs();
         let mut out = Vec::new();
