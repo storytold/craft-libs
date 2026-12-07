@@ -9,4 +9,5 @@ struct DialStyle {
     #[style(metrics)]
     metrics: Metrics,
     ring: RingLook,
+    checker: [Rgba; 2],
 }

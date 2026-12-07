@@ -3,19 +3,21 @@
 //! Components workspace.
 
 use craft_behavior::ColumnWidth;
-use craft_theme::Variant;
 use craft_theme::variant::Tone;
-use craft_ui::buttons::{Button, ToggleButton};
-use craft_ui::choice::{Checkbox, Radio, RadioGroup, Segmented, Switch};
-use craft_ui::contract::{Bind, Entry, MemoProps, MemoView, Props as _, Remember as _, Show as _, ShowContainer as _};
+use craft_theme::{Emphasis, Srgba, Variant};
+use craft_ui::buttons::{Button, FILLED, Link, ToggleButton};
+use craft_ui::choice::{Checkbox, Radio, RadioGroup, Segmented, Swatch, Switch};
+use craft_ui::contract::{Bind, Entry, MemoView, Props as _, Remember as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Badge, Divider, Kbd, Progress, Shade, Text};
 use craft_ui::form::SliderField;
 use craft_ui::layout_components::{Grid, Row, Stack};
-use craft_ui::notices::Notice;
-use craft_ui::pickers::Select;
+use craft_ui::list::ListRow;
+use craft_ui::notices::{Notice, NoticeLayout};
+use craft_ui::pickers::{Select, SelectLook};
 use craft_ui::runtime::env::{Forced, forced_state};
+use craft_ui::shell::{Caption, CaptionButton, CaptionFamily};
 use craft_ui::style::SurfaceKind;
-use craft_ui::text::{NumberField, TextField};
+use craft_ui::text::{NumberField, RunWord, TextField, WordRun, WordState};
 use egui::Ui;
 
 /// The values the specimens edit.
@@ -26,6 +28,7 @@ struct Samples {
     number: Option<f64>,
     text: String,
     level: f64,
+    word: Option<usize>,
 }
 
 impl Default for Samples {
@@ -43,6 +46,7 @@ impl Samples {
             number: Some(12.0),
             text: "Layer 1".to_owned(),
             level: if selected { 70.0 } else { 30.0 },
+            word: selected.then_some(0),
         }
     }
 }
@@ -59,7 +63,7 @@ fn choices() -> Vec<Entry<u8>> {
     CHOICES.iter().map(|(value, label)| Entry::new(*value, *label)).collect()
 }
 
-const SPECIMENS: [Specimen; 13] = [
+const SPECIMENS: [Specimen; 14] = [
     Specimen { name: "Primary", show: |ui, _, enabled| drop(Button::new("Apply").variant(Variant::PRIMARY).enabled(enabled).show(ui)) },
     Specimen { name: "Secondary", show: |ui, _, enabled| drop(Button::new("Cancel").enabled(enabled).show(ui)) },
     Specimen { name: "Ghost", show: |ui, _, enabled| drop(Button::new("More").variant(Variant::GHOST).enabled(enabled).show(ui)) },
@@ -90,20 +94,27 @@ const SPECIMENS: [Specimen; 13] = [
         show: |ui, s, enabled| drop(SliderField::new("Opacity", Bind::bound(&mut s.level), 0.0..=100.0).enabled(enabled).show(ui)),
     },
     Specimen { name: "Text", show: |ui, s, enabled| drop(TextField::new("Name", Bind::bound(&mut s.text)).enabled(enabled).show(ui)) },
+    Specimen {
+        name: "Caption",
+        show: |ui, _, enabled| {
+            Row::new().show(ui, |ui, _| {
+                for (caption, family) in CAPTIONS {
+                    CaptionButton::new(caption, family).enabled(enabled).show(ui);
+                }
+            });
+        },
+    },
 ];
 
-/// The surfaces the sampler places its controls on, so each surface role shows.
-const SURFACES: [SurfaceKind; 9] = [
-    SurfaceKind::Background,
-    SurfaceKind::Chrome,
-    SurfaceKind::Panel,
-    SurfaceKind::Raised,
-    SurfaceKind::Sunken,
-    SurfaceKind::Well,
-    SurfaceKind::Popup,
-    SurfaceKind::Dialog,
-    SurfaceKind::Frame,
-];
+/// The caption buttons whose faces take the caption roles: the Windows close button's red, the Adwaita disc and the
+/// Breeze pressed fill.
+const CAPTIONS: [(Caption, CaptionFamily); 3] =
+    [(Caption::Close, CaptionFamily::Windows), (Caption::Minimize, CaptionFamily::Adwaita), (Caption::Minimize, CaptionFamily::Breeze)];
+
+/// The words of the sampler's word run.
+fn words() -> Vec<RunWord<usize>> {
+    ["Recognised", "text"].into_iter().enumerate().map(|(key, text)| RunWord { key, text: text.to_owned(), state: WordState::Normal }).collect()
+}
 
 /// The sampler, in a memoized view that runs again only when its scope changes: a few controls on each surface, then
 /// every control, a notice of each tone and the display components.
@@ -111,7 +122,8 @@ pub fn show_components(ui: &mut Ui) {
     let _ = MemoView::new("craft-ui-gallery.sampler", (), |_: &mut (), ui: &mut Ui| {
         Stack::new().show(ui, |ui, cx| {
             let samples = cx.keep::<Samples>();
-            for surface in SURFACES {
+            // Every surface kind, so each surface role shows.
+            for surface in SurfaceKind::ALL {
                 Stack::new().surface(surface).show(ui, |ui, _| {
                     Row::new().show(ui, |ui, _| {
                         for specimen in &SPECIMENS[..3] {
@@ -127,12 +139,30 @@ pub fn show_components(ui: &mut Ui) {
             for tone in [Tone::Info, Tone::Good, Tone::Warn, Tone::Bad] {
                 Notice::new(tone, "Saved to the library").show(ui);
             }
+            Notice::new(Tone::Neutral, "Copied").layout(NoticeLayout::Toast).show(ui);
             Row::new().show(ui, |ui, _| {
                 Badge::new("New").show(ui);
                 Kbd::new("Cmd+S").show(ui);
                 Text::new("Muted").shade(Shade::Muted).show(ui);
             });
+            // The status roles: a soft badge takes a tone's fill and edge, a solid one its solid fills.
+            for emphasis in [Emphasis::Soft, Emphasis::Solid] {
+                Row::new().show(ui, |ui, _| {
+                    for tone in [Tone::Info, Tone::Good, Tone::Warn, Tone::Bad] {
+                        Badge::new("Status").variant(Variant::look(emphasis, tone)).show(ui);
+                    }
+                });
+            }
             Progress::new(0.4).show(ui);
+            Row::new().show(ui, |ui, _| {
+                Button::new("Fill").variant(FILLED).show(ui);
+                Select::new("Blend", Bind::bound(&mut samples.choice), &choices()).look(SelectLook::Filled).show(ui);
+                Link::new("Learn more").show(ui);
+                Swatch::new("Glass", Srgba::new(0.2, 0.4, 0.8, 0.5)).show(ui);
+            });
+            ListRow::new("Layer 1").striped(true).show(ui);
+            ListRow::new("Layer 2").show(ui);
+            WordRun::new("Recognised text", &words(), Bind::bound(&mut samples.word)).show(ui);
         });
     })
     .show(ui);

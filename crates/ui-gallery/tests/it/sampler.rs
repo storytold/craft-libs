@@ -9,52 +9,23 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Findings: roles no traced slot of the sampler or the States grid names directly. Most are read through computed
-/// colours (fills mixed from a role), or by chrome and tools the sampler leaves out (title bars, canvases, overlays,
-/// data plots, selection and search marks); they show in the other scenes. A role leaves this list when a control of
-/// the sampler names it.
+/// Findings: roles no traced slot of the sampler or the States grid names, because no shared control the sampler can
+/// show reads them in its style. A role leaves this list when a control of the sampler names it.
 const NOT_IN_THE_SAMPLER: &[ColorToken] = &[
-    ColorToken::SurfaceBackground,
-    ColorToken::SurfaceCanvas,
+    // The canvas surround's pattern: drawn only around a canvas.
     ColorToken::SurfaceCanvasPattern,
+    // The shell's start screen only.
     ColorToken::SurfacePage,
-    ColorToken::SurfacePanel,
-    ColorToken::SurfaceChrome,
-    ColorToken::SurfaceRaised,
-    ColorToken::SurfaceControl,
-    ColorToken::SurfaceScrim,
-    ColorToken::SurfaceInverse,
+    // No reader: shadows take the elevation's own colour.
     ColorToken::SurfaceShadow,
-    ColorToken::TextOnSelected,
-    ColorToken::TextOnInverse,
-    ColorToken::LineBorder,
-    ColorToken::LineFrame,
+    // The dock group's grip marks: a dock only (the Panels scene).
     ColorToken::LineGrip,
+    // The canvas handle look only, which the draw crate's transform box uses.
     ColorToken::AccentHover,
-    ColorToken::AccentText,
-    ColorToken::StatusGoodBg,
-    ColorToken::StatusGoodBorder,
-    ColorToken::StatusGoodSolid,
-    ColorToken::StatusGoodSolidHover,
-    ColorToken::StatusGoodSolidPressed,
-    ColorToken::StatusWarnBg,
-    ColorToken::StatusWarnBorder,
-    ColorToken::StatusWarnSolid,
-    ColorToken::StatusWarnSolidHover,
-    ColorToken::StatusWarnSolidPressed,
-    ColorToken::StatusBadBg,
-    ColorToken::StatusBadBorder,
-    ColorToken::StatusInfoBg,
-    ColorToken::StatusInfoBorder,
-    ColorToken::StatusInfoSolid,
-    ColorToken::StatusInfoSolidHover,
-    ColorToken::StatusInfoSolidPressed,
-    ColorToken::StateSelected,
-    ColorToken::StateSelectedHover,
-    ColorToken::StateTextSelection,
+    // Search marks: no shared control; the layers filter, the shortcut list and pages.
     ColorToken::StateMatch,
     ColorToken::StateMatchCurrent,
-    ColorToken::StateStripe,
+    // Canvas controls and tools, shown only on a canvas, and the developer inspect overlay.
     ColorToken::OverlayStroke,
     ColorToken::OverlayCursor,
     ColorToken::OverlayLine,
@@ -66,9 +37,8 @@ const NOT_IN_THE_SAMPLER: &[ColorToken] = &[
     ColorToken::OverlayGuideDrag,
     ColorToken::OverlayGuideSelected,
     ColorToken::OverlayGrid,
-    ColorToken::OverlayCheckerLight,
-    ColorToken::OverlayCheckerDark,
     ColorToken::OverlayTrail,
+    // Plots and scopes of the domain crates (histograms, scopes, curves, timelines); canvas controls for the rest.
     ColorToken::DataSeries0,
     ColorToken::DataSeries1,
     ColorToken::DataSeries2,
@@ -87,12 +57,7 @@ const NOT_IN_THE_SAMPLER: &[ColorToken] = &[
     ColorToken::DataScope,
     ColorToken::DataBackdrop,
     ColorToken::DataSelection,
-    ColorToken::CaptionCloseHover,
-    ColorToken::CaptionClosePressed,
-    ColorToken::CaptionCloseText,
-    ColorToken::CaptionDisc,
-    ColorToken::CaptionInactive,
-    ColorToken::CaptionPressed,
+    // Bevels: only a bevel theme (`craft.classic`) draws them, and the sampler runs the default theme.
     ColorToken::EdgeLight,
     ColorToken::EdgeDark,
 ];

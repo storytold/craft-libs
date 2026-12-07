@@ -158,7 +158,7 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
     }
 
     fn style_trace(&self, ctx: &Context, scx: &StyleCx<'_>) -> Arc<StyleTrace> {
-        steps::style_trace::<C>(ctx, scx, self.comp.get_ref().style_key())
+        steps::style_trace::<C>(ctx, scx, self.comp.get_ref().style_key(), self.hooks.prop_surfaces(self.comp.get_ref()))
     }
 
     fn value(&mut self, stage: &mut MemoryStage, id: Id, command: Option<&ResolvedCommand>, sizing: bool) -> bool {

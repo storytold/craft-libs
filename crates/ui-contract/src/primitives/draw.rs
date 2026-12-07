@@ -1190,17 +1190,7 @@ pub(crate) fn surface_look_shapes(
     let fill = state.resolve(&look.fill);
     let radius = look.corners.apply(look.radius, direction);
     let mut shapes = match look.kind_in(state) {
-        Some(kind) => {
-            let mut style = surface_style(tokens, kind);
-            // A look that names its own radius (a capsule button) shapes the kind's fill and edge too, so no plate with the kind's corners shows outside it.
-            if look.radius != egui::CornerRadius::ZERO {
-                style.radius = look.radius;
-            }
-            if look.border_replaces_edge && matches!(style.edge, crate::style::SurfaceEdge::Border(_)) {
-                style.edge = crate::style::SurfaceEdge::None;
-            }
-            Surface::shapes(&style, Some(fill.egui()), rect, look.corners, direction, ppp)
-        }
+        Some(kind) => Surface::shapes(&look.kind_style(tokens, kind), Some(fill.egui()), rect, look.corners, direction, ppp),
         None => super::StateLayer::shapes(super::StateLayerKind::Fill, fill, rect, radius, 0.0),
     };
     if let Some(border) = &look.border {

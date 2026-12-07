@@ -128,7 +128,8 @@ fn style_fields(cx: &Cx<'_>, s: &ItemStruct, out: &mut Vec<Finding>) {
 }
 
 /// In every layer: a field of a `ComponentStyle` or `StyleColors` type that the derive does not walk (its type names
-/// no colour or look type and it carries no `#[style(..)]` look mark) but whose type holds colours.
+/// no colour or look type and it carries no `#[style(..)]` look mark) but whose type holds colours, or that holds a
+/// theme colour (`Rgba`), which the walk never reads.
 fn colors_visited<'f>(cx: &Cx<'_>, owner: &syn::Ident, attrs: &[Attribute], fields: impl Iterator<Item = &'f syn::Field>, out: &mut Vec<Finding>) {
     if !derives(attrs).iter().any(|d| d == "ComponentStyle" || d == "StyleColors") {
         return;
@@ -143,6 +144,12 @@ fn colors_visited<'f>(cx: &Cx<'_>, owner: &syn::Ident, attrs: &[Attribute], fiel
             walked
         });
         if marked || names_color(&f.ty) {
+            continue;
+        }
+        if names_type(&f.ty, "Rgba") {
+            let field = f.ident.as_ref().map(ToString::to_string).unwrap_or_else(|| "<variant field>".to_owned());
+            let message = format!("`{owner}::{field}` holds a theme colour (`Rgba`) the colour walk skips; hold a `StyleColor` (`cx.color`)");
+            cx.flag_span(out, COLORS_VISITED, COLORS_VISITED, f.span(), message);
             continue;
         }
         if let Some(held) = type_idents(&f.ty).into_iter().find(|t| cx.types.get(t).is_some_and(|facts| facts.holds_color)) {

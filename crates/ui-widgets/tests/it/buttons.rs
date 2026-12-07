@@ -1590,10 +1590,12 @@ fn a_buttons_style_lists_its_colours_by_slot_and_state() {
     use craft_ui::style::{ComponentStyle as _, SlotState};
     use craft_ui::testing::style::{tokens, with_cx};
 
-    let slots = with_cx(&egui::Context::default(), &tokens(Mode::Light, Contrast::Standard), Variant::PRIMARY, ControlSize::Md, |cx| {
+    let set = tokens(Mode::Light, Contrast::Standard);
+    let slots = with_cx(&egui::Context::default(), &set, Variant::PRIMARY, ControlSize::Md, |cx| {
         let style = Button::style(cx, Button::new("Save").style_key());
         let mut slots = Vec::new();
-        style.visit_colors(&mut |slot| slots.push((slot.slot.to_string(), slot.state)));
+        let mut keep = |slot: craft_ui::style::ColorSlot<'_>| slots.push((slot.slot.to_string(), slot.state));
+        style.visit_colors(&mut craft_ui::style::ColorWalk::new(cx.tokens, &mut keep));
         slots
     });
     for state in [State::Rest, State::Hover, State::Pressed, State::Disabled] {
@@ -1626,4 +1628,41 @@ fn a_primary_buttons_fill_traces_to_accent_strong_and_its_dimmed_disabled_fill_t
     assert_eq!(fill(State::Rest), Some(SlotSource::Role(ColorToken::AccentStrong)));
     assert_eq!(fill(State::Disabled), Some(SlotSource::Computed), "the dimmed fill is a mix towards `state.disabled_fill`");
     assert_eq!(shown(&mut frames, false), None, "a plain region's elements carry no trace");
+}
+
+/// What a container paints from its props and the edge a raised button's surface kind draws trace to their roles: a
+/// stack's panel surface to `surface.panel`, and under a bevel theme the button's bevel to `edge.light` and
+/// `edge.dark`.
+#[trial]
+fn a_containers_surface_and_a_raised_buttons_bevel_trace_to_their_roles() {
+    use craft_theme::ThemeId;
+    use craft_ui::layout_components::Stack;
+    use craft_ui::runtime::inspect::Recorded;
+    use craft_ui::style::SurfaceKind;
+    use std::sync::Arc;
+
+    let traced = |theme: &str| {
+        let kept: Rc<RefCell<Option<Arc<Recorded>>>> = Rc::default();
+        let into = Rc::clone(&kept);
+        let mut fixture = Fixture::new(move |ui| {
+            let (_, recorded) = inspect::record_traced(ui, Id::NULL.with("trial.buttons.trace.surfaces"), |ui| {
+                Stack::new().surface(SurfaceKind::Panel).show(ui, |ui, _| {
+                    let _ = Button::new("Copy").show(ui);
+                });
+            });
+            *into.borrow_mut() = recorded;
+        });
+        fixture.theme_id(ThemeId::parse(theme).expect("a theme id")).settle();
+        let recorded = kept.borrow_mut().take();
+        recorded.expect("the region ran")
+    };
+    let names = |recorded: &Recorded, component: &str, token: ColorToken| {
+        recorded.elements.iter().any(|e| e.component == component && e.part.is_none() && e.trace.as_ref().is_some_and(|trace| trace.names(token)))
+    };
+    let flat = traced("craft.artcraft");
+    assert!(names(&flat, "Stack", ColorToken::SurfacePanel), "the stack's panel surface names `surface.panel`");
+    let classic = traced("craft.classic");
+    for edge in [ColorToken::EdgeLight, ColorToken::EdgeDark] {
+        assert!(names(&classic, "Button", edge), "the raised button's bevel names {edge:?}");
+    }
 }

@@ -116,7 +116,7 @@ pub fn trace_of<K: StyleKey, S: ComponentStyle>(
     key: K,
     default: for<'a> fn(&StyleCx<'a>, K) -> S,
 ) -> Arc<StyleTrace> {
-    crate::style::resolve_trace(cx, key, ctx, default, "Trial")
+    crate::style::resolve_trace(cx, key, ctx, default, "Trial", crate::style::PropSurfaces::default())
 }
 
 /// The base id of the face painted for `part` of the composite `id`.

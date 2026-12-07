@@ -279,6 +279,12 @@ pub(crate) trait ShapeHooks<C: Component> {
         None
     }
 
+    /// What the component paints from its props rather than its style (a container's surface and header band), for
+    /// the style trace.
+    fn prop_surfaces(&self, _comp: &C) -> crate::style::PropSurfaces {
+        crate::style::PropSurfaces::default()
+    }
+
     /// The component whose memory holds this one's shown memory, when it is another: a popup body's memory belongs to
     /// the component that shows the popup, so it lasts while that component shows, open or closed.
     fn memory_owner(&self, _comp: &C) -> Option<Id> {
