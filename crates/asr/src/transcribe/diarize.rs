@@ -138,15 +138,29 @@ fn mfcc_frames(audio: &[f32]) -> Result<(usize, Vec<f32>, Vec<f32>), String> {
     Ok((frames, energy, mfcc))
 }
 
-/// Energy and MFCCs of frames `a..b` of `audio`, computed from that stretch alone (plus one
-/// analysis window past it, so the last frames are centred as they would be in the whole file).
-/// Returns the number of frames produced, at most `b - a`.
+/// Energy and MFCCs of frames `a..b` of `audio`, computed from that stretch alone (including two
+/// hops of left context clamped at the recording start and one analysis window past `b`, so both
+/// edge frames are centred on the same real samples as in whole-file extraction). Returns the
+/// number of frames produced, at most `b - a`.
 fn chunk_mfcc(audio: &[f32], a: usize, b: usize) -> Result<(usize, Vec<f32>, Vec<f32>), String> {
-    let lo = a.saturating_mul(crate::transcribe::mel::HOP).min(audio.len());
+    if a >= b {
+        return Ok((0, Vec::new(), Vec::new()));
+    }
+    // `power_spectrum` centres each frame on `N_FFT / 2 = 200` preceding samples; two hops
+    // (320 samples) supply full left context without reflecting at internal window boundaries,
+    // while clamping at 0 preserves reflection at the recording start.
+    let pad_frames = a.min(2);
+    let start_frame = a - pad_frames;
+    let lo = start_frame.saturating_mul(crate::transcribe::mel::HOP).min(audio.len());
     let hi = b.saturating_mul(crate::transcribe::mel::HOP).saturating_add(crate::transcribe::mel::N_FFT).min(audio.len());
     let Some(slice) = audio.get(lo..hi) else { return Ok((0, Vec::new(), Vec::new())) };
     let (frames, mut energy, mut mfcc) = mfcc_frames(slice)?;
-    let keep = frames.min(b.saturating_sub(a));
+    let skip = pad_frames.min(frames);
+    let keep = frames.saturating_sub(skip).min(b.saturating_sub(a));
+    if skip > 0 {
+        energy.drain(..skip);
+        mfcc.drain(..skip * N_MFCC);
+    }
     energy.truncate(keep);
     mfcc.truncate(keep * N_MFCC);
     Ok((keep, energy, mfcc))
@@ -638,6 +652,23 @@ mod tests {
         let first = chunk_voice(&audio, 0, 200).unwrap();
         assert!(whole.weight > first.weight + 30.0, "later speech counts: {} voiced frames in all, {} in the first 2 s", whole.weight, first.weight);
         assert_eq!(chunk_voice(&audio, 400, 1000).unwrap().weight, 0.0, "digital silence carries no weight");
+    }
+
+    #[test]
+    fn chunk_mfcc_matches_whole_file_across_window_seams() {
+        let audio = voice(140.0, [(500.0, 90.0), (1500.0, 120.0)], 1.0, 7);
+        let (all_frames, all_energy, all_mfcc) = mfcc_frames(&audio).unwrap();
+        assert_eq!(all_frames, 100);
+        for (a, b) in [(0, 25), (1, 25), (20, 60), (60, 100)] {
+            let (n, e, m) = chunk_mfcc(&audio, a, b).unwrap();
+            assert_eq!(n, b - a, "range {a}..{b}");
+            for f in 0..n {
+                assert!((e[f] - all_energy[a + f]).abs() < 1e-4, "energy mismatch at frame {} in {a}..{b}: {} vs {}", a + f, e[f], all_energy[a + f]);
+                for k in 0..N_MFCC {
+                    assert!((m[f * N_MFCC + k] - all_mfcc[(a + f) * N_MFCC + k]).abs() < 1e-3, "mfcc[{k}] mismatch at frame {} in {a}..{b}", a + f);
+                }
+            }
+        }
     }
 
     #[test]
