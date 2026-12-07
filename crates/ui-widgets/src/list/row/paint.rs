@@ -13,9 +13,9 @@ use crate::controls::disclosure::Disclosure;
 use crate::list::toggle::{ToggleFace, ToggleState};
 use crate::notices::tone_icon;
 use crate::primitives::{DocText, Draw, IconSpec, PaintShape, RectSide, RuleKind, Span, StrokeWidth, TextRun, Wrap};
-use crate::style::{Flags, GlyphRole, Ink, State, StateMix, StateSet, StyleColor};
+use crate::style::{Flags, GlyphRole, Ink, StateMix, StateSet, StyleColor};
 use craft_behavior::{Flow, IconId, Mixed, PartRef};
-use craft_theme::ControlSize;
+use craft_theme::{ControlSize, Stateful, States};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 impl ListRow<'_> {
@@ -445,7 +445,8 @@ fn split_field_text(room: Rect, rtl: bool, text_width: f32, gap: f32) -> (Rect, 
 /// Whether an unlinked chain glyph in a link slot of state `cell` shows: under the pointer, pressed or with the
 /// keyboard focus on the slot.
 fn shows_unlinked(cell: &StateSet) -> bool {
-    matches!(cell.state, State::Hover | State::Pressed) || cell.flags.contains(Flags::FOCUS_VISIBLE)
+    let shown = Stateful::new(0.0_f32).off(States::new(0.0, 1.0, 1.0, 0.0)).when(Flags::FOCUS_VISIBLE, 1.0);
+    cell.resolve(&shown) > 0.0
 }
 
 /// The ink of a toggle or link glyph that is `on` or not: its own part's hover and press, over the row's selection and
