@@ -82,7 +82,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
 
     /// Shows the panel.
     pub fn show(self, ui: &mut Ui) -> BrushesPanelOutput<K> {
-        let BrushesPanel { label, source, mut state, mut diameter, max_size, mut selected, mut drop_zone, import } = self;
+        let BrushesPanel { label, source, mut state, mut diameter, max_size, selected, drop_zone, import } = self;
         let words = Env::of(ui).words::<BrushPresetWords>();
         let shown = Stack::new().label(label.clone()).fill().show(ui, |ui, _| {
             let size = BrushSizeField::new(words.size.clone(), diameter.reborrowed(), max_size).show(ui);
@@ -97,10 +97,10 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
                 .reorder(PresetReorder::items_and_groups())
                 .thumb_range(BRUSH_THUMBS)
                 .footer(footer);
-            if let Some(key) = selected.take() {
+            if let Some(key) = selected.clone() {
                 browser = browser.selection(Bind::given(Selection::single(key)));
             }
-            if let Some(zone) = drop_zone.take() {
+            if let Some(zone) = drop_zone {
                 browser = browser.drop_zone(zone);
             }
             let listed = browser.show(ui);
