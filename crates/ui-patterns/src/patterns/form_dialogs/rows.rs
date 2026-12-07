@@ -26,7 +26,7 @@ use crate::pickers::{Select, UnitSelect};
 use crate::runtime::env::{Env, Label, UnitKind, Units, with_env};
 
 use crate::sections::{HeaderStrength, Section};
-use crate::style::SurfaceKind;
+use crate::style::{SurfaceKind, TypeRole};
 use crate::text::{NumberField, RangeAlert, SelectableText, TextField, UnitPlacement};
 
 use crate::value_drag::{AngleDial, PointPicker, SliderScale};
@@ -1671,11 +1671,15 @@ impl<'p> Pass<'p> {
     }
 }
 
-/// Read-only text beside the row's label, or across the form for a full-width row, inset like a field's text.
+/// Read-only text beside the row's label, or across the form for a full-width row, inset like a field's text. It wraps
+/// at a reading measure, 32 em of the body text (about 65 characters), or at the form's width when that is narrower: in
+/// a dialog that sizes to its content the room alone has no end, and a long note would stand on one line and widen it.
 fn read_only_text(ui: &mut Ui, line: &Line<'_>, text: &Label) {
-    let shown = Env::of(ui).view().resolve(text);
+    let env = Env::of(ui);
+    let shown = env.view().resolve(text);
+    let measure = 32.0 * env.tokens.tokens().typography.get(TypeRole::Body).size;
     line.show_body(ui, |ui| {
-        SelectableText::new(line.name.clone(), shown.as_str()).multiline().field_inset().show(ui);
+        SelectableText::new(line.name.clone(), shown.as_str()).multiline().max_width(measure).field_inset().show(ui);
     });
 }
 

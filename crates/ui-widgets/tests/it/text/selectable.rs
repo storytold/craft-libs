@@ -184,3 +184,30 @@ fn tab_toggles_the_panels_from_read_only_text_a_press_or_drag_focused() {
         assert_eq!(stop(&fixture), Some(text.get()), "the toggle moved no focus (dragged {dragged})");
     }
 }
+
+/// `max_width` caps the width a wrapping text measures: in a wide room it wraps at that width, where without it the
+/// text stands on one line; a text that is not wrapping ignores it.
+#[trial]
+fn max_width_caps_the_width_a_wrapping_text_measures() {
+    const TEXT: &str = "A note long enough to run past the reading measure when nothing else limits the width it takes.";
+    let width = |multiline: bool, cap: Option<f32>| {
+        let seen = Rc::new(Cell::new(Rect::NOTHING));
+        let rect = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut text = SelectableText::new("Note", TEXT);
+            if multiline {
+                text = text.multiline();
+            }
+            if let Some(cap) = cap {
+                text = text.max_width(cap);
+            }
+            rect.set(text.show(ui).rect);
+        });
+        fixture.room(Vec2::new(1600.0, 400.0)).settle();
+        seen.get()
+    };
+    let (free, capped, single) = (width(true, None), width(true, Some(200.0)), width(false, Some(200.0)));
+    assert!(free.width() > 400.0, "uncapped, the text stands on one line: {free:?}");
+    assert!(capped.width() <= 200.5 && capped.height() > free.height(), "capped, it wraps at 200: {capped:?}");
+    assert!((single.width() - free.width()).abs() < 0.5, "a one-line text ignores the cap: {single:?}");
+}
