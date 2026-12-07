@@ -140,7 +140,7 @@ impl Obj {
         self.data(pid).and_then(|d| d.get(..16)).and_then(|d| d.try_into().ok())
     }
     pub fn mob_id(&self, pid: u16) -> Option<[u8; 32]> {
-        self.data(pid).and_then(|d| d.get(..32)).and_then(|d| d.try_into().ok())
+        self.data(pid)?.try_into().ok()
     }
 }
 
@@ -356,6 +356,8 @@ impl W {
 // ---------------------------------------------------------------------------------------------
 
 struct R<'a, 'b> {
+    /// Stream bytes the caller's profile allows to be materialized.
+    budget: usize,
     cf: &'b CompoundFile<'a>,
     deferred: Option<&'b mut std::collections::HashMap<[u8; 32], usize>>,
     paths: Vec<Vec<u16>>,
@@ -377,11 +379,28 @@ const MAX_PATH_BYTES: usize = 64 << 20;
 
 /// Parse the object tree of an AAF compound file (the root object).
 pub(crate) fn read(bytes: &[u8]) -> Result<Obj, String> {
-    let cf = CompoundFile::open(bytes).map_err(|e| e.to_string())?;
-    read_tree(&cf, None)
+    read_limited(bytes, craft_cfb::Limits::default(), MAX_MATERIALIZED_STREAM_BYTES)
+}
+
+/// External-audio profile. It only needs descriptors and editorial metadata, so data streams
+/// stay unread; the result also holds the embedded essence MobIDs.
+pub(super) fn read_turnover(bytes: &[u8]) -> Result<(Obj, std::collections::HashMap<[u8; 32], usize>), String> {
+    let cf = CompoundFile::open_with(bytes, craft_cfb::Limits { max_dir_entries: 400_000, max_stream_size: 32 << 20 }).map_err(|e| e.to_string())?;
+    let mut essence = std::collections::HashMap::new();
+    let root = read_tree_within(&cf, Some(&mut essence), 128 << 20)?;
+    Ok((root, essence))
+}
+
+pub(super) fn read_limited(bytes: &[u8], limits: craft_cfb::Limits, budget: usize) -> Result<Obj, String> {
+    let cf = CompoundFile::open_with(bytes, limits).map_err(|e| e.to_string())?;
+    read_tree_within(&cf, None, budget)
 }
 
 pub(super) fn read_tree(cf: &CompoundFile<'_>, deferred: Option<&mut std::collections::HashMap<[u8; 32], usize>>) -> Result<Obj, String> {
+    read_tree_within(cf, deferred, MAX_MATERIALIZED_STREAM_BYTES)
+}
+
+fn read_tree_within(cf: &CompoundFile<'_>, deferred: Option<&mut std::collections::HashMap<[u8; 32], usize>>, budget: usize) -> Result<Obj, String> {
     cf.validate_root_chain().map_err(|e| e.to_string())?;
     let mut paths = Vec::new();
     let references = if deferred.is_some() {
@@ -406,7 +425,7 @@ pub(super) fn read_tree(cf: &CompoundFile<'_>, deferred: Option<&mut std::collec
             }
         }
     }
-    let mut r = R { cf, deferred, paths, objects: 0, materialized_stream_bytes: 0, owned: Default::default(), path_bytes: 0 };
+    let mut r = R { budget, cf, deferred, paths, objects: 0, materialized_stream_bytes: 0, owned: Default::default(), path_bytes: 0 };
     r.obj(0, 0)
 }
 
@@ -424,11 +443,11 @@ impl R<'_, '_> {
 
     fn stream(&mut self, parent: usize, name: &str) -> Result<Vec<u8>, String> {
         let id = self.child(parent, name)?;
-        let data = self.cf.read_capped(id, (MAX_MATERIALIZED_STREAM_BYTES - self.materialized_stream_bytes) as u64).map_err(|e| e.to_string())?;
+        let data = self.cf.read_capped(id, (self.budget - self.materialized_stream_bytes) as u64).map_err(|e| e.to_string())?;
         self.materialized_stream_bytes = self
             .materialized_stream_bytes
             .checked_add(data.len())
-            .filter(|&n| n <= MAX_MATERIALIZED_STREAM_BYTES)
+            .filter(|&n| n <= self.budget)
             .ok_or_else(|| bad("AAF materialized stream data exceeds the memory limit"))?;
         Ok(data)
     }
@@ -500,6 +519,9 @@ impl R<'_, '_> {
                         for k in 0..count {
                             let key = rd_u32(&idx, 15 + k * stride).ok_or_else(|| bad("short set index"))?;
                             let c = self.child(entry, &format!("{name}{{{key:x}}}"))?;
+                            if self.owned.contains(&c) {
+                                return Err(bad(format!("duplicate local reference in {}", name.split('-').next().unwrap_or(&name).to_lowercase())));
+                            }
                             items.push(self.obj(c, depth + 1)?);
                         }
                         Value::StrongSet(items, key_pid)

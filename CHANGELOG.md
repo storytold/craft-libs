@@ -4,6 +4,53 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-win32: displays and their colour profiles
+
+- `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,
+  name (the monitor's, or the display adapter's when Windows lists no monitor or names it blank), frame in physical
+  pixels and ICC profile file: the one Windows Color System associates with the monitor (in the current user's scope
+  first when the monitor uses per-user profiles, then system-wide), else the one GDI colour-manages the display with.
+  A failed Windows Color System lookup is reported in `profile_error` instead of falling back to another profile. A
+  display whose monitor Windows doesn't list gets the GDI profile without a lookup, even if the monitor has an
+  association. A display that has no association and no profile from GDI has `profile: None` and no
+  `profile_error`. It runs in the process, so apps no longer need a script host to read the monitor profile
+  (storytold/photocraft#20947).
+
+### craft-ui-contract: inert components
+
+- New `Component::inert` method, `false` by default, so existing components are unchanged. A component that returns
+  `true` takes no space and skips painting, accessibility and interaction, in flow and at an explicit rect: a leaf, a
+  face or a measured child measures as zero, paints nothing and adds no node, hover target or key capture; a container
+  runs no body, opens no focus scope, captures no keys or wheel, does not block the controls behind it as a modal layer,
+  and leaves the flow where it was when shown with `show_at_taking_room`. A labelled inert leaf shows no label.
+- Collection items, members included, ignore `inert`. A read-only numeric collection member keeps its read-only state
+  on its accessibility sub-node.
+
+### craft-ui-widgets: audio level meter
+
+- New `craft_ui_widgets::meter` module (re-exported as `craft_ui::meter`). `LevelMeter` paints one bar from a level in
+  dBFS on a `MeterScale`, in three theme-coloured zones with a divider at each zone boundary and optional RMS and
+  held-peak marks, horizontal or vertical. A size that is not finite, positive and at most 4096 points makes it inert.
+  `PeakHold` keeps a held peak per channel against the caller's clock: it follows a rising level, holds it, then falls
+  at a set rate. `amplitude_to_db` and `db_to_amplitude` convert between linear amplitude and dB.
+- `Role::METER` and `Access::orientation` (the axis along which a value increases) let a component report an
+  accessibility meter role and orientation. Faces and collection members forward the orientation to their sub-nodes.
+
+### craft-font-manager: bounds of the font picker's reads and queued steps
+
+- The closed field's queue of arrow and wheel input that waits on font reads holds at most 64 passes of input; a pass
+  past that is dropped. The per-family read of the Appearance filter's outline properties is bounded by the number of
+  glyph outlines it draws (about 56), not by time, and a family whose read fails is cached as unreadable for the catalog
+  generation (a rescan reads it again). Both are documented on `Typing::steps` and `read_shape`; the panic wrapper around
+  a read now says why it stays.
+
+### craft-prproj (new)
+
+- `read` turns a Premiere project (`.prproj`, gzip or plain XML) into an app-free `Document`: bins and project items,
+  sequences, tracks, clips with exact ticks, links, transitions, markers, captions, and Motion, intrinsic audio and
+  Lumetri scalar controls as stored. Bounded against hostile input. Moved from FilmCraft (storytold/filmcraft#4504,
+  building on storytold/filmcraft#2312) with its history; FilmCraft's own mapping stays in FilmCraft.
+
 ### craft-ui-panels: one unsaved-changes dialog
 
 - `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved

@@ -1,6 +1,14 @@
 use super::*;
 use craft_ui::testing::trial;
 
+#[trial]
+fn an_all_files_pattern_stays_a_bare_wildcard_on_the_portal() {
+    let (_, patterns) = wire(&Filter::new("files", &["*", "png"]));
+    assert!(patterns.iter().any(|(_, pattern)| pattern == "*"));
+    assert!(patterns.iter().any(|(_, pattern)| pattern == "*.png"));
+    assert!(!patterns.iter().any(|(_, pattern)| pattern == "*.*"));
+}
+
 /// A portal answer falls back to another dialog only when the portal failed: a quick code 2 is a
 /// dialog that never showed, a slow one is Esc, a queued cancel wins over a late answer, and a
 /// failed or empty answer is unavailable.
