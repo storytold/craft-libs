@@ -4433,6 +4433,8 @@ dependencies = [
 name = "craft-tablet"
 version = "0.1.0"
 dependencies = [
+ "craft-wayland",
+ "raw-window-handle",
  "x11rb",
 ]
 
@@ -4969,6 +4971,8 @@ dependencies = [
  "raw-window-handle",
  "wayland-backend",
  "wayland-client",
+ "wayland-protocols",
+ "wayland-server",
 ]
 
 [[package]]
@@ -14507,6 +14511,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-scanner",
+ "wayland-server",
 ]
 
 [[package]]
