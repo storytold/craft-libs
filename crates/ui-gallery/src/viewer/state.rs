@@ -4,7 +4,7 @@
 use super::appearance::VariantAxis;
 use super::appearance::{CONTRASTS, DENSITIES, TEXT_SIZES};
 use super::catalog::Catalog;
-use super::commands::{GalleryCommands, RecentCommands, ViewCommands};
+use super::commands::{GalleryCommands, PanelCommands, RecentCommands, ViewCommands};
 use super::layout::{self, PanelId};
 use super::picks::Cells;
 use super::settings::GallerySettings;
@@ -12,7 +12,7 @@ use super::tree::{self, TreeKey};
 use crate::chrome::GallerySpecs;
 use crate::mock::MockState;
 use craft_behavior::Selection;
-use craft_behavior::dock::Workspace as Dock;
+use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_theme::{AccentSeeds, AppIconSetId, AppId, AppSizes, IconPackId, ModeChoice, Rgba, ThemeDef, ThemeId, Variants};
 use craft_theme_editor::{DraftLibrary, RootTheme, SessionKey, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace, draft_library};
 use craft_theme_store::ShownSets;
@@ -62,9 +62,18 @@ pub struct Browser {
 pub enum Workspace {
     /// The component tree, the overview and component tabs, the stories and the target story's panels.
     Components,
-    /// The theme workspace: the preview, and the tokens, contrast problems and app sizes of the chosen theme.
+    /// The theme workspace: the preview and the panels that edit and review the chosen theme.
     #[default]
     Theme,
+    /// The developer workspace: the preview, the roles and the inspector with the app sizes editor and the options bar.
+    Developer,
+}
+
+impl Workspace {
+    /// Whether the workspace shows the chosen theme's panels and preview.
+    pub fn is_theme(self) -> bool {
+        self != Workspace::Components
+    }
 }
 
 /// What the theme workspace's preview shows.
@@ -168,6 +177,8 @@ pub struct Viewer {
     pub dock: Arc<Dock<PanelId>>,
     /// The theme workspace's dock layout.
     pub theme_dock: Arc<Dock<PanelId>>,
+    /// The developer workspace's dock layout.
+    pub developer_dock: Arc<Dock<PanelId>>,
     /// The panel specs both docks show.
     pub specs: Tracked<GallerySpecs>,
     /// The mock application the theme workspace's App preview shows.
@@ -221,6 +232,7 @@ impl Viewer {
             root_draft: None,
             dock: Arc::new(layout::default_components()),
             theme_dock: Arc::new(layout::default_theme()),
+            developer_dock: Arc::new(layout::default_developer()),
             specs: Tracked::new(GallerySpecs),
             mock: MockState::default(),
             inspect_layers: Tracked::new(InspectLayers::default()),
@@ -259,6 +271,7 @@ impl Viewer {
         *browser.story_of = settings.story_of(&browser.catalog);
         Arc::make_mut(&mut self.dock).replace(layout::load(&settings.dock, Workspace::Components, &browser.catalog));
         Arc::make_mut(&mut self.theme_dock).replace(layout::load(&settings.theme_dock, Workspace::Theme, &browser.catalog));
+        Arc::make_mut(&mut self.developer_dock).replace(layout::load(&settings.developer_dock, Workspace::Developer, &browser.catalog));
     }
 
     /// Makes `sizes` the theme workspace's app layer and the sizes the window resolves with, in one step.
@@ -381,7 +394,7 @@ impl Viewer {
             let scope = scoped(scope, &self.draft_packs, &self.themes.icon_packs);
             scoped(scope, &self.draft_app_icon_sets, &self.themes.app_icon_sets)
         });
-        if self.workspace != Workspace::Theme {
+        if !self.workspace.is_theme() {
             return draft;
         }
         let scope = draft.unwrap_or_default();
@@ -395,7 +408,7 @@ impl Viewer {
     /// editor too, else the saved theme. The root keeps its value when it already holds the draft, so a repeat costs
     /// nothing. Returns whether the root changed, so the host runs another pass.
     pub fn sync_root(&mut self) -> bool {
-        let draft = (self.show_edits && self.workspace == Workspace::Theme)
+        let draft = (self.show_edits && self.workspace.is_theme())
             .then(|| self.themes.sessions.get(&self.shown).filter(|session| !session.is_read_only()).map(|session| Arc::clone(session.shown())))
             .flatten();
         match draft {
@@ -446,6 +459,16 @@ impl Viewer {
         match self.workspace {
             Workspace::Components => Arc::make_mut(&mut self.dock),
             Workspace::Theme => Arc::make_mut(&mut self.theme_dock),
+            Workspace::Developer => Arc::make_mut(&mut self.developer_dock),
+        }
+    }
+
+    /// The dock layout of the shown workspace.
+    pub fn shown_dock(&self) -> &Dock<PanelId> {
+        match self.workspace {
+            Workspace::Components => &self.dock,
+            Workspace::Theme => &self.theme_dock,
+            Workspace::Developer => &self.developer_dock,
         }
     }
 
@@ -453,6 +476,26 @@ impl Viewer {
     pub fn open_component(&mut self, type_name: &str) {
         let _ = Arc::make_mut(&mut self.dock)
             .set_visible(PanelId::component(type_name), true, Some(PanelId::Overview), false, |panel| panel.permissions());
+    }
+
+    /// Shows `panel` in the shown workspace and makes it the front tab of its group: where it was, else beside the
+    /// workspace's preview.
+    pub fn show_panel(&mut self, panel: PanelId) {
+        let _ = self.dock_mut().set_visible(panel, true, Some(PanelId::Preview), false, PanelId::permissions);
+    }
+
+    /// Closes `panel` in the shown workspace; Window > `panel` brings it back.
+    pub fn hide_panel(&mut self, panel: PanelId) {
+        let _ = self.dock_mut().set_visible(panel, false, None, false, PanelId::permissions);
+    }
+
+    /// Runs a Window menu item: shows the panel, or closes it while it is the front tab.
+    pub fn toggle_panel(&mut self, panel: PanelId) {
+        if self.dock_mut().layout().panel_state(&panel) == PanelState::Front {
+            self.hide_panel(panel);
+        } else {
+            self.show_panel(panel);
+        }
     }
 
     /// Puts the shown workspace's panels back at their default places. The open component tabs are documents and stay.
@@ -483,6 +526,10 @@ impl Viewer {
                 RecentCommands::Open => self.open_recent(command),
                 RecentCommands::Clear => self.recent.edit(Vec::clear),
             }
+            return true;
+        }
+        if let Some((_, panel)) = PanelCommands::PANELS.into_iter().find(|(item, _)| PanelCommands::from_ref(command) == Some(*item)) {
+            self.toggle_panel(panel);
             return true;
         }
         let Some(view) = ViewCommands::from_ref(command) else { return false };
@@ -535,10 +582,15 @@ impl Viewer {
             }
         }
         for (command, preview) in ViewCommands::SCENES {
-            states.set(command, CommandState::new().enabled(self.workspace == Workspace::Theme).checked(self.preview == preview));
+            states.set(command, CommandState::new().enabled(self.workspace.is_theme()).checked(self.preview == preview));
         }
         for (command, workspace) in ViewCommands::WORKSPACES {
             states.set(command, CommandState::new().checked(self.workspace == workspace));
+        }
+        let layout = self.shown_dock().layout();
+        for (command, panel) in PanelCommands::PANELS {
+            let here = self.workspace.is_theme() && panel.in_workspace(self.workspace);
+            states.set(command, CommandState::new().enabled(here).checked(layout.panel_state(&panel) == PanelState::Front));
         }
         states.set(RecentCommands::Clear, CommandState::new().enabled(!self.recent.is_empty()));
     }

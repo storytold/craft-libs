@@ -30,6 +30,7 @@ mod roles;
 mod scope;
 mod selection;
 mod session;
+mod status;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 mod stroke;
@@ -62,6 +63,7 @@ pub use session::{
     Companion, CompanionEdit, CompanionFile, CompanionSource, Compound, EditRefused, SessionEdit, SessionKey, SessionStatus, Sessions, ThemeSession,
     ThemeSource,
 };
+pub use status::{StatusSummary, ThemeStatus};
 pub use subject::{DraftLibrary, ModeExplained, SuiteApp, ThemeSubject, ThemeWorkspace, draft_library, explained, mode_views, mode_views_of};
 pub use thumbnail::{Specimen, Specimens};
 pub use words::{appearance_words, count_words};

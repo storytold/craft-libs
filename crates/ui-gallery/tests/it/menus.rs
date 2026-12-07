@@ -15,7 +15,7 @@ use std::rc::Rc;
 /// The menu row or title named `name`.
 pub(crate) fn menu_item(fixture: &Fixture, name: &str) -> Target {
     let tree = fixture.tree();
-    [Role::MENU_ITEM, Role::MENU_ITEM_RADIO]
+    [Role::MENU_ITEM, Role::MENU_ITEM_RADIO, Role::MENU_ITEM_CHECK_BOX]
         .into_iter()
         .flat_map(|role| fixture.by_role(role))
         .find(|item| tree.name_of(item.node) == Some(name))

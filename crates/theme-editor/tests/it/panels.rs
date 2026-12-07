@@ -41,7 +41,7 @@ struct Panels {
 
 impl Panels {
     fn new() -> Panels {
-        Panels::showing(Contrast::Standard, &[ThemePanel::Tokens, ThemePanel::Detail, ThemePanel::Problems])
+        Panels::showing(Contrast::Standard, &[ThemePanel::Roles, ThemePanel::Inspector, ThemePanel::Problems])
     }
 
     /// Only `shown` panels: Detail lists a picked token's facts in a collection that panics inside the scrolling body
@@ -257,8 +257,4 @@ fn a_row_of_the_table_shows_its_appearance() {
     panels.fixture.settle();
     let shown = panels.shown.get();
     assert_eq!((shown.contrast, shown.size), (Contrast::High, Size::Comfortable), "the click asks for that appearance");
-}
-
-fn photocraft() -> craft_theme::AppId {
-    craft_theme::AppId::parse("photocraft").expect("an app id")
 }

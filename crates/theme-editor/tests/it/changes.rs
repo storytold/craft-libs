@@ -52,7 +52,7 @@ impl Panels {
             let mut workspace = shown.borrow_mut();
             let mut panels = ThemePanels::new(&mut workspace, &id, appearance());
             Row::new().fill().show(ui, |ui, _| {
-                for panel in [ThemePanel::Tokens, ThemePanel::Changes] {
+                for panel in [ThemePanel::Roles, ThemePanel::Changes] {
                     panels.show(ui, panel);
                 }
             });

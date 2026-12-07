@@ -2,7 +2,7 @@
 //! them moved.
 
 use super::{Editing, InspectorOutput, srgba};
-use crate::code::{reached_code, step_code, step_color};
+use crate::code::{step_code, step_color};
 use crate::editing::{HeldColor, color_edits};
 use crate::scope::{ModeLink, Modes, seed_edit};
 use crate::selection::Selection;

@@ -2,6 +2,7 @@
 //! or a script reaches it too.
 
 use super::appearance::{CONTRASTS, DENSITIES, TEXT_SIZES};
+use super::layout::PanelId;
 use super::state::{Preview, Workspace};
 use craft_theme_editor::SessionKey;
 use craft_ui::contract::CommandSet;
@@ -94,6 +95,9 @@ pub enum ViewCommands {
     /// The gallery of components.
     #[command(label = "Gallery")]
     WorkspaceGallery,
+    /// The developer workspace: app sizes and the preview's options.
+    #[command(label = "Developer")]
+    WorkspaceDeveloper,
 }
 
 impl ViewCommands {
@@ -106,8 +110,11 @@ impl ViewCommands {
     ];
 
     /// The workspace items, in menu order, with the workspace each shows.
-    pub const WORKSPACES: [(ViewCommands, Workspace); 2] =
-        [(ViewCommands::WorkspaceTheme, Workspace::Theme), (ViewCommands::WorkspaceGallery, Workspace::Components)];
+    pub const WORKSPACES: [(ViewCommands, Workspace); 3] = [
+        (ViewCommands::WorkspaceTheme, Workspace::Theme),
+        (ViewCommands::WorkspaceGallery, Workspace::Components),
+        (ViewCommands::WorkspaceDeveloper, Workspace::Developer),
+    ];
 
     /// The item of `command` (Contrast, Density or Text Size) that chooses the value saved as `name`.
     pub fn choice(command: ViewCommands, name: &str) -> CommandRef {
@@ -123,4 +130,54 @@ impl ViewCommands {
             _ => Vec::new(),
         }
     }
+}
+
+/// The Window menu's panel items: each shows its panel, or closes it while it is the front tab. Alt+Shift keeps the
+/// first five clear of the View menu's Mode shortcuts (Cmd+Alt+1 and 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "panel")]
+#[non_exhaustive]
+pub enum PanelCommands {
+    /// The seeds and shape.
+    #[command(label = "Basics", default = "Cmd+Alt+Shift+1")]
+    Basics,
+    /// Every colour role.
+    #[command(label = "Roles", default = "Cmd+Alt+Shift+2")]
+    Roles,
+    /// The selection's view.
+    #[command(label = "Inspector", default = "Cmd+Alt+Shift+3")]
+    Inspector,
+    /// The preview.
+    #[command(label = "Preview", default = "Cmd+Alt+Shift+4")]
+    Preview,
+    /// The contrast issues.
+    #[command(label = "Issues", default = "Cmd+Alt+Shift+5")]
+    Issues,
+    /// The changes against saved.
+    #[command(label = "Changes")]
+    Changes,
+    /// The icon pack.
+    #[command(label = "Icons")]
+    Icons,
+    /// The app-icon set.
+    #[command(label = "App Icons")]
+    AppIcons,
+    /// The suite library.
+    #[command(label = "Library")]
+    Library,
+}
+
+impl PanelCommands {
+    /// The panel items, in menu order, with the panel each shows.
+    pub const PANELS: [(PanelCommands, PanelId); 9] = [
+        (PanelCommands::Basics, PanelId::Basics),
+        (PanelCommands::Roles, PanelId::Roles),
+        (PanelCommands::Inspector, PanelId::Inspector),
+        (PanelCommands::Preview, PanelId::Preview),
+        (PanelCommands::Issues, PanelId::Problems),
+        (PanelCommands::Changes, PanelId::Changes),
+        (PanelCommands::Icons, PanelId::Icons),
+        (PanelCommands::AppIcons, PanelId::AppIcons),
+        (PanelCommands::Library, PanelId::Library),
+    ];
 }

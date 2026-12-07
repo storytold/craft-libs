@@ -15,6 +15,7 @@ pub(crate) mod listing;
 pub(crate) mod panels;
 pub(crate) mod roles;
 pub(crate) mod session;
+pub(crate) mod status;
 
 craft_ui::registry!();
 

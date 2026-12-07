@@ -3,7 +3,7 @@
 //! checked state from the app-scope command states, in the window bar through the runtime and in the native bar
 //! through `apply_state`, so both show the same.
 
-use crate::viewer::{GalleryCommands, RecentCommands, ViewCommands};
+use crate::viewer::{GalleryCommands, PanelCommands, RecentCommands, ViewCommands};
 use craft_menu::{Item, ItemRole, ItemState, LayoutOptions, Menu, MenuBar, MenuBarUi, MenuRole, NativeMenu, Node, Target};
 use craft_theme::AppId;
 use craft_theme_editor::{ThemeCommands, WorkspaceCommands};
@@ -87,7 +87,9 @@ impl Menus {
             craft_menu::apply_keymap(bar, &keymap);
         }
         craft_menu::apply_state(bar, |command| match states.get(command) {
-            Some(state) => ItemState::default().enabled(state.is_enabled()).checked(state.is_checked()),
+            Some(state) => {
+                ItemState::default().enabled(state.is_enabled()).checked(state.is_checked()).title(state.title_ref().map(|title| title.to_string()))
+            }
             None => ItemState::default(),
         });
         let key = NativeKey { bar, keymap: craft_ui::runtime::commands::keymap_generation(ctx) };
@@ -201,6 +203,7 @@ fn model(lists: &MenuLists) -> MenuBar {
             item(WorkspaceCommands::UseInAllApps),
         ],
     );
-    let window = Menu::new("Window", vec![item(GalleryCommands::ResetLayout)]).role(MenuRole::Window);
+    let panels = PanelCommands::PANELS.into_iter().map(|(command, _)| Item::new(command, label_of(command)).check(false).into());
+    let window = Menu::new("Window", panels.chain([Node::Separator, item(GalleryCommands::ResetLayout)]).collect()).role(MenuRole::Window);
     MenuBar::new(vec![file, edit, view, theme, window])
 }

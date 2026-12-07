@@ -102,12 +102,12 @@ impl PanelSpecs<PanelId> for GallerySpecs {
         let spec = PanelSpec::new(panel.title()).limits(SizeLimits::default());
         match panel {
             PanelId::Stories => spec.heights(DockHeights::new(80.0).compact(60.0)),
-            PanelId::Properties | PanelId::Inspect | PanelId::Tokens => spec.heights(DockHeights::new(240.0).compact(120.0).fill(300.0)),
+            PanelId::Properties | PanelId::Inspect | PanelId::Roles => spec.heights(DockHeights::new(240.0).compact(120.0).fill(300.0)),
             PanelId::Basics
             | PanelId::Icons
             | PanelId::AppIcons
             | PanelId::Problems
-            | PanelId::Detail
+            | PanelId::Inspector
             | PanelId::AppSizes
             | PanelId::Changes
             | PanelId::Library => spec.heights(DockHeights::new(210.0)),
@@ -143,7 +143,7 @@ impl DockPanels<PanelId> for GalleryDock<'_> {
     /// Reset args and Reset layout in the menu of the group that holds the target story's panels.
     fn panel_rows(&mut self, panel: &PanelId) -> Vec<PanelRow> {
         match panel {
-            PanelId::Properties | PanelId::Inspect | PanelId::Tokens => {
+            PanelId::Properties | PanelId::Inspect | PanelId::Roles => {
                 vec![PanelRow::Command(GalleryCommands::ResetStories.into()), PanelRow::Command(GalleryCommands::ResetLayout.into())]
             }
             PanelId::Library => vec![

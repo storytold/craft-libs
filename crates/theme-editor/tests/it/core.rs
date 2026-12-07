@@ -135,7 +135,7 @@ impl Tokens {
         let mut fixture = Fixture::new(move |ui| {
             let mut workspace = shown.borrow_mut();
             let mut panels = ThemePanels::new(&mut workspace, &theme, appearance);
-            Row::new().fill().show(ui, |ui, _| panels.show(ui, ThemePanel::Tokens));
+            Row::new().fill().show(ui, |ui, _| panels.show(ui, ThemePanel::Roles));
         });
         fixture.room(Vec2::new(500.0, 900.0)).motion(MotionMode::Reduced).settle();
         Tokens { fixture, workspace }

@@ -278,8 +278,8 @@ fn properties_view(props: &mut PropertiesProps<'_>, ui: &mut Ui) {
 /// The theme panel `panel` names; none for the other panels.
 pub(super) fn theme_panel(panel: &PanelId) -> Option<ThemePanel> {
     match panel {
-        PanelId::Tokens => Some(ThemePanel::Tokens),
-        PanelId::Detail => Some(ThemePanel::Detail),
+        PanelId::Roles => Some(ThemePanel::Roles),
+        PanelId::Inspector => Some(ThemePanel::Inspector),
         PanelId::Problems => Some(ThemePanel::Problems),
         PanelId::AppSizes => Some(ThemePanel::AppSizes),
         PanelId::Basics => Some(ThemePanel::Basics),

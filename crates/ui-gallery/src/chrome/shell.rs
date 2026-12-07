@@ -6,6 +6,7 @@ use super::inspect::Inspect;
 use super::menus::{MenuLists, Menus};
 use super::options::options_bar;
 use super::persist::Persisted;
+use super::status;
 use super::variants::{VariantsEvent, VariantsIn};
 use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, RecentCommands, Viewer, Workspace};
 use craft_behavior::dock::{PanelState, Workspace as Dock};
@@ -31,7 +32,7 @@ use craft_ui::runtime::frame::{self, FrameInput, FrameOutput};
 use craft_ui::runtime::toast::{self, Toast};
 use craft_ui::shell::app::ShellApp;
 use craft_ui::shell::embed::CloseDecision;
-use craft_ui::shell::{AppShell, Title, TitleBar, WindowDialogs};
+use craft_ui::shell::{AppShell, TitleBar, WindowDialogs};
 use craft_ui::style::{AppIconArt, AppIconSets, IconPacks};
 use egui::Ui;
 use std::collections::HashSet;
@@ -237,6 +238,7 @@ impl Gallery {
                 crate::viewer::preview_name(viewer.preview),
                 crate::viewer::workspace_name(viewer.workspace),
             ],
+            dock: viewer.shown_dock().revision(),
         };
         let states = derived(ctx, egui::Id::NULL.with("craft-ui-gallery.command-states"), &key, || {
             let browser = &viewer.browser;
@@ -290,6 +292,9 @@ struct CommandsKey<'a> {
     apps: &'a Vec<AppId>,
     /// The saved names of the view values the View menu checks.
     view: [&'static str; 6],
+    /// The dock the Window menu's items read.
+    #[memo_props(hash = "a revision")]
+    dock: Revision,
 }
 
 /// The app the gallery runs as, which the App icons panel lists with the icon the app ships.
@@ -325,7 +330,7 @@ fn read_dropped(file: &OsFile) -> Result<AppSizes, String> {
 
 /// The registered name of the component whose tab is in front and selected in the shown workspace's dock.
 fn front_component(viewer: &Viewer) -> Option<&'static str> {
-    let dock = if viewer.workspace == Workspace::Theme { &viewer.theme_dock } else { &viewer.dock };
+    let dock = if viewer.workspace.is_theme() { &viewer.theme_dock } else { &viewer.dock };
     viewer.browser.selected_type().filter(|type_name| dock.layout().panel_state(&PanelId::component(type_name)) == PanelState::Front)
 }
 
@@ -349,7 +354,7 @@ fn place_variants(viewer: &mut Viewer) {
 
 /// Undo and Redo of the shown theme's session, while the theme workspace is shown.
 fn step_session(cx: &mut BodyCx<'_>, viewer: &mut Viewer, theme: &SessionKey) {
-    if viewer.workspace != Workspace::Theme {
+    if !viewer.workspace.is_theme() {
         return;
     }
     let Some(session) = viewer.themes.sessions.get_mut(theme) else { return };
@@ -383,6 +388,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         themes,
         theme_list,
         theme_dock,
+        developer_dock,
         specs,
         mock,
         variants,
@@ -392,8 +398,12 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         ..
     } = viewer;
     let appearance = env.appearance(ui.ctx());
-    let in_theme = *workspace == Workspace::Theme;
-    let dock: &mut Arc<Dock<_>> = if in_theme { theme_dock } else { dock };
+    let in_theme = workspace.is_theme();
+    let dock: &mut Arc<Dock<_>> = match workspace {
+        Workspace::Components => dock,
+        Workspace::Theme => theme_dock,
+        Workspace::Developer => developer_dock,
+    };
     let front = |panel: &PanelId| dock.layout().panel_state(panel) == PanelState::Front;
     let inspect = Inspect {
         on: !in_theme && variants.is_none() && front(&PanelId::Inspect),
@@ -426,7 +436,18 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     };
     // Component tabs are documents: they close from their ×.
     let config = DockConfig::default().tab_close_buttons(true);
-    DockArea::new(if in_theme { "Theme dock" } else { "Components dock" }, Bind::bound(&mut *dock), specs, &mut content, config).show(ui);
+    DockArea::new(
+        match workspace {
+            Workspace::Components => "Components dock",
+            Workspace::Theme => "Theme dock",
+            Workspace::Developer => "Developer dock",
+        },
+        Bind::bound(&mut *dock),
+        specs,
+        &mut content,
+        config,
+    )
+    .show(ui);
     let GalleryDock { mut opened, variants_out, theme: panels, .. } = content;
     let PanelsOutput { sizes, edits, appearance, library, icons, app_icons, .. } = panels.into_output();
     viewer.themes.library_actions.extend(library);
@@ -744,19 +765,25 @@ impl ShellApp for Gallery {
         self.native_menus(ui.ctx());
         let lists = self.menu_lists();
         self.menus.follow(lists);
-        let in_theme = self.viewer.workspace == Workspace::Theme;
+        let in_theme = self.viewer.workspace.is_theme();
         let shell = |ui: &mut Ui, window: &mut Window<'_>| {
             let shell = AppShell::new(WindowKey::main()).title_bar(
                 |_| None,
                 |ui, _, window: &mut Window<'_>| {
-                    TitleBar::new().show_titled(ui, Title::new("ThemeCraft"), |ui, _| window.menus.show(ui), |_, _| {});
+                    let title = status::title(window.viewer);
+                    TitleBar::new().show_titled(ui, title, |ui, _| window.menus.show(ui), |_, _| {});
                 },
             );
-            // The theme workspace's bar has two rows: its slot is as tall as them.
-            let shell = if window.viewer.workspace == Workspace::Theme {
-                shell.options_bar_by_content(true, |_| None, |ui, _, window: &mut Window<'_>| options_bar(ui, window.viewer))
+            // The theme workspace has no options bar; the developer workspace's has two rows, so its slot is as tall as them.
+            let shell = match window.viewer.workspace {
+                Workspace::Theme => shell,
+                Workspace::Developer => shell.options_bar_by_content(true, |_| None, |ui, _, window: &mut Window<'_>| options_bar(ui, window.viewer)),
+                Workspace::Components => shell.options_bar(true, |_| None, |ui, _, window: &mut Window<'_>| options_bar(ui, window.viewer)),
+            };
+            let shell = if window.viewer.workspace.is_theme() {
+                shell.status(true, |_| None, |ui, _, window: &mut Window<'_>| status::bar(ui, window.viewer))
             } else {
-                shell.options_bar(true, |_| None, |ui, _, window: &mut Window<'_>| options_bar(ui, window.viewer))
+                shell
             };
             shell.body_label("Gallery").body(|ui, cx, window: &mut Window<'_>| body(ui, cx, window.viewer)).show(ui, window);
         };

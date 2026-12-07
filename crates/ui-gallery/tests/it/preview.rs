@@ -97,14 +97,14 @@ fn variants_by_contrast_has_two_cards_and_use_sets_the_contrast() {
 
 type Shown = (Rc<RefCell<Gallery>>, Fixture);
 
-/// The gallery in the theme workspace over the library theme "mine" in Dark, the toggle as given.
+/// The gallery in the developer workspace (it has the toggle) over the library theme "mine" in Dark, the toggle as given.
 fn theme_workspace(tmp: &Path, show_edits: bool) -> Shown {
     Store::open(&SuiteDir::at(tmp), StoreOptions::new("test 1.0")).import(theme_json("mine").as_bytes(), false).unwrap();
     shown(
         Some(tmp),
         |settings| {
             settings.theme = "mine".to_owned();
-            settings.workspace = "theme".to_owned();
+            settings.workspace = "developer".to_owned();
             settings.mode = "dark".to_owned();
             settings.show_edits = show_edits;
             // Full motion whatever the host's reduced-motion setting: popovers fade in and out.
@@ -116,7 +116,7 @@ fn theme_workspace(tmp: &Path, show_edits: bool) -> Shown {
 
 /// Opens the Detail tab and picks `surface.panel` in Tokens (filtered to it).
 fn pick_surface(fixture: &mut Fixture) {
-    let tab = fixture.by_label("Detail").expect("the Detail tab");
+    let tab = fixture.by_label("Inspector").expect("the Inspector tab");
     fixture.click(&tab);
     let filter = fixture.by_label("Filter by path").expect("the Tokens filter");
     fixture.click(&filter).frame(vec![input::text("surface.panel")]).frame(Vec::new());
@@ -192,7 +192,7 @@ fn toggle(fixture: &mut Fixture) {
     fixture.click(&toggle);
 }
 
-const BAR: egui::Rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1400.0, 80.0));
+const BAR: egui::Rect = egui::Rect::from_min_max(egui::pos2(0.0, 860.0), egui::pos2(1400.0, 900.0));
 
 /// The fills of `shapes` inside `region`: the rect's area and colour, largest first.
 fn fills_in(shapes: impl IntoIterator<Item = egui::Shape>, region: egui::Rect) -> Vec<(f32, egui::Color32)> {
@@ -214,9 +214,9 @@ fn fills(fixture: &mut Fixture, region: egui::Rect) -> Vec<(f32, egui::Color32)>
     fills_in(fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape), region)
 }
 
-/// The chrome's `surface.panel`: the fill of the options bar, the largest shape in it.
+/// The chrome's `surface.panel`: the fill of the status bar, the largest shape in it.
 fn chrome(fixture: &mut Fixture) -> egui::Color32 {
-    fills(fixture, BAR).first().expect("the options bar paints a fill").1
+    fills(fixture, BAR).first().expect("the status bar paints a fill").1
 }
 
 /// The rect of the Preview panel's body: the dock tab's panel.
@@ -406,10 +406,10 @@ fn a_popover_drag_moves_the_chrome_each_frame_and_builds_nothing() {
         at += area.rect.size() * 0.15;
         let shapes = fixture.frame_shapes_with(vec![pointer::moved(at)]);
         assert!(last_frame_derived_builds(fixture.ctx()).is_empty(), "update {step} built {:?}", last_frame_derived_builds(fixture.ctx()));
-        chromes.push(fills_in(shapes, BAR).first().expect("the options bar paints a fill").1);
+        chromes.push(fills_in(shapes, BAR).first().expect("the status bar paints a fill").1);
     }
     let shapes = fixture.frame_shapes_with(vec![pointer::moved(at)]);
-    chromes.push(fills_in(shapes, BAR).first().expect("the options bar paints a fill").1);
+    chromes.push(fills_in(shapes, BAR).first().expect("the status bar paints a fill").1);
     for pair in chromes.windows(2) {
         assert_ne!(pair[0], pair[1], "the chrome takes each update's colour: {chromes:?}");
     }

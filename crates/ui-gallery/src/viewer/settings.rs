@@ -63,6 +63,8 @@ pub struct GallerySettings {
     pub dock: String,
     /// The theme workspace's dock layout, as `layout::save` writes it.
     pub theme_dock: String,
+    /// The developer workspace's dock layout, as `layout::save` writes it.
+    pub developer_dock: String,
     /// The documents File › Open Recent lists, most recent first: a theme's id, or a theme file's absolute path.
     pub recent: Vec<String>,
 }
@@ -108,6 +110,7 @@ impl GallerySettings {
             open_levels: viewer.open_levels(),
             dock: layout::save(&viewer.dock),
             theme_dock: layout::save(&viewer.theme_dock),
+            developer_dock: layout::save(&viewer.developer_dock),
             recent: viewer
                 .recent
                 .iter()
@@ -160,9 +163,12 @@ impl GallerySettings {
         (!self.theme_file.is_empty()).then(|| PathBuf::from(&self.theme_file))
     }
 
-    /// The workspace these settings show; the components workspace when the name is unknown.
+    /// The workspace these settings show; the theme workspace when the name is unknown.
     pub fn workspace(&self) -> Workspace {
-        if self.workspace == workspace_name(Workspace::Components) { Workspace::Components } else { Workspace::Theme }
+        [Workspace::Components, Workspace::Developer]
+            .into_iter()
+            .find(|workspace| self.workspace == workspace_name(*workspace))
+            .unwrap_or(Workspace::Theme)
     }
 
     /// The preview these settings show; the app when the name is unknown.
@@ -195,6 +201,7 @@ pub(crate) fn workspace_name(workspace: Workspace) -> &'static str {
     match workspace {
         Workspace::Components => "components",
         Workspace::Theme => "theme",
+        Workspace::Developer => "developer",
     }
 }
 

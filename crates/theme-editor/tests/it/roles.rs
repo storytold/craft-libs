@@ -36,7 +36,7 @@ impl Roles {
         let mut fixture = Fixture::new(move |ui| {
             let mut workspace = shown.borrow_mut();
             let mut panels = ThemePanels::new(&mut workspace, &id, appearance());
-            Row::new().fill().show(ui, |ui, _| panels.show(ui, ThemePanel::Tokens));
+            Row::new().fill().show(ui, |ui, _| panels.show(ui, ThemePanel::Roles));
             let edits = panels.into_output().edits;
             workspace.apply(&id, edits);
         });

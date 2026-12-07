@@ -11,6 +11,7 @@ mod panels;
 mod persist;
 mod scenes;
 mod shell;
+mod status;
 mod variants;
 
 pub use card::{BodyShown, Card, CardEvents, CardStory, Look, StoryBody};

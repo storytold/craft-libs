@@ -51,7 +51,7 @@ impl Editor {
 
     /// Basics beside Tokens, Detail and Problems over `session`; settled, the first sweep landed.
     fn all(session: ThemeSession) -> Editor {
-        Editor::with(session, &[ThemePanel::Basics, ThemePanel::Tokens, ThemePanel::Detail, ThemePanel::Problems], Vec2::new(1600.0, 1600.0), None)
+        Editor::with(session, &[ThemePanel::Basics, ThemePanel::Roles, ThemePanel::Inspector, ThemePanel::Problems], Vec2::new(1600.0, 1600.0), None)
     }
 
     fn with(session: ThemeSession, shown_panels: &'static [ThemePanel], room: Vec2, library: Option<&SuiteClient>) -> Editor {

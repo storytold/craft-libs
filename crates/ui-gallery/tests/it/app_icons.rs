@@ -5,7 +5,6 @@ use craft_host::{AppInfo, Host, Picked, ScriptedFiles};
 use craft_settings::{Location, OpenOptions, SettingsStore};
 use craft_theme::AppIconSetId;
 use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
-use craft_ui::runtime::access::Role;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, MemoRun, app_fixture, last_frame_derived_builds, last_frame_memo_runs, trial};
 use craft_ui_gallery::chrome::{Gallery, Persisted};
@@ -52,8 +51,11 @@ fn a_replaced_app_icon_shows_in_the_preview_while_the_root_keeps_the_library_set
     let gallery = Rc::new(RefCell::new(Gallery::with_host(Catalog::linked(), Persisted::new(settings_store, &report), suite, Arc::new(host))));
     let mut fixture = app_fixture(Rc::clone(&gallery));
     fixture.room(egui::vec2(1400.0, 900.0)).settle();
-    let tab = fixture.by_role(Role::TAB).into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some("App icons")).expect("the tab");
-    fixture.click(&tab).settle();
+    // The fourth tab of the start column does not fit its width: Window opens the panel.
+    for name in ["Window", "App Icons"] {
+        let item = crate::menus::menu_item(&fixture, name);
+        fixture.click(&item).settle();
+    }
     assert!(says(&fixture, "Trial (shipped)"), "the running app shows the icon it ships");
 
     let edit = fixture.by_label("Edit").expect("the running app's row");

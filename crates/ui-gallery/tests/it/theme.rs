@@ -100,7 +100,7 @@ fn problems_in_front() -> (Rc<RefCell<Gallery>>, Fixture) {
     let gallery = Rc::new(RefCell::new(Gallery::new(Catalog::linked(), Persisted::new(settings_store, &report), SuiteClient::memory())));
     let mut fixture = app_fixture(Rc::clone(&gallery));
     fixture.room(egui::vec2(1400.0, 900.0)).settle();
-    let tab = fixture.by_label("Problems").expect("the Problems tab is in the dock");
+    let tab = fixture.by_label("Issues").expect("the Issues tab is in the dock");
     fixture.click(&tab);
     // The table's rows come from the contrast job, which runs on the host's lanes.
     assert!(finish_jobs(fixture.ctx(), Duration::from_secs(10)), "the contrast job finishes");
@@ -188,10 +188,22 @@ fn a_click_on_an_appearance_row_of_problems_sets_the_windows_contrast_and_densit
 
 /// The theme workspace at 1400x900 over a library in `dir`, showing the saved theme `theme` (empty: the default).
 fn theme_workspace(dir: &Path, theme: &str) -> (Rc<RefCell<Gallery>>, Fixture) {
+    workspace_with(dir, theme, "theme", &[])
+}
+
+/// The workspace named `workspace` over a library in `dir`, showing the saved theme `theme`, with `extra` panels as
+/// tabs of the Basics panel's group in the theme workspace's layout (the panels the default layout does not open).
+fn workspace_with(dir: &Path, theme: &str, workspace: &str, extra: &[craft_ui_gallery::viewer::PanelId]) -> (Rc<RefCell<Gallery>>, Fixture) {
+    use craft_ui_gallery::viewer::{PanelId, default_theme, save_layout};
     let (mut settings_store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
     let mut settings = settings_store.get().clone();
-    settings.workspace = "theme".to_owned();
+    settings.workspace = workspace.to_owned();
     settings.theme = theme.to_owned();
+    let mut dock = default_theme();
+    for panel in extra {
+        let _ = dock.set_visible(panel.clone(), true, Some(PanelId::Basics), false, PanelId::permissions);
+    }
+    settings.theme_dock = save_layout(&dock);
     settings_store.set(settings);
     let suite = SuiteClient::new(SuiteWatch::inline(library_store(dir), || {}));
     let gallery = Rc::new(RefCell::new(Gallery::new(Catalog::linked(), Persisted::new(settings_store, &report), suite)));
@@ -280,6 +292,14 @@ fn mine_workspace() -> (Rc<RefCell<Gallery>>, Fixture, tempfile::TempDir) {
     (gallery, fixture, tmp)
 }
 
+/// The library theme "mine" open in the workspace named `workspace`.
+fn mine_in(workspace: &str) -> (Rc<RefCell<Gallery>>, Fixture, tempfile::TempDir) {
+    let tmp = tempfile::tempdir().unwrap();
+    library_store(tmp.path()).import(LIBRARY_THEME.as_bytes(), false).unwrap();
+    let (gallery, fixture) = workspace_with(tmp.path(), "mine", workspace, &[]);
+    (gallery, fixture, tmp)
+}
+
 fn edited_labels(gallery: &Gallery) -> Vec<String> {
     let viewer = gallery.viewer();
     let entries = viewer.theme_list.select_entries(&viewer.themes.sessions);
@@ -312,7 +332,7 @@ fn edit_menu_undo_and_redo_step_the_draft_and_the_theme_select_marks_it_edited()
 
 #[trial]
 fn the_accent_axis_sets_the_preview_accent_and_the_themes_own_restores_it() {
-    let (gallery, mut fixture, _tmp) = mine_workspace();
+    let (gallery, mut fixture, _tmp) = mine_in("developer");
     let scope = |gallery: &Gallery, accent: Option<craft_theme::AccentSeeds>| {
         let viewer = gallery.viewer();
         let session = viewer.themes.sessions.get(viewer.shown()).expect("open");
@@ -349,19 +369,14 @@ fn a_saved_theme_layout_without_the_newer_panels_loads_with_them() {
     let suite = SuiteClient::new(SuiteWatch::inline(library_store(tmp.path()), || {}));
     let gallery = Gallery::new(Catalog::linked(), Persisted::new(settings_store, &report), suite);
     let panels = gallery.viewer().theme_dock.layout().panels().into_iter().cloned().collect::<Vec<_>>();
-    for panel in [
-        PanelId::Preview,
-        PanelId::Basics,
-        PanelId::Detail,
-        PanelId::Changes,
-        PanelId::Problems,
-        PanelId::AppSizes,
-        PanelId::Tokens,
-        PanelId::Library,
-        PanelId::Icons,
-        PanelId::AppIcons,
-    ] {
+    for panel in [PanelId::Preview, PanelId::Basics, PanelId::Roles, PanelId::Icons, PanelId::AppIcons, PanelId::Inspector] {
         assert!(panels.contains(&panel), "{panel:?} is present");
+    }
+    // The bottom group's anchor is not in the old layout, so Issues and Changes wait among the hidden panels, which
+    // Window opens.
+    let hidden = gallery.viewer().theme_dock.hidden().iter().map(|(panel, _)| panel.clone()).collect::<Vec<_>>();
+    for panel in [PanelId::Problems, PanelId::Changes] {
+        assert!(panels.contains(&panel) || hidden.contains(&panel), "{panel:?} is present or hidden");
     }
 }
 
@@ -371,7 +386,7 @@ fn a_saved_theme_layout_without_the_newer_panels_loads_with_them() {
 fn every_bar_member_is_shown_whole_at_1280() {
     const LABELS: [&str; 10] =
         ["Theme", "Light", "Dark", "System", "More appearance settings", "App", "Accent", "Shell mode", "Show edits in the editor too", "Components"];
-    let (_gallery, mut fixture, _tmp) = mine_workspace();
+    let (_gallery, mut fixture, _tmp) = mine_in("developer");
     let members = |fixture: &Fixture| -> Vec<egui::Rect> {
         LABELS.iter().map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is in the tree")).rect).collect()
     };
@@ -379,7 +394,7 @@ fn every_bar_member_is_shown_whole_at_1280() {
     let natural = members(&fixture);
     fixture.room(egui::vec2(1280.0, 800.0)).settle();
     let shown = members(&fixture);
-    let dock_top = fixture.by_label("Basics").expect("the dock's first tab").rect.min.y;
+    let dock_top = fixture.by_label("Roles").expect("the dock's first tab").rect.min.y;
     for ((label, rect), natural) in LABELS.iter().zip(&shown).zip(&natural) {
         assert!(rect.width() >= natural.width() - 0.5, "{label} is narrowed: {rect:?} of {natural:?}");
         assert!(rect.min.x >= 0.0 && rect.max.x <= 1280.0, "{label} is inside the window: {rect:?}");
@@ -412,17 +427,17 @@ fn library_panel(dir: &Path) -> (Rc<RefCell<Gallery>>, Fixture) {
     let base = store.accepted().clone();
     store.update(&base, craft_theme_store::SelectionChange::theme_dark(ThemeId::parse_user("mine").unwrap())).unwrap();
     std::fs::write(dir.join("library").join("broken.json"), "{ not json").unwrap();
-    let (gallery, mut fixture) = theme_workspace(dir, "mine");
+    let (gallery, mut fixture) = workspace_with(dir, "mine", "theme", &[craft_ui_gallery::viewer::PanelId::Library]);
     let tab = fixture.by_label("Library").expect("the Library tab");
     fixture.click(&tab).settle();
     (gallery, fixture)
 }
 
 /// The node `label` names, after the wheel has brought it into the Library panel's body: between the tab strip and the
-/// next group's tab strip.
+/// status bar.
 fn reach(fixture: &mut Fixture, label: &str) -> NodeKey {
     let above = fixture.by_label("Library").expect("the Library tab").rect;
-    let below = fixture.by_label("Tokens").expect("the next group's tab").rect.min.y;
+    let below = fixture.by_label("All apps").expect("the status bar's scope item").rect.min.y;
     fixture.frame(vec![pointer::moved(egui::pos2(above.center().x, above.max.y + 60.0))]);
     for _ in 0..12 {
         if let Some(node) = fixture.by_label(label).filter(|node| node.rect.min.y > above.max.y && node.rect.max.y < below) {

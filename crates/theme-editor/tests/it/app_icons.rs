@@ -50,7 +50,7 @@ impl Panel {
             let mut panels = ThemePanels::new(&mut workspace, &id, appearance);
             ui.columns(2, |columns| {
                 panels.show(&mut columns[0], ThemePanel::AppIcons);
-                panels.show(&mut columns[1], ThemePanel::Detail);
+                panels.show(&mut columns[1], ThemePanel::Inspector);
             });
             let out = panels.into_output();
             workspace.apply(&id, out.edits);

@@ -29,7 +29,7 @@ fn side_by_side() -> Dock<PanelId> {
     let side = Column::new(vec![
         Group::new(vec![PanelId::Stories], 0),
         Group::new(vec![PanelId::Properties], 0),
-        Group::new(vec![PanelId::Inspect, PanelId::Tokens], 0),
+        Group::new(vec![PanelId::Inspect, PanelId::Roles], 0),
     ]);
     let half = SplitSize::Ratio(0.5);
     let centre = Node::split(Axis::X, half, Node::tabs(vec![PanelId::Overview], 0), Node::dock(DockEdge::End, vec![side]));

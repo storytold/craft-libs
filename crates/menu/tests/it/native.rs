@@ -516,6 +516,22 @@ fn apply_state_with_no_change_keeps_the_revision() {
     assert_eq!(model.revision(), moved, "and the same changed state again does not");
 }
 
+/// A state's title replaces the item's label while it is given, and the model's label comes back when it goes.
+#[trial]
+fn a_state_title_replaces_the_label_and_going_away_restores_it() {
+    let mut model = Tracked::new(sample(false, true));
+    let label_of = |model: &Tracked<MenuBar>| model.items().into_iter().find(|it| it.command == cmd("file.new")).map(|it| it.label.clone());
+    let first = label_of(&model).expect("the sample has File > New");
+    let titled = |command: &CommandRef| ItemState::default().title((*command == cmd("file.new")).then(|| "New Theme".to_owned()));
+    apply_state(&mut model, titled);
+    assert_eq!(label_of(&model).as_deref(), Some("New Theme"));
+    let moved = model.revision();
+    apply_state(&mut model, titled);
+    assert_eq!(model.revision(), moved, "the same title writes nothing");
+    apply_state(&mut model, |_| ItemState::default());
+    assert_eq!(label_of(&model), Some(first), "no title restores the model's label");
+}
+
 /// Menus whose build failed are not built again before their retry is due, are built once when it
 /// is due, and are not built again after that fails too; changed menus are built and get their own
 /// retry.

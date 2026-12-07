@@ -6,18 +6,19 @@ use craft_ui_gallery::viewer::{
     Catalog, ComponentInfo, GallerySettings, PanelId, TabName, Viewer, Workspace, default_for, load_layout, open_tabs, save_layout,
 };
 
-const COMPONENTS: [PanelId; 6] = [PanelId::Components, PanelId::Stories, PanelId::Properties, PanelId::Inspect, PanelId::Overview, PanelId::Tokens];
-const THEME: [PanelId; 7] =
-    [PanelId::Preview, PanelId::Basics, PanelId::Detail, PanelId::Problems, PanelId::Changes, PanelId::AppSizes, PanelId::Tokens];
+const COMPONENTS: [PanelId; 6] = [PanelId::Components, PanelId::Stories, PanelId::Properties, PanelId::Inspect, PanelId::Overview, PanelId::Roles];
+const THEME: [PanelId; 8] =
+    [PanelId::Preview, PanelId::Basics, PanelId::Roles, PanelId::Icons, PanelId::AppIcons, PanelId::Inspector, PanelId::Problems, PanelId::Changes];
+const DEVELOPER: [PanelId; 4] = [PanelId::Preview, PanelId::Roles, PanelId::Inspector, PanelId::AppSizes];
 
 /// Regression: a workspace's default layout that held another workspace's panel, or lost one of its own, opened the
 /// gallery with a missing or foreign panel.
 #[trial]
 fn each_default_layout_is_valid_and_holds_exactly_its_workspaces_panels() {
-    for (workspace, panels) in [(Workspace::Components, &COMPONENTS[..]), (Workspace::Theme, &THEME[..])] {
+    for (workspace, panels) in [(Workspace::Components, &COMPONENTS[..]), (Workspace::Theme, &THEME[..]), (Workspace::Developer, &DEVELOPER[..])] {
         let layout = default_for(workspace);
         assert_eq!(layout.validate(), Ok(()));
-        for panel in COMPONENTS.iter().chain(&THEME) {
+        for panel in COMPONENTS.iter().chain(&THEME).chain(&DEVELOPER) {
             assert_eq!(layout.layout().contains(panel), panels.contains(panel), "{workspace:?} {panel:?}");
         }
     }
@@ -122,4 +123,25 @@ fn settings_of_the_former_app_id_are_imported_once() {
     assert!(own.join("config.toml").exists(), "the import is saved under the new id");
     std::fs::write(former.join("config.toml"), "schema_version = 2\nfilter = \"other\"\n").expect("former file changed");
     assert_eq!(Persisted::open_in(probe()).get().filter, "slider", "a second start reads its own file, not the former one");
+}
+
+/// The Window menu's items follow the front tab: a panel behind another shows when asked, closes while it is the front
+/// tab, and comes back; the item is checked while the panel is in front.
+#[trial]
+fn window_menu_items_show_and_close_their_panels() {
+    use craft_ui::runtime::commands::CommandStates;
+    use craft_ui_gallery::viewer::PanelCommands;
+    let mut viewer = Viewer::new(Catalog::linked(), &GallerySettings::default());
+    let checked = |viewer: &Viewer| {
+        let mut states = CommandStates::default();
+        viewer.menu_states(&mut states);
+        states.get(&PanelCommands::Changes.into()).and_then(|state| state.is_checked())
+    };
+    assert_eq!(checked(&viewer), Some(false), "Changes sits behind Issues");
+    viewer.toggle_panel(PanelId::Changes);
+    assert_eq!(checked(&viewer), Some(true), "the item brings it to the front");
+    viewer.toggle_panel(PanelId::Changes);
+    assert!(!viewer.theme_dock.layout().contains(&PanelId::Changes), "a second use closes it");
+    viewer.toggle_panel(PanelId::Changes);
+    assert_eq!(checked(&viewer), Some(true), "and Window brings it back");
 }

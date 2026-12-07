@@ -215,6 +215,9 @@ pub struct Item {
     /// (in-window bar only; the native menu ignores it, as it ignores `tint`).
     // PLAN: mn.M6 gives `Option<FacePaint>`, but the row's cell (mn.M14) needs the aspect too; the sheet follows q182.
     pub sample: Option<(ThumbAspect, FacePaint)>,
+    /// The model's label while [`apply_state`](crate::apply_state) shows a command state's title in `label`; restored
+    /// when the title goes away.
+    pub base_label: Option<String>,
 }
 
 /// A plain item, or one with a checked state.
@@ -360,6 +363,7 @@ impl Item {
             tooltip: None,
             alternate: None,
             sample: None,
+            base_label: None,
         }
     }
 

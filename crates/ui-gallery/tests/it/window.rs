@@ -1,0 +1,48 @@
+//! The theme workspaces' window: no options bar in the Theme workspace (the Gallery and Developer workspaces keep
+//! theirs), and a status item opens the panel it counts.
+
+use craft_behavior::dock::PanelState;
+use craft_settings::{Location, OpenOptions, SettingsStore};
+use craft_theme_store::SuiteClient;
+use craft_ui::testing::{Fixture, app_fixture, trial};
+use craft_ui_gallery::chrome::{Gallery, Persisted};
+use craft_ui_gallery::viewer::{Catalog, GallerySettings, PanelId};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// The gallery in `workspace` over the built-in theme, at 1400x900.
+fn shown(workspace: &str) -> (Rc<RefCell<Gallery>>, Fixture) {
+    let (mut store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
+    let mut settings = store.get().clone();
+    settings.workspace = workspace.to_owned();
+    store.set(settings);
+    let gallery = Rc::new(RefCell::new(Gallery::new(Catalog::linked(), Persisted::new(store, &report), SuiteClient::memory())));
+    let mut fixture = app_fixture(Rc::clone(&gallery));
+    fixture.room(egui::vec2(1400.0, 900.0)).settle();
+    (gallery, fixture)
+}
+
+/// The Theme workspace has no options bar, the Developer workspace has the one with the preview's controls, and the
+/// Gallery workspace keeps its own.
+#[trial]
+fn only_the_theme_workspace_has_no_options_bar() {
+    for (workspace, bar) in [("theme", false), ("developer", true), ("components", true)] {
+        let (_gallery, fixture) = shown(workspace);
+        assert_eq!(fixture.by_label("More appearance settings").is_some(), bar, "{workspace}");
+    }
+}
+
+/// A click on the status bar's changes item brings the Changes panel to the front, and the issues item brings Issues
+/// back.
+#[trial]
+fn a_status_item_opens_its_panel() {
+    let (gallery, mut fixture) = shown("theme");
+    let state = |gallery: &Rc<RefCell<Gallery>>, panel: PanelId| gallery.borrow().viewer().theme_dock.layout().panel_state(&panel);
+    assert_eq!(state(&gallery, PanelId::Problems), PanelState::Front);
+    let changes = fixture.by_label("\u{25CF} 0").expect("the changes item");
+    fixture.click(&changes).settle();
+    assert_eq!(state(&gallery, PanelId::Changes), PanelState::Front);
+    let issues = (0..100).find_map(|n| fixture.by_label(&format!("\u{26A0} {n}"))).expect("the issues item");
+    fixture.click(&issues).settle();
+    assert_eq!(state(&gallery, PanelId::Problems), PanelState::Front);
+}

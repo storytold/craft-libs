@@ -32,10 +32,10 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ThemePanel {
-    /// The token browser.
-    Tokens,
-    /// The picked row's facts.
-    Detail,
+    /// The role browser.
+    Roles,
+    /// The selection's view.
+    Inspector,
     /// The contrast problems.
     Problems,
     /// The app layer editor.
@@ -143,13 +143,13 @@ impl<'a> ThemePanels<'a> {
         }
         let id = ("craft-theme-editor.panel", panel);
         match panel {
-            ThemePanel::Tokens => {
+            ThemePanel::Roles => {
                 let saved = session.saved();
                 let read_only = ReadOnly::of(session.source());
                 let props = TokensProps { subject, saved, link, selection, reveal, edits: Outbox::new(&mut self.edits), read_only };
                 let _ = MemoView::new(id, props, tokens_view).show(ui);
             }
-            ThemePanel::Detail => {
+            ThemePanel::Inspector => {
                 // Only a picked colour has an editor to follow a gesture; without one the detail keys on the draft alone.
                 let live = selection.get().role().is_some().then(|| session.live());
                 let read_only = ReadOnly::of(session.source());

@@ -42,7 +42,7 @@ impl Inspector {
         let mut fixture = Fixture::new(move |ui| {
             let mut workspace = shown.borrow_mut();
             let mut panels = ThemePanels::new(&mut workspace, &id, appearance(contrast));
-            Row::new().fill().show(ui, |ui, _| panels.show(ui, ThemePanel::Detail));
+            Row::new().fill().show(ui, |ui, _| panels.show(ui, ThemePanel::Inspector));
             let edits = panels.into_output().edits;
             workspace.apply(&id, edits);
         });

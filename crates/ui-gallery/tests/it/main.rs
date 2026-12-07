@@ -12,6 +12,7 @@ pub(crate) mod registry;
 pub(crate) mod scenes;
 pub(crate) mod theme;
 pub(crate) mod viewer;
+pub(crate) mod window;
 
 craft_ui::registry!();
 

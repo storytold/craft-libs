@@ -1,5 +1,5 @@
-//! The options bar: the theme and mode, the rarer appearance options in More, the workspace's own controls, and Reset
-//! layout and the workspace switch at the end.
+//! The options bar of the gallery and developer workspaces: the theme and mode, the rarer appearance options in More, the
+//! workspace's own controls, and Reset layout and the workspace switch at the end.
 
 use crate::viewer::{
     AccentAxis, CONTRASTS, DENSITIES, DIRECTIONS, GalleryCommands, MODES, MOTIONS, Preview, SCALES, SCENE_MODES, SETS, TEXT_SIZES, VariantAxis,
@@ -81,7 +81,7 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
             Entry::new(Preview::Icons, "Icons"),
             Entry::new(Preview::AppIcons, "App icons"),
         ],
-        [Entry::new(Workspace::Components, "Components"), Entry::new(Workspace::Theme, "Theme")],
+        [Entry::new(Workspace::Components, "Components"), Entry::new(Workspace::Theme, "Theme"), Entry::new(Workspace::Developer, "Developer")],
     );
     let apps: Vec<Entry<Option<craft_theme::AppId>>> = std::iter::once(Entry::new(None, "All apps"))
         .chain(viewer.theme_apps().into_iter().map(|id| Entry::new(Some(id.clone()), id.to_string())))
@@ -97,8 +97,8 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
         IconButton::command(IconId::new("undo"), GalleryCommands::ResetLayout).show(ui);
         choose(ui, "Workspace", shown, &workspaces);
     });
-    // The theme workspace's controls are a second row: both rows fit the narrowest supported window whole.
-    let bar = if workspace == Workspace::Theme { bar.rows(NonZeroU8::new(2).expect("two rows")) } else { bar };
+    // The developer workspace's controls are a second row: both rows fit the narrowest supported window whole.
+    let bar = if workspace == Workspace::Developer { bar.rows(NonZeroU8::new(2).expect("two rows")) } else { bar };
     bar.show(ui, |ui, _| {
         let mut common = |ui: &mut Ui| {
             let mut theme = document.clone();
@@ -121,7 +121,9 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
                     *variants = Some(axis);
                 }
             }
-            Workspace::Theme => {
+            // The theme workspace shows no options bar.
+            Workspace::Theme => {}
+            Workspace::Developer => {
                 Row::new().show(ui, |ui, _| {
                     common(ui);
                 });
