@@ -57,6 +57,39 @@ fn a_typed_extension_of_another_type_is_the_type_saved() {
     assert_eq!(answered_type("art.ai", None, opened, &all, &listed, 9), None, "a position the menu doesn't have");
 }
 
+/// The remote Save sheet can return its original filename even though the panel's name property
+/// reported the new value. The selected type must make it through to the save service.
+#[trial]
+fn a_stale_save_url_uses_the_selected_format() {
+    use crate::service::{ExtensionPolicy, FilePanels};
+    use craft_host::PickRequest;
+
+    let filters = [Filter::new("Photoshop", &["psd"]), Filter::new("PNG", &["png"]), Filter::new("JPEG", &["jpg", "jpeg"])];
+    let listed = entries(&filters);
+    let request =
+        PickRequest::save("document").file_name("Picture.psd").filter("Photoshop", &["psd"]).filter("PNG", &["png"]).filter("JPEG", &["jpg", "jpeg"]);
+    let settled = |change: &NameChange, returned, confirmed| {
+        let file_type = answered_type(returned, change.kept_name(confirmed), request.file_name.as_deref(), &filters, &listed, 1);
+        FilePanels::settled_save_path(ExtensionPolicy::default(), Path::new(returned), &request, file_type)
+    };
+    let choice =
+        |last, previous: &str, requested: &str, reported: &str| NameChange::after_choice(last, previous.into(), requested.into(), reported.into());
+    let change = choice(None, "Picture.psd", "Picture.png", "Picture.png");
+    assert_eq!(settled(&change, "Picture.psd", "Picture.png"), Path::new("Picture.png"));
+    assert_eq!(settled(&change, "Picture.psd", "Picture.psd"), Path::new("Picture.psd"), "the user restored the original name");
+    assert_eq!(settled(&change, "Picture.jpeg", "Picture.jpeg"), Path::new("Picture.jpeg"), "the user typed another extension");
+    assert_eq!(settled(&change, "Picture.png", "Picture.png"), Path::new("Picture.png"), "the native rename took effect");
+
+    let jpeg = choice(None, "Picture.psd", "Picture.jpg", "Picture.jpg");
+    let png = choice(Some(jpeg), "Picture.jpg", "Picture.png", "Picture.png");
+    assert_eq!(settled(&png, "Picture.psd", "Picture.png"), Path::new("Picture.png"), "an unchanged name survives two format choices");
+    let png = choice(Some(png), "New name.psd", "New name.png", "New name.png");
+    assert_eq!(settled(&png, "New name.psd", "New name.png"), Path::new("New name.png"), "a user edit starts a new filename");
+
+    let refused = choice(None, "Picture.psd", "Picture.png", "Picture.psd");
+    assert_eq!(settled(&refused, "Picture.psd", "Picture.psd"), Path::new("Picture.png"), "a directly reported refusal still uses PNG");
+}
+
 #[trial]
 fn the_suggested_name_chooses_its_type_and_any_other_the_first() {
     let all = filters();

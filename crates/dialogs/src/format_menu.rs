@@ -43,10 +43,41 @@ pub(crate) fn titles(filters: &[Filter], entries: &[usize]) -> Vec<String> {
     out
 }
 
+/// The original filename and the panel's response to the latest format choice.
+pub(crate) struct NameChange {
+    original: String,
+    requested: String,
+    reported: String,
+}
+
+impl NameChange {
+    /// Records a format choice, keeping the original name across choices until the name is edited.
+    pub(crate) fn after_choice(last: Option<Self>, previous: String, requested: String, reported: String) -> Self {
+        // Several menu choices can leave the same original name in the remote sheet.
+        // Start with a new name once the panel reports a user edit between choices.
+        let original = match last {
+            Some(last) if last.reported == previous => last.original,
+            _ => previous,
+        };
+        Self { original, requested, reported }
+    }
+
+    /// A filename the panel may have kept despite the format choice.
+    pub(crate) fn kept_name(&self, confirmed: &str) -> Option<&str> {
+        if self.reported != self.requested {
+            return Some(&self.reported);
+        }
+        // AppKit can report the value written to the panel's name property while its
+        // Save URL still uses the previous name. A later edit to the field clears
+        // this fallback, so explicitly typing the old extension still works.
+        (self.original != self.requested && confirmed == self.requested).then_some(self.original.as_str())
+    }
+}
+
 /// The file type a Save answer reports, as an index into `filters`: the one chosen in the menu (menu position
 /// `chosen`), unless the name the panel returned ends in an extension that only another listed type has: the user
-/// typed it, and the file is saved in that type. `kept` is the name the field still showed when the last choice could
-/// not rename it. A returned name equal to it that still has the extension of the name the panel opened with
+/// typed it, and the file is saved in that type. `kept` is a name the sheet may have retained despite the format choice.
+/// A returned name equal to it that still has the extension of the name the panel opened with
 /// (`opened_with`) keeps the chosen type: the save flow gives a name with the opened extension the chosen type's
 /// extension (`with_chosen_type`). Any other extension stays on the name, so the type reported is the one the name has.
 pub(crate) fn answered_type(

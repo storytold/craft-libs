@@ -126,17 +126,18 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
     let (accessory, popup) = accessory(mtm, label, &d.filters, &entries, selected);
     panel.setAccessoryView(Some(&accessory));
 
-    // The name the field kept when the last choice could not rename it.
-    let kept: Rc<RefCell<Option<String>>> = Rc::default();
-    let (filters, listed, weak, kept_by_choice) = (d.filters.clone(), entries.clone(), Weak::new(&*panel), kept.clone());
+    // Remember what the most recent format choice tried to rename.
+    let change: Rc<RefCell<Option<format_menu::NameChange>>> = Rc::default();
+    let (filters, listed, weak, changed_by_choice) = (d.filters.clone(), entries.clone(), Weak::new(&*panel), change.clone());
     let choice = craft_appkit::save_panel::on_choose(mtm, &popup, move |at| {
         let (Some(panel), Some(chosen)) = (weak.load(), listed.get(at).and_then(|&i| filters.get(i))) else { return };
+        let previous = panel.nameFieldStringValue().to_string();
         set_allowed_types(&panel, &filters, &listed, at);
-        let name = panel.nameFieldStringValue().to_string();
-        let new_name = format_menu::renamed(&name, chosen, &filters);
-        panel.setNameFieldStringValue(&NSString::from_str(&new_name));
-        let shown = panel.nameFieldStringValue().to_string();
-        *kept_by_choice.borrow_mut() = (shown != new_name).then_some(shown);
+        let requested = format_menu::renamed(&previous, chosen, &filters);
+        panel.setNameFieldStringValue(&NSString::from_str(&requested));
+        let reported = panel.nameFieldStringValue().to_string();
+        let mut change = changed_by_choice.borrow_mut();
+        *change = Some(format_menu::NameChange::after_choice(change.take(), previous, requested, reported));
     });
     let reply = Cell::new(Some(reply));
     let answered = panel.clone();
@@ -150,9 +151,12 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
         }
         let Some(path) = answered.URL().and_then(|url| url.to_file_path()) else { return reply.send(Answer::Cancelled) };
         let returned = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let field = answered.nameFieldStringValue().to_string();
+        let change = change.borrow();
+        let kept = change.as_ref().and_then(|change| change.kept_name(&field));
         let filter = usize::try_from(popup.indexOfSelectedItem())
             .ok()
-            .and_then(|at| format_menu::answered_type(&returned, kept.borrow().as_deref(), opened_with.as_deref(), &filters, &entries, at));
+            .and_then(|at| format_menu::answered_type(&returned, kept, opened_with.as_deref(), &filters, &entries, at));
         reply.send(Answer::Saved { path, filter });
     });
     panel.beginSheetModalForWindow_completionHandler(&window, &handler);
