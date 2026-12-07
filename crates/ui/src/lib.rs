@@ -29,7 +29,7 @@ pub use craft_ui_panels::{docking, rails, sections};
 pub use craft_ui_shell::shell;
 pub use craft_ui_widgets::{
     bars, buttons, choice, controls, display, edit, form, graph, layout_components, list, menu, meter, notices, pickers, popover, table, tabs, text,
-    theme, tile_grid, value_drag,
+    tile_grid, value_drag,
 };
 
 /// `Inspector`, `CommandPalette`, `PreferencesWindow`, `DockArea`, `DockPanels`, `PanelSpec`,
