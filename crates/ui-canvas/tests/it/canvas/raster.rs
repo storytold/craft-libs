@@ -1143,7 +1143,7 @@ fn a_detail_rebuilt_after_a_pan_has_the_texels_of_a_whole_read() {
         let mut whole = ColorImage::filled(extent, Color32::TRANSPARENT);
         document.read(plan.region, factor, &mut whole);
         let paint = fixture.take_paint().expect("paint is recorded");
-        let put = paint.textures_delta.set.iter().find_map(|(_, delta)| match &delta.image {
+        let put = paint.textures_delta.set.iter().flat_map(|(_, deltas)| deltas.iter()).find_map(|delta| match &delta.image {
             egui::ImageData::Color(image) if delta.pos.is_none() && image.size == extent => Some(Arc::clone(image)),
             _ => None,
         });
