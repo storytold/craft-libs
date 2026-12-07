@@ -64,10 +64,6 @@ impl PenSource {
         });
     }
 
-    pub(crate) fn take_verified_kind(&self) -> Option<PointerKind> {
-        self.lock().verified_kind.take().flatten()
-    }
-
     /// Sets whether the barrel button is down.
     pub fn set_barrel(&self, down: bool) {
         self.lock().barrel = down;
@@ -77,7 +73,7 @@ impl PenSource {
     /// reports pressure 0 while it hovers and as it lifts (X11, macOS), which is no contact: a batch that also holds a
     /// contact reading drops its pressure-0 readings, so a stroke's last moves keep the pressure the pen left with and
     /// a tap its own (#1798).
-    pub(crate) fn drain(&self) -> (Option<PointerSample>, Vec<PointerSample>) {
+    fn drain(&self) -> PenPass {
         let mut readings = self.lock();
         let mut samples = std::mem::take(&mut readings.queued);
         if samples.iter().any(|sample| sample.pressure > 0.0) {
@@ -87,7 +83,22 @@ impl PenSource {
         if let Some(&last) = samples.last() {
             readings.before = Some(last);
         }
-        (before, samples)
+        // Samples, live state and origin describe one producer batch. Taking them under separate
+        // locks can consume the next producer event's origin without its samples.
+        let latest = readings.current;
+        let contact = samples.last().copied().filter(|sample| sample.pressure > 0.0);
+        let current = match contact {
+            Some(contact) if latest.is_none_or(|latest| latest.pressure <= 0.0) => Some(contact),
+            _ => latest,
+        };
+        PenPass {
+            before,
+            samples,
+            current,
+            verified_kind: readings.verified_kind.take().flatten(),
+            barrel: readings.barrel,
+            barrel_press: readings.barrel_press,
+        }
     }
 
     /// The latest reading, if the pen is on the tablet.
@@ -144,14 +155,7 @@ pub(crate) struct PenPass {
 impl PenPass {
     /// Drains `source` for a pass whose events carry pointer events: its moves take the readings.
     pub(crate) fn read(source: &PenSource) -> Self {
-        let (before, samples) = source.drain();
-        let latest = source.current();
-        let contact = samples.last().copied().filter(|sample| sample.pressure > 0.0);
-        let current = match contact {
-            Some(contact) if latest.is_none_or(|latest| latest.pressure <= 0.0) => Some(contact),
-            _ => latest,
-        };
-        PenPass { before, samples, current, verified_kind: source.take_verified_kind(), barrel: source.barrel(), barrel_press: source.barrel_press() }
+        source.drain()
     }
 
     /// The live state of `source` with no readings, for a pass with no pointer event: the queue stays for the pass

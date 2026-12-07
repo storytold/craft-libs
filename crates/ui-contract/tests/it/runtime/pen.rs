@@ -196,3 +196,110 @@ fn injected_legacy_pointer_input_does_not_borrow_a_physical_mouse_origin() {
     assert!(!seen.borrow().is_empty(), "the real injected lane ran");
     assert!(seen.borrow().iter().all(Option::is_none));
 }
+
+/// A touch event at `x` of contact `id`, with `force`.
+fn touch(id: u64, phase: egui::TouchPhase, x: f32, force: Option<f32>) -> Event {
+    Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(id), phase, pos: Pos2::new(x, 10.0), force }
+}
+
+#[trial]
+fn a_pen_contact_without_a_force_keeps_its_last_one_and_a_finger_without_force_sensing_stays_at_none_also_after_a_pen() {
+    use egui::TouchPhase::{End, Move, Start};
+    let mut frames = Frames::new();
+    frames.idle(2, |_| {});
+    let seen = RefCell::new(Vec::new());
+    let moves = |frames: &mut Frames, events: Vec<Event>| {
+        frames.frame(events, |ui| seen.borrow_mut().push(move_pressures(ui.ctx())));
+        seen.take().concat()
+    };
+    let at = |x: f32| Pos2::new(x, 10.0);
+
+    // A finger on a screen that senses no force: its moves carry none, so they paint as a mouse does.
+    assert_eq!(moves(&mut frames, vec![touch(1, Start, 10.0, None), moved(at(10.0)), pointer::press(at(10.0))]), [None]);
+    assert_eq!(moves(&mut frames, vec![touch(1, Move, 20.0, None), moved(at(20.0))]), [None]);
+    frames.frame(vec![touch(1, End, 20.0, None), pointer::release(at(20.0))], |_| {});
+
+    // A pen stroke whose last moves read pressure 0, which Windows reports as no force: they keep the pressure the pen
+    // left with, never full pressure, and so does the release.
+    assert_eq!(moves(&mut frames, vec![touch(2, Start, 10.0, Some(0.6)), moved(at(10.0)), pointer::press(at(10.0))]), [Some(0.6)]);
+    assert_eq!(moves(&mut frames, vec![touch(2, Move, 20.0, Some(0.3)), moved(at(20.0))]), [Some(0.3)]);
+    assert_eq!(moves(&mut frames, vec![touch(2, Move, 30.0, None), moved(at(30.0))]), [Some(0.3)], "a lifting move keeps the last force");
+    let released = RefCell::new(Vec::new());
+    frames.frame(vec![touch(2, End, 30.0, None), pointer::release(at(30.0))], |ui| released.borrow_mut().push(pass_pressure(ui.ctx()).0));
+    assert_eq!(released.take(), [Some(0.3)], "the release keeps it too");
+
+    // A pen tap lighter than the pen's first pressure level reports no force at all: pressure 0, not a mouse click's.
+    // So does that of a pen known only by its hover, which a finger never makes.
+    assert_eq!(moves(&mut frames, vec![touch(2, Start, 40.0, None), moved(at(40.0)), pointer::press(at(40.0))]), [Some(0.0)]);
+    frames.frame(vec![touch(2, End, 40.0, None), pointer::release(at(40.0))], |_| {});
+    frames.frame(vec![touch(3, Move, 50.0, None)], |_| {});
+    assert_eq!(moves(&mut frames, vec![touch(3, Start, 50.0, None), moved(at(50.0)), pointer::press(at(50.0))]), [Some(0.0)]);
+    frames.frame(vec![touch(3, End, 50.0, None), pointer::release(at(50.0))], |_| {});
+
+    // A finger after the pens still paints as a mouse does: the pens' history is theirs.
+    assert_eq!(moves(&mut frames, vec![touch(4, Start, 60.0, None), moved(at(60.0)), pointer::press(at(60.0))]), [None]);
+    assert_eq!(moves(&mut frames, vec![touch(4, Move, 70.0, None), moved(at(70.0))]), [None]);
+    frames.frame(vec![touch(4, End, 70.0, None), pointer::release(at(70.0))], |_| {});
+}
+
+std::thread_local! {
+    static MEMO_ORIGINS: RefCell<Vec<Option<PointerKind>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn record_memo_origin(_: &mut u32, ui: &mut egui::Ui) {
+    MEMO_ORIGINS.with(|seen| seen.borrow_mut().push(craft_ui::runtime::pointer::frame(ui.ctx()).verified_kind));
+    ui.label("Origin");
+}
+
+/// A change in origin is observable even when the pointer has not moved or changed buttons.
+#[trial]
+fn clearing_a_verified_origin_invalidates_its_memoized_reader_once() {
+    use craft_ui::contract::{MemoView, Show as _};
+    let source = PenSource::default();
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
+    MEMO_ORIGINS.with(|seen| seen.borrow_mut().clear());
+    let show = |ui: &mut egui::Ui| {
+        MemoView::new("origin-reader", 0u32, record_memo_origin).show(ui);
+    };
+    frames.idle(3, show);
+    source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+    frames.frame(vec![moved(Pos2::new(10.0, 10.0))], show);
+    MEMO_ORIGINS.with(|seen| assert!(seen.borrow().contains(&Some(PointerKind::Mouse)), "the memoized reader saw the verified frame"));
+    frames.idle(2, show);
+    MEMO_ORIGINS.with(|seen| assert_eq!(seen.borrow().last(), Some(&None), "clearing origin must not replay the verified frame"));
+    let settled = MEMO_ORIGINS.with(|seen| seen.borrow().len());
+    frames.idle(3, show);
+    MEMO_ORIGINS.with(|seen| assert_eq!(seen.borrow().len(), settled, "unchanged unknown origin keeps replaying"));
+}
+#[trial]
+fn a_producer_update_after_a_pointer_pass_keeps_its_origin_for_the_next_pass() {
+    let source = PenSource::default();
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
+    frames.idle(2, |_| {});
+    source.set(Some(PointerSample::new(0.6)));
+    let updated = std::cell::Cell::new(false);
+    frames.frame(vec![moved(Pos2::new(10.0, 10.0))], |ui| {
+        with_pass_pointer(ui.ctx(), |pass| {
+            if !updated.get() && pass.events.iter().any(|event| matches!(event, PointerEvent::Moved { .. })) {
+                let frame = pass.frame.as_ref().unwrap();
+                assert_eq!(frame.verified_kind, Some(PointerKind::Pen));
+                assert_eq!(frame.sample.map(|sample| sample.pressure), Some(0.6));
+                source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+                updated.set(true);
+            }
+        });
+    });
+    assert!(updated.get(), "the producer wrote after the pen's actual pointer pass");
+    let seen = RefCell::new(Vec::new());
+    frames.frame(vec![moved(Pos2::new(20.0, 10.0))], |ui| {
+        with_pass_pointer(ui.ctx(), |pass| {
+            if pass.events.iter().any(|event| matches!(event, PointerEvent::Moved { .. })) {
+                let frame = pass.frame.as_ref().unwrap();
+                seen.borrow_mut().push((frame.verified_kind, frame.sample));
+            }
+        });
+    });
+    assert_eq!(&*seen.borrow(), &[(Some(PointerKind::Mouse), None)]);
+}

@@ -477,7 +477,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     // brings pointer events.
     if let Some(frame) = &pass_pointer.frame {
         inputs::observe(ctx, Input::Modifiers, frame.mods);
-        inputs::observe(ctx, Input::Pointer, (frame.pos, frame.buttons, pass_pointer.hover, pass_pointer.primary_down));
+        inputs::observe(ctx, Input::Pointer, (frame.pos, frame.buttons, pass_pointer.hover, pass_pointer.primary_down, frame.verified_kind));
         let events = frame.delta != Vec2::ZERO
             || frame.press.is_some()
             || frame.release.is_some()

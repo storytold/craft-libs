@@ -58,6 +58,131 @@ fn a_stacks_width_role_holds_it_at_that_width_with_narrow_and_wide_content() {
     assert!((wide.width() - narrow.width()).abs() < 0.5, "a long paragraph does not widen the stack past the role: {wide:?} against {narrow:?}");
 }
 
+/// A stack given a width role measures a wrapping row at that width, so a row that holds the stack takes every line the
+/// wrapping row breaks onto: the last button lies inside the outer row (a Color Picker's swatch view left its last row of
+/// swatches below the dialog).
+#[trial]
+fn a_stacks_width_role_measures_a_wrapping_row_at_that_width() {
+    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let (first, last) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+        let shown = Row::new().show(ui, |ui, _| {
+            let _ = Stack::new().width(LeastWidth::SideMenu).show(ui, |ui, _| {
+                Row::new().wrap(true).show(ui, |ui, _| {
+                    for at in 0..40 {
+                        let rect = Button::new(format!("Item {at}")).id_salt(at).show(ui).rect;
+                        if at == 0 {
+                            first.set(rect);
+                        }
+                        last.set(rect);
+                    }
+                });
+            });
+            let _ = Button::new("Side").id_salt("side").show(ui);
+        });
+        if !ui.is_sizing_pass() {
+            out.set((shown.output.rect, first.get(), last.get()));
+        }
+    });
+    fixture.room(Vec2::new(1600.0, 900.0)).settle();
+    let (row, first, last) = seen.get();
+    let dump = format!("row {row:?}, first {first:?}, last {last:?}");
+    assert!(last.top() >= first.bottom(), "the buttons wrap onto more than one line: {dump}");
+    assert!(last.bottom() <= row.bottom() + 0.5, "the outer row takes the last line: {dump}");
+}
+
+/// The rects of a fill-width stack with the side menu's width role, and of the first and last of 40 buttons in the
+/// wrapping row it holds, from the last real run. With `scrolled` the stack sits in a stack that scrolls along x.
+fn wrapping_in_filled(scrolled: bool) -> (Rect, Rect, Rect) {
+    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let (first, last) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+        let inner = |ui: &mut egui::Ui| {
+            Stack::new().fill_width().width(LeastWidth::SideMenu).show(ui, |ui, _| {
+                Row::new().wrap(true).show(ui, |ui, _| {
+                    for at in 0..40 {
+                        let rect = Button::new(format!("Item {at}")).id_salt(at).show(ui).rect;
+                        if at == 0 {
+                            first.set(rect);
+                        }
+                        last.set(rect);
+                    }
+                });
+            })
+        };
+        let stack = if scrolled {
+            let held = Cell::new(Rect::NOTHING);
+            let _ = Stack::new().fill_width().scroll(Scroll::horizontal()).show(ui, |ui, _| held.set(inner(ui).output.rect));
+            held.get()
+        } else {
+            inner(ui).output.rect
+        };
+        if !ui.is_sizing_pass() {
+            out.set((stack, first.get(), last.get()));
+        }
+    });
+    fixture.room(Vec2::new(1600.0, 900.0)).settle();
+    seen.get()
+}
+
+/// A stack with a width role that fills the width it is given lays its wrapping row across that whole width, and is as
+/// tall as the lines the row breaks onto there: it is not measured at the role's narrower width.
+#[trial]
+fn a_stack_given_its_width_measures_a_wrapping_row_at_that_width() {
+    let (stack, first, last) = wrapping_in_filled(false);
+    let dump = format!("stack {stack:?}, first {first:?}, last {last:?}");
+    assert!(stack.width() > 1000.0, "the stack takes the width it is given: {dump}");
+    assert!(last.bottom() <= stack.bottom() + 0.5, "the stack holds the last line: {dump}");
+    assert!(stack.bottom() - last.bottom() < 2.0 * first.height(), "the stack is no taller than the lines its row takes: {dump}");
+}
+
+/// A stack with a width role shown at a rect wider than the role lays its wrapping row out at the role's width, and is
+/// measured there: its footer sits below the last line.
+#[trial]
+fn a_stack_with_a_width_role_shown_at_a_wide_rect_puts_its_footer_below_its_wrapping_row() {
+    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let (first, last, footer) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Rc::new(Cell::new(Rect::NOTHING)));
+        let room = Rect::from_min_size(ui.max_rect().min, Vec2::new(1600.0, 900.0));
+        let foot = Rc::clone(&footer);
+        let stack = Stack::new().width(LeastWidth::SideMenu).footer(move |ui, _| foot.set(Button::new("Done").id_salt("done").show(ui).rect));
+        let _ = stack.show_at(ui, room, |ui, _| {
+            Row::new().wrap(true).show(ui, |ui, _| {
+                for at in 0..40 {
+                    let rect = Button::new(format!("Item {at}")).id_salt(at).show(ui).rect;
+                    if at == 0 {
+                        first.set(rect);
+                    }
+                    last.set(rect);
+                }
+            });
+        });
+        if !ui.is_sizing_pass() {
+            out.set((footer.get(), first.get(), last.get()));
+        }
+    });
+    fixture.room(Vec2::new(1600.0, 900.0)).settle();
+    let (footer, first, last) = seen.get();
+    let dump = format!("footer {footer:?}, first {first:?}, last {last:?}");
+    assert!(last.top() >= first.bottom(), "the buttons wrap onto more than one line: {dump}");
+    assert!(last.right() <= first.left() + 400.0, "the row breaks at the role's width: {dump}");
+    assert!(footer.top() >= last.bottom() - 0.5, "the footer sits below the last line: {dump}");
+}
+
+/// In a stack that scrolls along x, a fill-width stack with a width role lays its wrapping row across the unbounded
+/// room on one line, and is measured there: it is as tall as that line, not as the lines the role's width would take.
+#[trial]
+fn a_filled_stack_in_a_stack_that_scrolls_along_x_is_as_tall_as_its_row() {
+    let (stack, first, last) = wrapping_in_filled(true);
+    let dump = format!("stack {stack:?}, first {first:?}, last {last:?}");
+    assert!((last.top() - first.top()).abs() < 0.5, "the row stays on one line: {dump}");
+    assert!(last.bottom() <= stack.bottom() + 0.5, "the stack holds the last line: {dump}");
+    assert!(stack.bottom() - last.bottom() < 2.0 * first.height(), "the stack is no taller than the lines its row takes: {dump}");
+}
+
 /// In a row beside a page that fills, a full-height side menu keeps its least width: the row places its children by
 /// their measure, and that measure held only the menu's content (a File page's rail came out at its widest name).
 #[trial]
