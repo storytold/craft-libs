@@ -1,48 +1,53 @@
-//! The Basics panel: the theme's name, variants and contrast intent, its six seeds, its shape and its icon set, each
-//! edited as the session's edits.
+//! The Basics panel: the theme's six seeds with their scales, its shape, the read-only sizes and its icon sets, each
+//! edited as the session's edits. Name, variants and contrast intent belong to Theme Info.
 
 use crate::editing::{HeldColor, LayerHeader, ReadOnly, Refusal, color_edits, refusal_help, session_edits};
-use crate::scope::{Modes, Scope};
+use crate::scope::{ModeLink, Modes, Scope, seed_edit};
+use crate::selection::{Selection, ShapeKey};
 use crate::session::SessionEdit;
+use craft_behavior::IconId;
 use craft_color_ui::ui::ColorPopover;
-use craft_theme::edit::{Edit, Key, Meta, Seed, ShapeField, ShapeValue, Value, read, seed_of};
+use craft_theme::edit::{Edit, Key, Meta, Seed, ShapeField, ShapeValue, Value, read};
+use craft_theme::graph::DependencyGraph;
+use craft_theme::variant::Tone;
 use craft_theme::{
-    AppIconSetId, AppId, ContrastIntent, Edge, EdgeSeed, Explained, IconPackId, KnobShape, Mode, RESERVED_PREFIX, RadiusOffset, RadiusSet, Rgba,
-    ShapeSeed, Size, ThemeDef, Variants, WellShape,
+    AppIconSetId, AppId, Edge, EdgeSeed, Explained, IconPackId, KnobShape, Mode, RESERVED_PREFIX, Radius, RadiusOffset, RadiusSet, Rgba, ShapeSeed,
+    Size, Srgba, StatusKind, ThemeDef, WellShape,
 };
 use craft_theme_store::{AppIconsEntry, PackEntry};
-use craft_ui::choice::{Checkbox, Segmented};
+use craft_ui::buttons::{Button, IconButton, ToggleButton};
+use craft_ui::choice::{Segmented, Swatch};
 use craft_ui::contract::{Bind, Entry, Gap, Pattern, Props, Scroll, Show as _, ShowContainer as _};
-use craft_ui::form::{Field, Help};
+use craft_ui::display::{Icon, Shade, Text};
+use craft_ui::form::{Field, FieldGroup, Help};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::IconSet;
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::sections::Section;
-use craft_ui::text::{NumberField, TextField};
+use craft_ui::style::TypeRole;
+use craft_ui::text::NumberField;
 use egui::Ui;
 
 /// The width a bevel starts at when the Size preset has no bevel to start from.
 const BEVEL_WIDTH: f32 = 1.0;
 
-/// A shape value the theme sets, or leaves to the Size preset.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Own {
-    Preset,
-    Custom,
+/// The most failing pairs a seed's badge lists in its tooltip.
+const BADGE_PAIRS: usize = 6;
+
+/// What the Basics panel did in one pass: the session edits it made and the seed or shape field the user picked.
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct BasicsOutput {
+    /// The edits made in this pass.
+    pub edits: Vec<SessionEdit>,
+    /// What a click selected, for the host to write to the one selection.
+    pub select: Option<Selection>,
 }
 
-/// The edge style choices.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EdgeChoice {
-    Preset,
-    Flat,
-    Bevel,
-}
-
-/// The theme's basics as a form: name, variants and contrast intent; each seed with its "This mode only" box and the
-/// number of pins that override it; the shape; the icon set. Every edit comes out as session edits; the fields show
-/// the theme given, so a host that gives the running gesture's value shows the gesture.
+/// The theme's basics as a form: each seed with its scale and contrast badge; the shape; the read-only sizes; the icon
+/// sets. Every edit comes out as session edits; the fields show the theme given,
+/// so a host that gives the running gesture's value shows the gesture.
 #[derive(Pattern, Props)]
 pub struct Basics<'a> {
     theme: &'a ThemeDef,
@@ -62,27 +67,49 @@ pub struct Basics<'a> {
     /// The library's app-icon sets, which the App icons select offers.
     #[prop]
     app_icon_sets: &'a [AppIconsEntry],
+    /// The saved theme: a seed or shape field that differs from it shows the changed mark and a revert.
+    #[prop]
+    saved: Option<&'a ThemeDef>,
+    /// Whether an edit writes every mode of the theme or the shown one.
+    #[prop]
+    link: ModeLink,
+    /// The editor's selection: the selected seed is marked.
+    #[prop]
+    selected: Option<&'a Selection>,
 }
 
 impl<'a> Basics<'a> {
     /// The basics of `theme`, with the pins `explained` (its committed draft explained) applies, edited in `scope` and shown in `mode`,
     /// with the Size preset `size` as the shape a theme value replaces.
     pub fn new(theme: &'a ThemeDef, explained: &'a Explained, scope: &'a Scope, mode: Mode, size: Size) -> Self {
-        Basics { theme, explained, scope, mode, size, read_only: None, refused: None, packs: &[], app_icon_sets: &[] }
+        Basics {
+            theme,
+            explained,
+            scope,
+            mode,
+            size,
+            read_only: None,
+            refused: None,
+            packs: &[],
+            app_icon_sets: &[],
+            saved: None,
+            link: ModeLink::default(),
+            selected: None,
+        }
     }
 
-    /// Shows the form across the room offered, scrolling. Returns the edits made in this pass.
-    pub fn show(self, ui: &mut Ui) -> Vec<SessionEdit> {
-        let Basics { theme, explained, scope, mode, size, read_only, refused, packs, app_icon_sets } = self;
-        let form = Form { theme, explained, mode, size, refused };
-        let mut out = Vec::new();
+    /// Shows the form across the room offered, scrolling. Returns the edits made and what was selected in this pass.
+    pub fn show(self, ui: &mut Ui) -> BasicsOutput {
+        let Basics { theme, explained, scope, mode, size, read_only, refused, packs, app_icon_sets, saved, link, selected } = self;
+        let form = Form { theme, explained, mode, size, refused, saved, link, selected, editable: read_only.is_none() };
+        let mut out = BasicsOutput::default();
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| {
-            LayerHeader::new(scope, Modes::One(theme.variants.mode_for(mode)), read_only).show(ui);
+            LayerHeader::new(scope, Modes::of(link, theme.variants.mode_for(mode)), read_only).show(ui);
+            form.seeds_section(ui, &mut out);
+            form.shape_section(ui, &mut out, scope.app.as_ref(), "Shape");
+            form.sizes_section(ui);
             Stack::new().fill_width().gap(Gap::Section).enabled(read_only.is_none()).show(ui, |ui, _| {
-                form.theme_section(ui, &mut out);
-                form.seeds_section(ui, &mut out);
-                form.shape_section(ui, &mut out, None, "Shape");
-                form.icons_section(ui, packs, app_icon_sets, &mut out);
+                form.icons_section(ui, packs, app_icon_sets, &mut out.edits);
             });
         });
         out
@@ -96,6 +123,64 @@ pub(crate) struct Form<'a> {
     pub(crate) mode: Mode,
     pub(crate) size: Size,
     pub(crate) refused: Option<&'a Refusal>,
+    pub(crate) saved: Option<&'a ThemeDef>,
+    pub(crate) link: ModeLink,
+    pub(crate) selected: Option<&'a Selection>,
+    /// Whether the session takes edits; controls outside a disabled stack follow it.
+    pub(crate) editable: bool,
+}
+
+/// One tier of the radius offset and the preset radius it moves.
+struct Tier {
+    key: ShapeKey,
+    label: &'static str,
+    get: fn(&RadiusOffset) -> Option<f32>,
+    put: fn(&mut RadiusOffset, Option<f32>),
+    preset: fn(&RadiusSet) -> f32,
+}
+
+/// The offset tiers, in the order of the Shape rows.
+const TIERS: [Tier; 4] = [
+    Tier { key: ShapeKey::Controls, label: "Controls", get: |o| o.control, put: |o, v| o.control = v, preset: |r| r.control },
+    Tier { key: ShapeKey::Popups, label: "Popups", get: |o| o.surface, put: |o, v| o.surface = v, preset: |r| r.surface },
+    Tier { key: ShapeKey::Windows, label: "Windows", get: |o| o.window, put: |o, v| o.window = v, preset: |r| r.window },
+    Tier { key: ShapeKey::Panels, label: "Panels", get: |o| o.panel, put: |o, v| o.panel = v, preset: |r| r.panel },
+];
+
+/// The shape a theme (`app` is `None`) or one app's section sets itself, before any merge.
+fn own_shape(theme: &ThemeDef, app: Option<&AppId>) -> ShapeSeed {
+    match app {
+        None => theme.shape,
+        Some(id) => theme.apps.get(id).and_then(|a| a.shape),
+    }
+    .unwrap_or(NO_SHAPE)
+}
+
+/// A shape that sets nothing.
+const NO_SHAPE: ShapeSeed = ShapeSeed { radius: None, radius_offset: None, button_radius: None, edge: None, knob: None, wells: None };
+
+/// The colour of `seed` in `mode`: the mode's own value, else the shared one.
+fn seed_color(theme: &ThemeDef, mode: Mode, seed: Seed) -> Rgba {
+    let color = |key: Key| match read(theme, &key) {
+        Some(Value::Color(color)) => Some(color),
+        _ => None,
+    };
+    color(Key::ModeSeed(mode, seed)).or_else(|| color(Key::Seed(seed))).unwrap_or(Rgba::rgb(0, 0, 0))
+}
+
+/// A radius as a row shows it: `full` for pills, else points.
+fn points(value: f32) -> String {
+    if value >= Radius::Full.px() { "full".to_owned() } else { format!("{value}") }
+}
+
+/// What a row of the Shape section needs besides its control: its key, help line, and the value that reverts it to
+/// the saved theme when it differs.
+struct ShapeRow {
+    key: ShapeKey,
+    label: &'static str,
+    field: ShapeField,
+    help: Option<String>,
+    revert: Option<ShapeValue>,
 }
 
 impl Form<'_> {
@@ -109,209 +194,358 @@ impl Form<'_> {
         field.show(ui, |ui, _| body(ui));
     }
 
-    fn theme_section(&self, ui: &mut Ui, out: &mut Vec<SessionEdit>) {
-        let theme = self.theme;
-        Section::fixed("Theme").show(ui, |ui, _| {
-            self.field(
-                ui,
-                "Name",
-                None,
-                |key| *key == Key::Name,
-                |ui| {
-                    let shown = TextField::new("Name", Bind::given(theme.name.clone())).show(ui);
-                    out.extend(session_edits(&shown.events, "Rename", |name: &String| Some(Edit::SetMeta(Meta::Name(name.clone())))));
-                },
-            );
-            let variants =
-                [Entry::new(Variants::Both, "Both"), Entry::new(Variants::LightOnly, "Light only"), Entry::new(Variants::DarkOnly, "Dark only")];
-            self.field(
-                ui,
-                "Variants",
-                None,
-                |key| *key == Key::Variants,
-                |ui| {
-                    let shown = Segmented::new("Variants", Bind::given(theme.variants), &variants).show(ui);
-                    out.extend(session_edits(&shown.events, "Variants", |v| Some(Edit::SetMeta(Meta::Variants(*v)))));
-                },
-            );
-            let intents = [Entry::new(ContrastIntent::Standard, "Standard"), Entry::new(ContrastIntent::Low, "Low")];
-            self.field(
-                ui,
-                "Contrast intent",
-                None,
-                |key| *key == Key::ContrastIntent,
-                |ui| {
-                    let shown = Segmented::new("Contrast intent", Bind::given(theme.contrast_intent), &intents).show(ui);
-                    out.extend(session_edits(&shown.events, "Contrast intent", |v| Some(Edit::SetMeta(Meta::ContrastIntent(*v)))));
-                },
-            );
+    /// The failing contrast pairs whose foreground or background `seed` drives, as `fg / bg`.
+    fn failing_pairs(&self, graph: &DependencyGraph, seed: Seed) -> Vec<String> {
+        let driven: Vec<_> = graph.driven_by(seed).into_iter().map(|d| d.token).collect();
+        self.explained
+            .resolved
+            .warnings
+            .iter()
+            .filter(|check| driven.contains(&check.fg) || driven.contains(&check.bg))
+            .map(|check| format!("{} / {}", check.fg.path(), check.bg.path()))
+            .collect()
+    }
+
+    /// Whether the seed differs from the saved theme in the shown mode.
+    fn seed_changed(&self, seed: Seed) -> bool {
+        let mode = self.theme.variants.mode_for(self.mode);
+        self.saved.is_some_and(|saved| seed_color(saved, mode, seed) != seed_color(self.theme, mode, seed))
+    }
+
+    /// The seeds: one row each with its well, a button that selects it, the changed mark, the scale of 12 steps and the
+    /// contrast badge.
+    fn seeds_section(&self, ui: &mut Ui, out: &mut BasicsOutput) {
+        let (theme, mode) = (self.theme, self.theme.variants.mode_for(self.mode));
+        let modes = Modes::of(self.link, mode);
+        let graph = DependencyGraph::from_explained(self.explained);
+        Section::fixed("Seeds").show(ui, |ui, _| {
+            Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                for seed in Seed::ALL {
+                    let name = seed_name(seed);
+                    let current = seed_color(theme, mode, seed);
+                    let failing = self.failing_pairs(&graph, seed);
+                    Row::new().gap(Gap::Item).show(ui, |ui, cx| {
+                        let held = cx.memory::<HeldColor>().of(current);
+                        let picked = Stack::new().enabled(self.editable).show(ui, |ui, _| ColorPopover::new(name, Bind::bound(held)).show(ui));
+                        if let Some(picked) = picked.inner {
+                            out.edits.extend(color_edits(&picked.events, &format!("{name} seed"), |color| seed_edit(theme, modes, seed, color)));
+                        }
+                        let on = matches!(self.selected, Some(Selection::Seed(s)) if *s == seed);
+                        let row = ToggleButton::new(format!("{name} seed"), Bind::given(on)).painted(name).show(ui);
+                        if row.clicks > 0 {
+                            out.select = Some(Selection::Seed(seed));
+                        }
+                        if self.seed_changed(seed) {
+                            Icon::new(IconId::new("circle").into()).tone(Tone::Accent).show(ui);
+                        }
+                        self.scale_strip(ui, seed);
+                        if !failing.is_empty() {
+                            let shown: Vec<_> = failing.iter().take(BADGE_PAIRS).cloned().collect();
+                            let more = failing.len().saturating_sub(BADGE_PAIRS);
+                            let tip = if more == 0 { shown.join("\n") } else { format!("{}\n+{more}", shown.join("\n")) };
+                            Icon::new(IconId::new("warning").into()).tone(Tone::Warn).tooltip(tip).show(ui);
+                            Text::new(failing.len().to_string()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                        }
+                    });
+                }
+            });
         });
     }
 
-    /// The pins of the explanation whose token derives from `seed`'s ramp.
-    fn pins_over(&self, seed: Seed) -> usize {
-        self.explained.colors.iter().filter(|origin| origin.pin.is_some() && seed_of(origin.source) == Some(seed)).count()
-    }
-
-    fn seeds_section(&self, ui: &mut Ui, out: &mut Vec<SessionEdit>) {
-        let (theme, mode) = (self.theme, self.theme.variants.mode_for(self.mode));
-        Section::fixed("Seeds").show(ui, |ui, _| {
-            for seed in Seed::ALL {
-                let name = seed_name(seed);
-                let color = |key: Key| match read(theme, &key) {
-                    Some(Value::Color(color)) => Some(color),
-                    _ => None,
-                };
-                let own = color(Key::ModeSeed(mode, seed));
-                let current = own.or_else(|| color(Key::Seed(seed))).unwrap_or(Rgba::rgb(0, 0, 0));
-                let help = match self.pins_over(seed) {
-                    0 => None,
-                    1 => Some(Help::Text("1 pin overrides this seed".into())),
-                    n => Some(Help::Text(format!("{n} pins override this seed").into())),
-                };
-                let shows = |key: &Key| matches!(key, Key::Seed(s) | Key::ModeSeed(_, s) if *s == seed);
-                self.field(ui, name, help, shows, |ui| {
-                    Row::new().gap(Gap::Item).show(ui, |ui, cx| {
-                        let picked = ColorPopover::new(name, Bind::bound(cx.memory::<HeldColor>().of(current))).show(ui);
-                        out.extend(color_edits(&picked.events, &format!("{name} seed"), |color| match own {
-                            Some(_) => Edit::SetModeSeed { mode, seed, color: Some(color) },
-                            None => Edit::SetSeed { seed, color },
-                        }));
-                        let boxed = Checkbox::new(Bind::given(own.is_some())).label("This mode only").show(ui);
-                        out.extend(session_edits(&boxed.events, "This mode only", |on: &bool| {
-                            Some(Edit::SetModeSeed { mode, seed, color: on.then_some(current) })
-                        }));
-                    });
-                });
+    /// The 12 steps of `seed`'s scale in the shown mode.
+    fn scale_strip(&self, ui: &mut Ui, seed: Seed) {
+        let ramps = &self.explained.ramps;
+        let ramp = match seed {
+            Seed::Neutral => &ramps.neutral,
+            Seed::Accent => &ramps.accent,
+            Seed::Good => ramps.status.get(StatusKind::Good),
+            Seed::Warn => ramps.status.get(StatusKind::Warn),
+            Seed::Bad => ramps.status.get(StatusKind::Bad),
+            Seed::Info => ramps.status.get(StatusKind::Info),
+        };
+        let code = seed_name(seed).to_lowercase();
+        Row::new().gap(Gap::None).show(ui, |ui, _| {
+            for step in 1..=12 {
+                Swatch::new(format!("{code}-{step}"), Srgba::from(ramp.step(step))).id_salt(step).show(ui);
             }
         });
     }
 
-    /// The Shape section of the theme (`app` is `None`) or of the app's own shape, titled `title`.
-    pub(crate) fn shape_section(&self, ui: &mut Ui, out: &mut Vec<SessionEdit>, app: Option<&AppId>, title: &str) {
-        let shape = match app {
-            None => self.theme.shape,
-            Some(id) => self.theme.apps.get(id).and_then(|a| a.shape),
+    /// The Shape section of the theme (`app` is `None`) or of the app's own shape, titled `title`: one row per field of
+    /// plan section 7. A row not set shows the value in force; a row that differs from the saved theme shows the
+    /// changed mark and a revert.
+    pub(crate) fn shape_section(&self, ui: &mut Ui, out: &mut BasicsOutput, app: Option<&AppId>, title: &str) {
+        let own = own_shape(self.theme, app);
+        let saved_own = self.saved.map(|saved| own_shape(saved, app));
+        let force = self.theme.shape_for(app).unwrap_or(NO_SHAPE);
+        let fixed = force.radius;
+        let offsets = force.radius_offset.unwrap_or_default();
+        let mut convert = false;
+        Section::fixed(title.to_owned())
+            .controls(|ui, _| {
+                convert = fixed.is_some() && Button::new("Use Offsets").enabled(self.editable).show(ui).clicks > 0;
+            })
+            .show(ui, |ui, _| {
+                FieldGroup::new(title.to_owned()).show(ui, |ui, _| {
+                    for tier in &TIERS {
+                        self.offset_row(ui, out, app, tier, own, saved_own, fixed, offsets);
+                    }
+                    self.buttons_row(ui, out, app, own, saved_own, fixed);
+                    self.edge_row(ui, out, app, own, saved_own, force);
+                    self.knob_row(ui, out, app, own, saved_own, force);
+                    self.wells_row(ui, out, app, own, saved_own, force);
+                });
+            });
+        if let (true, Some(set)) = (convert, fixed) {
+            out.edits.push(SessionEdit::set(self.use_offsets(app, set), "Use Offsets"));
+        }
+    }
+
+    /// The edits that convert a fixed radius set into offsets against the Comfortable preset.
+    fn use_offsets(&self, app: Option<&AppId>, set: RadiusSet) -> Vec<Edit> {
+        let preset = craft_theme::sizes::builtin(Size::Comfortable).base.radius;
+        let mut offset = RadiusOffset::default();
+        for tier in &TIERS {
+            let delta = (tier.preset)(&set) - (tier.preset)(&preset);
+            (tier.put)(&mut offset, (delta != 0.0).then_some(delta));
+        }
+        let mut edits = vec![shape_edit(app, ShapeValue::Radius(None)), shape_edit(app, ShapeValue::RadiusOffset(Some(offset)))];
+        if set.button != preset.button {
+            edits.push(shape_edit(app, ShapeValue::ButtonRadius(Some(set.button))));
+        }
+        edits
+    }
+
+    /// One row: `row`'s label and control, then the changed mark and the revert when the row differs from the saved
+    /// theme. An edit selects the row's key.
+    fn shape_row(
+        &self,
+        ui: &mut Ui,
+        out: &mut BasicsOutput,
+        app: Option<&AppId>,
+        row: ShapeRow,
+        mut control: impl FnMut(&mut Ui, &mut Vec<SessionEdit>) -> bool,
+    ) {
+        let ShapeRow { key, label, field, help, revert } = row;
+        let wanted = shape_key(app, field);
+        let mut reverted = false;
+        let mut edited = false;
+        let mut at = Field::new(label.to_owned());
+        if let Some(help) = refusal_help(self.refused, |k| *k == wanted).or(help.map(|text| Help::Text(text.into()))) {
+            at = at.help(help);
+        }
+        let changed = revert.is_some();
+        at.trailing(|ui, _| {
+            if changed {
+                Icon::new(IconId::new("circle").into()).tone(Tone::Accent).show(ui);
+                reverted = IconButton::new(IconId::new("undo")).label(format!("Revert {label}")).enabled(self.editable).show(ui).clicks > 0;
+            }
+        })
+        .show(ui, |ui, _| edited = control(ui, &mut out.edits));
+        if reverted && let Some(value) = revert {
+            out.edits.push(SessionEdit::set(shape_edit(app, value), format!("Revert {label}")));
+        }
+        if edited || reverted {
+            out.select = Some(Selection::Shape(key));
+        }
+    }
+
+    /// The row of one radius offset tier. A fixed radius set shows its value read-only.
+    #[allow(clippy::too_many_arguments)]
+    fn offset_row(
+        &self,
+        ui: &mut Ui,
+        out: &mut BasicsOutput,
+        app: Option<&AppId>,
+        tier: &Tier,
+        own: ShapeSeed,
+        saved_own: Option<ShapeSeed>,
+        fixed: Option<RadiusSet>,
+        in_force: RadiusOffset,
+    ) {
+        let own_offset = own.radius_offset.unwrap_or_default();
+        let set = (tier.get)(&own_offset);
+        let shown = set.or((tier.get)(&in_force)).unwrap_or(0.0);
+        let help = {
+            let at = |size: Size| {
+                let base = fixed.map_or_else(|| (tier.preset)(&craft_theme::sizes::builtin(size).base.radius), |set| (tier.preset)(&set));
+                points((base + shown).max(0.0))
+            };
+            format!("= {} · {}", at(Size::Comfortable), at(Size::Compact))
         };
-        let preset = &craft_theme::sizes::builtin(self.size).base;
-        let owns = |own: bool| if own { Own::Custom } else { Own::Preset };
-        let custom = [Entry::new(Own::Preset, "Preset"), Entry::new(Own::Custom, "Custom")];
-        let at = |field: ShapeField| {
-            let wanted = shape_key(app, field);
-            move |key: &Key| *key == wanted
-        };
-        Section::fixed(title.to_owned()).show(ui, |ui, _| {
-            let radius = shape.and_then(|s| s.radius);
-            self.field(ui, "Radius set", None, at(ShapeField::Radius), |ui| {
-                Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-                    let chosen = Segmented::new("Radius set", Bind::given(owns(radius.is_some())), &custom).show(ui);
-                    out.extend(session_edits(&chosen.events, "Radius set", |own| {
-                        Some(shape_edit(app, ShapeValue::Radius((*own == Own::Custom).then_some(preset.radius))))
-                    }));
-                    if let Some(set) = radius {
-                        for (label, get, put) in RADII {
-                            let typed = number(ui, label, get(&set));
-                            out.extend(session_edits(&typed, "Radius set", |v: &Option<f64>| {
-                                let mut set = set;
-                                put(&mut set, (*v)? as f32);
-                                Some(shape_edit(app, ShapeValue::Radius(Some(set))))
-                            }));
-                        }
-                    }
+        let revert = saved_own.and_then(|saved| {
+            let before = saved.radius_offset.unwrap_or_default();
+            (tier.get)(&before).ne(&set).then(|| {
+                let mut offset = own_offset;
+                (tier.put)(&mut offset, (tier.get)(&before));
+                ShapeValue::RadiusOffset((offset != RadiusOffset::default()).then_some(offset))
+            })
+        });
+        let row = ShapeRow { key: tier.key, label: tier.label, field: ShapeField::RadiusOffset, help: Some(help), revert };
+        if let Some(radius) = fixed {
+            let value = points((tier.preset)(&radius));
+            self.shape_row(ui, out, app, ShapeRow { help: None, revert: None, ..row }, |ui, _| {
+                Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                    Text::new(value.clone()).show(ui);
+                    Icon::new(IconId::new("pin").into()).tooltip("Same at every density").show(ui);
                 });
+                false
             });
-            let offset = shape.and_then(|s| s.radius_offset);
-            self.field(ui, "Radius offset", None, at(ShapeField::RadiusOffset), |ui| {
-                Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-                    let chosen = Segmented::new("Radius offset", Bind::given(owns(offset.is_some())), &custom).show(ui);
-                    out.extend(session_edits(&chosen.events, "Radius offset", |own| {
-                        Some(shape_edit(app, ShapeValue::RadiusOffset((*own == Own::Custom).then_some(RadiusOffset::default()))))
-                    }));
-                    if let Some(offset) = offset {
-                        for (label, get, put) in OFFSETS {
-                            let typed = number(ui, label, get(&offset));
-                            out.extend(session_edits(&typed, "Radius offset", |v: &Option<f64>| {
-                                let mut offset = offset;
-                                put(&mut offset, (*v)? as f32);
-                                Some(shape_edit(app, ShapeValue::RadiusOffset(Some(offset))))
-                            }));
-                        }
-                    }
-                });
+            return;
+        }
+        self.shape_row(ui, out, app, row, |ui, sink| {
+            let typed = NumberField::new(tier.label.to_owned(), Bind::given(Some(f64::from(shown))))
+                .unit("pt")
+                .derived(set.is_none())
+                .enabled(self.editable)
+                .show(ui)
+                .edit
+                .events;
+            let edits = session_edits(&typed, tier.label, |v: &Option<f64>| {
+                let mut offset = own_offset;
+                (tier.put)(&mut offset, Some((*v)? as f32));
+                Some(shape_edit(app, ShapeValue::RadiusOffset(Some(offset))))
             });
-            let button = shape.and_then(|s| s.button_radius);
-            self.field(ui, "Button radius", None, at(ShapeField::ButtonRadius), |ui| {
-                Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-                    let in_force = radius.unwrap_or(preset.radius).button;
-                    let chosen = Segmented::new("Button radius", Bind::given(owns(button.is_some())), &custom).show(ui);
-                    out.extend(session_edits(&chosen.events, "Button radius", |own| {
-                        Some(shape_edit(app, ShapeValue::ButtonRadius((*own == Own::Custom).then_some(in_force))))
-                    }));
-                    if let Some(button) = button {
-                        let typed = number(ui, "Button", button);
-                        out.extend(session_edits(&typed, "Button radius", |v: &Option<f64>| {
-                            Some(shape_edit(app, ShapeValue::ButtonRadius(Some((*v)? as f32))))
-                        }));
-                    }
-                });
-            });
-            self.edge_field(ui, out, preset.edge, app, shape);
-            let knobs = [Entry::new(None, "Preset"), Entry::new(Some(KnobShape::Round), "Round"), Entry::new(Some(KnobShape::Tab), "Tab")];
-            self.field(ui, "Knob", None, at(ShapeField::Knob), |ui| {
-                let shown = Segmented::new("Knob", Bind::given(shape.and_then(|s| s.knob)), &knobs).show(ui);
-                out.extend(session_edits(&shown.events, "Knob", |v| Some(shape_edit(app, ShapeValue::Knob(*v)))));
-            });
-            let wells = [Entry::new(None, "Preset"), Entry::new(Some(WellShape::Square), "Square"), Entry::new(Some(WellShape::Round), "Round")];
-            self.field(ui, "Wells", None, at(ShapeField::Wells), |ui| {
-                let shown = Segmented::new("Wells", Bind::given(shape.and_then(|s| s.wells)), &wells).show(ui);
-                out.extend(session_edits(&shown.events, "Wells", |v| Some(shape_edit(app, ShapeValue::Wells(*v)))));
-            });
+            let edited = !edits.is_empty();
+            sink.extend(edits);
+            edited
         });
     }
 
-    /// The edge style and, for a bevel, its width. A bevel starts at the Size preset's width when the preset has one.
-    fn edge_field(&self, ui: &mut Ui, out: &mut Vec<SessionEdit>, preset: Edge, app: Option<&AppId>, shape: Option<ShapeSeed>) {
-        let edge = shape.and_then(|s| s.edge);
-        let choice = match edge {
-            None => EdgeChoice::Preset,
-            Some(EdgeSeed::Flat) => EdgeChoice::Flat,
-            Some(EdgeSeed::Bevel { .. }) => EdgeChoice::Bevel,
-        };
+    /// The Buttons row: a number of points or Full, stored as `button_radius`.
+    fn buttons_row(
+        &self,
+        ui: &mut Ui,
+        out: &mut BasicsOutput,
+        app: Option<&AppId>,
+        own: ShapeSeed,
+        saved_own: Option<ShapeSeed>,
+        fixed: Option<RadiusSet>,
+    ) {
+        let preset = craft_theme::sizes::builtin(self.size).base.radius;
+        let radius = fixed.unwrap_or(preset);
+        let force = self.theme.shape_for(app).and_then(|s| s.button_radius).unwrap_or(radius.button);
+        let full = force >= Radius::Full.px();
+        let revert = saved_own.and_then(|saved| (saved.button_radius != own.button_radius).then_some(ShapeValue::ButtonRadius(saved.button_radius)));
+        let row = ShapeRow { key: ShapeKey::Buttons, label: "Buttons", field: ShapeField::ButtonRadius, help: None, revert };
+        self.shape_row(ui, out, app, row, |ui, sink| {
+            let mut edited = false;
+            Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                let number = if full { radius.control } else { force };
+                let typed = NumberField::new("Buttons".to_owned(), Bind::given(Some(f64::from(number))))
+                    .unit("pt")
+                    .enabled(self.editable && !full)
+                    .show(ui)
+                    .edit
+                    .events;
+                let edits = session_edits(&typed, "Buttons", |v: &Option<f64>| Some(shape_edit(app, ShapeValue::ButtonRadius(Some((*v)? as f32)))));
+                edited |= !edits.is_empty();
+                sink.extend(edits);
+                let toggle = ToggleButton::new("Full", Bind::given(full)).enabled(self.editable).show(ui);
+                if toggle.clicks > 0 {
+                    let next = if full { radius.control } else { Radius::Full.px() };
+                    sink.push(SessionEdit::set(shape_edit(app, ShapeValue::ButtonRadius(Some(next))), "Buttons"));
+                    edited = true;
+                }
+            });
+            edited
+        });
+    }
+
+    /// The Edge row: flat or bevel, and for a bevel its width.
+    fn edge_row(&self, ui: &mut Ui, out: &mut BasicsOutput, app: Option<&AppId>, own: ShapeSeed, saved_own: Option<ShapeSeed>, force: ShapeSeed) {
+        let preset = craft_theme::sizes::builtin(self.size).base.edge;
+        let in_force = force.edge.unwrap_or(match preset {
+            Edge::Bevel { width, .. } => EdgeSeed::Bevel { width },
+            Edge::Flat => EdgeSeed::Flat,
+        });
         let start = match preset {
             Edge::Bevel { width, .. } => width,
             Edge::Flat => BEVEL_WIDTH,
         };
-        let entries = [Entry::new(EdgeChoice::Preset, "Preset"), Entry::new(EdgeChoice::Flat, "Flat"), Entry::new(EdgeChoice::Bevel, "Bevel")];
-        self.field(
-            ui,
-            "Edge",
-            None,
-            {
-                let wanted = shape_key(app, ShapeField::Edge);
-                move |key| *key == wanted
-            },
-            |ui| {
-                Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-                    let chosen = Segmented::new("Edge", Bind::given(choice), &entries).show(ui);
-                    out.extend(session_edits(&chosen.events, "Edge", |choice| {
-                        Some(shape_edit(
-                            app,
-                            ShapeValue::Edge(match choice {
-                                EdgeChoice::Preset => None,
-                                EdgeChoice::Flat => Some(EdgeSeed::Flat),
-                                EdgeChoice::Bevel => Some(EdgeSeed::Bevel { width: start }),
-                            }),
-                        ))
-                    }));
-                    if let Some(EdgeSeed::Bevel { width }) = edge {
-                        let typed = number(ui, "Bevel width", width);
-                        out.extend(session_edits(&typed, "Bevel width", |v: &Option<f64>| {
-                            Some(shape_edit(app, ShapeValue::Edge(Some(EdgeSeed::Bevel { width: (*v)? as f32 }))))
-                        }));
+        let revert = saved_own.and_then(|saved| (saved.edge != own.edge).then_some(ShapeValue::Edge(saved.edge)));
+        let row = ShapeRow { key: ShapeKey::Edge, label: "Edge", field: ShapeField::Edge, help: None, revert };
+        let flat = matches!(in_force, EdgeSeed::Flat);
+        let entries = [Entry::new(true, "Flat"), Entry::new(false, "Bevel")];
+        self.shape_row(ui, out, app, row, |ui, sink| {
+            let mut edited = false;
+            Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                let chosen = Segmented::new("Edge", Bind::given(flat), &entries).enabled(self.editable).show(ui);
+                let edits = session_edits(&chosen.events, "Edge", |flat: &bool| {
+                    Some(shape_edit(app, ShapeValue::Edge(Some(if *flat { EdgeSeed::Flat } else { EdgeSeed::Bevel { width: start } }))))
+                });
+                edited |= !edits.is_empty();
+                sink.extend(edits);
+                if let EdgeSeed::Bevel { width } = in_force {
+                    let typed = NumberField::new("Bevel width".to_owned(), Bind::given(Some(f64::from(width))))
+                        .unit("pt")
+                        .enabled(self.editable)
+                        .show(ui)
+                        .edit
+                        .events;
+                    let edits = session_edits(&typed, "Bevel width", |v: &Option<f64>| {
+                        Some(shape_edit(app, ShapeValue::Edge(Some(EdgeSeed::Bevel { width: (*v)? as f32 }))))
+                    });
+                    edited |= !edits.is_empty();
+                    sink.extend(edits);
+                }
+            });
+            edited
+        });
+    }
+
+    /// The Knob row: round or tab.
+    fn knob_row(&self, ui: &mut Ui, out: &mut BasicsOutput, app: Option<&AppId>, own: ShapeSeed, saved_own: Option<ShapeSeed>, force: ShapeSeed) {
+        let knobs = [Entry::new(KnobShape::Round, "Round"), Entry::new(KnobShape::Tab, "Tab")];
+        let revert = saved_own.and_then(|saved| (saved.knob != own.knob).then_some(ShapeValue::Knob(saved.knob)));
+        let row = ShapeRow { key: ShapeKey::Knob, label: "Knob", field: ShapeField::Knob, help: None, revert };
+        self.shape_row(ui, out, app, row, |ui, sink| {
+            let shown = Segmented::new("Knob", Bind::given(force.knob.unwrap_or(KnobShape::Round)), &knobs).enabled(self.editable).show(ui);
+            let edits = session_edits(&shown.events, "Knob", |v| Some(shape_edit(app, ShapeValue::Knob(Some(*v)))));
+            let edited = !edits.is_empty();
+            sink.extend(edits);
+            edited
+        });
+    }
+
+    /// The Wells row: square or round.
+    fn wells_row(&self, ui: &mut Ui, out: &mut BasicsOutput, app: Option<&AppId>, own: ShapeSeed, saved_own: Option<ShapeSeed>, force: ShapeSeed) {
+        let wells = [Entry::new(WellShape::Square, "Square"), Entry::new(WellShape::Round, "Round")];
+        let revert = saved_own.and_then(|saved| (saved.wells != own.wells).then_some(ShapeValue::Wells(saved.wells)));
+        let row = ShapeRow { key: ShapeKey::Wells, label: "Wells", field: ShapeField::Wells, help: None, revert };
+        self.shape_row(ui, out, app, row, |ui, sink| {
+            let shown = Segmented::new("Wells", Bind::given(force.wells.unwrap_or(WellShape::Square)), &wells).enabled(self.editable).show(ui);
+            let edits = session_edits(&shown.events, "Wells", |v| Some(shape_edit(app, ShapeValue::Wells(Some(*v)))));
+            let edited = !edits.is_empty();
+            sink.extend(edits);
+            edited
+        });
+    }
+
+    /// The sizes the density preset in force sets, read-only: sizes and spacing are not in themes.
+    fn sizes_section(&self, ui: &mut Ui) {
+        let set = craft_theme::sizes::builtin(self.size);
+        let base = &set.base;
+        let rows = [
+            ("Density", set.name.clone()),
+            ("Row height", format!("{} pt", base.size.control.md)),
+            ("Padding", format!("{} pt", base.space.pad.control)),
+            ("Gap", format!("{} pt", base.space.gap.item)),
+            ("Icon size", format!("{} pt", base.size.icon.md)),
+        ];
+        Section::fixed("Sizes")
+            .controls(|ui, _| {
+                Icon::new(IconId::new("lock").into()).tooltip("Set by density").show(ui);
+            })
+            .show(ui, |ui, _| {
+                FieldGroup::new("Sizes").show(ui, |ui, _| {
+                    for (label, value) in &rows {
+                        Field::new((*label).to_owned()).show(ui, |ui, _| {
+                            Text::new(value.clone()).role(TypeRole::Mono).show(ui);
+                        });
                     }
                 });
-            },
-        );
+            });
     }
 
     /// The Icons select: Default, the built-in sets, then the library's packs by name; and the App icons select:
@@ -376,42 +610,13 @@ fn shape_key(app: Option<&AppId>, field: ShapeField) -> Key {
     }
 }
 
-/// The edit of a shape field of the theme or of an app's own shape.
+/// The edit of a shape field of the theme (`app` is `None`) or of an app's own shape.
 fn shape_edit(app: Option<&AppId>, value: ShapeValue) -> Edit {
     match app {
         None => Edit::SetShape(value),
         Some(id) => Edit::SetAppShape { app: id.clone(), value },
     }
 }
-
-/// A number field labelled `label` showing `value`; its edits.
-fn number(ui: &mut Ui, label: &str, value: f32) -> craft_behavior::EditEvents<Option<f64>> {
-    NumberField::new(label.to_owned(), Bind::given(Some(f64::from(value)))).show(ui).edit.events
-}
-
-/// A field of a radius set: its label, read and write.
-type RadiusPart = (&'static str, fn(&RadiusSet) -> f32, fn(&mut RadiusSet, f32));
-
-/// The radii a theme's radius set holds, in a theme file's order; `sm` follows `control`.
-const RADII: [RadiusPart; 6] = [
-    ("Control", |r| r.control, |r, v| r.control = v),
-    ("Surface", |r| r.surface, |r, v| r.surface = v),
-    ("Window", |r| r.window, |r, v| r.window = v),
-    ("Panel", |r| r.panel, |r, v| r.panel = v),
-    ("Button", |r| r.button, |r, v| r.button = v),
-    ("Pill", |r| r.pill, |r, v| r.pill = v),
-];
-
-/// A field of a radius offset: its label, read and write.
-type OffsetPart = (&'static str, fn(&RadiusOffset) -> f32, fn(&mut RadiusOffset, f32));
-
-/// The tiers a radius offset moves.
-const OFFSETS: [OffsetPart; 4] = [
-    ("Control", |o| o.control.unwrap_or(0.0), |o, v| o.control = Some(v)),
-    ("Surface", |o| o.surface.unwrap_or(0.0), |o, v| o.surface = Some(v)),
-    ("Window", |o| o.window.unwrap_or(0.0), |o, v| o.window = Some(v)),
-    ("Panel", |o| o.panel.unwrap_or(0.0), |o, v| o.panel = Some(v)),
-];
 
 /// A seed's name in the form.
 fn seed_name(seed: Seed) -> &'static str {

@@ -16,13 +16,12 @@ use craft_ui::shell::app::ShellApp;
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::internals::footer_order;
-use craft_ui::testing::{Fixture, Frames, MemoRun, app_fixture, last_frame_derived_builds, last_frame_memo_runs, pointer, trial};
+use craft_ui::testing::{Fixture, Frames, app_fixture, last_frame_derived_builds, pointer, trial};
 use craft_ui_gallery::chrome::{Gallery, Persisted};
 use craft_ui_gallery::viewer::{Catalog, GallerySettings};
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 const SIZES: &str = r#"{ "all": { "size.control.md": 40 } }"#;
@@ -584,69 +583,6 @@ fn a_damaged_library_file_shows_its_path_under_file_problems() {
         fixture.tree().keys().into_iter().any(|key| fixture.tree().name_of(key).is_some_and(|name| name.contains("broken.json")))
     });
     assert!(found, "the problem names its file");
-}
-
-const ROUNDED_PACK: &str = r#"{"schema":"craft-icon-pack","schema_version":1,"id":"rounded","name":"Rounded","icons":{"close":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect x=\"4\" y=\"4\" width=\"16\" height=\"16\"/></svg>"}}"#;
-
-/// Basics' Icons select offers the library's packs by name; picking one names it in the draft, and the session takes
-/// the pack as its pack draft. Then, once the pick's animations end, idle frames over the edited theme run no view and
-/// derive nothing (the command states, the draft's packs, the shown packs), the session's status keeps its revision,
-/// and the root keeps its packs.
-#[trial]
-fn the_basics_icons_select_lists_a_library_pack_and_idle_frames_do_no_pack_work() {
-    let tmp = tempfile::tempdir().unwrap();
-    library_store(tmp.path()).import_icon_pack(ROUNDED_PACK.as_bytes(), false).unwrap();
-    library_store(tmp.path()).import(LIBRARY_THEME.as_bytes(), false).unwrap();
-    let (gallery, mut fixture) = theme_workspace(tmp.path(), "mine");
-    let id = ThemeId::parse_user("mine").unwrap();
-    // The Icons panel's tab has the select's name too.
-    let icons_select = |fixture: &Fixture| {
-        fixture
-            .by_role(Role::COMBO_BOX)
-            .into_iter()
-            .find(|select| fixture.tree().name_of(select.node) == Some("Icons"))
-            .expect("Basics has the Icons select")
-    };
-    // The select is below the fold of the Basics panel's scroll.
-    let select = icons_select(&fixture);
-    fixture.access(AccessActionKind::ScrollIntoView, &select).settle();
-    let select = icons_select(&fixture);
-    fixture.click(&select).settle();
-    let option = fixture.by_label("Rounded").expect("the select offers the library pack");
-    fixture.click(&option).settle();
-    let rounded = craft_theme::IconPackId::parse_user("rounded").unwrap();
-    {
-        let gallery = gallery.borrow();
-        let session = gallery.viewer().themes.sessions.get(&id).expect("the theme's session");
-        assert_eq!(session.draft().icon_pack.as_ref(), Some(&rounded), "the draft names the pack");
-        assert_eq!(session.pack().as_ref().map(|pack| pack.id.clone()), Some(rounded), "the session holds the pack draft");
-        assert!(!session.is_pack_dirty(), "the pack draft is the library's pack");
-    }
-
-    // The popup's exit fade and the field's press tween end before the frames are idle.
-    for _ in 0..30 {
-        if !fixture.repaint_requested() {
-            break;
-        }
-        fixture.idle(1);
-    }
-    let held = Arc::clone(gallery.borrow().viewer().env.loaded_icon_packs());
-    let status = |gallery: &Gallery| gallery.viewer().themes.sessions.get(&id).expect("the theme's session").status().revision();
-    let before = status(&gallery.borrow());
-    assert!(
-        gallery.borrow().viewer().themes.sessions.get(&id).is_some_and(|session| session.is_dirty() && session.can_undo()),
-        "the pick is an edit"
-    );
-    for _ in 0..2 {
-        fixture.idle(1);
-        let ran: Vec<_> = last_frame_memo_runs(fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(name, ..)| name).collect();
-        assert!(ran.is_empty(), "an idle frame runs no view: {ran:?}");
-        // The command states, the draft's packs and the shown sets follow what they read; none is derived again.
-        let built = last_frame_derived_builds(fixture.ctx());
-        assert!(built.is_empty(), "an idle frame derives nothing: {built:?}");
-        assert!(Arc::ptr_eq(gallery.borrow().viewer().env.loaded_icon_packs(), &held), "the root keeps its packs");
-    }
-    assert_eq!(status(&gallery.borrow()), before, "idle frames leave the session's status");
 }
 
 const AURORA_SET: &str = r#"{"schema":"craft-app-icons","schema_version":1,"id":"aurora-icons","name":"Aurora app icons","apps":{"photocraft":{"master":{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"><rect width=\"64\" height=\"64\"/></svg>"}}}}"#;

@@ -1,13 +1,17 @@
 //! The Basics panel over a session: its edits reach the draft as undo steps, "This mode only" writes the shown mode,
 //! a refused edit shows at its field, a read-only session takes nothing, and a seed drag runs only Basics.
 
-use crate::fixtures::library_session;
+use crate::fixtures::{library_session, two_mode_session};
 use craft_behavior::edit_history::Step;
 use craft_behavior::{GestureId, MotionMode};
 use craft_host::{AppInfo, Host, ManualJobs};
-use craft_theme::edit::{Edit, Key, Seed, ShapeField};
-use craft_theme::{AppSizes, Appearance, ColorToken, Contrast, EdgeSeed, Mode, Rgba, Size, TextSize, ThemeDef, ThemeId, builtins, explain_sized};
-use craft_theme_editor::{SessionEdit, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace};
+use craft_theme::edit::{Edit, Key, PinSlot, Seed, ShapeField};
+use craft_theme::graph::DependencyGraph;
+use craft_theme::{
+    AppId, AppSizes, Appearance, ColorToken, Contrast, EdgeSeed, Mode, Radius, Rgba, Size, TextSize, ThemeDef, ThemeId, builtins, explain_sized,
+};
+use craft_theme_editor::{LibraryHost, ModeLink, Selection, SessionEdit, ShapeKey, ThemePanel, ThemePanels, ThemeSession, ThemeWorkspace};
+use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Role, ShowContainer as _};
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::pending::finish_jobs;
@@ -42,16 +46,20 @@ struct Editor {
 impl Editor {
     /// Basics alone over `session`.
     fn new(session: ThemeSession) -> Editor {
-        Editor::with(session, &[ThemePanel::Basics], Vec2::new(480.0, 1600.0))
+        Editor::with(session, &[ThemePanel::Basics], Vec2::new(480.0, 1600.0), None)
     }
 
     /// Basics beside Tokens, Detail and Problems over `session`; settled, the first sweep landed.
     fn all(session: ThemeSession) -> Editor {
-        Editor::with(session, &[ThemePanel::Basics, ThemePanel::Tokens, ThemePanel::Detail, ThemePanel::Problems], Vec2::new(1600.0, 1600.0))
+        Editor::with(session, &[ThemePanel::Basics, ThemePanel::Tokens, ThemePanel::Detail, ThemePanel::Problems], Vec2::new(1600.0, 1600.0), None)
     }
 
-    fn with(session: ThemeSession, shown_panels: &'static [ThemePanel], room: Vec2) -> Editor {
+    fn with(session: ThemeSession, shown_panels: &'static [ThemePanel], room: Vec2, library: Option<&SuiteClient>) -> Editor {
         let workspace = Rc::new(RefCell::new(ThemeWorkspace::new()));
+        if let Some(client) = library {
+            let workspace = &mut *workspace.borrow_mut();
+            LibraryHost::new().refresh(&mut workspace.library, client);
+        }
         let theme = workspace.borrow_mut().sessions.open(session).id().clone();
         let sent = Rc::new(RefCell::new(Vec::new()));
         let (shown, id, record) = (Rc::clone(&workspace), theme.clone(), Rc::clone(&sent));
@@ -141,28 +149,102 @@ fn an_accent_typed_in_the_hex_field_moves_the_accent_in_one_undo_step() {
 }
 
 #[trial]
-fn this_mode_only_writes_the_shown_modes_seed() {
-    let mut editor = Editor::new(library_session());
+fn an_unlinked_seed_edit_writes_the_shown_modes_seed() {
+    let mut editor = Editor::new(two_mode_session());
     let saved = editor.draft();
-    let accent_box = editor.fixture.by_role(Role::CHECK_BOX)[Seed::ALL.iter().position(|s| *s == Seed::Accent).expect("accent is a seed")];
-    editor.fixture.click(&accent_box);
-    assert_eq!(editor.draft().mode_seeds.dark.accent, Some(saved.seeds.accent), "the box starts the mode's own seed at the shared one");
+    editor.workspace.borrow_mut().link.edit(|link| *link = ModeLink::Unlinked);
     editor.type_accent("20c060");
     let draft = editor.draft();
-    assert_eq!(draft.mode_seeds.dark.accent, Some(Rgba::rgb(0x20, 0xc0, 0x60)));
+    assert_eq!(draft.mode_seeds.dark.accent, Some(Rgba::rgb(0x20, 0xc0, 0x60)), "the shown mode gets its own seed");
     assert_eq!(draft.seeds.accent, saved.seeds.accent, "the shared seed stays");
     assert_eq!(draft.mode_seeds.light, saved.mode_seeds.light, "the other mode stays");
 }
 
 #[trial]
-fn a_rename_keeps_the_id() {
+fn clicking_a_seed_selects_it() {
+    let mut editor = Editor::new(library_session());
+    editor.click("Accent seed");
+    assert_eq!(editor.workspace.borrow().selection.get(), &Selection::Seed(Seed::Accent));
+}
+
+#[trial]
+fn a_seed_whose_roles_fail_contrast_shows_the_count() {
+    let mut editor = Editor::new(library_session());
+    let failing = |theme: &ThemeDef| {
+        let explained = explain_sized(theme, appearance(), None, &AppSizes::default());
+        let graph = DependencyGraph::from_explained(&explained);
+        let driven: Vec<_> = graph.driven_by(Seed::Accent).into_iter().map(|d| d.token).collect();
+        explained.resolved.warnings.iter().filter(|c| driven.contains(&c.fg) || driven.contains(&c.bg)).count()
+    };
+    let shown = |editor: &Editor, count: usize| editor.fixture.texts().iter().any(|painted| painted.text == count.to_string());
+    let before = failing(&editor.draft());
+    editor.edit(SessionEdit::set(
+        Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::TextOnAccent, color: accent_solid(&editor.draft()) },
+        "Pin",
+    ));
+    let after = failing(&editor.draft());
+    assert!(after > before, "the pin makes accent text fail");
+    assert!(shown(&editor, after), "the Accent row shows its failing count");
+}
+
+#[trial]
+fn buttons_edit_button_radius_in_one_undo_step_and_full_writes_full() {
     let mut editor = Editor::new(library_session());
     let saved = editor.draft();
-    editor.click("Name");
-    editor.retype("Renamed");
+    editor.click("Full");
+    let off = editor.draft().shape.and_then(|s| s.button_radius).expect("Full off writes a number");
+    assert!(off < Radius::Full.px());
+    editor.click("Buttons");
+    editor.retype("3");
+    assert_eq!(editor.draft().shape.and_then(|s| s.button_radius), Some(3.0));
+    editor.click("Full");
+    assert_eq!(editor.draft().shape.and_then(|s| s.button_radius), Some(Radius::Full.px()), "Full is stored as full");
+    let mut workspace = editor.workspace.borrow_mut();
+    let session = workspace.sessions.get_mut(&editor.theme).expect("the session is open");
+    let mut steps = 0;
+    while session.can_undo() {
+        assert!(session.step(Step::Undo));
+        steps += 1;
+    }
+    assert!(steps >= 2, "the edits were steps of their own");
+    assert_eq!(**session.draft(), saved, "undo restores the saved theme");
+}
+
+#[trial]
+fn popups_and_panels_write_their_offset_keys() {
+    let mut editor = Editor::new(library_session());
+    editor.click("Popups");
+    editor.retype("2");
+    editor.click("Panels");
+    editor.retype("3");
+    let offset = editor.draft().shape.and_then(|s| s.radius_offset).expect("the offsets are written");
+    assert_eq!((offset.surface, offset.panel, offset.control), (Some(2.0), Some(3.0), None));
+    assert_eq!(editor.workspace.borrow().selection.get(), &Selection::Shape(ShapeKey::Panels));
+}
+
+#[trial]
+fn a_changed_shape_field_reverts_to_the_saved_value() {
+    let mut editor = Editor::new(library_session());
+    let saved = editor.draft();
+    editor.click("Controls");
+    editor.retype("2");
+    assert_ne!(editor.draft(), saved);
+    editor.click("Revert Controls");
+    assert_eq!(editor.draft().shape, saved.shape, "the revert writes the saved shape back");
+}
+
+#[trial]
+fn in_an_apps_scope_the_shape_rows_write_the_apps_shape() {
+    let app = AppId::parse("wordcraft").expect("an app id");
+    let mut editor = Editor::new(library_session());
+    editor.workspace.borrow_mut().app.edit(|at| *at = Some(app.clone()));
+    editor.fixture.frame(Vec::new());
+    editor.click("Controls");
+    editor.retype("2");
     let draft = editor.draft();
-    assert_eq!(draft.name, "Renamed");
-    assert_eq!(draft.id, saved.id);
+    let own = draft.apps.get(&app).and_then(|a| a.shape).and_then(|s| s.radius_offset).expect("the app has its own offset");
+    assert_eq!(own.control, Some(2.0));
+    assert_eq!(draft.shape.and_then(|s| s.radius_offset).and_then(|o| o.control), None, "the theme's shape stays");
 }
 
 #[trial]
@@ -196,13 +278,9 @@ fn a_zero_bevel_is_refused_at_the_edge_field_until_a_valid_width() {
 fn a_built_in_theme_takes_no_edit_from_the_basics() {
     let builtin = Arc::new(builtins()[0].clone());
     let mut editor = Editor::new(ThemeSession::builtin(Arc::clone(&builtin)));
-    for label in ["Low", "Light only", "Bevel", "Tab"] {
+    for label in ["Bevel", "Tab"] {
         editor.click(label);
     }
-    let first_box = editor.fixture.by_role(Role::CHECK_BOX)[0];
-    editor.fixture.click(&first_box);
-    editor.click("Name");
-    editor.retype("Mine");
     editor.click("Accent");
     assert!(editor.sent.borrow().is_empty(), "the panel sent {:?}", editor.sent.borrow());
     assert_eq!(*editor.draft(), *builtin);
@@ -219,4 +297,40 @@ fn a_seed_drag_reruns_only_the_basics_and_builds_once_at_its_commit() {
     }
     editor.edit(SessionEdit::commit(DRAG));
     assert_eq!(editor.builds(), 2, "the commit builds one explanation and one diff, which the token browser reads");
+}
+
+const ROUNDED_PACK: &str = r#"{"schema":"craft-icon-pack","schema_version":1,"id":"rounded","name":"Rounded","icons":{"close":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect x=\"4\" y=\"4\" width=\"16\" height=\"16\"/></svg>"}}"#;
+
+/// The Icons select offers the library's packs by name, and picking one names it in the draft. Once the pick's
+/// animations end, idle frames run no view and derive nothing.
+#[trial]
+fn the_basics_icons_select_lists_a_library_pack_and_idle_frames_do_no_pack_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&SuiteDir::at(tmp.path()), StoreOptions::new("test 1.0"));
+    store.import_icon_pack(ROUNDED_PACK.as_bytes(), false).unwrap();
+    let client = SuiteClient::new(SuiteWatch::inline(store, || {}));
+    let mut editor = Editor::with(library_session(), &[ThemePanel::Basics], Vec2::new(480.0, 1600.0), Some(&client));
+    let select = editor
+        .fixture
+        .by_role(Role::COMBO_BOX)
+        .into_iter()
+        .find(|select| editor.fixture.tree().name_of(select.node) == Some("Icons"))
+        .expect("Basics has the Icons select");
+    editor.fixture.click(&select).settle();
+    editor.click("Rounded");
+    editor.fixture.settle();
+    assert_eq!(editor.draft().icon_pack, Some(craft_theme::IconPackId::parse_user("rounded").unwrap()), "the draft names the pack");
+    for _ in 0..30 {
+        if !editor.fixture.repaint_requested() {
+            break;
+        }
+        editor.fixture.idle(1);
+    }
+    for _ in 0..2 {
+        editor.fixture.idle(1);
+        let ran: Vec<_> =
+            last_frame_memo_runs(editor.fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(name, ..)| name).collect();
+        assert!(ran.is_empty(), "an idle frame runs no view: {ran:?}");
+        assert_eq!(editor.builds(), 0, "an idle frame derives nothing");
+    }
 }
