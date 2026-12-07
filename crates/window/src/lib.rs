@@ -54,8 +54,9 @@
 //!
 //! # Full screen
 //!
-//! [`full_screen`] (feature `ui`) takes an egui app's window to OS full screen and back, with the Windows workarounds
-//! for a maximized window and the OS animations; what shows in full screen stays the app's.
+//! `full_screen` (feature `ui`; plain text, as the module is absent without it) takes an egui app's
+//! window to OS full screen and back, with the Windows workarounds for a maximized window and the OS
+//! animations; what shows in full screen stays the app's.
 //!
 //! # Window restore
 //!
