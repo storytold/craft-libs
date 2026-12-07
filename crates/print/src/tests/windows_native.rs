@@ -236,3 +236,17 @@ fn shrink_to_fit_holds_the_one_percent_scale_boundary() {
     let refused = plan(&sheets.sheets, (612.0, 792.0), Fit::Shrink { margin: 18.0 });
     assert!(matches!(refused, Err(Error::Spool(ref m)) if m.contains("shrink") && m.contains("nothing was sent")), "{refused:?}");
 }
+
+/// A PostScript job with no bytes is refused before the spooler is opened, so a failed
+/// composition cannot produce a blank sheet. The transport is Windows-only; elsewhere it refuses
+/// every job, which is still an error.
+#[trial]
+fn an_empty_postscript_job_is_refused() {
+    let err = crate::postscript::submit(Some("Office"), "Job", b"").unwrap_err();
+    // Name the refusal: on Windows a queue that cannot be opened is an error too, so a bare
+    // `is_err` would still pass if the empty-job check were gone.
+    #[cfg(windows)]
+    assert!(matches!(err, Error::Spool(ref m) if m.contains("no data")), "the empty job is named: {err:?}");
+    #[cfg(not(windows))]
+    assert!(matches!(err, Error::Spool(ref m) if m.contains("only available on Windows")), "the transport is named: {err:?}");
+}
