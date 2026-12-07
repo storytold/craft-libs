@@ -1,9 +1,9 @@
 # craft-xcf
 
-GIMP XCF images (`.xcf` and gzip, bzip2 or XZ wrappers), read. The public specification
-(<https://developer.gimp.org/core/standards/xcf/>) is the baseline layout reference.
-[PROVENANCE.md](PROVENANCE.md) separates documented format facts, reader policies
-and unresolved precision/original-file provenance.
+Reads GIMP XCF images, including gzip, bzip2 and XZ wrappers. The
+[XCF specification](https://developer.gimp.org/core/standards/xcf/) describes the
+image layout. [PROVENANCE.md](PROVENANCE.md) lists the wrapper references,
+dependency notices and the evidence for precision, text and sample handling.
 
 - `is_xcf`, `is_gzipped_xcf`, `gunzip`: recognise a file and inflate a compressed one.
 - `Xcf::parse`: the header, the image properties and every layer structure, as an `Image`:

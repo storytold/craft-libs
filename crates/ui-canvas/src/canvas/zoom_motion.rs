@@ -260,9 +260,10 @@ pub(crate) fn steer(ctx: &Context, canvas: Id, steer: Steer) {
 }
 
 /// The Zoom tool's press held still: past [`DELAY`](Self::DELAY) it zooms in continuously about the press point (out
-/// with Alt) until the button comes up, [`RATE`](Self::RATE) doublings a second of wall time at any frame rate. The
-/// release is then no click step. The tool drops a hold that has not started zooming when the press turns into a
-/// drag. Only with Animated Zoom on; off, a hold is a click.
+/// with Alt) until the button comes up, along the reference application's hold curve: barely at first, visibly from
+/// about half a second, faster as the hold goes on, in wall time at any frame rate. The release is then no click
+/// step. The tool drops a hold that has not started zooming when the press turns into a drag. Only with Animated
+/// Zoom on; off, a hold is a click.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HoldZoom {
     anchor: Pos2,
@@ -271,11 +272,33 @@ pub struct HoldZoom {
     last: Option<f64>,
 }
 
+/// The hold curve, measured from 100 % in the reference application: (seconds since the press, doublings since the
+/// press, doublings per second there), from [`HoldZoom::DELAY`] on. Between the points a monotone cubic (slopes by
+/// Fritsch-Butland, level at the start); past the last point the zoom goes on at the last point's rate.
+const HOLD_CURVE: [(f64, f64, f64); 6] =
+    [(HoldZoom::DELAY, 0.0, 0.0), (0.6, 0.0841, 0.4010), (1.0, 0.3885, 0.9691), (1.5, 1.0752, 1.5384), (2.0, 1.9494, 1.3354), (3.0, 2.9804, 1.0310)];
+
+/// The doublings (halvings zooming out) of a press held `held` seconds.
+fn hold_doublings(held: f64) -> f64 {
+    let (start, _, _) = HOLD_CURVE[0];
+    let (end, at_end, rate_at_end) = HOLD_CURVE[HOLD_CURVE.len() - 1];
+    if !held.is_finite() || held <= start {
+        return 0.0;
+    }
+    if held >= end {
+        return at_end + rate_at_end * (held - end);
+    }
+    let segment = HOLD_CURVE.windows(2).find(|pair| held <= pair[1].0);
+    let Some(&[(x0, y0, m0), (x1, y1, m1)]) = segment else { return at_end };
+    let h = x1 - x0;
+    let t = (held - x0) / h;
+    let (t2, t3) = (t * t, t * t * t);
+    (2.0 * t3 - 3.0 * t2 + 1.0) * y0 + (t3 - 2.0 * t2 + t) * h * m0 + (3.0 * t2 - 2.0 * t3) * y1 + (t3 - t2) * h * m1
+}
+
 impl HoldZoom {
-    /// Seconds a press is held still before it zooms.
+    /// Seconds a press is held still before it zooms: a release before it is a click step.
     pub const DELAY: f64 = 0.3;
-    /// Doublings (halvings zooming out) per second.
-    pub const RATE: f64 = 2.0;
 
     /// A press at `screen` over document point `doc` at `time`.
     pub fn press(screen: Pos2, doc: Point, time: f64) -> Self {
@@ -292,9 +315,10 @@ impl HoldZoom {
             }
             self.last = Some(begin);
         }
+        // The curve runs on wall time; a stalled pass zooms only its capped step, then the curve goes on where it is.
         let dt = frame_step(time - self.last.unwrap_or(time));
         let current = zoom::device(view, pixels_per_point);
-        let next = Self::zoom_after(current, dt, out, size, scheme);
+        let next = Self::zoom_after(current, time - self.pressed_at, dt, out, size, scheme);
         // At a limit the view stays as it is.
         if (next / current - 1.0).abs() > 1e-12 {
             zoom::anchor(view, self.anchor, self.doc, next, pixels_per_point);
@@ -313,20 +337,22 @@ impl HoldZoom {
         self.last.is_none() && time < self.pressed_at + Self::DELAY
     }
 
-    /// The zoom after holding for a frame step of `dt` seconds at `zoom`, within the document's range. A non-finite
-    /// or negative `dt` changes nothing, and `dt` is capped at [`FRAME_STEP_MAX`](super::FRAME_STEP_MAX).
-    pub fn zoom_after(zoom: f64, dt: f64, out: bool, size: Size, scheme: &ZoomScheme) -> f64 {
+    /// The zoom at `zoom` after a frame step of `dt` seconds that ends `held` seconds into the hold, within the
+    /// document's range. A non-finite or negative `dt` changes nothing, and `dt` is capped at
+    /// [`FRAME_STEP_MAX`](super::FRAME_STEP_MAX).
+    pub fn zoom_after(zoom: f64, held: f64, dt: f64, out: bool, size: Size, scheme: &ZoomScheme) -> f64 {
         let dt = frame_step(dt);
-        let doublings = if out { -Self::RATE * dt } else { Self::RATE * dt };
+        let step = hold_doublings(held) - hold_doublings(held - dt);
+        let doublings = if out { -step } else { step };
         scheme.clamp(zoom * doublings.exp2(), size)
     }
 }
 
 /// A Zoom tool drag. With Scrubby Zoom on (Photoshop's default) the drag zooms continuously, right in and left out,
-/// [`DOUBLING`](Self::DOUBLING) points per doubling, about the press point. Off, it draws a rectangle, which Space moves
-/// as a marquee ([`shift`](Self::shift)), and the release zooms to fit it (Alt: out, so the view steps one rung out
-/// about the press point). Whether a press is a drag or a
-/// click is the host's call (`drag` reached the tool or not), not the drag's.
+/// [`DOUBLING`](Self::DOUBLING) points per doubling past a slower [`SLOW_START`](Self::SLOW_START), about the press
+/// point; at a zoom limit it counts on from the limit, and [`snap`](Self::snap) puts it on the nearest rung. Off, it
+/// draws a rectangle, which Space moves as a marquee ([`shift`](Self::shift)), and the release zooms to fit it (Alt:
+/// out, so the view steps one rung out about the press point). Whether a press is a drag or a click is the host's call (`drag` reached the tool or not), not the drag's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ZoomDrag {
     anchor: Pos2,
@@ -339,7 +365,11 @@ pub struct ZoomDrag {
 
 impl ZoomDrag {
     /// Horizontal drag in screen points that doubles (or halves) the zoom.
-    pub const DOUBLING: f32 = 100.0;
+    pub const DOUBLING: f32 = 50.0;
+
+    /// The first stretch of a scrub from the press, in screen points, which zooms at half the rate: a short drag zooms
+    /// a little, and a long one lags the plain rate by half this stretch.
+    pub const SLOW_START: f32 = 24.0;
 
     /// A drag pressed at `screen` on `view`. `scrubby` is the Zoom tool's Scrubby Zoom option.
     pub fn begin(view: &CanvasView, screen: Pos2, scrubby: bool, pixels_per_point: f32) -> Self {
@@ -359,8 +389,11 @@ impl ZoomDrag {
         match self.corner.as_mut() {
             Some(corner) => *corner = pointer,
             None => {
-                let (origin_x, origin_zoom) = self.scrub_limit.unwrap_or((self.anchor.x, self.zoom0));
-                let next = Self::scrub_zoom(origin_zoom, pointer.x - origin_x, size, scheme);
+                // From the press the scrub starts slow; from a limit it counts on at the plain rate.
+                let next = match self.scrub_limit {
+                    Some((origin_x, limit)) => scheme.clamp(limit * Self::doublings(pointer.x - origin_x).exp2(), size),
+                    None => Self::scrub_zoom(self.zoom0, pointer.x - self.anchor.x, size, scheme),
+                };
                 if !self.left_first_scrub_limit && pointer.x.is_finite() {
                     match self.scrub_limit {
                         // Follow the pointer while it stays at the first limit. The zoom anchor stays fixed.
@@ -411,15 +444,44 @@ impl ZoomDrag {
         zoom::anchor(view, middle, target, next, pixels_per_point);
     }
 
+    /// Shift at the release of a scrub: the zoom goes to the nearest Zoom In / Zoom Out rung within the document's
+    /// range (nearest by ratio), about the press point. A rectangle, or a zoom with no rung in range, is left as it is.
+    pub fn snap(&self, view: &mut CanvasView, size: Size, pixels_per_point: f32, scheme: &ZoomScheme) {
+        if self.corner.is_some() {
+            return;
+        }
+        let current = zoom::device(view, pixels_per_point);
+        if !(current.is_finite() && current > 0.0) {
+            return;
+        }
+        let range = scheme.min(size)..=scheme.max_device();
+        let distance = |rung: f64| (rung / current).ln().abs();
+        let nearest = scheme
+            .rungs
+            .iter()
+            .map(|rung| rung * scheme.hundred)
+            .filter(|rung| range.contains(rung))
+            .min_by(|a, b| distance(*a).total_cmp(&distance(*b)));
+        if let Some(next) = nearest.filter(|next| (next / current - 1.0).abs() > 1e-12) {
+            zoom::anchor(view, self.anchor, self.doc, next, pixels_per_point);
+        }
+    }
+
     /// The zoom rectangle on screen while it is drawn (Scrubby Zoom off).
     pub fn rect(&self) -> Option<Rect> {
         self.corner.map(|corner| Rect::from_two_pos(self.anchor, corner))
     }
 
-    /// The scrubby zoom for a horizontal drag of `dx` points from a press at `zoom0`, within the document's range.
+    /// The scrubby zoom for a horizontal drag of `dx` points from a press at `zoom0`, within the document's range: the
+    /// first [`SLOW_START`](Self::SLOW_START) points at half the rate, then one doubling per [`DOUBLING`](Self::DOUBLING).
     pub fn scrub_zoom(zoom0: f64, dx: f32, size: Size, scheme: &ZoomScheme) -> f64 {
-        // 40 doublings already span far more than the zoom range; the bound keeps the power finite.
-        let doublings = if dx.is_finite() { f64::from(dx / Self::DOUBLING).clamp(-40.0, 40.0) } else { 0.0 };
-        scheme.clamp(zoom0 * doublings.exp2(), size)
+        let slow = dx.abs().min(Self::SLOW_START) / 2.0;
+        scheme.clamp(zoom0 * Self::doublings(dx - slow.copysign(dx)).exp2(), size)
+    }
+
+    /// The doublings in `dx` points at the plain rate. 40 doublings already span far more than the zoom range; the bound
+    /// keeps the power finite.
+    fn doublings(dx: f32) -> f64 {
+        if dx.is_finite() { f64::from(dx / Self::DOUBLING).clamp(-40.0, 40.0) } else { 0.0 }
     }
 }

@@ -1,4 +1,18 @@
-# XCF transport references and dependency notices
+# XCF reader provenance
+
+## Migration history
+
+The enhanced reader began in PhotoCraft. The original
+[#7098](https://github.com/storytold/photocraft/pull/7098) was closed and
+[superseded by a six-part stack](https://github.com/storytold/photocraft/pull/7098#issuecomment-6603177553):
+[#11009](https://github.com/storytold/photocraft/pull/11009) and
+[#11029](https://github.com/storytold/photocraft/pull/11029) through
+[#11033](https://github.com/storytold/photocraft/pull/11033). Part 2 held the
+enhanced decoder before the split between shared parsing and app conversion.
+The original shared reader itself had already landed separately in
+[craft-libs #960](https://github.com/storytold/craft-libs/pull/960).
+
+## Wrapper references and dependency notices
 
 The wrapper code in `src/transport.rs` and `src/transport/xz.rs` can be reviewed
 against these public format descriptions:
@@ -10,11 +24,24 @@ against these public format descriptions:
   compressed and uncompressed data sizes; section 4.3: comparing the decoded
   block size pairs with the Index using constant memory; section 5.3.1: LZMA2.
 
-These references document the current review basis. They do not establish which
-materials the original author read while writing the code. No retained firsthand
-record was available for this follow-up to substantiate a historical claim that
-no other implementation was read. That author declaration remains outstanding.
-No implementation code or new fixtures were copied or added in this follow-up.
+Retained review records show that XZ format 1.2.1 was opened while reviewing
+PhotoCraft #11029, including the block header, LZMA2 framing and the
+constant-memory Index comparison. The shared validator carries the same
+block walk and Index comparison forward from the
+[PhotoCraft validator](https://github.com/storytold/photocraft/blob/4b9913bb0d653882c8f37bf31f55b6f40afc890e/crates/io/src/xcf/transport/xz.rs)
+into [the transport extraction](https://github.com/storytold/craft-libs/commit/f9a63fc4b70d02ce7a04bf8a9059ccaa6783df74).
+The earlier dependency qualification also checked the pinned Rust decoder
+packages and their APIs. RFC 1952 is a public review reference for gzip.
+The retained records establish those sources and checks. They are incomplete
+as a record of all sources consulted during the original implementation.
+
+The PhotoCraft review records also contain an excerpt from GIMP 3.2.0
+`app/xcf/xcf-load.c` from a lookup about tile-offset comparisons. That is
+implementation source and falls outside the project's clean-room standard.
+The lookup records source exposure. It does not establish that code was
+copied or which parts of the shared tile logic were influenced. The
+affected tile-framing lineage requires maintainer review against the public
+XCF specification and independently sourced fixtures.
 
 The existing transport test module records its small framing fixtures as original
 work from public format descriptions and identifies its minimal XCF compressed
@@ -36,6 +63,13 @@ third-party implementation provenance.
 
 ## Precision visitor: evidence and compatibility policies
 
+The precision visitor was extracted from the PhotoCraft part 2 work. The
+[pre-migration sample reader](https://github.com/storytold/photocraft/blob/4b9913bb0d653882c8f37bf31f55b6f40afc890e/crates/io/src/xcf/samples.rs)
+and the [shared visitor commit](https://github.com/storytold/craft-libs/commit/5c3fa27eee15210f55ac4863cd396aea13622042)
+document that lineage. The migration research cites the public XCF format
+description and the existing project readers. The retained records do not
+identify an original source for the full perceptual precision mapping.
+
 The public [XCF format description](https://developer.gimp.org/core/standards/xcf/)
 provides the baseline precision table and documents the high-depth sample-order
 warning for versions 7 through 11 in its Tile data organization section.
@@ -48,11 +82,24 @@ default remains big-endian; only an explicit option changes it, and
 
 The public [Gimp.Precision API documentation (API 3.0)](https://developer.gimp.org/api/3.0/libgimp/enum.Precision.html)
 names perceptual integer, half, float and double representations. It does not
-establish the XCF numeric mapping used here: 175, 275, 375, 575, 675 and 775,
-or the version boundary used by `source_precision`. The existing synthetic
-tests encode this mapping but cannot independently establish its provenance.
-A public format reference or an owned, attributed original-file record is still
-needed for those facts. No such record was established by this follow-up.
+establish the XCF numeric mapping or its version boundary.
+
+The [PhotoCraft XCF corpus](https://github.com/storytold/photocraft-corpus/blob/c08e9b5af6d2d222d8c76582e9549b434fd5932c/README.md#gimp-gimp-xcf-oracles)
+attributes its original procedural assets to PhotoCraft contributors under
+MIT OR Apache-2.0. The files below were added by
+[photocraft-corpus #9](https://github.com/storytold/photocraft-corpus/pull/9).
+At the pinned revision, the big-endian precision word at byte 26 gives:
+
+| GIMP 3.2.6 corpus fixtures | XCF version | Precision word |
+| --- | --- | --- |
+| `profile-original-rgb-perceptual.xcf`, `profile-original-gray-perceptual.xcf` | 12 | 675 |
+| `profile-original-rgb-linear.xcf`, `profile-original-gray-linear.xcf` | 12 | 600 |
+
+The corpus describes these as float samples and records native-byte checks
+before save and after reopen. This supports 675 for perceptual F32 in XCF 12.
+The other five codes (175, 275, 375, 575 and 775) and the earliest supported
+version remain unverified. The synthetic tests encode the broader mapping
+without independently establishing those facts.
 
 At the precision-only stage (#3247), `SourceDrawable.precision` reports the image
 header's storage and transfer metadata for every drawable. The records stage
@@ -78,13 +125,39 @@ provenance and original-author reading declaration remain outstanding.
 
 ## Text records and sample-transfer evidence still required
 
+The text parser follows the PhotoCraft part 2 work. Compare the
+[pre-migration text reader](https://github.com/storytold/photocraft/blob/4b9913bb0d653882c8f37bf31f55b6f40afc890e/crates/io/src/xcf/text.rs)
+and the [shared text-record commit](https://github.com/storytold/craft-libs/commit/56d22d8b470eff1b639d254977894bc236a372c1).
 The public XCF description documents binary property/parasite framing, path
-records and the presence of text parasites. It does not establish the complete
-configuration grammar implemented by `records/text.rs`. This follow-up found no
-retained permitted-source record establishing:
+records and the presence of text parasites. The public
+[GIMP parasite registry, section 5](https://developer.gimp.org/core/specifications/parasites/#5-known-layerdrawable-parasites)
+identifies `gimp-text-layer` as a serialized string with a trailing NUL.
+The public [Pango markup reference](https://docs.gtk.org/Pango/pango_markup.html)
+and [automatic direction API](https://docs.gtk.org/Pango/method.Layout.set_auto_dir.html)
+were consulted in the PhotoCraft reviews. They describe Pango behavior.
 
-- The `gimp-text-layer` configuration field names and interpretation, including
-  `markup`, `base-direction`, `base-dir-auto` and `transformation`.
+The retained PhotoCraft review outputs also contain excerpts from GIMP's
+`app/text/gimptext.c` and `app/text/gimptextlayout.c` in a lookup about
+`base-dir-auto` and direction handling. Other returned excerpts covered
+GIMP's text layout and rendering for unequal DPI and Pango's `pango/fonts.c`
+for font-weight names. The record also contains requests for GIMP's resolution
+limits header and Pango's markup implementation. The retrieved excerpts are
+distinct from requests for which the response evidence is incomplete.
+The excerpts establish implementation-source exposure. They do not establish
+which lines of the shared parser were influenced or whether any code was copied.
+The inherited text-direction handling needs an independent clean-room review.
+
+In the attributed corpus revision
+above, the GIMP 3.2.6 file `gimp/text-unicode-fixed-markup.xcf` contains a
+`gimp-text-layer` payload with `markup`, `box-width`, `box-height` and
+`base-direction ltr`. The checked-in generator applies styled text and sets
+the fixed box to 120 × 60 via public APIs. The GIMP 2.99.18 file
+`gimp/historical-2-99-18-text-path-u8.xcf` contains a plain `text` field and the
+same direction token. These files show specific field spellings and one
+direction form. The following parts are still unverified:
+
+- The wider `gimp-text-layer` configuration grammar, including `base-dir-auto`
+  and `transformation`.
 - The numeric text direction mapping and accepted `GIMP_TEXT_DIRECTION_*` names.
 - The GScanner-style lexical choices for numeric bases and escaped strings as
   the actual text-parasite wire grammar.
@@ -100,14 +173,12 @@ of the underlying grammar or transfer facts. The earlier review's statement
 that GIMP 3.2.8 drawable formats were checked does not identify a permitted
 observation record or public reference and is not treated as proof here.
 
-A permitted public document/conformance source with edition and section, or an
-owned original-file observation record satisfying the fixture rules, is needed
-for each group above. No GIMP/GDyntext implementation source was consulted in
-this follow-up. The historical author's materials and original-file provenance
-remain unknown, so the text/GDyntext and transfer provenance review is still
-blocked. This follow-up neither removes those APIs nor claims their provenance
-is established. A decision to separate them requires a scope decision for this
-stack; the generic record/path/metadata APIs remain separately identifiable.
+A permitted public document or an attributed original-file observation is
+still needed for each group above. The generic record, path and metadata APIs
+can be reviewed separately. Maintainers need to decide the scope of an
+independent reimplementation or whether to defer the affected behavior until
+its source evidence is sufficient. The existing documentation and corpus
+records do not resolve that decision.
 
 The source visitor delivers stored bytes without applying transfer curves. Its
 `transfer_is_assumed` flag discloses assumptions for some drawable roles; it is

@@ -158,6 +158,11 @@ impl<'a> Reader<'a, '_> {
             if self.nodes > MAX_NODES {
                 return Err("effect configuration exceeds 8,192 syntax nodes".into());
             }
+            // Invalid top-level heads are syntax, not retained values. Reject before
+            // allocating them so an optional bad argument does not exhaust later storage.
+            if depth == 1 && items.is_empty() && matches!(self.peek(), Some('"' | '(')) {
+                return Err("effect configuration must contain named lists".into());
+            }
             reserve(&mut items, 1, self.budget)?;
             let item = match self.peek() {
                 Some('(') => {
@@ -319,5 +324,28 @@ mod tests {
         let tuple = parsed.forms[0].as_list().unwrap();
         assert!(matches!(&tuple[3], ConfigExpr::Bytes(v) if v == &[0, 255]));
         assert!(matches!(&tuple[5], ConfigExpr::Bytes(v) if v == &[128]));
+    }
+    #[test]
+    fn invalid_named_list_heads_are_rejected_before_retaining_values() {
+        // Derive a small allowance from an ordinary named form; no long payload is needed.
+        let mut remaining = usize::MAX;
+        let _named = parse_config("(name)", &mut remaining, &|| true).unwrap();
+        let allowance = usize::MAX - remaining;
+        for raw in [r#"("x")"#, r#"(("x"))"#] {
+            let mut budget = allowance;
+            assert!(
+                matches!(parse_config(raw, &mut budget, &|| true), Err(ConfigError::Invalid(_))),
+                "invalid head is syntax, not retained data: {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn quoted_and_list_values_remain_valid_in_named_and_nested_lists() {
+        for raw in [r#"(name "x" ("y"))"#, r#"(name (("x")) "y")"#] {
+            let parsed = parse_config(raw, &mut (1 << 20), &|| true).unwrap();
+            assert_eq!(parsed.raw, raw, "named data retains its original configuration");
+            assert_eq!(parsed.forms[0].head(), Some("name"));
+        }
     }
 }
