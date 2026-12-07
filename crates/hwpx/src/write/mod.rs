@@ -8,8 +8,10 @@ pub(crate) mod new;
 pub(crate) mod restyle;
 
 /// What a save did and left out. Only what was left out is told: each line is logged with
-/// `log::warn!` when the save ends (see [`SaveReport::log`]).
+/// `log::warn!` when the save ends (see [`SaveReport::log`]). The counts are of a save back into
+/// the file read; a new package fills in only `skipped`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SaveReport {
     pub modified: usize,
     pub inserted: usize,
