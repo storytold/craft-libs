@@ -84,6 +84,13 @@ also with an extension or with spaces before the extension. A check error leaves
 is returned unchanged. The temporary file is removed on a best-effort basis: if the removal
 fails, the file stays in the staging folder until `sweep_temp_files` removes it.
 
+On Linux, Android, FreeBSD and Apple platforms, `atomic_write_checked` opens the destination's
+folder once and creates, renames and flushes through that open folder. A folder replaced after it
+is opened does not receive the file. When the folder moved while the file was written, the check
+is called with its new path, and a check error is then returned as a "the folder moved" error
+instead of unchanged. Where the system does not report a moved folder's new path (FreeBSD, or
+Linux without `/proc`), the check is not called again and the save fails with that error.
+
 ### Removing Orphaned Staging Files
 
 ```rust

@@ -8,14 +8,16 @@
 //!
 //! Done: every cross-reference form (tables, streams, hybrid `/XRefStm`), object streams, repair
 //! by scanning, encryption on load and save (R2–R6, crypt filters, `/EFF`), incremental writing,
-//! and full saves that pack objects into compressed object streams with a cross-reference stream.
-//! Not yet: streaming very large files within a memory budget, and linearized output.
+//! full saves that pack objects into compressed object streams with a cross-reference stream, and
+//! linearized (fast web view) full saves ([`write_linearized`]).
+//! Not yet: streaming very large files within a memory budget.
 
 mod budget;
 mod bytes;
 #[cfg(feature = "content")]
 pub mod content;
 mod document;
+mod linearize;
 mod object;
 pub mod page_labels;
 mod parser;
@@ -33,6 +35,7 @@ pub use crate::crypt::{
 pub use budget::{DecodeBudget, ImageBudget, MAX_PAGE_DECODED, MAX_PAGE_FORMS, MAX_REDACTED_IMAGE_PIXELS};
 pub use bytes::Bytes;
 pub use document::{DECODE_PARMS_KEYS, Document, ReadState, Revision, SourceIdentity, XrefEntry};
+pub use linearize::write_linearized;
 pub use object::{Dict, MAX_DECODED, MAX_JBIG2_GLOBALS, Name, ObjRef, Object, PdfString, Stream, TextChars};
 pub use parser::{Lexer, is_whitespace, parse_indirect};
 pub use writer::{SaveOptions, civil_from_days, new_file_id, pdf_date, reachable_objects, serialize, write_full, write_full_to, write_incremental};

@@ -346,16 +346,33 @@ pub fn atomic_write_custom(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, b
 /// the extension), are returned as errors) before the
 /// temporary file is created, and again after the temporary file is filled and flushed, right
 /// before each attempt to rename it over that file (a held file retries the rename on Windows).
-/// An error from `check` is returned as it is and `path` is left unchanged. Removing the temporary
-/// file is best effort: if that removal fails, the temporary file stays in the staging folder. Use
-/// it to stop a save that was canceled while it was written, or to ask again whether the file may
-/// still be written.
+/// An error from `check` is returned as it is (except for a folder that moved, below) and `path`
+/// is left unchanged. Removing the temporary file is best effort: if that removal fails, the
+/// temporary file stays in the staging folder. Use it to stop a save that was canceled while it
+/// was written, or to ask again whether the file may still be written.
+///
+/// On Linux, Android, FreeBSD and Apple platforms the folder that holds the file is opened once,
+/// and `check` gets the path that open folder has. The temporary file, the rename and the folder
+/// flush go through that open folder and never look its path up again: a folder replaced (or
+/// swapped for a link) after it is opened does not receive the file, and a link put at the file's
+/// name meanwhile is replaced, not followed. A folder that moved while the file was written is
+/// checked at its new path; when that check fails, or the system does not report the new path,
+/// the save fails with an error saying the folder moved, in place of the check's error. A move
+/// between that last check and the rename is not caught. A path written as a folder (`name/`,
+/// `name/.`), or a link that leads to one, is refused with [`io::ErrorKind::InvalidInput`].
 pub fn atomic_write_checked(
     path: &Path,
     write_fn: impl FnOnce(&mut File) -> io::Result<()>,
     check: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    replace_with_options(&RealFs, RenameRetry::platform(), path, NewFilePermissions::default(), write_fn, Some(&check))
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+    {
+        anchored::replace_checked(path, write_fn, &check)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple")))]
+    {
+        replace_with_options(&RealFs, RenameRetry::platform(), path, NewFilePermissions::default(), write_fn, Some(&check))
+    }
 }
 /// The replace path behind every `atomic_write*` function: stage the new content beside the
 /// target, then rename it over the target.
@@ -383,7 +400,7 @@ fn replace_with_options(
         check_writable(&target).map_err(|e| read_only_error(e, path))?;
     }
 
-    let tmp = stage(fs, &dir, &name, path, existing.as_ref().map(|m| (target.as_path(), m)), new_permissions, fill)?;
+    let tmp = stage(fs, (&dir, identity), &name, path, existing.as_ref().map(|m| (target.as_path(), m)), new_permissions, fill)?;
     // Checked before every rename attempt, retries included; a refusal is never retried.
     let refused = std::cell::Cell::new(None);
     let renamed = retry_rename(retry, || match run_check(check, &dir, &target, identity) {
@@ -491,10 +508,20 @@ fn checked_target(check: Option<Check<'_>>, dir: PathBuf, target: PathBuf, given
 /// With `windows` set, refuses a file name that a verbatim path would keep as it is, in the
 /// resolved `target` and in the caller's `given` path: a trailing dot or space, `:` and reserved
 /// device names. Windows drops a trailing dot or space when it resolves the given path, so the
-/// given name can reach a link whose resolved name passes.
+/// given name can reach a link whose resolved name passes. A folder name in either path that
+/// ends with a dot or a space is refused too, since resolving it would name a different folder.
 fn refuse_unsaveable(target: &Path, given: &Path, windows: bool) -> io::Result<()> {
     if !windows {
         return Ok(());
+    }
+    let trimmed = |p: &Path| {
+        p.parent().into_iter().flat_map(Path::components).any(|c| match c {
+            std::path::Component::Normal(n) => n.as_encoded_bytes().ends_with(b".") || n.as_encoded_bytes().ends_with(b" "),
+            _ => false,
+        })
+    };
+    if trimmed(target) || trimmed(given) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a folder name Windows can save in", given.display())));
     }
     for name in [target.file_name(), given.file_name()].into_iter().flatten() {
         // `:` starts a stream or a drive-relative path.
@@ -544,7 +571,7 @@ fn adopt_group(fs: &dyn AtomicFs, file: &File, stage_gid: u32, replaced_gid: u32
 
 mod acl;
 
-/// Create a temporary file in `dir`, fill it with `fill`, give it the permissions and group of
+/// Create a temporary file in `dir` (with its `folder` identity from [`checked_target`]), fill it with `fill`, give it the permissions and group of
 /// the file it replaces (`replaced`: its resolved path and `metadata`, Unix), install its Linux
 /// access ACL before restoring its mode, keep its other attributes ([`keep_attributes`]) and
 /// flush it. Permission restoration is skipped when the mode already matches after `fill`; the
@@ -552,10 +579,10 @@ mod acl;
 /// in the replaced file's group, so they never open the file to a group that was not granted
 /// them. A name something already has (a leftover file, a link, a folder) is skipped, never
 /// opened, so nothing planted there receives or redirects the write. When any step fails, the
-/// temporary file is removed.
+/// temporary file is removed as [`remove_stage`] removes it.
 fn stage(
     fs: &dyn AtomicFs,
-    dir: &Path,
+    (dir, folder): (&Path, Option<FolderIdentity>),
     name: &str,
     path: &Path,
     replaced: Option<(&Path, &std::fs::Metadata)>,
@@ -614,10 +641,11 @@ fn stage(
             reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
         )]
         drop(file);
+        let stage = Stage { path: tmp, identity: staged };
         if written.is_err() {
-            let _ = fs.remove(&tmp);
+            remove_stage(fs, dir, &stage, folder);
         }
-        return written.map(|()| Stage { path: tmp, identity: staged });
+        return written.map(|()| stage);
     }
     Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{}: could not create a temporary file", dir.display())))
 }
@@ -733,7 +761,7 @@ const MAX_XATTR_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 /// bookkeeping stays hidden (no `XATTR_SHOWCOMPRESSION`).
 #[cfg(target_os = "macos")]
 fn copy_xattrs(target: &Path, stage: &File) -> io::Result<()> {
-    use rustix::fs::{Mode, OFlags, XattrFlags, fgetxattr, fgetxattr_query, flistxattr, fsetxattr, open};
+    use rustix::fs::{Mode, OFlags, open};
     use rustix::io::Errno;
 
     // Never read through a link: the target is already resolved, and a link swapped in since
@@ -747,9 +775,18 @@ fn copy_xattrs(target: &Path, stage: &File) -> io::Result<()> {
     if !source.metadata()?.is_file() {
         return Ok(());
     }
+    copy_xattrs_from(&source, stage)
+}
+
+/// The stage receives bounded extended attributes from the open source file.
+#[cfg(target_os = "macos")]
+fn copy_xattrs_from(source: &File, stage: &File) -> io::Result<()> {
+    use rustix::fs::{XattrFlags, fgetxattr, fgetxattr_query, flistxattr, fsetxattr};
+    use rustix::io::Errno;
+
     let names_too_long = || io::Error::other("the extended attribute names exceed 64 KiB");
     let mut names = vec![0u8; MAX_XATTR_NAMES_BYTES];
-    let len = match flistxattr(&source, names.as_mut_slice()) {
+    let len = match flistxattr(source, names.as_mut_slice()) {
         Ok(len) => len,
         Err(Errno::NOTSUP) => return Ok(()),
         Err(Errno::RANGE) => return Err(names_too_long()),
@@ -766,11 +803,11 @@ fn copy_xattrs(target: &Path, stage: &File) -> io::Result<()> {
         }
         let name = std::ffi::CString::new(name).map_err(|_| io::Error::other("an extended attribute name is not valid"))?;
         // An empty read buffer reads zero bytes in rustix, not the size: query it explicitly.
-        let size = fgetxattr_query(&source, &name)?;
+        let size = fgetxattr_query(source, &name)?;
         if size > MAX_XATTR_VALUE_BYTES || size > MAX_XATTR_TOTAL_BYTES.saturating_sub(total) {
             return Err(io::Error::other("the extended attributes exceed 16 MiB per value or 64 MiB in total"));
         }
-        let value = read_xattr_value(size, |buffer| Ok(fgetxattr(&source, &name, buffer)?), || Ok(fgetxattr_query(&source, &name)?))?;
+        let value = read_xattr_value(size, |buffer| Ok(fgetxattr(source, &name, buffer)?), || Ok(fgetxattr_query(source, &name)?))?;
         fsetxattr(stage, &name, &value, XattrFlags::empty())?;
         total = total.saturating_add(value.len());
     }
@@ -783,10 +820,14 @@ fn copy_xattrs(target: &Path, stage: &File) -> io::Result<()> {
 /// can't be copied without opening the file. The names are read without following a link, by path.
 #[cfg(target_os = "macos")]
 fn unreadable_has_no_attributes(target: &Path) -> io::Result<()> {
-    use rustix::fs::llistxattr;
+    unreadable_attributes(|names| rustix::fs::llistxattr(target, names))
+}
+
+#[cfg(target_os = "macos")]
+fn unreadable_attributes(list: impl FnOnce(&mut [u8]) -> rustix::io::Result<usize>) -> io::Result<()> {
     use rustix::io::Errno;
     let mut names = vec![0u8; MAX_XATTR_NAMES_BYTES];
-    match llistxattr(target, names.as_mut_slice()) {
+    match list(names.as_mut_slice()) {
         Ok(0) | Err(Errno::NOTSUP | Errno::ACCESS | Errno::NOENT) => Ok(()),
         Ok(len) if names.get(..len).is_some_and(|names| names.split(|b| *b == 0).all(|name| name.is_empty() || name == b"com.apple.provenance")) => {
             Ok(())
@@ -871,7 +912,7 @@ fn create_with_options(
         return Err(write_error(io::Error::from(io::ErrorKind::AlreadyExists), path, &dir, true));
     }
 
-    let tmp = stage(fs, &dir, &name, path, None, new_permissions, fill)?;
+    let tmp = stage(fs, (&dir, identity), &name, path, None, new_permissions, fill)?;
     if let Err(e) = run_check(check, &dir, &target, identity) {
         remove_stage(fs, &dir, &tmp, identity);
         return Err(e);
@@ -881,7 +922,7 @@ fn create_with_options(
     let mut refused = None;
     let placed = match fs.hard_link(&tmp.path, &target) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => match run_check(check, &dir, &target, identity) {
-            Ok(()) => copy_new(fs, &tmp.path, &target, new_permissions),
+            Ok(()) => copy_new(fs, &tmp.path, &dir, &target, new_permissions, identity),
             Err(e) => {
                 refused = Some(e);
                 Ok(())
@@ -904,9 +945,18 @@ fn create_with_options(
 }
 
 /// Copy `tmp` into `target`, which must not exist yet, and flush it. A partly written `target` is
-/// removed.
-fn copy_new(fs: &dyn AtomicFs, tmp: &Path, target: &Path, permissions: NewFilePermissions) -> io::Result<()> {
+/// removed as [`remove_stage`] removes a stage, so a file at `target` in a replacement of `dir`
+/// stays.
+fn copy_new(
+    fs: &dyn AtomicFs,
+    tmp: &Path,
+    dir: &Path,
+    target: &Path,
+    permissions: NewFilePermissions,
+    folder: Option<FolderIdentity>,
+) -> io::Result<()> {
     let mut to = fs.create_new(target, permissions)?;
+    let created = Stage { path: target.to_path_buf(), identity: file_identity(to.metadata().ok().as_ref()) };
     let copied = File::open(tmp).and_then(|mut from| {
         #[cfg(unix)]
         let final_permissions = {
@@ -941,7 +991,7 @@ fn copy_new(fs: &dyn AtomicFs, tmp: &Path, target: &Path, permissions: NewFilePe
     )]
     drop(to);
     if copied.is_err() {
-        let _ = fs.remove(target);
+        remove_stage(fs, dir, &created, folder);
     }
     copied
 }
@@ -1172,6 +1222,9 @@ fn rename_error(e: io::Error, path: &Path, existed: bool) -> io::Error {
 fn is_cross_device(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::CrossesDevices || (cfg!(unix) && e.raw_os_error() == Some(18)) || (cfg!(windows) && e.raw_os_error() == Some(17))
 }
+
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+mod anchored;
 
 #[cfg(test)]
 mod tests;

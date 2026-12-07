@@ -60,6 +60,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   callback, so `DeviceHealth::device_status` still reports the loss. Apps that patch egui set `rev` to that full
   revision.
 
+### Windows tool windows
+
+- Tool windows without a taskbar entry ask for the Windows tool-window style, using the tool-window hints that
+  storytold/egui#49 adds (in the egui pin above). `craft::egui_fork::{WINIT_GIT, WINIT_REV}` name the winit revision
+  that egui-winit needs, and `check_lockfile` checks winit too.
+
 ### craft-platform file watching
 
 - `watch::FileWatch` hears of changes from the system instead of polling: with the new
