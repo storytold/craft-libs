@@ -138,7 +138,7 @@ impl BrushResize {
         let finite = |v: f32| if v.is_finite() { f64::from(v) } else { 0.0 };
         let (dx, dy) = (finite(at.x - from.x) / zoom, finite(at.y - from.y) / zoom);
         let max = run.options.max_diameter.max(MIN_DIAMETER);
-        let diameter = (run.start.diameter + 2.0 * dx).round().clamp(MIN_DIAMETER, max);
+        let diameter = (run.start.diameter + 2.0 * dx).clamp(MIN_DIAMETER, max);
         let travel = f64::from(run.options.travel);
         let shift = if travel.is_finite() && travel > 0.0 { dy * zoom / travel } else { 0.0 };
         let level = ((run.start.level + shift).clamp(0.0, 1.0) * PERCENT).round() / PERCENT;
@@ -181,9 +181,9 @@ impl BrushResize {
     }
 
     /// The pointer moved to `at` (screen). With `d` the screen offset from the anchor's screen point over the zoom:
-    /// `diameter = start + 2 d.x`, rounded, clamped to 1 through `max_diameter`; `level = start + d.y * zoom /
-    /// travel`, clamped to 0 through 1 and rounded to a whole percent. Non-finite offsets count as 0, a non-finite or
-    /// non-positive zoom as 1. Returns `Update` when either value changed, else `None`.
+    /// `diameter = start + 2 d.x`, clamped to 1 through `max_diameter` and kept as the fraction the zoom gives it;
+    /// `level = start + d.y * zoom / travel`, clamped to 0 through 1 and rounded to a whole percent. Non-finite offsets
+    /// count as 0, a non-finite or non-positive zoom as 1. Returns `Update` when either value changed, else `None`.
     pub fn track(&mut self, view: &CanvasView, at: Pos2) -> Option<ResizeStep> {
         let run = self.run.as_mut()?;
         let now = Self::values(run, view, at);
