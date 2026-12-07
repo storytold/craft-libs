@@ -1,9 +1,9 @@
 //! New Document: saved presets, the Save Document Preset pane, Bitmap's depth, the Web and Mobile cards' Artboards, the
 //! pixel aspect ratio, the card layout and the tabs a `Presets` dialog shows.
 
-use craft_behavior::MotionMode;
-use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Role, SaveKey, Show as _, clicked};
+use craft_behavior::{IconId, MotionMode};
+use craft_ui::buttons::{Button, IconButton};
+use craft_ui::contract::{Bind, Props as _, Role, SaveKey, Show as _, clicked};
 use craft_ui::dialog::DialogHost;
 use craft_ui::display::Text;
 use craft_ui::patterns::form_dialogs::{
@@ -19,7 +19,7 @@ use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Opens the Save Document Preset pane with the icon on the Name row, types `name` over the proposed one and saves.
+/// Opens the Save Document Preset pane with the icon on the Document Name row, types `name` over the proposed one and saves.
 fn save_preset(fixture: &mut Fixture, name: &str) {
     let save = fixture.by_label("Save Document Preset").expect("the Save Document Preset button");
     fixture.click(&save).idle(10);
@@ -664,8 +664,9 @@ fn the_details_column_keeps_compact_values_and_its_buttons_under_it() {
     let (height, artboards) = (rect(&fixture, "Height"), rect(&fixture, "Artboards"));
     assert!((height.top() - artboards.top()).abs() < 1.0, "Artboards shares the Height row");
     assert!(height.right() <= artboards.left(), "Artboards follows Height");
-    assert!(!shows(&fixture, "Name"), "the name field has no caption");
-    assert!(fixture.by_label("Name").is_some(), "the name field keeps its name");
+    assert!(!shows(&fixture, "Document Name"), "the name field has no caption");
+    assert!(fixture.by_label("Document Name").is_some(), "the name field is named Document Name");
+    assert!(fixture.by_label("Name").is_none(), "no control is named plain Name");
 
     let details = rect(&fixture, "Preset Details");
     // The painted words: the title band's close box carries no text.
@@ -679,8 +680,8 @@ fn the_details_column_keeps_compact_values_and_its_buttons_under_it() {
     assert!(dialog.width() > dialog.height(), "the dialog opens wider than tall: {dialog:?}");
 }
 
-/// The fields run Name, size, Color Mode, Background Contents, then the advanced Color Profile and Pixel Aspect Ratio; the
-/// save icon (no text) sits at the end of the Name row.
+/// The fields run Document Name, size, Color Mode, Background Contents, then the advanced Color Profile and Pixel Aspect
+/// Ratio; the save icon (no text) sits at the end of the Document Name row.
 #[trial]
 fn the_new_document_fields_run_background_before_the_advanced_ones_and_save_sits_on_the_name_row() {
     let mut options = DocumentOptions::default();
@@ -693,11 +694,89 @@ fn the_new_document_fields_run_background_before_the_advanced_ones_and_save_sits
     let (profile, aspect) = (top(&fixture, "Color Profile"), top(&fixture, "Pixel Aspect Ratio"));
     assert!(mode < background && background < profile && profile < aspect, "Background Contents comes before the advanced fields");
 
-    let name = fixture.by_label("Name").expect("the Name field").rect;
+    let name = fixture.by_label("Document Name").expect("the Document Name field").rect;
     let save = fixture.by_label("Save Document Preset").expect("the save action").rect;
-    assert!(save.top() < name.bottom() && name.top() < save.bottom(), "the save icon shares the Name row");
+    assert!(save.top() < name.bottom() && name.top() < save.bottom(), "the save icon shares the Document Name row");
     assert!(name.right() <= save.left(), "the save icon is at the end of the Name field");
     assert!(!fixture.texts().iter().any(|run| run.text.starts_with("Save ")), "the save control is an icon, with no text");
+}
+
+/// The images of the textured meshes centred in `rect`, as the recorded frames uploaded them; the font atlas is left out.
+/// Icons share atlas pages, so each image is the region of its page that the mesh's UVs cover, after every upload to that page.
+fn icon_images(fixture: &mut Fixture, rect: egui::Rect) -> Vec<std::sync::Arc<egui::ColorImage>> {
+    fn meshes(shapes: &[egui::Shape], rect: egui::Rect, out: &mut Vec<(egui::TextureId, egui::Rect)>) {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Vec(inner) => meshes(inner, rect, out),
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && rect.contains(mesh.calc_bounds().center()) => {
+                    let uv = egui::Rect::from_points(&mesh.vertices.iter().map(|vertex| vertex.uv).collect::<Vec<_>>());
+                    out.push((mesh.texture_id, uv))
+                }
+                _ => {}
+            }
+        }
+    }
+    /// The page that `deltas` leave: a whole-texture upload replaces it, and a patch is copied in at its position.
+    fn page(deltas: &[egui::epaint::ImageDelta]) -> Option<egui::ColorImage> {
+        let mut page: Option<egui::ColorImage> = None;
+        for delta in deltas {
+            let egui::ImageData::Color(image) = &delta.image;
+            match (delta.pos, page.as_mut()) {
+                (None, _) => page = Some(egui::ColorImage::clone(image)),
+                (Some([x, y]), Some(page)) => {
+                    for row in 0..image.size[1] {
+                        let to = (y + row) * page.size[0] + x;
+                        page.pixels[to..to + image.size[0]].copy_from_slice(&image.pixels[row * image.size[0]..(row + 1) * image.size[0]]);
+                    }
+                }
+                (Some(_), None) => return None,
+            }
+        }
+        page
+    }
+    let paint = fixture.take_paint().expect("recorded paint");
+    let mut textures = Vec::new();
+    for clipped in &paint.shapes {
+        meshes(std::slice::from_ref(&clipped.shape), rect, &mut textures);
+    }
+    let images = textures
+        .iter()
+        .filter_map(|(texture, uv)| paint.textures_delta.set.get(texture).and_then(|deltas| page(deltas)).map(|page| (page, *uv)))
+        .map(|(page, uv)| {
+            let [width, height] = page.size.map(|side| side as f32);
+            let (x, y) = ((uv.min.x * width).round() as usize, (uv.min.y * height).round() as usize);
+            let (w, h) = ((uv.max.x * width).round() as usize - x, (uv.max.y * height).round() as usize - y);
+            std::sync::Arc::new(page.region_by_pixels([x, y], [w, h]))
+        })
+        .collect();
+    paint.drop_without_applying_deltas();
+    images
+}
+
+/// The image a lone icon button paints for the catalog icon `name`.
+fn lone_icon(name: &'static str) -> Vec<std::sync::Arc<egui::ColorImage>> {
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = IconButton::new(IconId::new(name)).label("Probe").show(ui);
+    });
+    fixture.record_paint().room(Vec2::new(200.0, 200.0)).idle(4);
+    let button = fixture.by_label("Probe").expect("the probe button").rect;
+    icon_images(&mut fixture, button)
+}
+
+/// Save Document Preset paints the catalog's save icon, not the add icon a new item uses.
+#[trial]
+fn the_save_document_preset_button_paints_the_save_icon() {
+    let mut options = DocumentOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
+    });
+    fixture.record_paint().room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let save = fixture.by_label("Save Document Preset").expect("the save action").rect;
+    let painted = icon_images(&mut fixture, save);
+    let (disk, add) = (lone_icon("save"), lone_icon("square_plus"));
+    assert_eq!(painted.len(), 1, "the save action paints one icon");
+    assert_ne!(disk, add, "the two icons paint apart");
+    assert_eq!(painted, disk, "the save action paints the save icon");
 }
 
 /// The caption role sets its text in capitals when it paints; the label stays as written.

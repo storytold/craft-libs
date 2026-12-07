@@ -1,5 +1,5 @@
-//! `Swatch`: the focus ring of a shaped well follows its outline, a swatch with a drag payload drags it, and a mixed
-//! well shows the mark it is given.
+//! `Swatch`: the focus ring of a shaped well follows its outline, a swatch with a drag payload drags it, a secondary
+//! click or Shift+F10 reports its context request, and a mixed well shows the mark it is given.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -7,11 +7,11 @@ use std::rc::Rc;
 use craft_behavior::Mixed;
 use craft_theme::Srgba;
 use craft_ui::choice::{RadioGroup, Swatch, SwatchShape};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::MixedMark;
 use craft_ui::runtime::drag;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Shape, vec2};
 
 /// A swatch given a payload with `drag` starts a drag session carrying it once the pointer passes the slop, and a
@@ -46,6 +46,93 @@ fn a_swatch_with_a_payload_drags_it_and_keeps_its_click() {
     fixture.click_at(dragged.center());
     fixture.settle();
     assert!(clicked.get(), "a click on the swatch with a payload still reports clicked");
+}
+
+/// What the two swatches of `context_fixture` reported since the last `take`: each one's `context` and `clicked`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Reports {
+    first_context: bool,
+    first_clicked: bool,
+    second_context: bool,
+}
+
+/// Two swatches side by side, "First" and "Second", whose reports gather in the returned cell.
+fn context_fixture() -> (Fixture, Rc<Cell<Reports>>) {
+    let reports = Rc::new(Cell::new(Reports::default()));
+    let seen = reports.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().show(ui, |ui, _| {
+            let first = Swatch::new("First", Srgba::rgb(0.2, 0.4, 0.8)).show(ui);
+            let second = Swatch::new("Second", Srgba::rgb(0.8, 0.4, 0.2)).show(ui);
+            let mut now = seen.get();
+            now.first_context |= first.context;
+            now.first_clicked |= first.clicked;
+            now.second_context |= second.context;
+            seen.set(now);
+        });
+    });
+    fixture.room(vec2(300.0, 100.0));
+    fixture.settle();
+    reports.set(Reports::default());
+    (fixture, reports)
+}
+
+/// A secondary click on a swatch reports `context` on that swatch alone and is not a click; a primary click reports
+/// `clicked` and no `context`.
+#[trial]
+fn a_secondary_click_on_a_swatch_reports_its_context_request() {
+    let (mut fixture, reports) = context_fixture();
+    let at = fixture.by_label("First").expect("the first swatch").rect.center();
+
+    fixture.frame(vec![pointer::moved(at), pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]).settle();
+    assert_eq!(
+        reports.take(),
+        Reports { first_context: true, first_clicked: false, second_context: false },
+        "a secondary click asks the first swatch for its menu and activates nothing"
+    );
+
+    fixture.click_at(at);
+    fixture.settle();
+    assert_eq!(
+        reports.take(),
+        Reports { first_context: false, first_clicked: true, second_context: false },
+        "a primary click activates the swatch and asks for no menu"
+    );
+}
+
+/// A secondary click on a disabled swatch reports no `context`, as a disabled control opens no context menu.
+#[trial]
+fn a_secondary_click_on_a_disabled_swatch_reports_no_context_request() {
+    let context = Rc::new(Cell::new(false));
+    let seen = context.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let output = Swatch::new("Off", Srgba::rgb(0.2, 0.4, 0.8)).enabled(false).show(ui);
+        seen.set(seen.get() | output.context);
+    });
+    fixture.room(vec2(300.0, 100.0));
+    fixture.settle();
+    context.set(false);
+    let at = fixture.by_label("Off").expect("the disabled swatch").rect.center();
+
+    fixture.frame(vec![pointer::moved(at), pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]).settle();
+    assert!(!context.get(), "a secondary click on a disabled swatch asks for no menu");
+}
+
+/// Shift+F10 on the focused swatch reports `context` on it, not on the swatch beside it.
+#[trial]
+fn shift_f10_on_a_focused_swatch_reports_its_context_request() {
+    let (mut fixture, reports) = context_fixture();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    reports.set(Reports::default());
+
+    fixture.key(Key::F10, Modifiers::SHIFT).settle();
+    assert_eq!(
+        reports.take(),
+        Reports { first_context: true, first_clicked: false, second_context: false },
+        "Shift+F10 asks the focused first swatch for its menu"
+    );
 }
 
 /// Every shape of the frame, groups opened.

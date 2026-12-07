@@ -70,6 +70,9 @@ pub struct TypeBarOutput {
     /// What this pass did to the live preview of the selected text: the family under the pointer or the keyboard row
     /// of the open font list.
     pub preview_family: Preview<String>,
+    /// The style the preview shows while the lead is on a style row of an expanded family in the open font list; `None`
+    /// for a family row.
+    pub preview_style: Option<String>,
     /// The family the pointer rested on in the open font list.
     pub rested_family: Option<String>,
     /// The colour well was clicked.
@@ -164,6 +167,7 @@ impl<'a> TypeBar<'a> {
 
         let mut edits: Vec<EditEvent<TypeBarChange>> = Vec::new();
         let mut preview_family = Preview::Unchanged;
+        let mut preview_style = None;
         let mut rested_family = None;
         let mut requests = HostRequests::new();
         let (mut warp, mut panels) = (false, false);
@@ -183,6 +187,7 @@ impl<'a> TypeBar<'a> {
             #[cfg(not(feature = "font-picker"))]
             let family = family_field(ui, &character_words, character, families, None, None);
             preview_family = family.preview;
+            preview_style = family.preview_style;
             rested_family = family.rested;
             edits.extend(family.edits.into_iter().map(|event| event.map(TypeBarChange::Character)));
 
@@ -221,6 +226,6 @@ impl<'a> TypeBar<'a> {
             let button = IconButton::new(IconId::new("panels_top_left")).label(bar_words.panels.clone()).show(ui);
             panels = clicked(&button);
         });
-        TypeBarOutput { response: row.output.response().clone(), edits, preview_family, rested_family, requests, warp, panels }
+        TypeBarOutput { response: row.output.response().clone(), edits, preview_family, preview_style, rested_family, requests, warp, panels }
     }
 }

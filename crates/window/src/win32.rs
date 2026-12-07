@@ -1,6 +1,6 @@
 //! The Win32 side of [`crate::native`]: a window procedure that answers `WM_NCHITTEST` from the app's frame parts and
-//! reports the maximize button's pointer events, finding an app window among the thread's windows, and layered-window
-//! opacity.
+//! reports the maximize button's pointer events, finding an app window among the thread's windows, layered-window
+//! opacity, and the borderless guard of an undecorated window.
 //!
 //! No `unsafe` here: craft-win32 holds the subclassing and handle calls, and winsafe wraps the rest.
 
@@ -108,6 +108,97 @@ pub(crate) fn set_opacity(hwnd: Hwnd, opacity: f32) -> bool {
     }
     let alpha = (opacity.max(0.0) * 255.0).round() as u8;
     window.SetLayeredWindowAttributes(w::COLORREF::from_rgb(0, 0, 0), alpha, co::LWA::ALPHA).is_ok()
+}
+
+/// One pass of the borderless guard of an undecorated window (`crate::borderless`): takes off the caption and the thin
+/// border that winit put back, and moves a parked maximize clear of the taskbar. A window in full screen keeps its
+/// rect: winit leaves `WS_MAXIMIZE` on a maximized window that enters full screen, so `IsZoomed` alone does not tell
+/// the two apart. Returns whether it changed the window.
+pub(crate) fn keep_borderless(hwnd: Hwnd, fullscreen: bool) -> bool {
+    let window = hwnd.handle();
+    let stripped = strip_caption(&window);
+    (!fullscreen && keep_clear_of_the_taskbar(&window)) || stripped
+}
+
+/// Removes `WS_CAPTION` (which includes `WS_BORDER`) and has Windows recalculate the frame. When the recalculation
+/// fails, it restores the old style so that the next pass tries again. Returns whether it left the window changed: it
+/// does not when the window had no caption, or when the recalculation failed and the style went back.
+fn strip_caption(window: &w::HWND) -> bool {
+    let style = window.style();
+    if crate::borderless::without_caption(style.raw()).is_none() {
+        return false;
+    }
+    window.set_style(style & !(co::WS::CAPTION | co::WS::BORDER));
+    let recalculated = window
+        .SetWindowPos(
+            w::HwndPlace::None,
+            w::POINT::new(),
+            w::SIZE::new(),
+            co::SWP::FRAMECHANGED | co::SWP::NOCOPYBITS | co::SWP::NOMOVE | co::SWP::NOSIZE | co::SWP::NOZORDER | co::SWP::NOACTIVATE,
+        )
+        .is_ok();
+    if !recalculated {
+        // The caption goes back on, so the next pass finds it and makes the style change and the recalculation again.
+        window.set_style(style);
+    }
+    recalculated
+}
+
+/// Moves a maximized window whose rect runs under a taskbar on any edge back inside the work area plus its frame, and
+/// repaints it; a maximize covering its whole monitor stops one pixel short of each edge with an auto-hidden taskbar.
+/// Returns whether it moved the window.
+fn keep_clear_of_the_taskbar(window: &w::HWND) -> bool {
+    use crate::borderless::{clamped_rect, covers, frame_limit, short_of_autohide_taskbars};
+    if !window.IsZoomed() {
+        return false;
+    }
+    let (Ok(r), Ok(info)) = (window.GetWindowRect(), window.MonitorFromWindow(co::MONITOR::DEFAULTTONEAREST).GetMonitorInfo()) else {
+        return false;
+    };
+    let (m, k) = (info.rcMonitor, info.rcWork);
+    let (rect, monitor, work) = ((r.left, r.top, r.right, r.bottom), (m.left, m.top, m.right, m.bottom), (k.left, k.top, k.right, k.bottom));
+    // The taskbars are looked up only while the window covers its whole monitor, which it no longer does once trimmed.
+    let Some((left, top, right, bottom)) = clamped_rect(rect, monitor, work, frame_limit(window.GetDpiForWindow()))
+        .or_else(|| covers(rect, monitor).then(|| short_of_autohide_taskbars(rect, monitor, work, &taskbar_edges(monitor))).flatten())
+    else {
+        return false;
+    };
+    let (Some(width), Some(height)) = (right.checked_sub(left), bottom.checked_sub(top)) else {
+        return false;
+    };
+    // The frame moves while winit keeps the client rect on the work area: `NOCOPYBITS` and the invalidation have the
+    // whole window drawn again instead of the old frame's pixels being copied into the app's title bar.
+    let moved = window
+        .SetWindowPos(
+            w::HwndPlace::None,
+            w::POINT { x: left, y: top },
+            w::SIZE { cx: width, cy: height },
+            co::SWP::FRAMECHANGED | co::SWP::NOCOPYBITS | co::SWP::NOZORDER | co::SWP::NOACTIVATE,
+        )
+        .is_ok();
+    let _ = window.InvalidateRect(None, false);
+    moved
+}
+
+/// The edges of `monitor` that have a taskbar, shown or auto-hidden: the primary monitor's `Shell_TrayWnd` window and
+/// the other monitors' `Shell_SecondaryTrayWnd` windows.
+fn taskbar_edges(monitor: crate::borderless::Rect) -> Vec<crate::borderless::Side> {
+    use winsafe::prelude::Handle;
+    let mut edges = Vec::new();
+    for class in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+        let mut after: Option<w::HWND> = None;
+        // A monitor has at most one taskbar; the bound ends the walk if the shell keeps returning windows.
+        for _ in 0..64 {
+            let Ok(Some(tray)) = w::HWND::NULL.FindWindowEx(after.as_ref(), w::AtomStr::from_str(class), None) else {
+                break;
+            };
+            if let Ok(r) = tray.GetWindowRect() {
+                edges.extend(crate::borderless::taskbar_edge((r.left, r.top, r.right, r.bottom), monitor));
+            }
+            after = Some(tray);
+        }
+    }
+    edges
 }
 
 /// Puts the procedure on `hwnd`, answering the hit test and the maximize button's pointer from `hits`. Returns whether

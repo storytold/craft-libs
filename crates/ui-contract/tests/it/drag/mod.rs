@@ -1,6 +1,6 @@
 //! Drag and drop (8.4): the session, drop targets, the operation, cancel and the ghost layer's preview.
 
-use craft_behavior::{DropOperation, PartKey, PressPhase};
+use craft_behavior::{DropOperation, PartKey, PressCancel, PressPhase};
 use craft_host::target::ShellInfo;
 use craft_ui::contract::{
     Common, Component, Container, ContainerProps, Cx, DragPreview, DropMark, DropTarget, MeasureCx, Mount, OsFiles, Overlay, PartsCx, Pointer as _,
@@ -50,6 +50,8 @@ struct Seen {
     refused: Vec<Option<&'static str>>,
     /// Drops a window-wide target took.
     caught: usize,
+    /// Why each press of the chip's grip that ended without a release ended.
+    cancelled: Vec<PressCancel>,
 }
 
 /// Starts a drag from its grip and reads how the drop went.
@@ -81,6 +83,9 @@ impl Component for Chip<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if matches!(cx.part(GRIP).press.phase, PressPhase::DragStart { .. }) {
             cx.start_drag(Payload(7), self.preview.clone());
+        }
+        if let PressPhase::Cancel { reason, .. } = cx.part(GRIP).press.phase {
+            self.seen.borrow_mut().cancelled.push(reason);
         }
         if let Some(end) = cx.drag_ended::<Payload>() {
             let mut seen = self.seen.borrow_mut();
@@ -192,6 +197,37 @@ fn a_drop_lands_where_the_button_went_up_though_the_pointer_moves_on_in_its_fram
     frames.idle(2, &mut show);
     let dropped: Vec<u32> = seen.borrow().dropped.iter().map(|(payload, _)| *payload).collect();
     assert_eq!(dropped, [7], "the slot under the release takes the drop");
+}
+
+/// A drop in the drag's own window uses the drag button's release position and modifiers when another button goes up
+/// later in the same pass.
+#[trial]
+fn a_drop_in_its_own_window_uses_the_drag_buttons_release() {
+    let away = Pos2::new(120.0, 200.0);
+    assert!(!SLOT.contains(away));
+    for other_at in [SLOT.center(), away] {
+        let seen = RefCell::new(Seen::default());
+        let mut show = |ui: &mut Ui| {
+            Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            Slot { common: Common::new(), seen: &seen, mark: DropMark::region(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+        };
+        let mut frames = Frames::new();
+        let (from, to) = (CHIP.center(), SLOT.center());
+        frames.frame(vec![moved(from)], &mut show);
+        frames.frame(vec![press(from)], &mut show);
+        for step in 1..=4 {
+            frames.frame(vec![moved(from + (to - from) * (step as f32 / 4.0))], &mut show);
+        }
+        frames.idle(1, &mut show);
+        let other = egui::PointerButton::Extra1;
+        frames.frame(vec![egui::Event::PointerButton { pos: to, button: other, pressed: true, modifiers: egui::Modifiers::NONE }], &mut show);
+        frames.frame(
+            vec![release(to), egui::Event::PointerButton { pos: other_at, button: other, pressed: false, modifiers: egui::Modifiers::ALT }],
+            &mut show,
+        );
+        frames.idle(2, &mut show);
+        assert_eq!(seen.borrow().dropped, vec![(7, DropOperation::Move)], "the drag button went up over the slot without modifiers");
+    }
 }
 
 /// q150: a plain egui widget outside the contract starts a framework drag with `drag::start`, and a contract drop
@@ -365,6 +401,85 @@ fn a_refusal_under_a_modal_shown_in_the_release_pass_is_not_reported() {
     frames.frame(vec![release(SLOT.center())], &mut show);
     frames.idle(2, &mut show);
     assert_eq!(seen.borrow().refused, [Some("full"), None], "a modal shown in the release pass holds the slot, so it names nothing");
+}
+
+/// The source reads the refusal of the target under the drag button's release when another button goes up later in the
+/// same pass.
+#[trial]
+fn a_refusal_is_reported_when_another_button_goes_up_after_the_drag_button() {
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        Full { common: Common::new() }.id_salt("full").show_at(ui, SLOT);
+    };
+    let mut frames = Frames::new();
+    let to = SLOT.center();
+    drag_chip_to(&mut frames, to, &mut show);
+    frames.idle(1, &mut show);
+    let other = egui::PointerButton::Extra1;
+    frames.frame(vec![egui::Event::PointerButton { pos: to, button: other, pressed: true, modifiers: egui::Modifiers::NONE }], &mut show);
+    frames
+        .frame(vec![release(to), egui::Event::PointerButton { pos: to, button: other, pressed: false, modifiers: egui::Modifiers::NONE }], &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(seen.borrow().refused, [Some("full")], "the slot under the drag button's release names its refusal");
+}
+
+#[trial]
+fn a_refusal_is_not_reported_when_the_drag_button_goes_down_again_before_another_button_goes_up() {
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        Full { common: Common::new() }.id_salt("full").show_at(ui, SLOT);
+    };
+    let mut frames = Frames::new();
+    let to = SLOT.center();
+    drag_chip_to(&mut frames, to, &mut show);
+    frames.idle(1, &mut show);
+    let other = egui::PointerButton::Extra1;
+    frames.frame(vec![egui::Event::PointerButton { pos: to, button: other, pressed: true, modifiers: egui::Modifiers::NONE }], &mut show);
+    frames.frame(
+        vec![release(to), press(to), egui::Event::PointerButton { pos: to, button: other, pressed: false, modifiers: egui::Modifiers::NONE }],
+        &mut show,
+    );
+    let open = Pos2::new(120.0, 200.0);
+    frames.frame(vec![moved(open)], &mut show);
+    frames.frame(vec![release(open)], &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(seen.borrow().refused, [None]);
+}
+
+/// The drag button going up over a slot and down again outside it, with another button going up in the same pass,
+/// leaves the drag running at the pointer: the slot does not stay marked and the drop takes the pass's own modifiers.
+#[trial]
+fn a_drag_pressed_again_outside_a_slot_does_not_keep_the_slot_marked() {
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        Slot { common: Common::new(), seen: &seen, mark: DropMark::region(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+    };
+    let mut frames = Frames::new();
+    let to = SLOT.center();
+    let away = Pos2::new(120.0, 200.0);
+    assert!(!SLOT.contains(away));
+    drag_chip_to(&mut frames, to, &mut show);
+    frames.idle(1, &mut show);
+    assert!(drag::mark(&frames.ctx).is_some(), "the slot marks the drag over it");
+    let other = egui::PointerButton::Extra1;
+    frames.frame(vec![egui::Event::PointerButton { pos: to, button: other, pressed: true, modifiers: egui::Modifiers::NONE }], &mut show);
+    frames.frame(
+        vec![
+            egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::ALT },
+            moved(away),
+            press(away),
+            egui::Event::PointerButton { pos: away, button: other, pressed: false, modifiers: egui::Modifiers::ALT },
+        ],
+        &mut show,
+    );
+    assert!(drag::mark(&frames.ctx).is_none(), "the slot is not marked while the drag button is down outside it");
+    assert!(!drag::drop_modifiers(&frames.ctx).alt, "the drop takes the pass's modifiers, not a release's");
+    frames.idle(1, &mut show);
+    assert!(drag::mark(&frames.ctx).is_none(), "the slot stays unmarked in the next pass");
+    assert!(seen.borrow().dropped.is_empty(), "nothing drops while the drag button is down");
 }
 
 /// The bounds of the text shapes among `shapes`.
@@ -770,6 +885,108 @@ fn a_cancelled_drag_reports_no_end() {
     let seen = seen.borrow();
     assert!(seen.dropped.is_empty(), "the cancelled drag drops nothing");
     assert!(seen.ended.is_empty(), "a cancel is no end: {:?}", seen.ended);
+}
+
+/// A drag cancelled from another window's pass (the main window opens a modal while a tool window's drag runs) ends
+/// the source's press in the source's window, once, and the release that follows is no release of the grip.
+#[trial]
+fn a_drag_cancelled_from_another_windows_pass_ends_the_press_in_its_own_window() {
+    let seen = RefCell::new(Seen::default());
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let cancel = Cell::new(false);
+    let frame = |child: Vec<egui::Event>| {
+        windows.frame(vec![], child, |ui| {
+            if cancel.take() {
+                drag::cancel(ui.ctx(), craft_behavior::CancelReason::Dismissed);
+            }
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(other_ui, CHIP);
+            });
+        });
+    };
+    let from = CHIP.center();
+    for _ in 0..2 {
+        frame(vec![]);
+    }
+    frame(vec![moved(from)]);
+    frame(vec![press(from)]);
+    for to in [from + Vec2::new(30.0, 0.0), from + Vec2::new(60.0, 0.0)] {
+        frame(vec![moved(to)]);
+    }
+    assert!(drag::active::<Payload>(&windows.ctx).is_some(), "the chip's drag runs");
+    cancel.set(true);
+    frame(vec![]);
+    frame(vec![moved(from + Vec2::new(70.0, 0.0))]);
+    frame(vec![release(from + Vec2::new(70.0, 0.0))]);
+    for _ in 0..2 {
+        frame(vec![]);
+    }
+    let seen = seen.borrow();
+    assert_eq!(seen.cancelled, [PressCancel::FocusLost], "the source window's press ended once");
+    assert!(seen.ended.is_empty(), "a cancel is no end: {:?}", seen.ended);
+}
+
+/// A drag cancelled from a child window's pass ends the source's press in its parent window once, whether the source
+/// shows in the parent's pass before the child's pass or after it, with the release already in that pass's input.
+#[trial]
+fn a_drag_cancelled_from_a_child_pass_ends_the_press_in_the_parent() {
+    for source_first in [true, false] {
+        cancel_from_child(source_first);
+    }
+}
+
+fn cancel_from_child(source_first: bool) {
+    let seen = RefCell::new(Seen::default());
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let cancel = Cell::new(false);
+    let frame = |events: Vec<egui::Event>| {
+        windows.frame(events, vec![], |ui| {
+            let chip = |ui: &mut Ui| {
+                Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            };
+            if source_first {
+                chip(ui);
+            }
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                if cancel.take() {
+                    drag::cancel(other_ui.ctx(), craft_behavior::CancelReason::Escape);
+                }
+            });
+            if !source_first {
+                chip(ui);
+            }
+        });
+    };
+    let from = CHIP.center();
+    for _ in 0..2 {
+        frame(vec![]);
+    }
+    frame(vec![moved(from)]);
+    frame(vec![press(from)]);
+    for to in [from + Vec2::new(30.0, 0.0), from + Vec2::new(60.0, 0.0)] {
+        frame(vec![moved(to)]);
+    }
+    assert!(drag::active::<Payload>(&windows.ctx).is_some(), "the chip's drag runs");
+    cancel.set(true);
+    // A source shown after the child reads the release of the cancel's pass; one shown before it has run that pass.
+    let up = vec![release(from + Vec2::new(60.0, 0.0))];
+    if source_first {
+        frame(Vec::new());
+        frame(up);
+    } else {
+        frame(up);
+    }
+    for _ in 0..2 {
+        frame(vec![]);
+    }
+    frame(vec![press(from)]);
+    frame(vec![moved(from + Vec2::new(30.0, 0.0))]);
+    let seen = seen.borrow();
+    assert_eq!(seen.cancelled, [PressCancel::Escape], "the source window's press ended once, for its reason (source first: {source_first})");
+    assert!(seen.ended.is_empty(), "a cancel is no end (source first: {source_first}): {:?}", seen.ended);
+    assert!(drag::active::<Payload>(&windows.ctx).is_some(), "the next press drags again (source first: {source_first})");
 }
 
 /// A drop whose release already found its target is over for the user: an Escape in the frame its drop is delivered
