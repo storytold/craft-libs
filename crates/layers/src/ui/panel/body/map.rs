@@ -106,8 +106,7 @@ pub(super) fn map_events<T: LayerTree>(
                 if eye {
                     let rows = if selected { cx.selection.layers.clone() } else { vec![layer.clone()] };
                     let current = shared_label(tree, &rows);
-                    let visible = tree.info(&layer).visible;
-                    session.menu = Some(OpenMenu::Eye { layer, visible, rows, current });
+                    session.menu = Some(OpenMenu::Eye { layer, rows, current });
                 } else if plain {
                     if !selected {
                         events.push(LayersEvent::Select(LayerSelect::new(SelectionChange::Set(vec![layer.clone()]), None).on_row(&request.key)));

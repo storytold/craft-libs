@@ -914,6 +914,49 @@ fn arrow_keys_step_from_a_typed_sum() {
     assert!(rig.frames.texts().iter().any(|text| text.text == "abc"), "the invalid draft stays visible");
 }
 
+/// A field that keeps typed numbers until it commits (`commit_typed`) applies the typed draft before a wheel notch,
+/// and before a plain Down on a field with presets, as it does before an arrow on a plain field: the step starts
+/// from the typed value, not from the value applied before the typing.
+#[trial]
+fn a_wheel_notch_and_a_presets_field_step_from_a_typed_draft() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::rc::Rc;
+    let rig = |presets: Vec<Entry<NumberPick>>| {
+        let value = Rc::new(Cell::new(Some(100.0)));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let mut field = NumberField::new("Size", Bind::bound(&mut now)).id_salt("size").range(0.0..=1000.0).commit_typed(true);
+            if !presets.is_empty() {
+                field = field.presets(&presets);
+            }
+            let _ = field.show(ui);
+            held.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("50").settle();
+        assert_eq!(value.get(), Some(100.0), "the typed 50 waits in the draft");
+        (fixture, field, value)
+    };
+    // Closer to the typed 50 than to the 100 applied before it, and moved from it.
+    let from_typed = |value: Option<f64>| value.is_some_and(|value| value != 50.0 && (value - 50.0).abs() < (value - 100.0).abs());
+
+    let (mut fixture, field, value) = rig(Vec::new());
+    fixture.frame(vec![moved(field.rect.center())]);
+    fixture.frame(vec![wheel_lines(1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert!(from_typed(value.get()), "the notch steps from the typed 50: {:?}", value.get());
+
+    let presets = vec![Entry::new(NumberPick::Number(25.0), "25"), Entry::new(NumberPick::Number(200.0), "200")];
+    let (mut fixture, _, value) = rig(presets);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert!(from_typed(value.get()), "Down steps from the typed 50: {:?}", value.get());
+}
+
 /// The inline scrub underline follows the installed face's descent, not the bottom of its line box.
 #[trial]
 fn an_inline_scrub_underline_sits_at_the_fonts_descent() {

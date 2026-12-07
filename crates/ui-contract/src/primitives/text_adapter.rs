@@ -873,19 +873,28 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     state.completions.refresh(input.options.complete.as_deref(), at);
     // Apply the draft before the component steps. Fields with a popup can opt in without changing key routing:
     // Alt+Down arrives as Open, so it does not count as a value step.
+    let key_steps = || {
+        egui_input::step_key_pressed(ctx)
+            && (input.options.steps_value
+                || (input.options.commit_before_step
+                    && input
+                        .intents
+                        .clone()
+                        .take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down | NavMove::PageUp | NavMove::PageDown))
+                        .is_some()))
+    };
+    // A wheel notch on the component steps it as an Arrow key does, so it applies the draft first too; the share with
+    // no scroll that ends a wheel run steps nothing and leaves the draft.
+    let wheel_steps = || {
+        (input.options.steps_value || input.options.commit_before_step)
+            && wheel::peek(ctx, input.id).is_some_and(|share| share.scroll != egui::Vec2::ZERO || share.lines != egui::Vec2::ZERO)
+    };
     let stepped = shown.focused
         && !input.read_only
         && !input.options.multiline()
         && state.preedit.is_none()
         && state.draft.is_some()
-        && egui_input::step_key_pressed(ctx)
-        && (input.options.steps_value
-            || (input.options.commit_before_step
-                && input
-                    .intents
-                    .clone()
-                    .take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down | NavMove::PageUp | NavMove::PageDown))
-                    .is_some()));
+        && (key_steps() || wheel_steps());
     // `entered` is any Enter; which chord submits a multi-line text is decided here, from the held modifiers. Under
     // `Enter` the widget broke no line on a submitting chord (`text_edit::show` gives it Shift+Enter alone).
     let submit_key = input.options.submit_key;

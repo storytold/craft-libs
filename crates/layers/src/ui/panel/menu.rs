@@ -155,10 +155,10 @@ pub fn panel_rows(words: &LayersPanelWords) -> Vec<PanelRow> {
 #[derive(Clone, Debug)]
 pub(super) enum OpenMenu<Id> {
     Row(MenuTarget<Id>),
-    /// The eye's menu of `layer`, which is `visible`; its colours go to `rows`, which share `current`.
+    /// The eye's menu of `layer`; its colours go to `rows`, which share `current`. The layer's visibility is read
+    /// from the tree while the menu shows, so a change while it is open names and records the visibility it has then.
     Eye {
         layer: Id,
-        visible: bool,
         rows: Vec<Id>,
         current: Option<LabelColor>,
     },
@@ -270,7 +270,8 @@ pub(super) fn show_row_menus<T: LayerTree>(
                 None => Vec::new(),
             }
         }
-        Some(OpenMenu::Eye { layer, visible, rows, current }) => {
+        Some(OpenMenu::Eye { layer, rows, current }) => {
+            let visible = cx.tree.info(&layer).visible;
             let picked = Menu::context(words.label_color_menu.clone(), opener)
                 .show(ui, |ui, _| eye_rows(ui, words, cx.list_words, visible, current))
                 .inner

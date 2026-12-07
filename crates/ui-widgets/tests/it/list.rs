@@ -3440,3 +3440,16 @@ fn plain_log_lists_lay_their_rows_on_the_panel_with_no_well() {
     let plain = wells(LogListLook::Plain);
     assert!(plain.iter().all(|count| *count == 0), "the plain look lays no well under either list: {plain:?}");
 }
+
+/// A picture's shape from its size: a wide size is wide whatever its scale, and a size whose sides are not both
+/// positive is a square, two negative sides too.
+#[trial]
+fn a_thumbnail_shape_from_a_size_needs_two_positive_sides() {
+    use craft_ui::list::ThumbAspect;
+    let wide = ThumbAspect::of_size(20.0, 10.0);
+    assert_ne!(wide, ThumbAspect::SQUARE, "a wide picture is not square");
+    assert_eq!(wide, ThumbAspect::of_size(40.0, 20.0), "the shape is the ratio, whatever the scale");
+    for (width, height) in [(-20.0, -10.0), (-20.0, 10.0), (20.0, 0.0), (f32::NAN, 10.0), (20.0, f32::INFINITY)] {
+        assert_eq!(ThumbAspect::of_size(width, height), ThumbAspect::SQUARE, "{width} by {height} is square");
+    }
+}

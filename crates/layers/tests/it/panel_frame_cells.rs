@@ -15,6 +15,8 @@ use egui::{Rect, Vec2};
 const PANEL: Vec2 = Vec2::new(420.0, 560.0);
 /// How far outside a cell the row marks the target.
 const AROUND: f32 = 6.0;
+/// How far past a cell's edge its own frame line may paint: a mark lies further out.
+const FRAME_CLEAR: f32 = 1.0;
 
 /// An empty, active frame with a layer mask after its content cell, at the large thumbnail size, with no pictures:
 /// the fixture and the frame.
@@ -62,19 +64,22 @@ fn an_empty_frames_badge_is_on_its_shape_cell_and_its_content_cell_is_plain() {
     assert!(marks.is_empty(), "nothing is drawn on the empty content cell {content:?}: {marks:?}");
 }
 
-/// The bounds of the target brackets painted around `cell`: shapes just outside its top edge that do not frame it whole.
-fn brackets(shapes: &[Rect], cell: Rect) -> Vec<Rect> {
-    shapes.iter().copied().filter(|rect| cell.expand(AROUND).contains_rect(*rect) && !rect.contains_rect(cell) && rect.min.y < cell.min.y).collect()
+/// The bounds of the target marks painted in `room`, a cell or several, that rise above `cell`'s top edge clear of the
+/// cell's own frame (a thin line on the slot's edge): the ring all round a targeted thumbnail, or the brackets at its
+/// corners.
+fn marks(shapes: &[Rect], room: Rect, cell: Rect) -> Vec<Rect> {
+    shapes.iter().copied().filter(|rect| room.expand(AROUND).contains_rect(*rect) && rect.min.y < cell.min.y - FRAME_CLEAR).collect()
 }
 
-/// A frame targeted as a whole is marked on its shape cell, and the brackets do not reach over its content cell.
+/// A frame targeted as a whole is marked on its shape cell, and no mark reaches over its content cell.
 #[trial]
 fn a_whole_frame_target_is_marked_on_the_shape_cell_alone() {
     let (mut fixture, frame) = rig();
     let shape = cell(&fixture, &frame, LayerPart::FrameShape);
     let content = cell(&fixture, &frame, LayerPart::FrameContent);
     let shapes = painted(&mut fixture);
-    assert!(!brackets(&shapes, shape).is_empty(), "the shape cell {shape:?} is marked");
-    let over = brackets(&shapes, content);
-    assert!(over.is_empty(), "no bracket reaches over the content cell {content:?}: {over:?}");
+    assert!(!marks(&shapes, shape, shape).is_empty(), "the shape cell {shape:?} is marked");
+    // A mark over both cells, or around the content cell, rises above the content cell and spans into it.
+    let over: Vec<Rect> = marks(&shapes, shape.union(content), content).into_iter().filter(|rect| rect.max.x > content.min.x + FRAME_CLEAR).collect();
+    assert!(over.is_empty(), "no mark reaches over the content cell {content:?}: {over:?}");
 }

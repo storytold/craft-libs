@@ -43,7 +43,7 @@ impl Default for LayersSettings {
 #[serde(default)]
 #[non_exhaustive]
 pub struct LayersOptions {
-    /// Thumbnail Size: [`ThumbSize::None`], `Small`, `Medium` (default) or `Large`, whose row
+    /// Thumbnail Size: [`ThumbSize::None`], `Small` (default), `Medium` or `Large`, whose row
     /// height follows the size's `size.thumb.*` token, or [`ThumbSize::Custom`], a row height
     /// the app sets in whole points (see [`ThumbPoints`](craft_ui::list::ThumbPoints) for the
     /// range). The dialog's radio group offers the named sizes; it keeps a custom size while none

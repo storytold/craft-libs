@@ -154,13 +154,15 @@ impl ListRow<'_> {
                 framed = framed.union(rects[at]);
             }
             at += 1;
-            let r = framed.expand(outset);
             let draw = ui.draw();
             if self.target_look == ThumbTargetLook::Ring {
-                // The line lies inside `r`: a gap of the outset less the line between it and the thumbnails' frame.
-                draw.stroke(&PaintShape::Rect(r, CornerRadius::ZERO), StrokeWidth::Thin, ink);
+                // The line lies inside its rect: a gap of the outset less the line between it and the thumbnails'
+                // frame, at least a line wide also where the theme's tight gap is 0.
+                let ring = framed.expand(outset.max(2.0 * frame));
+                draw.stroke(&PaintShape::Rect(ring, CornerRadius::ZERO), StrokeWidth::Thin, ink);
                 continue;
             }
+            let r = framed.expand(outset);
             for (corner, dx, dy) in
                 [(r.left_top(), 1.0, 1.0), (r.right_top(), -1.0, 1.0), (r.right_bottom(), -1.0, -1.0), (r.left_bottom(), 1.0, -1.0)]
             {

@@ -129,8 +129,10 @@ fn kind_icon(kind: LayerKind) -> Option<IconId> {
 
 /// The row's description for assistive technology: its kind, its flags and its target.
 pub(super) fn row_description(words: &LayersPanelWords, info: &LayerInfo, target: Option<LayerPart>) -> String {
-    // The film-strip badge is painted, with no access node of its own: the row names the layer a video layer.
+    // The film-strip badge is painted, with no access node of its own: the row names the layer a video layer. A
+    // frame's badge is its content's, so a frame holding a video stays a frame.
     let kind = match info.kind {
+        LayerKind::Frame => &words.kind_frame,
         _ if info.thumb_badge == Some(ThumbBadge::Video) => &words.kind_video,
         LayerKind::Pixel => &words.kind_pixel,
         LayerKind::Group => &words.kind_group,
@@ -143,7 +145,6 @@ pub(super) fn row_description(words: &LayersPanelWords, info: &LayerInfo, target
         LayerKind::Path => &words.kind_path,
         LayerKind::Image => &words.kind_image,
         LayerKind::Object => &words.kind_object,
-        LayerKind::Frame => &words.kind_frame,
         LayerKind::Layer => &words.kind_layer,
         LayerKind::Guide => &words.kind_guide,
         LayerKind::Spine => &words.kind_spine,

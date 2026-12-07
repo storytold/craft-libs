@@ -148,6 +148,10 @@ pub trait LayerTree: PlainData {
     /// With one, the row's pictures keep their shape inside the size's square box, the frame hugs each picture, the row
     /// stands as tall as its tallest picture (as tall as the box under Layer Bounds) and a clipped row's thumbnail
     /// moves right by half the box. `None`, the default, keeps every thumbnail a square slot.
+    ///
+    /// A layer row asks for its frame content and mask pictures only once its layer picture
+    /// ([`LayerThumb::pixels`](super::thumbs::LayerThumb::pixels)) has a shape: while that is `None`, the row's other
+    /// pictures stay square too, whatever their own keys return. A Smart Filters mask row asks for its mask alone.
     fn thumb_aspect(&self, key: &super::thumbs::LayerThumb<Self::Id>) -> Option<ThumbAspect> {
         let _ = key;
         None

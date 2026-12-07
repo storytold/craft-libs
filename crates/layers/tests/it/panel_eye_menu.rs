@@ -1,7 +1,7 @@
 //! The eye's right-click menu and the row menu's colour submenu: the visibility entries before the colours
 //! (photocraft#17359), and each colour as a small square before its name on the menu's own fill (photocraft#18489).
 
-use craft_behavior::EditEvent;
+use craft_behavior::{EditEvent, Mixed};
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::panel::{LayerColumn, LayersEvent, LayersPanel};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerRowKey};
@@ -124,6 +124,44 @@ fn the_eye_menus_visibility_entries_toggle_the_row_and_the_others() {
     fixture.click(&others).idle(2);
     let show_only: Vec<_> = seen.borrow().iter().filter(|event| matches!(event, LayersEvent::ShowOnly(_))).cloned().collect();
     assert_eq!(show_only, [LayersEvent::ShowOnly(LayerRowKey::Layer(1))]);
+}
+
+/// A layer hidden while its eye menu is open: the menu then offers Show this layer, and the pick records the
+/// visibility the layer has at the pick, so its undo step does not show a layer that was already hidden.
+#[trial]
+fn the_eye_menu_reads_the_visibility_the_layer_has_at_the_pick() {
+    let seen: Seen = Rc::default();
+    let sink = Rc::clone(&seen);
+    let mut tree = FakeLayers::default();
+    tree.add(None, LayerInfo::new("Shown", LayerKind::Pixel), false);
+    let tree = Rc::new(RefCell::new(Tracked::new(tree)));
+    let shown = Rc::clone(&tree);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = LayersPanel::new(&shown.borrow()).show(ui);
+        sink.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(420.0, 560.0));
+    fixture.settle();
+    open_eye_menu(&mut fixture, "Shown");
+    assert!(fixture.by_label("Hide this layer").is_some(), "the visible layer's menu offers Hide this layer");
+
+    tree.borrow_mut().layer_mut(1).info.visible = false;
+    fixture.idle(3);
+    assert!(fixture.by_label("Hide this layer").is_none(), "the open menu follows the layer the host hid");
+    let show = node(&fixture, "Show this layer");
+    fixture.click(&show).idle(2);
+    let edits: Vec<_> = seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            LayersEvent::Toggle(toggle) => match &toggle.edit {
+                EditEvent::Set { before, after, .. } => Some((before.clone(), *after)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(edits, [(Mixed::Same(false), true)], "the pick turns the now hidden layer on, from hidden");
 }
 
 /// Each colour entry paints a small square of its colour before its name and no fill across the row; a pick still

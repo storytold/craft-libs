@@ -216,6 +216,7 @@ impl ToggleCell {
 
     /// Whether an off cell draws its off icon, under the pointer when `hovered`.
     pub(super) fn shows_off(&self, hovered: bool) -> bool {
-        !self.empty_off && (self.always_visible || hovered)
+        // `off_box` implies `empty_off` also when a caller sets the field itself, not through the builder.
+        !self.empty_off && !self.off_box && (self.always_visible || hovered)
     }
 }

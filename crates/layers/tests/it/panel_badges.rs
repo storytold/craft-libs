@@ -83,3 +83,22 @@ fn a_video_layer_thumbnail_shows_a_film_strip_badge_and_is_named_a_video_layer()
         assert!(plain_said.contains("pixel layer") && !plain_said.contains("video"), "{size:?}: {plain_said:?}");
     }
 }
+
+/// A frame's badge is its content's (`LayerInfo::thumb_badge`): a frame holding a video is still named a frame for a
+/// screen reader, not a video layer.
+#[trial]
+fn a_frame_holding_a_video_is_named_a_frame() {
+    let mut frame = LayerInfo::new("Frame 1", LayerKind::Frame);
+    frame.thumb_badge = Some(ThumbBadge::Video);
+    let mut tree = FakeLayers::default();
+    tree.add(None, frame, false);
+    let tree = Tracked::new(tree);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = LayersPanel::new(&tree).show(ui);
+    });
+    fixture.room(PANEL);
+    fixture.settle();
+    let row = fixture.by_label("Frame 1").unwrap_or_else(|| panic!("no frame row"));
+    let said = fixture.tree().description_of(row.node).unwrap_or_default().to_owned();
+    assert!(said.contains("frame") && !said.contains("video"), "{said:?}");
+}

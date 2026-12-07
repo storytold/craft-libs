@@ -40,7 +40,9 @@ impl ThumbAspect {
 
     /// The shape of a picture `width` by `height`; a square for a size that is not positive and finite.
     pub fn of_size(width: f32, height: f32) -> Self {
-        Self::from_ratio(width / height)
+        // Both sides are checked: two negative sides would make a positive ratio.
+        let side = |length: f32| length.is_finite() && length > 0.0;
+        if side(width) && side(height) { Self::from_ratio(width / height) } else { Self::SQUARE }
     }
 }
 
