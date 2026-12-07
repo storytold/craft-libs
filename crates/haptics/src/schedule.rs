@@ -70,10 +70,9 @@ fn latest(mut command: Command, rx: &Receiver<Command>) -> (Command, bool) {
     (command, stop_skipped)
 }
 
-/// Triggers `pulse` again `repeats` times after the first trigger has gone out, one `period`
-/// apart. Each repeat is due a period after the previous one was due, so the time a send takes
-/// doesn't add up; one that ran past that (a mouse slow to wake) is followed a full period after
-/// it went out, so repeats never bunch up. Any new command ends the repeats.
+/// Triggers `pulse` again `repeats` times, each a full `period` after the previous trigger has gone
+/// out, so a slow send (a mouse slow to wake) never brings two playbacks closer than a period.
+/// Any new command ends the repeats.
 fn repeat(rx: &Receiver<Command>, sink: &mut impl Sink, pulse: &Pulse, repeats: u8, period: Duration) -> Flow {
     let mut due = Instant::now().checked_add(period);
     for _ in 0..repeats {
@@ -88,8 +87,7 @@ fn repeat(rx: &Receiver<Command>, sink: &mut impl Sink, pulse: &Pulse, repeats: 
                 if !sink.again(pulse) {
                     return Flow::Idle;
                 }
-                let sent = Instant::now();
-                due = at.checked_add(period).filter(|next| *next > sent).or_else(|| sent.checked_add(period));
+                due = Instant::now().checked_add(period);
             }
         }
     }
@@ -170,6 +168,38 @@ mod tests {
         assert!(worker.join().is_ok());
         let agains = seen.iter().filter(|e| **e == Event::Again(Waveform::Step)).count();
         assert_eq!((seen.first(), agains), (Some(&Event::Start(Waveform::Step)), 3));
+    }
+
+    /// A device whose repeat triggers take `slow` to go out; records when each began and ended.
+    struct Slow {
+        slow: Duration,
+        sends: Vec<(Instant, Instant)>,
+    }
+
+    impl Sink for Slow {
+        fn stop(&mut self) {}
+        fn start(&mut self, _: &Pulse) -> Option<(u8, Duration)> {
+            None
+        }
+        fn again(&mut self, _: &Pulse) -> bool {
+            let began = Instant::now();
+            std::thread::sleep(self.slow);
+            self.sends.push((began, Instant::now()));
+            true
+        }
+    }
+
+    #[test]
+    fn a_slow_send_never_brings_the_next_repeat_closer_than_a_period() {
+        let period = Duration::from_millis(40);
+        let (_tx, rx) = channel();
+        let mut sink = Slow { slow: Duration::from_millis(30), sends: Vec::new() };
+        let flow = repeat(&rx, &mut sink, &Waveform::Step.into(), 3, period);
+        assert!(matches!(flow, Flow::Idle));
+        assert_eq!(sink.sends.len(), 3);
+        for pair in sink.sends.windows(2) {
+            assert!(pair[1].0.duration_since(pair[0].1) >= period);
+        }
     }
 
     #[test]
