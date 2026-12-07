@@ -531,7 +531,7 @@ fn a_cell_past_the_paragraph_count_keeps_its_text() {
     let mut t = craft_wordmodel::table::Table::new(1, 1, 200.0);
     let paras: Vec<_> = (0..65_536).map(|_| craft_wordmodel::para_block(craft_wordmodel::Paragraph::with_text("가", Default::default()))).collect();
     if let Some(cell) = t.rows.first_mut().and_then(|r| r.cells.first_mut()) {
-        cell.blocks = paras.into();
+        cell.blocks = paras;
     }
     let mut doc = craft_wordmodel::Document::from_text("");
     doc.body = vec![std::sync::Arc::new(craft_wordmodel::Block::Table(t))];
