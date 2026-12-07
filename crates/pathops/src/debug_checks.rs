@@ -1,12 +1,15 @@
 //! A panic inside `linesweeper` is caught at every place the crate sweeps, and is the refusal the crate gives for a sweep that fails
 //! ([`PathOpsError::Degenerate`]): never a panic out of a public function, in any build and on any platform.
 //!
-//! What makes `linesweeper` panic on an input of ordinary size is its own check, made in a build with debug assertions only
-//! (`intersect_cubics_rec` in `curve/mod.rs`): the order it gives two curves must be the order their positions have where it changes. Where
-//! that check fails depends on the arithmetic of the platform that made the input (a circle or an arc is made with `sin`, `cos` and `tan`,
-//! which the standard libraries of Linux, macOS and Windows do not round alike), so no test here takes it for granted that an input trips the
-//! check: each finds out whether it does here ([`sweep_panics`]) and holds what the crate promises either way.
+//! What made `linesweeper` panic on inputs of ordinary size was its own check, made in a build with debug assertions only
+//! (`intersect_cubics_rec` in `curve/mod.rs`): the order it gives two curves must be the order their positions have where it changes. The
+//! check read those positions through the root of a cubic that `polycool` gave up to 1e-12 off, which on a curve a million long is more than
+//! the sweep's tolerance, so that it failed for curves the sweep had put in the right order, and for which inputs depended on their last
+//! places. The vendored `linesweeper` polishes that root (`vendor/linesweeper/README.craft.md`), and no input is known to make a sweep panic
+//! now: the outline that failed the check on Linux, and its variants, pass it ([`the_outline_and_its_variants_pass_the_sweeps_check`]). So
+//! the tests of the guards make the sweeps panic themselves ([`forcing`]), at the place where each guard runs the sweep, on every platform.
 
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use kurbo::{Arc, BezPath, Point, SvgArc, Vec2};
@@ -25,8 +28,9 @@ use crate::{
 const NZ: FillRule = FillRule::NonZero;
 
 /// The outline of a stroke 20 million across of a run of two arcs 600 across, at about 10 million from the origin, as it goes to the sweep
-/// (72 cubics and the line that closes them): the sweep of it fails the check in a build with debug assertions on Linux, where the run
-/// and its width were found (the run at (3,000, 4,000) is one of the 700 that a grid of them makes, of which one fails at 1e7).
+/// (72 cubics and the line that closes them): the sweep of it failed the check in a build with debug assertions on Linux, where the run and
+/// its width were found (the run at (3,000, 4,000) is one of the 700 that a grid of them makes, of which one failed at 1e7), until the root
+/// the check reads positions through was polished.
 const OUTLINE: &str = "\
         M-9227769.23076923,-3842153.846153846 C-9060184.781173492,-4244356.525183618 \
         -8866492.805520594,-4635176.452509806 -8647931.700436374,-5012114.873137948 \
@@ -149,6 +153,44 @@ pub(crate) fn dry_sweep_panics(path: &BezPath) -> bool {
     .is_err()
 }
 
+/// A sweep of the crate, as a test makes it panic ([`forcing`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SweepKind {
+    /// The topology's sweep, which the operations on fills are made of.
+    Topology,
+    /// The meter's dry sweep, made before the topology's for an input over the gate ([`GATE_PIECES`]).
+    Dry,
+    /// The planar map's sweep (`live_paint`, the shape builder and the faces of the pathfinder).
+    Map,
+}
+
+/// Every sweep of the crate.
+pub(crate) const EVERY: &[SweepKind] = &[SweepKind::Topology, SweepKind::Dry, SweepKind::Map];
+
+thread_local! {
+    /// The sweeps a test makes panic on this thread ([`forcing`]).
+    static FORCED: Cell<&'static [SweepKind]> = const { Cell::new(&[]) };
+}
+
+/// Panics where a test makes the sweep of `kind` panic, as `linesweeper` did for an input it failed its check for: called inside each guard of
+/// the crate, just before the sweep it guards.
+pub(crate) fn panic_if_forced(kind: SweepKind) {
+    if FORCED.with(Cell::get).contains(&kind) {
+        std::panic::resume_unwind(Box::new("a sweep made to panic by a test"));
+    }
+}
+
+/// What `f` gives with the sweeps of `kinds` made to panic on this thread, as no input is known to make them do.
+pub(crate) fn forcing<T>(kinds: &'static [SweepKind], f: impl FnOnce() -> T) -> T {
+    FORCED.with(|c| c.set(kinds));
+    let got = catch_unwind(AssertUnwindSafe(f));
+    FORCED.with(|c| c.set(&[]));
+    match got {
+        Ok(made) => made,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
 /// An open run of two arcs, each of chord 0.3 and bowing by 0.1 (one one way, one the other), starting at `(x, y)`, all scaled by 1,000: the run
 /// whose stroke, 20 million across, the outline above is the sweep of.
 fn s_run(x: f64, y: f64) -> BezPath {
@@ -178,30 +220,29 @@ fn three_times(path: &BezPath) -> BezPath {
 }
 
 /// What each function that sweeps and says why it refuses gave for `path` as the one shape or path it sweeps (the operations on two operands
-/// have it for both): the name, whether the sweep of `path` alone is the first sweep it makes (so that the check fails there if it fails for
-/// `path`), and what it gave.
-fn refusals(path: &BezPath) -> Vec<(String, bool, Result<(), PathOpsError>)> {
+/// have it for both): the name, and what it gave.
+fn refusals(path: &BezPath) -> Vec<(String, Result<(), PathOpsError>)> {
     let shapes = [Shape::new(path.clone(), NZ, 0)];
-    let mut all: Vec<(String, bool, Result<(), PathOpsError>)> = Vec::new();
-    let mut add = |name: String, alone: bool, got: Result<(), PathOpsError>| all.push((name, alone, got));
-    add("try_normalize".into(), true, try_normalize(path, NZ).map(drop));
-    add("try_area".into(), true, try_area(path, NZ).map(drop));
+    let mut all: Vec<(String, Result<(), PathOpsError>)> = Vec::new();
+    let mut add = |name: String, got: Result<(), PathOpsError>| all.push((name, got));
+    add("try_normalize".into(), try_normalize(path, NZ).map(drop));
+    add("try_area".into(), try_area(path, NZ).map(drop));
     for op in [BoolOp::Union, BoolOp::Intersect, BoolOp::Difference, BoolOp::Xor] {
-        add(format!("try_boolean {op:?}"), false, try_boolean(path, NZ, path, NZ, op, DEFAULT_PRECISION).map(drop));
+        add(format!("try_boolean {op:?}"), try_boolean(path, NZ, path, NZ, op, DEFAULT_PRECISION).map(drop));
     }
-    add("try_boolean_n".into(), false, try_boolean_n(&[(path, NZ), (path, NZ)], |_| true).map(drop));
-    add("try_unite_all".into(), true, try_unite_all(&[(path, NZ)]).map(drop));
-    add("try_unite_all_with".into(), true, try_unite_all_with(&[(path, NZ)], DEFAULT_PRECISION).map(drop));
-    add("try_offset_path inset".into(), true, try_offset_path(path, -1_000.0, Join::Miter, 4.0).map(drop));
-    add("try_offset_path outset".into(), true, try_offset_path(path, 1_000.0, Join::Round, 4.0).map(drop));
-    add("try_stroke_region".into(), true, try_stroke_region(std::slice::from_ref(path)).map(drop));
+    add("try_boolean_n".into(), try_boolean_n(&[(path, NZ), (path, NZ)], |_| true).map(drop));
+    add("try_unite_all".into(), try_unite_all(&[(path, NZ)]).map(drop));
+    add("try_unite_all_with".into(), try_unite_all_with(&[(path, NZ)], DEFAULT_PRECISION).map(drop));
+    add("try_offset_path inset".into(), try_offset_path(path, -1_000.0, Join::Miter, 4.0).map(drop));
+    add("try_offset_path outset".into(), try_offset_path(path, 1_000.0, Join::Round, 4.0).map(drop));
+    add("try_stroke_region".into(), try_stroke_region(std::slice::from_ref(path)).map(drop));
     for op in ALL_OPS {
-        add(format!("try_pathfinder {op:?}"), true, try_pathfinder(op, &shapes).map(drop));
-        add(format!("try_pathfinder_with {op:?}"), true, try_pathfinder_with(op, &shapes, 0.5).map(drop));
+        add(format!("try_pathfinder {op:?}"), try_pathfinder(op, &shapes).map(drop));
+        add(format!("try_pathfinder_with {op:?}"), try_pathfinder_with(op, &shapes, 0.5).map(drop));
     }
-    add("try_regions_within".into(), true, try_regions_within(&shapes, 100).map(drop));
-    add("try_shape_builder with edges".into(), true, try_shape_builder(&shapes, true).map(drop));
-    add("try_shape_builder".into(), true, try_shape_builder(&shapes, false).map(drop));
+    add("try_regions_within".into(), try_regions_within(&shapes, 100).map(drop));
+    add("try_shape_builder with edges".into(), try_shape_builder(&shapes, true).map(drop));
+    add("try_shape_builder".into(), try_shape_builder(&shapes, false).map(drop));
     all
 }
 
@@ -218,116 +259,109 @@ const ALL_OPS: [PathfinderOp; 10] = [
     PathfinderOp::MinusBack,
 ];
 
-/// The check that fails on Linux is the premise of the tests below, and is held to there, where it was found (x86-64, in a build with debug
-/// assertions): without it they would pass for any input, and say nothing. Elsewhere they find out whether the check fails.
-fn fails_on_linux() -> bool {
-    cfg!(all(target_os = "linux", target_arch = "x86_64", debug_assertions))
-}
-
+/// The outline, three of it, and the outline with its coordinates moved by up to a unit in the last place by each of 300 seeds of a hash pass
+/// the sweep's check, in the topology's sweep, the meter's and the planar map's, and the stroke of the run it is the outline of is made. Before
+/// the root was polished, on Linux x86-64 in a build with debug assertions, the check failed for the outline, its three copies and two of the
+/// variants in the topology's sweep, the shape builder refused four of the variants, and the stroke was refused.
 #[test]
-fn the_outline_fails_the_sweeps_check_on_linux_in_a_debug_build() {
-    let (p, three) = (outline(), three_times(&outline()));
-    if fails_on_linux() {
-        assert!(sweep_panics(&p) && dry_sweep_panics(&p), "the outline's sweep panics");
-        assert!(sweep_panics(&three) && dry_sweep_panics(&three), "its three copies' sweep panics");
+fn the_outline_and_its_variants_pass_the_sweeps_check() {
+    let p = outline();
+    for (what, path) in [("the outline", p.clone()), ("three of it", three_times(&p))] {
+        assert!(!sweep_panics(&path) && !dry_sweep_panics(&path), "{what}: the sweep passes the check");
     }
-    assert!(segments_of([&three]).is_some_and(|s| s.len() > GATE_PIECES), "the copies are over the gate of the meter");
+    for seed in 0..300 {
+        let moved = nudged(&p, seed, 1);
+        assert!(!sweep_panics(&moved) && !dry_sweep_panics(&moved), "seed {seed}: the sweep passes the check");
+        assert!(try_shape_builder(&[Shape::new(moved, NZ, 0)], true).is_ok(), "seed {seed}: the planar map is made");
+    }
+    let stroke = try_outline_stroke(&s_run(3.0, 4.0), 2.0e7, Cap::Butt, Join::Miter, 4.0);
+    assert!(stroke.as_ref().is_ok_and(|made| !made.elements().is_empty()), "{:?}", stroke.map(drop));
+    assert!(segments_of([&three_times(&p)]).is_some_and(|s| s.len() > GATE_PIECES), "the copies are over the gate of the meter");
 }
 
-/// Every function that sweeps and says why it refuses gives a refusal for an input whose sweep panics, and never a panic (a panic fails the test
-/// where it is made: nothing here catches it): the outline; three of it, which the meter sweeps by itself first (it is over the gate), so that the panic is the dry sweep's before it is the topology's; and the
-/// outline moved in its last place, whose sweep the planar map's frame makes panic and the topology's does not. Where the sweep of the input
-/// panics here, a function whose first sweep is of that input alone says `Degenerate`; where it does not, a function is free to make the input.
+/// Every function that sweeps and says why it refuses gives `Degenerate` for an input whose sweep panics, and never a panic (a panic fails the
+/// test where it is made: nothing here catches it), with every sweep made to panic: for the outline, and for three of it, which the meter sweeps
+/// by itself first (it is over the gate), so that the panic is the dry sweep's before it is the topology's. Where nothing panics, each makes
+/// the outline.
 #[test]
 fn every_function_that_sweeps_refuses_in_words_a_sweep_that_panics_and_never_panics() {
     let p = outline();
-    for (what, path) in [("the outline", p.clone()), ("three of it", three_times(&p)), ("the outline moved in its last place", outline_in_the_map())]
-    {
-        let panics = sweep_panics(&path);
-        for (name, alone, got) in refusals(&path) {
-            if panics && alone {
-                assert_eq!(got, Err(PathOpsError::Degenerate), "{what}: {name} for an input whose sweep panics");
-            }
-            // Where it was found (the first two of these), the sweep panics in every operation.
-            if fails_on_linux() && !what.contains("moved") {
-                assert_eq!(got, Err(PathOpsError::Degenerate), "{what}: {name}");
-            }
+    for (what, path) in [("the outline", p.clone()), ("three of it", three_times(&p))] {
+        for (name, got) in forcing(EVERY, || refusals(&path)) {
+            assert_eq!(got, Err(PathOpsError::Degenerate), "{what}: {name}");
         }
     }
-}
-
-/// The planar map's sweep fails the check for a variant of the outline that the topology's passes (on Linux, as above): the map that `live_paint`
-/// gives is none, and the shape builder says `Degenerate`.
-#[test]
-fn the_planar_maps_sweep_is_guarded_as_the_topologys_is() {
-    let moved = outline_in_the_map();
-    let shapes = [Shape::new(moved.clone(), NZ, 0)];
-    let (faces, edges) = live_paint(&shapes);
-    let shaped = try_shape_builder(&shapes, true).map(drop);
-    if fails_on_linux() {
-        assert!(!sweep_panics(&moved), "the topology's sweep passes it");
-        assert!(faces.is_empty() && edges.is_empty(), "the map is none where its sweep panics");
-        assert_eq!(shaped, Err(PathOpsError::Degenerate));
+    for (name, got) in refusals(&p) {
+        assert_eq!(got, Ok(()), "the outline: {name}");
     }
 }
 
-/// The meter's own sweep is under a guard at all its entries: for an input that is over the gate and whose dry sweep panics, each counts nothing
-/// (`Ok`), as the sweep that follows is the one that refuses.
+/// The planar map's sweep is guarded as the topology's is: with it alone made to panic, the topology's sweep makes the outline, the map that
+/// `live_paint` gives is none, and the shape builder says `Degenerate`.
+#[test]
+fn the_planar_maps_sweep_is_guarded_as_the_topologys_is() {
+    let p = outline();
+    let shapes = [Shape::new(p.clone(), NZ, 0)];
+    let (normal, (faces, edges), shaped) =
+        forcing(&[SweepKind::Map], || (try_normalize(&p, NZ).map(drop), live_paint(&shapes), try_shape_builder(&shapes, true).map(drop)));
+    assert_eq!(normal, Ok(()), "the topology's sweep makes it");
+    assert!(faces.is_empty() && edges.is_empty(), "the map is none where its sweep panics");
+    assert_eq!(shaped, Err(PathOpsError::Degenerate));
+    let (faces, _) = live_paint(&shapes);
+    assert!(!faces.is_empty(), "the map is made where nothing panics");
+}
+
+/// The meter's own sweep is under a guard at all its entries: with the dry sweep made to panic, for an input over the gate each counts nothing
+/// (`Ok`), and the topology's sweep that follows makes the input.
 #[test]
 fn the_meter_counts_nothing_for_a_dry_sweep_that_panics() {
     let three = three_times(&outline());
     let eps = eps_for([&three]).expect("finite");
-    assert_eq!(within([&three], eps), Ok(()));
-    assert_eq!(within_for_a_map([&three], eps), Ok(()));
-    let mut allowance = Allowance::new();
-    assert_eq!(within_charging([&three], eps, &mut allowance), Ok(()));
-    assert!(!allowance.exhausted());
+    forcing(&[SweepKind::Dry], || {
+        assert_eq!(within([&three], eps), Ok(()));
+        assert_eq!(within_for_a_map([&three], eps), Ok(()));
+        let mut allowance = Allowance::new();
+        assert_eq!(within_charging([&three], eps, &mut allowance), Ok(()));
+        assert!(!allowance.exhausted());
+        assert_eq!(try_normalize(&three, NZ).map(drop), Ok(()), "the topology's sweep makes it");
+    });
 }
 
-/// The functions that give no reason give what each documents for an input that cannot be swept: nothing, the path as it was (an offset), or the
-/// filled areas of it (the shape builder).
+/// The functions that give no reason give what each documents for an input whose sweep panics (with every sweep made to): nothing, the path
+/// as it was (an offset), or the filled areas of it (the shape builder).
 #[test]
 fn the_functions_that_do_not_say_why_give_what_they_document_for_a_sweep_that_panics() {
     let p = outline();
     let shapes = [Shape::new(p.clone(), NZ, 0)];
-    let panics = sweep_panics(&p);
-    let (normal, size) = (normalize(&p, NZ), area(&p, NZ));
-    let united = (unite_all(&[(&p, NZ)]), unite_all_with(&[(&p, NZ)], DEFAULT_PRECISION));
-    let (both, many) = (boolean(&p, NZ, &p, NZ, BoolOp::Union), boolean_n(&[(&p, NZ), (&p, NZ)], |_| true));
-    let stroked = stroke_region(std::slice::from_ref(&p));
-    let offset = offset_path(&p, -1_000.0, Join::Miter, 4.0);
-    let made = (pathfinder(PathfinderOp::Unite, &shapes), pathfinder_with(PathfinderOp::Divide, &shapes, 0.5), regions(&shapes));
-    let (within, at) = (regions_within(&shapes, 10), region_at(&shapes, Point::new(0.0, 0.0)));
-    // These have no reason to give, and their sweeps can pass where the others' fail: they only must not panic.
-    let _ = (shape_builder(&shapes, true), live_paint(&shapes), interior_point(&p), merge_regions(&[]));
-    if panics {
+    forcing(EVERY, || {
+        let (normal, size) = (normalize(&p, NZ), area(&p, NZ));
+        let united = (unite_all(&[(&p, NZ)]), unite_all_with(&[(&p, NZ)], DEFAULT_PRECISION));
+        let (both, many) = (boolean(&p, NZ, &p, NZ, BoolOp::Union), boolean_n(&[(&p, NZ), (&p, NZ)], |_| true));
+        let stroked = stroke_region(std::slice::from_ref(&p));
+        let offset = offset_path(&p, -1_000.0, Join::Miter, 4.0);
+        let made = (pathfinder(PathfinderOp::Unite, &shapes), pathfinder_with(PathfinderOp::Divide, &shapes, 0.5), regions(&shapes));
+        let (within, at) = (regions_within(&shapes, 10), region_at(&shapes, Point::new(0.0, 0.0)));
+        // These have no reason to give: they only must not panic.
+        let _ = (shape_builder(&shapes, true), live_paint(&shapes), interior_point(&p), merge_regions(&[]));
         assert!(normal.elements().is_empty() && size == 0.0, "normalize and area");
         assert!(united.0.elements().is_empty() && united.1.elements().is_empty() && stroked.elements().is_empty(), "unite_all and stroke_region");
+        assert!(both.elements().is_empty() && many.elements().is_empty(), "boolean and boolean_n");
         assert_eq!(offset, p, "offset_path keeps the path as it was");
         assert!(made.0.is_empty() && made.1.is_empty() && made.2.is_empty(), "pathfinder and regions");
         assert!(within.is_some_and(|r| r.is_empty()) && at.is_none(), "regions_within and region_at");
-    }
-    // The sweep of two copies of the outline is not that of one, and fails the check where it was found.
-    if fails_on_linux() {
-        assert!(both.elements().is_empty() && many.elements().is_empty(), "boolean and boolean_n");
-    }
+    });
 }
 
-/// A stroke of the run that [`OUTLINE`] is the outline of is refused in words or made, and where it is refused the function with no error gives
-/// an empty path. The run is made with the standard library's `atan2`, `cos`, `sin` and `sqrt`, so which of the two it is depends on the platform;
-/// on Linux it is refused in a build with debug assertions.
+/// A stroke whose sweep panics is refused in words, the function with no error gives an empty path, and neither panics: the stroke of the run
+/// that [`OUTLINE`] is the outline of, with every sweep made to panic. Where nothing panics, it is made.
 #[test]
 fn a_stroke_whose_outline_fails_the_check_is_refused_in_words_and_never_panics() {
     let run = s_run(3.0, 4.0);
-    let got = try_outline_stroke(&run, 2.0e7, Cap::Butt, Join::Miter, 4.0);
-    match &got {
-        Ok(made) => assert!(!made.elements().is_empty()),
-        Err(e) => assert!(cfg!(debug_assertions) && *e == PathOpsError::Degenerate, "{e:?}"),
-    }
-    assert_eq!(got.is_err(), outline_stroke(&run, 2.0e7, Cap::Butt, Join::Miter, 4.0).elements().is_empty());
-    if fails_on_linux() {
-        assert_eq!(got.map(drop), Err(PathOpsError::Degenerate));
-    }
+    let stroke = || try_outline_stroke(&run, 2.0e7, Cap::Butt, Join::Miter, 4.0);
+    let (got, empty) = forcing(EVERY, || (stroke().map(drop), outline_stroke(&run, 2.0e7, Cap::Butt, Join::Miter, 4.0).elements().is_empty()));
+    assert_eq!(got, Err(PathOpsError::Degenerate));
+    assert!(empty, "outline_stroke gives an empty path");
+    assert!(stroke().is_ok_and(|made| !made.elements().is_empty()));
 }
 
 /// `path` with every coordinate moved by up to `ulps` units in the last place (each by a hash of its place and of `seed`).
@@ -351,12 +385,4 @@ fn nudged(path: &BezPath, seed: u64, ulps: i64) -> BezPath {
         });
     }
     out
-}
-
-/// [`outline`] with its coordinates moved by up to one unit in the last place, as the 188th of the 300 seeds of a hash moves them. The check is
-/// hair-trigger: of the outline and its 299 variants it fails in the topology's sweep for 3 (the outline and two of the variants) and in the
-/// planar map's sweep for 1 (this one, which the topology's passes). The map is the one of `live_paint`, the shape builder and the faces of an
-/// Outline, and is swept in another frame (the closed subpaths are written again, and snapped).
-fn outline_in_the_map() -> BezPath {
-    nudged(&outline(), 188, 1)
 }

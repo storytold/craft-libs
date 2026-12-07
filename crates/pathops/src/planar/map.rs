@@ -203,8 +203,11 @@ fn guarded_map(shapes: &[Shape], precision: f64) -> Result<Option<Map>, PathOpsE
 fn sweep_graph(inputs: &[(BezPath, usize)], eps: f64, precision: f64) -> Option<(Vec<Point>, Vec<Edge>)> {
     // The sweep can panic on rare near-degenerate input; that must never take the app down.
     crate::work::add(crate::work::Work::Sweeps, 1);
-    let sweep =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Topology::<Crossings>::from_paths(inputs.iter().map(|(p, i)| (p, *i)), eps)));
+    let sweep = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(test)]
+        crate::debug_checks::panic_if_forced(crate::debug_checks::SweepKind::Map);
+        Topology::<Crossings>::from_paths(inputs.iter().map(|(p, i)| (p, *i)), eps)
+    }));
     let top = sweep.ok()?.ok()?;
     // The planar graph: vertices are the sweep's points, edges its segments. Points closer than
     // the sweep's tolerance are one vertex (it can put a corner that lies on another path's edge

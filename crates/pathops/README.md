@@ -758,17 +758,17 @@ or so, measured once in a release build:
   lines under 100 arches are made, in 1.4 s. With those two lifted, the meter makes the Outline of 300 and 300 lines under 100 arches (7.7 s, a work under the
   quarter of its budget that a map is held to) and refuses 200 arches in 0.12 s, before the map (the meter alone refuses them in 3 ms with every other limit lifted); the search limit alone refuses 200 after 9.6 s. No input that
   the other limits admit is known to reach `MAX_SEARCH_WORK` by default.
-- In a build with debug assertions `linesweeper` checks the order it gives two curves against their positions where it changes (the two pairs of `debug_assert!`s of `intersect_cubics_rec` in `curve/mod.rs`, lines 1301 to 1302 and 1305 to 1306 of linesweeper 0.5.0), and the check fails for some curves whose outline is far from them. The outline stroke of an open run of two arcs (each of chord 300 and bow 100), taken
-  1e7 on either side (a width of 2e7), fails it for 1 of 700 such runs laid out on a grid (the one at (3,000, 4,000)), and the same strokes at 3e7, 1e8, 1e9 and 1e10 on
-  either side fail it for 13, 259, 327 and 275 of the 700. The crate catches the panic, so a debug build (`cargo test` too) answers `Degenerate` for them. A release build makes no
-  check and goes on, and made the same outline for every one of the 700 runs at every distance from 1e6 to 1e10: no panic, 11 ms a run at the most, areas within 1e-9 of one
-  another up to 1e8 on either side, 4e-9 at 1e9 and 3e-6 at 1e10 (the rounding of an area that large). So the answer of a release build is the right one where it can be checked, and a
-  debug build refuses what it would have made. Which runs fail the check differs from one platform to the next: it is hair-trigger, failing or not by the last place of the numbers a run is
-  made of (the arcs of these runs are made with `sin`, `cos` and `atan2`, which the standard libraries do not round alike; the outline of the stroke at (3,000, 4,000), moved by up to a unit in the last
-  place in each coordinate, fails it for 3 of 300 variants, and one variant fails it in the planar map's sweep and not in the topology's). So the tests hold the contract and not which of the two a
-  platform gives: a stroke is made or, in a build with debug assertions only, refused as `Degenerate`, and a panic comes out of no public function (`tests/it/far_out.rs`, and `src/debug_checks.rs`,
-  which gives every function that sweeps an outline whose sweep fails the check on Linux). No cheap check before or after the sweep sees the condition (it is the sweep's own comparison
-  of two curves), so a release build is not guarded.
+- In a build with debug assertions `linesweeper` checks the order it gives two curves against their positions where it changes (the two pairs of `debug_assert!`s of `intersect_cubics_rec` in `curve/mod.rs`). Until the vendored copy came to polish the root of each cubic it solves for a height
+  (`vendor/linesweeper/README.craft.md`, the root polish), the check failed for curves the sweep had put in the right order: it read their positions through a root that `polycool` gave up
+  to 1e-12 off, which on a curve a million long is more than the sweep's tolerance. The outline stroke of an open run of two arcs (each of chord 300 and bow 100), taken 1e7 on either side (a
+  width of 2e7), failed it for 1 of 700 such runs laid out on a grid of 35 by 20 (the one at (3,000, 4,000)), and the same strokes at 3e7, 1e8, 1e9 and 1e10 on either side for 10, 235, 330
+  and 205 of the 700, on Linux x86-64; which runs failed differed from one platform to the next, by the last place of the `sin`, `cos` and `atan2` the arcs are made with. The crate caught the
+  panic, so a debug build answered `Degenerate` for them. A release build makes no check, and made the same outline for every one of the 700 runs at every distance from 1e6 to 1e10: no
+  panic, 11 ms a run at the most, areas within 1e-9 of one another up to 1e8 on either side, 4e-9 at 1e9 and 3e-6 at 1e10 (the rounding of an area that large). With the root polished, none
+  of the 3,500 strokes fails the check, and neither do the outline at (3,000, 4,000), 300 variants of it moved by up to a unit in the last place in each coordinate, or their planar maps. No
+  input is known to make a sweep panic now. The guards stay: `src/debug_checks.rs` makes each sweep panic in a test (the topology's, the meter's dry sweep and the planar map's) and holds
+  that every function that sweeps refuses it in words or gives what it documents, and that no panic comes out of a public function; `tests/it/far_out.rs` holds the contract of a stroke
+  either way. No cheap check before or after the sweep sees the condition (it is the sweep's own comparison of two curves), so a release build is not guarded.
 - The estimate of the entries of the windings counts one crossing for each pair of curves when an eighth of the
   one lies within the bounds of an eighth of the other, where two cubics may cross up to nine times, so curves
   that cross each other several times can hold more than the limit's half a gigabyte. It was at least the

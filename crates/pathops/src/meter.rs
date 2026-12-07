@@ -919,7 +919,11 @@ fn sweep_did_not_end(payload: &(dyn std::any::Any + Send)) -> bool {
 fn dry_counted(segments: &Segments, eps: f64, budget: u64, crossings: &mut dyn FnMut() -> u64) -> Result<u64, PathOpsError> {
     work::add(Work::MeteredSweeps, 1);
     // The sweep panics on a few degenerate inputs, as the topology's does, and the topology reports it.
-    let verdict = match catch_unwind(AssertUnwindSafe(|| dry_sweep_over(segments, eps, budget, &mut *crossings))) {
+    let verdict = match catch_unwind(AssertUnwindSafe(|| {
+        #[cfg(test)]
+        crate::debug_checks::panic_if_forced(crate::debug_checks::SweepKind::Dry);
+        dry_sweep_over(segments, eps, budget, &mut *crossings)
+    })) {
         Ok(verdict) => verdict,
         // The sweep that does not end is refused here, before the sweep that follows (which does the same) is made.
         Err(payload) if sweep_did_not_end(payload.as_ref()) => return Err(PathOpsError::TooComplex),
@@ -1634,9 +1638,12 @@ mod tests {
         let (a, b) = arc_apart(0.91 * eps);
         let at_cap = comparison_steps(&a, &b, eps).0;
         assert!(at_cap > 10_000, "{at_cap} steps for a gap just over the cap");
-        // The same at the tolerance and at a few: the floor is the tolerance, and the cube root takes it down from there.
+        // The same at the tolerance and at a few: the floor is the tolerance, and the cube root takes it down from there. (At the tolerance
+        // itself each reading of the gap is the tolerance give or take the rounding of coordinates of a million, 1e-10, and a reading over it
+        // is a step's fraction cheaper: the count may be a step under the one at the cap, never over it.)
         let (a, b) = arc_apart(eps);
-        assert_eq!(comparison_steps(&a, &b, eps).0, at_cap);
+        let at_eps = comparison_steps(&a, &b, eps).0;
+        assert!(at_eps <= at_cap && at_eps + 1 >= at_cap, "{at_eps} steps at the tolerance against {at_cap} at the cap");
         let (a, b) = arc_apart(8.0 * eps);
         let at_eight = comparison_steps(&a, &b, eps).0;
         assert!(at_eight < at_cap && at_eight as f64 > 0.45 * at_cap as f64, "{at_eight} against {at_cap}");
@@ -1871,36 +1878,37 @@ mod tests {
         assert!(refused.is_empty(), "{refused:?}: made of exact numbers, and refused by the sweep's own check");
     }
 
-    /// The hand-made sweep above gives way to the sweep's own check for an input that fails it, and does not panic: the outline of a stroke whose
-    /// sweep fails the check on Linux in a build with debug assertions ([`crate::debug_checks`]), given to the function above (which panicked
-    /// there before it gave way). Where the platform's arithmetic gets the outline through the check, every pair of it is checked as for any other
-    /// input, and what the test holds is that nothing is a panic.
+    /// The hand-made sweep above gives way to the sweep's own checks, by their text, and to nothing else. The outline of a stroke whose sweep
+    /// failed the check on Linux in a build with debug assertions until `linesweeper`'s root was polished ([`crate::debug_checks`]) passes it
+    /// now, and every pair of it is checked as for any other input.
     #[test]
     fn the_sweep_made_by_hand_gives_way_to_the_sweeps_own_check() {
         // Only the sweep's own checks are given way to: an assertion of the test's own, or of anything else, goes on.
         let some = Some(1);
         assert!(catch_unwind(|| unless_refused(|| assert!(some.is_none(), "meter regression"))).is_err());
         assert_eq!(unless_refused(|| 7), Some(7));
-        let checked = every_pair_next_to_one_another_is_charged("the outline", &crate::debug_checks::outline());
-        if cfg!(all(target_os = "linux", target_arch = "x86_64", debug_assertions)) {
-            assert_eq!(checked, None, "the outline fails the check here");
+        // The two checks, by their text, in a build that makes them (a release build makes neither, and gives way to no panic).
+        if cfg!(debug_assertions) {
+            for check in ["assertion failed: solve_x_for_y(cubic0.c, y0) < solve_x_for_y(cubic1.c, y0)", "assertion failed: z0 >= z1"] {
+                assert_eq!(unless_refused(|| -> u8 { std::panic::panic_any(check) }), None, "{check}");
+            }
         }
+        let checked = every_pair_next_to_one_another_is_charged("the outline", &crate::debug_checks::outline());
+        assert!(checked.is_some_and(|n| n > 0), "the outline passes the check, and its pairs are charged: {checked:?}");
     }
 
-    /// The dry sweep is under a guard: for an input whose sweep fails `linesweeper`'s own check (the outline of a stroke, on Linux in a build with
-    /// debug assertions) it counts nothing and is `Ok`, and the sweep that follows is the one that refuses ([`crate::debug_checks`]). Where the
-    /// check passes the input, it is counted as any other.
+    /// The dry sweep is under a guard: for an input whose sweep panics (made to by the test, [`crate::debug_checks::forcing`]: no input is known
+    /// to make it) it counts nothing and is `Ok`, and the sweep that follows is the one that refuses. Where nothing panics, the input is counted
+    /// as any other.
     #[test]
     fn the_dry_sweep_of_an_input_that_fails_the_sweeps_check_counts_nothing() {
+        use crate::debug_checks::{SweepKind, forcing};
         let outline = crate::debug_checks::outline();
         let eps = eps_for([&outline]).expect("finite");
         let segments = segments_of([&outline]).expect("segments");
         let counted = dry_counted(&segments, eps, u64::MAX, &mut || 0);
-        if crate::debug_checks::dry_sweep_panics(&outline) {
-            assert_eq!(counted, Ok(0));
-        } else {
-            assert!(matches!(counted, Ok(work) if work > 0), "{counted:?}");
-        }
+        assert!(matches!(counted, Ok(work) if work > 0), "{counted:?}");
+        assert_eq!(forcing(&[SweepKind::Dry], || dry_counted(&segments, eps, u64::MAX, &mut || 0)), Ok(0));
     }
 
     /// The same for a curve that comes in beside the one it runs along in the middle of a crowd of segments within the tolerance of both, so
@@ -2216,10 +2224,10 @@ mod tests {
         // The shape, the price of its sweep, and what its map is charged for winding and for searching, as measured.
         let shapes: Vec<(&str, Make, u64, u64, u64)> = vec![
             ("fan of segments", Box::new(fan_along_a_line), 142_255_614, 0, 0),
-            ("fan of straight cubics", Box::new(cubic_fan), 161_830_986, 0, 0),
-            ("fan of arc pieces", Box::new(arc_fan), 390_558_667, 12_628, 2_402),
-            ("windows of an arc", Box::new(arc_windows), 74_189_372, 422_716, 74_854),
-            ("windows sharing a tenth", Box::new(windows_sharing_a_tenth), 126_630_940, 8_568, 2_849),
+            ("fan of straight cubics", Box::new(cubic_fan), 161_460_482, 0, 0),
+            ("fan of arc pieces", Box::new(arc_fan), 372_897_113, 12_628, 2_402),
+            ("windows of an arc", Box::new(arc_windows), 73_509_233, 422_716, 74_854),
+            ("windows sharing a tenth", Box::new(windows_sharing_a_tenth), 146_810_240, 8_568, 2_849),
             ("copies of a segment", Box::new(|n| stacked_segments(1, n)), 192_256_634, 0, 0),
             ("squares one on another", Box::new(|n| stacked_polygons(4, n)), 21_523_200, 288, 36),
             ("triangles one on another", Box::new(|n| stacked_polygons(3, n)), 41_316_945, 320, 27),
@@ -2235,7 +2243,7 @@ mod tests {
             ("lines through a point", Box::new(|n| nearly_parallel_lines(n, 1e8, 1.6, false, true)), 41_011_513, 0, 0),
             ("lines crossing along their length", Box::new(|n| nearly_parallel_lines(n, 1e8, 1.6, true, true)), 18_752_200, 0, 0),
             ("star of lines", Box::new(|n| star(2 * n + 1)), 77_093_500, 2_064_521, 386_775),
-            ("star of bowed cubics", Box::new(|n| bowed_star(2 * n + 1, 3.0, 0.0, 0.0)), 170_947_645, 2_387_242, 671_599),
+            ("star of bowed cubics", Box::new(|n| bowed_star(2 * n + 1, 3.0, 0.0, 0.0)), 171_045_040, 2_387_242, 671_599),
             ("diagonals", Box::new(diagonals), 8_690_400, 554_340, 82_980),
         ];
         let budget = limits().sweep_work as u64;

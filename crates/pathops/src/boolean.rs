@@ -408,6 +408,8 @@ impl Arrangement {
         // so it becomes an error (callers fall back to leaving the art unchanged).
         work::add(Work::Sweeps, 1);
         let sweep = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            crate::debug_checks::panic_if_forced(crate::debug_checks::SweepKind::Topology);
             Topology::<Multi>::from_paths(paths.iter().enumerate().map(|(i, (p, _))| (p, i)), eps)
         }));
         let top = sweep.map_err(|_| PathOpsError::Degenerate)?.map_err(|_| PathOpsError::OpenPath)?;
@@ -1011,6 +1013,8 @@ fn normalize_bez_metered(
     // As in `Sweep::new`, a panic in the sweep on near-degenerate input becomes an error.
     work::add(Work::Sweeps, 1);
     let swept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(test)]
+        crate::debug_checks::panic_if_forced(crate::debug_checks::SweepKind::Topology);
         Topology::<i32>::from_path(&bp, eps).map(|top| {
             let (mut boundary, mut segments) = (0usize, 0usize);
             for s in top.segment_indices() {
@@ -1245,6 +1249,8 @@ fn resolved(input: &BezPath, rule: FillRule) -> Result<Option<BezPath>, PathOpsE
     let sweep = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         #[cfg(test)]
         forced(Step::Sweep);
+        #[cfg(test)]
+        crate::debug_checks::panic_if_forced(crate::debug_checks::SweepKind::Topology);
         Topology::<i32>::from_path(&bp, eps)
     }));
     let top = match sweep {
