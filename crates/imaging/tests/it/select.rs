@@ -1015,6 +1015,57 @@ fn magnetic_closes_by_start_click_double_click_or_enter_and_retracts_to_the_firs
     assert!(rig.tool_mut().events().is_empty(), "retracting commits nothing");
 }
 
+/// The Magnetic Lasso's live segment is the straight line from the outline's last point to `pointer`.
+fn straight_to(rig: &mut Rig<MagneticLassoTool<Circle>>, pointer: Point) -> bool {
+    let mut owned = rig.tool_mut();
+    let o = owned.tool().outline().expect("an outline is open");
+    o.straight && o.live.len() == 2 && o.live.first() == o.path.last() && o.live[1].distance(pointer) < 0.01
+}
+
+/// An outline traced along the circle, then an Alt-drag from the circle in towards the centre, the button still down.
+fn alt_drag_inward(rig: &mut Rig<MagneticLassoTool<Circle>>) -> Point {
+    click(rig, pt(on(0.0)), NONE);
+    glide_along(rig, 0.0, 1.0);
+    hold(rig, Modifiers::ALT);
+    let end = CENTRE + Vec2::new(10.0, 10.0);
+    rig.press_at(at(pt(on(1.0)))).move_to(at(pt(end)));
+    end
+}
+
+// An Alt-drag whose last move was too short to add a point shows the straight line to the pointer from its release
+// on, before any hover.
+#[trial]
+fn a_magnetic_alt_drag_release_starts_the_straight_line_at_once() {
+    let (mut rig, _) = magnetic();
+    let end = alt_drag_inward(&mut rig);
+    let close = end + Vec2::new(0.2, 0.0);
+    rig.move_to(at(pt(close)));
+    // The release's pass alone: with the pointer still, no hover follows to draw the line.
+    let release = egui::Event::PointerButton { pos: at(pt(close)), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT };
+    rig.fixture().frame(vec![release]);
+    assert!(
+        straight_to(&mut rig, close),
+        "the line reaches the pointer: {:?}",
+        rig.tool_mut().tool().outline().map(|o| (o.path.last().copied(), o.live.to_vec()))
+    );
+}
+
+// The pointer moves on in the release's own pass: the straight line runs to where the button came up, not to the drag's
+// last move.
+#[trial]
+fn a_magnetic_alt_drag_release_runs_the_straight_line_to_the_release_point() {
+    let (mut rig, _) = magnetic();
+    let end = alt_drag_inward(&mut rig);
+    let up_at = end + Vec2::new(-15.0, 20.0);
+    let release = egui::Event::PointerButton { pos: at(pt(up_at)), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT };
+    rig.fixture().frame(vec![pointer::moved(at(pt(up_at))), release]);
+    assert!(
+        straight_to(&mut rig, up_at),
+        "the line reaches the release point: {:?}",
+        rig.tool_mut().tool().outline().map(|o| (o.path.last().copied(), o.live.to_vec()))
+    );
+}
+
 // The first point snaps to the edge a few points from the press that placed it, farther than the slop: a click back
 // where the outline began closes it, as a click on the start itself does.
 #[trial]
@@ -1284,4 +1335,40 @@ fn a_marquee_outline_drag_shows_the_plain_arrow() {
     down(&mut lasso, (150.0, 150.0), NONE);
     drag_to(&mut lasso, (170.0, 160.0), NONE);
     assert_eq!(cursor_now(&mut lasso), Some(Cursor::System(CursorIcon::Move)), "the Lasso's outline drag");
+}
+
+// While the Lasso draws straight segments (Alt held, the button up) the pointer shows the Polygonal Lasso's icon, as
+// the reference application measured; with the button down, in a plain freehand drag and once releasing Alt closes the
+// outline, the lasso icon. The badge there: none with nothing selected, a plus after a drag begun with Shift, and the
+// intersect mark over a selection with a drag begun without keys, though closing still replaces (photocraft#19881).
+#[trial]
+fn the_lasso_shows_the_polygonal_icon_between_straight_segment_clicks() {
+    use craft_behavior::{Cursor, CursorBadge, IconId, PaintedCursor};
+    use craft_ui::primitives::ToolIcon;
+    fn shown(cursor: Option<Cursor>) -> (IconId, Option<CursorBadge>) {
+        match cursor {
+            Some(Cursor::Painted(PaintedCursor::PointerTool { icon, badge, .. })) => (icon, badge),
+            other => panic!("an arrow with a tool icon, got {other:?}"),
+        }
+    }
+    let away = Rect::new(300.0, 250.0, 320.0, 270.0);
+    for (probe, at_press, badge, what) in [
+        (Fake::empty(), Modifiers::NONE, None, "nothing selected"),
+        (Fake::selected(away), Modifiers::SHIFT, Some(CursorBadge::Add), "a drag begun with Shift"),
+        (Fake::selected(away), Modifiers::NONE, Some(CursorBadge::Intersect), "a selection, no keys"),
+    ] {
+        let mut rig = rig("Lasso", LassoTool::new(), probe);
+        focus(&mut rig);
+        hold(&mut rig, at_press);
+        rig.press_at(at((100.0, 100.0))).move_to(at((140.0, 100.0)));
+        assert_eq!(shown(cursor_now(&mut rig)).0, ToolIcon::Lasso.icon(), "{what}: a plain freehand drag");
+        hold(&mut rig, at_press | Modifiers::ALT);
+        assert_eq!(shown(cursor_now(&mut rig)).0, ToolIcon::Lasso.icon(), "{what}: Alt with the button down");
+        rig.release_at(at((140.0, 100.0)));
+        assert!(matches!(rig.tool().phase(), SelectPhase::Outline { .. }), "{what}: straight segments are on");
+        assert_eq!(shown(cursor_now(&mut rig)), (ToolIcon::PolygonalLasso.icon(), badge), "{what}: Alt with the button up");
+        hold(&mut rig, Modifiers::NONE);
+        assert_eq!(rig.tool().phase(), SelectPhase::Idle, "{what}: releasing Alt closes");
+        assert_eq!(shown(cursor_now(&mut rig)).0, ToolIcon::Lasso.icon(), "{what}: the lasso icon is back");
+    }
 }
