@@ -81,9 +81,24 @@ the app's pins (`apps.<id>`), then the theme's high-contrast pins, then the app'
 
 ### Built-in themes
 
-`craft.artcraft`, `craft.graphite`, `craft.studio`, `craft.adwaita`, `craft.breeze`, `craft.pro`,
-`craft.soft` (both variants); `craft.pro-light-gray`, `craft.classic` (light only);
-`craft.solarized-dark` (dark only). `craft.soft` has `contrast_intent: low`. `craft.app-default` is not a theme: it stands for the
+Twelve themes with 21 mode variants. A theme with both modes is two variants.
+
+| Theme | Id | Modes |
+|---|---|---|
+| ArtCraft | `craft.artcraft` | light, dark |
+| Pro | `craft.pro` | light, dark |
+| Pro Light Gray | `craft.pro-light-gray` | light |
+| Graphite | `craft.graphite` | light, dark |
+| Studio | `craft.studio` | light, dark |
+| Solarized Dark | `craft.solarized-dark` | dark |
+| Adwaita | `craft.adwaita` | light, dark |
+| Breeze | `craft.breeze` | light, dark |
+| Classic | `craft.classic` | light |
+| Soft | `craft.soft` | light, dark |
+| VectorCraft Modern | `craft.vectorcraft-modern` | light, dark |
+| VectorCraft Modern Medium | `craft.vectorcraft-modern-medium` | light, dark |
+
+`craft.soft` has `contrast_intent: low`. `craft.app-default` is not a theme: it stands for the
 app's own palette, and settings lists it beside the others. High contrast is a setting, not a
 theme. `SUITE_DEFAULT` is `craft.artcraft`.
 
@@ -287,28 +302,6 @@ Packs take the same lock and `library_revision` as themes. `import_icon_pack` (w
 counterparts. `delete_icon_pack` refuses a pack that a theme in either suite slot names (`InUse`);
 other themes that name it draw the default icons. Built-in ids are `BuiltIn`.
 
-A theme editor edits the library pack and the app-icon set a theme names (its companions) inside the theme document
-(`craft_theme_editor::ThemeSession`): the session holds a draft of each beside the theme draft, with one undo history
-over all of them (`icon_pack::PackEdit` and `app_icons::AppIconsEdit`; `icon_pack::diff` and `app_icons::diff` for the
-Changes rows). It makes a new companion for a theme that names none of its kind: an empty pack `<theme-slug>-icons`
-whose `base` is the built-in set the theme named, so the theme looks the same until icons are replaced, or an empty
-set `<theme-slug>-app-icons`, so every app shows its shipped icon until one is replaced. The host asks the suite for
-the companions a shown draft names (`SuiteClient::set_shown`), which it then follows in `active_packs` and
-`active_app_icons`. Save of a library theme writes each companion with changes first, the pack and then the set
-(`save_icon_pack` or `save_app_icons` against its stamp, or `Op::ImportPack` or `Op::ImportAppIcons` for a new one,
-whose free id the theme then names), then the theme. A companion whose file changed asks Overwrite or Cancel, and
-nothing after it is written; a companion already written stays saved. Several themes can name one library pack or
-set, so an edit of it reaches all of them. A theme file outside the library never writes the library: its companion
-edits are saved in its `embedded` copies. A draft record keeps each companion's draft and saved version beside the
-theme's.
-
-ThemeCraft's Icons panel (`ThemePanel::Icons`) shows the pack's coverage (replaced catalog and registered app icons),
-how many other library themes name it, its stroke width, and a searchable grid of every icon drawn under the draft;
-Replace… or a drop of an SVG file on the picked icon replaces it. `IconsHost` reads the file, refuses one over
-`MAX_DRAWING_BYTES`, one that is not UTF-8 or one `check_icon_svg` cannot parse, and shows the reason at the icon. The
-Icons preview (`ThemePanels::icon_sheet`) lists every catalog and app icon at 16, 20 and 24 points in each ink, the
-directional ones again right to left, each marked replaced or fallback under a library pack.
-
 ### App-icon set files
 
 An app-icon set is one JSON file in `app-icons/`, read and written by `craft_theme::app_icons`. It holds each app's
@@ -383,3 +376,79 @@ runs without a thread, applying each request before it returns.
 
 The lock file and revision protocol follow
 [pdfcraft#1090](https://github.com/storytold/pdfcraft/pull/1090).
+
+## Editing themes in ThemeCraft
+
+ThemeCraft is the gallery's Theme workspace, built on `craft-theme-editor` (see its README). The theme file is the
+document: each open file has one editing session with a draft, one undo history and a saved state.
+
+### Documents
+
+A session's source is a built-in theme (read-only), a library theme, or a File: a theme file outside the library,
+keyed by its path. Open picks a file; one inside the library folder opens as the library theme of that name, any other
+as a File session. A File may carry a library theme's id and stays a document of its own.
+
+| Command | Does |
+|---|---|
+| New… | A library theme from the default seeds with no pins, under a name the user gives |
+| Open… | Opens a theme file as above |
+| Save | Writes the draft with `version` one above the saved one |
+| Save As… | Writes the draft as a new theme, in the library or a file; the new theme is shown and the old session returns to its saved state |
+| Duplicate… | Writes the saved theme as a new theme; the open session keeps its draft |
+| Add to Library | Imports a File session's draft into the library; the File session stays |
+
+New, Save As and Duplicate ask for a name. The id is a slug of the name (lowercase letters and digits, other runs one
+`-`, at most 64 bytes), never `craft.`; a taken id gets `-2`, `-3`... A built-in's notice in Basics offers Duplicate.
+Save is enabled for an editable, changed document.
+
+Save of a library theme goes through the store (`save_theme` against the stamp the session loaded). Save of a File
+session checks the file's metadata against the session's stamp and then writes it. A changed stamp opens a question:
+Reload takes the file on disk and drops the draft and history, Overwrite writes the draft anyway, Save As… saves it
+elsewhere, Cancel leaves everything. The buttons follow the platform's footer order. A successful Save sets
+`session.saved` and discards the draft record.
+
+The theme select lists the built-ins, the library, and the open Files under a "Files" heading. The settings keep the
+shown File as `theme_file`; a file that is missing at the next start gives a note and the default theme.
+
+### Drafts
+
+Each changed editable session is written as a draft record on a one-second autosave timer, and restored without asking
+at the next start. A record holds the theme's id, the stamp and path of the file it is based on, the base and draft as
+theme file text, and the base and draft of each companion with changes. Native builds keep records as files in the
+app's recovery folder; the web build keeps them in one browser storage item (2 MiB). Save and Reload discard the
+record.
+
+### Library panel
+
+The Library panel lists the library's themes, icon packs and app-icon sets. A theme row opens (becomes the shown
+document), uses the theme in apps (sets the suite's light and dark slots by the theme's variants), or deletes it after
+a confirmation. Packs and sets can be deleted. A refusal (`InUse`, `NotFound`) shows under the row. Themes in the suite's slots are marked.
+
+### Companions of a theme
+
+The icon pack and the app-icon set a theme names are its companions. They are edited inside the theme document: the
+session holds a draft of each beside the theme draft, with one undo history over all of them (`icon_pack::PackEdit`
+and `app_icons::AppIconsEdit`; `icon_pack::diff` and `app_icons::diff` for the Changes rows).
+
+- A theme that names no pack gets a new empty pack `<theme-slug>-icons`. Its `base` is the built-in set
+  the theme named, so the theme looks the same until icons are replaced. A theme that names no set gets an empty
+  `<theme-slug>-app-icons`, so every app shows its shipped icon until one is replaced.
+- The host asks the suite for the companions the shown draft names (`SuiteClient::set_shown`); they appear in
+  `active_packs` and `active_app_icons`, and the preview draws the draft's.
+- Save of a library theme writes the companions with changes first, the pack and then the set (`save_icon_pack` or
+  `save_app_icons` against the stamp, or `Op::ImportPack` or `Op::ImportAppIcons` for a new one, whose free id the
+  theme then names), then the theme. A companion whose file changed asks Overwrite or Cancel, and nothing after it is
+  written; a companion already written stays saved.
+- Several library themes can name one pack or set; an edit reaches all of them. The Icons panel shows how many others
+  name the pack.
+- A theme file outside the library never writes the library. Save puts the companion edits in the file's `embedded`
+  copies ([Theme files with embedded sets](#theme-files-with-embedded-sets)).
+- A draft record keeps each companion's draft and saved version.
+
+The Icons panel (`ThemePanel::Icons`) shows the pack's coverage (replaced catalog and registered app icons), its stroke
+width, and a searchable grid of every icon drawn under the draft. Replace… or a drop of an SVG file on the picked icon
+replaces it. `IconsHost` reads the file and refuses one over `MAX_DRAWING_BYTES`, one that is not UTF-8, or one
+`check_icon_svg` cannot parse; the reason shows at the icon. The Icons preview (`ThemePanels::icon_sheet`) lists every
+catalog and app icon at 16, 20 and 24 points in each ink, the directional ones again right to left, each marked
+replaced or fallback under a library pack. The App icons panel (`ThemePanel::AppIcons`) and its preview do the same for
+each app's icon, master and 16, 24 and 32 point drawings.
