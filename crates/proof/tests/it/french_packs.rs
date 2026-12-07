@@ -44,6 +44,27 @@ fn french_packs_regions_reload_and_original_ranges() {
     let ca = ProofLang::from_tag(Some("fr-CA"));
     check_user_word(fr, ca, strict);
     check_overrides(folder, fr, ca, strict);
+    check_liturgical_latin(&root);
+}
+
+fn check_liturgical_latin(root: &Path) {
+    let packs = root.join("packs");
+    let pack = packs.join("la-x-liturgic");
+    std::fs::create_dir_all(&pack).unwrap();
+    std::fs::write(pack.join("pack.toml"), "locale = 'la-x-liturgic'\nlicence = 'MIT'\n").unwrap();
+    std::fs::write(pack.join("hyphenation.pat"), "ma1ison\n").unwrap();
+    craft_proof::packs::set_packs_dir(Some(packs));
+    let latin = ProofLang::from_tag(Some("la"));
+    let liturgical = ProofLang::from_tag(Some("la-x-liturgic"));
+    assert_eq!(liturgical.pack_locale().unwrap().as_str(), "la-x-liturgic");
+    assert_eq!(ProofLang::from_tag(Some("la-X-liturgic")), liturgical);
+    for tag in ["la-x", "la-x-", "la-x-litur", "la-x-liturgic-extra", "x-none"] {
+        assert_eq!(ProofLang::from_tag(Some(tag)), ProofLang::Other, "{tag}");
+    }
+    let (_, latin_source) = craft_proof::hyphen::word_breaks_in("maison", latin);
+    let (liturgical_breaks, liturgical_source) = craft_proof::hyphen::word_breaks_in("maison", liturgical);
+    assert_eq!(liturgical_breaks, [2]);
+    assert_ne!(latin_source, liturgical_source);
 }
 
 fn check_locales(defaults: Options, strict: Options) {

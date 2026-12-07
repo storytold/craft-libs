@@ -300,6 +300,8 @@ pub struct PackLocale {
     bytes: [u8; PackLocale::MAX_LEN],
 }
 
+pub(crate) const LITURGICAL_LATIN: &str = "la-x-liturgic";
+
 impl PackLocale {
     /// Longest locale kept; a longer tag is cut at the subtag that would pass it (whatever the
     /// subtag is: `sr-Cyrl-RS-ijekavsk` loses its variant, `sr-RS-ijekavsk` keeps it).
@@ -310,6 +312,17 @@ impl PackLocale {
     /// a tag that isn't a language (`x-none`, `i-…`, `und`, `zxx`, `mul`, `mis`, malformed ones).
     pub fn new(tag: &str) -> Option<PackLocale> {
         let tag = tag.trim().split(['.', '@']).next().unwrap_or("");
+        let mut subtags = tag.split(['-', '_']);
+        if subtags.next().is_some_and(|s| s.eq_ignore_ascii_case("la"))
+            && subtags.next().is_some_and(|s| s.eq_ignore_ascii_case("x"))
+        {
+            if !tag.eq_ignore_ascii_case(LITURGICAL_LATIN) {
+                return None;
+            }
+            let mut bytes = [0; Self::MAX_LEN];
+            bytes[..tag.len()].copy_from_slice(LITURGICAL_LATIN.as_bytes());
+            return Some(Self { len: u8::try_from(tag.len()).ok()?, bytes });
+        }
         let mut parts = tag.split(['-', '_']);
         let primary = parts.next()?.to_ascii_lowercase();
         if !(2..=8).contains(&primary.len())

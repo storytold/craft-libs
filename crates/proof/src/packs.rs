@@ -457,7 +457,11 @@ fn same_script(a: &str, b: &str) -> bool {
 /// primary languages (`pt` → `pt-br`, `pt-pt`), keeping those that `has` the data.
 fn packs_for(locales: &[String], has: impl Fn(&Holds) -> bool) -> Vec<PathBuf> {
     let scan = scan();
-    let usable = || scan.packs.iter().filter(|(_, h)| has(h));
+    // Liturgical Latin is an edition, not a regional fallback for ordinary Latin.
+    let exact = locales.iter().any(|l| l == crate::lang::LITURGICAL_LATIN);
+    let usable = || {
+        scan.packs.iter().filter(|(p, h)| has(h) && (p.locale == crate::lang::LITURGICAL_LATIN) == exact)
+    };
     let mut out: Vec<PathBuf> = Vec::new();
     for l in locales {
         if let Some((p, _)) = usable().find(|(p, _)| pack_region(&p.locale) == l) {
