@@ -132,7 +132,7 @@ fn a_record_cut_anywhere_is_skipped_without_a_panic() {
         let mut r = good[..cut].to_vec();
         r[2..4].copy_from_slice(&((cut - 4) as u16).to_le_bytes());
         let (wb, _) = read(&[r]);
-        assert!(wb.sheets[0].hyperlinks.len() <= 1, "cut at {cut}");
+        assert!(wb.sheets[0].hyperlinks.is_empty(), "cut at {cut}");
     }
 }
 
