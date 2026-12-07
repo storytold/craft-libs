@@ -5,6 +5,7 @@ use craft_behavior::{ColumnKey, Cursor, CursorBadge, CursorIcon, IconId, Painted
 use craft_keymap::Mods;
 use craft_theme::{LabelColor, Rgba, Srgba};
 use craft_ui::contract::Props as _;
+use craft_ui::display::Icon;
 use craft_ui::list::{ListRow, RowDragSpot, RowInk, ThumbSize, ThumbTarget, ToggleCell, ToggleFace, ToggleState, TrailingFace, TrailingPart};
 use craft_ui::primitives::textures::{Priority, ThumbPaint as PicturePaint, ThumbRequest};
 use craft_ui::primitives::{ContentPainterCx, IconSpec, StrokeWidth};
@@ -127,7 +128,7 @@ pub(super) fn row_description(words: &LayersPanelWords, info: &LayerInfo, target
     let has = |part: LayerPart| info.masks.iter().any(|mask| mask.part == part);
     let flags = [
         (info.clipped, &words.clipped),
-        (info.locks.any(), &words.locked),
+        (info.locks.any() || info.inherited_lock, &words.locked),
         (info.linked, &words.linked),
         (has(LayerPart::LayerMask), &words.layer_mask),
         (has(LayerPart::VectorMask), &words.vector_mask),
@@ -264,7 +265,7 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
     }
     let mut row = row.toggle(eye);
     if cx.lock_column {
-        row = row.toggle(ToggleCell::lock(LOCK, info.locks.any()).name(named(&words.lock_cell, &info.name)));
+        row = row.toggle(ToggleCell::lock(LOCK, info.locks.any() || info.inherited_lock).name(named(&words.lock_cell, &info.name)));
     }
     row
 }
@@ -365,6 +366,9 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     if info.locks.any() {
         let name = named(&words.unlock, &info.name);
         row = row.trailing_part(TrailingPart::new(LOCK_PART), TrailingFace::Icon(IconSpec::svg(IconId::new("lock"))), name);
+    } else if info.inherited_lock {
+        // An inherited lock is decoration: unlocking belongs to the parent, so this adds no action or focus stop.
+        row = row.trailing_field(Icon::new(IconSpec::svg(IconId::new("lock"))).enabled(false), |_| {});
     }
     if info.has_effects || info.has_smart_filters {
         let open = cx.tree.effects_open(id);

@@ -383,6 +383,18 @@ pub fn last_pass_access_builds(ctx: &Context) -> u32 {
     last_totals(ctx, |log| log.access_builds, 0)
 }
 
+/// Counts `reads` part declarations and faces a component's part report read in this pass.
+#[cfg(feature = "testing")]
+pub(crate) fn count_part_reads(ctx: &Context, reads: u32) {
+    totals(ctx, |log| log.part_reads += reads);
+}
+
+/// The part declarations and faces the part reports of the last pass read, lookups included.
+#[cfg(feature = "testing")]
+pub fn last_pass_part_reads(ctx: &Context) -> u32 {
+    last_totals(ctx, |log| log.part_reads, 0)
+}
+
 /// Counts a tooltip text built in this pass.
 #[cfg(feature = "testing")]
 pub(crate) fn count_tip_text(ctx: &Context) {
@@ -546,6 +558,7 @@ pub(crate) struct Totals {
     text_edit_runs: u32,
     chord_texts: u32,
     access_builds: u32,
+    part_reads: u32,
     tip_texts: u32,
     resolves: [u32; 3],
     command_reads: u32,
