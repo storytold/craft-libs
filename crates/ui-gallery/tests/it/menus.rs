@@ -2,6 +2,7 @@
 //! bar alone, in a window just large enough for the bar and an open submenu.
 
 use craft_host::target::Os;
+use craft_menu::HelpCommand;
 use craft_ui::contract::CommandSet as _;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::commands::CommandRef;
@@ -22,12 +23,18 @@ pub(crate) fn menu_item(fixture: &Fixture, name: &str) -> Target {
         .unwrap_or_else(|| panic!("the menu item {name} shows"))
 }
 
-/// The View commands fired since the last call.
+/// The View and Help commands fired since the last call.
 fn fired(fixture: &Fixture) -> Vec<CommandRef> {
-    take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command).filter(|command| ViewCommands::from_ref(command).is_some()).collect()
+    take_output(fixture.ctx())
+        .fired
+        .into_iter()
+        .map(|fired| fired.command)
+        .filter(|command| ViewCommands::from_ref(command).is_some() || HelpCommand::from_command(command).is_some())
+        .collect()
 }
 
-/// On Linux the menus are in the window: View › Mode › Dark fires Dark, and Ctrl+Alt+1 fires Light.
+/// On Linux the menus are in the window: View › Mode › Dark fires Dark, Ctrl+Alt+1 fires Light, and Help › ThemeCraft
+/// Help runs the help-center command and Help › About the about command (the dialog itself is the shell's).
 #[trial]
 fn the_window_menu_bar_fires_view_commands() {
     let menus = Rc::new(RefCell::new(Menus::new()));
@@ -42,4 +49,14 @@ fn the_window_menu_bar_fires_view_commands() {
     assert_eq!(fired(&fixture), [CommandRef::from(ViewCommands::Dark)], "the menu fired Dark");
     fixture.key(egui::Key::Num1, egui::Modifiers::COMMAND | egui::Modifiers::ALT).settle();
     assert_eq!(fired(&fixture), [CommandRef::from(ViewCommands::Light)], "the shortcut fired Light");
+    let help = menu_item(&fixture, "Help");
+    fixture.click(&help).settle();
+    let row = menu_item(&fixture, "ThemeCraft Help");
+    fixture.click(&row).settle();
+    assert_eq!(fired(&fixture), [CommandRef::from(HelpCommand::HelpCenter.command_id())], "the Help row ran the help-center command");
+    let help = menu_item(&fixture, "Help");
+    fixture.click(&help).settle();
+    let about = menu_item(&fixture, "About ThemeCraft");
+    fixture.click(&about).settle();
+    assert_eq!(fired(&fixture), [CommandRef::from(HelpCommand::About.command_id())], "the About row ran the about command");
 }

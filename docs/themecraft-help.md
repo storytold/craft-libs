@@ -1,0 +1,98 @@
+# ThemeCraft help
+
+ThemeCraft edits themes for the Craft apps. Shortcuts use Cmd on macOS and Ctrl on Windows and Linux.
+
+## What a theme is
+
+A theme is a set of colours, shapes and sizes. Every Craft app takes its look from it, so one change can restyle the whole suite.
+
+- A theme has six **seeds**: `neutral`, `accent`, `good`, `warn`, `bad` and `info`. Each seed makes a scale of steps, `neutral-1` to `neutral-12`.
+- A **role** is a place a colour is used, such as `surface.panel` or `accent.solid`. Each role takes its colour from a seed step.
+- The theme also holds a **shape** (corner radius, edge style) and, as companions, an **icon pack** and an **app-icon set**.
+- A theme can have a Light variant, a Dark variant or both.
+
+Built-in themes cannot be changed. Save a copy of one to start your own.
+
+## The window
+
+| Part | Use |
+|---|---|
+| Menu bar | File, Edit, View, Theme, Window and Help |
+| Basics | The seeds and their scales, the shape |
+| Roles | Every colour role, with its colour in each mode |
+| Inspector | Details of what you selected |
+| Issues | Colours that are hard to read |
+| Changes | What you changed |
+| Icons, App icons | The theme's icons |
+| Library | The themes, icon packs and app-icon sets you saved |
+| Preview | The theme applied to sample screens |
+
+Window › each panel shows it. Window › Reset Panels restores the layout.
+
+The bar over the preview picks the scene, the mode (Light, Dark or side by side), the contrast, the density and the scope. The bar at the bottom shows the theme's base, your changes and the issues. Click an item there to open its panel.
+
+## Change a colour
+
+1. Click a seed in Basics, or a role in Roles. The Inspector shows it.
+2. Change the colour there. Every role that depends on it moves too.
+3. Undo with Edit › Undo (`Cmd+Z`).
+
+Next to each role is an icon:
+
+- A link icon: the role follows its source (`neutral-6`). It moves when the seed moves.
+- A broken-link icon: you set the role by hand (`#3A3A3A`). It stays where you put it.
+
+To make a role follow again, click its broken-link icon (tooltip `Follow neutral-6`). The revert arrow (↺) in the Inspector puts a mode back to its saved value.
+
+**Scope.** Theme › Scope sets who your edit applies to: All Apps, or one app. An app's own values are kept apart. Theme › Remove App Values deletes them. The contrast control picks Standard or High Contrast values.
+
+**Variants.** Theme › Variants makes the theme Light and Dark, Light Only or Dark Only.
+
+## Find where a colour shows
+
+- **Pick tool.** Press `I` (View › Pick Tool), then click a part of the preview. The Inspector shows the roles that part uses.
+- **Used by.** A role or seed shows how many places in the current scene use it.
+- **Highlight Uses.** View › Highlight Uses (`Cmd+Shift+H`) outlines those places. The context bar shows `◎ n`, the number of places.
+- **Show.** In Issues, `◎` outlines the places of one pair.
+
+## Contrast issues
+
+Issues lists text and background pairs that are hard to read. Click a row to select it.
+
+Fix Contrast… lists a suggested colour for each failing pair, with a check box. Choose the ones you want and apply them. All of them undo in one step. Copy Report copies the list.
+
+## Compare
+
+- **Side by Side.** View › Mode › Side by Side shows Light and Dark together.
+- **Compare with Base.** Hold `Shift+\` to see the theme this one was copied from.
+- **Before and After.** Hold `\` to see the theme as you last saved it.
+- **Compare with Theme….** Shows another theme beside this one.
+- **Changes.** The panel lists every difference. Choose Since Saved or Since Base. Revert undoes one row, Revert All undoes all.
+- **Highlight Changes.** View › Highlight Changes (`Cmd+Alt+H`) outlines the places your changes touch.
+
+The Scene menu in the context bar picks what the preview shows: Components, States, the app layouts, Icons and App Icons.
+
+## Save and share
+
+| Do | Menu | Shortcut |
+|---|---|---|
+| Start a theme | File › New Theme… | `Cmd+N` |
+| Open a file | File › Open… | `Cmd+O` |
+| Save | File › Save | `Cmd+S` |
+| Save under a new name | File › Save As… | `Cmd+Shift+S` |
+| Save a copy and keep editing | File › Save a Copy… | `Cmd+Alt+S` |
+| Go back to the saved version | File › Revert to Saved | |
+| Put a theme file in the library | File › Add to Library | |
+| Give the theme to someone | File › Export › Theme File… | `Cmd+E` |
+| Name, variants, contrast | File › Theme Info… | `Cmd+I` |
+
+ThemeCraft keeps a draft of unsaved changes and restores it the next time you open the app. If the file changed on disk since you opened it, Save asks whether to Reload, Overwrite or Save As.
+
+To use a theme in the apps, choose it in Library and use it in apps, or choose Theme › Use in All Apps.
+
+## Icons and app icons
+
+- **Icons.** Shows how much of the icon pack is replaced and the stroke width. Select an icon, then use Replace… or drop an SVG file on it. ↺ puts the icon back as saved.
+- **App icons.** Shows each app's icon. Replace the source drawing, or a drawing for one small size.
+
+Export the icon pack or the app-icon set with File › Export › Icon Set… and App-Icon Set….

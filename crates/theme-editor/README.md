@@ -8,15 +8,19 @@ The document model, file formats and the library are described in [docs/suite-th
 
 | Type | Role |
 | --- | --- |
-| `ThemeWorkspace` | What a host keeps: one `Sessions` map, the picked row, and the app layer |
+| `ThemeWorkspace`, `ThemeSubject` | What a host keeps: one `Sessions` map, the `Selection`, the `Scope`, the app layer; the theme under inspection with the explanation the panels share |
 | `ThemeSession` | One document: saved theme, draft, running gesture, companion drafts (icon pack, app-icon set), one undo history, `session.saved` |
-| `SessionKey`, `ThemeSource` | A document is a built-in or library theme (by id) or a theme file (by path); the source says which, with the file's stamp |
+| `SessionKey`, `ThemeSource`, `SessionEdit` | A document is a built-in or library theme (by id) or a theme file (by path); the source says which, with the file's stamp. Panels send edits as `SessionEdit`s (`Compound` for one undo step) |
+| `Selection`, `Scope`, `ModeLink` | The one selection every panel shows (seed, role, part, shape, size, icon, app icon, issue) with its history; where edits write (all apps or one app, standard or high contrast; every mode or one) |
 | `ThemeLibrary`, `ThemeList`, `ListedTheme` | The suite library behind the Theme select: listing, opening a session, following its file |
-| `ThemeDocuments`, `ThemeCommands` | The document commands and the state machine that runs them, with its dialogs (`NameDialog`, `ConflictDialog`, New Theme over the suite's New Document dialog, Theme Info over its properties dialog, the unsaved-changes question of Close) |
+| `ThemeDocuments`, `ThemeCommands` | The document commands and the state machine that runs them, with its dialogs (`NameDialog`, `ConflictDialog`, `NewThemeDialog`, Theme Info over the suite's properties dialog, the unsaved-changes question of Close) |
 | `Specimen`, `Specimens` | A theme's thumbnail, a small window in each of its modes, resolved once per theme definition |
 | `Drafts` | Draft records written on a timer and restored at the next start |
 | `ThemePanels`, `ThemePanel` | The panels, shown by the host; they read the session and send edits out (`PanelsOutput`) |
-| `Basics`, `TokenBrowser`, `TokenDetail`, `Problems`, `Changes`, `Apps` | Panel views: name, variants, seeds and shape; the token list; the picked token; contrast issues grouped by pair with Show and Fix, and the Fix Contrast dialog; the draft against the saved theme or its base; per-app overrides |
+| `Basics`, `RolesPanel`, `Inspector`, `Problems`, `Changes`, `AppLayerEditor` | Panel views: seeds, shape and sizes; the role tree with source codes; the selection's view (role, seed, part, icon, app icon, size); contrast issues grouped by pair with Show and the Fix Contrast dialog; the draft against the saved theme or its base (`Since`); the app layer |
+| `RoleUses`, `UsesCache`, `UsesSummary` | Where each role shows in the preview, from the regions' style traces; the Used by counts and the highlighted roles of a selection (`highlighted_roles`, `traces_for`) |
+| `ThemeStatus`, `StatusSummary` | The status bar's base, changes and issues |
+| `code` | The short codes of a source (`neutral-6`, `surface.panel`, `#3A3A3A`) every panel formats through |
 | `LibraryHost`, `LibraryState` | The Library panel's actions (open, use in apps, delete) and the state it shows |
 | `IconsHost`, `AppIconsHost` | File work of the Icons and App icons panels (replace by picker or drop) |
 
@@ -24,15 +28,22 @@ The document model, file formats and the library are described in [docs/suite-th
 
 | Command set | Commands |
 | --- | --- |
-| `ThemeCommands` | The File menu: New Theme, Open, Close, Save, Save As, Save a Copy, Revert to Saved, Add to Library, Export (Theme File, Icon Set, App-Icon Set), Theme Info; `ThemeDocuments::is_enabled` says which apply |
-| `WorkspaceCommands` | The Edit and Theme menus' own: Copy Code, Scope (All Apps or one app), Remove App Values, Variants, Use in All Apps; `ThemeWorkspace::command_states` and `ThemeWorkspace::run` |
+| `ThemeCommands` | The File menu: New Theme, Open, Close, Save, Save As, Save a Copy, Revert to Saved, Add to Library, Export (Theme File, Icon Set, App-Icon Set), Theme Info, Stroke Width; `ThemeDocuments::is_enabled` says which apply |
+| `WorkspaceCommands` | Copy Code, Scope (All Apps or one app), Remove App Values, Variants (Light and Dark, Light Only, Dark Only), Use in All Apps, Delete, Fix Contrast, Copy Report, Changes Since Saved and Since Base, Revert All; `ThemeWorkspace::command_states` and `ThemeWorkspace::run` |
 | `EditCommands` (framework) | Undo and Redo of the shown session, stepped through `ThemeSession`'s history; Copy of a selected value without a text part (`ThemeWorkspace::copy`) |
 
 Panel edits are `SessionEdit`s the host applies with `ThemeWorkspace::apply`; a refused edit is an `EditRefused`.
 
 ## How the gallery hosts it
 
-`craft-ui-gallery` holds a `ThemeWorkspace`, a `ThemeDocuments`, a `LibraryHost` and `Drafts` in its shell and viewer state. Each frame it syncs the library, polls the documents, runs the dialogs on the window's dialog host and takes the panels' output. The bar's File menu and Theme select route to `ThemeDocuments::run`. The shown document sets the root theme (`RootEnv::set_library_theme`) and the draft's companions reach the previews through a `ThemeScope`. The gallery's `theme-editor` feature turns the crate on.
+`craft-ui-gallery` holds a `ThemeWorkspace`, a `ThemeDocuments`, a `LibraryHost` and `Drafts` in its shell and viewer state. Each frame it syncs the library, polls the documents, runs the dialogs on the window's dialog host and takes the panels' output.
+
+- **Menus.** One `MenuBar` built from the command sets (`chrome/menus.rs`): File, Edit, View, Theme, Window and Help. It is native on macOS and in the title bar elsewhere. Fired and clicked commands reach one dispatcher, `Gallery::run_command`, which sends `ThemeCommands` to `ThemeDocuments::run`, `WorkspaceCommands` to `ThemeWorkspace::run`, and the View, Panel and Help commands to the viewer. Help › ThemeCraft Help opens the help page in a new tab.
+- **Preview host.** The Preview panel shows the context bar over the shown scene, once per side (each mode, or the compared theme), each side an inspected region under its own `ThemeScope`. Scenes: Components, States, the shell scenes, Icons and App Icons. The shown document sets the root theme (`RootEnv::set_library_theme`) and the draft's companions reach the previews through the scope.
+- **Pick tool and Used by.** With the pick tool on, a click selects the traced part under the pointer (`Selection::Part`). The regions trace which role each style slot takes; `RoleUses` turns the traces into places, and the preview outlines the places of the selection (Highlight Uses, Highlight Changes, an Issues row's Show).
+- **Status bar.** `chrome/status.rs` shows `ThemeStatus`; each item opens the panel it counts.
+
+The gallery's `theme-editor` feature turns the crate on.
 
 ## Features
 
@@ -43,10 +54,10 @@ Panel edits are `SessionEdit`s the host applies with `ThemeWorkspace::apply`; a 
 
 ## Tests
 
-All trials are in one integration binary, `tests/it`, one file per area (`session`, `documents`, `drafts`, `listing`, `basics`, `changes`, `icons`, `app_icons`, `panels`, `editor`). They drive real input against a temporary suite folder. Run them with:
+All trials are in one integration binary, `tests/it`, one file per area (`app_icons`, `basics`, `changes`, `commands`, `core`, `documents`, `drafts`, `icons`, `inspector`, `library`, `listing`, `panels`, `roles`, `session`, `status`, `uses`, with shared `fixtures`). They drive real input against a temporary suite folder. Run them with:
 
 ```text
 tools/cl test craft-theme-editor -- <filter>
 ```
 
-The gallery's trials of the hosted workspace are in `crates/ui-gallery/tests/it/theme.rs` and `library.rs`.
+The gallery's trials of the hosted workspace are in `crates/ui-gallery/tests/it/`: `theme`, `library`, `window`, `menus` (the menu bar and its shortcuts), `preview`, `preview_host`, `scenes`, `sampler`, `panels`, and one file per shell scene.
