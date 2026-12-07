@@ -538,14 +538,4 @@ fn a_focus_request_on_the_opacity_key_selects_the_whole_value() {
     fixture.settle();
     let opacity = model.borrow().opacity;
     assert!((opacity - 0.37).abs() < 1e-9, "the typed digits replaced the selected value: {opacity}");
-    // PROBE: the Tab order after Opacity.
-    request(fixture.ctx(), FocusTarget::Doc(OPACITY));
-    fixture.settle();
-    let mut order = Vec::new();
-    for _ in 0..5 {
-        fixture.key(Key::Tab, Modifiers::NONE);
-        fixture.settle();
-        order.push(focused(&fixture));
-    }
-    panic!("PROBE tab order {order:?}");
 }
