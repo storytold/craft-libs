@@ -226,7 +226,7 @@ fn primary_clock<'a>(slots: impl Iterator<Item = &'a Obj>) -> Result<Option<&'a 
 
 /// Read one composition, selected by SMPTE UMID URN when the AAF contains multiple choices.
 pub fn read(bytes: &[u8], selection: Option<&str>) -> Result<Turnover> {
-    let root = store::read_turnover(bytes).map_err(bad)?;
+    let (root, essence) = store::read_turnover(bytes).map_err(bad)?;
     let content = root.strong(pid::ROOT_HEADER).and_then(|h| h.strong(pid::CONTENT)).ok_or_else(|| bad("Missing content storage"))?;
     let mut mobs = HashMap::new();
     let mut choices = Vec::new();
@@ -239,13 +239,13 @@ pub fn read(bytes: &[u8], selection: Option<&str>) -> Result<Turnover> {
             choices.push((urn(id), m));
         }
     }
-    let selected = choices.iter().filter(|(id, _)| selection.is_none_or(|s| s == id)).collect::<Vec<_>>();
+    let selected = choices.iter().filter(|(id, _)| selection.is_none_or(|s| s.trim().eq_ignore_ascii_case(id))).collect::<Vec<_>>();
     let [(_, comp)] = selected.as_slice() else {
         let list =
             choices.iter().map(|(id, m)| format!("({:?}, {id:?})", m.string(pid::MOB_NAME).unwrap_or_default())).collect::<Vec<_>>().join(", ");
         return Err(bad(format!("Choose exactly one composition by MobID: [{list}]")));
     };
-    let embedded = content.objs(pid::ESSENCE_DATA).iter().filter_map(|e| e.mob_id(pid::ESSENCE_MOB_ID)).collect();
+    let embedded = essence.into_keys().collect();
     let mut component_count = 0usize;
     let mut files = Files { mobs, embedded, indices: HashMap::new(), sources: Vec::new() };
     let mut out = Turnover { name: comp.string(pid::MOB_NAME), timecode: None, sources: Vec::new(), tracks: Vec::new(), warnings: Vec::new() };
@@ -284,7 +284,10 @@ pub fn read(bytes: &[u8], selection: Option<&str>) -> Result<Turnover> {
         for item in items {
             let length = item.i64(pid::LENGTH).filter(|n| *n >= 0).ok_or_else(|| bad("Invalid component length"))?;
             let end = cursor.checked_add(length).ok_or_else(|| bad("Timeline length overflow"))?;
-            if item.class == cls::SOURCE_CLIP {
+            if item.class == cls::SOURCE_CLIP && item.mob_id(pid::SOURCE_ID) == Some([0; 32]) {
+                // A clip that references no source plays as silence, like filler.
+                out.warnings.push(format!("Read a SourceClip with no source in {} as silence", track.name));
+            } else if item.class == cls::SOURCE_CLIP {
                 let (source, offset) = files.resolve(item, er.units(length)?)?;
                 let name = item.mob_id(pid::SOURCE_ID).and_then(|id| files.mobs.get(&id)).and_then(|m| m.string(pid::MOB_NAME)).unwrap_or_default();
                 track.cuts.push(Cut { name, source, offset, start: er.units(cursor)?, end: er.units(end)? });

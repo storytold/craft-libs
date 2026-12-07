@@ -926,6 +926,50 @@ fn turnover_marks_only_descriptors_in_the_mxf_container() {
 }
 
 #[test]
+fn a_turnover_clip_with_no_source_reads_as_silence() {
+    let bytes = audio_turnover();
+    let mut root = store::read(&bytes).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let clip = objs_mut(comp, pid::SLOTS)
+        .iter_mut()
+        .filter_map(|s| s.get(pid::SEGMENT).is_some().then(|| strong_mut(s, pid::SEGMENT)))
+        .filter(|seg| seg.class == cls::SEQUENCE)
+        .find_map(|seg| objs_mut(seg, pid::COMPONENTS).iter_mut().find(|c| c.class == cls::SOURCE_CLIP))
+        .unwrap();
+    clip.set(pid::SOURCE_ID, Value::Data(vec![0; 32]));
+    let before = turnover::read(&bytes, None).unwrap();
+    let after = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+    let cuts = |t: &turnover::Turnover| t.tracks.iter().map(|t| t.cuts.len()).sum::<usize>();
+    assert_eq!(cuts(&after), cuts(&before) - 1, "the sourceless clip is not a cut");
+    assert!(before.tracks.iter().zip(&after.tracks).all(|(b, a)| b.duration == a.duration), "track lengths are kept");
+    assert!(after.warnings.iter().any(|w| w.contains("as silence")), "{:?}", after.warnings);
+}
+
+#[test]
+fn a_turnover_composition_is_selected_by_its_urn_in_any_case() {
+    let bytes = audio_turnover();
+    let listed = turnover::read(&bytes, Some("urn:smpte:umid:none")).err().unwrap().to_string();
+    let start = listed.find("urn:smpte:umid:").unwrap();
+    let urn = &listed[start..start + listed[start..].find('"').unwrap()];
+    assert!(turnover::read(&bytes, Some(&urn.to_uppercase())).is_ok());
+}
+
+#[test]
+fn a_turnover_with_embedded_audio_is_refused_as_embedded_however_large() {
+    // Above the turnover profile's 32 MiB stream limit, so reading the essence would fail first.
+    let pcm = crate::testdoc::pcm_ramp((33 << 20) / 4, 2, 3);
+    let mut doc = crate::testdoc::sound_only(Some(pcm));
+    let items = &mut doc.compositions[0].tracks[0].items;
+    items.truncate(1);
+    if let Some(CItem::Clip(c)) = items.first_mut() {
+        c.gain = None;
+    }
+    let error = turnover::read(&written(&doc, false), None).err().unwrap().to_string();
+    assert!(error.contains("Embedded essence unsupported"), "{error}");
+}
+
+#[test]
 fn turnover_tracks_keep_trailing_filler_and_all_filler_length() {
     let rate = FrameRate::FPS_24;
     let bytes = audio_turnover_with(
