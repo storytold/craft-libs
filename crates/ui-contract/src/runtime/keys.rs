@@ -25,12 +25,12 @@ pub use scalar::{ScalarRow, register_scalar};
 #[doc(hidden)]
 pub use claims::capture;
 #[doc(hidden)]
-pub use claims::claim;
-#[doc(hidden)]
 pub use claims::take_claimed;
 #[doc(hidden)]
 pub use claims::take_first_claimed;
 pub use claims::take_first_claimed_placed;
+#[doc(hidden)]
+pub use claims::{claim, claim_primary_drag_escape};
 #[doc(hidden)]
 pub use claims::{claim_alt_tap, take_alt_tap};
 pub(crate) use claims::{fire_claimed, hold_escape};
@@ -437,6 +437,8 @@ pub(crate) struct Stage {
     /// Each claimed chord with its owner and its place among the frame's events; a fired command's claim has none.
     claimed: Vec<(Id, Chord, Option<usize>)>,
     claims: Vec<(Id, Chord)>,
+    /// A component holding Escape only until its current primary press ends.
+    primary_drag_escape: Option<Id>,
     /// The tool hosts that claim the next lone Alt tap, from the pass that registered them.
     alt_claims: Vec<Id>,
     /// The claimer of the lone Alt tap that ended in this pass.
