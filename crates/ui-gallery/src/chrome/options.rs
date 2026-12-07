@@ -90,7 +90,12 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
     let (modes, themes) = (MODES.entries(), viewer.theme_list.select_entries(&viewer.themes.sessions));
     let document = viewer.shown().clone();
     let (previews, workspaces) = (
-        [Entry::new(Preview::CanvasApp, "Canvas app"), Entry::new(Preview::Components, "Components"), Entry::new(Preview::Icons, "Icons")],
+        [
+            Entry::new(Preview::CanvasApp, "Canvas app"),
+            Entry::new(Preview::Components, "Components"),
+            Entry::new(Preview::Icons, "Icons"),
+            Entry::new(Preview::AppIcons, "App icons"),
+        ],
         [Entry::new(Workspace::Components, "Components"), Entry::new(Workspace::Theme, "Theme")],
     );
     let apps: Vec<Entry<Option<craft_theme::AppId>>> = std::iter::once(Entry::new(None, "All apps"))

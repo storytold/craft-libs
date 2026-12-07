@@ -98,6 +98,7 @@ impl std::fmt::Debug for AppIconArt {
 
 /// A library app-icon set as apps draw from it: each app's icon, built once from the set's definition
 /// ([`AppIconSet::new`]); an entry whose master fails its check is left out, so that app shows its shipped icon.
+#[derive(crate::contract::PlainData)]
 pub struct AppIconSet {
     pub(crate) id: AppIconSetId,
     pub(crate) key: u64,
@@ -138,7 +139,7 @@ impl std::fmt::Debug for AppIconSet {
 /// The library app-icon sets a host loaded, by id: what a theme naming a set draws its apps' icons from. The root
 /// holds one collection ([`RootEnv::set_app_icon_sets`](crate::runtime::env::RootEnv::set_app_icon_sets)), and every
 /// theme scope under it reads the same one. [`AppIconSets::follow`] builds it from the sets a suite snapshot loaded.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, crate::contract::PlainData)]
 pub struct AppIconSets {
     /// Sorted by id.
     pub(crate) sets: Vec<Arc<AppIconSet>>,

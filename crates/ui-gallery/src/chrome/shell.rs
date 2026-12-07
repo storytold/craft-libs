@@ -10,10 +10,10 @@ use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, Viewer, 
 use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_host::{AppInfo, Host};
 use craft_settings::Settings;
-use craft_theme::AppSizes;
+use craft_theme::{AppId, AppSizes};
 use craft_theme_editor::{
-    DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RootTheme, SessionKey, ShownDocument, ThemeCommands, ThemeDocuments,
-    ThemeLibrary, ThemePanels, ThemeWorkspace, parse_sizes,
+    AppIconsHost, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RootTheme, SessionKey, ShownDocument, SuiteApp,
+    ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeWorkspace, parse_sizes,
 };
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::{Bind, BodyCx, CommandSet as _, Revision, Tracked};
@@ -29,7 +29,7 @@ use craft_ui::runtime::toast::{self, Toast};
 use craft_ui::shell::app::ShellApp;
 use craft_ui::shell::embed::CloseDecision;
 use craft_ui::shell::{AppShell, WindowDialogs};
-use craft_ui::style::IconPacks;
+use craft_ui::style::{AppIconArt, AppIconSets, IconPacks};
 use egui::Ui;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -53,6 +53,8 @@ pub struct Gallery {
     library_host: LibraryHost,
     /// What the Icons panel asked for, run on the host's file service.
     icons_host: IconsHost,
+    /// What the App icons panel asked for, run on the host's file service.
+    app_icons_host: AppIconsHost,
     /// The theme document commands and the picks, store operations and dialogs they wait for.
     documents: ThemeDocuments,
     /// The native file panels behind the host's file service, pumped each frame; `None` where the host has no pickers.
@@ -105,7 +107,8 @@ impl Gallery {
     /// The viewer of `catalog` over `persisted`, with the suite library behind `suite` and the services of `host`: its
     /// file service answers the theme workspace's picks.
     pub fn with_host(catalog: Catalog, persisted: Persisted, suite: SuiteClient, host: Arc<Host>) -> Self {
-        let viewer = Viewer::new(catalog, persisted.get());
+        let mut viewer = Viewer::new(catalog, persisted.get());
+        viewer.themes.apps = Tracked::new(running_app(&host));
         Gallery {
             viewer,
             persisted,
@@ -113,6 +116,7 @@ impl Gallery {
             library: ThemeLibrary::new(),
             library_host: LibraryHost::new(),
             icons_host: IconsHost::new(),
+            app_icons_host: AppIconsHost::new(),
             documents: ThemeDocuments::new(),
             #[cfg(all(not(target_arch = "wasm32"), feature = "dialogs"))]
             panels: None,
@@ -198,6 +202,15 @@ impl Gallery {
     }
 }
 
+/// The app the gallery runs as, which the App icons panel lists with the icon the app ships.
+fn running_app(host: &Host) -> Vec<SuiteApp> {
+    let shipped = host.app_icon().and_then(AppIconArt::of_source).map(Arc::new);
+    match AppId::parse(&host.app().id) {
+        Ok(id) => vec![SuiteApp::new(id, host.app().name, shipped)],
+        Err(_) => Vec::new(),
+    }
+}
+
 /// The host the gallery's stories and theme workspace use, before its file service is chosen.
 fn host_builder() -> craft_host::HostBuilder {
     Host::builder(AppInfo { id: APP_ID, name: "ThemeCraft", version: env!("CARGO_PKG_VERSION") })
@@ -262,7 +275,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let theme = viewer.open_session();
     step_session(cx, viewer, &theme);
     viewer.derive_shown_sets(ui.ctx());
-    viewer.derive_draft_packs(ui.ctx());
+    viewer.derive_draft_libraries(ui.ctx());
     let scope = viewer.draft_scope();
     // A removed section or another theme takes the axis back to the base layer.
     let apps = viewer.theme_apps();
@@ -329,9 +342,10 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let config = DockConfig::default().tab_close_buttons(true);
     DockArea::new(if in_theme { "Theme dock" } else { "Components dock" }, Bind::bound(&mut *dock), specs, &mut content, config).show(ui);
     let GalleryDock { mut opened, variants_out, theme: panels, .. } = content;
-    let PanelsOutput { sizes, edits, appearance, library, icons, .. } = panels.into_output();
+    let PanelsOutput { sizes, edits, appearance, library, icons, app_icons, .. } = panels.into_output();
     viewer.themes.library_actions.extend(library);
     viewer.themes.icon_actions.extend(icons);
+    viewer.themes.app_icon_actions.extend(app_icons);
     if let Some(shown) = appearance {
         env.mode = shown.mode.into();
         env.contrast = shown.contrast.into();
@@ -480,6 +494,12 @@ impl ShellApp for Gallery {
                 // `frame_input` took the root's environment before this ran, so the packs reach the screen next frame.
                 ctx.request_repaint();
             }
+            let sets = AppIconSets::follow(&*themes.app_icon_sets, self.suite.snapshot().active_app_icons.iter().map(|record| &*record.set));
+            if !Arc::ptr_eq(&sets, &*themes.app_icon_sets) {
+                *themes.app_icon_sets = Arc::clone(&sets);
+                env.set_app_icon_sets(&sets);
+                ctx.request_repaint();
+            }
         }
         // The shown session takes the library pack and app-icon set its draft names once the suite has loaded them: when
         // a snapshot arrives, and when the draft names other sets (the snapshot may hold them already).
@@ -514,6 +534,10 @@ impl ShellApp for Gallery {
             self.icons_host.run(action, files, &mut self.viewer.themes, &shown);
         }
         self.icons_host.poll(files, &mut self.viewer.themes, &shown);
+        for action in std::mem::take(&mut self.viewer.themes.app_icon_actions) {
+            self.app_icons_host.run(action, files, &mut self.viewer.themes, &shown);
+        }
+        self.app_icons_host.poll(files, &mut self.viewer.themes, &shown);
         for out in std::mem::take(&mut self.ran_documents) {
             self.take_documents(out, ctx);
         }

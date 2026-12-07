@@ -13,14 +13,14 @@ use crate::mock::MockState;
 use craft_behavior::Selection;
 use craft_behavior::dock::Workspace as Dock;
 use craft_theme::{AccentSeeds, AppIconSetId, AppId, AppSizes, IconPackId, Rgba, ThemeDef, ThemeId};
-use craft_theme_editor::{RootTheme, SessionKey, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace, draft_icon_packs};
+use craft_theme_editor::{DraftLibrary, RootTheme, SessionKey, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace, draft_library};
 use craft_theme_store::ShownSets;
 use craft_ui::contract::{Level, MemoProps, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::list::OpenSet;
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::shell::ScreenMode;
-use craft_ui::style::IconPacks;
+use craft_ui::style::{AppIconSets, IconPacks};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -76,6 +76,8 @@ pub enum Preview {
     Components,
     /// The icon sheet: every catalog and app icon at the sizes apps draw them, in each ink, as the draft draws them.
     Icons,
+    /// The app icon sheet: each app's icon at the sizes an OS shows it and in its places, as the draft draws it.
+    AppIcons,
 }
 
 /// Which accent the theme workspace's preview resolves its tokens under.
@@ -159,6 +161,8 @@ pub struct Viewer {
     /// The icon packs the shown draft draws from, as the body last derived them: the library packs with the session's
     /// pack draft in place.
     draft_packs: Arc<IconPacks>,
+    /// The app-icon sets the shown draft draws from: the library sets with the session's set draft in place.
+    draft_app_icon_sets: Arc<AppIconSets>,
     /// The draft the root holds while the editor's chrome shows it; `None` while the root holds the saved theme.
     root_draft: Option<Arc<ThemeDef>>,
     /// The components workspace's dock layout.
@@ -210,6 +214,7 @@ impl Viewer {
             shown_sets: Arc::default(),
             shown_sets_moved: false,
             draft_packs: Arc::default(),
+            draft_app_icon_sets: Arc::default(),
             root_draft: None,
             dock: Arc::new(layout::default_components()),
             theme_dock: Arc::new(layout::default_theme()),
@@ -339,16 +344,12 @@ impl Viewer {
         }
     }
 
-    /// Derives the icon packs the shown draft draws from ([`draft_icon_packs`]): built again only when the library packs
-    /// or the session's pack draft change.
-    pub(crate) fn derive_draft_packs(&mut self, ctx: &egui::Context) {
-        let packs = match self.themes.sessions.get(&self.shown) {
-            Some(session) => draft_icon_packs(ctx, session, &self.themes.icon_packs),
-            None => Arc::clone(&*self.themes.icon_packs),
-        };
-        if !Arc::ptr_eq(&packs, &self.draft_packs) {
-            self.draft_packs = packs;
-        }
+    /// Derives the icon packs and app-icon sets the shown draft draws from ([`draft_library`]): each built again only
+    /// when its library or the session's draft of it changes.
+    pub(crate) fn derive_draft_libraries(&mut self, ctx: &egui::Context) {
+        let session = self.themes.sessions.get(&self.shown);
+        derive_draft(ctx, session, &self.themes.icon_packs, &mut self.draft_packs);
+        derive_draft(ctx, session, &self.themes.app_icon_sets, &mut self.draft_app_icon_sets);
     }
 
     /// The library icon packs and app-icon sets the shown theme names, once each time they change.
@@ -361,8 +362,9 @@ impl Viewer {
     pub fn draft_scope(&self) -> Option<ThemeScope> {
         let draft = self.themes.sessions.get(&self.shown).filter(|session| self.root_draft.is_none() && !session.is_read_only()).map(|session| {
             let scope = ThemeScope::new().theme(Arc::clone(session.shown()));
-            // The draft's pack, where it differs from the library's, draws from the draft.
-            if Arc::ptr_eq(&self.draft_packs, &*self.themes.icon_packs) { scope } else { scope.icon_packs(Arc::clone(&self.draft_packs)) }
+            // The draft's pack and set, where they differ from the library's, draw from the draft.
+            let scope = scoped(scope, &self.draft_packs, &self.themes.icon_packs);
+            scoped(scope, &self.draft_app_icon_sets, &self.themes.app_icon_sets)
         });
         if self.workspace != Workspace::Theme {
             return draft;
@@ -384,9 +386,11 @@ impl Viewer {
         match draft {
             Some(shown) => {
                 let changed = !self.root_draft.as_ref().is_some_and(|held| Arc::ptr_eq(held, &shown))
-                    || !Arc::ptr_eq(&self.draft_packs, self.env.loaded_icon_packs());
+                    || !Arc::ptr_eq(&self.draft_packs, IconPacks::in_root(&self.env))
+                    || !Arc::ptr_eq(&self.draft_app_icon_sets, AppIconSets::in_root(&self.env));
                 self.env.set_library_theme(Arc::clone(&shown));
-                self.env.set_icon_packs(&self.draft_packs);
+                IconPacks::put_in_root(&mut self.env, &self.draft_packs);
+                AppIconSets::put_in_root(&mut self.env, &self.draft_app_icon_sets);
                 self.root_draft = Some(shown);
                 changed
             }
@@ -394,7 +398,8 @@ impl Viewer {
                 if self.root_draft.take().is_none() {
                     return false;
                 }
-                self.env.set_icon_packs(&self.themes.icon_packs);
+                IconPacks::put_in_root(&mut self.env, &self.themes.icon_packs);
+                AppIconSets::put_in_root(&mut self.env, &self.themes.app_icon_sets);
                 let saved = match &self.shown {
                     SessionKey::Theme(id) => self.theme_list.get(id).map(|listed| match listed.origin {
                         ThemeOrigin::Builtin => RootTheme::Builtin(id.clone()),
@@ -493,4 +498,21 @@ struct ShownThemes<'a> {
     saved: Option<&'a Tracked<Arc<ThemeDef>>>,
     draft: Option<&'a Tracked<Arc<ThemeDef>>>,
     list: &'a Tracked<ThemeList>,
+}
+
+/// Keeps in `held` the collection `session`'s draft draws from ([`draft_library`]), or the `library` itself without a
+/// session.
+fn derive_draft<L: DraftLibrary>(ctx: &egui::Context, session: Option<&ThemeSession>, library: &Tracked<Arc<L>>, held: &mut Arc<L>) {
+    let built = match session {
+        Some(session) => draft_library(ctx, session, library),
+        None => Arc::clone(&**library),
+    };
+    if !Arc::ptr_eq(&built, held) {
+        *held = built;
+    }
+}
+
+/// `scope` drawing from the draft collection `held`, where it differs from the `library`'s.
+fn scoped<L: DraftLibrary>(scope: ThemeScope, held: &Arc<L>, library: &Tracked<Arc<L>>) -> ThemeScope {
+    if Arc::ptr_eq(held, &**library) { scope } else { L::in_scope(scope, Arc::clone(held)) }
 }

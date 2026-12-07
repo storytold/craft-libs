@@ -105,6 +105,7 @@ impl PanelSpecs<PanelId> for GallerySpecs {
             PanelId::Properties | PanelId::Inspect | PanelId::Tokens => spec.heights(DockHeights::new(240.0).compact(120.0).fill(300.0)),
             PanelId::Basics
             | PanelId::Icons
+            | PanelId::AppIcons
             | PanelId::Problems
             | PanelId::Detail
             | PanelId::AppSizes

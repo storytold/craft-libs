@@ -141,7 +141,10 @@ impl GallerySettings {
 
     /// The preview these settings show; the app when the name is unknown.
     pub fn preview(&self) -> Preview {
-        [Preview::Components, Preview::Icons].into_iter().find(|preview| self.preview == preview_name(*preview)).unwrap_or_default()
+        [Preview::Components, Preview::Icons, Preview::AppIcons]
+            .into_iter()
+            .find(|preview| self.preview == preview_name(*preview))
+            .unwrap_or_default()
     }
 
     /// The scene mode these settings show; Standard when the name is unknown.
@@ -185,5 +188,6 @@ fn preview_name(preview: Preview) -> &'static str {
         Preview::CanvasApp => "app",
         Preview::Components => "components",
         Preview::Icons => "icons",
+        Preview::AppIcons => "app-icons",
     }
 }

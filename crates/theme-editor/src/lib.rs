@@ -6,6 +6,8 @@
 
 #![warn(missing_docs)]
 
+mod app_icon_sheet;
+mod app_icons;
 pub(crate) mod apps;
 pub(crate) mod basics;
 pub(crate) mod browser;
@@ -30,6 +32,7 @@ pub(crate) mod stories;
 mod subject;
 mod words;
 
+pub use app_icons::{AppIconRefusal, AppIconsAction, AppIconsHost};
 pub use apps::Apps;
 pub use basics::Basics;
 pub use browser::TokenBrowser;
@@ -52,7 +55,7 @@ pub use rows::Row;
 pub use session::{
     Companion, CompanionEdit, CompanionFile, CompanionSource, EditRefused, SessionEdit, SessionKey, Sessions, ThemeSession, ThemeSource,
 };
-pub use subject::{Pick, SuiteApp, ThemeSubject, ThemeWorkspace, draft_icon_packs, explained};
+pub use subject::{DraftLibrary, Pick, SuiteApp, ThemeSubject, ThemeWorkspace, draft_library, explained};
 pub use words::{appearance_words, count_words};
 
 /// The stories this crate registers for the integration binary.

@@ -273,12 +273,68 @@ fn is_svg(file: &OsFile) -> bool {
     file.name.to_ascii_lowercase().ends_with(".svg") || file.mime == "image/svg+xml"
 }
 
+/// Picks in flight on the file service, each with what it is for (`T`), shared by the hosts of the Icons and App icons
+/// panels: they start a pick, take its answer and read what was picked within a size limit.
+pub(crate) struct Picks<T> {
+    waiting: Vec<(PickId, T)>,
+}
+
+impl<T> Default for Picks<T> {
+    fn default() -> Self {
+        Picks { waiting: Vec::new() }
+    }
+}
+
+impl<T> Picks<T> {
+    /// Starts `request`, kept for `what`.
+    pub(crate) fn ask(&mut self, files: &dyn Files, request: PickRequest, what: T) {
+        self.waiting.push((files.pick(request), what));
+    }
+
+    /// The answers that have arrived: for each, what the pick was for, the picked file's name and its bytes (over
+    /// `limit` bytes: the reason it is refused). A cancelled pick gives nothing.
+    pub(crate) fn answered(&mut self, files: &dyn Files, limit: usize) -> Vec<(T, String, Result<Vec<u8>, String>)> {
+        let mut answered = Vec::new();
+        for (id, what) in std::mem::take(&mut self.waiting) {
+            match files.take_answer(id) {
+                None => self.waiting.push((id, what)),
+                Some(Picked::Paths(paths)) => {
+                    if let Some(path) = paths.first() {
+                        let file = path.file_name().map_or_else(|| path.display().to_string(), |file| file.to_string_lossy().into_owned());
+                        let bytes = read(files, &file, path, limit);
+                        answered.push((what, file, bytes));
+                    }
+                }
+                Some(Picked::Contents(mut picked)) => {
+                    if !picked.is_empty() {
+                        let (file, bytes) = picked.swap_remove(0);
+                        let bytes = if bytes.len() > limit { Err(too_large(&file, limit)) } else { Ok(bytes) };
+                        answered.push((what, file, bytes));
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        answered
+    }
+}
+
+/// The bytes of the dropped `file`, within `limit` bytes.
+pub(crate) fn dropped(files: &dyn Files, file: &OsFile, limit: usize) -> Result<Vec<u8>, String> {
+    match (&file.bytes, &file.path) {
+        (Some(bytes), _) if bytes.len() > limit => Err(too_large(&file.name, limit)),
+        (Some(bytes), _) => Ok(bytes.to_vec()),
+        (None, Some(path)) => read(files, &file.name, path, limit),
+        (None, None) => Err(format!("{} has no content", file.name)),
+    }
+}
+
 /// The host's side of the Icons panel: picks an SVG file for Replace… on the file service, reads picked and dropped
 /// files, and sends each drawing that passes the checks to the session as a pack edit.
 #[derive(Default)]
 pub struct IconsHost {
     /// Picks in flight, with the icon each is for.
-    picks: Vec<(PickId, String)>,
+    picks: Picks<String>,
 }
 
 impl IconsHost {
@@ -293,14 +349,10 @@ impl IconsHost {
         match action {
             IconsAction::Pick(name) => {
                 let request = PickRequest::open("icon").title("Replace Icon").filter("SVG image", &["svg"]);
-                self.picks.push((files.pick(request), name));
+                self.picks.ask(files, request, name);
             }
             IconsAction::Dropped(name, file) => {
-                let bytes = match (&file.bytes, &file.path) {
-                    (Some(bytes), _) => Ok(bytes.to_vec()),
-                    (None, Some(path)) => read(files, &file.name, path),
-                    (None, None) => Err(format!("{} has no content", file.name)),
-                };
+                let bytes = dropped(files, &file, MAX_DRAWING_BYTES);
                 replace(workspace, document, name, &file.name, bytes);
             }
         }
@@ -308,48 +360,33 @@ impl IconsHost {
 
     /// Takes the answers of the picks in flight and sends what was picked.
     pub fn poll(&mut self, files: &dyn Files, workspace: &mut ThemeWorkspace, document: &SessionKey) {
-        let mut waiting = Vec::new();
-        for (id, name) in std::mem::take(&mut self.picks) {
-            match files.take_answer(id) {
-                None => waiting.push((id, name)),
-                Some(Picked::Paths(paths)) => {
-                    if let Some(path) = paths.first() {
-                        let file = path.file_name().map_or_else(|| path.display().to_string(), |file| file.to_string_lossy().into_owned());
-                        let bytes = read(files, &file, path);
-                        replace(workspace, document, name, &file, bytes);
-                    }
-                }
-                Some(Picked::Contents(mut picked)) => {
-                    if !picked.is_empty() {
-                        let (file, bytes) = picked.swap_remove(0);
-                        replace(workspace, document, name, &file, Ok(bytes));
-                    }
-                }
-                Some(_) => {}
-            }
+        for (name, file, bytes) in self.picks.answered(files, MAX_DRAWING_BYTES) {
+            replace(workspace, document, name, &file, bytes);
         }
-        self.picks = waiting;
     }
 }
 
-/// The bytes of the file at `path`, named `file` in the reason; a file over the drawing limit is refused unread.
-fn read(files: &dyn Files, file: &str, path: &Path) -> Result<Vec<u8>, String> {
+/// The bytes of the file at `path`, named `file` in the reason; a file over `limit` bytes is refused unread.
+fn read(files: &dyn Files, file: &str, path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     if let Ok((_, len)) = files.read_metadata(path)
-        && len > MAX_DRAWING_BYTES as u64
+        && len > limit as u64
     {
-        return Err(too_large(file));
+        return Err(too_large(file, limit));
     }
     files.read(path).map_err(|error| format!("{file} cannot be read: {error}"))
 }
 
-fn too_large(file: &str) -> String {
-    format!("{file} is larger than {} KiB", MAX_DRAWING_BYTES / 1024)
+fn too_large(file: &str, limit: usize) -> String {
+    match limit {
+        limit if limit >= 1024 * 1024 => format!("{file} is larger than {} MiB", limit / (1024 * 1024)),
+        limit => format!("{file} is larger than {} KiB", limit / 1024),
+    }
 }
 
 /// The drawing `bytes` of the file `file` hold, when an icon pack can hold it.
 fn drawing(file: &str, bytes: Vec<u8>) -> Result<Arc<str>, String> {
     if bytes.len() > MAX_DRAWING_BYTES {
-        return Err(too_large(file));
+        return Err(too_large(file, MAX_DRAWING_BYTES));
     }
     let text = String::from_utf8(bytes).map_err(|_| format!("{file} is not UTF-8 text"))?;
     craft_ui::primitives::check_icon_svg(&text).map_err(|reason| format!("{file} is not an SVG drawing: {reason}"))?;

@@ -14,5 +14,6 @@ pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui, scene: Preview) {
         }
         Preview::Components => dock.centre_body(ui, &PanelId::Preview),
         Preview::Icons => dock.theme.icon_sheet(ui),
+        Preview::AppIcons => dock.theme.app_icon_sheet(ui),
     }
 }

@@ -6,7 +6,7 @@
 //! the store operation and shows the store's refusal at the item's row.
 
 use craft_behavior::{IconId, keyed};
-use craft_theme::{IconPackId, SuiteChoice, ThemeId, Variants};
+use craft_theme::{AppIconSetId, IconPackId, SuiteChoice, ThemeId, Variants};
 use craft_theme_store::{AppIconsEntry, FileId, Op, PackEntry, SelectionChange, Snapshot, StoreError, SuiteClient};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, CollectionEvent, Outbox, PlainData, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Tracked};
@@ -79,6 +79,17 @@ impl LibraryState {
     /// The library's app-icon sets, as the last snapshot lists them.
     pub(crate) fn app_icon_sets(&self) -> &[AppIconsEntry] {
         self.snapshot.as_ref().map_or(&[], |snapshot| &snapshot.app_icon_sets)
+    }
+
+    /// The library's name of the app-icon set `id`, when the last snapshot lists it.
+    pub(crate) fn app_icon_set_name(&self, id: &AppIconSetId) -> Option<&str> {
+        self.app_icon_sets().iter().find(|entry| entry.id == *id).map(|entry| entry.name.as_str())
+    }
+
+    /// How many library themes other than `this` name the app-icon set `id`.
+    pub(crate) fn naming_app_icons(&self, id: &AppIconSetId, this: &ThemeId) -> usize {
+        let Some(snapshot) = &self.snapshot else { return 0 };
+        snapshot.index.iter().filter(|entry| entry.id != *this && entry.theme.app_icons.as_ref() == Some(id)).count()
     }
 
     fn refusal(&self, id: &FileId) -> Option<&str> {

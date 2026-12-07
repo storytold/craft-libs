@@ -102,11 +102,21 @@ fn app_section(form: &Form<'_>, ui: &mut Ui, id: &AppId, out: &mut Vec<SessionEd
 }
 
 fn add_row(form: &Form<'_>, ui: &mut Ui, out: &mut Vec<SessionEdit>) {
-    Section::fixed("Add app").show(ui, |ui, cx| {
+    let refusal = refusal_help(form.refused, |key| matches!(key, Key::AppSection(_)));
+    if let Some(id) = app_id_section(ui, "Add app", refusal) {
+        out.push(SessionEdit::set(Edit::AddApp(id), "Add app"));
+    }
+}
+
+/// A section called `title` with the "App id" field: the app id committed in this pass. Text that is not an id stays
+/// under the field with the reason, and `refusal` shows when there is none. The Apps panel's add row and the App icons
+/// panel's add-by-id row are this.
+pub(crate) fn app_id_section(ui: &mut Ui, title: &'static str, refusal: Option<Help>) -> Option<AppId> {
+    let mut added = None;
+    Section::fixed(title).show(ui, |ui, cx| {
         let typed_wrong = cx.memory::<NotAnId>().0.clone();
         let mut field = Field::new("App id".to_owned());
-        let refusal = || refusal_help(form.refused, |key| matches!(key, Key::AppSection(_)));
-        if let Some(help) = typed_wrong.map(|why| Help::Status(Tone::Bad, why.into())).or_else(refusal) {
+        if let Some(help) = typed_wrong.map(|why| Help::Status(Tone::Bad, why.into())).or_else(|| refusal.clone()) {
             field = field.help(help);
         }
         let mut verdict = None;
@@ -117,7 +127,7 @@ fn add_row(form: &Form<'_>, ui: &mut Ui, out: &mut Vec<SessionEdit>) {
                 if let EditEvent::Commit { after: text, .. } | EditEvent::Set { after: text, .. } = event {
                     verdict = Some(match AppId::parse(text.trim()) {
                         Ok(id) => {
-                            out.push(SessionEdit::set(Edit::AddApp(id), "Add app"));
+                            added = Some(id);
                             None
                         }
                         Err(error) => Some(error.to_string()),
@@ -129,4 +139,5 @@ fn add_row(form: &Form<'_>, ui: &mut Ui, out: &mut Vec<SessionEdit>) {
             cx.memory::<NotAnId>().0 = verdict;
         }
     });
+    added
 }

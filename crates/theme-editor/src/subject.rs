@@ -1,12 +1,15 @@
 //! The theme under inspection, what the user picked in the panels, and the explanation the panels share.
 
+use crate::app_icons::{AppIconRefusal, AppIconsAction};
 use crate::editing::Refusal;
 use crate::icons::{IconRefusal, IconsAction};
 use crate::session::{CompanionEdit, EditRefused, SessionEdit, SessionKey, Sessions, ThemeSession};
+use craft_theme::app_icons::{AppIconSetDef, AppIconsEdit};
 use craft_theme::icon_pack::{IconPackDef, PackEdit};
 use craft_theme::{AppId, AppSizes, Appearance, ColorToken, Explained, ThemeDef, explain_sized};
-use craft_ui::contract::{MemoProps, PlainData, Tracked};
-use craft_ui::style::{AppIconArt, IconPack, IconPacks};
+use craft_ui::contract::{MemoProps, PlainData, ThemeScope, Tracked};
+use craft_ui::runtime::env::RootEnv;
+use craft_ui::style::{AppIconArt, AppIconSet, AppIconSets, IconPack, IconPacks};
 use egui::{Context, Id};
 use std::sync::Arc;
 
@@ -54,31 +57,88 @@ pub fn explained(ctx: &Context, subject: &ThemeSubject<'_>) -> Arc<Explained> {
     })
 }
 
-/// What the packs a draft draws from are derived from: the library packs the host loaded and the session's pack draft.
-#[derive(Clone, Copy, MemoProps)]
-struct DraftPacks<'a> {
-    library: &'a Tracked<Arc<IconPacks>>,
-    pack: &'a Tracked<Option<Arc<IconPackDef>>>,
+/// A library collection of companions a theme draws from, which a preview shows with the session's draft of one of them
+/// in place of the library's version: the icon packs and the app-icon sets. One derived value, one scope option and one
+/// root setter serve both.
+pub trait DraftLibrary: PlainData + Send + Sync + Sized + 'static {
+    /// What defines one member: the pack or set definition.
+    type Def: PlainData + Send + Sync + 'static;
+    /// The session's draft of the member its theme names.
+    fn draft(session: &ThemeSession) -> &Tracked<Option<Arc<Self::Def>>>;
+    /// Whether the library holds no member equal in content to `def`.
+    fn lacks(&self, def: &Self::Def) -> bool;
+    /// The collection with `def` in place of the library's member of its id.
+    fn with(&self, def: &Self::Def) -> Arc<Self>;
+    /// `scope` drawing from `library` in place of the root's.
+    fn in_scope(scope: ThemeScope, library: Arc<Self>) -> ThemeScope;
+    /// The collection the root holds.
+    fn in_root(env: &RootEnv) -> &Arc<Self>;
+    /// Puts `library` at the root; the root keeps its value when it holds that very one.
+    fn put_in_root(env: &mut RootEnv, library: &Arc<Self>);
 }
 
-/// The icon packs `session`'s draft draws from: the `library` packs with the session's pack draft in place of the
-/// library's version of it, so a preview shows the draft while the root keeps the library's. The library `Arc` itself
-/// without a pack draft. Built again only when the library packs or the pack draft change; one build is shared by
+impl DraftLibrary for IconPacks {
+    type Def = IconPackDef;
+    fn draft(session: &ThemeSession) -> &Tracked<Option<Arc<IconPackDef>>> {
+        session.pack()
+    }
+    fn lacks(&self, def: &IconPackDef) -> bool {
+        self.get(&def.id).is_none_or(|held| held.key() != IconPack::key_of(def))
+    }
+    fn with(&self, def: &IconPackDef) -> Arc<Self> {
+        self.with_pack(def)
+    }
+    fn in_scope(scope: ThemeScope, library: Arc<Self>) -> ThemeScope {
+        scope.icon_packs(library)
+    }
+    fn in_root(env: &RootEnv) -> &Arc<Self> {
+        env.loaded_icon_packs()
+    }
+    fn put_in_root(env: &mut RootEnv, library: &Arc<Self>) {
+        env.set_icon_packs(library);
+    }
+}
+
+impl DraftLibrary for AppIconSets {
+    type Def = AppIconSetDef;
+    fn draft(session: &ThemeSession) -> &Tracked<Option<Arc<AppIconSetDef>>> {
+        session.app_icons()
+    }
+    fn lacks(&self, def: &AppIconSetDef) -> bool {
+        self.get(&def.id).is_none_or(|held| held.key() != AppIconSet::key_of(def))
+    }
+    fn with(&self, def: &AppIconSetDef) -> Arc<Self> {
+        self.with_set(def)
+    }
+    fn in_scope(scope: ThemeScope, library: Arc<Self>) -> ThemeScope {
+        scope.app_icon_sets(library)
+    }
+    fn in_root(env: &RootEnv) -> &Arc<Self> {
+        env.loaded_app_icon_sets()
+    }
+    fn put_in_root(env: &mut RootEnv, library: &Arc<Self>) {
+        env.set_app_icon_sets(library);
+    }
+}
+
+/// The collection `session`'s draft draws from: the `library`'s with the session's draft in place of the library's
+/// version of it, so a preview shows the draft while the root keeps the library's. The library `Arc` itself without a
+/// draft or while the library holds it. Built again only when the library or the draft change; one build is shared by
 /// every caller in a frame.
-pub fn draft_icon_packs(ctx: &Context, session: &ThemeSession, library: &Tracked<Arc<IconPacks>>) -> Arc<IconPacks> {
-    packs_with_draft(ctx, session.pack(), library)
+pub fn draft_library<L: DraftLibrary>(ctx: &Context, session: &ThemeSession, library: &Tracked<Arc<L>>) -> Arc<L> {
+    library_with_draft(ctx, L::draft(session), library)
 }
 
-/// The `library` packs with the pack draft `pack` in place: [`draft_icon_packs`] for a caller that holds the session's
-/// tracked values, with the same shared build.
-pub(crate) fn packs_with_draft(ctx: &Context, pack: &Tracked<Option<Arc<IconPackDef>>>, library: &Tracked<Arc<IconPacks>>) -> Arc<IconPacks> {
-    let key = DraftPacks { library, pack };
-    let built = craft_ui::runtime::derived::derived(ctx, Id::NULL.with("craft-theme-editor.draft-packs"), &key, || match &**pack {
-        Some(pack) if library.get(&pack.id).is_none_or(|held| held.key() != IconPack::key_of(pack)) => Some(library.with_pack(pack)),
+/// [`draft_library`] for a caller that holds the session's tracked draft, with the same shared build.
+pub(crate) fn library_with_draft<L: DraftLibrary>(ctx: &Context, draft: &Tracked<Option<Arc<L::Def>>>, library: &Tracked<Arc<L>>) -> Arc<L> {
+    // The key: the library's and the session's draft.
+    let key = (library, draft);
+    let built = craft_ui::runtime::derived::derived(ctx, Id::NULL.with("craft-theme-editor.draft-library"), &key, || match &**draft {
+        Some(def) if library.lacks(def) => Some(library.with(def)),
         _ => None,
     });
     match &*built {
-        Some(packs) => Arc::clone(packs),
+        Some(library) => Arc::clone(library),
         None => Arc::clone(&**library),
     }
 }
@@ -120,6 +180,14 @@ pub struct ThemeWorkspace {
     pub icon_refusal: Tracked<Option<IconRefusal>>,
     /// What the Icons panel asked for since the host last took it ([`IconsHost::run`](crate::IconsHost::run)).
     pub icon_actions: Vec<IconsAction>,
+    /// The library app-icon sets the host loaded, as the root draws from them; the host sets it when they change.
+    pub app_icon_sets: Tracked<Arc<AppIconSets>>,
+    /// The app picked in the App icons panel.
+    pub app_icon: Tracked<Option<AppId>>,
+    /// Why the last app-icon edit or file was refused, until an app-icon edit is taken.
+    pub app_icon_refusal: Tracked<Option<AppIconRefusal>>,
+    /// What the App icons panel asked for since the host last took it ([`AppIconsHost::run`](crate::AppIconsHost::run)).
+    pub app_icon_actions: Vec<AppIconsAction>,
     /// The suite's apps, which the App icons panel lists; the host supplies them (from the launcher's catalog). Empty
     /// when it has none, and the panel lists the apps the set draft has entries for and the running app.
     pub apps: Tracked<Vec<SuiteApp>>,
@@ -157,12 +225,24 @@ impl ThemeWorkspace {
     pub fn apply(&mut self, document: impl Into<SessionKey>, edits: Vec<SessionEdit>) {
         let Some(session) = self.sessions.get_mut(document) else { return };
         for edit in edits {
-            // A pack edit's refusal names the icon it is about (none for the stroke width); it shows in the Icons panel.
+            // A companion edit's refusal names what it is about (the icon, the app; none for the stroke width); it shows in
+            // the Icons or App icons panel.
             let pack = match &edit {
                 SessionEdit::Companion { edit: CompanionEdit::IconPack(PackEdit::SetIcon { name, .. } | PackEdit::RemoveIcon { name }), .. } => {
                     Some(Some(name.clone()))
                 }
                 SessionEdit::Companion { edit: CompanionEdit::IconPack(_), .. } => Some(None),
+                _ => None,
+            };
+            let icons = match &edit {
+                SessionEdit::Companion { edit: CompanionEdit::AppIcons(edit), .. } => Some(match edit {
+                    AppIconsEdit::SetMaster { app, .. }
+                    | AppIconsEdit::SetSmall { app, .. }
+                    | AppIconsEdit::RemoveSmall { app, .. }
+                    | AppIconsEdit::SetApp { app, .. }
+                    | AppIconsEdit::RemoveApp { app } => app.clone(),
+                    _ => return,
+                }),
                 _ => None,
             };
             let key = match &edit {
@@ -179,21 +259,27 @@ impl ThemeWorkspace {
                 SessionEdit::Commit { .. } => session.live().is_some(),
                 _ => false,
             };
-            match (session.edit(edit), pack) {
-                (Ok(()), pack) => {
+            match session.edit(edit) {
+                Ok(()) => {
                     if clears {
                         session.set_refused(None);
                     }
                     if pack.is_some() && self.icon_refusal.is_some() {
                         *self.icon_refusal = None;
                     }
+                    if icons.is_some() && self.app_icon_refusal.is_some() {
+                        *self.app_icon_refusal = None;
+                    }
                 }
-                (Err(EditRefused::Invalid(errors)), Some(icon)) => {
+                Err(EditRefused::Invalid(errors)) => {
                     let reason = errors.0.first().map_or_else(|| errors.to_string(), craft_theme::format::FormatError::message);
-                    *self.icon_refusal = Some(IconRefusal { icon, reason });
+                    match (pack, icons) {
+                        (Some(icon), _) => *self.icon_refusal = Some(IconRefusal { icon, reason }),
+                        (None, Some(app)) => *self.app_icon_refusal = Some(AppIconRefusal { app: Some(app), reason }),
+                        (None, None) => session.set_refused(key.map(|key| Refusal { key, errors })),
+                    }
                 }
-                (Err(EditRefused::Invalid(errors)), None) => session.set_refused(key.map(|key| Refusal { key, errors })),
-                (Err(_), _) => return,
+                Err(_) => return,
             }
         }
     }

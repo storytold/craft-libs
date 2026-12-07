@@ -388,6 +388,7 @@ fn a_saved_theme_layout_without_the_newer_panels_loads_with_them() {
         PanelId::Tokens,
         PanelId::Library,
         PanelId::Icons,
+        PanelId::AppIcons,
     ] {
         assert!(panels.contains(&panel), "{panel:?} is present");
     }
@@ -637,7 +638,7 @@ fn the_basics_icons_select_lists_a_library_pack_and_idle_frames_do_no_pack_work(
         fixture.idle(1);
     }
     let held = Arc::clone(gallery.borrow().viewer().env.loaded_icon_packs());
-    let derived = [egui::Id::NULL.with("craft-theme-editor.draft-packs"), egui::Id::NULL.with("craft-ui-gallery.shown-sets")];
+    let derived = [egui::Id::NULL.with("craft-theme-editor.draft-library"), egui::Id::NULL.with("craft-ui-gallery.shown-sets")];
     for _ in 0..2 {
         fixture.idle(1);
         let ran: Vec<_> = last_frame_memo_runs(fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(name, ..)| name).collect();
@@ -658,10 +659,13 @@ fn the_basics_app_icons_select_lists_a_library_set_and_idle_frames_do_no_work() 
     library_store(tmp.path()).import(LIBRARY_THEME.as_bytes(), false).unwrap();
     let (gallery, mut fixture) = theme_workspace(tmp.path(), "mine");
     let id = ThemeId::parse_user("mine").unwrap();
-    let select = fixture.by_label("App icons").expect("Basics has the App icons select");
+    // The panel's tab carries the select's name.
+    let app_icons_select =
+        |fixture: &Fixture| fixture.by_role(Role::COMBO_BOX).into_iter().find(|select| fixture.tree().name_of(select.node) == Some("App icons"));
+    let select = app_icons_select(&fixture).expect("Basics has the App icons select");
     // The select is below the fold of the Basics panel's scroll.
     fixture.access(AccessActionKind::ScrollIntoView, &select).settle();
-    let select = fixture.by_label("App icons").expect("Basics has the App icons select");
+    let select = app_icons_select(&fixture).expect("Basics has the App icons select");
     fixture.click(&select).settle();
     let option = fixture.by_label("Aurora app icons").expect("the select offers the library set");
     fixture.click(&option).settle();

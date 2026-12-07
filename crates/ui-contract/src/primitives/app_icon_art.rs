@@ -200,6 +200,11 @@ impl AppIconSet {
             .collect();
         AppIconSet { id: def.id.clone(), key: set_key(def), apps }
     }
+
+    /// The content key the set `def` defines has ([`AppIconSet::key`]), without building the set.
+    pub fn key_of(def: &AppIconSetDef) -> u64 {
+        set_key(def)
+    }
 }
 
 /// The content key of `def`: its id and every app's drawings.
