@@ -78,7 +78,7 @@ pub use navigate::{
     WheelAction, WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
 };
 pub use rotate::{RotateView, RotateViewOutput, RotateViewStyle, ViewTurn};
-pub use tools::{HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
+pub use tools::{CoveredEdges, HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
 pub use zoom_motion::{HoldZoom, ZoomAnimation, ZoomDrag, easing_view};
 
 pub(crate) mod rulers;
@@ -1502,7 +1502,8 @@ impl Container for Canvas<'_> {}
 
 /// `view` inside the document's scroll bounds with Overscroll off: the one clamp of a canvas's view, the canvas's own
 /// and a tool's alike. `bounds` is the document's size and the room, in points, the view may scroll past its edges
-/// ([`ViewTarget::scroll`]). A view with no rect yet, or a canvas without a document, is left as it is.
+/// ([`ViewTarget::scroll`]), in the part of the view the chrome over it leaves ([`ViewTarget::covered`]). A view with no
+/// rect yet, or a canvas without a document, is left as it is.
 fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &NavigationOptions) -> CanvasView {
     if let Some(target) = bounds
         && !target.is_unbounded()
@@ -1510,13 +1511,15 @@ fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &Naviga
         && view.rect.width() > 0.0
         && view.rect.height() > 0.0
     {
-        let document = DocRect::from_origin_size(Point::ZERO, target.document);
-        if target.scroll == ScrollBounds::Image {
-            CanvasScrollbars::clamp_image(&mut view, document);
-        } else {
-            let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
-            CanvasScrollbars::clamp_with_margin(&mut view, document, margin);
-        }
+        tools::in_uncovered(&mut view, target.covered, |view| {
+            let document = DocRect::from_origin_size(Point::ZERO, target.document);
+            if target.scroll == ScrollBounds::Image {
+                CanvasScrollbars::clamp_image(view, document);
+            } else {
+                let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
+                CanvasScrollbars::clamp_with_margin(view, document, margin);
+            }
+        });
     }
     view
 }
