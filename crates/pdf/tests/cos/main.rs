@@ -8,6 +8,7 @@ mod efopen;
 mod encryption;
 mod file_identifier;
 mod generations;
+mod linearized;
 mod oracle;
 mod passwords;
 mod proptests;

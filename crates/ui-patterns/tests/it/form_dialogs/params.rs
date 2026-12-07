@@ -1905,6 +1905,56 @@ fn a_colour_options_picker_opens_at_the_colour_the_resets_leave() {
     assert_eq!(again.color.map(|color| color.to_rgb_array()), Some([1.0, 0.0, 0.0]), "a repeat pick resets nothing");
 }
 
+/// PhotoCraft #13716: text persistence is opt-in and uses the same typed filter as other values.
+#[trial]
+fn remembered_text_is_opt_in_and_explicit_exclusion_wins() {
+    let params = vec![
+        Param::new("path", "Path", ParamKind::text("default")).remember_text(),
+        Param::new("ordinary", "Ordinary", ParamKind::text("default")),
+        Param::new("excluded", "Excluded", ParamKind::text("default")).remember_text().not_remembered(),
+    ];
+    let mut values = DialogFields::new();
+    for key in ["path", "ordinary", "excluded"] {
+        values.set(key, "saved");
+    }
+    let kept = ParamDialog::remembered(&params, &values);
+    assert_eq!(kept.text("path"), Some("saved"));
+    assert!(kept.get("ordinary").is_none() && kept.get("excluded").is_none());
+}
+
+#[trial]
+fn remembered_text_ignores_wrong_types_and_preserves_empty_and_unicode_text() {
+    let params = vec![Param::new("path", "Path", ParamKind::text("default")).remember_text()];
+    for value in [FieldValue::Bool(true), FieldValue::Number(2.0)] {
+        let mut values = DialogFields::new();
+        values.set("path", value);
+        assert!(ParamDialog::remembered(&params, &values).get("path").is_none());
+    }
+    for text in ["", "folder/subfolder", "folder/δ.pcdroplet"] {
+        let mut values = DialogFields::new();
+        values.set("path", text);
+        assert_eq!(ParamDialog::remembered(&params, &values).text("path"), Some(text));
+    }
+}
+
+#[trial]
+fn wrong_typed_remembered_text_and_choices_open_at_defaults() {
+    let params = vec![
+        Param::new("path", "Path", ParamKind::text("default-path")).remember_text(),
+        Param::new("format", "Format", ParamKind::choice(vec![("same".into(), "Same".into())], Some("same".into()))),
+        Param::new("flag", "Flag", ParamKind::bool(false)),
+    ];
+    let mut corrupt = DialogFields::new();
+    corrupt.set("path", true);
+    corrupt.set("format", "missing");
+    corrupt.set("flag", "true");
+    let mut opened = ParamDialog::remembered(&params, &corrupt);
+    open_fields(&params, &mut opened);
+    assert_eq!(opened.text("path"), Some("default-path"));
+    assert_eq!(opened.text("format"), Some("same"));
+    assert_eq!(opened.bool("flag"), Some(false));
+}
+
 fn choice_enter_policy_dialog(submit: bool) -> (Fixture, Rc<RefCell<DialogHost>>, craft_ui::dialog::DialogId) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let shown = host.clone();

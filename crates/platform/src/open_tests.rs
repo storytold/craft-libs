@@ -1,5 +1,33 @@
 //! `craft_platform::open`.
 
+// A launcher started without waiting (`xdg-open`, `open`, an editor) is waited for on its own thread, so once it
+// ends it is reaped and leaves no zombie process behind.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_launched_process_is_reaped_once_it_ends() {
+    use crate::open::{spawn_reaped, start};
+    use std::process::Command;
+    let command = || {
+        if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "exit 0"]);
+            c
+        } else {
+            Command::new("true")
+        }
+    };
+    let status = spawn_reaped(command()).unwrap().join().unwrap();
+    assert!(status.is_some_and(|s| s.success()), "the launcher was not waited for: {status:?}");
+    // The path `open_external` and `open_with` take reaps outside Windows; on Windows the handle is just closed.
+    let reaper = start(command()).unwrap();
+    if cfg!(windows) {
+        assert!(reaper.is_none());
+    } else {
+        let status = reaper.expect("a reaper outside Windows").join().unwrap();
+        assert!(status.is_some_and(|s| s.success()), "open_external's launcher was not waited for: {status:?}");
+    }
+}
+
 // Requests heard on another thread (a second launch, an Apple Event) reach the UI once each, in
 // the order they arrived, an open for an action never merged with a plain open, and each wakes
 // the UI: a lost wake leaves a file unopened until the user moves the mouse.
