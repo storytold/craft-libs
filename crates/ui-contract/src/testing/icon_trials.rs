@@ -3,7 +3,7 @@
 //! in every set, library packs drawn first with their gaps and refused drawings falling back, a theme scope's pack
 //! beside the root's, app icons' ordered colour runs and disabled silhouettes, and an app icon's layers by class.
 
-use crate::primitives::svg_set::icons_split;
+use crate::primitives::svg_set::{drawings_checked, icons_split};
 use crate::primitives::{
     AppIcons, Class, DataMode, Draw, DrawEnv, FlagMark, Glyph, IconSet, IconSpec, Layer, Mirror, PaintRecord, SvgIcon, TextRun, icon_names,
     paint_icon, register_app_icons,
@@ -104,16 +104,23 @@ const LEFT_BAR: &str =
     "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect x=\"2\" y=\"4\" width=\"8\" height=\"16\" fill=\"black\"/></svg>";
 const NOT_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect";
 
+/// The library pack `LIBRARY_PACK` with the drawings `icons`.
+fn pack_def(icons: &[(&str, &str)]) -> Option<Arc<IconPackDef>> {
+    IconPackId::parse_user(LIBRARY_PACK).ok().map(|id| {
+        Arc::new(IconPackDef {
+            id,
+            name: "Squares".to_owned(),
+            version: 1,
+            base: None,
+            stroke_width: None,
+            icons: icons.iter().map(|(name, svg)| ((*name).to_owned(), Arc::from(*svg))).collect::<BTreeMap<_, _>>(),
+        })
+    })
+}
+
 /// The packs holding one library pack `LIBRARY_PACK` with the drawings `icons`, following `held`.
 fn packs_of(held: &Arc<IconPacks>, icons: &[(&str, &str)]) -> Arc<IconPacks> {
-    let def = IconPackId::parse_user(LIBRARY_PACK).ok().map(|id| IconPackDef {
-        id,
-        name: "Squares".to_owned(),
-        version: 1,
-        base: None,
-        stroke_width: None,
-        icons: icons.iter().map(|(name, svg)| ((*name).to_owned(), Arc::from(*svg))).collect::<BTreeMap<_, _>>(),
-    });
+    let def = pack_def(icons);
     let packs = IconPacks::follow(held, def.iter());
     assert_eq!(packs.iter().map(|pack| pack.id().as_str()).collect::<Vec<_>>(), [LIBRARY_PACK]);
     packs
@@ -192,6 +199,27 @@ fn a_theme_scope_naming_a_library_pack_draws_it_while_the_root_keeps_the_default
     assert!(Arc::ptr_eq(&again, &replaced), "the same packs keep their Arc");
 }
 
+/// Following a pack parses none of its drawings: each is checked at its first lookup, so a theme switch builds a
+/// large pack without parsing it. The same definition keeps the packs, and one of equal content keeps the pack.
+#[trial]
+fn a_followed_pack_parses_each_drawing_at_its_first_lookup_and_keeps_its_pack_for_the_same_definition() {
+    let square = std::str::from_utf8(SQUARE).unwrap_or_default();
+    let def = pack_def(&[("close", square), ("chevron_left", NOT_SVG), ("chevron_right", LEFT_BAR)]);
+    let packs = IconPacks::follow(&Arc::default(), def.iter());
+    let Some(pack) = packs.iter().next() else { panic!("the pack is followed") };
+    assert_eq!(drawings_checked(pack), 0, "following parses no drawing");
+    assert!(pack.draws("close"));
+    assert_eq!(drawings_checked(pack), 1, "a lookup parses only the drawing it names");
+    assert!(!pack.draws("chevron_left"), "a drawing that fails to parse is passed over");
+    assert!(!pack.draws("chevron_left"));
+    assert_eq!(drawings_checked(pack), 2, "each drawing is parsed once");
+
+    assert!(Arc::ptr_eq(&IconPacks::follow(&packs, def.iter()), &packs), "the same definition keeps the packs");
+    let reread = def.as_deref().cloned().map(Arc::new);
+    let again = IconPacks::follow(&packs, reread.iter());
+    assert!(again.iter().next().is_some_and(|kept| Arc::ptr_eq(kept, pack)), "a definition of equal content keeps the pack");
+}
+
 #[trial]
 fn a_scope_with_its_own_packs_draws_the_draft_while_the_root_keeps_the_library_pack() {
     let square = std::str::from_utf8(SQUARE).unwrap_or_default();
@@ -232,13 +260,15 @@ fn a_scope_with_its_own_packs_draws_the_draft_while_the_root_keeps_the_library_p
 fn a_library_pack_falls_back_to_its_base_set_and_an_unknown_base_to_the_default() {
     let square = std::str::from_utf8(SQUARE).unwrap_or_default();
     let packs_with_base = |base: Option<&str>| {
-        let def = IconPackId::parse_user(LIBRARY_PACK).ok().map(|id| IconPackDef {
-            id,
-            name: "Squares".to_owned(),
-            version: 1,
-            base: base.and_then(|base| IconPackId::parse(base).ok()),
-            stroke_width: None,
-            icons: [("search".to_owned(), Arc::from(square))].into_iter().collect::<BTreeMap<_, _>>(),
+        let def = IconPackId::parse_user(LIBRARY_PACK).ok().map(|id| {
+            Arc::new(IconPackDef {
+                id,
+                name: "Squares".to_owned(),
+                version: 1,
+                base: base.and_then(|base| IconPackId::parse(base).ok()),
+                stroke_width: None,
+                icons: [("search".to_owned(), Arc::from(square))].into_iter().collect::<BTreeMap<_, _>>(),
+            })
         });
         IconPacks::follow(&Arc::default(), def.iter())
     };

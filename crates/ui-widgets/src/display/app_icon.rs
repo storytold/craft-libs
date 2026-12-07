@@ -2,10 +2,9 @@
 //! start-page tiles and the dialogs that name the app.
 
 use super::display_sense;
-use super::picture::store;
 use crate::contract::{Access, Common, Component, Cx, DisabledLook, MeasureCx, PaintUi, Props as _, Role};
 use crate::list::ThumbSize;
-use crate::primitives::{Revision, TextureState, fit_rect};
+use crate::primitives::{LoadedPicture, LoaderOptions, Priority, Revision, TextureLoader, TextureState, TextureStoreOptions, fit_rect};
 use crate::runtime::env::{EnvView, Label};
 use crate::style::{AppIconArt, ComponentStyle, StyleCx};
 use craft_behavior::{Metrics, Sense};
@@ -139,19 +138,18 @@ impl Component for AppIcon {
         (art.key(), drawing, pixels).hash(&mut hasher);
         // Keyed by content, not by instance: every place that shows this icon at this size shares one raster.
         let key = (Id::NULL, hasher.finish());
-        let store = store(&cx.ctx);
-        let texture = match store.state(&cx.ctx, &key, Revision::default()) {
-            TextureState::Ready(texture) => texture,
-            TextureState::Empty | TextureState::Failed { .. } => return,
-            _ => match art.rasterise(drawing, pixels) {
-                Some(image) => store.put(&cx.ctx, key, Revision::default(), image),
+        let job = || {
+            let id = cx.resolved.id.clone();
+            move |_: &_| match art.rasterise(drawing, pixels) {
+                Some(image) => Ok(LoadedPicture::Image(image)),
                 None => {
-                    log::error!("app icon {:?}: the {drawing:?} drawing does not draw at {pixels} px", cx.resolved.id);
-                    store.put_empty(&cx.ctx, key, Revision::default());
-                    return;
+                    log::error!("app icon {id:?}: the {drawing:?} drawing does not draw at {pixels} px");
+                    Ok(LoadedPicture::Blank)
                 }
-            },
+            }
         };
+        // Until the raster lands the icon draws nothing, as for a drawing that does not draw.
+        let TextureState::Ready(texture) = loader(&cx.ctx).request(&cx.ctx, &key, Revision::default(), Priority::VISIBLE, job) else { return };
         let target = fit_rect(cx.content_rect, texture.size_vec2());
         // The store packs, so the texture is the icon's part of a shared page.
         ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
@@ -160,4 +158,10 @@ impl Component for AppIcon {
     fn finish(self, cx: Cx<'_, Self>) -> Response {
         cx.response.clone()
     }
+}
+
+/// The app icons' rasters of `ctx`, made on the loader's lanes so a large master never decodes in a frame: packed,
+/// so the many small icons share a few page textures.
+fn loader(ctx: &egui::Context) -> TextureLoader<(Id, u64)> {
+    TextureLoader::in_context(ctx, "app-icon", LoaderOptions::new().store(TextureStoreOptions::thumbnails().packed_small()))
 }

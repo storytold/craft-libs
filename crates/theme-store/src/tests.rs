@@ -383,6 +383,21 @@ fn shared_theme_json(id: &str, pack: &str, set: &str) -> String {
     theme_json(id, &format!(r#","icon_pack":"{pack_id}","app_icons":"{set_id}","x_kept":[1, 2],"embedded":{{"icon_pack":{pack},"app_icons":{set}}}"#))
 }
 
+/// A shared theme file whose `embedded` holds no set (an empty object, or null) imports as a plain theme, stored
+/// without the key and otherwise byte for byte.
+#[trial]
+fn a_shared_theme_with_nothing_embedded_imports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = open(tmp.path());
+    for (stem, embedded) in [("empty", "{}"), ("null", "null")] {
+        let file = theme_json(stem, &format!(r#","x_kept":[1, 2],"embedded":{embedded}"#));
+        let imported = store.import(file.as_bytes(), false).unwrap_or_else(|error| panic!("{stem}: {error}"));
+        assert!(imported.installed.is_empty());
+        let stored = fs::read_to_string(tmp.path().join("library").join(format!("{stem}.json"))).unwrap();
+        assert!(!stored.contains("embedded") && stored.contains(r#""x_kept":[1, 2]"#), "{stored}");
+    }
+}
+
 /// Adding a theme file that carries its sets installs them, reuses sets the library already holds with the same
 /// content, copies a set whose id is taken by other content, and stores the theme naming what it got, without
 /// `embedded`.

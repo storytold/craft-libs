@@ -248,11 +248,11 @@ fn root_env(options: &Options) -> RootEnv {
     if let Some(file) = &options.theme_file {
         env.set_library_theme(Arc::new(ThemeDef::clone(&file.theme)));
         if let Some(pack) = &file.embedded.icon_pack {
-            let packs = IconPacks::follow(env.loaded_icon_packs(), [&pack.pack]);
+            let packs = IconPacks::follow(env.loaded_icon_packs(), [&Arc::new(pack.pack.clone())]);
             env.set_icon_packs(&packs);
         }
         if let Some(set) = &file.embedded.app_icons {
-            let sets = AppIconSets::follow(env.loaded_app_icon_sets(), [&set.set]);
+            let sets = AppIconSets::follow(env.loaded_app_icon_sets(), [&Arc::new(set.set.clone())]);
             env.set_app_icon_sets(&sets);
         }
     }

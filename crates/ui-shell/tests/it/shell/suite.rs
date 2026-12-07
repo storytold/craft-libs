@@ -1,7 +1,7 @@
 //! An app that follows the suite shows the suite's selection and library themes, its own choice over them, and keeps
 //! its accent; a frame with nothing new resolves no tokens.
 
-use craft_host::{AppIconSource, AppInfo, Host};
+use craft_host::{AppIconSource, AppInfo, Host, InlineJobs};
 use craft_theme::{AccentSeeds, AppChoice, AppDefaults, ColorToken, ComponentSet, Mode, ModeChoice, Rgba, Size, ThemeId, ThemePair};
 use craft_theme_store::testing::{SAMPLE_THEME_JSON, sample_colors};
 use craft_theme_store::{Op, SelectionChange, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
@@ -96,12 +96,21 @@ fn the_root_takes_the_suite_selection_after_the_wake() {
     }
     assert_eq!(shown.root.theme_id(), &graphite.id, "the suite's theme");
 
+    // An open Appearance page reads the client every frame; reading it is no change.
     let resolves = root_token_resolves(&frames.ctx);
     for _ in 0..3 {
+        let _ = follow.client().view();
         let idle = frame(&mut frames, &mut follow, &app, &[]);
         assert!(!idle.synced, "nothing new in the suite");
+        assert!(Arc::ptr_eq(idle.root.loaded_icon_packs(), shown.root.loaded_icon_packs()), "no pack follow");
+        assert!(Arc::ptr_eq(idle.root.loaded_app_icon_sets(), shown.root.loaded_app_icon_sets()), "no set follow");
     }
     assert_eq!(root_token_resolves(&frames.ctx), resolves, "an idle frame resolves no tokens");
+
+    // A pick on the page shows from the next frame, before the watcher has answered it.
+    follow.client().change(SelectionChange::mode(ModeChoice::Dark));
+    let picked = frame(&mut frames, &mut follow, &app, &[]);
+    assert!(picked.synced && picked.root.mode == ModeChoice::Dark, "the page's pick shows at once");
 }
 
 /// A library theme the suite picked resolves from its file; the file saved over resolves once more, with its new
@@ -234,17 +243,24 @@ fn a_followed_theme_naming_an_app_icon_set_wins_over_the_shipped_icon() {
     let watch = SuiteWatch::inline(Store::open(&SuiteDir::at(dir.path()), StoreOptions::new("this app")), || {});
     let mut follow = SuiteFollow::new(SuiteClient::new(watch), defaults());
     const MASTER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="blue"/></svg>"#;
-    let host = Arc::new(Host::builder(AppInfo { id: ICON_APP, name: "Icon app", version: "1.0" }).app_icon(AppIconSource::new(MASTER)).build());
+    // Inline jobs: a raster's job runs when it is queued, so it lands in the next frame.
+    let host = Arc::new(
+        Host::builder(AppInfo { id: ICON_APP, name: "Icon app", version: "1.0" })
+            .app_icon(AppIconSource::new(MASTER))
+            .jobs(Arc::new(InlineJobs))
+            .build(),
+    );
     let shipped = AppIconArt::of_source(&AppIconSource::new(MASTER)).map(|art| art.key());
     let mut frames = Frames::new();
     frames.record_paint();
     let app = RootEnv::new();
 
-    let (shown, root, uploads) = icon_frame(&mut frames, &mut follow, &app, &host);
+    let (shown, root, _) = icon_frame(&mut frames, &mut follow, &app, &host);
     let entry = root.loaded_app_icon_sets().get(&set_id).and_then(|set| set.get(ICON_APP)).map(|art| art.key());
     assert!(entry.is_some() && entry != shipped, "the set is loaded with an entry for the app");
     assert_eq!(shown.as_ref().map(|art| art.key()), entry, "the set's icon wins over the shipped one");
-    assert!(uploads > 0, "the icon is rasterised once");
+    let (_, _, uploads) = icon_frame(&mut frames, &mut follow, &app, &host);
+    assert!(uploads > 0, "the raster made by its job lands in the next frame");
 
     let resolves = root_token_resolves(&frames.ctx);
     for _ in 0..3 {

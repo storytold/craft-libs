@@ -254,9 +254,9 @@ impl Snapshot {
 ///
 /// The worker thread ("craft-theme-watch") checks `selection.json`'s stamp every
 /// [`STAT_INTERVAL`] and parses it only when it changed, compares its bytes every
-/// [`VERIFY_INTERVAL`], re-lists the library's themes and icon packs only when `library_revision` changes or on
-/// [`Op::Rescan`] (parsing only changed files), and re-reads the themes and packs in use only when their
-/// stamps change. Each change publishes a new [`Snapshot`], bumps [`generation`](Self::generation)
+/// [`VERIFY_INTERVAL`], re-lists the library's themes, icon packs and app-icon sets only when `library_revision`
+/// changes or on [`Op::Rescan`] (parsing only changed files), and re-reads the themes, packs and sets in use only when
+/// their stamps change. Each change publishes a new [`Snapshot`], bumps [`generation`](Self::generation)
 /// and calls `wake` once; an unchanged poll does neither.
 ///
 /// Without a folder (and on `wasm32`) there is no thread: operations run inside

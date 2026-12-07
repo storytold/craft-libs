@@ -17,7 +17,7 @@ pub(crate) mod text_measure;
 mod tokens;
 
 pub use app_icons::{AppIconArt, AppIconDrawing, AppIconSet, AppIconSets};
-pub(crate) use app_icons::{Art, small_index};
+pub(crate) use app_icons::{Art, SetEntry, small_index};
 pub use cache::{Accepted, accepted_variant};
 pub use craft_behavior::{ControlMetrics, Insets, Metrics};
 #[doc(hidden)]
