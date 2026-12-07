@@ -34,6 +34,9 @@ pub struct Opening {
     /// The height of the work area of the monitor an OS window opens on, in desktop points, when the window opens at
     /// a size its content sets ([`opening`]'s `shown`) and the platform lists that monitor. `None` otherwise.
     pub room: Option<f32>,
+    /// The scale of the placement an OS window with [`room`](Self::room) opens from: its pixels per desktop point.
+    /// `None` otherwise.
+    pub scale: Option<f32>,
 }
 
 /// Whether the groups of panels with `specs` open OS windows: the dock's `config` turns them on, the platform opens
@@ -83,8 +86,9 @@ pub fn restore<P>(ctx: &Context, window: &Floating<P>) -> Rect {
 /// [`restore`], for a window that shows at `shown` when its content sets its size (a column with steps), else at
 /// its placement's size: placed for that size, and moved the least that puts it fully in the work area of the monitor
 /// it lands on. With the rect, that work area's height. A window taller than the work area keeps its top there.
-/// With `chosen_at`, the window lands where it would at that size instead, and shows at `shown` there.
-fn restored<P>(ctx: &Context, window: &Floating<P>, shown: Option<Vec2>, chosen_at: Option<Vec2>) -> (Rect, Option<f32>) {
+/// With `chosen_at`, the window lands where it would at that size instead, and shows at `shown` there. With the
+/// height, the placement's scale, where the window opens at a saved place.
+fn restored<P>(ctx: &Context, window: &Floating<P>, shown: Option<Vec2>, chosen_at: Option<Vec2>) -> (Rect, Option<f32>, Option<f32>) {
     let host = WindowHost::of(ctx);
     let monitors = host.monitors();
     let main = host.facts(ViewportId::ROOT);
@@ -99,18 +103,17 @@ fn restored<P>(ctx: &Context, window: &Floating<P>, shown: Option<Vec2>, chosen_
     }
     let size = shown.unwrap_or(window.rect.size());
     let mut placed = place(saved.as_ref(), &monitors, home, &Defaults::new(size.into(), [1.0; 2]));
-    // A window placed on its saved monitor at `chosen_at` starts from its saved place there, which the work area
-    // below moves only as far as `shown` needs.
+    // A window placed on its saved monitor at `chosen_at` starts from its saved place there, in pixels at the scale
+    // the placement chose, which the work area below moves only as far as `shown` needs.
     if chosen_at.is_some()
         && let Some(own) = window.native.as_ref().filter(|own| own.position().is_some() && own.monitor.is_some() && own.monitor == placed.monitor)
     {
         placed.normal.pos = own.normal.pos;
         placed.position_px = own.position_px;
-        placed.scale = own.scale;
     }
     let at = placed.position().map(Pos2::from).or_else(|| main.map(|facts| facts.inner.min + window.rect.min.to_vec2()));
     let rect = Rect::from_min_size(at.unwrap_or(window.rect.min), shown.unwrap_or(Vec2::from(placed.normal.size)));
-    let Some(size) = shown else { return (rect, None) };
+    let Some(size) = shown else { return (rect, None, None) };
     // The rect's corner in desktop pixels: a saved place's at the placement's scale, and a place in the main window's
     // points at that scale and the interface zoom.
     let zoom = ctx.zoom_factor();
@@ -127,7 +130,7 @@ fn restored<P>(ctx: &Context, window: &Floating<P>, shown: Option<Vec2>, chosen_
         })
     };
     let Some(on) = by_key.or_else(under_corner).or_else(|| monitor_of(&monitors, Rect::from_min_max(corner, rect.max * scale))) else {
-        return (rect, None);
+        return (rect, None, None);
     };
     // The window lays out at its monitor's own scale and the interface zoom: its content's room is the work area in
     // those points, and it covers its size in them in pixels.
@@ -136,7 +139,7 @@ fn restored<P>(ctx: &Context, window: &Floating<P>, shown: Option<Vec2>, chosen_
     let work = on.work_points_at(1.0);
     let spans = size * own;
     let min = corner.min(work.max - spans).max(work.min) / scale;
-    (Rect::from_min_size(min, size), Some(room))
+    (Rect::from_min_size(min, size), Some(room), saved_place.then_some(placed.scale))
 }
 
 /// How `window` shows: in an OS window where `config`, the platform and its panels allow one, else in the app window
@@ -174,7 +177,7 @@ pub fn rewrapped<P>(
     shown: Option<Vec2>,
     chosen_at: Option<Vec2>,
 ) -> Opening {
-    let layer = Opening { rect: window.rect, spec: None, waits: false, room: None };
+    let layer = Opening { rect: window.rect, spec: None, waits: false, room: None, scale: None };
     if !allowed(ctx, config, specs) {
         return layer;
     }
@@ -189,11 +192,11 @@ pub fn rewrapped<P>(
         let at = native.position()?;
         Some(Rect::from_min_size(Pos2::from(at), Vec2::from(native.normal.size)))
     });
-    let (rect, room) = match recorded {
-        Some(rect) => (rect, None),
+    let (rect, room, scale) = match recorded {
+        Some(rect) => (rect, None, None),
         None => restored(ctx, window, shown, chosen_at),
     };
-    Opening { rect, spec: Some(spec_for(specs)), waits: false, room }
+    Opening { rect, spec: Some(spec_for(specs)), waits: false, room, scale: room.and(scale) }
 }
 
 /// Asks for the pass in which a group that waits to open its OS window ([`Opening::waits`]) opens it: the next one once

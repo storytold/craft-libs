@@ -2127,12 +2127,20 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             None => (opening, width, content),
         };
-        // A saved place the work area moved the window from is recorded as the place it opens at, which it keeps.
-        let saved = opening.room.and(window.native.as_ref()).and_then(|saved| saved.position());
-        if saved.is_some_and(|at| (Pos2::from(at) - opening.rect.min).length() > 0.5)
-            && let Some(rect) = native::in_app(&ctx, opening.rect)
-        {
-            self.report.actions.extend(native::dropped(&ctx, window, rect));
+        // A saved place the work area moved the window from, or saved at another scale than the one it opens at, is
+        // recorded as the place it opens at, at that scale, which it keeps.
+        let saved = opening.room.and(window.native.as_ref()).filter(|saved| saved.position().is_some());
+        if let (Some(saved), Some(scale)) = (saved, opening.scale) {
+            let mut at_scale = window.clone();
+            if let Some(native) = at_scale.native.as_mut() {
+                native.scale = scale;
+            }
+            let moved = saved.position().is_some_and(|at| (Pos2::from(at) - opening.rect.min).length() > 0.5);
+            if (moved || saved.scale != scale)
+                && let Some(rect) = native::in_app(&ctx, opening.rect)
+            {
+                self.report.actions.extend(native::dropped(&ctx, &at_scale, rect));
+            }
         }
         (opening, width, content)
     }

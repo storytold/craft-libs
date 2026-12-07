@@ -916,6 +916,33 @@ fn a_native_stepped_palette_that_wraps_keeps_its_saved_place_where_it_fits() {
     assert_eq!(at.min, Pos2::new(100.0, 40.0), "the window keeps its saved place: {at:?}");
 }
 
+/// A native stepped palette that wraps to more steps, saved below its monitor at another scale, opens inside that
+/// monitor's work area in the points of the monitor's current scale.
+#[trial]
+fn a_native_stepped_palette_that_wraps_opens_on_screen_after_a_scale_change() {
+    let system = Arc::new(FakeSystem::new());
+    let key = MonitorKey::new("Display", [3840, 2160]);
+    system.set_monitors(vec![Monitor::new(key.clone(), [0, 0], [3840, 2160], 2.0).with_work_px([0, 0], [3840, 2080])]);
+    let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+    let mut palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(192.0, 240.0)));
+    let mut saved = Placement::new([40.0, 240.0], 1.0);
+    saved.position_px = Some([3000, 3000]);
+    saved.monitor = Some(key);
+    palette.native = Some(saved);
+    let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 128);
+    let (opening, _) = dock.frame(vec![]);
+    let recorded = opening.iter().find_map(|action| match action {
+        Action::SetNative { placement: Some(placement), .. } => Some((placement.position_px, placement.scale)),
+        _ => None,
+    });
+    let at = opened_palette(&mut dock);
+    assert!(palette_steps(&dock).is_some_and(|steps| steps > 1), "the column wraps to fit the work area");
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1040.0));
+    assert!(work.contains_rect(at), "the window is inside the work area in the monitor's points: {at:?}");
+    let pixels = [(at.min.x * 2.0).round() as i32, (at.min.y * 2.0).round() as i32];
+    assert_eq!(recorded, Some((Some(pixels), 2.0)), "the opening pass records its place in the monitor's pixels: {opening:?}");
+}
+
 /// A native stepped palette with no saved place opens where its group sits in the main window, on the monitor there,
 /// when the main window spans two monitors.
 #[trial]
