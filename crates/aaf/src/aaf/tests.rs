@@ -969,6 +969,120 @@ fn a_turnover_with_embedded_audio_is_refused_as_embedded_however_large() {
     assert!(error.contains("Embedded essence unsupported"), "{error}");
 }
 
+/// The audio turnover's object tree, to change before writing it back.
+fn turnover_root() -> Obj {
+    store::read(&audio_turnover()).unwrap()
+}
+
+fn turnover_mobs(root: &mut Obj) -> &mut Vec<Obj> {
+    objs_mut(strong_mut(strong_mut(root, pid::ROOT_HEADER), pid::CONTENT), pid::MOBS)
+}
+
+/// The first composition track's sequence of components.
+fn turnover_track(root: &mut Obj) -> &mut Obj {
+    let comp = turnover_mobs(root).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    objs_mut(comp, pid::SLOTS)
+        .iter_mut()
+        .filter_map(|s| s.get(pid::SEGMENT).is_some().then(|| strong_mut(s, pid::SEGMENT)))
+        .find(|seg| seg.class == cls::SEQUENCE && seg.objs(pid::COMPONENTS).iter().any(|c| c.class == cls::SOURCE_CLIP))
+        .unwrap()
+}
+
+fn turnover_error(root: &Obj) -> String {
+    turnover::read(&store::write(root, craft_cfb::Version::V4).unwrap(), None).err().map(|e| e.to_string()).unwrap_or_default()
+}
+
+#[test]
+fn damaged_turnovers_never_panic() {
+    let bytes = audio_turnover();
+    for cut in (0..bytes.len()).step_by(97) {
+        let _ = turnover::read(&bytes[..cut], None);
+    }
+    let mut seed = 0x5A5A_4321_8765_CBA9u64;
+    for _ in 0..400 {
+        let mut g = bytes.clone();
+        for _ in 0..8 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let at = (seed as usize) % g.len();
+            g[at] = (seed >> 40) as u8;
+        }
+        let _ = turnover::read(&g, None);
+    }
+}
+
+#[test]
+fn a_master_clip_that_points_back_to_itself_is_refused() {
+    let mut root = turnover_root();
+    let master = turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::MASTER_MOB).unwrap();
+    let own = master.mob_id(pid::MOB_ID).unwrap();
+    let slot = &mut objs_mut(master, pid::SLOTS)[0];
+    let slot_id = slot.u32(pid::SLOT_ID).unwrap();
+    let segment = strong_mut(slot, pid::SEGMENT);
+    let clip = if segment.class == cls::SEQUENCE { &mut objs_mut(segment, pid::COMPONENTS)[0] } else { segment };
+    clip.set(pid::SOURCE_ID, Value::Data(own.to_vec())).set(pid::SOURCE_MOB_SLOT_ID, Value::Data(slot_id.to_le_bytes().to_vec()));
+    let error = turnover_error(&root);
+    assert!(error.contains("Cyclic"), "{error}");
+}
+
+#[test]
+fn audio_components_past_the_turnover_limit_are_refused() {
+    let mut root = turnover_root();
+    let track = turnover_track(&mut root);
+    let components = objs_mut(track, pid::COMPONENTS);
+    let filler = Obj::new(cls::FILLER)
+        .with(pid::DATA_DEFINITION, components[0].get(pid::DATA_DEFINITION).unwrap().clone())
+        .data_prop(pid::LENGTH, 1i64.to_le_bytes().to_vec());
+    components.resize(100_001, filler);
+    let error = turnover_error(&root);
+    assert!(error.contains("Too many audio components"), "{error}");
+}
+
+#[test]
+fn a_source_id_longer_than_a_mob_id_is_missing() {
+    let mut root = turnover_root();
+    let clip = objs_mut(turnover_track(&mut root), pid::COMPONENTS).iter_mut().find(|c| c.class == cls::SOURCE_CLIP).unwrap();
+    let mut id = clip.mob_id(pid::SOURCE_ID).unwrap().to_vec();
+    id.push(0);
+    clip.set(pid::SOURCE_ID, Value::Data(id));
+    let error = turnover_error(&root);
+    assert!(error.contains("Missing source mob ID"), "{error}");
+}
+
+#[test]
+fn the_turnover_profile_has_tighter_storage_limits_than_the_general_reader() {
+    // `objects` extra objects, each with `props` unknown properties of 60,000 bytes (the most one
+    // property holds), so each object's property stream is `props` × 60,000 bytes.
+    let padded = |objects: usize, props: u16| {
+        let mut root = turnover_root();
+        let mut pad = Obj::new(cls::FILLER);
+        for p in 0..props {
+            pad.set(0xF000 + p, Value::Data(vec![0x5a; 60_000]));
+        }
+        let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+        content.set(0xF000, Value::StrongVec(vec![pad; objects]));
+        store::write(&root, craft_cfb::Version::V4).unwrap()
+    };
+    let refused = |bytes: &[u8]| {
+        assert!(store::read(bytes).is_ok(), "the general reader accepts it");
+        turnover::read(bytes, None).err().map(|e| e.to_string()).unwrap_or_default()
+    };
+    // One 36 MB property stream: over the profile's 32 MiB stream limit.
+    let error = refused(&padded(1, 600));
+    assert!(error.contains("limit"), "{error}");
+    // Five 27 MB streams: each under that limit, together over the profile's 128 MiB budget.
+    // (the remaining budget caps the fifth read, so the stream reader reports it)
+    let error = refused(&padded(5, 450));
+    assert!(error.contains("limit"), "{error}");
+    // Over 400,000 directory entries: each object is a storage and a property stream.
+    let mut root = turnover_root();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    content.set(0xF000, Value::StrongVec(vec![Obj::new(cls::FILLER); 200_001]));
+    let error = refused(&store::write(&root, craft_cfb::Version::V4).unwrap());
+    assert!(error.contains("limit"), "{error}");
+}
+
 #[test]
 fn turnover_tracks_keep_trailing_filler_and_all_filler_length() {
     let rate = FrameRate::FPS_24;
