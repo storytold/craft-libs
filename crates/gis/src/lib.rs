@@ -14,8 +14,8 @@
 //! into, a GeoJSON geometry collection may nest 16 deep, and damaged records are skipped and
 //! counted instead of failing the whole file. The limits bound the decoded output, not the
 //! parse: a GeoJSON document is parsed whole into a JSON tree before they apply, so its working
-//! memory grows with the input. Callers that read untrusted files should cap the input size. Placing the features in a document (projection,
-//! layers, labels, units) stays in each app.
+//! memory grows with the input. Callers that read untrusted files should cap the input size.
+//! Placing the features in a document (projection, layers, labels, units) stays in each app.
 
 pub mod dbf;
 mod geojson;
