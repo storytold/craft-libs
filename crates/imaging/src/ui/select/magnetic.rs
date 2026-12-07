@@ -488,9 +488,8 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         if self.tool.outline.as_ref().is_some_and(|o| !o.down) { ToolClaims::NONE.keyboard().deletes() } else { ToolClaims::NONE }
     }
 
-    /// With an outline open, where a click closes it and while Cmd is held: the arrow with the lasso icon and the close
-    /// badge. Otherwise the width circle under the canvas's precise cursor (`width * zoom`, at least the slop), else the
-    /// arrow on the pointer with the lasso icon beside it and the operation's badge.
+    /// The width circle under the canvas's precise cursor (`width * zoom`, at least the slop); otherwise the arrow on
+    /// the pointer with the lasso icon beside it and the operation's badge.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
         if let Some(o) = &tool.outline
