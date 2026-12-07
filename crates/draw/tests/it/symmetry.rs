@@ -82,6 +82,53 @@ fn selected_path_requires_active_symmetry_target_and_permission_while_legacy_row
     assert!(fixture.by_label("Selected Path").is_none());
 }
 
+#[trial]
+fn last_used_follows_off_and_hide_ends_the_menu_named_show_while_hidden() {
+    use craft_draw::ui::symmetry::{SymmetryChoice, SymmetryCommand, SymmetryMenu};
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::{cell::RefCell, rc::Rc};
+
+    let open = |current: SymmetryChoice, last_used: bool, hidden: bool| {
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&picked);
+        let mut fixture = Fixture::new(move |ui| {
+            let menu = SymmetryMenu::new("Symmetry", &current).selection_marks(false).last_used(last_used).selected_path(false);
+            if let Some(command) = menu.can_transform(true).hidden(hidden).show(ui).command {
+                seen.borrow_mut().push(command);
+            }
+        });
+        fixture.settle();
+        let button = fixture.by_label("Set painting symmetry options").expect("the symmetry button");
+        fixture.click(&button).settle();
+        (fixture, picked)
+    };
+
+    let (mut fixture, picked) = open(SymmetryChoice::Off, true, false);
+    let rows = fixture.by_role(Role::MENU_ITEM);
+    let names: Vec<_> = rows.iter().filter_map(|row| fixture.tree().name_of(row.node)).collect();
+    let off = names.iter().position(|name| *name == "Symmetry Off").expect("Symmetry Off");
+    let last = names.iter().position(|name| *name == "Last Used Symmetry").expect("Last Used Symmetry");
+    let vertical = names.iter().position(|name| *name == "Vertical").expect("the types");
+    let transform = names.iter().position(|name| *name == "Transform Symmetry").expect("Transform Symmetry");
+    let hide = names.iter().position(|name| *name == "Hide Symmetry").expect("Hide Symmetry");
+    assert!(off < last && last < vertical && transform < hide, "{names:?}");
+    assert_eq!(hide, names.len() - 1, "Hide Symmetry is the last row");
+    let hide = fixture.by_label("Hide Symmetry").expect("the hide row");
+    assert!(fixture.tree().is_disabled_key(hide.node), "nothing to hide while symmetry is off");
+    let last = fixture.by_label("Last Used Symmetry").expect("the last used row");
+    fixture.click(&last).settle();
+    assert_eq!(*picked.borrow(), [SymmetryCommand::LastUsed]);
+
+    let (mut fixture, picked) = open(SymmetryChoice::Mode(SymmetryMode::Vertical), false, true);
+    assert!(fixture.by_label("Hide Symmetry").is_none(), "the row reads Show Symmetry while hidden");
+    let last = fixture.by_label("Last Used Symmetry").expect("the last used row stays discoverable");
+    assert!(fixture.tree().is_disabled_key(last.node));
+    let show = fixture.by_label("Show Symmetry").expect("the show row");
+    fixture.click(&show).settle();
+    assert_eq!(*picked.borrow(), [SymmetryCommand::ToggleHidden]);
+}
+
 /// Every mode on 100 x 100 and 101 x 53 gives segments inside the page; a horizontal axis at y -5 gives none.
 #[trial]
 fn segments_clip_to_the_page_and_vanish_when_the_centre_line_misses_it() {

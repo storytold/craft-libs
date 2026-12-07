@@ -72,6 +72,13 @@ fn symmetry_selected_path_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 }
 
 #[story(SymmetryMenu<'static>, covers = [], drive = Drive::Never)]
+fn symmetry_last_used_and_hidden_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let choice = SymmetryChoice::Mode(SymmetryMode::Vertical);
+    SymmetryMenu::new("Symmetry", &choice).selection_marks(false).last_used(false).selected_path(false).can_transform(true).hidden(true).show(ui);
+    StoryOutput::default()
+}
+
+#[story(SymmetryMenu<'static>, covers = [], drive = Drive::Never)]
 fn symmetry_menu_unavailable(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let choice = SymmetryChoice::Mode(SymmetryMode::Dual);
     let paths = [SymmetryPathRow::new("work", "Work Path")];
