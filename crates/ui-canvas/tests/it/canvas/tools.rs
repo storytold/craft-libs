@@ -18,18 +18,24 @@ use egui::{Event, Modifiers, Pos2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+#[path = "zoom_min_toggle_tests.rs"]
+pub(crate) mod zoom_min_toggle_tests;
+
 #[path = "../../../src/canvas/zoom_motion_scrub_shift_snap_tests.rs"]
 pub(crate) mod zoom_motion_scrub_shift_snap_tests;
+
+#[path = "../../../src/canvas/zoom_motion_scrub_start_tests.rs"]
+pub(crate) mod zoom_motion_scrub_start_tests;
 
 /// The document the rigs show.
 const DOCUMENT: Size = Size::new(1200.0, 900.0);
 
 /// The step of one pass, in seconds: the clock step `Fixture::frame` takes on its own.
-const FRAME: f64 = 1.0 / 60.0;
+pub(super) const FRAME: f64 = 1.0 / 60.0;
 
 /// A tool on a canvas whose view the rig keeps across frames as the host reports it, with the pans the host reported.
-struct Rig {
-    fixture: Fixture,
+pub(super) struct Rig {
+    pub(super) fixture: Fixture,
     view: Rc<Cell<Option<CanvasView>>>,
     pans: Rc<RefCell<Vec<(DocVec, bool)>>>,
     /// The readout the host reported in the last frame.
@@ -37,13 +43,25 @@ struct Rig {
 }
 
 impl Rig {
-    fn new<T: CanvasTool + 'static>(tool: T, start: impl Fn(egui::Rect) -> CanvasView + 'static) -> Self {
+    pub(super) fn new<T: CanvasTool + 'static>(tool: T, start: impl Fn(egui::Rect) -> CanvasView + 'static) -> Self {
         Self::scaled(tool, 1.0, NavigationOptions::default(), start)
     }
 
     /// A rig whose canvas shows at `ppp` pixels per point from its first frame, with the canvas's navigation options
     /// `navigation`.
     fn scaled<T: CanvasTool + 'static>(tool: T, ppp: f32, navigation: NavigationOptions, start: impl Fn(egui::Rect) -> CanvasView + 'static) -> Self {
+        Self::scaled_document(tool, ppp, navigation, DOCUMENT, ZoomScheme::PHOTOSHOP, start)
+    }
+
+    /// A rig on a `document` under the zoom `scheme`.
+    fn scaled_document<T: CanvasTool + 'static>(
+        tool: T,
+        ppp: f32,
+        navigation: NavigationOptions,
+        document: Size,
+        scheme: ZoomScheme,
+        start: impl Fn(egui::Rect) -> CanvasView + 'static,
+    ) -> Self {
         let tool = Rc::new(RefCell::new(tool));
         let view = Rc::new(Cell::new(None::<CanvasView>));
         let pans = Rc::new(RefCell::new(Vec::<(DocVec, bool)>::new()));
@@ -53,11 +71,19 @@ impl Rig {
             let room = ui.available_rect_before_wrap();
             let current = shown_view.get().unwrap_or_else(|| start(room));
             let mut reply = None;
-            let shown = Canvas::new("Document").document(ViewTarget::from(DOCUMENT)).navigation(navigation).view(current).show(ui, |ui, body| {
-                if let Some(pass) = tool_pass(&body.env) {
-                    reply = Some(ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut()));
-                }
-            });
+            let shown = with_env(
+                ui,
+                |scope| {
+                    scope.values.set(scheme);
+                },
+                |ui| {
+                    Canvas::new("Document").document(ViewTarget::from(document)).navigation(navigation).view(current).show(ui, |ui, body| {
+                        if let Some(pass) = tool_pass(&body.env) {
+                            reply = Some(ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut()));
+                        }
+                    })
+                },
+            );
             let reply = reply.unwrap_or_default();
             shown_readout.replace(reply.readout.clone());
             if let Some(pan) = reply.pan {
@@ -65,12 +91,12 @@ impl Rig {
             }
             shown_view.set(Some(reply.view.or(shown.output.view).unwrap_or(current)));
         });
-        fixture.ctx().set_pixels_per_point(ppp);
+        fixture.pixels_per_point(ppp);
         fixture.settle();
         Rig { fixture, view, pans, readout }
     }
 
-    fn view(&self) -> CanvasView {
+    pub(super) fn view(&self) -> CanvasView {
         self.view.get().expect("the rig has shown a frame")
     }
 
@@ -83,11 +109,11 @@ impl Rig {
         self.fixture.ctx().pixels_per_point()
     }
 
-    fn device(&self) -> f64 {
+    pub(super) fn device(&self) -> f64 {
         zoom::device(&self.view(), self.ppp())
     }
 
-    fn centre(&self) -> Pos2 {
+    pub(super) fn centre(&self) -> Pos2 {
         self.view().rect.center()
     }
 
@@ -99,13 +125,13 @@ impl Rig {
     }
 
     /// Hovers and presses at `at` in separate frames.
-    fn press(&mut self, at: Pos2) {
+    pub(super) fn press(&mut self, at: Pos2) {
         self.tick(FRAME, vec![pointer::moved(at)]);
         self.fixture.frame_held(vec![pointer::press(at)]);
     }
 
     /// Moves from `from` to `to` in `steps` frames of `dt` seconds.
-    fn drag_to(&mut self, from: Pos2, to: Pos2, steps: usize, dt: f64) {
+    pub(super) fn drag_to(&mut self, from: Pos2, to: Pos2, steps: usize, dt: f64) {
         for step in 1..=steps {
             let at = from + (to - from) * (step as f32 / steps as f32);
             self.tick(dt, vec![pointer::moved(at)]);
@@ -113,7 +139,7 @@ impl Rig {
     }
 
     /// Releases at `at` in a frame `dt` seconds on, then one idle frame of the same step.
-    fn release(&mut self, at: Pos2, dt: f64) {
+    pub(super) fn release(&mut self, at: Pos2, dt: f64) {
         self.tick(dt, vec![pointer::release(at)]);
         self.tick(dt, Vec::new());
     }
@@ -125,13 +151,13 @@ impl Rig {
 }
 
 /// `set` applied to the default navigation options.
-fn options(set: impl FnOnce(&mut NavigationOptions)) -> NavigationOptions {
+pub(super) fn options(set: impl FnOnce(&mut NavigationOptions)) -> NavigationOptions {
     let mut options = NavigationOptions::default();
     set(&mut options);
     options
 }
 
-fn plain(room: egui::Rect) -> CanvasView {
+pub(super) fn plain(room: egui::Rect) -> CanvasView {
     CanvasView::new(room, Point::new(600.0, 450.0), 2.0)
 }
 
@@ -582,7 +608,8 @@ fn a_held_zoom_press_zooms_about_its_point_at_a_frame_rate_independent_rate() {
     rig.press(at);
     rig.drag_to(at, at + egui::vec2(100.0, 0.0), 4, FRAME);
     rig.release(at + egui::vec2(100.0, 0.0), FRAME);
-    let scrub = ZoomDrag::scrub_zoom(device, 100.0, DOCUMENT, &ZoomScheme::PHOTOSHOP) / device;
+    // The first move, 25 points out, starts the scrub; the other 75 zoom.
+    let scrub = ZoomDrag::scrub_zoom(device, 75.0, DOCUMENT, &ZoomScheme::PHOTOSHOP) / device;
     assert!((rig.device() / device - scrub).abs() < 1e-3, "a drag within the delay scrubs: {} against {scrub}", rig.device() / device);
 }
 

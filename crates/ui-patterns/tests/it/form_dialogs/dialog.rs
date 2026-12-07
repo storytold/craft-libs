@@ -1,15 +1,15 @@
 //! `ParamDialog` and `HostedParamDialog`: the dialog's own undo history, the Preview box's hold-to-compare, Enter in
 //! a multi-line row and on a focused Cancel, Alt+Reset to `reset_to`, the held OK, the host's notes, OK state and row
 //! labels and shown states, reopening under the same key, the
-//! request slots and the rows an edit changed, disabled options and the remembered values a row refuses.
+//! request slots, the rows an edit changed and the fields a set named, disabled options and the remembered values a row refuses.
 
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Outcome as _, Props as _, Role, SaveKey, Show as _, clicked};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldAnswer, HeldOk, dialog_id};
 use craft_ui::patterns::form_dialogs::{
-    DialogFields, FieldValue, FormButtons, FormDialog, HostedParamDialog, NumberUnit, PagerStep, PanePager, Param, ParamDialog, ParamKind,
-    ParamLayout, ParamResult, PreviewState,
+    DialogFields, FieldValue, FormButtons, FormDialog, HostRequests, HostedParamDialog, NumberUnit, PagerStep, PanePager, Param, ParamDialog,
+    ParamKind, ParamLayout, ParamResult, PreviewState,
 };
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::runtime::env::{Label, UnitKind};
@@ -784,6 +784,60 @@ fn a_hosted_dialog_reports_the_rows_an_edit_changed_once() {
     let ctx = fixture.ctx().clone();
     host.borrow_mut().set_json_field(&ctx, dialog_id("blur"), "radius", json!(40)).expect("the radius row takes a number");
     assert_eq!(edited(), ["radius"], "a set through automation reports its row");
+}
+
+// A set through automation reports every field it named, a field it left at its value included, once each; a user's
+// edit and a refused set name none.
+#[trial]
+fn a_hosted_dialog_reports_the_fields_a_set_named() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "blur", DialogFields::new(), blur));
+    fixture.idle(10);
+    let ctx = fixture.ctx().clone();
+    let edited = || on_dialog(&host, HostedParamDialog::take_edited).unwrap_or_default();
+    let named = || on_dialog(&host, HostedParamDialog::take_named).unwrap_or_default();
+
+    host.borrow_mut().set_json_field(&ctx, dialog_id("blur"), "radius", json!(40)).expect("the radius row takes a number");
+    assert_eq!(edited(), ["radius"], "the first set changes the radius");
+    assert_eq!(named(), ["radius"], "the first set names the radius");
+
+    let set = [("smooth".to_owned(), json!(true)), ("radius".to_owned(), json!(40))];
+    host.borrow_mut().set_json_fields(&ctx, dialog_id("blur"), &set).expect("both rows take the values");
+    assert_eq!(edited(), ["smooth"], "the unchanged radius is no edit");
+    assert_eq!(named(), ["smooth", "radius"], "the set names both fields, the unchanged radius included, in order");
+    assert_eq!(named(), Vec::<String>::new(), "the named fields are reported once");
+
+    let refused = [("radius".to_owned(), json!(20)), ("smooth".to_owned(), json!("no"))];
+    assert!(host.borrow_mut().set_json_fields(&ctx, dialog_id("blur"), &refused).is_err(), "a text is no check box value");
+    assert_eq!(named(), Vec::<String>::new(), "a refused set names nothing");
+
+    fixture.idle(4);
+    let smooth = fixture.by_label("Smooth").expect("the smooth row has a check box");
+    fixture.click(&smooth).idle(4);
+    assert_eq!(edited(), ["smooth"], "the click edits the row");
+    assert_eq!(named(), Vec::<String>::new(), "a user's edit names nothing");
+}
+
+// `HostRequests::set_field` names its field when the value does not change, and `extend` keeps each named field once.
+#[trial]
+fn host_requests_name_a_field_set_to_its_value() {
+    let params = Param::parse_list(SPEC);
+    let mut fields = DialogFields::new();
+    let mut requests = HostRequests::new();
+    requests.set_field(&params, &mut fields, "radius", json!(30)).expect("the radius row takes a number");
+    let _ = (requests.take_edited(), requests.take_named());
+
+    requests.set_field(&params, &mut fields, "radius", json!(30)).expect("the radius row takes a number");
+    assert_eq!(requests.take_edited(), Vec::<String>::new(), "the same value is no edit");
+    let mut other = HostRequests::new();
+    other.set_field(&params, &mut fields, "smooth", json!(true)).expect("the smooth row takes a bool");
+    other.request_named(["radius".to_owned()]);
+    requests.extend(other);
+    assert_eq!(requests.take_named(), ["radius", "smooth"], "the radius is named once, then the smooth row");
+
+    assert!(requests.set_field(&params, &mut fields, "radius", json!("wide")).is_err(), "a text is no radius");
+    assert_eq!(requests.take_named(), Vec::<String>::new(), "a refused set names nothing");
 }
 
 /// A dialog with a radio row whose second option is disabled.

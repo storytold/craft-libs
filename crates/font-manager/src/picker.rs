@@ -844,6 +844,8 @@ struct Typing {
     expanded: Vec<String>,
     rested: Vec<String>,
     focused: bool,
+    /// The closed field's arrow and wheel input that waits to replay in a later pass, at most [`MAX_QUEUED_INPUTS`]. While
+    /// the filtered order waits on font reads, it holds the input of every pass until the reads finish.
     steps: Vec<ClosedInput>,
     /// `steps` were deferred with the stops ready, only to keep two edits apart, so they replay after the focus leaves;
     /// steps that wait on font information do not.
@@ -855,6 +857,11 @@ struct Typing {
     /// The open list waited on font information in the last pass, so its loading and its result are announced once.
     loading: bool,
 }
+
+/// How many passes of closed-field input [`Typing::steps`] holds. A human cannot enter more before the next pass replays
+/// them, and while the filtered order waits on font reads nothing replays, so the cap bounds the queue and the work of
+/// replaying it.
+const MAX_QUEUED_INPUTS: usize = 64;
 
 #[derive(Clone)]
 struct ClosedInput {
@@ -1596,7 +1603,10 @@ impl Component for FontPicker<'_> {
             }
             return;
         }
-        if !moves.is_empty() || wheel_along.is_some() || wheel_ended {
+        // The queue holds [`MAX_QUEUED_INPUTS`] passes' input: a pass past that is dropped, newest first, so a held key
+        // or a spinning wheel cannot grow it while the passes before it wait. A dropped pass is not replayed, a wheel end
+        // among them.
+        if (!moves.is_empty() || wheel_along.is_some() || wheel_ended) && inputs.len() < MAX_QUEUED_INPUTS {
             inputs.push(ClosedInput { moves, wheel_along, wheel_ended, replay_alone: false });
         }
         let settings = read(&mut self.settings, cx);

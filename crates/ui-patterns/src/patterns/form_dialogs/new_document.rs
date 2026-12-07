@@ -354,13 +354,13 @@ impl<S: DocumentSettings> Outcome for NewDocumentOutput<S> {
 const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Fixed(DETAILS_WIDTH)];
 
 /// The width of the details column, in points.
-const DETAILS_WIDTH: f32 = 310.0;
+const DETAILS_WIDTH: f32 = 276.0;
 
-/// The size the dialog opens at until the user resizes it, in points: 3:2.
-const OPEN_SIZE: egui::Vec2 = egui::vec2(1080.0, 720.0);
+/// The size the dialog opens at until the user resizes it, in points: 3:2, three cards to a row.
+const OPEN_SIZE: egui::Vec2 = egui::vec2(860.0, 570.0);
 
-/// The least size the user can resize the dialog to, in points.
-const LEAST_SIZE: egui::Vec2 = egui::vec2(900.0, 530.0);
+/// The least size the user can resize the dialog to, in points: as wide as it opens.
+const LEAST_SIZE: egui::Vec2 = egui::vec2(860.0, 530.0);
 
 /// The body of the dialog: the columns, then what they asked for.
 fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mut S, shared: &Shared<'_, S>) -> bool {
@@ -784,7 +784,8 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             dialog = dialog.opening(opening);
         }
         dialog = dialog.shaped(move |dialog| {
-            let dialog = dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE));
+            // The category tabs follow the title at once, with no rule between them.
+            let dialog = dialog.title_rule(false).resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE));
             match remember {
                 Some(key) => dialog.remember(key),
                 None => dialog,
