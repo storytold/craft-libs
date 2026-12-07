@@ -314,6 +314,11 @@ impl StackDialog for RecoveryDialog {
         self.id
     }
 
+    /// `recovery`, the key its id is made from, so a host can give it values of its own (`DialogHost::key_env`).
+    fn key(&self) -> Option<&str> {
+        Some("recovery")
+    }
+
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<RecoveryChoice>> {
         let shown = self.present(ui, true);
         shown.closed?;
