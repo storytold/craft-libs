@@ -84,10 +84,26 @@ fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush()
         assert!(selected(&fixture, "Soft Round"), "the menu target has the outline in {view:?}");
         assert!(!selected(&fixture, "Hard Round"));
 
+        let size = fixture.by_label("Size").expect("the brush Size field");
+        fixture.click(&size);
+        let focus = fixture.focused_stop();
+        assert!(focus.is_some(), "the Size field receives focus in {view:?}");
+        assert!(selected(&fixture, "Soft Round"), "focusing Size keeps the temporary outline");
+        let _ = craft_ui::runtime::frame::take_output(fixture.ctx());
+
         include_soft.set(false);
-        fixture.settle();
+        fixture.frame(Vec::new());
         assert!(fixture.by_label("Soft Round").is_none(), "the context target is gone in {view:?}");
         assert!(selected(&fixture, "Hard Round"), "deleting the context target re-outlines the loaded brush in {view:?}");
+        assert_eq!(fixture.focused_stop(), focus, "restoring the brush does not move Size focus");
+        let message = "Hard Round selected";
+        assert_eq!(craft_ui::runtime::frame::take_output(fixture.ctx()).announcements, [message]);
+        let status =
+            fixture.tree().with_role(Role::STATUS).into_iter().find(|node| fixture.tree().name_of(*node) == Some(message)).expect("the live status");
+        let live = fixture.tree().update().nodes.iter().find(|(id, _)| *id == status.into()).and_then(|(_, node)| node.live());
+        assert_eq!(live, Some(egui::accesskit::Live::Polite));
+        fixture.frame(Vec::new());
+        assert!(craft_ui::runtime::frame::take_output(fixture.ctx()).announcements.is_empty(), "an unchanged selection stays silent");
         assert!(!picks.borrow().iter().any(|pick| matches!(pick, BrushPick::Select(_) | BrushPick::Activate(_))));
     }
 }

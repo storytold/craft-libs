@@ -31,9 +31,10 @@ use crate::list::{List, ListRow, RowInk, ThumbSize};
 use crate::menu::{Menu, MenuItem};
 use crate::notices::{Notice, NoticeLayout};
 use crate::primitives::{ContentPainterCx, IconSpec};
-use crate::runtime::drag;
+use crate::runtime::access::{Politeness, announce};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::Remember as _;
+use crate::runtime::{drag, focus};
 use crate::text::TextField;
 use crate::tile_grid::{CaptionPlace, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom};
 use craft_behavior::{DisplayOrder, DropOperation, EditEvent, GesturePhase, IconId, ItemSource, Mixed, Selection, SelectionChange, SelectionModel};
@@ -955,6 +956,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 Some(Some(Mixed::Same(held))) => held,
                 _ => Selection::default(),
             };
+            let mut restored = None;
             if view_selection {
                 let memory = cx.keep::<BrowserMemory<K>>();
                 let host_unchanged = memory.host_selection == held;
@@ -968,6 +970,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 if host_unchanged && had_items && held.items.is_empty() {
                     held.clone_from(&memory.host_selection);
                     retain_present_selection(&mut held, rows);
+                    if !held.items.is_empty() {
+                        restored = Some(held.clone());
+                    }
                 }
                 if search_edited {
                     if !held.items.is_empty() {
@@ -1041,6 +1046,20 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             memory.local = local;
             memory.menu_target = menu_target;
             if view_selection && memory.view_selection != held {
+                if restored.as_ref() == Some(&held)
+                    && focus::focused_rec(ui.ctx()).is_some_and(|rec| rec.stop.id != list_id && rec.stop.root != list_id)
+                {
+                    let message = match held.items.as_slice() {
+                        [key] => rows.iter().find(|row| &row.key == key).map(|row| {
+                            let name = row.accessible_name.as_deref().unwrap_or(&row.label);
+                            words.selection_restored.fill(&[("name", name)])
+                        }),
+                        _ => Some(words.selection_restored_count.text(held.items.len() as u64, &env.format().integer(held.items.len() as u64))),
+                    };
+                    if let Some(message) = message {
+                        announce(ui.ctx(), message, Politeness::Polite);
+                    }
+                }
                 memory.view_selection = held;
                 ui.ctx().request_repaint();
             }
