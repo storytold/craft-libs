@@ -3,7 +3,7 @@
 //! document, and the highlight outlines the traced places of a role.
 
 use craft_behavior::Mixed;
-use craft_theme::{Appearance, ColorToken, Contrast, Mode, Size, TextSize, ThemeDef, Variant, Variants};
+use craft_theme::{AppId, AppOverrides, Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeDef, Variant, Variants};
 use craft_theme_editor::{Inspector, RoleUses, Selected, Selection, UseGroup, resolve};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{CommandSet as _, Props as _, Show as _, ShowContainer as _, ThemeScope};
@@ -81,6 +81,55 @@ fn fill(fixture: &Fixture, side: &Side) -> Color32 {
     let at =
         trace.slots.iter().position(|slot| slot.slot == "surface.fill" && slot.state == SlotState::Off(craft_theme::State::Rest)).expect("a fill");
     button.colors.as_ref().expect("the region traces")[at].0
+}
+
+/// A scope that names an app resolves the app's own pins over the theme: the preview of a role the app sets itself paints
+/// the app's value, and without the app it paints the theme's.
+#[trial]
+fn a_side_under_an_app_scope_paints_the_apps_values() {
+    let (theme, _) = themes();
+    let app = AppId::parse("wordcraft").expect("an app id");
+    let pinned = Rgba::rgb(0x12, 0x9a, 0x34);
+    let mut def = (*theme).clone();
+    let mut overrides = AppOverrides::default();
+    overrides.pins.light.colors.insert(ColorToken::AccentStrong, pinned);
+    def.apps.insert(app.clone(), overrides);
+    let document = Arc::new(def);
+    let painted = |app: Option<&AppId>| {
+        let state = Rc::new(RefCell::new(PreviewState::default()));
+        state.borrow_mut().modes = PreviewModes::Light;
+        let (shown, scope_app) = (Rc::clone(&state), app.cloned());
+        let doc = Arc::clone(&document);
+        let sides = |state: &PreviewState| {
+            let scope = ThemeScope::new().theme(Arc::clone(&doc));
+            let scope = match &scope_app {
+                Some(app) => scope.app(app.clone()),
+                None => scope,
+            };
+            state.sides(Row::new(scope, &doc), None)
+        };
+        let mut fixture = Fixture::new(move |ui| {
+            let mut state = shown.borrow_mut();
+            let sides = sides(&state);
+            let mut layout = SidesLayout::of(&state);
+            show_sides(ui, &mut layout, &sides, &Marked::new(&[], &[], None), &mut scene);
+            layout.store(&mut state);
+        });
+        fixture.room(vec2(640.0, 240.0)).settle();
+        let side = state.borrow().sides(Row::new(ThemeScope::new().theme(Arc::clone(&document)), &document), None).remove(0);
+        fill(&fixture, &side)
+    };
+    assert_eq!(painted(Some(&app)), Color32::from_rgb(0x12, 0x9a, 0x34), "the scoped app's pin paints");
+    assert_ne!(painted(None), Color32::from_rgb(0x12, 0x9a, 0x34), "the theme's own value paints without the app");
+}
+
+/// Choosing an app shows the scene of that app; an app with no scene of its own leaves it.
+#[trial]
+fn an_app_has_its_scene() {
+    let of = |id: &str| Preview::of_app(&AppId::parse(id).expect("an app id"));
+    assert_eq!(of("wordcraft"), Some(Preview::Ribbon));
+    assert_eq!(of("pdfcraft"), Some(Preview::Reader));
+    assert_eq!(of("autocraft"), None);
 }
 
 /// Each side stands on the background surface of its own scope, so a scene without a ground of its own (the dark

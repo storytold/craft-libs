@@ -5,13 +5,14 @@
 use crate::viewer::{DENSITIES, Preview, PreviewModes, PreviewState, ViewCommands};
 use craft_behavior::IconId;
 use craft_theme::{AppId, Contrast, Variants};
+use craft_theme_editor::SuiteApp;
 use craft_theme_editor::code::Mark;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::choice::Segmented;
 use craft_ui::choice::Swatch;
 use craft_ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
-use craft_ui::display::{Divider, Shade, Text};
+use craft_ui::display::{AppIcon, AppIconSize, Divider, Shade, Text};
 use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use egui::Ui;
@@ -27,6 +28,10 @@ pub struct ContextBar<'a> {
     pub app: &'a mut Option<AppId>,
     /// The apps the scope offers.
     pub apps: &'a [AppId],
+    /// The suite's apps: their names and icons.
+    pub suite: &'a [SuiteApp],
+    /// How many roles the chosen app's section sets itself.
+    pub app_roles: Option<usize>,
     /// The document's variants: a mode it lacks is off.
     pub variants: Variants,
     /// The compared theme's code, while the preview compares with another theme.
@@ -79,12 +84,12 @@ impl Legend {
 impl<'a> ContextBar<'a> {
     /// The bar over `scene` and `state`, with the app scope `app` among `apps`.
     pub fn new(scene: &'a mut Preview, state: &'a mut PreviewState, app: &'a mut Option<AppId>, apps: &'a [AppId]) -> Self {
-        ContextBar { scene, state, app, apps, variants: Variants::Both, compared: None, legend: None }
+        ContextBar { scene, state, app, apps, suite: &[], app_roles: None, variants: Variants::Both, compared: None, legend: None }
     }
 
     /// Shows the bar.
     pub fn show(self, ui: &mut Ui) {
-        let ContextBar { scene, state, app, apps, variants, compared, legend } = self;
+        let ContextBar { scene, state, app, apps, suite, app_roles, variants, compared, legend } = self;
         let scenes = ViewCommands::SCENES.map(|(command, preview)| Entry::new(preview, super::menus::label_of(command)));
         let both = variants == Variants::Both;
         let modes = [
@@ -98,8 +103,12 @@ impl<'a> ContextBar<'a> {
         ];
         let densities = DENSITIES.entries();
         let mut cleared = false;
-        let scopes: Vec<Entry<Option<AppId>>> =
-            std::iter::once(Entry::new(None, "All apps")).chain(apps.iter().map(|id| Entry::new(Some(id.clone()), id.as_str().to_owned()))).collect();
+        let listed = |id: &AppId| suite.iter().find(|app| &app.id == id);
+        let name_of = |id: &AppId| listed(id).map_or_else(|| id.as_str().to_owned(), |app| app.name.clone());
+        let scopes: Vec<Entry<Option<AppId>>> = std::iter::once(Entry::new(None, "All apps (the theme)"))
+            .chain(apps.iter().map(|id| Entry::new(Some(id.clone()), name_of(id))))
+            .collect();
+        let chosen = app.clone().map(|id| (name_of(&id), listed(&id).and_then(|app| app.shipped.clone()), id));
         Bar::new("Preview", BarKind::Tool)
             .wrap()
             .trailing(|ui, _| {
@@ -115,7 +124,15 @@ impl<'a> ContextBar<'a> {
                 Segmented::new("Mode", Bind::bound(&mut state.modes), &modes).show(ui);
                 Segmented::new("Contrast", Bind::bound(&mut state.contrast), &contrasts).show(ui);
                 Select::new("Density", Bind::bound(&mut state.density), &densities).sizing(Sizing::Content).show(ui);
-                Select::new("Scope", Bind::bound(&mut *app), &scopes).sizing(Sizing::Content).show(ui);
+                if let Some((name, shipped, id)) = &chosen {
+                    let _ = AppIcon::of(name.clone(), id.as_str(), shipped.clone()).extent(AppIconSize::Icon).show(ui);
+                }
+                Select::new("App", Bind::bound(&mut *app), &scopes).sizing(Sizing::Content).show(ui);
+                if let (Some((name, ..)), Some(roles)) = (&chosen, app_roles) {
+                    Text::new(format!("{name} \u{b7} {roles} own roles"))
+                        .tooltip("The roles the app sets itself; the rest come from the theme")
+                        .show(ui);
+                }
                 Divider::vertical().show(ui);
                 ToggleButton::command(ViewCommands::PickTool).icon(IconId::new("target")).icon_only().show(ui);
                 ToggleButton::command(ViewCommands::BeforeAfter).icon(IconId::new("contrast")).icon_only().show(ui);

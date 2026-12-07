@@ -109,6 +109,21 @@ pub enum Preview {
     AppIcons,
 }
 
+impl Preview {
+    /// The scene that shows `app`; `None` for an app with no scene of its own, which keeps the scene shown.
+    pub fn of_app(app: &AppId) -> Option<Preview> {
+        Some(match app.as_str() {
+            "photocraft" | "designcraft" | "vectorcraft" => Preview::CanvasApp,
+            "filmcraft" | "effectcraft" | "soundcraft" => Preview::Timeline,
+            "wordcraft" | "gridcraft" | "deckcraft" => Preview::Ribbon,
+            "lightcraft" => Preview::Browse,
+            "materialcraft" => Preview::NodeGraph,
+            "pdfcraft" => Preview::Reader,
+            _ => return None,
+        })
+    }
+}
+
 /// Which accent the theme workspace's preview resolves its tokens under.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -157,6 +172,8 @@ pub struct Viewer {
     pub changes_flash: ChangesFlash,
     /// What the theme workspace's preview shows.
     pub preview: Preview,
+    /// The app scope the scene was last chosen for.
+    pub scened_app: Option<AppId>,
     /// The look of the theme workspaces' preview and what it compares.
     pub preview_state: PreviewState,
     /// The thumbnails of the Compare with Theme picker, kept while their themes are the same.
@@ -242,6 +259,7 @@ impl Viewer {
             env: RootEnv::default(),
             workspace: Workspace::default(),
             preview: Preview::default(),
+            scened_app: None,
             issue_shown: None,
             changes_flash: ChangesFlash::default(),
             preview_state: PreviewState::default(),
@@ -577,9 +595,16 @@ impl Viewer {
     /// The themes the preview shows, each as the row of its sides: the document (the saved theme or the base in its
     /// place while the preview compares), then the compared theme.
     pub fn preview_rows(&self) -> (Row, Option<Row>) {
-        let accent = |scope: ThemeScope| match self.accent {
-            AccentAxis::Own => scope.without_accent(),
-            AccentAxis::Sample => scope.accent(SAMPLE_ACCENT),
+        let app = (*self.themes.app).clone();
+        let accent = |scope: ThemeScope| {
+            let scope = match &app {
+                Some(app) => scope.app(app.clone()),
+                None => scope,
+            };
+            match self.accent {
+                AccentAxis::Own => scope.without_accent(),
+                AccentAxis::Sample => scope.accent(SAMPLE_ACCENT),
+            }
         };
         // Without a document the preview shows the root's theme.
         let Some(session) = self.themes.sessions.get(&self.shown) else {

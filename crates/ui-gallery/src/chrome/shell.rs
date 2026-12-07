@@ -518,6 +518,13 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     if viewer.themes.app.as_ref().is_some_and(|app| !apps.contains(app)) {
         *viewer.themes.app = None;
     }
+    // Choosing an app (the context bar or the Theme menu) shows its scene; an app without one keeps the scene shown.
+    if viewer.scened_app != *viewer.themes.app {
+        viewer.scened_app = (*viewer.themes.app).clone();
+        if let Some(scene) = viewer.scened_app.as_ref().and_then(crate::viewer::Preview::of_app) {
+            viewer.preview = scene;
+        }
+    }
     let appearance = viewer.shown_appearance(ui.ctx());
     let rows = viewer.preview_rows();
     let (changed, issue) = preview_marks(ui, viewer, appearance);
@@ -527,6 +534,16 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let (state_before, preview_before) = (viewer.preview_state.clone(), viewer.preview);
     let scope_app = (*viewer.themes.app).clone();
     let (documents, shown_document) = (viewer.document_tabs(), viewer.shown().clone());
+    let suite = (*viewer.themes.apps).clone();
+    // The roles the chosen app's section pins itself, in either mode.
+    let app_roles = scope_app.as_ref().and_then(|app| {
+        let overrides = viewer.themes.sessions.get(viewer.shown())?.draft().apps.get(app)?.clone();
+        let mut roles = std::collections::BTreeSet::new();
+        for pins in [&overrides.pins.light, &overrides.pins.dark] {
+            roles.extend(pins.colors.keys().chain(pins.refs.keys()).copied());
+        }
+        Some(roles.len())
+    });
     let Viewer {
         env,
         workspace,
@@ -600,6 +617,8 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         issue,
         scope_app,
         apps: apps.clone(),
+        suite,
+        app_roles,
         specimens,
         document,
         documents,
@@ -992,7 +1011,9 @@ impl ShellApp for Gallery {
         self.menus.follow(lists);
         let in_theme = self.viewer.workspace.is_theme();
         let shell = |ui: &mut Ui, window: &mut Window<'_>| {
-            let shell = AppShell::new(WindowKey::main()).title_bar(
+            // The OS window shows the string the title bar shows.
+            let window_title = status::title(window.viewer).text().to_owned();
+            let shell = AppShell::new(WindowKey::main()).window_title(window_title).title_bar(
                 |_| None,
                 |ui, _, window: &mut Window<'_>| {
                     let title = status::title(window.viewer);

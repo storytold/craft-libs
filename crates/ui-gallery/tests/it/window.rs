@@ -56,3 +56,32 @@ fn a_status_item_opens_its_panel() {
     fixture.click(&issues).settle();
     assert_eq!(state(&gallery, PanelId::Problems), PanelState::Front);
 }
+
+/// The status bar leads with the open theme's name and kind, and the OS window carries the title the title bar shows.
+#[trial]
+fn the_status_bar_names_the_document_and_the_window_is_titled() {
+    let (gallery, mut fixture) = shown("theme");
+    let tree = fixture.tree();
+    let names: Vec<String> = fixture.by_role(Role::BUTTON).into_iter().filter_map(|button| tree.name_of(button.node).map(str::to_owned)).collect();
+    assert!(names.iter().any(|name| name.ends_with(" \u{b7} built-in")), "the document item: {names:?}");
+    let name = gallery
+        .borrow()
+        .viewer()
+        .themes
+        .sessions
+        .get(gallery.borrow().viewer().shown())
+        .map(|session| session.draft().name.clone())
+        .expect("a session");
+    fixture.frame(Vec::new());
+    let titles: Vec<String> = fixture.ctx().output(|output| {
+        output
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                egui::ViewportCommand::Title(title) => Some(title.clone()),
+                _ => None,
+            })
+            .collect()
+    });
+    assert!(titles.iter().all(|title| title.contains(&name)), "the window title names the document: {titles:?}");
+}
