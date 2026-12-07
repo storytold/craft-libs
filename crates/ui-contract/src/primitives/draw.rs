@@ -826,7 +826,7 @@ impl<'a> Draw<'a> {
                 } else {
                     (inner.left_bottom(), inner.right_top())
                 };
-                let mark = Stroke::new(self.width(StrokeWidth::Medium), crate::style::rgba_color(colors.status.bad.solid));
+                let mark = Stroke::new(self.width(StrokeWidth::Medium), crate::style::rgba_color(colors.line.swatch_none));
                 self.paint(&PaintShape::Path(vec![from, to]), None, Some(mark));
             }
             WellFill::Empty => self.paint(shape, sunken, None),

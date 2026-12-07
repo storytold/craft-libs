@@ -287,6 +287,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         }
         // The contrast pass moves it to the non-text minimum on the control surfaces.
         T::LineMark => Neutral(8),
+        T::LineSwatchNone => Fixed(Rgba::rgb(0xe0, 0x20, 0x20)),
         // Two steps from the panel, whatever panel the theme pins: lighter in dark mode, darker in light mode, so a grip
         // is seen without standing out like an icon (photocraft#16406).
         T::LineGrip => Anchored(pick(5, 4)),

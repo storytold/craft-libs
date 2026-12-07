@@ -132,6 +132,8 @@ pub struct LineColors {
     /// Marks that carry meaning and sit on control surfaces: slider marks and ticks, the ring
     /// around a badge dot. Holds the non-text minimum on them.
     pub mark: Rgba,
+    /// The No Color well's diagonal: red by default, so a theme can override it.
+    pub swatch_none: Rgba,
     /// The marks of a grip a dock part is dragged by (the toolbar's, a panel group's): a little apart from
     /// `surface.panel`, lighter in dark mode and darker in light mode, and quieter than icons and text.
     pub grip: Rgba,
@@ -381,6 +383,7 @@ impl ColorTokens {
                 knob_edge: c,
                 frame: c,
                 mark: c,
+                swatch_none: c,
                 grip: c,
                 focus: c,
                 focus_weak: c,
@@ -553,6 +556,8 @@ color_tokens! {
     LineFrame = "line.frame" => line.frame;
     /// `line.mark`
     LineMark = "line.mark" => line.mark;
+    /// `line.swatch_none`
+    LineSwatchNone = "line.swatch_none" => line.swatch_none;
     /// `line.grip`
     LineGrip = "line.grip" => line.grip;
     /// `line.focus`

@@ -664,7 +664,7 @@ impl Component for PaintChip<'_> {
             edge: cx.color(colors.line.control_edge),
             none_fill: cx.color(colors.surface.swatch_none),
             placeholder_fill: cx.color(colors.surface.sunken),
-            none_mark: cx.color(colors.status.bad.solid),
+            none_mark: cx.color(colors.line.swatch_none),
             swatch: Swatch::style(cx, Swatch::new(Label::default(), Srgba::BLACK).style_key()),
             arrow,
             arrow_room: arrow + 2.0 * cx.tokens.space.gap.tight,

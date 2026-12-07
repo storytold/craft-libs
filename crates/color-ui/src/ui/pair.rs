@@ -461,7 +461,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             mark: cx.color(colors.text.normal),
             none_fill: cx.color(colors.surface.swatch_none),
             placeholder_fill: cx.color(colors.surface.sunken),
-            none_mark: cx.color(colors.status.bad.solid),
+            none_mark: cx.color(colors.line.swatch_none),
             swatch: Swatch::style(cx, Swatch::new(Label::default(), Srgba::BLACK).style_key()),
         }
     }

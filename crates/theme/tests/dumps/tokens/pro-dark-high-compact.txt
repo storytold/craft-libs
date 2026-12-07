@@ -30,6 +30,7 @@ line.outline = #ecececff
 line.knob_edge = #282828ff
 line.frame = #0d0d0dff
 line.mark = #bfbfbfff
+line.swatch_none = #e02020ff
 line.grip = #555555ff
 line.focus = #60a9ffff
 line.focus_weak = #60a9ff80
