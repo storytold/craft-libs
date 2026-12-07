@@ -169,8 +169,8 @@ fn mode_column(
     let code = source_code(origin);
     let mut input = Vec::new();
     let Some(editing) = editing else {
-        let mut view = ColumnView { token, mode, label, value: origin.value, code: code.code, edit: None, input: Outbox::new(&mut input) };
-        column_view(&mut view, ui);
+        let view = ColumnView { token, mode, label, value: origin.value, code: code.code, edit: None, input: Outbox::new(&mut input) };
+        MemoView::new(("craft-theme-editor.inspector.column", mode), view, column_view).show(ui);
         return;
     };
     let edit_modes = Modes::of(editing.link, mode);
@@ -203,10 +203,8 @@ fn mode_column(
         badge: app_scope.map(|scope| Badge::of(scope.app)),
         theme_value,
     };
-    let mut view = ColumnView { token, mode, label, value: origin.value, code: code.code, edit: Some(edit), input: Outbox::new(&mut input) };
-    // Shown in place: a memoized view cannot yet be a `Grid` cell in a measuring run in no room along x, where the
-    // cell after a fill column has no finite place.
-    column_view(&mut view, ui);
+    let view = ColumnView { token, mode, label, value: origin.value, code: code.code, edit: Some(edit), input: Outbox::new(&mut input) };
+    MemoView::new(("craft-theme-editor.inspector.column", mode), view, column_view).show(ui);
     let set = |modes: Modes, write: RoleWrite| role_edit(editing.theme, editing.scope, modes, token, write);
     for input in input {
         match input {
