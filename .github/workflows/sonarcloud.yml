@@ -16,12 +16,13 @@ concurrency:
 
 jobs:
   sonarcloud:
-    # Track shared CI improvements on main.
-    uses: storytold/craft-common-actions/.github/workflows/sonarcloud.yml@main
+    # Pin the shared workflow for the pilot until craft-common-actions#498 lands.
+    uses: storytold/craft-common-actions/.github/workflows/sonarcloud.yml@9011a32af75b71092ae68f3e691f3fa0b527e612
     with:
+      sampled-rust-tests: ${{ github.event_name == 'pull_request' }}
       pdf-test-fonts: true
       # The instrumented build runs without a dependency cache: its 1.2 GB entry does not fit the
-      # repository's 10 GB cache budget beside the Workspace gate's. It runs on main only.
+      # repository's 10 GB cache budget beside the Workspace gate's.
       build-cache: false
       # The codec and format code behind features that are off by default. Without these the
       # coverage build never compiles it, and new code there reads as untested.
