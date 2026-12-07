@@ -2,6 +2,8 @@
 //! guide layout and the export file name.
 
 pub(crate) mod about;
+pub(crate) mod canvas_current_unit;
+pub(crate) mod custom_row_list;
 pub(crate) mod dialog;
 pub(crate) mod document_layout;
 pub(crate) mod export;
@@ -15,6 +17,7 @@ pub(crate) mod new_document_orientation;
 pub(crate) mod param_tabs;
 pub(crate) mod params;
 pub(crate) mod password;
+pub(crate) mod path_row;
 pub(crate) mod pdf_export;
 pub(crate) mod picker;
 pub(crate) mod preview;

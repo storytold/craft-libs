@@ -310,7 +310,7 @@ fn a_floating_windows_edge_is_saved_set_by_collapsed_moves_and_floats_and_cleare
     assert_eq!(layout.floating[0].edge, None, "collapsing hangs the strip from the edge nearer the window");
 
     let mut moved = columns();
-    moved.apply(Action::move_group(3, Target::float_with_edge(window(), Some(DockEdge::End)))).unwrap();
+    moved.apply(Action::move_column(3, Target::float_with_edge(window(), Some(DockEdge::End)))).unwrap();
     let floated = moved.floating.iter().find(|window| window.contains(&3)).unwrap();
     assert_eq!(floated.edge, Some(DockEdge::End), "a collapsed column floats at the edge its strip was dropped near");
     let mut moved = columns();
@@ -356,10 +356,21 @@ fn a_group_docked_into_a_collapsed_column_keeps_its_width_as_the_flyout_width() 
     layout.apply(Action::resize_flyout_width(3, Some(350.0))).unwrap();
     layout.apply(Action::move_group(3, Target::at(7, DockPlacement::group(true, None)))).unwrap();
     assert_eq!(flyout(&layout, 3), Some(350.0), "a group from another collapsed column keeps its own");
+
+    let source = Column::new(vec![g(&[3], 0), g(&[4], 0)]).with_width(300.0).with_iconic(true);
+    let target = Column::new(vec![g(&[7], 0)]).with_iconic(true);
+    let mut layout = Layout::new(
+        Some(Node::split(Axis::X, SplitSize::Ratio(0.5), Node::dock(DockEdge::Start, vec![target]), Node::dock(DockEdge::End, vec![source]))),
+        vec![],
+    );
+    layout.apply(Action::resize_flyout_width(3, Some(350.0))).unwrap();
+    layout.apply(Action::move_group(3, Target::at(7, DockPlacement::group(true, None)))).unwrap();
+    assert_eq!(flyout(&layout, 3), Some(350.0), "a group from a collapsed column of its own width keeps its flyout width");
 }
 
-/// Collapse to icons is a state of every column: a floating window collapses and stays floating; groups leaving a
-/// column float in its state; groups joining a column, docked or floating, take that column's state.
+/// Collapse to icons is a state of every column: a floating window collapses and stays floating; a whole column
+/// leaving floats in its state, and part of a collapsed column floats expanded; groups joining a column, docked or
+/// floating, take that column's state.
 #[test]
 fn a_column_keeps_its_collapsed_state_when_it_floats_and_a_joined_column_decides() {
     let mut layout = columns();
@@ -369,15 +380,24 @@ fn a_column_keeps_its_collapsed_state_when_it_floats_and_a_joined_column_decides
     layout.apply(Action::set_iconic(6, false)).unwrap();
     assert_eq!(layout.panel_state(&6), PanelState::Front);
 
-    for action in [
-        Action::move_column(3, Target::float(window())),
-        Action::move_group(3, Target::float(window())),
-        Action::move_panel(3, Target::float(window())),
-    ] {
+    let mut moved = columns();
+    moved.apply(Action::move_column(3, Target::float(window()))).unwrap();
+    assert!(floats(&moved, 3) && column_of(&moved, 3).iconic, "the whole collapsed column floats as icons");
+    for action in [Action::move_group(3, Target::float(window())), Action::move_panel(3, Target::float(window()))] {
         let mut moved = columns();
         moved.apply(action.clone()).unwrap();
-        assert!(floats(&moved, 3) && column_of(&moved, 3).iconic, "{action:?} floats as icons");
+        assert!(floats(&moved, 3) && !column_of(&moved, 3).iconic, "{action:?} out of a column with another group floats expanded");
+        assert!(column_of(&moved, 4).iconic, "the column it left stays collapsed");
+        moved.apply(Action::move_group(4, Target::float(window()))).unwrap();
+        assert!(floats(&moved, 4) && column_of(&moved, 4).iconic, "the column's last group floats as icons");
     }
+    let mut tabbed = Layout::new(None, vec![Floating::new(102, Column::new(vec![g(&[3, 4, 5], 0)]).with_iconic(true), window())]);
+    tabbed.apply(Action::move_panel(3, Target::float(window()))).unwrap();
+    assert!(!column_of(&tabbed, 3).iconic, "a tab out of a collapsed column's only group floats expanded");
+    tabbed.apply(Action::move_panel(5, Target::new_dock(DockEdge::End))).unwrap();
+    assert!(!column_of(&tabbed, 5).iconic, "a tab out of a collapsed column docks expanded");
+    tabbed.apply(Action::move_panel(4, Target::new_dock(DockEdge::Start))).unwrap();
+    assert!(column_of(&tabbed, 4).iconic, "the column's last panel docks as icons");
     let mut moved = columns();
     moved.apply(Action::move_group(2, Target::float(window()))).unwrap();
     assert!(floats(&moved, 2) && !column_of(&moved, 2).iconic, "out of an expanded column it floats expanded");

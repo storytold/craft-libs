@@ -28,6 +28,7 @@ const CRAFT: &[EmbeddedFace] = &[
     face("Noto Sans CJK HK", "Regular", &["Hant-HK", "Latn"]),
     face("Noto Sans CJK KR", "Regular", &["Kore", "Latn"]),
     face("Noto Sans Arabic", "Regular", &["Arab"]),
+    face("Noto Sans Hebrew", "Regular", &["Hebr"]),
     face("Noto Sans Thai", "Regular", &["Thai"]),
     face("Noto Sans Georgian", "Regular", &["Geor"]),
 ];
@@ -72,6 +73,41 @@ fn ui_language_face_leads_when_the_app_face_lacks_its_script() {
         assert_eq!(head(&stack, &FontRef::proportional(), want.len()), *want, "{language}");
         // Monospace keeps the app's face first, so code and numbers stay aligned.
         assert_eq!(stack.chain(&FontRef::monospace()).first().map(String::as_str), Some("mono"), "{language}");
+    }
+}
+
+#[trial]
+fn every_shipped_script_has_a_face_in_the_interface_chain() {
+    let family = FontRef::proportional();
+    let defaults = craft_ui::fonts::deflated_default_definitions();
+    // Hebrew comes from craft-fonts like the other non-Latin scripts; the framework's default tail carries none.
+    for language in OFFERED.iter().copied().chain(["he"]) {
+        let stack = fonts(language).stack();
+        let chain = head(&stack, &family, stack.chain(&family).len());
+        let app = chain.iter().position(|name| name == "ui").expect("the app face stays in the chain");
+        for script in ["Kore", "Hans", "Jpan", "Hebr"] {
+            let positions: Vec<_> = CRAFT
+                .iter()
+                .filter(|face| face.style == "Regular" && face.scripts.contains(&script))
+                .filter_map(|face| chain.iter().position(|name| name == &format!("{} {}", face.family, face.style)))
+                .collect();
+            assert!(!positions.is_empty(), "{language}: no embedded face for {script}");
+            // The CJK faces also carry Latin, so they must not take the app's Latin rows.
+            if script != "Hebr" {
+                assert!(positions.iter().all(|&position| app < position), "{language}: CJK fallbacks preserve the app's Latin row face");
+            }
+        }
+
+        let flat = stack.flat_definitions();
+        let flat_chain = flat.families.get(&family.family()).expect("the proportional family");
+        let app = flat_chain.iter().position(|name| name == "ui").expect("the app face precedes the default tail");
+        for (position, name) in flat_chain.iter().enumerate() {
+            if defaults.font_data.contains_key(name) {
+                assert!(position > app, "{language}: default faces follow the configured app face");
+                let data = flat.font_data.get(name).expect("the default face's shipped bytes");
+                assert!(data.bytes() == defaults.font_data[name].bytes(), "{language}: the fallback holds the shipped default bytes");
+            }
+        }
     }
 }
 
@@ -280,4 +316,43 @@ fn variable_faces_draw_at_regular_weight() {
     let mut set = thin();
     set.tweak.coords.push(*b"wght", 300.0);
     assert!(!set_weight(&mut set, 400));
+}
+
+/// The embedded Inter subsets keep their TrueType hinting tables so skrifa runs Inter's native bytecode
+/// interpreter (`Engine::AutoFallback`) instead of falling back to the generic autohinter, and retain
+/// an outline on `.notdef` so missing characters show a visible tofu box.
+#[trial]
+fn the_default_inter_faces_keep_their_truetype_hinting() {
+    use skrifa::MetadataProvider as _;
+
+    struct CountingPen(usize);
+    impl skrifa::outline::OutlinePen for CountingPen {
+        fn move_to(&mut self, _x: f32, _y: f32) {
+            self.0 += 1;
+        }
+        fn line_to(&mut self, _x: f32, _y: f32) {
+            self.0 += 1;
+        }
+        fn quad_to(&mut self, _cx0: f32, _cy0: f32, _x: f32, _y: f32) {
+            self.0 += 1;
+        }
+        fn curve_to(&mut self, _cx0: f32, _cy0: f32, _cx1: f32, _cy1: f32, _x: f32, _y: f32) {
+            self.0 += 1;
+        }
+        fn close(&mut self) {}
+    }
+
+    let defaults = craft_ui::fonts::deflated_default_definitions();
+    for name in ["Inter-Regular", "Inter-SemiBold"] {
+        let data = defaults.font_data.get(name).unwrap_or_else(|| panic!("{name} is in the default fonts"));
+        let face = skrifa::FontRef::from_index((*data.font).as_ref(), data.index).unwrap_or_else(|e| panic!("parse {name}: {e}"));
+        let outlines = face.outline_glyphs();
+        assert!(outlines.prefer_interpreter(), "{name} should retain TrueType hinting for skrifa's interpreter");
+        let notdef = outlines.get(skrifa::GlyphId::NOTDEF).unwrap_or_else(|| panic!("{name} .notdef (glyph 0) should exist"));
+        let mut pen = CountingPen(0);
+        notdef
+            .draw((skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::default()), &mut pen)
+            .unwrap_or_else(|e| panic!("draw {name} .notdef: {e}"));
+        assert!(pen.0 > 0, "{name} .notdef (glyph 0) should have a non-empty outline");
+    }
 }

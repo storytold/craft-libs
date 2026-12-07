@@ -15,6 +15,8 @@ pub(crate) struct Own<'a> {
     pub component: &'static str,
     pub role: NodeRole,
     pub rect: Rect,
+    /// The clip of the `Ui` the component runs in: the node's bounds are the part of `rect` inside it.
+    pub clip: Rect,
     pub label: &'a str,
     /// The node's one control carries its label as its name: the node itself has no name.
     pub names_nothing: bool,
@@ -72,6 +74,8 @@ pub struct SubDecl<'a> {
     pub component: &'static str,
     pub node: &'a SubNode,
     pub rect: Rect,
+    /// The clip the part shows under: the node's bounds are the part of its rect inside it.
+    pub clip: Rect,
     pub enabled: bool,
     pub focusable: bool,
     pub clickable: bool,
@@ -87,12 +91,14 @@ pub struct SubDecl<'a> {
 /// What the face painted for a part adds to the part's sub-node.
 #[doc(hidden)]
 pub struct FaceFacts<'a> {
-    pub name: &'a str,
+    pub name: &'a Name,
     pub flags: Flags,
     pub numeric: Option<&'a Numeric>,
     pub expanded: Option<bool>,
     pub value: Option<&'a str>,
     pub color: Option<craft_theme::Srgba>,
+    /// The axis along which the face's value increases.
+    pub orientation: Option<craft_behavior::Axis>,
 }
 
 /// The id of the sub-node of `part` below the component `id`.
@@ -111,8 +117,7 @@ struct Named {
 fn named(name: &Name, label: &str, fallbacks: &[Option<&str>]) -> Named {
     let (text, labelled_by, hidden) = match name {
         Name::FromLabel => (label.to_owned(), Vec::new(), false),
-        Name::Text(text) => (text.clone(), Vec::new(), false),
-        Name::Joined(parts) => (parts.join(", "), Vec::new(), false),
+        Name::Text(_) | Name::Joined(_) => (name.own_text().unwrap_or_default(), Vec::new(), false),
         Name::LabelledBy(id) => (String::new(), vec![*id], false),
         Name::Decorative => (String::new(), Vec::new(), true),
     };
@@ -121,12 +126,22 @@ fn named(name: &Name, label: &str, fallbacks: &[Option<&str>]) -> Named {
     } else {
         text
     };
+    let text = one_line(text);
     Named { text: (!text.is_empty()).then_some(text), labelled_by, hidden }
+}
+
+/// A name is read as one line: a label's own line break ("Effect\nOptions", a stacked face's two lines) reads as a
+/// space.
+fn one_line(text: String) -> String {
+    if !text.contains('\n') {
+        return text;
+    }
+    text.split('\n').map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// The expanded state of a node: an explicit value, else open when `OPEN` or `EXPANDED` is shown this pass. A
 /// component that can be open and is closed says so with `Access::expanded`; a node with no state is not
-/// expandable, so `Expand` and `Collapse` are declared only where the state exists.
+/// expandable, so `Expand` and `Collapse` are declared only where the state exists and the node is enabled.
 fn expanded_of(flags: Flags, explicit: Option<bool>) -> Option<bool> {
     explicit.or_else(|| flags.intersects(Flags::OPEN | Flags::EXPANDED).then_some(true))
 }
@@ -160,7 +175,8 @@ fn write_position(spec: &mut NodeSpec, position: Option<SetPosition>, level: Opt
     }
 }
 
-/// The actions the interaction and the numeric facts declare.
+/// The actions the interaction and the numeric facts declare. Called after `write_states`: a disabled node offers no
+/// context menu and no value action.
 fn declare_actions(
     spec: &mut NodeSpec,
     focusable: bool,
@@ -169,15 +185,15 @@ fn declare_actions(
     numeric: Option<&Numeric>,
     variable_steps: Option<(bool, bool)>,
 ) {
-    // A read-only value offers no action that would change it.
-    let numeric = numeric.filter(|_| !spec.read_only);
+    // A read-only or disabled value offers no action that would change it.
+    let numeric = numeric.filter(|_| !spec.read_only && !spec.disabled);
     if focusable {
         spec.actions.push(NodeAction::Focus);
     }
     if clickable {
         spec.actions.push(NodeAction::Click);
     }
-    if context_menu {
+    if context_menu && !spec.disabled {
         spec.actions.push(NodeAction::ContextMenu);
     }
     if let Some(numeric) = numeric {
@@ -213,7 +229,11 @@ fn declare_scroll_actions(spec: &mut NodeSpec, (vertical, horizontal): (bool, bo
     }
 }
 
+/// The custom actions of a node, none while it is disabled. Called after `write_states`.
 fn custom_actions(spec: &mut NodeSpec, actions: &[(i32, Label)]) {
+    if spec.disabled {
+        return;
+    }
     spec.custom_actions = actions.iter().map(|(id, label)| (*id, label.as_str().to_owned())).collect();
 }
 
@@ -288,6 +308,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     let numeric = access.numeric.as_ref();
     let mut spec = NodeSpec::new(own.role);
     spec.rect = Some(own.rect);
+    spec.clip = own.clip;
     spec.hidden = name.hidden;
     spec.label = name.text.clone();
     spec.description = description.map(str::to_owned);
@@ -295,6 +316,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     spec.value = access.value.clone();
     spec.color = access.color;
     spec.numeric = numeric.cloned();
+    spec.orientation = access.orientation;
     spec.expanded = expanded;
     spec.has_popup = access.has_popup.or_else(|| popup.map(|popup| popup.kind));
     spec.required = access.required;
@@ -317,7 +339,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     write_states(&mut spec, own.flags, own.selected, own.enabled, own.read_only);
     spec.ltr_axis = own.ltr_axis;
     spec.busy |= access.busy;
-    if let Some(expanded) = expanded {
+    if let Some(expanded) = expanded.filter(|_| own.enabled) {
         spec.actions.push(if expanded { NodeAction::Collapse } else { NodeAction::Expand });
     }
     declare_actions(&mut spec, own.focusable, own.clickable, own.context_menu, numeric, access.variable_steps);
@@ -344,8 +366,11 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
             .controls(!relations.controls.is_empty()),
         true,
     );
-    keys::register_node(ctx, own.id, own.id, None, own.focusable);
+    keys::register_node(ctx, own.id, own.id, None, own.focusable, numeric.is_some());
     keys::register_expanded(ctx, own.id, expanded, own.toggle);
+    if !own.enabled {
+        keys::register_disabled(ctx, own.id);
+    }
     scope::register(
         ctx,
         scope::ScopeNode {
@@ -376,17 +401,23 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
                 id,
                 parent: decl.parent,
                 rect: node.bounds.unwrap_or(decl.rect),
+                clip: decl.clip,
                 text: &run.text,
                 rtl: run.rtl,
                 positions: &run.positions,
                 widths: &run.widths,
             },
         );
-        keys::register_node(ctx, id, decl.owner, Some(node.part), false);
+        keys::register_node(ctx, id, decl.owner, Some(node.part), false, false);
+        if !decl.enabled {
+            keys::register_disabled(ctx, id);
+        }
         return;
     }
-    let face_name = decl.face.as_ref().map(|face| face.name);
-    let name = named(&node.name, face_name.unwrap_or(decl.label), &[]);
+    let name = match (&node.name, decl.face.as_ref()) {
+        (Name::FromLabel, Some(face)) => named(face.name, decl.label, &[]),
+        (name, _) => named(name, decl.label, &[]),
+    };
     if name.hidden {
         return;
     }
@@ -395,6 +426,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     let expanded = expanded_of(flags, node.expanded.or_else(|| decl.face.as_ref().and_then(|face| face.expanded)));
     let mut spec = NodeSpec::new(role);
     spec.rect = Some(node.bounds.unwrap_or(decl.rect));
+    spec.clip = decl.clip;
     spec.label = name.text.clone();
     spec.labelled_by = name.labelled_by.clone();
     spec.description = node.description.clone();
@@ -402,13 +434,14 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     // The composite's declared value and colour win; else the face painted for the part gives its own.
     spec.value = node.value.clone().or_else(|| decl.face.as_ref().and_then(|face| face.value.map(str::to_owned)));
     spec.color = node.color.or_else(|| decl.face.as_ref().and_then(|face| face.color));
+    spec.orientation = node.orientation.or_else(|| decl.face.as_ref().and_then(|face| face.orientation));
     spec.expanded = expanded;
     spec.access_key = node.access_key;
     spec.shortcut = node.shortcut.clone();
     spec.url = node.url.clone();
     spec.has_popup = node.has_popup;
     spec.current = node.current || flags.contains(Flags::CURRENT);
-    if let Some(expanded) = expanded {
+    if let Some(expanded) = expanded.filter(|_| decl.enabled) {
         spec.actions.push(if expanded { NodeAction::Collapse } else { NodeAction::Expand });
     }
     write_position(&mut spec, node.position, node.level);
@@ -416,8 +449,9 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     spec.sort = node.sort;
     spec.sortable = node.sortable;
     write_states(&mut spec, flags, None, decl.enabled, false);
+    spec.ltr_axis = node.ltr_axis;
     declare_actions(&mut spec, decl.focusable, decl.clickable, false, numeric, None);
-    if node.steps && numeric.is_none() {
+    if node.steps && numeric.is_none() && decl.enabled {
         spec.actions.extend([NodeAction::Increment, NodeAction::Decrement]);
     }
     custom_actions(&mut spec, &node.custom_actions);
@@ -438,8 +472,11 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
             .expanded(expanded),
         false,
     );
-    keys::register_node(ctx, id, decl.owner, Some(node.part), decl.focusable);
+    keys::register_node(ctx, id, decl.owner, Some(node.part), decl.focusable, numeric.is_some());
     keys::register_expanded(ctx, id, expanded, None);
+    if !decl.enabled {
+        keys::register_disabled(ctx, id);
+    }
     if decl.active {
         adapter::set_focus(ctx, id);
     }

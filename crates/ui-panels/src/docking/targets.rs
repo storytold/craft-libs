@@ -18,7 +18,7 @@ pub use craft_behavior::dock::{SIDE_ZONE_DEPTH_SHARE, SIDE_ZONE_FRACTION};
 
 /// The sizes of a dock's drop bands and zones and of the windows it floats, resolved from the theme's tokens.
 /// A dock's component style calls [`Self::style`] from `Component::style`, so the sizes are cached with it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct DockSizes {
     /// Depth of a group's side zones with `DockConfig::side_edge_zones` (the rail width).
@@ -106,7 +106,7 @@ pub struct DockSizes {
 }
 
 /// Which docked columns a dock shows as cards ([`DockConfig::column_cards`](super::DockConfig::column_cards)).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum ColumnCards {
     /// None: every column fills its cell.
@@ -194,7 +194,7 @@ impl DockSizes {
 
     /// The height above a floating window's body with or without the rule under its title row: a grip title row
     /// (`FloatingGroup::grip`) draws no rule and keeps no band for one.
-    pub(crate) fn window_chrome_ruled(&self, in_app: bool, ruled: bool) -> f32 {
+    pub fn window_chrome_ruled(&self, in_app: bool, ruled: bool) -> f32 {
         let rule = if ruled { self.title_rule.points(self.pixels_per_point) } else { 0.0 };
         self.title_row + rule + if in_app { self.top_band } else { 0.0 }
     }

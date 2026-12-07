@@ -1,8 +1,8 @@
 //! Stories of `Tile` and `ThumbnailSlider`.
 
 use super::{
-    BadgeKind, BadgeSlot, BadgeVisibility, CaptionPlace, CardText, StackLook, ThumbnailSlider, Tile, TileBadge, TileFlag, TileMark, TilePartEvent,
-    TileStatus, TileZoom,
+    BadgeKind, BadgeSlot, BadgeVisibility, CaptionPlace, CaptionType, CardText, GlyphLayout, StackLook, ThumbnailSlider, Tile, TileBadge, TileFlag,
+    TileMark, TilePartEvent, TileStatus, TileZoom,
 };
 use crate::contract::{Props as _, Show as _, Validity};
 use crate::list::{ThumbAspect, ToggleState};
@@ -35,6 +35,26 @@ pub(super) const ACTIONS: [TileStoryCommand; 2] = [TileStoryCommand::Rotate, Til
 #[story(Tile<'static>, covers = [Default], drive = Drive::Activate)]
 fn tile(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("IMG_0001.jpg").detail("00:12").show(ui).into()
+}
+
+/// A text face shares the tile's selected and disabled text treatment.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_glyphs(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Circle").glyph("●").show(ui);
+    Tile::new("Selected square").glyph("■").selected(true).show(ui);
+    Tile::new("Unavailable triangle").glyph("▲").enabled(false).show(ui).into()
+}
+
+/// A wide glyph cell fits a multi-character face.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_wide_glyph(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Decimal sequence").glyph("1. 2. 3.").glyph_layout(GlyphLayout::Wide).show(ui).into()
+}
+
+/// A selected wide glyph cell keeps the resolved state ink.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_wide_glyph_selected(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Letter sequence").glyph("a. b. c.").glyph_layout(GlyphLayout::Wide).selected(true).show(ui).into()
 }
 
 #[story(Tile<'static>, covers = [LongText], drive = Drive::Never)]
@@ -114,6 +134,12 @@ fn tile_page(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("Social Square Post 1080×1080").card().card_text(CardText::Page).detail("1080 × 1080 px").page(1080.0, 1080.0).show(ui).into()
 }
 
+/// A page card on a resting tile (`CardText::PageTile`): the same page and name on a light veil of the scrim.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_page_on_a_tile(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Social Square Post 1080×1080").card().card_text(CardText::PageTile).detail("1080 × 1080 px").page(1080.0, 1080.0).show(ui).into()
+}
+
 /// A compact action card: icon and name, a description, and the action that activates the whole card.
 #[story(Tile<'static>, covers = [], drive = Drive::Activate)]
 fn tile_summary_card(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
@@ -160,6 +186,28 @@ fn tile_start_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .thumb(ThumbAspect::new(16, 9), StoryPictures::of(ui.ctx()).thumb(7))
         .hidden()
         .mark(TileMark::new(IconId::new("play"), "Has animations"))
+        .show(ui)
+        .into()
+}
+
+/// A long name under the picture wraps onto a second line before it is cut.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_wrapped_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Sample deck: Northern Lights over the harbour")
+        .caption(CaptionPlace::BelowWrapped)
+        .thumb(ThumbAspect::new(16, 9), StoryPictures::of(ui.ctx()).thumb(3))
+        .show(ui)
+        .into()
+}
+
+/// `CaptionType::Body`: the name under the picture in body text and the normal ink, as a page of a few large choices
+/// names them.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_body_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Blank Presentation")
+        .caption(CaptionPlace::BelowWrapped)
+        .caption_type(CaptionType::Body)
+        .thumb(ThumbAspect::new(16, 9), StoryPictures::of(ui.ctx()).thumb(1))
         .show(ui)
         .into()
 }

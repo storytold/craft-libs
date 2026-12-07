@@ -41,11 +41,11 @@ pub use placement::indent_steps;
 #[doc(hidden)]
 pub use placement::placement_under_fixed_sizes;
 pub use placement::{TreeLeaves, tree_steps};
-pub use style::{CommandHighlight, ListRowStyle, RowStyleCx, ThumbRows};
+pub use style::{CommandHighlight, ListRowStyle, RowStyleCx, ThumbRows, TreeIndent};
 pub(crate) use thumb::RowThumb;
 pub(super) use thumb::Thumb;
 use thumb::ThumbPayload;
-pub use thumb::{ThumbAspect, ThumbPaint, ThumbSize, ThumbTarget, ThumbTargets};
+pub use thumb::{ThumbAspect, ThumbPaint, ThumbPoints, ThumbSize, ThumbTarget, ThumbTargets};
 use trailing::Hosted;
 pub(super) use trailing::{Trailing, TrailingItem};
 pub use trailing::{TrailingFace, TrailingPart};
@@ -117,6 +117,9 @@ pub enum RowInk {
     Muted,
     /// `text.faint`: a hidden layer.
     Dimmed,
+    /// `accent.text` for the label, with the icon and the text cells in `text.normal`: a row that reads as a link,
+    /// such as a start page's recent file.
+    Accent,
 }
 
 /// The part of a row that a colour from data inks.
@@ -360,6 +363,12 @@ pub struct ListRow<'a> {
     /// A second line under the label in the caption role and `text.faint`.
     #[prop(into)]
     pub(super) detail: Option<Label>,
+    /// The detail follows the label on the label's line, a gap after it, instead of taking a second line: a one-line
+    /// row such as a recent file with its folder. The label is cut first to the band and the detail to the room left.
+    /// A row of document text (`List::document_rows`) and a row whose label column holds a cell field (`cell_field`)
+    /// keep the detail on the second line.
+    #[prop(flag)]
+    pub(super) detail_after: bool,
     /// Secondary text under the detail line, wrapped to the label band's width. The row's height follows the
     /// wrapped lines.
     #[prop(into)]
@@ -530,6 +539,7 @@ impl<'a> ListRow<'a> {
             cursors: Vec::new(),
             leading_first: false,
             detail: None,
+            detail_after: false,
             lines: None,
             line_limit: None,
             hue: None,

@@ -3,19 +3,84 @@
 use craft_behavior::geometry::quad::Homography;
 use craft_behavior::kurbo::{Point, Rect as Rect64};
 use craft_behavior::{CanvasView, PixelSize};
-use craft_ui::canvas::{AppPaint, Canvas, Extent, PageFrame, Pasteboard, PixelRect, RasterDisplay, RasterSource};
+use craft_ui::canvas::{AppPaint, Canvas, Extent, PageBorder, PageFrame, Pasteboard, PixelRect, RasterDisplay, RasterSource};
 use craft_ui::canvas_controls::PixelGrid;
 use craft_ui::contract::{Show as _, ShowContainer as _};
-use craft_ui::primitives::{Checker, Revision};
+use craft_ui::primitives::{Checker, MAX_TEXTURE, Revision};
 use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Color32, ColorImage, Mesh, PaintCallback, Pos2, Rect, Shape, TextureId, Vec2};
+use egui::{Color32, ColorImage, Mesh, PaintCallback, Pos2, Rect, Shape, TextureFilter, TextureId, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
 /// The canvas the display is shown in, in points.
 const CANVAS: Vec2 = Vec2::new(800.0, 600.0);
+
+#[trial]
+fn a_scoped_canvas_overlay_inherits_surface_ink_clipping_and_disabled_data() {
+    use craft_theme::Mode;
+    use craft_ui::canvas::{canvas_space, tool_pass};
+    use craft_ui::contract::Props as _;
+    use craft_ui::layout_components::Stack;
+    use craft_ui::primitives::PaintShape;
+    use craft_ui::runtime::env::{Env, RootEnv};
+    use craft_ui::style::{SurfaceKind, ink_color};
+    use craft_ui::testing::Frames;
+    use egui::CornerRadius;
+
+    let data = Color32::from_rgb(20, 160, 210);
+    for mode in [Mode::Light, Mode::Dark] {
+        let mut fills = Vec::new();
+        for enabled in [true, false] {
+            let mut frames = Frames::new();
+            frames.root(RootEnv::default().mode(mode));
+            frames.record_paint();
+            let mut expected_ink = Color32::TRANSPARENT;
+            let mut canvas_clip = Rect::NOTHING;
+            let mut oversized = Rect::NOTHING;
+            let mut label = Rect::NOTHING;
+            frames.frame(Vec::new(), |ui| {
+                let room = ui.available_rect_before_wrap();
+                Canvas::new("Document").view(CanvasView::new(room, Point::new(320.0, 200.0), 1.0)).show(ui, |ui, body| {
+                    if tool_pass(&body.env).is_none() {
+                        return;
+                    }
+                    let Some(space) = canvas_space(&body.env) else { return };
+                    Stack::new().surface(SurfaceKind::Brand).enabled(enabled).show_at(ui, body.rect, |ui, _| {
+                        let env = Env::of(ui);
+                        expected_ink = ink_color(&env.tokens, env.ink);
+                        canvas_clip = ui.clip_rect().intersect(space.view.rect);
+                        oversized = canvas_clip.expand(40.0);
+                        label = Rect::from_center_size(canvas_clip.center(), Vec2::splat(10.0));
+                        space.paint_overlay(ui, |draw, style| {
+                            draw.data_fill(&PaintShape::Rect(oversized, CornerRadius::ZERO), DataColor::new(data));
+                            draw.fill(&PaintShape::Rect(label, CornerRadius::ZERO), style.ink(style.surface_ink));
+                        });
+                    });
+                });
+            });
+            let mut output = frames.take_paint().expect("the canvas overlay painted");
+            let (clip, fill) = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Rect(rect) if rect.rect == oversized => Some((clipped.clip_rect, rect.fill)),
+                    _ => None,
+                })
+                .expect("the overlay data rectangle");
+            assert!(canvas_clip.contains_rect(clip) && clip.contains(canvas_clip.center()), "overlay clips to both canvas and body");
+            assert!(
+                output.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Rect(rect) if rect.rect == label && rect.fill == expected_ink)),
+                "the overlay style resolves the containing surface's ink"
+            );
+            fills.push(fill);
+            output.textures_delta.clear();
+        }
+        assert_eq!(fills[0], data);
+        assert!(fills[1].a() < fills[0].a(), "disabled overlay data dims without replacing its hue");
+    }
+}
 
 /// A document that records every read and every change: the revision it reached and the region that changed
 /// (`None` for a change it cannot place).
@@ -103,6 +168,256 @@ impl Rig {
         self.document.change(revision, damage);
         self.frame()
     }
+}
+
+/// An uncapped tiled display of a document whose sides have no divisor near the texture-side factor (8191 is prime)
+/// wraps a base far coarser than that factor; zoomed out to the factor, the view still reads the document no coarser
+/// than a device pixel, in a detail texture, instead of only the coarse base.
+#[trial]
+fn an_uncapped_tiled_display_with_a_coarse_wrap_base_still_reads_detail() {
+    let document = Document::new(8191, 8191);
+    let probe = Fixture::new(|_| {});
+    let side = u32::try_from(probe.ctx().input(|input| input.max_texture_side)).unwrap_or(u32::MAX).clamp(1, 4096);
+    let zoom = 1.0 / f64::from(8191_u32.div_ceil(side));
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(4095.5, 4095.5), zoom);
+    let shown = Rc::clone(&document);
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS);
+    fixture.settle();
+    let reads = document.reads.borrow();
+    let finest = reads.iter().map(|(_, factor)| *factor).min().unwrap_or(u32::MAX);
+    assert!(f64::from(finest) * zoom <= 1.0, "the view reads the document no coarser than a device pixel: {reads:?}");
+}
+
+/// Detail follows the source coordinates of repeated copies, including disjoint corners
+/// at a two-axis seam. Neither a flat one-texel base nor a coarse union may substitute for them.
+#[trial]
+fn wrapped_detail_reads_visible_source_copies_and_their_seams() {
+    const SIDE: u32 = 8191;
+    let read_at = |point: Point| {
+        let document = Document::new(SIDE, SIDE);
+        let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), point, 1.0);
+        let shown = Rc::clone(&document);
+        let mut fixture = Fixture::new(move |ui| {
+            Canvas::new("Document").view(view).show(ui, |ui, body| {
+                RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+            });
+        });
+        fixture.room(CANVAS);
+        fixture.settle();
+        let reads = document.reads.borrow().clone();
+        reads.into_iter().filter(|(_, factor)| *factor == 1).map(|(region, _)| region).collect::<Vec<_>>()
+    };
+    let centre = Point::new(4095.0, 4095.0);
+    let original = read_at(centre);
+    assert!(!original.is_empty());
+    assert_eq!(read_at(Point::new(centre.x + f64::from(SIDE), centre.y - f64::from(SIDE))), original);
+    let seam = read_at(Point::new(f64::from(SIDE), -f64::from(SIDE)));
+    for (x, y) in [(0, 0), (0, SIDE as i32 - 1), (SIDE as i32 - 1, 0), (SIDE as i32 - 1, SIDE as i32 - 1)] {
+        assert!(seam.iter().any(|r| r.x0 <= x && x < r.x1 && r.y0 <= y && y < r.y1), "no detail at ({x}, {y}): {seam:?}");
+    }
+    assert!(seam.iter().all(|region| region.width() < 1500 && region.height() < 1500), "separate seam regions stay small: {seam:?}");
+}
+
+/// At far zoom, even when the view includes more copies than the old tile budget, the
+/// detail covers the whole view using a bounded number of repeating quads.
+#[trial]
+fn coarse_wrapped_detail_repeats_across_the_whole_far_zoom_view() {
+    let document = Document::new(8191, 8191);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(20_000.0, -30_000.0), 0.002);
+    let shown = Rc::clone(&document);
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS);
+    fixture.settle();
+    let shapes = fixture.frame_shapes();
+    let meshes = textured(&shapes);
+    // The detail covers the whole view, so no part of the base shows under it.
+    assert_eq!(meshes.len(), 1, "one repeating detail and no base under it, not thousands of copies: {meshes:?}");
+    let detail = meshes[0];
+    assert_eq!(detail.vertices.len(), 4, "the detail is one repeating quad");
+    assert!(detail.calc_bounds().expand(0.01).contains_rect(Rect::from_min_size(Pos2::ZERO, CANVAS)), "the detail covers the whole view");
+    assert!(detail.vertices.iter().map(|vertex| vertex.uv.x).fold(0.0f32, f32::max) > 31.0);
+    assert!(document.reads.borrow().iter().any(|(_, factor)| *factor < 8191));
+}
+
+/// The alpha `shapes` leave at `at`, a point on no triangle's edge, when every texel of every textured mesh has
+/// `alpha`: each triangle that holds the point blends over what is under it once, however the triangles are grouped
+/// into meshes.
+fn picture_alpha_at(shapes: &[Shape], at: Pos2, alpha: f32) -> f32 {
+    let triangles = textured(shapes)
+        .into_iter()
+        .flat_map(|mesh| mesh.indices.as_chunks::<3>().0.iter().map(move |triangle| triangle.map(|index| mesh.vertices[index as usize].pos)));
+    triangles.filter(|corners| encloses(corners, at)).fold(0.0, |under, _| alpha + under * (1.0 - alpha))
+}
+
+/// A corner of one textured quad in `shapes` that lies inside the side of another, away from that side's ends: there
+/// the two quads' edges are rounded apart on screen, and a sliver between them is drawn twice or not at all.
+fn split_side(shapes: &[Shape]) -> Option<(Pos2, [Pos2; 2])> {
+    let quads: Vec<[Pos2; 4]> =
+        textured(shapes).into_iter().flat_map(|mesh| mesh.vertices.as_chunks::<4>().0.iter().map(|quad| quad.map(|vertex| vertex.pos))).collect();
+    let sides: Vec<[Pos2; 2]> = quads.iter().flat_map(|quad| [0, 1, 2, 3].map(|at| [quad[at], quad[(at + 1) % 4]])).collect();
+    let inside = |point: Pos2, [a, b]: [Pos2; 2]| {
+        let along = b - a;
+        let t = (point - a).dot(along) / along.length_sq();
+        let off = (point - (a + along * t)).length();
+        off < 0.05 && (point - a).length() > 0.05 && (point - b).length() > 0.05 && (0.0..=1.0).contains(&t)
+    };
+    quads.iter().flatten().find_map(|&corner| sides.iter().find(|&&side| inside(corner, side)).map(|&side| (corner, side)))
+}
+
+/// Whether one of `mesh`'s triangles holds `at`.
+fn covers(mesh: &Mesh, at: Pos2) -> bool {
+    mesh.indices.as_chunks::<3>().0.iter().any(|triangle| encloses(&triangle.map(|index| mesh.vertices[index as usize].pos), at))
+}
+
+/// A large document's base sits under its detail texture. A translucent pixel the detail shows is blended once, not
+/// once through the detail and once more through the base under it (half opacity showed as three quarters), and the
+/// base around the detail keeps its texture coordinates: each texel stays at its own document pixel.
+#[trial]
+fn a_detail_texture_hides_the_base_under_it() {
+    let document = Document::new(MAX_TEXTURE * 3, 300);
+    let view = view_at(&document, 1.0, 1.0);
+    let mut fixture = sampling_canvas(Rc::clone(&document), Rc::new(Cell::new(view)), 1.0);
+    let shapes = fixture.frame_shapes();
+    let meshes = textured(&shapes);
+    assert_eq!(meshes.len(), 2, "the base and one detail: {meshes:?}");
+    // Off the centre, where the detail quad's diagonal runs.
+    let centre = view.rect.center() + Vec2::new(13.3, 7.1);
+    let alpha = picture_alpha_at(&shapes, centre, 0.5);
+    assert!((alpha - 0.5).abs() < 1e-6, "a half-transparent pixel shows at half opacity, not {alpha}");
+    let base = meshes[0];
+    assert!(!covers(base, centre), "the base is not drawn under the detail");
+    // The base still covers the document left and right of the detail, read from its own place in the texture.
+    let width = f64::from(document.size.width);
+    for x in [1.0, width - 1.0] {
+        let at = view.to_screen(Point::new(x, 150.0));
+        assert!(covers(base, at), "the base covers document x {x}");
+    }
+    let (u_max, x_max) = base
+        .vertices
+        .iter()
+        .map(|vertex| (f64::from(vertex.uv.x), view.to_doc(vertex.pos).x))
+        .fold((0.0, 0.0), |most, (u, x)| if x > most.1 { (u, x) } else { most });
+    assert!((x_max - width).abs() < 0.5, "the base reaches the document's right edge, at {x_max}");
+    for vertex in &base.vertices {
+        let x = view.to_doc(vertex.pos).x;
+        let expected = u_max * x / x_max;
+        assert!((f64::from(vertex.uv.x) - expected).abs() < 1e-4, "document x {x} reads texture u {expected}, not {}", vertex.uv.x);
+    }
+    assert_eq!(split_side(&shapes), None, "the base and the detail share their corners");
+}
+
+/// The same holds for a wrapping display's copies, in a turned view too: at a seam where four copies of the detail
+/// meet, each point shows one picture, blended once, and the pictures share their corners.
+#[trial]
+fn a_wrapped_detail_hides_the_base_under_it() {
+    const SIDE: u32 = 8191;
+    for rotation in [0.0, 30.0] {
+        let document = Document::new(SIDE, SIDE);
+        let center = Point::new(f64::from(SIDE), -f64::from(SIDE));
+        let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), center, 1.0).rotation(rotation);
+        let shown = Rc::clone(&document);
+        let mut fixture = Fixture::new(move |ui| {
+            Canvas::new("Document").view(view).show(ui, |ui, body| {
+                RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+            });
+        });
+        fixture.room(CANVAS);
+        fixture.settle();
+        let shapes = fixture.frame_shapes();
+        assert!(textured(&shapes).len() > 2, "at {rotation} degrees the seam shows several details: {}", textured(&shapes).len());
+        for (dx, dy) in [(-100.3, -99.1), (100.3, -99.1), (-100.3, 99.1), (100.3, 99.1), (-390.3, 290.1)] {
+            let at = view.rect.center() + Vec2::new(dx, dy);
+            let alpha = picture_alpha_at(&shapes, at, 0.5);
+            assert!((alpha - 0.5).abs() < 1e-6, "a half-transparent pixel at {at:?}, {rotation} degrees, shows at half opacity, not {alpha}");
+        }
+        assert_eq!(split_side(&shapes), None, "at {rotation} degrees the pictures share their corners");
+    }
+}
+
+/// Zoomed out to a tenth, a wrapping display's details are snapped outward to whole texels until two of them overlap.
+/// Where they do, the later, finer one shows alone, and a translucent pixel is blended once.
+#[trial]
+fn overlapping_wrapped_details_blend_once() {
+    const SIDE: u32 = 8191;
+    let document = Document::new(SIDE, SIDE);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(500.0, 4095.5), 0.1);
+    let shown = Rc::clone(&document);
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS);
+    fixture.settle();
+    let shapes = fixture.frame_shapes();
+    let reads = document.reads.borrow();
+    let details: Vec<PixelRect> = reads.iter().filter(|(_, factor)| *factor < SIDE).map(|(region, _)| *region).collect();
+    for point in [Point::new(4201.0, 4003.0), Point::new(4307.0, 4311.0)] {
+        let contains = |region: PixelRect| {
+            f64::from(region.x0) < point.x && point.x < f64::from(region.x1) && f64::from(region.y0) < point.y && point.y < f64::from(region.y1)
+        };
+        assert!(
+            details.iter().enumerate().any(|(at, &a)| contains(a) && details[at + 1..].iter().any(|&b| a != b && contains(b))),
+            "distinct detail reads overlap at {point:?}: {reads:?}"
+        );
+        let at = view.to_screen(point);
+        assert!(view.rect.contains(at), "the overlapping details are visible at {at:?}");
+        let alpha = picture_alpha_at(&shapes, at, 0.5);
+        assert!((alpha - 0.5).abs() < 1e-6, "overlapping details at {point:?} blend once, not to {alpha}");
+    }
+}
+
+/// Moving across the copy-count threshold keeps a full-period detail texture in the same
+/// sampling store, instead of doing another full-source reduction on the UI thread.
+#[trial]
+fn wrapped_detail_reuses_its_read_when_crossing_the_copy_threshold() {
+    let document = Document::new(8191, 8191);
+    let view = Rc::new(Cell::new(CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(4095.0, 4095.0), 0.0045)));
+    let (shown, held) = (Rc::clone(&document), Rc::clone(&view));
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(held.get()).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS).settle();
+    assert!(document.reads.borrow().iter().any(|(_, factor)| *factor < 8191));
+    for zoom in [0.002, 0.0045] {
+        let mut given = view.get();
+        given.zoom = zoom;
+        view.set(given);
+        document.reads.borrow_mut().clear();
+        fixture.settle();
+        assert!(document.reads.borrow().is_empty(), "the plan is unchanged across copy threshold at {zoom}: {:?}", document.reads.borrow());
+    }
+}
+
+/// A huge prime-sided document has no factor to wrap at but its side: the uncapped display finds it from the sides'
+/// common divisors, not by trying every factor up to the side (a billion checks here), and reads detail finer than it.
+#[trial]
+fn an_uncapped_tiled_display_of_a_huge_prime_document_wraps_at_its_side() {
+    const PRIME: u32 = 1_000_000_007;
+    let document = Document::new(PRIME, PRIME);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(f64::from(PRIME) / 2.0, f64::from(PRIME) / 2.0), 1e-6);
+    let shown = Rc::clone(&document);
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS);
+    fixture.settle();
+    let reads = document.reads.borrow();
+    assert!(reads.iter().any(|(_, factor)| *factor == PRIME), "the base wraps at the only common divisor that fits: {reads:?}");
+    assert!(reads.iter().any(|(_, factor)| *factor < PRIME), "detail reads finer than the wrapping base: {reads:?}");
 }
 
 #[trial]
@@ -525,30 +840,44 @@ fn a_picture_in_the_canvas_slot_shows_its_own_colour_over_the_pasteboard() {
     let page = Rect64::new(0.0, 0.0, 400.0, 300.0);
     let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), page.center(), 1.0);
     let at = |x: f64, y: f64| view.to_screen(Point::new(x, y));
-    let plain = slot_canvas(view, vec![PageFrame::new(page).fill(DataColor::new(Color32::WHITE))], Vec::new());
+    let plain = slot_canvas(view, vec![PageFrame::new(page).fill(DataColor::new(Color32::WHITE))], Vec::new(), PageBorder::DropShadow);
     assert!(shows_picture(&plain, at(200.0, 150.0)), "the plain page's centre shows {:?}", colour_at(&plain, at(200.0, 150.0)));
     let boards = vec![
         PageFrame::new(Rect64::new(20.0, 20.0, 180.0, 280.0)).name("One").active(true),
         PageFrame::new(Rect64::new(220.0, 20.0, 380.0, 280.0)).name("Two").active(false),
     ];
     let loose = vec![Rect64::new(185.0, 20.0, 215.0, 60.0)];
-    let artboards = slot_canvas(view, boards, loose);
+    let artboards = slot_canvas(view, boards, loose, PageBorder::DropShadow);
     for (x, y, what) in [(100.0, 150.0, "the first board"), (300.0, 150.0, "the second board"), (200.0, 40.0, "the loose layer")] {
         assert!(shows_picture(&artboards, at(x, y)), "{what} shows {:?}", colour_at(&artboards, at(x, y)));
     }
     assert!(!shows_picture(&artboards, at(200.0, 150.0)), "the pasteboard covers the document between the boards");
 }
 
+/// A plain page's line edge lies under the picture, as its fill does: content that hangs off the page (a shape on a
+/// slide's pasteboard) covers the page's edge instead of being crossed by it.
+#[trial]
+fn a_picture_over_a_plain_pages_edge_covers_its_line() {
+    let page = Rect64::new(0.0, 0.0, 400.0, 300.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), page.center(), 1.0);
+    let shapes = slot_canvas(view, vec![PageFrame::new(page)], Vec::new(), PageBorder::Line);
+    let picture = shapes.iter().position(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == PICTURE));
+    let edges: Vec<usize> = shapes.iter().enumerate().filter(|(_, shape)| matches!(shape, Shape::LineSegment { .. })).map(|(at, _)| at).collect();
+    let picture = picture.expect("the picture paints");
+    assert!(!edges.is_empty(), "the page's edge paints");
+    assert!(edges.iter().all(|edge| *edge < picture), "the edge {edges:?} paints before the picture at {picture}");
+}
+
 /// The picture's own colour.
 const PICTURE: Color32 = Color32::from_rgb(204, 128, 77);
 
-/// The shapes of a frame of a canvas whose body shows a pasteboard with `pages` and `uncovered`, then a picture in
-/// the canvas's slot that fills the canvas with [`PICTURE`].
-fn slot_canvas(view: CanvasView, pages: Vec<PageFrame>, uncovered: Vec<Rect64>) -> Vec<Shape> {
+/// The shapes of a frame of a canvas whose body shows a pasteboard with `pages`, `uncovered` and `border`, then a
+/// picture in the canvas's slot that fills the canvas with [`PICTURE`].
+fn slot_canvas(view: CanvasView, pages: Vec<PageFrame>, uncovered: Vec<Rect64>, border: PageBorder) -> Vec<Shape> {
     let size = PixelSize::new(400, 300);
     let mut fixture = Fixture::new(move |ui| {
         Canvas::new("Document").view(view).show(ui, |ui, body| {
-            let _ = Pasteboard::new("Pasteboard", &pages).uncovered(&uncovered).show_at(ui, body.rect);
+            let _ = Pasteboard::new("Pasteboard", &pages).uncovered(&uncovered).border(border).show_at(ui, body.rect);
             let paint = AppPaint::new(|painter, view: CanvasView| {
                 painter.painter.add(Shape::rect_filled(view.rect, 0.0, PICTURE));
             });
@@ -593,4 +922,134 @@ fn colour_at(shapes: &[Shape], at: Pos2) -> [f32; 4] {
 fn encloses(points: &[Pos2], at: Pos2) -> bool {
     let edges = points.iter().zip(points.iter().cycle().skip(1));
     edges.filter(|(a, b)| (a.y > at.y) != (b.y > at.y) && at.x < a.x + (at.y - a.y) / (b.y - a.y) * (b.x - a.x)).count() % 2 == 1
+}
+
+/// A canvas at `pixels_per_point` showing a display of `document`, with no checkerboard, through whatever view `view`
+/// holds at each frame.
+fn sampling_canvas(document: Rc<Document>, view: Rc<Cell<CanvasView>>, pixels_per_point: f32) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view.get()).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*document).show_at(ui, body.rect);
+        });
+    });
+    fixture.pixels_per_point(pixels_per_point).room(CANVAS);
+    fixture.settle();
+    fixture
+}
+
+/// How each texture a frame of `fixture` draws is magnified, in paint order: the whole document, then the detail.
+fn magnification(fixture: &mut Fixture) -> Vec<TextureFilter> {
+    let shapes = fixture.frame_shapes();
+    let textures = fixture.ctx().tex_manager();
+    let textures = textures.read();
+    textured(&shapes).iter().map(|mesh| textures.meta(mesh.texture_id).expect("a drawn texture is allocated").options.magnification).collect()
+}
+
+/// A view of `document`'s centre at `device_zoom` device pixels per document pixel at `pixels_per_point`.
+fn view_at(document: &Document, device_zoom: f64, pixels_per_point: f32) -> CanvasView {
+    let center = Point::new(f64::from(document.size.width) / 2.0, f64::from(document.size.height) / 2.0);
+    let zoom = CanvasView::points_per_unit(device_zoom, pixels_per_point);
+    CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), center, zoom)
+}
+
+/// photocraft#13505: a mirrored view, which PhotoCraft draws here instead of on its GPU canvas, magnified the document
+/// nearest at 108.3 %, so one row and column in twelve showed twice and every diagonal edge went in steps, while the
+/// unmirrored view on the GPU canvas filtered it. Between 1× and 2× device pixels per document pixel, off a whole
+/// number, a full-resolution texture is now filtered, mirrored or not; at whole numbers and from 2× up it stays sharp.
+#[trial]
+fn a_full_resolution_texture_is_filtered_between_whole_zooms_below_2x() {
+    use TextureFilter::{Linear, Nearest};
+    // (device zoom, pixels per point, aspect, how the texture is magnified)
+    let cases = [
+        (1.083, 1.0, 1.0, Linear),
+        (1.5, 1.0, 1.0, Linear),
+        (1.9, 1.0, 1.0, Linear),
+        (1.0, 1.0, 1.0, Nearest),
+        (1.0005, 1.0, 1.0, Nearest),
+        (2.0, 1.0, 1.0, Nearest),
+        (2.5, 1.0, 1.0, Nearest),
+        (3.0, 1.0, 1.0, Nearest),
+        // Shrunk, a texture is minified linearly in either store; it keeps the store it has at 100 %.
+        (0.5, 1.0, 1.0, Nearest),
+        // The zoom that counts is in device pixels: 150 % interface scale.
+        (1.5, 1.5, 1.0, Linear),
+        (1.0, 1.5, 1.0, Nearest),
+        (2.0, 1.5, 1.0, Nearest),
+        // Non-square pixels: the document's x axis is shown at 1.5× while its y axis is at 1×.
+        (1.0, 1.0, 1.5, Linear),
+        (2.0, 1.0, 1.5, Nearest),
+    ];
+    let document = Document::new(400, 300);
+    for (device_zoom, ppp, aspect, expected) in cases {
+        for flip in [false, true] {
+            let view = view_at(&document, device_zoom, ppp).flip_x(flip).aspect(aspect);
+            let mut fixture = sampling_canvas(Rc::clone(&document), Rc::new(Cell::new(view)), ppp);
+            assert_eq!(magnification(&mut fixture), [expected], "{device_zoom}× at {ppp} pixels per point, aspect {aspect}, flipped {flip}");
+        }
+    }
+}
+
+/// A large document's detail texture, one texel per pixel, takes the same rule; the whole document, reduced, stays
+/// filtered at any zoom.
+#[trial]
+fn a_detail_texture_is_filtered_between_whole_zooms_below_2x() {
+    use TextureFilter::{Linear, Nearest};
+    // Past any device's texture side, so the whole document is reduced.
+    let document = Document::new(MAX_TEXTURE * 3, 300);
+    for (device_zoom, expected) in [(1.083, Linear), (1.0, Nearest), (2.0, Nearest)] {
+        for flip in [false, true] {
+            let view = view_at(&document, device_zoom, 1.0).flip_x(flip);
+            let mut fixture = sampling_canvas(Rc::clone(&document), Rc::new(Cell::new(view)), 1.0);
+            assert_eq!(magnification(&mut fixture), [Linear, expected], "{device_zoom}×, flipped {flip}");
+        }
+    }
+}
+
+/// A mapped display's frame scales the document before the view does, so the view's zoom does not say how a texel
+/// lands on screen: its full-resolution texture stays sharp, as before photocraft#13505. A frame that doubles the
+/// document at a 150 % view shows it at 300 %, where a filtered texture would blur it.
+#[trial]
+fn a_mapped_full_resolution_texture_stays_sharp_at_any_zoom() {
+    let document = Document::new(400, 300);
+    let corners = [Point::new(0.0, 0.0), Point::new(800.0, 0.0), Point::new(800.0, 600.0), Point::new(0.0, 600.0)];
+    let frame = Homography::unit_to_quad(corners).expect("a rectangle");
+    for device_zoom in [1.083, 1.5, 1.0, 2.0] {
+        for flip in [false, true] {
+            let view = view_at(&document, device_zoom, 1.0).flip_x(flip);
+            let shown = Rc::clone(&document);
+            let mut fixture = Fixture::new(move |ui| {
+                Canvas::new("Document").view(view).show(ui, |ui, body| {
+                    RasterDisplay::new("Picture", &*shown).mapped(frame, 4).show_at(ui, body.rect);
+                });
+            });
+            fixture.room(CANVAS);
+            fixture.settle();
+            let magnified = magnification(&mut fixture);
+            assert!(!magnified.is_empty(), "{device_zoom}×, flipped {flip}: the mapped picture is drawn");
+            assert!(magnified.iter().all(|m| *m == TextureFilter::Nearest), "{device_zoom}×, flipped {flip}: sharp, not {magnified:?}");
+        }
+    }
+}
+
+/// The sampling follows the zoom: a texture is read again once when the zoom moves it into the other sampling, and
+/// not at all while the zoom stays in one.
+#[trial]
+fn a_zoom_into_the_other_sampling_reads_the_texture_again_once() {
+    use TextureFilter::{Linear, Nearest};
+    let document = Document::new(400, 300);
+    let whole = PixelRect::new(0, 0, 400, 300);
+    let view = Rc::new(Cell::new(view_at(&document, 1.0, 1.0)));
+    let mut fixture = sampling_canvas(Rc::clone(&document), Rc::clone(&view), 1.0);
+    let mut frame = |device_zoom: f64| {
+        view.set(view_at(&document, device_zoom, 1.0).flip_x(true));
+        document.reads.borrow_mut().clear();
+        let magnified = magnification(&mut fixture);
+        (magnified, document.reads.borrow().clone())
+    };
+    assert_eq!(frame(1.0), (vec![Nearest], vec![]), "100 %: as shown");
+    assert_eq!(frame(1.083), (vec![Linear], vec![(whole, 1)]), "108.3 %: read again, filtered");
+    assert_eq!(frame(1.083), (vec![Linear], vec![]), "108.3 % again: kept");
+    assert_eq!(frame(1.5), (vec![Linear], vec![]), "150 %: the same sampling, kept");
+    assert_eq!(frame(2.0), (vec![Nearest], vec![(whole, 1)]), "200 %: read again, sharp");
+    assert_eq!(frame(3.0), (vec![Nearest], vec![]), "300 %: the same sampling, kept");
 }

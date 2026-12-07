@@ -99,6 +99,10 @@ pub struct Settings {
     /// Theme fonts (major = headings, minor = body).
     pub major_font: String,
     pub minor_font: String,
+    /// East Asian script (`Hans`, `Hant`, `Jpan`, `Hang`) from `w:themeFontLang/@w:eastAsia`,
+    /// used to pick a theme's per-script East Asian font when its main `a:ea` face is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_ea_script: Option<String>,
     /// Theme colours: dk1 lt1 dk2 lt2 accent1..6 hlink folHlink.
     pub theme_colors: Vec<Rgb>,
     pub theme_name: String,
@@ -124,8 +128,9 @@ pub struct Settings {
     pub protect_hash: Vec<(String, String)>,
     /// Word compatibility mode the document is laid out in (`compatibilityMode`): 15 for Word
     /// 2013 and later, which places a table's border at the margin rather than its text and lets
-    /// justified lines shrink their spaces to fit more text.
-    pub compat_mode: u32,
+    /// justified lines shrink their spaces to fit more text. `None` when omitted from the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compat_mode: Option<u32>,
     /// Fonts the document's font table classes as roman (serif, `w:family w:val="roman"`): Word
     /// draws one that isn't installed in a serif face.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -317,6 +322,7 @@ impl Default for Settings {
             watermark: None,
             major_font: styles::HEADING_FONT.into(),
             minor_font: styles::BODY_FONT.into(),
+            theme_ea_script: None,
             theme_colors: THEME_COLORS.to_vec(),
             theme_name: "Craft".into(),
             footnote_format: section::NumFormat::Decimal,
@@ -326,7 +332,7 @@ impl Default for Settings {
             protection: None,
             protect_formatting: false,
             protect_hash: Vec::new(),
-            compat_mode: COMPAT_MODE_CURRENT,
+            compat_mode: Some(COMPAT_MODE_CURRENT),
             roman_fonts: Vec::new(),
             sum_paragraph_spacing: false,
             do_not_expand_shift_return: false,
@@ -344,5 +350,13 @@ impl Default for Settings {
             hide_grammar_errors: false,
             odf: None,
         }
+    }
+}
+
+impl Settings {
+    /// The effective compatibility mode: the authored mode, or Word 2007 (`LEGACY_COMPAT_MODE` = 12)
+    /// when omitted from the file.
+    pub fn effective_compat_mode(&self) -> u32 {
+        self.compat_mode.unwrap_or(LEGACY_COMPAT_MODE)
     }
 }

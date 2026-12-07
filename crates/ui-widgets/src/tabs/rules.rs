@@ -17,7 +17,25 @@ pub enum DocumentTabLook {
     Shrinking,
     /// VectorCraft's tabs: whole titles as [`Whole`](Self::Whole), the title and its `*` in the label's semibold face,
     /// or in the tab-title family's condensed face (`craft_theme::TypeRole::TabTitle`) where the app's font stack has it.
+    /// The selected tab carries an accent bar along its top edge, and an inactive tab under the pointer takes the hover
+    /// fill rather than the selected tab's.
     Semibold,
+}
+
+/// The look of text tabs ([`TabKind::Text`]) app-wide. An app sets it once at its root (`RootEnv::values`); the tabs
+/// read it from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum TextTabLook {
+    /// The selected tab's label in the text colour, over an underline in the same colour.
+    #[default]
+    Plain,
+    /// PdfCraft's mode bar: the selected tab's label semibold in the text colour, over an underline in the accent
+    /// colour; the other labels regular and muted. Weight, brightness and the underline each mark the selection, so
+    /// colour is never the only signal. Every tab measures at the semibold weight, so selecting one does not move its
+    /// neighbours. A tab with its own `text_role` keeps that role.
+    Accent,
 }
 
 /// The look of a tab's close button app-wide. An app sets it once at its root (`RootEnv::values`); the default is
@@ -46,6 +64,9 @@ pub enum PanelTabLook {
     /// small control high in the middle of the strip; a tab under the pointer shows the pill too. A dock group's panel
     /// menu button stands in the strip's middle with them.
     Pill,
+    /// Pill's surfaces, shapes, strip and menu button, with the tab label set in `TypeRole::SectionCaption`: upper case
+    /// at the caption size.
+    PillCaption,
     /// VectorCraft 0.24's tabs: the shown tab a square `surface.control` block as tall as the strip, a tab under the
     /// pointer `state.hover`. A dock group's strip lies on `surface.canvas`, and its panel menu button stands in the
     /// strip's middle.

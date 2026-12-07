@@ -12,8 +12,9 @@ pub enum Initial {
     Keep,
     /// The scope's first stop.
     First,
-    /// The scope's first text or number field, else its default stop, else the first stop of its body, else nothing:
-    /// a dialog's default. A footer's or a header's buttons are not taken by the last rule.
+    /// The scope's first editable text or number field (read-only text is passed over), else its default stop, else the
+    /// first stop of its body, else nothing: a dialog's default. A footer's or a header's buttons are not taken by the
+    /// last rule.
     FirstField,
     /// The stop registered as the default.
     Default,
@@ -349,6 +350,9 @@ pub struct KeyUse {
     /// commands whatever the app's typing rule, as under `TypingRule::CommandKeysOnly`; the text editing chords stay
     /// the component's. For a canvas tool's text editor whose app runs its commands while typing.
     pub command_keys: bool,
+    /// The component keeps plain Tab (`KeepKeys::Tab`) but not Shift+Tab, which moves the focus out of it as from any
+    /// stop: a canvas text editor whose host has no Tab keys of its own types Tab and leaves on Shift+Tab.
+    pub shift_tab_leaves: bool,
 }
 
 /// Which Tab stops a dialog's Tab order visits.
@@ -387,6 +391,7 @@ impl KeyUse {
         type_ahead: false,
         holds_drafts: false,
         command_keys: false,
+        shift_tab_leaves: false,
     };
     /// A divider between panes: it takes the arrows as moves of its value, but it is no document and no canvas tool, so
     /// it marks no window as showing a document and takes no nudges.
@@ -430,7 +435,14 @@ impl KeyUse {
             type_ahead: false,
             holds_drafts: false,
             command_keys: false,
+            shift_tab_leaves: false,
         }
+    }
+
+    /// The same use letting Shift+Tab move the focus out while it keeps plain Tab (`shift_tab_leaves`).
+    pub const fn with_shift_tab_leaves(mut self) -> Self {
+        self.shift_tab_leaves = true;
+        self
     }
 
     /// The same use declaring that a press that would apply the focused draft leaves it unapplied (`holds_drafts`).

@@ -161,6 +161,25 @@ fn page_rig(kind: EffectKind, params: Option<StyleParams>) -> (Fixture, Rc<RefCe
     rig_of(host(draft, vec![spec]))
 }
 
+/// Bevel & Emboss offers the five styles in the reference application's menu order, and a stored Stroke Emboss shows
+/// by name rather than as a blank.
+#[trial]
+fn bevel_style_offers_stroke_emboss_in_menu_order() {
+    let spec = EffectSpec::photoshop(EffectKind::BevelEmboss);
+    let Some(FieldKind::Choice(choices)) = spec.fields.iter().find(|field| field.key == "style").map(|field| &field.kind) else {
+        panic!("Bevel & Emboss has a Style choice")
+    };
+    let values: Vec<&str> = choices.iter().map(|choice| choice.value.as_ref()).collect();
+    assert_eq!(values, ["outer", "inner", "emboss", "pillow", "stroke"]);
+    assert_eq!(spec.defaults.get("style"), Some(&StyleValue::Text("inner".into())), "Inner Bevel stays the default");
+
+    let mut params = spec.defaults.clone();
+    params.set("style", StyleValue::Text("stroke".into()));
+    let (fixture, _host) = page_rig(EffectKind::BevelEmboss, Some(params));
+    let style = one(&fixture, Role::COMBO_BOX, "Style");
+    assert_eq!(fixture.tree().value_of(style.node), Some("Stroke Emboss"));
+}
+
 /// A page shows the spec's defaults for keys the instance lacks without writing them; editing one field writes only
 /// that key.
 #[trial]
