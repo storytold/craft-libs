@@ -1199,6 +1199,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let mut timecode_edit = EditEvents::new();
             let mut ruler_edits: Vec<TimelineEdit> = Vec::new();
             let mut ruler_snapped: Option<Tick> = None;
+            let mut ruler_head = None;
 
             let overlay = Overlay::keyed(key.clone());
             let mut fit_on = fit;
@@ -1274,6 +1275,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         ruler_edits.extend(ruler.playhead.events.into_iter().map(TimelineEdit::Playhead));
                         ruler_edits.extend(ruler.work_area.map(TimelineEdit::WorkArea));
                         ruler_snapped = ruler.snapped_at;
+                        ruler_head = ruler.head;
                     });
                 });
                 let mut memory = std::mem::take(cx.keep::<Memory>());
@@ -1442,6 +1444,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     selected_clip = clip_rect(&placed, &clips, &tracks, axis, *last);
                 }
                 overlay.snapped(reports.snapped);
+                overlay.head(ruler_head.take());
                 overlay.marquee(marquee_rect);
                 overlay.tip(drag_tip.clone().and_then(|tip| Some((tip, pointer_state::frame(ui.ctx()).pos?))));
                 let panes_rect = pane_rects.iter().map(|(_, rect)| *rect).reduce(Rect::union);

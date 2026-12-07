@@ -327,6 +327,8 @@ pub struct Overlay {
     tip: RefCell<Option<(String, Pos2)>>,
     /// The hovering drop's shapes and its keyed parts.
     drop: RefCell<DropDrawn>,
+    /// The playhead's head where it reaches past the ruler's ends, drawn whole over the headers.
+    head: RefCell<Option<super::ruler::RulerHead>>,
     key: Option<Arc<str>>,
 }
 
@@ -341,6 +343,12 @@ impl Overlay {
     /// The panes fill `rect`, their lanes beginning at `lane_left`.
     pub fn panes(&self, rect: Rect, lane_left: f32) {
         self.panes.set(Some((rect, lane_left)));
+    }
+
+    /// The ruler's playhead head reaches past its ends as `head` ([`TimelineRulerResponse::head`](super::ruler::TimelineRulerResponse::head)):
+    /// the view draws it whole, over the headers beside the ruler.
+    pub fn head(&self, head: Option<super::ruler::RulerHead>) {
+        *self.head.borrow_mut() = head;
     }
 
     /// A drag snapped to `at`.
@@ -1001,6 +1009,10 @@ impl Component for TimelineView<'_> {
                 if x >= left && x <= panes.right() {
                     draw.stroke(&PaintShape::Path(vec![Pos2::new(x, panes.top()), Pos2::new(x, panes.bottom())]), StrokeWidth::Thin, color);
                 }
+            }
+            // A head the ruler could not show whole (the playhead at the start) stands whole over the headers.
+            if let Some(head) = overlay.head.borrow().clone() {
+                draw.fill(&PaintShape::Polygon(head.shape), head.color);
             }
             // The snap line ends in a triangle at each edge of the panes, pointing in, so it reads as a snap and not as
             // a second playhead.
