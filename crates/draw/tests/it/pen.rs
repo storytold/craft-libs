@@ -126,6 +126,7 @@ impl Pen {
                 PenEvent::Edit(_) => "other",
                 PenEvent::Finished(_) => "finished",
                 PenEvent::Resumed(..) => "resumed",
+                PenEvent::Joined(..) => "joined",
             })
             .collect()
     }
@@ -179,6 +180,47 @@ fn the_cursor_has_the_close_badge_only_over_the_first_anchor() {
     assert_eq!(badge_at(300.0, 250.0), None, "over empty canvas");
     assert_eq!(badge_at(160.0, 160.0), None, "the last anchor does not close");
     assert_eq!(badge_at(60.0, 60.0), Some(CursorBadge::Close), "back on the first anchor");
+}
+
+// With a draft open, a press near another open path's end point puts the last anchor on that point itself, not where
+// the pointer is, and its release commits the draft and reports the join before the draft finishes. A drag from
+// there pulls out that anchor's handles, the anchor staying on the end point. The cursor carries the continue badge
+// over the end point.
+#[trial]
+fn a_press_on_an_open_paths_end_while_drawing_joins_the_draft_to_it() {
+    use craft_behavior::{Cursor, CursorBadge, PaintedCursor};
+    use craft_draw::ui::pen::KnotRef;
+    let end = doc(300.5, 200.5);
+    let joined = PenEvent::Joined(7, KnotRef::new(0, 1));
+
+    let mut pen = Pen::three();
+    pen.fixture.tool_mut().ends(&[(7, KnotRef::new(0, 1), end)]);
+    let near = pen.at(end.x, end.y) + vec2(-2.0, 2.0);
+    pen.move_to(near, Modifiers::NONE);
+    pen.fixture.fixture().frame(Vec::new());
+    let badge = match craft_ui::runtime::cursor::current(pen.fixture.fixture().ctx()) {
+        Some(Cursor::Painted(PaintedCursor::Tool { badge, .. })) => badge,
+        other => panic!("the Pen shows its own cursor: {other:?}"),
+    };
+    assert_eq!(badge, Some(CursorBadge::Continue), "over the end point");
+    pen.click(near, Modifiers::NONE);
+    let done = pen.filed().expect("the draft is committed");
+    assert_eq!(done.knots.len(), 4, "one anchor added");
+    assert_eq!(done.knots[3].anchor, end, "on the end point, not under the pointer");
+    assert!(!done.closed);
+    assert!(pen.kinds().ends_with(&["commit", "joined", "finished"]), "{:?}", pen.kinds());
+    assert!(pen.log.contains(&joined));
+    assert_eq!(pen.log.last(), Some(&PenEvent::Finished(PenEnd::Joined)));
+
+    let mut pen = Pen::three();
+    pen.fixture.tool_mut().ends(&[(7, KnotRef::new(0, 1), end)]);
+    let from = pen.at(end.x, end.y);
+    pen.drag(from, from + vec2(30.0, -20.0), Modifiers::NONE);
+    let done = pen.filed().expect("the draft is committed");
+    let last = done.knots[3];
+    assert_eq!(last.anchor, end, "the anchor stays on the end point");
+    assert!(last.out_ctrl.x > end.x && last.out_ctrl.y < end.y, "the out handle follows the drag: {last:?}");
+    assert!(pen.log.contains(&joined));
 }
 
 #[trial]
