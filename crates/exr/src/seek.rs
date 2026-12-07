@@ -139,10 +139,16 @@ const MAX_BLOCK_BYTES: usize = 256 << 20;
 /// request (one round trip to a network share, not one per chunk). The first piece is small so
 /// the first bands arrive early; each later one may be twice as large, up to [`PIECE_BYTES`], so
 /// a long read makes few requests. A piece holds at most [`PIECE_CHUNKS`] chunks, and a single
-/// chunk larger than the limit is read alone.
+/// chunk larger than the limit is read alone. How many pieces are in flight at once: see
+/// [`read_bands`].
 pub(crate) const FIRST_PIECE_BYTES: u64 = 256 << 10;
 const PIECE_BYTES: u64 = 4 << 20;
 const PIECE_CHUNKS: usize = 256;
+/// The most decompression threads a read starts, whatever [`Request::workers`] asks for and
+/// however many chunks the file has: a caller's count is not trusted to size a thread pool.
+/// More threads than cores gain nothing, and each worker keeps two chunks in flight (see
+/// [`in_flight_window`]).
+const MAX_WORKERS: usize = 512;
 /// The decoded bytes a read may always keep in flight: the decompressed blocks and the bands of
 /// the chunks read but not yet handed to the sink. Compressed bytes say little about this (a flat
 /// colour compresses a thousandfold), so the reader estimates each chunk's decoded size from its
@@ -632,7 +638,8 @@ pub struct Request<'a> {
     /// above the 256 MiB default.
     pub max_bytes: usize,
     /// The most threads that decompress (`None`: as many as the machine runs at once; `Some(0)`:
-    /// none, everything is decoded on the calling thread). Never more than the chunks need.
+    /// none, everything is decoded on the calling thread). Never more than the chunks need, and
+    /// never more than 512.
     pub workers: Option<usize>,
     /// The most bytes one decompressed block may take (`None`: `max(256 MiB, max_bytes)`). A
     /// needed chunk whose block is larger is refused before anything is read.
@@ -846,7 +853,8 @@ struct InFlight {
     /// A piece whose decoded bytes are over this is read alone, once everything before it has
     /// been delivered, and nothing more is read while it is in flight.
     alone: u64,
-    /// The most decoded bytes in flight, and the most compressed bytes of the chunks in flight.
+    /// The most decoded bytes in flight, and the most compressed bytes of the chunks in flight (a
+    /// piece read when nothing is in flight may pass them).
     bytes: u64,
     /// The chunks in flight at which the next piece waits if a piece before the last one is
     /// still in flight (a piece may take it past this).
@@ -855,10 +863,10 @@ struct InFlight {
 
 /// What a read of `plan` with `workers` decoding threads keeps in flight. With a `budget` (the
 /// tests' small ones: the bytes over which a piece is read alone, and the most decoded bytes in
-/// flight), exactly that. Otherwise two chunks per worker (one it
-/// decodes, one waiting for it), so every worker stays busy while the chunks before are delivered
-/// in file order: as many bytes as two of the largest chunks per worker take, no more than the
-/// request delivers, and never less than [`IN_FLIGHT_BYTES`].
+/// flight), exactly that. Otherwise two chunks per worker (one it decodes, one waiting for it), so
+/// every worker stays busy while the chunks before are delivered in file order: the bytes of two
+/// of the largest chunks per worker (counted for no more than the request delivers), but never
+/// less than [`IN_FLIGHT_BYTES`].
 fn in_flight_window(plan: &Plan, workers: usize, budget: Option<(u64, u64)>) -> InFlight {
     let chunks = workers.max(1).saturating_mul(2);
     match budget {
@@ -985,7 +993,8 @@ fn plan(index: &Index, request: &Request) -> Result<Plan> {
         }
     }
     jobs.sort_by_key(|j| j.offset);
-    let workers = request.workers.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from)).min(jobs.len());
+    // (no more threads than chunks, and a bound of its own: the chunk count is the file's)
+    let workers = request.workers.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from)).min(jobs.len()).min(MAX_WORKERS);
     Ok(Plan { slots, size: (w, h), out, stride, in_data_window, rows, jobs, workers, units, delivers: need as u64 })
 }
 
@@ -1003,6 +1012,12 @@ impl Index {
 #[cfg(test)]
 pub(crate) fn estimate_within(index: &Index, request: &Request, budget: u64) -> Result<Estimate> {
     estimate_for(index, request, Some((budget, budget)))
+}
+
+/// How many decompression threads a read of `request` starts.
+#[cfg(test)]
+pub(crate) fn planned_workers(index: &Index, request: &Request) -> Result<usize> {
+    Ok(plan(index, request)?.workers)
 }
 
 /// [`Index::estimate`] for a read with the in-flight window of `budget` (see [`in_flight_window`]).
@@ -1036,26 +1051,37 @@ fn estimate_for(index: &Index, request: &Request, budget: Option<(u64, u64)>) ->
 /// The chunks are read on the calling thread, in pieces of chunks that follow each other in the
 /// file, and decompressed on worker threads ([`Request::workers`]) while the next piece is read.
 /// Each time a piece has been read, and while waiting, the calling thread hands every band that
-/// is next in file order to `sink`. Once two chunks per worker have been read, no further piece
-/// is read before the first one is delivered, so the first bands arrive after the first few
-/// hundred kilobytes (or two larger chunks per worker) have been read, not after the whole
-/// request, and `sink` needs to be neither `Send` nor `Sync`.
+/// is next in file order to `sink`, so `sink` needs to be neither `Send` nor `Sync`.
 ///
-/// Memory is bounded. Each chunk's decoded bytes are estimated from the headers as its
+/// Read-ahead and memory are bounded. A chunk is in flight from the moment it is read until the
+/// moment its bands are handed to `sink`. The read counts, for the chunks in flight, their
+/// compressed bytes and their decoded bytes, which it estimates from the headers as each chunk's
 /// decompressed block plus 4 bytes per pixel for each requested slot of its part (see
-/// [`Stats::in_flight`]). The next piece is read only while fewer than two chunks per worker are
-/// in flight (read and not yet delivered) or everything before the last piece has been
-/// delivered, so every worker has a chunk to decode and the next one waiting, and while the
-/// decoded bytes in flight and their compressed bytes stay within 64 MiB, or, if that is more,
-/// within two of the request's largest chunks per worker but no more than the bytes the request
-/// delivers. So a read on many threads holds more: for a 1920 × 1080 part of 32 channels read
-/// whole on 16 workers, up to about 265 MB of decoded bytes in flight (PIZ) instead of about
-/// 25 MB, and about twice that with the decompressors' scratch ([`Index::estimate`]). A chunk
-/// whose estimate alone is over 64 MiB is decoded alone, once everything before it has been
-/// delivered, and nothing is read while it is in flight, so however many workers run, at most
-/// one such chunk is held at a time. A block may take no more
-/// than [`Request::max_block_bytes`] (by default 256 MiB, or [`Request::max_bytes`] if that is
-/// more); a needed chunk over it is refused ([`Error::LimitExceeded`]) before anything is read.
+/// [`Stats::in_flight`]). The next piece is read at once when nothing is in flight. Otherwise
+/// the read first delivers what has been decoded, until none of these holds:
+/// - the piece or a piece in flight is decoded alone (see below);
+/// - two chunks per worker are in flight (one decoding, one waiting for it, so every worker stays
+///   busy while the chunks before are delivered in file order) and a piece before the last one
+///   read is still in flight. (The last piece read is not waited for; while fewer chunks than
+///   that are in flight, a piece before it is not either);
+/// - at least two pieces and two chunks per worker have been read and the first piece has not
+///   been delivered completely, so the first bands arrive after the first few hundred kilobytes (or two
+///   larger chunks per worker) have been read, not after the whole request;
+/// - the decoded bytes in flight, or the compressed bytes in flight, would pass the window with
+///   the piece. The window is 64 MiB, or, if that is more, the bytes of two of the request's
+///   largest chunks (those not decoded alone) per worker, where those bytes count for no more
+///   than the bytes the request delivers. So a read on many threads holds more than one on
+///   few: for a 1920 × 1080 part of 32 channels read whole on 16 workers, up to about 265 MB of
+///   decoded bytes in flight (PIZ) where the read-ahead of one piece kept about 25 MB, and about
+///   twice that with the decompressors' scratch ([`Index::estimate`]).
+///
+/// A chunk whose estimate alone is over 64 MiB is decoded alone: it is read once everything
+/// before it has been delivered, and nothing is read while it is in flight, so however many
+/// workers run, at most one such chunk is held at a time.
+/// The number of workers is bounded as well: at most [`Request::workers`], the chunks the read
+/// needs, and 512, however many chunks the file has. A block may take no more than
+/// [`Request::max_block_bytes`] (by default 256 MiB, or [`Request::max_bytes`] if that is more);
+/// a needed chunk over it is refused ([`Error::LimitExceeded`]) before anything is read.
 /// For one big chunk the real peak is several times its block: its compressed bytes in the
 /// piece, the `exr` crate's copy of its payload (a chunk's declared size is checked against the
 /// bytes it holds first, so that copy is no larger than the chunk), the decompressed block, the
@@ -1211,8 +1237,8 @@ fn read_into<R: Read + Seek + ?Sized, E>(
         let (mut in_flight, mut held) = (0u64, 0u64);
         // While a chunk before this one is in flight, it is a chunk decoded alone.
         let mut alone_until = 0usize;
-        // The chunks of the first piece: once a second piece has been read and two chunks per
-        // worker are in flight, no further piece is read before they are delivered, so the first
+        // The end of the first piece: once a second piece has been read and two chunks per
+        // worker have been read, no further piece is read before the first piece is delivered, so the first
         // bands come early also on many threads. (Large chunks fill a piece each: there, two per
         // worker are read first, so every worker has one from the start.)
         let mut first_piece: Option<usize> = None;

@@ -1430,12 +1430,8 @@ fn grouped_slots_arrive_interleaved_as_one_band_per_block() {
             let size = level_size((13, 11), level);
             assert_eq!(planes_of(&grouped, 6, size), planes_of(&single, 6, size), "tiles {tiles} rows {rows:?} level {level}");
             // `read_planes` ignores groups.
-            // (but for the decoded bytes in flight, which depend on how fast the workers are once
-            // the chunks lie in several pieces)
-            let mut with = read_planes(&mut Cursor::new(&bytes[..]), &index, &Request { groups: &groups, ..base.clone() }, &never).unwrap();
-            let mut without = read_planes(&mut Cursor::new(&bytes[..]), &index, &base, &never).unwrap();
-            (with.stats.in_flight, without.stats.in_flight) = (0, 0);
-            assert_eq!(with, without);
+            let with = read_planes(&mut Cursor::new(&bytes[..]), &index, &Request { groups: &groups, ..base.clone() }, &never).unwrap();
+            assert_eq!(with, read_planes(&mut Cursor::new(&bytes[..]), &index, &base, &never).unwrap());
         }
     }
 }
@@ -1654,4 +1650,23 @@ fn nothing_is_read_while_a_chunk_decoded_alone_is_in_flight() {
         assert_eq!(stats.in_flight, 2048, "one chunk at a time");
         assert_eq!(vec![plane], whole);
     }
+}
+
+#[test]
+fn the_workers_are_bounded_whatever_the_request_and_the_chunk_count_say() {
+    // 700 scan lines of one f32 channel, uncompressed: 700 chunks of one line each.
+    let bytes = file(vec![layer(None, (0, 0), (4, 700), &["R"], false, Compression::Uncompressed)], (4, 700));
+    let index = indexed(&bytes);
+    assert_eq!(index.chunks(0).count(), 700);
+    let planned = |workers| super::seek::planned_workers(&index, &Request { workers, ..Request::new(&[(0, 0)], usize::MAX) }).unwrap();
+    assert_eq!(planned(Some(usize::MAX)), 512, "many more chunks than the bound");
+    assert_eq!(planned(Some(512)), 512);
+    assert_eq!(planned(Some(3)), 3);
+    assert_eq!(planned(Some(0)), 0);
+    let rows = Request { rows: Some(0..100), workers: Some(usize::MAX), ..Request::new(&[(0, 0)], usize::MAX) };
+    assert_eq!(super::seek::planned_workers(&index, &rows).unwrap(), 100, "no more than the chunks it needs");
+    // A read with such a request still reads the part.
+    let request = Request { workers: Some(usize::MAX), ..Request::new(&[(0, 0)], usize::MAX) };
+    let read = read_planes(&mut Cursor::new(&bytes[..]), &index, &request, &never).unwrap();
+    assert_eq!(read.planes, oracle(&bytes, 0, 0.0));
 }
