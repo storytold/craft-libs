@@ -28,14 +28,15 @@ fn value_lines(fixture: &mut Fixture) -> Vec<(String, Rect)> {
         .collect()
 }
 
-/// A narrow start-elided field over `value`, at rest, and its id.
+/// A start-elided field over `value`, far narrower than the value but wide enough for the ellipsis and [`TAIL`], at
+/// rest, and its id.
 fn elided(value: &Rc<RefCell<String>>) -> (Fixture, Id) {
     let shown = value.clone();
     let id = Rc::new(Cell::new(None::<Id>));
     let field = id.clone();
     let mut fixture = Fixture::new(move |ui| {
         let mut text = shown.borrow_mut();
-        let edited = TextField::new("Output path", Bind::bound(&mut *text)).elide(Elide::Start).width_chars(12).show(ui);
+        let edited = TextField::new("Output path", Bind::bound(&mut *text)).elide(Elide::Start).width_chars(16).show(ui);
         field.set(Some(edited.response.id));
     });
     fixture.room(Vec2::new(200.0, 80.0)).settle();
@@ -48,6 +49,15 @@ fn a_start_elided_field_keeps_the_end_of_its_text_until_it_is_edited() {
     let value = Rc::new(RefCell::new(PATH.to_owned()));
     let (mut fixture, id) = elided(&value);
 
+    for shape in fixture.frame_shapes() {
+        if let Shape::Text(text) = shape {
+            eprintln!(
+                "DIAG a_start_elided_field_keeps_the_end_of_its_text_until_it_is_edited: painted {:?} width {}",
+                text.galley.job.text,
+                text.visual_bounding_rect().width()
+            );
+        }
+    }
     let rest = value_lines(&mut fixture);
     assert!(!rest.is_empty(), "the field at rest paints the end of its value");
     assert!(rest.iter().all(|(line, _)| line != PATH && line.len() < PATH.len()), "the line at rest is cut: {rest:?}");
