@@ -129,6 +129,31 @@ impl Harness {
 }
 
 #[trial]
+fn selected_warp_anchors_move_together_by_drag_and_arrow() {
+    let before = WarpMesh::identity(RECT, 3, 3);
+    let mut h = harness(before.clone());
+    let selected = [33, 36, 63, 66];
+    for (i, index) in selected.into_iter().enumerate() {
+        h.click(h.screen(before.points[index]), if i == 0 { Modifiers::NONE } else { Modifiers::SHIFT });
+    }
+    let start = h.screen(before.points[selected[0]]);
+    h.drag(start, start + shift(20.0, 10.0));
+    let dragged = h.mesh();
+    for index in selected {
+        assert_eq!(dragged.points[index] - before.points[index], doc_shift(20.0, 10.0));
+    }
+    assert_eq!(dragged.points[0], before.points[0]);
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    let nudged = h.mesh();
+    let delta = nudged.points[selected[0]] - dragged.points[selected[0]];
+    assert!(delta.x > 0.0 && delta.y == 0.0);
+    for index in selected {
+        assert_eq!(nudged.points[index] - dragged.points[index], delta);
+    }
+    assert_eq!(nudged.points[0], before.points[0]);
+}
+
+#[trial]
 fn the_nearest_point_within_reach_takes_the_press_in_a_turned_flipped_view() {
     let reach = craft_ui::testing::style::tokens(craft_theme::Mode::Light, craft_theme::Contrast::Standard).size.hit.target;
     for (offset, taken) in [(reach - 0.5, true), (reach + 0.5, false)] {
