@@ -4,23 +4,25 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use egui::{Color32, ColorImage, Modifiers, Pos2, vec2};
+use egui::{Color32, ColorImage, Key, Modifiers, Pos2, vec2};
 
 use craft_behavior::PixelSize;
 use craft_behavior::geometry::selection_op::SelectionOperation;
 use craft_behavior::kurbo::Rect;
 use craft_imaging::ui::fill::{
-    ColorAdaptation, ContentAwareFillWorkspace, FillAreaEdit, FillEvent, FillLimit, FillLimits, FillOpen, FillOutputTo, FillOverlay,
-    FillPreviewRequest, FillSession, FillSettings, FillSource, FillStrokeEvent, RotationAdaptation, SamplingMode, SamplingPlane, SamplingStroke,
+    ColorAdaptation, ContentAwareFillWorkspace, FillAreaEdit, FillEvent, FillLimit, FillLimits, FillOpen, FillOutputTo, FillOverlay, FillPreviewPane,
+    FillPreviewRequest, FillSession, FillSettings, FillSource, FillStrokeEvent, PreviewFraming, RotationAdaptation, SamplingMode, SamplingPlane,
+    SamplingStroke,
 };
 use craft_imaging::ui::select_mask::EditMode;
 use craft_imaging::ui::wide_angle::PreviewDone;
 use craft_ui::canvas::{PixelRect, RasterSource};
-use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace as _, HostedWorkspace};
+use craft_ui::dialog::{Alert, DialogHost, DialogResult, FullWindowView, FullWindowWorkspace as _, HostedAlert, HostedWorkspace, StackDialog as _};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::access::Role;
+use craft_ui::runtime::env::Env;
 use craft_ui::runtime::memory::{SaveKey, saved_value};
-use craft_ui::runtime::pending::Job;
+use craft_ui::runtime::pending::{Job, Pending};
 use craft_ui::testing::{Fixture, pointer, trial};
 
 const NONE: Modifiers = Modifiers::NONE;
@@ -348,4 +350,114 @@ fn expand_and_contract_keys_edit_the_fill_area() {
     assert!(set("expand", serde_json::json!("wide")).is_err(), "text is not an amount");
     let edits = rig.with(|workspace| workspace.session().fill_edits.clone());
     assert_eq!(edits, vec![FillAreaEdit::grow(true, 3.0), FillAreaEdit::grow(false, 2.0)]);
+}
+
+/// Typed opacity clamping reports one alert through the hosted workspace, with the framework's range words.
+#[trial]
+fn fill_opacity_reports_a_clamped_value_once_and_leaves_in_range_values_quiet() {
+    for (typed, kept, reported) in [("150", 100.0, true), ("-5", 0.0, true), ("25", 25.0, false)] {
+        let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 100));
+        let overlay = rig.fixture.by_label("Sampling Area Overlay").expect("the collapsed overlay section");
+        rig.fixture.click(&overlay).settle();
+        let field = rig.fixture.by_label("Opacity").expect("the opacity field");
+        rig.fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Tab, NONE).settle();
+        assert_eq!(rig.with(|workspace| workspace.settings().opacity), kept);
+        let alerts: Vec<_> = rig
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                FillEvent::OutOfRange(alert) => Some(alert),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(alerts.len(), usize::from(reported), "one report per rejected commit: {typed}");
+        if let Some(range) = alerts.first() {
+            assert_eq!(range.typed, typed.parse::<f64>().unwrap());
+            assert_eq!(range.kept, kept);
+            let alert = HostedAlert::new(Alert::range("Fill", range, &Env::of_root(rig.fixture.ctx())));
+            assert_eq!(alert.json_fields().unwrap()["message"], "An integer between 0% and 100% is required. Closest value inserted.");
+        }
+        rig.fixture.idle(3);
+        assert!(!rig.events().iter().any(|event| matches!(event, FillEvent::OutOfRange(_))), "idle frames do not repeat it");
+    }
+}
+
+/// The pane's field and popup slider clamp only explicit edits; an existing canvas zoom is not coerced on show.
+#[trial]
+fn fill_preview_explicit_zoom_stays_between_ten_and_thirty_two_hundred_percent() {
+    let view = Rc::new(RefCell::new(FullWindowView::new()));
+    let shown = Rc::clone(&view);
+    let mut framing = PreviewFraming::default();
+    let mut fixture = Fixture::new(move |ui| {
+        FillPreviewPane::new(&mut shown.borrow_mut(), &mut framing, &Pending::Loading { progress: None }, &Grey).show(ui);
+    });
+    fixture.room(vec2(420.0, 500.0)).settle();
+    for (typed, expected) in [("5000", 3200.0), ("1", 10.0), ("100", 100.0)] {
+        let field = fixture.by_label("Zoom").expect("the preview zoom field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Tab, NONE).settle();
+        assert!((view.borrow().zoom_percent() - expected).abs() < 1e-6, "{typed} clamps to {expected}");
+        assert!(fixture.by_role(Role::ALERT_DIALOG).is_empty(), "zoom clamping has no alert");
+    }
+    for (by, expected) in [(vec2(-10_000.0, 0.0), 10.0), (vec2(10_000.0, 0.0), 3200.0)] {
+        let slider = fixture.by_label("Slider").expect("the popup slider chevron");
+        fixture.drag_hold_at(slider.center(), by).settle();
+        fixture.release_at(slider.center() + by).settle();
+        assert!((view.borrow().zoom_percent() - expected).abs() < 1e-6, "the slider clamps to {expected}");
+    }
+    view.borrow_mut().set_device_zoom(0.05);
+    fixture.idle(3);
+    assert!((view.borrow().zoom_percent() - 5.0).abs() < 1e-6, "showing the pane preserves a canvas zoom below the field's bound");
+    view.borrow_mut().set_device_zoom(64.0);
+    fixture.idle(3);
+    assert!((view.borrow().zoom_percent() - 6400.0).abs() < 1e-6, "showing the pane preserves a canvas zoom above the field's bound");
+    let fit = fixture.by_label("Fit in View").expect("Fit remains available");
+    fixture.click(&fit).settle();
+    assert!(view.borrow().is_fit(), "Fit still uses the canvas's fitting policy");
+}
+
+/// Queued explicit zoom commands retain their direction after the canvas moves outside their bounds.
+#[trial]
+fn fill_preview_queued_zoom_never_reverses_an_out_of_range_view() {
+    use craft_ui::canvas::ViewCommands;
+    use craft_ui::runtime::commands::{self, FireSource};
+
+    for (command, percent, expected) in [
+        (ViewCommands::ZoomIn, 6400.0, 6400.0),
+        (ViewCommands::ZoomIn, 3200.0, 3200.0),
+        (ViewCommands::ZoomIn, 1600.0, 3200.0),
+        (ViewCommands::ZoomOut, 12800.0, 3200.0),
+        (ViewCommands::ZoomOut, 6400.0, 3200.0),
+        (ViewCommands::ZoomOut, 12.5, 10.0),
+        (ViewCommands::ZoomOut, 10.0, 10.0),
+        (ViewCommands::ZoomOut, 5.0, 5.0),
+    ] {
+        let view = Rc::new(RefCell::new(FullWindowView::new()));
+        let frame = Rc::new(RefCell::new(None));
+        let (shown, sampling) = (Rc::clone(&view), Rc::clone(&frame));
+        let mut framing = PreviewFraming::default();
+        let mut fixture = Fixture::new(move |ui| {
+            FillPreviewPane::new(&mut shown.borrow_mut(), &mut framing, &Pending::Loading { progress: None }, &Grey)
+                .frame(*sampling.borrow())
+                .show(ui);
+        });
+        fixture.room(vec2(420.0, 500.0)).settle();
+        view.borrow_mut().set_device_zoom(1.0);
+        fixture.settle();
+        assert!(commands::fire(fixture.ctx(), command, FireSource::Menu), "queue while the explicit control is enabled");
+        if percent >= 100.0 {
+            let room = view.borrow().view().rect;
+            let scale = percent / 100.0;
+            let ppp = f64::from(fixture.ctx().pixels_per_point());
+            *frame.borrow_mut() = Some(Rect::new(0.0, 0.0, f64::from(room.width()) * ppp / scale, f64::from(room.height()) * ppp / scale));
+        } else {
+            // A canvas wheel zoom at or below the explicit minimum must not be raised by queued Zoom Out.
+            view.borrow_mut().set_device_zoom(percent / 100.0);
+        }
+        fixture.idle(1);
+        assert!(
+            (view.borrow().zoom_percent() - expected).abs() < 1e-6,
+            "{command:?} queued before {percent}% reframing ends at {expected}%: {:?}",
+            view.borrow()
+        );
+    }
 }

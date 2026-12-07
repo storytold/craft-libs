@@ -309,6 +309,14 @@ impl<'a> Dialog<'a> {
         self
     }
 
+    /// Resolves the dialog's frame, body, footer and every layer opened from it through `scope`: a prompt in an app's
+    /// brand accent.
+    #[must_use]
+    pub fn theme(mut self, scope: crate::runtime::env::ThemeScope) -> Self {
+        self.props = self.props.theme(scope);
+        self
+    }
+
     /// The dialog reports the alert-dialog role instead of the dialog role.
     #[must_use]
     pub(super) fn alert(mut self) -> Self {

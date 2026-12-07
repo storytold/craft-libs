@@ -230,12 +230,16 @@ impl<V: NumberValue> Ruled<V> {
         }
     }
 
-    /// `text` without the unit written around it, where it is there.
+    /// `text` without the unit written around it, where it is there. A suffix that is only the end of a longer unit
+    /// stays ("30mm" in a field written "30 m" keeps its millimetres).
     fn unwritten<'a>(&self, text: &'a str) -> &'a str {
         let Some((before, after)) = &self.affixes else { return text };
         let text = text.trim();
         let text = text.strip_prefix(before.trim()).unwrap_or(text);
-        text.strip_suffix(after.trim()).unwrap_or(text)
+        match text.strip_suffix(after.trim()) {
+            Some(rest) if !rest.ends_with(char::is_alphabetic) => rest,
+            _ => text,
+        }
     }
 
     /// The name `text` spells, as a value of the field's type.
@@ -304,9 +308,9 @@ impl<V: NumberValue> Codec for Ruled<V> {
     fn applies_as_typed(&self, text: &str) -> bool {
         let text = self.unwritten(text);
         // The `+` an explicit-plus field writes is the number's own sign, so its own text is plain input there, as a
-        // negative number's `-` is; on a plain field a leading `+` stays the relative input `is_plain` refuses.
+        // negative number's `-` is. An opted-in absolute-plus reader follows the same rule; otherwise `+` stays relative.
         let plain = match text.trim_start().strip_prefix('+') {
-            Some(rest) if self.inner.writes_sign() => rest,
+            Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
         };
         !self.snap && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
