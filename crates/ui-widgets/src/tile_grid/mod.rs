@@ -95,7 +95,8 @@ pub enum CardText {
     /// For cards of sources to start from (FilmCraft's Import page): the tile's icon in the accent at the picture's top
     /// corner at the reading start, a large thumbnail's size (no taller than the picture), with no well under it and the
     /// rest of a taller picture left open; a strong name and the detail under it, both at the reading start; a flat card
-    /// as `Page`'s: no fill of its own at rest, the hover fill under the pointer.
+    /// as `Page`'s: no fill of its own at rest, the hover fill under the pointer. The card stands its picture and
+    /// caption the roomy padding (`space.pad.roomy`) in from its edges, a large target that reads as a card when lit.
     Source,
 }
 
