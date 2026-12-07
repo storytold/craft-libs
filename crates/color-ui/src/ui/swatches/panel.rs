@@ -269,8 +269,11 @@ impl<'a> SwatchesPanel<'a> {
     }
 
     /// The columns of swatches the grid asks for where the panel takes its width from its content (a popover), as
-    /// `PresetBrowser::columns` takes them: the grid is this many swatches wide and measures its height at that width.
-    /// 0 (the default) asks for none. A panel given its width (a dock column) lays the swatches out across it instead.
+    /// `PresetBrowser::columns` takes them. The count is a width request: the grid asks for this many swatches' width,
+    /// and where the host has less room it takes the room it has and measures its height at that narrower width,
+    /// showing fewer columns when fewer swatches fit (never fewer than one, which shrinks toward the room). 0 (the
+    /// default) asks for one swatch's width. A panel given its width (a dock column) lays the swatches out across it
+    /// instead.
     pub fn columns(mut self, columns: u16) -> Self {
         self.columns = columns;
         self
