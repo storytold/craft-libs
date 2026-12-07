@@ -18,7 +18,7 @@
 //! [format notes](https://github.com/storytold/craft-libs/blob/main/crates/prproj/docs/prproj-format.md#limits).
 //!
 //! Moved from FilmCraft (storytold/filmcraft#2312 and #4504); see the README for its origin and
-//! clean-room notes.
+//! sources.
 #![warn(missing_docs)]
 
 mod read;

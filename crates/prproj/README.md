@@ -44,16 +44,16 @@ references from multiplying the work. `src/read/limits_tests.rs` and the hostile
 `src/read/unit_tests.rs` (craft-testkit's truncations and byte edits over every kind of fixture,
 plain and gzip) cover them.
 
-## Clean room
+## Sources
 
-The reader was written from structural observations of project XML its contributors made
-themselves, and from willluecke's own MIT-licensed LLM Video Editor parser
+The reader is derived from willluecke's own MIT-licensed LLM Video Editor parser
 ([`premiere.py`](https://github.com/willluecke/llm-video-editor/blob/1539ae2be12c0a783df86182dffb08dabef25ba1/src/video_pipeline/premiere.py),
 [licence](https://github.com/willluecke/llm-video-editor/blob/1539ae2be12c0a783df86182dffb08dabef25ba1/LICENSE)),
-which he ported; its MIT notice is in the repository's `NOTICE`. No Adobe application code, SDK, proprietary documentation or assets were
-consulted or copied, and no other `.prproj` reader's code was read. FilmCraft's review accepted
-these sources on storytold/filmcraft#2312. The fixtures are hand-written with placeholder names and
-paths; no private project or media is in this repository.
+which he ported; its MIT notice is in the repository's `NOTICE`. Its contributors added structural
+observations of project XML they made themselves. No Adobe application code, SDK, proprietary
+documentation or assets were consulted or copied, and no other `.prproj` reader's code was read.
+FilmCraft's review accepted these sources on storytold/filmcraft#2312. The fixtures are hand-written
+with placeholder names and paths; no private project or media is in this repository.
 
 ## Origin
 
