@@ -190,12 +190,13 @@ pub struct StatusReadout<'a> {
     values: &'a StatusValues,
     tips: Vec<(StatusItem, Label)>,
     clamp_out_of_range: bool,
+    colon_ratio: bool,
 }
 
 impl<'a> StatusReadout<'a> {
     /// A readout of `zoom` over a document of `document` units that shows `item` from `values`.
     pub fn new(zoom: Bind<'a, f64>, document: Size, item: StatusItem, values: &'a StatusValues) -> Self {
-        StatusReadout { zoom, document, item, values, tips: Vec::new(), clamp_out_of_range: false }
+        StatusReadout { zoom, document, item, values, tips: Vec::new(), clamp_out_of_range: false, colon_ratio: false }
     }
 
     /// A tooltip for the info text while `item` is the one shown.
@@ -214,13 +215,20 @@ impl<'a> StatusReadout<'a> {
         self
     }
 
+    /// The zoom field's [`ZoomField::colon_ratio`]: typing takes `:`, and `a:b` is the zoom `a ÷ b × 100` %.
+    #[must_use]
+    pub fn colon_ratio(mut self, on: bool) -> Self {
+        self.colon_ratio = on;
+        self
+    }
+
     /// Shows the readout in a row: the zoom field, which scrubs the zoom, the info text and the menu button.
     pub fn show(mut self, ui: &mut Ui) -> StatusReadoutOutput {
         let env = Env::of(ui);
         let words = env.words::<BarWords>();
         let text = self.item.text(self.values, &words, &env, ui.ctx());
         let document = self.document;
-        let clamp_out_of_range = self.clamp_out_of_range;
+        let (clamp_out_of_range, colon_ratio) = (self.clamp_out_of_range, self.colon_ratio);
         let mut events = EditEvents::new();
         let mut invalid_zoom = None;
         let shown = Row::new().show(ui, |ui, cx| {
@@ -233,6 +241,7 @@ impl<'a> StatusReadout<'a> {
                     .scrub(true)
                     .status_bar()
                     .clamp_out_of_range(clamp_out_of_range)
+                    .colon_ratio(colon_ratio)
                     .show_zoom(ui)
             });
             let field = field.inner.map(|zoom| {

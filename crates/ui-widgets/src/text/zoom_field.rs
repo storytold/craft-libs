@@ -18,12 +18,13 @@ const MESSAGE_DECIMALS: usize = 2;
 /// with the zoom codec and the zoom scheme's range. With no view it shows a disabled empty field. An edit writes the zoom about the view's centre; an empty
 /// commit keeps the view.
 ///
-/// - Typing takes digits, `-`, `/`, `:` and the decimal separator: `a/b` and the ratio `a:b` are the zoom `a ÷ b × 100` %. Non-positive
+/// - Typing takes digits, `-`, `/` and the decimal separator: `a/b` is the zoom `a ÷ b × 100` %. Non-positive
 ///   entries are rejected; a second separator applies the number before it and reports [`InvalidZoom`].
 /// - Tab writes the typed number in the field's own form and selects it; focus stays and nothing applies. With nothing
 ///   typed, Tab and Shift+Tab move focus as in any field.
 /// - A press on a part declared `holds_drafts` (the pasteboard, the title bar) keeps the typed zoom unapplied; the
 ///   next Enter applies it.
+/// - With [`ZoomField::colon_ratio`] on, typing also takes `:`, and the ratio `a:b` is read as `a/b` is.
 /// - With [`ZoomField::clamp_out_of_range`] on, an entry outside the zoom range, zero and negative ones included,
 ///   applies the nearest end and reports [`InvalidZoom`] with the "A number between" message.
 #[derive(crate::contract::Pattern)]
@@ -39,6 +40,7 @@ pub struct ZoomField {
     status_bar: bool,
     scale: ZoomScale,
     clamp_out_of_range: bool,
+    colon_ratio: bool,
 }
 
 /// What a zoom field's 100 % means.
@@ -77,6 +79,7 @@ impl ZoomField {
             status_bar: false,
             scale: ZoomScale::Device,
             clamp_out_of_range: false,
+            colon_ratio: false,
         }
     }
 
@@ -94,6 +97,7 @@ impl ZoomField {
             status_bar: false,
             scale: ZoomScale::Device,
             clamp_out_of_range: false,
+            colon_ratio: false,
         }
     }
 
@@ -110,6 +114,14 @@ impl ZoomField {
     #[must_use]
     pub fn clamp_out_of_range(mut self, on: bool) -> Self {
         self.clamp_out_of_range = on;
+        self
+    }
+
+    /// Typing also takes `:`, and the ratio `a:b` is the zoom `a ÷ b × 100` %, as `a/b` is. Off (the default), a typed
+    /// colon is dropped.
+    #[must_use]
+    pub fn colon_ratio(mut self, on: bool) -> Self {
+        self.colon_ratio = on;
         self
     }
 
@@ -179,8 +191,12 @@ impl ZoomField {
         let device = self.zoom.map(|zoom| zoom * f64::from(pixels_per_point));
         // The document's zoom range widened to the current zoom, so the field never pulls the zoom back.
         let range = device.map(|device| scheme.percent_range(device, document));
+        let mut codec = env.units().zoom_codec().signed_zoom();
+        if self.colon_ratio {
+            codec = codec.colon_ratio();
+        }
         let mut field = NumberField::new(self.label, Bind::given(device.map(|device| scheme.percent(device))))
-            .codec(env.units().zoom_codec().signed_zoom())
+            .codec(codec)
             .unit_kind(UnitKind::Percent)
             .zoom_typing()
             .enabled(self.enabled && self.zoom.is_some());
