@@ -326,6 +326,8 @@ struct NativeDock {
     raise: Option<u32>,
     /// The tool cells of a stepped palette ([`SteppedPalette`]).
     cells: usize,
+    /// Whether the floating windows have a grip title row (`DockConfig::floating_grip`).
+    grip: bool,
 }
 
 impl NativeDock {
@@ -368,6 +370,7 @@ impl NativeDock {
             auto_collapse: false,
             raise: None,
             cells,
+            grip: false,
         }
     }
 
@@ -384,8 +387,10 @@ impl NativeDock {
         let panels: &mut dyn DockPanels<u32> = if self.stepped { &mut stepped } else { &mut palettes };
         let specs = &self.specs;
         let raise = self.raise.take();
+        let grip = self.grip;
         let out = self.windows.frame(root, child, |ui| {
-            let mut area = DockArea::new("Native dock", Bind::bound(workspace), specs, &mut *panels, DockConfig::default());
+            let config = DockConfig::default().floating_grip(grip);
+            let mut area = DockArea::new("Native dock", Bind::bound(workspace), specs, &mut *panels, config);
             if let Some(panel) = raise {
                 area = area.raise(panel);
             }
@@ -1005,6 +1010,28 @@ fn a_native_stepped_palette_on_a_denser_monitor_fits_its_work_area_there() {
     let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 30);
     opened_palette(&mut dock);
     assert_eq!(palette_steps(&dock), Some(2), "the column wraps to fit the dense monitor's work area");
+}
+
+/// A native stepped palette with a grip title row, which draws no rule under the row, opens at its content and title
+/// row's height without the rule, and keeps its one step on a work area that height exactly fills.
+#[trial]
+fn a_native_stepped_palette_with_a_grip_title_row_fits_a_work_area_without_the_rule() {
+    let open = |grip: bool, work_height: u32| {
+        let system = Arc::new(FakeSystem::new());
+        let monitor = Monitor::new(MonitorKey::new("Display", [1600, 2000]), [0, 0], [1600, 2000], 1.0).with_work_px([0, 0], [1600, work_height]);
+        system.set_monitors(vec![monitor]);
+        let column = Column::new(vec![Group::new(vec![1], 0)]).with_steps(1);
+        let palette = Floating::new(102, column, Rect::from_min_size(Pos2::new(40.0, 0.0), Vec2::new(192.0, 240.0)));
+        let mut dock = NativeDock::unopened(Os::Windows, system, palette, true, 15);
+        dock.grip = grip;
+        let at = opened_palette(&mut dock);
+        (at, palette_steps(&dock))
+    };
+    let (ruled, _) = open(false, 1960);
+    let (grip, _) = open(true, 1960);
+    assert!(grip.height() < ruled.height(), "the grip window leaves out the rule's height: {grip:?} and {ruled:?}");
+    let (fitted, steps) = open(true, grip.height().round() as u32);
+    assert_eq!(steps, Some(1), "a work area the grip window exactly fills keeps its one step: {fitted:?}");
 }
 
 /// Frames of `dock` until its palette's window settles, with the window where the app opened it and then sent it, as
