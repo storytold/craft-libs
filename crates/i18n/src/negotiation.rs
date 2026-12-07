@@ -1,6 +1,6 @@
 //! Locale candidate negotiation from tags and the environment, and plural rules.
 
-use super::{Cow, IcuLocale, Locale, OnceLock, PluralCategory, PluralRules, data, scripts};
+use super::{CatalogText, Cow, IcuLocale, Locale, OnceLock, PluralCategory, PluralRules, data, scripts};
 
 /// Codes to try for a locale tag, most specific first: `zh_TW.UTF-8` → `zh-tw`, `zh-hant`, `zh`.
 /// Chinese without a script picks one by region; Portuguese falls back to `pt-br` last, when
@@ -104,8 +104,7 @@ pub(super) fn is_region(subtag: &str) -> bool {
 pub(super) fn bare(code: &str) -> Locale {
     Locale {
         code: code.to_owned(),
-        shared: Cow::Borrowed(""),
-        app: Cow::Borrowed(""),
+        text: CatalogText::Ready { shared: Cow::Borrowed(""), app: Cow::Borrowed("") },
         forms: 1,
         parsed: OnceLock::new(),
         name: OnceLock::new(),

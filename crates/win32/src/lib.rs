@@ -1,5 +1,5 @@
 //! The Win32 calls that need `unsafe`, behind a safe API: subclassing a window's procedure with a handler, and
-//! making a window handle from its raw value. Windows only; the crate is empty elsewhere.
+//! making a window handle from its raw value, and copying an enhanced metafile's records. Windows only; the crate is empty elsewhere.
 //!
 //! This is the only crate (besides the benchmark's allocator) that allows `unsafe`; the design-lint rule
 //! `contract/unsafe-allow` names it. Every block says why it is sound.
@@ -51,6 +51,32 @@ pub fn subclass(raw: isize, handler: Handler) -> bool {
     }
     handlers(|handlers| handlers.insert(raw, handler));
     true
+}
+
+/// Copies the records of the enhanced metafile the clipboard holds (`CF_ENHMETAFILE`) into `buffer`, and returns how
+/// many bytes it copied; with no buffer, returns their size. The calling thread must have the clipboard open: the
+/// metafile handle is looked up and used in this one call and never leaves it. Returns `None` when no metafile handle
+/// can be had (the clipboard is not open on this thread, holds no enhanced metafile, or its owner fails to render
+/// one), and `Some(0)` when the copy fails.
+pub fn clipboard_enhmetafile_bits(buffer: Option<&mut [u8]>) -> Option<u32> {
+    use windows_sys::Win32::Graphics::Gdi::GetEnhMetaFileBits;
+    use windows_sys::Win32::System::DataExchange::GetClipboardData;
+    /// `CF_ENHMETAFILE`.
+    const CF_ENHMETAFILE: u32 = 14;
+    let (size, data) = match buffer {
+        Some(buffer) => (u32::try_from(buffer.len()).unwrap_or(u32::MAX), buffer.as_mut_ptr()),
+        None => (0, std::ptr::null_mut()),
+    };
+    // SAFETY: GetClipboardData takes no pointers and returns null when this thread does not have the clipboard open
+    // or it holds no metafile.
+    let handle: *mut c_void = unsafe { GetClipboardData(CF_ENHMETAFILE) };
+    if handle.is_null() {
+        return None;
+    }
+    // SAFETY: `handle` is the clipboard's metafile, which stays valid while this thread keeps the clipboard open,
+    // and it does for the whole call, since nothing here closes it. GDI writes at most `size` bytes, which is no
+    // more than the length of `buffer`, and nothing with a null buffer.
+    Some(unsafe { GetEnhMetaFileBits(handle, size, data) })
 }
 
 fn handlers<R>(f: impl FnOnce(&mut HashMap<isize, Handler>) -> R) -> R {

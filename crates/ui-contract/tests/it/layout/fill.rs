@@ -359,6 +359,31 @@ fn children_that_fill_share_the_room_by_their_weights() {
     }
 }
 
+thread_local! {
+    /// The rects the two `Stretch`es of `light_and_heavy` took in their last run.
+    static LIGHT_AND_HEAVY: [RefCell<Seen>; 2] = Default::default();
+}
+
+/// A view whose content is the two `Stretch`es of `light_and_heavy`.
+#[derive(MemoProps)]
+struct LightAndHeavy {
+    heavy: f32,
+}
+
+fn light_and_heavy_view(props: &mut LightAndHeavy, ui: &mut egui::Ui) {
+    light_and_heavy(ui, props.heavy);
+}
+
+/// Two `Stretch`es that fill the width, weighted 1 and `heavy`.
+fn light_and_heavy(ui: &mut egui::Ui, heavy: f32) {
+    LIGHT_AND_HEAVY.with(|seen| {
+        for ((seen, weight), salt) in seen.iter().zip([1.0, heavy]).zip(LEAVES) {
+            let asked = Asked::default();
+            Stretch::new(seen, &asked).sizing(Sizing::FillWidth).fill_weight(weight).id_salt(salt).show(ui);
+        }
+    });
+}
+
 /// A leaf that fills the width and wraps: it is `IDEAL` wide at most and `LEAST` at least, and its height grows as its
 /// room narrows, `IDEAL * LINE / width` at the width it is offered.
 #[derive(Component)]
@@ -425,6 +450,41 @@ fn two_wrapping(ui: &mut egui::Ui) {
             Wrapping { common: Common::new(), seen }.sizing(Sizing::FillWidth).fill_weight(weight).id_salt(salt).show(ui);
         }
     });
+}
+
+/// The rects of the two `Stretch`es of `light_and_heavy` and of the probe after them in a 400-wide row, shown directly
+/// or through a memoized view (`memo`), after the frames settle.
+fn light_and_heavy_row(memo: bool) -> [Rect; 3] {
+    let after = Rc::new(RefCell::new(Seen::default()));
+    let shown_after = Rc::clone(&after);
+    let mut fixture = Fixture::new(move |ui| {
+        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+            if memo {
+                let _ = MemoView::new("view", LightAndHeavy { heavy: 20.0 }, light_and_heavy_view).show(ui);
+            } else {
+                light_and_heavy(ui, 20.0);
+            }
+            Probe::new(&shown_after).size(Vec2::new(30.0, LINE)).id_salt("after").show(ui);
+        });
+    });
+    fixture.room(Vec2::new(400.0, 100.0)).settle();
+    let [light, heavy] = LIGHT_AND_HEAVY.with(|seen| [seen[0].borrow().rect, seen[1].borrow().rect]);
+    [light, heavy, after.borrow().rect]
+}
+
+/// A leaf that fills inside a memoized view keeps its least where its weighted share is less, as it does shown
+/// directly: the light `Stretch`'s share of a 400-wide row beside one 20 times heavier is under its least. The heavy
+/// one and the probe after them take the rects they take without the view.
+#[trial]
+fn a_leaf_that_fills_inside_a_memoized_view_keeps_its_least() {
+    let direct = light_and_heavy_row(false);
+    let memo = light_and_heavy_row(true);
+    assert!((direct[0].width() - LEAST).abs() < 0.5, "shown directly the light leaf keeps its least: {direct:?}");
+    assert!((memo[0].width() - LEAST).abs() < 0.5, "in the view the light leaf keeps its least: {memo:?}, {direct:?} without the view");
+    for (index, (memo, direct)) in memo.iter().zip(&direct).enumerate().skip(1) {
+        let close = memo.min.distance(direct.min) < 0.5 && memo.max.distance(direct.max) < 0.5;
+        assert!(close, "rect {index} (the heavy leaf, then the probe after) is {memo:?} in the view, {direct:?} without it");
+    }
 }
 
 /// The row and the two `Wrapping` leaves in a 400-wide row that fills its width, the leaves shown directly or through a

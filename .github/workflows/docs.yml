@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/docs.yml']
+    paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', '.github/workflows/docs.yml']
   pull_request:
-    paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/docs.yml']
+    paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', '.github/workflows/docs.yml']
 
 concurrency:
   # A pull request and main each have one group, so a newer push cancels the queued or running run
@@ -25,11 +25,24 @@ jobs:
     timeout-minutes: 30
     name: Workspace docs
     runs-on: ubuntu-latest
+    # craft-proof's build embeds the Language data from craft-i18n, at the commit in craft-i18n.rev.
+    env:
+      CRAFT_I18N_DIR: ${{ github.workspace }}/craft-i18n
+      CRAFT_I18N_REQUIRED: "1"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           # The token isn't needed after checkout; cargo runs build scripts and proc macros from
           # dependencies, so don't leave it in .git/config for that third-party code to read.
+          persist-credentials: false
+      - name: Read craft-i18n.rev
+        id: i18n
+        run: echo "rev=$(tr -d '[:space:]' < craft-i18n.rev)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: storytold/craft-i18n
+          ref: ${{ steps.i18n.outputs.rev }}
+          path: craft-i18n
           persist-credentials: false
       - uses: step-security/dtolnay-rust-toolchain@v1.0.0
         with:

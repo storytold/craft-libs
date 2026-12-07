@@ -12,6 +12,11 @@ use crate::package::FONT_TABLE_PART;
 /// The parts of the package [`write_as`] zips, in order, `[Content_Types].xml` first: (part name
 /// without the leading `/`, bytes).
 pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions) -> Result<Vec<(String, Vec<u8>)>, DocxError> {
+    // A checkbox SDT has no radio-group semantics. Never silently turn mutually exclusive
+    // choices into independently editable boxes.
+    if doc.has_radio_controls() && !options.flatten_radio_controls {
+        return Err(DocxError::RadioControls);
+    }
     // Theme font slots are written while they name the run's font in this theme.
     let _theme_fonts = super::props::ThemeFontsGuard::set(&doc.settings.major_font, &doc.settings.minor_font);
     // A range field must be whole in the file: drop markers that lost their partner in editing.

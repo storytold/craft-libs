@@ -50,11 +50,13 @@ version 13 and later, merge modes without a VectorCraft blend mode, and groups t
 text object would clip are not read; the drawing's
 `warnings` name each kind it held. Its `left_out` counts omitted text, bitmaps, linked groups and
 other objects by kind. Separately, `left_out.emptied_clips` counts containers that lost what they
-clip. A bitmap or text object counts there if the group it names holds objects, is missing or
-lies past the depth limit, whether the bitmap or text itself is read or left out. An empty group
-adds no count. A group with only readable guidelines gives an unsupported-objects warning without
-adding to the count. Drawings of versions after 27 are refused, and so are packages that are
-encrypted, ZIP64 archives or split across files.
+clip. When the reader processes a bitmap or text object, its clipping reference counts there if
+the group it names holds objects, is missing or lies past the depth limit. This applies to objects
+read successfully and to objects counted as omitted by kind. A bitmap or text object skipped
+because `Limits.objects` is exhausted adds neither a by-kind count nor a count for its own clipping
+reference. An empty group adds no count. A group with only readable guidelines gives an
+unsupported-objects warning without adding to the count. Drawings of versions after 27 are refused,
+and so are packages that are encrypted, ZIP64 archives or split across files.
 
 VectorCraft reads a uniform transparency's stored value as the transparency in percent (0 opaque,
 100 clear), and a winding flag other than 0 as the nonzero fill rule. These are VectorCraft's own
