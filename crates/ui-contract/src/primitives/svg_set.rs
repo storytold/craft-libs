@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use super::svg_tree;
 use crate::contract::{Revision, Tracked};
 use crate::style::{IconPack, IconPacks, Icons, PackIcon};
+use craft_theme::IconPackId;
 use craft_theme::icon_pack::IconPackDef;
 
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
@@ -130,7 +131,7 @@ pub fn app_icon_names() -> AppIconNames {
     AppIconNames { revision: listed.revision(), names: Arc::clone(listed) }
 }
 
-/// Whether `svg` is a drawing an icon pack can hold: the parse [`IconPack::new`] gives each drawing. The error is the
+/// Whether `svg` is a drawing an icon pack can hold: the parse a pack gives each drawing at its first lookup. The error is the
 /// parser's reason.
 pub fn check_icon_svg(svg: &str) -> Result<(), String> {
     svg_tree::parse(svg.as_bytes()).map(|_| ())
@@ -227,22 +228,21 @@ fn icon_runs(svg: &[u8]) -> Result<IconRuns, String> {
 static APPS: RwLock<Registry> = RwLock::new(Registry { sets: Vec::new(), index: Vec::new(), listed: None, runs: Vec::new() });
 
 impl IconPack {
-    /// The pack `def` defines. A drawing that fails to parse is left out with a log line, so that id draws what it
-    /// would without the pack.
+    /// The pack `def` defines. Its drawings are checked at their first lookup: one that fails to parse is passed over
+    /// with a log line, so that id draws what it would without the pack.
     pub fn new(def: &IconPackDef) -> IconPack {
+        IconPack::built(Arc::new(def.clone()), pack_key(def))
+    }
+
+    fn built(def: Arc<IconPackDef>, key: u64) -> IconPack {
         let icons = def
             .icons
             .iter()
-            .filter_map(|(name, svg)| match svg_tree::parse(svg.as_bytes()) {
-                Ok(_) => Some(PackIcon {
-                    name: Arc::from(name.as_str()),
-                    svg: Arc::clone(svg),
-                    directional: find(name).is_some_and(|index| DIRECTIONAL[index]),
-                }),
-                Err(reason) => {
-                    log::warn!("icon pack {:?}: icon {name:?} is left out: {reason}", def.id.as_str());
-                    None
-                }
+            .map(|(name, svg)| PackIcon {
+                name: Arc::from(name.as_str()),
+                svg: Arc::clone(svg),
+                directional: find(name).is_some_and(|index| DIRECTIONAL[index]),
+                parses: OnceLock::new(),
             })
             .collect();
         let base = match &def.base {
@@ -252,13 +252,32 @@ impl IconPack {
                 IconSet::default()
             }),
         };
-        IconPack { id: def.id.clone(), key: pack_key(def), base, stroke_width: def.stroke_width, icons }
+        IconPack { id: def.id.clone(), key, base, stroke_width: def.stroke_width, icons, def }
     }
 
     /// The content key the pack `def` defines would have ([`key`](IconPack::key)), without building it.
     pub fn key_of(def: &IconPackDef) -> u64 {
         pack_key(def)
     }
+}
+
+impl PackIcon {
+    /// Whether the drawing parses, checked on the first call (with a log line naming `pack` when it does not).
+    pub(crate) fn check(&self, pack: &IconPackId) -> bool {
+        *self.parses.get_or_init(|| match svg_tree::parse(self.svg.as_bytes()) {
+            Ok(_) => true,
+            Err(reason) => {
+                log::warn!("icon pack {:?}: icon {:?} is left out: {reason}", pack.as_str(), &*self.name);
+                false
+            }
+        })
+    }
+}
+
+/// How many drawings of `pack` have been checked, for the trials that a build parses nothing.
+#[cfg(feature = "suite")]
+pub(crate) fn drawings_checked(pack: &IconPack) -> usize {
+    pack.icons.iter().filter(|icon| icon.parses.get().is_some()).count()
 }
 
 /// The content key of `def`: its id, stroke width and every drawing.
@@ -273,24 +292,34 @@ fn pack_key(def: &IconPackDef) -> u64 {
 }
 
 impl IconPacks {
-    /// The packs `defs` define, as `held` holds them where it can: `held` itself when `defs` give the same packs, and
-    /// otherwise a new set that keeps each of `held`'s packs whose content is unchanged, so only a new or changed pack
-    /// is built. A host calls it when its suite snapshot changes.
-    pub fn follow<'a>(held: &Arc<IconPacks>, defs: impl IntoIterator<Item = &'a IconPackDef>) -> Arc<IconPacks> {
-        let mut wanted: Vec<(&IconPackDef, u64)> = defs.into_iter().map(|def| (def, pack_key(def))).collect();
-        wanted.sort_by(|a, b| a.0.id.cmp(&b.0.id));
-        wanted.dedup_by(|a, b| a.0.id == b.0.id);
-        let same = wanted.len() == held.packs.len() && wanted.iter().zip(&held.packs).all(|((def, key), pack)| def.id == pack.id && *key == pack.key);
+    /// The packs `defs` define, as `held` holds them where it can: `held` itself when `defs` give the same packs,
+    /// and otherwise a new collection that keeps each of `held`'s packs built from the same definition or one of
+    /// equal content, so only a new or changed pack is built. Only a definition `held` has no pack of by pointer
+    /// is hashed. A host calls it when its suite snapshot changes.
+    pub fn follow<'a>(held: &Arc<IconPacks>, defs: impl IntoIterator<Item = &'a Arc<IconPackDef>>) -> Arc<IconPacks> {
+        let mut wanted: Vec<&Arc<IconPackDef>> = defs.into_iter().collect();
+        wanted.sort_by(|a, b| a.id.cmp(&b.id));
+        wanted.dedup_by(|a, b| a.id == b.id);
+        let same = wanted.len() == held.packs.len() && wanted.iter().zip(&held.packs).all(|(def, pack)| Arc::ptr_eq(def, &pack.def));
         if same {
             return Arc::clone(held);
         }
         let packs = wanted
             .into_iter()
-            .map(|(def, key)| match held.packs.iter().find(|pack| pack.id == def.id && pack.key == key) {
-                Some(kept) => Arc::clone(kept),
-                None => Arc::new(IconPack::new(def)),
+            .map(|def| {
+                if let Some(kept) = held.packs.iter().find(|pack| Arc::ptr_eq(def, &pack.def)) {
+                    return Arc::clone(kept);
+                }
+                let key = pack_key(def);
+                match held.packs.iter().find(|pack| pack.id == def.id && pack.key == key) {
+                    Some(kept) => Arc::clone(kept),
+                    None => Arc::new(IconPack::built(Arc::clone(def), key)),
+                }
             })
-            .collect();
+            .collect::<Vec<_>>();
+        if packs.len() == held.packs.len() && packs.iter().zip(&held.packs).all(|(new, kept)| Arc::ptr_eq(new, kept)) {
+            return Arc::clone(held);
+        }
         Arc::new(IconPacks { packs })
     }
 

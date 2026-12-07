@@ -767,7 +767,9 @@ impl Store {
     pub fn import(&mut self, bytes: &[u8], as_copy: bool) -> Result<Imported, StoreError> {
         let shared = format::parse_shared(bytes).map_err(StoreError::Format)?;
         let (record, accepted, installed) = if shared.embedded.is_empty() {
-            let (record, accepted) = self.import_file::<ThemeRecord>(bytes, as_copy)?;
+            // An `embedded` key holding no set (`{}` or null) is dropped, as an import of sets drops it.
+            let theme = edit_top_level(bytes, &[("embedded", None)]).ok_or_else(|| StoreError::Format(id_error(ErrorKind::Missing)))?;
+            let (record, accepted) = self.import_file::<ThemeRecord>(&theme, as_copy)?;
             (record, accepted, Vec::new())
         } else {
             self.import_embedded(bytes, &shared, as_copy)?

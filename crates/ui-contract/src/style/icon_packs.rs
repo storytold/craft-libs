@@ -4,10 +4,11 @@
 
 use crate::primitives::IconSet;
 use craft_theme::IconPackId;
-use std::sync::Arc;
+use craft_theme::icon_pack::IconPackDef;
+use std::sync::{Arc, OnceLock};
 
-/// A library icon pack as SVG icons draw from it, built once from its definition with each drawing checked once
-/// ([`IconPack::new`]).
+/// A library icon pack as SVG icons draw from it, built from its definition ([`IconPack::new`]); each drawing is
+/// checked the first time its name is looked up, so building a pack parses nothing.
 ///
 /// Its content key covers the id, the stroke width and every drawing, so two packs never share a texture and an
 /// unchanged pack keeps its textures and its place in the token cache however often it is rebuilt.
@@ -15,12 +16,16 @@ use std::sync::Arc;
 pub struct IconPack {
     pub(crate) id: IconPackId,
     pub(crate) key: u64,
+    /// The definition the pack was built from, so [`IconPacks::follow`] keeps the pack while the host holds the same
+    /// `Arc`, without hashing its content.
+    #[plain_data(assume = "the definition the key covers; it never changes after the pack is built")]
+    pub(crate) def: Arc<IconPackDef>,
     /// The built-in set the icons the pack does not draw fall back to.
     #[plain_data(assume = "a fieldless enum the build script generates")]
     pub(crate) base: IconSet,
     /// The drawings' own stroke width in view-box units; `None` draws them as drawn.
     pub(crate) stroke_width: Option<f32>,
-    /// Sorted by name; drawings that failed to parse are left out, so their ids fall back.
+    /// Sorted by name; a drawing that does not parse is passed over at lookup, so its id falls back.
     pub(crate) icons: Vec<PackIcon>,
 }
 
@@ -31,6 +36,9 @@ pub(crate) struct PackIcon {
     pub(crate) svg: Arc<str>,
     /// Whether the catalog marks the id as one that flips under right-to-left.
     pub(crate) directional: bool,
+    /// Whether the drawing parses, found at its first lookup.
+    #[plain_data(assume = "a check of `svg`, which never changes")]
+    pub(crate) parses: OnceLock<bool>,
 }
 
 impl IconPack {
@@ -49,9 +57,10 @@ impl IconPack {
         self.find(name).is_some()
     }
 
-    /// The position of the drawing for `name`.
+    /// The position of the drawing for `name`, if it parses.
     pub(crate) fn find(&self, name: &str) -> Option<usize> {
-        self.icons.binary_search_by(|icon| (*icon.name).cmp(name)).ok()
+        let at = self.icons.binary_search_by(|icon| (*icon.name).cmp(name)).ok()?;
+        self.icons[at].check(&self.id).then_some(at)
     }
 }
 

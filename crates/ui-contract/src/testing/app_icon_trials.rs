@@ -2,6 +2,7 @@
 //! shows: the entry of the app-icon set its theme names for the host's app, else the app's shipped icon, in a theme
 //! scope as at the root, with idle frames doing no icon work.
 
+use crate::primitives::app_icon_art::{icons_built, master_decodes};
 use crate::runtime::env::{Env, RootEnv, ThemeScope};
 use crate::style::{AppIconArt, AppIconDrawing, AppIconSets};
 use crate::testing::style::root_token_resolves;
@@ -79,7 +80,7 @@ fn an_app_icon_picks_its_small_drawing_at_16_24_32_and_the_master_otherwise() {
 }
 
 /// A set holding `entries` (app id, master fill).
-fn set(id: &str, entries: &[(&str, &str)]) -> AppIconSetDef {
+fn set(id: &str, entries: &[(&str, &str)]) -> Arc<AppIconSetDef> {
     let apps: BTreeMap<AppId, AppIcon> = entries
         .iter()
         .map(|(app, fill)| {
@@ -87,7 +88,31 @@ fn set(id: &str, entries: &[(&str, &str)]) -> AppIconSetDef {
             (app, AppIcon::new(Drawing::Svg(Arc::from(square_svg(64, fill)))))
         })
         .collect();
-    AppIconSetDef { id: AppIconSetId::parse(id).unwrap_or_else(|error| panic!("{id}: {error}")), name: id.to_owned(), version: 1, apps }
+    Arc::new(AppIconSetDef { id: AppIconSetId::parse(id).unwrap_or_else(|error| panic!("{id}: {error}")), name: id.to_owned(), version: 1, apps })
+}
+
+/// Following a set builds no app's icon: each is built at its app's first lookup, so a theme switch checks no drawing.
+/// A PNG master decodes once for every size it is drawn at, the window icon's included.
+#[trial]
+fn a_followed_set_builds_an_apps_icon_at_its_first_lookup_and_a_png_master_decodes_once() {
+    let def = set("zz-lazy-icons", &[(APP, "#ff00ff"), ("zz-other-app", "#00ffff")]);
+    let sets = AppIconSets::follow(&Arc::default(), [&def]);
+    let Some(held) = sets.get(&def.id) else { panic!("the set is followed") };
+    assert_eq!(icons_built(held), 0, "following builds no icon");
+    assert!(held.get(APP).is_some());
+    assert!(held.get(APP).is_some());
+    assert_eq!(icons_built(held), 1, "a lookup builds only that app's icon, once");
+
+    let source = AppIconSource::new(png(256, tiny_skia::Color::from_rgba8(255, 0, 0, 255))).small(&[]);
+    let art = AppIconArt::of_source(&source).unwrap_or_else(|| panic!("a PNG master"));
+    for side in [16, 32, 64, 128, 256] {
+        let image = art.rasterise(AppIconDrawing::Master, side).unwrap_or_else(|| panic!("the master draws at {side} px"));
+        assert_eq!(middle(&image), Color32::from_rgb(255, 0, 0));
+    }
+    assert!(art.window_icon().is_some());
+    assert_eq!(master_decodes(&art), 1, "one decode for every size");
+    assert!(art.rasterise(AppIconDrawing::Master, 512).is_some());
+    assert_eq!(master_decodes(&art), 2, "a side past the held master decodes the file for that raster");
 }
 
 /// The first built-in theme as a library theme `id` naming the app-icon set `set`.

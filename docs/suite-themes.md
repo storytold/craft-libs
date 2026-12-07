@@ -371,7 +371,8 @@ calls `wake` once.
 Each frame the app compares `generation()` (one atomic load) with its cache key and rebuilds its
 styles only when it changed. Changes go through `request(Op)`: `Update`, `Import`, `Save`,
 `Delete`, `Export`, their icon pack counterparts `ImportPack`, `SavePack`, `DeletePack` and
-`ExportPack`, `Rescan`, `AppTheme` and `Shown`; the result appears in `snapshot().result(id)`. `SuiteWatch::memory()`
+`ExportPack`, their app-icon set counterparts `ImportAppIcons`, `SaveAppIcons`, `DeleteAppIcons` and
+`ExportAppIcons`, `Rescan`, `AppTheme` and `Shown`; the result appears in `snapshot().result(id)`. `SuiteWatch::memory()`
 runs without a thread, applying each request before it returns.
 
 The lock file and revision protocol follow

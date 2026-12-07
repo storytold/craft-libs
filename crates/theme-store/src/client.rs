@@ -93,6 +93,9 @@ pub struct SuiteClient {
     /// Open couldn't read `selection.json`: changes wait in the queue for the worker's first
     /// snapshot instead of merging against a state nobody read.
     hold: bool,
+    /// What [`shown`](Self::shown) gives changed here since [`sync`](Self::sync) last said so: a change made or sent
+    /// again, or the app's own themes named.
+    moved: bool,
 }
 
 impl SuiteClient {
@@ -115,6 +118,7 @@ impl SuiteClient {
             app_theme,
             shown: ShownSets::default(),
             hold,
+            moved: false,
         }
     }
 
@@ -124,11 +128,13 @@ impl SuiteClient {
     }
 
     /// Takes a new snapshot when the watch has one, handles the answer to the change in flight
-    /// and sends the queued one. Returns whether anything the app shows may have changed.
+    /// and sends the queued one. Returns whether anything the app shows may have changed: a new
+    /// snapshot, or a change made through this client since the last `sync`.
     pub fn sync(&mut self) -> bool {
+        let moved = std::mem::take(&mut self.moved);
         let generation = self.watch.generation();
         if self.generation == Some(generation) {
-            return false;
+            return moved;
         }
         self.generation = Some(generation);
         self.snapshot = self.watch.snapshot();
@@ -238,6 +244,7 @@ impl SuiteClient {
         if change.is_empty() {
             return;
         }
+        self.moved = true;
         if self.pending.is_none() && !self.hold {
             self.send(change);
             return;
@@ -326,6 +333,7 @@ impl SuiteClient {
     pub fn set_app_theme(&mut self, themes: Option<ThemePair>) {
         let themes = with_library_theme(themes);
         if themes != self.app_theme {
+            self.moved = true;
             self.app_theme = themes.clone();
             self.watch.request(Op::AppTheme(themes));
         }

@@ -23,8 +23,6 @@ pub struct SuiteFollow {
     client: SuiteClient,
     defaults: AppDefaults,
     choice: Option<AppChoice>,
-    /// The client was lent out: its shown choice may have changed without a new snapshot.
-    lent: bool,
     shown: Followed,
     /// The library icon packs the shown themes name, as loaded in the client's snapshot.
     packs: Arc<IconPacks>,
@@ -53,7 +51,7 @@ impl SuiteFollow {
         let shown = followed(&client, &defaults, None, None);
         let packs = packs_of(&client, &Arc::default());
         let app_icon_sets = app_icon_sets_of(&client, &Arc::default());
-        SuiteFollow { client, defaults, choice: None, lent: false, shown, packs, app_icon_sets }
+        SuiteFollow { client, defaults, choice: None, shown, packs, app_icon_sets }
     }
 
     /// Follows the suite folder ([`SuiteDir::resolve`]); the watcher asks `ctx` for a repaint when the folder changes.
@@ -62,9 +60,10 @@ impl SuiteFollow {
         Self::new(SuiteClient::new(SuiteWatch::start(SuiteDir::resolve(false), move || ctx.request_repaint())), defaults)
     }
 
-    /// Takes the suite's latest state. Returns whether what the app shows may have changed.
+    /// Takes the suite's latest state. Returns whether what the app shows may have changed: the suite folder changed,
+    /// or the app changed the selection through [`client`](Self::client).
     pub fn sync(&mut self) -> bool {
-        let changed = self.client.sync() | std::mem::take(&mut self.lent);
+        let changed = self.client.sync();
         if changed {
             self.refollow();
         }
@@ -109,7 +108,6 @@ impl SuiteFollow {
 
     /// The client, for the app's Appearance page. A change made through it shows from the next `sync`.
     pub fn client(&mut self) -> &mut SuiteClient {
-        self.lent = true;
         &mut self.client
     }
 
@@ -122,12 +120,12 @@ impl SuiteFollow {
 
 /// The library packs `client`'s snapshot loaded for the themes in use, as `held` holds them where unchanged.
 fn packs_of(client: &SuiteClient, held: &Arc<IconPacks>) -> Arc<IconPacks> {
-    IconPacks::follow(held, client.snapshot().active_packs.iter().map(|record| &*record.pack))
+    IconPacks::follow(held, client.snapshot().active_packs.iter().map(|record| &record.pack))
 }
 
 /// The library app-icon sets `client`'s snapshot loaded for the themes in use, as `held` holds them where unchanged.
 fn app_icon_sets_of(client: &SuiteClient, held: &Arc<AppIconSets>) -> Arc<AppIconSets> {
-    AppIconSets::follow(held, client.snapshot().active_app_icons.iter().map(|record| &*record.set))
+    AppIconSets::follow(held, client.snapshot().active_app_icons.iter().map(|record| &record.set))
 }
 
 /// What `client` shows for an app with `defaults` and `choice`. A theme equal to one `before` holds keeps its `Arc`.
