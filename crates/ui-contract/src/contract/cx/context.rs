@@ -99,6 +99,9 @@ pub struct CxCore<'a> {
     pub content_rect: Rect,
     /// The rect intersected with the clip rect.
     pub visible: Rect,
+    /// The clip rect of the `Ui` the component runs in, taken after a bar's view cuts the component (`Rect::NOTHING`
+    /// for a member the cut hides): the access step clamps the component's node and its parts' nodes into it.
+    pub(crate) clip: Rect,
     /// Start and end geometry of the rect.
     pub flow: Flow,
     /// The root widget's response.
@@ -177,6 +180,8 @@ pub struct CxCore<'a> {
     pub(crate) roving_lead: Option<Id>,
     /// The component joined the roving group of the body it is shown in this pass (`Cx::join_roving`).
     pub(crate) roving_member: bool,
+    /// The focus request `update` made for this pass (`Cx::request_focus`).
+    pub(crate) focus_request: Option<crate::runtime::focus::FocusRequest>,
     /// The collection's selection (a `Selection<K>`) and lead as the item step holds them, for `Cx::collection_selection`.
     pub(crate) collection_selection: Option<Box<dyn std::any::Any>>,
     /// The events and visible range the item step left for `collection_response`.
@@ -221,6 +226,8 @@ pub struct CxCore<'a> {
     pub(crate) text_takes_pointer: bool,
     /// The row and column counts of the collection, which the item step records for its node.
     pub(crate) grid: crate::runtime::access::GridPlace,
+    /// The collection's body parts are document content (`Collection::body_is_document`), as the item step records.
+    pub(crate) body_document: bool,
     /// The text part's completion list is open: Escape belongs to its popup, not to the component's gesture.
     pub(crate) escape_to_list: bool,
     /// The text facts step 16 gives AccessKit, from the text adapter or the editor's `editor_state`.
@@ -264,6 +271,13 @@ impl<C: Component> Cx<'_, C> {
         self.core.roving_member = true;
     }
 
+    /// Asks for focus on the component's stop in this pass, as `Props::request_focus` does, for a component that
+    /// decides in `update` from what it shows (a canvas whose document changed). Called from `update`: the stops
+    /// register after it, in the same pass. A request the props made wins.
+    pub fn request_focus(&mut self, request: crate::runtime::focus::FocusRequest) {
+        self.core.focus_request = Some(request);
+    }
+
     /// The shape the component's own focus ring takes this pass, as a part's `focus_shape` shapes the part's: the
     /// circle inside its rect, or a polygon of points on screen. Called from `update`; a component that does not call
     /// it gets the ring round its rect.
@@ -288,7 +302,7 @@ impl<C: Component> Cx<'_, C> {
         let result = self.core.part_if_declared(part)?;
         if self.core.activation.is_some_and(|activation| activation.by_key) && self.core.active_now() == Some(part) {
             Some(FireSource::Key)
-        } else if result.press.phase.is_click() {
+        } else if result.press.phase.is_click() && !crate::contract::steps::scrub_press_blocked(self.core, result.press) {
             Some(FireSource::Pointer)
         } else if self.core.intents.access_click(part) {
             Some(FireSource::Access)

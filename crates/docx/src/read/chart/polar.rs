@@ -105,7 +105,7 @@ pub(super) fn radar(out: &mut Vec<GraphicItem>, c: &Chart, area: Rect) {
                 out.push(GraphicItem::Shape {
                     rect,
                     kind: ShapeKind::Ellipse,
-                    fill: Some(c.point(j, i).and_then(|p| p.marker).unwrap_or_else(|| c.auto_point_colour(j, i))),
+                    fill: Some(c.point(j, i).and_then(|p| p.marker).or(s.marker_color).unwrap_or_else(|| c.auto_point_colour(j, i))),
                     stroke: None,
                     stroke_width: 0.0,
                     alpha: 1.0,

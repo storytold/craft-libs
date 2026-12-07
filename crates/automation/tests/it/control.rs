@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use craft_automation::client::ControlClient;
+use craft_automation::client::{ConnectError, ControlClient};
 use craft_automation::control::{ControlChannel, ControlRequest, ControlResponse, Reply, expired_error, result_reply, timeout_error};
 use craft_automation::protocol::{MAX_RESPONSE_BYTES, write_reply};
 use craft_automation::security::{CHALLENGE_METHOD, MAX_CONNECTIONS, MAX_REQUEST_BYTES, ProofRole, generate_nonce, handshake_proof, proof_matches};
@@ -64,6 +64,58 @@ fn a_request_without_a_deadline_is_dispatched_after_its_reply_receiver_is_droppe
     assert_eq!(next.method, "ui.key");
     assert_eq!(next.params, json!({"key": "Escape"}));
     assert!(channel.next_request().is_none(), "the request runs once");
+}
+
+/// Before the frame the app takes only the input requests at the front of the queue: a request of another method
+/// stops it there and runs first in the logic phase, so the requests keep their order. An expired input request at
+/// the front is replied with `expired_error` and skipped, and an abandoned one is not run.
+#[trial]
+fn input_requests_are_taken_before_the_frame_only_from_the_front() {
+    use craft_automation::synthetic::is_input_method;
+
+    let (tx, rx) = channel();
+    let mut channel = ControlChannel::new(rx);
+    let (mut stale, stale_reply) = ControlRequest::new("ui.wheel", json!({"dy": 1}));
+    stale.deadline = Some(motion::now() - Duration::from_secs(1));
+    let (abandoned, abandoned_reply) = ControlRequest::new("ui.wheel", json!({"dy": 2}));
+    let _ = abandoned.dispatch.give_up();
+    let (first, _first_reply) = ControlRequest::new("ui.wheel", json!({"dy": 3}));
+    let (other, _other_reply) = ControlRequest::new("ui.inspect", json!({}));
+    let (last, _last_reply) = ControlRequest::new("ui.move", json!({"x": 1, "y": 1}));
+    for request in [stale, abandoned, first, other, last] {
+        tx.send(request).expect("sent");
+    }
+
+    let taken = channel.next_request_if(is_input_method).expect("the live turn at the front is taken");
+    assert_eq!(taken.params, json!({"dy": 3}));
+    assert_eq!(stale_reply.try_recv().expect("a reply"), json!({"ok": false, "error": expired_error()}));
+    assert_eq!(abandoned_reply.try_recv().expect("a reply")["error"], json!(expired_error()));
+    assert!(channel.next_request_if(is_input_method).is_none(), "`ui.inspect` stops the early requests");
+    assert!(channel.next_request_if(is_input_method).is_none(), "and stays first");
+    assert_eq!(channel.next_request().map(|request| request.method), Some("ui.inspect".to_owned()), "it runs next");
+    assert_eq!(channel.next_request_if(is_input_method).map(|request| request.method), Some("ui.move".to_owned()));
+    assert!(channel.next_request().is_none(), "every request ran once");
+}
+
+/// An abandoned request of another method at the front does not stop the early requests: it is replied with
+/// `expired_error` and skipped, and the live input request behind it is taken before the frame.
+#[trial]
+fn an_abandoned_request_of_another_method_does_not_stop_the_early_requests() {
+    use craft_automation::synthetic::is_input_method;
+
+    let (tx, rx) = channel();
+    let mut channel = ControlChannel::new(rx);
+    let (abandoned, abandoned_reply) = ControlRequest::new("ui.inspect", json!({}));
+    let _ = abandoned.dispatch.give_up();
+    let (turn, _turn_reply) = ControlRequest::new("ui.wheel", json!({"dy": 1}));
+    for request in [abandoned, turn] {
+        tx.send(request).expect("sent");
+    }
+
+    let taken = channel.next_request_if(is_input_method).expect("the live turn behind the abandoned request is taken");
+    assert_eq!(taken.method, "ui.wheel");
+    assert_eq!(abandoned_reply.try_recv().expect("a reply")["error"], json!(expired_error()));
+    assert!(channel.next_request().is_none(), "the abandoned request does not run");
 }
 
 /// A request that arrives after the app took its requests for a frame asks for the next frame, also when the frame
@@ -487,6 +539,47 @@ fn a_challenge_authenticated_connection_is_served() {
     writeln!(stream, "{}", json!({"id": 3, "method": "test.ping"})).expect("written");
     assert_eq!(read_json(&mut reader).expect("a reply"), json!({"id": 3, "ok": true, "result": "pong"}));
     handler.join().expect("handler ran");
+}
+
+/// `ControlClient::connect_challenged` signs in with the challenge handshake and is served; a client holding
+/// another token is refused.
+#[trial]
+fn the_challenge_client_signs_in_and_another_token_is_refused() {
+    let (rx, server) = server::listen(0, TOKEN.into(), host()).expect("started");
+    let handler = answer_one_ping(rx);
+    let mut client = ControlClient::connect_challenged(server.addr, TOKEN).expect("signed in");
+    assert_eq!(client.call("test.ping", json!({})), Ok(json!("pong")));
+    handler.join().expect("handler ran");
+    let other = TOKEN.replace('0', "1");
+    assert!(matches!(ControlClient::connect_challenged(server.addr, &other), Err(ConnectError::Refused(_))));
+}
+
+/// A listener that doesn't hold the token (another program on a port an app left) gets nothing derived from it: the
+/// challenge client refuses its proof and closes the connection without sending its own.
+#[trial]
+fn the_challenge_client_sends_no_proof_to_a_listener_without_the_token() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bound");
+    let addr = listener.local_addr().expect("an address");
+    let impostor = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("a connection");
+        stream.set_read_timeout(Some(HANG)).expect("timeout");
+        let mut reader = BufReader::new(stream.try_clone().expect("cloned"));
+        let mut out = stream;
+        let first = read_json(&mut reader).expect("the challenge");
+        let fake = "ab".repeat(32);
+        let reply = json!({"id": first["id"], "ok": true, "result": {"serverNonce": fake, "serverProof": fake}});
+        out.write_all(format!("{reply}\n").as_bytes()).expect("written");
+        // What follows the challenge, read as bytes: `Ok(0)` is the client closing; a timeout or another error is not.
+        let mut rest = String::new();
+        let after = reader.read_line(&mut rest).map(|n| (n, rest)).map_err(|e| e.kind());
+        (first, after)
+    });
+    let refused = ControlClient::connect_challenged(addr, TOKEN);
+    let (first, second) = impostor.join().expect("impostor ran");
+    assert!(matches!(refused, Err(ConnectError::Refused(_))), "{:?}", refused.err());
+    assert_eq!(first["method"], CHALLENGE_METHOD);
+    assert!(!first.to_string().contains(TOKEN), "the challenge carries no token");
+    assert_eq!(second, Ok((0, String::new())), "the client closes the connection and sends nothing after the challenge");
 }
 
 /// Sends one state of a states file and saves its capture as `<label>-<id>.png`: the client sample of
