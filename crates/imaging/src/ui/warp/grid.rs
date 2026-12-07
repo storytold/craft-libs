@@ -329,7 +329,7 @@ impl<'a> WarpGrid<'a> {
                 let marquee = slot.marquee.take();
                 let Some(held) = cx.press_slot::<Press>().take() else { return };
                 match held.target {
-                    Target::Point(index) if click && !held.began && held.toggle_on_click => {
+                    Target::Point(index) if click && !held.began && held.toggle_on_click && mesh.us == held.mesh.us && mesh.vs == held.mesh.vs => {
                         let slot = cx.memory::<Slot>();
                         slot.picked = Some(index);
                         slot.toggle_anchor(index);
@@ -426,7 +426,11 @@ impl<'a> WarpGrid<'a> {
         let focused = cx.active_part().filter(|part| part.key == POINT).and_then(|part| part.index).map(|index| index as usize);
         let Some(index) = focused else { return };
         cx.memory::<Slot>().picked = Some(index);
-        if self.split.is_none() && mesh.anchor_of(index) == Some(index) && cx.intents().take(Intent::Submit) {
+        if self.split.is_none()
+            && mesh.anchor_of(index) == Some(index)
+            && cx.intents().take(Intent::Submit)
+            && !cx.press_slot::<Press>().as_ref().is_some_and(|press| press.began)
+        {
             cx.memory::<Slot>().toggle_anchor(index);
         }
         if let Some((direction, mods)) = cx.intents().take_nudge() {
@@ -608,6 +612,10 @@ impl Component for WarpGrid<'_> {
             let fill = if selected { style.arm } else { look(anchor, &style.anchor.fill) };
             draw.fill(&square, fill);
             draw.stroke(&square, StrokeWidth::Thin, style.anchor.stroke);
+            if selected {
+                let inset = PaintShape::Rect(Rect::from_center_size(screen(anchor), Vec2::splat(style.anchor.side * 0.5)), CornerRadius::ZERO);
+                draw.stroke(&inset, StrokeWidth::Hairline, style.anchor.stroke);
+            }
         }
         for index in ends {
             let circle = PaintShape::Circle(screen(index), style.end.side / 2.0);
