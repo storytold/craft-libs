@@ -9,7 +9,8 @@ use craft_ui::contract::{Bind, EditorStep, Show as _, ShowContainer as _};
 use craft_ui::primitives::{EditorPurpose, EditorState};
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::commands::{
-    AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, EditCommands, Platform, QuitCommand, Scope, TypingRule, resolve,
+    AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, EditCommands, Platform, QuitCommand, Scope, ToolWindowCommand,
+    TypingRule, resolve,
 };
 use craft_ui::runtime::focus::{self, EditSet};
 use craft_ui::runtime::frame;
@@ -368,7 +369,8 @@ fn tool_pass_editor_steps_interleaves_app_shortcuts_and_inputs_in_event_order() 
 }
 
 /// Guards `ToolPass::editor_steps` boundaries: an unfocused canvas takes no app shortcuts, non-key fires
-/// (button clicks) remain in `FrameOutput::fired`, and `QuitCommand` remains in `FrameOutput::fired`.
+/// (button clicks) remain in `FrameOutput::fired`, and `ToolWindowCommand` and `QuitCommand` remain in
+/// `FrameOutput::fired`.
 #[trial]
 fn tool_pass_editor_steps_leaves_unfocused_non_key_and_quit_commands_in_frame_output() {
     const CLOSE: &str = "canvasTrial.close";
@@ -423,6 +425,20 @@ fn tool_pass_editor_steps_leaves_unfocused_non_key_and_quit_commands_in_frame_ou
     assert!(steps_seen.borrow().is_empty(), "pointer-fired app commands are not taken by editor_steps");
     let fired: Vec<String> = frame::take_output(fixture.ctx()).fired.into_iter().map(|f| f.command.id).collect();
     assert_eq!(fired, vec![BOLD.to_owned()], "button click stays in FrameOutput::fired");
+
+    // Focused canvas + Next Tool Window (Ctrl+F6): it stays in FrameOutput::fired, where take_output moves the window
+    // focus.
+    fixture.click_at(canvas_rect.center());
+    fixture.settle();
+    frame::take_output(fixture.ctx());
+    steps_seen.borrow_mut().clear();
+    fixture.frame(vec![
+        Event::Key { key: Key::F6, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::CTRL },
+        Event::Text("x".into()),
+    ]);
+    assert_eq!(*steps_seen.borrow(), vec!["text:x"]);
+    let fired: Vec<String> = frame::take_output(fixture.ctx()).fired.into_iter().map(|f| f.command.id).collect();
+    assert_eq!(fired, vec![CommandRef::from(ToolWindowCommand::NextToolWindow).id], "Next Tool Window stays in FrameOutput::fired");
 
     // Focused canvas + QuitCommand (Cmd+Q): QuitCommand stays in FrameOutput::fired for take_output.
     fixture.click_at(canvas_rect.center());
