@@ -35,7 +35,7 @@ mod words;
 
 pub use app_icons::{AppIconRefusal, AppIconsAction, AppIconsHost};
 pub use apps::Apps;
-pub use basics::Basics;
+pub use basics::{Basics, BasicsOutput};
 pub use changes::{Changes, CompanionRow};
 pub use document::{
     ConflictChoice, ConflictDialog, DocumentCx, DocumentDialog, DocumentsOutput, NameAnswer, NameDialog, Place, SavesInFlight, ShownDocument,

@@ -129,7 +129,7 @@ fn app_layer_editor(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn basics(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let theme = data.value("theme", builtins()[0].clone()).clone();
     let scope = Scope::new(None, appearance().contrast);
-    let edits = Basics::new(&theme, &EXPLAINED, &scope, appearance().mode, appearance().size).show(ui);
+    let edits = Basics::new(&theme, &EXPLAINED, &scope, appearance().mode, appearance().size).show(ui).edits;
     let kept = data.value("theme", builtins()[0].clone());
     for edit in edits {
         if let SessionEdit::Set { edit, .. } | SessionEdit::Update { edit, .. } = edit
@@ -145,7 +145,7 @@ fn basics(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(Basics<'static>, covers = [], drive = Drive::Activate)]
 fn basics_read_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let scope = Scope::new(None, appearance().contrast);
-    let edits = Basics::new(&FIRST, &EXPLAINED, &scope, appearance().mode, appearance().size).read_only(ReadOnly::Builtin).show(ui);
+    let edits = Basics::new(&FIRST, &EXPLAINED, &scope, appearance().mode, appearance().size).read_only(ReadOnly::Builtin).show(ui).edits;
     debug_assert!(edits.is_empty(), "a read-only Basics sends no edit");
     StoryOutput::default()
 }

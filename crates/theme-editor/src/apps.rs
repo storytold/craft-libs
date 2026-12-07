@@ -1,8 +1,9 @@
 //! The Apps panel: the apps the theme has a section for, each with its control derivation and its own shape, and a row
 //! that adds an app by its id. Every edit comes out as session edits, as in the Basics panel.
 
-use crate::basics::Form;
+use crate::basics::{BasicsOutput, Form};
 use crate::editing::{ReadOnly, Refusal, refusal_help, session_edits};
+use crate::scope::ModeLink;
 use crate::session::SessionEdit;
 use craft_behavior::EditEvent;
 use craft_theme::edit::{Edit, Key};
@@ -54,7 +55,8 @@ impl<'a> Apps<'a> {
     /// Shows the form across the room offered, scrolling. Returns the edits made in this pass.
     pub fn show(self, ui: &mut Ui) -> Vec<SessionEdit> {
         let Apps { theme, explained, mode, size, read_only, refused } = self;
-        let form = Form { theme, explained, mode, size, refused };
+        let form =
+            Form { theme, explained, mode, size, refused, saved: None, link: ModeLink::default(), selected: None, editable: read_only.is_none() };
         let mut out = Vec::new();
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| {
             if let Some(read_only) = read_only {
@@ -94,7 +96,9 @@ fn app_section(form: &Form<'_>, ui: &mut Ui, id: &AppId, out: &mut Vec<SessionEd
                     out.extend(session_edits(&shown.events, "Controls", |c| Some(Edit::SetAppControls { app: id.clone(), controls: *c })));
                 },
             );
-            form.shape_section(ui, out, Some(id), "Shape");
+            let mut shape = BasicsOutput::default();
+            form.shape_section(ui, &mut shape, Some(id), "Shape");
+            out.append(&mut shape.edits);
         });
     if removed {
         out.push(SessionEdit::set(Edit::RemoveApp(id.clone()), format!("Remove {id}")));

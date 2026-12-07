@@ -180,9 +180,12 @@ impl<'a> ThemePanels<'a> {
                 let props = BasicsProps {
                     subject,
                     live: session.live(),
+                    saved: session.saved(),
+                    selection,
+                    link,
                     read_only: ReadOnly::of(session.source()),
                     refused,
-                    library: Some(&*library),
+                    library: &*library,
                     edits: Outbox::new(&mut self.edits),
                 };
                 let _ = MemoView::new(id, props, basics_view).show(ui);
@@ -224,12 +227,11 @@ impl<'a> ThemePanels<'a> {
                 let _ = MemoView::new(id, props, app_icons_view).show(ui);
             }
             ThemePanel::Apps => {
-                let props = BasicsProps {
+                let props = AppsProps {
                     subject,
                     live: session.live(),
                     read_only: ReadOnly::of(session.source()),
                     refused,
-                    library: None,
                     edits: Outbox::new(&mut self.edits),
                 };
                 let _ = MemoView::new(id, props, apps_view).show(ui);
@@ -391,43 +393,62 @@ fn sizes_view(props: &mut SizesProps<'_>, ui: &mut Ui) {
     }
 }
 
-/// What the Basics panel reads, and where it sends its edits. It follows the running gesture through `live`; the
-/// explanation it counts pins in stays keyed on the committed draft.
+/// What the Basics panel reads, and where it sends its edits and its selection. It follows the running gesture through
+/// `live`; the explanation it counts pins in stays keyed on the committed draft.
 #[derive(MemoProps)]
 struct BasicsProps<'a> {
     subject: ThemeSubject<'a>,
     live: &'a Tracked<Option<Arc<ThemeDef>>>,
+    saved: &'a Tracked<Arc<ThemeDef>>,
+    selection: &'a mut Tracked<Selected>,
+    link: &'a Tracked<ModeLink>,
     #[memo_props(hash = "a plain enum")]
     read_only: Option<ReadOnly>,
     refused: &'a Tracked<Option<Refusal>>,
-    /// The library listing, whose packs and app-icon sets the Icons section offers; none for the Apps panel, which has
-    /// no Icons section.
-    library: Option<&'a Tracked<crate::library::LibraryState>>,
+    /// The library listing, whose packs and app-icon sets the Icons section offers.
+    library: &'a Tracked<crate::library::LibraryState>,
     edits: Outbox<'a, SessionEdit>,
 }
 
 fn basics_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
-    let BasicsProps { subject, live, read_only, refused, library, edits } = props;
+    let BasicsProps { subject, live, saved, selection, link, read_only, refused, library, edits } = props;
     let explained = explained(ui.ctx(), subject);
     let scope = scope_of(subject);
     let shown = (***live).as_deref().unwrap_or(subject.theme());
-    let mut basics = Basics::new(shown, &explained, &scope, subject.appearance.mode, subject.appearance.size);
-    if let Some(library) = library {
-        basics = basics.packs(library.packs()).app_icon_sets(library.app_icon_sets());
-    }
+    let mut basics = Basics::new(shown, &explained, &scope, subject.appearance.mode, subject.appearance.size)
+        .packs(library.packs())
+        .app_icon_sets(library.app_icon_sets())
+        .saved(&***saved)
+        .link(***link)
+        .selected(selection.get());
     if let Some(read_only) = *read_only {
         basics = basics.read_only(read_only);
     }
     if let Some(refusal) = &***refused {
         basics = basics.refused(refusal);
     }
-    for edit in basics.show(ui) {
+    let shown = basics.show(ui);
+    for edit in shown.edits {
         edits.send(edit);
+    }
+    if let Some(picked) = shown.select {
+        select(selection, picked);
     }
 }
 
-fn apps_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
-    let BasicsProps { subject, live, read_only, refused, edits, .. } = props;
+/// What the Apps panel reads, and where it sends its edits.
+#[derive(MemoProps)]
+struct AppsProps<'a> {
+    subject: ThemeSubject<'a>,
+    live: &'a Tracked<Option<Arc<ThemeDef>>>,
+    #[memo_props(hash = "a plain enum")]
+    read_only: Option<ReadOnly>,
+    refused: &'a Tracked<Option<Refusal>>,
+    edits: Outbox<'a, SessionEdit>,
+}
+
+fn apps_view(props: &mut AppsProps<'_>, ui: &mut Ui) {
+    let AppsProps { subject, live, read_only, refused, edits } = props;
     let explained = explained(ui.ctx(), subject);
     let shown = (***live).as_deref().unwrap_or(subject.theme());
     let mut apps = Apps::new(shown, &explained, subject.appearance.mode, subject.appearance.size);
