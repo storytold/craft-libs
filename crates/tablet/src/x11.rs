@@ -3,7 +3,7 @@
 //! Adapted from PhotoCraft's `photocraft-tablet` (`crates/tablet/src/x11.rs`, storytold/photocraft
 //! at `b609bc7`, MIT OR Apache-2.0), by way of TextureCraft (storytold/texturecraft#818). Unlike it,
 //! events are keyed by `sourceid`, the physical device, as storytold/photocraft#6871 found Xwayland
-//! needs.
+//! needs, and a master's copy of a pen's raw event is read once ([`RawCopies`]).
 
 use std::collections::HashMap;
 
@@ -15,7 +15,7 @@ use x11rb::rust_connection::RustConnection;
 
 use crate::Error;
 use crate::pen::{Device, Sample, State, Update};
-use crate::xi::{self, Rediscovery, fp3232, valuators};
+use crate::xi::{self, RawCopies, Rediscovery, fp3232, valuators};
 
 /// `XIAllDevices`: slaves included.
 const ALL_DEVICES: u16 = 0;
@@ -80,6 +80,7 @@ impl Reader {
     /// first one could not read the devices' XInput types.
     fn run(&mut self, conn: &RustConnection, retry_kinds: bool, on_update: &mut dyn FnMut(Option<Sample>)) {
         let mut rediscovery = Rediscovery::default();
+        let mut copies = RawCopies::default();
         if retry_kinds {
             rediscovery.request();
         }
@@ -110,7 +111,17 @@ impl Reader {
             {
                 look_up_tool(conn, &mut self.state, &mut self.lookups, e.deviceid, self.serial_ids);
             }
+            let kind = match &event {
+                Event::XinputRawButtonPress(_) => 1,
+                Event::XinputRawButtonRelease(_) => 2,
+                _ => 0,
+            };
             let update = match event {
+                Event::XinputRawMotion(e) | Event::XinputRawButtonPress(e) | Event::XinputRawButtonRelease(e)
+                    if copies.is_copy(e.deviceid, e.sourceid, e.time, kind) =>
+                {
+                    Update::Keep
+                }
                 Event::XinputRawMotion(e) | Event::XinputRawButtonPress(e) | Event::XinputRawButtonRelease(e) => {
                     let values: Vec<f64> = e.axisvalues.iter().map(|v| fp3232(v.integral, v.frac)).collect();
                     let raw: Vec<f64> = e.axisvalues_raw.iter().map(|v| fp3232(v.integral, v.frac)).collect();

@@ -49,6 +49,9 @@ pub mod wintab;
 mod x11;
 pub mod xi;
 
+/// The cursor a pen shows over the window, for [`WaylandPointer::set_cursor`].
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub use craft_wayland::{Cursor as WaylandCursor, CursorShape};
 pub use pen::Sample;
 pub use wayland::PenEvent;
 
@@ -191,7 +194,7 @@ impl WaylandPointer {
     /// this is called). Needs the compositor's `wp_cursor_shape_manager_v1`; without it the compositor keeps its own
     /// cursor.
     #[cfg(all(target_os = "linux", feature = "wayland"))]
-    pub fn set_cursor(&self, cursor: craft_wayland::Cursor) {
+    pub fn set_cursor(&self, cursor: WaylandCursor) {
         self.tablet.set_cursor(cursor);
     }
 }
