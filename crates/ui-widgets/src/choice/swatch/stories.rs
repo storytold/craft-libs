@@ -5,6 +5,7 @@ use crate::choice::RadioGroup;
 use crate::contract::{Gap, Props as _, Show as _, ShowContainer as _};
 use crate::layout_components::{Row, Stack};
 use crate::primitives::FacePaint;
+use crate::style::DataChannel;
 use crate::testing::pictures::sample_picture;
 use crate::testing::{Drive, StoryData, StoryOutput, show_as_only_item, story};
 use craft_behavior::Mixed;
@@ -111,7 +112,7 @@ fn swatch_stroke(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     StoryOutput::default()
 }
 
-/// One cell for each mark: edge, locked, web safe, transparent and source colour.
+/// One cell for each mark: edge, locked, web safe, transparent, source colour and inverted.
 #[story(Swatch<u8>, covers = [], drive = Drive::Never)]
 fn swatch_marks(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let marks = [
@@ -120,6 +121,7 @@ fn swatch_marks(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         ("Web safe", CellMarks::default().web_safe(true)),
         ("Transparent", CellMarks::default().transparent(true)),
         ("Source", CellMarks::default().source(PALETTE[0])),
+        ("Inverted", CellMarks::default().inverted(true)),
     ];
     Row::new().gap(Gap::Tight).show(ui, |ui, _| {
         for (name, marks) in marks {
@@ -127,6 +129,24 @@ fn swatch_marks(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
                 show_as_only_item(ui, Swatch::new(name, BLUE).cell().marks(marks));
             });
         }
+    });
+    StoryOutput::default()
+}
+
+/// The channel wells of an export: an RGB well, a split well, a red, a green and a blue well, a gray well and an
+/// inverted gray well, each captioned and with its channel's bar along the bottom.
+#[story(Swatch<u8>, covers = [], drive = Drive::Never, title = "Channel swatches")]
+fn swatch_channels(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let gray = Srgba::rgb(0.5, 0.5, 0.5);
+    Row::new().show(ui, |ui, _| {
+        Swatch::new("Base color", PALETTE[1]).caption("RGB").show(ui);
+        Swatch::with_fill("Roughness and metal", SwatchFill::Split(PALETTE[0], PALETTE[7])).caption("R/G").show(ui);
+        let channels = [("Red", "R", DataChannel::Red), ("Green", "G", DataChannel::Green), ("Blue", "B", DataChannel::Blue)];
+        for (name, caption, channel) in channels {
+            Swatch::new(name, gray).caption(caption).bar(channel).show(ui);
+        }
+        Swatch::new("Gray", gray).caption("L").bar(DataChannel::Luma).show(ui);
+        Swatch::new("Inverted gray", gray).caption("L").bar(DataChannel::Luma).marks(CellMarks::default().inverted(true)).show(ui);
     });
     StoryOutput::default()
 }

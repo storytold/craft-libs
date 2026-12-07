@@ -237,6 +237,11 @@ impl PaintUi<'_> {
             }
             None => env,
         };
+        // A composite that hosts row children (`Cx::host_row_children`) shows them in its row group.
+        let env = match self.record.borrow().row_group {
+            Some(group) => env.derive_local(|scoped| scoped.row = Some(group)),
+            None => env,
+        };
         let installed = Env::install_for(kids, env.clone());
         // The child sits in a rect its owner chose, and the owner's own measure answers for it: no body's transcript
         // holds it.

@@ -13,6 +13,7 @@ mod end;
 pub(crate) mod stories;
 
 pub use end::StripEnd;
+use end::EndPick;
 
 use super::rules::{FitMode, OverflowMenu, OverflowPlace, TabKind};
 use super::words::StripWords;
@@ -581,6 +582,8 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     texts: RefCell<Vec<(K, String)>>,
     more: Option<Rect>,
     picked: Option<K>,
+    /// The entry picked this pass in a select end item's menu: the item's index and the entry's value.
+    end_picked: Option<(usize, String)>,
     torn: Option<TornOff<K>>,
     /// The tab the wheel stepped to this pass.
     wheeled: Option<K>,
@@ -628,6 +631,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             texts: RefCell::new(Vec::new()),
             more: None,
             picked: None,
+            end_picked: None,
             torn: None,
             wheeled: None,
             empty_drag: false,
@@ -756,18 +760,25 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             .collect();
     }
 
-    /// The menus of the end items that open one, each below its item.
-    fn end_menus(&self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
+    /// The menus of the end items that open one, each below its item: a menu item's pick fires its command, a select
+    /// item's pick is returned as the item's index and the entry's value.
+    fn end_menus(&self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) -> Option<(usize, String)> {
+        let mut picked = None;
         for slot in self.report().ends {
             let Some(end) = self.trailing.get(slot.item).filter(|end| end.opens_menu()) else { continue };
             let popup = cx.popup(ENDS).at(slot.item);
             let layer = crate::menu::layer(false).anchor(ui.anchor_part(END.at(slot.item as u64)));
             let name = end.label().clone();
             let ran = ui.show(popup, layer, |ui, _| Menu::inline(name.clone()).show(ui, |ui, _| end.menu_rows(ui)).inner.flatten()).flatten();
-            if let Some(command) = ran {
-                cx.fire(command, FireSource::Menu);
+            match ran {
+                Some(EndPick::Command(command)) => {
+                    cx.fire(command, FireSource::Menu);
+                }
+                Some(EndPick::Value(value)) => picked = Some((slot.item, value)),
+                None => {}
             }
         }
+        picked
     }
 
     /// The one underline of a ribbon strip under its shown tab. Its start and width run toward the shown tab's slot
@@ -941,7 +952,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
     /// The end items' menus, and the overflow menu: every tab with the shown one checked, or only the hidden tabs, by
     /// the kind.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
-        self.end_menus(ui, cx);
+        if let Some(pick) = self.end_menus(ui, cx) {
+            self.end_picked = Some(pick);
+        }
         if self.more.is_none() {
             return;
         }
@@ -973,6 +986,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             let Some(end) = self.trailing.get(slot.item) else { continue };
             let node = access.node(END.at(slot.item as u64), Role::BUTTON);
             node.name = Name::Text(end.label().as_str().to_owned());
+            if let Some(current) = end.current() {
+                node.value(current.as_str());
+            }
             if end.opens_menu() {
                 node.has_popup(PopupKind::Menu);
             }
@@ -999,7 +1015,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
     fn finish(self, mut cx: Cx<'_, Self>) -> TabStripOutput<K> {
         let tab_rects = self.tab_rects(&cx);
         let overflow = self.more.map(|rect| (rect, crate::runtime::access::sub_node_id(cx.core.id, OVERFLOW.into())));
-        let TabStrip { picked, torn, wheeled, empty_drag, empty_double, can_close, kind, .. } = self;
+        let TabStrip { picked, end_picked, torn, wheeled, empty_drag, empty_double, can_close, kind, .. } = self;
         let mut response = cx.collection_response();
         let (mut closed, mut menu) = (Vec::new(), None);
         let mut kept = Vec::with_capacity(response.events.len());
@@ -1021,7 +1037,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             mods: craft_keymap::Mods::NONE,
         }));
         response.events = kept;
-        TabStripOutput { response, closed, menu, picked, torn_off: torn, tab_rects, empty_drag, empty_double, overflow, end_picked: None } // P3(outputs-w2): ot.F17
+        TabStripOutput { response, closed, menu, picked, torn_off: torn, tab_rects, empty_drag, empty_double, overflow, end_picked }
     }
 }
 

@@ -46,6 +46,47 @@ pub(crate) fn close_on_pick(ctx: &Context) {
     }
 }
 
+/// Registers the row `id` named `label` with its menu level for this pass: the level gives it its mnemonic (`own`, or
+/// its pick from the label) and runs it on a typed letter. Every row the level counts registers through here, in the
+/// measuring run of the menu body and in its real run.
+pub(super) fn register_row(ctx: &Context, level: &MenuLevel, id: Id, label: &str, own: Option<char>, enabled: bool) {
+    level.register(ctx.cumulative_pass_nr(), id, label, own, enabled);
+}
+
+/// The Back or Forward a row of `level` took this pass and does not use itself: Back in a submenu closes it, and in a
+/// top-level menu either one asks the bar for the neighbouring menu, in the keys' direction.
+pub(super) fn leave_level(ctx: &Context, level: &MenuLevel, rtl: bool, back: bool, forward: bool) {
+    if back && level.is_submenu() {
+        level.request_close();
+    } else if !level.is_submenu() && (back || forward) {
+        level.request_step(if back != rtl { MenuStep::Prev } else { MenuStep::Next });
+        frame::request_repaint(ctx);
+    }
+}
+
+/// Where a label of the menu body around `ctx`'s running row starts: past the level's shared mark and icon columns
+/// (their gaps included), so a row with neither lines its label up with the rows that have them. A row reporting no
+/// mark or icon of its own adds nothing to the columns.
+pub(super) fn label_start(ctx: &Context) -> f32 {
+    shared_width(ctx, &MARKS, 0.0) + shared_width(ctx, &ICONS, 0.0)
+}
+
+/// The width the column group of the menu body gives `column`, or the row's `own` outside a group.
+fn shared_width(ctx: &Context, column: &ColumnKey, own: f32) -> f32 {
+    crate::layout::ambient_width(ctx, column, own).unwrap_or(own)
+}
+
+/// The metrics of a menu row. Its content sits `space.pad.regular` in from the popup's own padding, so a label starts
+/// clear of the edge. The text line sets a `compact` row's height, as in a classic menu; any other row stands a menu row
+/// high.
+pub(super) fn row_metrics(cx: &StyleCx<'_>, compact: bool) -> Metrics {
+    let pad = cx.tokens.space.pad.regular;
+    let mut metrics = cx.control().metrics();
+    metrics.padding = Insets::new(pad, pad, metrics.padding.top, metrics.padding.bottom);
+    metrics.min_size.y = if compact { 0.0 } else { cx.menu_row_height() };
+    metrics
+}
+
 /// What the pointer and the keyboard did to a menu row in this pass. Every row that can be the level's active row
 /// (`MenuItem`, `MenuIconRow`) reads it through [`RowInput::of`] and makes itself active by [`RowInput::activate`], so
 /// the rules live once: which row is active, and what the first key in a menu the pointer opened does.
@@ -465,16 +506,12 @@ impl<'a> MenuItem<'a> {
         Placed { mark, icon, label: flow.rect(), sample, trail }
     }
 
-    fn register(&self, ctx: &Context, level: &MenuLevel, id: Id, label: &str, enabled: bool) {
-        level.register(ctx.cumulative_pass_nr(), id, label, self.mnemonic, enabled);
-    }
-
     /// The row's mark and icon columns with the gap after each: as wide as the column group of the menu body gives
     /// them (the widest of its rows, from this pass's measuring run), or the row's own outside a group.
     fn lead_columns(&self, ctx: &Context, side: f32, gap: f32, command: Option<&ResolvedCommand>, level: &MenuLevel) -> (f32, f32) {
         let own = |on: bool| if on { side + gap } else { 0.0 };
-        let shared = |column: &ColumnKey, width: f32| crate::layout::ambient_width(ctx, column, width).unwrap_or(width);
-        (shared(&MARKS, own(self.mark(command, level).is_some())), shared(&ICONS, own(self.lead_icon(command).is_some())))
+        let marks = shared_width(ctx, &MARKS, own(self.mark(command, level).is_some()));
+        (marks, shared_width(ctx, &ICONS, own(self.lead_icon(command).is_some())))
     }
 
     /// The row's sample column with the gap before it: as wide as the column group of the menu body gives it (the
@@ -482,7 +519,7 @@ impl<'a> MenuItem<'a> {
     /// high; a level with no sample has no column.
     fn sample_column(&self, ctx: &Context, line: f32, gap: f32) -> f32 {
         let own = self.sample.as_ref().map_or(0.0, |(aspect, _)| gap + aspect.of(line));
-        crate::layout::ambient_width(ctx, &SAMPLES, own).unwrap_or(own)
+        shared_width(ctx, &SAMPLES, own)
     }
 
     /// The row's columns, for a label line `line` high.
@@ -541,14 +578,9 @@ impl Component for MenuItem<'_> {
             cx.command_row_ink(base).on(States::new(c(base), c(base), c(base), c(text.disabled))).when(Flags::SELECTED, c(text.on_selected))
         };
         let control = cx.control();
-        // A row's content sits `space.pad.regular` in from the popup's own padding, so a label starts clear of the edge.
-        let mut metrics = control.metrics();
-        metrics.padding = Insets::new(tokens.space.pad.regular, tokens.space.pad.regular, metrics.padding.top, metrics.padding.bottom);
-        // The text line sets a compact row's height, as in a classic menu; any other row stands a menu row high.
-        metrics.min_size.y = if key.compact { 0.0 } else { cx.menu_row_height() };
         MenuItemStyle {
             surface,
-            metrics,
+            metrics: row_metrics(cx, key.compact),
             text: TextLook::new(TypeRole::Body, ink(normal)),
             icon: IconLook::new(control.icon, ink(normal)),
             detail: TextLook::new(TypeRole::Caption, ink(muted)),
@@ -561,7 +593,7 @@ impl Component for MenuItem<'_> {
         let level = cx.env.get::<MenuLevel>();
         // The measuring run of the menu body registers the rows, so the real run's letters come from this pass's rows.
         if !self.heading {
-            self.register(cx.ui.ctx(), &level, cx.id, cx.resolved.label, cx.resolved.enabled);
+            register_row(cx.ui.ctx(), &level, cx.id, cx.resolved.label, self.mnemonic, cx.resolved.enabled);
         }
         let detail = self.detail_size(cx);
         let text = mnemonic::marked(cx.resolved.label, &cx.env.folder()).0;
@@ -616,7 +648,7 @@ impl Component for MenuItem<'_> {
         let level = cx.env.get::<MenuLevel>();
         self.chosen = self.entry == Some(true) && level.values() && level.value_mark() == ValueMark::Fill;
         let enabled = cx.resolved.enabled;
-        self.register(&ctx, &level, cx.id, cx.resolved.label, enabled);
+        register_row(&ctx, &level, cx.id, cx.resolved.label, self.mnemonic, enabled);
         let (mut forward, mut back) = (false, false);
         while let Some((step, _)) = cx.intents().take_move() {
             match step {
@@ -625,13 +657,7 @@ impl Component for MenuItem<'_> {
                 _ => {}
             }
         }
-        if back && level.is_submenu() {
-            level.request_close();
-        } else if !level.is_submenu() && (back || (forward && !self.submenu)) {
-            let rtl = cx.flow.is_rtl();
-            level.request_step(if back != rtl { MenuStep::Prev } else { MenuStep::Next });
-            frame::request_repaint(&ctx);
-        }
+        leave_level(&ctx, &level, cx.flow.is_rtl(), back, forward && !self.submenu);
         let now = frame::clock(&ctx);
         let input = RowInput::of(cx, &level);
         let (moving, hovered, focused) = (input.moving, input.hovered, input.focused);

@@ -1078,6 +1078,10 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
     if let Some(baseline) = out.baseline {
         core.paint.borrow_mut().baseline.get_or_insert(baseline);
     }
+    // A cut line's whole text is the field's tooltip; a masked one's never leaves the field.
+    if out.layout.elided && !part.options.mask {
+        core.paint.borrow_mut().elided.get_or_insert_with(|| out.layout.full().to_owned());
+    }
     // The edit menu holds the part's editing focus while it is open: its draft is the one a close must commit.
     if state.draft.is_some() && (out.focused || menu_open) {
         crate::runtime::focus::note_draft(&ctx, id);

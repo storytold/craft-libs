@@ -4,6 +4,7 @@ pub(crate) mod chips;
 pub(crate) mod colored;
 pub(crate) mod edit_menu;
 pub(crate) mod edit_run;
+pub(crate) mod elided_field;
 pub(crate) mod fields;
 pub(crate) mod hex;
 pub(crate) mod idle_fields;

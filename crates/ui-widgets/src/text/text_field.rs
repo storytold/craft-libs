@@ -72,9 +72,9 @@ pub struct TextField<'a, C: Codec + Clone + 'static = PlainText> {
     #[prop]
     #[style_key]
     look: FieldLook,
-    /// Where an idle field's text that does not fit is cut; editing shows the whole text.
+    /// Where an idle field's text that does not fit is cut, with its whole text in the field's tooltip; editing shows
+    /// the whole text. A path or a long name keeps its end with `Elide::Start`.
     #[prop]
-    #[allow(dead_code)] // P3(outputs-w2): ot.F12
     elide: crate::display::Elide,
     /// The adornments before the text, in reading order.
     leading: Vec<Adornment>,
@@ -540,8 +540,15 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
                 _ => None,
             });
             // A multi-line field's text starts at the top of its box, below the inset its first line keeps.
-            let options =
-                TextOptions { mixed: value.is_none(), limit, caret, top: self.options.multiline(), look: self.look, ..self.options.clone() };
+            let options = TextOptions {
+                mixed: value.is_none(),
+                limit,
+                caret,
+                top: self.options.multiline(),
+                look: self.look,
+                elide: self.elide.wrap(),
+                ..self.options.clone()
+            };
             cx.text(text_part::<C::Value>(), placed.text, &self.codec, start, &options);
         }
     }

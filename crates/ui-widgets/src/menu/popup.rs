@@ -1,24 +1,26 @@
 //! `Menu` (11.4, 15.4): the container of menu rows, on a menu layer, inline, or as a submenu.
 
-use super::item::{MenuItem, MenuItemOutput};
+use super::item::{MenuItem, MenuItemOutput, RowInput, label_start, leave_level, register_row, row_metrics};
 use super::level::{LevelMemory, MenuLevel, level_env};
 use super::words::MenuWords;
 use crate::contract::overlay::{Anchor, Dismiss, Outside, Place, Popup};
 use crate::contract::{
-    Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, Entry, Focus as _, Gap, InBar, InMenu, LeastWidth, Mount,
-    NoValue, Outcome, Overlay, POPUP_PAD, Pad, Pointer as _, Props as _, Remember as _, Role, Scroll, Show as _, ShowContainer as _, Sizing,
-    TooltipSpec, Trigger,
+    Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, Entry, Focus as _, Gap, Hosted, HostedKey, Hosting,
+    InBar, InMenu, LeastWidth, MeasureCx, Mount, Name, NoValue, Outcome, Overlay, POPUP_PAD, Pad, PaintUi, PartsCx, Pointer as _, Props as _,
+    Remember as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Styled as _, TooltipSpec, Trigger,
 };
 use crate::display::Divider;
+use crate::list::RowStyleCx as _;
+use crate::primitives::TextRun;
 use crate::runtime::env::{Env, Label, with_env};
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::frame;
 use crate::runtime::overlay::CloseReason;
-use crate::style::{ComponentStyle, StyleCx, SurfaceKind};
+use crate::style::{ComponentStyle, Flags, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::overlay::{Align, Side};
-use craft_behavior::{Arrows, Metrics, MotionMode, NavShape, Roving, Sense, Value};
-use craft_keymap::{Chord, Key};
-use egui::{Response, Ui};
+use craft_behavior::{Arrows, Flow, Metrics, MotionMode, NavMove, NavShape, Proposal, Roving, Sense, Value};
+use craft_keymap::{Chord, Key, mnemonic};
+use egui::{Rect, Response, Ui, Vec2, pos2};
 
 /// The style of a menu: the surface comes from the container.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -350,11 +352,13 @@ impl<'a> Menu<'a> {
         self.with_layer(|overlay| overlay.opener_anchor(anchor))
     }
 
-    /// A menu row named `label` with the leaf `field` at its value place: one roving stop, Enter or a click edits,
-    /// Escape leaves the edit first, and an edit never reports `ran`, so the menu stays open.
-    pub fn field_row<C: crate::contract::Show>(ui: &mut Ui, label: impl Into<Label>, field: C) -> C::Output {
-        let _ = (ui, label, field);
-        todo!("ot.F16")
+    /// Shows a [`MenuFieldRow`] named `label` with the leaf `field` at its value place, and returns the field's output;
+    /// `None` in a pass that did not show the field (a measuring run).
+    // PLAN: ot.F16 says `-> C::Output`; a hosted field has an output only in a pass that shows it.
+    pub fn field_row<C: crate::contract::Show>(ui: &mut Ui, label: impl Into<Label>, field: C) -> Option<C::Output> {
+        let mut output = None;
+        let _ = MenuFieldRow::new(label, field, |shown| output = Some(shown)).show(ui);
+        output
     }
 
     /// A row that opens a submenu showing the rows of `body`, for use inside a menu body. The menu level holds which
@@ -524,6 +528,194 @@ impl Container for Menu<'_> {
         }
         let label = Env::of(ui).words::<MenuWords>().bar_companion.clone();
         let _ = CompanionLayer::new(label).show(ui, |ui, _| bar(ui));
+    }
+}
+
+/// The slot of a field row's field.
+const FIELD: HostedKey = ("field", 0);
+
+/// The style of a menu's field row: the command highlight and label of every menu row, at a menu row's height.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub struct MenuFieldRowStyle {
+    #[style(surface)]
+    surface: SurfaceLook,
+    #[style(metrics)]
+    metrics: Metrics,
+    #[style(text)]
+    text: TextLook,
+}
+
+/// What a [`MenuFieldRow`] returns. The field's output goes to the closure the row was built with.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct MenuFieldRowOutput {
+    /// The row's response.
+    pub response: Response,
+}
+
+impl Outcome for MenuFieldRowOutput {
+    type Value = NoValue;
+
+    fn response(&self) -> &Response {
+        &self.response
+    }
+}
+
+/// A menu row with a field at its value place: its label at the level's label edge, the field at its end.
+///
+/// - It is a row of its menu level (its letter, the active row) and one stop of the menu's roving group.
+/// - The field is a child of the row's own row group: Tab and the arrows pass over it, the row's activation or its
+///   letter moves focus into it, and Escape in the field, once the field no longer claims it for its edit, returns
+///   focus to the row; the next Escape closes the menu.
+/// - It runs nothing, so the menu stays open while the field is edited.
+#[derive(crate::contract::Component)]
+pub struct MenuFieldRow<'a> {
+    #[common]
+    common: Common,
+    field: Option<Box<dyn for<'r> Hosted<MenuFieldRow<'r>> + 'a>>,
+    /// The field's ideal size in this pass.
+    size: Vec2,
+    active: bool,
+}
+
+impl<'a> MenuFieldRow<'a> {
+    /// A row named `label` with the leaf `field`, whose output goes to `output` in the pass that shows it.
+    pub fn new<C: crate::contract::Show + 'a>(label: impl Into<Label>, field: C, output: impl FnOnce(C::Output) + 'a) -> Self {
+        let field: Box<dyn for<'r> Hosted<MenuFieldRow<'r>> + 'a> = Box::new(Hosting::new(field, output));
+        MenuFieldRow { common: Common::new(), field: Some(field), size: Vec2::ZERO, active: false }.label(label)
+    }
+
+    fn measure_field(&mut self, cx: &MeasureCx<'_, Self>) {
+        if let Some(field) = self.field.as_mut() {
+            self.size = field.measure(cx, FIELD, Proposal::Ideal);
+        }
+    }
+
+    /// The label line of the row: from the level's label edge to the gap before the field.
+    fn label_rect(&self, content: Rect, rtl: bool, start: f32, gap: f32) -> Rect {
+        let (_, flow) = Flow::new(content, rtl).take_start(start);
+        let (_, flow) = flow.take_end(self.size.x + gap);
+        flow.rect()
+    }
+
+    /// The row's value place, at its end edge, as wide and high as the field measured.
+    fn value_rect(&self, content: Rect, rtl: bool) -> Rect {
+        let slot = Flow::new(content, rtl).take_end(self.size.x).0;
+        Rect::from_center_size(slot.center(), Vec2::new(slot.width(), self.size.y))
+    }
+}
+
+impl Component for MenuFieldRow<'_> {
+    const ROLE: Role = Role::MENU_ITEM;
+    const OVERLAYS: bool = false;
+    const KEYS: crate::runtime::focus::KeyUse = crate::runtime::focus::KeyUse::of(crate::contract::Input::Pointer).with_moves();
+    type Style = MenuFieldRowStyle;
+    type Output = MenuFieldRowOutput;
+
+    fn style(cx: &StyleCx<'_>, _: MenuFieldRowStyleKey) -> MenuFieldRowStyle {
+        MenuFieldRowStyle {
+            surface: cx.command_row_look(),
+            metrics: row_metrics(cx, false),
+            text: TextLook::new(TypeRole::Body, cx.command_row_ink(cx.tokens.color.text.normal)),
+        }
+    }
+
+    /// The label after the level's mark and icon columns, the gap, and the field.
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let level = cx.env.get::<MenuLevel>();
+        // The measuring run of the menu body registers the rows, so the real run's letters come from this pass's rows.
+        register_row(cx.ui.ctx(), &level, cx.id, cx.resolved.label, None, cx.resolved.enabled);
+        self.measure_field(cx);
+        let text = mnemonic::marked(cx.resolved.label, &cx.env.folder()).0;
+        let label = cx.layout_at(&TextRun::new(text.as_str()).role(cx.style.text.role), f32::INFINITY).size();
+        let width = label_start(cx.ui.ctx()) + label.x + cx.gap() + self.size.x;
+        Vec2::new(cx.room.map_or(width, |room| width.min(room)), label.y.max(self.size.y))
+    }
+
+    fn fills(&self) -> Option<craft_behavior::Axis> {
+        Some(craft_behavior::Axis::X)
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK | Sense::FOCUS
+    }
+
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        self.measure_field(cx);
+    }
+
+    /// Registers with the level as every row does and hosts the field's row group. An activation (a click on the row,
+    /// Enter, an AccessKit click) or the row's letter moves focus into the field and keeps the menu open.
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        cx.join_roving();
+        let ctx = cx.core.ctx.clone();
+        let level = cx.env.get::<MenuLevel>();
+        let enabled = cx.resolved.enabled;
+        register_row(&ctx, &level, cx.id, cx.resolved.label, None, enabled);
+        let (mut forward, mut back) = (false, false);
+        while let Some((step, _)) = cx.intents().take_move() {
+            match step {
+                NavMove::Forward => forward = true,
+                NavMove::Back => back = true,
+                _ => {}
+            }
+        }
+        leave_level(&ctx, &level, cx.flow.is_rtl(), back, forward);
+        let input = RowInput::of(cx, &level);
+        input.activate(&ctx, cx.id, &level, enabled);
+        self.active = enabled && level.is_active(cx.id);
+        cx.host_row_children();
+        let typed = enabled && level.take_run(cx.id);
+        let asked = enabled && (typed || (cx.activation().is_some() && !input.withheld));
+        if asked {
+            cx.keep_open();
+            if cx.enter_row_children() {
+                frame::request_repaint(&ctx);
+            }
+        }
+    }
+
+    /// The row runs nothing: its activation only moves focus into the field.
+    fn activated(&self, _: &Cx<'_, Self>) -> bool {
+        false
+    }
+
+    fn flags(&self) -> Flags {
+        let mut flags = Flags::empty();
+        flags.set(Flags::LEAD, self.active);
+        flags
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let level = cx.env.get::<MenuLevel>();
+        let rtl = cx.flow.is_rtl();
+        let text = mnemonic::marked(cx.resolved.label, &cx.env.folder()).0;
+        let mnemonic = if level.keyboard() || cx.modifiers().alt { level.mnemonic_of(cx.id).and_then(|(_, at)| at) } else { None };
+        let look = &cx.style.text;
+        let run = TextRun::mnemonic(text.as_str(), mnemonic).elide().role(look.role).color(cx.resolve(&look.color));
+        let line = self.label_rect(cx.content_rect, rtl, label_start(&cx.core.ctx), cx.style.metrics.gap);
+        {
+            let draw = ui.draw();
+            let layout = draw.layout(&run, line.width());
+            let size = layout.size();
+            let x = if rtl { line.max.x - size.x } else { line.min.x };
+            draw.galley(pos2(x, line.center().y - size.y / 2.0), &layout);
+        }
+        if let Some(field) = self.field.take() {
+            field.show(ui, FIELD, self.value_rect(cx.content_rect, rtl));
+        }
+    }
+
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        access.name(Name::Text(mnemonic::marked(cx.resolved.label, &cx.env.folder()).0));
+        if let Some((letter, _)) = cx.env.get::<MenuLevel>().mnemonic_of(cx.id) {
+            access.access_key(letter);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> MenuFieldRowOutput {
+        MenuFieldRowOutput { response: cx.response.clone() }
     }
 }
 

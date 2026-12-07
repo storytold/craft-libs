@@ -3,7 +3,7 @@
 use super::TextField;
 use crate::contract::LabelScheme;
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing, Validity};
-use crate::display::{Shade, Text};
+use crate::display::{Elide, Shade, Text};
 use crate::form::{Field, FieldGroup};
 use crate::layout_components::Stack;
 use crate::primitives::{Completer, Completion, IconSpec, SubmitKey};
@@ -18,6 +18,7 @@ use std::ops::Range;
 const SIZES: [(&str, ControlSize); 2] = [("Sm", ControlSize::Sm), ("Md", ControlSize::Md)];
 const LAYER_LONG: &str = "A layer name long enough to scroll inside the field while the caret moves along it";
 const LONG: &str = "A name that runs on well past the end of the field, so the field scrolls its text under the caret";
+const PATH: &str = "/Users/shared/Projects/Brick Wall/Exports/brick_wall_basecolor.png";
 
 /// A row of the states story, in the group's inspector rows.
 fn row(label: &'static str) -> Field<'static> {
@@ -74,6 +75,12 @@ fn text_field_heading(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(TextField<'static, PlainText>, covers = [LongText], drive = Drive::Never)]
 fn text_field_long(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     TextField::new("Name", data.bind("long", LONG.to_owned())).show(ui).into()
+}
+
+/// An output path in a narrow field: at rest the start is cut so the file name stays; editing shows the whole path.
+#[story(TextField<'static, PlainText>, covers = [], drive = Drive::Never, title = "Start-elided field")]
+fn text_field_start_elided(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    TextField::new("Output path", data.bind("path", PATH.to_owned())).elide(Elide::Start).width_chars(16).show(ui).into()
 }
 
 #[story(TextField<'static, PlainText>, covers = [Mixed], drive = Drive::Never)]
