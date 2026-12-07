@@ -158,6 +158,14 @@ impl<'a> BodyCx<'a> {
         matches!(band.press.phase, craft_behavior::PressPhase::DragStart { .. } | craft_behavior::PressPhase::Drag { .. })
     }
 
+    /// Whether the container's own scroll area glides to a revealed `Lazy` child this pass (`Lazy::reveal`): from the
+    /// pass that takes the reveal, before the glide has its aim, until the offset reaches it. A wheel, drag or other move
+    /// of the area ends the glide in the pass that takes it. A strip that keeps a choice while the view rests reads it
+    /// to hold that choice while the view is still on its way. `false` for a container that does not scroll.
+    pub fn gliding(&self) -> bool {
+        crate::contract::body::scroll::gliding(self.memory.ctx(), self.container)
+    }
+
     /// Whether the body is open.
     pub fn is_open(&self) -> bool {
         *self.open

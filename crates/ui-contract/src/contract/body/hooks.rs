@@ -876,7 +876,8 @@ impl BodyHooks<'_> {
             Mount::Layer(_) => crate::runtime::overlay::appears(&ctx, id, false),
             _ => crate::runtime::overlay::drawing_parent(&ctx).is_some_and(|layer| crate::runtime::overlay::opening(&ctx, layer)),
         };
-        if opening && bound_scroll.is_none() {
+        let reset = opening && bound_scroll.is_none();
+        if reset {
             *stage.session::<ScrollState>(sub(id, "scroll")) = ScrollState::default();
         }
         // The read step peeks the state and leaves it in context data: the body's own measuring runs (`past_end_start`)
@@ -936,6 +937,16 @@ impl BodyHooks<'_> {
         self.glide = if self.moved { None } else { state.glide };
         if let Some(child) = crate::contract::child_reveal(&ctx, id, quiet) {
             self.glide = Some(Glide { child, to: None, running: false });
+        }
+        // A glide that starts or ends here is in the area's state at once, not only after the run: the regions of this
+        // pass read it (`BodyCx::gliding`). The store takes the write unless the stage holds the slot it just reset.
+        if !quiet && !stage.is_peek() && self.glide != state.glide {
+            let glide = self.glide;
+            if reset {
+                stage.session::<ScrollState>(sub(id, "scroll")).glide = glide;
+            } else {
+                crate::runtime::memory::with_session::<ScrollState, _>(&ctx, sub(id, "scroll"), |state| state.glide = glide);
+            }
         }
         self.glide_at_read = self.glide;
         if let Some(glide) = self.glide.as_mut()

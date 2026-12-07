@@ -37,8 +37,8 @@ pub struct JumpTabsStyle {
 }
 
 /// A `TabStrip` of the sections of a panel, for the panel's strip (`Panel::strip`). The lit tab is the pinned section
-/// while the scroll offset is where the pin left it, else the section in view; a tab click pins its section and
-/// reveals it in the same pass. The host shows each section's body through [`JumpTabs::section`], keyed as here.
+/// while the view glides to it or rests where the glide left it, else the section in view; a tab click pins its
+/// section and reveals it in the same pass. The host shows each section's body through [`JumpTabs::section`], keyed as here.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container, probe(JumpTabs<'static, u8>))]
 pub struct JumpTabs<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
@@ -70,8 +70,8 @@ impl<K> Outcome for JumpTabsOutput<K> {
 }
 
 /// The section a tab click pinned, kept in the strip's memory: a user choice, as a selection is. `at` is the panel
-/// body's offset once the jump it asked for is queued (the pass after the click); while the offset stays there the
-/// pinned tab stays lit, and any other offset (the user scrolled) drops the pin.
+/// body's offset once the glide the click started has ended (`BodyCx::gliding`); while the view glides or the offset
+/// stays there the pinned tab stays lit, and any other offset (the user scrolled) drops the pin.
 #[derive(Clone, Debug)]
 struct Pinned<K> {
     key: K,
@@ -99,11 +99,12 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> JumpTabs<'a, K> {
         let sections = self.sections;
         let keys: Vec<K> = sections.iter().map(|section| section.key.clone()).collect();
         let offset = cx.scroll_position();
+        let gliding = cx.gliding();
         let in_view = cx.child_at_view_start(&keys).and_then(|at| keys.get(at).cloned());
         let mut shown = ShowContainer::show(self, ui, |ui, body| {
             let pinned = body.memory::<Option<Pinned<K>>>().clone();
             let lit = match pinned {
-                Some(pin) if pin.at.is_none_or(|at| at == offset) => Some(pin.key),
+                Some(pin) if gliding || pin.at.is_none_or(|at| at == offset) => Some(pin.key),
                 _ => in_view.clone(),
             };
             let source = keyed(sections, |section: &JumpSection<K>| section.key.clone());
@@ -132,14 +133,20 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> JumpTabs<'a, K> {
             }
             StripRun { lit: jumped.clone().or(lit), jumped }
         });
-        // The pin changes once per pass, after the real run: a click pins its section with no offset yet; the next pass
-        // takes the offset the queued jump leaves; a later offset that differs drops the pin.
+        // The pin changes once per pass, after the real run: a click pins its section with no offset yet; while the view
+        // glides to the section the pin keeps no offset; the first pass at rest takes the offset the glide left; a later
+        // offset that differs drops the pin. A move of the user's ends the glide, so it drops the pin too.
         shown.settle(|memory, run| {
             let pin = memory.memory::<Option<Pinned<K>>>();
             if let Some(key) = &run.jumped {
                 *pin = Some(Pinned { key: key.clone(), at: None });
             } else if let Some(at) = pin.as_ref().map(|held| held.at) {
                 match at {
+                    _ if gliding => {
+                        if let Some(held) = pin.as_mut() {
+                            held.at = None;
+                        }
+                    }
                     None => {
                         if let Some(held) = pin.as_mut() {
                             held.at = Some(offset);

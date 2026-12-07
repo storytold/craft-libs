@@ -45,18 +45,17 @@ impl crate::contract::cx::BodyCx<'_> {
             .map(|(index, _)| index)
     }
 
-    /// Where the container's own scroll area is heading: a queued jump's offset, else the target of a running glide
-    /// (`Lazy::reveal`), else the offset shown. A pure read.
+    /// Where the container's own scroll area is: a queued jump's offset, else the offset shown. A pure read.
     pub fn scroll_position(&self) -> ScrollPos {
-        let ctx = self.memory.ctx();
-        queued_jump(ctx, self.container).unwrap_or_else(|| {
-            let state = crate::runtime::memory::MemoryStage::peek_session::<ScrollState>(ctx, crate::runtime::memory::sub(self.container, "scroll"));
-            match state.glide.and_then(|glide| glide.to) {
-                Some(to) => ScrollPos { x: f64::from(to.x), y: f64::from(to.y) },
-                None => ScrollPos { x: state.offset.0, y: state.offset.1 },
-            }
-        })
+        scroll_position(self.memory.ctx(), self.container)
     }
+}
+
+/// Whether the scroll area of the scrolling body `owner` glides to a revealed `Lazy` child (`Lazy::reveal`), from the
+/// pass that takes the reveal, before the glide has its aim, to the pass whose offset reaches it. A move of the area's
+/// own ends the glide in the pass that takes the move. A pure read.
+pub(crate) fn gliding(ctx: &Context, owner: Id) -> bool {
+    crate::runtime::memory::MemoryStage::peek_session::<ScrollState>(ctx, crate::runtime::memory::sub(owner, "scroll")).glide.is_some()
 }
 
 /// Where the keyed children of a scroll area started in the last real run that laid its content out, from the
