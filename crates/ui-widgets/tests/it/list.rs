@@ -3113,13 +3113,6 @@ fn a_composite_cell_takes_its_controls_and_sets_the_row_height() {
     fixture.room(Vec2::new(400.0, 300.0)).settle();
     let (tall, plain) = (fixture.by_label(ROWS[0]).expect("the composite row").rect, fixture.by_label(ROWS[1]).expect("the plain row").rect);
     let (bake, clear) = (fixture.by_label("Bake").expect("Bake shows"), fixture.by_label("Clear").expect("Clear shows"));
-    eprintln!(
-        "DIAG a_composite_cell_takes_its_controls_and_sets_the_row_height: bake {:?} {:?} clear {:?} {:?} row {tall:?}",
-        fixture.tree().role_of(bake.node),
-        bake.rect,
-        fixture.tree().role_of(clear.node),
-        clear.rect
-    );
     assert!(tall.height() > plain.height(), "the row is as tall as its stack: {tall:?} beside {plain:?}");
     for button in [bake.rect, clear.rect] {
         assert!(tall.expand(0.5).contains_rect(button), "the controls stay in their row: {button:?} in {tall:?}");

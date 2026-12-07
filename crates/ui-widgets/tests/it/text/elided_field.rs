@@ -2,9 +2,11 @@
 //! reports the cut with the whole value; in edit it shows the whole text.
 
 use craft_behavior::PartKey;
+use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::display::Elide;
 use craft_ui::testing::text::{caret, widget_id};
+use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::TextField;
 use egui::{Id, Key, Modifiers, Rect, Shape, Vec2, pos2};
@@ -54,7 +56,16 @@ fn a_start_elided_field_keeps_the_end_of_its_text_until_it_is_edited() {
     assert!(rest.iter().all(|(line, _)| line != PATH && line.len() < PATH.len()), "the line at rest is cut: {rest:?}");
     assert!(fixture.texts().iter().any(|run| run.elided && run.text == PATH), "the cut line reports the whole value as its full text");
     let node = fixture.node_of(id).expect("the field has a node");
-    assert_eq!(fixture.tree().description_of(node.node), Some(PATH), "the field's tooltip holds the whole value");
+    assert_eq!(fixture.tree().value_of(node.node), Some(PATH), "the field's accessible value is the whole value");
+    // Hovering the cut field shows the whole value as its tooltip (L-127).
+    let before: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    fixture.frame(vec![moved(node.rect.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let shown: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).filter(|text| !before.contains(text)).collect();
+    assert!(shown.iter().any(|text| text == PATH), "the hovered cut field's tooltip holds the whole value: {shown:?}");
+    fixture.frame(vec![moved(pos2(-50.0, -50.0))]);
+    fixture.settle();
 
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     let editing = value_lines(&mut fixture);
