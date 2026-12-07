@@ -1,6 +1,6 @@
 //! The brush Size row ([`BrushSizeField`]): a number field over a log slider.
 
-use craft_behavior::NumberCodec;
+use craft_behavior::{NumberCodec, Reader};
 use craft_ui::contract::{Bind, EditResponse, Outcome, Props as _, Show as _};
 use craft_ui::form::SliderField;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
@@ -80,8 +80,8 @@ impl<'a> BrushSizeField<'a> {
         let scale = if max > 1.0 { scale.unwrap_or(SliderScale::Log) } else { SliderScale::Linear };
         // The field's own pixel reader, which also takes the number a typed entry starts with ("12abc" is 12).
         let reader = Env::of(ui).units().reader(Some(UnitKind::Pixels));
-        let decimal = reader.decimal_separator();
-        let codec = NumberCodec::new(reader, 0).or_parse(move |text| leading_number(text, decimal));
+        let prefixes = reader.clone();
+        let codec = NumberCodec::new(reader, 0).or_parse(move |text| leading_number(text, &prefixes));
         let field =
             SliderField::new(label, diameter, 1.0..=max).scale(scale).step(1.0).truncate_typed().unit_kind(UnitKind::Pixels).number_codec(codec);
         // A size-limited but available brush still shows its value while disabled.
@@ -91,14 +91,13 @@ impl<'a> BrushSizeField<'a> {
     }
 }
 
-/// The number `text` starts with, digits with an optional leading minus and `decimal` as the separator; `None` when it
-/// starts with no digit.
-fn leading_number(text: &str, decimal: char) -> Option<f64> {
+/// The number `text` starts with: the longest start ending in a digit that `reader` reads, so the locale's digit
+/// groups and decimal separator count ("1,234abc" is 1234 in English); `None` when no start reads.
+fn leading_number(text: &str, reader: &Reader) -> Option<f64> {
     let text = text.trim_start();
-    let end = text.char_indices().find(|&(at, c)| !(c.is_ascii_digit() || c == decimal || (c == '-' && at == 0))).map_or(text.len(), |(at, _)| at);
-    let lead = &text[..end];
-    if !lead.contains(|c: char| c.is_ascii_digit()) {
-        return None;
-    }
-    lead.replace(decimal, ".").parse().ok()
+    text.char_indices()
+        .filter(|(_, c)| c.is_ascii_digit())
+        .map(|(at, c)| &text[..at + c.len_utf8()])
+        .rev()
+        .find_map(|lead| reader.read(lead, None).ok())
 }
