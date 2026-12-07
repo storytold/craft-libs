@@ -516,6 +516,10 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// What the browser shows when `rows` is empty, in place of the default words.
     #[prop(into)]
     empty: Option<Label>,
+    /// What the browser shows when a search matches none of `rows`, in place of the default words: what it holds
+    /// ("No templates match.").
+    #[prop(into)]
+    no_match: Option<Label>,
     /// List view: a leading toggle column that shows each row's `PresetRow::mark` and reports `PresetEvent::Mark`.
     #[prop]
     mark: Option<PresetMark>,
@@ -567,6 +571,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             room_height: None,
             columns: 0,
             empty: None,
+            no_match: None,
             mark: None,
         }
     }
@@ -936,6 +941,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             room_height,
             columns,
             empty: empty_text,
+            no_match,
             mark,
         } = self;
 
@@ -1050,6 +1056,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                     }
                 }),
                 empty: empty_text.clone(),
+                no_match: no_match.clone(),
                 mark: mark.clone(),
                 sent: Outbox::new(&mut sent),
             };
@@ -1174,6 +1181,7 @@ struct ListProps<'p, 'a, K: 'static> {
     /// The host's closures; `None` without any, so the view keys on its plain props alone.
     host: Option<Host<'p, 'a, K>>,
     empty: Option<Label>,
+    no_match: Option<Label>,
     mark: Option<PresetMark>,
     sent: Outbox<'p, ListRun<K>>,
 }
@@ -1291,7 +1299,11 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     };
 
     let (response, map, pass) = if shown.is_empty() && actions.is_empty() {
-        let message = if query.is_empty() { props.empty.clone().unwrap_or_else(|| words.empty.clone()) } else { words.no_match.clone() };
+        let message = if query.is_empty() {
+            props.empty.clone().unwrap_or_else(|| words.empty.clone())
+        } else {
+            props.no_match.clone().unwrap_or_else(|| words.no_match.clone())
+        };
         let response = Notice::new(Tone::Neutral, message).layout(NoticeLayout::Centred).show(ui).response;
         (response, Rc::new(RowMap { rows, displayed: Vec::new() }), Pass { seen: Vec::new(), grid: Vec::new() })
     } else if view == PresetView::Grid {

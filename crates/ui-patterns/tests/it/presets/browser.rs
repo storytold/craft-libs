@@ -945,3 +945,28 @@ fn empty_inline_names_are_opt_in_for_preset_items_only() {
         }
     }
 }
+
+/// What a browser over one preset shows when `query` matches nothing, with `no_match` set when given.
+fn no_match_text(no_match: Option<&'static str>) -> bool {
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0)]));
+    let mut state = PresetState::<u32>::new();
+    state.filter = String::from("zzz");
+    let mut fixture = Fixture::new(move |ui| {
+        let mut browser = PresetBrowser::new("Templates", Bind::bound(&mut state), &rows).view_lock(PresetView::List);
+        if let Some(text) = no_match {
+            browser = browser.no_match(text);
+        }
+        let _ = browser.show(ui);
+    });
+    fixture.room(vec2(400.0, 300.0)).settle();
+    let wanted = no_match.unwrap_or("No presets match");
+    fixture.texts().iter().any(|run| run.text == wanted)
+}
+
+/// A search that matches nothing names what the browser holds when the host says (`no_match`: "No templates match."),
+/// else the default words.
+#[trial]
+fn a_search_that_matches_nothing_shows_the_hosts_words() {
+    assert!(no_match_text(None), "the default words show");
+    assert!(no_match_text(Some("No templates match.")), "the host's words show");
+}
