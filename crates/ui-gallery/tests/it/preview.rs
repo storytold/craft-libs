@@ -7,9 +7,12 @@ use craft_theme_store::{Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::pending::finish_jobs;
 use craft_ui::testing::style::root_token_resolves;
-use craft_ui::testing::{Fixture, MemoRun, app_fixture, input, last_frame_derived_builds, last_frame_memo_runs, last_pass_memo_runs, pointer, trial};
+use craft_ui::testing::{
+    Fixture, MemoRun, app_fixture, input, last_frame_derived_builds, last_frame_memo_runs, last_frame_memo_runs_by_pass, last_pass_memo_runs,
+    pointer, trial,
+};
 use craft_ui_gallery::chrome::{Gallery, Persisted};
-use craft_ui_gallery::viewer::{Catalog, GallerySettings};
+use craft_ui_gallery::viewer::{CHANGES_FLASH, Catalog, GallerySettings};
 use egui::Vec2;
 use std::cell::RefCell;
 use std::path::Path;
@@ -277,11 +280,15 @@ fn with_the_toggle_off_the_preview_shows_the_edit_and_the_chrome_does_not() {
 
 /// The views that may run in a commit frame: the preview's (cards and the mock), the theme panels keyed on the draft
 /// (App sizes included) and the status bar, whose counts are keyed on it.
-const KEYED_ON_THE_DRAFT: [&str; 8] = [
+const KEYED_ON_THE_DRAFT: [&str; 12] = [
     "::StoryProps<",
     "craft_ui_gallery::mock::",
     "::TokensProps<",
     "::DetailProps<",
+    "::inspector::role::ColumnView<",
+    "::inspector::role::FromView<",
+    "::inspector::role::ContrastView<",
+    "::inspector::used_by::UsedBy",
     "::ProblemsProps<",
     "::BasicsProps<",
     "::StatusProps<",
@@ -299,8 +306,10 @@ fn shown_ran(fixture: &Fixture) -> Vec<&'static str> {
 
 /// The views of the developer dock's panel column (its tab rows and bars, and the theme panels in it, App sizes
 /// included) and the status bar,
-/// whose counts are keyed on the draft: each read the draft before the edit landed.
-const IN_THE_THEME_DOCK: [&str; 9] = [
+/// whose counts are keyed on the draft: each read the draft before the edit landed. The Inspector's mode column holds
+/// the edited field, which takes the commit there.
+const IN_THE_THEME_DOCK: [&str; 10] = [
+    "::inspector::role::ColumnView<",
     "::StatusProps<",
     "::SizesProps<",
     "::TabRow<'_, craft_ui_gallery::viewer::layout::PanelId>",
@@ -312,23 +321,14 @@ const IN_THE_THEME_DOCK: [&str; 9] = [
     "::ChangesProps<",
 ];
 
-/// The views the discarded passes of the last frame ran: its runs less the shown pass's, by view.
+/// The views the discarded passes of the last frame ran: its calls in every pass before the shown one, measuring runs
+/// included.
 fn discarded_runs(fixture: &Fixture) -> Vec<&'static str> {
-    let mut shown: Vec<_> =
-        last_pass_memo_runs(fixture.ctx()).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(ty, id, _)| (ty, id)).collect();
-    let mut discarded = Vec::new();
-    for (ty, id, run) in last_frame_memo_runs(fixture.ctx()) {
-        if run != MemoRun::Ran {
-            continue;
-        }
-        match shown.iter().position(|seen| *seen == (ty, id)) {
-            Some(at) => {
-                shown.swap_remove(at);
-            }
-            None => discarded.push(ty),
-        }
-    }
-    discarded
+    let shown = fixture.ctx().cumulative_pass_nr().saturating_sub(1);
+    (last_frame_memo_runs_by_pass(fixture.ctx()).into_iter())
+        .filter(|(pass, _, _, run)| *pass != shown && *run == MemoRun::Ran)
+        .map(|(_, ty, _, _)| ty)
+        .collect()
 }
 
 /// The frames of a proposal and its commit run the preview and panels keyed on the draft, and no options-bar or
@@ -365,6 +365,7 @@ fn the_frames_after_a_commit_run_no_view() {
     focus_hex(&mut fixture);
     type_hex(&mut fixture);
     commit_hex(&mut fixture);
+    let committed = fixture.ctx().input(|input| input.time);
     // The Problems panel's contrast jobs restart on the new draft; their results land in the pass after they finish,
     // and that run is the work, not idle. The frames after it run no view.
     assert!(finish_jobs(fixture.ctx(), std::time::Duration::from_secs(10)), "the contrast jobs finish");
@@ -372,16 +373,24 @@ fn the_frames_after_a_commit_run_no_view() {
     fixture.frame(Vec::new());
     assert!(ran(&fixture).is_empty(), "the frame after the commit ran {:?}", ran(&fixture));
     assert_eq!(fixture.passes(), 1, "the frame after the commit runs one pass");
+    // Highlight Changes outlines the changed places for a moment after the commit: the one wait left is its end.
+    let flash_end = committed + CHANGES_FLASH;
+    let now = |fixture: &Fixture| fixture.ctx().input(|input| input.time);
+    let waits_for_flash =
+        |fixture: &Fixture| fixture.repaint_delay().is_none_or(|delay| (now(fixture) + delay.as_secs_f64() - flash_end).abs() < 0.01);
     // The popover fades out inside the Detail panel, which runs while it does. Once it is gone, with the pointer
-    // resting where the hex field was, no timer is left: not the field's caret, not a hover or tooltip delay.
+    // resting where the hex field was, no timer is left but the flash's end: not the field's caret, not a hover or
+    // tooltip delay.
     fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
     let mut frames = 0;
-    while !(ran(&fixture).is_empty() && fixture.passes() == 1 && !fixture.repaint_requested()) {
+    while !(ran(&fixture).is_empty() && fixture.passes() == 1 && waits_for_flash(&fixture)) {
         assert!(frames < 30, "the close settles within half a second: the last frame ran {:?}", ran(&fixture));
         fixture.frame(Vec::new());
         frames += 1;
     }
-    assert_eq!(fixture.repaint_delay(), None, "once the close has settled, nothing waits for a later frame");
+    fixture.advance(flash_end - now(&fixture)).frame(Vec::new());
+    assert_eq!(fixture.passes(), 1, "the flash's end runs one pass");
+    assert_eq!(fixture.repaint_delay(), None, "once the flash has ended, nothing waits for a later frame");
     fixture.advance(2.0).frame(Vec::new());
     assert!(ran(&fixture).is_empty(), "a frame two seconds later ran {:?}", ran(&fixture));
     assert_eq!(fixture.passes(), 1, "a frame two seconds later runs one pass");
