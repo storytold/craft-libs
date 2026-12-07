@@ -105,19 +105,7 @@ pub(crate) fn surface_style(tokens: &UiTokens, kind: SurfaceKind) -> SurfaceStyl
     use SurfaceKind as K;
     let c = &tokens.color;
     let r = &tokens.shape.radius;
-    let fill = match kind {
-        K::Background => c.surface.background,
-        K::Canvas => c.surface.canvas,
-        K::Chrome => c.surface.chrome,
-        K::Panel | K::Popup | K::Dialog | K::Floating | K::ToolPalette => c.surface.panel,
-        K::Raised => c.surface.raised,
-        K::Sunken | K::Well => c.surface.sunken,
-        K::Pressed => c.state.pressed,
-        K::Knob => c.surface.knob,
-        K::Scrim => c.surface.scrim,
-        K::Frame => Rgba::TRANSPARENT,
-        K::Brand => c.accent.strong,
-    };
+    let fill = kind.fill_token().map_or(Rgba::TRANSPARENT, |token| c.get(token));
     let radius = match kind {
         K::Background | K::Canvas | K::Chrome | K::Scrim | K::Brand | K::ToolPalette => 0.0,
         K::Panel | K::Frame => r.panel,

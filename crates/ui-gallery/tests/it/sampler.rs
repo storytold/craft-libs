@@ -72,6 +72,16 @@ fn the_sampler_and_the_states_grid_name_every_colour_role() {
     assert_eq!(unused, listed, "the roles no sampled control names");
 }
 
+/// Every specimen sits on a card with its component's name, and every surface band names the role it fills with.
+#[trial]
+fn the_components_sampler_names_its_cards_and_surface_roles() {
+    let mut fixture = Fixture::new(show_components);
+    fixture.room(vec2(700.0, 3000.0)).settle();
+    for label in ["Surfaces", "Button", "Checkbox", "Slider", "Notice", "surface.panel", "surface.raised", "state.pressed"] {
+        assert!(fixture.by_label(label).is_some(), "the sampler shows {label:?}");
+    }
+}
+
 /// The sampler scrolls: a specimen below the fold comes into view under the wheel.
 #[trial]
 fn the_components_sampler_scrolls() {

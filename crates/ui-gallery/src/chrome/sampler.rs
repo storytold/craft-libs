@@ -4,20 +4,20 @@
 
 use craft_behavior::ColumnWidth;
 use craft_theme::variant::Tone;
-use craft_theme::{Emphasis, Srgba, Variant};
+use craft_theme::{Emphasis, Srgba, TypeRole, Variant};
 use craft_ui::buttons::{Button, FILLED, Link, ToggleButton};
 use craft_ui::choice::{Checkbox, Radio, RadioGroup, Segmented, Swatch, Switch};
-use craft_ui::contract::{Bind, Entry, MemoView, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _};
-use craft_ui::display::{Badge, Divider, Kbd, Progress, Shade, Text};
+use craft_ui::contract::{Bind, Entry, Gap, MemoView, Pad, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _};
+use craft_ui::display::{Badge, Kbd, Progress, Shade, Text};
 use craft_ui::form::SliderField;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::list::ListRow;
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::pickers::{Select, SelectLook};
 use craft_ui::primitives::Span;
-use craft_ui::runtime::env::{Forced, forced_state};
+use craft_ui::runtime::env::{Env, Forced, forced_state};
 use craft_ui::shell::{Caption, CaptionButton, CaptionFamily};
-use craft_ui::style::SurfaceKind;
+use craft_ui::style::{Ink, SurfaceKind};
 use craft_ui::text::{NumberField, RunWord, TextField, WordRun, WordState};
 use egui::Ui;
 
@@ -61,6 +61,9 @@ struct Specimen {
     name: &'static str,
     show: fn(&mut Ui, &mut Samples, bool),
 }
+
+/// The cards stand in one column, as the gallery's cards do in a grid.
+const ONE_COLUMN: [ColumnWidth; 1] = [ColumnWidth::fill(1.0)];
 
 const CHOICES: [(u8, &str); 3] = [(0, "Left"), (1, "Centre"), (2, "Right")];
 
@@ -139,58 +142,127 @@ fn words() -> Vec<RunWord<usize>> {
     ["Recognised", "text"].into_iter().enumerate().map(|(key, text)| RunWord { key, text: text.to_owned(), state: WordState::Normal }).collect()
 }
 
-/// The sampler, in a memoized view that runs again only when its scope changes: a few controls on each surface, then
-/// every control, a notice of each tone and the display components.
+/// One specimen card of the sampler: the component's name over its controls, in the frame the gallery's cards have.
+fn card(ui: &mut Ui, title: &str, mut body: impl FnMut(&mut Ui)) {
+    let _ = super::card::frame(title, Pad::Regular).id(ui.scope_id().with(("sampler card", title))).show(ui, |ui, _| {
+        Stack::new().fill_width().show(ui, |ui, _| body(ui));
+    });
+}
+
+/// The sampler's specimen `name` from the table, on its own card.
+fn specimen_card(ui: &mut Ui, samples: &mut Samples, name: &str) {
+    let specimen = SPECIMENS.iter().find(|specimen| specimen.name == name).expect("a listed specimen");
+    card(ui, name, |ui| (specimen.show)(ui, samples, true));
+}
+
+/// The columns of a surface band: the kind, its role code, the role's colour, then the buttons. Every band uses them, so
+/// the swatches and buttons line up down the card.
+const BAND_COLUMNS: [ColumnWidth; 4] = [ColumnWidth::Fixed(96.0), ColumnWidth::Fixed(160.0), ColumnWidth::Fixed(40.0), ColumnWidth::fill(1.0)];
+
+/// The Surfaces card: one band per surface kind that reads a fill of its own, across the card's width, labelled with
+/// the kind, the role it fills with and that role's colour, then the buttons on it. Kinds that fill with the same role
+/// follow one another.
+fn surfaces(ui: &mut Ui) {
+    let tokens = Env::of(ui).tokens.clone();
+    let mut samples = Samples::default();
+    // A knob rides on a track, a scrim and a frame draw no text-bearing fill.
+    let mut kinds: Vec<SurfaceKind> =
+        SurfaceKind::ALL.into_iter().filter(|kind| !matches!(kind, SurfaceKind::Knob | SurfaceKind::Scrim | SurfaceKind::Frame)).collect();
+    kinds.sort_by_key(|kind| SurfaceKind::ALL.iter().position(|other| other.fill_token() == kind.fill_token()));
+    card(ui, "Surfaces", |ui| {
+        for &surface in &kinds {
+            Stack::new().surface(surface).fill_width().pad(Pad::Control).show(ui, |ui, _| {
+                Grid::new(&BAND_COLUMNS).gap(Gap::Item).fill_width().show(ui, |ui, _| {
+                    // The code reads muted on a panel; on a strong fill the surface's own ink is the one that reads.
+                    let code_shade = if surface.ink() == Ink::OnDark { Shade::Normal } else { Shade::Muted };
+                    Text::new(format!("{surface:?}")).show(ui);
+                    match surface.fill_token() {
+                        Some(token) => {
+                            Text::new(token.path()).shade(code_shade).role(TypeRole::Mono).show(ui);
+                            Swatch::new(token.path(), Srgba::from(tokens.color.get(token))).show(ui);
+                        }
+                        None => {
+                            Text::new("").show(ui);
+                            Text::new("").show(ui);
+                        }
+                    }
+                    Row::new().show(ui, |ui, _| {
+                        for specimen in &SPECIMENS[..3] {
+                            (specimen.show)(ui, &mut samples, true);
+                        }
+                    });
+                });
+            });
+        }
+    });
+}
+
+/// The sampler, in a memoized view that runs again only when its scope changes: the surfaces, then each control, notice
+/// and display component on a card of its own.
 pub fn show_components(ui: &mut Ui) {
     let _ = MemoView::new("craft-ui-gallery.sampler", (), |_: &mut (), ui: &mut Ui| {
         Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
             let samples = cx.keep::<Samples>();
-            // The surface kinds that read a role of their own: a knob rides on a track, a scrim and a frame draw no
-            // text-bearing fill.
-            for surface in SurfaceKind::ALL.into_iter().filter(|kind| !matches!(kind, SurfaceKind::Knob | SurfaceKind::Scrim | SurfaceKind::Frame)) {
-                Stack::new().surface(surface).show(ui, |ui, _| {
+            Grid::new(&ONE_COLUMN).gap(Gap::Item).fill_width().show(ui, |ui, _| {
+                surfaces(ui);
+                card(ui, "Button", |ui| {
                     Row::new().show(ui, |ui, _| {
-                        for specimen in &SPECIMENS[..3] {
+                        for specimen in &SPECIMENS[..4] {
                             (specimen.show)(ui, samples, true);
                         }
                     });
                 });
-            }
-            for specimen in &SPECIMENS {
-                (specimen.show)(ui, samples, true);
-            }
-            Divider::horizontal().show(ui);
-            for tone in [Tone::Info, Tone::Good, Tone::Warn, Tone::Bad] {
-                Notice::new(tone, "Saved to the library").show(ui);
-            }
-            Notice::new(Tone::Neutral, "Copied").layout(NoticeLayout::Toast).show(ui);
-            Row::new().show(ui, |ui, _| {
-                Badge::new("New").show(ui);
-                Kbd::new("Cmd+S").show(ui);
-                Text::new("Muted").shade(Shade::Muted).show(ui);
-            });
-            // The status roles: a soft badge takes a tone's fill and edge, a solid one its solid fills.
-            for emphasis in [Emphasis::Soft, Emphasis::Solid] {
-                Row::new().show(ui, |ui, _| {
+                for specimen in &SPECIMENS[4..] {
+                    specimen_card(ui, samples, specimen.name);
+                }
+                card(ui, "Notice", |ui| {
                     for tone in [Tone::Info, Tone::Good, Tone::Warn, Tone::Bad] {
-                        Badge::new("Status").variant(Variant::look(emphasis, tone)).show(ui);
+                        Notice::new(tone, "Saved to the library").show(ui);
+                    }
+                    Notice::new(Tone::Neutral, "Copied").layout(NoticeLayout::Toast).show(ui);
+                });
+                card(ui, "Badge", |ui| {
+                    Row::new().show(ui, |ui, _| {
+                        Badge::new("New").show(ui);
+                        Kbd::new("Cmd+S").show(ui);
+                        Text::new("Muted").shade(Shade::Muted).show(ui);
+                    });
+                    // The status roles: a soft badge takes a tone's fill and edge, a solid one its solid fills.
+                    for emphasis in [Emphasis::Soft, Emphasis::Solid] {
+                        Row::new().show(ui, |ui, _| {
+                            for tone in [Tone::Info, Tone::Good, Tone::Warn, Tone::Bad] {
+                                Badge::new("Status").variant(Variant::look(emphasis, tone)).show(ui);
+                            }
+                        });
                     }
                 });
-            }
-            Progress::new(0.4).show(ui);
-            Row::new().show(ui, |ui, _| {
-                Button::new("Fill").variant(FILLED).show(ui);
-                Select::new("Blend", Bind::bound(&mut samples.choice), &choices()).look(SelectLook::Filled).show(ui);
-                Link::new("Learn more").show(ui);
-                Swatch::new("Glass", Srgba::new(0.2, 0.4, 0.8, 0.5)).show(ui);
+                card(ui, "Progress", |ui| {
+                    Progress::new(0.4).show(ui);
+                });
+                card(ui, "Filled button", |ui| {
+                    Button::new("Fill").variant(FILLED).show(ui);
+                });
+                card(ui, "Filled select", |ui| {
+                    Select::new("Blend", Bind::bound(&mut samples.choice), &choices()).look(SelectLook::Filled).show(ui);
+                });
+                card(ui, "Link", |ui| {
+                    Link::new("Learn more").show(ui);
+                });
+                card(ui, "Swatch", |ui| {
+                    Swatch::new("Glass", Srgba::new(0.2, 0.4, 0.8, 0.5)).show(ui);
+                });
+                card(ui, "List row", |ui| {
+                    ListRow::new("Layer 1").striped(true).show(ui);
+                    ListRow::new("Layer 2").show(ui);
+                    ListRow::new("Search")
+                        .lines(vec![Span::new("the light over the "), Span::new("harbour").highlight(), Span::new(" turned grey")])
+                        .show(ui);
+                });
+                shared(ui);
+                card(ui, "Word run", |ui| {
+                    WordRun::new("Recognised text", &words(), Bind::bound(&mut samples.word)).show(ui);
+                });
             });
-            ListRow::new("Layer 1").striped(true).show(ui);
-            ListRow::new("Layer 2").show(ui);
-            ListRow::new("Search")
-                .lines(vec![Span::new("the light over the "), Span::new("harbour").highlight(), Span::new(" turned grey")])
-                .show(ui);
-            shared(ui);
-            WordRun::new("Recognised text", &words(), Bind::bound(&mut samples.word)).show(ui);
         });
     })
     .show(ui);
@@ -248,10 +320,10 @@ pub fn show_states(ui: &mut Ui) {
 /// histogram plot.
 fn shared(ui: &mut Ui) {
     use craft_ui::docking::{DragUnit, GroupGrip, PanelKey};
-    let _ = GroupGrip::new(DragUnit::Group(0usize), PanelKey::of(&0usize)).label("Move tab group").show(ui);
-    canvas(ui);
+    card(ui, "Dock grip", |ui| drop(GroupGrip::new(DragUnit::Group(0usize), PanelKey::of(&0usize)).label("Move tab group").show(ui)));
+    card(ui, "Canvas", canvas);
     #[cfg(feature = "imaging")]
-    histogram(ui);
+    card(ui, "Histogram", histogram);
 }
 
 /// The sampler canvas's size: the document it shows is this many points across at 100 %.
