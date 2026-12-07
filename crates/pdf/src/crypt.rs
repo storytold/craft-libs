@@ -293,8 +293,10 @@ impl SecurityHandler {
                 String::from_utf8_lossy(name)
             )));
         }
-        // Public-key security opens with a certificate, once its data is known to be readable.
+        // Public-key security opens with a certificate, once its data is known to be readable
+        // and its sub-filter is one a certificate opens.
         if dict.filter == PUBSEC_FILTER {
+            known_sub_filter(&dict)?;
             return Err(CryptError::NeedsCertificate);
         }
         let pw = password.unwrap_or("");
@@ -404,9 +406,7 @@ impl SecurityHandler {
         if dict.filter != PUBSEC_FILTER {
             return Err(CryptError::Unsupported(format!("/Filter /{} is not public-key security", String::from_utf8_lossy(&dict.filter))));
         }
-        if dict.sub_filter != PUBSEC_SUBFILTER && dict.sub_filter != b"adbe.pkcs7.s4" && dict.sub_filter != b"adbe.pkcs7.s3" {
-            return Err(CryptError::Unsupported(format!("/SubFilter /{}", String::from_utf8_lossy(&dict.sub_filter))));
-        }
+        known_sub_filter(&dict)?;
         if let Some(name) = unsupported_in_use(&dict) {
             return Err(CryptError::UnsupportedAlgorithm(format!(
                 "crypt filter /{} has a /CFM other than None, V2, AESV2 or AESV3",
@@ -415,17 +415,21 @@ impl SecurityHandler {
         }
         let method = match dict.v {
             1..=3 => Method::Rc4,
-            // The key is the encrypting filters' (streams, strings or only embedded files): one
-            // key serves all of them, so filters that would need keys of different lengths are refused.
+            // One key serves every filter that encrypts, the ones `/StmF`, `/StrF` and `/EFF`
+            // name and any a stream names in its own `/Crypt` filter. `AESV3` makes it with
+            // SHA-256; `AESV2` and RC4 with SHA-1, alike when RC4's key is 128 bits too. Filters
+            // that would need keys made differently are refused.
             _ => {
-                let of = |n: &[u8]| dict.crypt_filters.iter().find(|(f, _)| f == n).map_or(Method::Identity, |(_, m)| *m);
-                let ef = if dict.ef_f.is_empty() { &dict.stm_f } else { &dict.ef_f };
-                let mut used = [of(&dict.stm_f), of(&dict.str_f), of(ef)].into_iter().filter(|m| *m != Method::Identity);
-                let first = used.next().unwrap_or(Method::Identity);
-                if used.any(|m| m != first) {
-                    return Err(CryptError::Unsupported("public-key crypt filters with different methods".into()));
+                let used: Vec<Method> =
+                    dict.crypt_filters.iter().map(|(_, m)| *m).filter(|m| !matches!(m, Method::Identity | Method::Unsupported)).collect();
+                let has = |m: Method| used.contains(&m);
+                if has(Method::Aes256) && used.iter().any(|m| *m != Method::Aes256) {
+                    return Err(CryptError::Unsupported("public-key crypt filters that need keys made differently".into()));
                 }
-                first
+                if has(Method::Aes128) && has(Method::Rc4) && dict.length_bits != 128 {
+                    return Err(CryptError::Unsupported("public-key crypt filters with different key lengths".into()));
+                }
+                [Method::Aes256, Method::Aes128, Method::Rc4].into_iter().find(|m| has(*m)).unwrap_or(Method::Identity)
             }
         };
         let key = Zeroizing::new(public_key_file_key(seed, &dict.recipients, dict.encrypt_metadata, method, dict.length_bits));
@@ -977,6 +981,16 @@ pub fn file_id(seed: &[u8; 32]) -> Vec<u8> {
 /// envelopes in order and, when metadata is left in clear, `FF FF FF FF`; the first bytes of
 /// the digest are the file key.
 ///
+/// Refuse a public-key `/SubFilter` no certificate opens here: CMS envelopes (`adbe.pkcs7.s3`,
+/// `s4`, `s5`, §7.6.5.2) are the ones read.
+fn known_sub_filter(dict: &EncryptDict) -> Result<(), CryptError> {
+    if dict.sub_filter == PUBSEC_SUBFILTER || dict.sub_filter == b"adbe.pkcs7.s4" || dict.sub_filter == b"adbe.pkcs7.s3" {
+        Ok(())
+    } else {
+        Err(CryptError::Unsupported(format!("/SubFilter /{}", String::from_utf8_lossy(&dict.sub_filter))))
+    }
+}
+
 /// SHA-1 is here only because the format fixes it for `AESV2` and RC4 files: a reader derives
 /// this key or opens nothing. It turns a random seed into a key, where its collisions give an
 /// attacker nothing. New documents default to AES-256, which uses SHA-256.

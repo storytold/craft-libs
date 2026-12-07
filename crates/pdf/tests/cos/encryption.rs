@@ -489,6 +489,8 @@ fn public_key_security_round_trips_through_a_file() {
     assert_eq!(page_content(&opened).as_deref(), Some(SECRET.as_bytes()));
     // A crypt filter's /Length is in bits for public-key handlers (Table 25): 256 for AESV3.
     assert_eq!(crypt_filter_length(&opened), Some(256));
+    // `/P` is written beside the envelopes' permissions, for readers that look for it.
+    assert_eq!(encrypt_p(&opened), Some(-1));
     // A wrong seed decrypts to rubbish rather than the text.
     let wrong = Document::open_with_credential(Arc::new(bytes.clone()), &Credential::Certificate { seed: [1; 20], permissions: -1 }).unwrap();
     assert_ne!(page_content(&wrong).as_deref(), Some(SECRET.as_bytes()), "a wrong seed must not read the text");
@@ -621,6 +623,11 @@ fn a_public_key_file_with_only_its_embedded_files_encrypted_opens_without_a_cert
 }
 
 /// The `/Length` of the public-key crypt filter in the `/Encrypt` dictionary.
+fn encrypt_p(doc: &Document) -> Option<i64> {
+    let encrypt = doc.resolve(doc.trailer().get(b"Encrypt")?);
+    doc.resolve(encrypt.as_dict()?.get(b"P")?).as_int()
+}
+
 fn crypt_filter_length(doc: &Document) -> Option<i64> {
     let encrypt = doc.resolve(doc.trailer().get(b"Encrypt")?);
     let cf = doc.resolve(encrypt.as_dict()?.get(b"CF")?);

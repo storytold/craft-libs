@@ -558,6 +558,9 @@ impl Document {
         e.set(b"SubFilter".to_vec(), Object::Name(d.sub_filter.clone()));
         e.set(b"V".to_vec(), Object::Int(d.v));
         e.set(b"Length".to_vec(), Object::Int(d.length_bits));
+        // The envelopes carry the permissions that count, but `/P` is written too, as Acrobat
+        // writes it: readers that take it from every encryption dictionary find the same bits.
+        e.set(b"P".to_vec(), Object::Int(i64::from(d.p)));
         e.set(b"CF".to_vec(), Object::Dict(cf));
         e.set(b"StmF".to_vec(), Object::Name(d.stm_f.clone()));
         e.set(b"StrF".to_vec(), Object::Name(d.str_f.clone()));

@@ -321,6 +321,37 @@ fn a_public_key_filter_with_a_method_nobody_has_is_refused_before_a_certificate(
 }
 
 #[test]
+fn a_public_key_sub_filter_no_certificate_opens_asks_for_none() {
+    let params =
+        PublicKeyEncryption { algorithm: Algorithm::Aes256, recipients: vec![vec![0x30, 1]], seed: [7; 20], permissions: -1, encrypt_metadata: true };
+    let mut d = create_public_key(&params).unwrap().dict().clone();
+    for sub_filter in [b"adbe.x509.rsa_sha1".as_slice(), b""] {
+        d.sub_filter = sub_filter.to_vec();
+        assert!(matches!(SecurityHandler::open(d.clone(), ID, None), Err(CryptError::Unsupported(_))));
+        assert!(matches!(SecurityHandler::open_public_key(d.clone(), &[7; 20], -1), Err(CryptError::Unsupported(_))));
+    }
+}
+
+#[test]
+fn public_key_filters_share_one_key_only_when_it_is_made_the_same_way() {
+    let params =
+        PublicKeyEncryption { algorithm: Algorithm::Aes128, recipients: vec![vec![0x30, 1]], seed: [7; 20], permissions: -1, encrypt_metadata: true };
+    let h = create_public_key(&params).unwrap();
+    // AESV2 streams beside RC4 strings at 128 bits: both keys are the first 16 bytes of one SHA-1.
+    let mut mixed = h.dict().clone();
+    mixed.crypt_filters.push((b"Strings".to_vec(), Method::Rc4));
+    mixed.str_f = b"Strings".to_vec();
+    assert_eq!(SecurityHandler::open_public_key(mixed.clone(), &[7; 20], -1).unwrap().file_key(), h.file_key());
+    // RC4 at 40 bits would need a shorter key.
+    let short = EncryptDict { length_bits: 40, ..mixed };
+    assert!(matches!(SecurityHandler::open_public_key(short, &[7; 20], -1), Err(CryptError::Unsupported(_))));
+    // A filter only a stream's own `/Crypt` names counts too: AESV3 makes its key with SHA-256.
+    let mut per_stream = h.dict().clone();
+    per_stream.crypt_filters.push((b"PerStream".to_vec(), Method::Aes256));
+    assert!(matches!(SecurityHandler::open_public_key(per_stream, &[7; 20], -1), Err(CryptError::Unsupported(_))));
+}
+
+#[test]
 fn public_key_permissions_read_as_revision_3_and_bit_2_allows_everything() {
     let seed = [7u8; 20];
     let params = PublicKeyEncryption { algorithm: Algorithm::Aes256, recipients: vec![vec![1, 2, 3]], seed, permissions: -1, encrypt_metadata: true };
@@ -345,6 +376,7 @@ fn public_key_permissions_read_as_revision_3_and_bit_2_allows_everything() {
 fn unsupported_handlers_are_reported() {
     let mut d = new(Algorithm::Aes128, "", "o", -1).dict().clone();
     d.filter = b"Adobe.PubSec".to_vec();
+    d.sub_filter = PUBSEC_SUBFILTER.to_vec();
     assert!(matches!(SecurityHandler::open(d.clone(), ID, None), Err(CryptError::NeedsCertificate)));
     d.filter = b"Acme.Custom".to_vec();
     assert!(matches!(SecurityHandler::open(d.clone(), ID, None), Err(CryptError::Unsupported(_))));

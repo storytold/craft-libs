@@ -86,13 +86,24 @@ pub(crate) fn encrypt_dict(doc: &Document, d: &Dict) -> EncryptDict {
     let cf = d.get(b"CF").map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned());
     let envelopes = |o: &Object| envelopes(doc, o);
     // The filter whose envelopes the file key is made from: the one that encrypts the streams,
-    // else the strings, else only the embedded files; failing those, the first that has any.
-    let with_envelopes = |n: &[u8]| cf.as_ref()?.get(n).and_then(|f| doc.resolve(f).as_dict().cloned()).filter(|f| f.get(b"Recipients").is_some());
+    // else the strings, else only the embedded files; failing those, the first that encrypts and
+    // has any, then the first that has any. A filter with `/CFM /None` encrypts nothing, so
+    // envelopes it carries say nothing about the key.
+    let with_envelopes =
+        |n: &[u8]| cf.as_ref()?.get(n).and_then(|f| doc.resolve(f).as_dict().cloned()).filter(|f| f.get(b"Recipients").is_some() && encrypts(doc, f));
+    let any_with_envelopes = || {
+        cf.as_ref()
+            .into_iter()
+            .flat_map(|c| c.iter())
+            .filter_map(|(_, f)| doc.resolve(f).as_dict().cloned())
+            .filter(|f| f.get(b"Recipients").is_some())
+    };
     let envelope_filter = [&stm_f, &str_f, &ef_f]
         .into_iter()
         .filter(|n| !n.is_empty() && n.as_slice() != b"Identity")
         .find_map(|n| with_envelopes(n))
-        .or_else(|| cf.as_ref()?.iter().filter_map(|(_, f)| doc.resolve(f).as_dict().cloned()).find(|f| f.get(b"Recipients").is_some()));
+        .or_else(|| any_with_envelopes().find(|f| encrypts(doc, f)))
+        .or_else(|| any_with_envelopes().next());
     let mut recipients = d.get(b"Recipients").map(envelopes).unwrap_or_default();
     if let Some(f) = &envelope_filter
         && recipients.is_empty()
@@ -168,18 +179,22 @@ fn envelopes(doc: &Document, o: &Object) -> Vec<Vec<u8>> {
     }
 }
 
-/// Whether `d`'s crypt filters that encrypt carry different `/Recipients` or key lengths.
+/// Whether `d`'s crypt filters that encrypt carry different `/Recipients`, key lengths or key
+/// derivations.
 /// Public-key security makes a filter's key from its own envelopes, cut to its own length
 /// (ISO 32000-2 §7.6.5.3), so such filters would need keys of their own; one file key can't read
 /// them all. Every filter counts, not only those `/StrF`, `/StmF` and `/EFF` name: a stream can
 /// name any of them in its own `/Crypt` filter.
 pub(crate) fn public_key_filters_disagree(doc: &Document, d: &Dict) -> bool {
     let Some(cf) = d.get(b"CF").map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()) else { return false };
-    let mut found: Vec<(Vec<Vec<u8>>, i64)> = Vec::new();
+    let mut found: Vec<(Vec<Vec<u8>>, i64, bool)> = Vec::new();
     for (_, f) in cf.iter() {
         let Some(f) = doc.resolve(f).as_dict().cloned().filter(|f| encrypts(doc, f)) else { continue };
         let Some(list) = f.get(b"Recipients").map(|r| envelopes(doc, r)) else { continue };
-        let key = (list, filter_length_bits(doc, d, &f));
+        // `AESV3` makes its key with SHA-256, the others with SHA-1 (§7.6.5.3): a 128-bit length
+        // alike doesn't make them one key.
+        let aesv3 = matches!(f.get(b"CFM").map(|m| doc.resolve(m)).as_deref().and_then(Object::as_name), Some(b"AESV3"));
+        let key = (list, filter_length_bits(doc, d, &f), aesv3);
         if !found.contains(&key) {
             found.push(key);
         }
@@ -533,6 +548,25 @@ mod tests {
         assert!(public_key_filters_disagree(&doc, &with("/EFF /Files")), "streams and embedded files need two keys");
         assert!(public_key_filters_disagree(&doc, &with("")), "a stream can name /Files in its own /Crypt filter");
         assert!(public_key_filters_disagree(&doc, &with("/EFF /Default")));
+    }
+
+    #[test]
+    fn aesv3_and_aesv2_with_the_same_recipients_disagree() {
+        let d = dict(
+            "<< /Filter /Adobe.PubSec /V 4 /StmF /Default /StrF /Default \
+             /CF << /Default << /CFM /AESV2 /Recipients [<AA>] >> /Wide << /CFM /AESV3 /Recipients [<AA>] >> >> >>",
+        );
+        assert!(public_key_filters_disagree(&doc(), &d), "AESV3 makes its key with SHA-256, AESV2 with SHA-1");
+    }
+
+    #[test]
+    fn envelopes_come_from_a_filter_that_encrypts() {
+        // /StmF names a filter that encrypts nothing; the strings' filter holds the envelopes that count.
+        let d = dict(
+            "<< /Filter /Adobe.PubSec /SubFilter /adbe.pkcs7.s5 /V 4 /StmF /Plain /StrF /Default \
+             /CF << /Plain << /CFM /None /Recipients [<AA>] >> /Default << /CFM /AESV2 /Recipients [<BB>] >> >> >>",
+        );
+        assert_eq!(encrypt_dict(&doc(), &d).recipients, vec![vec![0xBB]]);
     }
 
     #[test]
