@@ -454,14 +454,14 @@ fn argmax(values: &[f32]) -> Option<u32> {
 }
 
 /// Take the verified bytes of `name` out of `assets`, so a file is parsed exactly once.
-fn asset(assets: &mut HashMap<String, Vec<u8>>, name: &str) -> Result<Vec<u8>, AsrError> {
+pub(crate) fn asset(assets: &mut HashMap<String, Vec<u8>>, name: &str) -> Result<Vec<u8>, AsrError> {
     assets.remove(name).ok_or_else(|| AsrError::provider(format!("the model manifest has no {name}")))
 }
 
 /// Read every manifest file once into a buffer bounded by its recorded size, then check that
 /// buffer's exact length and SHA-256 against the manifest entry. These are the bytes that get
 /// parsed, so a file replaced after the read cannot slip unverified contents in.
-fn verified_assets(dir: &Path, manifest: &ModelManifest) -> Result<HashMap<String, Vec<u8>>, AsrError> {
+pub(crate) fn verified_assets(dir: &Path, manifest: &ModelManifest) -> Result<HashMap<String, Vec<u8>>, AsrError> {
     let mut assets = HashMap::with_capacity(manifest.files.len());
     for file in &manifest.files {
         let name = file.safe_name().ok_or_else(|| AsrError::provider(format!("unsafe model file name `{}`", file.name)))?;

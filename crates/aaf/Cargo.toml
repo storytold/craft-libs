@@ -16,3 +16,7 @@ craft-timeline = { workspace = true }
 # WAV and AIFF around embedded PCM essence: the one WAV/AIFF implementation, not a second one here.
 craft-audio = { workspace = true, features = ["decode-native", "pcm-encode"] }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+craft-media = { workspace = true, features = ["mxf"] }
+tempfile = "3"

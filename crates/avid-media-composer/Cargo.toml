@@ -1,0 +1,22 @@
+[package]
+name = "craft-avid-media-composer"
+description = "Read-only reader for Media Composer bins (.avb): object indexing and decoding of the supported identity, attribute, descriptor, location, timeline and effect objects."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+# `src/bin/` holds the `bin` module (Media Composer bins), not binary targets.
+autobins = false
+
+[lints]
+workspace = true
+
+[dependencies]
+encoding_rs = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+serde_json = { workspace = true }
