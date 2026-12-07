@@ -89,6 +89,21 @@ fn a_pinned_role_leaves_its_seed_and_a_followed_one_moves_to_the_other() {
 }
 
 #[test]
+fn hand_set_roles_are_listed_under_the_seeds_they_would_read() {
+    let mut pinned = theme();
+    for token in [ColorToken::AccentSolid, ColorToken::TextOnAccent] {
+        pinned.pins.dark.colors.insert(token, Rgba::rgb(0x40, 0x40, 0x40));
+    }
+    let g = graph(&pinned, Mode::Dark);
+    let by_hand = g.hand_set_under(Seed::Accent);
+    assert!(by_hand.contains(&ColorToken::AccentSolid), "a pin on a step the seed takes");
+    assert!(by_hand.contains(&ColorToken::TextOnAccent), "a pin on a role that reads another pinned role of the seed");
+    assert!(!driven(&g, Seed::Accent).contains(&ColorToken::AccentSolid), "driven_by still stops at pins");
+    assert!(!by_hand.contains(&ColorToken::AccentBorder), "a role that follows a pinned role is in neither list");
+    assert!(!g.hand_set_under(Seed::Neutral).contains(&ColorToken::AccentSolid));
+}
+
+#[test]
 fn every_role_says_where_it_shows() {
     for &t in ColorToken::ALL {
         let line = where_it_shows(t);

@@ -54,6 +54,8 @@ pub struct Driven {
 pub struct DependencyGraph {
     parents: BTreeMap<ColorToken, Vec<Parent>>,
     children: BTreeMap<ColorToken, Vec<ColorToken>>,
+    /// For each role set by hand, what its rule would read were it not pinned.
+    hand_set: BTreeMap<ColorToken, Vec<Parent>>,
 }
 
 impl DependencyGraph {
@@ -61,7 +63,11 @@ impl DependencyGraph {
     pub fn new(origins: &[ColorOrigin]) -> Self {
         let mut parents = BTreeMap::new();
         let mut children: BTreeMap<ColorToken, Vec<ColorToken>> = BTreeMap::new();
+        let mut hand_set = BTreeMap::new();
         for origin in origins {
+            if origin.pin.is_some() && origin.reference.is_none() {
+                hand_set.insert(origin.token, source_parents(origin));
+            }
             let list = parents_of(origin);
             for parent in &list {
                 if let Parent::Role(p) = parent {
@@ -70,7 +76,7 @@ impl DependencyGraph {
             }
             parents.insert(origin.token, list);
         }
-        Self { parents, children }
+        Self { parents, children, hand_set }
     }
 
     /// The graph of `explained`.
@@ -97,6 +103,23 @@ impl DependencyGraph {
             }
         }
         out
+    }
+
+    /// Every role set by hand whose rule would read `seed`'s scale were it not pinned, directly or through other roles
+    /// (set by hand or not). Roles that follow a pinned role are not listed.
+    pub fn hand_set_under(&self, seed: Seed) -> Vec<ColorToken> {
+        self.hand_set.keys().copied().filter(|&token| self.would_read(token, seed, &mut BTreeSet::new())).collect()
+    }
+
+    fn would_read(&self, token: ColorToken, seed: Seed, seen: &mut BTreeSet<ColorToken>) -> bool {
+        if !seen.insert(token) {
+            return false;
+        }
+        let parents = self.hand_set.get(&token).or_else(|| self.parents.get(&token)).map_or(&[][..], Vec::as_slice);
+        parents.iter().any(|parent| match *parent {
+            Parent::Step(s, _) => s == seed,
+            Parent::Role(role) => self.would_read(role, seed, seen),
+        })
     }
 
     /// Every role `seed` drives: those that take a step of its scale, then those that follow them.
@@ -142,6 +165,11 @@ fn parents_of(origin: &ColorOrigin) -> Vec<Parent> {
     if origin.pin.is_some() {
         return Vec::new();
     }
+    source_parents(origin)
+}
+
+/// What the rule of `origin` reads, whether or not the role is pinned.
+fn source_parents(origin: &ColorOrigin) -> Vec<Parent> {
     let panel = || Parent::Role(origin.anchoring.map_or(ColorToken::SurfacePanel, |a| a.on));
     match origin.source {
         ColorSource::Neutral(n) | ColorSource::NeutralAlpha(n, _) => vec![Parent::Step(Seed::Neutral, n)],

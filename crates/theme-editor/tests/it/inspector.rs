@@ -266,7 +266,7 @@ fn the_drives_count_is_the_number_of_roles_the_graph_says_the_seed_drives() {
     inspector.select_seed(Seed::Accent);
     let count = inspector.driven(Seed::Accent).len();
     assert!(count > 0);
-    assert!(inspector.shows_exactly(&format!("Drives {count} roles")), "the header says {count}");
+    assert!(inspector.shows_exactly(&format!("Drives {count}")), "the header says {count}");
 }
 
 #[trial]

@@ -700,7 +700,7 @@ fn changes_view(props: &mut ChangesProps<'_>, ui: &mut Ui) {
     };
     let companion_diff = companion_changes(ui.ctx(), companions);
     let companion_rows: &[_] = if since == Since::Saved { &companion_diff } else { &[] };
-    let mut panel = Changes::new(&diff, since).has_base(base.is_some()).companion_changes(companion_rows);
+    let mut panel = Changes::new(&diff, since).base_name(base.as_deref().map(|base| base.name.as_str())).companion_changes(companion_rows);
     if let Some(read_only) = *read_only {
         panel = panel.read_only(read_only);
     }

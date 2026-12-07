@@ -32,6 +32,7 @@ mod roles;
 mod scope;
 mod selection;
 mod session;
+mod shape_glyph;
 mod status;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;

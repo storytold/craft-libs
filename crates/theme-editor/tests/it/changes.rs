@@ -218,7 +218,19 @@ fn the_base_comparison_leaves_out_the_theme_s_identity() {
     *panels.workspace.borrow_mut().changes_against = craft_theme_editor::Since::Base;
     panels.fixture.settle();
     assert!(panels.fixture.by_label("Revert name").is_none(), "a copy's own name is not a change since its base");
-    assert!(panels.shows("No changes"), "the draft equals its base apart from the name");
+    assert!(panels.shows("No differences from Another name"), "the draft equals its base apart from the name");
+}
+
+#[trial]
+fn the_switch_names_the_saved_theme_and_the_base_and_a_summary_counts_the_changes() {
+    let mut panels = Panels::new(session_with_pin());
+    assert!(panels.shows("Since last save"), "the saved comparison is named");
+    assert!(panels.shows("Since base"), "without a base the second segment is generic, and disabled");
+    assert!(panels.shows(" since you last saved"), "the summary says what the count is since");
+    let base = renamed(&panels.saved());
+    *panels.workspace.borrow_mut().base = Some(base);
+    panels.fixture.settle();
+    assert!(panels.shows("Since Another name"), "the base segment names the base");
 }
 
 #[trial]

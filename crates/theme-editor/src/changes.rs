@@ -143,7 +143,7 @@ pub struct ChangesOutput {
 pub struct Changes<'a> {
     changes: &'a [Change],
     since: Since,
-    has_base: bool,
+    base_name: Option<&'a str>,
     /// The differences in the companions the theme names.
     #[prop]
     companion_changes: &'a [CompanionRow],
@@ -158,19 +158,19 @@ pub struct Changes<'a> {
 impl<'a> Changes<'a> {
     /// The panel over `changes`, the differences in a session, against `since`.
     pub fn new(changes: &'a [Change], since: Since) -> Self {
-        Changes { changes, since, has_base: false, companion_changes: &[], read_only: None, refused: None }
+        Changes { changes, since, base_name: None, companion_changes: &[], read_only: None, refused: None }
     }
 
-    /// The draft has a base to compare with.
+    /// The name of the theme the draft is based on, when it has a base to compare with.
     #[must_use]
-    pub fn has_base(mut self, has_base: bool) -> Self {
-        self.has_base = has_base;
+    pub fn base_name(mut self, name: Option<&'a str>) -> Self {
+        self.base_name = name;
         self
     }
 
     /// Shows the panel across the room offered, scrolling.
     pub fn show(self, ui: &mut Ui) -> ChangesOutput {
-        let Changes { changes, since, has_base, companion_changes, read_only, refused } = self;
+        let Changes { changes, since, base_name, companion_changes, read_only, refused } = self;
         let mut out = ChangesOutput::default();
         let enabled = read_only.is_none();
         Stack::new().fill().scroll(Scroll::vertical()).gap(Gap::Section).show(ui, |ui, _| {
@@ -178,12 +178,13 @@ impl<'a> Changes<'a> {
                 Notice::new(Tone::Info, why.notice()).show(ui);
             }
             let mut picked = since;
+            let base_label = base_name.map_or_else(|| "Since base".to_owned(), |name| format!("Since {name}"));
+            let base_entry = Entry::new(Since::Base, base_label)
+                .icon(IconId::new(crate::code::Mark::Base.icon_name()))
+                .description("The differences between this draft and the theme it was copied from");
             let entries = [
-                Entry::new(Since::Saved, "Saved").icon(IconId::new("save")).description("Since the saved theme"),
-                Entry::new(Since::Base, "Base")
-                    .icon(IconId::new(crate::code::Mark::Base.icon_name()))
-                    .description("Since the base theme")
-                    .enabled(has_base),
+                Entry::new(Since::Saved, "Since last save").icon(IconId::new("save")).description("The edits made since the theme was last saved"),
+                if base_name.is_some() { base_entry } else { base_entry.disabled_reason("This theme isn't based on another theme") },
             ];
             Segmented::new("Since", Bind::bound(&mut picked), &entries).show(ui);
             if picked != since {
@@ -196,9 +197,19 @@ impl<'a> Changes<'a> {
             if since == Since::Base && clicked(&Button::new("Revert all").enabled(enabled && !changes.is_empty()).show(ui)) {
                 out.edits.push(SessionEdit::revert_changes(changes.to_vec(), "Revert all changes since base"));
             }
-            if count == 0 {
-                Text::new("No changes").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-            }
+            let summary = match (since, base_name) {
+                (Since::Base, Some(name)) => match changes.len() {
+                    0 => format!("No differences from {name}"),
+                    1 => format!("1 difference from {name}"),
+                    n => format!("{n} differences from {name}"),
+                },
+                _ => match count {
+                    0 => "No changes since you last saved".to_owned(),
+                    1 => "1 change since you last saved".to_owned(),
+                    n => format!("{n} changes since you last saved"),
+                },
+            };
+            Text::new(summary).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             for group in GROUPS {
                 let rows: Vec<(usize, &Change)> = changes.iter().enumerate().filter(|(_, change)| group_of_change(&change.key) == *group).collect();
                 let companions: Vec<(usize, &CompanionRow)> = companion_changes.iter().enumerate().filter(|(_, row)| row.group == *group).collect();

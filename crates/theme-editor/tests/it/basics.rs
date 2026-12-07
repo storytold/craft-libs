@@ -426,3 +426,13 @@ fn in_an_apps_scope_the_controls_selector_writes_the_apps_derivation_and_a_field
     let draft = editor.draft();
     assert_eq!(draft.apps[&app].shape.and_then(|s| s.radius_offset).and_then(|o| o.control), None, "the app's field is back to the theme's");
 }
+
+#[trial]
+fn editing_a_seed_selects_it_and_its_row_counts_what_it_drives_and_what_is_set_by_hand() {
+    let mut editor = Editor::new(library_session());
+    assert!(editor.shows("drives "), "every seed row says how many roles it drives");
+    assert!(editor.shows("by hand"), "a built-in pins accent.solid, so the accent row counts roles set by hand");
+    editor.workspace.borrow_mut().selection.edit(|selection| selection.select(Selection::Seed(Seed::Neutral)));
+    editor.type_accent("e0306a");
+    assert_eq!(editor.workspace.borrow().selection.get(), &Selection::Seed(Seed::Accent), "the edit selects the seed");
+}

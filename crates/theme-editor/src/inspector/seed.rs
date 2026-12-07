@@ -21,6 +21,7 @@ use craft_ui::runtime::derived::derived;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::sections::Section;
+use craft_ui::style::TypeRole;
 use egui::{Id, Ui};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -75,6 +76,8 @@ struct Drives {
     steps: BTreeMap<usize, Vec<ColorToken>>,
     via: BTreeMap<ColorToken, Vec<ColorToken>>,
     families: Vec<(&'static str, usize)>,
+    /// The roles set by hand that this seed would drive were they not.
+    by_hand: Vec<ColorToken>,
 }
 
 impl Drives {
@@ -93,7 +96,8 @@ impl Drives {
         }
         let mut families: Vec<_> = counts.into_iter().collect();
         families.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        Drives { all, steps, via, families }
+        let by_hand = modes.first().map(|column| column.graph.hand_set_under(seed)).unwrap_or_default();
+        Drives { all, steps, via, families, by_hand }
     }
 }
 
@@ -121,6 +125,7 @@ pub(super) fn seed_view(ui: &mut Ui, seed: Seed, modes: &[Arc<ModeExplained>], e
         families: drives.families.clone(),
         steps: drives.steps.clone(),
         via: drives.via.clone(),
+        by_hand: drives.by_hand.clone(),
         select: Outbox::new(&mut select),
     };
     MemoView::new("craft-theme-editor.inspector.drives", view, drives_view).show(ui);
@@ -250,12 +255,15 @@ struct DrivesView<'a> {
     families: Vec<(&'static str, usize)>,
     steps: BTreeMap<usize, Vec<ColorToken>>,
     via: BTreeMap<ColorToken, Vec<ColorToken>>,
+    /// The roles set by hand that the seed would drive.
+    by_hand: Vec<ColorToken>,
     select: Outbox<'a, Selection>,
 }
 
 fn drives_view(props: &mut DrivesView<'_>, ui: &mut Ui) {
-    let DrivesView { count, families, steps, via, select } = props;
-    Section::fixed(format!("Drives {count} roles")).show(ui, |ui, _| {
+    let DrivesView { count, families, steps, via, by_hand, select } = props;
+    let title = if by_hand.is_empty() { format!("Drives {count}") } else { format!("Drives {count} · {} by hand", by_hand.len()) };
+    Section::fixed(title).show(ui, |ui, _| {
         let families: Vec<String> = families.iter().map(|(name, count)| format!("{name} {count}")).collect();
         Text::new(families.join(" · ")).shade(Shade::Muted).show(ui);
         for (n, roles) in steps.iter() {
@@ -273,6 +281,15 @@ fn drives_view(props: &mut DrivesView<'_>, ui: &mut Ui) {
                 Text::new("→").shade(Shade::Muted).show(ui);
                 role_links(ui, ("via-roles", through.path()), roles, select);
             });
+        }
+        if !by_hand.is_empty() {
+            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                Icon::new(IconId::new("unlink").into()).tooltip(crate::words::BY_HAND).show(ui);
+                role_links(ui, "by-hand", by_hand, select);
+            });
+            if *count == 0 {
+                Text::new(crate::words::ALL_BY_HAND).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            }
         }
     });
 }

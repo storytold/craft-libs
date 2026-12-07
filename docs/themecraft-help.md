@@ -18,7 +18,7 @@ Built-in themes cannot be changed. Save a copy of one to start your own.
 | Part | Use |
 |---|---|
 | Menu bar | File, Edit, View, Theme, Window and Help |
-| Basics | The seeds and their scales, the shape |
+| Basics | The seeds and their scales, the shape. Each seed row says `drives 6 · 4 by hand`: the roles it moves, and the roles it would move that are set by hand (hover for the list) |
 | Roles | Every colour role, with its colour in each mode |
 | Inspector | Details of what you selected |
 | Issues | Colours that are hard to read |
@@ -33,7 +33,7 @@ The bar over the preview picks the scene, the mode (Light, Dark or side by side)
 
 ## Change a colour
 
-1. Click a seed in Basics, or a role in Roles. The Inspector shows it.
+1. Click a seed in Basics, or a role in Roles. The Inspector shows it. Editing a seed in Basics selects it too. The Seed inspector lists the roles it drives and, under a broken-link icon, the roles set by hand that it would drive; a seed whose roles are all set by hand changes nothing until they follow it again.
 2. Change the colour there. Every role that depends on it moves too.
 3. Undo with Edit › Undo (`Cmd+Z`).
 
@@ -67,7 +67,8 @@ Fix Contrast… lists a suggested colour for each failing pair, with a check box
 - **Compare with Base.** Hold `Shift+\` to see the theme this one was copied from.
 - **Before and After.** Hold `\` to see the theme as you last saved it.
 - **Compare with Theme….** Shows another theme beside this one.
-- **Changes.** The panel lists every difference. Choose Since Saved or Since Base. Revert undoes one row. Revert All reverts every change as one undo step, since saved or since base.
+- **Changes.** The panel lists every difference. Choose Since last save or Since followed by the base theme's name; the second is disabled, with the reason, when the theme isn't based on another theme. A line above the list counts the changes (`4 changes since you last saved`, `12 differences from ArtCraft`). Revert undoes one row. Revert All reverts every change as one undo step, since saved or since base.
+- **Knob and Wells.** Basics shows each choice as a small picture of the shape: Knob is the slider thumb (Round or Tab), Wells the foreground and background colour wells (Square or Round).
 - **Highlight Changes.** View › Highlight Changes (`Cmd+Alt+H`) outlines the places your changes touch.
 
 The Scene menu in the context bar picks what the preview shows: Components, States, the app layouts, Icons and App Icons.
