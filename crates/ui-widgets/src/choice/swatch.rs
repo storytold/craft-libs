@@ -94,9 +94,9 @@ pub struct SwatchStyle {
     /// The side of an icon cell's glyph: `size.icon.sm`, cut to the well.
     glyph: f32,
     /// The checkerboard behind a translucent colour: the colours of its corners and its other cells.
-    checker: [Rgba; 2],
+    checker: [StyleColor; 2],
     /// The mixed well's colour, which `inner_edge` contrasts with.
-    mixed_rgba: Rgba,
+    mixed: StyleColor,
     /// The size of a [`SwatchShape::Bar`] well: `size.stroke.heavy` wide, `size.icon.md` high.
     bar: Vec2,
 }
@@ -105,8 +105,9 @@ impl SwatchStyle {
     /// A ring of black or white at partial alpha that stands out from `color`, or from the mixed well for `None`: for
     /// a composition that paints a well apart from its colours.
     pub fn inner_edge(&self, color: Option<Srgba>) -> DataColor {
-        let color = color.map_or(self.mixed_rgba, Srgba::to_rgba);
-        let shown = self.checker.map(|behind| over(color, behind));
+        let rgba = |color: StyleColor| Rgba(color.egui().to_srgba_unmultiplied());
+        let color = color.map_or(rgba(self.mixed), Srgba::to_rgba);
+        let shown = self.checker.map(|behind| over(color, rgba(behind)));
         let ring = |base: Rgba| base.with_alpha(INNER_EDGE_ALPHA);
         let least = |base: Rgba| shown.iter().map(|&s| craft_theme::contrast_ratio(over(ring(base), s), s)).fold(f64::INFINITY, f64::min);
         let (black, white) = (Srgba::BLACK.to_rgba(), Srgba::WHITE.to_rgba());
@@ -493,8 +494,8 @@ impl<T: Value + 'static> Component for Swatch<T> {
             mark: cx.color(colors.text.normal),
             mark_size: cx.tokens.size.icon.sm,
             glyph: cx.tokens.size.icon.sm,
-            checker: [colors.overlay.checker_light, colors.overlay.checker_dark],
-            mixed_rgba: colors.surface.sunken,
+            checker: [cx.color(colors.overlay.checker_light), cx.color(colors.overlay.checker_dark)],
+            mixed: cx.color(colors.surface.sunken),
             bar: Vec2::new(cx.tokens.stroke.heavy, cx.tokens.size.icon.md),
         }
     }

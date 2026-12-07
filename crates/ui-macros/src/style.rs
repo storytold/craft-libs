@@ -60,7 +60,7 @@ fn color_walks(k: &TokenStream, fields: &[(&Field, Option<Part>)]) -> Vec<TokenS
         .filter_map(|(field, _)| {
             let member = field.ident.as_ref()?;
             let name = member.to_string();
-            Some(quote!(#k::style::StyleColors::visit_colors_at(&self.#member, &at.field(#name), state, out);))
+            Some(quote!(#k::style::StyleColors::visit_colors_at(&self.#member, &at.field(#name), state, walk);))
         })
         .collect()
 }
@@ -80,7 +80,7 @@ fn variant_walks(k: &TokenStream, data: &syn::DataEnum) -> syn::Result<Vec<Token
                     if walked(field, colors_part(field)?) {
                         let text = member.to_string();
                         binds.push(quote!(#member));
-                        walks.push(quote!(#k::style::StyleColors::visit_colors_at(#member, &at.field(#text), state, out);));
+                        walks.push(quote!(#k::style::StyleColors::visit_colors_at(#member, &at.field(#text), state, walk);));
                     }
                 }
                 quote!(Self::#name { #(#binds,)* .. })
@@ -93,9 +93,9 @@ fn variant_walks(k: &TokenStream, data: &syn::DataEnum) -> syn::Result<Vec<Token
                         let bind = quote::format_ident!("field_{index}");
                         binds.push(quote!(#bind));
                         walks.push(if one {
-                            quote!(#k::style::StyleColors::visit_colors_at(#bind, at, state, out);)
+                            quote!(#k::style::StyleColors::visit_colors_at(#bind, at, state, walk);)
                         } else {
-                            quote!(#k::style::StyleColors::visit_colors_at(#bind, &at.index(#index), state, out);)
+                            quote!(#k::style::StyleColors::visit_colors_at(#bind, &at.index(#index), state, walk);)
                         });
                     } else {
                         binds.push(quote!(_));
@@ -121,7 +121,7 @@ fn style_colors_impl(k: &TokenStream, input: &DeriveInput, body: TokenStream) ->
                 &self,
                 at: &#k::style::SlotPath<'_>,
                 state: #k::style::SlotState,
-                out: &mut dyn ::core::ops::FnMut(#k::style::ColorSlot<'_>),
+                walk: &mut #k::style::ColorWalk<'_>,
             ) {
                 #body
             }
@@ -261,8 +261,8 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
                 self.#metrics_field
             }
 
-            fn visit_colors(&self, out: &mut dyn ::core::ops::FnMut(#k::style::ColorSlot<'_>)) {
-                #k::style::StyleColors::visit_colors_at(self, &#k::style::SlotPath::ROOT, #k::style::SlotState::Any, out);
+            fn visit_colors(&self, walk: &mut #k::style::ColorWalk<'_>) {
+                #k::style::StyleColors::visit_colors_at(self, &#k::style::SlotPath::ROOT, #k::style::SlotState::Any, walk);
             }
         }
     })

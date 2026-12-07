@@ -5,7 +5,9 @@
 //! its own, and reads the sentinels back from the style's named slots ([`ComponentStyle::visit_colors`]). Each slot
 //! is checked against the real style, so a style that branches on colour values never names a role it did not use.
 
-use super::look::{ComponentStyle, SlotState, StyleColor};
+use super::look::{ColorWalk, ComponentStyle, SlotPath, SlotState, StyleColor, StyleColors, SurfaceKind};
+use super::surface::{BandFill, band_color, surface_style};
+use super::tokens::UiTokens;
 use craft_theme::{ColorToken, ColorTokens, Edge, Rgba, Tokens};
 use egui::Color32;
 
@@ -102,15 +104,48 @@ pub struct StyleTrace {
     pub slots: Vec<TraceSlot>,
 }
 
+/// What a container paints from its props rather than its style: its surface and the band behind its header. A
+/// component that is no container paints neither.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct PropSurfaces {
+    /// The surface kind the container paints (`ContainerProps::surface`).
+    pub(crate) surface: Option<SurfaceKind>,
+    /// What the band behind its header paints (`HeaderRegion::fill`).
+    pub(crate) band: Option<BandFill>,
+}
+
+impl PropSurfaces {
+    /// Gives `walk` the colours the container paints in `walk`'s tokens: the surface at `container.surface`, the band
+    /// at `container.band`.
+    fn visit_colors(&self, walk: &mut ColorWalk<'_>) {
+        let container = SlotPath::ROOT.field("container");
+        if let Some(kind) = self.surface {
+            surface_style(walk.tokens(), kind).visit_colors_at(&container.field("surface"), SlotState::Any, walk);
+        }
+        if let Some(fill) = self.band {
+            band_color(walk.tokens(), fill).visit_colors_at(&container.field("band"), SlotState::Any, walk);
+        }
+    }
+}
+
 impl StyleTrace {
-    /// The trace of `real`, the style under the roles `colors`, from `traced`, the same style under the trace tokens.
-    /// A real slot with no traced slot of the same path and state (a branch on colour values that changed which slots
-    /// exist) is `Computed`.
-    pub(crate) fn of<S: ComponentStyle>(component: &'static str, real: &S, traced: &S, colors: &ColorTokens) -> Self {
+    /// The trace of `real`, the style under the token set `tokens`, from `traced`, the same style under the trace
+    /// tokens `traced_tokens`, with the colours `painted` adds. A real slot with no traced slot of the same path and
+    /// state (a branch on colour values that changed which slots exist) is `Computed`.
+    pub(crate) fn of<S: ComponentStyle>(
+        component: &'static str,
+        (real, tokens): (&S, &UiTokens),
+        (traced, traced_tokens): (&S, &UiTokens),
+        painted: PropSurfaces,
+    ) -> Self {
         let mut under_trace: Vec<(String, SlotState, StyleColor)> = Vec::new();
-        traced.visit_colors(&mut |slot| under_trace.push((slot.slot.to_string(), slot.state, slot.color)));
+        let mut keep = |slot: super::look::ColorSlot<'_>| under_trace.push((slot.slot.to_string(), slot.state, slot.color));
+        let mut walk = ColorWalk::new(traced_tokens, &mut keep);
+        traced.visit_colors(&mut walk);
+        painted.visit_colors(&mut walk);
+        let colors = &tokens.color;
         let mut slots = Vec::new();
-        real.visit_colors(&mut |slot| {
+        let mut decode_slot = |slot: super::look::ColorSlot<'_>| {
             let (name, state) = (slot.slot.to_string(), slot.state);
             // The walks run in field order, so the partner is almost always at the same place.
             let at = slots.len();
@@ -120,7 +155,10 @@ impl StyleTrace {
                 .or_else(|| under_trace.iter().find(|(n, s, _)| *n == name && *s == state));
             let source = partner.map_or(SlotSource::Computed, |&(_, _, color)| decode(color, slot.color, colors));
             slots.push(TraceSlot { slot: name, state, source, color: slot.color });
-        });
+        };
+        let mut walk = ColorWalk::new(tokens, &mut decode_slot);
+        real.visit_colors(&mut walk);
+        painted.visit_colors(&mut walk);
         StyleTrace { component, slots }
     }
 

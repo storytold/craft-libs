@@ -34,8 +34,8 @@ pub use icon_packs::{IconPack, IconPacks, Icons};
 pub use key::{EnvKey, Ink, StyleKey};
 pub(crate) use look::StyleView;
 pub use look::{
-    ColorSlot, ComponentStyle, Corners, DataColor, FieldLook, FocusLook, IconLook, SlotPath, SlotState, StyleColor, StyleColors, SurfaceKind,
-    SurfaceLook, TextLook, TrackFill, TrackLook,
+    ColorSlot, ColorWalk, ComponentStyle, Corners, DataColor, FieldLook, FocusLook, IconLook, SlotPath, SlotState, StyleColor, StyleColors,
+    SurfaceKind, SurfaceLook, TextLook, TrackFill, TrackLook,
 };
 pub use paint::{
     AutoScrollMarkLook, HandleLook, MarkerLook, ResetMarkLook, ResizeLineLook, RuleKind, RuleLook, RuleWidth, ScrollBarKind, ScrollBarLook,
@@ -49,6 +49,7 @@ pub use surface::{BandFill, SurfaceEdge, SurfaceStyle};
 pub use surround::SurroundLook;
 pub use tokens::UiTokens;
 pub(crate) use tokens::log_once;
+pub(crate) use trace::PropSurfaces;
 pub use trace::{SlotSource, StyleTrace, TraceSlot, decode};
 
 #[doc(hidden)]

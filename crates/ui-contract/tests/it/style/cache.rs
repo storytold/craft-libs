@@ -2,7 +2,7 @@
 
 use craft_theme::{ColorToken, Contrast, ContrastChoice, ControlSize, Mode, ModeChoice, Variant};
 use craft_ui::runtime::env::{Env, RootEnv, system_appearance, system_text_scale};
-use craft_ui::style::{ColorSlot, ComponentStyle, Metrics, SlotPath, SlotSource, SlotState, StyleColor, StyleColors as _, StyleCx, StyleKey};
+use craft_ui::style::{ColorWalk, ComponentStyle, Metrics, SlotPath, SlotSource, SlotState, StyleColor, StyleColors as _, StyleCx, StyleKey};
 use craft_ui::testing::style::{report_os_contrast, report_os_text_scale, root_token_resolves, style_of, tokens, trace_of, with_cx};
 use craft_ui::testing::{Frames, trial};
 use std::sync::Arc;
@@ -64,8 +64,8 @@ impl ComponentStyle for AccentStyle {
         Metrics::new()
     }
 
-    fn visit_colors(&self, out: &mut dyn FnMut(ColorSlot<'_>)) {
-        self.fill.visit_colors_at(&SlotPath::ROOT.field("fill"), SlotState::Any, out);
+    fn visit_colors(&self, walk: &mut ColorWalk<'_>) {
+        self.fill.visit_colors_at(&SlotPath::ROOT.field("fill"), SlotState::Any, walk);
     }
 }
 

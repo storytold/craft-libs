@@ -3,7 +3,7 @@
 use super::env::EnvStep;
 use crate::contract::Component;
 use crate::runtime::env::Env;
-use crate::style::{StyleCx, StyleTrace, resolve_style, resolve_trace};
+use crate::style::{PropSurfaces, StyleCx, StyleTrace, resolve_style, resolve_trace};
 use egui::Context;
 use std::sync::Arc;
 
@@ -23,6 +23,7 @@ pub(crate) fn style<C: Component>(ctx: &Context, scx: &StyleCx<'_>, key: C::Styl
 }
 
 /// Step 2 in a traced region: where each colour of `C`'s style for `key` comes from, cached with the style.
-pub(crate) fn style_trace<C: Component>(ctx: &Context, scx: &StyleCx<'_>, key: C::StyleKey) -> Arc<StyleTrace> {
-    resolve_trace(scx, key, ctx, C::style, crate::runtime::inspect::component_name(std::any::type_name::<C>()))
+/// The trace covers the surfaces a container paints from its props, `painted`.
+pub(crate) fn style_trace<C: Component>(ctx: &Context, scx: &StyleCx<'_>, key: C::StyleKey, painted: PropSurfaces) -> Arc<StyleTrace> {
+    resolve_trace(scx, key, ctx, C::style, crate::runtime::inspect::component_name(std::any::type_name::<C>()), painted)
 }

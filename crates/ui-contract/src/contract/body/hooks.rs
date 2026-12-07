@@ -35,7 +35,7 @@ use crate::runtime::motion::{Driver, Presence, spec};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::pass_state;
 use crate::runtime::{keys, layout_memory, pointer, wheel, windows};
-use crate::style::{StyleCx, SurfaceKind, band_color, scroll_bar_look, surface_style};
+use crate::style::{PropSurfaces, StyleCx, SurfaceKind, band_color, scroll_bar_look, surface_style};
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_behavior::{CancelRule, CursorIcon, EditEvent, KeyRole, Mixed, ReorderKeys, Roving, ScrollPos, ScrollSpan, WheelRoom, WheelTaker};
 use craft_theme::variant::Tone;
@@ -97,6 +97,11 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
 
     fn fit_rank(&self, comp: &C) -> Option<u8> {
         comp.props(Internal::new()).fit_rank
+    }
+
+    fn prop_surfaces(&self, comp: &C) -> PropSurfaces {
+        let props = comp.props(Internal::new());
+        PropSurfaces { surface: props.surface, band: props.header.and_then(|header| header.fill) }
     }
 
     fn memory_owner(&self, comp: &C) -> Option<Id> {

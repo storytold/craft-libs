@@ -174,7 +174,7 @@ impl Corners {
 }
 
 /// A component's or part's surface.
-#[derive(Clone, Debug, PartialEq, crate::style::StyleColors)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct SurfaceLook {
     /// The surface kind; `None` draws no surface (ghost buttons, list rows).
@@ -266,6 +266,41 @@ impl SurfaceLook {
         self.border = Some(border);
         self.border_width = width;
         self
+    }
+
+    /// What the surface kind `kind` draws under this look in `tokens`: the kind's surface with this look's radius when
+    /// it names one, and no flat edge when the border replaces it. The state fill replaces the kind's fill.
+    pub(crate) fn kind_style(&self, tokens: &super::UiTokens, kind: SurfaceKind) -> super::surface::SurfaceStyle {
+        let mut style = super::surface::surface_style(tokens, kind);
+        // A look that names its own radius (a capsule button) shapes the kind's fill and edge too, so no plate with the
+        // kind's corners shows outside it.
+        if self.radius != CornerRadius::ZERO {
+            style.radius = self.radius;
+        }
+        if self.border_replaces_edge && matches!(style.edge, super::surface::SurfaceEdge::Border(_)) {
+            style.edge = super::surface::SurfaceEdge::None;
+        }
+        style
+    }
+}
+
+/// The state colours, then the edge each surface kind draws in the walk's tokens (its fill is the state fill's): the
+/// kind at `kind_edge`, the pressed kind at `kind_down_edge` and the on kind at `kind_on_edge`.
+impl StyleColors for SurfaceLook {
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>) {
+        self.fill.visit_colors_at(&at.field("fill"), state, walk);
+        self.border.visit_colors_at(&at.field("border"), state, walk);
+        self.inner.visit_colors_at(&at.field("inner"), state, walk);
+        let kinds = [
+            (self.kind, "kind_edge", state),
+            (self.kind_down, "kind_down_edge", SlotState::Off(State::Pressed)),
+            (self.kind_on, "kind_on_edge", SlotState::On(State::Rest)),
+        ];
+        for (kind, name, state) in kinds {
+            if let Some(kind) = kind {
+                self.kind_style(walk.tokens(), kind).edge.visit_colors_at(&at.field(name), state, walk);
+            }
+        }
     }
 }
 
@@ -410,8 +445,8 @@ pub trait ComponentStyle: Clone + PartialEq + Send + Sync + 'static {
 
     /// Every colour the style holds, by slot and state, in field order. The derive walks each field that holds
     /// colours ([`StyleColors`]); a hand-written style visits nothing.
-    fn visit_colors(&self, out: &mut dyn FnMut(ColorSlot<'_>)) {
-        let _ = out;
+    fn visit_colors(&self, walk: &mut ColorWalk<'_>) {
+        let _ = walk;
     }
 }
 
@@ -533,6 +568,30 @@ pub struct ColorSlot<'a> {
     pub color: StyleColor,
 }
 
+/// A walk over the colours of a style made under the token set `tokens`: a look that names a part the paint resolves
+/// from tokens (a [`SurfaceLook`]'s surface kinds) resolves it in `tokens` and gives its colours too.
+pub struct ColorWalk<'w> {
+    tokens: &'w super::UiTokens,
+    out: &'w mut dyn FnMut(ColorSlot<'_>),
+}
+
+impl<'w> ColorWalk<'w> {
+    /// A walk over a style made under `tokens` that calls `out` with each colour.
+    pub fn new(tokens: &'w super::UiTokens, out: &'w mut dyn FnMut(ColorSlot<'_>)) -> Self {
+        ColorWalk { tokens, out }
+    }
+
+    /// The token set the walked style was made under.
+    pub fn tokens(&self) -> &'w super::UiTokens {
+        self.tokens
+    }
+
+    /// Gives one colour.
+    pub fn color(&mut self, slot: ColorSlot<'_>) {
+        (self.out)(slot);
+    }
+}
+
 /// A type that holds style colours, walked by `ComponentStyle::visit_colors`. `#[derive(ComponentStyle)]` and
 /// `#[derive(StyleColors)]` write it from the fields; a field holding a nested look that implements it is marked
 /// `#[style(colors)]`.
@@ -541,70 +600,70 @@ pub struct ColorSlot<'a> {
     note = "derive `StyleColors` on the nested look, or leave the field unmarked if it holds no colour"
 )]
 pub trait StyleColors {
-    /// Calls `out` with every colour under `at`; `state` is the state of the enclosing `Stateful`, `SlotState::Any`
+    /// Gives `walk` every colour under `at`; `state` is the state of the enclosing `Stateful`, `SlotState::Any`
     /// outside one.
-    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, out: &mut dyn FnMut(ColorSlot<'_>));
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>);
 }
 
 impl StyleColors for StyleColor {
-    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, out: &mut dyn FnMut(ColorSlot<'_>)) {
-        out(ColorSlot { slot: at, state, color: *self });
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>) {
+        walk.color(ColorSlot { slot: at, state, color: *self });
     }
 }
 
 /// A raw colour in a style; a token's colour traces like a `StyleColor`.
 impl StyleColors for Color32 {
-    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, out: &mut dyn FnMut(ColorSlot<'_>)) {
-        out(ColorSlot { slot: at, state, color: StyleColor(*self) });
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>) {
+        walk.color(ColorSlot { slot: at, state, color: StyleColor(*self) });
     }
 }
 
 /// The stroke's colour, at the stroke's own path.
 impl StyleColors for Stroke {
-    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, out: &mut dyn FnMut(ColorSlot<'_>)) {
-        out(ColorSlot { slot: at, state, color: StyleColor(self.color) });
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>) {
+        walk.color(ColorSlot { slot: at, state, color: StyleColor(self.color) });
     }
 }
 
 /// The shadow's colour, at the shadow's own path.
 impl StyleColors for egui::Shadow {
-    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, out: &mut dyn FnMut(ColorSlot<'_>)) {
-        out(ColorSlot { slot: at, state, color: StyleColor(self.color) });
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>) {
+        walk.color(ColorSlot { slot: at, state, color: StyleColor(self.color) });
     }
 }
 
 impl<T: StyleColors> StyleColors for Option<T> {
-    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, out: &mut dyn FnMut(ColorSlot<'_>)) {
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>) {
         if let Some(value) = self {
-            value.visit_colors_at(at, state, out);
+            value.visit_colors_at(at, state, walk);
         }
     }
 }
 
 impl<T: StyleColors, const N: usize> StyleColors for [T; N] {
-    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, out: &mut dyn FnMut(ColorSlot<'_>)) {
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>) {
         for (index, value) in self.iter().enumerate() {
-            value.visit_colors_at(&at.index(index), state, out);
+            value.visit_colors_at(&at.index(index), state, walk);
         }
     }
 }
 
 impl<A: StyleColors, B: StyleColors> StyleColors for (A, B) {
-    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, out: &mut dyn FnMut(ColorSlot<'_>)) {
-        self.0.visit_colors_at(&at.index(0), state, out);
-        self.1.visit_colors_at(&at.index(1), state, out);
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>) {
+        self.0.visit_colors_at(&at.index(0), state, walk);
+        self.1.visit_colors_at(&at.index(1), state, walk);
     }
 }
 
 /// Every state the value holds: the off looks, the on looks when there are any, then the flag looks in order. The
 /// enclosing state is replaced, since a style holds one level of `Stateful`.
 impl<T: StyleColors> StyleColors for Stateful<T> {
-    fn visit_colors_at(&self, at: &SlotPath<'_>, _state: SlotState, out: &mut dyn FnMut(ColorSlot<'_>)) {
+    fn visit_colors_at(&self, at: &SlotPath<'_>, _state: SlotState, walk: &mut ColorWalk<'_>) {
         let mut states = |looks: &States<T>, of: fn(State) -> SlotState| {
             for (state, value) in
                 [(State::Rest, &looks.rest), (State::Hover, &looks.hover), (State::Pressed, &looks.pressed), (State::Disabled, &looks.disabled)]
             {
-                value.visit_colors_at(at, of(state), out);
+                value.visit_colors_at(at, of(state), walk);
             }
         };
         states(&self.off, SlotState::Off);
@@ -612,7 +671,7 @@ impl<T: StyleColors> StyleColors for Stateful<T> {
             states(on, SlotState::On);
         }
         for (mask, value) in &self.when {
-            value.visit_colors_at(at, SlotState::When(mask.0), out);
+            value.visit_colors_at(at, SlotState::When(mask.0), walk);
         }
     }
 }
