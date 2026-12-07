@@ -2,7 +2,8 @@
 //! opens the picker at a point without its field; a resized picker keeps its size; the head edits angle and
 //! roundness; Escape reverts the head's edits; a Size or Hardness typed out of range reports the range alert, and the
 //! picker stays open under the alert; a typed Size fraction is cut off; the recent row under the search row picks its
-//! presets and Show Recent Brushes hides it.
+//! presets and Show Recent Brushes hides it; the Brushes panel's Brush Settings button sits right of Size and picks
+//! Open Settings.
 
 use craft_draw::ui::brush_presets::{
     BrushCardParts, BrushPick, BrushPickerSettings, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushRowPaint, BrushesPanel, brush_row,
@@ -558,4 +559,39 @@ fn compact_app_rows_replay_measurement_and_commit_visible_values() {
     fixture.click_at(slider.rect.left_center() + Vec2::new(slider.rect.width() * 0.8, 0.0));
     fixture.settle();
     assert!(host.borrow().2 > 50.0, "the visible control commits to the app's value: {}", host.borrow().2);
+}
+
+/// A Brushes panel over two presets with or without the Brush Settings button; the host keeps the panel's picks.
+fn panel_rig(settings: bool) -> (Fixture, Rc<RefCell<Vec<BrushPick<u32>>>>) {
+    use craft_draw::ui::brush_presets::BrushesPanel;
+    use craft_ui::patterns::presets::PresetState;
+    let picks = Rc::new(RefCell::new(Vec::new()));
+    let kept = Rc::clone(&picks);
+    let mut state = PresetState::<u32>::new();
+    let mut diameter = 12.0;
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = PresetSource::new(BrushCardParts::default(), PresetFns::new(two_rows));
+        let out = BrushesPanel::new("Brushes", &rows, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0).settings(settings).show(ui);
+        kept.borrow_mut().extend(out.picks);
+    });
+    fixture.room(Vec2::new(320.0, 480.0));
+    fixture.settle();
+    (fixture, picks)
+}
+
+/// The Brushes panel's Brush Settings button sits right of the Size field, and a click on it picks Open Settings; a
+/// panel without it shows no such button.
+#[trial]
+fn the_brushes_panel_settings_button_sits_right_of_size_and_opens_settings() {
+    let (mut fixture, picks) = panel_rig(true);
+    let size = fixture.by_label("Size").expect("the Size field shows");
+    let button = fixture.by_label("Brush Settings…").expect("the Brush Settings button shows");
+    assert!(button.rect.min.x >= size.rect.max.x - 1.0, "the button is right of Size: {:?} / {:?}", size.rect, button.rect);
+    assert!(button.rect.min.y < size.rect.max.y && size.rect.min.y < button.rect.max.y, "on Size's line: {:?} / {:?}", size.rect, button.rect);
+    fixture.click(&button);
+    fixture.idle(3);
+    assert!(picks.borrow().contains(&BrushPick::OpenSettings), "the click picks Open Settings: {:?}", picks.borrow());
+
+    let (plain, _) = panel_rig(false);
+    assert!(plain.by_label("Size").is_some() && plain.by_label("Brush Settings…").is_none(), "without it the panel has no button");
 }
