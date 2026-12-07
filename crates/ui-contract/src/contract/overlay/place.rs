@@ -152,8 +152,11 @@ pub enum Place {
         /// Beside the anchor, it lines up with the anchor's other end when that fits and the aligned end does not,
         /// instead of sliding inside the bounds: a submenu of a low row opens upward.
         flips_across: bool,
-        /// Where the layer sits from the place it would take: shifts it by this much.
-        offset: egui::Vec2,
+        /// Where the caller keeps the layer from the place it would take: shifts it by this much. Set, the caller owns
+        /// where the user moves the layer: it learns of a move from `PlacementChange` reports and gives the new
+        /// offset, so the layer keeps no dropped position of its own. Unset, a movable layer stays where the user
+        /// dropped it until it closes.
+        offset: Option<egui::Vec2>,
         /// A rect the layer keeps clear of, in the layer's own space.
         clear: Option<egui::Rect>,
         /// Below or above the anchor, a layer that fits on neither side keeps its size and slides over the anchor,
@@ -168,7 +171,7 @@ pub enum Place {
 impl Place {
     /// An anchored place.
     pub const fn anchored(anchor: Anchor, side: Side, align: Align) -> Self {
-        Place::Anchored { anchor, side, align, flips_across: false, offset: egui::Vec2::ZERO, clear: None, covers: false }
+        Place::Anchored { anchor, side, align, flips_across: false, offset: None, clear: None, covers: false }
     }
 
     /// The place, beside its anchor, lining up with the anchor's other end when that fits and the aligned end does not.
@@ -181,10 +184,11 @@ impl Place {
         }
     }
 
-    /// The place shifted by `by` from where it would sit; no change off `Anchored`.
+    /// The place shifted by `by` from where it would sit, the caller keeping where the user moves the layer (a zero
+    /// `by` too): it gives the offset a move leaves it at. No change off `Anchored`.
     pub fn offset(mut self, by: egui::Vec2) -> Self {
         if let Place::Anchored { offset, .. } = &mut self {
-            *offset = by;
+            *offset = Some(by);
         }
         self
     }

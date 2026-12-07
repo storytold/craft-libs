@@ -319,7 +319,7 @@ pub(super) fn placement(ctx: &Context, layer: &Layer<'_>, covers: bool, size: Op
                 .min_width(layer.overlay.min_width)
                 .flips_across(*flips_across)
                 .covers_anchor(covers)
-                .offset(*offset)
+                .offset(offset.unwrap_or(egui::Vec2::ZERO))
                 .clear(*clear);
             let placed = craft_behavior::overlay::place(&request);
             // The room is what the side the layer took leaves for a body as large as the cap, or for a layer that covers

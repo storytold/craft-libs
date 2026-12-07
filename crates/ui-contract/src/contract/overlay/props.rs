@@ -287,7 +287,7 @@ impl Overlay {
             Place::Float(FloatPlace { pos: Some(pos), .. }) => *pos = to_screen * *pos,
             // An offset is a vector: it scales with the layer's space and does not translate.
             Place::Anchored { offset, clear, .. } => {
-                *offset = to_screen.scaling * *offset;
+                *offset = offset.map(|by| to_screen.scaling * by);
                 *clear = clear.map(|rect| to_screen * rect);
             }
             _ => {}

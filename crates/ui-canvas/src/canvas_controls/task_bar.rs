@@ -523,6 +523,8 @@ fn layer_overlay(held: &TaskBarPlace, hang: Option<&Hung>, area: Rect, movable: 
     // its members and slides over the anchor, inside the area, instead of showing an empty surface.
     let mut hung = Place::anchored(Anchor::Rect(hang.rect), hang.side, hang.align).flipping_across().covering_anchor();
     if movable {
+        // The offset, zero before a move, keeps the move here: the layer follows its anchor instead of staying where it
+        // was dropped.
         hung = hung.offset(held.offset_in().unwrap_or(Vec2::ZERO));
     }
     overlay.place(match hang.clear {
