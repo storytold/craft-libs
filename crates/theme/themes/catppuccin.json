@@ -44,8 +44,8 @@
     "surface.canvas": "#eff1f5",
     "surface.panel": "#eff1f5",
     "surface.sunken": "#e6e9ef",
-    "text.faint": "#5c5f77",
-    "text.muted": "#5c5f77",
+    "text.faint": "#5e6178",
+    "text.muted": "#4e516a",
     "text.normal": "#4c4f69"
   },
   "dark": {
@@ -66,8 +66,8 @@
     "surface.canvas": "#11111b",
     "surface.panel": "#1e1e2e",
     "surface.sunken": "#181825",
-    "text.faint": "#bac2de",
-    "text.muted": "#bac2de",
+    "text.faint": "#b1b9d5",
+    "text.muted": "#cad2f0",
     "text.normal": "#cdd6f4"
   }
 }
