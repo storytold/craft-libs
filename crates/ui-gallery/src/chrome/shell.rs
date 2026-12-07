@@ -876,9 +876,14 @@ impl ShellApp for Gallery {
     }
 
     fn tick(&mut self, now: Instant) -> Option<Instant> {
-        let (deadline, merged) = self.persisted.tick(now);
+        let (mut deadline, merged) = self.persisted.tick(now);
         if let Some(settings) = merged {
-            self.viewer.restore(&settings);
+            self.viewer.take_shared(&settings);
+            // The merge took the other writer's values for this window's own state too; the window's go back to the
+            // store, so the next save and the save at quit write them.
+            if self.persisted.set(GallerySettings::of(&self.viewer)) {
+                deadline = self.persisted.tick(now).0;
+            }
         }
         let drafts = self.drafts.as_mut().and_then(|drafts| drafts.tick(now, &self.viewer.themes.sessions, self.host.jobs()));
         deadline.into_iter().chain(drafts).min()
