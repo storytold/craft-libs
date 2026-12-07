@@ -727,6 +727,7 @@ mime = ["dep:craft-mime"]
 mime-detect = ["mime", "craft-mime/detect"]
 
 nest = ["dep:craft-nest"]
+nest-voxel = ["nest", "craft-nest/voxel"]
 
 nightly = ["dep:craft-nightly"]
 

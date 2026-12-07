@@ -51,3 +51,15 @@ fn find_matches_a_search_of_every_span() {
         }
     }
 }
+
+#[test]
+fn sizes_that_are_not_sizes_are_refused() {
+    let mut sky = Skyline::new(100.0, 100.0);
+    for (w, h) in [(f64::NAN, 10.0), (10.0, f64::NAN), (-1.0, 10.0), (10.0, -1.0), (f64::INFINITY, 10.0)] {
+        assert_eq!(sky.find(w, h), None, "{w} × {h}");
+        sky.place(0.0, 0.0, w, h);
+    }
+    sky.place(f64::NAN, 0.0, 10.0, 10.0);
+    assert_eq!(sky.spans().len(), 1, "nothing was placed: {:?}", sky.spans());
+    assert_eq!(sky.find(10.0, 10.0), Some((0.0, 0.0)));
+}

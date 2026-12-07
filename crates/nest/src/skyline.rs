@@ -1,7 +1,8 @@
 //! Bottom-left packing of axis-aligned boxes on a skyline: the filled part of a strip, as the
 //! outline along its top, and the place where the next box goes.
 //!
-//! Moved from VectorCraft's Nest Shapes (`addon.cutting.nest`), unchanged in behaviour.
+//! Moved from VectorCraft's Nest Shapes (`addon.cutting.nest`), unchanged in behaviour for
+//! finite, non-negative sizes; other sizes are refused.
 
 use std::collections::VecDeque;
 
@@ -48,10 +49,14 @@ impl Skyline {
 
     /// Where a box `w` × `h` goes: at the left edge of a span, as high as the spans under it
     /// allow, choosing the place where its bottom edge is highest and then furthest left. `None`
-    /// when it fits nowhere. The spans under the box at each span are a window whose two ends only
-    /// move right, and `window` holds the indices in it whose depth no later span in it reaches, so
-    /// its front is the deepest: one call takes time in proportion to the number of spans.
+    /// when it fits nowhere, or when `w` or `h` is negative or not finite. The spans under the box
+    /// at each span are a window whose two ends only move right, and `window` holds the indices in
+    /// it whose depth no later span in it reaches, so its front is the deepest: one call takes time
+    /// in proportion to the number of spans.
     pub fn find(&self, w: f64, h: f64) -> Option<(f64, f64)> {
+        if !(w >= 0.0 && h >= 0.0 && w.is_finite() && h.is_finite()) {
+            return None;
+        }
         let mut best: Option<(f64, f64)> = None;
         let mut window: VecDeque<usize> = VecDeque::new();
         let mut end = 0;
@@ -85,9 +90,10 @@ impl Skyline {
         best
     }
 
-    /// Fills the skyline down to `y + h` from `x` across `w`.
+    /// Fills the skyline down to `y + h` from `x` across `w`. Does nothing when `w` is not positive,
+    /// `h` is negative, or any of them is not finite.
     pub fn place(&mut self, x: f64, y: f64, w: f64, h: f64) {
-        if w <= 0.0 {
+        if !(w > 0.0 && h >= 0.0 && [x, y, w, h].iter().all(|v| v.is_finite())) {
             return;
         }
         let end = x + w;

@@ -3,7 +3,7 @@
 //!
 //! From StencilCraft's Nesting panel (storytold/stencilcraft#199), by Jorge Robles.
 
-use kurbo::{Affine, BezPath, PathEl, Rect, Shape};
+use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Vec2};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
 /// A part to pack: its paths and the tight bounds they occupy, in the caller's units.
@@ -12,14 +12,23 @@ pub struct Part<'a> {
     pub bounds: Rect,
 }
 
+/// Where one part went.
+#[non_exhaustive]
 pub struct Packed {
+    /// The part's index in the `parts` passed to [`pack`].
     pub index: usize,
+    /// The angle it was turned by, in degrees, about its bounds' centre: clockwise in y-down
+    /// coordinates (kurbo's `Affine::rotate`).
     pub deg: f64,
-    /// Top-left of the rotated piece's bounds, from the area origin, in the caller's units.
+    /// Top-left of the rotated piece's bounds, from the area's top-left, in the caller's units.
     pub x: f64,
     pub y: f64,
+    /// The whole placement, in the area's coordinates: the turn by `deg` about the part's bounds'
+    /// centre, then the move that puts the rotated bounds' top-left at `area.origin() + (x, y)`.
+    pub affine: Affine,
 }
 
+#[non_exhaustive]
 pub struct Outcome {
     pub placed: Vec<Packed>,
     pub unplaced: Vec<usize>,
@@ -46,6 +55,9 @@ struct Inflated {
 
 struct Angle {
     deg: f64,
+    rot: Affine,
+    /// Top-left of the rotated bounds, where the mask's first cell is.
+    origin: Point,
     area: usize,
     inflated: Inflated,
 }
@@ -160,7 +172,9 @@ pub fn pack(parts: &[Part<'_>], angles: &[f64], area: Rect, cell: f64, spacing: 
                 *h = (*h).max(y + c.r_max + 1);
             }
         }
-        placed.push(Packed { index, deg: angle.deg, x: (x as f64 + radius as f64) * cell, y: (y as f64 + radius as f64) * cell });
+        let (px, py) = ((x as f64 + radius as f64) * cell, (y as f64 + radius as f64) * cell);
+        let affine = Affine::translate(area.origin() + Vec2::new(px, py) - angle.origin) * angle.rot;
+        placed.push(Packed { index, deg: angle.deg, x: px, y: py, affine });
     }
     Some(Outcome { placed, unplaced })
 }
@@ -195,7 +209,9 @@ fn prepare(part: &Part<'_>, angles: &[f64], cell: f64, radius: usize, budget: &m
         let Some(rb) = bounds else {
             continue;
         };
-        let (pw, ph) = ((rb.width() / cell).ceil(), (rb.height() / cell).ceil());
+        // Less a little, as for the grid: a quarter turn leaves rounding noise in the bounds,
+        // which must not cost a whole extra cell.
+        let (pw, ph) = ((rb.width() / cell - 1e-9).ceil(), (rb.height() / cell - 1e-9).ceil());
         if !(pw >= 0.0 && ph >= 0.0) {
             continue;
         }
@@ -251,7 +267,7 @@ fn prepare(part: &Part<'_>, angles: &[f64], cell: f64, radius: usize, budget: &m
         *budget -= dilation;
         let area = solid.area;
         let inflated = inflate(&solid, radius);
-        out.push(Angle { deg, area, inflated });
+        out.push(Angle { deg, rot, origin: rb.origin(), area, inflated });
     }
     if out.is_empty() {
         return Ok(None);
@@ -307,7 +323,7 @@ fn draw(pixmap: &mut Pixmap, paint: &Paint, path: &BezPath, rb: Rect, cell: f64,
     if let Some(path) = open.finish() {
         // Just over one cell: tiny-skia draws a stroke of one pixel or less as a hairline, which
         // leaves out horizontal and vertical lines.
-        let stroke = Stroke { width: (cell as f32).max(0.1) * 1.01, ..Stroke::default() };
+        let stroke = Stroke { width: cell as f32 * 1.01, ..Stroke::default() };
         pixmap.stroke_path(&path, paint, &stroke, transform, None);
     }
 }

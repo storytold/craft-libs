@@ -10,6 +10,10 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["voxel"]
+voxel = ["dep:kurbo", "dep:tiny-skia"]
+
 [dependencies]
-kurbo = { workspace = true }
-tiny-skia = { version = "0.12", default-features = false, features = ["std"] }
+kurbo = { workspace = true, optional = true }
+tiny-skia = { version = "0.12", default-features = false, features = ["std"], optional = true }

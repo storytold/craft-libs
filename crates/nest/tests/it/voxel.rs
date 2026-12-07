@@ -107,3 +107,61 @@ fn a_segment_after_a_close_is_kept() {
     // The area is one part wide, so they stack, and the second must clear the first's 30-deep tail.
     assert!((b.y - a.y).abs() >= 29.0, "the second part overlaps the first's tail: {} and {}", a.y, b.y);
 }
+
+/// An L 60 × 60 turned half a turn: the arm along the bottom, the side up the right.
+fn j_piece() -> BezPath {
+    let mut j = BezPath::new();
+    j.move_to((40.0, 0.0));
+    j.line_to((60.0, 0.0));
+    j.line_to((60.0, 60.0));
+    j.line_to((0.0, 60.0));
+    j.line_to((0.0, 40.0));
+    j.line_to((40.0, 40.0));
+    j.close_path();
+    j
+}
+
+#[test]
+fn a_part_drops_into_the_gap_under_another() {
+    // The L fills the top-left; the J's arm slides under the L's top arm, so both fit 80 × 60.
+    // Packing by the top of each column instead of its shape would put the J 20 lower, past the
+    // area's bottom.
+    let (l, j) = ([l_piece()], [j_piece()]);
+    let parts = [Part { paths: &l, bounds: l[0].bounding_box() }, Part { paths: &j, bounds: j[0].bounding_box() }];
+    let out = pack(&parts, &[0.0], Rect::new(0.0, 0.0, 80.0, 60.0), 1.0, 0.0).expect("within the limits");
+    assert!(out.unplaced.is_empty(), "unplaced: {:?}", out.unplaced);
+    let jp = out.placed.iter().find(|p| p.index == 1).expect("the J is placed");
+    assert_eq!((jp.x, jp.y), (20.0, 0.0));
+}
+
+#[test]
+fn spacing_keeps_parts_apart_and_off_the_edges() {
+    let paths = [Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1)];
+    let bounds = paths[0].bounding_box();
+    let parts = [Part { paths: &paths, bounds }, Part { paths: &paths, bounds }];
+    // Spacing 2 at cell 1 grows each square by one cell all round: 12 × 12, two to a 30 × 12 row.
+    let out = pack(&parts, &[0.0], Rect::new(0.0, 0.0, 30.0, 12.0), 1.0, 2.0).expect("within the limits");
+    assert_eq!(out.placed.len(), 2);
+    let (a, b) = (&out.placed[0], &out.placed[1]);
+    assert_eq!((a.x, a.y, b.y), (1.0, 1.0, 1.0), "one cell clear of the edges");
+    assert!((b.x - a.x).abs() >= 12.0, "the squares are 2 apart: {} and {}", a.x, b.x);
+}
+
+#[test]
+fn a_quarter_turn_fits_exactly_and_its_affine_places_it() {
+    // A 1 × 6 bar turned a quarter turn is 6 × 1, and must fit a 6 × 1 area exactly, although the
+    // rotation leaves rounding noise in its bounds.
+    let paths = [Rect::new(10.0, 10.0, 11.0, 16.0).to_path(0.1)];
+    let parts = [Part { paths: &paths, bounds: paths[0].bounding_box() }];
+    let area = Rect::new(100.0, 200.0, 106.0, 201.0);
+    let out = pack(&parts, &[90.0], area, 1.0, 0.0).expect("within the limits");
+    assert_eq!(out.placed.len(), 1, "unplaced: {:?}", out.unplaced);
+    let p = &out.placed[0];
+    assert_eq!(p.deg, 90.0);
+    let placed = (p.affine * paths[0].clone()).bounding_box();
+    let want = Rect::new(area.x0 + p.x, area.y0 + p.y, area.x0 + p.x + 6.0, area.y0 + p.y + 1.0);
+    assert!(placed.x0 >= area.x0 - 1e-9 && placed.y0 >= area.y0 - 1e-9, "{placed:?}");
+    for (got, want) in [(placed.x0, want.x0), (placed.y0, want.y0), (placed.x1, want.x1), (placed.y1, want.y1)] {
+        assert!((got - want).abs() < 1e-9, "{placed:?} is not {want:?}");
+    }
+}
