@@ -787,14 +787,29 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
                     let _ = fs.remove(&new);
                     Ok(())
                 }
-                // The folder is no longer at its path: the file was written into it, but neither
-                // the file nor the new content is where the caller looks for them.
+                // The folder is no longer at its path: the file was written into it, but it is not
+                // where the caller looks for it. New content staged in another folder stays there.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    let kept = new.file_name().map_or_else(|| new.display().to_string(), |n| n.to_string_lossy().into_owned());
-                    let why = format!(
-                        "cannot save {}: its folder was moved or removed after the file was written ({e}); the file and the new content ({kept}) went with the folder",
-                        path.display()
-                    );
+                    let why = if new.parent() == target.parent() {
+                        let kept = new.file_name().map_or_else(|| new.display().to_string(), |n| n.to_string_lossy().into_owned());
+                        format!(
+                            "cannot save {}: its folder was moved or removed after the file was written ({e}); the file and the new content ({kept}) went with the folder",
+                            path.display()
+                        )
+                    } else if std::fs::symlink_metadata(&new).is_ok() {
+                        format!(
+                            "cannot save {}: its folder was moved or removed after the file was written ({e}); the file went with the folder, and the new content is kept in {}",
+                            path.display(),
+                            new.display()
+                        )
+                    } else {
+                        // The stage's folder was inside the moved folder, so the new content moved too.
+                        format!(
+                            "cannot save {}: its folder was moved or removed after the file was written ({e}); the file went with the folder, and the new content is no longer at {}",
+                            path.display(),
+                            new.display()
+                        )
+                    };
                     Err(io::Error::new(e.kind(), RecoveryError(why)))
                 }
                 // The file is written; only its name may not survive a power loss.

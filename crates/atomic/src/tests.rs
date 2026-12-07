@@ -1583,6 +1583,35 @@ fn a_folder_moved_before_the_flush_after_creating_the_file_is_not_reported_as_wr
     assert!(new.ends_with(".new") && e.to_string().contains(new.as_str()) && e.to_string().contains("moved or removed"), "{e}");
 }
 
+/// As above, with the new content staged in the system's folder: the new content stays there, so
+/// the error names its full path and does not say it went with the folder.
+#[cfg(unix)]
+#[test]
+fn a_folder_moved_before_the_flush_names_new_content_kept_elsewhere() {
+    let d = TempDir::new("created_moved_elsewhere");
+    let folder = d.0.join("in");
+    let moved = d.0.join("moved");
+    std::fs::create_dir(&folder).unwrap();
+    let p = folder.join("doc.craft");
+    let mut fs = Hooked::new(Faulty { refuse_stage_in: Some(folder.clone()), ..Default::default() });
+    fs.flushing = Box::new(|dir| {
+        if dir == folder.as_path() {
+            std::fs::rename(&folder, &moved).unwrap();
+        }
+    });
+    let e = copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}");
+    assert!(!written_but_not_flushed(&e), "the file is not at its path: {e}");
+    assert_eq!(std::fs::read(moved.join("doc.craft")).unwrap(), b"new");
+    assert_eq!(names(&moved), ["doc.craft"]);
+    let text = e.to_string();
+    let kept = text.split("kept in ").nth(1).map(str::trim).unwrap_or_default();
+    assert!(!kept.is_empty(), "{e}");
+    assert_eq!(std::fs::read(kept).unwrap(), b"new", "{e}");
+    assert!(!text.contains("went with the folder;") && !text.contains("the new content ("), "{e}");
+    let _ = std::fs::remove_file(kept);
+}
+
 /// File identities on Windows: the name and the open file are the same file only when the volume
 /// serial number and the file index both match.
 #[test]
