@@ -1,3 +1,4 @@
+pub(crate) mod arrange;
 pub(crate) mod bar_lane;
 pub(crate) mod body;
 pub(crate) mod column_group;

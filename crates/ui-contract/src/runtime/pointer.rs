@@ -449,7 +449,9 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         time: read.time,
         kind: read.kind,
         sample: read.sample,
-        multi_touch: read.multi_touch.map(|(translation, zoom, rotation, center)| MultiTouch::new(translation, zoom, rotation, center)),
+        multi_touch: read
+            .multi_touch
+            .map(|(translation, zoom, rotation, center, fingers)| MultiTouch::new(translation, zoom, rotation, center).fingers(fingers)),
         scroll,
         zoom: wheel_zoom,
         rotation: read.rotation,
@@ -638,8 +640,12 @@ pub struct PressState {
 /// The buttons held in any open window: the OR of every live viewport's pass record. For app waits; components read
 /// [`press_state`]. A tracked input (`Input::Press`).
 pub fn held_in_any_window(ctx: &Context) -> Buttons {
-    let _ = ctx;
-    todo!("bk.F5")
+    crate::runtime::replay::note_input(ctx, Input::Press);
+    let mut held = Buttons::empty();
+    PerViewport::<Stamped<Arc<PassPointer>>>::each(ctx, |record| {
+        held |= record.value().frame.as_ref().map_or(Buttons::empty(), |frame| frame.buttons);
+    });
+    held
 }
 
 /// True while any live viewport's pass record holds a pointer position: the OR of the per-viewport records

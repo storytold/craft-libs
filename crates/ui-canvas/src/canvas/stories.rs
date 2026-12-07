@@ -7,6 +7,7 @@ use super::{
 use crate::buttons::Button;
 use crate::canvas::testing::canvas_story::{StoryDocument, StoryPicture, StoryShape, accent, paint_shapes, show_document};
 use crate::canvas_controls::CanvasGrid;
+use crate::canvas_controls::brush::SourceMarker;
 use crate::contract::{
     Bind, BodyCx, CanvasGesture, Gap, Props as _, Sampler as _, Show as _, ShowCollection as _, ShowContainer as _, clicked, tooltip,
 };
@@ -19,7 +20,7 @@ use crate::runtime::access::Role;
 use crate::runtime::env::Env;
 use crate::testing::{Drive, Fixture, Grip, StoryData, StoryOutput, pointer, stage, story};
 use craft_behavior::geometry::CropBox;
-use craft_behavior::kurbo::{Affine, Point, Rect as DocRect, Shape as _, Size, Vec2 as DocVec};
+use craft_behavior::kurbo::{Affine, Circle, Point, Rect as DocRect, Shape as _, Size, Vec2 as DocVec};
 use craft_behavior::{CancelReason, CanvasView, EditorInput, TextPos, Wheel, keyed};
 use egui::{Color32, Key, Modifiers, Pos2, Rect, Ui, Vec2, pos2, vec2};
 
@@ -255,8 +256,13 @@ fn show_marker(ui: &mut Ui, at: Rect, tool: &TurnTool) {
     });
 }
 
+/// The radius of the surface story's disc, in points.
+const DISC_RADIUS: f64 = 48.0;
+
 /// A canvas without a view, as a 3D view uses one: no pan and no zoom of its own, so a drag reaches the tool, which
-/// turns the marker, and the wheel reaches the tool, which scales it ([`CanvasTool::wheel`]).
+/// turns the marker, and the wheel reaches the tool, which scales it ([`CanvasTool::wheel`]). The canvas still
+/// publishes a space, the identity of its screen points: a disc in its picture slot, painted at the body's centre in
+/// document units, lies under a source marker placed at the same document point.
 #[story(Canvas, covers = [Default], drive = Drive::Drag(Grip::new(BACKGROUND)))]
 fn a_surface_without_a_view(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let room = stage(ui);
@@ -266,11 +272,21 @@ fn a_surface_without_a_view(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         last: *data.value::<Option<Point>>("last", None),
         pressed_turn: *data.value("pressed turn", 0.0),
     };
+    let disc_ink = accent(ui, 0.35);
     let shown = Canvas::new("Surface").show_at(ui, room, |ui, body| {
         if let Some(pass) = tool_pass(&body.env) {
             let _ = ToolHost::new().run(ui, &pass, &mut tool);
         }
+        let centre = Point::new(f64::from(body.rect.center().x), f64::from(body.rect.center().y));
+        // A picture lies from the document origin, here the screen's, so it must reach the body's far corner for the
+        // disc to be painted at its own document point.
+        let (width, height) = (body.rect.max.x.ceil().max(1.0) as u32, body.rect.max.y.ceil().max(1.0) as u32);
+        let disc = [StoryShape::filled(&Circle::new(centre, DISC_RADIUS), disc_ink)];
+        let revision = ((u64::from(width) << 32) | u64::from(height)) ^ centre.x.to_bits() ^ centre.y.to_bits().rotate_left(29);
+        let picture = StoryPicture::new(width, height, |p| paint_shapes(&disc, Color32::TRANSPARENT, p)).revision(revision.max(1));
+        let _ = RasterDisplay::new("Disc", &picture).picture().show_at(ui, body.rect);
         show_marker(ui, body.rect, &tool);
+        let _ = SourceMarker::new("Disc centre", centre).show_at(ui, body.rect);
     });
     *data.value("turn", 0.0) = tool.turn;
     *data.value("scale", 1.0) = tool.scale;

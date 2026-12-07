@@ -497,7 +497,7 @@ impl Component for SliceOverlay<'_> {
                     let mut path = quad.clone();
                     path.push(quad[0]);
                     // The dash geometry is the kit's; the colour is the slice's data colour, faded as a derived mark.
-                    let dashes = dashed(&path, Dashes::new(style.dash, style.dash_gap), 1.0, slice_color, space.view.rect); // P3(viewport-w1): vp.C4
+                    let dashes = dashed(&path, Dashes::new(style.dash, style.dash_gap), 1.0, slice_color, space.view.rect);
                     draw.faded(Opacity::DERIVED, |faded| {
                         for dash in dashes {
                             match dash {

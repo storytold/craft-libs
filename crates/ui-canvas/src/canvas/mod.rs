@@ -423,6 +423,11 @@ impl<'a> Canvas<'a> {
     ///
     /// A canvas with a view is its body's scroll owner: the page keys a control focused in it leaves scroll the view
     /// as the canvas's own do, and focus arriving at a control off the view brings the control into view.
+    ///
+    /// A canvas without a view (a surface that draws its own scene, as a 3D view does) still publishes a
+    /// [`CanvasSpace`]: the identity view of its content rect, whose document units are screen points, with the
+    /// picture slot. Its wheel goes to the tool ([`CanvasTool::wheel`]) and a middle press is a tool press, since there
+    /// is no view to move.
     #[must_use]
     pub fn view(mut self, view: impl Into<Bind<'a, CanvasView>>) -> Self {
         self.view = Some(view.into());
@@ -1142,7 +1147,8 @@ pub struct CanvasOutput {
     /// press pans the view and is never a tool press, so this is idle while one runs; on a canvas without a view it
     /// is reported as any other press.
     pub press: PressState,
-    /// The view on screen and the interface scale, for a canvas given a view.
+    /// The view on screen and the interface scale: the identity view of the content rect for a canvas without a view.
+    /// `None` in a run that settled no view (a measuring run).
     pub space: Option<CanvasSpace>,
     /// The canvas's view of this pass, when it differs from the view the app gave: this pass's rect, the first fit,
     /// the wheel, a middle-button pan, the view commands and the Overscroll clamp. A zoom that eases reports its
@@ -1187,7 +1193,7 @@ pub struct ToolPass {
     pub rect: Rect,
     /// The press on the background part, as [`CanvasOutput::press`].
     pub press: PressState,
-    /// The view on screen and the interface scale, for a canvas given a view. The host hands it to the tool.
+    /// The view on screen and the interface scale, as [`CanvasOutput::space`]. The host hands it to the tool.
     pub space: Option<CanvasSpace>,
     /// The canvas's view of this pass, when it differs from the view the app gave, as [`CanvasOutput::view`].
     pub view: Option<CanvasView>,
@@ -1347,7 +1353,8 @@ impl Component for Canvas<'_> {
         ui.clipped(cx.content_rect, |ui| navigate::paint_mark(&ui.draw(), at, fill, ink));
     }
 
-    /// The view of this pass, kept for the body and `finish`.
+    /// The view of this pass, kept for the body and `finish`: the settled view with a view binding, else the identity
+    /// view of the content rect.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let ctx = &cx.response.ctx;
         let screen = ctx.layer_transform_to_global(cx.response.layer_id).map_or(cx.visible, |map| map * cx.visible);
@@ -1376,6 +1383,11 @@ impl Component for Canvas<'_> {
             }
             Some(settled)
         } else {
+            // Without a view the document units are the canvas's screen points: the identity view of this pass's
+            // content rect, which `space` publishes with the picture slot. It is no view request (`tool_pass` reports
+            // a settled view only).
+            let rect = cx.content_rect;
+            self.given = Some(CanvasView::new(rect, Point::new(f64::from(rect.center().x), f64::from(rect.center().y)), 1.0));
             self.view_commands(cx, None);
             // With a view `settle` takes the wheel; without one it is the tool's, taken once here as `editor_input` is.
             self.tool_wheel = cx.take_wheel();
@@ -1384,8 +1396,8 @@ impl Component for Canvas<'_> {
         self.focus_on_show_step(cx);
     }
 
-    /// The canvas's [`CanvasSpace`] and [`ToolPass`] for its body; a canvas without a view hides an outer canvas's
-    /// space.
+    /// The canvas's [`CanvasSpace`] and [`ToolPass`] for its body; a canvas without a view publishes the identity space
+    /// of its content rect, which hides an outer canvas's space.
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
         let pass = self.tool_pass(cx);
         space::publish(values, pass.space);
@@ -1409,13 +1421,21 @@ impl Component for Canvas<'_> {
         if self.tool_regions.is_empty() {
             return;
         }
-        // `parts` runs before `update` settles this pass's view: the regions map through the view given.
-        let Some(view) = self.view.as_mut().and_then(|view| view.reborrow().get()).and_then(|held| held.same().copied()) else { return };
-        if !view.rect.is_positive() {
+        // `parts` runs before `update` settles this pass's view: the regions map through the view given. Without a view
+        // the regions' points are screen points, as the identity space `update` publishes has them.
+        let view = match self.view.as_mut() {
+            Some(view) => match view.reborrow().get().and_then(|held| held.same().copied()) {
+                Some(view) => Some(view),
+                None => return,
+            },
+            None => None,
+        };
+        if !view.map_or(rect, |view| view.rect).is_positive() {
             return;
         }
+        let to_screen = |p: Point| view.map_or_else(|| Pos2::new(p.x as f32, p.y as f32), |view| view.to_screen(p));
         for (i, region) in self.tool_regions.iter().enumerate() {
-            let points: Vec<Pos2> = region.points.iter().map(|&p| view.to_screen(p)).collect();
+            let points: Vec<Pos2> = region.points.iter().map(|&p| to_screen(p)).collect();
             if points.len() < 3 {
                 continue;
             }

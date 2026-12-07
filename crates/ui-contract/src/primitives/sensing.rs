@@ -511,7 +511,9 @@ fn cancel_open_press_in(ctx: &Context, viewport: ViewportId, owner: Id, reason: 
 /// that holds the press lets it go with no phase; when no arena holds a press, a plain egui widget holds the primary
 /// button (an app's own popup title), and the owner takes the press from egui's pointer state. The owner's next
 /// lifecycle run reports `DragStart`, and the runs after it the press's own `Drag`, `Release` or `Cancel` from their
-/// pass's input, so the handover turns no held button into an event. Nothing happens when the primary button is up,
+/// pass's input, so the handover turns no held button into an event. The press an arena of another root holds can be
+/// handed over when it is a primary press still held (a control's drag, a button held down); a press of another
+/// button, or one already released and waiting for its pass, cannot. Nothing happens when the primary button is up,
 /// when another arena holds a press it cannot hand over, or when `owner` holds the press already, and so a rerun of
 /// the pass that asks again takes nothing. Call it before the owner's step 8 (in its parts step) for the press to show in
 /// the same pass.

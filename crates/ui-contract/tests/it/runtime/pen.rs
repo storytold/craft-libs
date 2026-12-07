@@ -138,3 +138,47 @@ fn a_pen_contact_without_a_force_keeps_its_last_one_and_a_finger_without_force_s
     assert_eq!(moves(&mut frames, vec![touch(4, Move, 70.0, None), moved(at(70.0))]), [None]);
     frames.frame(vec![touch(4, End, 70.0, None), pointer::release(at(70.0))], |_| {});
 }
+
+#[trial]
+fn a_touchs_force_reaches_the_tool_and_an_unforced_end_keeps_it() {
+    use egui::TouchPhase::{End, Move, Start};
+    let mut frames = Frames::new();
+    frames.idle(2, |_| {});
+    let at = |x: f32| Pos2::new(x, 10.0);
+    // The pressure of the frame's first pass, the one its events go to: of the pointer as a whole and of each move.
+    // No sample is a mouse's, which a tool paints at full pressure.
+    let read = |frames: &mut Frames, events: Vec<Event>| {
+        let seen = RefCell::new(Vec::new());
+        frames.frame(events, |ui| seen.borrow_mut().push((pass_pressure(ui.ctx()).0, move_pressures(ui.ctx()))));
+        seen.take().into_iter().next().expect("the frame ran a pass")
+    };
+
+    // A light tap whose contact starts and ends within one frame, the end reporting no force: the press keeps the
+    // contact's force.
+    let tap = read(
+        &mut frames,
+        vec![touch(1, Start, 10.0, Some(0.2)), moved(at(10.0)), pointer::press(at(10.0)), touch(1, End, 10.0, None), pointer::release(at(10.0))],
+    );
+    assert_eq!(tap, (Some(0.2), vec![Some(0.2)]), "the tap keeps its contact's force");
+
+    // A second button's press mid-stroke keeps the force, here of a contact whose press frame already held an unforced
+    // move.
+    let press = read(&mut frames, vec![touch(2, Start, 20.0, Some(0.2)), touch(2, Move, 20.0, None), moved(at(20.0)), pointer::press(at(20.0))]);
+    assert_eq!(press, (Some(0.2), vec![Some(0.2)]), "the press frame's unforced move keeps the force");
+    let second = read(&mut frames, vec![touch(2, Move, 30.0, None), moved(at(30.0)), pointer::secondary(at(30.0), true)]);
+    assert_eq!(second, (Some(0.2), vec![Some(0.2)]), "a second button mid-stroke keeps the force");
+    frames.frame(vec![pointer::secondary(at(30.0), false)], |_| {});
+    frames.frame(vec![touch(2, End, 30.0, None), pointer::release(at(30.0))], |_| {});
+
+    // A move of a contact that already ended lends it no force.
+    let ended = read(&mut frames, vec![touch(3, End, 40.0, Some(0.2)), touch(3, Move, 40.0, None), moved(at(40.0)), pointer::press(at(40.0))]);
+    assert_eq!(ended, (None, vec![None]), "an ended contact's force does not reach a later move");
+    frames.frame(vec![pointer::release(at(40.0))], |_| {});
+
+    // The mouse after the pens carries no sample.
+    let mouse = read(&mut frames, vec![moved(at(60.0)), pointer::press(at(60.0))]);
+    assert_eq!(mouse, (None, vec![None]), "a mouse after a pen reads full pressure");
+    let drag = read(&mut frames, vec![moved(at(70.0))]);
+    assert_eq!(drag.1, vec![None], "the mouse's drag reads full pressure");
+    frames.frame(vec![pointer::release(at(70.0))], |_| {});
+}

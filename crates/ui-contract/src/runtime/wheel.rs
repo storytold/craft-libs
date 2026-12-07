@@ -503,8 +503,9 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         {
             let (scroll, unit, phase, mods, source) =
                 wheel_in.unwrap_or((Vec2::ZERO, WheelUnit::Point, WheelPhase::Move, frame.mods, WheelSource::Unknown));
-            let (touch_zoom, touch_rotation, touch_pan) =
-                frame.multi_touch.map_or((1.0, 0.0, Vec2::ZERO), |touch| (touch.zoom, touch.rotation, touch.translation));
+            let (touch_zoom, touch_rotation, touch_pan, touch_fingers) = frame
+                .multi_touch
+                .map_or((1.0, 0.0, Vec2::ZERO, 0), |touch| (touch.zoom, touch.rotation, touch.translation, touch.fingers));
             // The pass's own pinch steps and zoom-modifier wheel deltas; the fingers' factor is `touch_zoom` alone.
             let zoom = frame.zoom;
             // A device's end reaches the gesture's owner even when it moves nothing.
@@ -530,6 +531,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                     .rotation(frame.rotation)
                     .touch_rotation(touch_rotation)
                     .touch_pan(touch_pan)
+                    .touch_fingers(touch_fingers)
                     .at(at);
                 let focus = WheelFocus::new(focused).app_field(app_field).by_position(by_position).captured(captured);
                 let held_mods = if state.gesture.runs(now) { pass_mods } else { wheel_mods };

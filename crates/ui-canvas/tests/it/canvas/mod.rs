@@ -6,6 +6,8 @@ pub(crate) mod editor;
 
 pub(crate) mod focus_on_show;
 
+pub(crate) mod hand_over_press;
+
 pub(crate) mod list_reveal;
 
 pub(crate) mod modal_wheel;
@@ -48,6 +50,8 @@ pub(crate) mod snap;
 pub(crate) mod split;
 
 pub(crate) mod story_canvas;
+
+pub(crate) mod surface_space;
 
 pub(crate) mod tool;
 

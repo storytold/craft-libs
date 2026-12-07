@@ -1107,8 +1107,7 @@ pub fn has(ctx: &Context, id: Id) -> bool {
 /// Whether the focused stop is a document canvas (`KeyUse::chrome_key`) and not a document editor part: where the
 /// app's shortcuts run. Unlike [`has`], it is false while the canvas's editor part holds focus.
 pub fn document_focused(ctx: &Context) -> bool {
-    let _ = ctx;
-    todo!("vp.C3")
+    focused_rec(ctx).is_some_and(|rec| rec.stop.keys.chrome_key && !rec.stop.keys.is_document_editor())
 }
 
 /// Applies `target` now, for an AccessKit `Focus` action, which moves focus in the pass that carries it.

@@ -340,7 +340,8 @@ pub struct SelectionOutline<'a> {
     key: Option<&'a BezPath>,
     /// The revision of the paths and the key: while it holds, the view, the colour and the look, the stroked shapes
     /// are kept in control memory and reused, and a pan by whole device pixels moves them instead of flattening the
-    /// paths again. The host changes it whenever a path changes. Without it the shapes are built every pass.
+    /// paths again (a dashed outline, while the view stays inside the area it was dashed for). The host changes it
+    /// whenever a path changes. Without it the shapes are built every pass.
     #[prop]
     revision: Option<u64>,
 }
@@ -364,6 +365,8 @@ struct OutlineKey {
 struct OutlineShapes {
     key: Option<OutlineKey>,
     centre: Point,
+    /// The screen area the dashes were cut to, moved along with the shapes; `None` before the first build.
+    clip: Option<egui::Rect>,
     shapes: Arc<Vec<Shape>>,
 }
 
@@ -386,8 +389,8 @@ impl<'a> SelectionOutline<'a> {
 }
 
 impl SelectionOutline<'_> {
-    /// The shapes of the paths, then of the key path, under `view`.
-    fn build(&self, view: &CanvasView, style: &OutlineStyle) -> Vec<Shape> {
+    /// The shapes of the paths, then of the key path, under `view`; dashes are cut to `clip`.
+    fn build(&self, view: &CanvasView, style: &OutlineStyle, clip: egui::Rect) -> Vec<Shape> {
         let mut shapes = Vec::new();
         for path in self.paths {
             for (mut points, closed) in path_runs(view, path) {
@@ -407,7 +410,7 @@ impl SelectionOutline<'_> {
                             points.extend(points.first().copied());
                         }
                         let color = self.color.map_or(style.line.egui(), |color| color.0);
-                        shapes.extend(dashed(&points, Dashes::new(style.dash, style.gap), style.medium, color, egui::Rect::EVERYTHING)); // P3(viewport-w1): vp.C4b
+                        shapes.extend(dashed(&points, Dashes::new(style.dash, style.gap), style.medium, color, clip));
                     }
                 }
             }
@@ -466,16 +469,23 @@ impl Component for SelectionOutline<'_> {
             if shift == Vec2::ZERO {
                 return;
             }
-            if whole(shift.x) && whole(shift.y) {
+            // Dashes exist only inside the area they were cut to (`kit::dashed`): once a pan brings path from outside
+            // it into view, the dashed look rebuilds.
+            let clip = kept.clip.map(|clip| clip.translate(shift));
+            let covered = !matches!(self.look, SelectionOutlineLook::Dashed) || clip.is_some_and(|clip| clip.contains_rect(space.view.rect));
+            if whole(shift.x) && whole(shift.y) && covered {
                 let mut moved = (*kept.shapes).clone();
                 moved.iter_mut().for_each(|shape| shape.translate(shift));
                 kept.shapes = Arc::new(moved);
                 kept.centre = centre;
+                kept.clip = clip;
                 return;
             }
         }
-        let shapes = Arc::new(self.build(&space.view, &key.style));
-        *cx.memory::<OutlineShapes>() = OutlineShapes { key: Some(key), centre, shapes };
+        // A view's size of margin on each side, so a pan moves the kept dashes for that far before a rebuild.
+        let clip = space.view.rect.expand2(space.view.rect.size());
+        let shapes = Arc::new(self.build(&space.view, &key.style, clip));
+        *cx.memory::<OutlineShapes>() = OutlineShapes { key: Some(key), centre, clip: Some(clip), shapes };
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -484,7 +494,7 @@ impl Component for SelectionOutline<'_> {
         if self.revision.is_some() {
             painter.painter.extend(cx.recall::<OutlineShapes>().shapes.iter().cloned());
         } else {
-            painter.painter.extend(self.build(&space.view, cx.style));
+            painter.painter.extend(self.build(&space.view, cx.style, space.view.rect));
         }
     }
 

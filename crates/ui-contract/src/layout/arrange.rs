@@ -17,22 +17,58 @@ trait Arranged {
     fn show_at(&mut self, ui: &mut Ui, id: Id, rect: Rect) -> Response;
 }
 
-/// A child shown once: `show_at` takes the component.
-struct Child<C>(Option<C>);
+/// A child shown once: `show_at` takes the component, and puts its output in `out` when the caller keeps one.
+struct Child<'c, C: Show> {
+    child: Option<C>,
+    out: Option<&'c mut Option<C::Output>>,
+}
 
-impl<C: Show> Arranged for Child<C> {
+impl<C: Show> Arranged for Child<'_, C> {
     fn measure_in(&mut self, ui: &mut Ui, id: Id, proposal: Proposal) -> Vec2 {
-        match self.0.as_mut() {
+        match self.child.as_mut() {
             Some(child) => measure_under(child, ui, Some(id), proposal, None),
             None => Vec2::ZERO,
         }
     }
 
     fn show_at(&mut self, ui: &mut Ui, id: Id, rect: Rect) -> Response {
-        match self.0.take() {
-            Some(child) => Outcome::response(&Props::id(child, id).show_at(ui, rect)).clone(),
-            None => response::inert(ui, id),
+        let Some(child) = self.child.take() else { return response::inert(ui, id) };
+        let output = Props::id(child, id).show_at(ui, rect);
+        let response = Outcome::response(&output).clone();
+        if let Some(out) = self.out.as_deref_mut() {
+            *out = Some(output);
         }
+        response
+    }
+}
+
+/// A container shown once with its body: the sizing run's result is dropped, and `show_at` puts the real run's
+/// result in `out`.
+struct Contained<'c, C, B, R> {
+    container: Option<C>,
+    body: B,
+    out: &'c mut Option<R>,
+}
+
+impl<C, B, R> Arranged for Contained<'_, C, B, R>
+where
+    C: ShowContainer,
+    B: FnMut(&mut Ui, &mut BodyCx<'_>) -> Option<R>,
+{
+    fn measure_in(&mut self, ui: &mut Ui, id: Id, proposal: Proposal) -> Vec2 {
+        // The container measures under the id it shows under, as a leaf child does (`measure_under` with `id`).
+        let Some(container) = self.container.take() else { return Vec2::ZERO };
+        let container = self.container.insert(Props::id(container, id));
+        container.measure_in(ui, proposal, &mut self.body)
+    }
+
+    fn show_at(&mut self, ui: &mut Ui, id: Id, rect: Rect) -> Response {
+        let Some(container) = self.container.take() else { return response::inert(ui, id) };
+        // `Inner::settle` is not kept: the caller applies the body's result after `arrange`.
+        let inner = Props::id(container, id).show_at(ui, rect, &mut self.body);
+        let response = Outcome::response(&inner.output).clone();
+        *self.out = inner.inner.flatten();
+        response
     }
 }
 
@@ -46,27 +82,30 @@ pub struct Placed<'c> {
 impl<'c> Placed<'c> {
     /// A child shown under the id `key` derives from the arranging `Ui`.
     pub fn new<C: Show + 'c>(key: impl Hash + Debug + 'c, child: C) -> Self {
-        Placed { id: Box::new(move |base| sub(base, &key)), child: Box::new(Child(Some(child))), response: None }
+        Placed { id: Box::new(move |base| sub(base, &key)), child: Box::new(Child { child: Some(child), out: None }), response: None }
     }
 
     /// A keyed child for `arrange` whose typed output the caller reads from `out` after `arrange` returns: the
-    /// component's `Show::show_at` output.
+    /// component's `Show::show_at` output. A child that never shows leaves `out` as it was.
     pub fn with_output<C: Show + 'c>(key: impl Hash + Debug + 'c, child: C, out: &'c mut Option<C::Output>) -> Self {
-        let _ = (&key, &child, &out);
-        todo!("vp.C8")
+        Placed { id: Box::new(move |base| sub(base, &key)), child: Box::new(Child { child: Some(child), out: Some(out) }), response: None }
     }
 
     /// A keyed container child for `arrange` whose body's result the caller reads from `out` after `arrange` returns.
-    /// The body runs once for the sizing and once for the real show; `out` holds the real run's result, and stays `None`
-    /// when the container never shows or the body returned `None`.
+    /// The body runs once for the sizing and once for the real show; `out` holds the real run's result, and is `None`
+    /// when the body returned `None` or did not run. A container that never shows leaves `out` as it was.
+    ///
+    /// The body is a `move` closure that owns what it binds (the caller's copies), since a borrow of a caller's local
+    /// cannot live as long as the `Placed`. It reports through its result, which the caller applies after `arrange`,
+    /// never from inside the body: the sizing run would apply it a second time.
     pub fn container_with_output<C: ShowContainer + 'c, R: 'c>(
         key: impl Hash + Debug + 'c,
         container: C,
         body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> Option<R> + 'c,
         out: &'c mut Option<R>,
     ) -> Self {
-        let _ = (&key, &container, &body, &out);
-        todo!("vp.C8")
+        let child = Contained { container: Some(container), body, out };
+        Placed { id: Box::new(move |base| sub(base, &key)), child: Box::new(child), response: None }
     }
 
     /// The child's response after `arrange` showed it.

@@ -957,10 +957,11 @@ impl<'m> ToolHost<'m> {
 
     /// Hands the held primary press to the tool part of the canvas `canvas`, which is the id of the `Canvas` response
     /// (`CanvasOutput::response.id`): the rest of the press runs as the selected tool's press from `origin`. Does
-    /// nothing when no press can be handed over.
+    /// nothing when no press can be handed over (see [`crate::primitives::hand_over_press`]: a control's held primary
+    /// press is one). The canvas reports the handed press to its tool from its next run, so a host that calls before
+    /// the canvas shows in the pass sees the press in the same pass.
     pub fn hand_over_press(ctx: &Context, canvas: Id, origin: Pos2) {
-        let _ = (ctx, canvas, origin);
-        todo!("vp.C7b")
+        crate::primitives::hand_over_press(ctx, canvas, super::BACKGROUND.into(), origin);
     }
 
     /// The canvas space the host of `canvas` used in its last pass, `None` before its first.

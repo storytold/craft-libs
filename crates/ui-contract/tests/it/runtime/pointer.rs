@@ -1150,3 +1150,40 @@ fn a_move_that_changes_the_nearest_part_needs_a_pass() {
     assert!(!needs(Pos2::new(60.0, 50.0), Pos2::new(65.0, 50.0)), "both points nearer the left part's centre");
     assert!(needs(Pos2::new(60.0, 50.0), Pos2::new(80.0, 50.0)), "the right part's centre is nearer at the end");
 }
+
+/// A button held in a child window shows in the root's pass, joined with the root's own; a release clears it.
+#[trial]
+fn held_buttons_in_any_window_are_the_union_of_the_open_windows() {
+    use craft_behavior::Buttons;
+    use craft_ui::runtime::pointer::{held_in_any_window, press_state};
+    use std::cell::Cell;
+    let child = egui::ViewportId::from_hash_of("held buttons child window");
+    let at = Pos2::new(20.0, 20.0);
+    let mut frames = Frames::new();
+    frames.idle(2, |_| {});
+    frames.frame_in_viewport(child, vec![pointer::moved(at)], |_| {});
+    // What a root frame with `events` reads in its first pass: the buttons held in any window, and the root's own.
+    let read = |frames: &mut Frames, events: Vec<egui::Event>| {
+        let seen = Cell::new(None);
+        frames.frame(events, |ui| {
+            if seen.get().is_none() {
+                seen.set(Some((held_in_any_window(ui.ctx()), press_state(ui.ctx()).buttons)));
+            }
+        });
+        seen.get().expect("the root ran a pass")
+    };
+    assert_eq!(read(&mut frames, Vec::new()).0, Buttons::empty(), "nothing is held before a press");
+
+    frames.frame_in_viewport(child, vec![pointer::press(at)], |_| {});
+    let (any, own) = read(&mut frames, vec![pointer::moved(at)]);
+    assert!(any.contains(Buttons::PRIMARY), "the child window's held button reads in the root's pass: {any:?}");
+    assert!(!own.contains(Buttons::PRIMARY), "the root itself holds nothing: {own:?}");
+
+    let (any, own) = read(&mut frames, vec![pointer::secondary(at, true)]);
+    assert!(own.contains(Buttons::SECONDARY), "the root holds its own press: {own:?}");
+    assert!(any.contains(Buttons::PRIMARY | Buttons::SECONDARY), "both windows' buttons read together: {any:?}");
+
+    frames.frame_in_viewport(child, vec![pointer::release(at)], |_| {});
+    let (any, _) = read(&mut frames, vec![pointer::secondary(at, false)]);
+    assert_eq!(any, Buttons::empty(), "nothing is held after both releases");
+}

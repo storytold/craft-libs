@@ -409,8 +409,8 @@ pub(crate) struct PointerRead {
     pub zoom: f32,
     /// The pass's summed `Event::Rotate` radians.
     pub rotation: f32,
-    /// The two-finger gesture: translation, zoom, rotation and centre.
-    pub multi_touch: Option<(Vec2, f32, f32, Pos2)>,
+    /// The multi-finger gesture: translation, zoom, rotation, centre and the number of fingers down.
+    pub multi_touch: Option<(Vec2, f32, f32, Pos2, u8)>,
 }
 
 /// One button release of a pass: the button, where it went up, its modifiers and whether the input hook added it
@@ -596,7 +596,10 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                 *sample = paired;
             }
         }
-        let multi_touch = input.multi_touch().map(|touch| (touch.translation_delta, touch.zoom_delta, touch.rotation_delta, touch.center_pos));
+        let multi_touch = input.multi_touch().map(|touch| {
+            let fingers = u8::try_from(touch.num_touches).unwrap_or(u8::MAX);
+            (touch.translation_delta, touch.zoom_delta, touch.rotation_delta, touch.center_pos, fingers)
+        });
         let held = ALL_BUTTONS
             .into_iter()
             .filter(|button| input.pointer.button_down(*button))

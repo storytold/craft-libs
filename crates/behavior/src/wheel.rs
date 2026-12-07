@@ -883,6 +883,7 @@ fn split_at<O: Copy + PartialEq>(
                 share.rotation += part.rotation;
                 share.touch_rotation += part.touch_rotation;
                 share.touch_pan += part.touch_pan;
+                share.touch_fingers = share.touch_fingers.max(part.touch_fingers);
                 share.zooms |= part.zooms;
             }
             None => shares.push((owner, part)),
