@@ -1207,13 +1207,9 @@ impl Component for FontPicker<'_> {
 
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         if self.catalog.is_ready() {
-            let typing = cx.memory::<Typing>();
-            let keyboard_preview = typing.lead.is_some() && !typing.lead_by_pointer;
             rows::popup(self, ui, cx);
-            // The Library list takes Escape before the text adapter. Once the keys have
-            // moved to a row, let Escape end its preview without discarding the query.
+            // The Library list takes Escape before the text adapter can restore the selected family.
             if self.kind == FontPickerKind::Library
-                && !keyboard_preview
                 && ui.closing(cx.popup(POPUP)) == Some(CloseReason::Escape)
                 && cx.text(&text_key()).is_some_and(|text| text.draft.is_some() && !text.composing)
             {

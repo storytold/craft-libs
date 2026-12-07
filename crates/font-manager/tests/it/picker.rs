@@ -634,35 +634,46 @@ fn escape_discards_the_font_filter_without_picking_or_changing_recents() {
 }
 
 #[trial]
-fn escape_ends_a_keyboard_font_preview_without_discarding_its_query() {
-    let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR, epaint_default_fonts::UBUNTU_LIGHT]);
-    let (mut fx, seen) = rig_with(catalog, vec![], FontPickerSettings::default(), Some(FontFilters::default()));
-    let original = String::from("Ubuntu");
-    seen.borrow_mut().family = original.clone();
-    fx.settle();
-    let field = |fx: &Fixture| fx.by_label("Font family").expect("the family field");
-    let shows_query = |fx: &Fixture| {
-        let rect = field(fx).rect;
-        fx.texts().iter().any(|painted| rect.contains_rect(painted.rect) && painted.text == "n")
-    };
-    fx.click(&field(&fx));
-    fx.settle();
-    // Two matches let Down move the lead instead of stepping past the only row.
-    fx.type_text("n");
-    fx.settle();
-    assert!(fx.by_label("Favorite Inter").is_some() && fx.by_label("Favorite Ubuntu").is_some());
-    assert_eq!(seen.borrow().preview, None, "typing has not previewed a family");
-    fx.key(Key::ArrowDown, Modifiers::NONE);
-    fx.settle();
-    assert!(matches!(seen.borrow().preview.as_deref(), Some("Inter" | "Ubuntu")), "Down previews a matching family");
-    assert!(shows_query(&fx));
+fn escape_restores_the_selected_family_after_keyboard_font_preview() {
+    for more_typing in [false, true] {
+        let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR, epaint_default_fonts::UBUNTU_LIGHT]);
+        let (mut fx, seen) = rig_with(catalog, vec![], FontPickerSettings::default(), Some(FontFilters::default()));
+        let original = String::from("Ubuntu");
+        seen.borrow_mut().family = original.clone();
+        fx.settle();
+        let field = |fx: &Fixture| fx.by_label("Font family").expect("the family field");
+        let shows = |fx: &Fixture, text: &str| {
+            let rect = field(fx).rect;
+            fx.texts().iter().any(|painted| rect.contains_rect(painted.rect) && painted.text == text)
+        };
+        fx.click(&field(&fx));
+        fx.settle();
+        // Two matches let Down move the lead instead of stepping past the only row.
+        fx.type_text("n");
+        fx.settle();
+        assert!(fx.by_label("Favorite Inter").is_some() && fx.by_label("Favorite Ubuntu").is_some());
+        assert_eq!(seen.borrow().preview, None, "typing has not previewed a family");
 
-    fx.key(Key::Escape, Modifiers::NONE);
-    fx.settle();
-    assert_eq!(seen.borrow().preview, None);
-    assert_eq!(seen.borrow().family, original);
-    assert!(seen.borrow().picks.is_empty());
-    assert!(shows_query(&fx), "Escape ends the preview while keeping the field's draft");
+        fx.key(Key::ArrowDown, Modifiers::NONE);
+        fx.settle();
+        assert!(matches!(seen.borrow().preview.as_deref(), Some("Inter" | "Ubuntu")), "Down previews a matching family");
+        assert!(shows(&fx, "n"));
+        if more_typing {
+            fx.type_text("t");
+            fx.settle();
+            assert!(shows(&fx, "nt"), "typing continues in the same draft after Down");
+            assert!(fx.by_label("Favorite Inter").is_some());
+            assert!(fx.by_label("Favorite Ubuntu").is_none());
+        }
+
+        fx.key(Key::Escape, Modifiers::NONE);
+        fx.settle();
+        assert_eq!(seen.borrow().preview, None);
+        assert_eq!(seen.borrow().family, original);
+        assert!(seen.borrow().picks.is_empty());
+        assert!(shows(&fx, &original), "the first Escape restores the family name, more_typing={more_typing}");
+        assert!(fx.by_label("Favorite Inter").is_none(), "the first Escape closes the list");
+    }
 }
 
 /// A `Plain` picker over `family` with `recent` families, `actions` rows and the face `shown_as`.
