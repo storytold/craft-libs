@@ -1312,13 +1312,20 @@ fn populate_from_xref_table<'a>(
 
     // In hybrid files, entries in `XRefStm` should have higher priority, therefore we insert them
     // after looking at `PREV`.
-    if let Some(xref_stm) = trailer.get::<i32>(XREF_STM) {
-        populate_xref_impl_inner(data, xref_stm as usize, insert_map, visited, limits, reader.control().cloned())?;
+    if let Some(xref_stm) = xref_stm_offset(&trailer) {
+        populate_xref_impl_inner(data, xref_stm, insert_map, visited, limits, reader.control().cloned())?;
     }
 
     merge_entries_controlled(insert_map, own, reader.control())?;
 
     Some(trailer.data())
+}
+
+/// The offset of a hybrid file's cross-reference stream (`/XRefStm`). It is read as `i64`, as
+/// `startxref` and `/Prev` are, so an offset past 2 GiB is read and not skipped. A negative or too
+/// large one is `usize::MAX`: no section is there, and reading it fails as an out-of-range offset does.
+fn xref_stm_offset(trailer: &Dict<'_>) -> Option<usize> {
+    trailer.get::<i64>(XREF_STM).map(|offset| usize::try_from(offset).unwrap_or(usize::MAX))
 }
 
 fn populate_from_xref_stream<'a>(
@@ -2331,6 +2338,22 @@ mod tests {
         let src = b"<< /Size 6 /Prev 5 0 R >>";
         let trailer = Reader::new(src).read_with_context::<Dict<'_>>(&ReaderContext::dummy()).unwrap();
         assert_eq!(prev_offset(data, &trailer, &own), Some(3_000_000_000));
+    }
+
+    #[test]
+    fn xref_stm_reads_an_offset_past_2_gib() {
+        let data = b"<< /Size 2 /XRefStm 3000000000 >>";
+        let trailer = Reader::new(data).read_with_context::<Dict<'_>>(&ReaderContext::dummy()).unwrap();
+        assert_eq!(xref_stm_offset(&trailer), Some(3_000_000_000));
+    }
+
+    #[test]
+    fn xref_stm_that_is_negative_is_out_of_range() {
+        let data = b"<< /Size 2 /XRefStm -1 >>";
+        let trailer = Reader::new(data).read_with_context::<Dict<'_>>(&ReaderContext::dummy()).unwrap();
+        assert_eq!(xref_stm_offset(&trailer), Some(usize::MAX));
+        let none = Reader::new(b"<< /Size 2 >>").read_with_context::<Dict<'_>>(&ReaderContext::dummy()).unwrap();
+        assert_eq!(xref_stm_offset(&none), None);
     }
 
     #[test]

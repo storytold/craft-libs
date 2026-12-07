@@ -457,10 +457,12 @@ Cross-reference offsets past 2 GiB (`xref.rs`): the offset after the last `start
 `/Prev` (also when it is a reference to an object that holds the offset), were read as `i32`, so in a
 file larger than 2147483647 bytes an offset past that was refused, the file was taken for damaged and
 its table was rebuilt by scanning all of it (about three minutes for a 2.6 GiB file). They are read as
-`usize` (`/Prev` as `i64` first, then `usize`). `/XRefStm` is still read as `i32`. Tests:
+`usize` (`/Prev` and a hybrid file's `/XRefStm` as `i64` first, then `usize`). Tests:
 `xref::tests::find_last_xref_reads_an_offset_past_2_gib`,
-`xref::tests::prev_reads_an_offset_past_2_gib` and
-`xref::tests::prev_as_reference_to_an_object_holding_an_offset_past_2_gib_reads_that_offset`.
+`xref::tests::prev_reads_an_offset_past_2_gib`,
+`xref::tests::prev_as_reference_to_an_object_holding_an_offset_past_2_gib_reads_that_offset`,
+`xref::tests::xref_stm_reads_an_offset_past_2_gib` and
+`xref::tests::xref_stm_that_is_negative_is_out_of_range`.
 Streams without a readable `endstream`, ported from PdfCraft
 [bfaa20db](https://github.com/storytold/pdfcraft/commit/bfaa20db2) and
 [9e29af78](https://github.com/storytold/pdfcraft/commit/9e29af784) (hayro-syntax patch 36, in
