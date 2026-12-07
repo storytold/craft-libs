@@ -137,16 +137,22 @@ impl WheelGeometry {
 
     /// The part a press at `pos` takes: nothing beyond the ring's outer edge plus `grab_outer`,
     /// the ring from `grab_inner` inside its inner edge, the triangle within; a press inside the
-    /// triangle is the triangle's, also where its corners reach into the ring's grab.
-    pub fn part_at(&self, pos: Pos2, grab_outer: f32, grab_inner: f32) -> Option<WheelPart> {
+    /// triangle is the triangle's, also where its corners reach into the ring's grab, with the corners grown by
+    /// `corner_reach` as [`corner_reach`](Self::corner_reach) caps it (the press shape's own triangle).
+    pub fn part_at(&self, pos: Pos2, grab_outer: f32, grab_inner: f32, corner_reach: f32) -> Option<WheelPart> {
         let d = pos.distance(self.center);
         if !d.is_finite() || d > self.outer + grab_outer {
             None
-        } else if d >= self.inner - grab_inner && !inside_triangle(self.corners(0.0), pos) {
+        } else if d >= self.inner - grab_inner && !inside_triangle(self.corners(self.corner_reach(corner_reach)), pos) {
             Some(WheelPart::Ring)
         } else {
             Some(WheelPart::Triangle)
         }
+    }
+
+    /// How far the triangle's corners reach past it for a press: `reach`, at most half the ring's width.
+    pub fn corner_reach(&self, reach: f32) -> f32 {
+        reach.min((self.outer - self.inner) / 2.0).max(0.0)
     }
 
     /// The middle of the ring at `hue` degrees: where its knob sits.
@@ -490,7 +496,7 @@ impl Component for ColorWheel<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let geometry = ColorWheel::geometry(cx.style, rect);
         let reach = cx.style.grab;
-        let corner_reach = cx.style.corner_reach.min((geometry.outer - geometry.inner) / 2.0).max(0.0);
+        let corner_reach = geometry.corner_reach(cx.style.corner_reach);
         // The ring takes every press within its reach; the triangle takes the circle inside the ring's reach and the
         // triangle itself, whose corners reach into the ring's.
         cx.part(RING, HitShape::circle(geometry.center, geometry.outer + reach))

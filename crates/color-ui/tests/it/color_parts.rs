@@ -632,14 +632,18 @@ fn the_wheel_triangle_stays_put_while_the_hue_turns() {
     assert_eq!(picks[0], picks[1]);
 
     // The pure geometry agrees: just inside the top corner is the triangle, the same radius beside it the ring, and a
-    // point that isn't finite is nothing.
+    // point that isn't finite is nothing. A point 2 pt beyond the top corner, inside the corners' 4 pt reach, is the
+    // triangle's, as the press shape takes it.
     let geometry = WheelGeometry::new(Rect::from_min_size(Pos2::ZERO, vec2(200.0, 200.0)), 4.0, (8.0, 24.0), 0.09, 1.0);
     let [top, ..] = geometry.corners(0.0);
     let near = top + (geometry.center - top).normalized() * 0.5;
-    assert_eq!(geometry.part_at(near, 8.0, 8.0), Some(WheelPart::Triangle));
+    assert_eq!(geometry.part_at(near, 8.0, 8.0, 4.0), Some(WheelPart::Triangle));
     let beside = geometry.center + craft_color_ui::ui::hue_direction(120.0) * near.distance(geometry.center);
-    assert_eq!(geometry.part_at(beside, 8.0, 8.0), Some(WheelPart::Ring));
-    assert_eq!(geometry.part_at(Pos2::new(f32::NAN, 0.0), 8.0, 8.0), None);
+    assert_eq!(geometry.part_at(beside, 8.0, 8.0, 4.0), Some(WheelPart::Ring));
+    assert_eq!(geometry.part_at(Pos2::new(f32::NAN, 0.0), 8.0, 8.0, 4.0), None);
+    let beyond = top + (top - geometry.center).normalized() * 2.0;
+    assert_eq!(geometry.part_at(beyond, 8.0, 8.0, 4.0), Some(WheelPart::Triangle), "2 pt beyond the top corner is in its reach");
+    assert_eq!(geometry.part_at(beyond, 8.0, 8.0, 0.0), Some(WheelPart::Ring), "without a reach it is the ring's");
 }
 
 /// A colour as a host that keeps 8-bit colours stores it.
