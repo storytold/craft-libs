@@ -200,6 +200,21 @@ pub(super) fn parse_header(marker: u8, seg: &[u8]) -> Result<Header, Error> {
 /// buffer for every block of every component.
 pub(super) fn parse_frame(marker: u8, seg: &[u8], limits: &Limits) -> Result<Frame, Error> {
     let hd = parse_header(marker, seg)?;
+    check_frame(&hd, limits)?;
+    let (width, height, mcux, mcuy) = (hd.width, hd.height, hd.mcux, hd.mcuy);
+    let mut comps = Vec::with_capacity(hd.comps.len());
+    for &(id, h, v, tq) in &hd.comps {
+        let (bw, bh) = (mcux * h, mcuy * v);
+        let blocks = bw.checked_mul(bh).ok_or_else(|| Error::LimitExceeded("too many blocks".into()))?;
+        let (cw, ch) = hd.samples(h, v);
+        comps.push(Component { id, h, v, tq, cw, ch, bw, bh, coefs: vec![[0; 64]; blocks], quant: None });
+    }
+    let Header { arithmetic, progressive, precision, hmax, vmax, .. } = hd;
+    Ok(Frame { arithmetic, progressive, precision, width, height, hmax, vmax, mcux, mcuy, comps })
+}
+
+/// The whole-image decode's check of the frame `hd` against `limits`.
+pub(super) fn check_frame(hd: &Header, limits: &Limits) -> Result<(), Error> {
     let (width, height, mcux, mcuy) = (hd.width, hd.height, hd.mcux, hd.mcuy);
     let bytes_per_pixel = hd.comps.len() as u64 * if hd.precision > 8 { 2 } else { 1 };
     limits.check(width, height, bytes_per_pixel)?;
@@ -218,13 +233,5 @@ pub(super) fn parse_frame(marker: u8, seg: &[u8], limits: &Limits) -> Result<Fra
     if total > cap {
         return Err(Error::LimitExceeded(format!("{total} bytes of decoder buffers and output exceed the limit of {cap}")));
     }
-    let mut comps = Vec::with_capacity(hd.comps.len());
-    for &(id, h, v, tq) in &hd.comps {
-        let (bw, bh) = (mcux * h, mcuy * v);
-        let blocks = bw.checked_mul(bh).ok_or_else(|| Error::LimitExceeded("too many blocks".into()))?;
-        let (cw, ch) = hd.samples(h, v);
-        comps.push(Component { id, h, v, tq, cw, ch, bw, bh, coefs: vec![[0; 64]; blocks], quant: None });
-    }
-    let Header { arithmetic, progressive, precision, hmax, vmax, .. } = hd;
-    Ok(Frame { arithmetic, progressive, precision, width, height, hmax, vmax, mcux, mcuy, comps })
+    Ok(())
 }

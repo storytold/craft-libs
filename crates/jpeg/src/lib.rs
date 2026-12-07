@@ -363,6 +363,16 @@ pub fn decode_reduced(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>
 /// Damaged entropy-coded data after at least one decoded MCU returns `Ok` with
 /// [`Decoded::damaged`] set; a stream that yields no image data returns an error.
 pub fn decode(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>) -> Result<Decoded, Error> {
+    match bands::decode_whole(bytes, limits, adobe_transform) {
+        Some(d) => Ok(d),
+        None => decode_whole_image(bytes, limits, adobe_transform),
+    }
+}
+
+/// [`decode`] through whole-image buffers: every scan into the coefficients of every block,
+/// then the reconstruction of the frame. Every frame type goes this way; the common one goes
+/// through [`Bands`] when that gives the same result.
+fn decode_whole_image(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>) -> Result<Decoded, Error> {
     let (frame, tables, damaged) = decode_coefficients(bytes, limits)?;
     let (width, height) = (frame.width as u32, frame.height as u32);
     let (components, samples) = render(frame, &tables, adobe_transform)?;
