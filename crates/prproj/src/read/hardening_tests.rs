@@ -23,3 +23,15 @@ fn a_comment_inside_a_value_does_not_cut_it_short() {
     assert_eq!(first_item(&doc).media_path, first_item(&plain).media_path);
     assert_eq!(first_item(&doc).end, first_item(&plain).end);
 }
+
+#[test]
+fn an_empty_actual_media_path_falls_back_to_the_file_path() {
+    let xml = fixture().replace(
+        "<ActualMediaFilePath>/missing/camera.mov</ActualMediaFilePath>",
+        "<ActualMediaFilePath></ActualMediaFilePath><FilePath>/missing/camera.mov</FilePath>",
+    );
+    let (doc, _) = read_test(xml.as_bytes()).unwrap();
+    let (plain, _) = read_test(fixture().as_bytes()).unwrap();
+    assert!(first_item(&plain).media_path.is_some());
+    assert_eq!(first_item(&doc).media_path, first_item(&plain).media_path);
+}

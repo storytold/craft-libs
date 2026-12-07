@@ -488,9 +488,10 @@ fn media_path(n: Node<'_, '_>, base_dir: Option<&str>) -> Option<String> {
     Some(craft_timeline::path::resolve_path(&stored, base_dir))
 }
 
-/// A `Media` object's saved path: `ActualMediaFilePath`, else `FilePath`.
+/// A `Media` object's saved path: `ActualMediaFilePath`, else `FilePath`. An empty
+/// `ActualMediaFilePath` counts as absent.
 fn stored_media_path<'a>(n: Node<'a, '_>) -> Option<Cow<'a, str>> {
-    child_text(n, "ActualMediaFilePath").or_else(|| child_text(n, "FilePath"))
+    child_text(n, "ActualMediaFilePath").filter(|p| !p.is_empty()).or_else(|| child_text(n, "FilePath"))
 }
 
 /// The four-character code generated media stores as its decimal "file path", if it has one.
