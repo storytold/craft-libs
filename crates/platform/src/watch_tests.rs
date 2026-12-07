@@ -25,6 +25,25 @@ fn file(dir: &TempDir, name: &str, content: &str) -> PathBuf {
     path
 }
 
+#[test]
+fn a_file_added_to_a_watched_folder_is_reported() {
+    let dir = TempDir::new("craft-watch-folder").unwrap();
+    let mut watch = watcher();
+    watch.set([(1, dir.path().to_path_buf())]);
+    settle(&mut watch);
+    assert!(watch.take_changes().is_empty());
+    file(&dir, "new.txt", "content");
+    watch.tick();
+    assert!(watch.take_changes().is_empty());
+    watch.tick();
+    let changes = watch.take_changes();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, 1);
+    assert!(changes[0].bytes.is_none());
+    settle(&mut watch);
+    assert!(watch.take_changes().is_empty());
+}
+
 // A file rewritten by another writer is reported once it has stayed the same for SETTLE; the
 // version recorded with known_now after the app's own save is never reported.
 #[test]
@@ -210,6 +229,28 @@ fn a_stamp_only_version_is_recorded_without_a_digest() {
     assert!(watch.disk_differs(&1, &path, None), "another writer's edit");
     assert!(watch.check_disk(&1, &path, None).wait(), "another writer's edit, without the bytes");
     assert!(!watch.check_disk(&1, &path, Some(std::sync::Arc::new(b"edited text".to_vec()))).wait(), "the bytes the app passes");
+}
+
+// A version recorded with the digest of the bytes the app wrote keeps that digest when another app
+// put the same bytes back as a new file before the app recorded it: the file is not read for the
+// digest, and the same bytes are not a change on disk. Other bytes of the same length are.
+#[cfg(unix)]
+#[test]
+fn a_digest_of_the_written_bytes_survives_a_rewrite_before_it_is_recorded() {
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let path = file(&dir, "doc.txt", "saved");
+    let written = FileStamp::at(&path);
+    replace(&path, "saved");
+    let mut watch = FileWatch::<u32>::new(Wake::none());
+    watch.known_as_digest(1, &path, written, content_digest(b"saved"));
+    assert!(watch.wait_for_digest(&1), "the version has the digest the app gave");
+    assert!(!watch.check_disk(&1, &path, None).wait(), "the same bytes as a new file");
+    replace(&path, "other");
+    assert!(watch.check_disk(&1, &path, None).wait(), "other bytes of the same length");
+
+    // Without a stamp the digest is dropped, as with known_as.
+    watch.known_as_digest(1, &path, None, content_digest(b"other"));
+    assert!(!watch.wait_for_digest(&1), "no version, no digest");
 }
 
 // A version read without a stamp (the file was missing when its stamp was taken) drops the digest

@@ -1786,6 +1786,34 @@ fn a_rename_left_open_stays_with_its_document() {
     assert!(!edits.borrow().iter().any(|edit| matches!(edit, SwatchEdit::Rename { .. })), "nothing is renamed: {:?}", edits.borrow());
 }
 
+/// A panel in a popover, which takes its width from its content, with `columns` set is as tall as its swatches at
+/// that width: the popover ends well above the bottom of a tall window, and a taller window does not make it taller.
+#[trial]
+fn a_swatches_popover_with_columns_is_as_tall_as_its_swatches() {
+    use craft_ui::popover::Popover;
+    let entries = (0..60_u8).map(|i| SwatchEntry::new(format!("Swatch {i}"), SwatchColor::Rgb([f32::from(i) / 60.0, 0.5, 0.5]))).collect();
+    let groups = vec![SwatchGroup { name: "Basics".to_owned(), entries }];
+    let mut state = SwatchesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Swatches").show(ui).response;
+        let _ = Popover::new("Swatch popover", Bind::given(true)).opened_by(&opener).collection_body().show(ui, |ui, _| {
+            let _ = SwatchesPanel::new(&groups, Bind::bound(&mut state), RED).columns(8).show(ui);
+        });
+    });
+    let popover = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        fixture.by_role(Role::DIALOG).into_iter().find(|t| tree.name_of(t.node) == Some("Swatch popover")).map(|t| t.rect)
+    };
+    let mut heights = Vec::new();
+    for tall in [900.0, 1800.0] {
+        fixture.room(Vec2::new(600.0, tall)).settle();
+        let rect = popover(&fixture).expect("the popover shows");
+        assert!(rect.bottom() < tall / 2.0, "the popover {rect:?} ends well above the bottom of a window {tall} tall");
+        heights.push(rect.height());
+    }
+    assert!((heights[0] - heights[1]).abs() < 1.0, "a taller window leaves the popover's height alone: {heights:?}");
+}
+
 #[trial]
 fn opt_in_reports_only_rejected_swatch_and_group_renames() {
     use craft_ui::patterns::presets::{PresetEvent, PresetView};
