@@ -837,7 +837,7 @@ fn adjustment_layers_are_read_as_adjustment_layers() {
 }
 // Hand-written project panel: Project → RootProjectItem → ClipProjectItem → MasterClip, whose
 // clip's media source carries the subclip boundaries.
-fn subclip_fixture(boundaries: &str) -> String {
+pub(super) fn subclip_fixture(boundaries: &str) -> String {
     fixture().replace(
         "</PremiereData>",
         &format!(

@@ -154,21 +154,30 @@ impl<'a, 'i> Walk<'a, 'i, '_> {
         }
         // A subclip's boundaries are on the media source that has them; otherwise the first media source.
         let content = |s: Node<'a, 'i>| child(s, "MediaSource").and_then(|m| child(m, "Content"));
-        let bounded = sources.iter().find(|(s, _)| content(*s).and_then(|c| child(c, "StartBoundary")).is_some());
+        let boundary = |s: Node<'a, 'i>| content(s).is_some_and(|c| child(c, "StartBoundary").is_some() || child(c, "EndBoundary").is_some());
+        let bounded = sources.iter().find(|(s, _)| boundary(*s));
         let Some(&(source, out)) = bounded.or_else(|| sources.iter().find(|(s, _)| child(*s, "MediaSource").is_some())) else { return Ok(None) };
-        if let Some(content) = content(source)
-            && let (Some(start), Some(end)) = (child_text(content, "StartBoundary"), child_text(content, "EndBoundary"))
-        {
-            let bound = |s: &str| s.parse::<i64>().ok().filter(|t| (0..=Tick::MAX.0).contains(t)).map(Tick);
-            let (Some(start), Some(end)) = (bound(&start), bound(&end)) else {
-                warning(self.report, format!("{}: subclip boundaries could not be read; subclip skipped", entry.name));
-                return Ok(None);
-            };
-            if end <= start {
-                warning(self.report, format!("{}: subclip ends before it starts; subclip skipped", entry.name));
-                return Ok(None);
+        if let Some(content) = content(source) {
+            match (child_text(content, "StartBoundary"), child_text(content, "EndBoundary")) {
+                (None, None) => {}
+                (Some(start), Some(end)) => {
+                    let bound = |s: &str| s.parse::<i64>().ok().filter(|t| (0..=Tick::MAX.0).contains(t)).map(Tick);
+                    let (Some(start), Some(end)) = (bound(&start), bound(&end)) else {
+                        warning(self.report, format!("{}: subclip boundaries could not be read; subclip skipped", entry.name));
+                        return Ok(None);
+                    };
+                    if end <= start {
+                        warning(self.report, format!("{}: subclip ends before it starts; subclip skipped", entry.name));
+                        return Ok(None);
+                    }
+                    entry.subclip = Some(SubclipRange { start, end, hard: flag(content, "BoundariesAreHard") });
+                }
+                // Read as whole media, a range with one end would play the clip the subclip trims.
+                _ => {
+                    warning(self.report, format!("{}: subclip has only one boundary; subclip skipped", entry.name));
+                    return Ok(None);
+                }
             }
-            entry.subclip = Some(SubclipRange { start, end, hard: flag(content, "BoundariesAreHard") });
         }
         // An adjustment layer's master clip is flagged over generated black video.
         if entry.subclip.is_none() && flag(master, "IsAdjustmentLayer") {

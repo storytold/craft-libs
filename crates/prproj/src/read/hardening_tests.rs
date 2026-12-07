@@ -122,3 +122,17 @@ fn a_mute_stored_only_as_a_start_keyframe_is_reported() {
     // An explicit CurrentValue stays authoritative.
     assert!(!warned("<CurrentValue>false</CurrentValue><StartKeyframe>-100,1,0,0</StartKeyframe>"));
 }
+
+#[test]
+fn a_subclip_with_one_boundary_is_skipped_not_read_as_whole_media() {
+    use super::unit_tests::subclip_fixture;
+    let t = TICKS_PER_SECOND;
+    let (whole, _) =
+        read_test(subclip_fixture(&format!("<StartBoundary>{t}</StartBoundary><EndBoundary>{}</EndBoundary>", 3 * t)).as_bytes()).unwrap();
+    assert!(whole.items.iter().any(|e| e.name == "Answer" && e.subclip.is_some()));
+    for one in [format!("<StartBoundary>{t}</StartBoundary>"), format!("<EndBoundary>{t}</EndBoundary>")] {
+        let (doc, report) = read_test(subclip_fixture(&one).as_bytes()).unwrap();
+        assert!(doc.items.iter().all(|e| e.name != "Answer"), "{one}: {:?}", doc.items);
+        assert!(report.mentions("Answer") && report.mentions("one boundary"), "{one}: {report:?}");
+    }
+}
