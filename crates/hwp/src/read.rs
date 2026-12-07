@@ -899,7 +899,7 @@ fn para_shapes(r: &Records, ref_list: &mut Element, recs: &[usize]) {
         let (a3, ls) = if d.len() >= 54 { (u32_(d, 46), u32_(d, 50)) } else { (a1 & 3, old_ls) };
         // a line height (fixed, least, or space between lines) is stored doubled, like the
         // margins: Hancom's viewer drew a least height of 6000 as 30pt
-        let ls = if a3 & 0x1F == 0 { ls } else { ls / 2 };
+        let ls = if matches!(a3 & 0x1F, 1..=3) { ls / 2 } else { ls };
         // bits 9-15: the minimum space width (Hancom: 공백 최소값; public specification, table 44)
         let mut pp = el!("hh:paraPr", "id" => i, "tabPrIDRef" => u16_(d, 28), "condense" => (a1 >> 9) & 0x7F);
         push(&mut pp, el!("hh:align", "horizontal" => pick(ALIGNS, (a1 >> 2) & 7, "JUSTIFY")));
