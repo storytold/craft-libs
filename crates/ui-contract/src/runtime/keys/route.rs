@@ -660,7 +660,8 @@ pub(crate) fn layout_of(ctx: &Context) -> Layout {
 /// Takes the shortcut events the key stage left to the app this pass, for the dispatcher at H7.
 ///
 /// A press of a chord a chrome command is rebound to fires that command here: it toggles the running viewport's panels
-/// and goes no further.
+/// and goes no further. A bare Tab never does: the panels' Tab is the nav leg's, behind `tab_toggles_now`, and a bare Tab
+/// reaches this list only when the focused stop kept it, so the press is the stop's.
 pub(crate) fn take_shortcuts(ctx: &Context) -> Shortcuts {
     let mut shortcuts = current(ctx, |stage| std::mem::take(&mut stage.shortcuts));
     let viewport = crate::runtime::egui::pass::current_viewport(ctx);
@@ -668,7 +669,8 @@ pub(crate) fn take_shortcuts(ctx: &Context) -> Shortcuts {
         .keys
         .iter()
         .map(|shortcut| {
-            let toggle = (shortcut.phase == FirePhase::Press).then(|| chrome_toggle_of(ctx, &shortcut.input)).flatten();
+            let fires = shortcut.phase == FirePhase::Press && !bare_tab(&shortcut.input);
+            let toggle = fires.then(|| chrome_toggle_of(ctx, &shortcut.input)).flatten();
             toggle.inspect(|toggle| request_chrome_toggle(ctx, viewport, *toggle)).is_none()
         })
         .collect();
@@ -676,6 +678,12 @@ pub(crate) fn take_shortcuts(ctx: &Context) -> Shortcuts {
     let mut stays = kept.iter().copied();
     shortcuts.keys.retain(|_| stays.next().unwrap_or(true));
     shortcuts
+}
+
+/// Tab with no modifier but Shift.
+fn bare_tab(input: &KeyInput) -> bool {
+    let Mods { cmd, ctrl, alt, .. } = input.mods;
+    !(cmd || ctrl || alt) && (input.typed == Some(Key::Tab) || input.physical == Some(Key::Tab))
 }
 
 /// Records that the shortcut dispatcher fired a command for the press `input` in the running pass, or holds it for a

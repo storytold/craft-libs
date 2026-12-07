@@ -849,6 +849,16 @@ pub(crate) fn record_layer_widget(ctx: &Context, widget: Id) {
     });
 }
 
+/// Holds `rect` on `ui`'s layer for the root `id`: a shape there takes a click and a drag, so the roots registered on
+/// the layer before it (a canvas drawn underneath, one that takes only drags too) lose the press and the hover there,
+/// and the roots registered after it (what the caller shows over it) keep theirs, their drags included. Nothing handles
+/// the root's press: a press on none of the later roots ends there. A dock drawn over a host's canvas holds its rect
+/// so, and a press on its empty body never reaches the canvas.
+pub fn hold_ground(ui: &egui::Ui, id: Id, rect: Rect) {
+    let shape = Shape::new(craft_behavior::HitShape::Rect(rect), craft_behavior::Sense::PRESS, id, None, craft_behavior::HitPriority::BODY, 0);
+    record_shapes_in(ui.ctx(), pass::current_viewport(ui.ctx()), ui.layer_id(), id, ui.clip_rect(), [shape]);
+}
+
 /// Records that what the running pass shows in `rect` (screen points) follows the pointer: a cursor drawn at the
 /// pointer, a readout of the point under it. A pointer move into, out of or within `rect` runs a pass even when
 /// nothing under the pointer changes ([`gate_pointer_moves`]).

@@ -1,7 +1,7 @@
 //! [`MagneticLassoTool`]: an outline that snaps to the edges the app's [`EdgeTracer`] finds.
 
 use craft_behavior::geometry::SelectionOperation;
-use craft_behavior::{CancelReason, Cursor, PaintedCursor, PointerGlyph};
+use craft_behavior::{CancelReason, Cursor, CursorBadge, PaintedCursor, PointerGlyph};
 use craft_keymap::{Key, Mods};
 use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::primitives::{Draw, PaintShape, StrokeWidth, ToolIcon};
@@ -9,6 +9,7 @@ use egui::{CornerRadius, Pos2, Rect as ScreenRect, Vec2};
 use kurbo::Point;
 use serde::{Deserialize, Serialize};
 
+use super::drag::{PressRule, cmd_move_cursor, cursor_over};
 use super::lasso::{DraftKey, draft_command, outline_access};
 use super::{Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectionProbe, SelectionShape};
 
@@ -149,6 +150,8 @@ struct MagneticOutline {
     down: bool,
     /// The pointer's last position (the trail ends at a fastened point instead after one fastens).
     pointer: Point,
+    /// Where the press that began the outline was (the first point is the edge near it).
+    began: Point,
 }
 
 impl MagneticOutline {
@@ -190,9 +193,19 @@ impl MagneticOutline {
         }
     }
 
-    /// `p` is within `radius` of the first point of an outline long enough to close.
-    fn near_start(&self, p: Point, radius: f64) -> bool {
-        self.path.first().is_some_and(|&first| first.distance(p) <= radius) && length(&self.path) + length(&self.live) > 2.0 * radius
+    /// Screen position `pointer` is within [`CLOSE_REACH`] screen points on both axes (an upright square, also on a
+    /// rotated or mirrored view) of the first point or of the press that placed it, and the outline is long enough to
+    /// close. The first point snaps to the edge, a few points from that press, and a press back where the outline began
+    /// closes it too.
+    fn near_start(&self, pointer: Pos2, place: &Place) -> bool {
+        // A hair over the reach, so an offset of exactly the reach counts after the screen-to-document round trip.
+        let reach = CLOSE_REACH + 1e-3;
+        let within = |q: Point| {
+            let d = place.screen(q) - pointer;
+            f64::from(d.x.abs()) <= reach && f64::from(d.y.abs()) <= reach
+        };
+        (self.path.first().is_some_and(|&first| within(first)) || within(self.began))
+            && length(&self.path) + length(&self.live) > 2.0 * close_radius(place)
     }
 }
 
@@ -260,9 +273,10 @@ fn pen_pressure(pointer: &ToolPointer) -> Option<f32> {
 /// outline of fewer than 3 points commits nothing. A document change or [`reset`](Self::reset)
 /// drops it. No selection drag: a press inside the selection draws.
 ///
-/// Drawn: the outline as ants, a square with an edge at each fastening point, and over the first point the closing
-/// ring beside the pointer. The cursor is the lasso icon; under the canvas's precise cursor (Other Cursors > Precise,
-/// swapped by Caps Lock: `ToolContext::precise`) it is the width circle.
+/// Drawn: the outline as ants and a square with an edge at each fastening point. The cursor is the lasso icon; under
+/// the canvas's precise cursor (Other Cursors > Precise, swapped by Caps Lock: `ToolContext::precise`) it is the width
+/// circle. Where a click closes the outline, and while Cmd is held with one open, it is the lasso icon with the close
+/// badge.
 #[derive(Clone, Debug)]
 pub struct MagneticLassoTool<T> {
     tracer: T,
@@ -511,17 +525,43 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         if self.tool.outline.as_ref().is_some_and(|o| !o.down) { ToolClaims::NONE.keyboard().deletes() } else { ToolClaims::NONE }
     }
 
-    /// The width circle under the canvas's precise cursor (`width * zoom`, at least the slop); otherwise the arrow on
-    /// the pointer with the lasso icon beside it and the operation's badge: the Lasso's icon during a freehand segment,
-    /// the Polygonal Lasso's in straight-segment mode.
+    /// With no outline open, over the selection: the Lasso's cursors there ([`cursor_over`]: the move cursor, the
+    /// scissors with Cmd and Cmd+Shift, the copy badge with Cmd+Alt), also under the precise cursor. With an outline
+    /// open, where a click closes it and while Cmd is held: the close badge. Otherwise the width circle under the
+    /// canvas's precise cursor (`width * zoom`, at least the slop), else the arrow on the pointer with the lasso icon
+    /// beside it and the operation's badge: the Lasso's icon during a freehand segment, the Polygonal Lasso's in
+    /// straight-segment mode. With no outline open, Cmd outside the selection shows the Move tool's cursor
+    /// (`cmd_move_cursor`).
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
+        if tool.outline.is_none()
+            && let (Some(pointer), Some(place)) = (cx.pointer, Place::of(cx))
+        {
+            // Only the cursor: what a press there does is unchanged.
+            if let Some(over) = cursor_over(self.probe, place.doc(pointer.pos), cx.mods, tool.bar, PressRule::Drags, None) {
+                return over;
+            }
+        }
+        if let Some(o) = &tool.outline
+            && let Some(place) = Place::of(cx)
+            && (cx.mods.cmd || cx.pointer.is_some_and(|pointer| o.near_start(pointer.pos, &place)))
+        {
+            // Where a click closes the outline, and while Cmd is held: the close badge, also under the precise cursor.
+            return PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, ToolIcon::MagneticLasso.icon(), Some(CursorBadge::Close)).into();
+        }
         if cx.precise()
             && let Some(place) = Place::of(cx)
         {
             let (min, max) = MagneticSettings::WIDTH_RANGE;
             let radius = (f64::from(tool.settings.width.clamp(min, max)) * place.zoom()) as f32;
             return PaintedCursor::circle(radius.max(cx.slop)).into();
+        }
+        // With no outline open, a Cmd press outside the selection goes to the Move tool, so its cursor shows.
+        if tool.outline.is_none()
+            && let (Some(pointer), Some(place)) = (cx.pointer, Place::of(cx))
+            && let Some(cursor) = cmd_move_cursor(self.probe, place.doc(pointer.pos), cx.mods)
+        {
+            return cursor;
         }
         let badge = match &tool.outline {
             Some(o) => o.operation.badge(),
@@ -562,10 +602,11 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
                 alt_press: false,
                 down: true,
                 pointer: p,
+                began: p,
             });
             return ToolAction::Claimed;
         };
-        if pointer.clicks >= 2 || o.near_start(p, close_radius(&place)) {
+        if pointer.clicks >= 2 || o.near_start(pointer.pos, &place) {
             tool.close(pointer.mods.alt);
             return ToolAction::Claimed;
         }
@@ -670,8 +711,7 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         true
     }
 
-    /// The outline as ants, a square at each fastening point and the closing ring beside the pointer over the first
-    /// point.
+    /// The outline as ants and a square at each fastening point (the cursor shows where a click closes).
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let (Some(o), Some(place)) = (&self.tool.outline, Place::of(cx)) else { return };
         let points: Vec<Pos2> = o.points().map(|at| place.screen(at)).collect();
@@ -685,14 +725,6 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
             let square = PaintShape::Rect(ScreenRect::from_center_size(at, side), CornerRadius::ZERO);
             draw.fill(&square, style.color(overlay.handle_fill));
             draw.stroke(&square, StrokeWidth::Thin, style.color(overlay.handle_stroke));
-        }
-        if let Some(pointer) = cx.pointer
-            && o.near_start(place.doc(pointer.pos), close_radius(&place))
-        {
-            // The closing cursor: a small circle beside the pointer.
-            let ring = PaintShape::Circle(pointer.pos + side, tokens.shape.radius.sm);
-            draw.stroke(&ring, StrokeWidth::Medium, style.color(overlay.halo));
-            draw.stroke(&ring, StrokeWidth::Thin, style.color(overlay.handle_fill));
         }
     }
 
@@ -708,9 +740,9 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
     }
 }
 
-/// How near the first point a press closes the outline, in screen points. Wider than the slop: the first point snaps
-/// to the edge, a few points from the press that placed it, and a press back where the outline began closes it.
-const CLOSE_REACH: f64 = 8.0;
+/// How near the first point a press closes the outline, in screen points on each axis: a 7 x 7 square around it. The
+/// cursor shows the close badge in the same square.
+const CLOSE_REACH: f64 = 3.0;
 
 /// [`CLOSE_REACH`] in document units.
 fn close_radius(place: &Place) -> f64 {

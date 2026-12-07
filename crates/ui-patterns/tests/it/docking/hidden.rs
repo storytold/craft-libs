@@ -124,3 +124,17 @@ fn a_revealed_edge_shows_its_dock_alone_under_tab_and_shift_tab() {
         assert_eq!(under(None), BTreeSet::from([CANVAS]), "{keys}: with no edge revealed no dock shows");
     }
 }
+
+/// photocraft#16843: after Shift+Tab the host names the panels that stay (the toolbar, a floating palette); the end
+/// edge's reveal still shows the whole end dock, and the named panels stay.
+#[trial]
+fn a_revealed_edge_after_shift_tab_shows_its_whole_dock_beside_what_the_host_keeps() {
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let shift_tab = ShellCx::detached(WindowKey::main(), BodyMode::Normal, room).with_panels_hidden(true);
+    assert_eq!(
+        shown_under(shift_tab.clone().with_edge_reveal(RevealEdge::End, true), true),
+        BTreeSet::from([CANVAS, TOOLBAR, LAYERS, PALETTE]),
+        "the end edge shows Layers, and the toolbar and the palette the host keeps stay"
+    );
+    assert_eq!(shown_under(shift_tab, true), BTreeSet::from([CANVAS, TOOLBAR, PALETTE]), "with no edge revealed the end dock stays hidden");
+}
