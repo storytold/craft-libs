@@ -148,7 +148,11 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
     /// measured (photocraft#20371). Otherwise the lassos' shared cursor with the Polygonal Lasso's icon.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
-        if tool.draft.is_open()
+        // An Alt drag back over the first vertex still draws freehand (no click closes there), so the Lasso's icon wins
+        // over the close cursor until the button is up (photocraft#20371).
+        let freehand = tool.draft.is_down() && tool.adding && !tool.alt_start && cx.mods.alt;
+        if !freehand
+            && tool.draft.is_open()
             && let Some(place) = Place::of(cx)
             && (cx.mods.cmd
                 || cx.pointer.is_some_and(|pointer| tool.draft.near_start(DraftPoint::new(place.doc(pointer.pos), cx.mods, place.zoom()))))
@@ -156,7 +160,6 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
             return PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, ToolIcon::PolygonalLasso.icon(), Some(CursorBadge::Close)).into();
         }
         let rule = PressRule::Clicks { outline_open: tool.draft.is_open() };
-        let freehand = tool.draft.is_down() && tool.adding && !tool.alt_start && cx.mods.alt;
         let shown = LassoCursor {
             icon: if freehand { ToolIcon::Lasso } else { ToolIcon::PolygonalLasso },
             draft: &tool.draft,

@@ -1446,6 +1446,10 @@ fn a_polygonal_lasso_alt_drag_shows_the_lasso_icon() {
         down(&mut rig, (200.0, 150.0), Mods::ALT);
         drag_to(&mut rig, (220.0, 170.0), Mods::ALT);
         assert_eq!(shown(cursor_now(&mut rig)), (if lasso { ToolIcon::Lasso.icon() } else { polygon() }, badge), "{what}: Alt with the button down");
+        if lasso {
+            drag_to(&mut rig, (101.0, 101.0), Mods::ALT);
+            assert_eq!(shown(cursor_now(&mut rig)), (ToolIcon::Lasso.icon(), badge), "{what}: over the first vertex");
+        }
         up(&mut rig, (220.0, 170.0), Mods::ALT);
         assert!(matches!(rig.tool().phase(), SelectPhase::Outline { .. }), "{what}: the outline stays open");
         assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: after the release");
