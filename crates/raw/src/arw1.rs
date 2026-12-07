@@ -2,7 +2,7 @@
 //! difference stream. DNGPrivateData points to a Minolta MRI block directory.
 //! Layout and predictions verified against LibRaw's command-line output on
 //! raw.pixls.us sample 2346 (CC0) and a second local A100 capture.
-//! Format overview: https://github.com/ybouane/flashraw/blob/main/docs/formats/sony.md
+//! Format overview: <https://github.com/ybouane/flashraw/blob/main/docs/formats/sony.md>
 
 use crate::{BlackLevel, Camera, Cfa, LevelSource, LevelSources, Limits, Mode, Orientation, RawData, RawError, RawFormat, RawImage, Rect, Result};
 use craft_tiff::{Ifd, tags as t};
