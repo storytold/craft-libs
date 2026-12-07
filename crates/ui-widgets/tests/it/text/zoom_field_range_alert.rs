@@ -28,8 +28,13 @@ struct After {
 
 /// Types `entry` into a focused zoom field at 100 % over `document` and presses Enter.
 fn enter(document: Size, clamp: bool, entry: &str) -> After {
+    enter_from(document, 1.0, clamp, entry)
+}
+
+/// Types `entry` into a focused zoom field at the zoom `start` (1.0 is 100 %) over `document` and presses Enter.
+fn enter_from(document: Size, start: f64, clamp: bool, entry: &str) -> After {
     let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
-    let view = Rc::new(Cell::new(CanvasView::new(canvas, Point::new(document.width / 2.0, document.height / 2.0), 1.0)));
+    let view = Rc::new(Cell::new(CanvasView::new(canvas, Point::new(document.width / 2.0, document.height / 2.0), start)));
     let pixels_per_point = Rc::new(Cell::new(1.0f32));
     let reported = Rc::new(RefCell::new(None));
     let (app, scale, seen) = (view.clone(), pixels_per_point.clone(), reported.clone());
@@ -84,6 +89,21 @@ fn zero_negative_and_tiny_entries_apply_the_bottom_and_report_the_range() {
     let small = enter(Size::new(10.0, 10.0), true, "1");
     let invalid = small.invalid.clone().unwrap_or_else(|| panic!("the range is reported: {small:?}"));
     assert!(close(small.zoom, 20.0) && close(invalid.low, 20.0), "{small:?}");
+}
+
+/// A view left below the document's range (10 % on a 10 x 10 document, whose range starts at 20 %) widens the field's
+/// own range, but an entry still applies within the document's range: one that lands on its low end alerts and names
+/// that end, not the current zoom.
+#[trial]
+fn below_the_range_the_alert_names_the_end_the_zoom_applies() {
+    let small = Size::new(10.0, 10.0);
+    for entry in ["15", "0"] {
+        let after = enter_from(small, 0.1, true, entry);
+        let invalid = after.invalid.clone().unwrap_or_else(|| panic!("{entry}: the range is reported: {after:?}"));
+        assert!(close(invalid.low, after.zoom) && after.zoom > 15.0, "{entry}: the alert names the low end applied: {after:?}");
+    }
+    let inside = enter_from(small, 0.1, true, "50");
+    assert!(close(inside.zoom, 50.0) && inside.invalid.is_none(), "{inside:?}");
 }
 
 /// An entry at an end or inside the range is no alert.

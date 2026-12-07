@@ -43,6 +43,35 @@ fn zoom_after(entry: &str) -> (f64, bool) {
     (zoom::device(&view, pixels_per_point.get()) * 100.0, moved)
 }
 
+/// The zoom in percent after `entry` is typed into the focused field at 100 % and left uncommitted.
+fn zoom_while_typing(entry: &str) -> f64 {
+    let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let view = Rc::new(Cell::new(CanvasView::new(canvas, Point::new(1000.0, 750.0), 1.0)));
+    let pixels_per_point = Rc::new(Cell::new(1.0f32));
+    let (app, scale) = (view.clone(), pixels_per_point.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        scale.set(Env::of(ui).scale.0);
+        let out = ZoomField::new(ZOOM, Some(app.get()), DOCUMENT).show(ui);
+        if let Some(landed) = out.view.landed() {
+            app.set(*landed);
+        }
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text(entry);
+    fixture.settle();
+    zoom::device(&view.get(), pixels_per_point.get()) * 100.0
+}
+
+/// A ratio applies on Enter only, as `a/b` does: typing `1:2` leaves the zoom where typing `1/2` leaves it.
+#[trial]
+fn a_colon_ratio_waits_for_enter_like_a_slash_ratio() {
+    let (colon, slash) = (zoom_while_typing("1:2"), zoom_while_typing("1/2"));
+    assert!((colon - slash).abs() < 1e-6, "1:2 while typing: {colon} %, 1/2: {slash} %");
+    assert!((colon - 50.0).abs() > 1e-6, "1:2 does not apply before Enter: {colon} %");
+}
+
 /// Each row: the entry and the zoom it commits. A ratio past the zoom range is held to it, as every other entry is.
 #[trial]
 fn a_colon_ratio_is_the_zoom_a_over_b() {
