@@ -23,6 +23,7 @@ mod write;
 mod xml;
 
 pub use error::HwpxError;
+pub use write::SaveReport;
 
 /// Whether `bytes` look like an HWPX document: a ZIP archive whose `mimetype` names HWP, or
 /// which holds HWPX section parts.
@@ -50,12 +51,18 @@ pub fn write(doc: &craft_wordmodel::Document) -> Result<Vec<u8>, HwpxError> {
 
 /// [`write`] with options.
 pub fn write_with(doc: &craft_wordmodel::Document, opts: &WriteOptions) -> Result<Vec<u8>, HwpxError> {
+    write_reported(doc, opts).map(|(bytes, _)| bytes)
+}
+
+/// [`write_with`], also returning what the save wrote and what it left out, for an app to show
+/// (what is left out is logged as well).
+pub fn write_reported(doc: &craft_wordmodel::Document, opts: &WriteOptions) -> Result<(Vec<u8>, SaveReport), HwpxError> {
     let (bytes, report) = match doc.passthrough.get(PACKAGE_KEY) {
         Some(original) => write::back::write_back(original, doc, opts.hangul_font)?,
         None => write::new::from_document(doc, opts.hangul_font)?,
     };
     report.log();
-    Ok(bytes)
+    Ok((bytes, report))
 }
 
 /// Options for [`write_with`].

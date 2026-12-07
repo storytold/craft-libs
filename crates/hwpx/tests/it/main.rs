@@ -1,4 +1,6 @@
 //! craft-hwpx integration tests: damaged packages, and the documents of a local sample folder.
+//!
+//! 본 제품은 한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.
 
 use craft_testkit::hostile::{HammerConfig, hammer};
 
@@ -192,4 +194,34 @@ fn extreme_numbers_never_panic() {
         let _ = craft_hwpx::read(&package(h, SECTION));
     }));
     assert!(failed.is_empty(), "panicked: {failed:?}");
+}
+
+/// A table whose cells hold no paragraph (the reader gives each an empty one, which the file
+/// doesn't have) is kept as it is when it didn't change: it isn't taken for a new table and
+/// written a second time beside the original.
+#[test]
+fn an_unchanged_table_without_paragraphs_is_kept_once() {
+    let ns = r#"xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section""#;
+    let cell = |c: usize| {
+        format!(
+            r#"<hp:tc borderFillIDRef="1"><hp:subList/><hp:cellAddr colAddr="{c}" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="200" height="200"/></hp:tc>"#
+        )
+    };
+    let table = format!(
+        r#"<hp:tbl rowCnt="1" colCnt="2" borderFillIDRef="1"><hp:sz width="400" height="200"/><hp:pos treatAsChar="1"/><hp:tr>{}{}</hp:tr></hp:tbl>"#,
+        cell(0),
+        cell(1)
+    );
+    let section = format!(
+        r#"<hs:sec {ns}><hp:p><hp:run><hp:t>앞</hp:t></hp:run></hp:p><hp:p><hp:run>{table}</hp:run></hp:p><hp:p><hp:run><hp:t>뒤</hp:t></hp:run></hp:p></hs:sec>"#
+    );
+    let mut doc = craft_hwpx::read(&package(HEAD, &section)).unwrap();
+    let tables = |d: &craft_wordmodel::Document| d.body.iter().filter(|b| b.as_table().is_some()).count();
+    assert_eq!(tables(&doc), 1);
+    if let Some(craft_wordmodel::Block::Para(p)) = doc.body.first_mut().map(std::sync::Arc::make_mut) {
+        let props = p.runs.first().map(|r| r.props.clone()).unwrap_or_default();
+        p.insert_text(0, "새 ", &props).unwrap();
+    }
+    let back = craft_hwpx::read(&craft_hwpx::write(&doc).unwrap()).unwrap();
+    assert_eq!(tables(&back), 1, "the table is written once");
 }
