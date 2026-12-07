@@ -971,7 +971,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                     held.clone_from(&memory.host_selection);
                     retain_present_selection(&mut held, rows);
                     if !held.items.is_empty() {
-                        restored = Some(held.clone());
+                        restored = Some(held.items.clone());
                     }
                 }
                 if search_edited {
@@ -1045,20 +1045,17 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             let memory = cx.keep::<BrowserMemory<K>>();
             memory.local = local;
             memory.menu_target = menu_target;
+            let mut announcement = None;
             if view_selection && memory.view_selection != held {
-                if restored.as_ref() == Some(&held)
-                    && focus::focused_rec(ui.ctx()).is_some_and(|rec| rec.stop.id != list_id && rec.stop.root != list_id)
-                {
-                    let message = match held.items.as_slice() {
+                // The selection's lead or anchor can change without changing which presets are selected.
+                if restored.as_ref() == Some(&held.items) {
+                    announcement = match held.items.as_slice() {
                         [key] => rows.iter().find(|row| &row.key == key).map(|row| {
                             let name = row.accessible_name.as_deref().unwrap_or(&row.label);
                             words.selection_restored.fill(&[("name", name)])
                         }),
                         _ => Some(words.selection_restored_count.text(held.items.len() as u64, &env.format().integer(held.items.len() as u64))),
                     };
-                    if let Some(message) = message {
-                        announce(ui.ctx(), message, Politeness::Polite);
-                    }
                 }
                 memory.view_selection = held;
                 ui.ctx().request_repaint();
@@ -1066,7 +1063,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             if !has_footer {
                 commit(cx, &state, rows, &name);
             }
-            events
+            (events, announcement)
         };
 
         let footer_region = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
@@ -1082,7 +1079,18 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
         let stack = room_height.map_or_else(|| Stack::new().fill(), |height| Stack::new().fill_width().room_height(height));
         let stack = if has_footer { stack.footer(footer_region) } else { stack };
         let shown = stack.show(ui, body);
-        let mut events = shown.inner.unwrap_or_default();
+        let (mut events, announcement) = shown.inner.unwrap_or_default();
+        if let Some(message) = announcement {
+            // Read focus after the browser has registered its controls. A host widget can hold focus
+            // without a framework stop, but the collection's own root or part already speaks its selection.
+            let ctx = ui.ctx();
+            let widget = ctx.memory(|memory| memory.focused());
+            if widget.is_some_and(|id| id != list_id)
+                && !focus::focused_rec(ctx).is_some_and(|rec| rec.stop.id == list_id || rec.stop.root == list_id)
+            {
+                announce(ctx, message, Politeness::Polite);
+            }
+        }
         events.extend(footer_events.take().into_iter().map(PresetEvent::Footer));
         let drag = crate::runtime::drag::active::<ListDrag<K>>(ui.ctx()).filter(|drag| drag.list == list_id).map(|drag| (*drag).clone());
         PresetOutput::new(shown.output.clone(), events, drag)

@@ -97,7 +97,14 @@ fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush()
         assert!(selected(&fixture, "Hard Round"), "deleting the context target re-outlines the loaded brush in {view:?}");
         assert_eq!(fixture.focused_stop(), focus, "restoring the brush does not move Size focus");
         let message = "Hard Round selected";
-        assert_eq!(craft_ui::runtime::frame::take_output(fixture.ctx()).announcements, [message]);
+        assert_eq!(
+            craft_ui::runtime::frame::take_output(fixture.ctx()).announcements,
+            [message],
+            "{view:?}: widget focus {:?}, registered focus role {:?}, passes {}",
+            fixture.focused(),
+            fixture.focused_role(),
+            fixture.passes()
+        );
         let status =
             fixture.tree().with_role(Role::STATUS).into_iter().find(|node| fixture.tree().name_of(*node) == Some(message)).expect("the live status");
         let live = fixture.tree().update().nodes.iter().find(|(id, _)| *id == status.into()).and_then(|(_, node)| node.live());
