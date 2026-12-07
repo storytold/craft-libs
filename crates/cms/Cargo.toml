@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "craft-cms"
 version.workspace = true
 edition.workspace = true
@@ -14,9 +15,15 @@ workspace = true
 
 [dependencies]
 md5 = { workspace = true }
+serde = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = { workspace = true }
 
 [dev-dependencies]
+craft-testkit = { workspace = true }
 moxcms = "0.8"
+serde_json = { workspace = true }
+
+[features]
+serde = ["dep:serde"]

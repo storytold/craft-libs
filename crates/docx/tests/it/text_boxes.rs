@@ -270,6 +270,7 @@ fn box_anchored_in_a_deletion(text: &str, move_name: Option<&str>) -> Vec<u8> {
         kind: RevisionKind::Delete,
         author: "Bob".into(),
         date: "2026-05-02T10:00:00Z".into(),
+        date_utc: None,
         move_name: move_name.map(Into::into),
     });
     d.settings.track_changes = true;
@@ -299,7 +300,13 @@ fn a_deleted_opaque_object_writes_its_fallback_text_deleted() {
     // where readers look for deleted text, not `w:t` inside `w:del`.
     use craft_wordmodel::{CharProps, Revision, RevisionKind};
     let mut d = Document::from_text("x");
-    d.revisions.push(Revision { kind: RevisionKind::Delete, author: "Bob".into(), date: "2026-05-02T10:00:00Z".into(), move_name: None });
+    d.revisions.push(Revision {
+        kind: RevisionKind::Delete,
+        author: "Bob".into(),
+        date: "2026-05-02T10:00:00Z".into(),
+        date_utc: None,
+        move_name: None,
+    });
     d.settings.track_changes = true;
     let opaque = InlineObject::Opaque { format: "docx".into(), xml: "<broken".into(), text: "Fallback gone".into() };
     let del = CharProps { del: Some(0), ..Default::default() };
