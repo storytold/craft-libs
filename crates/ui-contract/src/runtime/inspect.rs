@@ -169,6 +169,8 @@ pub struct Element {
     pub component: &'static str,
     /// The number of components it sits in within the region.
     pub depth: usize,
+    /// The layer it is drawn on: the region's own, or one the region's content shows (a floating window, a popup).
+    pub layer: areas::LayerKey,
     /// Its box, in the points of the region's layer.
     pub rect: Rect,
     /// The box inside its padding.
@@ -322,10 +324,24 @@ impl Recorded {
         areas::layer_to_screen(ctx, self.layer) * rect
     }
 
-    /// The innermost component (not a part) whose box holds the screen point `at`: the deepest, and the later of equals.
+    /// The innermost component (not a part) whose box holds the screen point `at`, as it shows: the one on the highest
+    /// layer in egui's order (a floating window's control over a docked one under it), then the deepest, and the later
+    /// of equals.
     pub fn innermost_at(&self, ctx: &Context, at: egui::Pos2) -> Option<usize> {
         let held = self.elements.iter().enumerate().filter(|(_, element)| element.part.is_none() && self.to_screen(ctx, element.rect).contains(at));
-        held.max_by_key(|(index, element)| (element.depth, *index)).map(|(index, _)| index)
+        held.max_by_key(|(index, element)| (areas::layer_position(ctx, element.layer), element.depth, *index)).map(|(index, _)| index)
+    }
+
+    /// The layers the region's content shows on besides the region's own (its floating windows and popups), each once,
+    /// in tree order.
+    pub fn layers(&self) -> Vec<areas::LayerKey> {
+        let mut layers: Vec<areas::LayerKey> = Vec::new();
+        for element in &self.elements {
+            if element.layer != self.layer && !layers.contains(&element.layer) {
+                layers.push(element.layer);
+            }
+        }
+        layers
     }
 
     /// The component the one at `index` sits in; `index` itself at the top.
@@ -352,7 +368,7 @@ impl Recorded {
 struct Open {
     /// The layer the region is shown on, which the record's rects are in.
     layer: Layer,
-    elements: Vec<(Element, Layer)>,
+    elements: Vec<Element>,
     parts: Vec<Element>,
     /// The elements whose show has not finished, outermost first.
     stack: Vec<usize>,
@@ -521,11 +537,12 @@ pub(crate) fn edited(ctx: &Context, read: BindKey, editor: Id) {
 fn finish(ctx: &Context, open: Open) -> Recorded {
     let from_screen = areas::layer_to_screen(ctx, open.layer).inverse();
     let to_region = |layer: Layer, rect: Rect| from_screen * (areas::layer_to_screen(ctx, layer) * rect);
-    let ids: IdSet = open.elements.iter().map(|(element, _)| element.id).collect();
+    let ids: IdSet = open.elements.iter().map(|element| element.id).collect();
     let mut elements: Vec<Element> = Vec::with_capacity(open.elements.len() + open.parts.len());
     let mut parts = open.parts;
     let labels = open.labels;
-    for (mut element, layer) in open.elements {
+    for mut element in open.elements {
+        let layer = element.layer;
         element.rect = to_region(layer, element.rect);
         element.content = to_region(layer, element.content);
         let id = element.id;
@@ -568,8 +585,9 @@ fn finish(ctx: &Context, open: Open) -> Recorded {
                 let depth = elements[owner].depth + 1;
                 let (component, trace, colors, drawn) =
                     (elements[owner].component, elements[owner].trace.clone(), elements[owner].colors.clone(), elements[owner].drawn);
+                let layer = elements[owner].layer;
                 let element =
-                    Element { id, part, component, depth, rect, content: rect, facts: None, stop: None, command: None, trace, colors, drawn };
+                    Element { id, part, component, depth, layer, rect, content: rect, facts: None, stop: None, command: None, trace, colors, drawn };
                 let at = owner + 1;
                 elements.insert(at, element);
                 for old in index.values_mut() {
@@ -660,6 +678,7 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                     part: None,
                     component,
                     depth: open.stack.len(),
+                    layer: *layer,
                     rect: Rect::NOTHING,
                     content: Rect::NOTHING,
                     facts: None,
@@ -670,27 +689,27 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                     drawn: None,
                 };
                 open.stack.push(open.elements.len());
-                open.elements.push((element, *layer));
+                open.elements.push(element);
             }
             Step::Close { id, rect, content } => {
-                let Some(at) = open.stack.iter().rposition(|index| open.elements[*index].0.id == *id) else { return true };
+                let Some(at) = open.stack.iter().rposition(|index| open.elements[*index].id == *id) else { return true };
                 let index = open.stack[at];
                 open.stack.truncate(at);
-                let element = &mut open.elements[index].0;
+                let element = &mut open.elements[index];
                 element.rect = *rect;
                 element.content = *content;
             }
             Step::Command { id, command } => {
-                let Some(at) = open.stack.iter().rposition(|index| open.elements[*index].0.id == *id) else { return true };
+                let Some(at) = open.stack.iter().rposition(|index| open.elements[*index].id == *id) else { return true };
                 let index = open.stack[at];
-                open.elements[index].0.command = command.clone();
+                open.elements[index].command = command.clone();
             }
             Step::Trace { id, traced } => {
                 if !open.traced {
                     return false;
                 }
-                let Some(at) = open.stack.iter().rposition(|index| open.elements[*index].0.id == *id) else { return true };
-                let element = &mut open.elements[open.stack[at]].0;
+                let Some(at) = open.stack.iter().rposition(|index| open.elements[*index].id == *id) else { return true };
+                let element = &mut open.elements[open.stack[at]];
                 element.trace = Some(Arc::clone(&traced.trace));
                 element.colors = Some(Arc::clone(&traced.colors));
             }
@@ -698,11 +717,11 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                 if !open.traced {
                     return false;
                 }
-                let Some(at) = open.stack.iter().rposition(|index| open.elements[*index].0.id == *id) else { return true };
-                open.elements[open.stack[at]].0.drawn = Some(*drawn);
+                let Some(at) = open.stack.iter().rposition(|index| open.elements[*index].id == *id) else { return true };
+                open.elements[open.stack[at]].drawn = Some(*drawn);
             }
             Step::Facts { id, part, rect, facts } => {
-                let Some(owner) = open.elements.iter_mut().rev().find(|(element, _)| element.id == *id) else { return true };
+                let Some(owner) = open.elements.iter_mut().rev().find(|element| element.id == *id) else { return true };
                 match part {
                     None => {
                         let mut facts = facts.clone();
@@ -710,17 +729,18 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                         if facts.value.is_none() {
                             facts.value = open.text_values.get(id).cloned();
                         }
-                        owner.0.facts = Some(facts);
+                        owner.facts = Some(facts);
                     }
                     Some(part) => {
-                        let (component, depth) = (owner.0.component, owner.0.depth + 1);
-                        let (trace, colors, drawn) = (owner.0.trace.clone(), owner.0.colors.clone(), owner.0.drawn);
+                        let (component, depth, layer) = (owner.component, owner.depth + 1, owner.layer);
+                        let (trace, colors, drawn) = (owner.trace.clone(), owner.colors.clone(), owner.drawn);
                         open.parts.retain(|element| !(element.id == *id && element.part == Some(*part)));
                         open.parts.push(Element {
                             id: *id,
                             part: Some(*part),
                             component,
                             depth,
+                            layer,
                             rect: *rect,
                             content: *rect,
                             facts: Some(facts.clone()),
@@ -738,8 +758,8 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                 // Kept for facts that arrive later in the pass, and written on facts that already did. A value the
                 // node states itself wins over the text the adapter wrote.
                 let value = open.text_values.entry(*id).or_insert_with(|| value.clone());
-                let owner = open.elements.iter_mut().rev().find(|(element, _)| element.id == *id);
-                if let Some(facts) = owner.and_then(|(element, _)| element.facts.as_mut()) {
+                let owner = open.elements.iter_mut().rev().find(|element| element.id == *id);
+                if let Some(facts) = owner.and_then(|element| element.facts.as_mut()) {
                     facts.value.get_or_insert_with(|| value.clone());
                 }
             }

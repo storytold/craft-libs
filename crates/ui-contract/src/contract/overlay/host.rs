@@ -281,6 +281,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     entry.cover = cover;
     entry.region = layer.region;
     entry.among_windows = overlay.among_windows;
+    entry.above = overlay.above.filter(|parent| parent.order == shown.layer.order);
     entry.scoped = scope.is_some();
     entry.absorbs = overlay.dismiss.outside == Outside::Absorb;
     entry.closes_on_commands = overlay.dismiss.commands;
@@ -576,13 +577,7 @@ pub(crate) fn host_window(ctx: &Context, layer: &Layer<'_>, rect: Rect) -> Layer
     let overlay = layer.overlay;
     let mut memory = recall(layer, ctx);
     let scope = (overlay.focus != FocusPolicy::NONE).then_some(overlay.focus);
-    let mut entry = OpenEntry::new(
-        layer.id,
-        overlay.rank,
-        overlay.keys,
-        rect,
-        areas::layer_of(overlay::layer_tier(ctx, overlay.rank, overlay.among_windows), area_id(layer.id)),
-    );
+    let mut entry = OpenEntry::new(layer.id, overlay.rank, overlay.keys, rect, areas::layer_of(overlay.tier(ctx), area_id(layer.id)));
     entry.role = overlay.role;
     entry.scoped = scope.is_some();
     entry.window = true;

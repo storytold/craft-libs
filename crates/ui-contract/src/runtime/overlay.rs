@@ -195,6 +195,9 @@ pub struct OpenEntry {
     /// A popup that stands among the floating windows (`Overlay::among_windows`, a dock column's flyout): left to
     /// egui's area order with them, so the last of them opened or pressed is on top.
     pub(crate) among_windows: bool,
+    /// The layer egui keeps this one directly above (`Overlay::above`), in the same order: left out of the handed
+    /// order, it is made egui's sublayer of that layer in every pass.
+    pub(crate) above: Option<Layer>,
 }
 
 /// A replay moves the entry's screen rects with its record; the rest stays.
@@ -248,6 +251,7 @@ impl OpenEntry {
             place: None,
             dialog: None,
             among_windows: false,
+            above: None,
         }
     }
 
@@ -1021,7 +1025,7 @@ pub(crate) fn end_pass(ctx: &Context) {
     });
     let pressed = pointer::frame_raw(ctx).press.map(|press| press.origin);
     let now = pass::root_frame_nr(ctx);
-    let (order, lifted, floats, asked) = with_persist(ctx, viewport, |persist| {
+    let (order, lifted, floats, asked, kept_above) = with_persist(ctx, viewport, |persist| {
         let carried = std::mem::take(&mut persist.raise_again);
         let carried_count = carried.len();
         let raise: Vec<Id> = carried.into_iter().chain(raise).collect();
@@ -1096,6 +1100,7 @@ pub(crate) fn end_pass(ctx: &Context) {
         // pass asked for it.
         let mut lifted: Vec<(Layer, bool)> = Vec::new();
         let mut floats: Vec<Layer> = Vec::new();
+        let mut kept_above: Vec<(Layer, Layer)> = Vec::new();
         persist.stack.clear();
         for members in &families {
             for member in members {
@@ -1108,7 +1113,11 @@ pub(crate) fn end_pass(ctx: &Context) {
                 // flyout of a column inside it. An OS window has no egui layer here.
                 let over_listed = member.parent.is_some_and(|parent| listed.contains(&parent));
                 let windows_order = member.rank == Rank::Window || member.among_windows;
-                if !member.window && (!windows_order || over_listed) {
+                if let Some(parent) = member.above.filter(|_| !member.window) {
+                    // A layer kept above another is egui's sublayer of it: egui puts it right after its parent's
+                    // place, whether that layer is listed or left to egui's own order.
+                    kept_above.push((parent, member.layer));
+                } else if !member.window && (!windows_order || over_listed) {
                     order.extend(member.cover);
                     order.push(member.layer);
                     listed.push(member.id);
@@ -1149,7 +1158,7 @@ pub(crate) fn end_pass(ctx: &Context) {
             .map(|(_, members)| {
                 members.iter().flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied())).collect()
             });
-        (order, lifted, floats, asked)
+        (order, lifted, floats, asked, kept_above)
     });
     // egui keeps the old order among the layers it moves to the top in one pass. When that order differs from the
     // raise order, a raise carried from the last pass and a raise asked in this one cannot go up together: the carried
@@ -1161,6 +1170,9 @@ pub(crate) fn end_pass(ctx: &Context) {
     let held_back = !in_order && lifted.iter().any(|(_, fresh)| *fresh) && lifted.iter().any(|(_, fresh)| !fresh);
     let to_top: Vec<Layer> = lifted.into_iter().filter(|(_, fresh)| *fresh || !held_back).map(|(layer, _)| layer).collect();
     areas::set_layer_order(ctx, &order);
+    for (parent, layer) in kept_above {
+        areas::set_sublayer(ctx, parent, layer);
+    }
     for layer in &to_top {
         areas::move_to_top(ctx, *layer);
     }

@@ -1,7 +1,7 @@
 //! `PlaceMarks`: the pick tool's cursor over the picture, only while picking.
 
 use craft_behavior::{Cursor, IconId, PaintedCursor};
-use craft_ui::contract::{Props as _, Show as _};
+use craft_ui::contract::Props as _;
 use craft_ui::display::{Mark, MarkLine, PlaceMarks};
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Frames, trial};
@@ -18,7 +18,7 @@ fn cursor_over(picking: bool) -> Option<Cursor> {
     let mut frames = Frames::new();
     let mut show = |ui: &mut Ui| {
         let marks = vec![Mark::new(Rect::from_min_max(pos2(20.0, 20.0), pos2(60.0, 40.0)), MarkLine::Solid)];
-        PlaceMarks::new(marks).picking(picking).cursor(eyedropper()).show_at(ui, PICTURE);
+        PlaceMarks::new(marks).picking(picking).cursor(eyedropper()).show_over(ui, PICTURE);
     };
     frames.frame(vec![], &mut show);
     frames.frame(vec![moved(PICTURE.center())], &mut show);

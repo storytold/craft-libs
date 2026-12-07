@@ -286,6 +286,8 @@ pub(crate) struct Shapes {
     /// The screen rects the running pass's components follow the pointer in ([`follows_pointer`]): a move there runs a
     /// pass whatever lies under it.
     this_follows: Vec<Rect>,
+    /// The layers the running pass lets the pointer through ([`pass_through`]), made click-through at its end.
+    this_through: SmallVec<[Layer; 2]>,
     /// The viewport's shown, interactable layers as its last finished pass left them, bottom first, each with its
     /// screen rect and whether egui's modal gate lets it take input, and the top modal layer ([`end_pass`]): where the
     /// pointer-move gate finds the layer under a point of a window other than the one egui's memory reads.
@@ -508,6 +510,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         std::mem::swap(&mut shapes.last_grounds, &mut shapes.this_grounds);
         shapes.this_grounds.clear();
         shapes.this_follows.clear();
+        shapes.this_through.clear();
         shapes.next = 0;
         shapes.hover = None;
         shapes.winner = None;
@@ -878,6 +881,25 @@ pub(crate) fn follows_part(ctx: &Context, layer: Layer, rect: Rect) {
     follows_pointer(ctx, areas::layer_to_screen(ctx, layer) * rect.expand2(grow));
 }
 
+/// Lets the pointer through `layers` from the next hit test on, while the running code asks it in every pass: egui's
+/// hit test and the runtime's resolution of what lies under a point skip those layers, so a press there lands on what
+/// lies beneath them, and none of their components or egui widgets takes it. A pick tool over a picture of an
+/// interface asks it for the picture's floating windows and popups, so a click on them reaches the tool on the
+/// picture's own layer. It holds per layer, not per rect: where one of `layers` reaches past the picture, the pointer
+/// passes there too. A replay of the run asks it again; a measure pass asks nothing.
+///
+/// The hit facts of a pass are those of the pass before: the layers are made click-through at the end of the pass
+/// that asks, after every layer has shown, and each layer's host writes its own input state again when it shows, so a
+/// layer no pass asks for takes the pointer again from the next hit test.
+pub fn pass_through(ctx: &Context, layers: &[areas::LayerKey]) {
+    if layers.is_empty() || !crate::runtime::measure::effect(ctx, "pointer::pass_through") {
+        return;
+    }
+    let layers: SmallVec<[Layer; 2]> = SmallVec::from_slice(layers);
+    crate::runtime::replay::journal(ctx, || layers.clone(), |ctx, layers| pass_through(ctx, layers));
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.this_through.extend(layers));
+}
+
 /// Lets a pointer move run no pass when nothing it would change differs: egui's gate
 /// ([`egui::Context::set_pointer_move_gate`]) answers [`move_needs_pass`]. An app opts in once; without it every move
 /// runs a pass.
@@ -890,6 +912,8 @@ pub fn gate_pointer_moves(ctx: &Context) {
 /// The end hook: keeps the running viewport's layers for [`move_needs_pass`], which egui asks between passes, when its
 /// memory reads only the main window's areas.
 pub(crate) fn end_pass(ctx: &Context) {
+    let through = PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| std::mem::take(&mut record.this_through));
+    areas::pass_pointer_through(ctx, &through);
     let layers = areas::interactive_layers(ctx, None).into_iter().map(|(layer, rect)| (layer, rect, areas::above_modal_layer(ctx, layer))).collect();
     let modal = areas::top_modal_layer(ctx);
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.layers = (layers, modal));
