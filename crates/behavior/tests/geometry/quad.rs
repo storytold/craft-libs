@@ -1,6 +1,6 @@
 //! The transform box: corner, edge, turn and distort drags.
 
-use craft_behavior::geometry::{BoxPart, BoxRules, BoxState, ScaleRule, drag};
+use craft_behavior::geometry::{BoxPart, BoxRules, BoxState, ScaleRule, TransformMode, drag};
 use craft_keymap::Mods;
 use kurbo::{Point, Rect, Vec2};
 
@@ -90,6 +90,20 @@ fn shift_snaps_the_turn_not_the_absolute_angle() {
     close(turned(7.0, Mods::SHIFT), 25.59);
     close(turned(8.0, Mods::SHIFT), 40.59);
     close(turned(20.0, Mods::NONE), 45.59);
+}
+
+#[test]
+fn scale_mode_never_turns_the_box_and_cmd_still_only_scales() {
+    let (free, scale) = (BoxRules::default(), BoxRules::in_mode(TransformMode::Scale));
+    let outside = (p(150.0, 25.0), p(150.0, 80.0));
+    assert!(dragged(outside.0, outside.1, Mods::NONE, &free).angle().abs() > 0.1, "Free Transform turns the box from outside");
+    assert_eq!(dragged(outside.0, outside.1, Mods::NONE, &scale), session(), "Scale leaves the box as it was");
+    assert_eq!(scale.drag_kind(BoxPart::Outside, Mods::NONE), None, "the outside takes no drag in Scale");
+    for (from, to) in [(p(100.0, 50.0), p(130.0, 60.0)), (p(100.0, 25.0), p(100.0, 60.0))] {
+        let plain = dragged(from, to, Mods::NONE, &scale);
+        assert_ne!(dragged(from, to, Mods::CMD, &free), plain, "Free Transform distorts or skews with ⌘");
+        assert_eq!(dragged(from, to, Mods::CMD, &scale), plain, "⌘ scales in Scale as a plain drag does");
+    }
 }
 
 #[test]

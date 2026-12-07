@@ -66,7 +66,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
         RingTone::Dark => (Color32::BLACK, Color32::from_white_alpha(TONED_HALO_ALPHA)),
         // design: allow[raw-colour/const](a brush ring toned by its backdrop is black or white for contrast over the artwork under it)
         RingTone::Light => (Color32::WHITE, Color32::from_black_alpha(TONED_HALO_ALPHA)),
-        _ if monochrome => {
+        _ if monochrome || matches!(cursor, PaintedCursor::BlackArrow) => {
             // design: allow[raw-colour/const](the monochrome drawing cursor uses fixed black and white for contrast over arbitrary artwork)
             if black { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) }
         }
@@ -110,7 +110,9 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
         PaintedCursor::Tool { icon, hotspot, badge, .. } => {
             let side = if monochrome { ICON_UNITS } else { env.tokens.size.icon.md };
             let icon = SvgIcon::of(&env.tokens, env.direction, side, icon, Mirror::Auto);
-            tool(&pen, icon, *hotspot, *badge, side);
+            // The set's own drawing of the icon may put its working point elsewhere than the one the tool named.
+            let hotspot = icon.and_then(|icon| icon.tip()).unwrap_or(*hotspot);
+            tool(&pen, icon, hotspot, *badge, side);
         }
         PaintedCursor::Badged { badge, .. } => badge_beside(&pen, *badge),
         PaintedCursor::Turn { toward, .. } => turn(&pen, *toward),
@@ -120,6 +122,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
         PaintedCursor::IBeam => i_beam_pointer(&pen),
         PaintedCursor::Locator => locator(&pen),
         PaintedCursor::Arrow { hollow, toward, .. } => arrow(&pen, *hollow, *toward),
+        PaintedCursor::BlackArrow => arrow(&pen, false, None),
         PaintedCursor::PathText { start, end, .. } => path_text(&pen, *start, *end),
         PaintedCursor::PointerTool { pointer, icon, badge, .. } => {
             // The arrow's icon takes the larger size.
@@ -137,7 +140,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
 /// ring visible over its own colour.
 const TONED_HALO_ALPHA: u8 = 64;
 /// The icon sets draw on a box this many units on a side; a tool pointer's hotspot is in these.
-const ICON_UNITS: f32 = 24.0;
+pub(crate) const ICON_UNITS: f32 = 24.0;
 /// Where a badge sits beside a system pointer arrow: toward its lower right.
 const BADGE_BESIDE: [f32; 2] = [12.0, 12.0];
 /// Half the side of a badge glyph.
@@ -636,6 +639,11 @@ pub(crate) fn badge(pen: &Pen, center: Vec2, badge: CursorBadge) {
         CursorBadge::Intersect => {
             let d = 0.8 * h;
             vec![Line::Segment(at(-d, -d), at(d, d)), Line::Segment(at(-d, d), at(d, -d))]
+        }
+        CursorBadge::IntersectStar => {
+            let d = h * std::f32::consts::FRAC_1_SQRT_2;
+            let [horizontal, vertical] = plus(center, h);
+            vec![horizontal, vertical, Line::Segment(at(-d, -d), at(d, d)), Line::Segment(at(-d, d), at(d, -d))]
         }
         CursorBadge::Copy => {
             // A sheet behind a sheet.

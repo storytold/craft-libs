@@ -1971,6 +1971,13 @@ impl HostedParamDialog {
         self.requests.take_edited()
     }
 
+    /// The fields a set through automation named since the last take, in the order first named, including a field
+    /// the set left at the value it had (which [`take_edited`](Self::take_edited) does not list). A request the
+    /// dialog refused names none.
+    pub fn take_named(&mut self) -> Vec<String> {
+        self.requests.take_named()
+    }
+
     /// The folder listing a files row asked for, once.
     pub fn take_listing(&mut self) -> Option<ListingRequest> {
         self.requests.take_listing()
@@ -2311,6 +2318,7 @@ impl StackDialog for HostedParamDialog {
             }
         }
         self.requests.request_set(&params, &self.fields, &staged);
+        self.requests.request_named(fields.iter().map(|(key, _)| key.clone()));
         self.retire_rows.extend(edited_rows(&params, &self.fields, &staged));
         self.retire_rows.extend(fields.iter().map(|(key, _)| key.clone()));
         self.fields = staged;
