@@ -216,6 +216,9 @@ pub fn dropped_off(y: f32, strip: Rect) -> bool {
 /// How far (screen points) past the strip a dragged stop must be to come off.
 const DROP_OFF: f32 = 18.0;
 
+/// How much larger than the handle tokens the markers are drawn.
+pub const MARKER_SCALE: f32 = 1.5;
+
 /// A table column border on the ruler: the table's left edge is
 /// border 0, then the right edge of each cell of the caret's row.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -392,6 +395,8 @@ pub struct TextRulerStyle {
     grip_gap: f32,
     /// How far a grip line reaches above and below the marker's middle.
     grip_reach: f32,
+    /// The least side of a marker's press area, centred on the marker.
+    grab: f32,
     /// The least length of the ruler, which spans the width it is given.
     length: f32,
 }
@@ -568,6 +573,11 @@ impl<'a> TextRuler<'a> {
     }
 }
 
+/// `rect` grown about its centre to at least `side` square: a marker's press area.
+fn grown(rect: Rect, side: f32) -> Rect {
+    Rect::from_center_size(rect.center(), rect.size().max(Vec2::splat(side)))
+}
+
 /// The host's corner, the strip with its column and the marker sizes.
 pub(super) struct Layout {
     g: Geometry,
@@ -606,16 +616,19 @@ impl Component for TextRuler<'_> {
             },
             selector_side: tokens.size.icon.sm,
             selector_radius: UiTokens::corner(tokens.shape.radius.sm),
-            thickness: tokens.typography.get(TypeRole::Caption).line_height,
+            thickness: tokens.typography.get(TypeRole::Body).line_height,
             pad: tokens.space.gap.tight,
-            marker_width: tokens.size.handle.md,
-            column_width: tokens.size.handle.md,
+            // The markers are drawn larger than the handles; a triangle's height stays one handle so that the first-line,
+            // hanging and left-indent markers still stack in the strip.
+            marker_width: tokens.size.handle.md * MARKER_SCALE,
+            column_width: tokens.size.handle.md * MARKER_SCALE,
             marker_height: tokens.size.handle.sm,
-            stem: tokens.size.handle.sm,
-            foot: tokens.size.handle.sm,
+            stem: tokens.size.handle.sm * MARKER_SCALE,
+            foot: tokens.size.handle.sm * MARKER_SCALE,
             dot: tokens.stroke.thin,
             grip_gap: tokens.space.gap.tight,
-            grip_reach: tokens.size.handle.sm,
+            grip_reach: tokens.size.handle.sm * MARKER_SCALE,
+            grab: tokens.size.hit.grab,
             length: tokens.size.length.track,
         }
     }
@@ -644,7 +657,7 @@ impl Component for TextRuler<'_> {
         cx.part(STRIP, layout.g.strip).sense(Sense::CLICK | Sense::DRAG).pointer_only("the Tabs dialog sets a stop by number");
         for item in RulerItem::all(&values, self.model) {
             let part = cx
-                .part(item.part(), layout.shapes.rect(&layout.g, item, &values))
+                .part(item.part(), grown(layout.shapes.rect(&layout.g, item, &values), cx.style.grab))
                 .sense(Sense::DRAG | Sense::CLICK)
                 .priority(handle)
                 .cursor(craft_behavior::CursorIcon::ResizeHorizontal)
@@ -659,7 +672,7 @@ impl Component for TextRuler<'_> {
         }
         for (index, position) in self.columns.iter().enumerate() {
             let marker = layout.shapes.column_marker(layout.g.strip, layout.g.x(*position));
-            cx.part(COLUMN.at(index as u64), marker)
+            cx.part(COLUMN.at(index as u64), grown(marker, cx.style.grab))
                 .sense(Sense::DRAG)
                 .priority(handle)
                 .cursor(craft_behavior::CursorIcon::ResizeHorizontal)
