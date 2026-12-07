@@ -46,7 +46,8 @@ assert!(craft_hwpx::read(b"not a package").is_err());
 
 The rules settled by comparing with the viewer were found before this crate existed, in WordCraft;
 each is listed with its date and what it was checked on in WordCraft's [clean-room
-record](https://github.com/WhyEichiO/wordcraft-hwp-hwpx-ViewerEditor/blob/f68cfa0b4b948e07173e23703d4260d268f361a6/docs/hwp/cleanroom.md)
+record](https://github.com/storytold/wordcraft/pull/6915)
+(`docs/hwp/cleanroom.md` at `f68cfa0b`)
 (section 3 says how comparisons were made, section 4 what was checked, section 7 what is still a
 guess). This crate adds no new ones.
 
