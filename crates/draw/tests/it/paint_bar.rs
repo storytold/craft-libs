@@ -11,10 +11,10 @@ use craft_ui::bars::{Bar, BarKind};
 use craft_ui::choice::SwatchImage;
 use craft_ui::contract::{Entry, ShowContainer as _};
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::pointer::{moved, press, release};
+use craft_ui::testing::pointer::{moved, press, release, wheel_lines};
 use craft_ui::testing::{Fixture, Room, trial};
 use craft_ui::text::RangeAlert;
-use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Shape, TextureId};
+use egui::{Color32, ColorImage, Event, ImeEvent, Key, Modifiers, Pos2, Shape, TextureId};
 
 struct Host {
     values: PaintValues<u32>,
@@ -25,16 +25,19 @@ struct Host {
     /// The range alerts the passes reported.
     alerts: Vec<RangeAlert>,
     history_enabled: bool,
+    /// The range alerts the passes reported while the text was still being typed, not committed.
+    live: Vec<RangeAlert>,
 }
 
 fn harness(tool: PaintTool, eraser: EraserMode, prepare: impl FnOnce(&mut PaintValues<u32>)) -> (Fixture, Rc<RefCell<Host>>) {
     let mut values = PaintValues::new(0u32);
     prepare(&mut values);
-    let host = Rc::new(RefCell::new(Host { values, eraser, edits: Vec::new(), cleans: 0, alerts: Vec::new(), history_enabled: true }));
+    let host =
+        Rc::new(RefCell::new(Host { values, eraser, edits: Vec::new(), cleans: 0, alerts: Vec::new(), history_enabled: true, live: Vec::new() }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
-        let Host { values, eraser, edits, cleans, alerts, history_enabled } = &mut *host;
+        let Host { values, eraser, edits, cleans, alerts, history_enabled, live } = &mut *host;
         let modes = [Entry::new(0u32, "Normal"), Entry::new(1u32, "Multiply")];
         Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
             let mut bar = PaintBar::new(tool, &mut *values).modes(&modes).erase_to_history_enabled(*history_enabled);
@@ -45,6 +48,7 @@ fn harness(tool: PaintTool, eraser: EraserMode, prepare: impl FnOnce(&mut PaintV
             edits.extend(out.edits);
             *cleans += u32::from(out.mixer_clean);
             alerts.extend(out.out_of_range);
+            live.extend(out.live_out_of_range);
         });
     });
     // The options bar spans an application window; its members still run past it, and the bar scrolls.
@@ -92,6 +96,117 @@ fn unavailable_history_is_unchecked_without_losing_the_hosts_choice() {
     let checkbox = fixture.by_label("Erase to History").expect("the restored checkbox");
     assert!(!disabled(&fixture, "Erase to History"));
     assert_eq!(fixture.tree().toggled_of(checkbox.node), Some(Mixed::Same(true)));
+}
+
+/// A keystroke that leaves a percent field's range while the text is still being typed is reported apart from the
+/// edit and apart from a commit (photocraft#17612): typing "150" without Enter reports the number as typed and names
+/// the range, while the commit keeps reporting the alert as before and a plain in-range keystroke reports nothing.
+#[trial]
+fn an_out_of_range_keystroke_while_typing_is_reported_apart_from_the_commit() {
+    for (label, range) in [("Opacity", 1.0..=100.0), ("Flow", 1.0..=100.0), ("Smoothing", 0.0..=100.0)] {
+        let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| {
+            v.opacity = 0.5;
+            v.flow = 0.5;
+            v.smoothing.amount = 0.5;
+        });
+        type_without_commit(&mut fixture, label, "150");
+        let host = host.borrow();
+        assert_eq!(host.live.len(), 1, "{label}: \"150\" typed without a commit is reported once: {:?}", host.live);
+        assert_eq!(host.live[0].typed, 150.0, "{label}: the report names the number as typed");
+        assert_eq!(host.live[0].range, range, "{label}: the report names the range the keystroke left");
+        // The host's own value is already the range's end this pass, and `kept` names that end rather than the value
+        // the host held before: a host that holds back an out-of-range keystroke keeps its own last in-range value.
+        let held = match label {
+            "Opacity" => host.values.opacity,
+            "Flow" => host.values.flow,
+            _ => host.values.smoothing.amount,
+        };
+        assert_eq!(held, 1.0, "{label}: the Update this pass carries is the clamped range end, not 0.5");
+        assert_eq!(host.live[0].kept, 100.0, "{label}: kept is the range's end, not the previous in-range value");
+        assert!(host.alerts.is_empty(), "{label}: a keystroke while typing is not a commit alert: {:?}", host.alerts);
+        assert!(!host.edits.is_empty(), "{label}: the in-range prefixes are still edits");
+    }
+}
+
+/// An in-range keystroke applies as typed and reports nothing, and the passes that follow the keystroke report it
+/// no second time (photocraft#17612).
+#[trial]
+fn an_in_range_keystroke_while_typing_reports_nothing() {
+    let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.opacity = 0.5);
+    type_without_commit(&mut fixture, "Opacity", "37");
+    let host = host.borrow();
+    assert!(host.live.is_empty(), "\"37\" is in range and reports nothing: {:?}", host.live);
+    assert!(host.alerts.is_empty(), "and commits nothing: {:?}", host.alerts);
+    assert_eq!(host.values.opacity, 0.37, "\"37\" applies as typed");
+}
+
+/// The commit path keeps its report: a typed value past the range still arrives as exactly one commit alert, beside
+/// the one keystroke report of the pass that typed it (photocraft#17612).
+#[trial]
+fn a_committed_out_of_range_value_keeps_its_alert() {
+    let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.opacity = 0.5);
+    type_into(&mut fixture, "Opacity", "150");
+    let host = host.borrow();
+    assert_eq!(host.values.opacity, 1.0, "the commit keeps 100 %");
+    assert_eq!(host.alerts.len(), 1, "the commit is reported once: {:?}", host.alerts);
+    assert_eq!(host.live.len(), 1, "the pass that typed past the range is reported once, apart from it: {:?}", host.live);
+    assert_eq!(host.live[0], host.alerts[0], "and names the same keystroke");
+}
+
+/// A scrub over a field whose open draft lay out of range never re-reports that stale draft: the press on the caption
+/// commits the draft first, so no pass that writes a scrub's Update still holds an open draft (photocraft#17612).
+#[trial]
+fn a_scrub_over_an_open_out_of_range_draft_reports_no_stale_keystroke() {
+    let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.opacity = 0.5);
+    type_without_commit(&mut fixture, "Opacity", "150");
+    let typed = host.borrow().live.clone();
+    assert_eq!(typed.len(), 1, "the keystroke that typed \"150\" is reported once: {typed:?}");
+    assert!(host.borrow().alerts.is_empty(), "and nothing has committed yet: {:?}", host.borrow().alerts);
+    let caption = fixture.texts().iter().find(|text| text.text == "Opacity").expect("the bar paints the Opacity caption").rect;
+    fixture.drag_at(caption.center(), egui::vec2(-40.0, 0.0)).settle();
+    let host = host.borrow();
+    assert_eq!(host.values.opacity, 0.6, "every Update the scrub writes is the scrub's own value");
+    assert_eq!(host.live, typed, "no scrub pass re-reports the draft the press closed: {:?}", host.live);
+    assert_eq!(host.alerts.len(), 1, "the press that begins the scrub commits the open draft, and reports it as a commit: {:?}", host.alerts);
+    assert_eq!(host.alerts[0].typed, 150.0, "that commit names the draft it closed");
+}
+
+/// The wheel steps a field under an open out-of-range draft without that draft being reported again: the pass is the
+/// wheel's, not a keystroke's, so a host that holds back out-of-range keystrokes still applies the step
+/// (photocraft#17612).
+#[trial]
+fn a_wheel_step_under_an_open_out_of_range_draft_reports_no_stale_keystroke() {
+    let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.opacity = 0.5);
+    type_without_commit(&mut fixture, "Opacity", "150");
+    let typed = host.borrow().live.clone();
+    assert_eq!(typed.len(), 1, "the keystroke that typed \"150\" is reported once: {typed:?}");
+    let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
+    fixture.frame(vec![moved(field.center())]);
+    fixture.frame(vec![wheel_lines(-1.0)]).settle();
+    let host = host.borrow();
+    assert!(host.values.opacity < 1.0, "the wheel stepped the value down: {}", host.values.opacity);
+    assert_eq!(host.live, typed, "the wheel's pass reports no keystroke: {:?}", host.live);
+}
+
+/// A draft that does not apply as typed stays out of the live report: the expression "150+50" waits for its commit,
+/// so the pass that steps the field reports its own value and never the expression's number (photocraft#17612).
+#[trial]
+fn an_expression_draft_untouched_by_a_step_reports_nothing() {
+    let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.opacity = 0.5);
+    let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("150+50");
+    fixture.settle();
+    assert_eq!(host.borrow().values.opacity, 0.5, "\"150+50\" applies on its commit only");
+    assert!(host.borrow().live.is_empty(), "an expression draft reports nothing: {:?}", host.borrow().live);
+    let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
+    fixture.frame(vec![moved(field.center())]);
+    fixture.frame(vec![wheel_lines(1.0)]).settle();
+    let host = host.borrow();
+    assert_eq!(host.values.opacity, 0.51, "the wheel steps the field's own value under the open draft");
+    assert!(host.live.is_empty(), "the step's pass names the step, not the open expression: {:?}", host.live);
+    assert!(host.alerts.is_empty(), "and it commits nothing: {:?}", host.alerts);
 }
 
 /// The members each tool disables, the smoothing options that wait for an amount, one terminating event per field
@@ -234,6 +349,15 @@ fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
     fixture.settle();
 }
 
+/// Types `text` into the field labelled `label` and stops there: no Enter, no focus loss, so nothing commits.
+fn type_without_commit(fixture: &mut Fixture, label: &str, text: &str) {
+    let field = fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}"));
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text(text);
+    fixture.settle();
+}
+
 /// Opacity and Flow hold 1 to 100 % on every tool that shows them (photocraft#16809): a typed 0 or -5 keeps 1 % and
 /// 150 keeps 100 %, each reported once with a range that starts at 1 %. Smoothing still takes 0 with no alert.
 #[trial]
@@ -326,4 +450,215 @@ fn absolute_plus_in_opacity_is_opt_in_and_does_not_change_flow() {
         type_into(&mut fixture, "Flow", "+4");
         assert!((model.borrow().flow - 0.54).abs() < 1e-9, "unmeasured Flow still adds to its start value");
     }
+}
+
+/// The bar of `tool` over `opacity`, with Opacity and Flow taking only digits, `-` and `%` as typed when `whole` is set.
+fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture, Rc<RefCell<Host>>) {
+    let mut values = PaintValues::new(0u32);
+    values.opacity = opacity;
+    values.flow = opacity;
+    let host = Rc::new(RefCell::new(Host {
+        values,
+        eraser: EraserMode::Brush,
+        edits: Vec::new(),
+        cleans: 0,
+        alerts: Vec::new(),
+        history_enabled: true,
+        live: Vec::new(),
+    }));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let Host { values, alerts, .. } = &mut *host;
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let out = PaintBar::new(tool, &mut *values).whole_percent_typing(whole).show(ui);
+            alerts.extend(out.out_of_range);
+        });
+    });
+    fixture.in_room(Room::Window).settle();
+    (fixture, host)
+}
+
+/// With whole-percent typing on (photocraft#17610), a letter or a decimal separator typed into Opacity or Flow never
+/// reaches the field, while digits, `-` and `%` still go in: "a7b" commits 7 and "5.5" commits 55, where the bar
+/// without it reads something else; "-1.5%" reads as -15 and reports the range alert, and "abc" leaves the text and
+/// the value as they were with no alert. A rejected key leaves focus free to move on with Tab.
+#[trial]
+fn whole_percent_typing_drops_letters_and_the_separator_from_opacity_and_flow() {
+    let typed_value = |label: &str, whole: bool, start: f64, typed: &str| {
+        let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, whole, start);
+        type_into(&mut fixture, label, typed);
+        let host = host.borrow();
+        let value = if label == "Opacity" { host.values.opacity } else { host.values.flow };
+        (value, host.alerts.len())
+    };
+    for label in ["Opacity", "Flow"] {
+        for (start, typed, kept, alerts, filter_matters) in
+            [(0.01, "a7b", 0.07, 0, true), (0.07, "5.5", 0.55, 0, true), (1.0, "-1.5%", 0.01, 1, false), (0.42, "abc", 0.42, 0, false)]
+        {
+            let (value, reported) = typed_value(label, true, start, typed);
+            assert!((value - kept).abs() < 1e-9, "{label} {typed}: {value} != {kept}");
+            assert_eq!(reported, alerts, "{label} {typed}: alerts");
+            if filter_matters {
+                let (unfiltered, _) = typed_value(label, false, start, typed);
+                assert!((unfiltered - kept).abs() > 1e-9, "{label} {typed}: the bar without the filter reads it otherwise");
+            }
+        }
+    }
+
+    let (mut fixture, _) = whole_typing_harness(PaintTool::Brush, true, 0.42);
+    let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("x.");
+    fixture.settle();
+    let typing = fixture.focused();
+    let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
+    assert!(fixture.tree().value_of(field.node).is_some_and(|text| text.contains("42")), "rejected keys leave the text");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    assert_ne!(fixture.focused(), typing, "Tab still leaves the field");
+}
+
+/// Smoothing and the Mixer Brush's fields keep taking any text with whole-percent typing on: a typed "5.5" in
+/// Smoothing still reads as 5.5 %, rounded to the 6 % the bar commits, not 55 %.
+#[trial]
+fn whole_percent_typing_leaves_smoothing_as_it_was() {
+    let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, true, 0.5);
+    page_to_end(&mut fixture);
+    type_into(&mut fixture, "Smoothing", "5.5");
+    let amount = host.borrow().values.smoothing.amount;
+    assert!(amount < 0.1, "Smoothing reads the separator: {amount}");
+}
+
+/// Whole-percent typing filters only typed keys (photocraft#17610 measured typing alone): a pasted or composed "5.5"
+/// in Opacity or Flow, over 42 %, keeps its separator and reads as the bar without the filter reads it, never as 55.
+#[trial]
+fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
+    const START: f64 = 0.42;
+    let entered = |label: &str, whole: bool, events: &dyn Fn() -> Vec<Vec<Event>>| {
+        let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, whole, START);
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}"));
+        fixture.click(&field);
+        fixture.key(Key::A, Modifiers::COMMAND);
+        for frame in events() {
+            fixture.frame(frame);
+        }
+        fixture.settle();
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.settle();
+        let host = host.borrow();
+        if label == "Opacity" { host.values.opacity } else { host.values.flow }
+    };
+    let paste = || vec![vec![Event::Paste("5.5".to_owned())]];
+    let compose = || {
+        vec![
+            vec![Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None })],
+            vec![Event::Ime(ImeEvent::Commit("5.5".to_owned()))],
+        ]
+    };
+    for label in ["Opacity", "Flow"] {
+        for (how, events) in [("paste", &paste as &dyn Fn() -> Vec<Vec<Event>>), ("composition", &compose)] {
+            let filtered = entered(label, true, events);
+            let unfiltered = entered(label, false, events);
+            assert!((filtered - START).abs() > 1e-9, "{label} {how} of 5.5 changed the value: {filtered}");
+            assert!(filtered < 0.1, "{label} {how} of 5.5 dropped the separator: {filtered}");
+            assert!((filtered - unfiltered).abs() < 1e-9, "{label} {how}: {filtered} != {unfiltered} without the filter");
+        }
+        // A host may deliver a composition's text as a typed text in the pass the composition ends (the web host can):
+        // that text keeps its separator too and never reads as 55.
+        let at_once = || {
+            vec![vec![
+                Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None }),
+                Event::Text("5.5".to_owned()),
+                Event::Ime(ImeEvent::Commit("5.5".to_owned())),
+            ]]
+        };
+        let filtered = entered(label, true, &at_once);
+        let unfiltered = entered(label, false, &at_once);
+        assert!((filtered - 0.55).abs() > 1e-9, "{label} one-pass composition of 5.5 never reads as 55: {filtered}");
+        assert!((filtered - unfiltered).abs() < 1e-9, "{label} one-pass composition: {filtered} != {unfiltered} without the filter");
+        // The same with an empty end, so the typed text is the composition's only payload.
+        let text_only = || {
+            vec![vec![
+                Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None }),
+                Event::Text("5.5".to_owned()),
+                Event::Ime(ImeEvent::Commit(String::new())),
+            ]]
+        };
+        let filtered = entered(label, true, &text_only);
+        let unfiltered = entered(label, false, &text_only);
+        assert!((filtered - START).abs() > 1e-9, "{label} composed text alone changed the value: {filtered}");
+        assert!(filtered < 0.1, "{label} composed text alone kept its separator: {filtered}");
+        assert!((filtered - unfiltered).abs() < 1e-9, "{label} composed text alone: {filtered} != {unfiltered} without the filter");
+    }
+}
+
+/// Letters typed into a whole-percent Opacity go without an alert (photocraft#17610): the pass is not refused, so the
+/// app plays nothing, and the value stays.
+#[trial]
+fn whole_percent_typing_drops_letters_without_an_alert() {
+    use craft_ui::runtime::frame;
+    let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, true, 0.42);
+    let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.settle();
+    let _ = frame::take_output(fixture.ctx());
+    fixture.type_text("abc");
+    fixture.settle();
+    assert!(!frame::take_output(fixture.ctx()).refused, "the dropped letters refuse nothing, so no alert plays");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert!((host.borrow().values.opacity - 0.42).abs() < 1e-9, "the value stays");
+    assert!(host.borrow().alerts.is_empty(), "and no range alert");
+}
+
+/// An IME deletion alone is no composition (a mobile keyboard's backspace can arrive as one): typing that shares its
+/// pass is still filtered, so ".5" typed after "55" in the same pass drops the separator and reads 555, which the
+/// field holds at 100 %.
+#[trial]
+fn whole_percent_typing_filters_text_typed_beside_an_ime_deletion() {
+    let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, true, 0.42);
+    let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("55");
+    fixture.settle();
+    fixture.frame(vec![Event::Ime(ImeEvent::DeleteSurrounding { before_chars: 0, after_chars: 0 }), Event::Text(".5".to_owned())]);
+    fixture.settle();
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    let opacity = host.borrow().values.opacity;
+    assert!((opacity - 1.0).abs() < 1e-9, "the separator typed beside a deletion is dropped (555 holds at 100 %): {opacity}");
+}
+
+/// The Opacity field takes the document key the host gives it (photocraft#17611): asking for the keyboard there
+/// focuses it with its whole value selected, so typed digits replace the value rather than add to it.
+#[trial]
+fn a_focus_request_on_the_opacity_key_selects_the_whole_value() {
+    use craft_behavior::DocKey;
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::access::{focused_key, name};
+    const OPACITY: DocKey = DocKey::new("test.paint-bar-opacity");
+    let mut values = PaintValues::new(0u32);
+    values.opacity = 0.5;
+    let model = Rc::new(RefCell::new(values));
+    let shown = Rc::clone(&model);
+    let mut fixture = Fixture::new(move |ui| {
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let _ = PaintBar::new(PaintTool::Brush, &mut shown.borrow_mut()).opacity_key(OPACITY).show(ui);
+        });
+    });
+    fixture.in_room(Room::Window).settle();
+    let focused = |fixture: &Fixture| name(fixture.tree(), focused_key(fixture.tree())).map(str::to_owned);
+    assert_ne!(focused(&fixture).as_deref(), Some("Opacity"), "nothing has the keyboard yet");
+    request(fixture.ctx(), FocusTarget::Doc(OPACITY));
+    fixture.settle();
+    assert_eq!(focused(&fixture).as_deref(), Some("Opacity"), "the request focused Opacity");
+    fixture.type_text("37");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    let opacity = model.borrow().opacity;
+    assert!((opacity - 0.37).abs() < 1e-9, "the typed digits replaced the selected value: {opacity}");
 }

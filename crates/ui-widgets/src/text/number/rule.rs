@@ -317,6 +317,10 @@ impl<V: NumberValue> Codec for Ruled<V> {
         self.inner.filter(c) || (!self.names.is_empty() && c.is_alphabetic())
     }
 
+    fn key_rule(&self, c: char) -> bool {
+        self.inner.key_rule(c)
+    }
+
     fn normalise(&self, text: &str, v: &V) -> String {
         match v.named() {
             Some(_) => self.format(v),

@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use craft_behavior::{EditEvent, EditEvents, IconId, Mixed, Value};
+use craft_behavior::{DocKey, EditEvent, EditEvents, IconId, Mixed, Value};
 use craft_theme::Srgba;
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::choice::{Checkbox, Swatch, SwatchFill, SwatchImage};
@@ -210,23 +210,32 @@ pub const MIXER_COMBINATIONS: [Option<(f64, f64, f64)>; 13] = [
 /// The index of the first combination of each group (Dry, Moist, Wet, Very Wet); a separator goes above each.
 pub const MIXER_GROUP_STARTS: [usize; 4] = [1, 4, 7, 10];
 
-/// The percents a field of the bar holds, and whether it takes input.
+/// The percents a field of the bar holds, whether it takes input, and whether it takes only digits, `-` and `%` as
+/// typed.
 struct Percents {
     range: RangeInclusive<f64>,
     enabled: bool,
     leading_plus_absolute: bool,
+    whole: bool,
+    /// The field's document key, which a host names to move the keyboard into it.
+    key: Option<DocKey>,
 }
 
 impl Percents {
     /// 0 to 100 %.
     fn any(enabled: bool) -> Self {
-        Percents { range: 0.0..=100.0, enabled, leading_plus_absolute: false }
+        Percents { range: 0.0..=100.0, enabled, leading_plus_absolute: false, whole: false, key: None }
     }
 
     /// 1 to 100 %, for Opacity and Flow: a stroke at 0 % paints nothing, so a typed 0 is out of range like 150, and
     /// the range alert names 1 %.
     fn from_one(enabled: bool) -> Self {
-        Percents { range: 1.0..=100.0, enabled, leading_plus_absolute: false }
+        Percents { range: 1.0..=100.0, enabled, leading_plus_absolute: false, whole: false, key: None }
+    }
+
+    /// The same percents, taking only digits, `-` and `%` as typed when `whole` is set.
+    fn whole_typing(self, whole: bool) -> Self {
+        Percents { whole, ..self }
     }
 }
 
@@ -249,6 +258,8 @@ pub struct PaintBar<'a, M: Value> {
     modes: &'a [Entry<M>],
     opacity_leading_plus_absolute: bool,
     erase_to_history_enabled: bool,
+    whole_percent_typing: bool,
+    opacity_key: Option<DocKey>,
 }
 
 /// What [`PaintBar::show`] reports.
@@ -266,12 +277,26 @@ pub struct PaintBarOutput<M> {
     pub mixer_clean: bool,
     /// A value was typed out of range, the last one this pass.
     pub out_of_range: Option<RangeAlert>,
+    /// A keystroke left a percent field's text outside its range in the pass it was typed, before any commit; the
+    /// last one this pass. `Some` here means `values` holds the range's end the field wrote, not what was typed, so
+    /// a host that applies only in-range keystrokes as they are typed leaves its own value where the last in-range
+    /// keystroke left it. The pass that commits reports [`Self::out_of_range`] instead.
+    pub live_out_of_range: Option<RangeAlert>,
 }
 
 impl<'a, M: Value> PaintBar<'a, M> {
     /// The bar of `tool` over `values`.
     pub fn new(tool: PaintTool, values: &'a mut PaintValues<M>) -> Self {
-        PaintBar { tool, values, eraser_mode: None, modes: &[], opacity_leading_plus_absolute: false, erase_to_history_enabled: true }
+        PaintBar {
+            tool,
+            values,
+            eraser_mode: None,
+            modes: &[],
+            opacity_leading_plus_absolute: false,
+            erase_to_history_enabled: true,
+            whole_percent_typing: false,
+            opacity_key: None,
+        }
     }
 
     /// Reads a leading `+` in Opacity as an absolute sign. Other fields and callers retain relative input.
@@ -299,15 +324,41 @@ impl<'a, M: Value> PaintBar<'a, M> {
         self
     }
 
+    /// Whether Opacity and Flow take only digits, `-` and `%` as typed, so a letter or a decimal separator never
+    /// reaches them ("a7b" types as 7, "5.5" as 55). Off by default; Smoothing and the Mixer Brush's fields always
+    /// take any text.
+    pub fn whole_percent_typing(mut self, on: bool) -> Self {
+        self.whole_percent_typing = on;
+        self
+    }
+
+    /// Gives the Opacity field the document key `key`, so the host can move the keyboard into it with
+    /// `focus::request(ctx, FocusTarget::Doc(key))`; focus that arrives by request selects the whole value, so typing
+    /// replaces it. A pointer press keeps the caret it makes, as without a key.
+    pub fn opacity_key(mut self, key: DocKey) -> Self {
+        self.opacity_key = Some(key);
+        self
+    }
+
     /// Shows the members.
     pub fn show(self, ui: &mut Ui) -> PaintBarOutput<M> {
-        let PaintBar { tool, values, mut eraser_mode, modes, opacity_leading_plus_absolute, erase_to_history_enabled } = self;
+        let PaintBar {
+            tool,
+            values,
+            mut eraser_mode,
+            modes,
+            opacity_leading_plus_absolute,
+            erase_to_history_enabled,
+            whole_percent_typing,
+            opacity_key,
+        } = self;
         let words = Env::of(ui).words::<PaintBarWords>();
         let eraser = if tool == PaintTool::Eraser { eraser_mode.as_deref().copied().unwrap_or_default() } else { EraserMode::Brush };
         // The Block eraser has no brush engine behind it; the Pencil eraser has no soft edge and no flow.
         let sized = eraser != EraserMode::Block;
         let soft = eraser == EraserMode::Brush;
-        let mut pass = Pass { values, edits: EditEvents::new(), eraser_edit: None, out_of_range: None, load: false, clean: false };
+        let mut pass =
+            Pass { values, edits: EditEvents::new(), eraser_edit: None, out_of_range: None, live_out_of_range: None, load: false, clean: false };
         let shown = Row::new().gap(Gap::Item).show(ui, |ui, cx| {
             if tool == PaintTool::MixerBrush {
                 pass.mixer_load(ui, &words);
@@ -328,12 +379,14 @@ impl<'a, M: Value> PaintBar<'a, M> {
             } else {
                 pass.mode(ui, &words.mode, modes);
             }
-            let mut percents = Percents::from_one(sized);
-            percents.leading_plus_absolute = opacity_leading_plus_absolute;
-            pass.percent(ui, "opacity", &words.opacity, percents, pass.values.opacity, |v, x| v.opacity = x);
+            let mut opacity = Percents::from_one(sized).whole_typing(whole_percent_typing);
+            opacity.leading_plus_absolute = opacity_leading_plus_absolute;
+            opacity.key = opacity_key;
+            pass.percent(ui, "opacity", &words.opacity, opacity, pass.values.opacity, |v, x| v.opacity = x);
             pass.toggle(ui, PRESSURE, &words.pressure_opacity, sized, pass.values.pressure_opacity, |v, x| v.pressure_opacity = x);
             if tool != PaintTool::Pencil {
-                pass.percent(ui, "flow", &words.flow, Percents::from_one(sized && soft), pass.values.flow, |v, x| v.flow = x);
+                let flow = Percents::from_one(sized && soft).whole_typing(whole_percent_typing);
+                pass.percent(ui, "flow", &words.flow, flow, pass.values.flow, |v, x| v.flow = x);
                 pass.toggle(ui, "sparkles", &words.build_up, sized && soft, pass.values.build_up, |v, x| v.build_up = x);
             }
             pass.percent(ui, "smoothing", &words.smoothing, Percents::any(true), pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
@@ -358,6 +411,7 @@ impl<'a, M: Value> PaintBar<'a, M> {
             mixer_load: pass.load,
             mixer_clean: pass.clean,
             out_of_range: pass.out_of_range,
+            live_out_of_range: pass.live_out_of_range,
         }
     }
 }
@@ -368,6 +422,7 @@ struct Pass<'p, M: Value> {
     edits: EditEvents<PaintValues<M>>,
     eraser_edit: Option<EditEvent<EraserMode>>,
     out_of_range: Option<RangeAlert>,
+    live_out_of_range: Option<RangeAlert>,
     load: bool,
     clean: bool,
 }
@@ -412,18 +467,26 @@ impl<M: Value> Pass<'_, M> {
 
     /// A percent field over a fraction 0..1, holding `percents`.
     fn percent(&mut self, ui: &mut Ui, salt: &'static str, caption: &Label, percents: Percents, current: f64, set: fn(&mut PaintValues<M>, f64)) {
-        let Percents { range, enabled, leading_plus_absolute } = percents;
+        let Percents { range, enabled, leading_plus_absolute, whole, key } = percents;
         // The body may run more than once in a pass and only the run that reads the input reports its events, so every
         // run's events and alert are collected.
-        let collected: RefCell<(EditEvents<Option<f64>>, Option<RangeAlert>)> = RefCell::new((EditEvents::new(), None));
+        // Named because three results in one inline tuple type reads worse than an alias, and the lint gate says so:
+        // the events, the commit's alert, and the live keystroke's alert.
+        type Collected = (EditEvents<Option<f64>>, Option<RangeAlert>, Option<RangeAlert>);
+        let collected: RefCell<Collected> = RefCell::new((EditEvents::new(), None, None));
         let _ = Field::new(caption.clone()).side(SideLabel::new().scrub(true)).id_salt(salt).enabled(enabled).show(ui, |ui, _| {
             let field = NumberField::new(caption.clone(), Bind::given(Some(current * 100.0)))
                 .leading_plus_absolute(leading_plus_absolute)
                 .unit_kind(UnitKind::Percent)
                 .range(range.clone())
                 .commit_decimals(0)
-                .scrub_by_label()
-                .show(ui);
+                .whole_percent_typing(whole)
+                .scrub_by_label();
+            let field = match key {
+                Some(key) => field.doc_key(key),
+                None => field,
+            };
+            let field = field.show(ui);
             let mut sink = collected.borrow_mut();
             for event in field.edit.events.clone() {
                 sink.0.push(event);
@@ -431,10 +494,16 @@ impl<M: Value> Pass<'_, M> {
             if field.out_of_range.is_some() {
                 sink.1 = field.out_of_range;
             }
+            if field.live_out_of_range.is_some() {
+                sink.2 = field.live_out_of_range;
+            }
         });
-        let (events, alert) = collected.into_inner();
+        let (events, alert, live) = collected.into_inner();
         if alert.is_some() {
             self.out_of_range = alert;
+        }
+        if live.is_some() {
+            self.live_out_of_range = live;
         }
         self.emit(events, move |v, shown: Option<f64>| {
             if let Some(percent) = shown {
