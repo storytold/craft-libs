@@ -655,7 +655,7 @@ pub struct EditResponse<T> {
     /// The edit was abandoned with Escape.
     pub escaped: bool,
     /// A text part's edit ended on text that does not parse, which the part let go of: focus left it, or Enter in a
-    /// field with `cancel_rejected_submit`. The part shows the last value that parsed again.
+    /// field with `cancel_rejected_submit`. The part restores the value the edit started with.
     pub rejected: bool,
     /// A text part holds text that does not parse: the value is the last one that did, and a form that commits the
     /// value refuses to until the text parses or is abandoned.
