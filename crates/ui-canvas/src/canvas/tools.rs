@@ -743,10 +743,28 @@ fn click_step(
     }
     let limit = if out { minimum } else { maximum };
     let at_limit = (if out { current <= limit } else { current >= limit }) || (current / limit - 1.0).abs() <= 1e-9;
-    if at_limit {
+    // The host may store its zoom in f32, so a view read back at the floor can be rounded to either side.
+    let steps_up_from_minimum = out && options.zoom_out_click_toggles_minimum && (current / minimum - 1.0).abs() <= f64::from(f32::EPSILON);
+    if at_limit && !steps_up_from_minimum {
         return Some(ZoomClick::AtLimit);
     }
-    let next = scheme.step(current, if out { -1 } else { 1 }, size);
+    let next = if steps_up_from_minimum {
+        // The first rung above the minimum, also one closer to it than the ladder's 0.1 % rung tolerance.
+        let next = scheme
+            .rungs
+            .iter()
+            .map(|rung| rung * scheme.hundred)
+            .find(|rung| *rung > minimum * (1.0 + 1e-9))
+            .map_or(maximum, |rung| rung.min(maximum));
+        if next <= minimum {
+            return Some(ZoomClick::AtLimit);
+        }
+        next
+    } else {
+        let next = scheme.step(current, if out { -1 } else { 1 }, size);
+        // Below the lowest rung there is no stop to step out to, so the toggle goes back to the minimum itself.
+        if out && options.zoom_out_click_toggles_minimum && next >= current { minimum } else { next }
+    };
     if !next.is_finite() || next <= 0.0 {
         return None;
     }
