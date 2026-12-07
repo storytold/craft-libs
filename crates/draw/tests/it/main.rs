@@ -46,6 +46,7 @@ pub(crate) mod stroke_editor;
 pub(crate) mod brush_presets;
 pub(crate) mod brush_size;
 pub(crate) mod brushes_size;
+pub(crate) mod brushes_size_entry;
 pub(crate) mod paint_bar;
 pub(crate) mod tip_ellipse;
 
