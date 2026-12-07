@@ -155,9 +155,12 @@ fn specimen_card(ui: &mut Ui, samples: &mut Samples, name: &str) {
     card(ui, name, |ui| (specimen.show)(ui, samples, true));
 }
 
-/// The columns of a surface band: the kind, its role code, the role's colour, then the buttons. Every band uses them, so
-/// the swatches and buttons line up down the card.
-const BAND_COLUMNS: [ColumnWidth; 4] = [ColumnWidth::Fixed(96.0), ColumnWidth::Fixed(160.0), ColumnWidth::Fixed(40.0), ColumnWidth::fill(1.0)];
+/// The width of a surface band's label column: wide enough for the longest role code in the mono face.
+const BAND_LABEL_WIDTH: ColumnWidth = ColumnWidth::Controls(5.5);
+
+/// The columns of a surface band: the kind with its role's colour over the role code, then the buttons. Every band uses
+/// them, so the buttons line up down the card.
+const BAND_COLUMNS: [ColumnWidth; 2] = [BAND_LABEL_WIDTH, ColumnWidth::fill(1.0)];
 
 /// The Surfaces card: one band per surface kind that reads a fill of its own, across the card's width, labelled with
 /// the kind, the role it fills with and that role's colour, then the buttons on it. Kinds that fill with the same role
@@ -175,17 +178,18 @@ fn surfaces(ui: &mut Ui) {
                 Grid::new(&BAND_COLUMNS).gap(Gap::Item).fill_width().show(ui, |ui, _| {
                     // The code reads muted on a panel; on a strong fill the surface's own ink is the one that reads.
                     let code_shade = if surface.ink() == Ink::OnDark { Shade::Normal } else { Shade::Muted };
-                    Text::new(format!("{surface:?}")).show(ui);
-                    match surface.fill_token() {
-                        Some(token) => {
+                    let token = surface.fill_token();
+                    Stack::new().show(ui, |ui, _| {
+                        Row::new().show(ui, |ui, _| {
+                            Text::new(format!("{surface:?}")).show(ui);
+                            if let Some(token) = token {
+                                Swatch::new(token.path(), Srgba::from(tokens.color.get(token))).show(ui);
+                            }
+                        });
+                        if let Some(token) = token {
                             Text::new(token.path()).shade(code_shade).role(TypeRole::Mono).show(ui);
-                            Swatch::new(token.path(), Srgba::from(tokens.color.get(token))).show(ui);
                         }
-                        None => {
-                            Text::new("").show(ui);
-                            Text::new("").show(ui);
-                        }
-                    }
+                    });
                     Row::new().show(ui, |ui, _| {
                         for specimen in &SPECIMENS[..3] {
                             (specimen.show)(ui, &mut samples, true);
