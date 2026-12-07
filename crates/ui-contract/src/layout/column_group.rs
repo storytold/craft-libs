@@ -362,6 +362,14 @@ impl ColumnGroup {
         Self::framed(ui, Frame::Barrier, rows)
     }
 
+    /// Measures a field's own content without reading or reporting shared column widths.
+    pub(crate) fn own_content<R>(ctx: &Context, measure: impl FnOnce() -> R) -> R {
+        pass_state::with::<Open, _>(ctx, |open| open.0.push(Frame::Barrier));
+        let result = measure();
+        pass_state::with::<Open, _>(ctx, |open| open.0.pop());
+        result
+    }
+
     /// Runs the `rows` of a labelled container's body, or a component's own label step for one of its children: they
     /// read no label column, and share every other column with the group around, so the values of content-sized
     /// fields line up across the group's fields.
@@ -470,7 +478,7 @@ pub(crate) fn ambient_room(ctx: &Context) -> Option<f32> {
 }
 
 /// Reports that a row of the innermost open frame, in a content-sized column, sits after `columns` (in order from the
-/// start edge: a label column, or a menu row's mark and icon columns) and reaches `past` beyond the last of them: for
+/// start edge: a label column, or a menu row's lead column) and reaches `past` beyond the last of them: for
 /// a labelled row the gap and its control. The group's extent sums the columns' widest widths before `past`. Nothing
 /// happens where no group is open or a barrier is, or outside a measuring run: only a group's measuring run reads the
 /// reaches (`close`, `close_through`).

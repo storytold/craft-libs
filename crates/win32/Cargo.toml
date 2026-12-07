@@ -1,6 +1,6 @@
 [package]
 name = "craft-win32"
-description = "The Win32 window-procedure subclassing and window-handle calls that need `unsafe`, behind a safe API, so no other crate allows `unsafe`."
+description = "The Win32 window-procedure subclassing, window-handle, metafile and display colour-profile calls that need `unsafe`, behind a safe API, so no other crate allows `unsafe`."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,6 +9,8 @@ repository.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winsafe = { version = "0.0.29", default-features = false, features = ["user", "comctl"] }
+# `GetClipboardData` and `GetEnhMetaFileBits`, which winsafe does not wrap.
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_DataExchange"] }
 
 # The workspace table with `unsafe_code` at `deny`: `lib.rs` allows it for this crate's FFI calls, and design-lint's
 # `contract/unsafe-allow` rule names this crate's source as one of the two places that may. Cargo cannot override one

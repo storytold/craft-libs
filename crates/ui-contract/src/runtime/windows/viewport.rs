@@ -3,13 +3,13 @@
 use super::host::monitors;
 use super::native::{WindowAction, act, keep_borderless, route_hit_test};
 use super::placement::{record_placement, saved_placement};
-use super::shell::{app_id, base_shell, os_of, refresh};
+use super::shell::{app_id, base_shell, os_of, refresh, shell_of};
 use super::spec::{WindowLevel, WindowSpec, frame_of_spec};
 use super::{Record, refuse_close_under_modal, shared};
 use crate::runtime::egui::viewports;
 use crate::runtime::frame::PerViewport;
 use craft_behavior::placement::{Defaults, place};
-use craft_host::target::{Os, WindowChrome, WindowKind};
+use craft_host::target::{Backend, Os, WindowChrome, WindowKind};
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2, ViewportId};
 
 /// What a viewport mount asks for.
@@ -57,9 +57,14 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let spec = open.spec;
     let user_moves_dialog = spec.kind == WindowKind::Dialog && open.position.is_none() && !open.moved_by_app;
     let pos = if user_moves_dialog && !opened && base_shell(ctx).window_positions() {
-        let owner = viewports::current(ctx);
-        let owner_rect = owner.inner.or(owner.outer);
-        let display = super::host::monitor_of(ctx, &owner).map(|monitor| monitor.points_at(monitor.scale));
+        // The owner's facts as its begin hook recorded them, with the zoom its rects were measured at.
+        let owner_viewport = crate::runtime::egui::pass::current_viewport(ctx);
+        let owner = PerViewport::<Record>::with(ctx, owner_viewport, |record| record.facts).unwrap_or_else(|| viewports::current(ctx));
+        // The dialog's size is in points at the current interface zoom; the owner's rect and the display are taken there.
+        let zoom = ctx.zoom_factor().max(f32::EPSILON);
+        let to_current = owner.zoom.unwrap_or(zoom) / zoom;
+        let owner_rect = owner.inner.or(owner.outer).map(|rect| Rect::from_min_max(rect.min * to_current, rect.max * to_current));
+        let display = super::host::monitor_of(ctx, &owner).map(|monitor| monitor.points_at(monitor.scale * zoom));
         dialog_position(owner_rect, display, size, pos)
     } else {
         pos.or(open.position)
@@ -72,7 +77,18 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let state = shared(ctx, |shared| shared.app);
     let os = os_of(ctx);
     let (chrome, captions) = frame_of_spec(ctx, spec);
-    let standing = PerViewport::<Record>::with(ctx, viewport, |record| {
+    let tool_window = spec.kind == WindowKind::Tool && !spec.taskbar;
+    let owner = crate::runtime::egui::pass::current_viewport(ctx);
+    let (standing, window_state) = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let recreated = tool_window_recreated(os, record.tool_window, tool_window);
+        let window_state = recreated_window_state(recreated, record.facts);
+        if recreated {
+            record.native = None;
+            record.sink = None;
+            record.searched = None;
+        }
+        record.tool_window = Some(tool_window);
+        record.owner = Some(owner);
         record.kind = Some(spec.kind);
         record.chrome = Some(chrome);
         record.captions = captions.clone();
@@ -89,7 +105,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
                 record.searched = None;
             }
         }
-        record.level.get_or_insert(spec.level).standing(viewport, state, os)
+        (record.level.get_or_insert(spec.level).standing(viewport, state, os), window_state)
     });
     if standing.lowered {
         shared(ctx, |shared| shared.lowered = true);
@@ -114,11 +130,15 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         level: standing.level,
         resizable: open.resizable,
         taskbar: spec.taskbar,
+        // A tool window without a taskbar entry also stays out of Alt-Tab on Windows.
+        tool_window,
+        window_state,
         // The builder's visibility opens a window the app's state hides already hidden, and only opens it: egui would
         // send each later change of it as a command beside the one below.
         hidden: PerViewport::<Record>::with(ctx, viewport, |record| record.awaiting_first_paint || (hidden && record.facts.is_none())),
         active: spec.takes_focus,
         passes_pointer: spec.passes_pointer,
+        transparent: spec.transparent,
         app_id: &app,
         x11_type: x11_window_type(spec.kind),
     };
@@ -161,6 +181,13 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         });
         return;
     }
+    // A palette hidden again before its focus came back gives none back: the focus would restore the minimized main
+    // window.
+    if hidden {
+        PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back = None);
+    } else {
+        hand_focus_back(ctx, viewport);
+    }
     // The window's pass read where it is now: a palette moved onto a popup or off it is decided again in the next frame.
     if yields_to_root_layers(ctx, viewport) != yields {
         ctx.request_repaint();
@@ -173,10 +200,109 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         (first || changed, changed)
     });
     if hidden && changed {
+        PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back = None);
         viewports::set_visible(ctx, viewport, false);
     } else if !hidden && reveal {
+        if changed {
+            // The OS activates a window it shows again: the window that had the focus gets it back.
+            let focused = viewports::reported(ctx).into_iter().find(|(id, facts)| *id != viewport && facts.focus_reported).map(|(id, _)| id);
+            // A windowless root's focus goes to the document window that has it now, not to the one focused last when
+            // the palette takes it.
+            let to = crate::runtime::egui::root::target(ctx, focused.unwrap_or(owner));
+            let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
+            PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back = Some((to, due)));
+        }
         viewports::set_visible(ctx, viewport, true);
     }
+}
+
+/// Gives the focus back to the window that had it when the app's state showed `viewport` again, once `viewport`
+/// reports the focus within [`super::FOCUS_HANDOFF_WAIT`] of being shown. A third window that reports the focus first
+/// ends the wait.
+fn hand_focus_back(ctx: &Context, viewport: ViewportId) {
+    if PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back.is_none()) {
+        return;
+    }
+    let now = crate::runtime::egui::pass::now(ctx);
+    // A child window's own pass reads its facts before the root's listing of it catches up: its recorded facts win.
+    let reported: Vec<(ViewportId, viewports::Facts)> = viewports::reported(ctx)
+        .into_iter()
+        .map(|(id, listed)| {
+            let own = if id == ViewportId::ROOT { None } else { PerViewport::<Record>::with(ctx, id, |record| record.facts) };
+            (id, own.unwrap_or(listed))
+        })
+        .collect();
+    let back = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let (to, due) = record.focus_back?;
+        let elsewhere = reported.iter().any(|(id, facts)| *id != viewport && *id != to && facts.focus_reported);
+        if now > due || elsewhere {
+            record.focus_back = None;
+            return None;
+        }
+        let focused = record.facts.is_some_and(|facts| facts.focus_reported);
+        focused.then(|| {
+            record.focus_back = None;
+            to
+        })
+    });
+    // A window that closed gets no focus.
+    let Some((to, facts)) = back.and_then(|to| reported.iter().find(|(id, _)| *id == to).copied()) else { return };
+    // A child window whose own pass has not run in this frame may have been minimized since: it takes the focus back in
+    // its own pass, which reads it now.
+    let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
+    if to != ViewportId::ROOT && PerViewport::<Record>::with(ctx, to, |record| record.facts_frame) != Some(frame) {
+        let due = now + super::FOCUS_HANDOFF_WAIT;
+        shared(ctx, |shared| {
+            shared.focus_return_pending.retain(|(window, _, _)| *window != to);
+            shared.focus_return_pending.push((to, viewport, due));
+        });
+        crate::runtime::egui::repaint::request_of(ctx, to);
+        return;
+    }
+    return_focus(ctx, to, viewport, &facts);
+}
+
+/// The pass of `viewport` runs with its current `facts`: a focus return decided before it ran ([`hand_focus_back`])
+/// gives it the focus now.
+pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
+    let now = crate::runtime::egui::pass::now(ctx);
+    let pending = shared(ctx, |shared| {
+        let at = shared.focus_return_pending.iter().position(|(to, _, _)| *to == viewport)?;
+        Some(shared.focus_return_pending.remove(at))
+    });
+    if let Some((_, from, _)) = pending.filter(|(_, _, due)| now <= *due) {
+        return_focus(ctx, viewport, from, facts);
+    }
+}
+
+/// Gives the focus back to `to`, whose current facts are `facts`, from the palette `from`.
+fn return_focus(ctx: &Context, to: ViewportId, from: ViewportId, facts: &viewports::Facts) {
+    // A window minimized again gets no focus: the focus would restore it.
+    if facts.minimized {
+        return;
+    }
+    // A Wayland window asks for the user's attention instead of taking the focus: the focus is not given back there.
+    if shell_of(ctx, to).backend == Backend::Wayland {
+        return;
+    }
+    let now = crate::runtime::egui::pass::now(ctx);
+    let viewport = from;
+    if act(ctx, to, WindowAction::Focus) {
+        // Until `to` reports the focus, no window may have it, and the app is not away: its palettes keep their level.
+        let due = now + super::FOCUS_HANDOFF_WAIT;
+        shared(ctx, |shared| {
+            shared.focus_returning.retain(|(window, _, _)| *window != to);
+            shared.focus_returning.push((to, viewport, due));
+        });
+    }
+}
+
+pub(crate) fn tool_window_recreated(os: Os, before: Option<bool>, after: bool) -> bool {
+    os == Os::Windows && before.is_some_and(|before| before != after)
+}
+
+pub(crate) fn recreated_window_state(recreated: bool, facts: Option<viewports::Facts>) -> Option<(bool, bool)> {
+    facts.filter(|_| recreated).map(|facts| (facts.maximized, facts.fullscreen))
 }
 
 /// Whether `viewport` is a palette window that the root window's layers hide ([`super::PalettesYield::hides`]), by its
