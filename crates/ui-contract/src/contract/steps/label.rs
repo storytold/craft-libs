@@ -313,6 +313,12 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             core.memory.shown::<ScrubStart>(start_id).0 = start;
             *core.memory.shown::<ScrubWarp>(sub(core.id, "scrub_warp")) = ScrubWarp::default();
             *core.memory.shown::<ScrubAccel>(sub(core.id, "scrub_accel")) = ScrubAccel::default();
+            // Seed the acceleration sample at the start position, without applying a value: the first Drag
+            // pass then measures its speed from here instead of spending itself on the seed, so a fast first
+            // movement accelerates like any later one.
+            let time = crate::runtime::pointer::frame_raw(&core.ctx).time;
+            let accel = &mut core.memory.shown::<ScrubAccel>(sub(core.id, "scrub_accel")).0;
+            let _ = drag.value_accelerated(start, &press, rtl, Vec2::ZERO, accel, time);
             hide_scrub_cursor(core, &drag);
             v.begin();
         }

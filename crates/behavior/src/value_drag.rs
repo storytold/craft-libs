@@ -491,6 +491,18 @@ mod tests {
     }
 
     #[test]
+    fn acceleration_seeds_on_drag_start_so_the_first_drag_pass_accelerates() {
+        let on = ValueDrag::relative(1.0, -10000.0..=10000.0).accelerate(true);
+        let mut accel = DragAccel::default();
+        let start = PressStart::new(pos2(40.0, 0.0), PointerButton::Primary, 0.0, 1);
+        let at_start = PressState::new(PressPhase::DragStart { start, pos: pos2(40.0, 0.0) });
+        let _ = on.value_accelerated(0.0, &at_start, false, Vec2::ZERO, &mut accel, 0.0);
+        // 10 points in 0.01 s is 1000 points a second: factor 1 + 3 * 700 / 1200 = 2.75, as for a second pass.
+        let press = drag(pos2(40.0, 0.0), pos2(50.0, 0.0), Mods::NONE);
+        assert_eq!(on.value_accelerated(0.0, &press, false, Vec2::ZERO, &mut accel, 0.01), Some(10.0 * 2.75));
+    }
+
+    #[test]
     fn acceleration_stacks_on_the_modifier_factors() {
         let on = ValueDrag::relative(1.0, -10000.0..=10000.0).coarse(10.0).accelerate(true);
         let fast = [(10.0, 0.0), (20.0, 0.01)];
