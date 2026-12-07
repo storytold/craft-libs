@@ -790,3 +790,19 @@ crates/theme/themes/solarized-light.json (the craft.solarized-light built-in the
 colour values from the Solarized palette, https://github.com/altercation/solarized at
 62f656a02f93c5190a8753159e34b385588d5ff3 (README.md), under the MIT License: Copyright (c) 2011
 Ethan Schoonover. The upstream licence text is retained in licenses/solarized/LICENSE.txt.
+crates/theme/themes/tokyo-night.json (the craft.tokyo-night built-in theme) takes its colour
+values from the Tokyo Night theme, https://github.com/enkia/tokyo-night-vscode-theme at
+7c0f11eaef322f293621ca7befe462214b7ea468 (README.md and themes/*.json), under the MIT License:
+Copyright (c) 2018-present Enkia. The upstream licence text is retained in
+licenses/tokyo-night/LICENSE.txt.
+crates/theme/themes/nord.json (the craft.nord built-in theme) takes its colour values from
+the Nord palette, https://github.com/nordtheme/nord at 1cef71605416a222e57225b544540ce0fcec18d4
+(src/nord.css), under the MIT License: Copyright (c) 2016-present Sven Greb
+<development@svengreb.de> (https://www.svengreb.de). The upstream licence text is retained
+in licenses/nord/LICENSE.txt.
+crates/theme/themes/one-dark.json (the craft.one-dark built-in theme) takes its colour values
+from Atom's One Dark UI and syntax themes, https://github.com/atom/atom at
+1c3bd35ce238dc0491def9e1780d04748d8e18af (packages/one-dark-ui, packages/one-dark-syntax), under
+the MIT License: Copyright (c) 2014 GitHub Inc. (one-dark-ui) and Copyright (c) 2016 GitHub Inc.
+(one-dark-syntax). The upstream licence texts are retained in
+licenses/one-dark/one-dark-ui-LICENSE.txt and licenses/one-dark/one-dark-syntax-LICENSE.txt.

@@ -212,3 +212,27 @@ fn inches_under_the_inch_mark_read_and_write_with_it() {
     fixture.settle();
     assert_eq!(value.get(), Some(216.0), "a typed abbreviation reads as inches");
 }
+
+/// A field written in metres under the inline look reads "30mm" as millimetres: its unit's text ends the typed unit
+/// but is not the whole of it.
+#[trial]
+fn an_inline_metres_field_reads_a_typed_millimetre_length_whole() {
+    let value = Rc::new(Cell::new(Some(72.0)));
+    let v = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = v.get();
+        let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Metres, 72.0);
+        NumberField::length("Width", Bind::bound(&mut shown), lengths).show(ui);
+        v.set(shown);
+    });
+    fixture.root_value(NumberLook::Inline);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("30mm");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    let points = value.get().unwrap_or_default();
+    let millimetres = 30.0 / 25.4 * 72.0;
+    assert!((points - millimetres).abs() < 0.5, "30 mm, not 30 m: {points} pt");
+}

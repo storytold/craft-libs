@@ -665,7 +665,12 @@ impl Component for ListRow<'_> {
             }
         }
         self.paint_thumbs(ui, cx, &placed, ink);
-        let text_end = if self.thumbnails_only { placed.label.top() } else { self.paint_text(&ui.draw(), cx, placed.label, label_hue, document) };
+        let (text_end, name) = if self.thumbnails_only {
+            (placed.label.top(), placed.label)
+        } else {
+            self.paint_text(&ui.draw(), cx, placed.label, label_hue, document)
+        };
+        self.name_rect = name;
         let mut from = 0.0;
         for (at, below) in self.below.iter_mut().enumerate() {
             let (Some(item), Some(size)) = (below.item.take(), below.size) else { continue };
@@ -690,6 +695,7 @@ impl Component for ListRow<'_> {
             open: self.open,
             menu: self.menu,
             label: self.label_rect,
+            name: self.name_rect,
             lead_fill: self.lead_fill,
             lead_focus_bounds: self.lead_focus_bounds,
         }
