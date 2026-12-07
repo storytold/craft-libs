@@ -10,7 +10,6 @@ mod app_icon_sheet;
 mod app_icons;
 pub(crate) mod apps;
 pub(crate) mod basics;
-pub(crate) mod browser;
 mod changes;
 mod chip;
 pub mod code;
@@ -25,7 +24,7 @@ mod library;
 mod listing;
 mod panels;
 pub(crate) mod problems;
-mod rows;
+mod roles;
 mod scope;
 mod selection;
 mod session;
@@ -37,7 +36,6 @@ mod words;
 pub use app_icons::{AppIconRefusal, AppIconsAction, AppIconsHost};
 pub use apps::Apps;
 pub use basics::Basics;
-pub use browser::TokenBrowser;
 pub use changes::{Changes, CompanionRow};
 pub use document::{
     ConflictChoice, ConflictDialog, DocumentCx, DocumentDialog, DocumentsOutput, NameAnswer, NameDialog, Place, SavesInFlight, ShownDocument,
@@ -46,20 +44,20 @@ pub use document::{
 pub use drafts::Drafts;
 pub use editing::{ReadOnly, Refusal};
 pub use icons::{IconRefusal, IconsAction, IconsHost};
-pub use inspector::{Editing, Inspector, InspectorOutput, ModeExplained, Step, blocked_sources, mode_views};
+pub use inspector::{Editing, Inspector, InspectorOutput, Step, blocked_sources};
 pub use layer::{AppLayerEditor, parse_sizes};
 pub use library::{DeleteDialog, LibraryAction, LibraryHost, LibraryState};
 pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList, ThemeOrigin};
 pub use panels::{PanelsOutput, ThemePanel, ThemePanels};
 pub use problems::{Problems, ProblemsOutput, ShownAppearance};
-pub use rows::Row;
+pub use roles::RolesPanel;
 pub use scope::{ModeLink, Modes, RoleWrite, Scope, role_edit, seed_edit, shape_edit};
 pub use selection::{ContrastPair, IconSlot, Selected, Selection, ShapeKey};
 pub use session::{
     Companion, CompanionEdit, CompanionFile, CompanionSource, Compound, EditRefused, SessionEdit, SessionKey, SessionStatus, Sessions, ThemeSession,
     ThemeSource,
 };
-pub use subject::{DraftLibrary, SuiteApp, ThemeSubject, ThemeWorkspace, draft_library, explained};
+pub use subject::{DraftLibrary, ModeExplained, SuiteApp, ThemeSubject, ThemeWorkspace, draft_library, explained, mode_views};
 pub use words::{appearance_words, count_words};
 
 /// The stories this crate registers for the integration binary.

@@ -158,3 +158,31 @@ pub fn parse(text: &str) -> Option<SourceInput> {
     let hex = if text.starts_with('#') || digits.len() >= 6 { format!("#{digits}") } else { return None };
     Rgba::from_hex(&hex).map(SourceInput::Hex)
 }
+
+// Below: added by the Roles panel.
+
+/// How a seed reaches a role: the scale step the role takes (`accent-9`), or the role it follows (`via accent.solid`).
+pub fn reached_code(seed: Seed, reached: craft_theme::graph::Reached) -> String {
+    match reached {
+        craft_theme::graph::Reached::Step(n) => step_code(seed, n),
+        craft_theme::graph::Reached::Through(role) => format!("via {}", role.path()),
+    }
+}
+
+/// The code of a role the contrast pass moved: `neutral-8→9`, the step its rule names and the step nearest its final
+/// value in the same scale (an anchored role compares with its anchored steps). `None` when the role was not moved or its
+/// rule names no scale step.
+pub fn moved_code(origin: &ColorOrigin, ramps: &Ramps) -> Option<String> {
+    origin.contrast_move?;
+    let (seed, from) = rule_step(origin.source)?;
+    let step = |n: usize| match origin.anchoring.as_ref() {
+        Some(anchoring) => anchoring.steps.step(n),
+        None => step_color(ramps, seed, n),
+    };
+    let to = (1..=12usize).min_by_key(|n| distance(step(*n), origin.value))?;
+    Some(if to == from { step_code(seed, from) } else { format!("{}→{to}", step_code(seed, from)) })
+}
+
+fn distance(a: Rgba, b: Rgba) -> u32 {
+    a.0.iter().zip(b.0.iter()).map(|(x, y)| u32::from(x.abs_diff(*y))).sum()
+}
