@@ -152,6 +152,9 @@ pub struct LayerInfo {
     pub label: Option<LabelColor>,
     /// The layer's locks: any of them shows the lock indicator.
     pub locks: LayerLocks,
+    /// A parent locks this layer. With no own lock, the row shows a dimmed inherited indicator.
+    /// `locks` continues to describe only the layer itself. The host supplies the group's explanation in `description`.
+    pub inherited_lock: bool,
     /// The Background: it can't move below another layer, isn't renamed in place (a double click
     /// on its name reports [`ActivateOn::Row`](super::panel::ActivateOn::Row)) and greys blend,
     /// opacity and fill.
@@ -233,6 +236,7 @@ impl LayerInfo {
             dimmed: false,
             label: None,
             locks: LayerLocks::default(),
+            inherited_lock: false,
             background: false,
             renamable: true,
             clipped: false,
@@ -564,12 +568,22 @@ pub struct LayerProperties {
     pub locks: LayerLocks,
     /// False for the Background: blend, Opacity and Fill grey out.
     pub editable: bool,
+    /// False where the document takes no locks (an Indexed Color document): the five lock buttons grey out.
+    pub locks_enabled: bool,
 }
 
 impl LayerProperties {
-    /// A Normal, 100 %, unlocked, editable layer whose blend mode has the key `blend_key`.
+    /// A Normal, 100 %, unlocked, editable layer whose blend mode has the key `blend_key`, its locks enabled.
     pub fn new(blend_key: impl Into<String>) -> Self {
-        Self { blend_key: blend_key.into(), group: false, opacity: 100.0, fill: 100.0, locks: LayerLocks::default(), editable: true }
+        Self {
+            blend_key: blend_key.into(),
+            group: false,
+            opacity: 100.0,
+            fill: 100.0,
+            locks: LayerLocks::default(),
+            editable: true,
+            locks_enabled: true,
+        }
     }
 }
 

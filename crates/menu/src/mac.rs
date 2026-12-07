@@ -261,6 +261,27 @@ fn lower_nodes(nodes: &[Node], targets: &mut HashMap<String, Target>, headings: 
         .collect()
 }
 
+/// The in-window reachability opt-in must not enable native child commands or override a
+/// parent's explicit disabled state. This inspects the platform-free native description.
+#[cfg(feature = "suite")]
+#[craft_ui::testing::trial]
+fn disabled_child_opt_in_preserves_native_lowering() {
+    let submenu = || Node::submenu("Proof Setup", vec![Item::new("view.proof", "Working Space").enabled(false).into()]);
+    for opt_in in [false, true] {
+        for enabled in [false, true] {
+            let mut targets = HashMap::new();
+            let nodes = lower_nodes(&[submenu().open_with_disabled_children(opt_in).enabled(enabled)], &mut targets, &mut 0);
+            assert!(
+                matches!(nodes.as_slice(), [native::Node::Submenu { children, .. }] if
+                    if enabled { matches!(children.as_slice(), [native::Node::Item(item)] if !item.enabled) }
+                    else { children.is_empty() }
+                ),
+                "native parent and child states survive either opt-in value"
+            );
+        }
+    }
+}
+
 /// The label shown for `it`: Hide Others and Minimize take the system title when the app has no
 /// translation.
 fn native_label(it: &Item) -> String {

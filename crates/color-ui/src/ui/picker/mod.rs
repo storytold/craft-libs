@@ -174,7 +174,13 @@ struct Memo {
     opened: bool,
     /// The running gesture of a child and the colour when it began, for the `before` of its end.
     gesture: Option<(GestureId, PickedColor)>,
+    /// The last colour the picker's edits made, with its model values.
+    emitted: Option<PickedColor>,
 }
+
+/// How far apart, per channel, a host's colour may be from the one the picker emitted and still be that colour: a host
+/// that stores it in other units (linear light) gives it back a few float steps off.
+const SAME_AS_EMITTED: f32 = 1e-4;
 
 /// What the children of one pass reported.
 #[derive(Default)]
@@ -266,7 +272,12 @@ impl Pass<'_> {
 ///   warning click are `Set`s.
 /// - Kept components: the picker keeps the values the user last edited, in that model, while they still give the
 ///   colour's 8-bit sRGB: greys keep their hue, black its hue and saturation, a typed Lab colour outside sRGB its
-///   values. [`PickedColor::model`] carries them, and the host's binding holds them between passes.
+///   values. [`PickedColor::model`] carries them, and the host's binding holds them between passes. A host that gives
+///   back the colour alone, or the colour a few float steps off (it stores it in other units), gets no model values
+///   back: while the host holds the colour the picker last emitted without model values (within 1e-4 per channel,
+///   exactly where the picker works in exact float RGB), the picker shows its own copy, model values included. A host
+///   that has given the model values back keeps them itself, so a model-less colour it holds afterwards is its own
+///   change and is shown as it is.
 /// - Only Web Colors ([`web_colors`](ColorPicker::web_colors), else kept by the picker): every colour reported has each
 ///   of red, green and blue on a multiple of 0x33, whichever child made it. The Full layout shows the check box.
 ///
@@ -492,6 +503,16 @@ impl<'a> Run<'_, 'a> {
         let model = wanted.filter(|id| self.models.iter().any(|m| m.id() == *id)).or_else(|| self.models.first().map(|m| m.id()));
         let focus_hex = first_show && body.resolved.enabled;
         let held = self.value.read(&mut *body).and_then(|held| held.same().copied());
+        // A host that stores the colour alone gives back neither the model values (the hue of a grey) nor, through its
+        // own units, the exact colour the picker emitted; showing that instead would read to the children as the host
+        // changing the value under their gesture and cancel it. While the host holds what the picker emitted, the
+        // picker shows its own copy. A host that gives the model values back keeps them itself, so the copy is dropped:
+        // a model-less colour it holds later is its own change.
+        let emitted = if held.is_some_and(|held| held.model.is_some()) { None } else { memo.emitted };
+        let held = held.map(|held| match emitted {
+            Some(mine) if held.model.is_none() && same_color(&rules, mine.color, held.color) => mine,
+            _ => held,
+        });
         let first = if first_show { held } else { memo.first };
         {
             let memo = body.memory::<Memo>();
@@ -501,6 +522,7 @@ impl<'a> Run<'_, 'a> {
             }
             memo.opened = true;
             memo.first = first;
+            memo.emitted = emitted;
         }
         let compare = self.compare.unwrap_or_else(|| first.map_or(Mixed::Mixed, Mixed::Same));
         let empty = held.is_none();
@@ -576,6 +598,7 @@ impl<'a> Run<'_, 'a> {
             EditEvent::Cancel { before: Some(Mixed::Same(start)), .. } => self.latest = *start,
             _ => {}
         }
+        body.memory::<Memo>().emitted = Some(self.latest);
         let _ = self.value.write(&mut *body, &event);
         self.empty = false;
         self.events.push(event);
@@ -598,4 +621,13 @@ impl<'a> Run<'_, 'a> {
             let _ = held.write(&mut *body, &event);
         }
     }
+}
+
+/// Whether `a` and `b` are the same colour but for the float steps a host's own units add. Where the picker works in
+/// exact float RGB no step is allowed: the rules compare exactly.
+fn same_color(rules: &Rules<'_>, a: Srgba, b: Srgba) -> bool {
+    if rules.exact_rgb.is_some() {
+        return rules.same(a, b) && a.a == b.a;
+    }
+    [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a].iter().all(|step| step.abs() <= SAME_AS_EMITTED)
 }

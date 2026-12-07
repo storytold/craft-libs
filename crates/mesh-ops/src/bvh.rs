@@ -1760,6 +1760,8 @@ mod tests {
     fn nearest_point_matches_brute_force() {
         let m = primitives::builtin("torus").unwrap();
         let bvh = Bvh::new(&m);
+        // Build the oracle from the original mesh, independently of the BVH's reordered triangles.
+        let triangles: Vec<_> = (0..m.triangle_count()).map(|t| m.tri(t).unwrap().map(|i| m.positions[i])).collect();
         let mut seed = 7u32;
         let mut rnd = move || {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -1768,11 +1770,9 @@ mod tests {
         for _ in 0..200 {
             let p = Vec3::new(rnd(), rnd(), rnd());
             let hit = bvh.nearest(p, f32::MAX, &|_| true).unwrap();
-            let brute = (0..m.triangle_count())
-                .map(|t| {
-                    let [a, b, c] = m.tri(t).unwrap().map(|i| m.positions[i]);
-                    closest_on_triangle(p.as_dvec3(), &[a, b, c]).map_or(f32::MAX, |(q, ..)| (q - p.as_dvec3()).length() as f32)
-                })
+            let brute = triangles
+                .iter()
+                .map(|triangle| closest_on_triangle(p.as_dvec3(), triangle).map_or(f32::MAX, |(q, ..)| (q - p.as_dvec3()).length() as f32))
                 .fold(f32::MAX, f32::min);
             assert!((hit.t - brute).abs() < 1e-5, "{} vs {brute}", hit.t);
             let [a, b, c] = m.tri(hit.tri as usize).unwrap().map(|i| m.positions[i]);
@@ -1824,15 +1824,16 @@ mod tests {
     fn matches_brute_force() {
         let m = primitives::material_ball().unwrap();
         let bvh = Bvh::new(&m);
+        // Keep every source triangle in mesh order; the oracle must not use the BVH's copy.
+        let triangles: Vec<_> = (0..m.triangle_count()).map(|t| m.tri(t).unwrap().map(|i| m.positions[i])).collect();
         for i in 0..200 {
             let a = i as f32 * 0.731;
             let o = Vec3::new(a.cos() * 6.0, (i as f32 * 0.37).sin() * 3.0 + 1.0, a.sin() * 6.0);
             let d = (Vec3::new(0.0, 1.0, 0.0) + Vec3::new((a * 3.1).sin(), (a * 1.7).cos(), (a * 2.3).sin()) * 0.6 - o).normalize();
             let fast = bvh.closest(o, d, 1e9).map(|h| h.t);
             let mut slow: Option<f32> = None;
-            for t in 0..m.triangle_count() {
-                let [x, y, z] = m.tri(t).unwrap();
-                if let Some((tt, _, _)) = Bvh::hit_tri(&[m.positions[x], m.positions[y], m.positions[z]], o, d) {
+            for triangle in &triangles {
+                if let Some((tt, _, _)) = Bvh::hit_tri(triangle, o, d) {
                     let tt = tt as f32;
                     slow = Some(slow.map_or(tt, |s: f32| s.min(tt)));
                 }
