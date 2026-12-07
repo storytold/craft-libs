@@ -210,6 +210,65 @@ fn empty_class_jbig2_dictionary(classes: u32, height: u32) -> Vec<u8> {
     dictionary
 }
 
+/// A Huffman-coded symbol dictionary of `symbols` white symbols of width 1 and `height` rows, none
+/// exported, for `height` from 76 up.
+fn narrow_jbig2_dictionary(symbols: u32, height: u32) -> Vec<u8> {
+    let mut bits = Bits::default();
+    bits.put(0b11111, 5); // height class delta, the upper line of table B.4
+    bits.put(height - 76, 32);
+    bits.put(0b10, 2); // width delta 1 (B.2)
+    for _ in 1..symbols {
+        bits.put(0, 1); // width delta 0 (B.2)
+    }
+    bits.put(0b111111, 6); // end of the class (B.2)
+    let rows = height.div_ceil(8) + 1; // an MMR-coded white bitmap: one bit a row
+    bits.table_b1(rows); // BMSIZE (B.1)
+    bits.align();
+    for _ in 0..rows {
+        bits.put(0xFF, 8);
+    }
+    bits.table_b1(symbols); // the first export run, not exported, is all of them
+    let mut dictionary = vec![0x00, 0x01]; // Huffman, tables B.4, B.2, B.1, B.1
+    dictionary.extend_from_slice(&0u32.to_be_bytes()); // exported
+    dictionary.extend_from_slice(&symbols.to_be_bytes()); // new
+    dictionary.extend_from_slice(&bits.bytes);
+    dictionary
+}
+
+/// A Huffman-coded symbol dictionary of one white symbol of `width` columns in each height class
+/// of `heights` (rising), none exported: wide symbols hold many pixels in few retained words.
+fn wide_jbig2_dictionary(width: u32, heights: &[u32]) -> Vec<u8> {
+    let mut bits = Bits::default();
+    let mut previous = 0;
+    for &height in heights {
+        match height - previous {
+            // Height class delta (table B.4): 1, or the upper line.
+            1 => bits.put(0, 1),
+            delta => {
+                bits.put(0b11111, 5);
+                bits.put(delta - 76, 32);
+            }
+        }
+        previous = height;
+        bits.put(0b111110, 6); // width delta, the upper line of table B.2
+        bits.put(width - 75, 32);
+        bits.put(0b111111, 6); // end of the class (B.2)
+        let rows = height.div_ceil(8) + 1; // an MMR-coded white bitmap: one bit a row
+        bits.table_b1(rows); // BMSIZE (B.1)
+        bits.align();
+        for _ in 0..rows {
+            bits.put(0xFF, 8);
+        }
+    }
+    let symbols = u32::try_from(heights.len()).unwrap();
+    bits.table_b1(symbols); // the first export run, not exported, is all of them
+    let mut dictionary = vec![0x00, 0x01]; // Huffman, tables B.4, B.2, B.1, B.1
+    dictionary.extend_from_slice(&0u32.to_be_bytes()); // exported
+    dictionary.extend_from_slice(&symbols.to_be_bytes()); // new
+    dictionary.extend_from_slice(&bits.bytes);
+    dictionary
+}
+
 /// An intermediate generic region, white, every row typical: it decodes in a few bytes however
 /// large it is.
 fn jbig2_white_region(width: u32, height: u32) -> Vec<u8> {
@@ -426,6 +485,62 @@ fn jbig2_classes_of_no_symbols_decode_no_bitmap() {
     // This takes milliseconds now and took a quarter of an hour, so a margin this wide can't fail on
     // a busy machine.
     assert_eq!(finished.recv_timeout(std::time::Duration::from_secs(120)), Ok(true));
+}
+
+/// A symbol dictionary may hold as many pixels as the largest page bitmap, 2^28, and no more.
+#[test]
+fn jbig2_a_symbol_dictionary_holds_as_many_pixels_as_a_page() {
+    let stream = |heights: &[u32]| {
+        let mut stream = black_jbig2_page();
+        jbig2_segment(&mut stream, 1, 0, &[], &wide_jbig2_dictionary(65535, heights));
+        stream
+    };
+    assert!(jbig2_image_draws(&stream(&[1100])), "72,088,500 pixels, past 2^26");
+    assert!(jbig2_image_draws(&stream(&[2047, 2048])), "268,365,825 pixels, within 2^28");
+    assert!(!jbig2_image_draws(&stream(&[2048, 2049])), "268,496,895 pixels, past 2^28");
+}
+
+/// New symbols count towards the page's bound as they are decoded, whatever the dictionary
+/// exports: a row takes a word at least, so symbols of one column held hundreds of MiB within the
+/// bound on a dictionary's pixels, and exporting none of them they were never counted at all.
+#[test]
+fn jbig2_new_symbols_count_towards_a_pages_bound() {
+    let stream = |height: u32| {
+        let mut stream = black_jbig2_page();
+        jbig2_segment(&mut stream, 1, 0, &[], &narrow_jbig2_dictionary(65534, height));
+        stream
+    };
+    assert!(jbig2_image_draws(&stream(100)), "65,534 symbols of 100 rows fit");
+    assert!(!jbig2_image_draws(&stream(300)), "of 300 rows they don't");
+}
+
+/// New symbols are held to what the page has left, headers included, not to the whole bound. These
+/// four regions leave it 512 words, and the dictionary after them exports nothing, so only that
+/// check can refuse it.
+#[test]
+fn jbig2_new_symbols_are_held_to_what_a_page_has_left() {
+    // The words a stored white region of `width` x `height` takes (`PageState::store_region`).
+    let stored = |width: u32, height: u32| {
+        u64::from(width.div_ceil(crate::bitmap::WORD_BITS)) * u64::from(height) + crate::bitmap::BITMAP_WORDS as u64 + crate::ENTRY_WORDS
+    };
+    let left = 512;
+    let room = crate::MAX_RETAINED_WORDS - 2 * stored(16384, 16384) - left;
+    // A region 16,384 wide takes 512 words a row, and one 32 wide a word a row, for the rest.
+    let wide = u32::try_from((room - stored(16384, 0) - stored(32, 0) - 1) / 512).unwrap();
+    let narrow = u32::try_from(room - stored(16384, wide) - stored(32, 0)).unwrap();
+    let stream = |dictionary: &[u8]| {
+        let mut stream = black_jbig2_page();
+        jbig2_segment(&mut stream, 1, 36, &[], &jbig2_white_region(16384, 16384));
+        jbig2_segment(&mut stream, 2, 36, &[], &jbig2_white_region(16384, 16384));
+        jbig2_segment(&mut stream, 3, 36, &[], &jbig2_white_region(16384, wide));
+        jbig2_segment(&mut stream, 4, 36, &[], &jbig2_white_region(32, narrow));
+        jbig2_segment(&mut stream, 5, 0, &[], dictionary);
+        stream
+    };
+    assert!(jbig2_image_draws(&stream(&narrow_jbig2_dictionary(1, 100))), "100 rows fit");
+    assert!(!jbig2_image_draws(&stream(&narrow_jbig2_dictionary(1, 1000))), "1,000 rows don't");
+    assert!(jbig2_image_draws(&stream(&zero_width_jbig2_dictionary(10, false))), "10 headers fit");
+    assert!(!jbig2_image_draws(&stream(&zero_width_jbig2_dictionary(100, false))), "100 headers don't");
 }
 
 /// Each item a JBIG2 stream decodes costs its work, and the stream may ask for 2^30: four of the
