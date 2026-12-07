@@ -104,7 +104,12 @@ pub(crate) fn ms_to_tick(ms: i64) -> Tick {
 
 /// A time in whole milliseconds, rounded to the nearest; negative times read as zero.
 pub(crate) fn tick_to_ms(t: Tick) -> i64 {
-    let per = i128::from(TICKS_PER_MS);
+    round_ticks(t, TICKS_PER_MS)
+}
+
+/// A time in whole units of `per` ticks, rounded half up; negative times read as zero.
+pub(crate) fn round_ticks(t: Tick, per: i64) -> i64 {
+    let per = i128::from(per);
     ((i128::from(t.0.max(0)) + per / 2) / per) as i64
 }
 
@@ -197,6 +202,16 @@ mod tests {
         assert_eq!(plain_text("{\\an8}Top"), "Top");
         assert_eq!(plain_text("a < b"), "a < b");
         assert_eq!(plain_text("<v Bob>Hi</v>"), "Hi");
+    }
+
+    #[test]
+    fn round_ticks_reads_negative_times_as_zero() {
+        let ds = TICKS_PER_SECOND / 10;
+        assert_eq!(round_ticks(Tick(-1), ds), 0);
+        assert_eq!(round_ticks(Tick(-ds), ds), 0);
+        assert_eq!(round_ticks(Tick(i64::MIN), TICKS_PER_MS), 0);
+        let up = i64::from(i64::MAX % ds >= ds / 2);
+        assert_eq!(round_ticks(Tick(i64::MAX), ds), i64::MAX / ds + up);
     }
 
     #[test]

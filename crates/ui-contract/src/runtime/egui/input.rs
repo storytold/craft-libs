@@ -21,12 +21,32 @@ pub use egui::RawInput;
 pub(crate) struct Arrived {
     pub(crate) event: Event,
     pub(crate) at: Option<f64>,
+    pub(crate) reported: Option<Arc<crate::runtime::access::text::Report>>,
 }
 
 impl Arrived {
     /// Takes the events out of `input`: they arrived in the running frame.
-    pub(crate) fn take(input: &mut RawInput) -> Vec<Arrived> {
-        input.events.drain(..).map(|event| Arrived { event, at: None }).collect()
+    pub(crate) fn take(ctx: &Context, input: &mut RawInput) -> Vec<Arrived> {
+        input
+            .events
+            .drain(..)
+            .map(|event| {
+                let reported = match &event {
+                    Event::AccessKitActionRequest(request)
+                        if matches!(
+                            request.action,
+                            egui::accesskit::Action::SetTextSelection
+                                | egui::accesskit::Action::ReplaceSelectedText
+                                | egui::accesskit::Action::SetValue
+                        ) =>
+                    {
+                        crate::runtime::access::text::reported(ctx, request.target_node.0)
+                    }
+                    _ => None,
+                };
+                Arrived { event, at: None, reported }
+            })
+            .collect()
     }
 
     /// Makes `events` egui's input events.
@@ -69,6 +89,31 @@ impl HeldInput {
     /// The held events the frame `frame`'s input gets: none once that frame took them.
     pub(crate) fn delivered_in(&self, frame: u64) -> Vec<Event> {
         if self.frame == Some(frame) { Vec::new() } else { self.events.iter().map(|arrived| arrived.event.clone()).collect() }
+    }
+
+    /// Drops the held text-editing AccessKit requests without a report (a masked field's) whose target node `is_owner`
+    /// accepts: they were issued for an edit target the owner no longer has.
+    pub(crate) fn discard_reportless_text_edits(&mut self, mut is_owner: impl FnMut(u64) -> bool) {
+        self.events.retain(|arrived| match &arrived.event {
+            Event::AccessKitActionRequest(request) if arrived.reported.is_none() => {
+                let edits = matches!(
+                    (request.action, &request.data),
+                    (egui::accesskit::Action::SetValue | egui::accesskit::Action::ReplaceSelectedText, Some(egui::accesskit::ActionData::Value(_)))
+                );
+                !(edits && is_owner(request.target_node.0))
+            }
+            _ => true,
+        });
+    }
+
+    pub(crate) fn reset_answers(&self) -> Vec<egui::ImeResetId> {
+        self.events
+            .iter()
+            .filter_map(|arrived| match arrived.event {
+                Event::ImeResetCompleted { request_id } | Event::ImeResetRetired { request_id } => Some(request_id),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -228,13 +273,13 @@ pub(crate) fn key_event(event: &Event, os: Os, latin: &[(egui::Key, char)], held
             mods: held,
         },
         Event::PointerButton { pressed: true, .. } => KeyEvent::PointerPress,
-        Event::AccessKitActionRequest(request) => KeyEvent::Access(Action(request.clone())),
+        Event::AccessKitActionRequest(request) => KeyEvent::Access(Action(request.clone(), None)),
         _ => KeyEvent::Other,
     }
 }
 
 /// An AccessKit action request, read without naming AccessKit.
-pub(crate) struct Action(accesskit::ActionRequest);
+pub(crate) struct Action(accesskit::ActionRequest, pub(crate) Option<Arc<crate::runtime::access::text::Report>>);
 
 /// What an action request asks for.
 pub(crate) enum ActionKind {
@@ -267,6 +312,18 @@ impl Action {
             (accesskit::Action::SetValue, Some(accesskit::ActionData::NumericValue(value))) => ActionKind::SetValue(*value),
             _ => ActionKind::Other,
         }
+    }
+
+    /// Whether the request changes a text node's text: `SetValue` or `ReplaceSelectedText` with text.
+    pub(crate) fn edits_text(&self) -> bool {
+        matches!(
+            (self.0.action, &self.0.data),
+            (accesskit::Action::SetValue | accesskit::Action::ReplaceSelectedText, Some(accesskit::ActionData::Value(_)))
+        )
+    }
+
+    pub(crate) fn selects_text(&self) -> bool {
+        matches!((self.0.action, &self.0.data), (accesskit::Action::SetTextSelection, Some(accesskit::ActionData::SetTextSelection(_))))
     }
 
     /// Whether the request asks a node to scroll or to be scrolled into view: it moves no focus.
@@ -324,6 +381,8 @@ pub(crate) struct PointerRead {
     pub release: Option<PointerButton>,
     /// Where the pass's last button release went up, and its modifiers.
     pub released_at: Option<(Pos2, Mods)>,
+    /// Every button release of the pass, in order.
+    pub releases: Vec<PointerRelease>,
     /// The modifiers of the release that ended the primary press, whatever else went up in the pass after it: a
     /// primary click reads these.
     pub click_mods: Option<Mods>,
@@ -354,6 +413,16 @@ pub(crate) struct PointerRead {
     pub multi_touch: Option<(Vec2, f32, f32, Pos2)>,
 }
 
+/// One button release of a pass: the button, where it went up, its modifiers and whether the input hook added it
+/// because the platform sent none.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PointerRelease {
+    pub button: PointerButton,
+    pub pos: Pos2,
+    pub mods: Mods,
+    pub synthesized: bool,
+}
+
 const ALL_BUTTONS: [egui::PointerButton; 5] = [
     egui::PointerButton::Primary,
     egui::PointerButton::Secondary,
@@ -374,7 +443,8 @@ pub(crate) fn button_of(button: egui::PointerButton) -> PointerButton {
 
 /// Converts the running pass's pointer input. The pen's readings since the last drain pair with the pass's pointer
 /// moves (`PenPass::paired`); a touch's force pairs with its moves instead. A pen tip pressed with the barrel button
-/// held is the secondary button until it lifts.
+/// held is the secondary button until it lifts. A touch event without a force keeps its contact's last force
+/// ([`TouchForce`]).
 ///
 /// Only a pass whose events carry pointer events drains the pen's queue: a pass without one (another window's, or a
 /// rerun pass, whose events egui hands only to the frame's first pass) leaves the readings for the pass with the moves.
@@ -382,6 +452,7 @@ pub(crate) fn button_of(button: egui::PointerButton) -> PointerButton {
 /// alone.
 pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
     let os = crate::runtime::windows::os_of(ctx);
+    let synthesized = crate::runtime::windows::synthesized_releases(ctx);
     let injected_pen = super::injected::pen(ctx);
     let pen = crate::runtime::pen::source(ctx).filter(|_| injected_pen.is_none());
     let pointed = ctx.input(|input| input.raw.events.iter().any(|event| matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. })));
@@ -393,6 +464,9 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         None => pen.as_ref().map(|source| if pointed { PenPass::read(source) } else { PenPass::live(source) }),
     };
     let keys_stirred = crate::runtime::keys::stirred(ctx);
+    // Taken out for the pass: `ctx.input` holds the context while the events are read.
+    let viewport = super::pass::current_viewport(ctx);
+    let mut touch_force = PerViewport::<TouchForce>::with(ctx, viewport, std::mem::take);
     let (read, barrel_press) = ctx.input(|input| {
         let mut events = Vec::new();
         let mut moves = Vec::new();
@@ -402,6 +476,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         let mut touch_sample = None;
         let mut release = None;
         let mut released_at = None;
+        let mut releases = Vec::new();
         let mut click_mods = None;
         let mut touches = Vec::new();
         let mut other_press = None;
@@ -418,6 +493,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
             }
             match event {
                 Event::PointerButton { pos, button, pressed, modifiers } if *button != egui::PointerButton::Primary => {
+                    let synthesized = synthesized.contains(button);
                     let button = button_of(*button);
                     if matches!(button, PointerButton::Middle | PointerButton::Secondary) {
                         events.push(if *pressed {
@@ -433,6 +509,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                     } else {
                         release = Some(button);
                         released_at = Some((*pos, Mods::from_egui(modifiers, os)));
+                        releases.push(PointerRelease { button, pos: *pos, mods: Mods::from_egui(modifiers, os), synthesized });
                     }
                 }
                 Event::PointerMoved(pos) => {
@@ -464,13 +541,23 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                         release = Some(PointerButton::Primary);
                         events.push(PointerEvent::released(*pos));
                     }
+                    if let Some(button) = release {
+                        releases.push(PointerRelease {
+                            button,
+                            pos: *pos,
+                            mods: Mods::from_egui(modifiers, os),
+                            synthesized: synthesized.contains(&egui::PointerButton::Primary),
+                        });
+                    }
                 }
                 Event::PointerGone => events.push(PointerEvent::Gone),
                 Event::WindowFocused(false) => focus_lost = true,
-                Event::Touch { id, phase, pos, force, .. } => {
+                Event::Touch { device_id, id, phase, pos, force } => {
                     touched = true;
                     touches.push(Finger { id: *id, phase: *phase, pos: *pos });
-                    if *phase != TouchPhase::End {
+                    let force = touch_force.feed((*device_id, *id), *phase, *force);
+                    // A contact that ends with a force keeps it for the release; one without keeps the pass's.
+                    if *phase != TouchPhase::End || force.is_some() {
                         touch_sample = force.map(PointerSample::new);
                     }
                 }
@@ -525,6 +612,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
             buttons,
             release,
             released_at,
+            releases,
             click_mods,
             touches,
             other_press,
@@ -542,10 +630,88 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         };
         (read, barrel_press)
     });
+    PerViewport::<TouchForce>::with(ctx, viewport, |state| *state = touch_force);
     if let Some(pen) = &pen {
         pen.set_barrel_press(barrel_press);
     }
     read
+}
+
+/// The touch contacts of one viewport and the force each last reported, kept across passes for `pointer_read`.
+///
+/// Windows reports a pen pressed lighter than its first pressure level with no force (winit maps pressure 0 to `None`):
+/// at a light tap, and in a stroke's last moves as the pen lifts. A pen's contact then keeps the force it last reported,
+/// or 0 at its press, as the pen feed keeps the pressure the pen left with (`PenSource::drain`); read as no force, those
+/// moves would paint at a mouse's full pressure. A finger on a screen without force sensing reports none and stays at
+/// none, also after a pen: a pen is known by its own device and touch id, which keep while it is in range. A finger on
+/// another device that is given the same touch id is not that pen.
+#[derive(Default)]
+struct TouchForce {
+    /// The contacts known as a pen's, oldest first: one moved with no contact down (a hover, which a finger never
+    /// makes) or reported a force.
+    pens: Vec<TouchKey>,
+    /// The contacts down, oldest first, with the force each last reported.
+    contacts: Vec<(TouchKey, Option<f32>)>,
+}
+
+/// A touch contact: the device that reports it and its touch id on that device.
+type TouchKey = (egui::TouchDeviceId, egui::TouchId);
+
+impl crate::runtime::frame::Stored for TouchForce {}
+
+impl TouchForce {
+    /// The most contacts and pens kept: a platform that loses ends or hands out new ids does not grow the lists without
+    /// bound.
+    const MOST_KEPT: usize = 16;
+
+    /// Keeps `id` as a pen's.
+    fn pen(&mut self, id: TouchKey) {
+        if !self.pens.contains(&id) {
+            if self.pens.len() >= Self::MOST_KEPT {
+                self.pens.remove(0);
+            }
+            self.pens.push(id);
+        }
+    }
+
+    /// The force of touch event `id` in `phase` that reported `force`, after the contact's earlier events.
+    fn feed(&mut self, id: TouchKey, phase: TouchPhase, force: Option<f32>) -> Option<f32> {
+        let force = force.filter(|force| force.is_finite()).map(|force| force.clamp(0.0, 1.0));
+        let at = self.contacts.iter().position(|(contact, _)| *contact == id);
+        match phase {
+            TouchPhase::Start => {
+                if force.is_some() {
+                    self.pen(id);
+                }
+                let force = force.or(self.pens.contains(&id).then_some(0.0));
+                match at {
+                    Some(at) => self.contacts[at].1 = force,
+                    None => {
+                        if self.contacts.len() >= Self::MOST_KEPT {
+                            self.contacts.remove(0);
+                        }
+                        self.contacts.push((id, force));
+                    }
+                }
+                force
+            }
+            TouchPhase::Move => match at {
+                Some(at) => {
+                    if force.is_some() {
+                        self.pen(id);
+                    }
+                    let kept = &mut self.contacts[at].1;
+                    *kept = force.or(*kept);
+                    *kept
+                }
+                None => {
+                    self.pen(id);
+                    force
+                }
+            },
+            TouchPhase::End | TouchPhase::Cancel => at.and_then(|at| self.contacts.remove(at).1).or(force),
+        }
+    }
 }
 
 /// The ids of egui's click and drag widgets in the hit test at the latest pointer position, which is the
@@ -702,18 +868,20 @@ pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<(Vec2, W
 /// under egui's zoom modifier, which `pointer_read` turns into the pass's zoom factor and `wheel_read` leaves out of the
 /// scroll, and the Ctrl+wheel steps `fold_legacy_pinch` turned into pinch steps in the same input. A line event counts
 /// its lines, a point event its points over egui's line scroll speed and a page event its page's points over it. Zero
-/// when there were none; a delta that is not finite is left out.
-pub(crate) fn zoom_wheel_lines(ctx: &Context) -> Vec2 {
+/// when there were none; a delta that is not finite is left out. Also returns whether any event was finer than a
+/// whole line before summing, or was folded into a pinch.
+pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, bool) {
     let (zoom_modifier, line) = ctx.options(|options| (options.input_options.zoom_modifier, options.input_options.line_scroll_speed));
     let page = ctx.content_rect().height();
     let speed = crate::runtime::frame::root_input(ctx).wheel;
-    let folded = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| state.folded_lines);
+    let folded = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| (state.folded_lines, state.folded_zoom_fine));
     ctx.input(|input| {
-        input.raw.events.iter().fold(folded, |sum, event| match event {
+        input.raw.events.iter().fold(folded, |(sum, fine), event| match event {
             Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.matches_any(zoom_modifier) => {
-                sum + wheel_lines(*unit, unscaled(*unit, *delta, modifiers, speed), line, page)
+                let lines = wheel_lines(*unit, unscaled(*unit, *delta, modifiers, speed), line, page);
+                (sum + lines, fine || lines.x.fract() != 0.0 || lines.y.fract() != 0.0)
             }
-            _ => sum,
+            _ => (sum, fine),
         })
     })
 }
@@ -821,6 +989,24 @@ pub(crate) fn take_separator(ctx: &Context, commit_on: &[char]) -> bool {
     })
 }
 
+/// Takes the characters `keeps` refuses out of the text typed this pass, dropping a typed text left empty; returns
+/// whether it took any. Pasted text arrives as a paste event and is left alone.
+pub(crate) fn take_refused(ctx: &Context, keeps: &dyn Fn(char) -> bool) -> bool {
+    ctx.input_mut(|input| {
+        let mut took = false;
+        input.events.retain_mut(|event| {
+            let egui::Event::Text(text) = event else { return true };
+            if text.chars().all(keeps) {
+                return true;
+            }
+            took = true;
+            text.retain(keeps);
+            !text.is_empty()
+        });
+        took
+    })
+}
+
 /// The most characters one text, paste or IME event carries into a component.
 pub const INPUT_TEXT_LIMIT: usize = 1 << 20;
 
@@ -893,6 +1079,7 @@ pub(crate) fn fold_legacy_pinch(ctx: &Context, input: &mut RawInput) {
             let points = if unit == MouseWheelUnit::Line { delta * line } else { delta };
             *event = Event::Zoom((speed * (points.x + points.y)).exp());
             state.folded_lines += wheel_lines(unit, delta, line, 0.0);
+            state.folded_zoom_fine = true;
             state.folded_mods |= modifiers;
             state.last_pinch = now.or(state.last_pinch);
         }
@@ -906,6 +1093,8 @@ pub(crate) struct RawState {
     last_pinch: Option<f64>,
     /// The wheel lines of the Ctrl+wheel events folded into pinch steps in the running pass's input (`zoom_wheel_lines`).
     folded_lines: Vec2,
+    /// A Ctrl+wheel event was folded into a pinch in the running pass's input (`zoom_wheel_lines`).
+    folded_zoom_fine: bool,
     /// The modifiers of the Ctrl+wheel events folded into pinch steps in the running pass's input (`pass_held_mods`).
     folded_mods: egui::Modifiers,
     control_click: ControlClick,
@@ -914,6 +1103,8 @@ pub(crate) struct RawState {
     /// An Alt release in this hook's input ended an Alt code: the key stage takes it (`take_alt_code_ended`) in the
     /// same hook call, so it never carries to another pass.
     alt_code_ended: bool,
+    /// The host took digits typed in the Alt hold under way out of the input (`alt_code_digits_taken`).
+    host_alt_code: bool,
 }
 
 /// The input hook's raw-input step for every viewport, after the injected step joined the input and before the key
@@ -927,24 +1118,38 @@ pub(crate) fn prepare(ctx: &Context, input: &mut RawInput) {
     // This frame's `RootEnv`, which `set_input` stored before egui ran the input hook.
     let root = crate::runtime::frame::root_input(ctx);
     // Each pass's input folds its own steps: a later pass of the frame, whose input holds no events, reads none.
-    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| (state.folded_lines, state.folded_mods) = (Vec2::ZERO, egui::Modifiers::NONE));
+    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
+        (state.folded_lines, state.folded_mods, state.folded_zoom_fine) = (Vec2::ZERO, egui::Modifiers::NONE, false);
+    });
     if root.ctrl_wheel_pinch {
         fold_legacy_pinch(ctx, input);
     }
-    let pages = root.alt_codes;
+    let (pages, keys) = (root.alt_codes, root.alt_code_keys);
     scale_wheel(&mut input.events, root.wheel);
     let os = crate::runtime::windows::os_of(ctx);
     let macos = os == Os::Mac;
-    // A chord the key target claims or a capture holds goes to its owner before Alt-code entry.
+    // A chord the key target claims or a capture holds goes to its owner before Alt-code entry, except a keypad digit
+    // under `AltCodeKeys::Keypad`.
     let claimed = crate::runtime::keys::claims_press(ctx, input);
     let events = &mut input.events;
     PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
         // On macOS Option+digit types its own characters (¡ ™ £…): there is no Alt code there.
-        state.alt_code_ended = !macos && super::alt_code::fold(&mut state.alt_code, events, pages, os, &claimed);
+        // A hold whose digits the host took out ends a code the host composed, on every platform.
+        let folded = !macos && super::alt_code::fold(&mut state.alt_code, events, pages, keys, os, &claimed);
+        state.alt_code_ended = super::alt_code::host_hold_ended(&mut state.host_alt_code, events) || folded;
     });
     cap_text(&mut input.events);
     let events = &mut input.events;
     PerViewport::<RawState>::with(ctx, input.viewport_id, |state| state.control_click.normalize(events, macos));
+}
+
+/// For a host that composes Alt codes itself and takes the digits typed with Alt held out of `viewport`'s input
+/// before egui reads it: tells the raw-input step that the Alt hold under way had digits typed in it. The key stage
+/// then does not read that hold's Alt release as a lone Alt, which would alert in a text field that holds drafts or
+/// focus the menu bar. Call it while Alt is held, before egui reads the input the digits were taken out of; a focus
+/// loss before the release clears it.
+pub fn alt_code_digits_taken(ctx: &Context, viewport: ViewportId) {
+    PerViewport::<RawState>::with(ctx, viewport, |state| state.host_alt_code = true);
 }
 
 /// Takes whether an Alt release in this hook's input of `viewport` ended an Alt code (`prepare`), so the key stage

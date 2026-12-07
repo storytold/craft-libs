@@ -173,6 +173,87 @@ fn signed_tick_labels_carry_the_sign_and_drop_trailing_zeros() {
     }
 }
 
+/// A host table that labels every unit, whatever the zoom.
+fn every_unit(_: f64) -> (f64, u32) {
+    (1.0, 1)
+}
+
+/// Where a host's table labels ticks closer than a label is long, the rulers leave the labels out rather than run one
+/// into the next: no two label runs in the strips overlap, the vertical strip's stacked characters included.
+#[trial]
+fn labels_that_do_not_fit_between_labelled_ticks_are_left_out() {
+    let room = Vec2::new(800.0, 600.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 300.0), 1.0);
+    // A unit every 8 points: two-digit labels are longer than that across and down.
+    let text = RulerText::new(RulerUnits::new(1.0 / 8.0, Ticks::Custom(every_unit)), UnitKind::Points);
+    let content = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&content);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero));
+        let shown = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+        if let Some(rulers) = shown.output.rulers {
+            seen.set(rulers.content_rect());
+        }
+    });
+    fixture.room(room);
+    fixture.settle();
+    let content = content.get();
+    let runs: Vec<Rect> =
+        fixture.texts().iter().map(|run| run.rect).filter(|rect| rect.max.y <= content.min.y + 0.5 || rect.max.x <= content.min.x + 0.5).collect();
+    for (at, a) in runs.iter().enumerate() {
+        for b in &runs[at + 1..] {
+            assert!(!a.shrink(0.5).intersects(b.shrink(0.5)), "ruler labels overlap: {a:?} and {b:?}");
+        }
+    }
+}
+
+/// A host table that labels every unit and ticks its halves.
+fn every_unit_halved(_: f64) -> (f64, u32) {
+    (1.0, 2)
+}
+
+/// A two-digit number stacked down the vertical strip reaches the half-unit tick, which would cut it in two. The
+/// rulers leave out a stacked number a tick runs into; the level two-digit labels across the top stay.
+#[trial]
+fn no_tick_cuts_a_stacked_vertical_label() {
+    let room = Vec2::new(800.0, 900.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(0.0, 0.0), 1.0);
+    let text = RulerText::new(RulerUnits::new(2.54 / 72.0, Ticks::Custom(every_unit_halved)), UnitKind::Centimetres);
+    let content = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&content);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero));
+        let shown = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+        if let Some(rulers) = shown.output.rulers {
+            seen.set(rulers.content_rect());
+        }
+    });
+    fixture.room(room);
+    fixture.settle();
+    let content = content.get();
+    let (top, left) = (|rect: &Rect| rect.max.y <= content.min.y + 0.5, |rect: &Rect| rect.max.x <= content.min.x + 0.5);
+    let runs: Vec<(Rect, String)> =
+        fixture.texts().iter().filter(|run| top(&run.rect) || left(&run.rect)).map(|run| (run.rect, run.text.clone())).collect();
+    let ticks: Vec<Rect> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::LineSegment { points, .. } => Some(Rect::from_two_pos(points[0], points[1])),
+            _ => None,
+        })
+        // The painter clips the strip's ticks to it, off the corner box.
+        .filter(|tick| left(tick) && tick.height() < 0.5 && tick.min.y >= content.min.y)
+        .collect();
+    assert!(!ticks.is_empty(), "the vertical strip paints ticks");
+    for (run, label) in runs.iter().filter(|(run, _)| left(run) && run.min.y >= content.min.y) {
+        let crossing: Vec<&Rect> = ticks.iter().filter(|tick| tick.intersects(run.shrink(0.5))).collect();
+        assert!(crossing.is_empty(), "the label {label:?} at {run:?} is crossed by {crossing:?}");
+    }
+    assert!(runs.iter().any(|(run, label)| top(run) && label.len() == 2), "two-digit labels stay across the top: {runs:?}");
+}
+
 /// How far past the canvas the tool's fill and the marquee reach.
 const PAST: f32 = 60.0;
 

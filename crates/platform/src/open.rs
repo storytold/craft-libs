@@ -419,14 +419,37 @@ pub fn open_external(target: &str) -> Result<(), String> {
 /// url.dll,FileProtocolHandler`, `xdg-open`), without waiting for it. On wasm the browser
 /// build's `open_external` opens the URL in a new tab instead.
 ///
-/// No shell sees the target: on Windows `cmd` would run the part of a link after a `&`, and on
-/// macOS and Linux a target that starts with `-` would be read as an option, so `--` precedes it.
+/// No shell sees the target: on Windows `cmd` would run the part of a link after a `&`. On macOS
+/// `--` precedes the target, so one that starts with `-` is not read as an option. `xdg-open`
+/// rejects `--` and every other argument starting with `-`, so on Linux and FreeBSD the target is
+/// its only argument and a target that starts with `-` is refused with an error.
 // new: PdfCraft, LightCraft, VectorCraft and FilmCraft each shell out for this (N10.05)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_external(target: &str) -> Result<(), String> {
-    let mut command = open_command(target);
+    let mut command = open_command(std::env::consts::OS, target)?;
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    command.spawn().map(|_| ()).map_err(|e| e.to_string())
+    start(command).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// How [`open_external`] and [`open_with`] start their process, without waiting for it. Outside Windows the ended
+/// process is reaped ([`spawn_reaped`]) and its reaper is returned; on Windows dropping the child closes its handle,
+/// so nothing is left behind and there is no reaper.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn start(mut command: Command) -> std::io::Result<Option<std::thread::JoinHandle<Option<std::process::ExitStatus>>>> {
+    if cfg!(windows) { command.spawn().map(|_| None) } else { spawn_reaped(command).map(Some) }
+}
+
+/// Starts `command` and waits for it on its own thread, so the ended process is reaped instead of staying a zombie
+/// until the app exits. The thread starts first: when it can't, the error is returned and nothing is started. The
+/// handle gives the exit status once the process has ended (`None` when it could not be started or waited for).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn spawn_reaped(mut command: Command) -> std::io::Result<std::thread::JoinHandle<Option<std::process::ExitStatus>>> {
+    let (send, receive) = std::sync::mpsc::channel::<std::process::Child>();
+    let reaper = std::thread::Builder::new().name("craft-reap".into()).spawn(move || receive.recv().ok().and_then(|mut child| child.wait().ok()))?;
+    let child = command.spawn()?;
+    // The reaper holds the receiver until it gets the child, so the send can't fail.
+    let _ = send.send(child);
+    Ok(reaper)
 }
 
 /// Opens `target` in the application at `app` (Edit Original's chosen application), never through a shell: on
@@ -485,7 +508,9 @@ fn launch(app: &Path, target: &Path) -> std::io::Result<()> {
 /// The editor itself runs, so waiting would last until it closes.
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
 fn launch(app: &Path, target: &Path) -> std::io::Result<()> {
-    Command::new(app).arg(target).spawn().map(|_| ())
+    let mut command = Command::new(app);
+    command.arg(target);
+    start(command).map(|_| ())
 }
 
 /// Whether `path` names an application the platform can launch: an `.app` folder on macOS, an `.exe` file on
@@ -515,20 +540,28 @@ fn executable_file(path: &Path) -> bool {
     path.is_file()
 }
 
-/// The command that opens `target`; see [`open_external`].
+/// The command that opens `target` on `platform` (a `std::env::consts::OS` value); see [`open_external`].
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn open_command(target: &str) -> Command {
-    if cfg!(target_os = "macos") {
-        let mut c = Command::new("open");
-        c.args(["--", target]);
-        c
-    } else if cfg!(windows) {
-        let mut c = Command::new("rundll32");
-        c.args(["url.dll,FileProtocolHandler", target]);
-        c
-    } else {
-        let mut c = Command::new("xdg-open");
-        c.args(["--", target]);
-        c
+pub(crate) fn open_command(platform: &str, target: &str) -> Result<Command, String> {
+    match platform {
+        "macos" => {
+            let mut c = Command::new("open");
+            c.args(["--", target]);
+            Ok(c)
+        }
+        "windows" => {
+            let mut c = Command::new("rundll32");
+            c.args(["url.dll,FileProtocolHandler", target]);
+            Ok(c)
+        }
+        _ => {
+            // xdg-open exits with "unexpected option" on any argument starting with '-', `--` included.
+            if target.starts_with('-') {
+                return Err(format!("{target} can't be opened because it starts with '-'"));
+            }
+            let mut c = Command::new("xdg-open");
+            c.arg(target);
+            Ok(c)
+        }
     }
 }

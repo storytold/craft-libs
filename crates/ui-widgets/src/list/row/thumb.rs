@@ -17,6 +17,11 @@ use std::sync::Arc;
 pub struct ThumbAspect(f32);
 
 impl ThumbAspect {
+    /// Keeps a positive finite ratio, or uses a square for any other value.
+    pub fn from_ratio(ratio: f32) -> Self {
+        if ratio.is_finite() && ratio > 0.0 { Self(ratio) } else { Self::SQUARE }
+    }
+
     /// As wide as high.
     pub const SQUARE: Self = Self(1.0);
 

@@ -5,9 +5,9 @@ use craft_host::target::Os;
 use craft_i18n::Direction;
 use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{CommandSet, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft_ui::contract::{CommandSet, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::list::{CommandHighlight, ThumbAspect};
-use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::menu::{Menu, MenuItem, MenuRow, ValueMark, menu_rows};
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
 use craft_ui::runtime::env::{Scale, with_env};
@@ -30,6 +30,36 @@ fn other_runs(fixture: &Fixture, row: Rect, label: &str) -> Vec<(String, Rect)> 
 /// The painted run `text`.
 fn run(fixture: &Fixture, text: &str) -> Option<Rect> {
     fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect)
+}
+
+#[trial]
+fn a_value_menu_shortcut_is_announced_and_selects_the_original_value() {
+    let picked = Rc::new(Cell::new(None));
+    let seen = picked.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open layer menu").show(ui);
+        Menu::new("Layer").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            let rows = [MenuRow::Shortcut(Entry::new(7, "Merge Down"), "F5".into()), MenuRow::from(Entry::new(8, "Layer Options"))];
+            if let Some(value) = menu_rows(ui, &rows) {
+                seen.set(Some(value));
+            }
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open layer menu").expect("the opener is shown");
+    fixture.click(&opener).settle();
+    let merge = fixture.by_label("Merge Down").expect("the entry is shown");
+    let plain = fixture.by_label("Layer Options").expect("the plain entry is shown");
+    let shortcut = run(&fixture, "F5").expect("the displayed shortcut is painted");
+    assert!(run(&fixture, "Merge Down").expect("the label is painted").right() < shortcut.left());
+    assert_eq!(fixture.tree().shortcut_of(merge.node).map(str::to_owned).as_deref(), Some("F5"));
+    assert_eq!(fixture.tree().shortcut_of(plain.node), None);
+
+    fixture.key(egui::Key::F5, egui::Modifiers::NONE).settle();
+    assert_eq!(picked.get(), None, "the hint does not register a shortcut");
+    let merge = fixture.by_label("Merge Down").expect("the menu stays open");
+    fixture.click(&merge).settle();
+    assert_eq!(picked.get(), Some(7));
 }
 
 /// Where the label, the sample and the shortcut of a row with all three lie under `direction`, and, for a
@@ -340,6 +370,74 @@ fn lit_fill(highlight: Option<CommandHighlight>) -> egui::Color32 {
 fn a_root_command_highlight_changes_the_active_rows_fill() {
     assert_eq!(lit_fill(Some(CommandHighlight::Accent)), lit_fill(None), "the accent is the default");
     assert_ne!(lit_fill(Some(CommandHighlight::Hover)), lit_fill(None), "the hover highlight is not the accent");
+}
+
+/// An open value menu of "Fit" and the current "100%" under the value mark `mark`: the fixture, and each row's rect.
+fn value_menu(mark: ValueMark) -> (Fixture, Rect, Rect) {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(mark);
+            },
+            |ui| {
+                let entries = [Entry::new(0u8, "Fit"), Entry::new(1u8, "100%").checked(true)];
+                let opener = Button::new("Zoom").show(ui);
+                let _ = Menu::new("Zoom").values().opened_by(&opener, Trigger::Click).pick(ui, &entries);
+            },
+        );
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Zoom").expect("the opener");
+    fixture.click(&opener).settle();
+    let fit = fixture.by_label("Fit").expect("the menu is open").rect;
+    let current = fixture.by_label("100%").expect("the current row").rect;
+    (fixture, fit, current)
+}
+
+/// Whether `shapes` paint a circle: a radio row's ring or dot.
+fn paints_circle(shapes: &[egui::Shape]) -> bool {
+    shapes.iter().any(|shape| matches!(shape, egui::Shape::Circle(_)))
+}
+
+/// A value menu under `ValueMark::Fill` marks its current row with a fill and draws no radio circles; the default
+/// keeps the radio rows, with no fill on the current row.
+#[trial]
+fn a_filled_value_menu_fills_the_current_row_and_draws_no_radio_marks() {
+    let (mut fixture, _, current) = value_menu(ValueMark::Radio);
+    let shapes = fixture.frame_shapes();
+    assert!(paints_circle(&shapes), "the default value menu paints radio marks");
+    assert!(fills_in(&shapes, current).is_empty(), "the default value menu paints no fill on its current row");
+
+    let (mut fixture, fit, current) = value_menu(ValueMark::Fill);
+    let shapes = fixture.frame_shapes();
+    assert!(!paints_circle(&shapes), "a filled value menu paints no radio marks");
+    assert_eq!(fills_in(&shapes, current).len(), 1, "the current row paints the selection fill");
+    assert!(fills_in(&shapes, fit).is_empty(), "another row paints no fill");
+}
+
+/// A button whose menu is open shows it: it paints the pressed plate while the menu shows, with the pointer away, and
+/// none once the menu has closed.
+#[trial]
+fn a_button_shows_open_while_the_menu_it_opened_shows() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Effects").show(ui);
+        Menu::new("Effects").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("Glow").show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Effects").expect("the opener").rect;
+    let away = opener.right_bottom() + egui::vec2(200.0, 200.0);
+    let rest = fills_in(&fixture.frame_shapes_with(vec![pointer::moved(away)]), opener);
+    fixture.click_at(opener.center()).settle();
+    fixture.frame(vec![pointer::moved(fixture.by_label("Glow").expect("the menu is open").rect.center())]);
+    fixture.settle();
+    let open = fills_in(&fixture.frame_shapes(), opener);
+    assert!(open.len() > rest.len(), "the opener paints a plate while its menu is open: {open:?} against {rest:?}");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    let closed = fills_in(&fixture.frame_shapes_with(vec![pointer::moved(away)]), opener);
+    assert_eq!(closed, rest, "the plate goes with the menu");
 }
 
 /// A label long enough that a menu of it is wider than a popup's least width, so a sample column shows in the width.

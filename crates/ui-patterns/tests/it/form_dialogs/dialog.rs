@@ -1,15 +1,15 @@
 //! `ParamDialog` and `HostedParamDialog`: the dialog's own undo history, the Preview box's hold-to-compare, Enter in
 //! a multi-line row and on a focused Cancel, Alt+Reset to `reset_to`, the held OK, the host's notes, OK state and row
 //! labels and shown states, reopening under the same key, the
-//! request slots and the rows an edit changed, disabled options and the remembered values a row refuses.
+//! request slots, the rows an edit changed and the fields a set named, disabled options and the remembered values a row refuses.
 
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Outcome as _, Props as _, Role, SaveKey, Show as _, clicked};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldAnswer, HeldOk, dialog_id};
 use craft_ui::patterns::form_dialogs::{
-    DialogFields, FieldValue, FormButtons, FormDialog, HostedParamDialog, NumberUnit, PagerStep, PanePager, Param, ParamDialog, ParamKind,
-    ParamLayout, ParamResult, PreviewState,
+    DialogFields, FieldValue, FormButtons, FormDialog, HostRequests, HostedParamDialog, NumberUnit, PagerStep, PanePager, Param, ParamDialog,
+    ParamKind, ParamLayout, ParamResult, PreviewState,
 };
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::runtime::env::{Label, UnitKind};
@@ -26,6 +26,183 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 const SPEC: &str = r#"{"radius":0..100=10,"smooth":bool}"#;
+
+fn accepting_extra_form(fields: &mut DialogFields) -> ParamDialog<'_> {
+    use craft_ui::patterns::form_dialogs::ParamTab;
+    ParamDialog::new("apply", "Apply settings", Param::parse_list(SPEC))
+        .values(Bind::bound(fields))
+        .tabs(vec![ParamTab::new("First", Vec::new()), ParamTab::new("Second", Vec::new())])
+        .extra_buttons(vec![("all".to_owned(), FooterButton::new("Apply to All", DialogRole::Alternative))])
+}
+
+/// Closing alternatives preserve their semantic identity and the tab and values present at acceptance.
+#[trial]
+fn an_accepting_extra_button_closes_with_the_values_and_names_itself() {
+    for held in [false, true] {
+        let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+        let mut fixture = host_fixture(&host, &twice);
+        let dialog = HostedParamDialog::new(fixture.ctx(), "apply", DialogFields::new(), accepting_extra_form).tab(1);
+        let id = host.borrow_mut().open(if held { dialog.held_ok() } else { dialog });
+        fixture.settle();
+        let smooth = fixture.by_label("Smooth").expect("the edited row");
+        fixture.click(&smooth).settle();
+        let (fields, tab) = {
+            let host = host.borrow();
+            let dialog = host.get_by_id::<HostedParamDialog>(id).expect("open");
+            (dialog.fields().clone(), dialog.shown_tab())
+        };
+        twice.set(true);
+        let apply = fixture.by_label("Apply to All").expect("the closing alternative");
+        fixture.click(&apply);
+        twice.set(false);
+        let result = if held {
+            let filed = on_dialog(&host, HostedParamDialog::take_ok).flatten().expect("the alternative files its answer");
+            assert_eq!(filed.button.as_deref(), Some("all"));
+            assert_eq!(filed.fields, fields);
+            assert_eq!(filed.tab, tab);
+            on_dialog(&host, |dialog| {
+                assert!(dialog.take_action().is_none(), "a closing button uses the result channel");
+                dialog.set_tab(0);
+                dialog.answer_ok(Ok(()));
+            });
+            fixture.settle();
+            host.borrow_mut().take_by_id::<HostedParamDialog>(id).and_then(DialogResult::ok).expect("the accepted held answer closes")
+        } else {
+            host.borrow_mut().take_by_id::<HostedParamDialog>(id).and_then(DialogResult::ok).expect("the alternative accepts")
+        };
+        assert_eq!(result.button.as_deref(), Some("all"));
+        assert_eq!(result.fields, fields);
+        assert_eq!(result.tab, tab, "settlement preserves the accepted tab");
+        assert!(host.borrow().is_empty());
+    }
+
+    for automation in [false, true] {
+        let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+        let mut fixture = host_fixture(&host, &twice);
+        let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "apply", DialogFields::new(), accepting_extra_form).tab(1));
+        fixture.settle();
+        let tab = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").shown_tab();
+        if automation {
+            assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id));
+        } else {
+            let ok = fixture.by_label("OK").expect("OK");
+            fixture.click(&ok).settle();
+        }
+        let result = host.borrow_mut().take_by_id::<HostedParamDialog>(id).and_then(DialogResult::ok).expect("accepted");
+        assert!(result.button.is_none(), "OK does not identify an extra button");
+        assert_eq!(result.tab, tab);
+    }
+}
+
+fn extra_form(fields: &mut DialogFields, role: DialogRole) -> ParamDialog<'_> {
+    ParamDialog::new("copy", "Move", Param::parse_list(SPEC))
+        .values(Bind::bound(fields))
+        .extra_buttons(vec![("copy".to_owned(), FooterButton::new("Copy", role))])
+}
+
+fn other_extra_form(fields: &mut DialogFields) -> ParamDialog<'_> {
+    extra_form(fields, DialogRole::Other)
+}
+
+fn accept_extra_form(fields: &mut DialogFields) -> ParamDialog<'_> {
+    extra_form(fields, DialogRole::Accept)
+}
+
+/// An extra button that does not set `stays_open` keeps the dialog open and reports its id as an action, whether its
+/// role is `Other` or `Accept`; only an `Alternative` extra closes.
+#[trial]
+fn an_extra_button_without_stays_open_keeps_the_dialog_open_and_reports_an_action() {
+    let forms: [fn(&mut DialogFields) -> ParamDialog<'_>; 2] = [other_extra_form, accept_extra_form];
+    for form in forms {
+        let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+        let mut fixture = host_fixture(&host, &twice);
+        host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "copy", DialogFields::new(), form));
+        fixture.settle();
+        for press in 0..2 {
+            let copy = fixture.by_label("Copy").expect("the extra button");
+            fixture.click(&copy).settle();
+            assert!(host.borrow().is_open::<HostedParamDialog>(), "press {press} keeps the dialog open");
+            let action = on_dialog(&host, HostedParamDialog::take_action).flatten();
+            assert_eq!(action.as_deref(), Some("copy"), "press {press} is reported by its id");
+        }
+    }
+
+    let (picked, closed) = (Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(false)));
+    let (picks, ended) = (Rc::clone(&picked), Rc::clone(&closed));
+    let mut fixture = Fixture::new(move |ui| {
+        let form = FormDialog::own("Find Fonts").extra_buttons([FooterButton::new("Find", DialogRole::Other)]);
+        let shown = form.show(ui, |ui, _, value: &mut bool| {
+            Checkbox::new(Bind::bound(value)).label("Bold").show(ui);
+            true
+        });
+        picks.borrow_mut().extend(shown.picked);
+        if shown.closed.is_some() {
+            ended.set(true);
+        }
+    });
+    fixture.idle(10);
+    let find = fixture.by_label("Find").expect("the form's extra button");
+    fixture.click(&find).idle(4);
+    assert_eq!(*picked.borrow(), [2], "the form reports the extra's pick");
+    assert!(!closed.get(), "the form's extra keeps it open");
+}
+
+/// An `Accept` extra button is disabled with OK, so Enter does not pick it while OK is disabled.
+#[trial]
+fn an_accept_extra_button_is_disabled_with_ok_and_enter_does_not_pick_it() {
+    let (picked, closed) = (Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(false)));
+    let (picks, ended) = (Rc::clone(&picked), Rc::clone(&closed));
+    let mut fixture = Fixture::new(move |ui| {
+        let form = FormDialog::own("Find Fonts").extra_buttons([FooterButton::new("Copy", DialogRole::Accept)]);
+        let shown = form.show(ui, |ui, _, value: &mut bool| {
+            Checkbox::new(Bind::bound(value)).label("Bold").show(ui);
+            false
+        });
+        picks.borrow_mut().extend(shown.picked);
+        if shown.closed.is_some() {
+            ended.set(true);
+        }
+    });
+    fixture.idle(10);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(picked.borrow().is_empty(), "Enter does not pick an Accept extra while OK is disabled: {:?}", picked.borrow());
+    let copy = fixture.by_label("Copy").expect("the extra button");
+    fixture.click(&copy).idle(4);
+    assert!(picked.borrow().is_empty(), "an Accept extra does not act while OK is disabled: {:?}", picked.borrow());
+    assert!(!closed.get(), "the form stays open");
+}
+
+fn cancel_extra_form(fields: &mut DialogFields) -> ParamDialog<'_> {
+    extra_form(fields, DialogRole::Cancel)
+}
+
+/// A `Cancel` extra button closes the dialog as a cancel and reports no action.
+#[trial]
+fn a_cancel_extra_button_closes_and_cancels_without_an_action() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "copy", DialogFields::new(), cancel_extra_form));
+    fixture.settle();
+    let copy = fixture.by_label("Copy").expect("the extra button");
+    fixture.click(&copy).settle();
+    assert!(!host.borrow().is_open::<HostedParamDialog>(), "a Cancel extra closes the dialog");
+    let result = host.borrow_mut().take_by_id::<HostedParamDialog>(id).expect("a closed dialog leaves a result");
+    assert!(result.ok().is_none(), "a Cancel extra cancels");
+
+    let (actions, closes) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
+    let (acted, ended) = (Rc::clone(&actions), Rc::clone(&closes));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut fields = DialogFields::new();
+        let shown = cancel_extra_form(&mut fields).show(ui);
+        acted.borrow_mut().extend(shown.action);
+        ended.borrow_mut().extend(shown.closed);
+    });
+    fixture.settle();
+    let copy = fixture.by_label("Copy").expect("the extra button");
+    fixture.click(&copy).settle();
+    assert_eq!(*closes.borrow(), [CloseReason::Requested], "the Cancel extra closes the dialog as a cancel");
+    assert!(actions.borrow().is_empty(), "the Cancel extra reports no action: {:?}", actions.borrow());
+}
 
 // A slider drag is one step and a check box click another: Undo takes them back one by one, Redo brings the drag
 // back.
@@ -340,7 +517,10 @@ fn a_form_without_ok_shows_none_and_enter_picks_its_accept_extra() {
     let mut fixture = Fixture::new(move |ui| {
         let shown = FormDialog::own("Mark Entry")
             .buttons(FormButtons::Close)
-            .extra_buttons([FooterButton::new("Mark All", DialogRole::Other), FooterButton::new("Mark", DialogRole::Accept)])
+            .extra_buttons([
+                FooterButton::new("Mark All", DialogRole::Other).stays_open(true),
+                FooterButton::new("Mark", DialogRole::Accept).stays_open(true),
+            ])
             .show(ui, |ui, _, value: &mut bool| {
                 Checkbox::new(Bind::bound(value)).label("Bold").show(ui);
                 true
@@ -359,6 +539,26 @@ fn a_form_without_ok_shows_none_and_enter_picks_its_accept_extra() {
     fixture.key(Key::Enter, Modifiers::NONE).idle(4);
     assert_eq!(*picked.borrow(), [3], "Enter picks Mark, the second extra");
     assert!(!closed.get(), "the extra keeps the dialog open");
+}
+
+// In a form without OK, an Accept extra that stays open is disabled while the body reports its values invalid.
+#[trial]
+fn a_form_without_ok_disables_its_accept_extra_while_the_values_are_invalid() {
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let picks = Rc::clone(&picked);
+    let mut fixture = Fixture::new(move |ui| {
+        let form = FormDialog::own("Mark Entry").buttons(FormButtons::Close).extra_buttons([FooterButton::new("Mark", DialogRole::Accept)]);
+        let shown = form.show(ui, |ui, _, value: &mut bool| {
+            Checkbox::new(Bind::bound(value)).label("Bold").show(ui);
+            false
+        });
+        picks.borrow_mut().extend(shown.picked);
+    });
+    fixture.idle(10);
+    let mark = fixture.by_label("Mark").expect("the extra button");
+    assert!(fixture.tree().is_disabled_key(mark.node), "Mark is disabled while the values are invalid");
+    fixture.click(&mark).idle(4);
+    assert!(picked.borrow().is_empty(), "a disabled Mark is not picked: {:?}", picked.borrow());
 }
 
 /// A note the host's job gives the dialog.
@@ -467,8 +667,8 @@ fn stack_dialog(fields: &mut DialogFields) -> ParamDialog<'_> {
     ParamDialog::new("stack", "Load Files into Stack", vec![Param::files("sources", "Source Files").folder_mode(true), reload])
         .values(Bind::bound(fields))
         .extra_buttons(vec![
-            ("load".to_owned(), FooterButton::new(Label::from("Load…"), DialogRole::Other)),
-            ("save".to_owned(), FooterButton::new(Label::from("Save…"), DialogRole::Other)),
+            ("load".to_owned(), FooterButton::new(Label::from("Load…"), DialogRole::Other).stays_open(true)),
+            ("save".to_owned(), FooterButton::new(Label::from("Save…"), DialogRole::Other).stays_open(true)),
         ])
         .previews(true)
 }
@@ -584,6 +784,60 @@ fn a_hosted_dialog_reports_the_rows_an_edit_changed_once() {
     let ctx = fixture.ctx().clone();
     host.borrow_mut().set_json_field(&ctx, dialog_id("blur"), "radius", json!(40)).expect("the radius row takes a number");
     assert_eq!(edited(), ["radius"], "a set through automation reports its row");
+}
+
+// A set through automation reports every field it named, a field it left at its value included, once each; a user's
+// edit and a refused set name none.
+#[trial]
+fn a_hosted_dialog_reports_the_fields_a_set_named() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "blur", DialogFields::new(), blur));
+    fixture.idle(10);
+    let ctx = fixture.ctx().clone();
+    let edited = || on_dialog(&host, HostedParamDialog::take_edited).unwrap_or_default();
+    let named = || on_dialog(&host, HostedParamDialog::take_named).unwrap_or_default();
+
+    host.borrow_mut().set_json_field(&ctx, dialog_id("blur"), "radius", json!(40)).expect("the radius row takes a number");
+    assert_eq!(edited(), ["radius"], "the first set changes the radius");
+    assert_eq!(named(), ["radius"], "the first set names the radius");
+
+    let set = [("smooth".to_owned(), json!(true)), ("radius".to_owned(), json!(40))];
+    host.borrow_mut().set_json_fields(&ctx, dialog_id("blur"), &set).expect("both rows take the values");
+    assert_eq!(edited(), ["smooth"], "the unchanged radius is no edit");
+    assert_eq!(named(), ["smooth", "radius"], "the set names both fields, the unchanged radius included, in order");
+    assert_eq!(named(), Vec::<String>::new(), "the named fields are reported once");
+
+    let refused = [("radius".to_owned(), json!(20)), ("smooth".to_owned(), json!("no"))];
+    assert!(host.borrow_mut().set_json_fields(&ctx, dialog_id("blur"), &refused).is_err(), "a text is no check box value");
+    assert_eq!(named(), Vec::<String>::new(), "a refused set names nothing");
+
+    fixture.idle(4);
+    let smooth = fixture.by_label("Smooth").expect("the smooth row has a check box");
+    fixture.click(&smooth).idle(4);
+    assert_eq!(edited(), ["smooth"], "the click edits the row");
+    assert_eq!(named(), Vec::<String>::new(), "a user's edit names nothing");
+}
+
+// `HostRequests::set_field` names its field when the value does not change, and `extend` keeps each named field once.
+#[trial]
+fn host_requests_name_a_field_set_to_its_value() {
+    let params = Param::parse_list(SPEC);
+    let mut fields = DialogFields::new();
+    let mut requests = HostRequests::new();
+    requests.set_field(&params, &mut fields, "radius", json!(30)).expect("the radius row takes a number");
+    let _ = (requests.take_edited(), requests.take_named());
+
+    requests.set_field(&params, &mut fields, "radius", json!(30)).expect("the radius row takes a number");
+    assert_eq!(requests.take_edited(), Vec::<String>::new(), "the same value is no edit");
+    let mut other = HostRequests::new();
+    other.set_field(&params, &mut fields, "smooth", json!(true)).expect("the smooth row takes a bool");
+    other.request_named(["radius".to_owned()]);
+    requests.extend(other);
+    assert_eq!(requests.take_named(), ["radius", "smooth"], "the radius is named once, then the smooth row");
+
+    assert!(requests.set_field(&params, &mut fields, "radius", json!("wide")).is_err(), "a text is no radius");
+    assert_eq!(requests.take_named(), Vec::<String>::new(), "a refused set names nothing");
 }
 
 /// A dialog with a radio row whose second option is disabled.
@@ -1300,6 +1554,41 @@ fn a_replacement_footer_button_keeps_its_own_enablement() {
     let replacement = fixture.by_label("Unavailable").expect("the caller's replacement button");
     assert!(fixture.tree().is_disabled_key(replacement.node));
     assert!(fixture.by_label("Show Grid").is_none());
+
+    let mut fixture = Fixture::new(|ui| {
+        ParamDialog::new("custom-footer", "Custom Footer", footer_params())
+            .ok_enabled(false)
+            .shaped(|dialog| {
+                dialog.buttons([
+                    FooterButton::new("OK", DialogRole::Accept),
+                    FooterButton::new("Cancel", DialogRole::Cancel),
+                    FooterButton::new("Replacement", DialogRole::Accept),
+                ])
+            })
+            .show(ui);
+    });
+    fixture.settle();
+    let ok = fixture.by_label("OK").expect("the OK button");
+    assert!(fixture.tree().is_disabled_key(ok.node));
+    let replacement = fixture.by_label("Replacement").expect("the caller's replacement button");
+    assert!(!fixture.tree().is_disabled_key(replacement.node));
+
+    let mut fixture = Fixture::new(|ui| {
+        ParamDialog::new("custom-footer", "Custom Footer", footer_params())
+            .ok_enabled(false)
+            .extra_buttons(vec![("copy".to_owned(), FooterButton::new("Copy", DialogRole::Accept))])
+            .shaped(|dialog| {
+                dialog.buttons([
+                    FooterButton::new("OK", DialogRole::Accept),
+                    FooterButton::new("Cancel", DialogRole::Cancel),
+                    FooterButton::new("Replacement", DialogRole::Accept).stays_open(true),
+                ])
+            })
+            .show(ui);
+    });
+    fixture.settle();
+    let replacement = fixture.by_label("Replacement").expect("the replacement of the Accept extra");
+    assert!(!fixture.tree().is_disabled_key(replacement.node), "a replaced Accept extra keeps the replacement's enablement");
 }
 
 // The presets row lists the presets; a pick writes the preset's values as one edit, and a value edited after it

@@ -346,6 +346,20 @@ fn a_refused_command_leaves_its_chord_to_the_next_binding() {
     assert_eq!(all, Some(cmd("view.zoomIn")), "a plain press accepts every command");
 }
 
+/// Of the panels around the focused one, the nearer one's binding runs, whatever the catalog order: a 3D view's F
+/// inside a window whose F cycles the screen mode frames the view.
+#[test]
+fn the_nearest_enclosing_panel_takes_a_chord_they_share() {
+    let km = Keymap::new(
+        vec![in_scope("window.cycle", "Window", &["F"]), in_scope("view.frame", "View", &["F"])],
+        Scopes::new().with_panel("Canvas").with_panel("View").with_panel("Window"),
+        Platform::Linux,
+    );
+    let active = Active::panel("Canvas");
+    assert_eq!(km.lookup_nested(&chord("F"), false, &active, &["View", "Window"]), run("view.frame"));
+    assert_eq!(km.lookup_nested(&chord("F"), false, &active, &["Window"]), run("window.cycle"), "the outer one runs where it alone surrounds");
+}
+
 /// Rule 3's exception (lead ruling): on a layout where `=` is ⇧0 (German), Ctrl+Shift+0 types `=` with Shift held.
 /// Rule 3 reads it as Ctrl+=, but when the keymap binds Ctrl+Shift+= that binding runs (Word's Superscript, not
 /// Subscript), as the old app did; with Ctrl+Shift+= unbound the press is Ctrl+= as before. The layout's own reading,

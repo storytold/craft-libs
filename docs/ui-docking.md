@@ -152,7 +152,7 @@ A panel or group floated out of the dock (a drag, the Float command, a tab torn 
 
 ## SplitArea on its own
 
-`SplitArea::new(label, layout, rules)` shows the docked tree of a `Layout` with handles between groups; `FrameRules` give each panel's limits. `SplitArea::pair(label, axis, bodies, share, rules)` is a two-body split with one divider. The host keeps the share and reads its edits from `SplitAreaOutput::share`; the timeline's track split works this way.
+`SplitArea::new(label, layout, rules)` shows the docked tree of a `Layout` with handles between groups; `FrameRules` give each panel's limits. `SplitArea::pair(label, axis, bodies, size, rules)` is a two-body split with one divider; `size` is a `SplitSize`: a `Ratio` share of the room, or the first (`FixedFirst`) or second (`FixedSecond`) body's length in points, clamped by the `FrameRules` limits. Drags and keys keep the unit. The host keeps the size and reads its edits from `SplitAreaOutput::pair_size`; a double click on the divider sets `SplitAreaOutput::reset` to the split's path (`vec![]` for a pair), makes no edit, and the host sets its default back. The timeline's track split works this way.
 
 ## PaneArea
 
@@ -160,6 +160,8 @@ A panel or group floated out of the dock (a drag, the Float command, a tab torn 
 
 - `PaneArea::new(label, panes, content).show(ui, centre)`: `panes` are the open panes in edge order, and `centre` fills what the docked panes leave.
 - `PaneContent<P>` gives each pane's `PaneSpec`, its `PaneState` (`None` shows the default), its body and its menu rows.
+- `PaneSpec::menu` defaults to `true`; `false` hides a docked pane's header menu while a closable pane keeps Close.
+- A second `PaneArea` can fill the first area's `centre`: outer side panes span the full height and inner top or bottom panes span only the centre's width.
 - The output lists `PaneRequest`s (`Close`, `Place`, `FloatRect`, `Minimize`, `Resize`, `Focus`, `Before`) in the order they happened. The app applies them in that order.
 - `SidePolicy::Columns` shows every pane on an edge side by side. `SidePolicy::OneSlot` shows one closable pane per edge.
 - `PaneCommands` (move to an edge, float, close) act on the pane that holds focus.

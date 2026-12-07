@@ -268,7 +268,7 @@ pub enum Politeness {
 }
 
 /// The kind of popup a component opens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PopupKind {
     /// A menu.
@@ -305,6 +305,8 @@ pub struct Access {
     pub(crate) unit: Option<String>,
     pub(crate) color: Option<Srgba>,
     pub(crate) numeric: Option<Numeric>,
+    /// The axis along which the value increases.
+    pub(crate) orientation: Option<craft_behavior::Axis>,
     pub(crate) variable_steps: Option<(bool, bool)>,
     pub(crate) expanded: Option<bool>,
     pub(crate) has_popup: Option<PopupKind>,
@@ -327,6 +329,12 @@ pub struct Access {
 }
 
 impl Access {
+    /// The axis along which the value increases.
+    pub fn orientation(&mut self, axis: craft_behavior::Axis) -> &mut Self {
+        self.orientation = Some(axis);
+        self
+    }
+
     /// The role of this instance, one of the component's `ALT_ROLES`.
     pub fn role(&mut self, role: Role) -> &mut Self {
         self.role = Some(role);
@@ -531,19 +539,23 @@ pub(crate) struct RunFacts {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct SubNode {
+    /// Whether this part's action is available. The owner's disabled state still takes precedence.
+    pub enabled: bool,
     /// How the sub-node is named.
     pub name: Name,
     /// A description.
     pub description: Option<String>,
     /// A numeric value: the value, its range and, with a step, the Increment and Decrement actions; SetValue is
-    /// declared with any numeric value. The requests reach the component as they do for its own node: a focusable
-    /// part gets the arrow `take_move` on its active part and `take_set_value_at(part)`; a part with no focus stop gets
-    /// `take_access` requests that name the part.
+    /// declared with any numeric value. Increment and Decrement arrive as `take_access` requests naming the part,
+    /// including when it is focusable. Handle these before `take_move` or `take_move_where`, which convert untaken
+    /// requests on focusable numeric parts to plain Forward or Back moves. SetValue arrives through `take_set_value_at(part)`.
     pub numeric: Option<Numeric>,
     /// A plain text value, for a sub-node that has one and no number.
     pub(crate) value: Option<String>,
     /// The colour value of a colour well.
     pub(crate) color: Option<Srgba>,
+    /// The axis along which the value increases.
+    pub(crate) orientation: Option<craft_behavior::Axis>,
     /// Whether the node's popup or region is open; the node is expandable when this or its face says.
     pub expanded: Option<bool>,
     /// The place in a closed set.
@@ -571,17 +583,22 @@ pub struct SubNode {
     pub(crate) steps: bool,
     pub(crate) bounds: Option<egui::Rect>,
     pub(crate) run: Option<RunFacts>,
+    /// The node keeps its left-to-right place under a right-to-left interface: a body part of a collection whose
+    /// body is document content (`Collection::body_is_document`).
+    pub(crate) ltr_axis: bool,
 }
 
 impl SubNode {
     #[doc(hidden)]
     pub fn new(part: PartRef, role: Role) -> Self {
         SubNode {
+            enabled: true,
             name: Name::FromLabel,
             description: None,
             numeric: None,
             value: None,
             color: None,
+            orientation: None,
             expanded: None,
             position: None,
             grid: GridPlace::default(),
@@ -602,6 +619,7 @@ impl SubNode {
             steps: false,
             bounds: None,
             run: None,
+            ltr_axis: false,
         }
     }
 

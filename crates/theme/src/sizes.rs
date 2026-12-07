@@ -161,6 +161,10 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.page.gap.heading" Num 0.0..=64.0 => s.page.gap.heading;
         "base.size.page.gap.link" Num 0.0..=64.0 => s.page.gap.link;
         "base.size.page.link" Num 0.0..=96.0 => s.page.link;
+        "base.size.tag.text" Num 6.0..=32.0 => s.tag.text;
+        "base.size.tag.notch" Num 0.0..=8.0 => s.tag.notch;
+        "base.size.tag.pad_start" Num 0.0..=32.0 => s.tag.pad_start;
+        "base.size.tag.pad_end" Num 0.0..=32.0 => s.tag.pad_end;
     }
     let sp = &mut b.space;
     leaves! { out;
@@ -182,6 +186,7 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.space.inset.page_side" Num 0.0..=160.0 => sp.inset.page_side;
         "base.space.inset.page_margin" Num 0.0..=160.0 => sp.inset.page_margin;
         "base.space.inset.page_gap" Num 0.0..=64.0 => sp.inset.page_gap;
+        "base.space.inset.fit" Num 0.0..=160.0 => sp.inset.fit;
     }
     let r = &mut b.radius;
     leaves! { out;

@@ -56,6 +56,20 @@ pub enum PresetTiles {
     Chips,
 }
 
+/// The thumbnail presentation for list rows in a preset browser.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum PresetListStyle {
+    /// Size list thumbnails from the browser zoom.
+    #[default]
+    Zoom,
+    /// Show names without thumbnail slots.
+    TextOnly,
+    /// Keep thumbnails and set the list row height in whole points.
+    /// The existing thumbnail size limits clamp the height.
+    ThumbnailRows(u16),
+}
+
 /// What the thumbnail painter is told about the cell it paints.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]

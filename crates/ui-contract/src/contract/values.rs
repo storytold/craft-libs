@@ -631,6 +631,8 @@ fn write_tracked<T: Value>(event: &EditEvent<T>, count: &Cell<u64>, apply: impl 
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct EditResponse<T> {
+    /// A field reporting empty Backspace took Backspace with no text in this pass; carried by `map`.
+    pub empty_backspace: bool,
     /// The component's response.
     pub response: Response,
     /// The pass's events in order (`EditEvents`); empty when nothing was edited.
@@ -652,6 +654,9 @@ pub struct EditResponse<T> {
     pub text_lost_focus: bool,
     /// The edit was abandoned with Escape.
     pub escaped: bool,
+    /// A text part's edit ended on text that does not parse, which the part let go of: focus left it, or Enter in a
+    /// field with `cancel_rejected_submit`. The part restores the value the edit started with.
+    pub rejected: bool,
     /// A text part holds text that does not parse: the value is the last one that did, and a form that commits the
     /// value refuses to until the text parses or is abandoned.
     pub unparsed: bool,
@@ -690,6 +695,7 @@ pub struct Hover {
 impl<T> EditResponse<T> {
     pub(crate) fn new(response: Response, events: EditEvents<T>, validity: Validity<T>) -> Self {
         EditResponse {
+            empty_backspace: false,
             response,
             events,
             submitted: false,
@@ -698,6 +704,7 @@ impl<T> EditResponse<T> {
             left_by_tab: None,
             text_lost_focus: false,
             escaped: false,
+            rejected: false,
             unparsed: false,
             validity,
             shown: None,
@@ -714,6 +721,7 @@ impl<T> EditResponse<T> {
     /// its children.
     pub fn lifted(response: Response, events: EditEvents<T>, shown: Option<Mixed<Arc<T>>>) -> Self {
         EditResponse {
+            empty_backspace: false,
             response,
             events,
             submitted: false,
@@ -722,6 +730,7 @@ impl<T> EditResponse<T> {
             left_by_tab: None,
             text_lost_focus: false,
             escaped: false,
+            rejected: false,
             unparsed: false,
             validity: Validity::Ok,
             shown,
@@ -756,6 +765,7 @@ impl<T: Clone> EditResponse<T> {
             Mixed::Mixed => Mixed::Mixed,
         });
         EditResponse {
+            empty_backspace: self.empty_backspace,
             response: self.response,
             events: self.events.map(&f),
             submitted: self.submitted,
@@ -764,6 +774,7 @@ impl<T: Clone> EditResponse<T> {
             left_by_tab: self.left_by_tab,
             text_lost_focus: self.text_lost_focus,
             escaped: self.escaped,
+            rejected: self.rejected,
             unparsed: self.unparsed,
             validity,
             shown,
@@ -813,6 +824,12 @@ pub trait ItemOutput<E>: Outcome {
     /// The rect of the item's label, where a rename editor goes; `None` puts it over the whole row.
     fn label_rect(&self) -> Option<egui::Rect> {
         None
+    }
+
+    /// The rect of the item's painted name, as wide as the text: a double click on it renames, one in the blank space
+    /// after a short name does not. Defaults to the label rect.
+    fn name_rect(&self) -> Option<egui::Rect> {
+        self.label_rect()
     }
 
     /// The lead item's resolved fill, which the collection uses as the background of its focus ring.

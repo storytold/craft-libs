@@ -330,6 +330,16 @@ impl<C: crate::contract::Container> PartsCx<'_, C> {
 }
 
 impl<C: crate::contract::Collection> PartsCx<'_, C> {
+    /// Declares a part in the rows' space, the one the item step lays rows out in: on a transformed collection it
+    /// follows the rows through the transform (`ContainerProps::transform`), as `Collection::paint_body_under` and
+    /// `paint_body_over` paint. It stacks under the rows, or above them when `over`. Its press, hover and result rect
+    /// read in that space; its access node reports where it shows.
+    pub fn in_body(&mut self, part: impl Into<PartRef>, shape: impl Into<HitShape>) -> PartBuilder<'_> {
+        let builder = self.part(part, shape);
+        builder.decl.body = true;
+        builder
+    }
+
     /// The rect of the item `key` this pass, in the coordinates the item step lays rows out in (a transformed
     /// collection's, before the transform). `None` for an item the step does not build: neither in view nor kept.
     pub fn rect_of(&self, key: &C::Key) -> Option<Rect> {
@@ -382,6 +392,13 @@ impl<C: Component> PartsCx<'_, C> {
     /// the open press as its handling does. `None` with nothing held, and for a collection's member.
     pub fn press_slot<T: Slot>(&self) -> Option<T> {
         self.stage.and_then(|(stage, id)| stage.recall_press::<T>(id))
+    }
+
+    /// A copy of the component's shown slot as `update` left it (`Remember::recall`), so a part can follow what the
+    /// memory holds: the item a stepped strip's tile shows names the tile's tooltip. The default for a collection's
+    /// member.
+    pub fn recall<T: Slot>(&self) -> T {
+        self.stage.map_or_else(T::default, |(stage, id)| stage.recall::<T>(id))
     }
 
     /// Declares a part; a repeated part is named with its index: `cx.part(POINT.at(id), shape)`.

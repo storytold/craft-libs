@@ -13,7 +13,7 @@ use crate::runtime::shift::Shift;
 use craft_behavior::OwnerClass;
 use craft_behavior::overlay::Side;
 use egui::emath::TSTransform;
-use egui::{Context, Id, IdMap, IdSet, Pos2, Rect, ViewportId};
+use egui::{Context, Id, IdMap, IdSet, Pos2, Rect, Ui, ViewportId};
 use smallvec::SmallVec;
 
 /// A modal's backdrop.
@@ -136,6 +136,8 @@ pub enum OpenFilter {
     Keys,
     /// Modal layers that wait for the user's answer: every modal layer except a progress window.
     Asks,
+    /// Every modal layer, one contained in a region (an embedded shell's) included.
+    AnyModal,
 }
 
 /// One shown egui layer.
@@ -146,6 +148,9 @@ pub struct OpenEntry {
     pub id: Id,
     /// The layer it was opened from inside.
     pub parent: Option<Id>,
+    /// `parent` is the layer a host's dialog was opened from (`adopted_parent`), not one whose body showed the layer:
+    /// the layer does not close with `parent`.
+    pub(crate) adopted: bool,
     /// Its rank.
     pub rank: Rank,
     /// Its key class.
@@ -223,6 +228,7 @@ impl OpenEntry {
         OpenEntry {
             id,
             parent: None,
+            adopted: false,
             rank,
             keys,
             role: LayerRole::default(),
@@ -294,6 +300,12 @@ pub(crate) struct Pass {
     /// The dialog stack place of the layers recorded now, and the dialog they show for (`stack_place`).
     place: Option<usize>,
     dialog: Option<Id>,
+    /// The layer the dialog whose `stack_place_from` runs now was opened from, and how many layer bodies were running
+    /// when its `stack_place_from` started (`adopted_parent`).
+    opener: Option<(Id, usize)>,
+    /// The order `end_pass` handed egui, bottom first, and the place in it of the pass's top live modal layer over the
+    /// whole window; `None` before `end_pass` and without such a layer (`below_pass_modal`).
+    modal_order: Option<(usize, Vec<Layer>)>,
 }
 
 /// The top modal layer of a viewport: its id and the scrim under it.
@@ -324,6 +336,9 @@ pub(crate) struct Persist {
     outside_press: Option<Pos2>,
     /// The top live modal layer of the last finished pass in this viewport.
     top_modal: Option<TopModal>,
+    /// The live modal layers over the whole window of the last finished pass in this viewport, bottom to top: the last
+    /// one is `top_modal`.
+    modals: Vec<TopModal>,
     /// A popup stands over a modal layer here, as of the last finished pass.
     popup_over_modal: bool,
     /// The layers that first showed while the primary button was held, until that press ends.
@@ -367,6 +382,8 @@ fn with_pass<R>(ctx: &Context, f: impl FnOnce(&mut Pass) -> R) -> R {
             pass.raise.clear();
             pass.place = None;
             pass.dialog = None;
+            pass.opener = None;
+            pass.modal_order = None;
         },
         f,
     )
@@ -394,6 +411,15 @@ pub fn request_close(ctx: &Context, id: Id, why: CloseReason) {
         return;
     }
     push_close(ctx, id, why, false);
+}
+
+/// Queues a close of the layer `id` that waits for its owner however long the owner does not run: for a layer whose
+/// owner may not run in the next frames, such as a popup of a panel that hides in the same pass.
+pub fn request_close_when_shown(ctx: &Context, id: Id, why: CloseReason) {
+    if !crate::runtime::measure::effect(ctx, "overlay::request_close_when_shown") {
+        return;
+    }
+    push_close(ctx, id, why, true);
 }
 
 /// Queues a close of every popup layer of the running viewport shown last frame that a command closes
@@ -476,6 +502,7 @@ pub fn any_open(ctx: &Context, filter: OpenFilter) -> bool {
             OpenFilter::Modal => entry.blocks_window(),
             OpenFilter::Keys => entry.takes_keys(),
             OpenFilter::Asks => entry.blocks_window() && entry.role != LayerRole::Progress,
+            OpenFilter::AnyModal => entry.rank.is_modal(),
         })
     })
 }
@@ -484,6 +511,29 @@ pub fn any_open(ctx: &Context, filter: OpenFilter) -> bool {
 /// window of a dock is not.
 pub(crate) fn popup_or_modal_open(ctx: &Context) -> bool {
     with_pass(ctx, |pass| pass.last.iter().any(|entry| !entry.exiting && entry.rank.takes_keys()))
+}
+
+/// The popups of the running viewport shown last frame, not exiting: menus, lists and dropdowns; not modals, floating
+/// windows or bars. Each one's id, the rect it was opened from (its own rect for a float) and its rect, in screen space.
+pub fn open_popups(ctx: &Context) -> Vec<(Id, Rect, Rect)> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
+    with_pass(ctx, |pass| {
+        pass.last
+            .iter()
+            .filter(|entry| !entry.exiting && entry.rank == Rank::Popup)
+            .map(|entry| (entry.id, entry.anchor.unwrap_or(entry.rect), entry.rect))
+            .collect()
+    })
+}
+
+/// The popups and modals of the running viewport shown last frame: whether a modal is among them, and the screen rect of
+/// each popup.
+pub(crate) fn popups_and_modal(ctx: &Context) -> (bool, Vec<Rect>) {
+    with_pass(ctx, |pass| {
+        let live = || pass.last.iter().filter(|entry| !entry.exiting);
+        let modal = live().any(|entry| entry.rank.is_modal());
+        (modal, live().filter(|entry| entry.rank == Rank::Popup).map(|entry| entry.rect).collect())
+    })
 }
 
 /// The layer that receives Cancel: the newest member of the topmost family that takes keys.
@@ -613,6 +663,11 @@ pub(crate) fn appeared_this_frame(ctx: &Context, id: Id) -> bool {
     with_persist(ctx, pass::current_viewport(ctx), |persist| persist.appeared.get(&id).is_some_and(|(frame, _)| *frame == now))
 }
 
+/// The root frame and viewport pass in which the layer `id` first shows.
+pub(crate) fn appeared_at(ctx: &Context, id: Id) -> Option<(u64, u64)> {
+    with_persist(ctx, pass::current_viewport(ctx), |persist| persist.appeared.get(&id).copied())
+}
+
 /// Marks the layer `id`'s body as running, so layers opened from inside it become its children, with the `side` of
 /// its anchor it was placed on. A layer shown again while it fades out opens anew: it appears in this frame and pass.
 pub(crate) fn begin_layer(ctx: &Context, id: Id, tier: Tier, exiting: bool, side: Option<Side>) {
@@ -664,9 +719,21 @@ pub fn opening(ctx: &Context, id: Id) -> bool {
 
 /// Queues a close of every layer opened from inside the layer `id`, so the open state of a popup in its body does
 /// not outlive it. The closes are carried: with no motion the layer's body hides in the same frame, so the owner of
-/// a popup in it runs again only when the layer reopens, and takes the close then.
+/// a popup in it runs again only when the layer reopens, and takes the close then. The layers of a host's dialog
+/// opened from inside the layer (`stack_place_from`) are left to that host, which closes the dialog.
 pub(crate) fn close_descendants(ctx: &Context, id: Id) {
-    let mut members: Vec<Id> = family(ctx, id).into_vec();
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
+    let mut members: Vec<Id> = with_pass(ctx, |pass| {
+        let mut out: Vec<Id> = pass.last.iter().filter(|entry| entry.id == id).map(|entry| entry.id).collect();
+        // Entries are recorded parent first, so one sweep finds every descendant; an adopted layer and the layers
+        // opened from inside it are not swept in.
+        for entry in &pass.last {
+            if !entry.adopted && entry.parent.is_some_and(|parent| out.contains(&parent)) && !out.contains(&entry.id) {
+                out.push(entry.id);
+            }
+        }
+        out
+    });
     // A member shown in a popup window keeps the layers opened from inside it in that window's stack.
     let mut at = 0;
     while at < members.len() {
@@ -684,14 +751,15 @@ pub(crate) fn close_descendants(ctx: &Context, id: Id) {
 }
 
 /// `id` and everything opened from inside it, as `viewport`'s latest pass showed them (a popup window's: its pass of
-/// this frame, or its last one once it is no longer shown); none for a viewport that has no stack.
+/// this frame, or its last one once it is no longer shown); none for a viewport that has no stack. An adopted layer and
+/// the layers opened from inside it are left out, as in [`close_descendants`].
 fn family_in(ctx: &Context, viewport: ViewportId, id: Id) -> Vec<Id> {
     let Some(last) = PerViewport::<Stamped<Pass>>::with_existing(ctx, viewport, |pass| pass.value().current.clone()) else {
         return Vec::new();
     };
     let mut out: Vec<Id> = last.iter().filter(|entry| entry.id == id).map(|entry| entry.id).collect();
     for entry in &last {
-        if entry.parent.is_some_and(|parent| out.contains(&parent)) && !out.contains(&entry.id) {
+        if !entry.adopted && entry.parent.is_some_and(|parent| out.contains(&parent)) && !out.contains(&entry.id) {
             out.push(entry.id);
         }
     }
@@ -824,12 +892,47 @@ pub(crate) fn note_peers(ctx: &Context, id: Id, peers: Vec<Rect>) {
 /// Runs `show` with the layers it records at `place` on the dialog stack, for the host's `dialog`: a dialog host shows
 /// each open dialog inside its stack place, bottom first, and the modal families of the stack then stack in that order
 /// whatever opened, appeared or was pressed last. Families without a place keep their raise order.
+///
+/// `show` runs on a child of `ui` whose ids start from `scope`, which names the opening (the host passes the dialog's
+/// id). The dialog's components then keep their ids when the dialogs under it close, and a dialog shown in a pass where
+/// the one below it closes does not take that one's ids and layers.
 #[doc(hidden)]
-pub fn stack_place<R>(ctx: &Context, place: usize, dialog: Id, show: impl FnOnce() -> R) -> R {
-    let outer = with_pass(ctx, |pass| (pass.place.replace(place), pass.dialog.replace(dialog)));
-    let out = show();
-    with_pass(ctx, |pass| (pass.place, pass.dialog) = outer);
+pub fn stack_place<R>(ui: &mut Ui, place: usize, dialog: Id, scope: Id, show: impl FnOnce(&mut Ui) -> R) -> R {
+    stack_place_from(ui, place, dialog, scope, None, show)
+}
+
+/// [`stack_place`] for a dialog opened from inside the body of the layer `opener` (`drawing_parent` when the dialog
+/// was opened). While `opener` is open and not fading out, a popup the dialog shows outside the body of any layer the
+/// dialog itself shows is a child of `opener`, also when the host runs inside a layer's body (a palette window's): it
+/// is in `opener`'s family, so a press in it is no press outside `opener`, and its focus scope sits inside `opener`'s,
+/// so focus moving into it does not leave `opener`. The dialog still closes only through its host.
+#[doc(hidden)]
+pub fn stack_place_from<R>(ui: &mut Ui, place: usize, dialog: Id, scope: Id, opener: Option<Id>, show: impl FnOnce(&mut Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let outer = with_pass(&ctx, |pass| {
+        let opener = opener.map(|opener| (opener, pass.drawing.len()));
+        (pass.place.replace(place), pass.dialog.replace(dialog), std::mem::replace(&mut pass.opener, opener))
+    });
+    let mut child = crate::runtime::egui::memory::salted_child(ui, scope);
+    let out = show(&mut child);
+    with_pass(&ctx, |pass| (pass.place, pass.dialog, pass.opener) = outer);
     out
+}
+
+/// The parent a popup the dialog whose `stack_place_from` runs now shows takes from that dialog: the layer the dialog
+/// was opened from, while that layer is shown and not fading out. `None` inside the body of a layer the dialog shows,
+/// whose layer is the parent (`drawing_parent`), and for any rank but a popup. A layer whose body runs around the
+/// dialog's host (a palette window's) does not count: the popup is the opener's child, not that layer's.
+pub(crate) fn adopted_parent(ctx: &Context, rank: Rank) -> Option<Id> {
+    with_pass(ctx, |pass| {
+        let (opener, depth) = pass.opener?;
+        if rank != Rank::Popup || pass.drawing.len() != depth {
+            return None;
+        }
+        // This pass's entry when the opener already showed in it, else the last pass's.
+        let shown = pass.current.iter().find(|entry| entry.id == opener).or_else(|| pass.last.iter().find(|entry| entry.id == opener));
+        shown.is_some_and(|entry| !entry.exiting).then_some(opener)
+    })
 }
 
 /// The host's dialog whose `stack_place` runs now: a component inside it tells one dialog from the next one a host
@@ -1047,6 +1150,11 @@ pub(crate) fn end_pass(ctx: &Context) {
         let top = current.iter().rev().find(|entry| entry.blocks_window() && !entry.exiting);
         persist.modal = top.map(|entry| persist.appeared.get(&entry.id).map_or(now, |(frame, _)| *frame));
         persist.top_modal = top.map(|entry| TopModal { id: entry.id, cover: entry.cover });
+        persist.modals = current
+            .iter()
+            .filter(|entry| entry.blocks_window() && !entry.exiting)
+            .map(|entry| TopModal { id: entry.id, cover: entry.cover })
+            .collect();
         persist.popup_over_modal = current.iter().filter(|entry| entry.rank == Rank::Popup && !entry.exiting).any(|popup| {
             let mut at = popup.parent;
             while let Some(parent) = at.and_then(|id| current.iter().find(|entry| entry.id == id)) {
@@ -1090,6 +1198,8 @@ pub(crate) fn end_pass(ctx: &Context) {
     if let Some(entry) = top_modal.filter(|entry| !entry.window) {
         areas::set_modal_layer(ctx, entry.layer);
     }
+    let modal_at = top_modal.filter(|entry| !entry.window).and_then(|entry| order.iter().position(|layer| *layer == entry.layer));
+    with_pass(ctx, |pass| pass.modal_order = modal_at.map(|at| (at, order)));
     let any = {
         let here = top_modal.is_some();
         here || modal_elsewhere(ctx, viewport)
@@ -1129,14 +1239,24 @@ pub(crate) enum LayerKeys {
 /// focus is in (or above the window when it is in none), else that layer's key class. With `below`, only the layers
 /// under the layer `below` count: the stack as it is once that layer closes.
 pub(crate) fn key_layer(ctx: &Context, scopes: &[Id], below: Option<Id>) -> LayerKeys {
+    layer_keys(ctx, scopes, below, |pass| &pass.last)
+}
+
+/// [`key_layer`] for a hook at the end of a pass, after every layer of the pass has shown: judged by the layers this
+/// pass showed, so a modal that stopped showing in it no longer blocks and one that started does.
+pub(crate) fn key_layer_at_end(ctx: &Context, scopes: &[Id]) -> LayerKeys {
+    layer_keys(ctx, scopes, None, |pass| &pass.current)
+}
+
+fn layer_keys(ctx: &Context, scopes: &[Id], below: Option<Id>, shown: impl Fn(&Pass) -> &Vec<OpenEntry>) -> LayerKeys {
     let viewport = pass::current_viewport(ctx);
     let stack = with_persist(ctx, viewport, |persist| persist.stack.clone());
     let at = |id: Id| stack.iter().position(|layer| *layer == id);
     let under = |id: Id| below.is_none_or(|top| id != top && at(top).is_none_or(|ceiling| at(id).is_none_or(|layer| layer < ceiling)));
     let (inside, modals) = with_pass(ctx, |pass| {
-        let inside = scopes.iter().find_map(|scope| pass.last.iter().find(|entry| entry.id == *scope && !entry.exiting && under(entry.id)).cloned());
-        let modals: Vec<Id> =
-            pass.last.iter().filter(|entry| entry.blocks_window() && !entry.exiting && under(entry.id)).map(|entry| entry.id).collect();
+        let shown = shown(pass);
+        let inside = scopes.iter().find_map(|scope| shown.iter().find(|entry| entry.id == *scope && !entry.exiting && under(entry.id)).cloned());
+        let modals: Vec<Id> = shown.iter().filter(|entry| entry.blocks_window() && !entry.exiting && under(entry.id)).map(|entry| entry.id).collect();
         (inside, modals)
     });
     let floor = inside.as_ref().and_then(|entry| at(entry.id));
@@ -1267,11 +1387,42 @@ pub(crate) fn layer_under(ctx: &Context, at: Pos2) -> Option<Under> {
     })
 }
 
+/// Whether `layer`, or the layer it is a transformed body of, stands below the running pass's top live modal layer over
+/// the whole window, by egui's tier and then the order `end_pass` handed egui. A layer of the last pass's stack that the
+/// order does not list (a dialog that finished in this pass, a floating window) stands below it too when it is in the
+/// modal's tier or a lower one: egui puts the listed layers above the unlisted ones of their tier. `None` before
+/// `end_pass`, without such a modal, and for any other layer the order does not list. egui reads its own modal and area
+/// order from the last pass until the pass ends, and a layer that first shows in this pass is not in that order yet.
+pub(crate) fn below_pass_modal(ctx: &Context, layer: Layer) -> Option<bool> {
+    with_pass(ctx, |pass| {
+        let (top, order) = pass.modal_order.as_ref()?;
+        let mut layer = layer;
+        for _ in 0..pass.sublayers.len() {
+            match pass.sublayers.iter().find(|(child, _)| *child == layer) {
+                Some((_, parent)) => layer = *parent,
+                None => break,
+            }
+        }
+        let modal = order.get(*top)?;
+        if let Some(at) = order.iter().position(|listed| *listed == layer) {
+            // egui orders by tier first and by the handed order inside one tier, as `compare_order` does.
+            return Some(layer.order.cmp(&modal.order).then(at.cmp(top)).is_lt());
+        }
+        let was_shown = pass.last.iter().any(|entry| !entry.window && (entry.layer == layer || entry.cover == Some(layer)));
+        (was_shown && layer.order <= modal.order).then_some(true)
+    })
+}
+
 // The facts the canvas reach under a modal reads (`runtime::sampler`).
 
 /// The top live modal layer shown in `viewport` as of its last finished pass.
 pub(crate) fn top_modal_in(ctx: &Context, viewport: ViewportId) -> Option<TopModal> {
     with_persist(ctx, viewport, |persist| persist.top_modal)
+}
+
+/// The live modal layers shown in `viewport` as of its last finished pass, bottom to top.
+pub(crate) fn modals_in(ctx: &Context, viewport: ViewportId) -> Vec<TopModal> {
+    with_persist(ctx, viewport, |persist| persist.modals.clone())
 }
 
 /// Whether the layer `id` is the top modal layer of some live viewport.

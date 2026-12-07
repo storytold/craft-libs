@@ -8,8 +8,8 @@ use std::fmt::Write as _;
 use crate::{
     BarSizes, ColorToken, ControlSizes, DialogSizes, DockColumnSizes, Easing, Edge, Elevation, ElevationTokens, FloatSizes, FontSlot, Gaps,
     GripShape, HandleSizes, HitSizes, IconSizes, Insets, KnobShape, LengthSizes, Motion, MotionTokens, Pads, PageGaps, PageSizes, PaneSizes,
-    PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens, ThumbSamples, ThumbSizes, Tokens,
-    TypeStyle, TypeTokens, WellShape, WindowSizes,
+    PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens, TagSizes, ThumbSamples,
+    ThumbSizes, Tokens, TypeStyle, TypeTokens, WellShape, WindowSizes,
 };
 
 /// The text of every token, one `key = value` line each, in a fixed order.
@@ -112,11 +112,12 @@ fn space_lines(out: &mut Lines, space: &SpaceTokens) {
     for (k, v) in [("control", control), ("regular", regular), ("dialog", dialog), ("roomy", roomy), ("chip", chip), ("segment", segment)] {
         out.line(&format!("space.pad.{k}"), len(*v));
     }
-    let Insets { screen, page_side, page_margin, page_gap } = inset;
+    let Insets { screen, page_side, page_margin, page_gap, fit } = inset;
     out.line("space.inset.screen", len(*screen));
     out.line("space.inset.page_side", len(*page_side));
     out.line("space.inset.page_margin", len(*page_margin));
     out.line("space.inset.page_gap", len(*page_gap));
+    out.line("space.inset.fit", len(*fit));
 }
 
 fn size_lines(out: &mut Lines, size: &SizeTokens) {
@@ -144,6 +145,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
         dock,
         dialog,
         page,
+        tag,
     } = size;
     let ControlSizes { sm, md } = control;
     out.line("size.control.sm", len(*sm));
@@ -238,6 +240,11 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.page.gap.heading", len(*heading));
     out.line("size.page.gap.link", len(*link_gap));
     out.line("size.page.link", len(*link));
+    let TagSizes { text, notch, pad_start, pad_end } = tag;
+    out.line("size.tag.text", len(*text));
+    out.line("size.tag.notch", len(*notch));
+    out.line("size.tag.pad_start", len(*pad_start));
+    out.line("size.tag.pad_end", len(*pad_end));
 }
 
 fn slot(s: FontSlot) -> &'static str {
@@ -286,13 +293,15 @@ fn easing(e: Easing) -> &'static str {
         Easing::Standard => "standard",
         Easing::Enter => "enter",
         Easing::Exit => "exit",
+        Easing::Accelerate => "accelerate",
     }
 }
 
 fn motion_lines(out: &mut Lines, m: &MotionTokens) {
     // PLAN: `motion.slide` is not dumped: a dump line changes every golden file under `tests/dumps/tokens`, which need
     // regenerating with the line `out.line("motion.slide", slide)` added below; owner: the lead (a blessed rerun).
-    let MotionTokens { hover, open, r#move, caret, outline, slide: _, reduced } = m;
+    // PLAN: `motion.zoom_step` is not dumped either, for the same reason; owner: the lead (a blessed rerun).
+    let MotionTokens { hover, open, r#move, caret, outline, zoom_step: _, slide: _, reduced } = m;
     for (k, motion) in [("hover", hover), ("open", open), ("move", r#move), ("caret", caret), ("outline", outline)] {
         let Motion { millis, easing: e } = motion;
         out.line(&format!("motion.{k}.millis"), millis);
