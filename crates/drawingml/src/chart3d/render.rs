@@ -302,12 +302,9 @@ pub fn bar_faces(spec: &Bars<'_>) -> Mesh {
                 // cylinder instead of flaring out to the front plane's corners.
                 let mut body = arc(-std::f64::consts::PI, 0.0, w0, 24);
                 body.extend(arc(0.0, -std::f64::consts::PI, w1, 24));
-                mesh.push(Face::Polygon {
-                    points: body,
-                    fill: front,
-                    stroke: Some(([255, 255, 255, 255], 0.75)),
-                    depth: projection.depth(uc, w0, zc),
-                });
+                // No outline: the body, cap and side band meet along shared rims, and a stroke
+                // would draw the near half of the cap as a separate white arc.
+                mesh.push(Face::Polygon { points: body, fill: front, stroke: None, depth: projection.depth(uc, w0, zc) });
             } else {
                 mesh.push(Face::Polygon {
                     points: vec![
