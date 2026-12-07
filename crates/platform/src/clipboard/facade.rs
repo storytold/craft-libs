@@ -145,7 +145,7 @@ impl Clipboard {
         let limit = self.limits.files;
         let Some(files) = self.backend.read_files(limit)? else { return Ok(None) };
         if files.len() > limit {
-            return Err(ClipboardError::TooLarge { limit: limit as u64 });
+            return Err(ClipboardError::TooManyFiles { limit });
         }
         Ok(Some(files).filter(|files| !files.is_empty()))
     }

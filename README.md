@@ -67,6 +67,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-pdf`](crates/pdf/README.md): independently optional PDF parsing, interpretation, rasterization and guarded authoring. Apps retain layout, fonts, editing and export policy; writer-only consumers do not enable the shared reader.
 - [`craft-pdn`](crates/pdn/README.md): Paint.NET documents (`.pdn`, PDN3), read: the layer list, blend modes and chunked gzip pixel blocks, with a data-only MS-NRBF (.NET binary serialization) reader. From PhotoCraft.
 - [`craft-aaf`](crates/aaf/README.md): clean-room AAF (Edit Protocol, structured storage) and OMF Interchange 2.0 (Bento) readers and writers over one mob-style composition model with exact times, clip gain, markers, nested compositions and embedded PCM essence. From FilmCraft.
+- [`craft-avid-media-composer`](crates/avid-media-composer/README.md): read-only reader for Media Composer bins (`.avb`): object indexing and decoding of the supported identity, attribute, descriptor, location, timeline and effect objects, with unknown objects kept raw. From FilmCraft.
 - [`craft-prproj`](crates/prproj/README.md): reader for Premiere project files (`.prproj`), derived from an MIT-licensed parser, gzip or plain XML, into an app-free document: bins and project items, sequences, tracks, clips with exact ticks, links, transitions, markers, captions and the clip controls it understands (Motion, intrinsic audio, Lumetri scalars). Bounded against hostile input. From FilmCraft.
 - [`craft-assuan`](crates/assuan/README.md): the Assuan protocol and gpg-agent's operations (key lookup, signing a digest, decrypting a session key) over any `Read + Write` stream, with a bounded canonical S-expression reader. No sockets; everything the agent sends is capped.
 - [`craft-affinity`](crates/affinity/README.md): bounded reader for native Affinity documents (`.af`, `.afdesign`, `.afphoto`, `.afpub`): archive, object stream and a neutral document model with layers, artboards, vectors, text, tables, images and masks. Read only; mapping onto an app's document stays in the app.
@@ -353,8 +354,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   glTF 2.0 / GLB, FBX and 3MF, one feature each. Readers are bounded by `Limits`, never open a file
   themselves and never panic. Carved from EffectCraft, SolidCraft, TextureCraft and MaterialCraft.
 - [`craft-mesh-ops`](crates/mesh-ops/README.md): operations on triangle meshes: smooth normals,
-  MikkTSpace tangents, welding, UV unwrapping, a UV-space G-buffer, primitives with UVs and a
-  BVH for ray casts, and an orbit camera. From TextureCraft and MaterialCraft.
+  MikkTSpace tangents, welding, UV unwrapping, a UV-space G-buffer, primitives with UVs,
+  triangulation of polygons with holes, beveled extrusion of 2D outlines, a BVH for ray casts,
+  and an orbit camera. From TextureCraft, MaterialCraft and EffectCraft.
 - [`craft-midi`](crates/midi/README.md): Standard MIDI Files: a bounded reader for formats 0, 1 and
   2 and a format-1 writer, over a neutral model of notes and channel events in ticks at 960 per
   quarter note. From SoundCraft.
