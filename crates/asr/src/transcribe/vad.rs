@@ -13,9 +13,11 @@
 //!
 //! 1. **A pause inside a word's span ends the word.** A run of at least 200 ms of frames below the
 //!    threshold with voice on both sides of it is a pause between two words, never part of one,
-//!    and so is a run of at least 120 ms with pitched sound (see pass 3) on both sides: a shorter
-//!    dip next to unvoiced sound is the closure of a stop before its release, or the gap between a
-//!    breath and the word after it. The word keeps the voice before the pause and the next word,
+//!    and so is a run of at least 120 ms with pitched sound (see pass 3) on both sides when the
+//!    sound crosses an aligned boundary into a contiguous neighbour (so a late-aligned word split
+//!    is recovered, while a 120–190 ms medial stop closure whose surrounding syllables stay inside
+//!    the word's own span is left intact). A shorter dip next to unvoiced sound is the closure of
+//!    a stop before its release, or the gap between a breath and the word after it. The word keeps the voice before the pause and the next word,
 //!    when it was contiguous, starts at the voice after it. When the voice before the pause is too
 //!    short to be the word at all (under half of 50 ms per letter, the sound of a word's last
 //!    syllable mis-assigned to the next word) the word starts after the pause instead; the
@@ -156,8 +158,11 @@ fn frames_of(w: &Word, frame_ticks: i64, frames: usize) -> (usize, usize) {
 /// The first pause in `[a, b)` with voice before and after it, as the range of its silent frames:
 /// a run of at least [`LONG_PAUSE_FRAMES`] silent frames, or of at least [`MIN_PAUSE_FRAMES`] with
 /// pitched sound on both sides of it (between it and the neighbouring dip of that length, or the
-/// span's voice ends).
-fn first_pause(voiced: &[bool], pitch: &mut Pitch, a: usize, b: usize) -> Option<(usize, usize)> {
+/// span's voice ends) when sound crosses an aligned edge into a contiguous neighbour
+/// (`prev_continues` at `a`, or `next_continues` at `b`). Requiring a boundary crossing keeps a
+/// 120–190 ms medial stop closure inside a word (e.g. "paper", "bookcase") from splitting the word
+/// when its syllables stay inside its own span.
+fn first_pause(voiced: &[bool], pitch: &mut Pitch, a: usize, b: usize, prev_continues: bool, next_continues: bool) -> Option<(usize, usize)> {
     let frames = voiced.get(a..b)?;
     let first_voice = frames.iter().position(|&v| v)?;
     let last_voice = frames.iter().rposition(|&v| v)?;
@@ -178,9 +183,13 @@ fn first_pause(voiced: &[bool], pitch: &mut Pitch, a: usize, b: usize) -> Option
             _ => {}
         }
     }
+    let crosses_edge = (prev_continues && first_voice == 0) || (next_continues && a + last_voice + 1 == b);
     for (k, &(s, e)) in dips.iter().enumerate() {
         if e - s >= LONG_PAUSE_FRAMES {
             return Some((s, e));
+        }
+        if !crosses_edge {
+            continue;
         }
         let before = k.checked_sub(1).and_then(|p| dips.get(p)).map_or(a + first_voice, |d| d.1);
         let after = dips.get(k + 1).map_or(a + last_voice + 1, |d| d.0);
@@ -207,7 +216,11 @@ fn split_at_pauses(voiced: &[bool], pitch: &mut Pitch, words: &mut [Word], frame
         for _ in 0..moves {
             let Some(w) = words.get(i) else { return };
             let (a, b) = frames_of(w, frame_ticks, voiced.len());
-            let Some((ps, pe)) = first_pause(voiced, pitch, a, b) else { break };
+            let prev_continues = a > 0
+                && voiced.get(a - 1).copied().unwrap_or(false)
+                && i.checked_sub(1).and_then(|p| words.get(p)).is_some_and(|prev| prev.end >= tick(a));
+            let next_continues = voiced.get(b).copied().unwrap_or(false) && words.get(i + 1).is_some_and(|next| next.start <= w.end);
+            let Some((ps, pe)) = first_pause(voiced, pitch, a, b, prev_continues, next_continues) else { break };
             let voice_before = voiced.get(a..ps).map(|f| f.iter().filter(|&&v| v).count()).unwrap_or(0);
             if voice_before.saturating_mul(2) < expected_frames(&w.text) {
                 // too short to be this word: the word is after the pause. The scrap is the
@@ -603,6 +616,24 @@ mod tests {
         let mut w = vec![word("paper", 0.0, 0.8), word("cut", 0.8, 1.0)];
         tighten_words(&a, &mut w);
         assert_eq!(bounds(&w), [(0.0, 0.8), (0.8, 1.0)]);
+    }
+
+    #[test]
+    fn medial_stop_closures_between_120_and_190_ms_do_not_split_the_word() {
+        // "paper": "pa" 0.0–0.3, a 150 ms closure, a 20 ms burst 0.45–0.47, "per" 0.47–0.75;
+        // "cut" 0.85–1.1. The second syllable ends before the aligned boundary, so the closure
+        // stays inside "paper" instead of handing "per" to "cut".
+        let mut a = audio(1.3, &[(0.0, 0.3), (0.47, 0.75), (0.85, 1.1)]);
+        add_noise(&mut a, 0.45, 0.47, -30.0);
+        let mut w = vec![word("paper", 0.0, 0.8), word("cut", 0.8, 1.1)];
+        tighten_words(&a, &mut w);
+        assert_eq!(bounds(&w), [(0.0, 0.75), (0.85, 1.1)]);
+
+        // Same with a 130 ms closure and no unvoiced burst.
+        let a = audio(1.3, &[(0.0, 0.3), (0.43, 0.75), (0.85, 1.1)]);
+        let mut w = vec![word("paper", 0.0, 0.8), word("cut", 0.8, 1.1)];
+        tighten_words(&a, &mut w);
+        assert_eq!(bounds(&w), [(0.0, 0.75), (0.85, 1.1)]);
     }
 
     #[test]
