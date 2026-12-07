@@ -109,6 +109,33 @@ pub enum Preview {
     AppIcons,
 }
 
+impl Preview {
+    /// Sets the app scope `scope` to `app` and shows the app's scene in `self`; an app without one keeps the scene
+    /// shown. Every change of the scope goes through here.
+    pub fn scope_to(&mut self, scope: &mut Tracked<Option<AppId>>, app: Option<AppId>) {
+        if **scope == app {
+            return;
+        }
+        if let Some(scene) = app.as_ref().and_then(Preview::of_app) {
+            *self = scene;
+        }
+        **scope = app;
+    }
+
+    /// The scene that shows `app`; `None` for an app with no scene of its own, which keeps the scene shown.
+    pub fn of_app(app: &AppId) -> Option<Preview> {
+        Some(match app.as_str() {
+            "photocraft" | "designcraft" | "vectorcraft" => Preview::CanvasApp,
+            "filmcraft" | "effectcraft" | "soundcraft" => Preview::Timeline,
+            "wordcraft" | "gridcraft" | "deckcraft" => Preview::Ribbon,
+            "lightcraft" => Preview::Browse,
+            "materialcraft" => Preview::NodeGraph,
+            "pdfcraft" => Preview::Reader,
+            _ => return None,
+        })
+    }
+}
+
 /// Which accent the theme workspace's preview resolves its tokens under.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -577,9 +604,16 @@ impl Viewer {
     /// The themes the preview shows, each as the row of its sides: the document (the saved theme or the base in its
     /// place while the preview compares), then the compared theme.
     pub fn preview_rows(&self) -> (Row, Option<Row>) {
-        let accent = |scope: ThemeScope| match self.accent {
-            AccentAxis::Own => scope.without_accent(),
-            AccentAxis::Sample => scope.accent(SAMPLE_ACCENT),
+        let app = (*self.themes.app).clone();
+        let accent = |scope: ThemeScope| {
+            let scope = match &app {
+                Some(app) => scope.app(app.clone()),
+                None => scope,
+            };
+            match self.accent {
+                AccentAxis::Own => scope.without_accent(),
+                AccentAxis::Sample => scope.accent(SAMPLE_ACCENT),
+            }
         };
         // Without a document the preview shows the root's theme.
         let Some(session) = self.themes.sessions.get(&self.shown) else {

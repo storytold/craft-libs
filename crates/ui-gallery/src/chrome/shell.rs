@@ -21,7 +21,8 @@ use craft_theme_editor::{
     ThemeStatus, ThemeWorkspace, Unsaved, UseGroup, WorkspaceCommands, parse_sizes,
 };
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
-use craft_ui::contract::{Bind, BodyCx, CommandSet as _, MemoProps, Revision, Tracked};
+use craft_ui::choice::Segmented;
+use craft_ui::contract::{Bind, BodyCx, CommandSet as _, Entry, MemoProps, Revision, Show as _, Tracked};
 use craft_ui::docking::DockConfig;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::patterns::form_dialogs::{Credits, HostedAbout};
@@ -527,6 +528,16 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let (state_before, preview_before) = (viewer.preview_state.clone(), viewer.preview);
     let scope_app = (*viewer.themes.app).clone();
     let (documents, shown_document) = (viewer.document_tabs(), viewer.shown().clone());
+    let suite = (*viewer.themes.apps).clone();
+    // The roles the chosen app's section pins itself, in either mode.
+    let app_roles = scope_app.as_ref().and_then(|app| {
+        let overrides = viewer.themes.sessions.get(viewer.shown())?.draft().apps.get(app)?.clone();
+        let mut roles = std::collections::BTreeSet::new();
+        for pins in [&overrides.pins.light, &overrides.pins.dark] {
+            roles.extend(pins.colors.keys().chain(pins.refs.keys()).copied());
+        }
+        Some(roles.len())
+    });
     let Viewer {
         env,
         workspace,
@@ -600,6 +611,8 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
         issue,
         scope_app,
         apps: apps.clone(),
+        suite,
+        app_roles,
         specimens,
         document,
         documents,
@@ -648,7 +661,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     }
     // The context bar binds copies of the scope and plain values the panels read earlier in the pass.
     if scope_app != *viewer.themes.app {
-        *viewer.themes.app = scope_app;
+        viewer.preview.scope_to(&mut viewer.themes.app, scope_app);
         rerun_for_output(ui.ctx(), "the context bar changed the app scope the panels showed");
     }
     if viewer.preview_state != state_before || viewer.preview != preview_before {
@@ -767,6 +780,10 @@ impl Gallery {
                 None => self.documents_step(|documents, cx| documents.run(theme_command, cx)),
             };
             self.ran_documents.push(out);
+        } else if let Some(scope @ (WorkspaceCommands::Scope | WorkspaceCommands::ScopeAll)) = WorkspaceCommands::from_ref(command) {
+            // The scope and the scene it shows change together.
+            let app = if scope == WorkspaceCommands::Scope { WorkspaceCommands::app_of(command) } else { None };
+            self.viewer.preview.scope_to(&mut self.viewer.themes.app, app);
         } else if WorkspaceCommands::from_ref(command).is_some() {
             let shown = self.viewer.shown().clone();
             self.copied = self.viewer.themes.run(command, &shown, self.shown_contrast).or(self.copied.take());
@@ -992,11 +1009,14 @@ impl ShellApp for Gallery {
         self.menus.follow(lists);
         let in_theme = self.viewer.workspace.is_theme();
         let shell = |ui: &mut Ui, window: &mut Window<'_>| {
-            let shell = AppShell::new(WindowKey::main()).title_bar(
+            // The OS window shows the string the title bar shows.
+            let window_title = status::title(window.viewer).text().to_owned();
+            let shell = AppShell::new(WindowKey::main()).window_title(window_title).title_bar(
                 |_| None,
                 |ui, _, window: &mut Window<'_>| {
                     let title = status::title(window.viewer);
-                    TitleBar::new().show_titled(ui, title, |ui, _| window.menus.show(ui), |_, _| {});
+                    let viewer = &mut *window.viewer;
+                    TitleBar::new().show_titled(ui, title, |ui, _| window.menus.show(ui), |ui, _| workspace_switch(ui, viewer));
                 },
             );
             // The theme workspace has no options bar; the developer workspace's has two rows, so its slot is as tall as them.
@@ -1047,5 +1067,16 @@ impl ShellApp for Gallery {
             // The pass after a change ticks the store, which names when the save is due.
             ui.ctx().request_repaint();
         }
+    }
+}
+
+/// The Theme | Gallery switch at the end of the title bar: the same choice as View › Workspace. The Developer workspace
+/// is a Theme workspace, so Theme stays chosen in it.
+pub fn workspace_switch(ui: &mut Ui, viewer: &mut Viewer) {
+    let entries = [Entry::new(Workspace::Theme, "Theme"), Entry::new(Workspace::Components, "Gallery")];
+    let mut chosen = if viewer.workspace.is_theme() { Workspace::Theme } else { Workspace::Components };
+    Segmented::new("Workspace", Bind::bound(&mut chosen), &entries).show(ui);
+    if chosen.is_theme() != viewer.workspace.is_theme() {
+        viewer.workspace = chosen;
     }
 }

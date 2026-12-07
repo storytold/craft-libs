@@ -47,6 +47,8 @@ pub(super) fn show(dock: &mut GalleryDock<'_>, ui: &mut Ui) {
         dock.document_out = document_tabs(ui, &dock.documents, &dock.shown_document);
         let compared = dock.preview_state.other.as_ref().map(|id| id.as_str().to_owned());
         let mut bar = ContextBar::new(&mut *dock.preview, &mut *dock.preview_state, &mut dock.scope_app, &dock.apps);
+        bar.suite = &dock.suite;
+        bar.app_roles = dock.app_roles;
         bar.variants = dock.rows.0.variants;
         bar.compared = compared;
         bar.legend = legend.clone();

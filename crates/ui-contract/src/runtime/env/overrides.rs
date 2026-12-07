@@ -9,7 +9,7 @@ use crate::runtime::egui::child;
 use crate::style::{AppIconSets, IconPacks};
 use craft_behavior::MotionMode;
 use craft_i18n::{Direction, WordRows, Words};
-use craft_theme::{AccentSeeds, Contrast, ControlSize, Mode, Size, ThemeDef};
+use craft_theme::{AccentSeeds, AppId, Contrast, ControlSize, Mode, Size, ThemeDef};
 use egui::{Context, Rect, Ui, UiBuilder};
 use std::sync::Arc;
 
@@ -26,6 +26,7 @@ pub struct ThemeScope {
     mode: Option<Mode>,
     contrast: Option<Contrast>,
     density: Option<Size>,
+    app: Option<AppId>,
     icon_packs: Option<Arc<IconPacks>>,
     app_icon_sets: Option<Arc<AppIconSets>>,
 }
@@ -74,6 +75,13 @@ impl ThemeScope {
         self
     }
 
+    /// Resolves with the `[apps.<id>]` pins of `app` over the theme, as the root does for the app it runs: a theme
+    /// editor's preview of one app's values.
+    pub fn app(mut self, app: AppId) -> Self {
+        self.app = Some(app);
+        self
+    }
+
     /// Draws library icon packs from `packs` in place of the inherited ones: a theme editor's draft of a pack, which
     /// its preview shows while the root keeps the library's. The token cache keys the packs by their `Arc`, so a
     /// caller keeps one `Arc` per version of the packs.
@@ -111,6 +119,9 @@ impl ThemeScope {
         if let Some(density) = self.density {
             inputs.density = density;
         }
+        if let Some(app) = &self.app {
+            inputs.app = Some(app.clone());
+        }
         if let Some(packs) = &self.icon_packs {
             inputs.icon_packs = Arc::clone(packs);
         }
@@ -130,6 +141,7 @@ impl PartialEq for ThemeScope {
             && self.mode == other.mode
             && self.contrast == other.contrast
             && self.density == other.density
+            && self.app == other.app
             && same_arc(&self.icon_packs, &other.icon_packs)
             && same_arc(&self.app_icon_sets, &other.app_icon_sets)
     }

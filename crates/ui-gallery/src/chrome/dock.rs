@@ -64,6 +64,10 @@ pub struct GalleryDock<'a> {
     pub scope_app: Option<AppId>,
     /// The apps the scope offers.
     pub apps: Vec<AppId>,
+    /// The suite's apps: their names and icons.
+    pub suite: Vec<craft_theme_editor::SuiteApp>,
+    /// How many roles the chosen app's section sets itself.
+    pub app_roles: Option<usize>,
     /// The thumbnails the Compare with Theme picker shows.
     pub specimens: &'a mut Specimens,
     /// The document's theme id, which the picker leaves out.

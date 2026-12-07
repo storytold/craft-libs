@@ -44,7 +44,7 @@ Next to each role is an icon:
 
 To make a role follow again, click its broken-link icon (tooltip `Follow neutral-6`). The revert arrow (↺) in the Inspector puts a mode back to its saved value.
 
-**Scope.** Theme › Scope sets who your edit applies to: All Apps, or one app. An app's own values are kept apart. Theme › Remove App Values deletes them. The contrast control picks Standard or High Contrast values.
+**App.** The App control in the Preview bar and Theme › Scope set who your edit applies to: All apps (the theme), or one app. Choosing an app shows its scene and its own values in the Preview; the bar reads "WordCraft · 17 own roles", and the other roles come from the theme. An app's own values are kept apart. Theme › Remove App Values deletes them. The contrast control picks Standard or High Contrast values.
 
 **Variants.** Theme › Variants makes the theme Light and Dark, Light Only or Dark Only.
 
