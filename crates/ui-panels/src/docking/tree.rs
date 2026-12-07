@@ -344,7 +344,9 @@ impl<P> Sizer<'_, '_, P> {
                         vec2(width.clamp(sizes.least_pane, bound), sizes.least_pane)
                     }
                 };
-                Bounds { min, max: OPEN_MAX }
+                // A dock that keeps no width is not there for its split: it lifts no sibling's maximum width.
+                let max = if claim == Some(0.0) { vec2(0.0, bound) } else { OPEN_MAX };
+                Bounds { min, max }
             }
             // A group is as large as its largest panel allows: a panel without a maximum lifts the maximum of
             // the panels it joins.

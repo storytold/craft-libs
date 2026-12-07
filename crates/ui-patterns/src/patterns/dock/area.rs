@@ -2071,6 +2071,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     split.rect
                 };
                 let rect = if revealing { Rect::from_x_y_ranges(rect.x_range(), within.y_range()).intersect(within) } else { rect };
+                // A revealed dock the host's bounds leave no room for does not show, not even outside its layer.
+                if revealing && !rect.is_positive() {
+                    continue;
+                }
                 leaves.push((path.clone(), rect));
                 if let Some(shell) = at.shell.as_ref().filter(|shell| shell.revealed()) {
                     shell.reveal_rect(&ctx, if start { RevealEdge::Start } else { RevealEdge::End }, rect);
@@ -2084,7 +2088,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 }
                 let (natural, cards) = at.geometry.dock(edge);
                 let plan = DockPlan { edge, columns, rect, within, flow, open: at.open.clone(), natural, cards };
-                if revealing && rect.is_positive() {
+                if revealing {
                     // The revealed dock's spots go to a registry of their own, so a release over it cannot land on
                     // a canvas group it covers.
                     let layer = revealed_dock_registry(scene.dock, edge);

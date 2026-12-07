@@ -185,6 +185,30 @@ fn a_claim_narrower_than_a_pane_keeps_the_resting_layout_of_its_neighbours() {
     assert_eq!(canvas_frames(&revealed), canvas_frames(&resting), "the canvas keeps its resting rect while the end dock is revealed");
 }
 
+/// A revealed dock that keeps no width lifts no maximum: a capped sibling in its split keeps the width it has while
+/// the dock is hidden.
+#[trial]
+fn a_zero_claim_keeps_the_maximum_of_the_panel_beside_it() {
+    let sizes = with_cx(&egui::Context::default(), &tokens(Mode::Light, Contrast::Standard), Variant::SECONDARY, ControlSize::Md, DockSizes::style);
+    let room = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 300.0));
+    let limits = |panel: &usize| {
+        if *panel == LIBRARY { SizeLimits::new(vec2(80.0, 20.0), vec2(100.0, SizeLimits::BOUND)) } else { SizeLimits::at_least(vec2(80.0, 20.0)) }
+    };
+    let base = FrameRules::new(&limits).dock_gap(10.0);
+    let capped = || Node::tabs(vec![LIBRARY], 0);
+    let hidden = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![EXPLORER], 0), capped());
+    let end = Node::dock(DockEdge::End, vec![Column::new(vec![Group::new(vec![3], 0)]).with_width(175.0)]);
+    let revealed =
+        Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![EXPLORER], 0), Node::split(Axis::X, SplitSize::Ratio(0.5), capped(), end));
+    let canvas_frames = |list: &craft_ui::docking::tree::Frames<'_, usize>| {
+        list.groups.iter().filter(|group| !group.is_dock()).map(|group| group.rect).collect::<Vec<_>>()
+    };
+    let at_rest = frames(&hidden, room, &sizes, &base, false);
+    let claim = |edge| (edge == DockEdge::End).then_some(0.0);
+    let shown = frames(&revealed, room, &sizes, &base.dock_claim_width(&claim), false);
+    assert_eq!(canvas_frames(&shown), canvas_frames(&at_rest), "the capped panel keeps its rest width while the end dock is revealed");
+}
+
 /// A stepped column that wraps tries only more columns than it has, though the content's height need not fall as its
 /// width grows.
 #[trial]
