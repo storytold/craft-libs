@@ -5,7 +5,7 @@ use craft_behavior::IconId;
 use craft_theme::Variant;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, Entry, Gap, Outbox, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Picture, PictureSize, Text};
 use craft_ui::form::{Field, FieldGroup, SliderField};
 use craft_ui::layout_components::{Row, Stack};
@@ -193,19 +193,19 @@ fn slide_face(cx: &ContentPainterCx, at: Rect, which: usize) {
 }
 
 /// The slide strip: one thumbnail per slide, the shown one in the primary look.
-pub(super) fn slide_strip(ui: &mut Ui, shown: &mut usize) {
+pub(super) fn slide_strip(ui: &mut Ui, shown: usize, picked: &mut Outbox<'_, usize>) {
     Stack::new().sizing(Sizing::FillHeight).gap(Gap::Tight).show(ui, |ui, _| {
         for which in 0..SLIDES {
             let thumb = Picture::painter(format!("Slide {}", which + 1), ThumbAspect::new(SLIDE_ASPECT.0, SLIDE_ASPECT.1), move |cx, at| {
                 slide_face(cx, at, which)
             });
-            let variant = if which == *shown { Variant::PRIMARY } else { Variant::GHOST };
+            let variant = if which == shown { Variant::PRIMARY } else { Variant::GHOST };
             let button = Button::new(format!("Slide {}", which + 1))
                 .picture(ThumbAspect::new(SLIDE_ASPECT.0, SLIDE_ASPECT.1), thumb)
                 .variant(variant)
                 .show(ui);
             if button.clicks > 0 {
-                *shown = which;
+                picked.send(which);
             }
         }
     });
