@@ -297,6 +297,51 @@ fn a_painted_pointer_is_drawn_in_the_cursor_colour() {
     }
 }
 
+/// The arrow and the tool's icon beside it read as two shapes, in the themed and the monochrome look: no pixel of the
+/// icon's mark in full colour lies next to a pixel of the plain arrow that is at least half covered, so the icon's halo
+/// runs between them.
+#[trial]
+fn an_arrow_and_its_tool_icon_do_not_touch() {
+    use craft_ui::primitives::DrawingCursorLook;
+    let appearance =
+        Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+    let themed = resolve(&tinted_theme(false), appearance, None).tokens.color(ColorToken::OverlayCursor);
+    // The arrow is the halo colour edged in the mark colour, and the icon is drawn in the mark colour; the monochrome
+    // arrow is black edged in white.
+    for (look, mark) in [(DrawingCursorLook::Themed, themed), (DrawingCursorLook::Monochrome, Rgba::WHITE)] {
+        for scale in [1.0, 1.25, 2.0] {
+            let mut frames = frames(linux(), scale);
+            let mut root = RootEnv::new().library_theme(tinted_theme(false)).mode(ModeChoice::Dark);
+            root.values.set(look);
+            frames.root(root);
+            let plain = painted(&mut frames, PaintedCursor::pointer_tool(PointerGlyph::Arrow, IconId::new("no_such_icon"))).image.unwrap();
+            for icon in ["lasso", "paint_bucket", "ruler", "protractor"] {
+                let with = painted(&mut frames, PaintedCursor::pointer_tool(PointerGlyph::Arrow, IconId::new(icon))).image.unwrap();
+                // The images centre on the hotspot, so a pixel of one is found in the other by its offset from it.
+                let ([px, py], [wx, wy]) = (plain.hotspot.map(i32::from), with.hotspot.map(i32::from));
+                let arrow = |x: i32, y: i32| {
+                    let (x, y) = (x - wx + px, y - wy + py);
+                    let inside = (0..i32::from(plain.size[0])).contains(&x) && (0..i32::from(plain.size[1])).contains(&y);
+                    if inside { pixel(&plain, x, y)[3] } else { 0 }
+                };
+                let mut marks = 0;
+                for y in 0..i32::from(with.size[1]) {
+                    for x in 0..i32::from(with.size[0]) {
+                        let p = pixel(&with, x, y);
+                        if p[3] != 255 || !(0..3).all(|i| p[i].abs_diff(mark.0[i]) <= 2) || arrow(x, y) > 0 {
+                            continue;
+                        }
+                        marks += 1;
+                        let near = (-1..=1).any(|dy| (-1..=1).any(|dx| arrow(x + dx, y + dy) >= 128));
+                        assert!(!near, "{look:?} {scale} {icon}: the icon's mark at ({x}, {y}) is next to the arrow");
+                    }
+                }
+                assert!(marks > 0, "{look:?} {scale} {icon}: the icon is drawn in the mark colour");
+            }
+        }
+    }
+}
+
 /// Artwork remains visible through the crosshair and an accent cannot colour the neutral selection or hand; the precise
 /// painting crosshair is black on a white halo, its gap round the centre dot kept.
 #[trial]

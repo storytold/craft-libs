@@ -57,7 +57,7 @@ workflows:
         - 'actions/setup-python@v7.1.0'
         - 'step-security/dtolnay-rust-toolchain@v1.0.0'
         - 'step-security/harden-runner@v2.22.4'
-        - 'step-security/taiki-e-install-action@v2.87.32'
+        - 'step-security/taiki-e-install-action@v2.90.11'
     '.github/workflows/proof.yml':
         - 'actions/checkout@v7.0.1'
         - 'step-security/dtolnay-rust-toolchain@v1.0.0'
@@ -84,16 +84,17 @@ workflows:
         - 'step-security/dtolnay-rust-toolchain@v1.0.0'
         - 'step-security/harden-runner@v2.22.4'
         - 'step-security/rust-cache@v2.9.2'
+        - 'step-security/taiki-e-install-action@v2.90.11'
     '.github/workflows/web-api.yml':
         - 'actions/checkout@v7.0.1'
         - 'step-security/dtolnay-rust-toolchain@v1.0.0'
         - 'step-security/harden-runner@v2.22.4'
-        - 'step-security/taiki-e-install-action@v2.87.32'
+        - 'step-security/taiki-e-install-action@v2.90.11'
     '.github/workflows/web-host.yml':
         - 'actions/checkout@v7.0.1'
         - 'step-security/dtolnay-rust-toolchain@v1.0.0'
         - 'step-security/harden-runner@v2.22.4'
-        - 'step-security/taiki-e-install-action@v2.87.32'
+        - 'step-security/taiki-e-install-action@v2.90.11'
     '.github/workflows/window.yml':
         - 'actions/checkout@v7.0.1'
         - 'step-security/dtolnay-rust-toolchain@v1.0.0'
@@ -143,9 +144,9 @@ dependencies:
         commit: 'sha1-8871c8ba063416da7c32246932ea6ae08700453e'
         owner_id: 88700172
         repo_id: 822636713
-    'step-security/taiki-e-install-action@v2.87.32':
-        ref: 'v2.87.32'
-        commit: 'sha1-76747d22a7567cc4438546a84f11bdf18e670ab8'
+    'step-security/taiki-e-install-action@v2.90.11':
+        ref: 'v2.90.11'
+        commit: 'sha1-2918670274e9ac3f5d8d56832c877ff0aaf089e4'
         owner_id: 88700172
         repo_id: 1382753260
     'storytold/craft-common-actions@0bef64f155fcea81edbd9542381777358bfbdcf4':
