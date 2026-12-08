@@ -1473,9 +1473,8 @@ impl Component for FontPicker<'_> {
             let viewport = cx.ui.ctx().viewport_id();
             // The first scan runs on a background thread; register one wakeup per viewport instead of polling every frame.
             // `Catalog::notify_when_ready` retains its waiter across failed scans, so one registration per viewport suffices.
-            let wake_id = egui::Id::unique(("craft_font_picker_scan_wake", self.catalog.id(), viewport));
-            let should_register = cx.ui.ctx().data_mut(|d| {
-                let registered = d.get_temp_mut_or_default::<bool>(wake_id);
+            let wake_id = craft_ui::runtime::memory::global("craft_font_picker_scan_wake", (self.catalog.id(), viewport));
+            let should_register = craft_ui::runtime::memory::with_session::<bool, _>(cx.ui.ctx(), wake_id, |registered| {
                 let first = !*registered;
                 *registered = true;
                 first
@@ -1484,8 +1483,9 @@ impl Component for FontPicker<'_> {
                 let notify_ctx = cx.ui.ctx().clone();
                 self.catalog.notify_when_ready(move || notify_ctx.request_repaint_of(viewport));
             }
-            let retry_id = egui::Id::unique(("craft_font_picker_scan_retry", self.catalog.id(), viewport));
-            let retry_flag = cx.ui.ctx().data_mut(|d| Arc::clone(d.get_temp_mut_or_default::<Arc<std::sync::atomic::AtomicBool>>(retry_id)));
+            let retry_id = craft_ui::runtime::memory::global("craft_font_picker_scan_retry", (self.catalog.id(), viewport));
+            let retry_flag =
+                craft_ui::runtime::memory::with_session::<Arc<std::sync::atomic::AtomicBool>, _>(cx.ui.ctx(), retry_id, |flag| Arc::clone(flag));
             if !retry_flag.swap(true, std::sync::atomic::Ordering::AcqRel) {
                 let retry_ctx = cx.ui.ctx().clone();
                 let flag = Arc::clone(&retry_flag);
