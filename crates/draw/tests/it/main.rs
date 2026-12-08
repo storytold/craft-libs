@@ -23,6 +23,8 @@ pub(crate) mod paths_panel;
 pub(crate) mod bezier;
 
 // draw-pen-b
+pub(crate) mod object_transform;
+pub(crate) mod offset;
 pub(crate) mod pen;
 
 // draw-crop-b
@@ -45,6 +47,8 @@ pub(crate) mod stroke_editor;
 // draw-brush-presets
 pub(crate) mod brush_presets;
 pub(crate) mod brush_size;
+pub(crate) mod brushes_size;
+pub(crate) mod brushes_size_entry;
 pub(crate) mod paint_bar;
 pub(crate) mod tip_ellipse;
 

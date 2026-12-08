@@ -23,6 +23,8 @@
 
 mod backend;
 mod convert;
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32"), any(windows, test)))]
+mod dib;
 mod event;
 mod facade;
 mod memory;

@@ -21,7 +21,7 @@ use craft_theme::variant::Tone;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::overlay::OverlayFit;
 use craft_ui::contract::{
-    Bind, CollectionEvent, Common, Component, Cx, Entry, FieldLayout, Gap, MeasureCx, Pad, PaintUi, Props, Role, Show, ShowCollection as _,
+    Bind, CollectionEvent, Common, Component, Cx, Entry, FieldLayout, Gap, MeasureCx, Pad, PadEdges, PaintUi, Props, Role, Show, ShowCollection as _,
     ShowContainer as _, SideLabel, Sizing,
 };
 use craft_ui::dialog::{
@@ -37,7 +37,7 @@ use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton, GroupBox, HeaderStrength, Section};
 use craft_ui::style::{ComponentStyle, Corners, StyleColor, StyleCx, SurfaceKind, TypeRole};
-use craft_ui::tabs::{PanelTabLook, Tab, TabKind, TabStrip};
+use craft_ui::tabs::{DialogTabLook, Tab, TabStrip};
 use craft_ui::text::NumberField;
 use egui::{Rect, Response, Ui, Vec2, pos2};
 
@@ -658,13 +658,13 @@ impl ParagraphDialog {
         valid.set(true);
         let paged = self.paged();
         if paged {
-            Stack::new().fill_width().pad(Pad::Dialog).gap(Gap::Section).show(ui, |ui, _| {
+            Stack::new().fill_width().pad(Pad::Dialog).pad_edges(PadEdges::Block).gap(Gap::Section).show(ui, |ui, _| {
                 self.tab_strip(ui, words);
-                match self.tab {
+                Stack::new().fill_width().pad(Pad::Dialog).pad_edges(PadEdges::Inline).show(ui, |ui, _| match self.tab {
                     ParagraphTab::LineAndPageBreaks => self.breaks_page(ui, words),
                     ParagraphTab::AsianTypography => self.asian_page(ui, words),
                     _ => self.indents_page(ui, scope, valid),
-                }
+                });
             });
         } else {
             self.indents_page(ui, scope, valid);
@@ -731,13 +731,12 @@ impl ParagraphDialog {
         LayoutRow::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
             Stack::new().surface(SurfaceKind::Raised).pad(Pad::Tight).show(ui, |ui, _| {
                 let out = TabStrip::new(words.title.clone())
-                    .kind(TabKind::Panel)
-                    .panel_look(PanelTabLook::Pill)
+                    .kind(DialogTabLook::Filled.kind())
                     .sizing(Sizing::Content)
                     .shown(self.tab)
                     .natural_height(true)
                     .show_items(ui, &source, &mut |key, _| {
-                        Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(String::new, |tab| tab.1.clone()))
+                        Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(String::new, |tab| tab.1.clone())).text_role(TypeRole::Label)
                     });
                 for event in out.response.events {
                     if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
@@ -1005,7 +1004,7 @@ impl StackDialog for ParagraphDialog {
         ];
         let mut dialog = Dialog::new(words.title.clone());
         if self.paged() {
-            let size = TABBED_SIZE.min(ui.ctx().content_rect().size() * Vec2::new(0.90, 0.88));
+            let size = TABBED_SIZE.min(ui.ctx().content_rect().size() * Vec2::new(0.95, 0.88));
             // Reserve one footprint for all pages. A short page cannot shrink it and the body can scroll in a small viewport.
             dialog = dialog.overlay(|overlay| overlay.fit(OverlayFit::Resizable).size(size).min_size(size));
         }
