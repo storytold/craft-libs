@@ -7,10 +7,12 @@ use crate::contract::Entry;
 use crate::patterns::preferences::model::{RowKind, RowSpec};
 use crate::runtime::env::{Label, UnitKind};
 use craft_host::target::Os;
+use craft_i18n::Words;
 use craft_theme::Rgba;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 /// The translated texts of the pages and rows, built from the draft's keys, the rules and the catalogs.
 pub(super) struct Texts {
@@ -20,7 +22,7 @@ pub(super) struct Texts {
 pub(super) struct PageText {
     pub(super) id: String,
     pub(super) title: String,
-    /// The English title, for the search.
+    /// The English title and additional search words, including their translations.
     pub(super) keywords: String,
     pub(super) custom: bool,
     /// The titled groups in the order of their first row.
@@ -143,19 +145,25 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
     }
 
     fn build_texts(&self) -> Texts {
+        let words = self.translator.as_ref().map(|(i18n, lang)| Words::from_i18n(Arc::clone(i18n), *lang));
         let pages = self
             .page_list()
             .into_iter()
             .map(|(id, english)| {
                 let custom = self.custom_pages.contains(&id);
-                let mut page = PageText {
-                    title: self.translate(&format!("settingsPage.{id}"), &english),
-                    keywords: english,
-                    custom,
-                    groups: Vec::new(),
-                    rows: Vec::new(),
-                    id,
-                };
+                let title = self.translate(&format!("settingsPage.{id}"), &english);
+                let mut keywords = english;
+                if let Some(info) = self.pages.iter().find(|page| page.id == id) {
+                    for word in &info.search_words {
+                        keywords.push('\n');
+                        keywords.push_str(word.english);
+                        if let Some(translated) = words.as_ref().and_then(|words| words.translated_label(*word)) {
+                            keywords.push('\n');
+                            keywords.push_str(&translated);
+                        }
+                    }
+                }
+                let mut page = PageText { title, keywords, custom, groups: Vec::new(), rows: Vec::new(), id };
                 if !custom {
                     self.build_rows(&mut page);
                 }
@@ -228,7 +236,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
             (Shape::Bool, Some(Value::Boolean(on))) => RowKind::Bool(*on),
             (Shape::Int { range, unit }, Some(Value::Integer(n))) => RowKind::Int { value: *n, range: range.clone(), unit: *unit, unit_text: None },
             (Shape::Float { range, decimals, unit }, Some(Value::Float(x))) => {
-                RowKind::Float { value: *x, range: range.clone(), decimals: *decimals, unit: *unit, unit_text: None }
+                RowKind::Float { value: *x, range: range.clone(), decimals: *decimals, unit: *unit, unit_text: None, unit_choice: None }
             }
             (Shape::Text, Some(Value::String(text))) => RowKind::Text(text),
             (Shape::Choice(options, counted), Some(Value::Integer(n))) => {

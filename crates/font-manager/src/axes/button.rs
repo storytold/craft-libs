@@ -8,7 +8,7 @@ use craft_ui::contract::{Bind, Pattern, PopupKind, Props, Remember as _, Show as
 use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::Label;
-use egui::Ui;
+use egui::{AsIdSalt, IdSalt, Ui};
 
 use super::{AxisSliders, AxisSlidersOutput, AxisValues, FontAxis, NamedInstance};
 
@@ -36,17 +36,26 @@ pub struct AxesButton<'a> {
     /// The axes (by tag) the selection mixes: each shows `Mixed` and is left out of the edit's held values.
     #[prop]
     mixed: &'a [[u8; 4]],
+    /// The text the sliders' number fields edit; see [`edit_target`](Self::edit_target).
+    edit_target: Option<IdSalt>,
 }
 
 impl<'a> AxesButton<'a> {
     /// A button named `label` over the `axes` of a face, editing the coordinates `values`.
     pub fn new(label: impl Into<Label>, axes: &'a [FontAxis], values: Bind<'a, AxisValues>) -> Self {
-        AxesButton { label: label.into(), axes, values, instances: &[], weight: None, italic: false, mixed: &[] }
+        AxesButton { label: label.into(), axes, values, instances: &[], weight: None, italic: false, mixed: &[], edit_target: None }
+    }
+
+    /// Identifies the text the sliders edit ([`AxisSliders::edit_target`]). When the key changes, a value typed into
+    /// the popover and not yet committed is discarded, even where the new text has the same value.
+    pub fn edit_target(mut self, key: impl AsIdSalt) -> Self {
+        self.edit_target = Some(IdSalt::new(key));
+        self
     }
 
     /// Draws the button and, while it is open, the sliders; reports the sliders' edit made this pass.
     pub fn show(self, ui: &mut Ui) -> AxisSlidersOutput {
-        let AxesButton { label, axes, mut values, instances, weight, italic, mixed } = self;
+        let AxesButton { label, axes, mut values, instances, weight, italic, mixed, edit_target } = self;
         let mut edit = Default::default();
         let mut instance = None;
         let shown = Stack::new().show(ui, |ui, cx| {
@@ -59,6 +68,9 @@ impl<'a> AxesButton<'a> {
                 let mut sliders = AxisSliders::new(label.clone(), axes, values.reborrowed()).instances(instances).italic(italic).mixed(mixed);
                 if let Some(weight) = weight {
                     sliders = sliders.weight(weight);
+                }
+                if let Some(target) = edit_target {
+                    sliders = sliders.edit_target(target);
                 }
                 let out = sliders.show(ui);
                 edit = out.edit;
