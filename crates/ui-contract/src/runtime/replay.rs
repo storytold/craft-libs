@@ -608,7 +608,15 @@ pub(crate) fn note_read(ctx: &Context, key: BindKey) {
 
 /// Notes that the running code read the framework input `input`.
 pub(crate) fn note_input(ctx: &Context, input: Input) {
+    crate::runtime::layout_memory::note_sensed(ctx, input);
     with_open(ctx, |facts| facts.inputs.insert(input));
+}
+
+/// An environment can outlive a pass (or its context). Only a live recorder in the originating context gets the read.
+pub(crate) fn note_env_input(owner: &pass_state::ContextOwner, input: Input) {
+    if any_open() {
+        pass_state::with_held_context(owner, |ctx| note_input(ctx, input));
+    }
 }
 
 /// Notes that the command scope instance `id` registered in the running code.

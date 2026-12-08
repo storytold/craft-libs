@@ -3,9 +3,11 @@
 use std::hash::Hash;
 
 use craft_behavior::{EditEvents, IconId, Selection};
-use craft_ui::contract::{Bind, EditResponse, MemoProps, Outcome, Props as _, ShowContainer as _};
-use craft_ui::layout_components::Stack;
+use craft_ui::buttons::IconButton;
+use craft_ui::contract::{Bind, EditResponse, MemoProps, Outcome, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFooterEvent, PresetFooterOptions, PresetReorder, PresetSource, PresetState};
+use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::drag::DropZone;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::sections::FooterAction;
@@ -44,6 +46,16 @@ pub struct BrushesPanel<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'st
     /// Shows the footer's Import action.
     #[prop]
     import: bool,
+    /// Shows a Brush Settings button right of the Size field; a click picks [`BrushPick::OpenSettings`].
+    #[prop]
+    settings: bool,
+    /// Delete and Backspace delete the selected preset or group (on by default). Off, the keys go on to the app; the
+    /// row menu's Delete still deletes.
+    #[prop]
+    delete_keys: bool,
+    /// A double click on a preset's or a group's name renames it in place (off by default).
+    #[prop]
+    label_double_click_rename: bool,
 }
 
 /// What [`BrushesPanel::show`] returns.
@@ -77,36 +89,83 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
         diameter: Bind<'a, f64>,
         max_size: f64,
     ) -> Self {
-        BrushesPanel { label: label.into(), source, state, diameter, max_size, selected: None, drop_zone: None, import: false }
+        BrushesPanel {
+            label: label.into(),
+            source,
+            state,
+            diameter,
+            max_size,
+            selected: None,
+            drop_zone: None,
+            import: false,
+            delete_keys: true,
+            label_double_click_rename: false,
+            settings: false,
+        }
     }
 
     /// Shows the panel.
     pub fn show(self, ui: &mut Ui) -> BrushesPanelOutput<K> {
-        let BrushesPanel { label, source, mut state, mut diameter, max_size, mut selected, mut drop_zone, import } = self;
+        let BrushesPanel {
+            label,
+            source,
+            mut state,
+            mut diameter,
+            max_size,
+            selected,
+            drop_zone,
+            import,
+            delete_keys,
+            label_double_click_rename,
+            settings,
+        } = self;
         let words = Env::of(ui).words::<BrushPresetWords>();
         let shown = Stack::new().label(label.clone()).fill().show(ui, |ui, _| {
-            let size = BrushSizeField::new(words.size.clone(), diameter.reborrowed(), max_size).show(ui);
+            let mut picks = Vec::new();
+            let mut size_row = |ui: &mut Ui| BrushSizeField::new(words.size.clone(), diameter.reborrowed(), max_size).show(ui).edit;
+            let size = if settings {
+                let mut size = None;
+                let _ = Row::new().fill_width().show(ui, |ui, _| {
+                    size = Some(size_row(ui));
+                    let button = IconButton::new(IconSpec::svg(IconId::new("adjustments")))
+                        .label(words.settings.clone())
+                        .tooltip(words.settings.clone())
+                        .show(ui);
+                    if clicked(&button) {
+                        picks.push(BrushPick::OpenSettings);
+                    }
+                });
+                size
+            } else {
+                Some(size_row(ui))
+            };
             let mut footer = PresetFooterOptions::new().new_group(false);
             if import {
                 footer = footer.action(FooterAction::new(IconId::new("folder_open"), words.menu_import.clone()));
             }
             let mut browser = PresetBrowser::new(label.clone(), state.reborrowed(), source)
                 .toolbar(true)
+                .group_search(true)
+                .view_selection(true)
                 .reorder(PresetReorder::items_and_groups())
                 .thumb_range(BRUSH_THUMBS)
+                .delete_keys(delete_keys)
+                .label_double_click_rename(label_double_click_rename)
                 .footer(footer);
-            if let Some(key) = selected.take() {
+            if let Some(key) = selected.clone() {
                 browser = browser.selection(Bind::given(Selection::single(key)));
             }
-            if let Some(zone) = drop_zone.take() {
+            if let Some(zone) = drop_zone {
                 browser = browser.drop_zone(zone);
             }
             let listed = browser.show(ui);
-            (size.edit, listed.events)
+            picks.extend(picks_of(listed.events));
+            (size, picks)
         });
         let response = shown.output;
-        let (diameter, events) = shown.inner.unwrap_or_else(|| (EditResponse::lifted(response.clone(), EditEvents::new(), None), Vec::new()));
-        BrushesPanelOutput { response, diameter, picks: picks_of(events) }
+        let (diameter, picks) = shown.inner.unwrap_or_default();
+        let diameter = diameter.unwrap_or_else(|| EditResponse::lifted(response.clone(), EditEvents::new(), None));
+        BrushesPanelOutput { response, diameter, picks }
     }
 }
 

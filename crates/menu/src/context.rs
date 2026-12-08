@@ -216,8 +216,11 @@ impl<'a> Rows<'a> {
                 Node::Separator => {
                     Divider::horizontal().show(ui);
                 }
-                Node::Submenu { children, enabled, .. } => {
-                    if !enabled || is_dead(children) {
+                Node::Submenu { children, enabled, key, open_with_disabled_children, .. } => {
+                    let live = *enabled && !children.is_empty() && (*open_with_disabled_children || !is_dead(children));
+                    if let Some(key) = key {
+                        Menu::submenu_row_keyed(ui, label.label, key.as_str(), live, label.hidden, |ui, _| self.show(ui, children, &text.children));
+                    } else if !live {
                         let mut row = MenuItem::submenu(label.label).enabled(false);
                         if let Some(letter) = label.hidden {
                             row = row.mnemonic(letter);
@@ -261,6 +264,12 @@ impl<'a> Rows<'a> {
 /// A local row for a built-in command: the bar runs it itself.
 fn local<'a>(item: &Item, label: Shown, shortcut: Option<String>) -> MenuItem<'a> {
     let mut row = MenuItem::new(label.label).enabled(item.enabled);
+    if let Some(key) = &item.key {
+        row = row.automation_key(key.as_str());
+    }
+    if let Some(swatch) = item.swatch {
+        row = row.swatch(swatch);
+    }
     if let Some(letter) = label.hidden {
         row = row.mnemonic(letter);
     }
@@ -283,6 +292,9 @@ fn command_row<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>)
     if let Some(letter) = label.hidden {
         row = row.mnemonic(letter);
     }
+    if let Some(key) = &item.key {
+        row = row.automation_key(key.as_str());
+    }
     row = match item.kind {
         ItemKind::Plain => row,
         ItemKind::Check(on) => row.check(checked(ui, &item.command).unwrap_or(on)),
@@ -293,6 +305,9 @@ fn command_row<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>)
     }
     if let Some(tint) = item.tint {
         row = row.tint(tint);
+    }
+    if let Some(swatch) = item.swatch {
+        row = row.swatch(swatch);
     }
     if let Some(tooltip) = &item.tooltip {
         row = row.tooltip(tooltip.clone());
@@ -318,7 +333,9 @@ fn checked(ui: &Ui, command: &CommandRef) -> Option<bool> {
 fn is_dead(nodes: &[Node]) -> bool {
     !nodes.iter().any(|node| match node {
         Node::Item(item) => item.enabled,
-        Node::Submenu { children, enabled, .. } => *enabled && !is_dead(children),
+        Node::Submenu { children, enabled, open_with_disabled_children, .. } => {
+            *enabled && !children.is_empty() && (*open_with_disabled_children || !is_dead(children))
+        }
         Node::Separator | Node::Heading(_) | Node::Standard { .. } => false,
     })
 }
