@@ -12,13 +12,14 @@ use crate::contract::{
 };
 use crate::runtime::env::Label;
 use crate::style::{BandFill, ComponentStyle, StyleCx, SurfaceKind};
-use craft_behavior::{EditEvents, Metrics, PointerButton, PressPhase, Sense};
+use craft_behavior::{EditEvents, Insets, Metrics, PointerButton, PressPhase, Sense};
 use egui::{Id, Response, Ui};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-/// The style of a section: no surface or padding of its own; the header and body carry the look.
+/// The style of a section: no surface, and padding only at the start edge, a sub-section's child inset; the header
+/// and body carry the look.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SectionStyle {
@@ -87,6 +88,9 @@ pub struct Section<'a> {
     taken: Option<HeaderAction>,
     menu_opener: Option<Id>,
     nudged: Option<reorder::ItemMove>,
+    /// How many levels the section sits under the section it belongs to (`Section::level`).
+    #[style_key]
+    level: u8,
 }
 
 impl<'a> Section<'a> {
@@ -116,8 +120,20 @@ impl<'a> Section<'a> {
             taken: None,
             menu_opener: None,
             nudged: None,
+            level: 0,
         }
         .label(title)
+    }
+
+    /// Makes the section a sub-section `level` levels under the section it belongs to (a Tile Generator's Pattern
+    /// under its Parameters): its rule, header and body start [`child_inset`] in from the start edge, the inset a child
+    /// field's label takes (`Field::level`). 0 is a section of its own.
+    ///
+    /// [`child_inset`]: crate::contract::child_inset
+    #[must_use]
+    pub fn level(mut self, level: u8) -> Self {
+        self.level = level;
+        self
     }
 
     /// A gate for the section: the body is disabled while it is off, as a `GroupBox`'s gate does. A collapsible
@@ -226,8 +242,10 @@ impl Component for Section<'_> {
     type Style = SectionStyle;
     type Output = SectionOutput;
 
-    fn style(_: &StyleCx<'_>, _: SectionStyleKey) -> SectionStyle {
-        SectionStyle::default()
+    /// A sub-section's padding at the start edge is its child inset, so everything it shows steps in.
+    fn style(cx: &StyleCx<'_>, key: SectionStyleKey) -> SectionStyle {
+        let inset = crate::contract::child_inset(cx.tokens, key.level);
+        SectionStyle { metrics: Metrics::new().padding(Insets::new(inset, 0.0, 0.0, 0.0)) }
     }
 
     fn sense(&self) -> Sense {

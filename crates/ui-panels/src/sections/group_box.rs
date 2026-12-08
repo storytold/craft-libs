@@ -7,7 +7,7 @@ use crate::contract::{
     Sizing, WordSetCx as _,
 };
 use crate::style::{ComponentStyle, StyleCx, SurfaceKind};
-use craft_behavior::{Metrics, Sense};
+use craft_behavior::{Insets, Metrics, Sense};
 use egui::Ui;
 
 #[cfg(feature = "suite")]
@@ -16,7 +16,8 @@ pub(crate) mod stories;
 /// The heading level AccessKit reports for a section header.
 pub(super) const SECTION_LEVEL: usize = 3;
 
-/// The style of a group box: the frame comes from the container's surface.
+/// The style of a group box: the frame comes from the container's surface; a child group's child inset is its
+/// padding at the start edge.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GroupBoxStyle {
@@ -40,14 +41,25 @@ pub struct GroupBox<'a> {
     header_fill: bool,
     /// How the header's gate looks.
     gate_look: GateLook,
+    /// How many levels the group sits under the group it belongs to (`GroupBox::level`).
+    #[style_key]
+    level: u8,
 }
 
 impl<'a> GroupBox<'a> {
     /// A group box titled `title`, gated by `gate` when it has one.
     pub fn new(title: impl Into<crate::runtime::env::Label>, gate: Option<Bind<'a, bool>>) -> Self {
         let props = ContainerProps::new().surface(SurfaceKind::Frame).pad(Pad::Regular).sizing(Sizing::FillWidth).header(HeaderRegion::new()).gates();
-        GroupBox { common: Common::new(), props, gate, strength: HeaderStrength::Section, header_fill: true, gate_look: GateLook::default() }
-            .label(title)
+        GroupBox {
+            common: Common::new(),
+            props,
+            gate,
+            strength: HeaderStrength::Section,
+            header_fill: true,
+            gate_look: GateLook::default(),
+            level: 0,
+        }
+        .label(title)
     }
 
     /// A bulk-edit row labelled `label`: the check box edits `apply`, and the body, the caller's field bound to a
@@ -62,8 +74,21 @@ impl<'a> GroupBox<'a> {
             strength: HeaderStrength::Normal,
             header_fill: false,
             gate_look: GateLook::default(),
+            level: 0,
         }
         .label(label)
+    }
+
+    /// Makes the group a child `level` levels under the group or row it belongs to: its header and body start
+    /// [`child_inset`] in from the start edge, the inset a child field's label (`Field::level`) and a sub-section
+    /// (`Section::level`) take. A framed box keeps its frame across the width it is offered, and its title and body
+    /// step in inside it. 0 is a group of its own.
+    ///
+    /// [`child_inset`]: crate::contract::child_inset
+    #[must_use]
+    pub fn level(mut self, level: u8) -> Self {
+        self.level = level;
+        self
     }
 
     /// How the header's gate looks, forwarded to its title row.
@@ -88,8 +113,10 @@ impl Component for GroupBox<'_> {
     type Style = GroupBoxStyle;
     type Output = EditResponse<bool>;
 
-    fn style(_: &StyleCx<'_>, _: GroupBoxStyleKey) -> GroupBoxStyle {
-        GroupBoxStyle::default()
+    /// A child group's padding at the start edge is its child inset.
+    fn style(cx: &StyleCx<'_>, key: GroupBoxStyleKey) -> GroupBoxStyle {
+        let inset = crate::contract::child_inset(cx.tokens, key.level);
+        GroupBoxStyle { metrics: Metrics::new().padding(Insets::new(inset, 0.0, 0.0, 0.0)) }
     }
 
     fn sense(&self) -> Sense {

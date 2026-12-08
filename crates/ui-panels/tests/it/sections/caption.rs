@@ -66,6 +66,38 @@ fn a_band_section_fills_a_band_behind_its_capital_title() {
     assert!(!band(HeaderStrength::Overline).1, "an overline has no band");
 }
 
+/// Guards a sub-section losing its child inset: a level-1 section's heading and body start past its parent's, and a
+/// level-1 bulk-edit row's check box past its parent row's.
+#[trial]
+fn a_nested_section_and_a_child_group_step_in() {
+    use craft_ui::contract::{Bind, Props as _, Role};
+    use craft_ui::sections::GroupBox;
+    let mut fixture = Fixture::new(|ui| {
+        Section::new("Parameters").show(ui, |ui, _| {
+            ui.label("outer");
+            Section::new("Pattern").id_salt("pattern").level(1).show(ui, |ui, _| {
+                ui.label("inner");
+            });
+        });
+        let (mut parent, mut child) = (true, false);
+        GroupBox::apply("Opacity", Bind::bound(&mut parent)).id_salt("parent").show(ui, |ui, _| {
+            ui.label("parent field");
+        });
+        GroupBox::apply("Flow", Bind::bound(&mut child)).id_salt("child").level(1).show(ui, |ui, _| {
+            ui.label("child field");
+        });
+    });
+    fixture.room(ROOM).settle();
+    let text = |name: &str| fixture.texts().iter().find(|run| run.text == name).map(|run| run.rect).unwrap_or_else(|| panic!("{name}"));
+    assert!(text("inner").left() > text("outer").left() + 0.5, "the sub-section's body steps in");
+    let headings: Vec<_> = fixture.by_role(Role::HEADING).into_iter().map(|heading| heading.rect.left()).collect();
+    assert!(headings.len() >= 2, "both section headings: {headings:?}");
+    assert!(headings[1] > headings[0] + 0.5, "the sub-section's heading steps in: {headings:?}");
+    let boxes: Vec<_> = fixture.by_role(Role::CHECK_BOX).into_iter().map(|check| check.rect.left()).collect();
+    assert_eq!(boxes.len(), 2, "both rows' check boxes");
+    assert!(boxes[1] > boxes[0] + 0.5, "the child row's check box steps in: {boxes:?}");
+}
+
 /// The height of a sub-heading's title row under `row`.
 fn subheading_height(row: craft_ui::sections::QuietTitleRow) -> f32 {
     let mut fixture = Fixture::new(|ui| {

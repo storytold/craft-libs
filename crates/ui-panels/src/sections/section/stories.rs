@@ -56,6 +56,18 @@ fn section_band(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown.output.into()
 }
 
+/// Sub-sections one level under their section: Pattern and Size sit under Parameters, their rules, titles and bodies
+/// a child inset in from its own.
+#[story(Section<'static>, covers = [], drive = Drive::Never)]
+fn section_nested(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = Section::new("Parameters").show(ui, |ui, _| {
+        body(ui);
+        Section::new("Pattern").id_salt("pattern").level(1).open(data.bind("pattern", true)).show(ui, |ui, _| body(ui));
+        Section::new("Size").id_salt("size").level(1).open(data.bind("size", false)).show(ui, |ui, _| body(ui));
+    });
+    shown.output.into()
+}
+
 /// A sub-heading of an app that sets `QuietTitleRow::Text` at its root: a text row high over its controls, not a
 /// control high.
 #[story(Section<'static>, covers = [], drive = Drive::Never)]
