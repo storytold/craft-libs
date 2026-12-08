@@ -1129,9 +1129,12 @@ impl<'p> Pass<'p> {
 
     fn popup_range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, value: f64, places: Option<u32>, set_step: Option<f64>) {
         // Match the ordinary range row's number field precision when the caller sets no step.
-        let default_step = if range.end() - range.start() <= 10.0 { 0.01 } else { 1.0 };
-        let step = set_step.unwrap_or(default_step);
         let option = line.param.option();
+        // A whole-only row never steps by a fraction: without a whole step of its own it steps by one.
+        let whole = option.whole_only();
+        let default_step = if range.end() - range.start() <= 10.0 && !whole { 0.01 } else { 1.0 };
+        let set_step = set_step.filter(|step| !whole || (step.is_finite() && *step >= 1.0 && step.fract() == 0.0));
+        let step = set_step.unwrap_or(default_step);
         let lengths = option.length();
         let kind = lengths.map(|lengths| lengths.shown).or(line.param.unit);
         let symbol: Option<Label> = line.param.unit_label_text().cloned().or_else(|| kind.map(|kind| self.units.symbol(kind).into()));
@@ -1155,7 +1158,7 @@ impl<'p> Pass<'p> {
                 .popup_slider(range.clone())
                 .snap_popup_slider(set_step.is_some())
                 .scrub_by_label();
-                if option.whole_only() {
+                if whole {
                     field = field.whole_only(true);
                 }
                 if let Some(key) = &line.automation_key {

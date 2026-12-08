@@ -1662,6 +1662,27 @@ fn enter_over_a_fraction_in_a_whole_only_row_raises_the_alert_and_holds_ok() {
     assert_eq!((opacity_of(&answered), alerts.get()), (Some(20.5), 0), "a row that is not whole-only answers the fraction");
 }
 
+// A whole-only popup slider row with no step of its own (a short range would default to a hundredth) still moves by
+// whole units from the arrow keys; a popup row that is not whole-only keeps its fine default step.
+#[trial]
+fn arrow_keys_in_a_whole_only_popup_row_without_a_step_move_by_whole_units() {
+    let row = |whole: bool| {
+        let row = Param::new("opacity", "Opacity", ParamKind::range(0.0, 5.0, 2.0, Default::default())).popup_slider();
+        if whole { row.whole_only() } else { row }
+    };
+    let answer = |whole: bool| {
+        let (mut fixture, answered, _) = opacity_row(row(whole), "en");
+        fixture.settle();
+        let field = fixture.by_label("Opacity").expect("the opacity row has a field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        answered.take().and_then(|fields| fields.number("opacity"))
+    };
+    assert_eq!(answer(true), Some(3.0), "a whole-only row steps a whole unit");
+    assert!(answer(false).is_some_and(|value| value.fract() != 0.0), "an ordinary short popup keeps its fine step");
+}
+
 // Shift+Enter in a row's field confirms the dialog with the typed value.
 #[trial]
 fn shift_enter_in_a_row_answers_ok() {
