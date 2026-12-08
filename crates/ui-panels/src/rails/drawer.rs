@@ -158,7 +158,8 @@ impl<T: Value> Outcome for ToolbarDrawerOutput<T> {
 }
 
 /// The All Tools drawer: a popover beside the rail with one list over all groups, a heading row for each group. A
-/// tool that is on the toolbar is dimmed. The drawer is as tall as its rows, up to the share of the window a dialog
+/// tool that is on the toolbar is grayed in `text.disabled` and shows an "On toolbar" note, whose tooltip says how to
+/// remove it. The drawer is as tall as its rows, up to the share of the window a dialog
 /// takes, and the list scrolls inside that height.
 ///
 /// - **Rows.** A click on a row, or Enter on the lead row, reports its tool as `select`. The rows pick without
@@ -474,7 +475,8 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
                                     row = row.icon(IconSpec::svg(IconId::from(icon.clone())));
                                 }
                                 if on_toolbar(toolbar, &groups[group].tools[tool].id, grouped_tools_drag) {
-                                    row = row.ink(RowInk::Dimmed).description(words.in_toolbar.as_str());
+                                    // The note's tooltip is also the row's description for a screen reader.
+                                    row = row.ink(RowInk::Disabled).trailing_named(words.on_toolbar.clone(), words.on_toolbar_tip.clone());
                                 }
                                 match chord_of(command) {
                                     Some(chord) => row.trailing(chord),
