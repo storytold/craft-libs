@@ -80,6 +80,7 @@ fn recursion_is_refused_and_runaway_backtracking_is_reported() {
     let runaway = compile(r"(a+)+(?=b)\1", regex);
     let text = "a".repeat(40);
     assert_eq!(runaway.try_find_all(&text, 10).unwrap_err(), FindError::Regex(crate::find::RegexError::TooComplex));
+    assert_eq!(runaway.try_find_page(&text, 10).unwrap_err(), FindError::Regex(crate::find::RegexError::TooComplex), "a page too");
     assert!(compile(r"a(?=a)", regex).try_find_all(&text, 10).is_ok_and(|found| !found.is_empty()));
 }
 

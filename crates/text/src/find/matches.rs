@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-/// One page's matches, as `FindPattern::find_page` finds them.
+/// One page's matches, as `FindPattern::find_page` or `FindPattern::try_find_page` finds them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PageMatches {
     /// The char ranges, in order, at most the search's limit.

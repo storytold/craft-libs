@@ -388,11 +388,17 @@ impl FindPattern {
 
     /// One page's matches for `FindMatches::set_page`: [`find_all`](Self::find_all) with
     /// `limit`, and whether the page had more than `limit` matches (the bar then counts "12+").
+    ///
+    /// An expression that backtracks too much gives the matches found until it stopped, as if the
+    /// page had no more: [`try_find_page`](Self::try_find_page) says when it did.
     pub fn find_page(&self, text: &str, limit: usize) -> PageMatches {
-        let mut ranges = self.find_all(text, limit.saturating_add(1));
-        let limit_reached = ranges.len() > limit;
-        ranges.truncate(limit);
-        PageMatches { ranges, limit_reached }
+        page(self.find_all(text, limit.saturating_add(1)), limit)
+    }
+
+    /// [`find_page`](Self::find_page), or [`RegexError::TooComplex`] when the backtracking engine
+    /// gave up before the end of `text` (the page's matches and count would be incomplete).
+    pub fn try_find_page(&self, text: &str, limit: usize) -> Result<PageMatches, FindError> {
+        self.try_find_all(text, limit.saturating_add(1)).map(|ranges| page(ranges, limit))
     }
 
     /// The names of the pattern's named groups with their group numbers, in group order. Plain
@@ -477,6 +483,13 @@ impl FindPattern {
         }
         hits
     }
+}
+
+/// A page's matches from up to `limit + 1` of them.
+fn page(mut ranges: Vec<Range<usize>>, limit: usize) -> PageMatches {
+    let limit_reached = ranges.len() > limit;
+    ranges.truncate(limit);
+    PageMatches { ranges, limit_reached }
 }
 
 /// Any character except a paragraph mark (`?`, `^?`, `*`).
