@@ -99,7 +99,7 @@ fn a_custom_codec_keeps_the_unchanged_f32_spelling() {
     let codec = NumberCodec::default().parse_with(|text| text.strip_prefix("raw:")?.parse().ok());
     let mut value = Some(0.5);
     let mut fixture = Fixture::new(move |ui| {
-        let _ = NumberField::new("Exact", Bind::bound(&mut value)).codec(codec.clone()).round_trip_f32(true).show(ui);
+        let _ = NumberField::new("Exact", Bind::bound(&mut value)).look(FieldLook::Inline).codec(codec.clone()).round_trip_f32(true).show(ui);
     });
     fixture.host(region_host("en-US")).settle();
     let field = fixture.by_label("Exact").expect("the f32 field");
@@ -107,6 +107,9 @@ fn a_custom_codec_keeps_the_unchanged_f32_spelling() {
     assert!(fixture.focused_stop().is_some());
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert!(fixture.focused_stop().is_none(), "retyping the displayed value commits without a custom parse");
+    let field = fixture.by_label("Exact").expect("the committed f32 field");
+    fixture.advance(1.0).click(&field).key(Key::A, Modifiers::COMMAND).type_text("0.6").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(fixture.focused_stop().is_some(), "different plain text is rejected by the custom parser");
 }
 
 /// A number field of a fixed id, driven frame by frame.
