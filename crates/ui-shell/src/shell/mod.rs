@@ -15,6 +15,7 @@ pub use captions::{Caption, CaptionRegions, WindowHit};
 mod regions;
 
 pub use regions::{Slot, SlotSize};
+pub use reveal::EDGE_REVEAL_STRIP;
 
 // App shell, canvas panel, screen modes and reveal.
 pub(crate) mod app_shell;
@@ -42,7 +43,7 @@ pub(crate) mod viewport_window;
 pub use recent::{RecentFile, RecentSort, RecentView, Template, ThumbKey, sort_recent};
 pub use recent_list::{RecentList, RecentRemove, RecentRows};
 pub use start::{
-    FolderListing, PINNED_FILES_SHOWN, PinnedFile, PinnedFolder, StartAction, StartLayout, StartLink, StartLinkTarget, StartOutput,
+    FolderListing, GreetingInset, PINNED_FILES_SHOWN, PinnedFile, PinnedFolder, StartAction, StartLayout, StartLink, StartLinkTarget, StartOutput,
     StartPinnedCommands, StartPlace, StartRecentCommands, StartScreen,
 };
 pub use viewport_window::{ViewportWindow, ViewportWindowKind, ViewportWindowOutput};
@@ -61,4 +62,4 @@ pub(crate) mod document_window;
 pub use document_window::{DocumentWindow, DocumentWindowOutput, DocumentWindowStyle, Wrapped};
 
 // The title bar: the bar, its title and its output.
-pub use title_bar::{Title, TitleBar, TitleBarOutput, TitleBarStyle, UnsavedMark};
+pub use title_bar::{Title, TitleBar, TitleBarOutput, TitleBarStyle, TitleCentre, UnsavedMark};

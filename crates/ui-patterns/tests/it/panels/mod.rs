@@ -1,6 +1,7 @@
 //! The rules of the panels family: an inspector keys its controls by the target and shows the empty notice for no
 //! target.
 
+pub(crate) mod events;
 pub(crate) mod history;
 pub(crate) mod palette;
 pub(crate) mod tour;
@@ -100,4 +101,16 @@ fn an_inspector_keeps_a_draft_with_its_target() {
     rig.show(Some("a"));
     assert!(rig.fixture.texts().iter().all(|run| !run.text.contains("77")), "a's field never shows b's value");
     assert_eq!(rig.values.borrow().b, 77.0);
+}
+
+#[trial]
+fn keyed_inspector_exposes_its_header_and_empty_state() {
+    let mut fixture = Fixture::new(|ui| {
+        Inspector::new("Properties").header_key("inspector.header").empty_key("inspector.empty").show(ui, |_, _| {});
+    });
+    fixture.settle();
+    let (header, empty) = (fixture.tree().find_key("inspector.header"), fixture.tree().find_key("inspector.empty"));
+    assert_eq!(header.len(), 1, "the header's title row takes its key");
+    assert_eq!(empty.len(), 1, "the empty notice takes its key");
+    assert_ne!(header, empty);
 }
