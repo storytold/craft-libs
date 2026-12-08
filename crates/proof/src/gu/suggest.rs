@@ -13,11 +13,15 @@ pub fn suggest(word: &str, max: usize) -> Vec<String> {
 /// it ([`super::without_nukta`]), the spelling dictionaries list, then as typed, for a
 /// dictionary that lists nukta spellings.
 pub fn suggest_in(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
+    if max == 0 {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     if let Some(plain) = super::without_nukta(word) {
         // The shared search leaves out its own input (`plain`), not the word as typed.
-        out = crate::affix_suggest::suggest_in(d, &plain, max, &Tuning::DEFAULT);
+        out = crate::affix_suggest::suggest_in(d, &plain, max.saturating_add(1), &Tuning::DEFAULT);
         out.retain(|s| s != word);
+        out.truncate(max);
         if out.len() >= max {
             return out;
         }
@@ -122,6 +126,15 @@ mod tests {
             let s = suggest_in(&d, "ફ\u{0ABC}ળ", max);
             assert!(s.len() <= max && !s.contains(&"ફ\u{0ABC}ળ".into()), "{max}: {s:?}");
         }
+    }
+
+    #[test]
+    fn typed_nukta_word_does_not_consume_a_suggestion_slot() {
+        let aff = "SET UTF-8\nREP 2\nREP ફિઝિક્સ ફ\u{0ABC}િઝ\u{0ABC}િક્સ\nREP ફિઝિક્સ ફિઝિક્સસ\n";
+        let dic = "2\nફ\u{0ABC}િઝ\u{0ABC}િક્સ\nફિઝિક્સસ\n";
+        let d = AffixDict::from_hunspell(aff, dic, &[]).unwrap();
+
+        assert_eq!(suggest_in(&d, "ફ\u{0ABC}િઝ\u{0ABC}િક્સ", 1), ["ફિઝિક્સસ"]);
     }
 
     #[test]
