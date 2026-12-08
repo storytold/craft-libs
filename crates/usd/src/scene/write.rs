@@ -131,11 +131,7 @@ fn arc_list(arcs: &[UsdArc]) -> String {
 /// An attribute or relationship line (and an attribute's `timeSamples` line) at `pad`.
 fn usda_attr(s: &mut String, a: &UsdAttr, pad: &str) {
     let rel = a.type_name == "rel";
-    let decl = if rel {
-        format!("rel {}", a.name)
-    } else {
-        format!("{}{} {}", if a.uniform { "uniform " } else { "" }, a.type_name, a.name)
-    };
+    let decl = if rel { format!("rel {}", a.name) } else { format!("{}{} {}", if a.uniform { "uniform " } else { "" }, a.type_name, a.name) };
     // A relationship cannot carry time samples: they are left out, as the `.usdc` writer does.
     let samples: &[(f64, UsdValue)] = if rel { &[] } else { &a.samples };
     // A samples-only attribute still gets a declaration (with no default) for its metadata.
