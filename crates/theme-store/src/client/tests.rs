@@ -286,3 +286,20 @@ fn commit_writes_to_its_target() {
     settle(&mut client);
     assert!(client.accepted().apps.is_empty());
 }
+
+/// A memory suite answers each change inside its request and wakes no one: one `sync` after a Same as All Apps commit
+/// sends the queued change as well and takes its answer, so nothing waits for a frame that nothing asks for.
+#[trial]
+fn a_commit_settles_in_one_sync_in_memory() {
+    let app = photocraft();
+    let scope = Scope::App(app.clone());
+    let mut client = SuiteClient::memory();
+    client.sync();
+    client.change(scope.clone(), SelectionChange::contrast(ContrastChoice::High));
+    client.sync();
+    let draft = AppearanceDraft { target: Target::ThisApp, same_as_all_apps: true, change: SelectionChange::mode(ModeChoice::Dark) };
+    client.commit(&app, draft);
+    assert!(client.sync());
+    assert!(!client.is_pending(), "the change queued behind the entry's clearing went out and was answered");
+    assert_eq!(client.accepted().entry(&scope), SuiteChoice { mode: Some(ModeChoice::Dark), ..SuiteChoice::default() });
+}

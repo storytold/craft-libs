@@ -5,13 +5,15 @@ use super::group::AppearanceWords;
 use super::thumbnail::ThemeThumbnails;
 use crate::buttons::Button;
 use crate::contract::{
-    ActivateOn, BodyCx, CollectionEvent, Entry, Props as _, Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, clicked,
+    ActivateOn, BodyCx, CollectionEvent, Entry, LabelKind, Pad, Props as _, Remember as _, SelectMode, Show as _, ShowCollection as _,
+    ShowContainer as _, SideLabel, WrapWidth, clicked,
 };
 use crate::display::{Shade, Text};
-use crate::layout_components::{Row, Stack};
-use crate::list::{List, ListRow, RowEvent, ThumbSize, TrailingFace, TrailingPart};
+use crate::form::Field;
+use crate::layout_components::Row;
+use crate::list::{List, ListRow, RowEvent, RowInk, ThumbSize, TrailingFace, TrailingPart};
 use crate::menu::Menu;
-use crate::style::TypeRole;
+use crate::style::{SurfaceKind, TypeRole};
 use craft_behavior::{DisplayOrder, IconId, ItemSource};
 use craft_theme::{ModeChoice, SUITE_DEFAULT, SuiteChoice, ThemeDef, ThemeId, Variants, builtins};
 use craft_theme_store::{AppearanceAction, AppearanceDraft, FileKind, Problem, Scope, SelectionChange, Snapshot, SuiteView};
@@ -41,6 +43,8 @@ struct ListMemory {
 enum Key {
     /// The heading of the built-in (`false`) or installed (`true`) themes.
     Heading(bool),
+    /// The note under the Installed heading while nothing is installed.
+    NoneInstalled,
     Theme(ThemeId),
 }
 
@@ -69,10 +73,14 @@ impl DisplayOrder<Key> for Rows<'_> {
         matches!(self.keys[at], Key::Heading(_))
     }
 
+    fn enabled(&self, at: usize) -> bool {
+        !matches!(self.keys[at], Key::NoneInstalled)
+    }
+
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
         match &self.keys[at] {
             Key::Theme(id) => self.theme(id).map(|theme| Cow::Borrowed(theme.name.as_str())),
-            Key::Heading(_) => None,
+            Key::Heading(_) | Key::NoneInstalled => None,
         }
     }
 }
@@ -88,7 +96,7 @@ enum MenuPick {
     Remove,
 }
 
-/// The theme list, the unreadable files under it and Import Theme…: edits `now` and returns the action asked for.
+/// The theme list and the unreadable files under it: edits `now` and returns the action asked for.
 /// `edited` is the choice the rows show, `dark` the mode in effect.
 pub(super) fn theme_list(
     ui: &mut Ui,
@@ -108,6 +116,9 @@ pub(super) fn theme_list(
     if snapshot.listed || !installed.is_empty() {
         keys.push(Key::Heading(true));
         keys.extend(installed.iter().map(|theme| Key::Theme(theme.id.clone())));
+        if installed.is_empty() {
+            keys.push(Key::NoneInstalled);
+        }
     }
     let rows = Rows { keys, themes: builtins.iter().chain(installed).collect() };
 
@@ -128,13 +139,20 @@ pub(super) fn theme_list(
     let accepted = &snapshot.accepted;
     let drafted = now.change.clone();
     let picked_here = |id: &ThemeId| drafted.theme_light.as_ref() == Some(id) || drafted.theme_dark.as_ref() == Some(id);
-    let mut list = List::<Key>::new(words.theme.clone()).select(SelectMode::None).activate(ActivateOn::Click).row_menu().max_rows(MAX_ROWS);
+    let mut list = List::<Key>::new(words.theme.clone())
+        .select(SelectMode::None)
+        .activate(ActivateOn::Click)
+        .row_menu()
+        .surface(SurfaceKind::Sunken)
+        .pad(Pad::Control)
+        .max_rows(MAX_ROWS);
     if let Some(id) = reveal {
         list = list.reveal(Key::Theme(id));
     }
     let out = list.show_items(ui, &rows, &mut |key, item| {
         let id = match key {
             Key::Heading(installed) => return ListRow::new(if *installed { words.installed.clone() } else { words.built_in.clone() }).caption_head(),
+            Key::NoneInstalled => return ListRow::new(words.none_installed.clone()).check(false).ink(RowInk::Dimmed),
             Key::Theme(id) => id,
         };
         let Some(theme) = rows.theme(id) else { return ListRow::new(id.as_str().to_owned()) };
@@ -218,8 +236,6 @@ pub(super) fn theme_list(
 
     if !snapshot.listed {
         Text::new(words.loading.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
-    } else if installed.is_empty() {
-        Text::new(words.none_installed.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
     }
     let unreadable: Vec<String> =
         snapshot.problems.iter().filter(|problem| matches!(problem, Problem::File { kind: FileKind::Theme, .. })).map(ToString::to_string).collect();
@@ -227,15 +243,24 @@ pub(super) fn theme_list(
         let n = unreadable.len() as u64;
         Text::new(words.unreadable.text(n, &n.to_string())).role(TypeRole::Caption).shade(Shade::Muted).tooltip(unreadable.join("\n")).show(ui);
     }
-    Stack::new().show(ui, |ui, _| {
-        Row::new().wrap(true).show(ui, |ui, _| {
-            if clicked(&Button::new(words.import.clone()).id_salt("import").enabled(!suite.importing).show(ui)) {
-                action = Some(AppearanceAction::Import);
-            }
+    action
+}
+
+/// Import Theme… and the drop hint after it, in the control column under the list: whether Import was pressed.
+pub(super) fn import_row(ui: &mut Ui, suite: &SuiteView, words: &AppearanceWords) -> bool {
+    let mut pressed = false;
+    uncaptioned(words.import.clone()).id_salt("import_row").show(ui, |ui, _| {
+        Row::new().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
+            pressed = clicked(&Button::new(words.import.clone()).id_salt("import").enabled(!suite.importing).show(ui));
             Text::new(words.drop_hint.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         });
     });
-    action
+    pressed
+}
+
+/// A field named `name` whose caption is hidden: its control starts in the control column of the rows around it.
+pub(super) fn uncaptioned<'f>(name: impl Into<crate::runtime::env::Label>) -> Field<'f> {
+    Field::new(name).side(SideLabel::new().kind(LabelKind::Hidden))
 }
 
 /// Why Remove… is disabled for a theme: who uses it, or that the draft picks it; `None` while nothing does.

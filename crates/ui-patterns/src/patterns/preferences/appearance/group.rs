@@ -1,9 +1,9 @@
 //! `AppearanceGroup`: the Appearance group of every app's Preferences over the suite's shared selection.
 
-use super::list::theme_list;
+use super::list::{import_row, theme_list, uncaptioned};
 use crate::buttons::Button;
 use crate::choice::Segmented;
-use crate::contract::{Bind, Entry, Held, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, clicked};
+use crate::contract::{Bind, Entry, Held, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, WrapWidth, clicked};
 use crate::display::{Shade, Text};
 use crate::form::Field;
 use crate::layout_components::{Row, Stack};
@@ -46,7 +46,7 @@ craft_ui::words! {
         built_in: "appearancePage.builtIn" = "Built-in";
         installed: "appearancePage.installed" = "Installed";
         loading: "appearancePage.loading" = "Loading installed themes…";
-        none_installed: "appearancePage.noneInstalled" = "None installed. Import a theme, or drop a .crafttheme file on any window.";
+        none_installed: "appearancePage.noneInstalled" = "None installed.";
         unreadable: count "appearancePage.unreadable" = "{n} theme file can't be read." | "{n} theme files can't be read.";
         import: "appearancePage.import" = "Import Theme…";
         drop_hint: "appearancePage.dropHint" = "You can also drop a .crafttheme file on any window.";
@@ -146,6 +146,11 @@ impl Outcome for AppearanceGroupOutput {
 /// the theme lacks; the row menu (More, right-click, the Menu key, Shift+F10) has Use for Light Mode Only, Use for
 /// Dark Mode Only, the favourite and Remove…, which is disabled with its reason while any app, the suite or the draft
 /// uses the theme.
+///
+/// The rows are `Field`s of the label column around the group: on a `PreferencesWindow` page (a
+/// [`RowKind::CustomRows`](crate::patterns::preferences::RowKind::CustomRows) row) they share the page's column with
+/// the app's own groups, and under the page's narrow rule their labels stand over their controls. A host with its own
+/// preferences UI shows the group and its own rows inside one `FieldGroup`.
 #[must_use = "show the group with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct AppearanceGroup<'a> {
@@ -198,6 +203,9 @@ impl<'a> AppearanceGroup<'a> {
             Field::new(words.theme.clone()).id_salt("theme").show(ui, |ui, cx| {
                 action = action.take().or(theme_list(ui, cx, suite, &mut now, &edited, dark, &words));
             });
+            if import_row(ui, suite, &words) {
+                action = Some(AppearanceAction::Import);
+            }
             let sizes = [Entry::new(Size::Compact, words.compact.clone()), Entry::new(Size::Comfortable, words.comfortable.clone())];
             if let Some(size) = pick(ui, &words.size, "size", edited.size.unwrap_or_default(), &sizes, None, only(|own| own.size.is_some())) {
                 now.change.size = Some(size);
@@ -263,19 +271,19 @@ fn apply_to(ui: &mut Ui, suite: &SuiteView, now: &mut AppearanceDraft, words: &A
         }
     };
     Field::new(words.apply_to.clone()).id_salt("apply_to").show(ui, |ui, _| {
-        Stack::new().show(ui, |ui, _| {
-            if let Some(target) = Segmented::new(words.apply_to.clone(), Bind::given(now.target), &targets).show(ui).value().copied() {
-                now.target = target;
-            }
-            Row::new().wrap(true).show(ui, |ui, _| {
-                Text::new(status.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-                if has_own {
-                    let label = if pressed { words.keep_own.fill(&[("app", app)]) } else { words.use_same.as_str().to_owned() };
-                    if clicked(&Button::new(label).id_salt("same_as_all").show(ui)) {
-                        now.same_as_all_apps = !pressed;
-                    }
+        if let Some(target) = Segmented::new(words.apply_to.clone(), Bind::given(now.target), &targets).show(ui).value().copied() {
+            now.target = target;
+        }
+    });
+    uncaptioned(status.clone()).id_salt("status").show(ui, |ui, _| {
+        Row::new().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
+            Text::new(status.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            if has_own {
+                let label = if pressed { words.keep_own.fill(&[("app", app)]) } else { words.use_same.as_str().to_owned() };
+                if clicked(&Button::new(label).id_salt("same_as_all").show(ui)) {
+                    now.same_as_all_apps = !pressed;
                 }
-            });
+            }
         });
     });
 }
