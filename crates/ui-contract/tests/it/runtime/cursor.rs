@@ -391,7 +391,7 @@ fn an_arrow_and_its_tool_icon_do_not_touch() {
 }
 
 /// Artwork remains visible through the crosshair and an accent cannot colour the neutral selection or hand; the precise
-/// painting crosshair is black on a white halo, its gap round the centre dot kept.
+/// painting crosshair and the four dots are black on a white halo, the crosshair's gap round the centre dot kept.
 #[trial]
 fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
     use craft_ui::primitives::DrawingCursorLook;
@@ -406,6 +406,7 @@ fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
         PaintedCursor::Grabbing,
         PaintedCursor::Crosshair,
         PaintedCursor::PreciseCrosshair,
+        PaintedCursor::FourDots,
         PaintedCursor::tool(IconId::new("brush"), Vec2::new(4.0, 20.0), None),
     ] {
         let image = painted(&mut frames, cursor.clone()).image.unwrap();

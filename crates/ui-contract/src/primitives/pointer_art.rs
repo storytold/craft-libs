@@ -51,11 +51,12 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
                 | PaintedCursor::Grabbing
                 | PaintedCursor::Crosshair
                 | PaintedCursor::PreciseCrosshair
+                | PaintedCursor::FourDots
                 | PaintedCursor::Tool { .. }
                 | PaintedCursor::PointerTool { .. }
         );
     let cross = matches!(cursor, PaintedCursor::Crosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. });
-    let black = cross || matches!(cursor, PaintedCursor::Tool { .. } | PaintedCursor::PreciseCrosshair);
+    let black = cross || matches!(cursor, PaintedCursor::Tool { .. } | PaintedCursor::PreciseCrosshair | PaintedCursor::FourDots);
     let tone = match cursor {
         PaintedCursor::Circle { tone, .. } | PaintedCursor::Outline { tone, .. } => *tone,
         _ => RingTone::Themed,
