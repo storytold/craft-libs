@@ -117,21 +117,39 @@ fn after_column(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, gap: f32, l
 
 /// The group's shared label column, and whether the group stacks.
 #[derive(Clone, Copy)]
-struct Shared {
+pub(super) struct Shared {
     /// The column's width: the widest label, capped against the room and the widest least control in the group
     /// unless the group stacks.
-    width: f32,
+    pub width: f32,
     /// A field of the group cannot fit its control beside the natural column: every row of the group puts its control
     /// under its label (a hidden label's control takes the row, a row after its control starts at the row's start).
-    stacked: bool,
+    pub stacked: bool,
 }
 
 /// The shared label column, capped against the room and the widest least control in the group, and whether the group
 /// stacks.
 fn shared_labels(ctx: &egui::Context, input: &LabelIn<'_>, gap: f32, own: f32) -> Option<Shared> {
+    let row = ColumnRow { control_min: input.control_min, bounded: !input.egui_cell && !input.content_row, leaf: input.leaf };
+    shared_column(ctx, gap, own, row)
+}
+
+/// What the shared label column reads of the row that reports to it.
+#[derive(Clone, Copy)]
+pub(super) struct ColumnRow {
+    /// The control's least width.
+    pub control_min: f32,
+    /// The row's width is the group's room, not its content's (no egui grid cell, no content-sized row).
+    pub bounded: bool,
+    /// The control is a leaf child, not a field's body.
+    pub leaf: bool,
+}
+
+/// The shared label column a row reporting `own` reads, capped against the room and the widest least control in the
+/// group as every labelled row of the group reads it, and whether the group stacks.
+pub(super) fn shared_column(ctx: &egui::Context, gap: f32, own: f32, row: ColumnRow) -> Option<Shared> {
     let width = crate::layout::ambient_width(ctx, &crate::layout::LABELS, own)?;
     let room = crate::layout::ambient_label_room(ctx).filter(|room| room.is_finite() && *room > 0.0);
-    let Some(room) = room.filter(|_| !input.egui_cell && !input.content_row) else { return Some(Shared { width, stacked: false }) };
+    let Some(room) = room.filter(|_| row.bounded) else { return Some(Shared { width, stacked: false }) };
     let known = crate::layout::ambient_existing_width(ctx, &crate::layout::LABEL_CONTROL).unwrap_or(0.0);
     let stack = crate::layout::ambient_existing_width(ctx, &crate::layout::LABEL_STACK).unwrap_or(0.0);
     // A row placed against the column before a later field stacks the group is placed again: its measure is of a
@@ -140,13 +158,13 @@ fn shared_labels(ctx: &egui::Context, input: &LabelIn<'_>, gap: f32, own: f32) -
         crate::layout::note_beside(ctx, &crate::layout::LABEL_STACK, 0.0);
         Some(Shared { width, stacked: false })
     };
-    if width <= room * 0.5 && width + gap + input.control_min <= room && known == 0.0 && stack == 0.0 {
+    if width <= room * 0.5 && width + gap + row.control_min <= room && known == 0.0 && stack == 0.0 {
         return unstacked(width);
     }
-    let least = crate::layout::ambient_width(ctx, &crate::layout::LABEL_CONTROL, input.control_min)?;
+    let least = crate::layout::ambient_width(ctx, &crate::layout::LABEL_CONTROL, row.control_min)?;
     // A field that cannot fit its natural shared column makes the whole group use the stacked layout.
-    let stack = if !input.leaf && width + gap + input.control_min > room {
-        crate::layout::ambient_width(ctx, &crate::layout::LABEL_STACK, input.control_min).unwrap_or(stack)
+    let stack = if !row.leaf && width + gap + row.control_min > room {
+        crate::layout::ambient_width(ctx, &crate::layout::LABEL_STACK, row.control_min).unwrap_or(stack)
     } else {
         stack
     };
@@ -167,6 +185,17 @@ struct Beside {
     natural: Vec2,
 }
 
+/// The least width a beside label's column keeps: an inspector's the width the env asks for
+/// ([`InspectorLabelColumn`]), a form's the width its own value asks for ([`FormLabelColumn`]); a glyph's none.
+pub(super) fn column_floor(env: &Env, glyph: bool) -> f32 {
+    match env.values.get::<LabelScheme>() {
+        _ if glyph => 0.0,
+        LabelScheme::Inspector => env.values.get::<InspectorLabelColumn>().least(),
+        LabelScheme::Form => env.values.get::<FormLabelColumn>().least(),
+        _ => 0.0,
+    }
+}
+
 /// Decides the column of a beside label of natural size `natural`: the group's column, or the label's own width.
 fn beside_column(
     ctx: &egui::Context,
@@ -176,15 +205,7 @@ fn beside_column(
     (gap, glyph): (f32, bool),
     mut natural: Vec2,
 ) -> Beside {
-    // An inspector's column keeps at least the width the env asks for ([`InspectorLabelColumn`]).
-    // A form's keeps the width its own value asks for ([`FormLabelColumn`]).
-    let floor = match env.values.get::<LabelScheme>() {
-        _ if glyph => 0.0,
-        LabelScheme::Inspector => env.values.get::<InspectorLabelColumn>().least(),
-        LabelScheme::Form => env.values.get::<FormLabelColumn>().least(),
-        _ => 0.0,
-    };
-    let own = natural.x.max(floor);
+    let own = natural.x.max(column_floor(env, glyph));
     // An inline form shares no label column unless it asks for one ([`CaptionColumn`]): each caption is as wide as its
     // own text.
     let shared = env.values.get::<LabelScheme>() != LabelScheme::Inline || env.values.get::<CaptionColumn>().shared();
@@ -387,7 +408,7 @@ pub(crate) fn control_after(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Plac
     leaf.after = input.side.layout == FieldLayout::After;
     leaf.trailing = input.trailing;
     leaf.named = !input.side.content_only(content);
-    leaf.colon = colon(env, input).filter(|_| leaf.named);
+    leaf.colon = colon(env, input.side, input.text).filter(|_| leaf.named);
     match &input.side.kind {
         LabelKind::Glyph(glyph) => leaf.glyph = Some(glyph.resolved(env.view())),
         _ => {
