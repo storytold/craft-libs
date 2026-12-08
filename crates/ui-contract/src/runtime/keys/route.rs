@@ -66,8 +66,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let canvas = if target.is_some() { None } else { unfocused_canvas(ctx) };
     // Space over the window's document canvas is the canvas's (its momentary Hand), not the activation of a control
     // focused elsewhere, such as the panel row clicked last: the reference application pans with Space wherever the
-    // keyboard is, short of a text field. A Space repeat activates no control either: the held key stays the shortcut's
-    // it fired, so a menu opened while it is held (the Hand's right-click menu) keeps its rows.
+    // keyboard is, short of a text field. A repeat of a Space that holds the Hand activates no control either: the key
+    // stays the command's it fired, so a menu opened while it is held (the Hand's right-click menu) keeps its rows.
     let plain_stop = !modal
         && !ctx.text_edit_focused()
         && target.as_ref().is_some_and(|rec| !rec.stop.text && !matches!(rec.stop.keys.owner, OwnerClass::Text | OwnerClass::Recorder));
@@ -82,7 +82,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                         .is_some_and(|(winner, root)| ours(winner.owner) || ours(root))
             })
         });
-    let canvas_space = |press: &Press| plain_stop && press.key == Key::Space && press.mods.is_none() && (press.repeat || over_canvas);
+    let holds_command = |press: &Press| press.repeat && press.release.is_some_and(|key| commands::board::holds_key(ctx, key));
+    let canvas_space = |press: &Press| plain_stop && press.key == Key::Space && press.mods.is_none() && (over_canvas || holds_command(press));
     // A key down when a modal layer opens or closes (the field's Enter that raised an alert, and its repeats) answers
     // nothing in either layer: it is held over until its release or a fresh press. `down` already holds this pass's
     // presses, so a key pressed fresh in this pass is not held over.

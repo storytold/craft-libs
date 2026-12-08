@@ -2061,21 +2061,26 @@ fn space_over_the_canvas_holds_the_hand_while_a_control_elsewhere_has_the_focus(
     assert_eq!(set.borrow().held(), None, "the Hand ends with the key");
 }
 
-/// With the pointer off the canvas Space stays the focused control's, once: its repeats while the key is held activate
-/// nothing more, so a menu opened while Space is held keeps its rows.
+/// The repeats of a Space that holds the Hand activate no control, wherever the pointer goes (a menu opened while Space
+/// is held keeps its rows); with the key up, a fresh Space off the canvas is the focused control's again.
 #[trial]
-fn space_off_the_canvas_activates_the_focused_control_once() {
+fn repeats_of_the_space_holding_the_hand_activate_no_control() {
     let log = Log::default();
     let (mut fixture, _, set, clicks) = canvas_beside_a_button(Probe::new("main", &log));
-    fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
-    let pressed = clicks.get();
-    assert!(pressed > 0, "Space activates the focused button");
-    assert_eq!(set.borrow().held(), None, "and holds no Hand");
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    let button = fixture.by_label("Elsewhere").expect("the button shows").center();
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space over the canvas holds the Hand");
+    fixture.frame(vec![pointer::moved(button)]).settle();
     for _ in 0..4 {
         fixture.frame(vec![craft_ui::testing::input::key_repeat(Key::Space, Modifiers::NONE)]).settle();
     }
-    assert_eq!(clicks.get(), pressed, "the held key's repeats do not activate it again");
+    assert_eq!(clicks.get(), 0, "the held key's repeats do not activate the focused button");
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "and the Hand stays held");
     fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(set.borrow().held(), None, "the Hand ends with the key");
+    fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    assert!(clicks.get() > 0, "a fresh Space off the canvas activates the focused button");
 }
 
 /// The fixture's command input with the Hand bound to H alone.
