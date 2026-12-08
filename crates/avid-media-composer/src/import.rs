@@ -83,7 +83,7 @@ pub fn import_with_checkpoint(bytes: &[u8], opts: &ImportOptions<'_>, report: &m
         bin: &bin,
         bin_uid: format!("{:016x}", membership.uid),
         p: Project::new(name),
-        attributes: Attributes { bin: &bin, entries_left: MAX_ATTRIBUTES, bytes_left: MAX_ATTRIBUTE_BYTES, visiting: BTreeSet::new() },
+        attributes: Attributes { bin: &bin, entries_left: MAX_ATTRIBUTES, bytes_left: MAX_ATTRIBUTE_BYTES, spent: false, visiting: BTreeSet::new() },
         sources: BTreeMap::new(),
         masters: HashMap::new(),
         unplaced: HashMap::new(),
@@ -214,6 +214,9 @@ struct Attributes<'b, 'a> {
     bin: &'b Bin<'a>,
     entries_left: usize,
     bytes_left: usize,
+    /// A budget ran out. A failed byte charge leaves a remainder, so this, not a zero count,
+    /// is what refuses every later read before it decodes.
+    spent: bool,
     visiting: BTreeSet<u32>,
 }
 
@@ -236,14 +239,18 @@ impl Attributes<'_, '_> {
             return Err(bad("cyclic or excessively nested attributes"));
         }
         // Spent: refuse before decoding, so each later clip does not parse the object again.
-        if self.entries_left == 0 || self.bytes_left == 0 {
+        if self.spent || self.entries_left == 0 {
             return Err(bad("the bin has more attributes than the import reads"));
         }
         let Decoded::Attributes { entries } = self.bin.decode(reference)? else {
             return Err(bad("an attribute reference does not reach attributes"));
         };
         for entry in entries {
-            self.entries_left = self.entries_left.checked_sub(1).ok_or_else(|| bad("the bin has more attributes than the import reads"))?;
+            let Some(left) = self.entries_left.checked_sub(1) else {
+                self.spent = true;
+                return Err(bad("the bin has more attributes than the import reads"));
+            };
+            self.entries_left = left;
             let name = entry.name.value.to_string();
             if name.len() > MAX_TEXT || name.contains('\0') {
                 return Err(bad("invalid attribute name"));
@@ -256,7 +263,11 @@ impl Attributes<'_, '_> {
                 AttributeValue::Bytes(_) => continue,
             };
             let cost = 128usize.saturating_add(name.len()).saturating_add(value.len());
-            self.bytes_left = self.bytes_left.checked_sub(cost).ok_or_else(|| bad("the bin's attributes exceed the import's byte budget"))?;
+            let Some(left) = self.bytes_left.checked_sub(cost) else {
+                self.spent = true;
+                return Err(bad("the bin's attributes exceed the import's byte budget"));
+            };
+            self.bytes_left = left;
             out.insert(name, value);
         }
         self.visiting.remove(&reference);
