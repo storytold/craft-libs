@@ -12,6 +12,7 @@ use craft_imaging::ui::adjust::{
 use craft_imaging::ui::curve::Curve;
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, Show as _};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
 
@@ -236,14 +237,10 @@ fn on_demand_fields_open_on_a_thumb_double_click_and_close_on_commit_escape_or_b
     assert!(state.borrow().in_black != start.in_black, "Enter commits the typed value");
     assert_eq!(named(&fixture, in_black), 0, "Enter closes the fields");
 
-    // Enter on a focused thumb opens them; Escape drops the draft and closes them.
+    // Enter on a focused thumb opens them; Escape drops the draft and closes them. A press on a thumb moves no focus, as
+    // in production: the focus is given as assistive technology and the keyboard give it.
     let gamma = thumb(&fixture, gamma_name);
-    fixture.click(&gamma).settle();
-    eprintln!(
-        "DIAG on_demand_fields_open_on_a_thumb_double_click_and_close_on_commit_escape_or_blur: focused after the gamma click = {:?}",
-        fixture.tree().name_of(fixture.tree().focused_key())
-    );
-    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    fixture.access(AccessActionKind::Focus, &gamma).key(Key::Enter, Modifiers::NONE).settle();
     assert!(named(&fixture, gamma_name) > 0, "Enter on a thumb opens the fields");
     assert!(focus_in_field(&fixture, gamma_name), "the focus is in the gamma field");
     fixture.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Escape, Modifiers::NONE).settle();
@@ -252,7 +249,7 @@ fn on_demand_fields_open_on_a_thumb_double_click_and_close_on_commit_escape_or_b
 
     // The focus leaving the fields closes them.
     let white = thumb(&fixture, in_white);
-    fixture.click(&white).key(Key::Enter, Modifiers::NONE).settle();
+    fixture.access(AccessActionKind::Focus, &white).key(Key::Enter, Modifiers::NONE).settle();
     assert!(focus_in_field(&fixture, in_white), "Enter on the input white thumb opens its field");
     let plot = fixture.by_label(words.histogram.as_str()).expect("the plot");
     fixture.click(&plot).settle();
@@ -260,7 +257,7 @@ fn on_demand_fields_open_on_a_thumb_double_click_and_close_on_commit_escape_or_b
 
     // The reset key still resets a thumb that opens.
     let black = thumb(&fixture, in_black);
-    fixture.click(&black).key(Key::Backspace, Modifiers::COMMAND).settle();
+    fixture.access(AccessActionKind::Focus, &black).key(Key::Backspace, Modifiers::COMMAND).settle();
     assert_eq!(state.borrow().in_black, Levels::identity(0.0..=255.0).in_black, "Cmd/Ctrl+Backspace resets the thumb to its default");
     assert_eq!(named(&fixture, in_black), 0, "the reset key opens nothing");
 }
