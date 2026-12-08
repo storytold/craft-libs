@@ -313,6 +313,16 @@ pub struct ToolHostResponse {
     pub urls: Vec<String>,
     /// Whether this call cancelled a running gesture.
     pub cancelled: bool,
+    /// The keys down in this pass, as the tool's [`ToolContext::held`] saw them ([`held`](Self::held)).
+    held: Vec<Key>,
+}
+
+impl ToolHostResponse {
+    /// Whether `key` was down in this pass, as the tool's [`ToolContext::held`] saw it: for an app that reads a held
+    /// key after the host ran (a modifier-like key that changes what its own overlay shows).
+    pub fn held(&self, key: Key) -> bool {
+        self.held.contains(&key)
+    }
 }
 
 /// Where and how the app opens its canvas menu, from [`ToolHostResponse::context`].
@@ -837,6 +847,7 @@ impl<'m> ToolHost<'m> {
         }
         // Requests belong to this run; a rerun starts with an empty queue and receives no frame events.
         response.urls = requests.urls;
+        response.held = down.clone();
         for chord in claimed_chords(state.claims) {
             keys::claim(&ctx, pass.id, chord);
         }
