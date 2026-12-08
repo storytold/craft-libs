@@ -13,7 +13,7 @@ use crate::host::Host;
 pub(super) fn theme_export(host: &mut dyn Host, params: &Map<String, Value>) -> Result<Value, CommandError> {
     let id = theme_or_shown(host, params)?;
     let path = text(params, "path")?.ok_or_else(|| CommandError::invalid("path"))?;
-    let written = host.export(&id, Path::new(path), flag(params, "replace")?)?;
+    let written = host.export(&id, &crate::export_path(Path::new(path)), flag(params, "replace")?)?;
     Ok(json!({ "theme": id.as_str(), "path": written.display().to_string() }))
 }
 

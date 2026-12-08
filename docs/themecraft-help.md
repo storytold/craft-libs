@@ -79,13 +79,13 @@ The Scene menu in the context bar picks what the preview shows: Components, Stat
 | Do | Menu | Shortcut |
 |---|---|---|
 | Start a theme | File › New Theme… | `Cmd+N` |
-| Open a file | File › Open… | `Cmd+O` |
+| Open a file | File › Open… (`.crafttheme` or `.json`), or drop it on the window | `Cmd+O` |
 | Save | File › Save | `Cmd+S` |
 | Save under a new name | File › Save As… | `Cmd+Shift+S` |
 | Save a copy and keep editing | File › Save a Copy… | `Cmd+Alt+S` |
 | Go back to the saved version | File › Revert to Saved | |
 | Put a theme file in the library | File › Add to Library | |
-| Give the theme to someone | File › Export › Theme File… | `Cmd+E` |
+| Give the theme to someone | File › Export › Theme File… (writes a `.crafttheme` file) | `Cmd+E` |
 | Name, variants, contrast | File › Theme Info… | `Cmd+I` |
 
 ThemeCraft keeps a draft of unsaved changes and restores it the next time you open the app. If the file changed on disk since you opened it, Save asks whether to Reload, Overwrite or Save As.

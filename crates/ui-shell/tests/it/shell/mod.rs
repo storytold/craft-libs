@@ -6,6 +6,7 @@ pub(crate) mod caption_button;
 pub(crate) mod document_window;
 pub(crate) mod embed;
 pub(crate) mod f6;
+pub(crate) mod launch_paths;
 pub(crate) mod opening;
 pub(crate) mod options_place;
 pub(crate) mod reveal;

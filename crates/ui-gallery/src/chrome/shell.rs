@@ -13,6 +13,8 @@ use crate::viewer::{Catalog, GalleryCommands, GallerySettings, PanelId, RecentCo
 use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_host::{AppInfo, Host};
 use craft_menu::HelpCommand;
+#[cfg(not(target_arch = "wasm32"))]
+use craft_platform::open::Intake;
 use craft_settings::Settings;
 use craft_theme::{AppId, AppSizes, ColorToken, ThemeId};
 use craft_theme_editor::{
@@ -211,6 +213,35 @@ impl Gallery {
         let Viewer { themes, theme_list, .. } = &mut self.viewer;
         let cx = DocumentCx::new(&mut self.suite, self.host.files(), &mut self.library, theme_list, &mut themes.sessions, &shown);
         step(&mut self.documents, cx)
+    }
+
+    /// Opens the theme file at `path` as Open does and shows it; whether it is shown. A file that cannot be read gives
+    /// a note and no document.
+    fn open_theme_file(&mut self, path: &std::path::Path, ctx: &egui::Context) -> bool {
+        let opened = self.documents_step(|documents, cx| documents.open_file(path, cx));
+        let shown = opened.show.is_some();
+        self.take_documents(opened, ctx);
+        shown
+    }
+
+    /// What a file dropped on the window does: a theme file opens like Open; an app's `sizes.json` loads in the
+    /// Developer workspace and is refused elsewhere.
+    fn take_dropped(&mut self, file: &OsFile, ctx: &egui::Context) {
+        match read_dropped(file, self.viewer.workspace) {
+            Dropped::Theme => match &file.path {
+                Some(path) => {
+                    self.open_theme_file(path, ctx);
+                }
+                None => self.notes.push(format!("{} has no path here; Open Theme opens files", file.name)),
+            },
+            Dropped::Sizes(sizes) => {
+                self.viewer.set_sizes(sizes);
+                // The panels and the window take the new layer in the next pass.
+                ctx.request_repaint();
+                self.notes.push(format!("Loaded {}", file.name));
+            }
+            Dropped::Refused(message) => self.notes.push(message),
+        }
     }
 
     /// Shows the document `key`: a theme through the library, a theme file from its session, or, when it is not open,
@@ -434,14 +465,35 @@ fn is_edit(event: &egui::Event) -> bool {
     !matches!(event, egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_) | egui::Event::PointerGone | egui::Event::WindowFocused(_))
 }
 
-/// The app layer a dropped `sizes.json` holds.
-fn read_dropped(file: &OsFile) -> Result<AppSizes, String> {
+/// What a dropped file holds.
+enum Dropped {
+    /// A theme file.
+    Theme,
+    /// An app's `sizes.json`.
+    Sizes(AppSizes),
+    /// Neither, with what to tell the user.
+    Refused(String),
+}
+
+/// The content of a dropped file: by its bytes, never its name.
+fn read_dropped(file: &OsFile, workspace: Workspace) -> Dropped {
     let bytes = match (&file.bytes, &file.path) {
         (Some(bytes), _) => bytes.to_vec(),
-        (None, Some(path)) => std::fs::read(path).map_err(|error| format!("{}: {error}", file.name))?,
-        (None, None) => return Err(format!("{}: the file has no content", file.name)),
+        (None, Some(path)) => match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => return Dropped::Refused(format!("{}: {error}", file.name)),
+        },
+        (None, None) => return Dropped::Refused(format!("{}: the file has no content", file.name)),
     };
-    parse_sizes(&file.name, &bytes)
+    if craft_theme::format::parse_shared(&bytes).is_ok() {
+        return Dropped::Theme;
+    }
+    match (parse_sizes(&file.name, &bytes), workspace) {
+        (Ok(sizes), Workspace::Developer) => Dropped::Sizes(sizes),
+        (Ok(_), _) => Dropped::Refused(format!("{} is an app's sizes file; it loads in the Developer workspace", file.name)),
+        (Err(error), Workspace::Developer) => Dropped::Refused(error),
+        (Err(_), _) => Dropped::Refused(format!("{} is not a theme file", file.name)),
+    }
 }
 
 /// The registered name of the component whose tab is in front and selected in the shown workspace's dock.
@@ -898,6 +950,18 @@ impl ShellApp for Gallery {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn opened(&mut self, ctx: &egui::Context, requests: Vec<Intake>) {
+        for request in requests {
+            if let Intake::Open(paths) = request {
+                self.viewer.workspace = Workspace::Theme;
+                for path in paths {
+                    self.open_theme_file(&path, ctx);
+                }
+            }
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(agents) = self.agents.as_mut() {
@@ -1028,12 +1092,10 @@ impl ShellApp for Gallery {
         {
             self.notes.push(format!("Nothing was copied: {error}"));
         }
-        if let Some(path) = self.viewer.wanted_file.take() {
-            let mut opened = self.documents_step(|documents, cx| documents.open_file(&path, cx));
-            if opened.show.is_none() {
-                opened.notes.push(format!("The theme file {} is not open; showing the default theme", path.display()));
-            }
-            self.take_documents(opened, ctx);
+        if let Some(path) = self.viewer.wanted_file.take()
+            && !self.open_theme_file(&path, ctx)
+        {
+            self.notes.push(format!("The theme file {} is not open; showing the default theme", path.display()));
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.drain_agents(ctx);
@@ -1094,24 +1156,17 @@ impl ShellApp for Gallery {
             };
             shell.body_label("Gallery").body(|ui, cx, window: &mut Window<'_>| body(ui, cx, window.viewer)).show(ui, window);
         };
+        let prompt = self.viewer.workspace.drop_prompt();
         let mut window = Window { viewer: &mut self.viewer, menus: &mut self.menus };
         let dropped = if in_theme {
             // Positional, so a drop target under the pointer (the Icons panel's) takes its files first.
-            DropVeil::new("Drop an app's sizes.json to load it").positional().show_with_files(ui, |ui, _| shell(ui, &mut window)).dropped.clone()
+            DropVeil::new(prompt).positional().show_with_files(ui, |ui, _| shell(ui, &mut window)).dropped.clone()
         } else {
             shell(ui, &mut window);
             None
         };
         if let Some(file) = dropped.as_ref().and_then(|dropped| dropped.files.first()) {
-            self.notes.push(match read_dropped(file) {
-                Ok(sizes) => {
-                    self.viewer.set_sizes(sizes);
-                    // The panels and the window take the new layer in the next pass.
-                    ui.ctx().request_repaint();
-                    format!("Loaded {}", file.name)
-                }
-                Err(message) => message,
-            });
+            self.take_dropped(file, ui.ctx());
         }
         if let Some(key) = self.viewer.picked_theme.take() {
             self.show_document(key, ui.ctx());

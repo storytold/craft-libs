@@ -158,3 +158,20 @@ fn refusals_carry_their_codes() {
     run(&mut ungranted, "theme.show", &json!({ "theme": SUITE_DEFAULT })).expect("built-ins read without the grant");
     assert_eq!(code_of(run(&mut ungranted, "theme.new", &json!({ "base": SUITE_DEFAULT, "name": "No Grant" }))), Code::NoLibrary);
 }
+
+#[test]
+fn an_export_without_an_extension_is_a_crafttheme_file_that_imports_back() {
+    let (_dir, mut host) = library();
+    let id = new_theme(&mut host, "Round Trip");
+    let out = tempfile::tempdir().expect("out");
+    let written = run(&mut host, "theme.exportTheme", &json!({ "theme": id.as_str(), "path": out.path().join("shared").display().to_string() }))
+        .expect("export");
+    let path = std::path::PathBuf::from(written["path"].as_str().expect("path"));
+    assert_eq!(path.extension().and_then(|e| e.to_str()), Some("crafttheme"));
+    let imported = run(&mut host, "library.import", &json!({ "path": path.display().to_string() })).expect("import");
+    assert_ne!(imported["theme"].as_str(), Some(id.as_str()), "the import is a copy under a free id");
+    // An earlier export's `.json` imports too.
+    let json_path = out.path().join("earlier.json");
+    std::fs::copy(&path, &json_path).expect("copy");
+    run(&mut host, "library.import", &json!({ "path": json_path.display().to_string() })).expect("import .json");
+}

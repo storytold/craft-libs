@@ -65,6 +65,14 @@ pub fn read_import(path: &Path) -> Result<Vec<u8>, CommandError> {
     }
 }
 
+/// The extension of a theme file written for sharing.
+pub const THEME_EXTENSION: &str = "crafttheme";
+
+/// `path` as `theme.exportTheme` writes it: a path with no extension gets `.crafttheme`.
+pub fn export_path(path: &Path) -> PathBuf {
+    if path.extension().is_some() { path.to_path_buf() } else { path.with_extension(THEME_EXTENSION) }
+}
+
 /// An exported built-in carries a reserved id: imported as a copy it becomes a new library theme, named as New Theme
 /// names one. `None` for any other file, which the library takes as it is.
 pub fn builtin_copy(bytes: &[u8], as_copy: bool) -> Option<Result<ThemeDef, CommandError>> {

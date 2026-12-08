@@ -30,7 +30,7 @@ const SIZES: &str = r#"{ "all": { "size.control.md": 40 } }"#;
 fn a_dropped_sizes_file_reaches_the_window_and_the_explanation_together() {
     let (mut store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
     let mut settings = store.get().clone();
-    settings.workspace = "theme".to_owned();
+    settings.workspace = "developer".to_owned();
     store.set(settings);
     let gallery = RefCell::new(Gallery::new(Catalog::linked(), Persisted::new(store, &report), craft_theme_store::SuiteClient::memory()));
     let show = |ui: &mut egui::Ui| gallery.borrow_mut().ui(ui);
@@ -681,4 +681,75 @@ fn the_basics_app_icons_select_lists_a_library_set_and_idle_frames_do_no_work() 
         fixture.idle(1);
         assert!(ran(&fixture).is_empty(), "an idle frame ran {:?}", ran(&fixture));
     }
+}
+
+/// The text of a theme file the way Export › Theme File writes the built-in `index`.
+fn exported_builtin(index: usize) -> String {
+    let file = craft_theme::format::to_file(&craft_theme::builtins()[index]).expect("a built-in is a file");
+    craft_theme::format::write(&file).expect("writes")
+}
+
+fn exported_file(dir: &Path) -> std::path::PathBuf {
+    let path = dir.join("exported.crafttheme");
+    std::fs::write(&path, exported_builtin(0)).expect("write");
+    path
+}
+
+/// A theme file dropped on the window opens as a document, in the Theme workspace as Open does.
+#[trial]
+fn a_dropped_theme_file_opens_as_a_theme_document() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = exported_file(tmp.path());
+    let (mut store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
+    let mut settings = store.get().clone();
+    settings.workspace = "theme".to_owned();
+    store.set(settings);
+    let gallery = RefCell::new(Gallery::new(Catalog::linked(), Persisted::new(store, &report), craft_theme_store::SuiteClient::memory()));
+    let show = |ui: &mut egui::Ui| gallery.borrow_mut().ui(ui);
+    let mut frames = Frames::new();
+    frames.screen(egui::vec2(1400.0, 900.0));
+    frames.idle(4, show);
+    let over = egui::pos2(700.0, 450.0);
+    let name = path.display().to_string();
+    frames.hover_files(&[name.as_str()]);
+    frames.frame(vec![pointer::moved(over)], show);
+    frames.drop_files(&[name.as_str()]);
+    frames.frame(vec![pointer::moved(over)], show);
+    frames.idle(3, show);
+    assert!(matches!(gallery.borrow().viewer().shown(), SessionKey::File(_)), "the dropped theme file is the shown document");
+}
+
+/// A file the OS hands over (a launch argument, Finder's Open With) opens as Open does, and an exported built-in
+/// added to the library becomes a copy under a new id.
+#[trial]
+fn an_opened_exported_built_in_is_added_to_the_library_as_a_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = exported_file(tmp.path());
+    let (gallery, mut fixture) = theme_workspace(tmp.path(), "");
+    let before = gallery.borrow().viewer().theme_list.iter().count();
+    gallery.borrow_mut().opened(fixture.ctx(), vec![craft_platform::open::Intake::Open(vec![path])]);
+    fixture.settle();
+    assert!(matches!(gallery.borrow().viewer().shown(), SessionKey::File(_)), "the file the OS opened is the shown document");
+    for name in ["File", "Add to Library"] {
+        let item = menu_item(&fixture, name);
+        fixture.click(&item).settle();
+    }
+    finish_jobs(fixture.ctx(), Duration::from_secs(2));
+    fixture.settle();
+    assert_eq!(gallery.borrow().viewer().theme_list.iter().count(), before + 1, "the library gained the copy");
+}
+
+/// An app's `sizes.json` dropped outside the Developer workspace is refused, naming where it loads, and changes nothing.
+#[trial]
+fn a_dropped_sizes_file_outside_the_developer_workspace_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (gallery, mut fixture) = theme_workspace(tmp.path(), "");
+    let over = egui::pos2(700.0, 450.0);
+    fixture.hover_files(&["sizes.json"]).frame(vec![pointer::moved(over)]).settle();
+    fixture.drop_with_bytes("sizes.json", SIZES.as_bytes()).frame(vec![pointer::moved(over)]).settle();
+    assert!(
+        fixture.texts().iter().any(|painted| painted.text.contains("it loads in the Developer workspace")),
+        "the refusal names the Developer workspace"
+    );
+    assert_eq!(*gallery.borrow_mut().frame_input().root.sizes, AppSizes::default(), "the window's layer is unchanged");
 }
