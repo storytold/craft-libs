@@ -150,7 +150,9 @@ pub fn name_from_parts(parts: &[NamePart], input: &NameInput, serial: u32, index
             NamePart::Date(_) if input.date.is_empty() => String::new(),
             NamePart::Date(order) => format_date(&input.date, order.format()),
         };
-        push_capped(&mut out, &v);
+        if !push_capped(&mut out, &v) {
+            break;
+        }
     }
     let mut name = sanitize(&out);
     if name.is_empty() {

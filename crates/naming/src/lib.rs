@@ -81,7 +81,7 @@ pub fn replace_reserved(s: &str) -> String {
 }
 
 fn sanitize(s: &str) -> String {
-    replace_reserved(s).trim().trim_matches('.').trim().to_string()
+    replace_reserved(s).trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string()
 }
 
 /// `%Y%m%d`-style formatting of an ISO local time. `%B` / `%b` are the English month name
@@ -243,13 +243,15 @@ pub fn expand(template: &str, input: &NameInput, seq: usize) -> String {
 pub const MAX_EXPANDED_BYTES: usize = 1 << 20;
 
 /// `s` appended to `out`, cut at a character boundary where `out` would pass [`MAX_EXPANDED_BYTES`].
-fn push_capped(out: &mut String, s: &str) {
+/// `false` when it was cut: the expansion is full and stops.
+fn push_capped(out: &mut String, s: &str) -> bool {
     let room = MAX_EXPANDED_BYTES.saturating_sub(out.len());
     let mut n = s.len().min(room);
     while !s.is_char_boundary(n) {
         n -= 1;
     }
     out.push_str(&s[..n]);
+    n == s.len()
 }
 
 /// The template's tokens replaced for `input` (no extension added, nothing sanitized). A bare
@@ -271,14 +273,12 @@ pub fn expand_tokens_with(template: &str, input: &NameInput, seq: usize, seq_wid
     let mut out = String::new();
     let mut rest = template;
     while let Some(i) = rest.find('{') {
-        if out.len() >= MAX_EXPANDED_BYTES {
+        if out.len() >= MAX_EXPANDED_BYTES || !push_capped(&mut out, &rest[..i]) {
             return out;
         }
-        push_capped(&mut out, &rest[..i]);
         let Some(j) = rest[i..].find('}') else {
             push_capped(&mut out, &rest[i..]);
-            rest = "";
-            break;
+            return out;
         };
         let tok = &rest[i + 1..i + j];
         let (name, arg) = tok.split_once(':').map(|(a, b)| (a, Some(b))).unwrap_or((tok, None));
@@ -295,6 +295,7 @@ pub fn expand_tokens_with(template: &str, input: &NameInput, seq: usize, seq_wid
                     let w: usize = arg.and_then(|a| a.parse().ok()).unwrap_or(seq_width).min(9);
                     format!("{seq:0w$}")
                 }
+                "date" if input.date.is_empty() => String::new(),
                 "date" => format_date(&input.date, arg.unwrap_or("%Y%m%d")),
                 "folder" => input.folder.clone(),
                 "camera" => input.camera.clone(),
@@ -307,7 +308,9 @@ pub fn expand_tokens_with(template: &str, input: &NameInput, seq: usize, seq_wid
                 _ => format!("{{{tok}}}"),
             },
         };
-        push_capped(&mut out, &v);
+        if !push_capped(&mut out, &v) {
+            return out;
+        }
         rest = &rest[i + j + 1..];
     }
     push_capped(&mut out, rest);
