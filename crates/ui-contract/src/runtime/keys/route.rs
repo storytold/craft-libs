@@ -82,9 +82,15 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                         .is_some_and(|(winner, root)| ours(winner.owner) || ours(root))
             })
         });
-    let holds_command = |press: &Press| press.repeat && press.release.is_some_and(|key| commands::board::holds_key(ctx, key));
-    let canvas_space =
-        |press: &Press| plain_stop && press.key == Key::Space && press.mods.is_none() && ((over_canvas && !press.repeat) || holds_command(press));
+    let fresh_space = |press: &Press| press.key == Key::Space && press.mods.is_none() && !press.repeat;
+    // A fresh canvas Space of this batch fires its command only after the routing, so its repeats in the same batch
+    // follow it, as they would once the board holds the key.
+    let begun_here: Vec<Key> = batch.presses.iter().filter(|press| over_canvas && fresh_space(press)).filter_map(|press| press.release).collect();
+    let holds_command =
+        |press: &Press| press.repeat && press.release.is_some_and(|key| begun_here.contains(&key) || commands::board::holds_key(ctx, key));
+    let canvas_space = |press: &Press| {
+        plain_stop && press.key == Key::Space && press.mods.is_none() && ((over_canvas && fresh_space(press)) || holds_command(press))
+    };
     // A key down when a modal layer opens or closes (the field's Enter that raised an alert, and its repeats) answers
     // nothing in either layer: it is held over until its release or a fresh press. `down` already holds this pass's
     // presses, so a key pressed fresh in this pass is not held over.
