@@ -592,6 +592,20 @@ pub struct ThumbSizes {
     pub card: f32,
     /// The samples of a thumbnail size choice in a panel's options dialog (Layers, Channels, Paths).
     pub sample: ThumbSamples,
+    /// The boxes a fitted thumbnail's picture keeps its own shape in (a Layers panel's layer pictures).
+    pub fit: ThumbFits,
+}
+
+/// The square boxes a fitted thumbnail's picture fits into at the three thumbnail settings, in logical pixels, inside
+/// the thumbnail's frame: the picture's longer side is the box's side.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThumbFits {
+    /// The box of the small size.
+    pub sm: f32,
+    /// The box of the medium size.
+    pub md: f32,
+    /// The box of the large size.
+    pub lg: f32,
 }
 
 /// The sample pictures beside the three thumbnail size choices of a panel's options dialog, in logical pixels: larger
