@@ -14,6 +14,7 @@ pub(super) struct FilterDividerStyle {
 }
 
 #[derive(craft_ui::contract::Component)]
+#[component(sample = FilterDivider::new)]
 pub(super) struct FilterDivider {
     #[common]
     common: Common,
