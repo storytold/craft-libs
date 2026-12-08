@@ -16,18 +16,27 @@ const NOT_IN_THE_SAMPLER: &[ColorToken] = &[
     ColorToken::SurfaceCanvasPattern,
     // The shell's start screen only.
     ColorToken::SurfacePage,
+    // The timeline's lanes, which the sampler does not show.
+    ColorToken::SurfaceLane,
     // No reader: shadows take the elevation's own colour.
     ColorToken::SurfaceShadow,
+    // The outline of a view ganged to another: a timeline's linked views only.
+    ColorToken::LineFocusWeak,
     // The canvas handle look only, which the draw crate's transform box uses.
     ColorToken::AccentHover,
-    // Direct token reads, not traced (FW-381): the text highlight and the page find marks read the colour as a plain
-    // token.
-    ColorToken::StateMatch,
+    // Status text on neutral rows: a list row in a status tone and a tile's failure mark, which the sampler does not show.
+    ColorToken::StatusGoodOnNeutral,
+    ColorToken::StatusWarnOnNeutral,
+    ColorToken::StatusBadOnNeutral,
+    ColorToken::StatusInfoOnNeutral,
+    // A direct token read, not traced (FW-381): the page find marks read the current match as a plain token.
     ColorToken::StateMatchCurrent,
     // Overlays of canvas tools the sampler's canvas does not run: review cursors, the pen and crop lines, the
-    // gradient and transform handles, the brush trail.
+    // drafts of drawn or moved shapes, the canvas text caret, the gradient and transform handles, the brush trail.
     ColorToken::OverlayCursor,
     ColorToken::OverlayLine,
+    ColorToken::OverlayGhost,
+    ColorToken::OverlayCaret,
     ColorToken::OverlayHandleStroke,
     ColorToken::OverlayTrail,
     // The categorical series fill the node graph's kinds and one range slider each, which the sampler does not show.
@@ -39,6 +48,11 @@ const NOT_IN_THE_SAMPLER: &[ColorToken] = &[
     ColorToken::DataSeries5,
     ColorToken::DataSeries6,
     ColorToken::DataSeries7,
+    // Timeline clips and panes, which the sampler does not show.
+    ColorToken::DataClipCaption,
+    ColorToken::DataClipCaptionSelected,
+    ColorToken::DataClipNeutral,
+    ColorToken::DataPaneGap,
     // Bevels: only a bevel theme (`craft.classic`) draws them, and the sampler runs the default theme.
     ColorToken::EdgeLight,
     ColorToken::EdgeDark,

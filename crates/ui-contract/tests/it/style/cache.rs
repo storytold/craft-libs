@@ -1,6 +1,6 @@
 //! The style cache, the env key and app style replacements.
 
-use craft_theme::{ColorToken, Contrast, ContrastChoice, ControlSize, Mode, ModeChoice, Variant};
+use craft_theme::{ColorToken, Contrast, ContrastChoice, ControlSize, Mode, ModeChoice, SizeValue, Variant};
 use craft_ui::runtime::env::{Env, RootEnv, system_appearance, system_text_scale};
 use craft_ui::style::{ColorWalk, ComponentStyle, Metrics, SlotPath, SlotSource, SlotState, StyleColor, StyleColors as _, StyleCx, StyleKey};
 use craft_ui::testing::style::{report_os_contrast, report_os_text_scale, root_token_resolves, style_of, tokens, trace_of, with_cx};
@@ -90,6 +90,29 @@ fn a_trace_costs_one_traced_style_run_per_type_and_key() {
         let _ = style_of(&frames.ctx, cx, FirstKey, accent);
     });
     assert_eq!(BUILDS.load(Ordering::SeqCst), 2, "later traces and the real style build nothing");
+}
+
+#[trial]
+fn fresh_roots_reuse_default_tokens_and_keep_custom_sizes_independent() {
+    let mut frames = Frames::new();
+    frames.frame(vec![], |_| {});
+    let first = root_token_resolves(&frames.ctx);
+    for _ in 0..3 {
+        frames.root(RootEnv::new());
+        frames.frame(vec![], |_| {});
+    }
+    assert_eq!(root_token_resolves(&frames.ctx), first, "new roots with default sizes reuse the cached tokens");
+
+    let mut custom = RootEnv::new();
+    Arc::make_mut(&mut custom.sizes).all.insert("size.control.md".into(), SizeValue::Number(36.0));
+    assert!(RootEnv::new().sizes.is_empty(), "a custom override leaves default roots unchanged");
+    frames.root(custom);
+    frames.frame(vec![], |_| {});
+    assert_eq!(root_token_resolves(&frames.ctx), first + 1, "custom sizes resolve separately");
+
+    frames.root(RootEnv::new());
+    frames.frame(vec![], |_| {});
+    assert_eq!(root_token_resolves(&frames.ctx), first + 1, "the previous default tokens are still cached");
 }
 
 /// The OS's appearance reaches the root tokens through the system reader: the colour scheme egui's integration

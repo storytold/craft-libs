@@ -104,6 +104,21 @@ impl UiTokens {
         UiTokens { key, tokens, groups, contrast, density, icons, app_icons, traced: Arc::default() }
     }
 
+    /// The set a message box reads in (`ThemeScope::message_box`): its body, strong body and label text at the message
+    /// text's size (`typography.message_body`), its heading in the message title's style (`typography.message_title`)
+    /// and its footer buttons `size.dialog.message_button` high. Every other token is this set's.
+    pub(crate) fn message_box(&self) -> Self {
+        let mut tokens = (*self.tokens).clone();
+        let t = &mut tokens.typography;
+        let body = t.message_body;
+        t.body = body;
+        t.body_strong = craft_theme::TypeStyle { size: body.size, line_height: body.line_height, ..t.body_strong };
+        t.label = craft_theme::TypeStyle { size: body.size, line_height: body.line_height, ..t.label };
+        t.heading = t.message_title;
+        tokens.size.dialog.button_height = tokens.size.dialog.message_button;
+        Self::with_icons(Arc::new(tokens), self.contrast, self.density, self.icons.clone(), self.app_icons.clone())
+    }
+
     /// The trace set of this one: every colour role holds a sentinel of its own (`style::trace`), everything else is
     /// this set's. Built once per set. Its key is this key with a trace mark folded in, as the traced style
     /// context's `EnvKey` is, so the style and token-group caches keep traced entries beside the real ones.

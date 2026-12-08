@@ -2,7 +2,7 @@
 
 use crate::contract::{Access, Animate as _, Common, Component, Cx, MeasureCx, Numeric, PaintUi, Role, Styled as _, WordSetCx as _};
 use crate::primitives::PaintShape;
-use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
+use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TrackLook};
 use craft_behavior::{Flow, Metrics, Sense};
 use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{Stateful, Variant};
@@ -94,8 +94,20 @@ fn dashes(width: f32, thickness: f32) -> Vec<(f32, f32)> {
     spans
 }
 
-/// The track of a bar: the sunken surface with `radius` corners.
-fn bar_track(cx: &StyleCx<'_>, radius: CornerRadius) -> SurfaceLook {
+/// The groove of a bar: two value-track grooves thick, its unfilled part the sunken colour. The well around it is
+/// [`bar_well`].
+pub fn bar_track(cx: &StyleCx<'_>) -> TrackLook {
+    let colors = &cx.tokens.color;
+    let mut track = cx.track();
+    let sunken = cx.color(colors.surface.sunken);
+    track.unfilled = Stateful::new(sunken);
+    track.thickness = cx.tokens.size.groove * THICKNESS_IN_GROOVES;
+    track
+}
+
+/// The well of a bar (a progress bar's track, a level meter's well): the sunken surface with `radius` corners, its edge
+/// the control edge on a flat theme and the bevel on a bevelled one.
+pub fn bar_well(cx: &StyleCx<'_>, radius: CornerRadius) -> SurfaceLook {
     let colors = &cx.tokens.color;
     let edge = cx.kind_edge(SurfaceKind::Sunken, Stateful::new(cx.color(colors.line.control_edge)));
     SurfaceLook::new(Stateful::new(cx.color(colors.surface.sunken)))
@@ -118,7 +130,7 @@ impl Component for Progress {
         let radius = crate::style::UiTokens::corner(cx.tokens.shape.radius.pill);
         ProgressStyle {
             metrics: Metrics::new(),
-            bar: bar_track(cx, radius),
+            bar: bar_well(cx, radius),
             thickness: cx.tokens.size.groove * THICKNESS_IN_GROOVES,
             fill: cx.variant_look().fill,
             radius,

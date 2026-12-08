@@ -7,7 +7,7 @@ use craft_ui::runtime::env::UnitKind;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{click, drag};
 use craft_ui::testing::{Frames, trial};
-use craft_ui::text::{NumberField, NumberPick};
+use craft_ui::text::{FieldLook, NumberField, NumberPick};
 use egui::{Event, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::ops::RangeInclusive;
@@ -219,6 +219,15 @@ fn typed(host: Option<Arc<Host>>, kind: Option<UnitKind>, text: &str) -> Option<
 
 /// A field set up by `configure` under `host`'s locale, with `text` typed over its value and committed.
 fn typed_with(host: Option<Arc<Host>>, text: &str, configure: impl for<'a> Fn(NumberField<'a>) -> NumberField<'a>) -> Option<f64> {
+    typed_with_states(host, text, configure).1
+}
+
+/// The bound model after typing but before Enter, and after the commit, through the same real field fixture.
+fn typed_with_states(
+    host: Option<Arc<Host>>,
+    text: &str,
+    configure: impl for<'a> Fn(NumberField<'a>) -> NumberField<'a>,
+) -> (Option<f64>, Option<f64>) {
     let mut frames = Frames::new();
     if let Some(host) = host {
         frames.host(host);
@@ -235,9 +244,24 @@ fn typed_with(host: Option<Arc<Host>>, text: &str, configure: impl for<'a> Fn(Nu
     frames.frame(vec![key_press(Key::A, Modifiers::COMMAND)], &mut show);
     frames.frame(vec![Event::Text(text.into())], &mut show);
     frames.idle(1, &mut show);
+    let before_enter = *value.borrow();
     frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
     frames.idle(3, &mut show);
-    value.into_inner()
+    (before_enter, value.into_inner())
+}
+
+#[trial]
+fn an_absolute_plus_field_keeps_expressions_and_relative_products() {
+    assert_eq!(typed_with_states(None, "+4", |field| field), (Some(START), Some(14.0)), "relative addition waits for Enter");
+    assert_eq!(
+        typed_with_states(None, "+4", |field| field.leading_plus_absolute(true)),
+        (Some(4.0), Some(4.0)),
+        "absolute plus applies before Enter"
+    );
+    assert_eq!(typed_with(None, "+4", |field| field), Some(14.0), "ordinary fields retain relative addition");
+    for (text, expected) in [("+4", 4.0), ("10+5", 15.0), ("2*3", 6.0), ("70-3", 67.0), ("100/4", 25.0), ("*2", 20.0), ("/2", 5.0)] {
+        assert_eq!(typed_with(None, text, |field| field.leading_plus_absolute(true)), Some(expected), "{text}");
+    }
 }
 
 /// Under a decimal-comma locale the comma is the decimal separator.
@@ -440,6 +464,94 @@ fn a_named_value_shows_its_row_label_and_the_typed_name_commits_it() {
     fixture.click(&field).settle();
     fixture.key(Key::A, Modifiers::COMMAND).type_text("metrics").key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(*value.borrow(), NamedOr::Named(Metrics), "the typed name commits the name");
+}
+
+/// The fields [`a_whole_percent_field_takes_a_typed_key_only_if_its_draft_keeps_it`] types into.
+#[derive(Clone, Copy, Debug)]
+enum KeyField {
+    /// Whole-percent typing on the field's own codec.
+    WholePercent,
+    /// Whole-percent typing on a zoom codec that takes no sign.
+    Zoom,
+    /// Whole-percent typing on a zoom codec that takes a minus.
+    SignedZoom,
+    /// Whole-percent typing on a field with a named preset.
+    Named,
+    /// A field with a named preset and no whole-percent typing.
+    NamedOpen,
+}
+
+/// `key` typed over the whole text of a `kind` field showing 25: whether the pass refused it, and the text before and
+/// after.
+fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
+    use craft_behavior::{NumberCodec, Reader};
+    use craft_ui::runtime::frame;
+    use craft_ui::text::NamedOr;
+    let id = std::rc::Rc::new(Cell::new(egui::Id::NULL));
+    let shown_id = id.clone();
+    let mut number = Some(25.0);
+    let mut named = NamedOr::<Metrics>::Number(25.0);
+    let presets = vec![Entry::new(NumberPick::Choice(METRICS_ROW), "Metrics"), Entry::new(NumberPick::Number(50.0), "50")];
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let zoom = |signed: bool| {
+            let codec = NumberCodec::new(Reader::new(), 0).zoom_typing();
+            if signed { codec.signed_zoom() } else { codec }
+        };
+        let plain = NumberField::new("Share", Bind::bound(&mut number)).id_salt("share");
+        let words = NumberField::named("Share", Bind::bound(&mut named)).id_salt("share").presets(&presets);
+        let shown = match kind {
+            KeyField::WholePercent => plain.whole_percent_typing(true).show(ui).response.id,
+            KeyField::Zoom => plain.codec(zoom(false)).whole_percent_typing(true).show(ui).response.id,
+            KeyField::SignedZoom => plain.codec(zoom(true)).whole_percent_typing(true).show(ui).response.id,
+            KeyField::Named => words.whole_percent_typing(true).show(ui).response.id,
+            KeyField::NamedOpen => words.show(ui).response.id,
+        };
+        shown_id.set(shown);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Share").expect("the field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).settle();
+    let before = fixture.tree().value(id.get()).unwrap_or_default().to_owned();
+    frame::take_output(fixture.ctx());
+    fixture.type_text(key).settle();
+    let refused = frame::take_output(fixture.ctx()).refused;
+    (refused, before, fixture.tree().value(id.get()).unwrap_or_default().to_owned())
+}
+
+/// A whole-percent field takes a typed key only if the field's own rule keeps it in the draft too: what it takes
+/// replaces the selection, and what it refuses leaves the text and goes silently, with no refusal for the app to play
+/// an alert for. Over a zoom codec `%` and an unsigned `-` are refused rather than typed over the selection and then
+/// dropped; a signed zoom keeps its `-`; a named preset's letters are refused under whole-percent typing and still
+/// typed without it (photocraft#17610).
+#[trial]
+fn a_whole_percent_field_takes_a_typed_key_only_if_its_draft_keeps_it() {
+    use KeyField::{Named, NamedOpen, SignedZoom, WholePercent, Zoom};
+    let rows: [(KeyField, &str, bool); 13] = [
+        (WholePercent, "7", true),
+        (WholePercent, "-", true),
+        (WholePercent, "%", true),
+        (WholePercent, ".", false),
+        (WholePercent, "a", false),
+        (Zoom, "5", true),
+        (Zoom, "%", false),
+        (Zoom, "-", false),
+        (Zoom, ".", false),
+        (SignedZoom, "-", true),
+        (Named, "5", true),
+        (Named, "m", false),
+        (NamedOpen, "m", true),
+    ];
+    for (kind, key, taken) in rows {
+        let (refused, before, after) = key_over(kind, key);
+        if taken {
+            assert!(!refused, "{kind:?} {key:?}: a taken key is no refusal");
+            assert_eq!(after, key, "{kind:?} {key:?}: the key replaces the selection");
+        } else {
+            assert!(!refused, "{kind:?} {key:?}: the refused key goes without an alert");
+            assert_eq!(after, before, "{kind:?} {key:?}: the refused key leaves the text");
+        }
+    }
 }
 
 /// A value the binding's check calls an error stays: the commit goes through, the field reads invalid and its row shows
@@ -792,6 +904,171 @@ fn arrow_keys_step_from_a_typed_sum() {
     fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(10.0), "Arrow Down steps back");
     assert!(fixture.focused_stop().is_some_and(|(stop, _)| stop == id.get()), "the field keeps focus");
+
+    let mut rig = Rig::new(3.0, None);
+    rig.focus();
+    rig.key(Key::A, Modifiers::COMMAND);
+    rig.frame(vec![Event::Text("abc".into())]);
+    rig.key(Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(3.0), "an invalid draft cannot be stepped");
+    assert!(rig.frames.texts().iter().any(|text| text.text == "abc"), "the invalid draft stays visible");
+}
+
+/// The inline scrub underline follows the installed face's descent, not the bottom of its line box.
+#[trial]
+fn an_inline_scrub_underline_sits_at_the_fonts_descent() {
+    use craft_ui::testing::{Fixture, pointer};
+    use egui::Shape;
+    let mut fixture = Fixture::new(|ui| {
+        NumberField::new("Size", Bind::given(Some(10.0))).look(FieldLook::Inline).show(ui);
+    });
+    fixture.settle();
+    // Give the installed test face a generous line gap in memory. Its existing font bytes remain the fixture; the gap
+    // makes the line-box bottom observably different from the baseline plus descent.
+    let mut definitions = fixture.ctx().fonts(|fonts| fonts.definitions().clone());
+    let name = definitions.families.get(&egui::FontFamily::Proportional).and_then(|names| names.first()).expect("a proportional face").clone();
+    let face = definitions.font_data.get_mut(&name).expect("the leading face");
+    let data = std::sync::Arc::make_mut(face);
+    let mut bytes = data.bytes().to_vec();
+    let tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+    let offset = |tag: &[u8; 4]| {
+        (0..tables).find_map(|i| {
+            let at = 12 + i * 16;
+            (&bytes[at..at + 4] == tag).then(|| u32::from_be_bytes(bytes[at + 8..at + 12].try_into().expect("offset")) as usize)
+        })
+    };
+    let head = offset(b"head").expect("font head");
+    let hhea = offset(b"hhea").expect("font horizontal metrics");
+    let os2 = offset(b"OS/2");
+    let em = u16::from_be_bytes([bytes[head + 18], bytes[head + 19]]).min(i16::MAX as u16) as i16;
+    bytes[hhea + 8..hhea + 10].copy_from_slice(&em.to_be_bytes());
+    if let Some(os2) = os2 {
+        bytes[os2 + 72..os2 + 74].copy_from_slice(&em.to_be_bytes());
+    }
+    data.font = std::sync::Arc::new(bytes);
+    fixture.ctx().set_fonts(definitions);
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the inline field is accessible");
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(field.center())]);
+    let text = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text().contains("10") => Some(text),
+            _ => None,
+        })
+        .expect("the value is painted");
+    let row = text.galley.rows.first().expect("the value has a row");
+    let glyph = row.row.glyphs.first().expect("the value has glyphs");
+    let font = &text.galley.job.sections.first().expect("the run has a format").format.font_id;
+    let descent = craft_ui::testing::text::font_descent(fixture.ctx(), font).expect("the face has vertical metrics");
+    let baseline = text.pos.y + row.pos.y + glyph.pos.y;
+    let bounds = text.galley.rect.translate(text.pos.to_vec2());
+    assert!((bounds.bottom() - baseline - descent).abs() > 0.5, "the fixture separates the line bottom from the font descent");
+    let underline = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::LineSegment { points: [a, b], .. }
+                if (a.x - bounds.left()).abs() < 1.0 && (b.x - bounds.right()).abs() < 1.0 && (a.y - b.y).abs() < 0.5 =>
+            {
+                Some(a.y)
+            }
+            _ => None,
+        })
+        .expect("hover paints the value underline");
+    assert!(descent > 0.0, "the face descends below its baseline");
+    assert!((underline - baseline - descent).abs() < 0.5, "underline {underline}, baseline {baseline}, descent {descent}");
+}
+
+#[trial]
+fn an_inline_field_opens_with_its_value_selected_and_leaves_its_edit_on_enter() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(Some(10.0)));
+    let rerun = Rc::new(Cell::new(false));
+    let (held, asks) = (value.clone(), rerun.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        NumberField::new("Size", Bind::bound(&mut now)).look(FieldLook::Inline).show(ui);
+        held.set(now);
+        if asks.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the step's frame runs twice");
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the inline field");
+    fixture.drag_at(field.center(), Vec2::new(30.0, 0.0)).settle();
+    let scrubbed = value.get().expect("a value");
+    assert!(scrubbed > 10.0, "a drag scrubs the idle field");
+    assert!(fixture.focused_stop().is_none(), "scrubbing does not enter edit");
+    let field = fixture.by_label("Size").expect("the scrubbed field");
+    fixture.advance(1.0).click(&field).settle();
+    fixture.type_text("2+3").settle();
+    assert_eq!(value.get(), Some(scrubbed), "typing replaces the selected value without applying the draft");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(5.0), "Enter applies the replacement");
+    assert!(fixture.focused_stop().is_none(), "Enter leaves the edit, as a hot number does");
+    let field = fixture.by_label("Size").expect("the applied field");
+    fixture.advance(1.0).click(&field).settle();
+    fixture.type_text("4").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(4.0), "a click back in selects the whole value again, so typing replaces it");
+    let field = fixture.by_label("Size").expect("the retyped field");
+    fixture.advance(1.0).click(&field).settle();
+    rerun.set(true);
+    fixture.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)]);
+    assert_eq!(fixture.passes(), 2, "the step's frame ran twice");
+    rerun.set(false);
+    fixture.settle();
+    assert_eq!(value.get(), Some(5.0), "an arrow applies its step immediately");
+    fixture.type_text("7").settle();
+    assert_eq!(value.get(), Some(5.0), "a typed number waits for Enter");
+    fixture.type_text("+1").settle();
+    assert_eq!(value.get(), Some(5.0), "the typed sum waits for Enter");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(8.0), "typing replaced the selected stepped value");
+}
+
+/// An inline field in a window in the background that a host drives (a control channel) has the focus only on the
+/// frames that carry the input: Left moves the caret from the end of the clicked value instead of stepping it, Backspace
+/// takes the digit before the caret, nothing applies before Enter, and a click still selects the whole value.
+#[trial]
+fn an_inline_field_in_a_background_window_keeps_its_caret_keys_and_selection_between_inputs() {
+    use craft_ui::testing::{Fixture, pointer};
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(Some(125.0)));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        NumberField::new("Size", Bind::bound(&mut now)).look(FieldLook::Inline).fixed_decimals(0).show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    let background = |fixture: &mut Fixture| {
+        fixture.frame(vec![pointer::window_blurred()]);
+        fixture.idle(4);
+        fixture.frame(vec![Event::WindowFocused(true)]);
+    };
+    let field = fixture.by_label("Size").expect("the inline field");
+    fixture.click(&field);
+    background(&mut fixture);
+    for key in [Key::ArrowLeft, Key::ArrowLeft, Key::Backspace] {
+        fixture.key(key, Modifiers::NONE);
+        background(&mut fixture);
+        assert_eq!(value.get(), Some(125.0), "nothing applies before Enter ({key:?})");
+    }
+    fixture.type_text("7");
+    background(&mut fixture);
+    assert_eq!(value.get(), Some(125.0), "the typed digit waits for Enter");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(725.0), "125 with its first digit replaced");
+
+    // An inline field leaves its edit on Enter, so the next click starts one.
+    let field = fixture.by_label("Size").expect("the edited field");
+    fixture.advance(1.0).click(&field);
+    background(&mut fixture);
+    fixture.type_text("7");
+    background(&mut fixture);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(7.0), "the click selected the whole value, so typing replaced it");
 }
 
 /// A drag on the popup slider of a field whose app applies each update, as the Layers panel's Opacity does, runs each
@@ -1055,6 +1332,26 @@ fn a_percent_field_shows_the_decimals_its_caller_commits() {
     assert!(default.iter().any(|text| text == "10.0"), "with no decimals set the field shows 10.0%: {default:?}");
 }
 
+/// A floor label is displayed at rest while editing still uses and commits the numeric value.
+#[trial]
+fn floor_text_keeps_the_underlying_number_editable() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let value = Rc::new(RefCell::new(-96.0_f64));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = held.borrow_mut();
+        NumberField::named("Level", Bind::bound(&mut *value)).range(-96.0..=15.0).floor_text("floor").show(ui);
+    });
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|text| text.text.contains("floor")), "the floor is shown");
+    let field = fixture.by_label("Level").expect("level field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("-12").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(*value.borrow() > -96.0, "typing commits a number above the floor");
+    assert!(!fixture.texts().iter().any(|text| text.text.contains("floor")), "the floor label leaves when the value rises");
+}
+
 /// How many times Enter in a focused number field, after a typed 12, reached the scope's default action, and the value
 /// it committed, under the root's `NumberEnter`; and how many times Enter in a plain text field beside it did.
 fn enter_reaches_the_default(enter: craft_ui::text::NumberEnter) -> (u32, Option<f64>, u32) {
@@ -1137,6 +1434,2122 @@ fn changing_a_number_fields_edit_target_clears_the_old_draft_with_equal_values()
         fixture.key(Key::A, Modifiers::COMMAND).type_text("5+8").key(Key::Enter, Modifiers::NONE).settle();
         assert_eq!((values[0].get(), values[1].get()), (Some(START), Some(13.0)));
     }
+}
+
+/// A side-label scrub stays canceled under its press when the edit target changes to one with the same given value.
+#[trial]
+fn changing_a_number_fields_edit_target_keeps_its_caption_scrub_canceled_until_release() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_events) = (target.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let out = NumberField::new("Size", Bind::given(Some(START))).id_salt("size").edit_target(shown_target.get()).scrub_by_label().show(ui);
+            shown_events.borrow_mut().extend(out.edit.events);
+        });
+    });
+    fixture.settle();
+    let label = fixture.by_role(Role::LABEL).first().map(|target| target.center()).expect("the side label is shown");
+    fixture.drag_hold_at(label, Vec2::new(40.0, 0.0));
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "the caption scrubs the first target");
+    events.borrow_mut().clear();
+
+    target.set(1);
+    fixture.settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "the target change cancels the scrub");
+    assert!(
+        !events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. } | EditEvent::Commit { .. })),
+        "the target change proposes and commits nothing"
+    );
+    events.borrow_mut().clear();
+    let end = label + Vec2::new(80.0, 0.0);
+    fixture.frame(vec![Event::PointerMoved(end)]).settle();
+    assert!(events.borrow().is_empty(), "further movement emits nothing");
+    fixture.release_at(end).settle();
+    assert!(events.borrow().is_empty(), "the release emits nothing");
+
+    fixture.drag_at(label, Vec2::new(40.0, 0.0));
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "a new press can scrub the new target");
+}
+
+/// A held caption press stays blocked as its arena moves before and after a target switch.
+#[trial]
+fn a_remapped_caption_press_cannot_scrub_a_new_edit_target() {
+    use craft_behavior::{CanvasTransform, EditEvent};
+    use craft_ui::contract::{ContainerProps, Role};
+    use craft_ui::testing::Fixture;
+    use craft_ui_test_kit::body::Slab;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let offset = Rc::new(Cell::new(Vec2::new(18.0, 7.0)));
+    let to_screen = Rc::new(Cell::new(egui::emath::TSTransform::IDENTITY));
+    let shown_to_screen = to_screen.clone();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_offset, shown_events) = (target.clone(), offset.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let props = ContainerProps::new().arena(true).transform(CanvasTransform::new(0.75, shown_offset.get()));
+        Slab::new(props).id_salt("canvas").show(ui, |ui, _| {
+            shown_to_screen.set(ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or(egui::emath::TSTransform::IDENTITY));
+            Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+                let out =
+                    NumberField::new("Size", Bind::given(Some(START))).id_salt("size").edit_target(shown_target.get()).scrub_by_label().show(ui);
+                shown_events.borrow_mut().extend(out.edit.events);
+            });
+        });
+    });
+    fixture.settle();
+    let mut label = fixture.by_role(Role::LABEL).first().cloned().expect("the transformed side label is shown");
+    // Access node bounds are local to the body layer; pointer input uses screen coordinates.
+    label.rect = to_screen.get() * label.rect;
+    fixture.press(&label).settle();
+    assert!(events.borrow().is_empty(), "the held caption press has not started a scrub");
+
+    offset.set(Vec2::new(28.0, 7.0));
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    assert!(events.borrow().is_empty(), "switching targets under the held caption emits nothing");
+    // Move the arena again so retaining the blocked press also compares remapped coordinates.
+    offset.set(Vec2::new(38.0, 7.0));
+    fixture.frame(Vec::new()).settle();
+    let end = label.center() + Vec2::new(80.0, 0.0);
+    fixture.frame(vec![Event::PointerMoved(end)]).settle();
+    fixture.release_at(end).settle();
+    assert!(events.borrow().is_empty(), "the remapped carried caption press emits no scrub events on the new target");
+
+    let label = fixture.by_role(Role::LABEL).first().map(|label| label.center()).expect("the moved side label is shown");
+    fixture.drag_at(to_screen.get() * label, Vec2::new(40.0, 0.0)).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "a fresh caption press scrubs the new target");
+}
+
+/// A slider-chevron drag stays canceled through release after its edit target changes.
+#[trial]
+fn changing_a_number_fields_edit_target_blocks_its_slider_chevron_scrub_until_release() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    for read_only_on_switch in [false, true] {
+        let target = Rc::new(Cell::new(0));
+        let read_only = Rc::new(Cell::new(false));
+        let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (shown_target, shown_read_only, shown_values, shown_events) = (target.clone(), read_only.clone(), values.clone(), events.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let mut value = shown_values[current].get();
+            let out = NumberField::new("Size", Bind::bound(&mut value))
+                .id_salt("size")
+                .edit_target(current)
+                .range(0.0..=100.0)
+                .popup_slider(0.0..=100.0)
+                .read_only(shown_read_only.get())
+                .show(ui);
+            shown_values[current].set(value);
+            shown_events.borrow_mut().extend(out.edit.events);
+        });
+        fixture.settle();
+        let chevron = fixture.by_role(Role::BUTTON).first().expect("the slider chevron").center();
+        fixture.drag_hold_at(chevron, Vec2::new(20.0, 0.0)).settle();
+        assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "the chevron scrubs the old target");
+        assert_ne!(values[0].get(), Some(START), "the old binding receives the chevron drag");
+        events.borrow_mut().clear();
+
+        // Match the last proposal so value resolution cannot cancel for a changed host value and mark the gesture
+        // dead before the edit-target switch handles the carried part press.
+        let next_value = values[0].get();
+        values[1].set(next_value);
+        target.set(1);
+        read_only.set(read_only_on_switch);
+        fixture.frame(Vec::new()).settle();
+        assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "the target change cancels the chevron scrub");
+        assert!(
+            !events.borrow().iter().any(|event| matches!(event, EditEvent::Begin { .. } | EditEvent::Update { .. } | EditEvent::Commit { .. })),
+            "the target change emits no Begin, Update, or Commit for the carried chevron press"
+        );
+        read_only.set(false);
+        for step in 1..=4 {
+            fixture.frame(vec![Event::PointerMoved(chevron + Vec2::new(20.0 + 5.0 * step as f32, 0.0))]).settle();
+        }
+        fixture.release_at(chevron + Vec2::new(40.0, 0.0)).settle();
+        assert_eq!(values[1].get(), next_value, "the carried chevron drag leaves the new binding unchanged");
+        assert!(
+            !events.borrow().iter().any(|event| matches!(event, EditEvent::Begin { .. } | EditEvent::Update { .. } | EditEvent::Commit { .. })),
+            "the carried chevron drag emits no Begin, Update, or Commit on the new target"
+        );
+    }
+}
+
+/// A body click from the old target is absent from the new target's returned edit response.
+#[trial]
+fn changing_a_number_fields_edit_target_blocks_a_held_body_click_in_the_edit_response() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_clicks) = (target.clone(), clicks.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = NumberField::new("Size", Bind::given(Some(START))).id_salt("size").edit_target(shown_target.get()).show(ui);
+        if !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+            shown_clicks.borrow_mut().push(out.edit.response.clicked());
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.press(&field).settle();
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    clicks.borrow_mut().clear();
+    fixture.release(&field).settle();
+    assert!(!clicks.borrow().is_empty(), "the release returns an edit response");
+    assert!(!clicks.borrow().iter().any(|clicked| *clicked), "the old body press's release reports no click on the new target");
+}
+
+/// A root press outside the text widget, held across a switch, reports no click on the new target.
+#[trial]
+fn changing_a_number_fields_edit_target_blocks_a_held_root_press_outside_the_text() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_clicks) = (target.clone(), clicks.clone());
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let shown_id = id.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = NumberField::new("Size", Bind::given(Some(START))).id_salt("size").edit_target(shown_target.get()).show(ui);
+        shown_id.set(out.response.id);
+        if !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+            shown_clicks.borrow_mut().push(out.edit.response.clicked());
+        }
+    });
+    fixture.settle();
+    let root = fixture.ctx().read_response(id.get()).expect("the field's root response").rect;
+    let widget = craft_ui::testing::text::widget_id(id.get(), super::kit::TEXT);
+    let text = fixture.ctx().read_response(widget).expect("the text widget's response").rect;
+    let edge = [
+        egui::pos2(root.left() + 1.0, root.center().y),
+        egui::pos2(root.right() - 1.0, root.center().y),
+        egui::pos2(root.center().x, root.top() + 1.0),
+        egui::pos2(root.center().x, root.bottom() - 1.0),
+    ]
+    .into_iter()
+    .find(|point| !text.contains(*point))
+    .unwrap_or_else(|| panic!("the root {root:?} has a point outside the text widget {text:?}"));
+    fixture.frame(vec![Event::PointerMoved(edge)]);
+    fixture.frame(vec![craft_ui::testing::pointer::press(edge)]).settle();
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    clicks.borrow_mut().clear();
+    fixture.release_at(edge).settle();
+    assert!(!clicks.borrow().is_empty(), "the release returns an edit response");
+    assert!(!clicks.borrow().iter().any(|clicked| *clicked), "the old root press's release reports no click on the new target");
+    fixture.frame(vec![craft_ui::testing::pointer::press(edge)]).settle();
+    clicks.borrow_mut().clear();
+    fixture.release_at(edge).settle();
+    assert!(clicks.borrow().iter().any(|clicked| *clicked), "a fresh root press clicks the new target");
+}
+
+/// A press in already focused text cannot open the next target's presets.
+#[trial]
+fn changing_a_number_fields_edit_target_blocks_a_held_text_preset_click() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, press};
+    use craft_ui::text::PresetClick;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let shown_target = target.clone();
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let shown_id = id.clone();
+    let presets: Vec<Entry<NumberPick>> = [8, 12, 18].map(|n| Entry::new(NumberPick::Number(f64::from(n)), format!("{n}"))).to_vec();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = NumberField::new("Size", Bind::given(Some(START)))
+            .id_salt("size")
+            .edit_target(shown_target.get())
+            .presets(&presets)
+            .preset_click(PresetClick::OpensList)
+            .show(ui);
+        shown_id.set(out.response.id);
+    });
+    fixture.in_room(craft_ui::testing::Room::Window).settle();
+    let widget = craft_ui::testing::text::widget_id(id.get(), super::kit::TEXT);
+    fixture.ctx().memory_mut(|memory| memory.request_focus(widget));
+    fixture.frame(Vec::new()).settle();
+    assert!(fixture.focused_stop().is_some_and(|(stop, _)| stop == id.get()), "the field is focused before the text press");
+    let text = fixture.texts().iter().find(|text| text.text == "10").expect("the editable value").rect.center();
+    fixture.frame(vec![moved(text)]);
+    fixture.frame(vec![press(text)]).settle();
+    assert!(fixture.by_label("12").is_none(), "pressing inside focused text leaves presets closed");
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    fixture.release_at(text).settle();
+    assert!(fixture.by_label("12").is_none(), "the old text press's release cannot open presets on the new target");
+}
+
+/// A wheel gesture that began on the old target edits nothing on the new target; the next gesture does.
+#[trial]
+fn changing_a_number_fields_edit_target_ignores_the_rest_of_a_running_wheel_gesture() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let steps: Rc<RefCell<Vec<(i32, &'static str)>>> = Rc::default();
+    let (shown_target, seen) = (target.clone(), steps.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let value = if shown_target.get() == 0 { START } else { 50.0 };
+        let out = NumberField::new("Size", Bind::given(Some(value))).id_salt("size").range(0.0..=100.0).edit_target(shown_target.get()).show(ui);
+        for event in &out.edit.events {
+            seen.borrow_mut().push((shown_target.get(), step_name(event)));
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the field");
+    fixture.click(&field).settle();
+    fixture.frame(vec![moved(field.rect.center())]);
+    steps.borrow_mut().clear();
+    fixture.frame(vec![wheel_lines(1.0)]);
+    fixture.frame(vec![wheel_lines(1.0)]);
+    target.set(1);
+    fixture.frame(Vec::new());
+    for _ in 0..3 {
+        fixture.frame(vec![wheel_lines(1.0)]);
+    }
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    let new_target: Vec<&str> = steps.borrow().iter().filter(|(target, _)| *target == 1).map(|(_, step)| *step).collect();
+    assert!(
+        !new_target.iter().any(|step| matches!(*step, "begin" | "update" | "commit" | "set")),
+        "the old wheel gesture edits nothing on the new target: {:?}",
+        steps.borrow()
+    );
+    steps.borrow_mut().clear();
+    fixture.frame(vec![wheel_lines(1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    let fresh: Vec<&str> = steps.borrow().iter().map(|(_, step)| *step).filter(|step| matches!(*step, "begin" | "commit")).collect();
+    assert_eq!(fresh, ["begin", "commit"], "a fresh wheel gesture edits the new target: {:?}", steps.borrow());
+}
+
+/// A field hidden for a pass that returns with a new edit target ignores momentum that resumes the old swipe.
+#[trial]
+fn a_number_field_returning_with_a_new_edit_target_ignores_the_rest_of_a_running_wheel_gesture() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::moved;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let shown = Rc::new(Cell::new(true));
+    let steps: Rc<RefCell<Vec<(i32, &'static str)>>> = Rc::default();
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let (shown_target, shown_field, seen, shown_id) = (target.clone(), shown.clone(), steps.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if !shown_field.get() {
+            return;
+        }
+        let value = if shown_target.get() == 0 { START } else { 50.0 };
+        let out = NumberField::new("Size", Bind::given(Some(value))).id_salt("size").range(0.0..=100.0).edit_target(shown_target.get()).show(ui);
+        shown_id.set(out.response.id);
+        for event in &out.edit.events {
+            seen.borrow_mut().push((shown_target.get(), step_name(event)));
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the field");
+    fixture.click(&field).settle();
+    fixture.frame(vec![moved(field.rect.center())]);
+    steps.borrow_mut().clear();
+    // A trackpad swipe that ends on the device, then momentum that resumes it within the gesture gap.
+    let swipe = |dy: f32, phase: egui::TouchPhase, source: egui::MouseWheelSource| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, dy),
+        phase,
+        modifiers: Modifiers::NONE,
+        source,
+    };
+    fixture.frame(vec![swipe(40.0, egui::TouchPhase::Start, egui::MouseWheelSource::Trackpad)]);
+    fixture.frame(vec![swipe(40.0, egui::TouchPhase::Move, egui::MouseWheelSource::Trackpad)]);
+    fixture.frame(vec![swipe(0.0, egui::TouchPhase::End, egui::MouseWheelSource::Trackpad)]);
+    assert!(steps.borrow().iter().any(|(target, step)| *target == 0 && *step == "update"), "the swipe edits the old target: {:?}", steps.borrow());
+    shown.set(false);
+    fixture.frame(Vec::new());
+    target.set(1);
+    shown.set(true);
+    // The app gives the returning field focus again without a press, which would end the swipe.
+    let widget = craft_ui::testing::text::widget_id(id.get(), super::kit::TEXT);
+    fixture.ctx().memory_mut(|memory| memory.request_focus(widget));
+    fixture.frame(Vec::new());
+    for _ in 0..3 {
+        fixture.frame(vec![swipe(40.0, egui::TouchPhase::Move, egui::MouseWheelSource::Momentum)]);
+    }
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    let new_target: Vec<&str> = steps.borrow().iter().filter(|(target, _)| *target == 1).map(|(_, step)| *step).collect();
+    assert!(
+        !new_target.iter().any(|step| matches!(*step, "begin" | "update" | "commit" | "set")),
+        "the old wheel gesture edits nothing on the returning field's new target: {:?}",
+        steps.borrow()
+    );
+}
+
+/// A fresh text press can open presets even when it shares a frame with an old target's release.
+#[trial]
+fn changing_a_number_fields_edit_target_allows_a_text_press_after_a_release_in_the_same_frame() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, press, release};
+    use craft_ui::text::PresetClick;
+    use std::rc::Rc;
+
+    for (carry_old_press, complete_fresh_click) in [(false, false), (true, false), (true, true)] {
+        let target = Rc::new(Cell::new(0));
+        let shown_target = target.clone();
+        let id = Rc::new(Cell::new(egui::Id::NULL));
+        let shown_id = id.clone();
+        let presets: Vec<Entry<NumberPick>> = [8, 12, 18].map(|n| Entry::new(NumberPick::Number(f64::from(n)), format!("{n}"))).to_vec();
+        let mut fixture = Fixture::new(move |ui| {
+            let out = NumberField::new("Size", Bind::given(Some(START)))
+                .id_salt("size")
+                .edit_target(shown_target.get())
+                .presets(&presets)
+                .preset_click(PresetClick::OpensList)
+                .show(ui);
+            shown_id.set(out.response.id);
+        });
+        fixture.in_room(craft_ui::testing::Room::Window).settle();
+        let widget = craft_ui::testing::text::widget_id(id.get(), super::kit::TEXT);
+        fixture.ctx().memory_mut(|memory| memory.request_focus(widget));
+        fixture.frame(Vec::new()).settle();
+        let text = fixture.texts().iter().find(|text| text.text == "10").expect("the editable value").rect.center();
+        fixture.frame(vec![moved(text)]);
+        if carry_old_press {
+            fixture.frame(vec![press(text)]).settle();
+            target.set(1);
+            fixture.frame(Vec::new()).settle();
+            if complete_fresh_click {
+                fixture.frame(vec![release(text), press(text), release(text)]).settle();
+                assert!(fixture.by_label("12").is_some(), "a fresh text click completed in the old release's frame opens the new target's presets");
+            } else {
+                fixture.frame(vec![release(text), press(text)]).settle();
+                assert!(fixture.by_label("12").is_none(), "the old text release leaves the new target's presets closed");
+                assert!(fixture.ctx().input(|input| input.pointer.primary_down()), "the fresh text press is held after the old release");
+            }
+        } else {
+            fixture.frame(vec![press(text)]).settle();
+        }
+        if !complete_fresh_click {
+            fixture.release_at(text).settle();
+            assert!(
+                fixture.by_label("12").is_some(),
+                "the fresh text click opens presets, including after an old target's release in its press frame"
+            );
+        }
+    }
+}
+
+/// A step arrow's old press cannot publish a click or step the next target.
+#[trial]
+fn changing_a_number_fields_edit_target_blocks_a_held_step_arrow_click() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, press};
+    use craft_ui::text::StepArrows;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let values = [Rc::new(Cell::new(Some(START))), Rc::new(Cell::new(Some(START)))];
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let shown_id = id.clone();
+    let (shown_target, shown_values, shown_clicks) = (target.clone(), values.clone(), clicks.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let value = &shown_values[shown_target.get()];
+        let mut now = value.get();
+        let out =
+            NumberField::new("Size", Bind::bound(&mut now)).id_salt("size").edit_target(shown_target.get()).step_arrows(StepArrows::Leading).show(ui);
+        shown_id.set(out.response.id);
+        value.set(now);
+        if !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+            shown_clicks.borrow_mut().push(out.edit.response.clicked());
+        }
+    });
+    fixture.settle();
+    let arrow = fixture.part_rect(id.get(), NumberField::STEP_UP).expect("the up step arrow").center();
+    fixture.frame(vec![moved(arrow)]);
+    fixture.frame(vec![press(arrow)]);
+    assert!(values[0].get().is_some_and(|value| value > START), "the arrow press steps the old target");
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    fixture.advance(craft_behavior::HoldRepeat::DELAY).idle(1);
+    assert_eq!(values[1].get(), Some(START), "the held arrow cannot repeat on the new target after the hold delay");
+    fixture.advance(3.0 * craft_behavior::HoldRepeat::INTERVAL).idle(1);
+    assert_eq!(values[1].get(), Some(START), "the held arrow cannot repeat on the new target at later intervals");
+    clicks.borrow_mut().clear();
+    fixture.release_at(arrow).settle();
+    assert!(!clicks.borrow().is_empty(), "the arrow release returns an edit response");
+    assert_eq!(values[1].get(), Some(START), "the old arrow press does not step the new target");
+    assert!(!clicks.borrow().iter().any(|clicked| *clicked), "the old arrow press's release reports no click on the new target");
+}
+
+/// Hiding a held scrub's chevron before the target switch keeps the old press blocked when it returns.
+#[trial]
+fn a_temporarily_hidden_slider_chevron_cannot_scrub_a_new_number_target() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let chevron_visible = Rc::new(Cell::new(true));
+    let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+    let (shown_target, shown_chevron, shown_values) = (target.clone(), chevron_visible.clone(), values.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let mut value = shown_values[current].get();
+        let mut field = NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(current).range(0.0..=100.0);
+        if shown_chevron.get() {
+            field = field.popup_slider(0.0..=100.0);
+        }
+        field.show(ui);
+        shown_values[current].set(value);
+    });
+    fixture.settle();
+    let chevron = fixture.by_role(Role::BUTTON).first().expect("the slider chevron").center();
+    fixture.drag_hold_at(chevron, Vec2::new(20.0, 0.0)).settle();
+    let next_value = values[0].get();
+    assert_ne!(next_value, Some(START), "the chevron scrubs the old binding");
+    // Keep value resolution from independently canceling the carried gesture for a different host value.
+    values[1].set(next_value);
+    let max_passes = fixture.ctx().options(|options| options.max_passes);
+    fixture.ctx().options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+    chevron_visible.set(false);
+    fixture.frame(Vec::new());
+    assert_eq!(fixture.passes(), 1, "the chevron is hidden for one pass before the switch");
+    assert!(fixture.by_role(Role::BUTTON).is_empty(), "the chevron is absent before the switch");
+    assert!(fixture.ctx().input(|input| input.pointer.primary_down()), "the old chevron press is still held before the switch");
+    target.set(1);
+    fixture.frame(Vec::new());
+    assert_eq!(fixture.passes(), 1, "the target switches in one pass while the chevron stays hidden");
+    assert!(fixture.by_role(Role::BUTTON).is_empty(), "the chevron is absent during the switch");
+    assert!(fixture.ctx().input(|input| input.pointer.primary_down()), "the old chevron press is still held");
+    fixture.ctx().options_mut(|options| options.max_passes = max_passes);
+    chevron_visible.set(true);
+    for step in 1..=4 {
+        fixture.frame(vec![Event::PointerMoved(chevron + Vec2::new(20.0 + 5.0 * step as f32, 0.0))]).settle();
+        assert_eq!(values[1].get(), next_value, "the returning chevron cannot carry the old drag into the new binding");
+    }
+    fixture.release_at(chevron + Vec2::new(40.0, 0.0)).settle();
+    assert_eq!(values[1].get(), next_value, "releasing the returning chevron leaves the new binding unchanged");
+    let chevron = fixture.by_role(Role::BUTTON).first().expect("the returned slider chevron").center();
+    fixture.drag_at(chevron, Vec2::new(20.0, 0.0)).settle();
+    assert_ne!(values[1].get(), next_value, "a fresh chevron press can scrub the new binding after release");
+}
+
+/// Rendering and switching an idle number field leaves scrub-block memory absent.
+#[trial]
+fn an_idle_number_field_allocates_no_scrub_block_memory() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::memory::{slot_records_at, sub};
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let id = Rc::new(Cell::new(None));
+    let (shown_target, shown_id) = (target.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = NumberField::new("Size", Bind::given(Some(START))).id_salt("size").edit_target(shown_target.get()).show(ui);
+        shown_id.set(Some(out.response.id));
+    });
+    fixture.settle();
+    let blocked_id = sub(id.get().expect("the number field ran"), "scrub_blocked");
+    assert_eq!(slot_records_at(fixture.ctx(), blocked_id), 0, "an idle number field stores no scrub-block slot");
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    assert_eq!(slot_records_at(fixture.ctx(), blocked_id), 0, "an unpressed target switch stores no scrub-block slot");
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.drag_at(field.center(), Vec2::new(40.0, 0.0)).settle();
+    assert_eq!(slot_records_at(fixture.ctx(), blocked_id), 0, "a scrub without a target switch stores no scrub-block slot");
+}
+
+/// Pressing a control without a scrub leaves scrub tracking absent.
+#[trial]
+fn a_pressed_button_allocates_no_scrub_seen_memory() {
+    use craft_ui::buttons::Button;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::memory::{slot_records_at, sub};
+    use std::rc::Rc;
+
+    let id = Rc::new(Cell::new(None));
+    let shown_id = id.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = Button::new("Apply").id_salt("apply").show(ui);
+        shown_id.set(Some(out.id));
+    });
+    fixture.settle();
+    let button = fixture.by_label("Apply").expect("the button is shown");
+    fixture.press(&button).settle();
+    let seen_id = sub(id.get().expect("the button ran"), "scrub_seen");
+    assert_eq!(slot_records_at(fixture.ctx(), seen_id), 0, "a pressed button stores no scrub_seen slot");
+    fixture.release(&button).settle();
+    assert_eq!(slot_records_at(fixture.ctx(), seen_id), 0, "a released button stores no scrub_seen slot");
+}
+
+/// Switching targets reloads the binding before display or input, and an increment steps from the new target's value.
+#[trial]
+fn changing_a_number_fields_edit_target_reloads_its_value_before_input() {
+    use craft_behavior::{EditEvent, Mixed};
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    for increment in [false, true] {
+        let target = Rc::new(Cell::new(0));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let shown = Rc::new(RefCell::new(Vec::new()));
+        let id = Rc::new(Cell::new(egui::Id::NULL));
+        let shown_id = id.clone();
+        let (shown_target, shown_events, shown_values) = (target.clone(), events.clone(), shown.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+                let out =
+                    NumberField::new("Size", Bind::given(Some(START))).id_salt("size").edit_target(shown_target.get()).scrub_by_label().show(ui);
+                shown_id.set(out.response.id);
+                // The row also measures its child before the text step can reload the new edit target.
+                if !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+                    shown_values.borrow_mut().push((out.edit.shown, out.edit.events.clone()));
+                    shown_events.borrow_mut().extend(out.edit.events);
+                }
+            });
+        });
+        fixture.record_paint().settle();
+        let field = fixture.by_label("Size").expect("the number field is shown");
+        fixture.click(&field).settle();
+        let label = fixture.by_role(Role::LABEL).first().map(|target| target.center()).expect("the side label is shown");
+        fixture.drag_hold_at(label, Vec2::new(40.0, 0.0));
+        assert!(
+            events.borrow().iter().any(|event| matches!(event, EditEvent::Update { value: Some(value), .. } if *value != START)),
+            "the scrub previews a different value on the first target"
+        );
+        if increment {
+            craft_ui::runtime::focus::request(fixture.ctx(), craft_ui::runtime::focus::FocusTarget::Id(id.get()));
+            fixture.frame(Vec::new());
+            assert!(fixture.focused().is_some(), "the field receives keyboard input while the caption press stays held");
+        }
+        events.borrow_mut().clear();
+        shown.borrow_mut().clear();
+
+        target.set(1);
+        fixture.frame(if increment { vec![key_press(Key::ArrowUp, Modifiers::NONE)] } else { Vec::new() });
+        let shown = shown.borrow();
+        let (value, _) = shown.first().expect("the switch frame runs the field outside measurement");
+        let expected = if increment { START + 1.0 } else { START };
+        assert!(matches!(value, Some(Mixed::Same(value)) if **value == Some(expected)), "the first real pass uses the new target's value");
+        if increment {
+            assert!(
+                events.borrow().iter().any(|event| matches!(
+                    event,
+                    EditEvent::Set { before: Mixed::Same(Some(before)), after: Some(after), .. }
+                        if *before == START && *after == START + 1.0
+                )),
+                "the switch-frame arrow steps from the new target's binding while the caption press stays held"
+            );
+        } else {
+            assert!(fixture.texts().iter().any(|text| text.text == START.to_string()), "the switch frame displays the new target's value");
+        }
+        drop(shown);
+        fixture.release_at(label + Vec2::new(40.0, 0.0)).settle();
+        if increment {
+            // Click the field before stepping the new target again.
+            fixture.click(&field).settle();
+            events.borrow_mut().clear();
+            fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+            assert!(
+                events.borrow().iter().any(|event| matches!(
+                    event,
+                    EditEvent::Set { before: Mixed::Same(Some(before)), after: Some(after), .. }
+                        if *before == START && *after == START + 1.0
+                )),
+                "the later arrow steps from the new target's binding"
+            );
+        }
+    }
+}
+
+/// Escape restores a held caption scrub only while the field still edits the same target.
+#[trial]
+fn escape_during_a_number_fields_edit_target_switch_does_not_restore_the_old_value() {
+    use craft_behavior::{CancelReason, EditEvent, Mixed};
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    const NEXT: f64 = 75.0;
+    for switch in [true, false] {
+        let target = Rc::new(Cell::new(0));
+        let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(NEXT))]);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let shown = Rc::new(RefCell::new(Vec::new()));
+        let (shown_target, shown_values, shown_events, shown_results) = (target.clone(), values.clone(), events.clone(), shown.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+                let current = shown_target.get();
+                let mut value = shown_values[current].get();
+                let out = NumberField::new("Size", Bind::bound(&mut value))
+                    .id_salt("size")
+                    .edit_target(current)
+                    .fixed_decimals(0)
+                    .scrub_by_label()
+                    .show(ui);
+                shown_values[current].set(value);
+                if !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+                    shown_results.borrow_mut().push(out.edit.shown);
+                    shown_events.borrow_mut().extend(out.edit.events);
+                }
+            });
+        });
+        fixture.settle();
+        let label = fixture.by_role(Role::LABEL).first().map(|target| target.center()).expect("the side label is shown");
+        fixture.drag_hold_at(label, Vec2::new(40.0, 0.0));
+        assert_ne!(values[0].get(), Some(START), "the held caption scrub previews a different value on the old binding");
+        assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "the caption starts a scrub");
+        let preview = values[0].get();
+        events.borrow_mut().clear();
+        shown.borrow_mut().clear();
+
+        fixture.ctx().options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+        craft_ui::runtime::edit::cancel_all(fixture.ctx(), CancelReason::Escape);
+        target.set(usize::from(switch));
+        fixture.frame(Vec::new());
+        assert_eq!(fixture.passes(), 1, "Escape and the optional target switch are checked in one pass");
+        assert!(fixture.ctx().input(|input| input.pointer.primary_down()), "the caption press stays held during cancellation");
+        let expected = if switch { NEXT } else { START };
+        assert!(
+            matches!(shown.borrow().first(), Some(Some(Mixed::Same(value))) if **value == Some(expected)),
+            "Escape shows the current target's value in the cancellation pass"
+        );
+        if switch {
+            let field = fixture.by_label("Size").expect("the number field is shown");
+            assert_eq!(fixture.tree().value_of(field.node), Some("75"), "Escape exposes the new target's value in the cancellation pass");
+        }
+        let events = events.borrow();
+        assert_eq!(events.len(), 1, "cancellation reports exactly one event");
+        let EditEvent::Cancel { reason, before, .. } = &events[0] else { panic!("the scrub reports a cancellation") };
+        assert_eq!(*reason, CancelReason::Escape, "the queued cancellation keeps its Escape reason");
+        if switch {
+            assert!(before.is_none(), "Escape during a target switch reports no restoration from the old target");
+            assert_eq!(values[0].get(), preview, "switching targets leaves the old binding unchanged");
+            assert_eq!(values[1].get(), Some(NEXT), "the old scrub cannot restore into the new binding");
+        } else {
+            assert_eq!(*before, Some(Mixed::Same(Some(START))), "Escape on the same target keeps its restoration");
+            assert_eq!(values[0].get(), Some(START), "Escape on the same target restores the value from before the scrub");
+        }
+    }
+}
+
+/// An unfocused derived field rebuilds its resting text when a caption scrub's edit target changes.
+#[trial]
+fn changing_a_derived_number_fields_edit_target_reloads_its_resting_text() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let shown_id = id.clone();
+    let (shown_target, shown_events) = (target.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let out = NumberField::new("Size", Bind::given(Some(START)))
+                .id_salt("size")
+                .edit_target(shown_target.get())
+                .unit_kind(UnitKind::Points)
+                .fixed_decimals(0)
+                .derived(true)
+                .scrub_by_label()
+                .show(ui);
+            shown_id.set(out.response.id);
+            if !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+                shown_events.borrow_mut().extend(out.edit.events);
+            }
+        });
+    });
+    fixture.record_paint().settle();
+    let field = fixture.by_label("Size").expect("the number field is shown");
+    let label = fixture.by_role(Role::LABEL).first().map(|target| target.center()).expect("the side label is shown");
+    fixture.drag_hold_at(label, Vec2::new(40.0, 0.0));
+    assert!(fixture.focused_stop().is_none_or(|(stop, _)| stop != id.get()), "the caption scrub leaves the field unfocused");
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Update { value: Some(value), .. } if *value != START)),
+        "the caption scrub previews a different value"
+    );
+    let preview = fixture.tree().value_of(field.node).expect("the preview has an accessibility value").to_owned();
+    assert_ne!(preview, "(10 pt)", "the resting text shows the scrub preview");
+    assert!(fixture.texts().iter().any(|text| text.text == preview), "the unfocused field paints its resting preview");
+
+    target.set(1);
+    fixture.frame(Vec::new());
+    assert!(fixture.texts().iter().any(|text| text.text == "(10 pt)"), "the switch frame paints the new target's resting text");
+    assert_eq!(fixture.tree().value_of(field.node), Some("(10 pt)"), "the switch frame exposes the new target's resting text");
+    fixture.release_at(label + Vec2::new(40.0, 0.0)).settle();
+}
+
+/// A caption press begun on the old target cannot start a scrub after the edit target changes.
+#[trial]
+fn changing_a_number_fields_edit_target_blocks_its_pending_caption_scrub_until_release() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_events) = (target.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let out = NumberField::new("Size", Bind::given(Some(START))).id_salt("size").edit_target(shown_target.get()).scrub_by_label().show(ui);
+            shown_events.borrow_mut().extend(out.edit.events);
+        });
+    });
+    fixture.settle();
+    let label = fixture.by_role(Role::LABEL).first().cloned().expect("the side label is shown");
+    fixture.press(&label).settle();
+    assert!(events.borrow().is_empty(), "a press below the drag threshold starts no gesture");
+
+    target.set(1);
+    fixture.frame(Vec::new());
+    assert!(events.borrow().is_empty(), "switching targets with a pending press starts no gesture");
+    let end = label.center() + Vec2::new(80.0, 0.0);
+    for step in 1..=4 {
+        fixture.frame(vec![Event::PointerMoved(label.center() + Vec2::new(20.0 * step as f32, 0.0))]).settle();
+        assert!(events.borrow().is_empty(), "crossing the drag threshold after the switch emits nothing");
+    }
+    fixture.release_at(end).settle();
+    assert!(events.borrow().is_empty(), "the old press's release emits nothing");
+
+    fixture.drag_at(label.center(), Vec2::new(40.0, 0.0));
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Begin { .. })), "a fresh press begins a scrub");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "a fresh press previews a value");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "a fresh press commits the scrub");
+}
+
+/// A repeated raw down cannot turn a held caption press into a fresh press on a different target.
+#[trial]
+fn a_repeated_caption_down_cannot_scrub_a_new_number_target() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::press;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_values, shown_events) = (target.clone(), values.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let current = shown_target.get();
+            let mut value = shown_values[current].get();
+            let out = NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(current).scrub_by_label().show(ui);
+            shown_values[current].set(value);
+            shown_events.borrow_mut().extend(out.edit.events);
+        });
+    });
+    fixture.settle();
+    let label = fixture.by_role(Role::LABEL).first().cloned().expect("the side label");
+    fixture.press(&label).settle();
+    assert!(events.borrow().is_empty(), "the held caption press has not started a scrub");
+
+    target.set(1);
+    fixture.frame(vec![press(label.center())]).settle();
+    let end = label.center() + Vec2::new(80.0, 0.0);
+    for step in 1..=4 {
+        fixture.frame(vec![Event::PointerMoved(label.center() + Vec2::new(20.0 * step as f32, 0.0))]).settle();
+    }
+    assert!(events.borrow().is_empty(), "a repeated down keeps the carried caption press blocked on the new target");
+    assert_eq!(values[1].get(), Some(START), "the repeated down cannot change the new binding");
+    fixture.release_at(end).settle();
+    assert!(events.borrow().is_empty(), "the repeated down's carried release commits nothing");
+
+    fixture.drag_at(label.center(), Vec2::new(40.0, 0.0)).settle();
+    assert_ne!(values[1].get(), Some(START), "a fresh caption press still scrubs the new binding");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "a fresh caption press still commits");
+}
+
+/// A caption drag that releases in the switch pass stays blocked until its queued release is delivered.
+#[trial]
+fn changing_a_number_fields_edit_target_blocks_a_caption_drag_with_a_queued_release() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, release};
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_events) = (target.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let out = NumberField::new("Size", Bind::given(Some(START))).id_salt("size").edit_target(shown_target.get()).scrub_by_label().show(ui);
+            shown_events.borrow_mut().extend(out.edit.events);
+        });
+    });
+    fixture.settle();
+    let label = fixture.by_role(Role::LABEL).first().cloned().expect("the side label is shown");
+    fixture.press(&label).settle();
+    assert!(events.borrow().is_empty(), "the pending caption press starts no gesture");
+
+    target.set(1);
+    let end = label.center() + Vec2::new(80.0, 0.0);
+    fixture.frame(vec![moved(end), release(end)]);
+    assert!(!fixture.ctx().input(|input| input.pointer.primary_down()), "the caption button is up in the switch frame");
+    assert!(events.borrow().is_empty(), "the old caption drag with a queued release starts no scrub on the new target");
+    fixture.settle();
+    assert!(events.borrow().is_empty(), "the queued caption release commits nothing on the new target");
+
+    fixture.drag_at(label.center(), Vec2::new(40.0, 0.0)).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "a fresh caption press scrubs after the queued release");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "a fresh caption press commits after the queued release");
+}
+
+/// A side caption retains its old press while the switch pass disables scrubbing.
+#[trial]
+fn changing_a_number_fields_edit_target_blocks_a_temporarily_disabled_caption_scrub() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::runtime::env::ScrubDrags;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_events) = (target.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let out = NumberField::new("Size", Bind::given(Some(START))).id_salt("size").edit_target(shown_target.get()).scrub_by_label().show(ui);
+            shown_events.borrow_mut().extend(out.edit.events);
+        });
+    });
+    fixture.root_value(ScrubDrags::FieldAndLabel).settle();
+    let label = fixture.by_role(Role::LABEL).first().cloned().expect("the side label is shown");
+    fixture.press(&label).settle();
+    assert!(events.borrow().is_empty(), "the pending caption press starts no gesture");
+
+    target.set(1);
+    fixture.root_value(ScrubDrags::Off).frame(Vec::new()).settle();
+    assert!(fixture.ctx().input(|input| input.pointer.primary_down()), "the caption press stays held while scrubbing is disabled");
+    assert!(events.borrow().is_empty(), "switching targets while caption scrubbing is disabled starts no gesture");
+    fixture.root_value(ScrubDrags::FieldAndLabel);
+    let end = label.center() + Vec2::new(80.0, 0.0);
+    fixture.frame(vec![Event::PointerMoved(end)]).settle();
+    assert!(events.borrow().is_empty(), "enabling caption scrubbing cannot carry the old press into the new target");
+    fixture.release_at(end).settle();
+    assert!(events.borrow().is_empty(), "the carried caption release emits nothing after scrubbing is enabled");
+
+    fixture.drag_at(label.center(), Vec2::new(40.0, 0.0)).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "a fresh caption press scrubs after scrubbing is enabled");
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })),
+        "a fresh caption press commits after scrubbing is enabled"
+    );
+}
+
+/// A caption release in the switch frame leaves a new body press free to scrub.
+#[trial]
+fn changing_a_number_fields_edit_target_allows_a_body_press_after_a_caption_release_in_the_same_frame() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, press, release};
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_events) = (target.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let out = NumberField::new("Size", Bind::given(Some(START))).id_salt("size").edit_target(shown_target.get()).scrub_by_label().show(ui);
+            shown_events.borrow_mut().extend(out.edit.events);
+        });
+    });
+    fixture.settle();
+    let label = fixture.by_role(Role::LABEL).first().cloned().expect("the side label is shown");
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.press(&label).settle();
+    assert!(events.borrow().is_empty(), "the pending caption press starts no gesture");
+
+    target.set(1);
+    fixture.frame(vec![release(label.center()), moved(field.center()), press(field.center())]);
+    assert!(fixture.ctx().input(|input| input.pointer.primary_down()), "the new body press holds the button in the switch frame");
+    assert!(events.borrow().is_empty(), "the caption release and new body press start no gesture before movement");
+    for step in 1..=4 {
+        fixture.frame(vec![moved(field.center() + Vec2::new(20.0 * step as f32, 0.0))]).settle();
+    }
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })),
+        "the fresh body press scrubs after the caption release in the switch frame"
+    );
+    fixture.release_at(field.center() + Vec2::new(80.0, 0.0)).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the fresh body press commits its scrub");
+}
+
+/// A field-body press stays blocked through the text adapter's pointer handoff until release.
+#[trial]
+fn changing_a_number_fields_edit_target_blocks_its_pending_body_scrub_until_release() {
+    use craft_behavior::EditEvent;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_values, shown_events) = (target.clone(), values.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let mut value = shown_values[current].get();
+        let out = NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(current).show(ui);
+        shown_values[current].set(value);
+        shown_events.borrow_mut().extend(out.edit.events);
+        NumberField::new("Other", Bind::given(Some(START))).show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    assert!(fixture.focused().is_none(), "the body press starts on an unfocused field");
+    fixture.press(&field).settle();
+    assert!(fixture.focused().is_some(), "the pending body press gives the text part focus");
+    assert!(events.borrow().is_empty(), "the body press below the threshold starts no edit");
+
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    for step in 1..=4 {
+        fixture.frame(vec![Event::PointerMoved(field.center() + Vec2::new(20.0 * step as f32, 0.0))]).settle();
+    }
+    fixture.release_at(field.center() + Vec2::new(80.0, 0.0)).settle();
+    assert_eq!(values[1].get(), Some(START), "the carried body press leaves the new binding unchanged");
+    assert!(events.borrow().is_empty(), "the carried body press emits no edit or commit");
+
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("23").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values[1].get(), Some(23.0), "keyboard typing works after the carried body press ends");
+    let other = fixture.by_label("Other").expect("another focusable field");
+    fixture.click(&other).settle();
+    events.borrow_mut().clear();
+    fixture.drag_at(field.center(), Vec2::new(40.0, 0.0)).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "a fresh body press scrubs the new binding");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "a fresh body press commits its scrub");
+    assert_eq!(values[0].get(), Some(START), "body input leaves the previous binding unchanged");
+}
+
+/// A canceled body press from the previous target cannot revert typing kept on window blur for the new target.
+#[trial]
+fn a_blocked_body_press_losing_window_focus_keeps_the_new_number_targets_typed_draft() {
+    use craft_behavior::EditEvent;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::window_blurred;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_values, shown_events) = (target.clone(), values.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let mut value = shown_values[current].get();
+        let out = NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(current).show(ui);
+        shown_values[current].set(value);
+        shown_events.borrow_mut().extend(out.edit.events);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.press(&field).settle();
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("23").settle();
+    assert_eq!(values[1].get(), Some(23.0), "typing previews on the new target while the old body press stays held");
+    assert!(fixture.ctx().input(|input| input.pointer.primary_down()), "the old body press is held until window focus is lost");
+    events.borrow_mut().clear();
+
+    fixture.frame(vec![window_blurred()]).settle();
+    assert_eq!(values[1].get(), Some(23.0), "the old body's focus-lost cancel must keep the new target's typed draft instead of reverting it");
+    assert!(fixture.texts().iter().any(|text| text.text == "23"), "window blur keeps the new target's visible draft");
+    assert!(
+        !events.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { .. } | EditEvent::Commit { .. })),
+        "the old body's focus-lost cancel neither cancels nor commits the new typing gesture"
+    );
+    assert_eq!(values[0].get(), Some(START), "typing and window blur leave the old target unchanged");
+    fixture.frame(vec![Event::WindowFocused(true)]).settle();
+    assert!(
+        !events.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { .. } | EditEvent::Commit { .. })),
+        "window refocus leaves the kept draft open"
+    );
+    events.borrow_mut().clear();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values[1].get(), Some(23.0), "the kept draft can still be committed after window focus returns");
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { after: Some(value), .. } if *value == 23.0)),
+        "Enter commits the kept typing gesture"
+    );
+}
+
+/// A blocked body press keeps keyboard focus on the field after the target changes and the pointer moves.
+#[trial]
+fn a_blocked_body_press_keeps_focus_and_typing_reaches_the_new_number_target() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+    let (shown_target, shown_values) = (target.clone(), values.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let mut value = shown_values[current].get();
+        NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(current).show(ui);
+        shown_values[current].set(value);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    assert!(fixture.focused().is_none(), "the body press starts on an unfocused field");
+    fixture.press(&field).settle();
+    let focus = fixture.focused().expect("the pending body press focuses the editor");
+    target.set(1);
+    fixture.frame(Vec::new()).settle();
+    for step in 1..=4 {
+        fixture.frame(vec![Event::PointerMoved(field.center() + Vec2::new(20.0 * step as f32, 0.0))]).settle();
+        assert_eq!(fixture.focused(), Some(focus), "a blocked body press keeps the editor focused after movement");
+    }
+    assert_eq!(values[1].get(), Some(START), "the blocked body press cannot scrub the new target");
+    fixture.release_at(field.center() + Vec2::new(80.0, 0.0)).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("23").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values[1].get(), Some(23.0), "typing without refocusing reaches the new target after the blocked body press moves");
+    assert_eq!(values[0].get(), Some(START), "typing leaves the old target unchanged");
+}
+
+/// A new press retires the previous scrub key even when each input batch ends with the button down.
+#[trial]
+fn repeated_release_and_press_batches_keep_a_number_fields_scrub_seen_bounded() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::memory::scrub_seen_presses;
+    use craft_ui::testing::pointer::{press, release};
+    use std::rc::Rc;
+
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let shown_id = id.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let out = NumberField::new("Size", Bind::given(Some(START))).id_salt("size").scrub_by_label().show(ui);
+            shown_id.set(out.response.id);
+        });
+    });
+    fixture.settle();
+    let label = fixture.by_role(Role::LABEL).first().cloned().expect("the side label");
+    fixture.press(&label).settle();
+    assert!(scrub_seen_presses(fixture.ctx(), id.get()) > 0, "the held caption press is tracked");
+    for _ in 0..32 {
+        fixture.frame(vec![release(label.center()), press(label.center())]).settle();
+        assert!(fixture.ctx().input(|input| input.pointer.primary_down()), "each batch ends with the button down");
+        let count = scrub_seen_presses(fixture.ctx(), id.get());
+        assert!(count <= 2, "repeated release-and-press batches keep scrub_seen bounded to the reported and held presses: {count}");
+    }
+    fixture.release(&label).settle();
+    assert_eq!(scrub_seen_presses(fixture.ctx(), id.get()), 0, "releasing the final press retires all scrub_seen keys");
+}
+
+/// A middle-button press from the old target stays blocked through movement and release.
+#[trial]
+fn changing_a_number_fields_edit_target_blocks_its_middle_button_scrubs_until_release() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    for caption in [false, true] {
+        for dragging in [false, true] {
+            let target = Rc::new(Cell::new(0));
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let (shown_target, shown_events) = (target.clone(), events.clone());
+            let mut fixture = Fixture::new(move |ui| {
+                Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+                    let out =
+                        NumberField::new("Size", Bind::given(Some(START))).id_salt("size").edit_target(shown_target.get()).scrub_by_label().show(ui);
+                    shown_events.borrow_mut().extend(out.edit.events);
+                });
+            });
+            fixture.settle();
+            let start = if caption {
+                fixture.by_role(Role::LABEL).first().expect("the side label").center()
+            } else {
+                fixture.by_label("Size").expect("the number field").center()
+            };
+            let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: Modifiers::NONE };
+            fixture.frame(vec![Event::PointerMoved(start), button(start, true)]).settle();
+            if dragging {
+                for step in 1..=2 {
+                    fixture.frame(vec![Event::PointerMoved(start + Vec2::new(20.0 * step as f32, 0.0))]).settle();
+                }
+                assert!(
+                    events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })),
+                    "the middle-button press scrubs the first target"
+                );
+            }
+            events.borrow_mut().clear();
+            target.set(1);
+            fixture.frame(Vec::new()).settle();
+            assert!(
+                !events.borrow().iter().any(|event| matches!(event, EditEvent::Begin { .. } | EditEvent::Update { .. } | EditEvent::Commit { .. })),
+                "switching targets carries no middle-button edit into the new target"
+            );
+            events.borrow_mut().clear();
+            for step in 3..=5 {
+                fixture.frame(vec![Event::PointerMoved(start + Vec2::new(20.0 * step as f32, 0.0))]).settle();
+                assert!(events.borrow().is_empty(), "the carried middle-button press emits nothing while held");
+            }
+            let end = start + Vec2::new(100.0, 0.0);
+            fixture.frame(vec![button(end, false)]).settle();
+            assert!(events.borrow().is_empty(), "the carried middle-button release emits nothing");
+
+            fixture.frame(vec![Event::PointerMoved(start), button(start, true)]).settle();
+            for step in 1..=2 {
+                fixture.frame(vec![Event::PointerMoved(start + Vec2::new(20.0 * step as f32, 0.0))]).settle();
+            }
+            fixture.frame(vec![button(start + Vec2::new(40.0, 0.0), false)]).settle();
+            assert!(
+                events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })),
+                "a fresh middle-button press commits a scrub on the new target"
+            );
+        }
+    }
+}
+
+/// A press outside the field leaves switch-frame typing live on the new binding.
+#[trial]
+fn changing_a_number_fields_edit_target_keeps_typing_live_with_an_unrelated_press() {
+    use craft_behavior::{EditEvent, Sense};
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let outside = Rect::from_min_size(Pos2::new(300.0, 180.0), Vec2::splat(40.0));
+    let (shown_target, shown_values, shown_events) = (target.clone(), values.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let mut value = shown_values[current].get();
+        let out = NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(current).show(ui);
+        shown_values[current].set(value);
+        shown_events.borrow_mut().extend(out.edit.events);
+        craft_ui::testing::focus::press_shape(ui, outside, Sense::DRAG | Sense::KEEP_FOCUS, egui::Id::unique("outside"));
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("10").settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Begin { .. })), "typing opens the first target's gesture");
+    fixture.type_text("+").settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "10+"), "the first target has an open typing edit");
+    assert_eq!(values[0].get(), Some(START), "the incomplete expression leaves the old binding unchanged");
+    let focused = fixture.focused();
+    fixture
+        .frame(vec![
+            Event::PointerMoved(outside.center()),
+            Event::PointerButton { pos: outside.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        ])
+        .settle();
+    assert!(focused.is_some(), "the typing field holds keyboard focus");
+    assert_eq!(fixture.focused(), focused, "the unrelated press leaves the field focused");
+    assert!(
+        !events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })),
+        "the unrelated press leaves the typing gesture open"
+    );
+    assert!(fixture.ctx().input(|input| input.pointer.primary_down()), "the unrelated primary press stays held");
+    events.borrow_mut().clear();
+
+    target.set(1);
+    fixture.frame(vec![key_press(Key::A, Modifiers::COMMAND), Event::Text("23".into())]);
+    assert_eq!(values[1].get(), Some(23.0), "switch-frame typing updates the new binding while an unrelated press stays held");
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Update { value: Some(value), .. } if *value == 23.0)),
+        "switch-frame typing emits a live update on the new target"
+    );
+    assert_eq!(values[0].get(), Some(START), "switch-frame typing leaves the old binding unchanged");
+    fixture.release_at(outside.center()).key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values[1].get(), Some(23.0), "the new target keeps the typed value after release and commit");
+}
+
+/// A held body scrub stays blocked when the switch pass disables its source and a later pass enables it again.
+#[trial]
+fn changing_a_number_fields_edit_target_blocks_a_temporarily_disabled_body_scrub() {
+    use craft_behavior::EditEvent;
+    use craft_ui::runtime::env::ScrubDrags;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_values, shown_events) = (target.clone(), values.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let out = NumberField::new("Size", Bind::given(shown_values[current].get())).id_salt("size").edit_target(current).show(ui);
+        if let Some(value) = out.edit.events.committed() {
+            shown_values[current].set(*value);
+        }
+        shown_events.borrow_mut().extend(out.edit.events);
+        NumberField::new("Other", Bind::given(Some(START))).show(ui);
+    });
+    fixture.root_value(ScrubDrags::FieldAndLabel).settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.drag_hold_at(field.center(), Vec2::new(40.0, 0.0)).settle();
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Update { value: Some(value), .. } if *value != START)),
+        "the old target has a running body scrub"
+    );
+    assert_eq!(values[0].get(), Some(START), "the host keeps the given value unchanged until commit");
+    assert!(
+        !events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })),
+        "the old scrub is still running before the target switch"
+    );
+    events.borrow_mut().clear();
+
+    target.set(1);
+    fixture.root_value(ScrubDrags::LabelOnly).frame(Vec::new());
+    assert!(fixture.ctx().input(|input| input.pointer.primary_down()), "the body press stays held while its scrub source is disabled");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "the switch cancels the old scrub");
+    events.borrow_mut().clear();
+    fixture.root_value(ScrubDrags::FieldAndLabel);
+    let end = field.center() + Vec2::new(80.0, 0.0);
+    fixture.frame(vec![Event::PointerMoved(end)]).settle();
+    assert!(events.borrow().is_empty(), "enabling body scrubbing cannot carry the old drag into the new target");
+    fixture.release_at(end).settle();
+    assert!(events.borrow().is_empty(), "the carried scrub emits nothing through release");
+    assert_eq!(values[1].get(), Some(START), "the carried scrub leaves the new target unchanged");
+
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("23").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values[1].get(), Some(23.0), "keyboard typing works after release");
+    let other = fixture.by_label("Other").expect("another focusable field");
+    fixture.click(&other).settle();
+    events.borrow_mut().clear();
+    fixture.drag_at(field.center(), Vec2::new(40.0, 0.0)).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "a fresh body press scrubs the new target");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "a fresh body press commits its scrub");
+}
+
+/// A second press from one input batch belongs to the new target, even when distance resets its click count.
+#[trial]
+fn a_second_caption_press_from_one_batch_scrubs_the_new_number_target() {
+    use craft_behavior::EditEvent;
+
+    for apart in [false, true] {
+        let mut frames = Frames::new();
+        frames.still_clock();
+        let target = Cell::new(0);
+        let values = [Cell::new(Some(START)), Cell::new(Some(START))];
+        let events = RefCell::new(Vec::new());
+        let presses = RefCell::new(Vec::new());
+        let mut show = |ui: &mut Ui| {
+            Field::new("Long numeric size caption").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+                let current = target.get();
+                let mut value = values[current].get();
+                let out = NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(current).scrub_by_label().show(ui);
+                values[current].set(value);
+                if !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+                    events.borrow_mut().extend(out.edit.events);
+                    if let Some(press) = craft_ui::runtime::pointer::press_state(ui.ctx()).press {
+                        presses.borrow_mut().push(press);
+                    }
+                }
+            });
+        };
+        for _ in 0..3 {
+            frames.frame(Vec::new(), &mut show);
+        }
+        let caption = frames.texts().iter().find(|run| run.text == "Long numeric size caption").expect("the scrub caption").rect;
+        let first = Pos2::new(caption.min.x + 2.0, caption.center().y);
+        let second = first + Vec2::new(if apart { 60.0 } else { 0.0 }, 0.0);
+        assert!(caption.contains(second), "both presses land inside the caption");
+        frames.frame(vec![Event::PointerMoved(first)], &mut show);
+        let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frames.frame(vec![button(first, true), button(first, false), Event::PointerMoved(second), button(second, true)], &mut show);
+        target.set(1);
+        events.borrow_mut().clear();
+        frames.frame(Vec::new(), &mut show);
+        let delivered = presses.borrow();
+        assert_eq!(delivered.len(), 2, "the batch delivers its two presses in consecutive passes");
+        assert_eq!(delivered[0].time, delivered[1].time, "the batch's presses share a timestamp");
+        if apart {
+            assert_eq!(delivered[0].clicks, delivered[1].clicks, "distance resets the second press's click count");
+        } else {
+            assert!(delivered[1].clicks > delivered[0].clicks, "the second nearby press continues the click run");
+        }
+        drop(delivered);
+        for step in 1..=4 {
+            frames.frame(vec![Event::PointerMoved(second + Vec2::new(20.0 * step as f32, 0.0))], &mut show);
+        }
+        assert_eq!(values[0].get(), Some(START), "the second press leaves the previous target unchanged");
+        assert_ne!(values[1].get(), Some(START), "the second press in one batch scrubs the new target");
+        frames.frame(vec![button(second + Vec2::new(80.0, 0.0), false)], &mut show);
+        frames.frame(Vec::new(), &mut show);
+        assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the second press commits its fresh scrub");
+    }
+}
+
+/// Reloading a narrower value reruns layout before the shared column can retain the old preview's width.
+#[trial]
+fn switching_number_targets_shrinks_a_shared_content_column_in_the_same_frame() {
+    use craft_ui::contract::Sizing;
+    use craft_ui::layout::ColumnGroup;
+    use craft_ui::layout_components::Stack;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let discards = Rc::new(Cell::new(0));
+    let (shown_target, shown_discards) = (target.clone(), discards.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().show(ui, |ui, _| {
+            ColumnGroup::scope(ui, "number widths", |ui, _| {
+                NumberField::new("Size", Bind::given(Some(1.0)))
+                    .id_salt("size")
+                    .edit_target(shown_target.get())
+                    .fixed_decimals(0)
+                    .sizing(Sizing::Content)
+                    .show(ui);
+                NumberField::new("Peer", Bind::given(Some(2.0))).fixed_decimals(0).sizing(Sizing::Content).show(ui);
+            });
+        });
+        if !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+            shown_discards.set(shown_discards.get() + ui.ctx().output(|output| output.request_discard_reasons.len()));
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the shared-column number field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("1000000000000").settle();
+    let preview = fixture.by_label("Size").expect("the wide preview");
+    let peer = fixture.by_label("Peer").expect("the shared-column peer");
+    assert!(preview.rect.width() > field.rect.width(), "the wide preview grows the column");
+    assert_eq!(preview.rect.width(), peer.rect.width(), "the peer shares the wide preview's column");
+    fixture.idle(3);
+
+    target.set(1);
+    discards.set(0);
+    fixture.frame(Vec::new());
+    assert!(discards.get() > 0, "reloading a narrower value in a shared column requests a discarded pass");
+    let switched = fixture.by_label("Size").expect("the reloaded number field");
+    assert_eq!(fixture.tree().value_of(switched.node), Some("1"), "the switch reloads the narrower binding");
+    assert!(switched.rect.width() < preview.rect.width(), "the shared column shrinks in the target-switch frame");
+    let peer = fixture.by_label("Peer").expect("the resized shared-column peer");
+    assert!(peer.rect.width() < preview.rect.width(), "the peer also shrinks in the target-switch frame");
+}
+
+/// Reloading a target restores the content width in the same frame as its longer value.
+#[trial]
+fn changing_a_number_fields_edit_target_remeasures_its_content_width() {
+    use craft_ui::contract::Sizing;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let shown_target = target.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        NumberField::new("Size", Bind::given(Some(1e12)))
+            .id_salt("size")
+            .edit_target(shown_target.get())
+            .fixed_decimals(0)
+            .sizing(Sizing::Content)
+            .show(ui);
+    });
+    fixture.record_paint().settle();
+    let field = fixture.by_label("Size").expect("the content-sized number field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("1").settle();
+    let preview = fixture.by_label("Size").expect("the short preview");
+    assert_eq!(fixture.tree().value_of(preview.node), Some("1"), "typing previews the short value");
+    assert!(preview.rect.width() < field.rect.width(), "the short preview takes less room than the binding");
+
+    target.set(1);
+    fixture.frame(Vec::new());
+    let switched = fixture.by_label("Size").expect("the reloaded number field");
+    assert_eq!(fixture.tree().value_of(switched.node), Some("1000000000000"), "the switch frame exposes the longer binding");
+    assert!(switched.rect.width() > preview.rect.width(), "the switch frame remeasures the longer binding's content width");
+    let painted = fixture.texts().iter().find(|run| run.text == "1000000000000").expect("the longer binding is painted");
+    assert!(switched.rect.contains_rect(painted.rect), "the switch-frame field contains the longer value's painted text");
+}
+
+/// A size-changing target switch on the last allowed pass schedules another frame for layout.
+#[trial]
+fn switching_number_targets_requests_a_repaint_when_the_pass_budget_is_exhausted() {
+    use craft_ui::contract::Sizing;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let target = Rc::new(Cell::new(0));
+    let shown_target = target.clone();
+    let repaints = Arc::new(AtomicUsize::new(0));
+    let shown_repaints = repaints.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let switching = shown_target.get() == 1;
+        if switching {
+            assert_eq!(ui.ctx().current_pass_index(), 0, "the switch runs in the only allowed pass");
+            assert_eq!(shown_repaints.load(Ordering::Relaxed), 0, "no earlier control requested the switch-frame repaint");
+        }
+        NumberField::new("Size", Bind::given(Some(1e12)))
+            .id_salt("size")
+            .edit_target(shown_target.get())
+            .fixed_decimals(0)
+            .sizing(Sizing::Content)
+            .show(ui);
+        if switching {
+            assert!(shown_repaints.load(Ordering::Relaxed) > 0, "a size-changing target switch requests a repaint when no layout pass remains");
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the content-sized number field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("1").settle();
+    let preview = fixture.by_label("Size").expect("the short preview");
+    assert_eq!(fixture.tree().value_of(preview.node), Some("1"), "the old target has a short preview");
+    assert!(preview.rect.width() < field.rect.width(), "the preview needs less width than the binding");
+    fixture.idle(3);
+    fixture.ctx().options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+    // Count only immediate requests during the field, excluding the editor's delayed caret wakeups and end hooks.
+    fixture.ctx().set_request_repaint_callback(move |request| {
+        if request.delay.is_zero() {
+            repaints.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    target.set(1);
+    fixture.frame(Vec::new());
+    assert_eq!(fixture.passes(), 1, "the switch exhausts the pass budget");
+    assert_eq!(fixture.repaint_delay(), Some(std::time::Duration::ZERO), "layout resumes in an immediate repaint");
+    let switched = fixture.by_label("Size").expect("the reloaded number field");
+    assert_eq!(fixture.tree().value_of(switched.node), Some("1000000000000"), "the last pass reloads the longer binding");
+}
+
+/// A stack narrower than either value's minimum still reruns when the reloaded value needs more width.
+#[trial]
+fn a_number_field_in_a_narrow_stack_discards_a_pass_when_the_targets_natural_width_changes() {
+    use craft_ui::contract::Sizing;
+    use craft_ui::layout_components::Stack;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let discards = Rc::new(Cell::new(0));
+    let (shown_target, shown_discards) = (target.clone(), discards.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(1.0, 100.0));
+        Stack::new().show_at(ui, rect, |ui, _| {
+            NumberField::new("Size", Bind::given(Some(1e12)))
+                .id_salt("size")
+                .edit_target(shown_target.get())
+                .fixed_decimals(0)
+                .sizing(Sizing::Content)
+                .show(ui);
+        });
+        if !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+            shown_discards.set(shown_discards.get() + ui.ctx().output(|output| output.request_discard_reasons.len()));
+        }
+    });
+    fixture.record_paint().settle();
+    let field = fixture.by_label("Size").expect("the number field in a narrow stack");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("111111").settle();
+    let preview = fixture.by_label("Size").expect("the shorter preview");
+    assert_eq!(fixture.tree().value_of(preview.node), Some("111111"), "typing previews the shorter value");
+    assert!(preview.rect.width() > 1.0, "the preview's minimum width exceeds the stack's room");
+    assert!(preview.rect.width() < field.rect.width(), "the binding needs more width than the preview");
+    fixture.idle(3);
+    assert_eq!(fixture.passes(), 1, "the narrow-stack preview has settled");
+
+    target.set(1);
+    discards.set(0);
+    fixture.frame(Vec::new());
+    // The stack clips the wider value, so check the layout rerun rather than requiring its text to be painted.
+    assert!(discards.get() > 0, "reloading a wider value beyond the stack's room requests a discarded pass");
+    let switched = fixture.by_label("Size").expect("the reloaded number field");
+    assert_eq!(fixture.tree().value_of(switched.node), Some("1000000000000"), "the switch frame reloads the longer binding");
+    assert!(switched.rect.width() > preview.rect.width(), "the switch frame grows beyond the old value's minimum width");
+}
+
+/// A fixed rectangle keeps its placement when a target switch reloads a wider value.
+#[trial]
+fn a_number_field_at_a_fixed_rect_switches_targets_without_discarding_a_pass() {
+    use craft_ui::contract::Sizing;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let discards = Rc::new(Cell::new(0));
+    let (shown_target, shown_discards) = (target.clone(), discards.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(300.0, 40.0));
+        NumberField::new("Size", Bind::given(Some(1e12)))
+            .id_salt("size")
+            .edit_target(shown_target.get())
+            .fixed_decimals(0)
+            .sizing(Sizing::Content)
+            .show_at(ui, rect);
+        if !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+            shown_discards.set(shown_discards.get() + ui.ctx().output(|output| output.request_discard_reasons.len()));
+        }
+    });
+    fixture.record_paint().settle();
+    let field = fixture.by_label("Size").expect("the number field at a fixed rectangle");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("1").settle();
+    assert_eq!(fixture.tree().value_of(field.node), Some("1"), "typing previews the short value");
+    fixture.idle(3);
+    assert_eq!(fixture.passes(), 1, "the fixed-rectangle preview has settled");
+
+    target.set(1);
+    discards.set(0);
+    fixture.frame(Vec::new());
+    assert_eq!(discards.get(), 0, "reloading a wider value at a fixed rectangle requests no discarded pass");
+    assert_eq!(fixture.passes(), 1, "reloading a wider value at a fixed rectangle needs no discarded pass");
+    let switched = fixture.by_label("Size").expect("the reloaded number field");
+    assert_eq!(fixture.tree().value_of(switched.node), Some("1000000000000"), "the target switch reloads the longer binding");
+    assert_eq!(switched.rect, field.rect, "the fixed-rectangle field keeps its placement");
+    let painted = fixture.texts().iter().find(|run| run.text == "1000000000000").expect("the longer binding is painted");
+    assert!(switched.rect.contains_rect(painted.rect), "the fixed rectangle contains the reloaded value's painted text");
+}
+
+/// A mixed target gets its own generated placeholder when its parts replace a numeric scrub preview.
+#[trial]
+fn changing_a_number_fields_edit_target_recomputes_its_mixed_placeholder() {
+    use craft_behavior::Mixed;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    for mixed_word in [false, true] {
+        let target = Rc::new(Cell::new(0));
+        let shown_target = target.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+                let value = if shown_target.get() == 0 { Mixed::Same(Some(START)) } else { Mixed::Mixed };
+                NumberField::new("Size", Bind::given(value))
+                    .id_salt("size")
+                    .edit_target(shown_target.get())
+                    .automatic(true)
+                    .mixed_word(mixed_word)
+                    .scrub_by_label()
+                    .show(ui);
+            });
+        });
+        fixture.record_paint().settle();
+        let field = fixture.by_label("Size").expect("the number field");
+        let label = fixture.by_role(Role::LABEL).first().map(|target| target.center()).expect("the side label");
+        fixture.drag_hold_at(label, Vec2::new(40.0, 0.0)).settle();
+        assert_ne!(fixture.tree().value_of(field.node), Some("10"), "the caption creates a numeric preview");
+
+        target.set(1);
+        fixture.frame(Vec::new());
+        let expected = if mixed_word { "Mixed" } else { "\u{2014}" };
+        assert!(fixture.texts().iter().any(|run| run.text == expected), "the switch frame paints the mixed target's placeholder");
+        assert!(!fixture.texts().iter().any(|run| run.text == "Auto"), "the mixed target does not paint the automatic placeholder");
+        fixture.release_at(label + Vec2::new(40.0, 0.0)).settle();
+    }
+}
+
+/// A pending caption press blocks only scrubbing after a target switch, so typing still previews on the binding.
+#[trial]
+fn typing_reaches_the_new_number_edit_target_while_an_old_caption_press_is_pending() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let shown_id = id.clone();
+    let (shown_target, shown_values, shown_events) = (target.clone(), values.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let model = &shown_values[shown_target.get()];
+            let mut value = model.get();
+            let out = NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(shown_target.get()).scrub_by_label().show(ui);
+            shown_id.set(out.response.id);
+            model.set(value);
+            shown_events.borrow_mut().extend(out.edit.events);
+        });
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.click(&field).settle();
+    let text_id = fixture.focused().expect("the field's text part has keyboard focus");
+    let label = fixture.by_role(Role::LABEL).first().cloned().expect("the side label");
+    fixture.press(&label).settle();
+    craft_ui::runtime::focus::request(fixture.ctx(), craft_ui::runtime::focus::FocusTarget::Id(id.get()));
+    fixture.frame(Vec::new());
+    assert_eq!(fixture.focused(), Some(text_id), "the field's text part receives focus while the caption press stays held");
+    assert!(events.borrow().is_empty(), "the held press below the drag threshold starts no gesture");
+    events.borrow_mut().clear();
+
+    target.set(1);
+    fixture.frame(Vec::new());
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("23").settle();
+    assert_eq!(values[0].get(), Some(START), "typing leaves the previous target alone");
+    assert_eq!(values[1].get(), Some(23.0), "typing previews on the new binding before release or Enter");
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Update { value: Some(value), .. } if *value == 23.0)),
+        "typing emits a live update while the caption button stays down"
+    );
+    events.borrow_mut().clear();
+    fixture.release_at(label.center()).settle();
+    assert!(!events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the old caption release does not commit typing");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values[1].get(), Some(23.0), "Enter retains the new target's typed value");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "Enter commits the typing run");
+}
+
+/// A running caption scrub blocks only its carried press after a target switch; keyboard previews stay live.
+#[trial]
+fn typing_reaches_the_new_number_target_in_the_switch_and_release_passes_of_a_held_caption_scrub() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let pass_values = Rc::new(RefCell::new(Vec::new()));
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let (shown_target, shown_values, shown_events) = (target.clone(), values.clone(), events.clone());
+    let (shown_id, shown_pass_values) = (id.clone(), pass_values.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let current = shown_target.get();
+            let mut value = shown_values[current].get();
+            let out = NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(current).scrub_by_label().show(ui);
+            shown_id.set(out.response.id);
+            shown_values[current].set(value);
+            shown_events.borrow_mut().extend(out.edit.events);
+            if current == 1 && !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+                shown_pass_values.borrow_mut().push(value);
+            }
+        });
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.click(&field).settle();
+    let text_id = fixture.focused().expect("the text part has keyboard focus");
+    let label = fixture.by_role(Role::LABEL).first().map(|target| target.center()).expect("the side label");
+    let release = label + Vec2::new(40.0, 0.0);
+    fixture.drag_hold_at(label, Vec2::new(40.0, 0.0)).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "the old caption scrub previews a value");
+    craft_ui::runtime::focus::request(fixture.ctx(), craft_ui::runtime::focus::FocusTarget::Id(id.get()));
+    fixture.frame(Vec::new());
+    assert_eq!(fixture.focused(), Some(text_id), "the text part receives focus during the caption scrub");
+    assert!(
+        !events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })),
+        "the caption scrub remains running before the switch"
+    );
+    let previous = values[0].get();
+    values[1].set(previous);
+    events.borrow_mut().clear();
+
+    target.set(1);
+    fixture.frame(vec![key_press(Key::A, Modifiers::COMMAND), Event::Text("23".into())]);
+    assert!(fixture.ctx().input(|input| input.pointer.primary_down()), "the caption press stays held during the switch");
+    assert_eq!(pass_values.borrow().first().copied(), Some(Some(23.0)), "switch-pass typing previews on the new binding while the old scrub is held");
+    assert_eq!(values[1].get(), Some(23.0), "the new binding receives the switch-pass preview live");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "the switch cancels the old scrub");
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Update { value: Some(value), .. } if *value == 23.0)),
+        "switch-pass typing emits a live update while the old caption press is held"
+    );
+    let typing = events
+        .borrow()
+        .iter()
+        .find_map(|event| match event {
+            EditEvent::Update { id, value: Some(value), .. } if *value == 23.0 => Some(*id),
+            _ => None,
+        })
+        .expect("the switch-pass update names its typing gesture");
+    events.borrow_mut().clear();
+    pass_values.borrow_mut().clear();
+
+    fixture.frame(vec![
+        Event::PointerButton { pos: release, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+        key_press(Key::A, Modifiers::COMMAND),
+        Event::Text("37".into()),
+    ]);
+    assert_eq!(pass_values.borrow().first().copied(), Some(Some(37.0)), "release-pass typing previews on the new binding before the gesture gate");
+    assert_eq!(values[1].get(), Some(37.0), "the new binding receives the release-pass preview live");
+    assert_eq!(values[0].get(), previous, "both keyboard previews leave the old binding unchanged");
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Update { id, value: Some(value), .. } if *value == 37.0 && *id == typing)),
+        "release-pass typing continues the switch-pass typing gesture"
+    );
+    assert!(!events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the old caption release does not commit typing");
+    events.borrow_mut().clear();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { id, after: Some(value), .. } if *value == 37.0 && *id == typing)),
+        "Enter commits the same typing gesture"
+    );
+}
+
+/// Releasing an old caption scrub during a target switch lets typing update the new binding in that pass.
+#[trial]
+fn typing_reaches_the_new_number_edit_target_when_the_old_caption_scrub_releases() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let switched_values = Rc::new(RefCell::new(Vec::new()));
+    let shown_switched_values = switched_values.clone();
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let shown_id = id.clone();
+    let (shown_target, shown_values, shown_events) = (target.clone(), values.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let model = &shown_values[shown_target.get()];
+            let mut value = model.get();
+            let out = NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(shown_target.get()).scrub_by_label().show(ui);
+            shown_id.set(out.response.id);
+            model.set(value);
+            shown_events.borrow_mut().extend(out.edit.events);
+            if shown_target.get() == 1 && !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+                shown_switched_values.borrow_mut().push(value);
+            }
+        });
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.click(&field).settle();
+    let text_id = fixture.focused().expect("the field's text part has keyboard focus");
+    let label = fixture.by_role(Role::LABEL).first().map(|target| target.center()).expect("the side label");
+    let release = label + Vec2::new(40.0, 0.0);
+    fixture.drag_hold_at(label, Vec2::new(40.0, 0.0)).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "the old caption scrub previews a value");
+    craft_ui::runtime::focus::request(fixture.ctx(), craft_ui::runtime::focus::FocusTarget::Id(id.get()));
+    fixture.frame(Vec::new());
+    assert_eq!(fixture.focused(), Some(text_id), "the text part receives focus during the caption scrub");
+    let previous = values[0].get();
+    events.borrow_mut().clear();
+
+    target.set(1);
+    fixture.frame(vec![
+        Event::PointerButton { pos: release, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+        key_press(Key::A, Modifiers::COMMAND),
+        Event::Text("23".into()),
+    ]);
+    assert_eq!(switched_values.borrow().first().copied(), Some(Some(23.0)), "typing updates the new binding in the old scrub's release pass");
+    assert_eq!(values[1].get(), Some(23.0), "the new binding retains the release-pass typing");
+    assert_eq!(values[0].get(), previous, "release-pass typing leaves the previous target alone");
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Update { value: Some(value), .. } if *value == 23.0)),
+        "release-pass typing emits a live update for the new target"
+    );
+    assert!(!events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the old caption release does not commit the new draft");
+    events.borrow_mut().clear();
+    fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]).settle();
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { after: Some(value), .. } if *value == 23.0)),
+        "Enter commits the new target's draft"
+    );
+}
+
+/// Disabling caption scrubbing during a target switch leaves typing live under the old scrub's held press.
+#[trial]
+fn typing_reaches_the_new_number_edit_target_when_caption_scrubbing_is_disabled() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::runtime::env::ScrubDrags;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let switched_values = Rc::new(RefCell::new(Vec::new()));
+    let shown_switched_values = switched_values.clone();
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let shown_id = id.clone();
+    let (shown_target, shown_values, shown_events) = (target.clone(), values.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let current = shown_target.get();
+            let mut value = shown_values[current].get();
+            let out = NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(current).scrub_by_label().show(ui);
+            shown_id.set(out.response.id);
+            shown_values[current].set(value);
+            shown_events.borrow_mut().extend(out.edit.events);
+            if current == 1 && !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+                shown_switched_values.borrow_mut().push(value);
+            }
+        });
+    });
+    fixture.root_value(ScrubDrags::FieldAndLabel).settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.click(&field).settle();
+    let text_id = fixture.focused().expect("the text part has keyboard focus");
+    let label = fixture.by_role(Role::LABEL).first().map(|target| target.center()).expect("the side label");
+    fixture.drag_hold_at(label, Vec2::new(40.0, 0.0)).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "the old caption scrub previews a value");
+    craft_ui::runtime::focus::request(fixture.ctx(), craft_ui::runtime::focus::FocusTarget::Id(id.get()));
+    fixture.frame(Vec::new());
+    assert_eq!(fixture.focused(), Some(text_id), "the text part receives focus during the caption scrub");
+    assert!(
+        !events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })),
+        "the caption scrub remains running before the switch"
+    );
+    let previous = values[0].get();
+    values[1].set(previous);
+    events.borrow_mut().clear();
+
+    target.set(1);
+    fixture.root_value(ScrubDrags::Off).frame(vec![key_press(Key::A, Modifiers::COMMAND), Event::Text("23".into())]);
+    assert!(fixture.ctx().input(|input| input.pointer.primary_down()), "the old caption press stays held in the switch pass");
+    assert_eq!(switched_values.borrow().first().copied(), Some(Some(23.0)), "disabling caption scrubbing keeps switch-pass typing live");
+    assert_eq!(values[1].get(), Some(23.0), "the new binding receives the keyboard preview");
+    assert_eq!(values[0].get(), previous, "typing leaves the previous binding unchanged");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "the switch cancels the old scrub");
+    assert!(
+        events.borrow().iter().any(|event| matches!(event, EditEvent::Update { value: Some(value), .. } if *value == 23.0)),
+        "switch-pass typing emits a live update for the new target"
+    );
+}
+
+/// A caption press delivered before a discarded pass stays blocked when the rerun switches targets.
+#[trial]
+fn changing_a_number_fields_edit_target_on_a_rerun_blocks_the_old_caption_press() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let switch_on_rerun = Rc::new(Cell::new(false));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_switch, shown_events) = (target.clone(), switch_on_rerun.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let out = NumberField::new("Size", Bind::given(Some(START))).id_salt("size").edit_target(shown_target.get()).scrub_by_label().show(ui);
+            if !ui.is_sizing_pass() && !craft_ui::testing::is_measuring(ui.ctx()) {
+                shown_events.borrow_mut().extend(out.edit.events);
+                if shown_switch.replace(false) {
+                    shown_target.set(1);
+                    ui.ctx().request_discard("the target switches on the rerun after the caption press is delivered");
+                }
+            }
+        });
+    });
+    fixture.settle();
+    let label = fixture.by_role(Role::LABEL).first().map(|target| target.center()).expect("the side label");
+    fixture.frame(vec![Event::PointerMoved(label)]);
+    events.borrow_mut().clear();
+    switch_on_rerun.set(true);
+    fixture.frame(vec![Event::PointerButton { pos: label, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+    assert!(fixture.passes() > 1, "the press frame reruns with the new edit target");
+    assert_eq!(target.get(), 1, "the rerun shows the new target");
+    for step in 1..=4 {
+        fixture.frame(vec![Event::PointerMoved(label + Vec2::new(20.0 * step as f32, 0.0))]).settle();
+    }
+    assert!(events.borrow().is_empty(), "the caption press delivered before the rerun starts no scrub on the new target");
+    fixture.release_at(label + Vec2::new(80.0, 0.0)).settle();
+    assert!(events.borrow().is_empty(), "the caption press delivered before the rerun commits nothing on release");
+    fixture.drag_at(label, Vec2::new(40.0, 0.0)).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "a fresh caption press scrubs after the rerun");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "a fresh caption press commits after the rerun");
+}
+
+/// A caption press first sensed in the switch frame starts a scrub on the new target.
+#[trial]
+fn a_fresh_caption_press_in_the_target_switch_frame_scrubs_the_new_number_target() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_values, shown_events) = (target.clone(), values.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let model = &shown_values[shown_target.get()];
+            let mut value = model.get();
+            let out = NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(shown_target.get()).scrub_by_label().show(ui);
+            model.set(value);
+            shown_events.borrow_mut().extend(out.edit.events);
+        });
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("23").settle();
+    assert_eq!(values[0].get(), Some(23.0), "typing previews on the previous target");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "the previous target has an open typing edit");
+    assert!(!events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "typing remains uncommitted");
+    // Equal bindings keep the typing edit open until the edit target changes.
+    values[1].set(values[0].get());
+    events.borrow_mut().clear();
+    let label = fixture.by_role(Role::LABEL).first().map(|target| target.center()).expect("the side label");
+    fixture.frame(vec![Event::PointerMoved(label)]);
+    target.set(1);
+    fixture.frame(vec![Event::PointerButton { pos: label, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "the target switch cancels the open typing edit");
+    events.borrow_mut().clear();
+    for step in 1..=4 {
+        fixture.frame(vec![Event::PointerMoved(label + Vec2::new(20.0 * step as f32, 0.0))]).settle();
+    }
+    assert_eq!(values[0].get(), Some(23.0), "the fresh press leaves the previous target alone");
+    assert_ne!(values[1].get(), Some(23.0), "the fresh press scrubs the new binding");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Begin { .. })), "the fresh press begins a scrub");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "the fresh press previews a value");
+    fixture.release_at(label + Vec2::new(80.0, 0.0)).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the fresh press commits the scrub");
+}
+
+/// A fresh caption press can scrub a different binding when the switch cancels an open typing edit.
+#[trial]
+fn a_fresh_caption_press_scrubs_a_different_number_target_after_typing() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::press;
+    use std::rc::Rc;
+
+    const NEXT: f64 = 50.0;
+    let target = Rc::new(Cell::new(0));
+    let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(NEXT))]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown_target, shown_values, shown_events) = (target.clone(), values.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let current = shown_target.get();
+            let mut value = shown_values[current].get();
+            let out = NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(current).scrub_by_label().show(ui);
+            shown_values[current].set(value);
+            shown_events.borrow_mut().extend(out.edit.events);
+        });
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("23").settle();
+    assert_eq!(values[0].get(), Some(23.0), "typing previews on the old binding");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "the old target has an open typing edit");
+    assert!(
+        !events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })),
+        "the typing edit remains open before the switch"
+    );
+    assert_ne!(values[0].get(), values[1].get(), "the new binding differs from the open typing preview");
+    let label = fixture.by_role(Role::LABEL).first().map(|target| target.center()).expect("the side label");
+    fixture.frame(vec![Event::PointerMoved(label)]);
+    events.borrow_mut().clear();
+
+    target.set(1);
+    fixture.frame(vec![press(label)]);
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "the switch cancels the old typing edit");
+    events.borrow_mut().clear();
+    for step in 1..=4 {
+        fixture.frame(vec![Event::PointerMoved(label + Vec2::new(20.0 * step as f32, 0.0))]).settle();
+    }
+    assert_ne!(values[1].get(), Some(NEXT), "the first fresh caption drag scrubs the different binding after an open typing edit");
+    assert_eq!(values[0].get(), Some(23.0), "the fresh caption drag leaves the old binding unchanged");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Begin { .. })), "the first fresh drag begins a scrub");
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Update { .. })), "the first fresh drag previews a value");
+    fixture.release_at(label + Vec2::new(80.0, 0.0)).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the first fresh drag commits its scrub");
+}
+
+/// A target switch restores the caption's hit region and paint together when a wide scrub preview compressed its gap.
+#[trial]
+fn switching_number_targets_keeps_the_inside_caption_hit_region_aligned_with_paint() {
+    use craft_ui::contract::Sizing;
+    use craft_ui::testing::{Fixture, layout::in_region};
+    use craft_ui::text::StepArrows;
+    use std::rc::Rc;
+
+    let mut compressed = false;
+    for width in (64..=160).step_by(8) {
+        let target = Rc::new(Cell::new(0));
+        let id = Rc::new(Cell::new(egui::Id::NULL));
+        let (shown_target, shown_id) = (target.clone(), id.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let rect = Rect::from_min_size(ui.next_widget_position(), Vec2::new(width as f32, 40.0));
+            in_region(ui, rect, |ui| {
+                let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text("W"))).layout(FieldLayout::Inside).scrub(true);
+                Field::new("Width").side(side).show(ui, |ui, _| {
+                    let out = NumberField::new("Width", Bind::given(Some(START)))
+                        .id_salt("width")
+                        .edit_target(shown_target.get())
+                        .sizing(Sizing::FillWidth)
+                        .step_arrows(StepArrows::Leading)
+                        .step(1e12)
+                        .fixed_decimals(0)
+                        .scrub_by_label()
+                        .show(ui);
+                    shown_id.set(out.response.id);
+                });
+            });
+        });
+        fixture.record_paint().settle();
+        let initial = fixture.part_rect(id.get(), InsideLabel::PART).expect("the inside caption's hit region");
+        fixture.drag_hold_at(initial.center(), Vec2::new(40.0, 0.0)).settle();
+        let preview = fixture.part_rect(id.get(), InsideLabel::PART).expect("the preview caption's hit region");
+        if initial.center().distance(preview.center()) <= 0.5 {
+            fixture.release_at(initial.center() + Vec2::new(40.0, 0.0));
+            continue;
+        }
+        compressed = true;
+        target.set(1);
+        fixture.frame(Vec::new());
+        let painted = fixture.texts().iter().find(|run| run.text == "W").map(|run| run.rect).expect("the switch-frame caption is painted");
+        let field = fixture.by_label("Width").expect("the switch-frame field has an accessibility node");
+        assert_eq!(fixture.tree().value_of(field.node), Some("10"), "accessibility exposes the new target's value");
+        // The next pass moves the switch frame's registered shapes into the record part_rect reads.
+        let max_passes = fixture.ctx().options(|options| options.max_passes);
+        fixture.ctx().options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+        fixture.frame(Vec::new());
+        fixture.ctx().options_mut(|options| options.max_passes = max_passes);
+        let hit = fixture.part_rect(id.get(), InsideLabel::PART).expect("the switch-frame caption's hit region");
+        assert!(hit.contains_rect(painted), "the switch-frame hit region contains its painted caption: {hit:?} {painted:?}");
+        assert!(hit.center().distance(initial.center()) < 0.5, "the switch-frame hit region restores the new value's caption placement");
+        fixture.release_at(initial.center() + Vec2::new(40.0, 0.0)).settle();
+    }
+    assert!(compressed, "a narrow field moves the caption when a wide preview removes its gap");
+}
+
+/// A canceled caption scrub stops hiding the pointer while its press stays held after the edit target changes.
+#[trial]
+fn changing_a_number_fields_edit_target_stops_hiding_its_caption_scrub_cursor() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    use craft_ui::contract::Role;
+    use craft_ui::runtime::cursor;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let shown_target = target.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            NumberField::new("Size", Bind::given(Some(START))).id_salt("size").edit_target(shown_target.get()).scrub_by_label().show(ui);
+        });
+    });
+    fixture.settle();
+    let label = fixture.by_role(Role::LABEL).first().map(|target| target.center()).expect("the side label is shown");
+    let hidden = Some(Cursor::Painted(PaintedCursor::Hidden));
+    fixture.drag_hold_at(label, Vec2::new(40.0, 0.0));
+    assert_eq!(cursor::current(fixture.ctx()), hidden, "the running scrub hides the pointer");
+
+    target.set(1);
+    fixture.frame(Vec::new());
+    assert_ne!(cursor::current(fixture.ctx()), hidden, "the canceled scrub leaves the pointer visible while held");
+    fixture.settle();
+    assert_ne!(cursor::current(fixture.ctx()), hidden, "the pointer stays visible after the held press settles");
+    let end = label + Vec2::new(80.0, 0.0);
+    fixture.frame(vec![Event::PointerMoved(end)]).settle();
+    assert_ne!(cursor::current(fixture.ctx()), hidden, "further held movement leaves the pointer visible");
+    fixture.release_at(end).settle();
 }
 
 /// The editor's Undo and Redo belong to the object being edited, even when the next object has the same value.

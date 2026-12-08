@@ -18,7 +18,7 @@ use craft_ui::primitives::Span;
 use craft_ui::runtime::env::{Env, Forced, forced_state};
 use craft_ui::shell::{Caption, CaptionButton, CaptionFamily};
 use craft_ui::style::{Ink, SurfaceKind};
-use craft_ui::text::{NumberField, RunWord, TextField, WordRun, WordState};
+use craft_ui::text::{NumberField, RunWord, TextField, WordRange, WordRun, WordState};
 use egui::Ui;
 
 /// The values the specimens edit.
@@ -29,7 +29,7 @@ struct Samples {
     number: Option<f64>,
     text: String,
     level: f64,
-    word: Option<usize>,
+    word: Option<WordRange<usize>>,
     #[cfg(feature = "color-ui")]
     well: craft_color_ui::ui::Well,
 }
@@ -49,7 +49,7 @@ impl Samples {
             number: Some(12.0),
             text: "Layer 1".to_owned(),
             level: if selected { 70.0 } else { 30.0 },
-            word: selected.then_some(0),
+            word: selected.then(|| WordRange::one(0)),
             #[cfg(feature = "color-ui")]
             well: craft_color_ui::ui::Well::Primary,
         }

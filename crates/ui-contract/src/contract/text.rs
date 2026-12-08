@@ -16,7 +16,8 @@ use crate::runtime::keys;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::Animate as _;
 use craft_behavior::{
-    CancelReason, Caret, Codec, EditCommand, EditRun, EditorInput, Ended, EscapeRule, Escaped, Gesture, NotAValue, PartKey, PartRef, Typed, TypingRun,
+    CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, EditorInput, Ended, EscapeRule, Escaped, Gesture, NotAValue, PartKey, PartRef,
+    Typed, TypingRun,
 };
 use craft_keymap::Mods;
 use egui::{Rect, Ui};
@@ -97,6 +98,38 @@ pub(crate) fn draft(memory: &mut MemoryStage, id: egui::Id) -> Option<String> {
 #[derive(Clone, Default)]
 struct InEditBeforePress(bool);
 
+/// Starts of presses on the text widget, which the component and its sensed parts do not see.
+#[derive(Clone, Default)]
+struct TextPress {
+    down: Option<craft_behavior::PressStart>,
+    released: Option<(u64, craft_behavior::PressStart)>,
+    blocked: Option<craft_behavior::PressStart>,
+}
+
+/// Blocks only a text press already held when the edit target changes, without allocating scrub tracking.
+pub(crate) fn block_edit_target_press(core: &mut CxCore<'_>) {
+    let id = sub(core.id, "text_press");
+    if let Some(mut press) = core.memory.recall_press::<TextPress>(id)
+        && let Some(start) = press.down
+    {
+        press.blocked = Some(start);
+        *core.memory.press::<TextPress>(id) = Some(press);
+    }
+}
+
+/// The text press whose click this pass can report, including a rerun of its release pass.
+pub(crate) fn click_press(core: &CxCore<'_>) -> Option<craft_behavior::PressStart> {
+    let press = core.memory.recall_press::<TextPress>(sub(core.id, "text_press"))?;
+    let frame = crate::runtime::egui::pass::frame_nr(&core.ctx, crate::runtime::egui::pass::current_viewport(&core.ctx));
+    press.released.filter(|(released, _)| *released == frame).map(|(_, start)| start).or(press.down)
+}
+
+/// The text click belongs to a press that went down for an earlier edit target.
+pub(crate) fn press_blocked(core: &CxCore<'_>) -> bool {
+    let press = click_press(core);
+    press.is_some() && core.memory.recall_press::<TextPress>(sub(core.id, "text_press")).is_some_and(|tracked| tracked.blocked == press)
+}
+
 /// What `PartsCx::text` leaves for step 8b.
 #[derive(Default)]
 pub(crate) struct TextStep {
@@ -158,6 +191,8 @@ pub(crate) struct TextPart {
     pub options: TextOptions,
     caret: Caret,
     filter: Box<dyn Fn(char) -> bool>,
+    /// Whether a typed key reaches the text (`Codec::takes_key`), for `TextOptions::refuse_keys`.
+    takes_key: Box<dyn Fn(char) -> bool>,
 }
 
 /// The shown copy of a component's value, type-erased.
@@ -213,6 +248,8 @@ struct RunEnd {
     /// The modifiers of the submitting Enter; none unless `submitted`.
     submit_mods: Mods,
     escaped: bool,
+    /// The run let go of text that does not parse: on leaving the part, or on Enter with `cancel_rejected_submit`.
+    rejected: bool,
     /// The draft became the codec's normal form of its value: `run` selects the whole text.
     rewritten: bool,
     /// The pass refused input (a character the codec's filter dropped, a rewriting Tab): `run` calls
@@ -230,15 +267,13 @@ type Resolve<V> = Box<dyn FnOnce(&mut TextState, Option<&V>, bool, bool) -> Reso
 /// this pass: the option alone is not enough, since a part that went read-only or disabled mid-run takes Escape as a
 /// plain field does.
 fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: Rect, fallback: K::Value) -> Resolve<K::Value> {
-    let (live, limit, clear_on_escape) = (options.live, options.limit, options.clear_on_escape);
+    let (live, limit, escape) = (options.live, options.limit, options.escape);
+    let (keeps_rejected, cancel_rejected) = (options.keeps_rejected, options.cancel_rejected_submit);
     Box::new(move |state, value, commit_now, keep_on_escape| {
         let value = value.unwrap_or(&fallback);
-        let mut typing = TypingRun::new(codec).live(live);
+        let mut typing = TypingRun::new(codec).live(live).escape_rule(escape);
         if let Some(limit) = limit {
             typing = typing.limit(limit);
-        }
-        if clear_on_escape {
-            typing = typing.escape_rule(EscapeRule::Clear);
         }
         let started = state.start.as_ref().and_then(|start| start.downcast_ref::<K::Value>()).cloned();
         let mut run = EditRun::new(started.unwrap_or_else(|| value.clone()));
@@ -259,7 +294,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
             }
         }
         let draft_text = run.draft.clone().unwrap_or_default();
-        let (mut submitted, mut escaped) = (false, false);
+        let (mut submitted, mut escaped, mut rejected) = (false, false, false);
         let mut committed_note = None;
         let submit_mods = std::mem::take(&mut state.submit_mods);
         let end = match state.end.take() {
@@ -284,7 +319,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
             }
             Some(End::Escape) => {
                 escaped = true;
-                if clear_on_escape && !run.is_open() {
+                if escape == EscapeRule::Clear && !run.is_open() {
                     let start = run.start.clone();
                     typing.open(&mut run, &start);
                 }
@@ -311,6 +346,12 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     events.push(TextEvent::Commit(committed));
                     submitted = end == End::Submit;
                 }
+                (Ended::Rejected, _) if cancel_rejected && end == End::Submit => {
+                    typing.cancel(&mut run);
+                    state.access_edits = state.access_start.take();
+                    events.push(TextEvent::Cancel(CancelReason::Refused));
+                    rejected = true;
+                }
                 (Ended::Rejected, _) => {}
                 (Ended::Idle, _) => submitted = end == End::Submit,
                 _ => {}
@@ -321,10 +362,13 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     state.normalised = Some(typing.codec().normalise(&draft_text, &committed));
                     events.push(TextEvent::Commit(committed));
                 }
+                // The run stays open on the refused draft, which shows marked invalid.
+                (Ended::Rejected, _) if keeps_rejected => {}
                 (Ended::Rejected, _) => {
                     typing.cancel(&mut run);
                     state.access_edits = state.access_start.take();
                     events.push(TextEvent::Cancel(CancelReason::Blur));
+                    rejected = true;
                 }
                 _ => {}
             },
@@ -338,7 +382,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         outcome.invalid = state.invalid;
         outcome.committed = committed_note;
         let submit_mods = if submitted { submit_mods } else { Mods::NONE };
-        Resolved { events, outcome, end: RunEnd { submitted, submit_mods, escaped, rewritten, refused } }
+        Resolved { events, outcome, end: RunEnd { submitted, submit_mods, escaped, rejected, rewritten, refused } }
     })
 }
 
@@ -360,6 +404,7 @@ impl<C: Component> PartsCx<'_, C> {
         let shown = if options.mixed { String::new() } else { codec.format(value) };
         let reads = codec.clone();
         let filters = codec.clone();
+        let keys = codec.clone();
         let declared = TextOptions { whole_paste: Some(Arc::new(move |pasted: &str| reads.whole_paste(pasted))), ..options.clone() };
         let resolve = Box::new(resolver(codec.clone(), &declared, rect, value.clone()));
         self.text.decl = Some(TextDecl {
@@ -370,6 +415,7 @@ impl<C: Component> PartsCx<'_, C> {
                 shown,
                 options: declared,
                 filter: Box::new(move |c| filters.filter(c)),
+                takes_key: Box::new(move |c| keys.takes_key(c)),
             },
             resolve: Some(resolve),
             values: ValueOps::of::<K::Value>(),
@@ -750,7 +796,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     // A component that senses a drag on its root scrubs its value by it: the field takes the pointer only once it is
     // in edit, a press that begins in edit stays the text's (a drag selects), and a click that enters it selects as
     // focus does (`decl.caret`).
-    let scrubs = core.root_sense.contains(craft_behavior::Sense::DRAG);
+    let scrubs = core.root_sense.contains(craft_behavior::Sense::DRAG) && !super::steps::scrub_press_blocked(core, core.press);
     let mut in_edit_before = false;
     if scrubs {
         let before = core.memory.shown::<InEditBeforePress>(sub(id, "in_edit_before_press"));
@@ -823,7 +869,8 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     if arrived_before && !access_selected {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
     }
-    let out = adapter::run(
+    let inline_underline = decl.options.inline && scrubs && !focused && (core.response.hovered() || core.press.phase.is_drag());
+    let mut out = adapter::run(
         state,
         adapter::AdapterIn {
             ctx: &ctx,
@@ -833,6 +880,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             rect: decl.rect,
             shown: &decl.shown,
             options: &decl.options,
+            takes_key: &*decl.takes_key,
             keys,
             read_only,
             enabled,
@@ -849,11 +897,50 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             placeholder: decl.options.placeholder.as_ref().map(|label| label.as_str()),
             caret_visible,
             underline,
+            inline_underline,
             now,
             caret_placed,
             selected: caret_placed || access_selected || select_all,
         },
     );
+    let text_press_id = sub(id, "text_press");
+    let previous = core.memory.recall_press::<TextPress>(text_press_id);
+    let tracked = previous.is_some();
+    let mut text_press = previous.unwrap_or_default();
+    let frame_nr = crate::runtime::egui::pass::frame_nr(&ctx, crate::runtime::egui::pass::current_viewport(&ctx));
+    let owns_press = ctx
+        .read_response(widget)
+        .is_some_and(|response| crate::runtime::egui::response::is_pressed(&response) || crate::runtime::egui::response::clicked(&response));
+    text_press.released = text_press.released.filter(|(released, _)| *released == frame_nr);
+    // Apply each edge in order: a complete fresh click after the old release belongs to the new target.
+    // Keep the final released identity through reruns, which have no pointer events.
+    crate::runtime::pointer::with_pass_raw(&ctx, |raw| {
+        for event in &raw.events {
+            match event {
+                craft_behavior::PointerEvent::Pressed { button: craft_behavior::PointerButton::Primary, pos, time, clicks, .. } => {
+                    text_press.down = (owns_press && pointer && !on_part && core.visible.contains(*pos))
+                        .then(|| craft_behavior::PressStart::new(*pos, craft_behavior::PointerButton::Primary, *time, *clicks));
+                }
+                craft_behavior::PointerEvent::Released { button: craft_behavior::PointerButton::Primary, .. } => {
+                    text_press.released = text_press.down.take().map(|start| (frame_nr, start));
+                }
+                _ => {}
+            }
+        }
+    });
+    if !frame.buttons.contains(craft_behavior::Buttons::PRIMARY) {
+        text_press.down = None;
+    }
+    text_press.blocked = text_press
+        .blocked
+        .filter(|blocked| text_press.down == Some(*blocked) || text_press.released.is_some_and(|(_, released)| released == *blocked));
+    let active = text_press.down.is_some() || text_press.released.is_some() || text_press.blocked.is_some();
+    if tracked || active {
+        *core.memory.press::<TextPress>(text_press_id) = active.then_some(text_press);
+    }
+    if super::steps::click_blocked(core) {
+        out.clicked = false;
+    }
     // Focus that moved to another part of the component leaves the text part like a focus loss: the draft commits.
     let left_for_part = out.focused && core.active_part().is_some();
     if left_for_part {
@@ -910,7 +997,13 @@ fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut Te
         adapter::select(ctx, widget, 0, 0);
         return;
     }
-    match if opened || select_all { Caret::All } else { decl.caret } {
+    // A dialog that opens on a single line selects it with the caret at the start, so a text longer than the field
+    // reads from its start, as a field the user has not touched shows it; typing still replaces the whole text.
+    if opened && !select_all {
+        adapter::select(ctx, widget, len, 0);
+        return;
+    }
+    match if select_all { Caret::All } else { decl.caret } {
         Caret::All => adapter::select(ctx, widget, 0, len),
         // A bound caret is where the app put it: focus arriving keeps it.
         _ if decl.options.caret.is_some() => {}
@@ -926,8 +1019,7 @@ pub(crate) fn run<C: Component>(
     step: &mut TextStep,
     keys: crate::runtime::focus::KeyUse,
     rtl: bool,
-    ink: egui::Color32,
-    underline: f32,
+    (ink, underline): (egui::Color32, f32),
 ) {
     let Some(decl) = step.decl.as_mut() else { return };
     let Some(resolve) = decl.resolve.take() else { return };
@@ -937,10 +1029,7 @@ pub(crate) fn run<C: Component>(
     };
     let resolve = *resolve;
     let part = &decl.part;
-    let (memory, mut state, host_changed) = take_state(cx.core, part);
-    if host_changed {
-        cx.cancel(CancelReason::HostChanged);
-    }
+    let (memory, mut state) = take_state(cx.core, part);
     (decl.values.resync)(&mut state, shown_copy(cx).as_ref());
     if state.start.is_none() {
         state.access_start = state.access_edits.clone();
@@ -966,6 +1055,7 @@ pub(crate) fn run<C: Component>(
         tab: done.tab,
         caret: done.caret,
         text_lost_focus: done.text_lost_focus,
+        line_break: done.line_break,
     };
     cx.core.texts = Some((part.key, Box::new(recorded)));
     apply_events(cx, resolved.events);
@@ -973,10 +1063,58 @@ pub(crate) fn run<C: Component>(
     end_pass(cx.core, part, keys, done.read_only, resolved.end);
 }
 
-/// Takes the text part's memory out of the component's for this pass, and its adapter state out of that. The flag
-/// says the part's gesture must be cancelled before the pass goes on: the part was shown last pass and its edit target
-/// changed.
-fn take_state(core: &mut CxCore<'_>, part: &TextPart) -> (TextMemory, TextState, bool) {
+/// Whether the declared text part belongs to a different target than the previous pass.
+pub(crate) fn target_changed(core: &mut CxCore<'_>, step: &TextStep) -> bool {
+    let Some(decl) = step.decl.as_ref() else { return false };
+    let previous = core.memory.shown::<TextMemory>(state_id(core.id)).text.edit_target;
+    crate::runtime::memory::shown_last_pass(&core.ctx, core.id) && previous != decl.part.options.edit_target
+}
+
+/// Cancels the previous target's gesture and reloads the binding before its text declaration is rebuilt.
+/// Returns whether the target changed.
+pub(crate) fn refresh_target<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>, step: &TextStep) -> bool {
+    let Some(decl) = step.decl.as_ref() else { return false };
+    // A field with an edit target that was hidden last pass kept no record of its target, so a swipe it owned before
+    // it was hidden may belong to another target: momentum that resumes the swipe edits nothing.
+    if decl.part.options.edit_target.is_some() && !crate::runtime::memory::shown_last_pass(&cx.core.ctx, cx.core.id) {
+        cx.block_wheel_run();
+    }
+    if !target_changed(cx.core, step) {
+        return false;
+    }
+    cx.block_wheel_run();
+    cx.cancel(CancelReason::HostChanged);
+    // Step 4 may already have canceled the gesture. Keep its reason, but never restore the old target's value.
+    for event in &mut cx.events {
+        if let EditEvent::Cancel { before, .. } = event {
+            *before = None;
+        }
+    }
+    clear_target_state(cx.core, decl.part.key);
+    cx.core.memory.shown::<TextMemory>(state_id(cx.core.id)).text.edit_target = decl.part.options.edit_target;
+    let value = super::steps::value(comp, cx.core.memory, cx.core.id, cx.core.command.as_deref());
+    cx.shown = value.value;
+    cx.mixed = value.mixed;
+    true
+}
+
+/// Clears the target's draft, editor history, composition and queued text requests.
+fn clear_target_state(core: &mut CxCore<'_>, key: PartKey) {
+    let (ctx, id) = (&core.ctx, core.id);
+    adapter::restart(ctx, adapter::text_id(id, key));
+    discard_target_requests(core);
+    core.memory.shown::<TextMemory>(state_id(id)).text = TextState::default();
+}
+
+/// Drops queued and held text requests for the previous target, including requests read after its state was cleared.
+pub(crate) fn discard_target_requests(core: &mut CxCore<'_>) {
+    while core.intents.take_access_placed_where(text_access::is_text_request).is_some() {}
+    let ctx = &core.ctx;
+    crate::runtime::frame::discard_held_text_edits(ctx, crate::runtime::egui::pass::current_viewport(ctx), core.id);
+}
+
+/// Takes the text part's memory out of the component's for this pass, and its adapter state out of that.
+fn take_state(core: &mut CxCore<'_>, part: &TextPart) -> (TextMemory, TextState) {
     let (ctx, id) = (core.ctx.clone(), core.id);
     let mut memory = std::mem::take(core.memory.shown::<TextMemory>(state_id(id)));
     memory.owner = Some(with_owners(&ctx, |owners| owners.0.last().copied()).unwrap_or(id));
@@ -984,27 +1122,12 @@ fn take_state(core: &mut CxCore<'_>, part: &TextPart) -> (TextMemory, TextState,
     // A part that was not shown last pass lost its focus, and its typing run with it: the run is forgotten (step 4
     // ended its gesture without putting back the value from before it), and the part starts afresh from its value.
     let shown_last_pass = crate::runtime::memory::shown_last_pass(&ctx, id);
-    let mut host_changed = false;
     if !shown_last_pass || state.edit_target != part.options.edit_target {
-        // The old target's draft and gesture must never reach the new target's binding. A hidden part's gesture
-        // already ended, but its widget may still retain history and composition.
-        host_changed = shown_last_pass;
-        let widget = adapter::text_id(id, part.key);
-        adapter::clear_history(&ctx, widget);
-        crate::runtime::ime::request_interrupt(&ctx, widget);
-        // Input was folded before this part ran; discard events already queued for the old target too.
-        let _ = crate::runtime::ime::take(&ctx, widget, false);
-        // A focus change may already have handed the old composition to this adapter.
-        let _ = crate::runtime::ime::take_leaving(&ctx, widget);
-        // Text requests queued this pass were issued for the old target, a masked field's included, which keeps no
-        // report to check them against.
-        while core.intents.take_access_placed_where(text_access::is_text_request).is_some() {}
-        // So are the ones the key stage held for the next pass; a reportless one would reach the new target there.
-        crate::runtime::frame::discard_held_text_edits(&ctx, crate::runtime::egui::pass::current_viewport(&ctx), id);
+        clear_target_state(core, part.key);
         state = TextState::default();
     }
     state.edit_target = part.options.edit_target;
-    (memory, state, host_changed)
+    (memory, state)
 }
 
 /// The text step's pass between the calls that need the component's value type.
@@ -1036,7 +1159,7 @@ fn begin_pass(
         }
     }
     let keeps_escape =
-        part.options.keep_on_escape && !part.options.clear_on_escape && !text.read_only && core.resolved.enabled && part.options.enabled;
+        part.options.keep_on_escape && part.options.escape != EscapeRule::Clear && !text.read_only && core.resolved.enabled && part.options.enabled;
     TextPass { memory, state, text, keeps_escape }
 }
 
@@ -1054,6 +1177,8 @@ struct AfterResolve {
     tab: Option<bool>,
     caret: Option<usize>,
     text_lost_focus: bool,
+    /// A line break a host's line part left to its host this pass (`RecordedText::line_break`).
+    line_break: Option<crate::primitives::LineBreak>,
 }
 
 /// Acts on how the typing run ended, gives AccessKit the text facts, and puts the part's state back in memory.
@@ -1067,12 +1192,28 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
         core.intents.pass_on(craft_behavior::Intent::Cancel);
         crate::runtime::focus::surrender_after_scopes(&ctx, widget);
     }
+    // An Enter the run took (it committed, or found nothing to commit) ends the edit; a rejected one is not submitted.
+    if end.submitted && part.options.enter_leaves {
+        crate::runtime::focus::apply(&ctx, vec![crate::runtime::focus::Act::Surrender(widget)]);
+    }
     if end.refused {
         crate::runtime::frame::refuse(&ctx);
     }
     if end.rewritten {
         let len = state.draft.as_deref().map_or(0, |draft| draft.chars().count());
         adapter::select(&ctx, widget, 0, len);
+        crate::runtime::egui::repaint::request(&ctx);
+    }
+    // The value step follows this text step, so select its displayed result on the next pass. The key reader sees
+    // only this pass's events: a second pass in the same frame does not schedule the selection again.
+    if part.options.inline
+        && part.options.steps_value
+        && out.focused
+        && !read_only
+        && !state.invalid
+        && crate::runtime::egui::input::step_key_pressed(&ctx)
+    {
+        state.select_all = true;
         crate::runtime::egui::repaint::request(&ctx);
     }
     if let Some(baseline) = out.baseline {
@@ -1087,7 +1228,7 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
     core.text_invalid = state.invalid;
     core.text_unparsed = part.options.unparsed.clone().filter(|_| state.invalid);
     core.escape_to_list = state.completions.open || list_open;
-    if state.draft.is_some() || (part.options.clear_on_escape && !out.layout.full().is_empty()) || (keeps_escape && out.focused) {
+    if state.draft.is_some() || (part.options.escape == EscapeRule::Clear && !out.layout.full().is_empty()) || (keeps_escape && out.focused) {
         keys::hold_escape(&ctx, id);
     }
     let completions = state.completions.items.clone();
@@ -1117,6 +1258,7 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
         tab: out.tab,
         caret,
         text_lost_focus,
+        line_break: out.line_break,
     }
 }
 
@@ -1128,6 +1270,7 @@ fn end_pass(core: &mut CxCore<'_>, part: &TextPart, keys: KeyUse, read_only: boo
         core.intents.take(craft_behavior::Intent::Submit);
     }
     core.escaped |= end.escaped;
+    core.rejected |= end.rejected;
 }
 
 impl<C: Component> Cx<'_, C> {

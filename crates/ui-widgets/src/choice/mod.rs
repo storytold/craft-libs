@@ -19,7 +19,7 @@ pub use words::ChoiceWords;
 
 pub use swatch::{
     CellMarks, RING_SHARE, Swatch, SwatchCorners, SwatchFace, SwatchFill, SwatchImage, SwatchMetrics, SwatchOutput, SwatchShape, SwatchStyle,
-    paint_ring, ring_band,
+    SwatchWidth, WIDE_WELL, paint_ring, ring_band,
 };
 pub use swatch_table::{RowMarks, SwatchArrangement, SwatchRows, SwatchSpacing, SwatchTable, SwatchTableOutput, SwatchTableStyle};
 
@@ -34,6 +34,10 @@ pub enum ChoiceLook {
     Accent,
     /// `accent.strong` with a white `text.on_strong` mark: VectorCraft's.
     Strong,
+    /// No on fill: the sunken well in both states, edged with `line.control_edge` in a hairline as a field is, and the mark in
+    /// `text.normal`, so the mark alone tells the state; a switch's track lights in `text.normal` while on, under a knob
+    /// of the panel's colour that is ringed while off: FilmCraft's.
+    Well,
 }
 
 /// The well of a check box, radio button or switch track with `radius` corners: the sunken surface, so a bevelled theme
@@ -41,11 +45,25 @@ pub enum ChoiceLook {
 /// the failure colour while the value is invalid, over a bevel too.
 fn indicator(cx: &crate::style::StyleCx<'_>, radius: egui::CornerRadius) -> crate::style::SurfaceLook {
     use crate::style::{Flags, SurfaceKind, SurfaceLook};
-    let line = outline(cx).on(on_fill(cx).off).when(Flags::INVALID, cx.tone(craft_theme::variant::Tone::Bad));
-    SurfaceLook::new(well(cx).on(on_fill(cx).off))
+    let well_only = cx.env::<ChoiceLook>() == ChoiceLook::Well;
+    let fill = if well_only { well(cx) } else { well(cx).on(on_fill(cx).off) };
+    // The bare well is edged as a field is, in a field's hairline; the outline beside an on fill is the standard line.
+    let (line, width) = if well_only { (field_edge(cx), cx.tokens.stroke.thin) } else { (outline(cx).on(on_fill(cx).off), cx.tokens.stroke.medium) };
+    let line = line.when(Flags::INVALID, cx.tone(craft_theme::variant::Tone::Bad));
+    SurfaceLook::new(fill).kind(SurfaceKind::Sunken).radius(radius).border(cx.kind_edge(SurfaceKind::Sunken, line), width).border_replaces_edge()
+}
+
+/// The track of a switch with `radius` corners under [`ChoiceLook::Well`]: the bare well edged as a field while off,
+/// and filled with the mark's ink while on, so the track itself shows the state as production's switches did. The edge
+/// takes the failure colour while the value is invalid, over a bevel too.
+fn lit_track(cx: &crate::style::StyleCx<'_>, radius: egui::CornerRadius) -> crate::style::SurfaceLook {
+    use crate::style::{Flags, SurfaceKind, SurfaceLook};
+    let ink = mark(cx).off;
+    let line = field_edge(cx).on(ink).when(Flags::INVALID, cx.tone(craft_theme::variant::Tone::Bad));
+    SurfaceLook::new(well(cx).on(ink))
         .kind(SurfaceKind::Sunken)
         .radius(radius)
-        .border(cx.kind_edge(SurfaceKind::Sunken, line), cx.tokens.stroke.medium)
+        .border(cx.kind_edge(SurfaceKind::Sunken, line), cx.tokens.stroke.thin)
         .border_replaces_edge()
 }
 
@@ -81,7 +99,7 @@ fn on_fill(cx: &crate::style::StyleCx<'_>) -> craft_theme::Stateful<crate::style
     use craft_theme::{Stateful, States};
     let accent = &cx.tokens.color.accent;
     let (solid, pressed) = match cx.env::<ChoiceLook>() {
-        ChoiceLook::Accent => (accent.solid, accent.pressed),
+        ChoiceLook::Accent | ChoiceLook::Well => (accent.solid, accent.pressed),
         ChoiceLook::Strong => (accent.strong, accent.strong_pressed),
     };
     let (solid, pressed, disabled) = (cx.color(solid), cx.color(pressed), cx.color(cx.tokens.color.text.disabled));
@@ -89,16 +107,27 @@ fn on_fill(cx: &crate::style::StyleCx<'_>) -> craft_theme::Stateful<crate::style
 }
 
 /// The mark on the on fill (check, dash, dot): the text colour paired with the [`ChoiceLook`]'s accent, and the panel
-/// while disabled, cut into the disabled box.
+/// while disabled, cut into the disabled box. On the bare well ([`ChoiceLook::Well`]) the mark is the normal ink, and
+/// the disabled ink while disabled.
 fn mark(cx: &crate::style::StyleCx<'_>) -> craft_theme::Stateful<crate::style::StyleColor> {
     use craft_theme::{Stateful, States};
     let colors = &cx.tokens.color;
-    let mark = match cx.env::<ChoiceLook>() {
-        ChoiceLook::Accent => colors.text.on_accent,
-        ChoiceLook::Strong => colors.text.on_strong,
+    let (mark, disabled) = match cx.env::<ChoiceLook>() {
+        ChoiceLook::Accent => (colors.text.on_accent, colors.state.disabled_fill),
+        ChoiceLook::Strong => (colors.text.on_strong, colors.state.disabled_fill),
+        ChoiceLook::Well => (colors.text.normal, colors.text.disabled),
     };
-    let (mark, disabled) = (cx.color(mark), cx.color(colors.state.disabled_fill));
+    let (mark, disabled) = (cx.color(mark), cx.color(disabled));
     Stateful::new(mark).off(States::new(mark, mark, mark, disabled))
+}
+
+/// The edge of a bare well ([`ChoiceLook::Well`]) in either state: `line.control_edge`, a field's edge, `text.muted`
+/// under the pointer and `line.divider` while disabled.
+fn field_edge(cx: &crate::style::StyleCx<'_>) -> craft_theme::Stateful<crate::style::StyleColor> {
+    use craft_theme::{Stateful, States};
+    let colors = &cx.tokens.color;
+    let (rest, lit, disabled) = (cx.color(colors.line.control_edge), cx.color(colors.text.muted), cx.color(colors.line.divider));
+    Stateful::new(rest).off(States::new(rest, lit, lit, disabled))
 }
 
 /// The outline of a check box, radio button or switch track: `text.faint`, moved only as far as it needs to be

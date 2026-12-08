@@ -152,6 +152,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.column_keys(cx, lead_at.filter(|_| !header_held));
         // The pass's `update_inputs` turned an `Activate` intent into the keyed activation.
         let activated = cx.core.intents.take(Intent::Activate) || cx.core.activation.is_some_and(|activation| activation.by_key);
+        // The Enter of a rename field that a dropdown's list takes from it commits or ends the rename, which runs until
+        // the rows are drawn later in this pass: it activates no row, and the popup or menu the list is in stays open.
+        if activated && self.renaming.key.is_some() {
+            cx.core.activation = None;
+            return;
+        }
         if activated
             && !header_held
             && let Some(row) = lead_at
@@ -189,7 +195,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let rect = self.screen(layout, at.rect, row, at.offset, at.rtl);
             crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None);
             let place = self.on_screen(rect.left_bottom());
-            self.ask_menu(ContextMenuRequest { key: self.source.key(row), at: place, column: None, part: None });
+            self.ask_menu(ContextMenuRequest { key: self.source.key(row), at: place, column: None, part: None, pointer: None });
         }
     }
 
@@ -275,8 +281,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// The stacking keys move the selection (or the lead's row); the rename command starts an edit of its name.
-    pub(super) fn reorder_and_rename(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, lead_at: Option<usize>) {
+    /// The stacking keys move the selection (or the lead's row); the rename command starts an edit of its name while
+    /// the lead's row is shown, since a row in a closed group has no editor.
+    pub(super) fn reorder_and_rename(
+        &mut self,
+        comp: &C,
+        cx: &mut Cx<'_, C>,
+        (props, layout): (&CollectionProps, &C::ItemLayout),
+        lead_at: Option<usize>,
+    ) {
         if let Some(mv) = crate::contract::reorder::take_move_item(&mut cx.core.intents)
             && props.reorder.is_some()
             && let Some(at) = lead_at
@@ -286,6 +299,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             self.key_reorder(comp, cx, props, at, mv);
         }
         if let Some(at) = lead_at
+            && layout.shown(at)
             && self.can_rename_at(comp, at)
             && cx.core.intents.take(Intent::Rename)
         {

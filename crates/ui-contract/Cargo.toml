@@ -69,9 +69,8 @@ smallvec = { workspace = true }
 inventory = "0.3.25"
 serde = { workspace = true }
 
-# `fonts`: character maps and variation axes of faces, and inflating egui's default fonts, stored deflated.
+# `fonts`: character maps and variation axes of faces.
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # The installed font folders, for the on-demand font candidates (`fonts::SystemCandidates`).
 craft-font-catalog = { path = "../font-catalog", default-features = false }
 # The craft-fonts faces (`fonts::EmbeddedFace`, `fonts::ServedFace`).
@@ -93,8 +92,11 @@ image = { version = "0.25", default-features = false, features = ["png"], option
 
 # The window host's end hook sets `NSWindow.movable` through craft-window's AppKit code.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# `fonts`: inflating egui's default fonts, which the web build stores deflated.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # `screen::available`: whether the browser has the EyeDropper, read at install for `Caps::SCREEN_CAPTURE`.
 craft-platform = { workspace = true, features = ["screen", "browser", "clipboard"] }
+egui = { workspace = true, features = ["web_file"] }
 # `egui/files.rs`: a pathless dropped file's bytes, which the page reads only asynchronously.
 wasm-bindgen-futures = "0.4"
 

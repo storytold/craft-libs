@@ -22,15 +22,18 @@ pub use scalar::{ScalarKeyPolicy, ScalarKeyTrigger};
 #[doc(hidden)]
 pub use scalar::{ScalarRow, register_scalar};
 
+/// The access node for an item row, indexed by the hash of its key.
+pub(crate) const ITEM_NODE: craft_behavior::PartKey = craft_behavior::PartKey::new("item_node");
+
 #[doc(hidden)]
 pub use claims::capture;
-#[doc(hidden)]
-pub use claims::claim;
 #[doc(hidden)]
 pub use claims::take_claimed;
 #[doc(hidden)]
 pub use claims::take_first_claimed;
 pub use claims::take_first_claimed_placed;
+#[doc(hidden)]
+pub use claims::{claim, claim_primary_drag_escape};
 #[doc(hidden)]
 pub use claims::{claim_alt_tap, take_alt_tap};
 pub(crate) use claims::{fire_claimed, hold_escape};
@@ -375,6 +378,7 @@ struct Source {
     place: usize,
     /// Shift was held at the press; never for a text.
     shift: bool,
+    mods: Mods,
 }
 
 #[derive(Clone, Default)]
@@ -393,10 +397,6 @@ struct Routed {
     whole_reset: bool,
 }
 
-/// The part an item row's own access node stands for in a collection: AccessKit requests on the row's node reach the
-/// collection under this part, the index being the row's item hash.
-pub(crate) const ITEM_NODE: craft_behavior::PartKey = craft_behavior::PartKey::new("item_node");
-
 #[derive(Clone, Copy)]
 struct Node {
     owner: Id,
@@ -410,6 +410,9 @@ struct Node {
     /// The part of the owner that opens the popup whose state the node reports, when that part has no node of its own:
     /// Expand and Collapse on the node go to the part instead of activating the owner.
     toggle: Option<PartRef>,
+    /// The collection item whose node `redirect_node` gave its collection: a click on the node is also that item's
+    /// own activation, as a pointer click on it is.
+    item: Option<Id>,
 }
 
 #[derive(Default)]
@@ -418,6 +421,8 @@ struct AltTrack {
     /// The modifiers of the last `Modifiers` event, `None` before the first.
     last: Option<Mods>,
     other_key: bool,
+    /// The window lost the focus and has not got it back: an Alt held now went down in another window.
+    away: bool,
     /// The right Alt key is down: text typed with it (AltGr) teaches the layout nothing.
     right: bool,
 }
@@ -435,6 +440,8 @@ pub(crate) struct Stage {
     /// Each claimed chord with its owner and its place among the frame's events; a fired command's claim has none.
     claimed: Vec<(Id, Chord, Option<usize>)>,
     claims: Vec<(Id, Chord)>,
+    /// A component holding Escape only until its current primary press ends.
+    primary_drag_escape: Option<Id>,
     /// The tool hosts that claim the next lone Alt tap, from the pass that registered them.
     alt_claims: Vec<Id>,
     /// The claimer of the lone Alt tap that ended in this pass.

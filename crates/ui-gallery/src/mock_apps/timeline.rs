@@ -197,6 +197,7 @@ mod scene {
                     name: "Check this cut".into(),
                     comment: String::new(),
                     color: MarkerColor(0),
+                    custom: None,
                 }],
                 selection: Selection::single(ClipId(2)),
                 header_width: None,
@@ -277,6 +278,9 @@ mod scene {
                         enabled: Some(true),
                         muted: audio.then_some(t.muted),
                         solo: audio.then_some(false),
+                        source_patch: None,
+                        actions: &[],
+                        detail: None,
                     }
                 })
                 .collect()
@@ -295,6 +299,7 @@ mod scene {
                     label: Some(MarkerColor(c.label)),
                     enabled: c.enabled,
                     source: Some(span((c.range.start.seconds() - 3.0).max(0.0), c.range.end().seconds() + 3.0)),
+                    copy: false,
                 })
                 .collect()
         }

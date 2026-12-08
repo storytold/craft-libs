@@ -36,12 +36,19 @@ pub fn install(ctx: &Context, spec: InstallSpec, fonts: &UiFonts<'_>) -> Result<
     Ok(fonts.install(ctx))
 }
 
-/// Before each frame, from eframe's `App::raw_input_hook`: hands `app` what the runtime accumulated since the last
-/// frame (fired commands, announcements, the chrome toggle) and gives the coming passes the input `app` returns
-/// (the root env, the command states, the host's services). The app reads the output first, so the input it returns
-/// already reflects it.
+/// Before each frame, from eframe's `App::raw_input_hook`: opens what the passes since the last frame asked to open
+/// (`Cx::open_url`, `open::request_open`) through `open::run`, hands `app` what the runtime accumulated (fired
+/// commands, announcements, the chrome toggle, and in `open_failures` every open that failed) and gives the coming
+/// passes the input `app` returns (the root env, the command states, the host's services). The app reads the output
+/// first, so the input it returns already reflects it. The output's `opened` is empty: its requests have run.
 pub fn before_input(ctx: &Context, app: impl FnOnce(FrameOutput) -> FrameInput) {
-    let input = app(take_output(ctx));
+    let mut output = take_output(ctx);
+    for request in std::mem::take(&mut output.opened) {
+        if let Err(error) = crate::runtime::open::run(ctx, &request) {
+            output.open_failures.push((request, error));
+        }
+    }
+    let input = app(output);
     set_input(ctx, input);
 }
 
@@ -117,63 +124,52 @@ fn fit_first(ctx: &Context) -> bool {
     true
 }
 
-/// Lists the root window's distinct monitors through an opt-in window system.
+/// An opt-in window system that lists the root window's distinct monitors through winit, again once
+/// [`RELIST_AFTER`](craft_window::system::RELIST_AFTER) has passed, so a display that is added, removed, moved or
+/// rescaled reaches placement. On Windows each monitor carries the work area the taskbar leaves free. See
+/// [`ListingWindows`](craft_window::system::ListingWindows) for macOS.
 #[cfg(all(feature = "app", not(target_arch = "wasm32")))]
 pub fn listed_monitors(cc: &eframe::CreationContext<'_>) -> std::sync::Arc<dyn craft_window::system::WindowSystem> {
-    use craft_behavior::{Monitor, MonitorKey};
-    use craft_window::system::{HeldButtons, SystemWindows, WindowSystem};
+    use craft_window::system::ListingWindows;
     use std::collections::BTreeSet;
-    use std::sync::Arc;
+    use std::sync::{Arc, Weak};
 
-    struct ListedMonitors {
-        system: SystemWindows,
-        monitors: Vec<Monitor>,
-    }
-
-    impl WindowSystem for ListedMonitors {
-        fn desktop_pointer(&self) -> Option<[f32; 2]> {
-            self.system.desktop_pointer()
-        }
-
-        fn buttons_held(&self) -> Option<HeldButtons> {
-            self.system.buttons_held()
-        }
-
-        fn discard_marked_text(&self) -> bool {
-            self.system.discard_marked_text()
-        }
-
-        fn command_held(&self) -> Option<bool> {
-            self.system.command_held()
-        }
-
-        fn warp_pointer(&self, to: [f32; 2]) -> bool {
-            self.system.warp_pointer(to)
-        }
-
-        fn monitors(&self) -> Vec<Monitor> {
-            self.monitors.clone()
-        }
-    }
-
-    let monitors = cc.winit_window().map_or_else(Vec::new, |window| {
+    let window = cc.winit_window().map_or_else(Weak::new, Arc::downgrade);
+    Arc::new(ListingWindows::new(move || {
+        let window = window.upgrade()?;
         // Wayland may repeat an output handle; distinct handles can have the same name and size.
-        window
-            .available_monitors()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .map(|handle| {
-                let position = handle.position();
-                let size = handle.size();
-                let size_px = [size.width, size.height];
-                Monitor::new(
-                    MonitorKey::new(handle.name().unwrap_or_default(), size_px),
-                    [position.x, position.y],
-                    size_px,
-                    handle.scale_factor() as f32,
-                )
-            })
-            .collect()
-    });
-    Arc::new(ListedMonitors { system: SystemWindows, monitors })
+        let distinct = || -> Vec<_> { window.available_monitors().collect::<BTreeSet<_>>().into_iter().collect() };
+        #[cfg(windows)]
+        {
+            let handles = distinct();
+            // winit on Windows unwraps `GetMonitorInfo` for a monitor's name, position and size, which fails for a
+            // display that went away while it was listed; `displays_px` reads them without panicking.
+            use winit::platform::windows::MonitorHandleExtWindows;
+            let displays = craft_window::system::displays_px()?;
+            craft_window::system::monitors_of_displays(handles.into_iter().map(|handle| (handle.hmonitor(), handle.scale_factor() as f32)), &displays)
+        }
+        #[cfg(not(windows))]
+        {
+            use craft_behavior::{Monitor, MonitorKey};
+            use std::panic::{AssertUnwindSafe, catch_unwind};
+            // winit's X11 and macOS backends can panic when a display changes while it is listed.
+            catch_unwind(AssertUnwindSafe(|| {
+                distinct()
+                    .into_iter()
+                    .map(|handle| {
+                        let position = handle.position();
+                        let size = handle.size();
+                        let size_px = [size.width, size.height];
+                        Monitor::new(
+                            MonitorKey::new(handle.name().unwrap_or_default(), size_px),
+                            [position.x, position.y],
+                            size_px,
+                            handle.scale_factor() as f32,
+                        )
+                    })
+                    .collect()
+            }))
+            .ok()
+        }
+    }))
 }

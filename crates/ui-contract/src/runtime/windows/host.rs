@@ -43,8 +43,13 @@ pub struct WindowFacts {
 pub enum KeyEquivalent {
     /// The press of `chord`. The platform delivers the key-up itself.
     Press(Chord),
-    /// A press and its release of `chord`: a click that stands for the key, so no key-up follows.
+    /// A press and its release of `chord`: a click that stands for the key, or a key equivalent whose key-up never
+    /// reaches egui (AppKit took its key-down, and egui-winit passes on no key-up of a key-down it didn't deliver).
+    /// A key-up of the key already in the input stands for the release.
     Tap(Chord),
+    /// A [`KeyEquivalent::Tap`] whose press is the auto-repeat of the held key, so the key stage's repeat rules apply
+    /// to it.
+    Repeat(Chord),
     /// The platform's copy command: egui's copy event.
     Copy,
     /// The platform's cut command: egui's cut event.
@@ -96,9 +101,14 @@ impl WindowHost {
         viewports::current(&self.ctx).visible
     }
 
-    /// Runs and paints the next pass even while the window is hidden; holds for one frame.
+    /// Runs and paints the next pass even while the window is hidden; holds for one frame. On macOS it also orders
+    /// the app's windows to the front without activating the app, so the painted window is on screen while the
+    /// focus stays with the app the user is in.
     pub fn paint_while_hidden(&self) {
         viewports::paint_while_hidden(&self.ctx, crate::runtime::egui::pass::current_viewport(&self.ctx));
+        // Whether the windows came forward changes nothing here: the pass runs either way. The function does nothing
+        // off macOS, as craft-window's other `mac` calls.
+        let _ = craft_window::mac::order_front_without_activating();
     }
 
     /// Issues one screenshot of `viewport`: a fresh slot bounded to `max_image_bytes` for its one image, and a pass of
@@ -159,9 +169,15 @@ impl WindowHost {
             .map(|update| std::sync::Arc::new(crate::runtime::egui::access::AccessTree::new(update)))
     }
 
-    /// Queues the release of what `released` names, at `at` or where the injected pointer is.
+    /// Queues the release of what `released` names, at `at` or where the injected pointer is: a button, a key,
+    /// `Released::Files` (the held file hover ends with no drop) or `Released::All` (everything, the hover too).
     pub fn inject_release(&self, viewport: ViewportId, at: Option<Pos2>, released: Released) {
         injected::inject_release(&self.ctx, viewport, at, released);
+    }
+
+    /// The paths of the file hover `viewport` holds, as of its running pass (empty when none).
+    pub fn injected_files(&self, viewport: ViewportId) -> Vec<std::path::PathBuf> {
+        injected::injected_files(&self.ctx, viewport)
     }
 
     /// Queues one pointer step in `viewport` as a device would send it, one pass per event, with the pen's reading
@@ -231,7 +247,10 @@ impl WindowHost {
     }
 
     /// Hovers the files over `at` and, with `drop`, drops them in the following injected step, through the same
-    /// hovered and dropped file input a window's drag session fills.
+    /// hovered and dropped file input a window's drag session fills. Without `drop` the hover is held: every pass of
+    /// `viewport` reads the paths as hovered files until a drop, [`inject_release`](Self::inject_release) of
+    /// `Released::Files` or `Released::All`, a focus loss or the end of injection. `drop` with no path drops the held
+    /// hover; with nothing held, no path queues nothing.
     pub fn inject_files(&self, viewport: ViewportId, at: Option<Pos2>, paths: Vec<std::path::PathBuf>, drop: bool) {
         injected::inject_files(&self.ctx, viewport, at, paths, drop);
     }
@@ -405,9 +424,10 @@ impl WindowHost {
         monitors(&self.ctx)
     }
 
-    /// The monitor `viewport`'s window lies on: the one its top-left corner is on, the rule its scale
-    /// ([`WindowFacts::scale`]) falls back to. `None` before the window has reported its rect, or where the platform
-    /// lists no monitor under the corner.
+    /// The monitor `viewport`'s window lies on: the one its top-left corner is on, at the window's own scale where the
+    /// platform reports it outside macOS, else at each monitor's scale, the rule its scale ([`WindowFacts::scale`])
+    /// falls back to. `None` before the window has reported its rect, or where the platform lists no monitor under the
+    /// corner.
     pub fn monitor_of(&self, viewport: ViewportId) -> Option<Monitor> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
         monitor_of(&self.ctx, &facts)
@@ -561,11 +581,20 @@ pub(super) fn monitors(ctx: &Context) -> Vec<Monitor> {
     system.map(|system| system.monitors()).unwrap_or_default()
 }
 
-/// The monitor the top-left corner of a window with `facts` lies on. A corner is on a monitor when its pixel position
-/// at that monitor's scale is inside the monitor.
+/// The monitor the top-left corner of a window with `facts` lies on. A window's rects are in its points at the
+/// interface zoom they were recorded at ([`viewports::Facts::zoom`]), so the corner is first taken to points at zoom 1.
+/// Outside macOS, when the platform reports the window's scale, the corner is on a monitor when its pixel position at
+/// that scale is inside the monitor: the window's points are its physical pixels over its own scale. On macOS, or with
+/// no scale reported, a corner is on a monitor when its pixel position at that monitor's scale is inside the monitor.
+/// A monitor's right and bottom edges are outside it, so a corner on the seam of two monitors is on the one it starts.
+/// At the window's own scale the corner is rounded to whole pixels first, since the window's points are whole pixels
+/// divided by a fractional scale.
 pub(super) fn monitor_of(ctx: &Context, facts: &viewports::Facts) -> Option<Monitor> {
-    let corner = facts.outer.or(facts.inner)?.min;
-    monitors(ctx).into_iter().find(|monitor| monitor.rect_px().contains(corner * monitor.scale))
+    let corner = facts.outer.or(facts.inner)?.min * facts.zoom.unwrap_or_else(|| ctx.zoom_factor());
+    let own = facts.native_scale.filter(|scale| scale.is_finite() && *scale > 0.0 && super::shell::os_of(ctx) != craft_host::target::Os::Mac);
+    let inside = |rect: Rect, point: Pos2| rect.min.x <= point.x && point.x < rect.max.x && rect.min.y <= point.y && point.y < rect.max.y;
+    let pixel = |monitor: &Monitor| own.map_or(corner * monitor.scale, |scale| (corner * scale).round());
+    monitors(ctx).into_iter().find(|monitor| inside(monitor.rect_px(), pixel(monitor)))
 }
 
 /// The scale of a window with `facts`: the platform's report, else the scale of its monitor ([`monitor_of`]).

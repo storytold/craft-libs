@@ -31,17 +31,17 @@ pub(crate) use cx::control_metrics;
 pub use cx::{GlyphRole, StyleCx, VariantParts};
 pub(crate) use icon_packs::PackIcon;
 pub use icon_packs::{IconPack, IconPacks, Icons};
-pub use key::{EnvKey, Ink, StyleKey};
+pub use key::{EnvKey, Ink, StyleKey, TextInk};
 pub(crate) use look::StyleView;
 pub use look::{
-    ColorSlot, ColorWalk, ComponentStyle, Corners, DataColor, FieldLook, FocusLook, IconLook, SlotPath, SlotState, StyleColor, StyleColors,
-    SurfaceKind, SurfaceLook, TextLook, TrackFill, TrackLook,
+    ColorSlot, ColorWalk, ComponentStyle, Corners, DataColor, DisabledSolidLook, FieldLook, FocusLook, HandleHover, IconLook, InlineHover,
+    ModalBackdrop, ScrollBarRest, SlotPath, SlotState, StyleColor, StyleColors, SurfaceKind, SurfaceLook, TextLook, TrackFill, TrackLook, ZoomEnds,
 };
 pub use paint::{
     AutoScrollMarkLook, HandleLook, MarkerLook, ResetMarkLook, ResizeLineLook, RuleKind, RuleLook, RuleWidth, ScrollBarKind, ScrollBarLook,
     resize_line_look,
 };
-pub(crate) use paint::{auto_scroll_mark_look, min_thumb, scroll_bar_look};
+pub(crate) use paint::{auto_scroll_mark_look, min_thumb, scroll_bar_look, scroll_bar_thickness};
 pub use replacements::{DuplicateStyle, StyleReplacements};
 pub use span::Span;
 pub use state::StateSet;

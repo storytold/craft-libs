@@ -31,7 +31,7 @@ pub use parts::{PartBuilder, PartsCx};
 pub(crate) use pointer::write_cursor;
 pub use pointer::{DragEnd, Pointer};
 #[doc(hidden)]
-pub use scroll::THUMB;
-pub(crate) use scroll::{ScrollDecl, scroll_moves};
+pub use scroll::{END_ARROW, START_ARROW, THUMB};
+pub(crate) use scroll::{HeldScroll, ScrollDecl, ScrollMove, THUMB_END, THUMB_START, scroll_moves};
 pub use styled::Styled;
 pub use words::WordSetCx;

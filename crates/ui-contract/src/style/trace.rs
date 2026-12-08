@@ -14,14 +14,15 @@ use egui::Color32;
 use std::sync::Arc;
 
 /// The channel levels of the sentinels: none is 0 or 255, so black, white and transparent never read as a role, and
-/// two sentinels stay apart down to an alpha of about 6.
-const LEVELS: [u8; 5] = [27, 75, 123, 171, 219];
+/// two sentinels stay apart down to an alpha of about 7.
+const LEVELS: [u8; 6] = [23, 65, 107, 149, 191, 233];
 
 const _: () = assert!(ColorToken::ALL.len() <= LEVELS.len().pow(3), "one sentinel per colour role");
 
 /// The sentinel channels of the role at `index` of `ColorToken::ALL`.
 const fn sentinel_rgb(index: usize) -> [u8; 3] {
-    [LEVELS[index / 25 % 5], LEVELS[index / 5 % 5], LEVELS[index % 5]]
+    let n = LEVELS.len();
+    [LEVELS[index / (n * n) % n], LEVELS[index / n % n], LEVELS[index % n]]
 }
 
 /// The alpha of a role's sentinel: the real role's, so fades and translucent roles run as in the real style; opaque

@@ -29,6 +29,7 @@ pub struct ThemeScope {
     app: Option<AppId>,
     icon_packs: Option<Arc<IconPacks>>,
     app_icon_sets: Option<Arc<AppIconSets>>,
+    message: bool,
 }
 
 impl ThemeScope {
@@ -98,6 +99,13 @@ impl ThemeScope {
         self
     }
 
+    /// Resolves the set a message box reads in (`UiTokens::message_box`): FilmCraft's message prompts' text, title and
+    /// answers (`typography.message_body`, `typography.message_title`, `size.dialog.message_button`).
+    pub fn message_box(mut self, on: bool) -> Self {
+        self.message = on;
+        self
+    }
+
     /// Puts the scope's tokens into `scoped`.
     pub(crate) fn apply(&self, ctx: &Context, scoped: &mut Scoped) {
         let mut inputs = (*scoped.token_inputs).clone();
@@ -128,6 +136,9 @@ impl ThemeScope {
         if let Some(sets) = &self.app_icon_sets {
             inputs.app_icon_sets = Arc::clone(sets);
         }
+        if self.message {
+            inputs.message = true;
+        }
         let inherited = scoped.inherited_mut();
         inherited.tokens = tokens_for(ctx, &inputs);
         inherited.token_inputs = Arc::new(inputs);
@@ -144,6 +155,7 @@ impl PartialEq for ThemeScope {
             && self.app == other.app
             && same_arc(&self.icon_packs, &other.icon_packs)
             && same_arc(&self.app_icon_sets, &other.app_icon_sets)
+            && self.message == other.message
     }
 }
 
@@ -157,6 +169,7 @@ impl std::fmt::Debug for ThemeScope {
             .field("density", &self.density)
             .field("icon_packs", &self.icon_packs.as_ref().map(|packs| packs.iter().map(|pack| pack.id().as_str()).collect::<Vec<_>>()))
             .field("app_icon_sets", &self.app_icon_sets.as_ref().map(|sets| sets.iter().map(|set| set.id().as_str()).collect::<Vec<_>>()))
+            .field("message", &self.message)
             .finish()
     }
 }

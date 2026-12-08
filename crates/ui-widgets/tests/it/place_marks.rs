@@ -1,7 +1,6 @@
 //! `PlaceMarks`: the pick tool's cursor over the picture, only while picking.
 
 use craft_behavior::{Cursor, IconId, PaintedCursor};
-use craft_ui::contract::Props as _;
 use craft_ui::display::{Mark, MarkLine, PlaceMarks};
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Frames, trial};

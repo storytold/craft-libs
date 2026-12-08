@@ -1,4 +1,4 @@
-//! Display and status components: `AppIcon`, `Badge`, `Kbd`, `Progress`, `Spinner`, `PlaceMarks`, `TargetMark`, `Text`, `Icon`, `Picture` and `Divider`.
+//! Display and status components: `AppIcon`, `Badge`, `Kbd`, `Progress`, `Spinner`, `PlaceMarks`, `StatusCard`, `TargetMark`, `Text`, `Icon`, `Picture` and `Divider`.
 //!
 //! None of them takes input or a Tab stop. A tooltip, or a label no text paints, gives the root a hover sense so the
 //! tooltip can show.
@@ -13,22 +13,24 @@ pub(crate) mod picture;
 pub(crate) mod place_marks;
 pub(crate) mod progress;
 pub(crate) mod spinner;
+pub(crate) mod status_card;
 pub(crate) mod target_mark;
 pub(crate) mod text;
 mod words;
 
 pub use app_icon::{AppIcon, AppIconSize, AppIconStyle};
-pub use badge::{Badge, BadgeStyle};
+pub use badge::{Badge, BadgeShape, BadgeStyle};
 pub use divider::{Divider, DividerStyle};
 pub use icon::{Icon, IconStyle};
 pub use inspect_overlay::{InspectLayers, InspectOverlay, InspectOverlayStyle};
 pub use kbd::{ChordWrite, Kbd, KbdStyle};
 pub use picture::{Picture, PictureSize, PictureStyle};
 pub use place_marks::{Mark, MarkLine, PlaceMarks, PlaceMarksStyle};
-pub use progress::{Progress, ProgressStyle};
+pub use progress::{Progress, ProgressStyle, bar_track, bar_well};
 pub use spinner::{Spinner, SpinnerSize, SpinnerStyle};
+pub use status_card::{StatusCard, StatusCardStyle, StatusCardTitleSize};
 pub use target_mark::{TargetMark, TargetMarkStyle};
-pub use text::{Elide, Shade, Text, TextStyle};
+pub use text::{Elide, Shade, Text, TextStyle, grown_role};
 pub use words::DisplayWords;
 
 use crate::contract::Common;

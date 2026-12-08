@@ -85,12 +85,24 @@ pub fn env_key(tokens: &UiTokens) -> EnvKey {
 
 /// Runs `f` with a `StyleCx` over `tokens` in a left-to-right Linux window at scale 1.
 pub fn with_cx<R>(ctx: &Context, tokens: &UiTokens, variant: Variant, size: ControlSize, f: impl FnOnce(&StyleCx<'_>) -> R) -> R {
-    let values = AppValues::default();
+    with_cx_values(ctx, tokens, &AppValues::default(), variant, size, f)
+}
+
+/// Runs `f` with a `StyleCx` over `tokens` and an app's `values` (its root look: `ScrollBarRest`, `ZoomEnds`, ...) in a
+/// left-to-right Linux window at scale 1.
+pub fn with_cx_values<R>(
+    ctx: &Context,
+    tokens: &UiTokens,
+    values: &AppValues,
+    variant: Variant,
+    size: ControlSize,
+    f: impl FnOnce(&StyleCx<'_>) -> R,
+) -> R {
     let line_ratio = crate::fonts::stack_facts(ctx).line_ratio;
     let cx = StyleCx::new(
         ctx,
         tokens,
-        &values,
+        values,
         size,
         variant,
         Direction::Ltr,
