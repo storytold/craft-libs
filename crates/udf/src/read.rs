@@ -121,21 +121,19 @@ pub fn list_udf_with<R: Read + Seek>(image: &mut R, limits: &ReadLimits) -> Resu
     udf.maps = resolve_maps(&mut udf, &volume, false)?;
     match list_volume(&mut udf, &volume, limits) {
         // The metadata partition is recorded twice (UDF 2.50 2.2.10): a listing that finds the
-        // metadata damaged starts again from the mirror.
-        Err(error @ Error::Invalid(_)) if volume.maps.iter().any(|map| matches!(map, MapKind::Metadata { .. })) => {
-            udf.maps = resolve_maps(&mut udf, &volume, true).map_err(|_| invalid_from(&error))?;
-            list_volume(&mut udf, &volume, limits).map_err(|_| error)
+        // metadata damaged, or holding what this reader does not read (damage can look like that
+        // too), starts again from the mirror, and gives the first error if that fails as well.
+        Err(error @ (Error::Invalid(_) | Error::Unsupported(_))) if volume.maps.iter().any(|map| matches!(map, MapKind::Metadata { .. })) => {
+            match resolve_maps(&mut udf, &volume, true) {
+                Ok(maps) => {
+                    udf.maps = maps;
+                    list_volume(&mut udf, &volume, limits).map_err(|_| error)
+                }
+                Err(_) => Err(error),
+            }
         }
         result => result,
     }
-}
-
-/// `error` again (an `Error` holds an I/O error, so it is not `Clone`).
-fn invalid_from(error: &Error) -> Error {
-    Error::Invalid(match error {
-        Error::Invalid(message) => message.clone(),
-        other => other.to_string(),
-    })
 }
 
 /// The listing of the volume through the partition maps resolved in `udf`.

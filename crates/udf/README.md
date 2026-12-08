@@ -133,15 +133,17 @@ Joliet, Rock Ridge or El Torito records.
 (names in Latin-1 and beyond it, empty files, nested and empty directories, level 1 name
 collisions); DVD-Video order, backup gaps and layer-break gaps, and the video staying where it is
 with content beside it; a root directory and path tables that move behind the tree; every volume
-descriptor's tag, location and CRC, checked with a CRC written apart from the crate's; every file
-identifier's tag location in the partition; the integrity descriptor's counts; the metadata
-partition and its mirror; refusals of trees the file systems cannot hold and of sources that
-change size; a hostile-input sweep through `craft_testkit::hostile::hammer` over the sectors that
-hold the file systems (with descriptor checksums and CRCs recomputed after the damage, so damaged
-values reach the reader), images cut at every sector, a directory naming its ancestor, and the
-reader's limits; and images patched as other writers or damage could leave them (`reader`): an
-anchor at N - 256, a main sequence without its partition descriptor, a prevailing partition
-descriptor, a damaged metadata partition read from its mirror, an unrecorded range in the metadata
-file, an extent past the image's end, an entry shorter than its size, ISO 9660 extended attribute
-records, interleaving, volume sets and multi-extent identifiers. `src/tests.rs`: files longer than one allocation descriptor holds, with a small
-extent size, read back whole from both writers.
+descriptor's tag, location and CRC, checked with a CRC written apart from the crate's; each volume
+descriptor's own sequence number, the reserve sequence equivalent to the main one; every file
+identifier's tag location in the partition; every directory's identifiers in name order; no parent
+in a UDF 2.50 file entry; the integrity descriptor's counts; the metadata partition and its mirror;
+refusals of trees the file systems cannot hold and of sources that change size; a hostile-input
+sweep through `craft_testkit::hostile::hammer` over the sectors that hold the file systems (with
+descriptor checksums and CRCs recomputed after the damage, so damaged values reach the reader),
+images cut at every sector, a directory naming its ancestor, and the reader's limits; and images
+patched as other writers or damage could leave them (`reader`): an anchor at N - 256, a main
+sequence without its partition descriptor, a prevailing partition descriptor, metadata read from its
+mirror when damage leaves it invalid or unreadable, an unrecorded range in the metadata file, an
+extent past the image's end, an entry shorter than its size, ISO 9660 extended attribute records,
+interleaving, volume sets and multi-extent identifiers. `src/tests.rs`: files longer than one
+allocation descriptor holds, with a small extent size, read back whole from both writers.

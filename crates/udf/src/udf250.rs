@@ -302,16 +302,19 @@ fn plan_layout(tree: &mut Tree, max_extent: u64) -> Result<Plan, Error> {
     Ok(Plan { image_sectors, partition_blocks, metadata_blocks, raw_metadata_blocks, first_file_sector, dirs, files })
 }
 
-/// One volume descriptor sequence from `sector`, numbered `vds_number`.
-fn write_vds<W: Write>(sink: &mut Sink<'_, W>, sector: u32, vds_number: u32, plan: &Plan, options: &WriteOptions) -> Result<(), Error> {
+/// One volume descriptor sequence from `sector`: primary, implementation use, partition, logical
+/// volume, unallocated space, terminating. Each volume descriptor has its own sequence number, the
+/// same in both sequences: descriptors with one number must be identical (ECMA-167 3/8.4.1), and
+/// the reserve sequence must be equivalent to the main one (3/8.4.2.2, 3/8.4.2.3).
+fn write_vds<W: Write>(sink: &mut Sink<'_, W>, sector: u32, plan: &Plan, options: &WriteOptions) -> Result<(), Error> {
     let (label, imp) = (&options.label, options.implementation_id.as_str());
     let at = |n: u32| add_u32(sector, n);
-    sink.at_sector(sector, &desc250::pvd(sector, vds_number, label, options.unix_time, imp))?;
-    sink.at_sector(at(1)?, &desc250::iuvd(at(1)?, vds_number, label, imp))?;
-    sink.at_sector(at(2)?, &desc250::pd(at(2)?, vds_number, PARTITION_START, plan.partition_blocks, imp))?;
+    sink.at_sector(sector, &desc250::pvd(sector, 0, label, options.unix_time, imp))?;
+    sink.at_sector(at(1)?, &desc250::iuvd(at(1)?, 1, label, imp))?;
+    sink.at_sector(at(2)?, &desc250::pd(at(2)?, 2, PARTITION_START, plan.partition_blocks, imp))?;
     let lvd = LvdParams {
         location: at(3)?,
-        vds_number,
+        vds_number: 3,
         label,
         fsd_block: 0,
         integrity: (LVID_SECTOR, 2 * SECTOR_SIZE as u32),
@@ -319,7 +322,7 @@ fn write_vds<W: Write>(sink: &mut Sink<'_, W>, sector: u32, vds_number: u32, pla
         metadata_mirror: 1,
     };
     sink.at_sector(at(3)?, &desc250::lvd(&lvd, imp))?;
-    sink.at_sector(at(4)?, &desc250::usd(at(4)?, vds_number))?;
+    sink.at_sector(at(4)?, &desc250::usd(at(4)?, 4))?;
     sink.at_sector(at(5)?, &desc::terminating_descriptor(at(5)?, 3))
 }
 
@@ -327,8 +330,8 @@ fn write_image<W: Write>(sink: &mut Sink<'_, W>, tree: &Tree, plan: &Plan, optio
     sink.at_sector(16, &desc::vrs_sector(b"BEA01"))?;
     sink.at_sector(17, &desc::vrs_sector(b"NSR03"))?;
     sink.at_sector(18, &desc::vrs_sector(b"TEA01"))?;
-    write_vds(sink, MAIN_VDS_SECTOR, 0, plan, options)?;
-    write_vds(sink, RESERVE_VDS_SECTOR, 1, plan, options)?;
+    write_vds(sink, MAIN_VDS_SECTOR, plan, options)?;
+    write_vds(sink, RESERVE_VDS_SECTOR, plan, options)?;
     let lvid = LvidParams {
         location: LVID_SECTOR,
         unix_time: options.unix_time,
@@ -360,7 +363,6 @@ fn metadata_entry(location: u32, file_type: u8, start: u32, plan: &Plan, options
         location,
         file_type,
         icb_flags: 0,
-        parent: (0, 0),
         info_len: u64::from(bytes),
         logical_blocks: u64::from(plan.metadata_blocks),
         unique_id: u64::from(location) + 1,
@@ -396,14 +398,11 @@ fn write_metadata<W: Write>(sink: &mut Sink<'_, W>, tree: &Tree, plan: &Plan, op
     sink.sectors(&desc::terminating_descriptor(1, 3))?;
     for &index in &plan.dirs {
         let node = tree.node(index)?;
-        // The root is its own parent.
-        let parent_block = tree.node(node.parent)?.fe_block;
         let subdirs = node.children.values().filter(|&&child| tree.nodes.get(child).is_some_and(|c| c.is_dir)).count();
         let params = EntryParams {
             location: node.fe_block,
             file_type: 4,
             icb_flags: 0,
-            parent: (METADATA, parent_block),
             info_len: u64::from(node.fid_len),
             logical_blocks: u64::from(node.fid_blocks),
             unique_id: node.unique_id,
@@ -423,7 +422,6 @@ fn write_metadata<W: Write>(sink: &mut Sink<'_, W>, tree: &Tree, plan: &Plan, op
             location: node.fe_block,
             file_type: 5,
             icb_flags: 1,
-            parent: (METADATA, tree.node(node.parent)?.fe_block),
             info_len: node.size,
             logical_blocks: u64::from(node.data_blocks),
             unique_id: node.unique_id,

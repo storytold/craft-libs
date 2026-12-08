@@ -40,8 +40,6 @@ pub(crate) struct EntryParams<'a> {
     pub(crate) file_type: u8,
     /// ICB tag flags (ECMA-167 4/14.6.8): 0 short_ad, 1 long_ad.
     pub(crate) icb_flags: u16,
-    /// The parent's file entry (ECMA-167 4/14.6.7), as partition reference and block.
-    pub(crate) parent: (u16, u32),
     pub(crate) info_len: u64,
     pub(crate) logical_blocks: u64,
     pub(crate) unique_id: u64,
@@ -257,8 +255,8 @@ pub(crate) fn file_entry(params: &EntryParams<'_>, imp: &str) -> Result<Vec<u8>,
     put_u16(&mut buf, 22, 0);
     put_u16(&mut buf, 24, 1);
     put_u8(&mut buf, 27, params.file_type);
-    put_u16(&mut buf, 28, params.parent.0); // parent ICB location: lb_addr, block then partition
-    put_u32(&mut buf, 30, params.parent.1);
+    // Bytes 28 to 33, the parent ICB location, stay zero: UDF 2.50 2.3.5.3 leaves it unused with
+    // strategy 4.
     put_u16(&mut buf, 34, params.icb_flags);
     put_u32(&mut buf, 36, u32::MAX);
     put_u32(&mut buf, 40, u32::MAX);

@@ -83,6 +83,15 @@ pub(crate) fn check_name(name: &str, path: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Refuses a file of `size` bytes that one ISO 9660 directory record cannot describe: its data length
+/// has 32 bits (ECMA-119 9.1.4), so a file of 4 GiB minus one byte is the largest.
+pub(crate) fn check_size(size: u64, path: &str) -> Result<(), Error> {
+    if size > MAX_FILE_BYTES {
+        return Err(invalid_input(format!("{path:?} is 4 GiB or more, too large for ISO 9660")));
+    }
+    Ok(())
+}
+
 /// `wanted` when no name in `taken` is the same, else the name with its end replaced by a number.
 fn unique_iso_name(wanted: &str, taken: &BTreeSet<String>) -> String {
     if !taken.contains(wanted) {
@@ -156,9 +165,7 @@ impl Content {
                 return Err(invalid_input(format!("{:?} is there twice", file.path)));
             }
             let size = file.source.size()?;
-            if size >= MAX_FILE_BYTES {
-                return Err(invalid_input(format!("{:?} is 4 GiB or more, too large for ISO 9660", file.path)));
-            }
+            check_size(size, &file.path)?;
             tree.files.push(File {
                 name: (*file_name).to_string(),
                 iso_name: String::new(),
@@ -427,4 +434,19 @@ pub(crate) fn file_extents(lbn: u32, size: u64, max_extent: u64) -> Result<Vec<E
         left -= len;
     }
     Ok(extents)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_of_4_gib_minus_one_byte_fits_and_4_gib_does_not() {
+        assert!(check_size(u64::from(u32::MAX), "a").is_ok());
+        assert!(check_size(u64::from(u32::MAX) + 1, "a").is_err());
+        // Its UDF extents fit a file entry, each with a length of 30 bits.
+        let extents = file_extents(0, u64::from(u32::MAX), desc::MAX_EXTENT_BYTES).unwrap();
+        assert!((1..=desc::MAX_SHORT_ADS).contains(&extents.len()));
+        assert_eq!(extents.iter().map(|e| u64::from(e.len)).sum::<u64>(), u64::from(u32::MAX));
+    }
 }

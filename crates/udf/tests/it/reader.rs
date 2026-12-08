@@ -111,6 +111,18 @@ fn a_damaged_metadata_partition_is_read_from_its_mirror() {
 }
 
 #[test]
+fn metadata_the_reader_does_not_read_is_read_from_its_mirror() {
+    let (mut image, before) = bluray();
+    // The root's entry in the metadata (not in the mirror) claims extended allocation descriptors.
+    let metadata = partition_start(&image) + 32;
+    let root = metadata + le32(sector(&image, metadata), 404) as usize;
+    let entry = sector_mut(&mut image, root);
+    entry[34] = (entry[34] & !7) | 2;
+    fix_tag(entry, 0);
+    assert_eq!(paths(&list_udf(&image)), paths(&before));
+}
+
+#[test]
 fn an_unrecorded_range_of_the_metadata_file_is_skipped() {
     let (mut image, before) = bluray();
     let start = partition_start(&image);

@@ -40,8 +40,6 @@ const LVID_EXTENT_BYTES: u32 = 2 * SECTOR_SIZE as u32;
 /// Unique IDs (ECMA-167 4/14.9.11, UDF 3.2.1.1): 0 for the root, 1 to 15 reserved, 16 for the first
 /// directory, then one for each file.
 const FIRST_DIR_UNIQUE_ID: u64 = 16;
-/// The largest file ISO 9660 describes in one directory record.
-const MAX_FIRST_FILE_BYTES: u64 = u32::MAX as u64;
 
 /// A directory in the root whose files come first on the disc, before anything else of the tree,
 /// in the order given and without gaps between them other than those asked for. DVD-Video's
@@ -224,9 +222,7 @@ fn prepare_first(first_dir: Option<&FirstDir>) -> Result<Vec<FirstFile<'_>>, Err
             return Err(invalid_input(format!("two files of {:?} are both named {name:?}", dir.name)));
         }
         let size = file.source.size()?;
-        if size >= MAX_FIRST_FILE_BYTES {
-            return Err(invalid_input(format!("{:?} is 4 GiB or more, too large for ISO 9660", file.name)));
-        }
+        content::check_size(size, &file.name)?;
         out.push(FirstFile { name, source: &file.source, size, gap_before: file.gap_before, fe_lbn: 0, data_lbn: 0 });
     }
     Ok(out)
@@ -271,13 +267,16 @@ fn compute_iso_sizes(input: &Input<'_>, date: [u8; 7]) -> Result<IsoSizes, Error
     Ok(IsoSizes { root_size, first_size, partition_start, path_table_size })
 }
 
-/// The root's file identifiers: its parent (itself), the first directory, then the tree's.
+/// The root's file identifiers: its parent (itself), then the first directory and the tree's by
+/// name, as in every other directory.
 fn root_fids(input: &Input<'_>, root_fe: u32, first_fe: u32) -> Vec<Fid> {
-    let mut fids = vec![Fid { name: None, is_dir: true, icb_lbn: root_fe }];
+    let mut children = input.content.root_fids();
     if let Some(dir) = input.first {
-        fids.push(Fid { name: Some(dir.name.clone()), is_dir: true, icb_lbn: first_fe });
+        children.push(Fid { name: Some(dir.name.clone()), is_dir: true, icb_lbn: first_fe });
     }
-    fids.extend(input.content.root_fids());
+    children.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut fids = vec![Fid { name: None, is_dir: true, icb_lbn: root_fe }];
+    fids.extend(children);
     fids
 }
 
