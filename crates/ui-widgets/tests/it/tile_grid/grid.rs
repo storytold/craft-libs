@@ -19,6 +19,114 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+#[craft_ui::testing::trial]
+fn a_marquee_selects_the_tiles_it_sweeps() {
+    let selection = Rc::new(RefCell::new(craft_behavior::Selection::<usize>::default()));
+    let held = selection.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let mut selected = held.borrow_mut();
+        let _ = TileGrid::new("Library")
+            .marquee(true)
+            .selection(Bind::bound(&mut *selected))
+            .show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let first = fixture.by_label("Tile 0").expect("first tile").rect;
+    let second = fixture.by_label("Tile 1").expect("second tile").rect;
+    let from = first.left_top() - Vec2::splat(2.0);
+    fixture.drag_at(from, second.center() - from).settle();
+    let selected = selection.borrow();
+    assert!(selected.items.contains(&0) && selected.items.contains(&1));
+    assert!(!selected.items.contains(&2));
+}
+
+/// A marquee held over the tiles shows its rectangle: a shape spans the swept rectangle, which no tile does.
+#[craft_ui::testing::trial]
+fn a_held_marquee_draws_its_rectangle_over_the_tiles() {
+    let selection = Rc::new(RefCell::new(craft_behavior::Selection::<usize>::default()));
+    let held = selection.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let mut selected = held.borrow_mut();
+        let _ = TileGrid::new("Library")
+            .marquee(true)
+            .selection(Bind::bound(&mut *selected))
+            .show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let first = fixture.by_label("Tile 0").expect("first tile").rect;
+    let second = fixture.by_label("Tile 1").expect("second tile").rect;
+    let from = first.left_top() - Vec2::splat(2.0);
+    let to = second.center() + Vec2::new(3.3, 2.7);
+    let swept = Rect::from_two_pos(from, to);
+    let mut drawn = false;
+    fixture.drag_at_pausing(from, to - from, |fixture| {
+        fixture.frame(Vec::new());
+        drawn = fixture.shape_bounds().iter().any(|bounds| bounds.expand(3.0).contains_rect(swept) && swept.expand(3.0).contains_rect(*bounds));
+    });
+    assert!(drawn, "no shape spans the held marquee's rectangle");
+}
+
+#[craft_ui::testing::trial]
+fn escape_mid_drag_puts_the_thumbnail_slider_back() {
+    let value = Rc::new(Cell::new(1.0));
+    let cancelled = Rc::new(Cell::new(false));
+    let held = value.clone();
+    let seen = cancelled.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = held.get();
+        let out = craft_ui::tile_grid::ThumbnailSlider::new("Size", Bind::bound(&mut current), TileZoom::Ladder).show(ui);
+        seen.set(seen.get() || out.events.iter().any(|event| matches!(event, craft_behavior::EditEvent::Cancel { .. })));
+        held.set(current);
+    });
+    fixture.settle();
+    let slider = fixture.by_role(craft_ui::contract::Role::SLIDER).first().expect("slider").rect;
+    let from = slider.center();
+    let to = egui::pos2(slider.right() - slider.width() * 0.1, from.y);
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(to)]);
+    assert_ne!(value.get(), 1.0, "the drag changes the value before cancellation");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.frame(vec![pointer::release(to)]).settle();
+    assert_eq!(value.get(), 1.0, "Escape restores the starting value");
+    assert!(cancelled.get(), "the edit reports cancellation");
+}
+
+/// With a given value the host writes only at the commit, the slider shows the drag's latest value while the press is
+/// held: the in-flight value is the gesture's, not the host's.
+#[craft_ui::testing::trial]
+fn a_given_thumbnail_slider_shows_its_drag_value_while_held() {
+    let committed = Rc::new(Cell::new(1.0));
+    let held = committed.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = craft_ui::tile_grid::ThumbnailSlider::new("Size", Bind::given(held.get()), TileZoom::Ladder).show(ui);
+        for event in &out.events {
+            if let craft_behavior::EditEvent::Commit { after, .. } = event {
+                held.set(*after);
+            }
+        }
+    });
+    fixture.settle();
+    let slider = *fixture.by_role(craft_ui::contract::Role::SLIDER).first().expect("slider");
+    let before = fixture.tree().value_of(slider.node).map(str::to_owned);
+    let from = slider.rect.center();
+    let to = egui::pos2(slider.rect.right() - slider.rect.width() * 0.1, from.y);
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(to)]);
+    fixture.idle(2);
+    let during = fixture.tree().value_of(slider.node).map(str::to_owned);
+    assert_eq!(committed.get(), 1.0, "nothing is committed while the press is held");
+    assert_ne!(during, before, "the held slider shows the drag's value");
+    fixture.frame(vec![pointer::release(to)]).settle();
+    assert_ne!(committed.get(), 1.0, "the release commits the dragged value");
+    assert_eq!(fixture.tree().value_of(slider.node).map(str::to_owned), during, "the committed value is the one shown");
+}
+
 const WIDTH: f32 = 400.0;
 const ROW: f32 = 100.0;
 const GAP: f32 = 8.0;
@@ -655,6 +763,42 @@ fn a_grid_in_a_measured_stack_keeps_its_rows_and_what_follows_them() {
     assert!(clicked.get(), "the button under the grid takes a click");
 }
 
+/// Regression: a host had no size of the grid's cells, so it sized a pane around the grid or asked for its pictures
+/// from a guess. In a column `column_width` wide the grid shows one column of cards whose pictures are
+/// `cell_picture_side`; a narrower column shrinks them.
+#[craft_ui::testing::trial]
+fn a_column_of_the_grids_column_width_holds_one_card_at_its_picture_side() {
+    let shown = Shown::shared();
+    let sizes = Rc::new(Cell::new((0.0_f32, 0.0_f32)));
+    let (held, held_sizes) = (shown.clone(), sizes.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..4).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        held.borrow_mut().tiles.clear();
+        let grid = TileGrid::new("Library").zoom(GridZoom::Fixed(1.5));
+        held_sizes.set((grid.column_width(ui), grid.cell_picture_side(ui)));
+        let _ = grid.show_items(ui, &source, &mut |key, icx| {
+            held.borrow_mut().tiles.insert(*key, icx.rect);
+            Tile::new(format!("Tile {key}")).thumb(ThumbAspect::SQUARE, |_, _| {})
+        });
+    });
+    fixture.room(Vec2::new(800.0, 2000.0));
+    fixture.settle();
+    let (column, side) = sizes.get();
+    assert!(column > side && side > 0.0, "a column holds a card's picture and what the tile adds: {column} {side}");
+
+    fixture.room(Vec2::new(column, 2000.0));
+    fixture.settle();
+    let (first, second) = (shown.borrow().tile(0), shown.borrow().tile(1));
+    assert!(second.top() >= first.bottom(), "one card per row: {first:?} {second:?}");
+    assert!(first.width() >= side - EPS, "the card keeps its picture side: {first:?} {side}");
+
+    fixture.room(Vec2::new(column - 2.0 * GAP, 2000.0));
+    fixture.settle();
+    let narrow = shown.borrow().tile(0);
+    assert!(narrow.width() < first.width(), "a narrower column shrinks the card: {narrow:?} {first:?}");
+}
+
 /// Tiles of the shown grids: enough rows to scroll several views.
 const TILES: usize = 120;
 
@@ -715,16 +859,6 @@ fn a_wheel_zoom_keeps_the_tile_under_the_pointer_in_place() {
     let start = zoom.get();
     fixture.frame(vec![pointer::zoom_wheel(120.0)]).settle();
     assert!(zoom.get() != start, "the wheel zoom moved the bound value from {start}");
-    {
-        let seen = shown.borrow();
-        let mut keys: Vec<usize> = seen.tiles.keys().copied().collect();
-        keys.sort_unstable();
-        eprintln!(
-            "DIAG a_wheel_zoom_keeps_the_tile_under_the_pointer_in_place: key {key} before {before:?} zoom {start} -> {} view {:?} shown {keys:?}",
-            zoom.get(),
-            seen.view
-        );
-    }
     let after = shown.borrow().tile(key);
     assert!((after.top() - before.top()).abs() <= 1.0, "the tile under the pointer keeps its top: {before:?} to {after:?}");
 
