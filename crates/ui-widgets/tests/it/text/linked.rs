@@ -346,6 +346,33 @@ fn the_gutter_layout_takes_the_groups_floor_and_capped_column() {
     }
 }
 
+/// A caption wider than the column the group caps leaves the link its gutter: the caption keeps its own width after
+/// the link, and its field starts after the caption.
+#[trial]
+fn a_caption_wider_than_the_capped_column_stays_out_of_the_links_gutter() {
+    let mut fixture = Fixture::new(|ui| {
+        ui.allocate_ui(egui::vec2(300.0, 400.0), |ui| {
+            FieldGroup::new("Canvas").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                LinkedFields::new("Size", Bind::given(same(20.0, 10.0)), Bind::given(true))
+                    .captions(["A rather long width caption", "H"])
+                    .layout(LinkedLayout::Gutter)
+                    .sizing(Sizing::FillWidth)
+                    .show(ui);
+                Field::new("X").show(ui, |ui, _| {
+                    NumberField::new("X", Bind::given(Some(1.0))).show(ui);
+                });
+            });
+        });
+    });
+    fixture.settle();
+    let caption = fixture.texts().iter().find(|run| run.text == "A rather long width caption").map(|run| run.rect).expect("the caption is painted");
+    let link = fixture.by_label("Maintain aspect ratio").expect("the link").rect;
+    let first = fixture.by_label("A rather long width caption").expect("the first field").rect;
+    assert!(link.width() + caption.width() > 150.0, "the link and the caption are wider than half the room: {link:?} {caption:?}");
+    assert!(link.max.x <= caption.min.x, "the caption stays out of the link's gutter: {link:?} {caption:?}");
+    assert!(first.min.x >= caption.max.x, "the field starts after its caption: {first:?} {caption:?}");
+}
+
 fn numbers(parts: Parts) -> [f64; 2] {
     parts.map(|part| match part {
         Mixed::Same(Some(value)) => value,

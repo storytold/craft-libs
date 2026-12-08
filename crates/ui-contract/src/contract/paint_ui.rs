@@ -228,7 +228,10 @@ impl PaintUi<'_> {
                 let caption = label::caption_column(&*self.ui, &env, id.with("label"), &label, &side, &plain, (lead, least));
                 let label::CaptionWidth { width, own, .. } = caption;
                 let gap = label::label_gap(&env);
-                let fits = width + gap + least <= rect.width();
+                // After a lead, a caption takes the column only where the column holds the lead and the caption: a column
+                // the group caps narrower would put the caption over the lead.
+                let holds = !matches!(column, Column::After(_)) || side.kind == label::LabelKind::Hidden || width + 0.5 >= lead + own;
+                let fits = holds && width + gap + least <= rect.width();
                 match column {
                     Column::After(_) => {
                         // The label at its natural width against the child, past the lead and the column's free room.
