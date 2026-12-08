@@ -195,6 +195,7 @@ impl Fixture {
         let mut fixture = Fixture::new(move |ui| {
             let number = shared_pass.get() + 1;
             shared_pass.set(number);
+            shared_data.borrow_mut().sync_commands(ui.ctx());
             // What fired before the story's code ran (a shortcut the input hook took) is not the story's.
             crate::runtime::commands::observe_fired(ui.ctx());
             let mut output = if shared_probed.get() {
@@ -452,8 +453,8 @@ impl Fixture {
         self.frames.copied()
     }
 
-    /// Every URL the fixture's frames asked to open, in order, each with whether it asked for a new tab.
-    pub fn opened(&self) -> &[(String, bool)] {
+    /// Every open request the fixture's frames made, in order.
+    pub fn opened(&self) -> &[crate::runtime::open::OpenRequest] {
         self.frames.opened()
     }
 

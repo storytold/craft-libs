@@ -7,7 +7,7 @@ use super::predicate::{DropTest, RowTest, RowText};
 use super::{ListRow, RowEvent, TreeLeaves};
 use crate::contract::{
     Access, ActivateOn, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnLayout, Common, Component, ContainerProps, Cx,
-    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, Role, RowState,
+    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, Role, RowHeight, RowState,
     SelectMode, Show as _, Sizing,
 };
 use crate::fonts::FontRef;
@@ -145,6 +145,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
         List {
             common: Common::new(),
             props: ContainerProps::new().sizing(Sizing::Fill),
+            // A plain list's rows take the item row height, as a table's; a tree's take the tree row height (`rows`).
             items: CollectionProps::new().select(SelectMode::Multi),
             selection: None,
             keyboard_lead: None,
@@ -166,6 +167,15 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             document: None,
         }
         .label(label)
+    }
+
+    /// The height role of this list's rows: a tree's control-high rows take the tree row height (`size.row.tree`); a
+    /// plain list's, as a table's, keep the item row height, unless the caller names `RowHeight::Tree` itself.
+    fn rows(&self) -> RowHeight {
+        match self.items.row_height {
+            RowHeight::Control if self.tree => RowHeight::Tree,
+            height => height,
+        }
     }
 
     /// The options list of a value picker's popup (completions, number presets, `PopupList`): one selection, a click
@@ -221,6 +231,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
     #[must_use]
     pub fn scroll_anchor(mut self, anchor: crate::contract::ScrollAnchor) -> Self {
         self.items.scroll_anchor = anchor;
+        self
+    }
+
+    /// Which end of the view rows shorter than it sit against: `End` sets them against the view's end.
+    #[must_use]
+    pub fn content_align(mut self, align: crate::contract::ContentAlign) -> Self {
+        self.items.content_align = align;
         self
     }
 
@@ -347,14 +364,14 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
     }
 
     fn item_layout(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
-        let layout = SpanLayout::sized(source, width, self.items.row_height.of(cx));
+        let layout = SpanLayout::sized(source, width, self.rows().of(cx));
         if self.tree { layout.tree() } else { layout }
     }
 
     fn dress<'r>(&self, row: Self::Item<'r>, state: &RowState) -> Self::Item<'r> {
         // Under `Rule` every top-level group after the first is a divider row, not a titled one.
         let rule = self.group_heads == GroupHeads::Rule && row.group.is_some() && row.depth == Some(0) && !state.first;
-        let row = row.rows(self.items.row_height).sub_row(state).leaves(self.tree_leaves);
+        let row = row.rows(self.rows()).sub_row(state).leaves(self.tree_leaves);
         let row = if rule { row.rule_head() } else { row };
         let row = match self.document.clone() {
             Some(document) => row.document(document),

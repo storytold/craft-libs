@@ -7,7 +7,7 @@ use craft_ui::runtime::env::UnitKind;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{click, drag};
 use craft_ui::testing::{Frames, trial};
-use craft_ui::text::{NumberField, NumberPick};
+use craft_ui::text::{FieldLook, NumberField, NumberPick};
 use egui::{Event, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::ops::RangeInclusive;
@@ -466,6 +466,94 @@ fn a_named_value_shows_its_row_label_and_the_typed_name_commits_it() {
     assert_eq!(*value.borrow(), NamedOr::Named(Metrics), "the typed name commits the name");
 }
 
+/// The fields [`a_whole_percent_field_takes_a_typed_key_only_if_its_draft_keeps_it`] types into.
+#[derive(Clone, Copy, Debug)]
+enum KeyField {
+    /// Whole-percent typing on the field's own codec.
+    WholePercent,
+    /// Whole-percent typing on a zoom codec that takes no sign.
+    Zoom,
+    /// Whole-percent typing on a zoom codec that takes a minus.
+    SignedZoom,
+    /// Whole-percent typing on a field with a named preset.
+    Named,
+    /// A field with a named preset and no whole-percent typing.
+    NamedOpen,
+}
+
+/// `key` typed over the whole text of a `kind` field showing 25: whether the pass refused it, and the text before and
+/// after.
+fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
+    use craft_behavior::{NumberCodec, Reader};
+    use craft_ui::runtime::frame;
+    use craft_ui::text::NamedOr;
+    let id = std::rc::Rc::new(Cell::new(egui::Id::NULL));
+    let shown_id = id.clone();
+    let mut number = Some(25.0);
+    let mut named = NamedOr::<Metrics>::Number(25.0);
+    let presets = vec![Entry::new(NumberPick::Choice(METRICS_ROW), "Metrics"), Entry::new(NumberPick::Number(50.0), "50")];
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let zoom = |signed: bool| {
+            let codec = NumberCodec::new(Reader::new(), 0).zoom_typing();
+            if signed { codec.signed_zoom() } else { codec }
+        };
+        let plain = NumberField::new("Share", Bind::bound(&mut number)).id_salt("share");
+        let words = NumberField::named("Share", Bind::bound(&mut named)).id_salt("share").presets(&presets);
+        let shown = match kind {
+            KeyField::WholePercent => plain.whole_percent_typing(true).show(ui).response.id,
+            KeyField::Zoom => plain.codec(zoom(false)).whole_percent_typing(true).show(ui).response.id,
+            KeyField::SignedZoom => plain.codec(zoom(true)).whole_percent_typing(true).show(ui).response.id,
+            KeyField::Named => words.whole_percent_typing(true).show(ui).response.id,
+            KeyField::NamedOpen => words.show(ui).response.id,
+        };
+        shown_id.set(shown);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Share").expect("the field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).settle();
+    let before = fixture.tree().value(id.get()).unwrap_or_default().to_owned();
+    frame::take_output(fixture.ctx());
+    fixture.type_text(key).settle();
+    let refused = frame::take_output(fixture.ctx()).refused;
+    (refused, before, fixture.tree().value(id.get()).unwrap_or_default().to_owned())
+}
+
+/// A whole-percent field takes a typed key only if the field's own rule keeps it in the draft too: what it takes
+/// replaces the selection, and what it refuses leaves the text and goes silently, with no refusal for the app to play
+/// an alert for. Over a zoom codec `%` and an unsigned `-` are refused rather than typed over the selection and then
+/// dropped; a signed zoom keeps its `-`; a named preset's letters are refused under whole-percent typing and still
+/// typed without it (photocraft#17610).
+#[trial]
+fn a_whole_percent_field_takes_a_typed_key_only_if_its_draft_keeps_it() {
+    use KeyField::{Named, NamedOpen, SignedZoom, WholePercent, Zoom};
+    let rows: [(KeyField, &str, bool); 13] = [
+        (WholePercent, "7", true),
+        (WholePercent, "-", true),
+        (WholePercent, "%", true),
+        (WholePercent, ".", false),
+        (WholePercent, "a", false),
+        (Zoom, "5", true),
+        (Zoom, "%", false),
+        (Zoom, "-", false),
+        (Zoom, ".", false),
+        (SignedZoom, "-", true),
+        (Named, "5", true),
+        (Named, "m", false),
+        (NamedOpen, "m", true),
+    ];
+    for (kind, key, taken) in rows {
+        let (refused, before, after) = key_over(kind, key);
+        if taken {
+            assert!(!refused, "{kind:?} {key:?}: a taken key is no refusal");
+            assert_eq!(after, key, "{kind:?} {key:?}: the key replaces the selection");
+        } else {
+            assert!(!refused, "{kind:?} {key:?}: the refused key goes without an alert");
+            assert_eq!(after, before, "{kind:?} {key:?}: the refused key leaves the text");
+        }
+    }
+}
+
 /// A value the binding's check calls an error stays: the commit goes through, the field reads invalid and its row shows
 /// the message.
 #[trial]
@@ -816,6 +904,171 @@ fn arrow_keys_step_from_a_typed_sum() {
     fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(10.0), "Arrow Down steps back");
     assert!(fixture.focused_stop().is_some_and(|(stop, _)| stop == id.get()), "the field keeps focus");
+
+    let mut rig = Rig::new(3.0, None);
+    rig.focus();
+    rig.key(Key::A, Modifiers::COMMAND);
+    rig.frame(vec![Event::Text("abc".into())]);
+    rig.key(Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(3.0), "an invalid draft cannot be stepped");
+    assert!(rig.frames.texts().iter().any(|text| text.text == "abc"), "the invalid draft stays visible");
+}
+
+/// The inline scrub underline follows the installed face's descent, not the bottom of its line box.
+#[trial]
+fn an_inline_scrub_underline_sits_at_the_fonts_descent() {
+    use craft_ui::testing::{Fixture, pointer};
+    use egui::Shape;
+    let mut fixture = Fixture::new(|ui| {
+        NumberField::new("Size", Bind::given(Some(10.0))).look(FieldLook::Inline).show(ui);
+    });
+    fixture.settle();
+    // Give the installed test face a generous line gap in memory. Its existing font bytes remain the fixture; the gap
+    // makes the line-box bottom observably different from the baseline plus descent.
+    let mut definitions = fixture.ctx().fonts(|fonts| fonts.definitions().clone());
+    let name = definitions.families.get(&egui::FontFamily::Proportional).and_then(|names| names.first()).expect("a proportional face").clone();
+    let face = definitions.font_data.get_mut(&name).expect("the leading face");
+    let data = std::sync::Arc::make_mut(face);
+    let mut bytes = data.bytes().to_vec();
+    let tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+    let offset = |tag: &[u8; 4]| {
+        (0..tables).find_map(|i| {
+            let at = 12 + i * 16;
+            (&bytes[at..at + 4] == tag).then(|| u32::from_be_bytes(bytes[at + 8..at + 12].try_into().expect("offset")) as usize)
+        })
+    };
+    let head = offset(b"head").expect("font head");
+    let hhea = offset(b"hhea").expect("font horizontal metrics");
+    let os2 = offset(b"OS/2");
+    let em = u16::from_be_bytes([bytes[head + 18], bytes[head + 19]]).min(i16::MAX as u16) as i16;
+    bytes[hhea + 8..hhea + 10].copy_from_slice(&em.to_be_bytes());
+    if let Some(os2) = os2 {
+        bytes[os2 + 72..os2 + 74].copy_from_slice(&em.to_be_bytes());
+    }
+    data.font = std::sync::Arc::new(bytes);
+    fixture.ctx().set_fonts(definitions);
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the inline field is accessible");
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(field.center())]);
+    let text = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text().contains("10") => Some(text),
+            _ => None,
+        })
+        .expect("the value is painted");
+    let row = text.galley.rows.first().expect("the value has a row");
+    let glyph = row.row.glyphs.first().expect("the value has glyphs");
+    let font = &text.galley.job.sections.first().expect("the run has a format").format.font_id;
+    let descent = craft_ui::testing::text::font_descent(fixture.ctx(), font).expect("the face has vertical metrics");
+    let baseline = text.pos.y + row.pos.y + glyph.pos.y;
+    let bounds = text.galley.rect.translate(text.pos.to_vec2());
+    assert!((bounds.bottom() - baseline - descent).abs() > 0.5, "the fixture separates the line bottom from the font descent");
+    let underline = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::LineSegment { points: [a, b], .. }
+                if (a.x - bounds.left()).abs() < 1.0 && (b.x - bounds.right()).abs() < 1.0 && (a.y - b.y).abs() < 0.5 =>
+            {
+                Some(a.y)
+            }
+            _ => None,
+        })
+        .expect("hover paints the value underline");
+    assert!(descent > 0.0, "the face descends below its baseline");
+    assert!((underline - baseline - descent).abs() < 0.5, "underline {underline}, baseline {baseline}, descent {descent}");
+}
+
+#[trial]
+fn an_inline_field_opens_with_its_value_selected_and_leaves_its_edit_on_enter() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(Some(10.0)));
+    let rerun = Rc::new(Cell::new(false));
+    let (held, asks) = (value.clone(), rerun.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        NumberField::new("Size", Bind::bound(&mut now)).look(FieldLook::Inline).show(ui);
+        held.set(now);
+        if asks.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the step's frame runs twice");
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the inline field");
+    fixture.drag_at(field.center(), Vec2::new(30.0, 0.0)).settle();
+    let scrubbed = value.get().expect("a value");
+    assert!(scrubbed > 10.0, "a drag scrubs the idle field");
+    assert!(fixture.focused_stop().is_none(), "scrubbing does not enter edit");
+    let field = fixture.by_label("Size").expect("the scrubbed field");
+    fixture.advance(1.0).click(&field).settle();
+    fixture.type_text("2+3").settle();
+    assert_eq!(value.get(), Some(scrubbed), "typing replaces the selected value without applying the draft");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(5.0), "Enter applies the replacement");
+    assert!(fixture.focused_stop().is_none(), "Enter leaves the edit, as a hot number does");
+    let field = fixture.by_label("Size").expect("the applied field");
+    fixture.advance(1.0).click(&field).settle();
+    fixture.type_text("4").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(4.0), "a click back in selects the whole value again, so typing replaces it");
+    let field = fixture.by_label("Size").expect("the retyped field");
+    fixture.advance(1.0).click(&field).settle();
+    rerun.set(true);
+    fixture.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)]);
+    assert_eq!(fixture.passes(), 2, "the step's frame ran twice");
+    rerun.set(false);
+    fixture.settle();
+    assert_eq!(value.get(), Some(5.0), "an arrow applies its step immediately");
+    fixture.type_text("7").settle();
+    assert_eq!(value.get(), Some(5.0), "a typed number waits for Enter");
+    fixture.type_text("+1").settle();
+    assert_eq!(value.get(), Some(5.0), "the typed sum waits for Enter");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(8.0), "typing replaced the selected stepped value");
+}
+
+/// An inline field in a window in the background that a host drives (a control channel) has the focus only on the
+/// frames that carry the input: Left moves the caret from the end of the clicked value instead of stepping it, Backspace
+/// takes the digit before the caret, nothing applies before Enter, and a click still selects the whole value.
+#[trial]
+fn an_inline_field_in_a_background_window_keeps_its_caret_keys_and_selection_between_inputs() {
+    use craft_ui::testing::{Fixture, pointer};
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(Some(125.0)));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        NumberField::new("Size", Bind::bound(&mut now)).look(FieldLook::Inline).fixed_decimals(0).show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    let background = |fixture: &mut Fixture| {
+        fixture.frame(vec![pointer::window_blurred()]);
+        fixture.idle(4);
+        fixture.frame(vec![Event::WindowFocused(true)]);
+    };
+    let field = fixture.by_label("Size").expect("the inline field");
+    fixture.click(&field);
+    background(&mut fixture);
+    for key in [Key::ArrowLeft, Key::ArrowLeft, Key::Backspace] {
+        fixture.key(key, Modifiers::NONE);
+        background(&mut fixture);
+        assert_eq!(value.get(), Some(125.0), "nothing applies before Enter ({key:?})");
+    }
+    fixture.type_text("7");
+    background(&mut fixture);
+    assert_eq!(value.get(), Some(125.0), "the typed digit waits for Enter");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(725.0), "125 with its first digit replaced");
+
+    // An inline field leaves its edit on Enter, so the next click starts one.
+    let field = fixture.by_label("Size").expect("the edited field");
+    fixture.advance(1.0).click(&field);
+    background(&mut fixture);
+    fixture.type_text("7");
+    background(&mut fixture);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(7.0), "the click selected the whole value, so typing replaced it");
 }
 
 /// A drag on the popup slider of a field whose app applies each update, as the Layers panel's Opacity does, runs each
@@ -1077,6 +1330,26 @@ fn a_percent_field_shows_the_decimals_its_caller_commits() {
     assert!(whole.iter().any(|text| text == "10") && !whole.iter().any(|text| text == "10.0"), "commit_decimals(0) shows 10%: {whole:?}");
     let default = shown(None);
     assert!(default.iter().any(|text| text == "10.0"), "with no decimals set the field shows 10.0%: {default:?}");
+}
+
+/// A floor label is displayed at rest while editing still uses and commits the numeric value.
+#[trial]
+fn floor_text_keeps_the_underlying_number_editable() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let value = Rc::new(RefCell::new(-96.0_f64));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = held.borrow_mut();
+        NumberField::named("Level", Bind::bound(&mut *value)).range(-96.0..=15.0).floor_text("floor").show(ui);
+    });
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|text| text.text.contains("floor")), "the floor is shown");
+    let field = fixture.by_label("Level").expect("level field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("-12").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(*value.borrow() > -96.0, "typing commits a number above the floor");
+    assert!(!fixture.texts().iter().any(|text| text.text.contains("floor")), "the floor label leaves when the value rises");
 }
 
 /// How many times Enter in a focused number field, after a typed 12, reached the scope's default action, and the value

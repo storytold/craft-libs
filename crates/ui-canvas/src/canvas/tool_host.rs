@@ -12,7 +12,7 @@
 //! 2. `takes(button, mods)` decides whether a button starts a gesture. On a canvas with a view a middle-button pan
 //!    belongs to the canvas; on a canvas without one the middle press is a tool press, and the canvas's wheel share
 //!    reaches [`CanvasTool::wheel`] before the pointer events.
-//! 3. Escape during a drag arrives as a cancelled press ([`PressCancel`]) and calls `cancel` once.
+//! 3. Escape during a drag arrives as a cancelled press ([`PressCancel`](craft_behavior::PressCancel)) and calls `cancel` once.
 //! 4. Keys the canvas holds as intents (arrows, Enter, Escape) go to `key` while the canvas has focus; a text part
 //!    inside the canvas takes its own keys before they are routed here. Enter and Escape carry Alt and Shift
 //!    (`ToolContext::mods`). While nothing in the window has focus, the arrows, Enter and Escape are offered too, so a
@@ -114,7 +114,7 @@ use craft_behavior::geometry::SnapLine;
 use craft_behavior::kurbo;
 use craft_behavior::{
     AccessAction, AccessRequest, CancelReason, CanvasView, Cursor, CursorPriority, GestureId, GesturePhase, Intent, PartKey, PartRef, PointerButton,
-    PointerEvent, PointerKind, PointerSample, PressCancel, PressPhase, PressStart, PressState,
+    PointerEvent, PointerKind, PointerSample, PressPhase, PressStart, PressState,
 };
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Variant;
@@ -357,12 +357,12 @@ impl ViewPan {
 }
 
 /// A valid discrete click of the selected Zoom tool, from [`ToolHostResponse::zoom_step`].
-/// A source view at its limit stays unchanged but still reports the direction: peers step from
+/// The source view may stay at a limit or use its configured minimum-click behavior. Peers step from
 /// their own zooms, ranges and centres. This receipt does not select or synchronize peers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ViewZoomStep {
-    /// The resolved direction: true steps out, false steps in.
+    /// The direction requested by the click and modifiers: true is out, false is in.
     pub out: bool,
 }
 
@@ -436,6 +436,8 @@ struct HostState {
     /// A `Removed` cancel ended the gesture while its drag session ran on, with the count of sessions started on the
     /// context then: [`ToolHost::cancel`] ends that session while no later one has started.
     detached_session: Option<u64>,
+    /// How many eases the canvas's tools asked for: the next one's number, which tells it from every earlier one.
+    eases: u64,
 }
 
 /// The rows a gesture's press or drag asked to show beside the pointer, and the snap lines and measures it marked.
@@ -591,7 +593,9 @@ impl<'m> ToolHost<'m> {
     /// with Cmd or Alt: Zoom). A gesture keeps the tool it began with, and a flick released with the momentary Hand
     /// keeps gliding after the key comes up. `run` feeds the set the [`MomentaryCommands`](super::MomentaryCommands)s fired
     /// for the canvas (the canvas, or the instance of the `canvasView` scope around it, such as a full-window
-    /// dialog); the app passes the set and nothing else. Without a set, `run` still takes and drops those commands.
+    /// dialog); the app passes the set and nothing else. Without a set, `run` still takes and drops those commands;
+    /// under [`MomentaryKeys::PassedOn`](super::MomentaryKeys::PassedOn) it publishes them disabled at the canvas, so
+    /// their keys reach the next binding (Space an app's Play), and drops any fired for it.
     #[must_use]
     pub fn momentary(mut self, momentary: &'m mut Momentary) -> Self {
         self.momentary = Some(momentary);
@@ -650,6 +654,14 @@ impl<'m> ToolHost<'m> {
         let caps = lock_keys::caps_lock(&ctx);
         let rect = pass.rect;
         let input = pointer::frame(&ctx);
+        // Under `MomentaryKeys::PassedOn` the momentary keys are the canvas's only while the host runs a momentary set;
+        // elsewhere they are disabled, so the board passes their keys on to the next binding (a monitor's Space plays).
+        if env.view().get::<super::MomentaryKeys>() == super::MomentaryKeys::PassedOn {
+            for command in MomentaryCommands::ALL {
+                let state = commands::CommandState::new().enabled(momentary.is_some());
+                commands::publish_around(&ctx, pass.id, env.view().command_chain(), &command.into(), state);
+            }
+        }
         let fired = std::iter::from_fn(|| commands::take_around::<MomentaryCommands>(&ctx, pass.id, env.view().command_chain()));
         let momentary_tool = match momentary.as_deref_mut() {
             Some(momentary) => {
@@ -709,6 +721,7 @@ impl<'m> ToolHost<'m> {
             answered: false,
             gesture_lines: None,
         };
+        run.each_pass_lent();
         run.call(hover_pointer(&input, pass.press), |tool, cx| tool.each_pass(cx));
         run.lend(hover_pointer(&input, pass.press), takes_primary);
         run.glide();
@@ -749,7 +762,8 @@ impl<'m> ToolHost<'m> {
                 response.pan = Some(ViewPan::new(view.center - before.center, scroll_all));
             }
             let steer = match (requests.ease, pass.space) {
-                (Some(ease), Some(drawn)) => Steer::Ease { from: drawn.view, anchor: ease.anchor },
+                // A tool's ease is the Zoom tool's click: a zoom step.
+                (Some(ease), Some(drawn)) => Steer::Ease { from: drawn.view, anchor: ease.anchor, token: Some(ease.token), step: true },
                 _ => Steer::Stop,
             };
             zoom_motion::steer(&ctx, pass.id, steer);
@@ -818,15 +832,7 @@ impl<'m> ToolHost<'m> {
             response.cursor = Some(wanted);
         }
         if let Some(at) = current.map(|pointer| pointer.pos) {
-            let gate = readouts_shown(&ctx);
-            // One box per pass: a hud replaces a readout asked for in the same pass.
-            let (rows, paints) = if requests.hud.is_some() { (requests.hud, true) } else { (requests.readout, gate) };
-            if let Some(rows) = rows {
-                if paints {
-                    crate::contract::ghost::readout(&ctx, &env.view(), at, &rows);
-                }
-                response.readout = Some(ToolReadout { at, rows });
-            }
+            response.readout = show_readout(&ctx, &env, at, requests.hud, requests.readout);
         }
         if requests.repaint {
             frame::request_repaint(&ctx);
@@ -936,6 +942,29 @@ impl<'m> ToolHost<'m> {
         ToolHostResponse { urls: requests.urls, cancelled: true, ..ToolHostResponse::default() }
     }
 
+    /// The app switches tools away from `leaving` on the canvas `canvas`: build the host as for [`ToolHost::cancel`].
+    /// A gesture in progress is cancelled as `cancel` does. With none, `leaving` is handed
+    /// [`CanvasTool::cancel`] with [`CancelReason::HostChanged`] and the canvas's last-pass context, so a tool with an
+    /// open draft ends it as its documentation says (the Pen commits a path with enough anchors). Call it before the
+    /// app selects the next tool. Returns whether a tool was told: false only before the canvas's first pass.
+    pub fn switch_from(self, ctx: &Context, canvas: Id, leaving: &mut dyn CanvasTool) -> bool {
+        if self.cancel(ctx, canvas, leaving, CancelReason::HostChanged).cancelled {
+            return true;
+        }
+        let Some((rect, space)) = with_session(ctx, state_id(canvas), |slot: &mut HostState| slot.space.map(|space| (slot.rect, space))) else {
+            return false;
+        };
+        let down = keys::held(ctx);
+        let mut cx = ToolContext::new(rect.unwrap_or(Rect::NOTHING), Some(space)).down(&down).caps_lock(lock_keys::caps_lock(ctx));
+        leaving.cancel(CancelReason::HostChanged, &mut cx);
+        if let Some(view) = cx.take_requests().view {
+            with_session(ctx, state_id(canvas), |state: &mut HostState| state.cancelled_view = Some(view));
+        }
+        // The tool's events land with the app in its next pass.
+        frame::request_repaint(ctx);
+        true
+    }
+
     /// Whether the canvas `canvas` has a gesture in progress: the app finishes a drag with the tool it started
     /// with, whatever tool a key or command selects meanwhile, and starts no momentary tool during one.
     pub fn in_gesture(ctx: &Context, canvas: Id) -> bool {
@@ -1012,6 +1041,20 @@ fn is_tool_step(request: &AccessRequest) -> bool {
     matches!(request.action, AccessAction::Increment | AccessAction::Decrement) && request.target == Some(TOOL_NODE.into())
 }
 
+/// The rows of a tool's readout or hud: each a label and its value.
+type ReadoutRows = Vec<(Label, String)>;
+
+/// Paints the box of rows a tool asked for beside the pointer at `at` and returns it: its hud, which replaces a readout
+/// asked for in the same pass (one box per pass) and always paints, else its readout, which paints while readouts show.
+fn show_readout(ctx: &Context, env: &Env, at: Pos2, hud: Option<ReadoutRows>, readout: Option<ReadoutRows>) -> Option<ToolReadout> {
+    let (rows, paints) = if hud.is_some() { (hud, true) } else { (readout, readouts_shown(ctx)) };
+    let rows = rows?;
+    if paints {
+        crate::contract::ghost::readout(ctx, &env.view(), at, &rows);
+    }
+    Some(ToolReadout { at, rows })
+}
+
 /// A sub-node of the canvas that is read only: not focusable, not clickable, never the active part. `clip` is the part
 /// of the screen the canvas shows in.
 fn sub_decl(owner: Id, node: &SubNode, (rect, clip): (Rect, Rect), parent: Id) -> SubDecl<'_> {
@@ -1024,6 +1067,7 @@ fn sub_decl(owner: Id, node: &SubNode, (rect, clip): (Rect, Rect), parent: Id) -
         enabled: true,
         focusable: false,
         clickable: false,
+        context_menu: false,
         active: false,
         face: None,
         label: "",
@@ -1122,17 +1166,6 @@ fn press_pointer(start: PressStart, pos: Pos2, time: f64, press: &PressState, ki
     ToolPointer::new(pos, start.button, time).kind(kind).mods(press.mods).sample(press.sample.unwrap_or(PointerSample::new(1.0))).clicks(start.clicks)
 }
 
-fn cancel_reason(reason: PressCancel) -> CancelReason {
-    match reason {
-        PressCancel::Escape => CancelReason::Escape,
-        PressCancel::FocusLost => CancelReason::Blur,
-        PressCancel::Host => CancelReason::HostChanged,
-        PressCancel::Removed => CancelReason::Removed,
-        // A part turned disabled, or a second finger landing on the canvas, dismisses the gesture.
-        _ => CancelReason::Dismissed,
-    }
-}
-
 /// One pass of the host: the tool, the state and what the calls produced.
 ///
 /// `'t` is the stand-ins' own lifetime: the host lends them for one run, so `Run`'s borrows need not outlive the host.
@@ -1221,7 +1254,8 @@ impl<'a, 't: 'a> Run<'a, 't> {
             .down(self.down)
             .caps_lock(self.caps)
             .gesture(self.state.gesture.map(|active| active.id).or(self.ending))
-            .over_target(self.over_target());
+            .over_target(self.over_target())
+            .eases(self.state.eases);
         let cx = cx.env(self.env);
         match self.snap {
             Some(snap) => cx.snapping(snap),
@@ -1253,6 +1287,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
 
     /// Takes what a call asked for. A view it set is the view the calls after it in the pass start from.
     fn absorb(&mut self, mut cx: ToolContext<'_>, selected: bool) {
+        self.state.eases = self.state.eases.max(cx.eases_asked());
         let asked = cx.take_requests();
         let temporary = self.state.gesture.map_or(self.temporary_tool, |active| active.temporary_tool);
         if selected && !temporary {
@@ -1292,6 +1327,15 @@ impl<'a, 't: 'a> Run<'a, 't> {
         match stand {
             Some(stand) => stand,
             None => run_as(self.set.as_deref_mut(), self.momentary, &mut *self.selected),
+        }
+    }
+
+    /// The selected tool's pass while a momentary tool stands in for it.
+    fn each_pass_lent(&mut self) {
+        if self.momentary.is_some() {
+            let mut cx = self.context(None);
+            self.selected.each_pass_lent(&mut cx);
+            self.absorb(cx, false);
         }
     }
 
@@ -1700,7 +1744,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 }
             }
             PressPhase::Cancel { reason, .. } => {
-                self.cancel(cancel_reason(reason));
+                self.cancel(reason.into());
                 self.state.spent = false;
                 self.state.secondary = None;
             }

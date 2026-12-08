@@ -61,6 +61,8 @@ struct LevelState {
     keyboard: bool,
     /// A value menu: every row is a radio item.
     values: bool,
+    /// The level is a context menu's, or a submenu of one, and the app hides a context menu's shortcuts.
+    shortcuts_hidden: bool,
     /// How the value menu marks its current value.
     value_mark: ValueMark,
     /// The row a typed letter runs in this pass.
@@ -79,6 +81,9 @@ struct LevelState {
     /// letter in every pass, and assigning them all for each row made opening a long menu or submenu cost many times
     /// a plain row's frame: the letters are assigned again only when the labels or the folder change.
     letters: Option<KeptLetters>,
+    /// The automation key the level's rows are keyed under: the menu's own, or for a submenu with none, the
+    /// enclosing level's. `level_env` writes it at every run of the container, so it is never older than the pass.
+    owner_key: Option<Arc<str>>,
     /// How many rows of `now`, from the first, are known to match the labels `letters` was assigned for.
     matched: usize,
     /// The shortcut width each row measured in the pass `widths_pass`, at the ideal and at the least proposal.
@@ -181,6 +186,22 @@ impl MenuLevel {
         });
     }
 
+    /// Sets whether the level's rows show no shortcut for this run.
+    fn set_shortcuts_hidden(&self, hidden: bool) {
+        self.with(|state| state.shortcuts_hidden = hidden);
+    }
+
+    /// Sets the key the level's rows are keyed under for this run.
+    fn set_owner_key(&self, key: Option<Arc<str>>) {
+        self.with(|state| state.owner_key = key);
+    }
+
+    /// The automation key the level's rows are keyed under (`<owner key>.<entry key>`): the menu's own key, or for a
+    /// submenu with none, the enclosing level's; `None` when no menu above has one.
+    pub(crate) fn owner_key(&self) -> Option<Arc<str>> {
+        self.with(|state| state.owner_key.clone())
+    }
+
     /// The padding of the popup around the level's rows.
     pub(super) fn pad(&self) -> f32 {
         self.with(|state| state.pad)
@@ -188,8 +209,11 @@ impl MenuLevel {
 
     /// Starts a run of the menu in pass `pass`. A menu that did not run in the pass before (it was closed, and a
     /// closed menu does not run) drops what its last open run left for the next: the letters shown, a typed row, a
-    /// close or a step not yet taken.
-    pub(crate) fn resume(&self, pass: u64) {
+    /// close or a step not yet taken. A menu whose layer shows first in this pass (`opening`: it was closed) also drops
+    /// the open submenu and the active row, so it opens again with no submenu open. A menu that stayed open while a
+    /// memoized view around it replayed did not run in those passes either, but it is not opening: it keeps its open
+    /// submenu and active row.
+    pub(crate) fn resume(&self, pass: u64, opening: bool) {
         self.with(|state| {
             if state.pass.saturating_add(1) < pass {
                 state.now.clear();
@@ -197,6 +221,10 @@ impl MenuLevel {
                 state.run = None;
                 state.close = false;
                 state.step = None;
+            }
+            if opening {
+                state.open_submenu = None;
+                state.active = None;
             }
         });
     }
@@ -281,6 +309,12 @@ impl MenuLevel {
 
     pub(crate) fn values(&self) -> bool {
         self.with(|state| state.values)
+    }
+
+    /// Whether the level's rows show no shortcut: a context menu's level, or a submenu of one, in an app that sets
+    /// `ContextMenuShortcuts::Hidden`.
+    pub(super) fn shortcuts_hidden(&self) -> bool {
+        self.with(|state| state.shortcuts_hidden)
     }
 
     /// How the level marks its current value; the radio mark outside a value menu.
@@ -451,13 +485,31 @@ impl MenuLevel {
 }
 
 /// The level a menu container puts into its body's env: the rows of the body register with it.
-pub(crate) fn level_env<C: Component>(cx: &Cx<'_, C>, values: &mut AppValues, submenu: bool, valued: bool, pad: f32) {
+///
+/// `context` is whether the menu is a context menu (a `Trigger::Context` opener opens it); a submenu of one is too, so
+/// its rows show no shortcut either when the app hides a context menu's (`ContextMenuShortcuts::Hidden`).
+pub(crate) fn level_env<C: Component>(
+    cx: &Cx<'_, C>,
+    values: &mut AppValues,
+    submenu: bool,
+    valued: bool,
+    context: bool,
+    pad: f32,
+    rows_key: Option<Arc<str>>,
+) {
     let level = MenuLevel::of(&cx.recall::<LevelMemory>());
     // The aim follows every move of the pointer while the menu shows: a tracked read.
     let pointer = crate::runtime::pointer::frame(&cx.core.ctx).pos;
     let keyboard = crate::runtime::focus::keyboard_in_menu(&cx.core.ctx);
     let marked = valued.then(|| cx.env.get::<ValueMark>());
     level.begin(submenu, marked, keyboard, (!cx.env.shell().os.is_mac()).then(|| cx.env.folder()), pointer, pad);
+    // The env here is the one around the container: a submenu reads the level of the menu it opens from.
+    let owner_key = cx.core.resolved.automation_key.map(Arc::from).or(rows_key).or_else(|| cx.env.get::<MenuLevel>().owner_key());
+    level.set_owner_key(owner_key);
+    // The env here is the one around the container: a submenu inherits the level it opens from.
+    let hidden = cx.env.get::<super::item::ContextMenuShortcuts>() == super::item::ContextMenuShortcuts::Hidden
+        && (context || (submenu && cx.env.get::<MenuLevel>().shortcuts_hidden()));
+    level.set_shortcuts_hidden(hidden);
     values.set(level);
 }
 
@@ -470,7 +522,7 @@ pub enum ValueMark {
     /// Every row is a radio item, and the current one carries the dot.
     #[default]
     Radio,
-    /// The rows carry no mark: the current one shows the selection fill (`state.selected`), as a listbox's chosen
-    /// option does.
+    /// The rows carry no mark: the current one shows the app's chosen-option fill (`list::ChosenOption`), as a
+    /// listbox's chosen option does.
     Fill,
 }
