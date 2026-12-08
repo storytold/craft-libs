@@ -8,8 +8,8 @@ use craft_imaging::ui::layer_style::HostedLayerStyle;
 use craft_ui::contract::{Entry, Role};
 use craft_ui::dialog::{DialogHost, DialogResult};
 use craft_ui::testing::access::name;
-use craft_ui::testing::{Fixture, Target, trial};
-use egui::Vec2;
+use craft_ui::testing::{Fixture, Target, pointer, trial};
+use egui::{Key, Modifiers, Vec2};
 
 fn mode(label: &str) -> Entry<String> {
     Entry::new(label.to_owned(), label.to_owned())
@@ -98,4 +98,39 @@ fn switching_pages_keeps_the_dialog_size() {
     }
     let page = host.borrow().get::<HostedLayerStyle>().map(|dialog| dialog.draft().page);
     assert_eq!(page, Some(LayerStylePage::Blending), "the clicks switched pages");
+}
+
+fn draft_blend(host: &Rc<RefCell<DialogHost>>) -> Option<String> {
+    host.borrow().get::<HostedLayerStyle>().map(|dialog| dialog.draft().style.blending.blend.clone())
+}
+
+/// The mode under the pointer in the open Blend Mode list is the draft's while it rests there, so the host previews it;
+/// Escape closes the list and puts the draft's mode back, and a click keeps the hovered mode.
+#[trial]
+fn a_hovered_blend_mode_previews_in_the_draft_until_the_list_closes() {
+    let (mut fixture, host) = fixture(dialog(LayerStylePage::Blending, "Normal"));
+    open_modes(&mut fixture);
+    let multiply = option(&fixture, "Multiply").expect("the Multiply row");
+    fixture.frame(vec![pointer::moved(multiply.rect.center())]).idle(4);
+    assert_eq!(draft_blend(&host).as_deref(), Some("Multiply"), "the hovered mode previews");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(option(&fixture, "Multiply").is_none(), "Escape closes the list");
+    assert_eq!(draft_blend(&host).as_deref(), Some("Normal"), "and puts the mode back");
+
+    open_modes(&mut fixture);
+    let multiply = option(&fixture, "Multiply").expect("the Multiply row");
+    fixture.frame(vec![pointer::moved(multiply.rect.center())]).idle(4);
+    fixture.click(&multiply).settle();
+    assert_eq!(draft_blend(&host).as_deref(), Some("Multiply"), "a click keeps the hovered mode");
+}
+
+/// A mode the keys reach in the open list previews as a hovered one does, and Escape puts the draft's mode back.
+#[trial]
+fn escape_puts_back_the_mode_the_keys_previewed() {
+    let (mut fixture, host) = fixture(dialog(LayerStylePage::Blending, "Normal"));
+    open_modes(&mut fixture);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(draft_blend(&host).as_deref(), Some("Multiply"), "the key's mode previews");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(draft_blend(&host).as_deref(), Some("Normal"), "Escape puts the mode back");
 }
