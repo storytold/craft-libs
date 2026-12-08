@@ -25,6 +25,7 @@ pub struct ThemeScope {
     mode: Option<Mode>,
     contrast: Option<Contrast>,
     density: Option<Size>,
+    message: bool,
 }
 
 impl ThemeScope {
@@ -64,6 +65,13 @@ impl ThemeScope {
         self
     }
 
+    /// Resolves the set a message box reads in (`UiTokens::message_box`): FilmCraft's message prompts' text, title and
+    /// answers (`typography.message_body`, `typography.message_title`, `size.dialog.message_button`).
+    pub fn message_box(mut self, on: bool) -> Self {
+        self.message = on;
+        self
+    }
+
     /// Puts the scope's tokens into `scoped`.
     pub(crate) fn apply(&self, ctx: &Context, scoped: &mut Scoped) {
         let mut inputs = (*scoped.token_inputs).clone();
@@ -83,6 +91,9 @@ impl ThemeScope {
         if let Some(density) = self.density {
             inputs.density = density;
         }
+        if self.message {
+            inputs.message = true;
+        }
         let inherited = scoped.inherited_mut();
         inherited.tokens = tokens_for(ctx, &inputs);
         inherited.token_inputs = Arc::new(inputs);
@@ -96,6 +107,7 @@ impl PartialEq for ThemeScope {
             && self.mode == other.mode
             && self.contrast == other.contrast
             && self.density == other.density
+            && self.message == other.message
     }
 }
 
@@ -107,6 +119,7 @@ impl std::fmt::Debug for ThemeScope {
             .field("mode", &self.mode)
             .field("contrast", &self.contrast)
             .field("density", &self.density)
+            .field("message", &self.message)
             .finish()
     }
 }

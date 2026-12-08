@@ -364,6 +364,10 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   header fields, MIME parts and multiparts, encoded-words, RFC 2231 parameters, base64 and
   quoted-printable, character sets, address lists, dates, mbox files and the `multipart/related`
   lookups of MHT web archives. What a message means (body, attachments, flags) stays in each app.
+- [`craft-nest`](crates/nest/README.md): nesting, packing shapes onto a sheet or roll: the bottom-left
+  box skyline, and the voxel skyline for concave shapes. No I/O and no units of its own; which
+  shapes, which rotations and what to do with one that does not fit stay in the apps. From
+  VectorCraft and StencilCraft.
 - [`craft-openpgp`](crates/openpgp/README.md): OpenPGP as mail carries it: PGP/MIME and cleartext
   Digital signatures checked, attached Public keys and `Autocrypt:` headers read, a secret key
   file inspected without using it. Built on rPGP; no I/O, and every size and count is capped.
@@ -475,9 +479,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   dropped (best effort). Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
   strategies and geometry assertions (Hausdorff closeness); that feature alone pulls in `craft-geom`,
   `kurbo` and `proptest`, and the kernel crates take it from integration tests only. Not published.
-- [`craft-text`](crates/text/README.md): text processing below the composer. Its `hyphen` module finds
-  hyphenation points, with a bundled US English dictionary and patterns and optional hypher patterns
-  for 47 more languages (one cargo feature each). With `ui`, the canvas text editor, Character and
+- [`craft-text`](crates/text/README.md): text processing below the composer: line breaking, bidi and
+  segmentation (hyphenation is craft-proof's). With `ui`, the canvas text editor, Character and
   Paragraph controls, text style panels and Check Spelling dialog, and the paged-text controls
   (ruler, Tabs, Paragraph, Columns and Hyperlink dialogs, notes editor, find); `spell` and `find`
   (regex) are features.

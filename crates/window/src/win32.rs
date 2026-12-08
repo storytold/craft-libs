@@ -5,7 +5,7 @@
 //! No `unsafe` here: craft-win32 holds the subclassing and handle calls, and winsafe wraps the rest.
 
 use crate::Button;
-use crate::native::{CaptionEvent, Hits, hit_code};
+use crate::native::{CaptionEvent, Hits, hit_code, near_origin};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use winsafe::{self as w, co};
@@ -55,7 +55,7 @@ fn routed<R>(f: impl FnOnce(&mut HashMap<isize, Routed>) -> R) -> R {
 }
 
 /// How far, in physical pixels, a window's client origin may lie from the one the app reported.
-const ORIGIN_SLOP: i32 = 2;
+const ORIGIN_SLOP: u32 = 2;
 
 /// The window of this thread titled `title` that is not routed yet. With `client_origin` (physical screen pixels) it
 /// must be the only such window whose client area starts within [`ORIGIN_SLOP`] of it; without, the only one. `None`
@@ -65,10 +65,8 @@ pub(crate) fn find(title: &str, client_origin: Option<[i32; 2]>) -> Option<Hwnd>
     let listed = w::EnumThreadWindows(w::GetCurrentThreadId(), |window: w::HWND| {
         let here = Hwnd::of(&window);
         if window.GetWindowText().is_ok_and(|text| text == title) && !routed(|routed| routed.contains_key(&here.0)) {
-            let near = client_origin.is_none_or(|[x, y]| {
-                window
-                    .ClientToScreen(w::POINT::with(0, 0))
-                    .is_ok_and(|origin| (origin.x - x).abs() <= ORIGIN_SLOP && (origin.y - y).abs() <= ORIGIN_SLOP)
+            let near = client_origin.is_none_or(|reported| {
+                window.ClientToScreen(w::POINT::with(0, 0)).is_ok_and(|origin| near_origin([origin.x, origin.y], reported, ORIGIN_SLOP))
             });
             if near {
                 candidates.push(here);

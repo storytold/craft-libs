@@ -25,6 +25,7 @@ pub mod lock_keys;
 pub mod measure;
 pub mod memory;
 pub mod motion;
+pub mod open;
 pub mod overlay;
 pub(crate) mod pass_state;
 pub mod pen;
