@@ -252,7 +252,7 @@ impl Host for Gated<'_> {
     fn use_in_all_apps(&mut self, id: &ThemeId) -> Result<(), CommandError> {
         self.0.use_in_all_apps(id)
     }
-    fn delete(&mut self, id: &ThemeId) -> Result<(), CommandError> {
+    fn delete(&mut self, id: &ThemeId) -> Result<bool, CommandError> {
         self.0.delete(id)
     }
 }

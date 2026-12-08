@@ -40,6 +40,13 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 web-time = "1.1"
 
+# Agents in the open window (desktop): the control channel, the command layer and the agent folders' confinement.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-automation = { workspace = true, features = ["ui"] }
+craft-mcp = { workspace = true }
+craft-theme-automation = { workspace = true }
+log = { workspace = true }
+
 [dev-dependencies]
 craft-ui = { workspace = true, features = ["suite"] }
 tempfile = "3"

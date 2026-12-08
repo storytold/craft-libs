@@ -13,6 +13,8 @@ mod changes;
 mod chip;
 pub mod code;
 mod commands;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod control;
 mod document;
 pub mod drafts;
 pub(crate) mod editing;
@@ -39,12 +41,16 @@ mod stroke;
 mod subject;
 mod thumbnail;
 mod uses;
+#[cfg(not(target_arch = "wasm32"))]
+mod window_host;
 mod words;
 
 pub use app_icons::{AppIconRefusal, AppIconsAction, AppIconsHost};
 pub use basics::{Basics, BasicsOutput};
 pub use changes::{Changes, ChangesOutput, CompanionRow, Since};
 pub use commands::WorkspaceCommands;
+#[cfg(not(target_arch = "wasm32"))]
+pub use control::AgentControl;
 pub use document::{
     ConflictChoice, ConflictDialog, DocumentCx, DocumentDialog, DocumentsOutput, NameAnswer, NameDialog, NewThemeDialog, Place, SavesInFlight,
     ShownDocument, ThemeCommands, ThemeDocuments,
@@ -70,6 +76,8 @@ pub use status::{StatusSummary, ThemeStatus};
 pub use subject::{DraftLibrary, ModeExplained, SuiteApp, ThemeSubject, ThemeWorkspace, draft_library, explained, mode_views, mode_views_of};
 pub use thumbnail::{Specimen, Specimens};
 pub use uses::{PlaceCounts, RoleUses, ShowUses, Use, UseGroup, UsedBy, UsesSummary, highlighted_roles, traces_for};
+#[cfg(not(target_arch = "wasm32"))]
+pub use window_host::{Wake, WindowCx};
 
 /// The stories this crate registers for the integration binary.
 #[cfg(feature = "screen-testing")]

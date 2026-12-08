@@ -90,6 +90,6 @@ pub(super) fn delete_from_library(host: &mut dyn Host, params: &Map<String, Valu
     if id.is_builtin() {
         return Err(CommandError::new(Code::BuiltinReadOnly).detail(id.to_string()));
     }
-    host.delete(&id)?;
-    Ok(json!({ "theme": id.as_str(), "deleted": true }))
+    let deleted = host.delete(&id)?;
+    Ok(json!({ "theme": id.as_str(), "deleted": deleted }))
 }

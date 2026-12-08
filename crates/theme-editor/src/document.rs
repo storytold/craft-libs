@@ -26,8 +26,8 @@ use crate::{info, stroke};
 use craft_host::{Files, PickId, PickRequest, Picked, WriteIntent};
 use craft_theme::edit::copy_of;
 use craft_theme::format::{self, ThemeFile};
-use craft_theme::{AppIconSetId, IconPackId, ThemeId, app_icons, icon_pack};
-use craft_theme_store::{FileStamp, Op, OpOutput, StoreError, SuiteClient};
+use craft_theme::{AppIconSetId, IconPackId, ThemeDef, ThemeId, app_icons, icon_pack};
+use craft_theme_store::{FileStamp, Op, OpOutput, StoreError, SuiteClient, embed};
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, CommandSet, Entry, PlainData, Show as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::{
@@ -422,16 +422,27 @@ pub struct DocumentsOutput {
     pub discarded: Vec<SessionKey>,
     /// Documents that closed: the host shows another in place of a closed shown one.
     pub closed: Vec<SessionKey>,
+    /// Library saves of documents that landed: the theme's saved version, or why it wasn't saved. A save the conflict
+    /// dialog then asks about lands as [`StoreError::Changed`].
+    pub saved: Vec<(SessionKey, Result<u32, StoreError>)>,
+    /// Imports into the library that landed, by the store request that sent them ([`ThemeDocuments::create`]): the id
+    /// the new theme got, or why it wasn't added.
+    pub imported: Vec<(u64, Result<ThemeId, StoreError>)>,
+    /// Theme files written to a path ([`ThemeDocuments::export_to`]): the path, or why it wasn't written.
+    pub exported: Vec<(PathBuf, Result<(), String>)>,
 }
 
 impl DocumentsOutput {
-    fn merge(&mut self, other: DocumentsOutput) {
+    pub(crate) fn merge(&mut self, other: DocumentsOutput) {
         if other.show.is_some() {
             self.show = other.show;
         }
         self.notes.extend(other.notes);
         self.discarded.extend(other.discarded);
         self.closed.extend(other.closed);
+        self.saved.extend(other.saved);
+        self.imported.extend(other.imported);
+        self.exported.extend(other.exported);
     }
 }
 
@@ -498,6 +509,8 @@ enum Landing {
     /// A copy the file service writes where the user picks, asked for by `request`: Export, and Save As where the
     /// browser saves; the document stays as it is.
     Copy { request: PickRequest },
+    /// A copy written at `path`, named by the caller (an agent's export); the document stays as it is.
+    Path { path: PathBuf },
 }
 
 /// What follows a companion save once the companion is written.
@@ -746,18 +759,25 @@ impl ThemeDocuments {
     /// Export › Theme File: the draft of the document `key` as one file with the drafts of the sets it names, written
     /// where the user picks; the document stays as it is.
     fn export_theme(&mut self, key: &SessionKey, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
-        let Some(session) = cx.sessions.get(key) else { return };
-        let mut file = match session.saved_file_of((***session.draft()).clone()) {
-            Ok(file) => file,
-            Err(error) => {
-                out.notes.push(format!("The theme cannot be written: {error}"));
-                return;
-            }
-        };
-        session.embed_drafts(&mut file);
+        let Some(file) = shared_file(key, cx.sessions, out) else { return };
         let name = format!("{}.json", file.theme.id.as_str());
         let request = PickRequest::save("theme").title("Export Theme").filter("Theme", &["json"]).suggested_extension("json").file_name(name);
         self.write_embedding(file, Landing::Copy { request }, cx, out);
+    }
+
+    /// Export › Theme File of the document `key` written at `path` instead of where the user picks: the draft with the
+    /// sets it names embedded. [`DocumentsOutput::exported`] names `path` once it is written or refused.
+    pub fn export_to(&mut self, key: &SessionKey, path: PathBuf, cx: DocumentCx<'_>) -> DocumentsOutput {
+        let mut out = DocumentsOutput::default();
+        match shared_file(key, cx.sessions, &mut out) {
+            Some(file) => self.write_embedding(file, Landing::Path { path }, cx, &mut out),
+            None => {
+                let why = out.notes.last().cloned().unwrap_or_else(|| "not-found".to_owned());
+                out.exported.push((path, Err(why)));
+            }
+        }
+        self.settle();
+        out
     }
 
     /// The dialogs asked for since the last call, for the host to open.
@@ -806,12 +826,23 @@ impl ThemeDocuments {
             return out;
         };
         let Some(theme) = copy_of(&base.theme, &answer.name) else { return out };
-        match format::to_file(&theme).and_then(|file| made(file, None)) {
-            Ok(made) => self.to_library(made, cx, &mut out),
-            Err(error) => out.notes.push(format!("The theme cannot be written: {error}")),
-        }
+        self.create(theme, cx).0
+    }
+
+    /// Adds `theme`, a new theme, to the library, where New Theme puts its copy: shown once the library lists it.
+    /// Returns the store request that adds it, which [`DocumentsOutput::imported`] names when it lands; none when the
+    /// theme cannot be written.
+    pub fn create(&mut self, theme: ThemeDef, cx: DocumentCx<'_>) -> (DocumentsOutput, Option<u64>) {
+        let mut out = DocumentsOutput::default();
+        let request = match format::to_file(&theme).and_then(|file| made(file, None)) {
+            Ok(made) => Some(self.import_made(cx.suite, made)),
+            Err(error) => {
+                out.notes.push(format!("The theme cannot be written: {error}"));
+                None
+            }
+        };
         self.settle();
-        out
+        (out, request)
     }
 
     /// Takes Theme Info's answer; `None` when it was cancelled. The values that changed are written to the draft of the
@@ -1063,16 +1094,17 @@ impl ThemeDocuments {
                 self.saving = Some((saving, file));
             } else {
                 let key = SessionKey::Theme(id);
-                match result {
+                match &result {
                     Ok(stamp) => {
                         if let Some(session) = cx.sessions.get_mut(&key) {
-                            session.saved_as(file, ThemeSource::library(stamp));
-                            out.discarded.push(key);
+                            session.saved_as(file.clone(), ThemeSource::library(*stamp));
+                            out.discarded.push(key.clone());
                         }
                     }
                     Err(StoreError::Changed(_)) => self.ask_conflict(&key, cx.sessions),
                     Err(error) => out.notes.push(format!("The theme was not saved: {error}")),
                 }
+                out.saved.push((key, result.map(|_| file.theme.version)));
             }
         }
         let snapshot = Arc::clone(cx.suite.snapshot());
@@ -1080,6 +1112,12 @@ impl ThemeDocuments {
         for request in imports {
             let Some(result) = snapshot.result(request) else { continue };
             let Some(then) = self.imports.remove(&request) else { continue };
+            let landed = match result {
+                Ok(OpOutput::Imported(id)) => Some(Ok(id.clone())),
+                Ok(_) => None,
+                Err(error) => Some(Err(error.clone())),
+            };
+            out.imported.extend(landed.map(|landed| (request, landed)));
             match (result, then) {
                 (Ok(OpOutput::Imported(id)), Then::Show(from)) => self.listing.push((id.clone(), from)),
                 (Ok(OpOutput::Imported(_)), Then::Copied(name)) => out.notes.push(copied_note(&name)),
@@ -1115,10 +1153,9 @@ impl ThemeDocuments {
     /// from the library first; the write waits for the answers.
     fn write_embedding(&mut self, file: ThemeFile, landing: Landing, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
         let watch = cx.suite.watch();
-        let pack = file.theme.icon_pack.clone().filter(|id| !id.is_builtin() && file.embedded.icon_pack.is_none());
-        let pack = pack.map(|id| (watch.request(Op::ExportPack(id.clone())), id));
-        let icons = file.theme.app_icons.clone().filter(|id| !id.is_builtin() && file.embedded.app_icons.is_none());
-        let icons = icons.map(|id| (watch.request(Op::ExportAppIcons(id.clone())), id));
+        let wanted = embed::wanted(&file);
+        let pack = wanted.pack.map(|id| (watch.request(Op::ExportPack(id.clone())), id));
+        let icons = wanted.app_icons.map(|id| (watch.request(Op::ExportAppIcons(id.clone())), id));
         if pack.is_none() && icons.is_none() {
             land(file, landing, cx, out, &mut self.picks);
         } else {
@@ -1136,34 +1173,18 @@ impl ThemeDocuments {
                 && let Some(result) = snapshot.result(request)
             {
                 pending.pack = None;
-                match result {
-                    Ok(OpOutput::Exported(bytes)) => match icon_pack::parse(bytes) {
-                        Ok(set) => pending.file.embedded.icon_pack = Some(set),
-                        Err(error) => out.notes.push(format!("Icon pack {} cannot be embedded: {error}", id.as_str())),
-                    },
-                    Ok(_) => {}
-                    Err(StoreError::NotFound(_)) => out.notes.push(missing_note(&pending.file, "icon pack", id.as_str())),
-                    Err(error) => {
-                        out.notes.push(format!("The theme was not saved: {error}"));
-                        failed = true;
-                    }
+                if let Some(copy) = exported_bytes(result) {
+                    let embedded = embed::embed_pack(&mut pending.file, &id, copy);
+                    failed |= take_embedded(embedded, &pending.landing, out);
                 }
             }
             if let Some((request, id)) = pending.icons.clone()
                 && let Some(result) = snapshot.result(request)
             {
                 pending.icons = None;
-                match result {
-                    Ok(OpOutput::Exported(bytes)) => match app_icons::parse(bytes) {
-                        Ok(set) => pending.file.embedded.app_icons = Some(set),
-                        Err(error) => out.notes.push(format!("App icons {} cannot be embedded: {error}", id.as_str())),
-                    },
-                    Ok(_) => {}
-                    Err(StoreError::NotFound(_)) => out.notes.push(missing_note(&pending.file, "app-icon set", id.as_str())),
-                    Err(error) => {
-                        out.notes.push(format!("The theme was not saved: {error}"));
-                        failed = true;
-                    }
+                if let Some(copy) = exported_bytes(result) {
+                    let embedded = embed::embed_app_icons(&mut pending.file, &id, copy);
+                    failed |= take_embedded(embedded, &pending.landing, out);
                 }
             }
             if failed {
@@ -1310,15 +1331,18 @@ impl ThemeDocuments {
                 }
                 match next {
                     Some((file, source)) => self.save_companion(cx.suite, source, CompanionSaving { key, file, then: After::Import(made) }, out),
-                    None => self.import_made(cx.suite, made),
+                    None => {
+                        self.import_made(cx.suite, made);
+                    }
                 }
             }
         }
     }
 
-    fn import(&mut self, suite: &SuiteClient, text: String, then: Then) {
+    fn import(&mut self, suite: &SuiteClient, text: String, then: Then) -> u64 {
         let request = suite.watch().request(Op::Import { bytes: Arc::from(text.into_bytes()), as_copy: true });
         self.imports.insert(request, then);
+        request
     }
 
     /// Save of the document `key`: a library theme through the store with its stamp, a theme file after checking its
@@ -1329,6 +1353,7 @@ impl ThemeDocuments {
             Ok(saved) => saved,
             Err(error) => {
                 out.notes.push(format!("The theme cannot be written: {error}"));
+                out.saved.push((key.clone(), Err(StoreError::Format(error))));
                 return;
             }
         };
@@ -1456,17 +1481,20 @@ impl ThemeDocuments {
         let next = made.from.as_ref().and_then(|from| Some((from.clone(), cx.sessions.get(from)?.next_to_save(None)?)));
         match next {
             Some((key, (file, source))) => self.save_companion(cx.suite, source, CompanionSaving { key, file, then: After::Import(made) }, out),
-            None => self.import_made(cx.suite, made),
+            None => {
+                self.import_made(cx.suite, made);
+            }
         }
     }
 
-    /// Imports the new theme `made` into the library: shown once listed, unless its original stays shown.
-    fn import_made(&mut self, suite: &SuiteClient, made: Made) {
+    /// Imports the new theme `made` into the library: shown once listed, unless its original stays shown. Returns the
+    /// store request.
+    fn import_made(&mut self, suite: &SuiteClient, made: Made) -> u64 {
         let then = match made.kept {
             Some(name) => Then::Copied(name),
             None => Then::Show(made.from),
         };
-        self.import(suite, made.text, then);
+        self.import(suite, made.text, then)
     }
 }
 
@@ -1475,6 +1503,9 @@ fn land(file: ThemeFile, landing: Landing, cx: DocumentCx<'_>, out: &mut Documen
     let text = match format::write(&file) {
         Ok(text) => text,
         Err(error) => {
+            if let Landing::Path { path } = landing {
+                out.exported.push((path, Err(error.to_string())));
+            }
             out.notes.push(format!("The theme cannot be written: {error}"));
             return;
         }
@@ -1482,6 +1513,10 @@ fn land(file: ThemeFile, landing: Landing, cx: DocumentCx<'_>, out: &mut Documen
     match landing {
         Landing::Save { path, .. } => write_file(cx.files, cx.sessions, &path, file, &text, WriteIntent::Save, out),
         Landing::Copy { request } => picks.push((cx.files.save(request, text.into_bytes()), PickFor::Copy)),
+        Landing::Path { path } => {
+            let written = cx.files.write(&path, text.as_bytes(), WriteIntent::SaveAs).map(|_| ()).map_err(|error| error.to_string());
+            out.exported.push((path, written));
+        }
         Landing::New { path, from, kept } => {
             if let Err(error) = cx.files.write(&path, text.as_bytes(), WriteIntent::SaveAs) {
                 out.notes.push(format!("The theme was not saved: {error}"));
@@ -1503,6 +1538,50 @@ fn land(file: ThemeFile, landing: Landing, cx: DocumentCx<'_>, out: &mut Documen
     }
 }
 
+/// The draft of the document `key` as a file for sharing, with the drafts of the sets it names; none (with a note when
+/// it can't be written) when the document is not open.
+fn shared_file(key: &SessionKey, sessions: &Sessions, out: &mut DocumentsOutput) -> Option<ThemeFile> {
+    let session = sessions.get(key)?;
+    match session.saved_file_of((***session.draft()).clone()) {
+        Ok(mut file) => {
+            session.embed_drafts(&mut file);
+            Some(file)
+        }
+        Err(error) => {
+            out.notes.push(format!("The theme cannot be written: {error}"));
+            None
+        }
+    }
+}
+
+/// The library's copy of a set an export asked for, as [`embed`] takes it; none for an answer of another kind.
+fn exported_bytes(result: &Result<OpOutput, StoreError>) -> Option<Result<&[u8], &StoreError>> {
+    match result {
+        Ok(OpOutput::Exported(bytes)) => Some(Ok(bytes)),
+        Ok(_) => None,
+        Err(error) => Some(Err(error)),
+    }
+}
+
+/// Notes what came of embedding one set into a file on its way to `landing`; true when the write stops.
+fn take_embedded(embedded: embed::Embedded, landing: &Landing, out: &mut DocumentsOutput) -> bool {
+    match embedded {
+        embed::Embedded::Carried => false,
+        embed::Embedded::Left(why) => {
+            out.notes.push(why);
+            false
+        }
+        embed::Embedded::Failed(error) => {
+            if let Landing::Path { path } = landing {
+                out.exported.push((path.clone(), Err(error.to_string())));
+            }
+            out.notes.push(format!("The theme was not saved: {error}"));
+            true
+        }
+        _ => false,
+    }
+}
+
 /// The note for a copy saved while its original stays shown.
 fn copied_note(name: &str) -> String {
     format!("Saved a copy as {name}")
@@ -1511,11 +1590,6 @@ fn copied_note(name: &str) -> String {
 /// The note for a file the store added that the library no longer lists (another app removed it).
 fn gone_note(id: &str) -> String {
     format!("{id} was added to the library but is no longer in it")
-}
-
-/// The note for a set the theme names that the library does not hold.
-fn missing_note(file: &ThemeFile, kind: &str, id: &str) -> String {
-    format!("{} names the {kind} {id}, which is not in the library; the file is saved without it", file.theme.name)
 }
 
 /// The theme file of `made` as a file outside the library holds it: with the drafts of the companions it names, from

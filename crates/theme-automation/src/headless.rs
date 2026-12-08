@@ -22,6 +22,64 @@ pub enum Files {
     Confined(Roots),
 }
 
+impl Files {
+    /// `path` resolved for `access` as the policy allows: `outside-roots` when it may not be used.
+    pub fn resolve(&self, path: &Path, access: Access) -> Result<PathBuf, CommandError> {
+        let roots = match self {
+            Files::Trusted => return Ok(path.to_path_buf()),
+            Files::Confined(roots) => roots,
+        };
+        let candidate = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            let of_kind = match access {
+                Access::Read => roots.read(),
+                Access::Write => roots.write(),
+            };
+            let joined: Vec<PathBuf> = of_kind.iter().map(|root| root.join(path)).collect();
+            match access {
+                Access::Read => joined.iter().find(|p| p.exists()).or(joined.first()).cloned(),
+                Access::Write => joined.first().cloned(),
+            }
+            .unwrap_or_else(|| path.to_path_buf())
+        };
+        Ok(roots.check(&candidate, access)?)
+    }
+
+    /// Writes `bytes` at `path` resolved for writing; returns the path written.
+    pub fn write(&self, path: &Path, bytes: &[u8]) -> Result<PathBuf, CommandError> {
+        let path = self.resolve(path, Access::Write)?;
+        std::fs::write(&path, bytes).map_err(|e| CommandError::invalid(format!("io: {e}")))?;
+        Ok(path)
+    }
+}
+
+/// The bytes of the theme file at `path` for `library.import`: `not-found` when it can't be read, `invalid` (detail
+/// `too-large`) past the shared-file limit.
+pub fn read_import(path: &Path) -> Result<Vec<u8>, CommandError> {
+    let too_large = std::fs::metadata(path).map(|m| m.len() > MAX_SHARED_THEME_BYTES as u64);
+    match too_large {
+        Err(_) => Err(CommandError::new(Code::NotFound).detail(path.display().to_string())),
+        Ok(true) => Err(CommandError::invalid("too-large")),
+        Ok(false) => std::fs::read(path).map_err(|e| CommandError::invalid(format!("io: {e}"))),
+    }
+}
+
+/// An exported built-in carries a reserved id: imported as a copy it becomes a new library theme, named as New Theme
+/// names one. `None` for any other file, which the library takes as it is.
+pub fn builtin_copy(bytes: &[u8], as_copy: bool) -> Option<Result<ThemeDef, CommandError>> {
+    let file = format::parse_shared(bytes).ok().filter(|file| as_copy && file.theme.id.is_builtin())?;
+    Some(copy_of(&file.theme, &file.theme.name).ok_or_else(|| CommandError::invalid("name")))
+}
+
+/// Writes `file` at `path`, refused with `exists` when a file is there and not `replace`.
+pub fn write_shared(file: &format::ThemeFile, path: &Path, replace: bool) -> Result<(), CommandError> {
+    if path.exists() && !replace {
+        return Err(CommandError::new(Code::Exists).detail(path.display().to_string()));
+    }
+    std::fs::write(path, format::write(file)?).map_err(|e| CommandError::invalid(format!("io: {e}")))
+}
+
 /// The headless host: the theme library through a [`Store`], only when the library was granted, and files by
 /// [`Files`]. Built-ins are readable without the grant; every write and every library theme needs it.
 pub struct Headless {
@@ -47,25 +105,7 @@ impl Headless {
 
     /// `path` resolved for `access` as the file policy allows.
     fn path(&self, path: &Path, access: Access) -> Result<PathBuf, CommandError> {
-        let roots = match &self.files {
-            Files::Trusted => return Ok(path.to_path_buf()),
-            Files::Confined(roots) => roots,
-        };
-        let candidate = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            let of_kind = match access {
-                Access::Read => roots.read(),
-                Access::Write => roots.write(),
-            };
-            let joined: Vec<PathBuf> = of_kind.iter().map(|root| root.join(path)).collect();
-            match access {
-                Access::Read => joined.iter().find(|p| p.exists()).or(joined.first()).cloned(),
-                Access::Write => joined.first().cloned(),
-            }
-            .unwrap_or_else(|| path.to_path_buf())
-        };
-        Ok(roots.check(&candidate, access)?)
+        self.files.resolve(path, access)
     }
 }
 
@@ -141,21 +181,12 @@ impl Host for Headless {
 
     fn import(&mut self, path: &Path, as_copy: bool) -> Result<ThemeId, CommandError> {
         let path = self.path(path, Access::Read)?;
-        let store = self.store()?;
-        let too_large = std::fs::metadata(&path).map(|m| m.len() > MAX_SHARED_THEME_BYTES as u64);
-        let bytes = match too_large {
-            Err(_) => return Err(CommandError::new(Code::NotFound).detail(path.display().to_string())),
-            Ok(true) => return Err(CommandError::invalid("too-large")),
-            Ok(false) => std::fs::read(&path).map_err(|e| CommandError::invalid(format!("io: {e}")))?,
-        };
-        // An exported built-in carries a reserved id: as a copy it becomes a library theme named like New Theme names one.
-        if as_copy
-            && let Ok(file) = format::parse_shared(&bytes)
-            && file.theme.id.is_builtin()
-        {
-            let theme = copy_of(&file.theme, &file.theme.name).ok_or_else(|| CommandError::invalid("name"))?;
-            return self.create(theme);
+        self.store()?;
+        let bytes = read_import(&path)?;
+        if let Some(theme) = builtin_copy(&bytes, as_copy) {
+            return self.create(theme?);
         }
+        let store = self.store()?;
         let imported = store.import(&bytes, as_copy)?;
         let id = imported.record.theme.id;
         self.last = Some(id.clone());
@@ -164,15 +195,13 @@ impl Host for Headless {
 
     fn export(&mut self, id: &ThemeId, path: &Path, replace: bool) -> Result<PathBuf, CommandError> {
         let path = self.path(path, Access::Write)?;
-        if path.exists() && !replace {
-            return Err(CommandError::new(Code::Exists).detail(path.display().to_string()));
-        }
-        let bytes: Vec<u8> = match builtin(id) {
-            Some(theme) => format::write(&format::to_file(theme)?)?.into_bytes(),
+        // The file Export › Theme File writes: built-ins name built-in sets only, so they carry none.
+        let file = match builtin(id) {
+            Some(theme) => format::to_file(theme)?,
             None if id.is_builtin() => return Err(CommandError::new(Code::NotFound).detail(id.to_string())),
-            None => self.store()?.export(id)?.to_vec(),
+            None => self.store()?.export_shared(id)?.0,
         };
-        std::fs::write(&path, bytes).map_err(|e| CommandError::invalid(format!("io: {e}")))?;
+        write_shared(&file, &path, replace)?;
         Ok(path)
     }
 
@@ -186,11 +215,11 @@ impl Host for Headless {
         Ok(())
     }
 
-    fn delete(&mut self, id: &ThemeId) -> Result<(), CommandError> {
+    fn delete(&mut self, id: &ThemeId) -> Result<bool, CommandError> {
         if id.is_builtin() {
             return Err(CommandError::new(Code::BuiltinReadOnly).detail(id.to_string()));
         }
         self.store()?.delete(id)?;
-        Ok(())
+        Ok(true)
     }
 }

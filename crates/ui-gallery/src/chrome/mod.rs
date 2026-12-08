@@ -1,5 +1,7 @@
 //! The viewer's chrome: the options bar, the dock of panels and the window that holds them.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod agents;
 mod card;
 mod compare;
 mod context_bar;

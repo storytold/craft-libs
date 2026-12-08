@@ -131,6 +131,6 @@ pub trait Host {
     /// Makes `id` the suite's theme for the modes it has: every open Craft app switches.
     fn use_in_all_apps(&mut self, id: &ThemeId) -> Result<(), CommandError>;
 
-    /// Deletes the library theme `id`.
-    fn delete(&mut self, id: &ThemeId) -> Result<(), CommandError>;
+    /// Deletes the library theme `id`. False when the person declined it (the window asks them first).
+    fn delete(&mut self, id: &ThemeId) -> Result<bool, CommandError>;
 }
