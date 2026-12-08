@@ -190,3 +190,63 @@ fn a_step_on_a_shown_wrapped_angle_keeps_the_stored_angle_as_its_before() {
         assert_eq!(before, (200.0, Some(200.0), Some(200.0)), "the value before is the stored style");
     }
 }
+
+/// Presses on Bevel & Emboss's angle dial and drags its needle over several passes (the host applies each preview),
+/// holding the button; the release (or `halt`'s Escape) ends it.
+fn drag_the_dial(fixture: &mut Fixture, halt: impl FnOnce(&mut Fixture)) {
+    let dial = fixture
+        .by_role(Role::SLIDER)
+        .into_iter()
+        .find(|target| name(fixture.tree(), target.node) == Some("Angle"))
+        .unwrap_or_else(|| panic!("an Angle dial"));
+    let (center, reach) = (dial.center(), dial.rect.width().min(dial.rect.height()) / 3.0);
+    // From 3 o'clock (0) up towards 12 o'clock: a needle that moves over several passes.
+    let from = center + Vec2::new(reach, 0.0);
+    fixture.drag_at_pausing(from, Vec2::new(0.0, -reach), halt);
+}
+
+/// The value before of every edit event that carries one, as the angles of its style.
+fn befores(edits: &[EditEvent<LayerStyle>]) -> Vec<(f32, Option<f64>, Option<f64>)> {
+    edits
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Begin { before: Mixed::Same(before), .. }
+            | EditEvent::Set { before: Mixed::Same(before), .. }
+            | EditEvent::Commit { before: Mixed::Same(before), .. }
+            | EditEvent::Cancel { before: Some(Mixed::Same(before)), .. } => Some(angles(before)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A drag of the dial over several passes, whose previews the host applies, keeps the stored angles (200) as its
+/// commit's value before, so undo puts back 200, not the −160 the dial showed when the drag began.
+#[trial]
+fn a_multi_pass_drag_on_a_shown_wrapped_angle_commits_with_the_stored_angle_as_its_before() {
+    let (mut fixture, draft, edits) = shared_angle_past_the_range();
+    drag_the_dial(&mut fixture, |_| {});
+    let edits = edits.borrow();
+    assert!(edits.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the drag runs over several passes and commits: {edits:?}");
+    assert_ne!(angles(&draft.borrow().style).0, 200.0, "the drag moved the angle");
+    let befores = befores(&edits);
+    assert!(!befores.is_empty(), "the drag reports its value before");
+    for before in befores {
+        assert_eq!(before, (200.0, Some(200.0), Some(200.0)), "the value before is the stored style");
+    }
+}
+
+/// Escape during such a drag cancels it back to the stored angles (200), not the −160 the dial showed.
+#[trial]
+fn escape_during_a_multi_pass_drag_on_a_shown_wrapped_angle_puts_back_the_stored_angle() {
+    let (mut fixture, _, edits) = shared_angle_past_the_range();
+    drag_the_dial(&mut fixture, |fixture| {
+        fixture.key(Key::Escape, Modifiers::NONE);
+    });
+    let edits = edits.borrow();
+    assert!(edits.iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "Escape cancels the drag: {edits:?}");
+    for before in befores(&edits) {
+        assert_eq!(before, (200.0, Some(200.0), Some(200.0)), "the value before is the stored style");
+    }
+    let cancelled = edits.iter().rev().find(|event| matches!(event, EditEvent::Cancel { .. })).and_then(EditEvent::landed).map(angles);
+    assert_eq!(cancelled, Some((200.0, Some(200.0), Some(200.0))), "the cancel puts back the stored style");
+}
