@@ -125,23 +125,36 @@ pub enum Action {
 /// press, release and leave stays, each with the move that places it; only a queue with too few
 /// such moves loses its oldest actions of any kind.
 pub fn trim(queued: &mut Vec<Action>, most: usize) {
-    trim_by(queued, most, |action| matches!(action, Action::Move { .. }));
+    trim_by(queued, most, |action| ((), matches!(action, Action::Move { .. })));
 }
 
-/// [`trim`] for a queue of anything that holds actions: `is_move` says which entries are moves.
-pub(crate) fn trim_by<T>(queued: &mut Vec<T>, most: usize, is_move: impl Fn(&T) -> bool) {
+/// [`trim`] for a queue of anything that holds actions of several tools: `tool_move` gives an entry's tool and
+/// whether it is a move. A move goes only for a later move of its own tool, with nothing else of that tool between,
+/// so another tool's move never takes the one that places a press.
+pub(crate) fn trim_by<T, K: PartialEq>(queued: &mut Vec<T>, most: usize, tool_move: impl Fn(&T) -> (K, bool)) {
     let mut over = queued.len().saturating_sub(most);
     if over == 0 {
         return;
     }
-    let mut actions = std::mem::take(queued).into_iter().peekable();
-    while let Some(action) = actions.next() {
-        if over > 0 && is_move(&action) && actions.peek().is_some_and(&is_move) {
-            over -= 1;
-        } else {
-            queued.push(action);
+    // From the newest back: the tools whose next entry is a move, and which entries such a move replaces.
+    let mut moving: Vec<K> = Vec::new();
+    let mut replaced = vec![false; queued.len()];
+    for (i, entry) in queued.iter().enumerate().rev() {
+        let (tool, is_move) = tool_move(entry);
+        let later = moving.iter().position(|t| *t == tool);
+        replaced[i] = is_move && later.is_some();
+        match (is_move, later) {
+            (true, None) => moving.push(tool),
+            (false, Some(at)) => drop(moving.swap_remove(at)),
+            _ => {}
         }
     }
+    let mut replaced = replaced.into_iter();
+    queued.retain(|_| {
+        let gone = over > 0 && replaced.next().unwrap_or(false);
+        over -= usize::from(gone);
+        !gone
+    });
     queued.drain(..over.min(queued.len()));
 }
 
@@ -192,8 +205,10 @@ impl Tool {
                 }
                 self.on_window = on_window;
                 self.left = false;
-                // An earlier position, over this surface or another, isn't where the tool is now.
+                // An earlier position and angles, over this surface or another, aren't the tool's now: the new visit
+                // reads them from its own events.
                 self.pos = None;
+                (self.tilt, self.rotation, self.wheel) = ((0.0, 0.0), 0.0, None);
             }
             ToolEvent::ProximityOut | ToolEvent::Removed => self.left = true,
             ToolEvent::Down => self.change(Button::Primary, true),
@@ -682,5 +697,36 @@ mod tests {
         // With no move left to give up, the oldest actions go and the bound holds.
         trim(&mut queued, 2);
         assert_eq!(queued, vec![release, Action::Leave]);
+    }
+
+    /// Two tools in one queue: a tool's move goes only for a later move of the same tool, so another tool's move
+    /// doesn't take the one that places its press.
+    #[test]
+    fn a_full_queue_keeps_each_tools_placing_move() {
+        let at = |x: f64| Action::Move { x, y: 0.0, sample: Sample::default() };
+        let press = Action::Button { button: Button::Primary, pressed: true };
+        let mut queued = vec![(7, at(1.0)), (8, at(2.0)), (7, press), (8, at(3.0))];
+        trim_by(&mut queued, 3, |(tool, action)| (*tool, matches!(action, Action::Move { .. })));
+        assert_eq!(queued, vec![(7, at(1.0)), (7, press), (8, at(3.0))]);
+    }
+
+    /// A new visit reads no tilt, rotation or slider from the last one.
+    #[test]
+    fn a_new_visit_starts_from_neutral_angles() {
+        let mut tool = pen();
+        run(
+            &mut tool,
+            &[
+                ToolEvent::ProximityIn { on_window: true },
+                ToolEvent::Motion { x: 1.0, y: 1.0 },
+                ToolEvent::Tilt { x: 40.0, y: 20.0 },
+                ToolEvent::Rotation(90.0),
+                ToolEvent::Slider(1000),
+                ToolEvent::Frame,
+            ],
+        );
+        run(&mut tool, &[ToolEvent::ProximityOut, ToolEvent::Frame]);
+        let a = run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Motion { x: 2.0, y: 2.0 }, ToolEvent::Frame]);
+        assert_eq!(a, vec![Action::Move { x: 2.0, y: 2.0, sample: Sample::default() }]);
     }
 }

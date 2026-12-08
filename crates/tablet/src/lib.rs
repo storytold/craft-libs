@@ -54,6 +54,8 @@ pub mod wintab;
 mod x11;
 pub mod xi;
 
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub use craft_wayland::compositor_offers_tablet;
 /// The cursor a pen shows over the window, for [`WaylandPointer::set_cursor`].
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 pub use craft_wayland::{Cursor as WaylandCursor, CursorShape};
@@ -196,8 +198,8 @@ impl WaylandPointer {
     }
 
     /// Shows `cursor` for the tools over the window, now and whenever one comes in over it (the default arrow until
-    /// this is called). Needs the compositor's `wp_cursor_shape_manager_v1`; without it the compositor keeps its own
-    /// cursor.
+    /// this is called). Without the compositor's `wp_cursor_shape_manager_v1` every cursor but
+    /// [`WaylandCursor::Hidden`] shows as a crosshair.
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     pub fn set_cursor(&self, cursor: WaylandCursor) {
         self.tablet.set_cursor(cursor);
