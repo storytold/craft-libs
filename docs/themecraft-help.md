@@ -90,7 +90,7 @@ The Scene menu in the context bar picks what the preview shows: Components, Stat
 
 ThemeCraft keeps a draft of unsaved changes and restores it the next time you open the app. If the file changed on disk since you opened it, Save asks whether to Reload, Overwrite or Save As.
 
-To use a theme in the apps, open its More menu in Library, or choose Theme › Use in, and pick All Apps or one app. Built-in themes are listed at the end of Library and can be used the same way, which is how you go back to one. Using a theme in All Apps replaces each app's own pick of a theme; using it in one app changes only that app. Each row shows who uses the theme. The eye icon on a library theme shows it in the apps' Appearance menus or hides it there; a theme you use is shown, a new copy starts hidden, and a theme in use cannot be hidden or deleted.
+To use a theme in the apps, open its More menu in Library, or choose Theme › Use in, and pick All Apps or one app. Built-in themes are listed at the end of Library and can be used the same way, which is how you go back to one. Using a theme in All Apps replaces each app's own pick of a theme; using it in one app changes only that app. Each row shows who uses the theme, and a thumbnail: a small window in the theme's colours, light mode at the start and dark mode at the end (a one-variant theme shows its own half). The apps' Appearance list uses the same thumbnail. The eye icon on a library theme shows it in the apps' Appearance menus or hides it there; a theme you use is shown, a new copy starts hidden, and a theme in use cannot be hidden or deleted.
 
 ## Icons and app icons
 

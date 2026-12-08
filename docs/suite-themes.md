@@ -185,6 +185,7 @@ choice's field, else the suite's, else its own default, so one app's default nev
 | `suite.text_size` | `tiny`, `small`, `medium`, `large` |
 | `apps.<app id>` | the app's own choice: the same fields as `suite`, each optional; the key is the app's `AppInfo::id` |
 | `shown` | the library themes shown in the apps' theme menus and pages ("Show in apps"); built-ins are always shown |
+| `favorites` | the themes marked as favourites, for every app; optional |
 
 - Picking a two-variant theme sets both slots; a single-variant theme sets only its own mode's
   slot.
@@ -192,7 +193,8 @@ choice's field, else the suite's, else its own default, so one app's default nev
   write also clears the fields it sets from every app's own choice, so "All apps" reaches every app; an app's
   choice left with no field is removed and the app follows the suite again.
 - Picking a library theme in any scope adds it to `shown`. New library themes start hidden. The apps list the
-  built-ins, the `shown` themes and every library theme in use (`Accepted::shown_in_apps`). A file without `shown`
+  built-ins, the `shown` themes and every library theme in use (`Accepted::shown_in_apps`). An import for the apps
+  (`Store::import_with` with `show_in_apps`) adds the theme to `shown` in the same library change. A file without `shown`
   reads as the suite's library themes. A theme in use can't be hidden or deleted (`InUse`); deleting a theme drops
   it from `shown`.
 - Version 1 files (`suite.theme` a string, `mode` only) are read by putting the theme in both
@@ -204,6 +206,34 @@ choice's field, else the suite's, else its own default, so one app's default nev
 
 ### In an app
 
+An app's appearance is its own choice over the suite's. Each field (theme per mode, mode, size, text size, contrast,
+motion) is either the app's own or followed from the suite; an app with no entry follows the suite in every field.
+
+What a user sees and does:
+
+- **Follow the suite, or choose.** The Appearance group of the app's Preferences shows what the app shows. Its Apply to
+  row picks where a change goes: **This app** (the default each time Preferences opens) writes the app's own choice;
+  **All Apps** writes the suite's choice and clears the fields it sets from every app's own choice, so it reaches
+  every app. Switching Apply to keeps the edits made so far.
+- **Use the Same as All Apps** clears the app's whole own choice, so it follows the suite in every field again. The
+  status line under Apply to says whether the app follows the suite or holds its own fields; a row whose field the app
+  sets itself ends with "{App} only" while Apply to is This app.
+- **Preview while Preferences is open.** A dialog that waits for OK shows the draft in this app only and writes
+  nothing; Cancel restores nothing. Other apps change on OK.
+- **Import.** Import Theme… in the group, Import Theme… in the Appearance menu and a `.crafttheme` file dropped on any
+  window install the theme, shown in the apps. While Preferences is open the new theme is picked in its draft (OK uses
+  it, Cancel leaves it installed but unused). Otherwise a "Theme installed" question offers Not Now, Use in All Apps
+  and Use in {App}. A theme that is already installed, or a different one that holds its id (Keep Both installs a
+  copy), gets its own answer.
+- **Remove.** A theme's row menu has Remove…, with a confirmation. It is disabled, with the users named, while the
+  suite, any app or the draft uses the theme. Removing deletes the theme file for every app and ThemeCraft.
+- **Favourites** are suite-wide (`Accepted::favorites`, the `favorites` key of `selection.json`). A theme's row shows a
+  star; the Appearance menu lists the favourites.
+- **The Appearance menu** is for quick switching: every pick writes this app's own choice only. All Apps and Use the
+  Same as All Apps live in the group.
+
+In the code:
+
 - `SuiteChoice::with_defaults(&AppDefaults)` fills the unset fields from the app's
   `AppDefaults { theme: ThemePair, mode, size, sizes: AppSizes }`. `sizes` is the app's own size
   overrides, read from its `sizes.json` with `AppSizes::parse`: base values (`size.control.md`,
@@ -211,7 +241,8 @@ choice's field, else the suite's, else its own default, so one app's default nev
   own map wins over `all`. Themes don't set sizes.
 - An app's own choice is its `apps` entry, not a preference: `Accepted::choice(&Scope::App(id))` is
   `suite.with_app(&entry)`, the app's fields over the suite's, and `SuiteClient::shown(&scope)` adds the changes on
-  their way. The component set is never stored; it is `AppDefaults::set`.
+  their way. `SuiteClient::follow_suite(app)` removes the entry. The component set is never stored; it is
+  `AppDefaults::set`.
 - `resolve_selection(&selection, system, fallback_mode, &defaults, app, lookup)`, with `lookup` a
   `&mut dyn FnMut(&ThemeId) -> Option<ThemeDef>` (`&mut |id| store.theme(id)`), returns
   `Shown { theme, appearance, resolved, notices }`. `System` mode or contrast uses what the OS
@@ -230,29 +261,90 @@ choice's field, else the suite's, else its own default, so one app's default nev
   app-icon sets there, for an app whose own controls set the other values. ThemeCraft follows `Follows::Theme`: its
   mode and size controls are the component browser's view, and its preview toggle puts the open draft over the
   followed theme.
-- The Appearance group's draft (`AppearanceDraft`) goes through the follow: `commit(draft)` writes it,
-  `preview(Some(&draft))` shows it over the selection in this app only and writes nothing (the selection the follow
-  puts at the root is `SuiteClient::shown_with`, what the app would show after the commit), and `preview(None)` ends
-  it, so Cancel restores nothing. `run(AppearanceAction)` runs the group's and the menu's actions: Import (the file
-  picker for `.crafttheme`, installed shown in the apps), Remove (a confirmation, or a refusal naming who uses the
-  theme; a previewed draft counts) and Favorite.
-- Where an install lands: while a host has a preview set, every import, from the group, the menu or a `.crafttheme`
-  drop on any window, lands in its draft (`take_imported`), since a Staged Preferences window is in front while it is
-  open; a Live host sets its empty draft while its group shows. Otherwise the "Theme installed" question offers Not
-  Now, Use in All Apps and Use in {App}, and a "Use in" answer commits at once. The follow claims `.crafttheme` drops
-  in the runtime (`FrameInput::claimed_extensions`), so the app's own drop targets never see them.
-- The app's Appearance menu is `craft::menu::ThemeMenu::of(&follow.themes(), follow.selection())`: the mode radios,
-  the favourites the app passes with `.favorites(..)`, and Light Theme and Dark Theme submenus (Built-in and
-  Installed rows) holding each theme with that variant. A row's `ThemeChoice::change` goes to `follow.choose`, which
-  writes the app's own choice: a theme row sets that mode's slot and switches the mode only when it is fixed to the
-  other mode (Sync stays), a mode row sets the mode, Next Mode steps System, Light, Dark. Import Theme and Appearance
-  Settings have no change; the app runs them. The Appearance group (`AppearanceGroup`) shows
-  `follow.view()` and its `AppearanceDraft` goes to `follow.commit`. A pick in one app changes only that app.
+- `SuiteFollow::frame(ctx, &mut input)` runs once per frame: it syncs with the suite, carries the import and removal
+  steps on, applies the followed values to `input.root` and claims `.crafttheme` drops in the runtime
+  (`FrameInput::claimed_extensions`), so the app's own drop targets never see them. `take_dropped(&mut output)` takes
+  the claimed files from `FrameOutput::claimed_files`; call it before the app reads `output`.
+- `SuiteFollow::view()` returns the app's `SuiteView` (`app`, `suite`, `own`, `shown`, the library `snapshot` and
+  `importing`) for the group. `choose(change)` writes a `SelectionChange` to the app's own choice (the menu's path).
+
 - An app ships its icon on its host (`HostBuilder::app_icon(AppIconSource)`: the SVG master and optional 16, 24 and
   32 point drawings, each `include_bytes!` of an `assets/app-icon/` file). The app's icon is the entry for its
   `AppInfo::id` in the app-icon set the shown theme names, else the shipped one (`EnvView::app_icon`). The window
   icon on Windows and Linux and `AppIcon::app` show it and follow a theme change at once; macOS keeps the bundle's
   icon.
+
+## Appearance group
+
+`craft::ui::patterns::preferences::appearance::AppearanceGroup` is the Appearance group of every app's Preferences. It
+has the same rows in every app and no options: Apply to (with its status line and Use the Same as All Apps), Mode,
+Theme (a list with Built-in and Installed sections, a `ThemeThumbnail` per row, and Import Theme… under it), Size, UI
+Font Size, Contrast and Motion. Its words are `AppearanceWords`.
+
+```rust
+let mut draft = AppearanceDraft::default();        // the host keeps it, bound as a `Bind<AppearanceDraft>`
+let view = follow.view();                          // SuiteFollow::view
+let out = AppearanceGroup::new(&view, bind).show(ui);
+if let Some(action) = out.action { follow.run(action); }
+```
+
+`AppearanceGroup::new(&SuiteView, Bind<AppearanceDraft>)` edits the draft only. `AppearanceGroupOutput` holds the
+`response`, `changed` (the draft changed this pass) and `action: Option<AppearanceAction>`: `Import`, `Remove(ThemeId)`
+or `Favorite(ThemeId, bool)`. These are library changes that run at once, outside the draft; the host passes the action
+to `SuiteFollow::run`.
+
+### The draft
+
+`AppearanceDraft { target: Target, same_as_all_apps: bool, change: SelectionChange }` is what the user asked for and
+where it goes. `Target` is `ThisApp` (default) or `AllApps`. `SuiteFollow::commit(draft)` writes it: first it clears
+the app's own choice when `same_as_all_apps` is set, then it writes `change` to the target scope. The rows show the
+edited choice, the draft applied over the suite's (All Apps, or Use the Same as All Apps) or over the app's own
+choice over the suite's. `SuiteClient::shown_with(&AppId, &AppearanceDraft)` returns that choice.
+
+### Per host kind
+
+| Host | Draft lives | While editing | Written |
+|---|---|---|---|
+| Dialog with OK and Cancel (`PreferencesMode::Staged`), also a dialog that applies live but keeps Cancel (`LiveCancel`) | In the host's model | Each pass while the group is open: `follow.preview(Some(&draft))`. The app shows the draft in this app only; nothing is written. | OK or Apply: `follow.commit(draft)`, which ends the preview. Cancel: `follow.preview(None)`; nothing to restore. |
+| Live window (`PreferencesMode::Live`) or a backstage page | An empty draft the group edits | Each pass that reports `changed`: `follow.commit(draft)`, then the host empties the draft. | Each change |
+
+`preview` with the draft already shown is no work. A host calls `preview(Some(&draft))`, a Live host with its empty
+draft, while its group shows, because that tells the follow where an import lands: while a preview is set, every
+import (the group's, the menu's or a drop on any window) goes to `SuiteFollow::take_imported`, which returns the
+installed `ThemeId` once. The host puts it in the draft with `SelectionChange::pick_theme` and shows the page that
+holds the group; the list scrolls to the theme. With no preview set, the "Theme installed" question appears instead,
+and its Use in answers commit at once. A theme the previewed draft picks counts as in use for Remove.
+`SuiteFollow::importing()` is true from an Import until its theme is installed or the picker is cancelled; the view
+carries it, and the group disables Import Theme… meanwhile.
+
+With All Apps as the target, the preview shows only in this app. A commit that another app's write blocks shows the
+client's conflict notice (`SuiteClient::conflict`) with Apply Mine.
+
+### Where the group goes
+
+- **In the Preferences window.** Give the page's first Appearance group one `RowKind::CustomRows` row and draw the
+  group from `PreferencesModel::custom_row`. The window adds no label, so the group's own rows carry theirs. The page
+  puts its groups on one label column.
+- **In an app's own UI** (a backstage page, a settings screen). Wrap the group, with the app's own rows if any, in one
+  `FieldGroup` so every label shares a column.
+- **App-specific rows** (the app's own colour, scale or document options) go in the app's own group directly after the
+  Appearance group, never inside it.
+
+### The Appearance menu
+
+`craft::menu::ThemeMenu::of(&follow.themes(), follow.selection())` builds the Appearance submenu: Mode radios (Sync with
+System, Light, Dark), Favorites (the app passes `.favorites(&ids)` from `SuiteClient::accepted().favorites`), Light
+Theme and Dark Theme submenus with Built-in and Installed headings, Next Mode, Import Theme…, and Appearance Settings….
+Each row's command runs `ThemeChoice::from_command(..)`, and the app handles the result:
+
+| `ThemeChoice` | What the app does |
+|---|---|
+| `Mode(ModeChoice)`, `Theme { id, dark }`, `NextMode` | `follow.choose(choice.change(follow.selection())?)` writes this app's own choice. A theme row sets that mode's slot and switches a fixed mode only when the theme lacks it (Sync stays). Next Mode steps Sync, Light, Dark. |
+| `Import` | `follow.run(AppearanceAction::Import)` |
+| `Settings` | Opens Preferences on the page that holds the group, and scrolls to it. |
+
+`Import` and `Settings` have no `change`; `ThemeChoice::change` returns `None` for them. On macOS the submenu has
+`ItemRole::Appearance`, which `mac_layout` places after Settings… and Language.
 
 ## Suite folder and store
 
@@ -308,7 +400,12 @@ Library operations take the same lock and bump `library_revision`:
 - **Save** replaces a library theme with new bytes when its file still has the stamp the caller
   loaded it with; a file another app replaced since is `Changed` and stays as it is. Built-ins
   are refused (`BuiltIn`).
-- **Delete** refuses built-ins and a theme in either suite slot (`InUse`).
+- **Delete** refuses built-ins and a theme the suite's choice or any app's own choice uses, in either mode (`InUse`),
+  and removes the theme from `shown` and `favorites`.
+- **Favorite** (`Store::favorite(id, on)`) marks or unmarks a built-in or library theme as a favourite of every app;
+  a change that alters nothing writes nothing.
+- **Follow suite** (`Store::follow_suite(app)`) removes an app's own choice, never conflicts and writes nothing when
+  the app has no entry.
 - **Export** returns a library theme's stored bytes, or a built-in written as a theme file.
 
 Ids a user couldn't create (`craft.` prefix, device names) are `NotFound` and never reach the
@@ -582,7 +679,8 @@ Reader and Launcher and Start Page, and the Icons and App Icons scenes. Componen
 
 The Library panel lists the library's themes, icon packs and app-icon sets. A theme row opens (becomes the shown
 document), uses the theme in apps (sets the suite's light and dark slots by the theme's variants), or deletes it after
-a confirmation. Packs and sets can be deleted. A refusal (`InUse`, `NotFound`) shows under the row. Themes in the suite's slots are marked.
+a confirmation. Packs and sets can be deleted. A refusal (`InUse`, `NotFound`) shows under the row. Themes in the suite's slots are marked. Each theme row shows a
+`ThemeThumbnail` (craft-ui-patterns, `preferences::appearance`), the same thumbnail the apps' Appearance group lists.
 
 ### Where the code lives
 
