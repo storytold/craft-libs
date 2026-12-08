@@ -405,7 +405,8 @@ fn marquee_corners_follow_constraint_and_modifiers() {
     assert!(square.width() > 0.0 && square.width() == square.height(), "{square:?}");
 
     marquee.tool_mut().tool().constraint(Constraint::Ratio(2.0, 1.0));
-    let events = stroke(&mut marquee, (10.0, 10.0), (50.0, 12.0), NONE, NONE);
+    // #18142: the largest 2 : 1 box inside the drag, bound here by its width.
+    let events = stroke(&mut marquee, (10.0, 10.0), (50.0, 40.0), NONE, NONE);
     assert_eq!(events, [commit((10.0, 10.0, 50.0, 30.0), SelectionOperation::New)]);
 
     marquee.tool_mut().tool().constraint(Constraint::Size(10.0, 10.0));
@@ -761,14 +762,19 @@ fn the_lasso_reports_the_operation_its_outline_latched() {
 
 // ---- the Polygonal Lasso ----
 
-// Shift turns a segment to 45 degree steps from the last vertex, not for the first vertex and not with Alt.
+// Shift puts a segment on the axis or the 45 degree line from the last vertex, not for the first vertex and not with
+// Alt.
 #[trial]
 fn polygon_shift_constrains_to_45_degrees() {
     let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty());
     focus(&mut rig);
     hold(&mut rig, Modifiers::SHIFT);
     click(&mut rig, (50.0, 50.0), Mods::SHIFT);
-    // 11 degrees from the last vertex rounds to 0, keeping the distance.
+    // Shift held since the first click only set Add: it snaps once released and pressed again.
+    hold(&mut rig, Modifiers::NONE);
+    drag_to(&mut rig, (100.0, 60.0), NONE);
+    hold(&mut rig, Modifiers::SHIFT);
+    // 11 degrees from the last vertex goes onto the axis, keeping the pointer's x.
     click(&mut rig, (150.0, 70.0), Mods::SHIFT);
     hold(&mut rig, Modifiers::SHIFT | Modifiers::ALT);
     click(&mut rig, (140.0, 170.0), Mods { shift: true, alt: true, ..NONE });
@@ -777,10 +783,9 @@ fn polygon_shift_constrains_to_45_degrees() {
     let events = rig.tool_mut().events();
     let [SelectEvent::Commit { shape: SelectionShape::Polygon(points), operation, .. }] = events.as_slice() else { panic!("one commit: {events:?}") };
     assert_eq!(*operation, SelectionOperation::Add);
-    let turned = Point::new(50.0 + 100.0_f64.hypot(20.0), 50.0);
     assert_eq!(points.len(), 3);
     assert_eq!(points[0], Point::new(50.0, 50.0), "the first vertex is never turned");
-    assert!((points[1] - turned).hypot() < 1e-9, "{:?}", points[1]);
+    assert_eq!(points[1], Point::new(150.0, 50.0));
     assert_eq!(points[2], Point::new(140.0, 170.0), "Shift with Alt keeps the point");
 }
 
@@ -819,6 +824,76 @@ fn a_polygonal_lasso_closes_by_double_click_or_its_start_and_retracts_by_backspa
     }
     let events = rig.tool_mut().events();
     assert_eq!(events, [polygon(&[(100.0, 100.0), (200.0, 100.0), (200.0, 200.0)], SelectionOperation::New)], "a click on the start closes");
+}
+
+// A Cmd-click on an open outline of two or more vertices adds its point as the last vertex and closes; on a lone
+// first vertex it is an ordinary vertex.
+#[trial]
+fn a_cmd_click_closes_a_polygonal_lasso_at_its_point() {
+    let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty());
+    focus(&mut rig);
+    click(&mut rig, (100.0, 100.0), NONE);
+    hold(&mut rig, Modifiers::COMMAND);
+    click(&mut rig, (300.0, 100.0), Mods::CMD);
+    assert_eq!(rig.tool().phase(), SelectPhase::Outline { points: 2 }, "a Cmd-click on one vertex adds a vertex");
+    click(&mut rig, (300.0, 300.0), Mods::CMD);
+    hold(&mut rig, Modifiers::NONE);
+    let events = rig.tool_mut().events();
+    assert_eq!(events, [polygon(&[(100.0, 100.0), (300.0, 100.0), (300.0, 300.0)], SelectionOperation::New)]);
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle, "the outline is closed");
+}
+
+// photocraft#18116: with no outline open, a plain New press inside the selection drags its outline as the Lasso's does
+// (a click is a zero move, which the app takes as Deselect) and shows the move cursor; Shift (Add) starts an outline
+// there, and so does any press once an outline is open.
+#[trial]
+fn a_polygonal_lasso_press_inside_the_selection_drags_its_outline() {
+    use craft_behavior::CursorIcon;
+    let mut tool = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::selected(Rect::new(100.0, 100.0, 200.0, 200.0)));
+    focus(&mut tool);
+    click(&mut tool, (150.0, 150.0), NONE);
+    assert_eq!(tags(&tool.tool_mut().events()), ["begin", "commit 0,0"], "a click inside");
+    assert_eq!(tool.tool().phase(), SelectPhase::Idle, "no outline opened");
+
+    down(&mut tool, (150.0, 150.0), NONE);
+    drag_to(&mut tool, (200.0, 200.0), NONE);
+    up(&mut tool, (200.0, 200.0), NONE);
+    assert_eq!(tags(&tool.tool_mut().events()), ["begin", "update 50,50", "commit 50,50"], "a drag inside");
+
+    hold(&mut tool, Modifiers::SHIFT);
+    click(&mut tool, (150.0, 150.0), Mods::SHIFT);
+    hold(&mut tool, Modifiers::NONE);
+    assert_eq!(tool.tool().phase(), SelectPhase::Outline { points: 1 }, "Shift inside starts an Add outline");
+    click(&mut tool, (160.0, 160.0), NONE);
+    assert_eq!(tool.tool().phase(), SelectPhase::Outline { points: 2 }, "an open outline takes a plain press inside");
+    assert!(tool.tool_mut().events().is_empty());
+
+    let mut covered = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::selected(Rect::new(-1e4, -1e4, 1e4, 1e4)));
+    assert_eq!(lasso_cursor(&mut covered, Modifiers::NONE), Some(CursorIcon::Move.into()), "the move cursor over the selection");
+    assert_ne!(lasso_cursor(&mut covered, Modifiers::SHIFT), Some(CursorIcon::Move.into()), "Add draws");
+}
+
+// Enter or a double-click on an outline of two vertices commits the line, which the app turns into an empty
+// selection (photocraft#18113); one vertex and Enter commits nothing.
+#[trial]
+fn a_polygonal_lasso_of_two_vertices_closes_into_a_line() {
+    let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::selected(Rect::new(300.0, 250.0, 350.0, 290.0)));
+    focus(&mut rig);
+    click(&mut rig, (100.0, 100.0), NONE);
+    click(&mut rig, (200.0, 100.0), NONE);
+    press_key(&mut rig, Key::Enter, Modifiers::NONE);
+    let line = [(100.0, 100.0), (200.0, 100.0)];
+    assert_eq!(rig.tool_mut().events(), [polygon(&line, SelectionOperation::New)], "Enter commits the two vertices");
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle, "the outline is closed");
+
+    click(&mut rig, (100.0, 100.0), NONE);
+    rig.double_press_at(at((200.0, 100.0)));
+    assert_eq!(rig.tool_mut().events(), [polygon(&line, SelectionOperation::New)], "a double-click at the second vertex commits them");
+
+    click(&mut rig, (100.0, 100.0), NONE);
+    press_key(&mut rig, Key::Enter, Modifiers::NONE);
+    assert!(rig.tool_mut().events().is_empty(), "one vertex and Enter commits nothing");
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle, "and drops the outline");
 }
 
 // A new outline replaces the selection while it is open: true only for the operation New.
@@ -1013,6 +1088,57 @@ fn magnetic_closes_by_start_click_double_click_or_enter_and_retracts_to_the_firs
     }
     assert_eq!(presses, fastened, "one Backspace per fastening point, the first one last");
     assert!(rig.tool_mut().events().is_empty(), "retracting commits nothing");
+}
+
+/// The Magnetic Lasso's live segment is the straight line from the outline's last point to `pointer`.
+fn straight_to(rig: &mut Rig<MagneticLassoTool<Circle>>, pointer: Point) -> bool {
+    let mut owned = rig.tool_mut();
+    let o = owned.tool().outline().expect("an outline is open");
+    o.straight && o.live.len() == 2 && o.live.first() == o.path.last() && o.live[1].distance(pointer) < 0.01
+}
+
+/// An outline traced along the circle, then an Alt-drag from the circle in towards the centre, the button still down.
+fn alt_drag_inward(rig: &mut Rig<MagneticLassoTool<Circle>>) -> Point {
+    click(rig, pt(on(0.0)), NONE);
+    glide_along(rig, 0.0, 1.0);
+    hold(rig, Modifiers::ALT);
+    let end = CENTRE + Vec2::new(10.0, 10.0);
+    rig.press_at(at(pt(on(1.0)))).move_to(at(pt(end)));
+    end
+}
+
+// An Alt-drag whose last move was too short to add a point shows the straight line to the pointer from its release
+// on, before any hover.
+#[trial]
+fn a_magnetic_alt_drag_release_starts_the_straight_line_at_once() {
+    let (mut rig, _) = magnetic();
+    let end = alt_drag_inward(&mut rig);
+    let close = end + Vec2::new(0.2, 0.0);
+    rig.move_to(at(pt(close)));
+    // The release's pass alone: with the pointer still, no hover follows to draw the line.
+    let release = egui::Event::PointerButton { pos: at(pt(close)), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT };
+    rig.fixture().frame(vec![release]);
+    assert!(
+        straight_to(&mut rig, close),
+        "the line reaches the pointer: {:?}",
+        rig.tool_mut().tool().outline().map(|o| (o.path.last().copied(), o.live.to_vec()))
+    );
+}
+
+// The pointer moves on in the release's own pass: the straight line runs to where the button came up, not to the drag's
+// last move.
+#[trial]
+fn a_magnetic_alt_drag_release_runs_the_straight_line_to_the_release_point() {
+    let (mut rig, _) = magnetic();
+    let end = alt_drag_inward(&mut rig);
+    let up_at = end + Vec2::new(-15.0, 20.0);
+    let release = egui::Event::PointerButton { pos: at(pt(up_at)), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT };
+    rig.fixture().frame(vec![pointer::moved(at(pt(up_at))), release]);
+    assert!(
+        straight_to(&mut rig, up_at),
+        "the line reaches the release point: {:?}",
+        rig.tool_mut().tool().outline().map(|o| (o.path.last().copied(), o.live.to_vec()))
+    );
 }
 
 // The first point snaps to the edge a few points from the press that placed it, farther than the slop: a click back
@@ -1284,4 +1410,40 @@ fn a_marquee_outline_drag_shows_the_plain_arrow() {
     down(&mut lasso, (150.0, 150.0), NONE);
     drag_to(&mut lasso, (170.0, 160.0), NONE);
     assert_eq!(cursor_now(&mut lasso), Some(Cursor::System(CursorIcon::Move)), "the Lasso's outline drag");
+}
+
+// While the Lasso draws straight segments (Alt held, the button up) the pointer shows the Polygonal Lasso's icon, as
+// the reference application measured; with the button down, in a plain freehand drag and once releasing Alt closes the
+// outline, the lasso icon. The badge there: none with nothing selected, a plus after a drag begun with Shift, and the
+// intersect mark over a selection with a drag begun without keys, though closing still replaces (photocraft#19881).
+#[trial]
+fn the_lasso_shows_the_polygonal_icon_between_straight_segment_clicks() {
+    use craft_behavior::{Cursor, CursorBadge, IconId, PaintedCursor};
+    use craft_ui::primitives::ToolIcon;
+    fn shown(cursor: Option<Cursor>) -> (IconId, Option<CursorBadge>) {
+        match cursor {
+            Some(Cursor::Painted(PaintedCursor::PointerTool { icon, badge, .. })) => (icon, badge),
+            other => panic!("an arrow with a tool icon, got {other:?}"),
+        }
+    }
+    let away = Rect::new(300.0, 250.0, 320.0, 270.0);
+    for (probe, at_press, badge, what) in [
+        (Fake::empty(), Modifiers::NONE, None, "nothing selected"),
+        (Fake::selected(away), Modifiers::SHIFT, Some(CursorBadge::Add), "a drag begun with Shift"),
+        (Fake::selected(away), Modifiers::NONE, Some(CursorBadge::Intersect), "a selection, no keys"),
+    ] {
+        let mut rig = rig("Lasso", LassoTool::new(), probe);
+        focus(&mut rig);
+        hold(&mut rig, at_press);
+        rig.press_at(at((100.0, 100.0))).move_to(at((140.0, 100.0)));
+        assert_eq!(shown(cursor_now(&mut rig)).0, ToolIcon::Lasso.icon(), "{what}: a plain freehand drag");
+        hold(&mut rig, at_press | Modifiers::ALT);
+        assert_eq!(shown(cursor_now(&mut rig)).0, ToolIcon::Lasso.icon(), "{what}: Alt with the button down");
+        rig.release_at(at((140.0, 100.0)));
+        assert!(matches!(rig.tool().phase(), SelectPhase::Outline { .. }), "{what}: straight segments are on");
+        assert_eq!(shown(cursor_now(&mut rig)), (ToolIcon::PolygonalLasso.icon(), badge), "{what}: Alt with the button up");
+        hold(&mut rig, Modifiers::NONE);
+        assert_eq!(rig.tool().phase(), SelectPhase::Idle, "{what}: releasing Alt closes");
+        assert_eq!(shown(cursor_now(&mut rig)).0, ToolIcon::Lasso.icon(), "{what}: the lasso icon is back");
+    }
 }

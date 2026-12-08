@@ -57,9 +57,14 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let spec = open.spec;
     let user_moves_dialog = spec.kind == WindowKind::Dialog && open.position.is_none() && !open.moved_by_app;
     let pos = if user_moves_dialog && !opened && base_shell(ctx).window_positions() {
-        let owner = viewports::current(ctx);
-        let owner_rect = owner.inner.or(owner.outer);
-        let display = super::host::monitor_of(ctx, &owner).map(|monitor| monitor.points_at(monitor.scale));
+        // The owner's facts as its begin hook recorded them, with the zoom its rects were measured at.
+        let owner_viewport = crate::runtime::egui::pass::current_viewport(ctx);
+        let owner = PerViewport::<Record>::with(ctx, owner_viewport, |record| record.facts).unwrap_or_else(|| viewports::current(ctx));
+        // The dialog's size is in points at the current interface zoom; the owner's rect and the display are taken there.
+        let zoom = ctx.zoom_factor().max(f32::EPSILON);
+        let to_current = owner.zoom.unwrap_or(zoom) / zoom;
+        let owner_rect = owner.inner.or(owner.outer).map(|rect| Rect::from_min_max(rect.min * to_current, rect.max * to_current));
+        let display = super::host::monitor_of(ctx, &owner).map(|monitor| monitor.points_at(monitor.scale * zoom));
         dialog_position(owner_rect, display, size, pos)
     } else {
         pos.or(open.position)
@@ -72,7 +77,18 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let state = shared(ctx, |shared| shared.app);
     let os = os_of(ctx);
     let (chrome, captions) = frame_of_spec(ctx, spec);
-    let standing = PerViewport::<Record>::with(ctx, viewport, |record| {
+    let tool_window = spec.kind == WindowKind::Tool && !spec.taskbar;
+    let owner = crate::runtime::egui::pass::current_viewport(ctx);
+    let (standing, window_state) = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let recreated = tool_window_recreated(os, record.tool_window, tool_window);
+        let window_state = recreated_window_state(recreated, record.facts);
+        if recreated {
+            record.native = None;
+            record.sink = None;
+            record.searched = None;
+        }
+        record.tool_window = Some(tool_window);
+        record.owner = Some(owner);
         record.kind = Some(spec.kind);
         record.chrome = Some(chrome);
         record.captions = captions.clone();
@@ -89,7 +105,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
                 record.searched = None;
             }
         }
-        record.level.get_or_insert(spec.level).standing(viewport, state, os)
+        (record.level.get_or_insert(spec.level).standing(viewport, state, os), window_state)
     });
     if standing.lowered {
         shared(ctx, |shared| shared.lowered = true);
@@ -114,11 +130,15 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         level: standing.level,
         resizable: open.resizable,
         taskbar: spec.taskbar,
+        // A tool window without a taskbar entry also stays out of Alt-Tab on Windows.
+        tool_window,
+        window_state,
         // The builder's visibility opens a window the app's state hides already hidden, and only opens it: egui would
         // send each later change of it as a command beside the one below.
         hidden: PerViewport::<Record>::with(ctx, viewport, |record| record.awaiting_first_paint || (hidden && record.facts.is_none())),
         active: spec.takes_focus,
         passes_pointer: spec.passes_pointer,
+        transparent: spec.transparent,
         app_id: &app,
         x11_type: x11_window_type(spec.kind),
     };
@@ -177,6 +197,14 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     } else if !hidden && reveal {
         viewports::set_visible(ctx, viewport, true);
     }
+}
+
+pub(crate) fn tool_window_recreated(os: Os, before: Option<bool>, after: bool) -> bool {
+    os == Os::Windows && before.is_some_and(|before| before != after)
+}
+
+pub(crate) fn recreated_window_state(recreated: bool, facts: Option<viewports::Facts>) -> Option<(bool, bool)> {
+    facts.filter(|_| recreated).map(|facts| (facts.maximized, facts.fullscreen))
 }
 
 /// Whether `viewport` is a palette window that the root window's layers hide ([`super::PalettesYield::hides`]), by its

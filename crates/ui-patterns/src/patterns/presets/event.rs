@@ -45,7 +45,7 @@ pub enum PresetEvent<K> {
     /// A group was opened or closed. The browser has already changed its state; the event lets a host with its own
     /// open state follow.
     Open(OpenChange<K>),
-    /// A rename was committed with a changed, non-empty name.
+    /// A rename was committed with a changed name; empty only when the browser explicitly opts in.
     #[non_exhaustive]
     Rename {
         /// The preset or group.
