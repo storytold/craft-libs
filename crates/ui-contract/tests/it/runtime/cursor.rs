@@ -436,6 +436,30 @@ fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
     }
 }
 
+/// Under the monochrome look the I-beam, type and path-text pointers are black on a white halo, never the theme's
+/// cursor color, and each beam has its baseline tick across the stem below the pointer and none above it.
+#[trial]
+fn monochrome_text_pointers_are_black_with_a_baseline_tick() {
+    use craft_ui::primitives::DrawingCursorLook;
+    let mut frames = frames(linux(), 2.0);
+    let mut root = RootEnv::new().library_theme(tinted_theme(false)).mode(ModeChoice::Dark);
+    root.values.set(DrawingCursorLook::Monochrome);
+    frames.root(root);
+    for cursor in [PaintedCursor::IBeam, PaintedCursor::type_on(false), PaintedCursor::type_on(true), PaintedCursor::path_text(true, true)] {
+        let image = painted(&mut frames, cursor.clone()).image.unwrap();
+        let pixels = || image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 0);
+        assert!(pixels().all(|p| p[0] == p[1] && p[1] == p[2]), "{cursor:?} has a colored pixel");
+        let [x, y] = image.hotspot.map(i32::from);
+        let dark = |p: [u8; 4]| p[3] > 200 && p[0] < 30;
+        assert!(dark(pixel(&image, x, y)), "{cursor:?}: the stem is black: {:?}", pixel(&image, x, y));
+        assert!(dark(pixel(&image, x + 5, y - 16)), "{cursor:?}: the top serif is black");
+        // A point and a half beside the stem (scale 2), three points below the pointer, and the same distance above.
+        let tick = pixel(&image, x + 3, y + 6);
+        assert!(dark(tick), "{cursor:?}: the baseline tick is black: {tick:?}");
+        assert!(!dark(pixel(&image, x + 3, y - 6)), "{cursor:?}: no tick above the pointer");
+    }
+}
+
 /// The black arrow keeps black on a white edge under a theme whose cursor colour is white, where the plain arrow
 /// follows the theme; it has the plain arrow's shape and its tip on the same hotspot (photocraft#19884).
 #[trial]
@@ -599,8 +623,8 @@ fn the_painted_i_beam_shows_on_light_and_dark_and_keeps_whole_pixel_strokes() {
         alphas.sort_unstable();
         alphas.dedup();
         assert!(alphas.len() <= 2, "{scale}: no partly covered column across the stem: {alphas:?}");
-        // The serifs, down a column beside the stem: two runs, each of whole pixels.
-        let x = hx + (2.0 * scale).round() as i32;
+        // The serifs, down a column beside the stem and past the baseline tick: two runs, each of whole pixels.
+        let x = hx + (2.5 * scale).round() as i32;
         let column: Vec<[u8; 4]> = (0..side).map(|y| pixel(&beam, x, y)).collect();
         let runs = column.windows(2).filter(|w| w[0][3] == 0 && w[1][3] > 0).count() + usize::from(column[0][3] > 0);
         assert_eq!(runs, 2, "{scale}: a serif at each end");
