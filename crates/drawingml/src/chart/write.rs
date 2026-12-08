@@ -1,7 +1,7 @@
 //! Chart parts: a `c:chartSpace` with cached categories and values.
 //! An unchanged chart also keeps the embedded workbook and the other parts it points at.
 
-use crate::chart::{Chart, ChartType, ErrorBars, Series, Trendline, TrendlineType};
+use crate::chart::{Chart, ChartType, ErrorBars, SHARED_VALUE_AXIS, Series, Trendline, TrendlineType};
 use crate::style::{Fill, Line};
 
 use crate::ns::{NS_A, NS_C, NS_R};
@@ -526,7 +526,7 @@ impl AxisPair {
     }
 }
 
-fn axes(w: &mut Writer, c: &Chart, g: Group, horizontal: bool, pair: AxisPair, owns_category: bool) {
+fn axes(w: &mut Writer, c: &Chart, g: Group, horizontal: bool, pair: AxisPair, owns_category: bool, shared_value_id: Option<u32>) {
     let (cat_id, val_id) = pair.ids();
     let (cat_pos, val_pos) = match (horizontal, pair.secondary) {
         (true, false) => ("l", "b"),
@@ -593,9 +593,9 @@ fn axes(w: &mut Writer, c: &Chart, g: Group, horizontal: bool, pair: AxisPair, o
         if c.minor_gridlines {
             w.empty("c:minorGridlines", &[]);
         }
-        if let Some(t) = &c.axis_titles.1 {
-            title(w, t, c);
-        }
+    }
+    if let Some(t) = if pair.secondary { &c.y2_title } else { &c.axis_titles.1 } {
+        title(w, t, c);
     }
     match format.filter(|f| !f.is_empty()) {
         Some(f) => w.tag("c:numFmt").attr("formatCode", f).attr("sourceLinked", 0).empty(),
@@ -611,6 +611,13 @@ fn axes(w: &mut Writer, c: &Chart, g: Group, horizontal: bool, pair: AxisPair, o
     w.tag("c:crossBetween").attr("val", if g == Group::Area || g == Group::Scatter { "midCat" } else { "between" }).empty();
     if let Some(major) = major.filter(|v| v.is_finite() && *v > 0.0) {
         w.tag("c:majorUnit").attr("val", major).empty();
+    }
+    if let Some(id) = shared_value_id {
+        w.open("c:extLst", &[]);
+        w.open("c:ext", &[("uri", SHARED_VALUE_AXIS)]);
+        w.tag("craft:sharedValueAxis").attr("xmlns:craft", SHARED_VALUE_AXIS).attr("val", id).empty();
+        w.close();
+        w.close();
     }
     w.close();
 }
@@ -874,10 +881,15 @@ pub fn chart_xml(c: &Chart) -> (Vec<u8>, bool) {
         }
         let has_primary_category = plots.iter().any(|(_, pair)| !pair.secondary && !pair.numeric);
         let mut written = Vec::new();
-        for (kind, pair) in plots {
+        for &(kind, pair) in &plots {
             if !written.contains(&pair) {
                 let owns_category = !pair.numeric && (!pair.secondary || !has_primary_category);
-                axes(&mut w, c, group_of(kind), kind.horizontal(), pair, owns_category);
+                let shared_value_id = plots
+                    .iter()
+                    .map(|&(_, axis)| axis)
+                    .find(|axis| pair.numeric && !axis.numeric && pair.secondary == axis.secondary)
+                    .map(|axis| axis.ids().1);
+                axes(&mut w, c, group_of(kind), kind.horizontal(), pair, owns_category, shared_value_id);
                 written.push(pair);
             }
         }
@@ -909,7 +921,7 @@ pub fn chart_xml(c: &Chart) -> (Vec<u8>, bool) {
         let pair = AxisPair::for_plot(c.kind, false);
         plot_groups(&mut w, c, c.kind, &indexed);
         if !matches!(g, Group::Pie | Group::Doughnut) {
-            axes(&mut w, c, g, c.kind.horizontal() && g == Group::Bar, pair, true);
+            axes(&mut w, c, g, c.kind.horizontal() && g == Group::Bar, pair, true, None);
         }
     }
     if let Some(dt) = &c.data_table {
@@ -1504,7 +1516,9 @@ mod tests {
 
     #[test]
     fn a_scatter_first_combo_keeps_its_category_labels_and_value_scales() {
-        for (scatter_secondary, column_secondary) in [(false, true), (true, false), (false, false)] {
+        for (scatter_secondary, column_secondary, automatic) in
+            [(false, true, false), (true, false, false), (false, false, false), (false, false, true)]
+        {
             let mut c = Chart::sample(ChartType::Scatter);
             c.kind = ChartType::Combo;
             c.series.truncate(2);
@@ -1517,6 +1531,9 @@ mod tests {
             let (scatter_range, column_range) = ((Some(0.0), Some(1.0)), (Some(100.0), Some(700.0)));
             ((c.y_min, c.y_max), (c.y2_min, c.y2_max)) =
                 if scatter_secondary { (column_range, scatter_range) } else { (scatter_range, column_range) };
+            if automatic {
+                (c.y_min, c.y_max) = (None, None);
+            }
             c.title = Some("Edited chart".into());
             c.cat_reversed = true;
             c.cat_hidden = true;
@@ -1537,20 +1554,55 @@ mod tests {
     }
 
     #[test]
-    fn combo_series_keep_their_order_within_a_chart_type_across_axes() {
-        let mut c = Chart::sample(ChartType::Column);
+    fn distinct_automatic_axes_keep_their_formats_on_the_same_side() {
+        let mut c = Chart::sample(ChartType::Scatter);
         c.kind = ChartType::Combo;
-        c.series.truncate(1);
-        c.series.extend(["A", "B", "C"].into_iter().map(|name| Series {
-            name: name.into(),
-            kind: Some(ChartType::Line),
-            secondary_axis: name == "B",
-            ..Default::default()
-        }));
+        c.series.truncate(2);
+        c.series[0].kind = Some(ChartType::Column);
+        c.series[1].kind = Some(ChartType::Scatter);
+        c.series[1].secondary_axis = true;
+        c.y_format = Some("0".into());
+        c.y2_format = Some("0.00%".into());
         let (xml, _) = super::chart_xml(&c);
-        let back = crate::chart::read::read_chart_xml(&xml).unwrap();
-        let lines = back.series.iter().filter(|s| s.kind == Some(ChartType::Line)).map(|s| (s.name.as_str(), s.secondary_axis));
-        assert!(lines.eq([("A", false), ("B", true), ("C", false)]));
+        // Same-edge placement is valid for independently referenced automatic axes.
+        let xml = String::from_utf8(xml)
+            .unwrap()
+            .replace(r#"<c:axPos val="r"/>"#, r#"<c:axPos val="l"/>"#)
+            .replace(r#"<c:crosses val="max"/>"#, r#"<c:crosses val="autoZero"/>"#);
+        let mut imported = crate::chart::read::read_chart_xml(xml.as_bytes()).unwrap();
+        imported.title = Some("Revised chart".into());
+        let (xml, kept) = super::chart_xml(&imported);
+        assert!(!kept);
+        for chart in [imported, crate::chart::read::read_chart_xml(&xml).unwrap()] {
+            assert!(!chart.series[0].secondary_axis);
+            assert!(chart.series[1].secondary_axis);
+            assert_eq!(chart.y_format, c.y_format);
+            assert_eq!(chart.y2_format, c.y2_format);
+        }
+    }
+
+    #[test]
+    fn combo_series_keep_their_order_and_scales_when_line_groups_use_two_axes() {
+        for mixed in [false, true] {
+            let mut c = Chart::sample(ChartType::Column);
+            c.kind = ChartType::Combo;
+            c.series.truncate(usize::from(mixed));
+            c.series.extend(["A", "B", "C"].into_iter().map(|name| Series {
+                name: name.into(),
+                kind: Some(ChartType::Line),
+                secondary_axis: name == "B",
+                ..Default::default()
+            }));
+            (c.y_min, c.y_max) = (Some(0.0), Some(10.0));
+            (c.y2_min, c.y2_max) = (Some(100.0), Some(700.0));
+            let (xml, _) = super::chart_xml(&c);
+            let back = crate::chart::read::read_chart_xml(&xml).unwrap();
+            assert_eq!(back.kind, c.kind);
+            let lines = back.series.iter().filter(|s| s.kind == Some(ChartType::Line)).map(|s| (s.name.as_str(), s.secondary_axis));
+            assert!(lines.eq([("A", false), ("B", true), ("C", false)]));
+            assert_eq!((back.y_min, back.y_max), (c.y_min, c.y_max));
+            assert_eq!((back.y2_min, back.y2_max), (c.y2_min, c.y2_max));
+        }
     }
 
     use crate::chart::{Chart, ChartType, Series};

@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::style::{ColorRef, Fill, Line};
 
+const SHARED_VALUE_AXIS: &str = "urn:storytold:craft:chart:shared-value-axis:1";
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChartType {
@@ -524,6 +526,9 @@ chart_model! {
         pub y2_log_base: Option<f64>,
         pub y2_format: Option<String>,
         pub y2_hidden: bool,
+        /// Title of a combo chart's secondary value axis.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub y2_title: Option<String>,
         /// The number format of the category labels when the categories are numbers or dates
         /// (`c:cat/c:numRef`): the category axis' own format (`c:numFmt`), or, when it is linked to the
         /// source, the format of the category cells (`c:formatCode`). `None`: the file gives none or the
@@ -587,17 +592,19 @@ impl From<StoredChart> for Chart {
         let x_max = std::mem::take(&mut stored.x_max);
         let x_edits = (!x_min.is_missing(), !x_max.is_missing());
         let missing_lines: Vec<_> = series.iter().map(|s| s.scatter_lines.is_missing()).collect();
-        let all_legacy = x_min.is_missing() && x_max.is_missing() && missing_lines.iter().all(|&missing| missing);
+        let legacy_series = missing_lines.iter().all(|&missing| missing);
         let needs_line_settings = missing_lines.iter().any(|&missing| missing);
         let needs_bounds = x_min.is_missing() || x_max.is_missing();
         let mut chart = stored.into_model((series.into_iter().map(Series::from).collect(), None, None));
         let raw = chart.raw.take();
         let source = raw.as_deref().filter(|_| !chart.verbatim);
-        let mut original = source.filter(|_| needs_bounds || needs_line_settings).and_then(|raw| read::read_chart_model(raw.as_bytes(), false));
+        let mut original =
+            source.filter(|_| needs_bounds || needs_line_settings || legacy_series).and_then(|raw| read::read_chart_model(raw.as_bytes(), false));
 
-        let legacy = source.filter(|_| all_legacy && original.is_some()).and_then(|raw| read::read_chart_model(raw.as_bytes(), true));
+        let legacy = source.filter(|_| legacy_series && original.is_some()).and_then(|raw| read::read_chart_model(raw.as_bytes(), true));
         let kept = std::mem::take(&mut chart.kept);
-        if legacy.as_ref() == Some(&chart)
+        if x_edits == (false, false)
+            && legacy.as_ref() == Some(&chart)
             && let Some(mut original) = original.take()
         {
             // An unedited chart can still reuse the full XML.
@@ -624,7 +631,10 @@ impl From<StoredChart> for Chart {
                     })+
                 };
             }
-            migrate_axes!(gridlines, minor_gridlines, axis_titles, y_deleted, cat_reversed, cat_hidden, cat_deleted,);
+            migrate_axes!(gridlines, minor_gridlines, y_deleted, cat_reversed, cat_hidden, cat_deleted,);
+            if chart.axis_titles.0 == legacy.axis_titles.0 {
+                chart.axis_titles.0.clone_from(&original.axis_titles.0);
+            }
             if chart.categories == legacy.categories && chart.category_format == legacy.category_format {
                 chart.categories.clone_from(&original.categories);
                 chart.category_format.clone_from(&original.category_format);
@@ -641,11 +651,11 @@ impl From<StoredChart> for Chart {
 fn migrate_value_scales(chart: &mut Chart, legacy: &Chart, original: &Chart, swapped: bool) {
     // Merge edits by the value axis they belonged to in the retained XML.
     macro_rules! migrate_pair {
-        ($primary:ident, $secondary:ident) => {
-            let primary = (chart.$primary != legacy.$primary).then(|| chart.$primary.clone());
+        ($($primary:tt).+, $secondary:ident) => {
+            let primary = (chart.$($primary).+ != legacy.$($primary).+).then(|| chart.$($primary).+.clone());
             let secondary = (chart.$secondary != legacy.$secondary).then(|| chart.$secondary.clone());
             let (primary, secondary) = if swapped { (secondary, primary) } else { (primary, secondary) };
-            chart.$primary = primary.unwrap_or_else(|| original.$primary.clone());
+            chart.$($primary).+ = primary.unwrap_or_else(|| original.$($primary).+.clone());
             chart.$secondary = secondary.unwrap_or_else(|| original.$secondary.clone());
         };
     }
@@ -657,6 +667,7 @@ fn migrate_value_scales(chart: &mut Chart, legacy: &Chart, original: &Chart, swa
     migrate_pair!(y_log_base, y2_log_base);
     migrate_pair!(y_format, y2_format);
     migrate_pair!(y_hidden, y2_hidden);
+    migrate_pair!(axis_titles.1, y2_title);
 
     let primary_edits = (primary_min_edited, primary_max_edited);
     let secondary_edits = (secondary_min_edited, secondary_max_edited);
@@ -830,6 +841,7 @@ impl Default for Chart {
             y2_log_base: None,
             y2_format: None,
             y2_hidden: false,
+            y2_title: None,
             category_format: None,
             date_1904: false,
             lang: None,

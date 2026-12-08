@@ -1,6 +1,6 @@
 //! Chart parts (`c:chartSpace`) → [`Chart`]. The original XML is kept in `Chart.raw`.
 
-use crate::chart::{Chart, ChartDataTable, ChartType, ErrorBars, Series, Trendline, TrendlineType};
+use crate::chart::{Chart, ChartDataTable, ChartType, ErrorBars, SHARED_VALUE_AXIS, Series, Trendline, TrendlineType};
 use crate::style::Fill;
 use std::collections::HashMap;
 
@@ -172,7 +172,7 @@ fn chart_within(root: &El, mut budget: usize, legacy: bool) -> Option<Chart> {
         }
         let group_labels = read_group_settings(g, &mut c);
         kinds.push(kind);
-        let val_axis = group_value_axis(&val_axes, g);
+        let val_axis = group_value_axis(&val_axes, g, legacy);
         let shares_primary = !legacy
             && primary.zip(val_axis).is_some_and(|((primary_group, primary_id), id)| {
                 let numeric = |group: &El| matches!(group.local(), "scatterChart" | "bubbleChart");
@@ -180,7 +180,7 @@ fn chart_within(root: &El, mut budget: usize, legacy: bool) -> Option<Chart> {
                     && val_axes
                         .get(primary_id)
                         .zip(val_axes.get(id))
-                        .is_some_and(|(main, axis)| !secondary_placed(pa, axis, false) && same_value_scale(main, axis))
+                        .is_some_and(|(main, axis)| !secondary_placed(pa, axis, false) && shared_value_axis(main, axis))
             });
         let secondary = val_axis.is_some() && val_axis != primary_val && !shares_primary;
         if secondary && (secondary_val.is_none() || (!legacy && secondary_kind == Some(ChartType::Bubble) && kind != ChartType::Bubble)) {
@@ -203,7 +203,7 @@ fn chart_within(root: &El, mut budget: usize, legacy: bool) -> Option<Chart> {
             let needs_categories = categories.is_empty();
             let ser = read_series(s, g, (kind, secondary, group_labels), categories, &mut budget);
             if needs_categories && !categories.is_empty() {
-                *format = category_format(pa, g, s);
+                *format = category_format(pa, &val_axes, g, s, legacy);
             }
             c.series.push(ser);
         }
@@ -216,7 +216,7 @@ fn chart_within(root: &El, mut budget: usize, legacy: bool) -> Option<Chart> {
         c.title = c.series.first().map(|s| s.name.clone()).filter(|n| !n.is_empty());
     }
     let first = *kinds.first()?;
-    c.kind = if kinds.iter().any(|k| *k != first) { ChartType::Combo } else { first };
+    c.kind = if kinds.iter().any(|k| *k != first) || (!legacy && c.series.iter().any(|s| s.secondary_axis)) { ChartType::Combo } else { first };
     if kinds.iter().all(|kind| matches!(kind, ChartType::Scatter | ChartType::Bubble)) && !legacy {
         c.categories = numeric_categories;
         c.category_format = numeric_format;
@@ -242,22 +242,11 @@ fn chart_within(root: &El, mut budget: usize, legacy: bool) -> Option<Chart> {
     });
     // Scatter groups have two value axes. Keep their horizontal bounds separately
     // from the primary category plot's value scale in a combination chart.
-    let numeric_plot = if c.kind == ChartType::Bubble { "bubbleChart" } else { "scatterChart" };
-    if !legacy && let Some(g) = pa.child(Local(numeric_plot)) {
-        let ids: Vec<&str> = g.children(Local("axId")).filter_map(|a| a.attr_local("val")).collect();
-        if let Some(ax) = pa.children(Local("valAx")).find(|a| {
-            matches!(a.child(Local("axPos")).and_then(|p| p.attr_local("val")), Some("b" | "t"))
-                && a.child(Local("axId")).and_then(|id| id.attr_local("val")).is_some_and(|id| ids.contains(&id))
-        }) {
-            let bound = |name| {
-                ax.path(&[Local("scaling"), Local(name)])
-                    .and_then(|v| v.attr_local("val"))
-                    .and_then(|v| v.parse::<f64>().ok())
-                    .filter(|v| v.is_finite())
-            };
-            c.x_min = bound("min");
-            c.x_max = bound("max");
-        }
+    let numeric_plot = pa.child(Local("scatterChart")).or_else(|| pa.child(Local("bubbleChart")).filter(|_| c.kind == ChartType::Bubble));
+    if !legacy && let Some(ax) = numeric_plot.and_then(|g| group_x_axis(&val_axes, g)) {
+        let scaling = ax.child(Local("scaling"));
+        c.x_min = scaling.and_then(|s| axis_number(s, "min"));
+        c.x_max = scaling.and_then(|s| axis_number(s, "max"));
     }
     if legacy {
         for s in &mut c.series {
@@ -274,14 +263,31 @@ fn chart_within(root: &El, mut budget: usize, legacy: bool) -> Option<Chart> {
     Some(c)
 }
 
-/// A group's value axis: its vertical one when it has two (scatter), else its one.
-fn group_value_axis<'a>(val_axes: &HashMap<&str, &El>, g: &'a El) -> Option<&'a str> {
-    let mut axes = g.children(Local("axId")).filter_map(|a| a.attr_local("val")).filter_map(|id| Some((id, *val_axes.get(id)?)));
+fn group_axis_ids(g: &El) -> impl Iterator<Item = &str> {
+    g.children(Local("axId")).filter_map(|a| a.attr_local("val"))
+}
+
+/// Prefer the vertical value axis. When a numeric plot stores both axes at the
+/// same edge, the references are in X, Y order.
+fn group_value_axis<'a>(val_axes: &HashMap<&str, &El>, g: &'a El, legacy: bool) -> Option<&'a str> {
+    let mut axes = group_axis_ids(g).filter_map(|id| Some((id, *val_axes.get(id)?)));
     let first = axes.next()?;
-    if matches!(axis_position(first.1), Some("l" | "r")) {
-        return Some(first.0);
+    let vertical = |axis| matches!(axis_position(axis), Some("l" | "r"));
+    if legacy {
+        return Some(if vertical(first.1) { first.0 } else { axes.find(|(_, a)| vertical(a)).unwrap_or(first).0 });
     }
-    Some(axes.find(|(_, a)| matches!(axis_position(a), Some("l" | "r"))).unwrap_or(first).0)
+    let Some(second) = axes.next() else { return Some(first.0) };
+    match (vertical(first.1), vertical(second.1)) {
+        (true, false) => Some(first.0),
+        (false, true) => Some(second.0),
+        _ if matches!(g.local(), "scatterChart" | "bubbleChart") => Some(second.0),
+        _ => Some(first.0),
+    }
+}
+
+fn group_x_axis<'a>(val_axes: &HashMap<&str, &'a El>, g: &El) -> Option<&'a El> {
+    let y = group_value_axis(val_axes, g, false)?;
+    group_axis_ids(g).filter(|id| *id != y).find_map(|id| val_axes.get(id).copied())
 }
 
 fn axis_id(a: &El) -> Option<&str> {
@@ -312,10 +318,31 @@ fn axis_number(a: &El, key: &str) -> Option<f64> {
     a.child(Local(key))?.attr_local("val")?.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
-fn same_value_scale(a: &El, b: &El) -> bool {
-    // Numeric and category plots require separate axis pairs even when they share one Y scale.
-    let setting = |a: &El, key| a.child(Local("scaling")).and_then(|sc| axis_number(sc, key));
-    ["min", "max", "logBase"].into_iter().all(|key| setting(a, key) == setting(b, key)) && axis_number(a, "majorUnit") == axis_number(b, "majorUnit")
+fn shared_value_axis(a: &El, b: &El) -> bool {
+    // Distinct axis references can represent one scale when the writer links the pairs.
+    // Honor that link while the scale and its display settings still agree.
+    let links_to = |from: &El, to: &El| {
+        let target = from.child(Local("extLst")).and_then(|list| {
+            list.children(Local("ext"))
+                .find(|ext| ext.attr_local("uri") == Some(SHARED_VALUE_AXIS))
+                .and_then(|ext| ext.child(Local("sharedValueAxis")))
+                .and_then(|axis| axis.attr_local("val"))
+        });
+        target.is_some() && target == axis_id(to)
+    };
+    let scaling = |axis: &El, name| axis.child(Local("scaling")).and_then(|scale| axis_number(scale, name));
+    // Imported horizontal overlays may put both Y axes at the bottom. Matching
+    // fixed endpoints there distinguish a shared scale from two automatic axes.
+    let matching_horizontal_range = axis_position(a) == Some("b")
+        && axis_position(b) == Some("b")
+        && ["min", "max"].into_iter().all(|name| scaling(a, name).is_some() && scaling(a, name) == scaling(b, name));
+    let orientation = |axis: &El| axis.path(&[Local("scaling"), Local("orientation")]).and_then(|o| o.attr_local("val")) == Some("maxMin");
+    (links_to(a, b) || links_to(b, a) || matching_horizontal_range)
+        && ["min", "max", "logBase"].into_iter().all(|name| scaling(a, name) == scaling(b, name))
+        && orientation(a) == orientation(b)
+        && ["majorUnit", "numFmt", "title", "delete", "tickLblPos", "majorGridlines", "minorGridlines"]
+            .into_iter()
+            .all(|name| a.child(Local(name)) == b.child(Local(name)))
 }
 
 /// The primary value axis is the one on the left (bottom for bar charts); the secondary one
@@ -325,7 +352,7 @@ fn primary_value_axis<'a>(pa: &'a El, val_axes: &HashMap<&str, &El>, legacy: boo
     let used: Vec<_> = pa
         .elements()
         .filter(|g| g.local().ends_with("Chart") && (legacy || !has_scatter || g.local() != "bubbleChart"))
-        .filter_map(|g| Some((g, group_value_axis(val_axes, g)?)))
+        .filter_map(|g| Some((g, group_value_axis(val_axes, g, legacy)?)))
         .collect();
     let primary_axes = || used.iter().filter(|(_, id)| val_axes.get(id).is_some_and(|a| !secondary_placed(pa, a, legacy)));
     // A reversed horizontal bar plot defines the main scale of a range chart.
@@ -602,6 +629,7 @@ fn read_axes<'a>(
             c.y2_major = axis_number(a, "majorUnit");
             if !legacy {
                 c.y2_log_base = sc.and_then(log_base);
+                c.y2_title = axis_title(a);
             }
             c.y2_format = format_code(a);
             c.y2_hidden = deleted(a);
@@ -624,7 +652,7 @@ fn read_axes<'a>(
             sc.and_then(|s| s.child(Local("min")).and_then(|c| c.attr_local("val"))).and_then(|v| v.parse().ok()).filter(|v: &f64| v.is_finite());
         c.y_max =
             sc.and_then(|s| s.child(Local("max")).and_then(|c| c.attr_local("val"))).and_then(|v| v.parse().ok()).filter(|v: &f64| v.is_finite());
-        c.axis_titles.1 = v.child(Local("title")).map(|t| rich_text(t).unwrap_or_else(|| "Axis Title".into()));
+        c.axis_titles.1 = axis_title(v);
         c.y_major = axis_number(v, "majorUnit");
         c.y_log_base = sc.and_then(log_base);
         c.y_format = format_code(v);
@@ -636,9 +664,13 @@ fn read_axes<'a>(
         c.cat_deleted = axis_deleted(a);
         c.cat_reversed =
             a.child(Local("scaling")).and_then(|s| s.child(Local("orientation")).and_then(|c| c.attr_local("val"))).is_some_and(|o| o == "maxMin");
-        c.axis_titles.0 = a.child(Local("title")).map(|t| rich_text(t).unwrap_or_else(|| "Axis Title".into()));
+        c.axis_titles.0 = axis_title(a);
     }
     (val_ax, cat_ax)
+}
+
+fn axis_title(axis: &El) -> Option<String> {
+    axis.child(Local("title")).map(|t| rich_text(t).unwrap_or_else(|| "Axis Title".into()))
 }
 
 fn category_plot_axis<'a>(pa: &'a El, group: &El) -> Option<&'a El> {
@@ -651,13 +683,17 @@ fn category_plot_axis<'a>(pa: &'a El, group: &El) -> Option<&'a El> {
 /// axis' own format, unless it is linked to the source (`sourceLinked`, or no `c:numFmt`), in which
 /// case the format code of the category cells. `None` when the categories are text (their cached
 /// strings show as they are) or the file gives only General.
-fn category_format(pa: &El, group: &El, series: &El) -> Option<String> {
+fn category_format(pa: &El, val_axes: &HashMap<&str, &El>, group: &El, series: &El, legacy: bool) -> Option<String> {
     // Called only when the budgeted series read first supplies categories. Never rescan caches
     // or take a format from a skipped series or another plot group's axis.
     let cat = series.child(Local("cat")).or_else(|| series.child(Local("xVal")))?;
-    let ids: Vec<&str> = group.children(Local("axId")).filter_map(|id| id.attr_local("val")).collect();
     let cat_ax = category_plot_axis(pa, group).or_else(|| {
-        pa.children(Local("valAx")).find(|axis| matches!(axis_position(axis), Some("b" | "t")) && axis_id(axis).is_some_and(|id| ids.contains(&id)))
+        if legacy {
+            pa.children(Local("valAx"))
+                .find(|axis| matches!(axis_position(axis), Some("b" | "t")) && axis_id(axis).is_some_and(|id| group_axis_ids(group).any(|a| a == id)))
+        } else {
+            group_x_axis(val_axes, group)
+        }
     });
     if cat.find(Local("strCache")).or_else(|| cat.find(Local("strLit"))).is_some() {
         return None;
@@ -843,13 +879,17 @@ mod tests {
           <c:catAx><c:axId val="10"/><c:scaling><c:orientation val="maxMin"/></c:scaling><c:axPos val="r"/><c:crossAx val="20"/></c:catAx>
         </c:plotArea></c:chart></c:chartSpace>"#;
 
-    #[test]
-    fn reversed_horizontal_bars_keep_their_axis_with_a_scatter_overlay() {
-        let xml = std::str::from_utf8(REVERSED_BAR_SCATTER).unwrap();
+    fn scatter_first(xml: &str) -> String {
         let start = xml.find("<c:barChart>").unwrap();
         let middle = xml.find("<c:scatterChart>").unwrap();
         let end = xml.find("</c:scatterChart>").unwrap() + "</c:scatterChart>".len();
-        let scatter_first = format!("{}{}{}{}", &xml[..start], &xml[middle..end], &xml[start..middle], &xml[end..]);
+        format!("{}{}{}{}", &xml[..start], &xml[middle..end], &xml[start..middle], &xml[end..])
+    }
+
+    #[test]
+    fn reversed_horizontal_bars_keep_their_axis_with_a_scatter_overlay() {
+        let xml = std::str::from_utf8(REVERSED_BAR_SCATTER).unwrap();
+        let scatter_first = scatter_first(xml);
         for xml in [xml, scatter_first.as_str()] {
             let c = super::read_chart_xml(xml.as_bytes()).expect("generated chart");
             assert_eq!(c.kind, ChartType::Combo);
@@ -861,6 +901,24 @@ mod tests {
             assert!(c.x_max.is_some_and(|max| max > scatter.x_values[0].unwrap_or_default()));
             assert!(scatter.scatter_lines);
             assert_eq!(scatter.marker.as_deref(), Some("none"));
+        }
+    }
+
+    #[test]
+    fn horizontal_bars_and_scatter_share_y_when_both_y_axes_are_at_the_bottom() {
+        // The horizontal range fixture with both value axes on the bottom edge.
+        let xml = scatter_first(std::str::from_utf8(REVERSED_BAR_SCATTER).unwrap())
+            .replace(r#"<c:orientation val="maxMin"/>"#, "")
+            .replace(r#"<c:crosses val="max"/>"#, "")
+            .replace(r#"<c:axPos val="l"/>"#, r#"<c:axPos val="b"/>"#)
+            .replace(r#"<c:max val="700"/><c:min val="100"/>"#, r#"<c:max val="1"/><c:min val="0"/>"#);
+        let mut chart = read_chart_xml(xml.as_bytes()).unwrap();
+        chart.title = Some("Revised range".into());
+        let (xml, kept) = crate::chart::write::chart_xml(&chart);
+        assert!(!kept);
+        for chart in [chart, read_chart_xml(&xml).unwrap()] {
+            assert!(chart.series.iter().all(|s| !s.secondary_axis));
+            assert!(chart.y_max.unwrap() < chart.x_min.unwrap());
         }
     }
 
@@ -883,9 +941,13 @@ mod tests {
     }
 
     fn legacy_reversed_bar_scatter() -> serde_json::Value {
-        let mut legacy = read_chart_model(REVERSED_BAR_SCATTER, true).unwrap();
+        legacy_range_chart(std::str::from_utf8(REVERSED_BAR_SCATTER).unwrap())
+    }
+
+    fn legacy_range_chart(xml: &str) -> serde_json::Value {
+        let mut legacy = read_chart_model(xml.as_bytes(), true).unwrap();
         assert!(legacy.series[0].secondary_axis);
-        legacy.raw = Some(std::str::from_utf8(REVERSED_BAR_SCATTER).unwrap().to_owned());
+        legacy.raw = Some(xml.to_owned());
         let mut stored = serde_json::to_value(legacy).unwrap();
         stored.as_object_mut().unwrap().remove("xMin");
         stored.as_object_mut().unwrap().remove("xMax");
@@ -953,6 +1015,25 @@ mod tests {
     }
 
     #[test]
+    fn edited_legacy_y_title_follows_its_axis() {
+        let title = |label| format!(r#"<c:title><c:tx><c:rich><a:p><a:r><a:t>{label}</a:t></a:r></a:p></c:rich></c:tx></c:title>"#);
+        let xml = std::str::from_utf8(REVERSED_BAR_SCATTER)
+            .unwrap()
+            .replace("<c:chartSpace ", r#"<c:chartSpace xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#)
+            .replace(r#"<c:crossAx val="30"/>"#, &format!(r#"{}<c:crossAx val="30"/>"#, title("Reference")))
+            .replace(r#"<c:crossAx val="10"/>"#, &format!(r#"{}<c:crossAx val="10"/>"#, title("Revenue")));
+        let mut stored = legacy_range_chart(&xml);
+        stored["axisTitles"][1] = serde_json::json!("Reference scale");
+        let restored: Chart = serde_json::from_value(stored).unwrap();
+        let (xml, kept) = crate::chart::write::chart_xml(&restored);
+        assert!(!kept);
+        for chart in [restored, read_chart_xml(&xml).unwrap()] {
+            assert_eq!(chart.axis_titles.1.as_deref(), Some("Revenue"));
+            assert_eq!(chart.y2_title.as_deref(), Some("Reference scale"));
+        }
+    }
+
+    #[test]
     fn legacy_scatter_bounds_keep_explicit_edits_and_recover_compatible_bounds() {
         let source = read_chart_xml(REVERSED_BAR_SCATTER).unwrap();
         let original_min = source.x_min.unwrap();
@@ -973,6 +1054,9 @@ mod tests {
             assert!(!kept);
             for chart in [restored, read_chart_xml(&xml).unwrap()] {
                 assert_eq!((chart.x_min, chart.x_max), expected);
+                assert_eq!((chart.y_min, chart.y_max), (source.y_min, source.y_max));
+                assert_eq!((chart.y2_min, chart.y2_max), (source.y2_min, source.y2_max));
+                assert!(chart.series.iter().map(|s| s.secondary_axis).eq(source.series.iter().map(|s| s.secondary_axis)));
             }
         }
     }
