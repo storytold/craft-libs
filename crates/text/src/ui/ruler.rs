@@ -311,6 +311,9 @@ pub struct TextRulerOutput {
     pub gap: Option<GapDrag>,
     /// The kind the tab selector was clicked to: the next kind, the previous one for a secondary click.
     pub kind: Option<TabAlign>,
+    /// The screen rects of the indent markers, stops, table column markers and draggable gap edges, so a control drawn
+    /// over the ruler (a margin edge) can leave them to the ruler.
+    pub items: Vec<Rect>,
 }
 
 impl Outcome for TextRulerOutput {
@@ -646,6 +649,7 @@ impl Component for TextRuler<'_> {
                 .priority(handle)
                 .cursor(craft_behavior::CursorIcon::ResizeHorizontal)
                 .focusable()
+                .deletes()
                 .nudges()
                 .focus_shape(FocusShape::Rect)
                 .value_part();
@@ -660,6 +664,7 @@ impl Component for TextRuler<'_> {
                 .priority(handle)
                 .cursor(craft_behavior::CursorIcon::ResizeHorizontal)
                 .focusable()
+                .deletes()
                 .nudges()
                 .focus_shape(FocusShape::Rect)
                 .value_part();
@@ -724,7 +729,14 @@ impl Component for TextRuler<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TextRulerOutput {
+        let layout = self.layout(cx.rect, cx.style, cx.flow.is_rtl());
+        let values = cx.value().cloned().unwrap_or_default();
+        let mut items: Vec<Rect> = RulerItem::all(&values, self.model).into_iter().map(|item| layout.shapes.rect(&layout.g, item, &values)).collect();
+        items.extend(self.columns.iter().map(|position| layout.shapes.column_marker(layout.g.strip, layout.g.x(*position))));
+        for gap in self.gaps.iter().filter(|_| self.gaps_draggable) {
+            items.extend([GapEdge::End, GapEdge::Start].map(|edge| layout.shapes.gap_edge(&layout.g, *gap, edge)));
+        }
         let Report { picked, open_tabs_dialog, column, gap, kind } = self.report;
-        TextRulerOutput { edit: cx.edit_response(), picked, open_tabs_dialog, column, gap, kind }
+        TextRulerOutput { edit: cx.edit_response(), picked, open_tabs_dialog, column, gap, kind, items }
     }
 }

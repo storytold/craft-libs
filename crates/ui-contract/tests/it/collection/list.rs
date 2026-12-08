@@ -167,6 +167,110 @@ fn a_row_range_bounds_the_list_and_it_scrolls_past_the_cap() {
     assert!(seen[0].range().start > first, "the capped list scrolls its rows under the wheel");
 }
 
+/// An uncapped list without the natural height, shown inside a panel that scrolls along its rows, has no room of its
+/// own to scroll: it takes its natural height there, every row shown, and the app goes on.
+#[trial]
+fn an_uncapped_list_in_a_scrolling_panel_takes_its_natural_height() {
+    use craft_ui::contract::{ContainerProps, Scroll, ShowContainer as _};
+    use craft_ui_test_kit::body::Slab;
+    let seen = Seen::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("panel").show(ui, |ui, _| {
+                seen.take(List::new(SelectMode::None).id_salt("list").show_items(ui, &Count(ROWS), &mut |_, _| Row::new()));
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    assert_eq!(seen.range(), 0..ROWS, "the list shows every row");
+    assert!(seen.rect.get().height() > VIEW.y, "the list is as tall as its rows, past the panel: {:?}", seen.rect.get());
+}
+
+/// An end anchor alone follows the end but leaves rows shorter than the view at its start; aligned to the end, they sit
+/// against the view's end. A long end-anchored list starts at its end, and with lead room, scrolled to its start, shows
+/// a row's room before its first row, inside the scroll range.
+#[trial]
+fn an_end_anchored_list_sits_at_its_end_and_scrolls_to_room_before_its_first_row() {
+    use craft_ui::contract::{ContentAlign, ScrollAnchor};
+    let (short, long) = (Count(3), Count(ROWS));
+    let lists = [(&short, ContentAlign::Start, false), (&short, ContentAlign::End, true), (&long, ContentAlign::End, true)];
+    let shown: [RefCell<Vec<(usize, Rect)>>; 3] = Default::default();
+    let views = [Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING)];
+    let third = Vec2::new(VIEW.x / 3.0, VIEW.y);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        for (at, (source, align, lead)) in lists.into_iter().enumerate() {
+            in_region(ui, Rect::from_min_size(ORIGIN + Vec2::new(at as f32 * third.x, 0.0), third), |ui| {
+                let list = List::new(SelectMode::None).placed(ScrollAnchor::End, align, lead).id_salt(("list", at));
+                let out = list.show_items(ui, source, &mut |_, _| Row::new());
+                views[at].set(out.response.rect);
+                *shown[at].borrow_mut() = out.shown.iter().map(|row| (row.key, row.rect)).collect();
+            });
+        }
+    };
+    frames.idle(3, &mut show);
+    let row = |at: usize, key: usize| shown[at].borrow().iter().find(|(shown, _)| *shown == key).map(|(_, rect)| *rect);
+
+    let (view, first) = (views[0].get(), row(0, 0).expect("the short list shows its first row"));
+    assert!((first.top() - view.top()).abs() < SAME, "an end anchor alone leaves short rows at the view's start: {first:?} in {view:?}");
+
+    let (view, first, last) = (views[1].get(), row(1, 0).expect("the short list shows its first row"), row(1, 2).expect("and its last"));
+    assert!((view.bottom() - last.bottom()).abs() < SAME, "aligned to the end, short rows sit against it: {last:?} in {view:?}");
+    assert!(first.top() > view.top() + SAME, "with room above them: {first:?} in {view:?}");
+
+    let view = views[2].get();
+    let end = row(2, ROWS - 1).expect("a long list starts at its end");
+    assert!((view.bottom() - end.bottom()).abs() < SAME, "its last row at the view's end: {end:?} in {view:?}");
+    frames.frame(vec![pointer::moved(view.center())], &mut show);
+    for _ in 0..3 {
+        frames.frame(vec![pointer::wheel(100_000.0)], &mut show);
+    }
+    let first = row(2, 0).expect("scrolled to its start, the list shows its first row");
+    assert!(first.top() - view.top() > first.height() - SAME, "the scroll range holds a row's room before the first row: {first:?} in {view:?}");
+}
+
+/// The bound scroll of a list aligned to its end is its distance from the end: 0 shows the end, a row's height shows
+/// the row before the last at the view's end, and a wheel turn away from the end writes a greater distance.
+#[trial]
+fn an_end_aligned_list_binds_its_scroll_as_the_distance_from_its_end() {
+    use craft_behavior::ScrollPos;
+    use craft_ui::contract::{ContentAlign, ScrollAnchor};
+    let held = Cell::new(ScrollPos::default());
+    let shown: RefCell<Vec<(usize, Rect)>> = RefCell::new(Vec::new());
+    let view = Cell::new(Rect::NOTHING);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut scroll = held.get();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = List::new(SelectMode::None).placed(ScrollAnchor::End, ContentAlign::End, true).scrolled(Bind::bound(&mut scroll));
+            let out = list.id_salt("list").show_items(ui, &Count(ROWS), &mut |_, _| Row::new());
+            view.set(out.response.rect);
+            *shown.borrow_mut() = out.shown.iter().map(|row| (row.key, row.rect)).collect();
+        });
+        held.set(scroll);
+    };
+    let row = |key: usize| shown.borrow().iter().find(|(shown, _)| *shown == key).map(|(_, rect)| *rect);
+    frames.idle(3, &mut show);
+    let last = row(ROWS - 1).expect("at a distance of 0 the list shows its last row");
+    assert!((view.get().bottom() - last.bottom()).abs() < SAME, "its last row at the view's end: {last:?} in {:?}", view.get());
+
+    held.set(ScrollPos { x: 0.0, y: f64::from(ROW_H) });
+    frames.idle(3, &mut show);
+    let before = row(ROWS - 2).expect("a row's height from the end shows the row before the last");
+    assert!(
+        (view.get().bottom() - before.bottom()).abs() < SAME,
+        "a row's height from the end puts the row before the last at the view's end: {before:?} in {:?}",
+        view.get()
+    );
+
+    let from_end = held.get().y;
+    frames.frame(vec![pointer::moved(view.get().center())], &mut show);
+    frames.frame(vec![pointer::wheel(WHEEL)], &mut show);
+    frames.idle(3, &mut show);
+    assert!(held.get().y > from_end, "a wheel turn toward the start writes a greater distance from the end: {from_end} to {}", held.get().y);
+}
+
 /// One tab stop; the lead moves by arrows, Home and End, Page and type-ahead; selection by Space, Shift and Ctrl.
 #[trial]
 fn a_list_with_one_tab_stop_moves_its_lead_and_selects() {
@@ -569,6 +673,70 @@ fn shift_cmd_adds_the_range_and_keeps_the_anchor() {
     assert_eq!(sorted(), vec![1, 2, 3, 4], "Shift+Cmd adds the range from the anchor");
     click_with(&mut frames, at(0), Modifiers::SHIFT, &mut show);
     assert_eq!(sorted(), vec![0, 1], "the anchor stayed on the first click");
+}
+
+/// Command-click toggles one row while a plain click replaces the selection.
+#[trial]
+fn a_command_click_toggles_and_a_plain_click_replaces() {
+    let words = Words::flat(&labels());
+    let selection = RefCell::new(Selection::<usize>::default());
+    let rects = RefCell::new(vec![Rect::NOTHING; 6]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            List::new(SelectMode::Multi).id_salt("list").selection(Bind::bound(&mut held)).show_items(ui, &words, &mut |key, cx| {
+                rects.borrow_mut()[*key] = cx.rect;
+                Row::new()
+            });
+        });
+        *selection.borrow_mut() = held;
+    };
+    frames.idle(3, &mut show);
+    let at = |row: usize| rects.borrow()[row].center();
+    click_with(&mut frames, at(0), Modifiers::NONE, &mut show);
+    click_with(&mut frames, at(2), Modifiers::COMMAND, &mut show);
+    assert!(selection.borrow().items.contains(&0) && selection.borrow().items.contains(&2));
+    frames.idle(60, &mut show);
+    click_with(&mut frames, at(2), Modifiers::COMMAND, &mut show);
+    assert_eq!(selection.borrow().items, vec![0]);
+    click_with(&mut frames, at(1), Modifiers::NONE, &mut show);
+    assert_eq!(selection.borrow().items, vec![1]);
+}
+
+/// A context request retains a selected group, but selects an unselected row before asking for its menu.
+#[trial]
+fn a_menu_on_a_selected_row_keeps_the_selection() {
+    let words = Words::flat(&labels());
+    let selection = RefCell::new(Selection::<usize>::default());
+    let rects = RefCell::new(vec![Rect::NOTHING; 6]);
+    let seen = Seen::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            seen.take(List::new(SelectMode::Multi).id_salt("list").selection(Bind::bound(&mut held)).show_items(ui, &words, &mut |key, cx| {
+                rects.borrow_mut()[*key] = cx.rect;
+                Row::new()
+            }));
+        });
+        *selection.borrow_mut() = held;
+    };
+    frames.idle(3, &mut show);
+    let at = |row: usize| rects.borrow()[row].center();
+    click_with(&mut frames, at(0), Modifiers::NONE, &mut show);
+    click_with(&mut frames, at(2), Modifiers::COMMAND, &mut show);
+    for (row, expected) in [(0, vec![0, 2]), (1, vec![1])] {
+        seen.events.borrow_mut().clear();
+        let point = at(row);
+        frames.frame(vec![pointer::moved(point)], &mut show);
+        frames.frame(vec![pointer::secondary(point, true)], &mut show);
+        frames.frame(vec![pointer::secondary(point, false)], &mut show);
+        assert!(seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::ContextMenu(request) if request.key == row)));
+        let mut selected = selection.borrow().items.clone();
+        selected.sort_unstable();
+        assert_eq!(selected, expected);
+    }
 }
 
 /// A list that names Delete, the rename key and Enter as its hover keys takes them over its rows while another list

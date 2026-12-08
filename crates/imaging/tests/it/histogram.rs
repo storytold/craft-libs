@@ -3,13 +3,13 @@
 
 use std::cell::RefCell;
 
-use craft_imaging::ui::histogram::paint::{HistogramInks, outline_shapes, plot_shapes, rgb_heights, rgb_mesh, tone_heights};
-use craft_imaging::ui::histogram::{Blend, ChannelColor, Histogram, HistogramData, HistogramLook, HistogramScale, LevelRange};
+use craft_imaging::ui::histogram::paint::{HistogramInks, PlotOrientation, outline_shapes, plot_shapes, rgb_heights, rgb_mesh, tone_heights};
+use craft_imaging::ui::histogram::{Blend, ChannelColor, Histogram, HistogramAxis, HistogramData, HistogramLook, HistogramScale, LevelRange};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::env::Env;
 use craft_ui::style::StyleCx;
-use craft_ui::testing::{Frames, pointer, trial};
-use egui::{Color32, Mesh, Pos2, Rect, Ui, Vec2, pos2};
+use craft_ui::testing::{Fixture, Frames, pointer, trial};
+use egui::{Color32, Mesh, Pos2, Rect, Shape, Ui, Vec2, pos2};
 
 const PLOT: Vec2 = Vec2::new(256.0, 100.0);
 const TOLERANCE: f32 = 1e-5;
@@ -99,8 +99,14 @@ fn channels_outline_and_ribbon_both_keep_the_peak_scale_with_clip_spikes() {
     Frames::new().idle(1, |ui: &mut Ui| {
         let env = Env::of(ui);
         let inks = HistogramInks::new(&StyleCx::of_env(ui.ctx(), &env));
-        assert_eq!(outline_shapes(rect, &clipped, &bins, ChannelColor::Red, &inks), outline_shapes(rect, &peak, &bins, ChannelColor::Red, &inks),);
-        assert_eq!(plot_shapes(rect, &clipped, HistogramLook::Rgb, &inks), plot_shapes(rect, &peak, HistogramLook::Rgb, &inks));
+        assert_eq!(
+            outline_shapes(rect, &clipped, &bins, ChannelColor::Red, &inks, HistogramAxis::LevelsAcross),
+            outline_shapes(rect, &peak, &bins, ChannelColor::Red, &inks, HistogramAxis::LevelsAcross),
+        );
+        assert_eq!(
+            plot_shapes(rect, &clipped, HistogramLook::Rgb, &inks, PlotOrientation::default()),
+            plot_shapes(rect, &peak, HistogramLook::Rgb, &inks, PlotOrientation::default())
+        );
     });
 }
 
@@ -108,10 +114,48 @@ fn channels_outline_and_ribbon_both_keep_the_peak_scale_with_clip_spikes() {
 fn crossing_channels_keep_the_overlap_colour_under_both() {
     let rect = rect();
     let colors = [Color32::from_rgb(255, 0, 0), Color32::from_rgb(0, 255, 0), Color32::from_rgb(0, 0, 255)];
-    let mesh = rgb_mesh(rect, &[vec![0.9, 0.9, 0.1, 0.1], vec![0.1, 0.1, 0.9, 0.9], flat(4, 0.0)], &colors, Blend::Add);
+    let mesh = rgb_mesh(rect, &[vec![0.9, 0.9, 0.1, 0.1], vec![0.1, 0.1, 0.9, 0.9], flat(4, 0.0)], &colors, Blend::Add, HistogramAxis::LevelsAcross);
     for x in [0.1, 0.3, 0.5, 0.7, 0.9] {
         let point = pos2(rect.left() + x * rect.width(), rect.bottom() - 0.05 * rect.height());
         assert_eq!(color_at(&mesh, point), Some(Color32::from_rgb(255, 255, 0)), "x = {x}");
+    }
+}
+
+#[trial]
+fn levels_up_runs_the_bins_bottom_to_top_with_counts_to_the_right() {
+    for axis in [HistogramAxis::LevelsAcross, HistogramAxis::LevelsUp] {
+        let mut fixture = Fixture::new(move |ui| {
+            let data = HistogramData::tone(&[1_u32, 1, 10, 10], ChannelColor::Red);
+            Histogram::new("Histogram", &data).axis(axis).show(ui);
+        });
+        fixture.settle();
+        let rect = fixture.by_label("Histogram").expect("histogram").rect;
+        let shapes = fixture.frame_shapes();
+        let mesh = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Mesh(mesh) => Some(mesh),
+                _ => None,
+            })
+            .max_by_key(|mesh| mesh.vertices.len())
+            .expect("histogram mesh");
+        let reach = |fraction: f32| {
+            let coordinate = match axis {
+                HistogramAxis::LevelsAcross => rect.left() + fraction * rect.width(),
+                HistogramAxis::LevelsUp => rect.bottom() - fraction * rect.height(),
+            };
+            mesh.vertices
+                .iter()
+                .filter_map(|vertex| {
+                    let (along, count) = match axis {
+                        HistogramAxis::LevelsAcross => (vertex.pos.x, rect.bottom() - vertex.pos.y),
+                        HistogramAxis::LevelsUp => (vertex.pos.y, vertex.pos.x - rect.left()),
+                    };
+                    ((along - coordinate).abs() < 0.1).then_some(count)
+                })
+                .fold(0.0f32, f32::max)
+        };
+        assert!(reach(0.875) > reach(0.125), "larger counts extend further along the count axis");
     }
 }
 

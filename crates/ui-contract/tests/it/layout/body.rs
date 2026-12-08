@@ -136,7 +136,9 @@ fn a_nested_body_can_have_different_children_in_its_least_probe() {
             Block::new(Vec2::new(180.0, LINE)).show(ui);
         });
     });
-    fixture.room(Vec2::new(200.0, 300.0)).settle();
+    // Too narrow for the nested body at the width it asks for (300 beside the block's 180) and wide enough at its least
+    // (210): the outer row narrows it, so it runs in a bounded room too, and in no room in the row's sweeps that count.
+    fixture.room(Vec2::new(420.0, 300.0)).settle();
     assert!(!craft_ui::testing::shrink_least_runs(fixture.ctx()).is_empty(), "the outer row ran its least probe");
     let saw = saw.borrow();
     assert!(saw.iter().any(|width| width.is_finite()) && saw.iter().any(|width| !width.is_finite()), "observed {saw:?}");
@@ -594,6 +596,44 @@ fn a_memoized_view_sits_on_the_rows_line() {
     fixture.room(Vec2::splat(400.0)).settle();
     for _ in 0..3 {
         fixture.settle();
+    }
+}
+
+/// A memoized view that holds the memoized short view.
+#[derive(MemoProps)]
+struct OuterShort {}
+
+fn outer_short(_: &mut OuterShort, ui: &mut Ui) -> Rect {
+    MemoView::new("inner short", Short {}, short).show(ui).unwrap_or(Rect::NOTHING)
+}
+
+/// A memoized view nested in another sits on the row's line once, as the same view shown alone does: only the outer
+/// view is the row's child, so only its room moves down to the line, and the inner view stays at the top of its
+/// content.
+#[trial]
+fn a_memoized_view_nested_in_another_sits_on_the_rows_line_once() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let rects = Cell::new((Rect::NOTHING, Rect::NOTHING));
+        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+            let tall = Block::new(Vec2::new(40.0, 60.0)).show(ui).rect;
+            let inner = MemoView::new("outer short", OuterShort {}, outer_short).show(ui);
+            rects.set((tall, inner.unwrap_or(Rect::NOTHING)));
+        });
+        if !is_measuring(ui.ctx()) && !ui.is_sizing_pass() {
+            shown.borrow_mut().push(rects.get());
+        }
+    });
+    fixture.room(Vec2::new(400.0, 80.0)).settle();
+    for _ in 0..3 {
+        fixture.settle();
+    }
+    let seen = seen.borrow();
+    assert!(seen.len() > 1, "the row showed in several passes: {seen:?}");
+    for (pass, (tall, inner)) in seen.iter().enumerate() {
+        assert!(inner.height() > 0.0, "pass {pass}: the inner view showed: {inner:?}");
+        assert!((inner.center().y - tall.center().y).abs() < SLACK, "pass {pass}: the inner view {inner:?} is off the line of {tall:?}");
     }
 }
 

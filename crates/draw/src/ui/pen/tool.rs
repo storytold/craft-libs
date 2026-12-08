@@ -149,7 +149,7 @@ struct Run {
 ///   grabs that handle alone. A press on the first anchor closes the path on release, a drag there pulling out that
 ///   anchor's handles. With no draft, a press on an open path's end point ([`ends`](Self::ends)) reports
 ///   [`PenEvent::Resumed`].
-/// - Keys while a draft is open: Enter and Escape end it open and keep it (a draft of one anchor is discarded, as no
+/// - Keys while an open-shape draft is open: Enter and Escape end it open and keep it (a draft of one anchor is discarded, as no
 ///   path has fewer than two anchors); Backspace and Delete remove the last anchor, the only one discarding the
 ///   draft, and the host's Undo does the same through [`remove_last`](Self::remove_last), except on a
 ///   [`PenDraft::Foreign`] draft, whose anchors both leave to the app. Each ending is [`PenEvent::Finished`].
@@ -167,6 +167,8 @@ struct Run {
 ///   end point resumes it. Hover: with two or more anchors a dashed
 ///   preview of the curve the next click makes, with one a dashed line; always drawn, whatever the rubber band
 ///   setting.
+/// - [`PenMode::Corners`] adds corner anchors without pulling handles. A [`PenShape::Closed`] draft closes on Enter,
+///   Escape or interruption once it has enough anchors; shorter drafts are discarded on Escape or interruption.
 /// - [`sensing`](Self::sensing) false: drawn, keys kept, no press taken (the host's Direct Selection acts).
 ///   [`auto_add_delete`](Self::auto_add_delete) (Pen mode): a press on a segment of the draft inserts an anchor, on
 ///   an anchor that is not the first or the last deletes it, each an `Update`; off while ⇧, ⌥ or ⌘ is held. The hover
@@ -194,6 +196,31 @@ pub struct PenTool {
     /// The leading anchors of the draft that belong to the path a press continued: they keep their handles when the
     /// Curvature mode reflows the draft, and Undo, Backspace and Delete never take them back.
     pub(super) kept: usize,
+    /// Whether the draft is open or closed by the host's rule.
+    pub(super) shape: PenShape,
+}
+
+/// The shape a [`PenTool`] draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PenShape {
+    /// An open path.
+    #[default]
+    Open,
+    /// A closed outline: a press on the first anchor closes it only with `min_anchors` or more anchors, and Enter with
+    /// fewer is consumed.
+    #[non_exhaustive]
+    Closed {
+        /// The fewest anchors a closed outline holds.
+        min_anchors: usize,
+    },
+}
+
+impl PenShape {
+    /// A closed shape that needs `min_anchors` anchors.
+    pub const fn closed(min_anchors: usize) -> Self {
+        PenShape::Closed { min_anchors }
+    }
 }
 
 impl Default for PenTool {
@@ -221,6 +248,30 @@ impl PenTool {
             drag: None,
             events: Vec::new(),
             kept: 0,
+            shape: PenShape::default(),
+        }
+    }
+
+    /// The shape drawn: open by default; a closed shape holds at least its anchor count, in every drawing mode.
+    pub fn shape(&mut self, shape: PenShape) -> &mut Self {
+        self.shape = shape;
+        self
+    }
+
+    /// The number of anchors needed to close the current shape.
+    pub(super) fn close_count(&self) -> usize {
+        let mode = if self.mode == PenMode::Curvature { 3 } else { 2 };
+        match self.shape {
+            PenShape::Open => mode,
+            PenShape::Closed { min_anchors } => min_anchors.max(2).max(mode),
+        }
+    }
+
+    /// The number of anchors needed to keep a draft when ending it.
+    fn end_count(&self) -> usize {
+        match self.shape {
+            PenShape::Open => 2,
+            PenShape::Closed { .. } => self.close_count(),
         }
     }
 
@@ -425,9 +476,19 @@ impl PenTool {
     /// Ends the draft open as `end`: a path of two anchors or more is kept, a shorter one dropped. `reason` is what a
     /// dropped draft's cancel says.
     fn end(&mut self, reason: CancelReason, end: PenEnd) {
-        if self.shown.knots.len() < 2 {
+        let needed = self.end_count();
+        if self.shown.knots.len() < needed {
             self.drop_short(reason);
         } else {
+            if matches!(self.shape, PenShape::Closed { .. }) {
+                let mut draft = self.shown.clone();
+                draft.closed = true;
+                // The Curvature Pen's handles follow the closing segment too, as when a press closes the path.
+                if self.mode == PenMode::Curvature {
+                    draft.reflow_kept(self.kept);
+                }
+                self.change(draft);
+            }
             self.commit();
         }
         self.finish(end);
@@ -480,7 +541,7 @@ impl PenTool {
             .flatten();
         let kind = if let Some(side) = handle {
             Kind::Grab(side)
-        } else if n >= 2 && !draft.closed && near(draft.knots[0].anchor) {
+        } else if n >= self.close_count() && !draft.closed && near(draft.knots[0].anchor) {
             Kind::Close
         } else if n >= 1 && near(draft.knots[n - 1].anchor) {
             Kind::Retract
@@ -545,7 +606,9 @@ impl PenTool {
                             k.in_ctrl += by;
                             k.out_ctrl += by;
                             drag.in_ctrl += by;
-                        } else {
+                        } else if self.mode != PenMode::Corners || matches!(kind, Kind::Grab(_)) {
+                            // A Corners drag pulls no handle: not off a new anchor, the first one it closes on or the
+                            // last one; only a grabbed handle moves.
                             pull(k, kind, to, mods, &mut drag.in_ctrl);
                         }
                         self.change(draft);
@@ -615,7 +678,7 @@ impl CanvasTool for PenTool {
         // A new anchor goes where the canvas snaps the pointer (View > Snap To and the pixel grid).
         let at = cx.snap(space.view.to_doc(pointer.pos));
         match self.mode {
-            PenMode::Pen => self.press_pen(pointer.pos, at, pointer.mods, &space.view, reach),
+            PenMode::Pen | PenMode::Corners => self.press_pen(pointer.pos, at, pointer.mods, &space.view, reach),
             PenMode::Curvature => self.press_curve(pointer, at, &space.view, reach),
         }
     }
@@ -655,7 +718,11 @@ impl CanvasTool for PenTool {
         }
         match key {
             ToolKey::Submit => {
-                self.end(CancelReason::Escape, PenEnd::Submit);
+                if matches!(self.shape, PenShape::Open) {
+                    self.end(CancelReason::Escape, PenEnd::Submit);
+                } else if self.shown.knots.len() >= self.close_count() {
+                    self.end(CancelReason::Escape, PenEnd::Closed);
+                }
                 true
             }
             ToolKey::Cancel => {
@@ -685,17 +752,22 @@ impl CanvasTool for PenTool {
         }
         let look = PenStyle::of(style, &self.options);
         match self.mode {
-            PenMode::Pen => self.paint_pen(draw, cx, style, &look, &space.view),
+            PenMode::Pen | PenMode::Corners => self.paint_pen(draw, cx, style, &look, &space.view),
             PenMode::Curvature => self.paint_curve(draw, cx, &look, &space.view),
         }
     }
 
+    /// The pen with its badge; under the canvas's precise cursor (Other Cursors > Precise, swapped by Caps Lock) the
+    /// plain crosshair, as the anchor tools and the Freeform Pen show.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        if cx.precise() {
+            return Cursor::Painted(PaintedCursor::Crosshair);
+        }
         let icon = match self.mode {
-            PenMode::Pen => ToolIcon::Pen,
+            PenMode::Pen | PenMode::Corners => ToolIcon::Pen,
             PenMode::Curvature => ToolIcon::CurvaturePen,
         };
-        // The pen's tip is the bottom left corner of the icon's box.
+        // The pen's tip where an icon set names none; each set's own drawing names where its nib is.
         let badge = if self.closes(cx) { Some(CursorBadge::Close) } else { self.continues(cx).then_some(CursorBadge::Continue) };
         Cursor::Painted(PaintedCursor::tool(icon.icon(), Vec2::Y * ICON_BOX, badge))
     }

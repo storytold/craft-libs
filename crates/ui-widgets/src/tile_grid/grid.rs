@@ -14,7 +14,7 @@ use super::layout::{
     normalize_columns, slot_at,
 };
 use super::tile::AroundPicture;
-use super::{CaptionPlace, CaptionType, CardText, PictureEdge, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
+use super::{CaptionPlace, CaptionType, CardMark, CardText, PictureEdge, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
 use crate::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
     ContainerProps, Cx, DragPayload, DragPreview, DropKind, DropMark, DropTarget, EditResponse, Focus as _, ListDrag, Meta as _, NoValue, Notch,
@@ -365,6 +365,9 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// How the edge of every picture shows when the tiles are not cards: open, or framed as slides or pages.
     #[prop]
     picture_edge: PictureEdge,
+    /// Where a card shows that it is selected or current: a ring round its picture, or an outline round the card.
+    #[prop]
+    card_mark: CardMark,
     /// The headers over runs of tiles, in display order.
     #[prop]
     groups: &'a [TileGroup<K>],
@@ -521,6 +524,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             regular_card_padding: false,
             name_lines: 1,
             picture_edge: PictureEdge::Open,
+            card_mark: CardMark::Picture,
             groups: &[],
             collapsible: false,
             header_scroll: HeaderScroll::Pinned,
@@ -1311,6 +1315,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         self.content_cells
     }
 
+    /// Thumbnail cards take their size from the zoom, not from their tiles: the grid asks for its card columns.
+    fn width_from_items(&self) -> bool {
+        self.content_cells
+    }
+
     /// The caption place, the detail line, the card look, the picture edge, the actions' place and whether checks show, which `dress`
     /// gives every tile.
     fn dress_inputs(&self) -> u64 {
@@ -1324,6 +1333,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
             self.caption_type,
             self.regular_card_padding,
             self.picture_edge,
+            self.card_mark,
             self.action_place,
             self.checks,
             self.name_lines,
@@ -1333,10 +1343,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     }
 
     /// The width of the requested card columns, their gaps and the content inset.
-    fn ideal_width(&self, item: Option<Vec2>, rows: usize, cx: &StyleCx<'_>) -> f32 {
+    fn ideal_width(&self, item: Option<Vec2>, line: f32, cx: &StyleCx<'_>) -> f32 {
         // Content cells take their side from their tiles: with no tiles there is no card to ask room for, and the empty
         // text decides the width.
-        if self.content_cells && rows == 0 {
+        if self.content_cells && line == 0.0 {
             return 0.0;
         }
         let style = GridSizes::of(cx, self);
@@ -1377,7 +1387,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
             .renaming(row.renaming)
             .selected(row.selected);
         let tile = if self.checks { tile.check(if row.selected { ToggleState::On } else { ToggleState::Off }) } else { tile };
-        if self.card { tile.card().card_text(self.card_text).regular_card_padding(self.regular_card_padding) } else { tile }
+        if self.card { tile.card().card_text(self.card_text).regular_card_padding(self.regular_card_padding).card_mark(self.card_mark) } else { tile }
     }
 
     fn can_rename(&self, key: &K) -> bool {
@@ -1387,6 +1397,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     fn can_rename_section(&self, key: &K) -> bool {
         self.can_rename_groups
             && self.group_heads == GroupHeads::Titled
+            && self.can_rename(key)
             && self.groups.iter().any(|group| group.key == *key && !group.title.trim().is_empty())
     }
 
