@@ -164,6 +164,35 @@ fn a_click_in_the_value_places_a_caret() {
     }
 }
 
+/// photocraft#19893: a double-click in Opacity or Fill selects the whole value, on its digits or beside them (the unit,
+/// the room up to the slider button), so typing replaces it; the fields show and commit whole percents, so a typed
+/// fraction commits rounded.
+#[trial]
+fn a_double_click_selects_the_whole_value_and_fractions_round() {
+    let set = |seen: &RefCell<Vec<LayerPropertyEdit>>, want: f64| {
+        seen.borrow().iter().any(|edit| {
+            matches!(edit, LayerPropertyEdit::Opacity(EditEvent::Set { after, .. }) | LayerPropertyEdit::Fill(EditEvent::Set { after, .. }) if *after == want)
+        })
+    };
+    for (name, value) in [("Opacity", "80"), ("Fill", "65")] {
+        for beside in [false, true] {
+            let (mut fixture, seen) = editable_rows();
+            let text = run(&fixture, value).expect("the value shows");
+            let field = fixture.by_label(name).expect("the field").rect;
+            // On the value's last digit, where a fraction's digits would sit, or between the digits and the slider button.
+            let x = if beside { (text.right() + field.right() - 24.0) / 2.0 } else { text.right() - 1.0 };
+            let at = egui::pos2(x, text.center().y);
+            fixture.click_at(at).click_at(at).settle();
+            fixture.type_text("30").key(Key::Enter, Modifiers::NONE).settle();
+            assert!(set(&seen, 30.0), "a double-click (beside the digits: {beside}) selected all of {name}, so 30 replaced it: {:?}", seen.borrow());
+        }
+        let (mut fixture, seen) = editable_rows();
+        let at = run(&fixture, value).expect("the value shows").center();
+        fixture.click_at(at).key(Key::A, Modifiers::COMMAND).type_text("42.6").key(Key::Enter, Modifiers::NONE).settle();
+        assert!(set(&seen, 43.0), "a fraction typed in {name} commits as the nearest whole percent: {:?}", seen.borrow());
+    }
+}
+
 /// photocraft#19889 with photocraft#19893: Tab from Opacity while a button held since a press in Opacity's text sits over
 /// Fill still selects Fill's whole value, so the next digit replaces it; only a click that brings the focus keeps a caret.
 #[trial]

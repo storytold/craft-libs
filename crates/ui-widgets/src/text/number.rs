@@ -480,10 +480,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self
     }
 
-    /// A pointer click places the caret in the number. Keyboard focus keeps the codec's normal selection rule.
+    /// A pointer click places the caret in the number, and a double-click anywhere in the field selects the whole
+    /// value. Keyboard focus keeps the codec's normal selection rule.
     #[must_use]
     pub fn pointer_caret_on_focus(mut self, enabled: bool) -> Self {
         self.options.pointer_caret_on_focus = enabled;
+        self.options.double_click_selects_all = enabled;
         self
     }
 

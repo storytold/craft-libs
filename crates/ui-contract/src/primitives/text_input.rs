@@ -131,6 +131,9 @@ pub struct TextOptions {
     pub select_on_focus: bool,
     /// Pointer focus keeps the text adapter's click position instead of the codec's initial caret or selection.
     pub pointer_caret_on_focus: bool,
+    /// A double-click anywhere on the part selects its whole text instead of the word under the pointer: a value that
+    /// is one token, such as a number, which a word selection splits at a decimal point and misses beside the text.
+    pub double_click_selects_all: bool,
     /// A layer that opens on the field (`FocusOrigin::Open`) leaves the caret where the codec's rule puts it instead
     /// of selecting the whole text: a field that opens to add to its text (an edited comment) rather than replace it.
     pub keep_caret_on_open: bool,
@@ -281,6 +284,7 @@ impl Default for TextOptions {
             steps_value: false,
             select_on_focus: false,
             pointer_caret_on_focus: false,
+            double_click_selects_all: false,
             keep_caret_on_open: false,
             open_at_start: false,
             select_all: false,

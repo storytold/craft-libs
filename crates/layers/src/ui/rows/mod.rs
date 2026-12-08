@@ -237,13 +237,16 @@ struct PercentField {
     left_by_tab: bool,
 }
 
-/// A 0 to 100 % field with its pop-up slider and a caption that scrubs it.
+/// A 0 to 100 % field with its pop-up slider and a caption that scrubs it. It shows and commits whole percents ("70%"),
+/// as the reference application's Opacity and Fill do: a typed fraction rounds to the nearest whole percent, and a
+/// double-click, which selects a word, selects the whole value (photocraft#19893).
 fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, tooltip: TooltipSpec) -> PercentField {
     let mut out = PercentField { edits: EditEvents::new(), id: Id::NULL, left_by_tab: false };
     Field::new(caption.clone()).side(SideLabel::new().scrub(true)).sizing(Sizing::Content).show(ui, |ui, _| {
         let field = NumberField::new(caption.clone(), Bind::given(Some(value)))
             .range(0.0..=100.0)
             .unit_kind(UnitKind::Percent)
+            .commit_decimals(0)
             .commit_typed(true)
             .pointer_caret_on_focus(true)
             .popup_slider(0.0..=100.0)

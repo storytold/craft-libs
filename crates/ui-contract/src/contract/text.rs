@@ -923,12 +923,15 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
         .read_response(widget)
         .is_some_and(|response| crate::runtime::egui::response::is_pressed(&response) || crate::runtime::egui::response::clicked(&response));
     text_press.released = text_press.released.filter(|(released, _)| *released == frame_nr);
+    // A double press this pass on the field, its text or the room around it, while the text takes the pointer.
+    let mut double_press = false;
     // Apply each edge in order: a complete fresh click after the old release belongs to the new target.
     // Keep the final released identity through reruns, which have no pointer events.
     crate::runtime::pointer::with_pass_raw(&ctx, |raw| {
         for event in &raw.events {
             match event {
                 craft_behavior::PointerEvent::Pressed { button: craft_behavior::PointerButton::Primary, pos, time, clicks, .. } => {
+                    double_press |= *clicks == 2 && pointer && !on_part && core.visible.contains(*pos);
                     text_press.down = (owns_press && pointer && !on_part && core.visible.contains(*pos))
                         .then(|| craft_behavior::PressStart::new(*pos, craft_behavior::PointerButton::Primary, *time, *clicks));
                 }
@@ -941,6 +944,13 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     });
     if !frame.buttons.contains(craft_behavior::Buttons::PRIMARY) {
         text_press.down = None;
+    }
+    // `TextOptions::double_click_selects_all`: a double press beside the text (the unit, the room around it) selects
+    // the whole text at once; one on the text when it is released, after the widget's own word selection ran.
+    let double_released = text_press.released.is_some_and(|(released, start)| released == frame_nr && start.clicks == 2);
+    if decl.options.double_click_selects_all && out.focused && ((double_press && !owns_press) || double_released) {
+        let len = state.draft.as_deref().unwrap_or(current).chars().count();
+        adapter::select(&ctx, widget, 0, len);
     }
     text_press.blocked = text_press
         .blocked
