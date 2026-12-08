@@ -370,9 +370,13 @@ impl Component for ListRow<'_> {
         let thumbs = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb));
         for (at, thumb) in thumbs.enumerate() {
             let target = target_at(at);
-            let sense =
-                if self.drag_at(RowDragSpot::Thumb(target)).is_some() { Sense::CLICK | Sense::DRAG } else { Sense::CLICK } | Sense::PICKS_ITEM;
-            let part = cx.part(target.part(), thumb).sense(sense).pointer_only("A thumbnail is a pointer target; the keys act on the row");
+            let part = cx.part(target.part(), thumb).pointer_only("A thumbnail is a pointer target; the keys act on the row");
+            let pick = Sense::CLICK | Sense::PICKS_ITEM;
+            let part = if self.drag_at(RowDragSpot::Thumb(target)).is_some() {
+                part.sense(pick | Sense::DRAG)
+            } else {
+                part.sense(pick | Sense::PASSES_DRAG).drag_to_root()
+            };
             if let Some((_, cursor)) = self.cursors.iter().find(|(held, _)| *held == target) {
                 part.cursor(cursor.clone());
             }

@@ -6,7 +6,7 @@ use craft_behavior::EditEvent;
 use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, SelectionChange};
 use craft_layers::testing;
 use craft_layers::ui::mock::FakeLayers;
-use craft_layers::ui::panel::{LayerDrop, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, MaskMove};
+use craft_layers::ui::panel::{LayerDrop, LayerMove, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, MaskMove};
 use craft_layers::ui::tree::{LayerPart, LayerRowKey, LayerTree as _};
 use craft_theme::LabelColor;
 use craft_ui::contract::{Entry, ListDrag, Tracked};
@@ -86,6 +86,28 @@ fn drag_to(fixture: &mut Fixture, from: Pos2, to: Pos2) {
 fn drag_onto(fixture: &mut Fixture, from: Pos2, onto: &str) {
     let to = node(fixture, onto).center();
     drag_to(fixture, from, to);
+}
+
+/// Dragging a layer or group by its main thumbnail reorders the row as dragging its label does.
+#[trial]
+fn layer_and_group_thumbnails_drag_their_rows() {
+    for (id, target_id) in [(1, 8), (MASKED, 8), (8, 5)] {
+        let (mut fixture, seen, _) = rig();
+        let from = thumb(&fixture, id, LayerPart::Pixels);
+        let target = node(&fixture, &FakeLayers::sample().info(&target_id).name).rect;
+        let to = Pos2::new(target.center().x, target.top() + target.height() * 0.2);
+        drag_to(&mut fixture, from, to);
+
+        let moves: Vec<_> = seen
+            .borrow_mut()
+            .drain(..)
+            .filter_map(|event| match event {
+                LayersEvent::Drop(EditEvent::Set { after: LayerDrop::Layers(mv), .. }) => Some(mv),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moves, [LayerMove::new(vec![id], target_id, LayerPosition::Before, false)]);
+    }
 }
 
 /// The host payload drops among the events reported since the last call: the layer, the place and the copy flag.
