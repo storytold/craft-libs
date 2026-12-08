@@ -6,7 +6,6 @@ use craft_theme::format;
 use craft_theme::{ThemeDef, ThemeId, builtins};
 use craft_theme_store::{FileStamp, Op, OpOutput, Snapshot, SuiteClient};
 use craft_ui::contract::{Entry, PlainData, Tracked};
-use craft_ui::runtime::env::RootEnv;
 use std::sync::Arc;
 
 /// Where a listed theme comes from.
@@ -142,42 +141,14 @@ struct Opening {
     stamp: FileStamp,
 }
 
-/// The theme the host shows at its root.
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub enum RootTheme {
-    /// A built-in theme, by id.
-    Builtin(ThemeId),
-    /// The saved definition of a library theme or a theme file.
-    Library(Arc<ThemeDef>),
-}
-
-impl RootTheme {
-    /// The id of the theme.
-    pub fn id(&self) -> &ThemeId {
-        match self {
-            RootTheme::Builtin(id) => id,
-            RootTheme::Library(def) => &def.id,
-        }
-    }
-
-    /// Makes this the theme `env` resolves from.
-    pub fn apply(self, env: &mut RootEnv) {
-        match self {
-            RootTheme::Builtin(id) => env.set_theme(id),
-            RootTheme::Library(def) => env.set_library_theme(def),
-        }
-    }
-}
-
 /// What the host must act on after [`ThemeLibrary::sync`] or [`ThemeLibrary::open`].
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct Synced {
     /// Whether the client took a new snapshot: what the host derives from it (the loaded icon packs) may have changed.
     pub synced: bool,
-    /// The theme to show at the root, when it changed or must be shown again.
-    pub show: Option<RootTheme>,
+    /// The theme document to show, when it changed or must be shown again.
+    pub show: Option<ThemeId>,
     /// Something to tell the user.
     pub note: Option<String>,
     /// Themes whose restored drafts were discarded because the theme is no longer in the library; the host removes
@@ -210,6 +181,8 @@ pub struct ThemeLibrary {
     shown: Option<Arc<ThemeDef>>,
     /// Whether the restored drafts were checked against the listed library.
     drafts_checked: bool,
+    /// The snapshot the last step worked from; a step does its work when the client holds another.
+    synced: Option<Arc<Snapshot>>,
 }
 
 impl ThemeLibrary {
@@ -218,17 +191,19 @@ impl ThemeLibrary {
         Self::default()
     }
 
-    /// Takes what the suite folder changed: rebuilds the list when the library's themes differ, finishes the open
+    /// Takes what the suite folder changed since the snapshot the last step worked from (the host syncs the client):
+    /// rebuilds the list when the library's themes differ, finishes the open
     /// that waits for its file, resolves the wanted library theme once the library is listed, follows a newer file of
     /// the open theme and leaves a theme that is gone.
     pub fn sync(&mut self, suite: &mut SuiteClient, held: Held<'_>) -> Synced {
         let mut out = Synced::default();
-        if !suite.sync() {
+        let snapshot = Arc::clone(suite.snapshot());
+        if self.synced.as_ref().is_some_and(|last| Arc::ptr_eq(last, &snapshot)) {
             return out;
         }
+        self.synced = Some(Arc::clone(&snapshot));
         out.synced = true;
         let Held { list, sessions, wanted, shown } = held;
-        let snapshot = Arc::clone(suite.snapshot());
         let rebuilt = ThemeList::of(&snapshot, list);
         if !rebuilt.same_as(list) {
             **list = rebuilt;
@@ -255,10 +230,10 @@ impl ThemeLibrary {
             && let Some(id) = wanted.take()
         {
             if list.get(&id).is_some() {
-                out.show = self.open(suite, &id, list, sessions);
+                out.show = self.open(suite, &id, list, sessions).then_some(id);
             } else {
                 self.shown = None;
-                out.show = Some(RootTheme::Builtin(ThemeId::suite_default()));
+                out.show = Some(ThemeId::suite_default());
                 out.note = Some(format!("The theme {} is not in the library; showing the default theme", id.as_str()));
             }
         }
@@ -271,13 +246,13 @@ impl ThemeLibrary {
             match list.get(shown) {
                 None => {
                     self.shown = None;
-                    out.show = Some(RootTheme::Builtin(ThemeId::suite_default()));
+                    out.show = Some(ThemeId::suite_default());
                     out.note = Some(format!("The theme {} was removed from the library; showing the default theme", shown.as_str()));
                 }
                 Some(listed) => {
                     if !self.shown.as_ref().is_some_and(|last| Arc::ptr_eq(last, &listed.theme)) {
                         self.shown = Some(Arc::clone(&listed.theme));
-                        out.show = Some(RootTheme::Library(Arc::clone(&listed.theme)));
+                        out.show = Some(listed.theme.id.clone());
                     }
                     self.follow_file(suite, shown, list, sessions);
                 }
@@ -286,17 +261,16 @@ impl ThemeLibrary {
         out
     }
 
-    /// Opens theme `id`: a built-in at once, a library theme read-only until its file arrives. Returns the theme to
-    /// show.
-    pub fn open(&mut self, suite: &SuiteClient, id: &ThemeId, list: &ThemeList, sessions: &mut Sessions) -> Option<RootTheme> {
-        let listed = list.get(id)?;
+    /// Opens theme `id`: a built-in at once, a library theme read-only until its file arrives. Returns whether the
+    /// library lists it, so its document can show.
+    pub fn open(&mut self, suite: &SuiteClient, id: &ThemeId, list: &ThemeList, sessions: &mut Sessions) -> bool {
+        let Some(listed) = list.get(id) else { return false };
         let (def, origin) = (Arc::clone(&listed.theme), listed.origin);
-        Some(match origin {
+        match origin {
             ThemeOrigin::Builtin => {
                 sessions.open(ThemeSession::builtin(def));
                 self.opening = None;
                 self.shown = None;
-                RootTheme::Builtin(id.clone())
             }
             ThemeOrigin::Library(stamp) => {
                 self.shown = Some(Arc::clone(&def));
@@ -309,9 +283,9 @@ impl ThemeLibrary {
                     sessions.open(ThemeSession::read_only(Arc::clone(&def)));
                     self.request_file(suite, id, stamp);
                 }
-                RootTheme::Library(def)
             }
-        })
+        }
+        true
     }
 
     fn request_file(&mut self, suite: &SuiteClient, id: &ThemeId, stamp: FileStamp) {

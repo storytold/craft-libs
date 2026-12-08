@@ -198,7 +198,6 @@ fn save_a_copy_on_the_read_only_notice_adds_the_named_copy_to_the_library_and_sh
     let viewer = gallery.viewer();
     assert!(viewer.theme_list.get(&id).is_some(), "the library lists the copy");
     assert_eq!(viewer.shown(), &SessionKey::Theme(id.clone()), "the copy is the shown document");
-    assert_eq!(viewer.env.theme_id(), &id, "and the root's theme");
     assert!(viewer.themes.sessions.get(&id).is_some_and(|session| !session.is_read_only()), "its session is editable");
     assert!(fixture.by_label("OK").is_none(), "the dialog closed");
 }

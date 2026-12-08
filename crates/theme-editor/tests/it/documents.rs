@@ -74,7 +74,7 @@ impl Desk {
 
     fn take(&mut self, out: DocumentsOutput) {
         if let Some(show) = out.show {
-            self.shown = show.key;
+            self.shown = show;
         }
         self.notes.extend(out.notes);
         self.discarded.extend(out.discarded);
@@ -88,10 +88,11 @@ impl Desk {
         let shown =
             ShownSets::new(draft.iter().filter_map(|theme| theme.icon_pack.as_ref()), draft.iter().filter_map(|theme| theme.app_icons.as_ref()));
         self.suite.set_shown(shown);
+        self.suite.sync();
         let held = Held::new(&mut self.list, &mut self.sessions, &mut self.wanted, &self.shown);
         let synced = self.library.sync(&mut self.suite, held);
         if let Some(show) = synced.show {
-            self.shown = SessionKey::from(show.id());
+            self.shown = SessionKey::Theme(show);
         }
         if let Some(session) = self.sessions.get_mut(&self.shown) {
             session.take_library_sets(self.suite.snapshot());
@@ -187,8 +188,8 @@ fn save_as_into_the_library_takes_the_slug_then_a_free_one() {
     let mut desk = Desk::over(dir.path(), None);
     let builtin = ThemeId::suite_default();
     for expected in ["my-theme", "my-theme-2"] {
-        let root = desk.library.open(&desk.suite, &builtin, &desk.list, &mut desk.sessions).expect("the built-in is listed");
-        desk.shown = SessionKey::from(root.id());
+        assert!(desk.library.open(&desk.suite, &builtin, &desk.list, &mut desk.sessions), "the built-in is listed");
+        desk.shown = SessionKey::from(&builtin);
         desk.run(ThemeCommands::SaveAs);
         desk.name("My Theme", Place::Library);
         desk.passes(2);
@@ -212,8 +213,8 @@ fn save_as_in_a_browser_downloads_the_file_and_keeps_the_document() {
     let mut desk = Desk::over(dir.path(), None);
     desk.files = DiskFiles::default().in_browser();
     let builtin = ThemeId::suite_default();
-    let root = desk.library.open(&desk.suite, &builtin, &desk.list, &mut desk.sessions).expect("the built-in is listed");
-    desk.shown = SessionKey::from(root.id());
+    assert!(desk.library.open(&desk.suite, &builtin, &desk.list, &mut desk.sessions), "the built-in is listed");
+    desk.shown = SessionKey::from(&builtin);
     let before = desk.shown.clone();
     desk.run(ThemeCommands::SaveAs);
     desk.files.queue(craft_host::Picked::Downloaded("my-theme.json".into()));
@@ -610,8 +611,8 @@ fn save_a_copy_of_a_read_only_theme_shows_the_copy() {
     let dir = tempfile::tempdir().unwrap();
     let mut desk = Desk::over(dir.path(), None);
     let builtin = ThemeId::suite_default();
-    let root = desk.library.open(&desk.suite, &builtin, &desk.list, &mut desk.sessions).expect("the built-in is listed");
-    desk.shown = SessionKey::from(root.id());
+    assert!(desk.library.open(&desk.suite, &builtin, &desk.list, &mut desk.sessions), "the built-in is listed");
+    desk.shown = SessionKey::from(&builtin);
     desk.run(ThemeCommands::SaveCopy);
     desk.name("My Copy", Place::Library);
     desk.passes(2);
@@ -809,8 +810,8 @@ fn document_commands_follow_the_document() {
     assert_eq!(desk.shown_session().draft().name, "Mine, edited", "one undo brings the edit back");
 
     let builtin = ThemeId::suite_default();
-    let root = desk.library.open(&desk.suite, &builtin, &desk.list, &mut desk.sessions).expect("the built-in is listed");
-    desk.shown = SessionKey::from(root.id());
+    assert!(desk.library.open(&desk.suite, &builtin, &desk.list, &mut desk.sessions), "the built-in is listed");
+    desk.shown = SessionKey::from(&builtin);
     assert!(!desk.enabled(ThemeCommands::Save) && desk.enabled(ThemeCommands::SaveAs), "a built-in saves only as a new theme");
 }
 

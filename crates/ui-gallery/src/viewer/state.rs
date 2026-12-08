@@ -16,7 +16,7 @@ use craft_behavior::Selection;
 use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_theme::{AccentSeeds, AppIconSetId, AppId, AppSizes, Appearance, IconPackId, ModeChoice, Rgba, ThemeDef, ThemeId, Variants};
 use craft_theme_editor::{
-    DraftLibrary, Outlined, RootTheme, SessionKey, ShowUses, Specimens, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace, draft_library,
+    DraftLibrary, Outlined, SessionKey, ShowUses, Specimens, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace, draft_library,
 };
 use craft_theme_store::ShownSets;
 use craft_ui::contract::{CommandSet as _, Level, MemoProps, ThemeScope, Tracked};
@@ -407,10 +407,9 @@ impl Viewer {
         &self.shown
     }
 
-    /// Shows the document `key` with `root` at the root: it becomes the document the theme workspace edits and `root`,
-    /// its saved theme, the root's, in one step.
-    pub fn show(&mut self, key: SessionKey, root: RootTheme) {
-        root.apply(&mut self.env);
+    /// Shows the document `key`: it becomes the document the theme workspace edits. The root's theme stays ThemeCraft's
+    /// own choice.
+    pub fn show(&mut self, key: SessionKey) {
         self.add_tab(&key);
         // A picked part is a place in the preview of the document shown before.
         if key != self.shown && matches!(self.themes.selection.get(), craft_theme_editor::Selection::Part(_)) {
@@ -529,12 +528,11 @@ impl Viewer {
             (Some(file), SessionKey::File(path)) if **path == **file => self.themes.sessions.get(&self.shown),
             _ => None,
         };
-        if let Some(session) = shown_file {
-            RootTheme::Library(Arc::clone(session.saved())).apply(&mut self.env);
+        if shown_file.is_some() {
             return;
         }
         self.wanted_file = file;
-        self.shown = SessionKey::Theme(self.env.theme_id().clone());
+        self.shown = SessionKey::Theme(settings.builtin_theme());
     }
 
     /// Derives the library icon packs and app-icon sets the shown theme names, its saved version and its draft (or the
@@ -657,14 +655,24 @@ impl Viewer {
         (document, other)
     }
 
-    /// Puts at the root what the theme and the toggle say: the open draft while the theme workspace shows edits in the
-    /// editor too, else the saved theme. The root keeps its value when it already holds the draft, so a repeat costs
-    /// nothing. Returns whether the root changed, so the host runs another pass.
-    pub fn sync_root(&mut self) -> bool {
-        let draft = (self.show_edits && self.workspace.is_theme())
+    /// The open draft the root wears: the theme workspace shows edits in the editor too and the shown document takes
+    /// edits (a built-in does not, so the root keeps the followed theme).
+    fn worn_draft(&self) -> Option<Arc<ThemeDef>> {
+        (self.show_edits && self.workspace.is_theme())
             .then(|| self.themes.sessions.get(&self.shown).filter(|session| !session.is_read_only()).map(|session| Arc::clone(session.shown())))
-            .flatten();
-        match draft {
+            .flatten()
+    }
+
+    /// Whether the root wears the open draft, so the suite follow leaves the root's theme to [`sync_root`](Self::sync_root).
+    pub fn wears_draft(&self) -> bool {
+        self.worn_draft().is_some()
+    }
+
+    /// Puts the open draft at the root while the toggle is on; the root's theme is otherwise the suite follow's, which
+    /// the host applies first. The root keeps its value when it already holds the draft, so a repeat costs nothing.
+    /// Returns whether the root changed, so the host runs another pass.
+    pub fn sync_root(&mut self) -> bool {
+        match self.worn_draft() {
             Some(shown) => {
                 let changed = !self.root_draft.as_ref().is_some_and(|held| Arc::ptr_eq(held, &shown))
                     || !Arc::ptr_eq(&self.draft_packs, IconPacks::in_root(&self.env))
@@ -675,24 +683,8 @@ impl Viewer {
                 self.root_draft = Some(shown);
                 changed
             }
-            None => {
-                if self.root_draft.take().is_none() {
-                    return false;
-                }
-                IconPacks::put_in_root(&mut self.env, &self.themes.icon_packs);
-                AppIconSets::put_in_root(&mut self.env, &self.themes.app_icon_sets);
-                let saved = match &self.shown {
-                    SessionKey::Theme(id) => self.theme_list.get(id).map(|listed| match listed.origin {
-                        ThemeOrigin::Builtin => RootTheme::Builtin(id.clone()),
-                        _ => RootTheme::Library(Arc::clone(&listed.theme)),
-                    }),
-                    file => self.themes.sessions.get(file).map(|session| RootTheme::Library(Arc::clone(session.saved()))),
-                };
-                if let Some(saved) = saved {
-                    saved.apply(&mut self.env);
-                }
-                true
-            }
+            // The follow puts its theme back in the next pass's start.
+            None => self.root_draft.take().is_some(),
         }
     }
 

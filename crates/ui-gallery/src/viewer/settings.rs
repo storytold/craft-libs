@@ -135,7 +135,6 @@ impl GallerySettings {
     /// Sets the root values these settings name on `env`; a field with an unknown name takes its default.
     pub fn restore_env(&self, env: &mut RootEnv) {
         let default = RootEnv::default();
-        env.set_theme(theme_named(&self.theme).unwrap_or_else(|| default.theme_id().clone()));
         env.mode = MODES.parse(&self.mode).unwrap_or(default.mode);
         env.contrast = CONTRASTS.parse(&self.contrast).unwrap_or(default.contrast);
         env.text_size = TEXT_SIZES.parse(&self.text_size).unwrap_or(default.text_size);
@@ -144,6 +143,12 @@ impl GallerySettings {
         env.motion = MOTIONS.parse(&self.motion).unwrap_or(default.motion);
         env.scale = SCALES.parse(&self.scale).unwrap_or(default.scale);
         env.direction = DIRECTIONS.parse(&self.direction).unwrap_or(default.direction);
+    }
+
+    /// The built-in theme these settings name as the shown document, else the default theme; a library theme waits
+    /// for the library ([`library_theme`](Self::library_theme)).
+    pub fn builtin_theme(&self) -> ThemeId {
+        theme_named(&self.theme).unwrap_or_else(|| RootEnv::default().theme_id().clone())
     }
 
     /// The library theme these settings name, which only the suite library can resolve; `None` for a built-in or an

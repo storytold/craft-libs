@@ -16,11 +16,11 @@ use craft_menu::HelpCommand;
 #[cfg(not(target_arch = "wasm32"))]
 use craft_platform::open::Intake;
 use craft_settings::Settings;
-use craft_theme::{AppId, AppSizes, ColorToken, ThemeId};
+use craft_theme::{AppDefaults, AppId, AppSizes, ColorToken, ComponentSet, ModeChoice, Size, ThemeId, ThemePair};
 use craft_theme_editor::{
-    AppIconsHost, DialogOutcome, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RoleUses, RootTheme, SavesInFlight,
-    Selection, SessionKey, SessionStatus, ShownDocument, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession,
-    ThemeStatus, ThemeWorkspace, Unsaved, UseGroup, WorkspaceCommands, parse_sizes,
+    AppIconsHost, DialogOutcome, DocumentCx, DocumentsOutput, Held, IconsHost, LibraryHost, PanelsOutput, RoleUses, SavesInFlight, Selection,
+    SessionKey, SessionStatus, SuiteApp, ThemeCommands, ThemeDocuments, ThemeLibrary, ThemePanels, ThemeSession, ThemeStatus, ThemeWorkspace,
+    Unsaved, UseGroup, WorkspaceCommands, parse_sizes,
 };
 use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::choice::Segmented;
@@ -39,7 +39,7 @@ use craft_ui::runtime::inspect;
 use craft_ui::runtime::toast::{self, Toast};
 use craft_ui::shell::app::ShellApp;
 use craft_ui::shell::embed::CloseDecision;
-use craft_ui::shell::{AppShell, TitleBar, WindowDialogs};
+use craft_ui::shell::{AppShell, Follows, SuiteFollow, TitleBar, WindowDialogs};
 use craft_ui::style::{AppIconArt, AppIconSets, IconPacks};
 use craft_ui::tabs::DocumentTabsEvent;
 use egui::Ui;
@@ -50,6 +50,17 @@ use web_time::Instant;
 /// The app id the gallery's settings, recovery folder and host share.
 const APP_ID: &str = <GallerySettings as Settings>::APP_ID;
 
+/// ThemeCraft's defaults for the suite's choice: the suite's default theme in both modes.
+fn app_defaults() -> AppDefaults {
+    AppDefaults {
+        theme: ThemePair::same(ThemeId::suite_default()),
+        mode: ModeChoice::System,
+        size: Size::default(),
+        sizes: AppSizes::default(),
+        set: ComponentSet::default(),
+    }
+}
+
 /// The viewer as the root window's app.
 pub struct Gallery {
     viewer: Viewer,
@@ -58,8 +69,8 @@ pub struct Gallery {
     host: Arc<Host>,
     /// The theme drafts kept across runs; none in tests.
     drafts: Option<craft_theme_editor::Drafts>,
-    /// The suite library behind the Theme select.
-    suite: SuiteClient,
+    /// The suite's theme choice for ThemeCraft and the library client behind the Theme select.
+    follow: SuiteFollow,
     library: ThemeLibrary,
     /// What the Library panel asked for, run on the suite client.
     library_host: LibraryHost,
@@ -148,7 +159,7 @@ impl Gallery {
         Gallery {
             viewer,
             persisted,
-            suite,
+            follow: SuiteFollow::new(suite, AppId::parse(APP_ID).expect("the app id"), app_defaults()).follows(Follows::Theme),
             library: ThemeLibrary::new(),
             library_host: LibraryHost::new(),
             icons_host: IconsHost::new(),
@@ -211,7 +222,7 @@ impl Gallery {
     fn documents_step(&mut self, step: impl FnOnce(&mut ThemeDocuments, DocumentCx<'_>) -> DocumentsOutput) -> DocumentsOutput {
         let shown = self.viewer.shown().clone();
         let Viewer { themes, theme_list, .. } = &mut self.viewer;
-        let cx = DocumentCx::new(&mut self.suite, self.host.files(), &mut self.library, theme_list, &mut themes.sessions, &shown);
+        let cx = DocumentCx::new(self.follow.client(), self.host.files(), &mut self.library, theme_list, &mut themes.sessions, &shown);
         step(&mut self.documents, cx)
     }
 
@@ -249,22 +260,22 @@ impl Gallery {
     /// place, the suite's default theme shows.
     fn show_document(&mut self, key: SessionKey, ctx: &egui::Context) {
         let Viewer { themes, theme_list, .. } = &mut self.viewer;
-        let root = match &key {
-            SessionKey::Theme(id) => self.library.open(&self.suite, id, theme_list, &mut themes.sessions),
-            file => themes.sessions.get(file).map(|session| RootTheme::Library(Arc::clone(session.saved()))),
+        let opened = match &key {
+            SessionKey::Theme(id) => self.library.open(&*self.follow.client(), id, theme_list, &mut themes.sessions),
+            file => themes.sessions.get(file).is_some(),
         };
-        let shown = match (root, &key) {
-            (Some(root), _) => {
-                self.viewer.show(key.clone(), root);
+        let shown = match (opened, &key) {
+            (true, _) => {
+                self.viewer.show(key.clone());
                 true
             }
-            (None, SessionKey::File(path)) => {
+            (false, SessionKey::File(path)) => {
                 let opened = self.documents_step(|documents, cx| documents.open_file(path, cx));
                 let shown = opened.show.is_some();
                 self.take_documents(opened, ctx);
                 shown
             }
-            (None, _) => false,
+            (false, _) => false,
         };
         if !shown {
             let _ = self.viewer.close_tab(&key);
@@ -285,8 +296,8 @@ impl Gallery {
             control.take_landed(&out);
         }
         let DocumentsOutput { show, notes, discarded, closed, .. } = out;
-        if let Some(ShownDocument { key, root, .. }) = show {
-            self.viewer.show(key, root);
+        if let Some(key) = show {
+            self.viewer.show(key);
             self.command_ran = true;
             // `frame_input` took the root's environment before this ran, so the change reaches the screen next frame.
             ctx.request_repaint();
@@ -388,7 +399,7 @@ impl Gallery {
         };
         let Viewer { themes, theme_list, .. } = &mut self.viewer;
         let mut cx = craft_theme_editor::WindowCx::new(
-            &mut self.suite,
+            self.follow.client(),
             self.host.files(),
             &mut self.library,
             theme_list,
@@ -981,44 +992,46 @@ impl ShellApp for Gallery {
         }
         let asked = match self.viewer.take_shown_sets() {
             Some(sets) => {
-                self.suite.set_shown(sets);
+                self.follow.client().set_shown(sets);
                 true
             }
             None => false,
         };
+        // The root shows the followed theme, and the open draft over it while the preview wears it: the follow
+        // applies first, and `sync_root` puts the draft after it at the end of the pass. The gallery applies the
+        // follow itself because the driver applies to the frame's copy of the root, which the draft must override.
+        self.follow.sync();
+        if !self.viewer.wears_draft() {
+            self.follow.apply(ctx, &mut self.viewer.env);
+        }
         let shown = self.viewer.shown().clone();
         let Viewer { themes, theme_list, wanted_theme, .. } = &mut self.viewer;
         let held = Held::new(theme_list, &mut themes.sessions, wanted_theme, &shown);
-        let synced = self.library.sync(&mut self.suite, held);
+        let synced = self.library.sync(self.follow.client(), held);
         if synced.synced {
-            let Viewer { env, themes, .. } = &mut self.viewer;
-            let packs = IconPacks::follow(&themes.icon_packs, self.suite.snapshot().active_packs.iter().map(|record| &record.pack));
+            let Viewer { themes, .. } = &mut self.viewer;
+            let packs = IconPacks::follow(&themes.icon_packs, self.follow.client().snapshot().active_packs.iter().map(|record| &record.pack));
             if !Arc::ptr_eq(&packs, &*themes.icon_packs) {
                 *themes.icon_packs = Arc::clone(&packs);
-                env.set_icon_packs(&packs);
-                // `frame_input` took the root's environment before this ran, so the packs reach the screen next frame.
-                ctx.request_repaint();
             }
-            let sets = AppIconSets::follow(&themes.app_icon_sets, self.suite.snapshot().active_app_icons.iter().map(|record| &record.set));
+            let sets = AppIconSets::follow(&themes.app_icon_sets, self.follow.client().snapshot().active_app_icons.iter().map(|record| &record.set));
             if !Arc::ptr_eq(&sets, &*themes.app_icon_sets) {
                 *themes.app_icon_sets = Arc::clone(&sets);
-                env.set_app_icon_sets(&sets);
-                ctx.request_repaint();
             }
         }
         // The shown session takes the library pack and app-icon set its draft names once the suite has loaded them: when
         // a snapshot arrives, and when the draft names other sets (the snapshot may hold them already).
         if (synced.synced || asked)
             && let Some(session) = self.viewer.themes.sessions.get_mut(&shown)
-            && session.take_library_sets(self.suite.snapshot())
+            && session.take_library_sets(self.follow.client().snapshot())
         {
             ctx.request_repaint();
         }
-        if synced.synced && self.suite.snapshot().listed {
+        if synced.synced && self.follow.client().snapshot().listed {
             self.viewer.drop_unlisted_tabs();
         }
         if let Some(root) = synced.show {
-            self.viewer.show(SessionKey::Theme(root.id().clone()), root);
+            self.viewer.show(SessionKey::Theme(root));
             // `frame_input` took the root's environment before this ran, so the change reaches the screen next frame.
             ctx.request_repaint();
         }
@@ -1037,16 +1050,16 @@ impl ShellApp for Gallery {
                 Some(session) if session.is_dirty() => Unsaved::Hidden,
                 _ => Unsaved::No,
             };
-            if let Some(id) = self.library_host.run(action, &mut self.suite, &unsaved) {
+            if let Some(id) = self.library_host.run(action, self.follow.client(), &unsaved) {
                 self.viewer.picked_theme = Some(SessionKey::Theme(id));
                 ctx.request_repaint();
             }
         }
-        let deleted = self.library_host.poll(&self.suite);
+        let deleted = self.library_host.poll(&*self.follow.client());
         library_changed |= !deleted.is_empty();
         if library_changed {
             let Viewer { themes, theme_list, .. } = &mut self.viewer;
-            self.library_host.refresh(&mut themes.library, &self.suite, theme_list);
+            self.library_host.refresh(&mut themes.library, &*self.follow.client(), theme_list);
         }
         let files = self.host.files();
         for action in std::mem::take(&mut self.viewer.themes.icon_actions) {
@@ -1077,7 +1090,7 @@ impl ShellApp for Gallery {
             if let Some(url) = host.get_mut::<HostedAbout>().and_then(HostedAbout::take_link) {
                 self.viewer.open_url = Some(url);
             }
-            outcome = self.library_host.on_dialog_host(host, &self.suite);
+            outcome = self.library_host.on_dialog_host(host, &*self.follow.client());
             self.documents_step(|documents, cx| documents.on_dialog_host(host, ctx, cx))
         });
         self.take_documents(answered, ctx);

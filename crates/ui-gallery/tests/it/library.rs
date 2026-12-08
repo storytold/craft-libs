@@ -55,7 +55,7 @@ fn a_saved_library_theme_is_chosen_again_once_the_library_is_listed() {
     let mut gallery = gallery(tmp.path(), "mine");
     settle(&mut gallery);
     let viewer = gallery.viewer();
-    assert_eq!(viewer.env.theme_id(), &id("mine"));
+    assert_eq!(viewer.shown(), &SessionKey::Theme(id("mine")));
     assert!(viewer.wanted_theme.is_none());
     let session = viewer.themes.sessions.get(id("mine")).expect("the theme is open");
     assert!(!session.is_read_only() && session.stamp().is_some());
@@ -108,7 +108,6 @@ fn a_saved_theme_file_opens_again_as_the_shown_document() {
     settle(&mut gallery);
     let viewer = gallery.viewer();
     assert_eq!(viewer.shown(), &SessionKey::File(Arc::from(path.as_path())));
-    assert_eq!(viewer.env.theme_id(), &id("mine"), "the root shows the file's theme");
     let saved = GallerySettings::of(viewer);
     assert_eq!((saved.theme.as_str(), saved.theme_file.as_str()), ("", path.to_str().unwrap()), "only the file is saved");
 
@@ -139,7 +138,7 @@ fn the_shown_library_themes_pack_reaches_the_root() {
     fixture.settle();
     let pack = craft_theme::IconPackId::parse_user("user.square").unwrap();
     let held = Arc::clone(gallery.borrow().viewer().env.loaded_icon_packs());
-    assert_eq!(gallery.borrow().viewer().env.theme_id(), &id("mine"));
+    assert_eq!(gallery.borrow().viewer().shown(), &SessionKey::Theme(id("mine")));
     assert!(held.get(&pack).is_some(), "the shown theme's pack is loaded at the root");
 
     let derived = egui::Id::NULL.with("craft-ui-gallery.shown-sets");

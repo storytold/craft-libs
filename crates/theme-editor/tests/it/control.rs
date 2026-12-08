@@ -77,17 +77,18 @@ impl Window {
     fn take(&mut self, out: DocumentsOutput) {
         self.control.take_landed(&out);
         if let Some(show) = out.show {
-            self.shown = show.key;
+            self.shown = show;
         }
     }
 
     /// One frame of the window: the library takes the suite's snapshot, the documents and the Library panel's host
     /// their answers, then the agents' requests and their commands' host calls run.
     fn frame(&mut self) {
+        self.suite.sync();
         let held = Held::new(&mut self.list, &mut self.sessions, &mut self.wanted, &self.shown);
         let synced = self.library.sync(&mut self.suite, held);
         if let Some(show) = synced.show {
-            self.shown = SessionKey::from(show.id());
+            self.shown = SessionKey::Theme(show);
         }
         let cx = DocumentCx::new(&mut self.suite, &self.files, &mut self.library, &self.list, &mut self.sessions, &self.shown);
         let out = self.documents.poll(cx);

@@ -112,21 +112,18 @@ fn the_open_documents_survive_a_restore_from_settings() {
 #[trial]
 fn shown_documents_get_tabs_and_a_closed_shown_tab_names_its_neighbour() {
     use craft_theme::ThemeId;
-    use craft_theme_editor::{RootTheme, SessionKey};
+    use craft_theme_editor::SessionKey;
     let mut viewer = Viewer::new(Catalog::linked(), &GallerySettings::default());
     let default = ThemeId::suite_default();
     let ids: Vec<ThemeId> = craft_theme::builtins().iter().map(|theme| theme.id.clone()).filter(|id| *id != default).take(2).collect();
     let [a, b] = [&ids[0], &ids[1]].map(|id| SessionKey::Theme(id.clone()));
-    let show = |viewer: &mut Viewer, key: &SessionKey| {
-        let SessionKey::Theme(id) = key else { unreachable!() };
-        viewer.show(key.clone(), RootTheme::Builtin(id.clone()));
-    };
+    let show = |viewer: &mut Viewer, key: &SessionKey| viewer.show(key.clone());
     let first = SessionKey::Theme(default);
     show(&mut viewer, &a);
     show(&mut viewer, &b);
     assert_eq!(viewer.open_documents(), [first.clone(), a.clone(), b.clone()], "each shown document gets a tab, in order");
     show(&mut viewer, &a);
-    assert_eq!((viewer.shown(), viewer.env.theme_id()), (&a, &ids[0]), "a tab's document shows at the root");
+    assert_eq!(viewer.shown(), &a, "a tab's document is the shown one");
     assert_eq!(viewer.open_documents().len(), 3, "showing a document with a tab adds none");
     assert_eq!(viewer.close_tab(&first), None, "closing a tab that is not shown changes nothing shown");
     assert_eq!(viewer.close_tab(&a), Some(b.clone()), "the shown tab's neighbour after it");

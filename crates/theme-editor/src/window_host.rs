@@ -18,9 +18,9 @@ use craft_theme_automation::{
 };
 use craft_theme_store::{Accepted, FileId, FileStamp, Op, OpOutput, Scope, SelectionChange, StoreError, SuiteClient};
 
-use crate::document::{DocumentCx, DocumentsOutput, ShownDocument, ThemeCommands, ThemeDocuments};
+use crate::document::{DocumentCx, DocumentsOutput, ThemeCommands, ThemeDocuments};
 use crate::library::{LibraryAction, LibraryHost, Unsaved};
-use crate::listing::{RootTheme, ThemeLibrary, ThemeList, ThemeOrigin};
+use crate::listing::{ThemeLibrary, ThemeList, ThemeOrigin};
 use crate::session::{SessionEdit, SessionKey, Sessions};
 
 /// Wakes the UI thread: a call or a finished command waits for it.
@@ -533,13 +533,9 @@ fn open(cx: &mut WindowCx<'_>, id: &ThemeId, out: &mut DocumentsOutput) -> Resul
     if matches!(listed.origin, ThemeOrigin::Builtin) {
         return Err(CommandError::new(Code::BuiltinReadOnly).next("theme.new").detail(id.to_string()));
     }
-    if *cx.shown != key && out.show.as_ref().is_none_or(|show| show.key != key) {
-        let root = match cx.sessions.get(id).filter(|session| !session.is_read_only()) {
-            Some(session) => Some(RootTheme::Library(Arc::clone(session.saved()))),
-            None => cx.library.open(cx.suite, id, cx.list, cx.sessions),
-        };
-        if let Some(root) = root {
-            out.show = Some(ShownDocument { key, root });
+    if *cx.shown != key && out.show.as_ref().is_none_or(|show| *show != key) {
+        if cx.sessions.get(id).is_some_and(|session| !session.is_read_only()) || cx.library.open(cx.suite, id, cx.list, cx.sessions) {
+            out.show = Some(key);
         }
     } else if cx.sessions.get(id).is_none() {
         cx.library.open(cx.suite, id, cx.list, cx.sessions);

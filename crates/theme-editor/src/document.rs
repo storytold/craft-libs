@@ -17,7 +17,7 @@
 //! Each returns a [`DocumentsOutput`]: the document to show, notes for the user, and the documents whose draft records
 //! the host discards ([`Drafts::discard`](crate::Drafts::discard)).
 
-use crate::listing::{RootTheme, ThemeLibrary, ThemeList};
+use crate::listing::{ThemeLibrary, ThemeList};
 use crate::new_theme::{self, NewTheme};
 use crate::session::SessionEdit;
 use crate::session::{Companion, CompanionFile, CompanionSource, SessionKey, Sessions, ThemeSession, ThemeSource};
@@ -404,22 +404,12 @@ impl DocumentDialog {
     }
 }
 
-/// The document to show after a step, and the theme the root shows for it.
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub struct ShownDocument {
-    /// The document.
-    pub key: SessionKey,
-    /// What the root shows: a built-in by id, else the saved definition.
-    pub root: RootTheme,
-}
-
 /// What the host acts on after a step of [`ThemeDocuments`].
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct DocumentsOutput {
     /// The document to show, when a step opened or made one.
-    pub show: Option<ShownDocument>,
+    pub show: Option<SessionKey>,
     /// What to tell the user, in order.
     pub notes: Vec<String>,
     /// Documents whose drafts were saved or dropped: the host removes their draft records.
@@ -1101,8 +1091,8 @@ impl ThemeDocuments {
                 self.listing.push((id, from));
                 continue;
             }
-            if let Some(root) = cx.library.open(cx.suite, &id, cx.list, cx.sessions) {
-                out.show = Some(ShownDocument { key: SessionKey::Theme(id), root });
+            if cx.library.open(cx.suite, &id, cx.list, cx.sessions) {
+                out.show = Some(SessionKey::Theme(id));
             }
             if let Some(from) = from {
                 drop_draft(cx.sessions, &from, &mut out);
@@ -1462,8 +1452,8 @@ impl ThemeDocuments {
                 path.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| ThemeId::parse(stem).ok()).filter(|id| cx.list.get(id).is_some());
             match listed {
                 Some(id) => {
-                    if let Some(root) = cx.library.open(cx.suite, &id, cx.list, cx.sessions) {
-                        out.show = Some(ShownDocument { key: SessionKey::Theme(id), root });
+                    if cx.library.open(cx.suite, &id, cx.list, cx.sessions) {
+                        out.show = Some(SessionKey::Theme(id));
                     }
                 }
                 None => out.notes.push(format!("{} is not a theme the library lists", path.display())),
@@ -1482,8 +1472,8 @@ impl ThemeDocuments {
                 }
             }
         }
-        if let Some(session) = cx.sessions.get(&key) {
-            out.show = Some(ShownDocument { root: RootTheme::Library(Arc::clone(session.saved())), key });
+        if cx.sessions.get(&key).is_some() {
+            out.show = Some(key);
         }
     }
 
@@ -1553,7 +1543,7 @@ fn land(file: ThemeFile, landing: Landing, cx: DocumentCx<'_>, out: &mut Documen
             let session = cx.sessions.replace(ThemeSession::file(file, path.as_path(), stamp));
             match kept {
                 Some(name) => out.notes.push(copied_note(&name)),
-                None => out.show = Some(ShownDocument { key: session.key(), root: RootTheme::Library(Arc::clone(session.saved())) }),
+                None => out.show = Some(session.key()),
             }
             if let Some(from) = from {
                 drop_draft(cx.sessions, &from, out);

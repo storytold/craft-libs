@@ -49,10 +49,11 @@ impl Host {
 
     /// One pass, applying what the library returns the way a window applies it to its root.
     fn sync(&mut self) -> Option<String> {
+        self.suite.sync();
         let held = Held::new(&mut self.list, &mut self.sessions, &mut self.wanted, &self.shown);
         let synced = self.library.sync(&mut self.suite, held);
         if let Some(show) = synced.show {
-            self.shown = SessionKey::from(show.id());
+            self.shown = SessionKey::Theme(show);
         }
         synced.note
     }
@@ -120,8 +121,8 @@ fn reopening_a_clean_session_takes_the_files_newer_version() {
     let before = host.sessions.get(id("alpha")).and_then(|session| session.stamp()).expect("A is editable");
 
     // B is shown, so A's file is not followed.
-    let shown = host.library.open(&host.suite, &id("beta"), &host.list, &mut host.sessions).expect("B is listed");
-    host.shown = SessionKey::from(shown.id());
+    assert!(host.library.open(&host.suite, &id("beta"), &host.list, &mut host.sessions), "B is listed");
+    host.shown = SessionKey::from(id("beta"));
     owner.delete(&id("alpha")).unwrap();
     owner.import(theme_json("alpha").replace(r#""name":"alpha""#, r#""name":"alpha, renamed""#).as_bytes(), false).unwrap();
     host.rescan();
@@ -129,7 +130,7 @@ fn reopening_a_clean_session_takes_the_files_newer_version() {
     host.sync();
     assert_eq!(host.sessions.get(id("alpha")).and_then(|session| session.stamp()), Some(before));
 
-    host.library.open(&host.suite, &id("alpha"), &host.list, &mut host.sessions).expect("A is listed");
+    assert!(host.library.open(&host.suite, &id("alpha"), &host.list, &mut host.sessions), "A is listed");
     host.sync();
     host.sync();
     let after = host.sessions.get(id("alpha")).and_then(|session| session.stamp()).expect("A is editable");

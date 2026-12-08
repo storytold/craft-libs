@@ -242,8 +242,8 @@ fn components_workspace(fixture: &mut Fixture) {
     fixture.click_at(switch);
 }
 
-/// The chrome's `surface.panel` is the saved colour with the toggle off and the draft's with it on; the components
-/// workspace brings the saved colour back and the toggle keeps its value.
+/// The chrome's `surface.panel` is ThemeCraft's own colour with the toggle off and the draft's with it on; the components
+/// workspace brings its own colour back and the toggle keeps its value.
 #[trial]
 fn the_root_holds_the_draft_only_while_the_toggle_is_on_in_the_theme_workspace() {
     let tmp = tempfile::tempdir().unwrap();
@@ -252,15 +252,37 @@ fn the_root_holds_the_draft_only_while_the_toggle_is_on_in_the_theme_workspace()
     let edited = followed(&gallery);
     assert_ne!(edited, saved, "the followed token paints another colour");
     follow_surface(&mut fixture);
-    assert_eq!(chrome(&mut fixture), saved, "toggle off: the chrome shows the saved colour");
+    assert_eq!(chrome(&mut fixture), saved, "toggle off: the chrome shows ThemeCraft's own colour");
     toggle(&mut fixture);
     assert_eq!(chrome(&mut fixture), edited, "toggle on: the chrome shows the draft");
     toggle(&mut fixture);
-    assert_eq!(chrome(&mut fixture), saved, "toggle off again: the chrome shows the saved colour");
+    assert_eq!(chrome(&mut fixture), saved, "toggle off again: the chrome shows its own colour");
     toggle(&mut fixture);
     components_workspace(&mut fixture);
     assert!(gallery.borrow().viewer().show_edits, "the toggle keeps its value");
-    assert_eq!(chrome(&mut fixture), saved, "the components workspace shows the saved colour");
+    assert_eq!(chrome(&mut fixture), saved, "the components workspace shows its own colour");
+}
+
+/// The root's theme is ThemeCraft's own choice with the toggle off, whichever document is open, and the open draft with
+/// it on; a frame with the toggle on puts the draft at the root once and its idle frames resolve nothing.
+#[trial]
+fn the_root_theme_is_the_followed_choice_off_and_the_draft_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (gallery, mut fixture) = theme_workspace(tmp.path(), false);
+    let mine = ThemeId::parse_user("mine").expect("a library id");
+    let root = |gallery: &Rc<RefCell<Gallery>>| gallery.borrow().viewer().env.theme_id().clone();
+    assert_ne!(root(&gallery), mine, "toggle off: the open document is not the root's theme");
+    follow_surface(&mut fixture);
+    assert_ne!(root(&gallery), mine, "toggle off: an edit does not reach the root");
+    toggle(&mut fixture);
+    fixture.frame(Vec::new());
+    assert_eq!(root(&gallery), mine, "toggle on: the draft is the root's theme");
+    let resolves = root_token_resolves(fixture.ctx());
+    fixture.frame(Vec::new()).frame(Vec::new());
+    assert_eq!(root_token_resolves(fixture.ctx()), resolves, "toggle on: idle frames apply the root no more");
+    toggle(&mut fixture);
+    fixture.frame(Vec::new());
+    assert_ne!(root(&gallery), mine, "toggle off again: ThemeCraft's own theme is back at once");
 }
 
 /// With the toggle off, a committed edit shows in the Preview body and not in the chrome around it.
@@ -275,7 +297,7 @@ fn with_the_toggle_off_the_preview_shows_the_edit_and_the_chrome_does_not() {
     follow_surface(&mut fixture);
     let in_preview = fills(&mut fixture, preview);
     assert!(in_preview.iter().any(|(_, fill)| *fill == edited), "the Preview body paints the edit: {in_preview:?}");
-    assert_eq!(chrome(&mut fixture), saved, "the chrome shows the saved colour");
+    assert_eq!(chrome(&mut fixture), saved, "the chrome shows its own colour");
 }
 
 /// The views that may run in a commit frame: the preview's (cards and the mock), the theme panels keyed on the draft

@@ -9,7 +9,7 @@ mod words;
 // Following the suite's appearance selection.
 mod suite;
 
-pub use suite::SuiteFollow;
+pub use suite::{Follows, SuiteFollow};
 
 // The caption record: the exclusive window parts a title bar registers.
 mod captions;

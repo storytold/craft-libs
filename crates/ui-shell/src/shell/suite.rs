@@ -7,6 +7,18 @@ use craft_theme_store::{Scope, SelectionChange, SuiteClient, SuiteDir, SuiteView
 use egui::Context;
 use std::sync::Arc;
 
+/// What an app takes from the suite's selection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Follows {
+    /// The theme for each mode, mode, contrast, motion, size and text size: the app's whole appearance.
+    #[default]
+    Appearance,
+    /// The theme, with the icon packs and app-icon sets it names. The root's mode, contrast, motion, size and text
+    /// size stay the app's own, for an app whose own controls set them (ThemeCraft's components browser).
+    Theme,
+}
+
 /// The suite's selection as one app shows it: the suite's theme for each mode, mode, contrast, motion, size and text
 /// size, with the app's own choice from `selection.json` over it ([`Scope::App`]) and the app's [`AppDefaults`] for
 /// every field nobody chose, and the library icon packs and app-icon sets those themes name.
@@ -25,6 +37,7 @@ pub struct SuiteFollow {
     /// The app's own choice in `selection.json`.
     scope: Scope,
     defaults: AppDefaults,
+    follows: Follows,
     shown: Followed,
     /// The library icon packs the shown themes name, as loaded in the client's snapshot.
     packs: Arc<IconPacks>,
@@ -54,7 +67,13 @@ impl SuiteFollow {
         let shown = followed(&client, &scope, &defaults, None);
         let packs = packs_of(&client, &Arc::default());
         let app_icon_sets = app_icon_sets_of(&client, &Arc::default());
-        SuiteFollow { client, scope, defaults, shown, packs, app_icon_sets }
+        SuiteFollow { client, scope, defaults, follows: Follows::default(), shown, packs, app_icon_sets }
+    }
+
+    /// Takes only what `follows` names from the selection.
+    pub fn follows(mut self, follows: Follows) -> Self {
+        self.follows = follows;
+        self
     }
 
     /// Follows the suite folder ([`SuiteDir::resolve`]) for the app `app`; the watcher asks `ctx` for a repaint when
@@ -79,11 +98,13 @@ impl SuiteFollow {
     /// icon packs and app-icon sets the themes name, so the app's icon is the entry the shown theme's set has for it.
     pub fn apply(&self, ctx: &Context, env: &mut RootEnv) {
         let selection = &self.shown.selection;
-        env.mode = selection.mode;
-        env.contrast = selection.contrast;
-        env.motion = selection.motion;
-        env.density = selection.size;
-        env.text_size = selection.text_size;
+        if self.follows == Follows::Appearance {
+            env.mode = selection.mode;
+            env.contrast = selection.contrast;
+            env.motion = selection.motion;
+            env.density = selection.size;
+            env.text_size = selection.text_size;
+        }
         let theme = match env.resolved(ctx).mode {
             Mode::Light => &self.shown.light,
             Mode::Dark => &self.shown.dark,

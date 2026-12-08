@@ -53,7 +53,7 @@ pub use commands::WorkspaceCommands;
 pub use control::AgentControl;
 pub use document::{
     ConflictChoice, ConflictDialog, DocumentCx, DocumentDialog, DocumentsOutput, NameAnswer, NameDialog, NewThemeDialog, Place, SavesInFlight,
-    ShownDocument, THEME_EXTENSION, THEME_EXTENSIONS, ThemeCommands, ThemeDocuments,
+    THEME_EXTENSION, THEME_EXTENSIONS, ThemeCommands, ThemeDocuments,
 };
 pub use drafts::Drafts;
 pub use editing::{ReadOnly, Refusal};
@@ -61,7 +61,7 @@ pub use icons::{IconRefusal, IconsAction, IconsHost};
 pub use inspector::{Before, Editing, IconsContext, Inspector, InspectorOutput, Resolved, Step, blocked_sources, resolve, roles_of};
 pub use layer::{AppLayerEditor, parse_sizes};
 pub use library::{DeleteAnswer, DeleteDialog, DialogOutcome, LibraryAction, LibraryHost, LibraryLevel, LibraryState, Unsaved};
-pub use listing::{Held, ListedTheme, RootTheme, Synced, ThemeLibrary, ThemeList, ThemeOrigin};
+pub use listing::{Held, ListedTheme, Synced, ThemeLibrary, ThemeList, ThemeOrigin};
 pub use new_theme::{NewTheme, ThemeCard};
 pub use panels::{PanelsOutput, ThemePanel, ThemePanels};
 pub use problems::{Problems, ProblemsOutput};

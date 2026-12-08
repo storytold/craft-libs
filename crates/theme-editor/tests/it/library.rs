@@ -56,6 +56,7 @@ struct Panel {
 impl Window {
     /// One host pass: read the store, and refresh the panel's state only when something signalled it.
     fn pass(&mut self, workspace: &mut ThemeWorkspace, mut signalled: bool) {
+        self.suite.sync();
         let held = Held::new(&mut self.list, &mut self.sessions, &mut self.wanted, &self.shown);
         let synced = self.library.sync(&mut self.suite, held);
         signalled |= !self.host.poll(&self.suite).is_empty();
