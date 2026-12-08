@@ -51,14 +51,16 @@ let watch = SuiteWatch::open(&SuiteDir::resolve(false), options, move || ctx.req
 let mut client = SuiteClient::new(watch); // SuiteClient::memory() in constructors, tests, web
 
 // Each frame: one atomic load unless something changed.
-if client.sync() || choice_changed {
-    let selection = app_choice.apply(&client.shown().with_defaults(&defaults));
+let app = Scope::App(AppId::parse("pdfcraft")?);
+if client.sync() {
+    let selection = client.shown(&app).with_defaults(&defaults);
     let shown = resolve_selection(&selection, system, fallback, &defaults, Some(&app), &|id| client.theme(id));
     // tokens from `shown.resolved`; save client.accepted() as prefs.last_suite
 }
 
-// The user picks a theme, mode, contrast, size or text size; shown() reflects it at once.
-client.change(SelectionChange::pick_theme(&theme));
+// The user picks a theme, mode, contrast, size or text size in this app; shown() reflects it at once.
+// A theme manager writes Scope::Suite ("All apps"), which also clears those fields from every app's own choice.
+client.change(app.clone(), SelectionChange::pick_theme(&theme));
 // Notices: client.conflict() with client.apply_mine(), client.failure() with client.retry()
 // (StoreError::Lost when more than 16 other results pushed the answer out between two syncs),
 // client.problems() for files the suite can't use.

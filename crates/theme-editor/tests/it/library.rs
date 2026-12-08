@@ -4,7 +4,7 @@
 
 use craft_theme::{Appearance, Contrast, Mode, Size, TextSize, ThemeId};
 use craft_theme_editor::{Held, LibraryHost, SessionKey, Sessions, ThemeLibrary, ThemeList, ThemePanel, ThemePanels, ThemeWorkspace, Unsaved};
-use craft_theme_store::{Op, SelectionChange, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+use craft_theme_store::{Op, Scope, SelectionChange, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::Tracked;
 use craft_ui::dialog::DialogHost;
 use craft_ui::runtime::frame::take_output;
@@ -159,7 +159,7 @@ fn the_themes_level_lists_each_theme_with_its_base_and_the_suite_marks_and_back_
     assert!(panel.says("mine") && panel.says("artcraft") && panel.fixture.by_label("based on").is_some(), "the theme with its base code");
     assert!(panel.fixture.by_label("light").is_none(), "the suite takes no library theme yet");
 
-    panel.window.borrow_mut().suite.change(SelectionChange::theme_light(id("mine")));
+    panel.window.borrow_mut().suite.change(Scope::Suite, SelectionChange::theme_light(id("mine")));
     panel.rescan();
     assert!(panel.fixture.by_label("light").is_some() && panel.fixture.by_label("dark").is_none(), "the suite's light theme is marked");
 
@@ -199,12 +199,12 @@ fn delete_asks_and_unsaved_changes_offer_save_as_first() {
 #[trial]
 fn the_stores_in_use_refusal_shows_under_the_row() {
     let (mut panel, _tmp) = themes_panel(None);
-    panel.window.borrow_mut().suite.change(SelectionChange::theme_light(id("mine")));
+    panel.window.borrow_mut().suite.change(Scope::Suite, SelectionChange::theme_light(id("mine")));
     panel.rescan();
     panel.click("Delete mine");
     panel.click("Delete");
     panel.rescan();
-    assert!(panel.says("is a suite theme"), "the refusal is shown");
+    assert!(panel.says("is in use in the apps"), "the refusal is shown");
     assert!(panel.says("mine"), "the theme stays listed");
 }
 

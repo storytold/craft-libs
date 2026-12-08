@@ -198,7 +198,8 @@ pub trait ShellApp {
 
     /// The app's follow of the suite's appearance selection, for an app that shows it: before each frame the driver
     /// syncs it and applies it to the root [`frame_input`](Self::frame_input) returned. The app builds it once
-    /// (`SuiteFollow::open`) and shows its Appearance page over `SuiteFollow::client`.
+    /// (`SuiteFollow::open`), lists `SuiteFollow::themes` in its Appearance menu, shows its Appearance page over
+    /// `SuiteFollow::view` and writes both through `SuiteFollow::choose`.
     fn suite_follow(&mut self) -> Option<&mut SuiteFollow> {
         None
     }

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use craft_mcp::roots::{Access, Roots};
 use craft_theme::format::{self, MAX_SHARED_THEME_BYTES};
 use craft_theme::{ThemeDef, ThemeId, builtins};
-use craft_theme_store::{SelectionChange, Store};
+use craft_theme_store::{Accepted, Scope, SelectionChange, Store};
 
 use crate::error::{Code, CommandError};
 use crate::host::{Committed, Host, Listed, Loaded, Origin, Route, SessionInfo};
@@ -226,13 +226,26 @@ impl Host for Headless {
         Ok(path)
     }
 
-    fn use_in_all_apps(&mut self, id: &ThemeId) -> Result<(), CommandError> {
+    fn selection(&mut self) -> Result<Accepted, CommandError> {
         let store = self.store()?;
-        let theme = store.theme(id).ok_or_else(|| CommandError::new(Code::NotFound).detail(id.to_string()))?;
+        // A damaged selection file shows the store's last state.
+        let _ = store.load_selection();
+        Ok(store.accepted().clone())
+    }
+
+    fn use_theme(&mut self, scope: Scope, change: SelectionChange) -> Result<(), CommandError> {
+        let store = self.store()?;
         // A damaged selection file is replaced by the write; the store keeps its last state meanwhile.
         let _ = store.load_selection();
         let base = store.accepted().clone();
-        store.update(&base, SelectionChange::pick_theme(&theme))?;
+        store.update(&base, scope, change)?;
+        Ok(())
+    }
+
+    fn show_in_apps(&mut self, id: &ThemeId, shown: bool) -> Result<(), CommandError> {
+        let store = self.store()?;
+        let _ = store.load_selection();
+        store.show_in_apps(id, shown)?;
         Ok(())
     }
 

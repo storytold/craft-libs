@@ -8,8 +8,7 @@ use std::{
 };
 
 use craft_theme::{
-    AppIconSetId, Appearance, Contrast, ContrastIntent, IconPackId, IdError, Mode, Size, SuiteChoice, TextSize, ThemeDef, ThemeId, ThemePair,
-    Variants,
+    AppIconSetId, Appearance, Contrast, ContrastIntent, IconPackId, IdError, Mode, Size, TextSize, ThemeDef, ThemeId, Variants,
     app_icons::{self, AppIconSetDef, MAX_APP_ICONS_BYTES},
     builtins,
     format::{self, ErrorKind, FormatError, FormatErrors, MAX_THEME_BYTES, ThemeFile},
@@ -22,7 +21,9 @@ use crate::{
     SuiteDir,
     backend::{Backend, FileKind, FileStamp, LibraryFile, Lock, LockError, Memory, WriteError},
     copy::{copy_id, edit_top_level, replace_top_level_id},
-    selection::{Accepted, MAX_SELECTION_BYTES, SelectionChange, SelectionDoc, SelectionError, merge, parse_selection, render_selection, salvage},
+    selection::{
+        Accepted, MAX_SELECTION_BYTES, Scope, SelectionChange, SelectionDoc, SelectionError, merge_scoped, parse_selection, render_selection, salvage,
+    },
 };
 
 /// How long a write waits for another app's lock before giving up with [`StoreError::Busy`].
@@ -36,7 +37,6 @@ pub struct StoreOptions {
     written_by: String,
     lock_timeout: Duration,
     last: Option<Accepted>,
-    app_theme: Option<ThemePair>,
     #[cfg(not(target_arch = "wasm32"))]
     fs: Option<Box<dyn craft_atomic::AtomicFs + Send + Sync>>,
 }
@@ -48,7 +48,6 @@ impl StoreOptions {
             written_by: written_by.into(),
             lock_timeout: LOCK_TIMEOUT,
             last: None,
-            app_theme: None,
             #[cfg(not(target_arch = "wasm32"))]
             fs: None,
         }
@@ -57,15 +56,6 @@ impl StoreOptions {
     /// How long to wait for the suite lock before failing with [`StoreError::Busy`].
     pub fn lock_timeout(mut self, timeout: Duration) -> Self {
         self.lock_timeout = timeout;
-        self
-    }
-
-    /// The themes the app uses for its own choice ([`AppChoice::theme`](craft_theme::AppChoice)),
-    /// from its preferences. [`SuiteWatch::open`](crate::SuiteWatch::open) reads their library
-    /// files (and the suite's themes in [`last_accepted`](Self::last_accepted)) before
-    /// returning, so the first snapshot already has them. A plain `Store` ignores it.
-    pub fn app_theme(mut self, themes: Option<ThemePair>) -> Self {
-        self.app_theme = themes;
         self
     }
 
@@ -91,11 +81,13 @@ pub enum StoreError {
     /// Another app held the lock for the whole timeout, or wrote `selection.json` while this
     /// write was in progress. Retry.
     Busy,
-    /// The selection changed in another app on a field this update also changed. Show `disk` and
-    /// offer to apply the user's choice on top of it.
+    /// The selection changed in another app on a field of the same choice this update also changed. Show `disk`
+    /// and offer to apply the user's choice on top of it.
     Conflict {
         /// The state now on disk.
         disk: Accepted,
+        /// Whose choice the change was for.
+        scope: Scope,
         /// The change that wasn't applied; "Apply mine" sends it again with `disk` as base.
         mine: SelectionChange,
     },
@@ -112,7 +104,8 @@ pub enum StoreError {
     },
     /// A library file of this kind has this id already; import it as a copy to keep both.
     IdExists(FileId),
-    /// The suite selection uses this theme, in either mode, or a theme there names this icon pack or app-icon set.
+    /// The suite's choice or an app's own uses this theme, in either mode, or a theme they use names this icon pack or
+    /// app-icon set.
     InUse(FileId),
     /// No library file of this kind has this id.
     NotFound(FileId),
@@ -643,8 +636,6 @@ pub struct Store {
     too_new: Option<u64>,
     moved_aside: Vec<PathBuf>,
     counts: ParseCounts,
-    /// From [`StoreOptions::app_theme`], for the watch.
-    pub(crate) app_theme: Option<ThemePair>,
 }
 
 impl Store {
@@ -673,7 +664,6 @@ impl Store {
             too_new: None,
             moved_aside: Vec::new(),
             counts: ParseCounts::default(),
-            app_theme: options.app_theme,
         }
     }
 
@@ -728,21 +718,22 @@ impl Store {
         self.backend.selection_stamp()
     }
 
-    /// Writes the fields of the suite choice the user changed. `base` is the accepted state the
-    /// change was made on. Fields merge as docs/suite-themes.md describes; on success returns the
-    /// new accepted state. A change with no fields, or one that matches the file, writes nothing.
-    /// A library theme that no longer exists is [`StoreError::NotFound`].
-    pub fn update(&mut self, base: &Accepted, change: SelectionChange) -> Result<Accepted, StoreError> {
+    /// Writes the fields of `scope`'s choice the user changed. `base` is the accepted state the change was made on.
+    /// Fields merge as docs/suite-themes.md describes: a suite change also clears the fields it sets from every app's
+    /// own choice, and a library theme it picks becomes shown in the apps. On success returns the new accepted state.
+    /// A change with no fields, or one that matches the file, writes nothing. A library theme that no longer exists
+    /// is [`StoreError::NotFound`].
+    pub fn update(&mut self, base: &Accepted, scope: Scope, change: SelectionChange) -> Result<Accepted, StoreError> {
         if change.is_empty() {
             return Ok(self.accepted.clone());
         }
         let _lock = self.lock()?;
         let disk = self.read_for_write(base)?;
-        let Some(merged) = merge(&base.suite, &disk.accepted.suite, &change) else {
+        let Some(merged) = merge_scoped(base, &disk.accepted, &scope, &change) else {
             self.accepted = disk.accepted.clone();
-            return Err(StoreError::Conflict { disk: disk.accepted, mine: change });
+            return Err(StoreError::Conflict { disk: disk.accepted, scope, mine: change });
         };
-        if merged == disk.accepted.suite {
+        if merged == disk.accepted {
             self.accepted = disk.accepted.clone();
             return Ok(disk.accepted);
         }
@@ -751,7 +742,37 @@ impl Store {
                 return Err(StoreError::NotFound(theme.clone().into()));
             }
         }
-        let next = Accepted { suite: merged, revision: disk.accepted.revision.saturating_add(1), ..disk.accepted.clone() };
+        let next = Accepted { revision: disk.accepted.revision.saturating_add(1), ..merged };
+        self.commit(&disk, next)
+    }
+
+    /// Shows the library theme `id` in the apps' theme menus and pages ("Show in apps"), or hides it. Built-ins are
+    /// always shown ([`StoreError::BuiltIn`]); showing a theme the library lacks is [`StoreError::NotFound`]; hiding a
+    /// theme the suite or an app uses is [`StoreError::InUse`]. A theme already in that state writes nothing.
+    pub fn show_in_apps(&mut self, id: &ThemeId, shown: bool) -> Result<Accepted, StoreError> {
+        if id.is_builtin() {
+            return Err(StoreError::BuiltIn(id.clone().into()));
+        }
+        let _lock = self.lock()?;
+        let base = self.accepted.clone();
+        let disk = self.read_for_write(&base)?;
+        let mut next = disk.accepted.clone();
+        if shown {
+            if self.theme_stamp(id)?.is_none() {
+                return Err(StoreError::NotFound(id.clone().into()));
+            }
+            next.shown.insert(id.clone());
+        } else {
+            if disk.accepted.in_use().contains(id) {
+                return Err(StoreError::InUse(id.clone().into()));
+            }
+            next.shown.remove(id);
+        }
+        if next == disk.accepted {
+            self.accepted = disk.accepted.clone();
+            return Ok(disk.accepted);
+        }
+        next.revision = next.revision.saturating_add(1);
         self.commit(&disk, next)
     }
 
@@ -965,33 +986,49 @@ impl Store {
         }
     }
 
-    /// Removes a library theme. A theme in either slot of the suite selection can't be deleted;
-    /// per-app choices that name it fall back to the app default when they resolve.
+    /// Removes a library theme, and its "Show in apps" mark with it. A theme the suite's choice or an app's own uses,
+    /// in either mode, can't be deleted.
     ///
     /// The file is renamed to a hidden name first and removed only once `selection.json` records
     /// the deletion, so a failed write puts it back.
     pub fn delete(&mut self, id: &ThemeId) -> Result<Accepted, StoreError> {
-        self.delete_file::<ThemeRecord>(id, |_, suite| suite_slots(suite).contains(&Some(id)))
+        self.delete_file::<ThemeRecord>(
+            id,
+            |_, accepted| accepted.in_use().contains(id),
+            |next| {
+                next.shown.remove(id);
+            },
+        )
     }
 
-    /// Removes a library icon pack, as [`delete`](Self::delete) removes a theme. A pack that a theme in either slot
-    /// of the suite selection names can't be deleted; other themes that name it draw the default icons.
+    /// Removes a library icon pack, as [`delete`](Self::delete) removes a theme. A pack that a theme the suite or an
+    /// app uses names can't be deleted; other themes that name it draw the default icons.
     pub fn delete_icon_pack(&mut self, id: &IconPackId) -> Result<Accepted, StoreError> {
-        self.delete_file::<PackRecord>(id, |store, suite| {
-            suite_slots(suite).into_iter().flatten().filter_map(|theme| store.theme(theme)).any(|t| t.icon_pack.as_ref() == Some(id))
-        })
+        self.delete_file::<PackRecord>(
+            id,
+            |store, accepted| accepted.in_use().iter().filter_map(|theme| store.theme(theme)).any(|t| t.icon_pack.as_ref() == Some(id)),
+            |_| {},
+        )
     }
 
-    /// Removes a library app-icon set, as [`delete`](Self::delete) removes a theme. A set that a theme in either slot
-    /// of the suite selection names can't be deleted.
+    /// Removes a library app-icon set, as [`delete`](Self::delete) removes a theme. A set that a theme the suite or
+    /// an app uses names can't be deleted.
     pub fn delete_app_icons(&mut self, id: &AppIconSetId) -> Result<Accepted, StoreError> {
-        self.delete_file::<AppIconsRecord>(id, |store, suite| {
-            suite_slots(suite).into_iter().flatten().filter_map(|theme| store.theme(theme)).any(|t| t.app_icons.as_ref() == Some(id))
-        })
+        self.delete_file::<AppIconsRecord>(
+            id,
+            |store, accepted| accepted.in_use().iter().filter_map(|theme| store.theme(theme)).any(|t| t.app_icons.as_ref() == Some(id)),
+            |_| {},
+        )
     }
 
-    /// `in_use` answers, under the lock, whether the suite selection on disk keeps the file.
-    fn delete_file<R: LibraryItem>(&mut self, id: &R::Id, in_use: impl FnOnce(&mut Self, &SuiteChoice) -> bool) -> Result<Accepted, StoreError> {
+    /// `in_use` answers, under the lock, whether the selection on disk keeps the file; `forget` drops the file from the
+    /// state the deletion writes.
+    fn delete_file<R: LibraryItem>(
+        &mut self,
+        id: &R::Id,
+        in_use: impl FnOnce(&mut Self, &Accepted) -> bool,
+        forget: impl FnOnce(&mut Accepted),
+    ) -> Result<Accepted, StoreError> {
         if R::is_builtin(id) {
             return Err(StoreError::BuiltIn(id.clone().into()));
         }
@@ -999,7 +1036,7 @@ impl Store {
         let _lock = self.lock()?;
         let base = self.accepted.clone();
         let disk = self.read_for_write(&base)?;
-        if in_use(self, &disk.accepted.suite) {
+        if in_use(self, &disk.accepted) {
             return Err(StoreError::InUse(id.clone().into()));
         }
         match self.backend.hide_file(R::KIND, stem) {
@@ -1007,7 +1044,9 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(StoreError::NotFound(id.clone().into())),
             Err(e) => return Err(e.into()),
         }
-        match self.commit(&disk, library_bump(&disk.accepted)) {
+        let mut next = library_bump(&disk.accepted);
+        forget(&mut next);
+        match self.commit(&disk, next) {
             Ok(accepted) => {
                 // A leftover hidden file is never listed; the next delete of this id replaces it.
                 let _ = self.backend.purge_hidden_file(R::KIND, stem);
@@ -1264,11 +1303,6 @@ fn user_stem<R: LibraryItem>(id: &R::Id) -> Result<&str, StoreError> {
     }
 }
 
-/// The suite selection's two theme slots, light first.
-pub(crate) fn suite_slots(suite: &SuiteChoice) -> [Option<&ThemeId>; 2] {
-    [suite.theme_light.as_ref(), suite.theme_dark.as_ref()]
-}
-
 /// Where [`Store::place`] may put a file whose id is taken.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -1281,7 +1315,7 @@ enum Place {
 }
 
 fn library_bump(disk: &Accepted) -> Accepted {
-    Accepted { revision: disk.revision.saturating_add(1), library_revision: disk.library_revision.saturating_add(1), suite: disk.suite.clone() }
+    Accepted { revision: disk.revision.saturating_add(1), library_revision: disk.library_revision.saturating_add(1), ..disk.clone() }
 }
 
 impl fmt::Display for StoreError {
@@ -1296,9 +1330,9 @@ impl fmt::Display for StoreError {
                 write!(f, "the {}'s id {id} doesn't match its file name; it should be {id}.json", id.kind().noun())
             }
             StoreError::IdExists(id) => write!(f, "a {} with the id {id} is already installed", id.kind().noun()),
-            StoreError::InUse(FileId::Theme(id)) => write!(f, "{id} is a suite theme; choose another theme before deleting it"),
+            StoreError::InUse(FileId::Theme(id)) => write!(f, "{id} is in use in the apps; choose another theme there first"),
             StoreError::InUse(id) => {
-                write!(f, "a suite theme uses the {} {id}; choose another theme before deleting it", id.kind().noun())
+                write!(f, "a theme in use in the apps uses the {} {id}; choose another theme there first", id.kind().noun())
             }
             StoreError::NotFound(id) => write!(f, "there is no {} {id}", id.kind().noun()),
             StoreError::Changed(id) => write!(f, "{id} was changed in another Craft app since it was opened"),

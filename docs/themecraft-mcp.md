@@ -69,7 +69,7 @@ themecraft-cli run \
 
 ## Commands
 
-`format.describe`, `format.schema`, `theme.show`, `theme.explain`, `theme.contrast`, `theme.changes`, `theme.check`, `session.info`, `library.list`, `theme.new`, `theme.edit`, `theme.fixContrast`, `theme.exportTheme`, `library.import`, `themeWorkspace.useInAllApps`, `themeWorkspace.deleteFromLibrary`. `themecraft-cli commands` lists them with their params.
+`format.describe`, `format.schema`, `theme.show`, `theme.explain`, `theme.contrast`, `theme.changes`, `theme.check`, `session.info`, `library.list`, `theme.new`, `theme.edit`, `theme.fixContrast`, `theme.exportTheme`, `library.import`, `themeWorkspace.use` (`{theme, app?, mode?: light|dark|both}`: all apps without `app`, else that app's own choice; without `mode`, every mode the theme has), `themeWorkspace.showInApps` (`{theme, shown?}`: list a library theme in the apps' theme menus), `themeWorkspace.deleteFromLibrary`. `library.list` rows carry `shown` and `usedBy` (`all` and app ids). `themecraft-cli commands` lists them with their params.
 
 Built-in themes are read-only: start with `theme.new` from one. `theme.edit` takes `ops` applied as one change and one save:
 

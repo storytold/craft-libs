@@ -486,7 +486,9 @@ fn library_panel(dir: &Path) -> (Rc<RefCell<Gallery>>, Fixture) {
         .replace("\"variants\":\"dark\"", "\"variants\":\"both\"");
     store.import(spare.as_bytes(), false).unwrap();
     let base = store.accepted().clone();
-    store.update(&base, craft_theme_store::SelectionChange::theme_dark(ThemeId::parse_user("mine").unwrap())).unwrap();
+    store
+        .update(&base, craft_theme_store::Scope::Suite, craft_theme_store::SelectionChange::theme_dark(ThemeId::parse_user("mine").unwrap()))
+        .unwrap();
     std::fs::write(dir.join("library").join("broken.json"), "{ not json").unwrap();
     let (gallery, mut fixture) = workspace_with(dir, "mine", "theme", &[craft_ui_gallery::viewer::PanelId::Library]);
     let tab = fixture.by_label("Library").expect("the Library tab");

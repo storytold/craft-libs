@@ -272,8 +272,14 @@ impl Host for Gated<'_> {
     fn export(&mut self, id: &ThemeId, _path: &Path, _replace: bool) -> Result<PathBuf, CommandError> {
         Err(CommandError::new(Code::UseTool).next("theme_export").detail(id.to_string()))
     }
-    fn use_in_all_apps(&mut self, id: &ThemeId) -> Result<(), CommandError> {
-        self.0.use_in_all_apps(id)
+    fn selection(&mut self) -> Result<craft_theme_store::Accepted, CommandError> {
+        self.0.selection()
+    }
+    fn use_theme(&mut self, scope: craft_theme_store::Scope, change: craft_theme_store::SelectionChange) -> Result<(), CommandError> {
+        self.0.use_theme(scope, change)
+    }
+    fn show_in_apps(&mut self, id: &ThemeId, shown: bool) -> Result<(), CommandError> {
+        self.0.show_in_apps(id, shown)
     }
     fn delete(&mut self, id: &ThemeId) -> Result<bool, CommandError> {
         self.0.delete(id)

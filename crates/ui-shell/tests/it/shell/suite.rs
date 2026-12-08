@@ -2,9 +2,9 @@
 //! its accent; a frame with nothing new resolves no tokens.
 
 use craft_host::{AppIconSource, AppInfo, Host, InlineJobs};
-use craft_theme::{AccentSeeds, AppChoice, AppDefaults, ColorToken, ComponentSet, Mode, ModeChoice, Rgba, Size, ThemeId, ThemePair};
+use craft_theme::{AccentSeeds, AppDefaults, AppId, ColorToken, ComponentSet, Mode, ModeChoice, Rgba, Size, ThemeId, ThemePair};
 use craft_theme_store::testing::{SAMPLE_THEME_JSON, sample_colors};
-use craft_theme_store::{Op, SelectionChange, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+use craft_theme_store::{Op, Scope, SelectionChange, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::Show as _;
 use craft_ui::display::{AppIcon, AppIconSize};
 use craft_ui::runtime::env::{Env, RootEnv};
@@ -21,6 +21,11 @@ use std::time::{Duration, Instant};
 
 fn id(id: &str) -> ThemeId {
     ThemeId::parse(id).expect("a valid id")
+}
+
+/// The app these follows run as.
+fn this_app() -> AppId {
+    AppId::parse("zz-follow-app").expect("a valid id")
 }
 
 /// A creative app's defaults: ArtCraft, dark, compact.
@@ -76,7 +81,7 @@ fn the_root_takes_the_suite_selection_after_the_wake() {
     let watch = SuiteWatch::start(SuiteDir::at(dir.path()), move || {
         let _ = woke.send(());
     });
-    let mut follow = SuiteFollow::new(SuiteClient::new(watch), defaults());
+    let mut follow = SuiteFollow::new(SuiteClient::new(watch), this_app(), defaults());
     let mut frames = Frames::new();
     let app = RootEnv::new();
     let first = frame(&mut frames, &mut follow, &app, &[]);
@@ -86,7 +91,7 @@ fn the_root_takes_the_suite_selection_after_the_wake() {
     let base = other.accepted().clone();
     let graphite = other.theme(&id("craft.graphite")).expect("a built-in");
     let change = SelectionChange { mode: Some(ModeChoice::Light), ..SelectionChange::pick_theme(&graphite) };
-    other.update(&base, change).expect("the selection written");
+    other.update(&base, Scope::Suite, change).expect("the selection written");
 
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut shown = first;
@@ -99,7 +104,7 @@ fn the_root_takes_the_suite_selection_after_the_wake() {
     // An open Appearance page reads the client every frame; reading it is no change.
     let resolves = root_token_resolves(&frames.ctx);
     for _ in 0..3 {
-        let _ = follow.client().view();
+        let _ = follow.view();
         let idle = frame(&mut frames, &mut follow, &app, &[]);
         assert!(!idle.synced, "nothing new in the suite");
         assert!(Arc::ptr_eq(idle.root.loaded_icon_packs(), shown.root.loaded_icon_packs()), "no pack follow");
@@ -108,7 +113,7 @@ fn the_root_takes_the_suite_selection_after_the_wake() {
     assert_eq!(root_token_resolves(&frames.ctx), resolves, "an idle frame resolves no tokens");
 
     // A pick on the page shows from the next frame, before the watcher has answered it.
-    follow.client().change(SelectionChange::mode(ModeChoice::Dark));
+    follow.choose(SelectionChange::mode(ModeChoice::Dark));
     let picked = frame(&mut frames, &mut follow, &app, &[]);
     assert!(picked.synced && picked.root.mode == ModeChoice::Dark, "the page's pick shows at once");
 }
@@ -121,10 +126,10 @@ fn a_picked_library_theme_resolves_from_its_file() {
     let mut other = store(dir.path(), "another app");
     let imported = other.import(SAMPLE_THEME_JSON.as_bytes(), false).expect("the sample imported");
     let sample = imported.record.theme.id.clone();
-    other.update(&imported.accepted, SelectionChange::pick_theme(&imported.record.theme)).expect("the sample picked");
+    other.update(&imported.accepted, Scope::Suite, SelectionChange::pick_theme(&imported.record.theme)).expect("the sample picked");
 
     let watch = SuiteWatch::inline(Store::open(&SuiteDir::at(dir.path()), StoreOptions::new("this app")), || {});
-    let mut follow = SuiteFollow::new(SuiteClient::new(watch), defaults());
+    let mut follow = SuiteFollow::new(SuiteClient::new(watch), this_app(), defaults());
     let mut frames = Frames::new();
     let app = RootEnv::new();
     let (tokens, colors): (Vec<ColorToken>, Vec<Rgba>) = sample_colors(Mode::Dark).into_iter().unzip();
@@ -149,30 +154,32 @@ fn a_picked_library_theme_resolves_from_its_file() {
     assert_eq!(root_token_resolves(&frames.ctx), resolves + 1, "and is held");
 }
 
-/// The app's own theme and mode win over the suite's; without them the suite's show again.
+/// The app's own theme and mode win over the suite's; a later choice for all apps reaches it again.
 #[trial]
 fn the_apps_own_choice_wins_over_the_suites() {
-    let mut follow = SuiteFollow::new(SuiteClient::memory(), defaults());
-    follow.client().change(SelectionChange { mode: Some(ModeChoice::Dark), ..SelectionChange::themes(ThemePair::same(id("craft.graphite"))) });
+    let mut follow = SuiteFollow::new(SuiteClient::memory(), this_app(), defaults());
+    follow
+        .client()
+        .change(Scope::Suite, SelectionChange { mode: Some(ModeChoice::Dark), ..SelectionChange::themes(ThemePair::same(id("craft.graphite"))) });
     let mut frames = Frames::new();
     let app = RootEnv::new();
     let suite = frame(&mut frames, &mut follow, &app, &[]);
     assert_eq!((suite.root.theme_id().as_str(), suite.root.mode), ("craft.graphite", ModeChoice::Dark), "the suite's");
 
-    follow.set_app_choice(Some(AppChoice::new(Some(ThemePair::same(id("craft.studio"))), Some(ModeChoice::Light), None)));
+    follow.choose(SelectionChange { mode: Some(ModeChoice::Light), ..SelectionChange::themes(ThemePair::same(id("craft.studio"))) });
     let own = frame(&mut frames, &mut follow, &app, &[]);
     assert_eq!((own.root.theme_id().as_str(), own.root.mode), ("craft.studio", ModeChoice::Light), "the app's own");
     assert_eq!(follow.client().accepted().suite.theme_dark, Some(id("craft.graphite")), "the suite's choice stays");
 
-    follow.set_app_choice(None);
+    follow.client().change(Scope::Suite, SelectionChange::themes(ThemePair::same(id("craft.graphite"))));
     let back = frame(&mut frames, &mut follow, &app, &[]);
-    assert_eq!(back.root.theme_id().as_str(), "craft.graphite", "the suite's again");
+    assert_eq!((back.root.theme_id().as_str(), back.root.mode), ("craft.graphite", ModeChoice::Light), "all apps' theme again, the app's mode");
 }
 
 /// The follow leaves the app's accent at the root.
 #[trial]
 fn the_apps_accent_survives_the_follow() {
-    let mut follow = SuiteFollow::new(SuiteClient::memory(), defaults());
+    let mut follow = SuiteFollow::new(SuiteClient::memory(), this_app(), defaults());
     let accent = [ColorToken::AccentSolid];
     let seeds = AccentSeeds::same(Rgba::rgb(0xff, 0xd8, 0x00));
     let plain = frame(&mut Frames::new(), &mut follow, &RootEnv::new(), &accent);
@@ -238,10 +245,10 @@ fn a_followed_theme_naming_an_app_icon_set_wins_over_the_shipped_icon() {
     let set_id = set.record.set.id.clone();
     let theme = SAMPLE_THEME_JSON.replacen("\"version\": 3,", "\"version\": 3,\n  \"app_icons\": \"zz-shell-icons\",", 1);
     let imported = other.import(theme.as_bytes(), false).expect("the theme imported");
-    other.update(&imported.accepted, SelectionChange::pick_theme(&imported.record.theme)).expect("the theme picked");
+    other.update(&imported.accepted, Scope::Suite, SelectionChange::pick_theme(&imported.record.theme)).expect("the theme picked");
 
     let watch = SuiteWatch::inline(Store::open(&SuiteDir::at(dir.path()), StoreOptions::new("this app")), || {});
-    let mut follow = SuiteFollow::new(SuiteClient::new(watch), defaults());
+    let mut follow = SuiteFollow::new(SuiteClient::new(watch), this_app(), defaults());
     const MASTER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="blue"/></svg>"#;
     // Inline jobs: a raster's job runs when it is queued, so it lands in the next frame.
     let host = Arc::new(

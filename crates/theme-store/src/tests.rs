@@ -6,8 +6,8 @@ use std::{fs, path::Path, time::Duration};
 use craft_theme::{AppIconSetId, ComponentSet, ContrastChoice, IconPackId, ModeChoice, MotionChoice, Selection, Size, TextSize, ThemeId, ThemePair};
 
 use crate::{
-    Accepted, FileId, FileStamp, Op, Problem, SelectionChange, SelectionError, ShownSets, Store, StoreError, StoreOptions, SuiteClient, SuiteDir,
-    SuiteWatch,
+    Accepted, FileId, FileStamp, Op, Problem, Scope, SelectionChange, SelectionError, ShownSets, Store, StoreError, StoreOptions, SuiteClient,
+    SuiteDir, SuiteWatch,
     testing::{FailAt, FailingFs, SAMPLE_THEME_JSON},
 };
 
@@ -63,7 +63,7 @@ fn a_newer_selection_is_never_overwritten() {
     assert!(matches!(store.load_selection(), Err(Problem::Selection(SelectionError::TooNew { schema_version: 3 }))));
     assert!(store.is_read_only());
     assert_eq!(store.accepted(), &last);
-    let refused = store.update(&last, whole("craft.graphite", ModeChoice::Dark));
+    let refused = store.update(&last, Scope::Suite, whole("craft.graphite", ModeChoice::Dark));
     assert!(matches!(refused, Err(StoreError::Selection(SelectionError::TooNew { .. }))));
     assert!(store.import(SAMPLE_THEME_JSON.as_bytes(), false).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), future);
@@ -77,7 +77,7 @@ fn a_damaged_selection_keeps_the_last_state_and_moves_aside_only_when_written() 
     let mut store = open(tmp.path());
     store.import(theme_json("one", "").as_bytes(), false).unwrap();
     let base = store.accepted().clone();
-    let base = store.update(&base, whole("one", ModeChoice::Light)).unwrap();
+    let base = store.update(&base, Scope::Suite, whole("one", ModeChoice::Light)).unwrap();
     // Still JSON, so its counters are salvaged.
     let damaged = r#"{"schema_version":2,"revision":40,"library_revision":7,"suite":{"theme":5}}"#;
     fs::write(&path, damaged).unwrap();
@@ -86,17 +86,17 @@ fn a_damaged_selection_keeps_the_last_state_and_moves_aside_only_when_written() 
 
     // Paths that write nothing leave it where it is: a change that matches, InUse, IdExists, a
     // failed write.
-    store.update(&base, SelectionChange::mode(ModeChoice::Light)).unwrap();
+    store.update(&base, Scope::Suite, SelectionChange::mode(ModeChoice::Light)).unwrap();
     assert!(matches!(store.delete(&id("one")), Err(StoreError::InUse(_))));
     assert!(matches!(store.import(theme_json("one", "").as_bytes(), false), Err(StoreError::IdExists(_))));
     // Moved aside, then the write fails creating its temporary file: put back.
     let mut failing = Store::open(&SuiteDir::at(tmp.path()), options().file_system(Box::new(FailingFs(FailAt::Create))));
-    assert!(failing.update(&base, SelectionChange::mode(ModeChoice::Dark)).is_err());
+    assert!(failing.update(&base, Scope::Suite, SelectionChange::mode(ModeChoice::Dark)).is_err());
     assert!(failing.take_moved_aside().is_empty());
     assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
     assert!(store.take_moved_aside().is_empty());
 
-    let next = store.update(&base, SelectionChange::mode(ModeChoice::Dark)).unwrap();
+    let next = store.update(&base, Scope::Suite, SelectionChange::mode(ModeChoice::Dark)).unwrap();
     assert_eq!((next.revision, next.library_revision), (41, 7));
     assert_eq!(next.suite, sel("one", ModeChoice::Dark).into());
     let moved = store.take_moved_aside();
@@ -124,8 +124,8 @@ fn ids_users_cant_create_never_reach_the_file_system() {
     let graphite = id("craft.graphite");
     assert!(matches!(store.save_theme(&graphite, theme_json("con", "").as_bytes(), listed), Err(StoreError::BuiltIn(_))));
     // A library theme that doesn't exist is never written as the suite's, in either slot.
-    assert!(matches!(store.update(&Accepted::default(), theme("con")), Err(StoreError::NotFound(_))));
-    assert!(matches!(store.update(&Accepted::default(), SelectionChange::theme_dark(id("gone"))), Err(StoreError::NotFound(_))));
+    assert!(matches!(store.update(&Accepted::default(), Scope::Suite, theme("con")), Err(StoreError::NotFound(_))));
+    assert!(matches!(store.update(&Accepted::default(), Scope::Suite, SelectionChange::theme_dark(id("gone"))), Err(StoreError::NotFound(_))));
     assert!(library.join("con.json").exists());
     assert!(!tmp.path().join("selection.json").exists());
 }
@@ -221,12 +221,12 @@ fn a_pack_a_suite_theme_names_is_not_deleted() {
     store.import_icon_pack(pack_json("rounded", 1).as_bytes(), false).unwrap();
     store.import(theme_json("one", r#","icon_pack":"rounded""#).as_bytes(), false).unwrap();
     let base = store.accepted().clone();
-    let base = store.update(&base, SelectionChange::theme_dark(id("one"))).unwrap();
+    let base = store.update(&base, Scope::Suite, SelectionChange::theme_dark(id("one"))).unwrap();
     assert!(matches!(store.delete_icon_pack(&pack_id("rounded")), Err(StoreError::InUse(_))));
     assert!(tmp.path().join("icons").join("rounded.json").exists());
     assert!(matches!(store.delete_icon_pack(&pack_id("craft.lucide")), Err(StoreError::BuiltIn(_))));
 
-    store.update(&base, SelectionChange::theme_dark(id("craft.graphite"))).unwrap();
+    store.update(&base, Scope::Suite, SelectionChange::theme_dark(id("craft.graphite"))).unwrap();
     store.delete_icon_pack(&pack_id("rounded")).unwrap();
     assert!(!tmp.path().join("icons").join("rounded.json").exists());
     assert!(matches!(store.export_icon_pack(&pack_id("rounded")), Err(StoreError::NotFound(_))));
@@ -269,7 +269,7 @@ fn the_watch_follows_the_packs_the_suite_theme_names() {
     store.import_icon_pack(pack_json("rounded", 1).as_bytes(), false).unwrap();
     store.import(theme_json("one", r#","icon_pack":"rounded""#).as_bytes(), false).unwrap();
     let base = store.accepted().clone();
-    store.update(&base, SelectionChange::theme_dark(id("one"))).unwrap();
+    store.update(&base, Scope::Suite, SelectionChange::theme_dark(id("one"))).unwrap();
 
     let watch = SuiteWatch::inline(open(tmp.path()), || {});
     let versions = |watch: &SuiteWatch| watch.snapshot().active_packs.iter().map(|r| (r.pack.id.clone(), r.pack.version)).collect::<Vec<_>>();
@@ -355,7 +355,7 @@ fn app_icon_sets_are_library_files_of_their_own() {
     assert_eq!(missing.missing_app_icons, Some(set_id("nowhere")));
     store.import(theme_json("one", r#","app_icons":"aurora""#).as_bytes(), false).unwrap();
     let base = store.accepted().clone();
-    store.update(&base, SelectionChange::theme_dark(id("one"))).unwrap();
+    store.update(&base, Scope::Suite, SelectionChange::theme_dark(id("one"))).unwrap();
     assert!(matches!(store.delete_app_icons(&set_id("aurora")), Err(StoreError::InUse(_))));
     store.delete_app_icons(&set_id("aurora-2")).unwrap();
 
@@ -435,4 +435,50 @@ fn adding_a_shared_theme_installs_its_sets() {
     let fresh = shared_theme_json("shared", &pack_json("fresh", 1), &set_json("aurora", 1));
     assert!(matches!(store.import(fresh.as_bytes(), false), Err(StoreError::IdExists(_))));
     assert!(!tmp.path().join("icons").join("fresh.json").exists());
+}
+
+/// Two apps on one suite folder: one app's own choice reaches neither the other app nor the suite, and a field of it
+/// conflicts only with another write of the same app's same field.
+#[trial]
+fn an_app_write_leaves_the_suite_and_the_other_apps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut a, mut b) = (open(tmp.path()), open(tmp.path()));
+    let (photocraft, wordcraft) = (Scope::App(app("photocraft")), Scope::App(app("wordcraft")));
+    let base = a.accepted().clone();
+    let suite = a.update(&base, Scope::Suite, theme("craft.graphite")).unwrap();
+    let mine =
+        a.update(&suite, photocraft.clone(), SelectionChange::theme_dark(id("craft.studio")).then(SelectionChange::mode(ModeChoice::Dark))).unwrap();
+    assert_eq!(mine.suite, suite.suite, "the suite is unchanged");
+    assert_eq!(mine.choice(&wordcraft), suite.suite, "the other app still follows the suite");
+    assert_eq!(mine.choice(&photocraft).theme_light, Some(id("craft.graphite")), "a field the app leaves unset follows the suite");
+    // B wrote nothing since `suite`: its change of the same field of another app merges; of the same app conflicts.
+    b.load_selection().unwrap();
+    let theirs = b.update(&suite, wordcraft.clone(), SelectionChange::mode(ModeChoice::Light)).unwrap();
+    assert_eq!(theirs.choice(&photocraft).mode, Some(ModeChoice::Dark));
+    let refused = b.update(&suite, photocraft, SelectionChange::mode(ModeChoice::Light));
+    assert!(matches!(refused, Err(StoreError::Conflict { scope, .. }) if scope == Scope::App(app("photocraft"))));
+}
+
+/// Using a library theme anywhere shows it in the apps; a theme in use can't be hidden or deleted; deleting a shown
+/// theme drops it from the list.
+#[trial]
+fn use_shows_a_theme_and_a_theme_in_use_cant_be_hidden_or_deleted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = open(tmp.path());
+    store.import(theme_json("one", "").as_bytes(), false).unwrap();
+    store.import(theme_json("two", "").as_bytes(), false).unwrap();
+    assert!(store.accepted().shown.is_empty(), "new library themes start hidden");
+    let base = store.accepted().clone();
+    let used = store.update(&base, Scope::App(app("photocraft")), SelectionChange::theme_dark(id("one"))).unwrap();
+    assert!(used.shown.contains(&id("one")));
+    assert!(matches!(store.show_in_apps(&id("one"), false), Err(StoreError::InUse(_))));
+    assert!(matches!(store.delete(&id("one")), Err(StoreError::InUse(_))), "an app's own choice keeps its theme");
+    assert!(matches!(store.show_in_apps(&id("craft.graphite"), false), Err(StoreError::BuiltIn(_))));
+    assert!(store.show_in_apps(&id("two"), true).unwrap().shown.contains(&id("two")));
+    let deleted = store.delete(&id("two")).unwrap();
+    assert!(!deleted.shown.contains(&id("two")));
+}
+
+fn app(s: &str) -> craft_theme::AppId {
+    craft_theme::AppId::parse(s).unwrap()
 }

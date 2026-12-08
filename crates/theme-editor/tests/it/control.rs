@@ -185,7 +185,7 @@ fn shared_command_ids_run_the_gui_action() {
     let file = craft_theme::format::parse_shared(&std::fs::read(dir.path().join("out.json")).unwrap()).unwrap();
     assert_eq!(file.theme.id, id("mine"), "Export writes the theme file");
 
-    let used = window.execute("themeWorkspace.useInAllApps", json!({ "theme": "mine" }));
+    let used = window.execute("themeWorkspace.use", json!({ "theme": "mine" }));
     assert_eq!(used["ok"], json!(true), "{used}");
     assert_eq!(window.suite.accepted().suite.theme_dark, Some(id("mine")), "the suite's dark theme is mine");
 

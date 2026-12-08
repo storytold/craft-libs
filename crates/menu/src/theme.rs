@@ -2,12 +2,15 @@
 //! that steps to the next mode.
 //!
 //! The Mac layout puts the submenu in the app menu ([`crate::ItemRole::Appearance`]); Windows and
-//! Linux keep it where the app puts it. Choosing a row reports [`THEME_COMMAND`] with the choice;
-//! the app stores it and installs the theme. The app passes the theme rows, so this crate needs
-//! no theme store.
+//! Linux keep it where the app puts it. Choosing a row reports [`THEME_COMMAND`] with the choice.
+//!
+//! An app that follows the suite builds the menu with [`ThemeMenu::of`] from its follow's themes and selection
+//! (`SuiteFollow::themes`, `SuiteFollow::selection`) and writes a pick with
+//! `follow.choose(choice.change(follow.selection()))`: the app's own choice, so a pick changes only that app.
 
 use craft_keymap::CommandRef;
-use craft_theme::ThemeId;
+use craft_theme::{ModeChoice, Selection, ThemeDef, ThemeId, Variants};
+use craft_theme_store::SelectionChange;
 
 use crate::model::{Item, ItemRole, Node, tidy};
 
@@ -56,6 +59,22 @@ impl ThemeChoice {
         Some(ThemeChoice::Theme { id, dark })
     }
 
+    /// The change of the app's own choice this row makes, from what the app shows: Sync with System follows the
+    /// system's mode; a theme row puts the theme in its mode's slot and shows that mode; Next Mode steps System,
+    /// Light, Dark, System.
+    pub fn change(&self, shown: &Selection) -> SelectionChange {
+        match self {
+            ThemeChoice::System => SelectionChange::mode(ModeChoice::System),
+            ThemeChoice::Theme { id, dark: true } => SelectionChange::theme_dark(id.clone()).then(SelectionChange::mode(ModeChoice::Dark)),
+            ThemeChoice::Theme { id, dark: false } => SelectionChange::theme_light(id.clone()).then(SelectionChange::mode(ModeChoice::Light)),
+            ThemeChoice::NextMode => SelectionChange::mode(match shown.mode {
+                ModeChoice::System => ModeChoice::Light,
+                ModeChoice::Light => ModeChoice::Dark,
+                ModeChoice::Dark => ModeChoice::System,
+            }),
+        }
+    }
+
     /// The command that makes this choice.
     pub fn command(&self) -> CommandRef {
         let params = match self {
@@ -102,6 +121,28 @@ impl ThemeMenu {
     /// The menu of `rows` (light and dark in the order shown), with `current` selected.
     pub fn new(rows: Vec<ThemeRow>, current: ThemeChoice) -> Self {
         ThemeMenu { rows, current, favorites: Vec::new() }
+    }
+
+    /// The menu of `themes` (built-ins and the library themes shown in apps, as `SuiteFollow::themes` lists them) with
+    /// what the app shows selected: a Light row for each theme with a light variant and a Dark row for each with a
+    /// dark one, named by the theme; Sync with System when the mode follows the system, else the theme of the mode
+    /// shown.
+    pub fn of(themes: &[ThemeDef], shown: &Selection) -> Self {
+        let has = |theme: &ThemeDef, dark: bool| {
+            matches!((theme.variants, dark), (Variants::Both, _) | (Variants::DarkOnly, true) | (Variants::LightOnly, false))
+        };
+        let rows = [false, true]
+            .into_iter()
+            .flat_map(|dark| {
+                themes.iter().filter(move |theme| has(theme, dark)).map(move |theme| ThemeRow::new(theme.id.clone(), dark, theme.name.as_str()))
+            })
+            .collect();
+        let current = match shown.mode {
+            ModeChoice::System => ThemeChoice::System,
+            ModeChoice::Light => ThemeChoice::theme(shown.theme.light.clone(), false),
+            ModeChoice::Dark => ThemeChoice::theme(shown.theme.dark.clone(), true),
+        };
+        ThemeMenu::new(rows, current)
     }
 
     /// The themes [`ThemeMenu::favorite_items`] lists.

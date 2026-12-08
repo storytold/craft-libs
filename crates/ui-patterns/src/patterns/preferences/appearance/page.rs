@@ -1,4 +1,4 @@
-//! `AppearancePage`: the Appearance group of Preferences over the suite's shared selection.
+//! `AppearancePage`: the Appearance group of Preferences over the app's own choice in the suite's shared selection.
 
 use super::chip::ThemeChip;
 use crate::choice::RadioGroup;
@@ -71,15 +71,17 @@ impl Outcome for AppearancePageOutput {
 /// The Appearance group of Preferences > Interface over the suite's shared selection, after PhotoCraft's page.
 ///
 /// Rows, top to bottom, with the labels at the start: Appearance Mode (Sync with system, Dark, Light), Light Theme and
-/// Dark Theme (a row of [`ThemeChip`]s each: the built-in themes, then the library's, each in the rows for the modes it
-/// has; "Active" after the chips of the row for the mode the app shows now), Size (Compact, Comfortable), UI Font Size
+/// Dark Theme (a row of [`ThemeChip`]s each: the built-in themes, then the library themes shown in the apps, each in the
+/// rows for the modes it has; "Active" after the chips of the row for the mode the app shows now), Size (Compact, Comfortable), UI Font Size
 /// (the [`TextSize`] steps), Contrast and Motion (Sync with system, Standard or Full, High or Reduced). An app that keeps
 /// its own appearance shows only what it keeps: the `size`, `text_size` and `contrast` props leave those rows out, and
 /// `can_favorite` the favourite stars and their menu.
 ///
-/// The page edits the bound draft, a [`SelectionChange`] the Preferences model keeps; the chips and lists show
-/// [`SuiteClient::shown`] (through the [`SuiteView`]) with the draft applied. Nothing reaches the suite until the window applies: the model's
-/// `apply` calls `client.change(draft)`, its `cancel` clears the draft. Each chip row is one radio group: one Tab
+/// The page edits the bound draft, a [`SelectionChange`] the Preferences model keeps; the chips and lists show the
+/// app's own choice over the suite's ([`SuiteClient::shown`] for the app's scope, through the [`SuiteView`]) with the
+/// draft applied. Nothing is written until the window applies: the model's `apply` writes the draft to the app's own
+/// choice (`SuiteFollow::choose`, or `client.change(Scope::App(..), draft)`), so only this app changes; its `cancel`
+/// clears the draft. Each chip row is one radio group: one Tab
 /// stop, arrows move, Space, Enter or a click picks; a chip's context menu (the Menu key and Shift+F10 open it) has Add to
 /// Favorites / Remove from Favorites, the keyboard path to the star.
 #[must_use = "show the page with `show`"]
@@ -109,7 +111,7 @@ pub struct AppearancePage<'a> {
 }
 
 impl<'a> AppearancePage<'a> {
-    /// The page over the suite `suite` (from [`SuiteClient::view`]), editing `draft`.
+    /// The page over the app's choice `suite` (from `SuiteFollow::view` or [`SuiteClient::view`]), editing `draft`.
     pub fn new(suite: &'a SuiteView, draft: Bind<'a, SelectionChange>) -> Self {
         AppearancePage { suite, draft, favorites: &[], can_favorite: true, size: true, text_size: true, contrast: true, system_dark: false }
     }
@@ -198,10 +200,9 @@ impl<'a> AppearancePage<'a> {
     }
 }
 
-/// The built-in themes, then the library's.
+/// The built-in themes, then the library themes shown in the apps.
 fn themes(suite: &SuiteView) -> Vec<ThemeDef> {
-    let library = suite.snapshot.index.iter().map(|entry| &entry.theme);
-    craft_theme::builtins().iter().chain(library).cloned().collect()
+    suite.snapshot.app_themes()
 }
 
 /// A row of `label` and a select over `entries`; the option picked this pass.

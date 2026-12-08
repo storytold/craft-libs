@@ -3493,6 +3493,7 @@ dependencies = [
  "craft-keymap",
  "craft-quit",
  "craft-theme",
+ "craft-theme-store",
  "craft-ui",
  "craft-ui-test-kit",
  "craft-window",
@@ -3502,6 +3503,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

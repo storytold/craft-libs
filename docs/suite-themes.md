@@ -161,14 +161,17 @@ contrasts, except the soft themes in standard contrast.
 
 ## Selection
 
-The suite has one selection, in `selection.json` of the suite folder. Each field is set once a
-user picks it in some app; unset fields come from each app's own defaults, so one app's default
-never reaches the others.
+The suite has one selection, in `selection.json` of the suite folder: the suite's choice ("All apps"), each app's own
+choice, and the library themes shown in the apps. Each field is set once a user picks it; an app shows its own
+choice's field, else the suite's, else its own default, so one app's default never reaches the others.
 
 ```json
 { "schema_version": 2, "revision": 17, "library_revision": 4,
   "suite": { "theme": { "light": "craft.artcraft", "dark": "craft.graphite" },
-             "mode": "system", "contrast": "system", "size": "compact", "text_size": "default" },
+             "mode": "system", "contrast": "system", "size": "compact", "text_size": "small" },
+  "apps": { "photocraft": { "theme": { "dark": "hot-dog-stand" }, "mode": "dark" },
+            "wordcraft": { "mode": "light" } },
+  "shown": ["hot-dog-stand"],
   "written_by": "pdfcraft 0.15.0" }
 ```
 
@@ -177,14 +180,25 @@ never reaches the others.
 | `suite.theme.light`, `suite.theme.dark` | a theme id per mode; each slot optional |
 | `suite.mode` | `light`, `dark`, `system` |
 | `suite.contrast` | `standard`, `high`, `system` |
+| `suite.motion` | `full`, `reduced`, `system` |
 | `suite.size` | `compact`, `comfortable` |
-| `suite.text_size` | `small`, `default`, `large`, `larger` |
+| `suite.text_size` | `tiny`, `small`, `medium`, `large` |
+| `apps.<app id>` | the app's own choice: the same fields as `suite`, each optional; the key is the app's `AppInfo::id` |
+| `shown` | the library themes shown in the apps' theme menus and pages ("Show in apps"); built-ins are always shown |
 
 - Picking a two-variant theme sets both slots; a single-variant theme sets only its own mode's
   slot.
+- A write names its scope (`Scope::Suite` or `Scope::App(id)`) and merges field by field into that choice. A suite
+  write also clears the fields it sets from every app's own choice, so "All apps" reaches every app; an app's
+  choice left with no field is removed and the app follows the suite again.
+- Picking a library theme in any scope adds it to `shown`. New library themes start hidden. The apps list the
+  built-ins, the `shown` themes and every library theme in use (`Accepted::shown_in_apps`). A file without `shown`
+  reads as the suite's library themes. A theme in use can't be hidden or deleted (`InUse`); deleting a theme drops
+  it from `shown`.
 - Version 1 files (`suite.theme` a string, `mode` only) are read by putting the theme in both
   slots; the next write is version 2. A `schema_version` of 3 or above is refused and never
-  changed. Keys the app doesn't know are kept on every write.
+  changed. Keys the app doesn't know are kept on every write, in `suite` and each app entry too, so builds
+  that predate `apps` and `shown` keep them.
 - No `selection.json` means nobody has chosen anything. An app writes it only when the user
   picks, never on first start.
 
@@ -195,9 +209,9 @@ never reaches the others.
   overrides, read from its `sizes.json` with `AppSizes::parse`: base values (`size.control.md`,
   `space.gap.row`, `radius.button`, `typography.body.size`) that derived sizes follow. `all`, `compact` and `comfortable` hold the paths; a size set's
   own map wins over `all`. Themes don't set sizes.
-- Each app keeps an `AppChoice { theme, mode, size }` in its own preferences for "use a
-  different theme / mode / size in this app"; `apply` lays it over the suite's selection. It has no `Default`:
-  the app states what a fresh install shows.
+- An app's own choice is its `apps` entry, not a preference: `Accepted::choice(&Scope::App(id))` is
+  `suite.with_app(&entry)`, the app's fields over the suite's, and `SuiteClient::shown(&scope)` adds the changes on
+  their way. The component set is never stored; it is `AppDefaults::set`.
 - `resolve_selection(&selection, system, fallback_mode, &defaults, app, lookup)`, with `lookup` a
   `&mut dyn FnMut(&ThemeId) -> Option<ThemeDef>` (`&mut |id| store.theme(id)`), returns
   `Shown { theme, appearance, resolved, notices }`. `System` mode or contrast uses what the OS
@@ -207,10 +221,15 @@ never reaches the others.
   app default's slot, then to `SUITE_DEFAULT`, with an `UnknownTheme` notice. A single-variant theme in the other mode's slot shows its own variant
   (notice `OnlyVariant`).
 - A UI app follows the suite through `craft::ui::shell::SuiteFollow` (craft-framework.md 2.2): it holds the app's
-  `SuiteClient`, its `AppDefaults` and its `AppChoice`, and puts the result into the app's `RootEnv` each frame, a
+  `SuiteClient`, its app id and its `AppDefaults`, and puts the result into the app's `RootEnv` each frame, a
   library theme as its definition (`RootEnv::set_library_theme`), and the library icon packs and app-icon sets its
   themes name (`RootEnv::set_icon_packs`, `RootEnv::set_app_icon_sets`). A theme editor's preview drops the user's
   accent with `ThemeScope::without_accent`.
+- The app's Appearance menu is `craft::menu::ThemeMenu::of(&follow.themes(), follow.selection())`: a Light row for
+  each theme with a light variant, a Dark row for each with a dark one. A row's `ThemeChoice::change` goes to
+  `follow.choose`, which writes the app's own choice: a theme row sets that mode's slot and the mode, Sync with System
+  sets the mode to `system`, Next Mode steps System, Light, Dark. The Appearance page (`AppearancePage`) shows
+  `follow.view()` and its draft goes to `follow.choose` too. A pick in one app changes only that app.
 - An app ships its icon on its host (`HostBuilder::app_icon(AppIconSource)`: the SVG master and optional 16, 24 and
   32 point drawings, each `include_bytes!` of an `assets/app-icon/` file). The app's icon is the entry for its
   `AppInfo::id` in the app-icon set the shown theme names, else the shipped one (`EnvView::app_icon`). The window
@@ -369,10 +388,11 @@ is taken by other content is added as `<id>-<n>`, and the stored theme names the
 ### Watching
 
 Apps use `SuiteWatch::open(dir, options, wake)`, which owns the store on a worker thread and
-publishes an immutable `Snapshot` (`accepted`, `index`, `active`, `app_theme`, `packs`,
+publishes an immutable `Snapshot` (`accepted`, `index`, `active`, `packs`,
 `active_packs`, `app_icon_sets`, `active_app_icons`, `problems`, `results`, `generation`).
-`active_packs` and `active_app_icons` hold the library icon packs and app-icon sets the suite's and
-the app's themes name, and also those named by `Op::Shown` (`SuiteClient::set_shown`), the ones
+`active` holds the library themes the suite and the apps' own choices use; `Snapshot::app_themes()` is the list the
+apps' menus and pages show. `active_packs` and `active_app_icons` hold the library icon packs and app-icon sets those
+themes name, and also those named by `Op::Shown` (`SuiteClient::set_shown`), the ones
 an app shows besides its themes' own, such as an open draft's. The worker checks the stamp of `selection.json` and of the themes, packs and
 sets in use every 500 ms, compares bytes every 10 s, and lists the library's files only when
 `library_revision` changes or on `Op::Rescan`. Each change publishes a snapshot and
@@ -382,7 +402,7 @@ Each frame the app compares `generation()` (one atomic load) with its cache key 
 styles only when it changed. Changes go through `request(Op)`: `Update`, `Import`, `Save`,
 `Delete`, `Export`, their icon pack counterparts `ImportPack`, `SavePack`, `DeletePack` and
 `ExportPack`, their app-icon set counterparts `ImportAppIcons`, `SaveAppIcons`, `DeleteAppIcons` and
-`ExportAppIcons`, `Rescan`, `AppTheme` and `Shown`; the result appears in `snapshot().result(id)`. `SuiteWatch::memory()`
+`ExportAppIcons`, `ShowInApps`, `Rescan` and `Shown`; the result appears in `snapshot().result(id)`. `SuiteWatch::memory()`
 runs without a thread, applying each request before it returns.
 
 The lock file and revision protocol follow
@@ -502,7 +522,7 @@ Issues row's Show outlines the places of its pair.
 An edit writes to the scope (`Scope`: an app or all apps, and standard or high contrast). All Apps writes the theme's
 values, which every app shows; one app writes that app's section. Theme › Scope picks it, Theme › Remove App Values
 deletes the section's values, and Theme › Use in All Apps puts the theme in the suite's light and dark slots by its
-variants. The mode link (`ModeLink`, the sun and moon icons joined) makes an edit write every mode or only the mode shown. Theme › Variants sets Light
+variants (agents: `themeWorkspace.use {theme, app?, mode?}`, which also writes one app's own choice or one mode). The mode link (`ModeLink`, the sun and moon icons joined) makes an edit write every mode or only the mode shown. Theme › Variants sets Light
 and Dark, Light Only or Dark Only.
 
 ### Issues and Fix Contrast

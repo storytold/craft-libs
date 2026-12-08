@@ -13,7 +13,7 @@ use crate::thumbnail::{Specimen, Specimens};
 use craft_behavior::{IconId, keyed};
 use craft_theme::code::base_code;
 use craft_theme::{AppIconSetId, IconPackId, SuiteChoice, ThemeId, Variants};
-use craft_theme_store::{AppIconsEntry, FileId, Op, PackEntry, SelectionChange, Snapshot, StoreError, SuiteClient};
+use craft_theme_store::{AppIconsEntry, FileId, Op, PackEntry, Scope, SelectionChange, Snapshot, StoreError, SuiteClient};
 use craft_ui::bars::BreadcrumbBar;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{
@@ -498,11 +498,14 @@ impl LibraryHost {
                 let variants = client.snapshot().index.iter().find(|entry| entry.id == id).map(|entry| entry.theme.variants);
                 let light = SelectionChange::theme_light(id.clone());
                 let dark = SelectionChange::theme_dark(id);
-                client.change(match variants {
-                    Some(Variants::LightOnly) => light,
-                    Some(Variants::DarkOnly) => dark,
-                    _ => light.then(dark),
-                });
+                client.change(
+                    Scope::Suite,
+                    match variants {
+                        Some(Variants::LightOnly) => light,
+                        Some(Variants::DarkOnly) => dark,
+                        _ => light.then(dark),
+                    },
+                );
             }
             LibraryAction::Delete(id) => {
                 let name = name_of(client.snapshot(), &id);
@@ -592,10 +595,10 @@ impl LibraryHost {
             })
             .collect();
         **state = LibraryState {
-            shown: client.shown(),
+            shown: client.shown(&Scope::Suite),
             refused: self.refused.clone(),
             conflict: client.conflict().is_some(),
-            failure: client.failure().map(|(_, error)| error.to_string()),
+            failure: client.failure().map(|(_, _, error)| error.to_string()),
             snapshot: Some(snapshot),
             specimens,
             themes,
