@@ -1,12 +1,13 @@
 //! Stories of `NumberField`.
 
-use super::{NamedOr, NumberField, NumberLook, NumberName, NumberPick, NumberPrecision, StepArrows, UnitPlacement};
+use super::{NamedOr, NumberField, NumberFit, NumberLook, NumberName, NumberPick, NumberPrecision, StepArrows, UnitPlacement};
 use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Validity};
 use crate::display::Text;
 use crate::form::{Field, FieldGroup};
 use crate::layout_components::Row;
 use crate::runtime::env::{Env, InchSpelling, LengthUnits, Message, UnitKind, with_env};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
+use crate::text::FieldLook;
 use craft_behavior::{Mixed, NumberCodec, Reader};
 use craft_theme::ControlSize;
 use egui::{Key, Modifiers, Ui};
@@ -19,8 +20,35 @@ const RANGE: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 /// The range of the Invalid rows: the value 7 lies inside it.
 const COLUMNS: std::ops::RangeInclusive<f64> = 1.0..=12.0;
 
+#[story(NumberField<'static>, covers = [], drive = Drive::Never)]
+fn number_field_inline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    NumberField::new("Distance", data.bind("distance", Some(SIZE))).unit("px").look(crate::text::FieldLook::Inline).show(ui).edit.into()
+}
+
+/// Moves the pointer over the Distance field.
+fn hover_distance(fixture: &mut Fixture) {
+    if let Some(field) = fixture.by_label("Distance") {
+        fixture.frame(vec![pointer::moved(field.center())]);
+    }
+    fixture.idle(2);
+}
+
+/// An inline field under the pointer at the app's [`InlineHover::Plain`](crate::style::InlineHover::Plain): no hover
+/// fill, its text alone under the pointer (FilmCraft's hot numbers).
+#[story(NumberField<'static>, covers = [], drive = Drive::Custom(hover_distance), title = "Inline, plain hover")]
+fn number_field_inline_plain_hover(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::style::InlineHover::Plain);
+        },
+        |ui| NumberField::new("Distance", data.bind("distance", Some(SIZE))).unit("px").look(crate::text::FieldLook::Inline).show(ui).edit,
+    )
+    .into()
+}
+
 /// A row of the states story, in the group's form rows.
-fn row(label: &'static str) -> Field {
+fn row(label: &'static str) -> Field<'static> {
     Field::new(label).id_salt(label)
 }
 
@@ -241,17 +269,18 @@ fn number_field_snapped(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     NumberField::new("Size", data.bind("snapped", Some(SIZE))).range(RANGE).step(5.0).snap_typed(true).show(ui).edit.into()
 }
 
-/// Fields in the inline look ([`NumberLook::Inline`]): the number and its unit one run at the field's start, at rest,
-/// mixed and disabled. The drive types into the first, so its caret and selection run through the unit too.
-fn inline_fields(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+/// Fields in the inline look ([`NumberLook::Inline`], the number and its unit one run at the field's start) or the
+/// plain look ([`NumberLook::Plain`], that run at the field's end with no box at rest), at rest, mixed and disabled.
+/// The drive types into the first, so its caret and selection run through the unit too.
+fn run_fields(ui: &mut Ui, data: &mut StoryData, look: NumberLook) -> StoryOutput {
     let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0);
     let out = with_env(
         ui,
         |overrides| {
-            overrides.values.set(NumberLook::Inline);
+            overrides.values.set(look);
         },
         |ui| {
-            FieldGroup::new("Inline number fields")
+            FieldGroup::new(if look == NumberLook::Plain { "Plain number fields" } else { "Inline number fields" })
                 .show(ui, |ui, _| {
                     let first = row("Length").show(ui, |ui, _| NumberField::length("Width", data.bind("width", Some(720.0)), lengths).show(ui).edit);
                     row("Angle").show(ui, |ui, _| {
@@ -275,8 +304,31 @@ fn inline_fields(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 #[story(NumberField<'static>, covers = [], drive = Drive::Type("42"), title = "Inline unit")]
-fn number_field_inline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    inline_fields(ui, data)
+fn number_field_inline_typed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    run_fields(ui, data, NumberLook::Inline)
+}
+
+/// A pair of inline fields fitted to their values ([`NumberFit::Value`]), as a property row's "960.0 540.0": each takes
+/// the room of its number, not of its range's ends. The drive types a longer number into the first, which widens.
+#[story(NumberField<'static>, covers = [], drive = Drive::Type("12345.5"), title = "Fitted to the value")]
+fn number_field_fitted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let out = Row::new().show(ui, |ui, _| {
+        let first = NumberField::new("Position X", data.bind("x", Some(960.0)))
+            .range(-100_000.0..=100_000.0)
+            .fixed_decimals(1)
+            .look(FieldLook::Inline)
+            .fit(NumberFit::Value)
+            .show(ui)
+            .edit;
+        NumberField::new("Position Y", data.bind("y", Some(540.0)))
+            .range(-100_000.0..=100_000.0)
+            .fixed_decimals(1)
+            .look(FieldLook::Inline)
+            .fit(NumberFit::Value)
+            .show(ui);
+        first
+    });
+    out.inner.map(StoryOutput::from).unwrap_or_default()
 }
 
 /// Focuses the first field with Tab: its whole run selected.
@@ -287,7 +339,17 @@ fn focus_first(fixture: &mut Fixture) {
 
 #[story(NumberField<'static>, covers = [], drive = Drive::Custom(focus_first), title = "Inline unit, focused")]
 fn number_field_inline_focused(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    inline_fields(ui, data)
+    run_fields(ui, data, NumberLook::Inline)
+}
+
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Plain value")]
+fn number_field_plain(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    run_fields(ui, data, NumberLook::Plain)
+}
+
+#[story(NumberField<'static>, covers = [], drive = Drive::Custom(focus_first), title = "Plain value, focused")]
+fn number_field_plain_focused(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    run_fields(ui, data, NumberLook::Plain)
 }
 
 /// Fields at the measured precision ([`NumberPrecision::Measured`]): a percentage reads whole, a length to a thousandth
@@ -327,6 +389,36 @@ fn precision_fields(ui: &mut Ui, data: &mut StoryData, precision: NumberPrecisio
         },
     );
     out.flatten().map(StoryOutput::from).unwrap_or_default()
+}
+
+/// Fields at the stepped precision ([`NumberPrecision::Stepped`]): each writes its step's decimals in full.
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Stepped precision")]
+fn number_field_stepped(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let out = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(NumberPrecision::Stepped);
+        },
+        |ui| {
+            FieldGroup::new("Stepped precision")
+                .show(ui, |ui, _| {
+                    let first = row("Tenths").show(ui, |ui, _| {
+                        NumberField::new("Level", data.bind("level", Some(0.0))).range(-96.0..=15.0).step(0.1).unit("dB").show(ui).edit
+                    });
+                    row("Hundredths").show(ui, |ui, _| {
+                        NumberField::new("Ratio", data.bind("ratio", Some(1.0))).range(RANGE).step(0.01).show(ui);
+                    });
+                    first.inner
+                })
+                .inner
+        },
+    );
+    out.flatten().map(StoryOutput::from).unwrap_or_default()
+}
+
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Floor text")]
+fn number_field_floor_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    NumberField::new("Level", data.bind("floor", Some(-96.0))).range(-96.0..=15.0).floor_text("−∞").unit("dB").show(ui).edit.into()
 }
 
 /// Lengths in inches under the inch mark ([`InchSpelling::Mark`]), in the inline look: a slide editor's size fields,
