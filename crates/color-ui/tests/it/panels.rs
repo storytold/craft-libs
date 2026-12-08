@@ -18,12 +18,12 @@ use craft_ui::choice::SwatchTable;
 use craft_ui::contract::Role;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
-use craft_ui::layout_components::Stack;
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::{Label, Scale};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::moved;
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::testing::{Fixture, Room, Target, trial};
 use egui::{Key, Modifiers, Vec2};
 
 const RED: Srgba = Srgba::rgb(1.0, 0.0, 0.0);
@@ -1039,6 +1039,39 @@ fn a_fill_stroke_recent_pick_drops_the_rows_kept_hue() {
     let recent = fixture.by_label(&grey.to_hex()).expect("the recent chip is named by its hex");
     fixture.click(&recent).settle();
     assert_eq!(hue_value(&mut fixture), "0", "the pick drops the kept hue {stepped}");
+}
+
+/// The FillStroke panel in a host sized by its content (a floating Color panel) with `count` Recent Colors chips at
+/// `scale`: the right edge and height of the hex field, and the rects of the chips.
+fn recent_row(count: usize, scale: f32) -> (f32, f32, Vec<egui::Rect>) {
+    let recent: Vec<Srgba> = (0..count).map(|i| Srgba::rgb(i as f32 / count as f32, 0.3, 0.6)).collect();
+    let chips = recent.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = ColorPanelState::default();
+        let _ = Row::new().show(ui, |ui, _| {
+            let _ = Stack::new().show(ui, |ui, _| {
+                let _ = ColorPanel::new(Bind::bound(&mut state), [RED, BLUE]).layout(ColorPanelLayout::FillStroke).recent(&chips).show(ui);
+            });
+        });
+    });
+    fixture.scale(Scale::new(scale)).in_room(Room::Window).settle();
+    let hex = fixture.by_label("Hex color").expect("the hex field").rect;
+    let cells = recent.iter().map(|color| fixture.by_label(&color.to_hex()).expect("a recent chip is named by its hex").rect).collect();
+    (hex.right(), hex.height(), cells)
+}
+
+/// The FillStroke panel's Recent Colors are small swatch cells, shorter than the hex field's control height, and a
+/// long list wraps them in rows under the panel's other controls instead of widening a panel sized by its content.
+#[trial]
+fn a_fill_stroke_panels_recent_colors_are_small_cells_that_wrap_without_widening_the_panel() {
+    for scale in [1.0, 2.0] {
+        let (right, control, one) = recent_row(1, scale);
+        let (wide_right, _, many) = recent_row(30, scale);
+        assert!((wide_right - right).abs() <= 0.5, "x{scale}: 30 chips leave the panel as wide as one ({right} then {wide_right})");
+        assert!(one[0].height() < control - 0.5, "x{scale}: a chip ({:?}) is shorter than a control ({control})", one[0]);
+        assert!(many.iter().all(|cell| cell.right() <= right + 0.5), "x{scale}: every chip fits left of {right}: {many:?}");
+        assert!(many.last().is_some_and(|last| last.top() > many[0].bottom() - 0.5), "x{scale}: the chips wrap to a second row: {many:?}");
+    }
 }
 
 /// In a host sized by its content (a floating Color panel) the FillStroke spectrum is as tall as its end boxes stacked,

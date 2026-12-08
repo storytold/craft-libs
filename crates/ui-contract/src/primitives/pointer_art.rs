@@ -28,9 +28,10 @@ pub enum DrawingCursorLook {
     #[default]
     Themed,
     /// Every pointer in black and white, none in an accent: black selection arrow, white direct-selection arrow and
-    /// hand, a cross with an open centre, and the precise painting crosshair, tool icons and drawn strokes in black on
-    /// a white halo; the other pointers in white on a black halo. Badges take their pointer's colours; a brush ring
-    /// toned by its backdrop keeps its tone, its badge in the ring's colour over an opaque halo.
+    /// hand, a cross with an open centre, and the precise painting crosshair, tool icons, drawn strokes and the I-beam,
+    /// type and path-text pointers in black on a white halo; the other pointers in white on a black halo. Badges take
+    /// their pointer's colours; a brush ring toned by its backdrop keeps its tone, its badge in the ring's colour over an
+    /// opaque halo.
     Monochrome,
 }
 
@@ -48,7 +49,16 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
     let monochrome = env.values.get::<DrawingCursorLook>() == DrawingCursorLook::Monochrome;
     let cross = matches!(cursor, PaintedCursor::Crosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. });
     let black = cross
-        || matches!(cursor, PaintedCursor::Tool { .. } | PaintedCursor::PreciseCrosshair | PaintedCursor::FourDots | PaintedCursor::Strokes { .. });
+        || matches!(
+            cursor,
+            PaintedCursor::Tool { .. }
+                | PaintedCursor::PreciseCrosshair
+                | PaintedCursor::FourDots
+                | PaintedCursor::Strokes { .. }
+                | PaintedCursor::IBeam
+                | PaintedCursor::TypeOn { .. }
+                | PaintedCursor::PathText { .. }
+        );
     let tone = match cursor {
         PaintedCursor::Circle { tone, .. } | PaintedCursor::Outline { tone, .. } | PaintedCursor::SmallTip { tone, .. } => *tone,
         _ => RingTone::Themed,
@@ -177,9 +187,12 @@ const COUNT_FLAG: f32 = 0.5;
 const COUNT_GLYPH_AT: f32 = 0.6;
 const COUNT_GLYPH: f32 = 0.7;
 const CORNER_SEGMENTS: usize = 6;
-/// The I-beam: half its height and half the width of its serifs.
+/// The I-beam: half its height and half the width of its serifs; how far below the pointer its baseline tick lies, and
+/// half the tick's width.
 const BEAM_HALF: f32 = 8.0;
 const SERIF_HALF: f32 = 3.0;
+const BASELINE_DROP: f32 = 3.0;
+const BASELINE_HALF: f32 = 2.0;
 /// The area-type dots: their count on an ellipse of these radii. The path-type dots: their count on the wave
 /// `y = base + amplitude * sin(frequency * x)` from the first x in steps. A dot's side.
 const RING_DOTS: usize = 12;
@@ -514,11 +527,16 @@ fn icon_on_halo(pen: &Pen, rect: Rect, icon: SvgIcon) {
     pen.push(Mark::Icon(rect, icon, pen.fill));
 }
 
-/// The I-beam centred on the pointer: its stem and two serifs, as rules so each lies on whole device pixels and the
-/// beam stays crisp at every scale.
-fn i_beam() -> [Line; 3] {
-    let (b, s) = (BEAM_HALF, SERIF_HALF);
-    [Line::Rule(v([0.0, -b]), v([0.0, b])), Line::Rule(v([-s, -b]), v([s, -b])), Line::Rule(v([-s, b]), v([s, b]))]
+/// The I-beam centred on the pointer: its stem, two serifs and the short tick across the stem that marks the baseline
+/// below the pointer, as rules so each lies on whole device pixels and the beam stays crisp at every scale.
+fn i_beam() -> [Line; 4] {
+    let (b, s, t) = (BEAM_HALF, SERIF_HALF, BASELINE_HALF);
+    [
+        Line::Rule(v([0.0, -b]), v([0.0, b])),
+        Line::Rule(v([-s, -b]), v([s, -b])),
+        Line::Rule(v([-s, b]), v([s, b])),
+        Line::Rule(v([-t, BASELINE_DROP]), v([t, BASELINE_DROP])),
+    ]
 }
 
 /// The plain I-beam pointer: the beam in the mark colour over its halo, visible on light and dark grounds alike.
