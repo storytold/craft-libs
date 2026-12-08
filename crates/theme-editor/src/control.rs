@@ -8,7 +8,6 @@
 //! - `engine.commands`: the commands, as `command_list` lists them.
 //! - `ui.inspect`: what the window shows: the shown document, the open documents and what the window adds.
 //! - `ui.screenshot {path?, region?}`: a PNG of the window, inlined or written inside the write folder.
-//! - `app.quit`: closes the window as its close button does.
 //!
 //! Commands run on one worker thread, in the order they came, against [`Window`](crate::window_host): the reply waits
 //! for the command ([`Reply::AfterJob`]) and the UI thread answers the command's host calls as their steps land. A
@@ -30,7 +29,7 @@ use crate::session::SessionKey;
 use crate::window_host::{Call, Wake, Window, WindowCalls, WindowCx, resolve};
 
 /// The methods [`AgentControl`] answers.
-pub const METHODS: &[&str] = &["app.quit", "engine.commands", "engine.execute", "ui.inspect", "ui.screenshot"];
+pub const METHODS: &[&str] = &["engine.commands", "engine.execute", "ui.inspect", "ui.screenshot"];
 
 /// A command for the worker.
 struct Job {
@@ -110,7 +109,7 @@ impl AgentControl {
         self.finish_captures(finished);
         let settle = settle_ms(ctx.global_style().animation_time);
         while let Some(req) = self.channel.next_request() {
-            let reply = self.handle(ctx, cx, &req, inspect);
+            let reply = self.handle(cx, &req, inspect);
             self.channel.settle(req, reply, document, settle);
         }
         let out = self.calls.answer(cx, self.files.as_ref());
@@ -181,7 +180,7 @@ impl AgentControl {
         });
     }
 
-    fn handle(&mut self, ctx: &egui::Context, cx: &WindowCx<'_>, req: &ControlRequest, inspect: &dyn Fn() -> Value) -> Reply {
+    fn handle(&mut self, cx: &WindowCx<'_>, req: &ControlRequest, inspect: &dyn Fn() -> Value) -> Reply {
         match req.method.as_str() {
             "engine.execute" => {
                 let Some(command) = req.params.get("command").and_then(Value::as_str) else {
@@ -219,10 +218,6 @@ impl AgentControl {
                 }
                 Err(error) => Reply::from_result(Err(error)),
             },
-            "app.quit" => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                Reply::from_result(Ok(Value::Null))
-            }
             other => Reply::Done(result_reply(Err(format!("unknown method {other}; methods: {}", METHODS.join(", "))))),
         }
     }

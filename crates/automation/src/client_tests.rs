@@ -44,6 +44,29 @@ fn replies_are_matched_by_id() {
     assert_eq!(client.call("c", json!({})), Err("connection closed".to_string()), "a failed client stays closed");
 }
 
+// A refusal the app answers as an object reaches the caller as its JSON text.
+#[trial]
+fn an_object_error_is_kept_as_json_text() {
+    use std::io::BufRead;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut out = stream;
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        say(&mut out, json!({"id": 1, "ok": true})).unwrap();
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        say(&mut out, json!({"id": 2, "ok": false, "error": {"error": "invalid", "detail": "ops[0].seed"}})).unwrap();
+    });
+    let mut client = ControlClient::connect(addr, TOKEN).unwrap();
+    let error = client.call("a", json!({})).unwrap_err();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&error).unwrap(), json!({"error": "invalid", "detail": "ops[0].seed"}));
+    server.join().unwrap();
+}
+
 // A cancelled wait gives up on a reply that never comes and closes the connection, so a late reply can't answer a
 // later call.
 #[trial]

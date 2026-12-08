@@ -1,10 +1,11 @@
 //! `mcp`: the MCP server on stdio. Only the protocol goes to stdout.
 //!
-//! Route, as every Craft app's `<id>-cli mcp` chooses it: with the suite's `AI-MCP` flag on and no `--headless`, tools go
-//! to the open ThemeCraft window when the person lets agents use it, and otherwise (by `--when-closed` or the saved
-//! choice) to a headless session; without the flag, or with `--headless`, always to a headless session.
+//! Route: without `--headless`, tools go to the open ThemeCraft window when its own *Allow Agent Control* setting
+//! accepts agents, whether or not the suite's `AI-MCP` flag is on or the ArtCraft Launcher lists ThemeCraft; when the
+//! window is closed or refuses agents, the closed-app choice (`--when-closed` or the saved one) or a headless session
+//! serves. With `--headless`, always a headless session. `session.info` says which route and why.
 
-use craft_control::agents::{WhenAppClosed, mcp_flag};
+use craft_control::agents::WhenAppClosed;
 use craft_theme_automation::live::{self, LiveConfig};
 use craft_theme_automation::{Files, Headless, ThemecraftMcp, agent_link};
 use craft_theme_store::{Store, StoreOptions, SuiteDir};
@@ -18,8 +19,11 @@ fn open_store(dir: &SuiteDir) -> Store {
 
 /// Serves until the client disconnects. A root that cannot be used is a usage error, before the server answers.
 pub(crate) fn serve(dir: &SuiteDir, args: &McpArgs) -> Result {
+    if args.automation.automation_read_root.is_empty() || args.automation.automation_write_root.is_none() {
+        return Err(Error::Usage("mcp needs both --automation-read-root and --automation-write-root: files are confined to them".into()));
+    }
     let roots = args.automation.roots().map_err(|e| Error::Usage(e.to_string()))?;
-    let server = if !args.headless && mcp_flag() {
+    let server = if !args.headless {
         let config_dir = agent_link::settings_dir().ok_or_else(|| Error::Failed("error: mcp: can't find ThemeCraft's settings folder".into()))?;
         let mut config = LiveConfig::new(config_dir);
         config.when_closed = args.when_closed.map(|choice| match choice {
@@ -37,7 +41,7 @@ pub(crate) fn serve(dir: &SuiteDir, args: &McpArgs) -> Result {
         ThemecraftMcp::live(config)
     } else {
         let store = args.automation.library.then(|| open_store(dir));
-        ThemecraftMcp::headless(Headless::new(store, Files::Confined(roots)))
+        ThemecraftMcp::headless(Headless::new(store, Files::Confined(roots)).with_reason("headless: --headless"))
     };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     runtime.block_on(server.serve_stdio()).map_err(|e| Error::Failed(format!("error: mcp: {e}")))

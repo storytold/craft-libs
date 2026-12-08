@@ -85,6 +85,7 @@ pub(super) fn session_info(host: &mut dyn Host, _params: &Map<String, Value>) ->
     let paths = |roots: &[std::path::PathBuf]| roots.iter().map(|root| root.display().to_string()).collect::<Vec<_>>();
     Ok(json!({
         "route": info.route.as_str(),
+        "reason": info.reason,
         "library": info.library,
         "trustedPaths": info.trusted_paths,
         "readRoots": paths(&info.read_roots),

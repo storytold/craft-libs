@@ -86,12 +86,20 @@ pub struct Headless {
     store: Option<Store>,
     files: Files,
     last: Option<ThemeId>,
+    reason: String,
 }
 
 impl Headless {
     /// A host on `store` (`None`: the library is not granted) using files as `files` allows.
     pub fn new(store: Option<Store>, files: Files) -> Self {
-        Headless { store, files, last: None }
+        Headless { store, files, last: None, reason: "headless".into() }
+    }
+
+    /// This session with `reason` as what `session.info` says about why the route is headless.
+    #[must_use]
+    pub fn with_reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = reason.into();
+        self
     }
 
     /// The theme the last command loaded or made.
@@ -119,7 +127,7 @@ impl Host for Headless {
             Files::Trusted => (true, Vec::new(), Vec::new()),
             Files::Confined(roots) => (false, roots.read().to_vec(), roots.write().to_vec()),
         };
-        SessionInfo { route: Route::Headless, library: self.store.is_some(), trusted_paths, read_roots, write_roots }
+        SessionInfo { route: Route::Headless, reason: self.reason.clone(), library: self.store.is_some(), trusted_paths, read_roots, write_roots }
     }
 
     fn shown(&self) -> Option<ThemeId> {

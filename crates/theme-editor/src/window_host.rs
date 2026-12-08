@@ -88,7 +88,14 @@ impl Host for Window {
     fn info(&self) -> SessionInfo {
         match self.ask(Ask::Info) {
             Some(Answer::Info(info)) => info,
-            _ => SessionInfo { route: Route::Window, library: true, trusted_paths: false, read_roots: Vec::new(), write_roots: Vec::new() },
+            _ => SessionInfo {
+                route: Route::Window,
+                reason: WINDOW_REASON.into(),
+                library: true,
+                trusted_paths: false,
+                read_roots: Vec::new(),
+                write_roots: Vec::new(),
+            },
         }
     }
 
@@ -450,13 +457,24 @@ impl WindowCalls {
     }
 }
 
+/// Why `session.info` says the route is the window: its files are the app's agent folders, whatever roots the MCP
+/// server was started with.
+const WINDOW_REASON: &str = "window: files use ThemeCraft's agent folders; --automation-read-root and --automation-write-root do not apply";
+
 /// What `session.info` says on the window route.
 fn info(files: Option<&Files>) -> SessionInfo {
     let (read_roots, write_roots) = match files {
         Some(Files::Confined(roots)) => (roots.read().to_vec(), roots.write().to_vec()),
         Some(Files::Trusted) | None => (Vec::new(), Vec::new()),
     };
-    SessionInfo { route: Route::Window, library: true, trusted_paths: matches!(files, Some(Files::Trusted)), read_roots, write_roots }
+    SessionInfo {
+        route: Route::Window,
+        reason: WINDOW_REASON.into(),
+        library: true,
+        trusted_paths: matches!(files, Some(Files::Trusted)),
+        read_roots,
+        write_roots,
+    }
 }
 
 /// `path` resolved for `access` inside the agent folders `files`; with none, every path is outside them.
