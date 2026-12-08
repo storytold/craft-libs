@@ -15,7 +15,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `(?R)` is refused (`RegexError::Recursion`): both engines read it as the CRLF flag and matched something else.
   In an extended-mode (`(?x)`) comment it is text, as before.
 - An expression the backtracking engine refuses gets the same `RegexError` as the same mistake without look-around
-  (`BadEscape`, `UnclosedGroup`, `BadGroupName`, …), not `Unsupported`.
+  (`BadEscape`, `UnclosedGroup`, `UnopenedGroup`, `BadGroupName`, …), not `Unsupported`; it refuses what the
+  linear-time engine refuses though fancy-regex would take it: a repeated group name, a name that is not one (`1`)
+  and a count that runs downwards (`x{2,1}`).
 - `\K` and `\G` are refused (`RegexError::Unsupported`), so a replacement never gets empty groups for a match that
   depends on where the search started.
 - Subroutine calls (`\g<1>`, `(?P>name)`), which the backtracking engine inlines while compiling, are refused
