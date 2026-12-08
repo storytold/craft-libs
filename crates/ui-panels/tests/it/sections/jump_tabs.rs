@@ -24,8 +24,9 @@ struct Seen {
     rerun: Rc<Cell<bool>>,
 }
 
-/// A panel with jump tabs over four sections, the section at each index holding that many `rows`.
-fn jumping(rows: [usize; 4], seen: &Seen) -> Fixture {
+/// A panel with jump tabs over four sections, the section at each index holding that many `rows`, each taking
+/// `estimate` before its first run (`None`: the framework's default).
+fn jumping(rows: [usize; 4], estimate: Option<f32>, seen: &Seen) -> Fixture {
     let seen = seen.clone();
     Fixture::new(move |ui| {
         let sections: Vec<JumpSection<u8>> =
@@ -44,7 +45,7 @@ fn jumping(rows: [usize; 4], seen: &Seen) -> Fixture {
             .show(ui, |ui, _| {
                 let jump = jumped.get();
                 for (section, count) in sections.iter().zip(rows) {
-                    JumpTabs::section(ui, &section.key, jump.as_ref(), 300.0, |ui| {
+                    JumpTabs::section(ui, &section.key, jump.as_ref(), estimate, |ui| {
                         Section::new(section.title.clone()).id_salt(section.key).show(ui, |ui, _| {
                             for row in 0..count {
                                 Button::new(format!("{} {row}", section.title.as_str())).show(ui);
@@ -67,7 +68,7 @@ fn named(fixture: &Fixture, role: Role, name: &str) -> Option<Target> {
 #[trial]
 fn a_jump_tab_reveals_its_section_and_stays_lit_until_the_view_moves() {
     let seen = Seen::default();
-    let mut fixture = jumping([10; 4], &seen);
+    let mut fixture = jumping([10; 4], Some(300.0), &seen);
     fixture.room(vec2(320.0, 240.0)).settle();
     assert_eq!(seen.lit.get(), Some(0), "at rest the first section is lit");
     let top = named(&fixture, Role::HEADING, "Layout").expect("the first section shows").rect.min.y;
@@ -103,7 +104,7 @@ fn a_jump_tab_reveals_its_section_and_stays_lit_until_the_view_moves() {
 #[trial]
 fn a_clicked_tab_whose_section_cannot_reach_the_view_start_stays_lit() {
     let seen = Seen::default();
-    let mut fixture = jumping([10, 10, 1, 1], &seen);
+    let mut fixture = jumping([10, 10, 1, 1], Some(300.0), &seen);
     fixture.room(vec2(320.0, 400.0)).settle();
     let heading = named(&fixture, Role::HEADING, "Layout").expect("the first section shows").rect;
     let (top, body) = (heading.min.y, heading.center());
@@ -127,4 +128,20 @@ fn a_clicked_tab_whose_section_cannot_reach_the_view_start_stays_lit() {
     let landed = named(&fixture, Role::HEADING, "Stroke").expect("the clicked section is in view").rect.min.y;
     assert!(landed > top + 1.0, "the clicked section stops short of the view's start: {landed} against {top}");
     assert_eq!(seen.lit.get(), Some(2), "the clicked tab stays lit once the view rests");
+}
+
+/// With no estimate from the app, a section never shown yet still lands at the view's start when its tab is clicked:
+/// the sections before it take their measured heights as they run during the glide.
+#[trial]
+fn a_jump_to_a_section_with_no_estimate_lands_it_at_the_view_start() {
+    let seen = Seen::default();
+    let mut fixture = jumping([10; 4], None, &seen);
+    fixture.room(vec2(320.0, 240.0)).settle();
+    let top = named(&fixture, Role::HEADING, "Layout").expect("the first section shows").rect.min.y;
+
+    let tab = named(&fixture, Role::TAB, "Effects").expect("the strip has a tab per section");
+    fixture.click(&tab);
+    fixture.idle(40);
+    let landed = named(&fixture, Role::HEADING, "Effects").expect("the clicked section is in view").rect.min.y;
+    assert!((landed - top).abs() < 1.0, "the clicked section starts at the view's start: {landed} against {top}");
 }

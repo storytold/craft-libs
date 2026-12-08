@@ -36,7 +36,8 @@ use std::hash::Hash;
 #[must_use]
 pub struct Lazy {
     key: u64,
-    estimate: f32,
+    /// The extent before the first run; `None` takes one section header's height (`Lazy::measured`).
+    estimate: Option<f32>,
     reveal: bool,
     /// Out of view in a scroll area it takes its remembered extent in place of running; a memoized view shown out of
     /// view ([`MemoView::shown_out_of_view`](super::MemoView::shown_out_of_view)) does not.
@@ -47,7 +48,13 @@ impl Lazy {
     /// The child keyed `key` in its scroll area. `estimate` is how long it is along the axes the area scrolls, an
     /// app's guess from what it knows without running the child; the child's real extent replaces it once it ran.
     pub fn new(key: impl Hash, estimate: f32) -> Lazy {
-        Lazy { key: lazy::lazy_key(key), estimate, reveal: false, culls: true }
+        Lazy { key: lazy::lazy_key(key), estimate: Some(estimate), reveal: false, culls: true }
+    }
+
+    /// The child keyed `key` in its scroll area, with no guess from the app: it takes its last measured extent, and
+    /// before its first run one panel header's height (`size.panel_header`), the least a section of a panel shows.
+    pub fn measured(key: impl Hash) -> Lazy {
+        Lazy { key: lazy::lazy_key(key), estimate: None, reveal: false, culls: true }
     }
 
     /// When `reveal` holds, the scroll area glides until the child starts at the view's start (as far as the
@@ -118,7 +125,7 @@ impl Lazy {
             // A run around this child decides it by the scroll view: it replays only while the view is the same.
             replay::note_input(&ctx, crate::runtime::inputs::Input::Scroll);
             let at = visibility_rect(ui, &env, (id, memo), available);
-            let estimate = view.estimate(self.estimate);
+            let estimate = view.estimate(self.estimate.unwrap_or_else(|| env.tokens.tokens().size.panel_header));
             if self.reveal {
                 crate::contract::queue_child_reveal(&ctx, view.owner, id);
             }

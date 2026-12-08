@@ -37,7 +37,7 @@ fn jump_panel(ui: &mut Ui, sections_shown: usize, jump: Option<u8>) -> StoryOutp
         .show_at(ui, room, |ui, _| {
             let jump = jumped.get();
             for section in sections.iter().take(sections_shown) {
-                JumpTabs::section(ui, &section.key, jump.as_ref(), 120.0, |ui| {
+                JumpTabs::section(ui, &section.key, jump.as_ref(), None, |ui| {
                     Section::new(section.title.clone()).id_salt(section.key).show(ui, |ui, _| body(ui));
                 });
             }

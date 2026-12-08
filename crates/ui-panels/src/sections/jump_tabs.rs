@@ -166,12 +166,14 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> JumpTabs<'a, K> {
         output
     }
 
-    /// Shows the body of the section `key` in the panel's body, marked so the strip can find it; `estimate` is the
-    /// height to use while the section is out of view. `jumped` is the section the strip's tab click asked for in this
+    /// Shows the body of the section `key` in the panel's body, marked so the strip can find it. Out of view the section
+    /// takes the height it last measured; `estimate` is the height it takes before its first run, and with `None` the
+    /// framework's default, one panel header's height ([`Lazy::measured`]). `jumped` is the section the strip's tab click asked for in this
     /// pass ([`JumpTabsOutput::jumped`]), which the host forwards so no state is carried: the section it names asks its
     /// scroll area to bring it to the view's start. `None` when the section is not shown this pass.
-    pub fn section<R>(ui: &mut Ui, key: &K, jumped: Option<&K>, estimate: f32, body: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-        Lazy::new(key, estimate).reveal(jumped == Some(key)).show(ui, body)
+    pub fn section<R>(ui: &mut Ui, key: &K, jumped: Option<&K>, estimate: Option<f32>, body: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+        let lazy = estimate.map_or_else(|| Lazy::measured(key), |estimate| Lazy::new(key, estimate));
+        lazy.reveal(jumped == Some(key)).show(ui, body)
     }
 }
 
