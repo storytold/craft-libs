@@ -10,6 +10,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   (a high-pass filter at 8 kHz, then peak ratios at three time scales in the newer half of each block). The old
   detector compared the energy of 32-sample chunks, so it switched most blocks of bass-heavy or tonal music to the
   short transforms, whose leakage then took most of the frame's bits, at every bit rate.
+- Stereo is rematrixed (§6.5, §7.2.6): in each rematrixing band of each block, the sum and difference are coded
+  instead of left and right when one of them is the weakest of the four, so centred material spends its bits once.
 
 ### craft-win32: displays and their colour profiles
 

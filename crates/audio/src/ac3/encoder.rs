@@ -314,7 +314,8 @@ impl Encoder {
                 spectra[ch].push(transform::analysis(window, *short_block && full_bandwidth));
             }
         }
-        let data = match bitstream::encode(self.config, self.frame_index, &spectra, &short) {
+        let blocks = bitstream::Blocks { short, ..Default::default() };
+        let data = match bitstream::encode(self.config, self.frame_index, &spectra, blocks) {
             Ok(data) => data,
             Err(error) => {
                 self.finished = true;

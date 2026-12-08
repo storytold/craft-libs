@@ -298,3 +298,30 @@ fn onsets_after_silence_keep_pre_echo_short() -> Result<(), Box<dyn std::error::
     assert!(ratio < -60.0, "pre-echo {ratio:.1} dB below the burst");
     Ok(())
 }
+
+#[test]
+fn centred_stereo_spends_its_bits_on_the_sum() -> Result<(), Box<dyn std::error::Error>> {
+    // The same programme on both sides: coded as sum and difference, the difference costs
+    // little, so each side must come out well above the same programme coded as mono at half
+    // the rate.
+    // Above the lowest rematrixing band (1.2 kHz at 48 kHz): tones and high-passed noise.
+    let mut seed = 5u32;
+    let mut previous = 0.0f32;
+    let programme: Vec<f32> = (0..48_000)
+        .map(|n| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let white = (seed >> 8) as f32 / 16_777_216.0 - 0.5;
+            let noise = (white - previous) * 0.02;
+            previous = white;
+            let t = n as f32 / 48_000.0;
+            noise + [2500.0, 3700.0, 6100.0].iter().map(|f| (std::f32::consts::TAU * f * t).sin() * 0.2).sum::<f32>()
+        })
+        .collect();
+    let stereo = Config { codec: Codec::Ac3, sample_rate: 48_000, bitrate_kbps: 192, mode: CodingMode::Stereo, lfe: false };
+    let mono = Config { bitrate_kbps: 96, mode: CodingMode::Mono, ..stereo };
+    let reference = round_trip_snr(mono, std::slice::from_ref(&programme), 4096..44_000)?[0];
+    for snr in round_trip_snr(stereo, &[programme.clone(), programme.clone()], 4096..44_000)? {
+        assert!(snr > reference + 3.0, "stereo SNR {snr:.1} dB, mono at half the rate {reference:.1} dB");
+    }
+    Ok(())
+}
