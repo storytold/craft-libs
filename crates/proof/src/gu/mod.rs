@@ -234,5 +234,13 @@ mod tests {
         assert!(!is_correct_with(&d, "ફ\u{0ABC}\u{200C}ળ"));
         let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\nIGNORE x\n", "2\nફળ\nફ\u{0ABC}ળ/F\n", &[]).unwrap();
         assert!(!is_correct_with(&d, "ફ\u{0ABC}xળ"));
+        // A forbidden form typed with a joiner, when the dictionary lists the joined plain form.
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "2\nફ\u{200C}ળ\nફ\u{0ABC}ળ/F\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "ફ\u{0ABC}\u{200C}ળ"));
+        // A forbidden hyphenated word is not accepted through its parts' plain spellings, but a
+        // hyphenated word that is not forbidden still is.
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "3\nફળ\nઘર\nફ\u{0ABC}ળ-ઘર/F\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "ફ\u{0ABC}ળ-ઘર"));
+        assert!(is_correct_with(&d, "ઘર-ફ\u{0ABC}ળ"));
     }
 }

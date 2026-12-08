@@ -15,7 +15,12 @@ pub fn suggest(word: &str, max: usize) -> Vec<String> {
 pub fn suggest_in(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(plain) = super::without_nukta(word) {
+        // The shared search leaves out its own input (`plain`), not the word as typed.
         out = crate::affix_suggest::suggest_in(d, &plain, max, &Tuning::DEFAULT);
+        out.retain(|s| s != word);
+        if out.len() >= max {
+            return out;
+        }
     }
     for s in crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT) {
         if out.len() >= max {
@@ -111,6 +116,12 @@ mod tests {
         let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nફ\u{0ABC}િઝ\u{0ABC}િક્સ\n", &[]).unwrap();
         let s = suggest_in(&d, "ફ\u{0ABC}િઝ\u{0ABC}િક્સસ", 8);
         assert!(s.contains(&"ફ\u{0ABC}િઝ\u{0ABC}િક્સ".into()), "{s:?}");
+        // The word as typed is never offered, though the plain form's search reaches it.
+        let d = AffixDict::from_hunspell("SET UTF-8\nREP 1\nREP ફ ફ\u{0ABC}\n", "2\nફળ\nફ\u{0ABC}ળ\n", &[]).unwrap();
+        for max in [1, 8] {
+            let s = suggest_in(&d, "ફ\u{0ABC}ળ", max);
+            assert!(s.len() <= max && !s.contains(&"ફ\u{0ABC}ળ".into()), "{max}: {s:?}");
+        }
     }
 
     #[test]
