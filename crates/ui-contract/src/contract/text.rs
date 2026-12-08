@@ -590,42 +590,6 @@ fn displayed(state: &TextState, shown: &str) -> String {
     text
 }
 
-/// The change input method edit `edit` makes to the text the part shows, composing text included.
-fn splice_of_ime(ctx: &egui::Context, state: &TextState, widget: egui::Id, draft: &str, edit: &EditorInput, limit: Option<usize>) -> Option<Splice> {
-    let end = draft.chars().count();
-    // The adapter edits at the selection and the composing place clamped to the draft (`adapter::apply_ime`).
-    let selection = adapter::selection(ctx, widget).map_or((end, end), |(caret, anchor)| (caret.min(end), anchor.min(end)));
-    let composing = state.preedit.as_ref().map(|p| (p.at.min(end), p.text.chars().count()));
-    match edit {
-        EditorInput::Preedit { text, .. } => {
-            if state.preedit.as_ref().is_some_and(|p| p.text == text.as_ref()) {
-                return None;
-            }
-            let (start, removed) = composing.unwrap_or((selection.1, 0));
-            Some(Splice { start, removed, inserted: text.chars().count() })
-        }
-        EditorInput::Text(typed) => {
-            let (start, removed) = composing.unwrap_or_else(|| {
-                let (lo, hi) = (selection.0.min(selection.1), selection.0.max(selection.1));
-                (lo, hi - lo)
-            });
-            let end = if composing.is_some() { start } else { start + removed };
-            let accepted = utf16_insert(draft, start..end, typed, limit);
-            if state.preedit.as_ref().is_some_and(|p| p.text == accepted) {
-                return None;
-            }
-            // An identical commit cut by the budget keeps its displayed prefix. Only the removed suffix shifts
-            // reported selections, including selections inside that retained prefix.
-            if state.preedit.as_ref().is_some_and(|p| p.text == typed.as_ref()) {
-                let retained = accepted.chars().count();
-                return Some(Splice { start: start + retained, removed: removed.saturating_sub(retained), inserted: 0 });
-            }
-            Some(Splice { start, removed, inserted: accepted.chars().count() })
-        }
-        _ => None,
-    }
-}
-
 /// The characters of the draft `draft` that an input method's surrounding delete keeps between the two stretches it
 /// removes: the place of the marked text while it composes, otherwise the selection (`adapter::apply_ime`).
 fn kept_range(ctx: &egui::Context, state: &TextState, widget: egui::Id, draft: &str) -> (usize, usize) {
@@ -657,7 +621,7 @@ fn apply_ime_before(
     let mut text = state.draft.clone().unwrap_or_else(|| decl.shown.clone());
     let mut changed = false;
     for edit in edits {
-        changes.extend(splice_of_ime(ctx, state, widget, &text, &edit, decl.options.max_utf16_units));
+        changes.extend(adapter::splice_of_ime(ctx, state, widget, &text, &edit, decl.options.max_utf16_units));
         let deleting = matches!(edit, EditorInput::DeleteSurrounding { .. }).then(|| (text.chars().count(), kept_range(ctx, state, widget, &text)));
         changed |= adapter::apply_ime(ctx, state, &mut text, widget, vec![edit], decl.options.max_utf16_units);
         if let Some((count, (lo, _))) = deleting {

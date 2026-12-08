@@ -4,7 +4,7 @@
 mod completion;
 
 use crate::primitives::{LineBreak, LineBreaks, SubmitKey, TabKey, TextLayout, TextOptions};
-use crate::runtime::access::text::{Line, Run};
+use crate::runtime::access::text::{Line, Run, Splice};
 use crate::runtime::egui::{clipboard, focus as egui_focus, input as egui_input, memory as egui_memory, repaint, text_edit};
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::keys::{self, Intents};
@@ -420,6 +420,49 @@ pub(crate) fn replace_selected(ctx: &Context, widget: Id, text: &str, insert: &s
     text
 }
 
+/// The change an IME edit makes to the displayed preedit, before it mutates the draft.
+pub(crate) fn splice_of_ime(
+    ctx: &egui::Context,
+    state: &TextState,
+    widget: egui::Id,
+    draft: &str,
+    edit: &EditorInput,
+    limit: Option<usize>,
+) -> Option<Splice> {
+    let end = draft.chars().count();
+    // The adapter edits at the selection and the composing place clamped to the draft (`adapter::apply_ime`).
+    let selection = selection(ctx, widget).map_or((end, end), |(caret, anchor)| (caret.min(end), anchor.min(end)));
+    let composing = state.preedit.as_ref().map(|p| (p.at.min(end), p.text.chars().count()));
+    match edit {
+        EditorInput::Preedit { text, .. } => {
+            if state.preedit.as_ref().is_some_and(|p| p.text == text.as_ref()) {
+                return None;
+            }
+            let (start, removed) = composing.unwrap_or((selection.1, 0));
+            Some(Splice { start, removed, inserted: text.chars().count() })
+        }
+        EditorInput::Text(typed) => {
+            let (start, removed) = composing.unwrap_or_else(|| {
+                let (lo, hi) = (selection.0.min(selection.1), selection.0.max(selection.1));
+                (lo, hi - lo)
+            });
+            let end = if composing.is_some() { start } else { start + removed };
+            let accepted = utf16_insert(draft, start..end, typed, limit);
+            if state.preedit.as_ref().is_some_and(|p| p.text == accepted) {
+                return None;
+            }
+            // An identical commit cut by the budget keeps its displayed prefix. Only the removed suffix shifts
+            // reported selections, including selections inside that retained prefix.
+            if state.preedit.as_ref().is_some_and(|p| p.text == typed.as_ref()) {
+                let retained = accepted.chars().count();
+                return Some(Splice { start: start + retained, removed: removed.saturating_sub(retained), inserted: 0 });
+            }
+            Some(Splice { start, removed, inserted: accepted.chars().count() })
+        }
+        _ => None,
+    }
+}
+
 /// Applies the IME engine's edits `edits` to the draft `text`; returns whether the text changed.
 pub(crate) fn apply_ime(
     ctx: &Context,
@@ -491,6 +534,35 @@ pub(crate) fn apply_ime(
     changed
 }
 
+/// Records ordinary IME edits before the widget snapshot, so deferred accessibility requests retain the
+/// actual splice when a budget removes a repeated character from the displayed preedit.
+fn apply_recorded_ime(
+    ctx: &Context,
+    owner: Id,
+    state: &mut TextState,
+    text: &mut String,
+    widget: Id,
+    edits: Vec<EditorInput>,
+    limit: Option<usize>,
+) -> bool {
+    let mut changed = false;
+    for edit in edits {
+        let splice = splice_of_ime(ctx, state, widget, text, &edit, limit);
+        let before = splice.map(|_| {
+            let mut shown = text.clone();
+            if let Some(preedit) = &state.preedit {
+                shown.insert_str(byte_of(&shown, preedit.at), &preedit.text);
+            }
+            shown
+        });
+        changed |= apply_ime(ctx, state, text, widget, vec![edit], limit);
+        if let (Some(before), Some(splice)) = (before, splice) {
+            record_access_edits(ctx, owner, state, &before, text, &[(splice.start, splice.removed, splice.inserted)]);
+        }
+    }
+    changed
+}
+
 /// Applies the IME engine's edits and this pass's edit commands to the draft; returns whether the text changed. A
 /// host's line part leaves a paste that holds a line break to its host, in `line_break`.
 fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, widget: Id, line_break: &mut Option<LineBreak>) -> bool {
@@ -511,7 +583,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
     if !input.focused {
         return changed;
     }
-    changed |= apply_ime(ctx, state, text, widget, edits, input.options.max_utf16_units);
+    changed |= apply_recorded_ime(ctx, input.id, state, text, widget, edits, input.options.max_utf16_units);
     while let Some(command) = input.intents.take_edit() {
         if input.read_only && !EditorInput::Edit(command).is_read_only_safe() {
             continue;

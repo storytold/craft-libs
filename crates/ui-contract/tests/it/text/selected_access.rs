@@ -2451,3 +2451,29 @@ fn a_field_without_a_utf16_budget_keeps_the_existing_character_semantics() {
     assert_eq!(&*value.borrow(), &input);
     assert_eq!(value.borrow().encode_utf16().count(), 480);
 }
+
+#[trial]
+fn a_deferred_selection_survives_a_truncated_ime_commit_across_a_same_field_press() {
+    for backwards in [false, true] {
+        let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(3), ..TextOptions::default() }, false);
+        *value.borrow_mut() = "bc".into();
+        fixture.settle();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        fixture.frame(select(&fixture, id, 0, 0)).settle();
+        fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "ab".into(), active_range_chars: None })]).settle();
+        let bounds = node(&fixture, id.accesskit_id()).expect("the field").bounds().expect("the field bounds");
+        let at = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+        let (anchor, focus) = if backwards { (3, 2) } else { (2, 3) };
+        let mut events = vec![
+            Event::PointerMoved(at),
+            Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+            Event::Ime(egui::ImeEvent::Commit("ab".into())),
+        ];
+        events.extend(select(&fixture, id, anchor, focus));
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+        fixture.frame(events);
+        assert_eq!(&*value.borrow(), "abc", "the commit runs before the deferred requests");
+        fixture.settle();
+        assert_eq!(&*value.borrow(), "aYc", "the original b remains selected, backwards {backwards}");
+    }
+}
