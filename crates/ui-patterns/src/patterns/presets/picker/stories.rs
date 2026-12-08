@@ -204,3 +204,27 @@ fn preset_picker_with_reason(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let ((swatch, state), reason_at) = data.value_at("reason", (None::<u32>, PresetState::<u32>::new()));
     PresetPicker::new("Swatch", reason_at.bind(swatch), &rows, reason_at.bind(state)).field(PickerField::Name).tooltip(tooltip).show(ui).into()
 }
+
+/// Placed under a toolbar: a toolbar button opens the presets hanging from the toolbar's bottom edge, at least as wide
+/// as the toolbar.
+#[story(PresetPicker<'static, u32>, covers = [], drive = Drive::Never, title = "Under a toolbar")]
+fn preset_picker_under_a_toolbar(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(rows));
+    let ((swatch, state, open), at) = data.value_at("under a toolbar", (Some(CORAL), PresetState::<u32>::new(), false));
+    let toolbar = Row::new().show(ui, |ui, _| {
+        let pressed = clicked(&Button::new("Fill Layer").show(ui));
+        Button::new("Group").show(ui);
+        Button::new("Mask").show(ui);
+        pressed
+    });
+    if toolbar.inner == Some(true) {
+        *open = true;
+    }
+    let under = toolbar.output.rect;
+    PresetPicker::new("Swatch", at.bind(&mut *swatch), &rows, at.bind(&mut *state))
+        .at(under.left_bottom())
+        .width(under.width())
+        .opened(at.bind(&mut *open))
+        .show(ui)
+        .into()
+}

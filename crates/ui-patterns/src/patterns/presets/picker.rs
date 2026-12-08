@@ -33,6 +33,7 @@ use crate::runtime::memory::StageAccess;
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook, UiTokens};
 use crate::tile_grid::{CaptionPlace, TileZoom};
+use craft_behavior::overlay::MinWidth;
 use craft_behavior::{
     EditEvent, EditEvents, HitLevel, HitPriority, IconId, Intent, Metrics, Mixed, NumberCodec, PartKey, PressPhase, Selection, Sense, Value,
 };
@@ -296,6 +297,8 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     opened: Option<Bind<'a, bool>>,
     /// The point the popover opens at, in the parent's layer space, with no field.
     at: Option<Pos2>,
+    /// The least width of the popover, in points (`PresetPicker::width`).
+    width: Option<f32>,
     /// The muted line under the name of a card face.
     detail: Option<Label>,
     /// The name of a card's clear part, set while the value can be cleared.
@@ -355,6 +358,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             max_rows: self.max_rows,
             opened: self.opened.as_mut().map(|open| open.reborrowed()),
             at: self.at,
+            width: self.width,
             detail: self.detail.clone(),
             clear_part: self.clear_part.clone(),
             reset_part: self.reset_part,
@@ -406,6 +410,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             max_rows: None,
             opened: None,
             at: None,
+            width: None,
             detail: None,
             clear_part: None,
             reset_part: None,
@@ -423,6 +428,14 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
     /// through [`opened`](Self::opened).
     pub fn at(mut self, at: Pos2) -> Self {
         self.at = Some(at);
+        self
+    }
+
+    /// Makes the popover at least `width` points wide: a picker placed with [`at`](Self::at) under a toolbar hangs at
+    /// the toolbar's width. A browser wider than that keeps its own width.
+    #[must_use]
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
         self
     }
 
@@ -498,6 +511,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             max_rows,
             mut opened,
             at,
+            width,
             detail,
             clear_part,
             reset_part,
@@ -569,6 +583,10 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 (Some(edit), _) => popover.opened_by(&edit.response),
                 (None, Some(point)) => popover.at_point(point),
                 (None, None) => popover,
+            };
+            let popover = match width {
+                Some(width) => popover.overlay(|overlay| overlay.min_width(MinWidth::Points(width))),
+                None => popover,
             };
             let popover = if stays_under_modal { popover.stays_under_modal() } else { popover };
             // The actions follow the presets as rows of the browser's collection, set off by a divider, as the
