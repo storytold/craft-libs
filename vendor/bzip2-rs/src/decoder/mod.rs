@@ -194,16 +194,11 @@ impl Decoder {
 
                 let read = block.read(&mut reader, buf)?;
 
-                if read == 0 {
-                    if !buf.is_empty() {
-                        self.eof = ready_for_read;
-                    }
-
-                    return Ok(ReadState::NeedsWrite(self.space()));
-                }
-
-                if read == 0 && !buf.is_empty() {
+                // A ready block that became not ready without yielding data consumed the footer.
+                // Report EOF now so the high-level reader does not read its source again.
+                if ready_for_read && block.is_not_ready() {
                     self.eof = true;
+                    return Ok(ReadState::Eof);
                 }
 
                 self.skip_bits = reader.position();
@@ -216,7 +211,11 @@ impl Decoder {
                     self.skip_bits -= bytes * 8;
                 }
 
-                Ok(ReadState::Read(read))
+                if read == 0 {
+                    Ok(ReadState::NeedsWrite(self.space()))
+                } else {
+                    Ok(ReadState::Read(read))
+                }
             }
             None => Ok(ReadState::NeedsWrite(self.space())),
         }
@@ -226,5 +225,94 @@ impl Decoder {
 impl Default for Decoder {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{self, Read};
+
+    const PLAIN: &[u8] = b"Craft bzip2 footer and completed block test";
+    const COMPRESSED: &[u8] = &[
+        66, 90, 104, 49, 49, 65, 89, 38, 83, 89, 140, 180, 82, 45, 0, 0, 3, 157, 128, 64, 0, 16, 0,
+        8, 0, 63, 47, 220, 16, 32, 0, 34, 154, 54, 160, 50, 49, 5, 48, 154, 104, 13, 49, 26, 240,
+        70, 142, 98, 211, 114, 71, 19, 99, 79, 119, 93, 208, 184, 99, 120, 88, 33, 234, 89, 119,
+        241, 119, 36, 83, 133, 9, 8, 203, 69, 34, 208,
+    ];
+
+    #[test]
+    fn consuming_the_stream_footer_reports_eof_immediately() {
+        let mut decoder = Decoder::new();
+        assert!(
+            matches!(decoder.write(COMPRESSED).unwrap(), WriteState::Written(n) if n == COMPRESSED.len())
+        );
+        let mut output = [0; 64];
+        loop {
+            match decoder.read(&mut output).unwrap() {
+                ReadState::NeedsWrite(_) => {
+                    decoder.write(&[]).unwrap();
+                }
+                ReadState::Read(n) => {
+                    assert_eq!(&output[..n], PLAIN);
+                    break;
+                }
+                ReadState::Eof => panic!("data precedes the footer"),
+            }
+        }
+        assert!(matches!(
+            decoder.read(&mut output).unwrap(),
+            ReadState::NeedsWrite(_)
+        ));
+        decoder.write(&[]).unwrap();
+        assert!(matches!(decoder.read(&mut output).unwrap(), ReadState::Eof));
+    }
+
+    #[test]
+    fn finishing_a_data_block_discards_its_compressed_prefix() {
+        let mut decoder = Decoder::new();
+        decoder.write(COMPRESSED).unwrap();
+        decoder.write(&[]).unwrap();
+        let mut output = [0; 64];
+        assert!(
+            matches!(decoder.read(&mut output).unwrap(), ReadState::Read(n) if n == PLAIN.len())
+        );
+        let consumed = decoder.skip_bits / 8;
+        assert!(consumed > 4);
+        assert!(matches!(
+            decoder.read(&mut output).unwrap(),
+            ReadState::NeedsWrite(_)
+        ));
+        assert_eq!(decoder.in_buf, COMPRESSED[consumed..]);
+        assert!(decoder.skip_bits < 8);
+    }
+
+    #[test]
+    fn decoder_reader_does_not_read_again_after_the_stream_footer() {
+        struct BlockThenFooter<'a> {
+            remaining: &'a [u8],
+            eof_reads: usize,
+        }
+        impl Read for BlockThenFooter<'_> {
+            fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+                // This small stream needs an empty write to start its data block and another to
+                // start its footer. Once it has done both, the reader has no more work to request.
+                if self.eof_reads == 2 {
+                    return Err(io::Error::other("compressed source read after the footer"));
+                }
+                let read = self.remaining.read(output)?;
+                if read == 0 {
+                    self.eof_reads += 1;
+                }
+                Ok(read)
+            }
+        }
+        let mut reader = DecoderReader::new(BlockThenFooter {
+            remaining: COMPRESSED,
+            eof_reads: 0,
+        });
+        let mut output = Vec::new();
+        reader.read_to_end(&mut output).unwrap();
+        assert_eq!(output, PLAIN);
     }
 }

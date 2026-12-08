@@ -3,12 +3,15 @@
 Production modules are copied from crates.io `bzip2-rs` 0.1.2 (MIT OR Apache-2.0).
 `upstream-source.json` records the exact registry source hashes, before local edits.
 Both upstream licence texts and its README are retained. Upstream test sample files
-and development dependencies are not bundled; regression inputs live in craft-zip.
+and development dependencies are not bundled. The streaming decoder tests use a
+small generated stream, and the archive regression inputs live in craft-zip.
 
-The only source extension is `decoder/slice.rs` and its export: a `Read` adapter over
+`decoder/slice.rs` adds a `Read` adapter over
 an already-borrowed input slice. It drives the existing block parser directly, avoiding
 `Decoder`'s private compressed-byte buffer which incorrectly assumes compressed blocks
 fit their nominal uncompressed size. It does not add a guessed expansion allowance.
+`decoder/mod.rs` reports EOF as soon as it consumes the stream footer and discards
+compressed bytes after each completed data block.
 
 The adapter preserves the first-stream boundary and existing per-block CRC checks.
 Upstream's stream-footer combined CRC is read but not checked (`block/mod.rs`); this
