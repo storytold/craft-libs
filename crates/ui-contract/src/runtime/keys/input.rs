@@ -1166,8 +1166,8 @@ pub(crate) fn stirred(ctx: &Context) -> bool {
 }
 
 /// Whether the running viewport's input hook read a paste with no text in this pass: the paste chord came while the
-/// clipboard held no text (a picture, a PDF), so the platform sent no text to paste. A focused text field takes the
-/// event, so an app asks this, not egui's events.
+/// clipboard held no text (a picture, a PDF, copied files), so the platform sent no text to paste. A focused text
+/// field takes the event, so an app asks this, not egui's events.
 pub fn textless_paste(ctx: &Context) -> bool {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
     current(ctx, |stage| stage.textless_paste)
