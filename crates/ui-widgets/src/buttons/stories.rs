@@ -700,3 +700,23 @@ fn icon_button_held(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Text::new(if out.held { "Held" } else { "Not held" }).shade(Shade::Muted).show(ui);
     out.into()
 }
+
+/// A preview that is its own button: the picture is the whole face at the size the row gives it, the label "Enlarge
+/// preview" names it, and the selected look marks the enlarged window as open.
+#[story(Button<'static>, covers = [], drive = Drive::Never, title = "Picture face")]
+fn button_picture_face(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let open = data.value("open", false);
+    let shown = Row::new().show(ui, |ui, _| {
+        let image = || sample_picture(9, [96, 96]);
+        let picture = Picture::new("", 9, &image).extent(PictureSize::Thumb(ThumbSize::Large));
+        let pressed = Button::new("Enlarge preview").picture_face(picture).selected(*open).show(ui);
+        if pressed.clicked() {
+            *open = !*open;
+        }
+        Stack::new().show(ui, |ui, _| {
+            Text::new("Scale").show(ui);
+            Text::new("Rotation").show(ui);
+        });
+    });
+    shown.into()
+}

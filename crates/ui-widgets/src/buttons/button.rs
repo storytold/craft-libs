@@ -194,6 +194,8 @@ pub struct Button<'a> {
     icon: Option<IconSpec<'a>>,
     /// A rendered picture in the leading icon's place, with the width of its box as a multiple of its height.
     picture: Option<(ThumbAspect, Picture<'a>)>,
+    /// The picture that is the whole face, in place of the label and icons (`Button::picture_face`).
+    face_picture: Option<Picture<'a>>,
     /// An icon at the reading end: the chevron of a button that opens a menu.
     #[prop(into)]
     trailing_icon: Option<IconSpec<'a>>,
@@ -262,6 +264,7 @@ impl<'a> Button<'a> {
             common: Common::new(),
             icon: None,
             picture: None,
+            face_picture: None,
             trailing_icon: None,
             loading: false,
             room_for: None,
@@ -300,6 +303,18 @@ impl<'a> Button<'a> {
     pub fn picture(mut self, aspect: ThumbAspect, picture: Picture<'a>) -> Self {
         self.picture = Some((aspect, picture));
         self.icon = None;
+        self
+    }
+
+    /// The button's face is `picture` alone, at the size the picture takes in the room the button's row gives it (its
+    /// `extent`: `PictureSize::Fill` or `Fit` to take the row's room), inside the button's padding: a preview that is
+    /// pressed to enlarge it. The label paints nothing and stays the accessible name; the surface keeps the button's
+    /// hover, press and selected looks. Replaces `icon` and `picture`.
+    pub fn picture_face(mut self, picture: Picture<'a>) -> Self {
+        // The button's name names the picture: shown unlabelled, it is no access node and senses nothing.
+        self.face_picture = Some(picture.label(Label::Empty));
+        self.icon = None;
+        self.picture = None;
         self
     }
 
@@ -428,6 +443,9 @@ impl Component for Button<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        if let Some(picture) = self.face_picture.as_mut() {
+            return cx.child("picture", picture, cx.proposal);
+        }
         let chord = self.chord_text(cx.command(), || (cx.env.shell().os, cx.words::<DisplayWords>()));
         let spec = self.spec(cx.resolved.label, cx.style, chord.as_deref());
         let shown = face::measure(cx, &spec);
@@ -458,7 +476,7 @@ impl Component for Button<'_> {
     }
 
     /// A loading button declares the slot of its spinner, which paints as the face of that part; any other button with
-    /// a picture declares the picture's box, where `paint` shows it.
+    /// a picture declares the picture's box, where `paint` shows it: the content box for a picture face.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let (area, rtl) = (cx.content_rect, cx.flow.is_rtl());
         if self.loading {
@@ -467,6 +485,8 @@ impl Component for Button<'_> {
             if let Some(rect) = spinner {
                 cx.part(SPINNER, rect);
             }
+        } else if self.face_picture.is_some() {
+            cx.part(PICTURE, area);
         } else if self.picture.is_some() {
             let chord = self.chord_text(cx.command(), || (cx.env.shell().os, cx.words::<DisplayWords>()));
             let lead = face::lead_rect(cx, &self.spec(cx.resolved.label, cx.style, chord.as_deref()), &cx.style.face, cx.style.icon.side, area, rtl);
@@ -512,6 +532,12 @@ impl Component for Button<'_> {
             let shape = PaintShape::Rect(cx.rect, cx.style.surface.radius);
             ui.draw().data_fill(&shape, DataColor::new(Color32::from(craft_theme::Srgba::from(tint))));
             ui.draw().fill(&shape, cx.resolve(&cx.style.overlay));
+        }
+        if let Some(picture) = self.face_picture.take() {
+            if let Some(part) = cx.part_if_declared(PICTURE) {
+                let _ = ui.child("picture", part.rect, picture);
+            }
+            return;
         }
         let chord = self.chord_text(cx.command.as_deref(), || (cx.env.shell().os, cx.words::<DisplayWords>()));
         face::paint(
