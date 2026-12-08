@@ -294,8 +294,10 @@ impl R<'_> {
                 }
                 kind @ (DataKind::Picture | DataKind::Sound) => {
                     let ckind = if kind == DataKind::Picture { CKind::Picture } else { CKind::Sound };
-                    if ckind == CKind::Sound && sample_rate == 0 && er.1 == 1 && er.0 >= i64::from(MIN_AUDIO_RATE) {
-                        sample_rate = er.0 as u32;
+                    // A whole rate may be stored unreduced, such as 88200/2, as on a descriptor.
+                    let whole = (er.1 > 0 && er.0 % er.1 == 0).then(|| er.0 / er.1).and_then(|r| u32::try_from(r).ok());
+                    if let Some(rate) = whole.filter(|r| ckind == CKind::Sound && sample_rate == 0 && *r >= MIN_AUDIO_RATE) {
+                        sample_rate = rate;
                     }
                     // Premiere Pro writes every video track into one slot: a nested scope with a
                     // segment per track, the lowest track first. (A scope whose last segment

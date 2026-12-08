@@ -641,6 +641,20 @@ fn an_unreduced_whole_sample_rate_is_an_audio_rate() {
     assert_eq!(doc.compositions[0].sample_rate, 44_100);
 }
 
+/// A sound slot clocked at a whole rate stored unreduced, such as 88200/2, gives the edit that
+/// rate, as the same value on a descriptor does.
+#[test]
+fn a_sound_slot_at_an_unreduced_whole_rate_sets_the_edit_rate() {
+    let mut root = picture_clocked_sound(25);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    for slot in objs_mut(comp, pid::SLOTS) {
+        slot.set(pid::EDIT_RATE, Value::Data(store::rational(88_200, 2)));
+    }
+    let (doc, _) = read_with_report(&root);
+    assert_eq!(doc.compositions[0].sample_rate, 44_100);
+}
+
 /// With no rate anywhere the edit still reads at 48 kHz, and the report says it was assumed.
 #[test]
 fn an_assumed_sample_rate_is_reported() {
