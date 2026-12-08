@@ -648,3 +648,22 @@ fn missing_table_terminator_keeps_the_usable_pointer_and_geometry_prefix() {
         assert!(complete.stopped.is_none());
     }
 }
+
+#[test]
+fn path_name_limits_do_not_apply_to_image_unit_strings() {
+    let mut unit = W { out: Vec::new(), wide: true };
+    unit.u32(25.4f32.to_bits());
+    unit.u32(2);
+    for value in ["unit", "symbol", "longer unit abbreviation"] {
+        unit.string(value);
+    }
+    let (bytes, _, _) = file(26, &[(24, unit.out)], 1);
+    let xcf = Xcf::parse(&bytes).unwrap();
+    let limits = Limits { name_bytes: 11, ..Limits::default() };
+    let paths = xcf.paths(limits, &mut Budget::default(), &|| true).unwrap();
+    assert_eq!(paths.stopped, None);
+    assert_eq!(paths.records[0].name, "Standalone");
+    let limits = Limits { name_bytes: 2, ..limits };
+    let paths = xcf.paths(limits, &mut Budget::default(), &|| true).unwrap();
+    assert!(paths.records.is_empty());
+}

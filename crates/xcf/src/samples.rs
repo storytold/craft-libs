@@ -1,5 +1,6 @@
 //! Precision-preserving, tile-sized source delivery. No profile/transfer conversion
-//! or indexed expansion is performed; the existing f32 APIs retain their behavior.
+//! or indexed expansion is performed. The f32 APIs retain their sample conversion
+//! but share the source framing checks, which can reject previously accepted input.
 use crate::{Channel, Error, Precision, Result, TILE, Xcf, invalid, props, tiles};
 
 #[cfg(test)]
@@ -118,6 +119,13 @@ pub struct SourceDrawable {
 }
 
 /// Borrowed interleaved source bytes, valid only during this tile's callback.
+/// Whether the samples were read from the source or synthesized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileOrigin {
+    Stored,
+    SynthesizedZero,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct SourceTile<'a> {
     /// Coordinates within the drawable, before its layer offset is applied.
@@ -126,6 +134,8 @@ pub struct SourceTile<'a> {
     pub width: u32,
     pub height: u32,
     pub drawable: SourceDrawable,
+    /// A level with a zero first tile pointer yields synthesized zero tiles.
+    pub origin: TileOrigin,
     pub data: &'a [u8],
 }
 impl SourceTile<'_> {
@@ -332,6 +342,10 @@ impl Xcf<'_> {
                 if hierarchy == 0 || end > cursor.b.len() || (hierarchy < cursor.pos && end > owner.mask) {
                     return Err(invalid("mask hierarchy header is outside the file or overlaps its record"));
                 }
+                let mut layout = self.c.at(hierarchy);
+                if (layout.u32()?, layout.u32()?, layout.u32()? as usize) != (owner.width, owner.height, self.image.precision.bytes) {
+                    return Err(invalid("mask hierarchy layout does not match its record"));
+                }
                 return Ok(());
             }
             if count == 4096 || length > crate::MAX_PAYLOAD {
@@ -409,8 +423,12 @@ impl Xcf<'_> {
                     false
                 }
             };
-            if selection && dimensions != (self.image.width, self.image.height) {
-                return Err(invalid("selection dimensions do not match the canvas"));
+            if owner.is_none() && dimensions != (self.image.width, self.image.height) {
+                return Err(invalid(if selection {
+                    "selection dimensions do not match the canvas"
+                } else {
+                    "channel dimensions do not match the canvas"
+                }));
             }
             let hierarchy = cursor.ptr()?;
             self.channel_effects_tail(&mut cursor, hierarchy, keep_going, None)?;
@@ -697,7 +715,7 @@ impl Xcf<'_> {
             let y = (index / across) as u32 * TILE;
             let width = (head.width - x).min(TILE);
             let height = (head.height - y).min(TILE);
-            let raw = if let Some(&start) = offsets.get(index) {
+            let (raw, origin) = if let Some(&start) = offsets.get(index) {
                 let input = self.tile_input(
                     &head,
                     start,
@@ -705,7 +723,7 @@ impl Xcf<'_> {
                     width as usize * height as usize * head.bpp,
                     excluded_source.as_ref(),
                 )?;
-                tiles::decode(input, self.image.compression, head.bpp, width as usize * height as usize)?
+                (tiles::decode(input, self.image.compression, head.bpp, width as usize * height as usize)?, TileOrigin::Stored)
             } else {
                 let length = (width as usize)
                     .checked_mul(height as usize)
@@ -714,9 +732,9 @@ impl Xcf<'_> {
                 let mut raw = Vec::new();
                 raw.try_reserve_exact(length).map_err(|_| invalid("not enough memory for a source tile"))?;
                 raw.resize(length, 0);
-                raw
+                (raw, TileOrigin::SynthesizedZero)
             };
-            visit(SourceTile { x, y, width, height, drawable, data: &raw })?;
+            visit(SourceTile { x, y, width, height, drawable, origin, data: &raw })?;
         }
         if !keep_going() {
             return Err(Error::Cancelled);

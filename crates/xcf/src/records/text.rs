@@ -83,12 +83,21 @@ pub struct Config<'a> {
     pub forms: Vec<Value<'a>>,
 }
 
+// Quoted form heads are retained but have no typed meaning.
+fn property_symbol<'a>(values: &'a [Value<'_>]) -> std::result::Result<Option<&'a str>, FieldError> {
+    let head = values.first().ok_or(FieldError::ExpectedScalar)?;
+    if matches!(head, Value::Atom { quoted: true, .. }) {
+        return Ok(None);
+    }
+    head.text().map(Some)
+}
+
 impl Config<'_> {
     pub fn field(&self, name: &str) -> std::result::Result<Option<&[Value<'_>]>, FieldError> {
         let mut found = None;
         for form in &self.forms {
             let values = form.list()?;
-            if values.first().ok_or(FieldError::ExpectedScalar)?.text()?.eq_ignore_ascii_case(name) {
+            if property_symbol(values)?.is_some_and(|symbol| symbol.eq_ignore_ascii_case(name)) {
                 if found.is_some() {
                     return Err(FieldError::Duplicate);
                 }
@@ -506,7 +515,7 @@ fn direction(config: &Config<'_>, keep: &dyn Fn() -> bool) -> ReadResult<(Direct
             return Err(Failure::Cancelled);
         }
         let values = form.list()?;
-        let name = values.first().ok_or(FieldError::ExpectedScalar)?.text()?;
+        let Some(name) = property_symbol(values)? else { continue };
         if !name.eq_ignore_ascii_case("base-direction") && !name.eq_ignore_ascii_case("base-dir-auto") {
             continue;
         }

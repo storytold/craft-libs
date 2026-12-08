@@ -1225,3 +1225,19 @@ fn tiles_before_the_level_table_cannot_consume_its_dimensions() {
         }
     }
 }
+
+#[test]
+fn ignored_image_property_does_not_change_a_pixel_less_group_value() {
+    let mut image = TestImage::rgb8(4, 4);
+    let mut group = TestLayer::rgba("Group", 1, 1, Vec::new());
+    group.props.push((29, Vec::new()));
+    image.layers.push(group);
+    let original = image.write();
+    image.image_props.push((999, vec![0; 17]));
+    let shifted = image.write();
+    let a = Xcf::parse(&original).unwrap();
+    let b = Xcf::parse(&shifted).unwrap();
+    assert_ne!(a.image().layers[0].source_record, b.image().layers[0].source_record);
+    assert_eq!(a.image().layers[0], b.image().layers[0]);
+    assert_eq!(a.image(), b.image());
+}

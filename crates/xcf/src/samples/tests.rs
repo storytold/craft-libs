@@ -18,6 +18,7 @@ fn f32_source_tile(data: &[u8], order: SampleOrder) -> SourceTile<'_> {
             sample_order: order,
             transfer_is_assumed: false,
         },
+        origin: TileOrigin::Stored,
         data,
     }
 }
@@ -356,35 +357,26 @@ fn historical_mask_question_preserves_the_metadata_for_an_explicit_retry() {
 }
 
 #[test]
-fn saved_selection_must_match_canvas_before_any_callback() {
-    let mut source = Source::gray(150, 1, vec![10]);
-    source.channel = Some(vec![128]);
-    let mut bytes = source.write();
-    // Keep the channel record and its hierarchy mutually consistent at 1x1;
-    // only the independently framed canvas changes to 2x2.
-    let image_start = 14;
-    bytes[image_start..image_start + 4].copy_from_slice(&2u32.to_be_bytes());
-    bytes[image_start + 4..image_start + 8].copy_from_slice(&2u32.to_be_bytes());
-    let reader = Xcf::parse(&bytes).unwrap();
-    let mut budget = 1;
-    let error =
-        reader.visit_channel_tiles(0, SampleOptions::default(), &mut budget, GO, |_| panic!("invalid selection cannot publish samples")).unwrap_err();
-    assert!(error.to_string().contains("selection dimensions"));
-    assert_eq!(budget, 1);
-    // An ordinary auxiliary channel need not cover the canvas.
-    let ptr = reader.channels[0];
-    drop(reader);
-    let prop = ptr + 8 + 4 + "Selection".len() + 1;
-    bytes[prop..prop + 4].copy_from_slice(&3u32.to_be_bytes()); // Active channel, not selection.
-    let reader = Xcf::parse(&bytes).unwrap();
-    let (channel, drawable) = reader
-        .visit_channel_tiles(0, SampleOptions::default(), &mut budget, GO, |tile| {
-            assert_eq!(tile.sample(0)?, SourceSample::U8(128));
+fn every_saved_channel_must_match_canvas_before_any_callback() {
+    for selection in [true, false] {
+        let mut source = Source::gray(150, 1, vec![10]);
+        source.channel = Some(vec![128]);
+        source.channel_selection = selection;
+        let mut bytes = source.write();
+        // The record and hierarchy both declare 1x1; only the canvas is 2x2.
+        bytes[14..18].copy_from_slice(&2u32.to_be_bytes());
+        bytes[18..22].copy_from_slice(&2u32.to_be_bytes());
+        let reader = Xcf::parse(&bytes).unwrap();
+        let mut budget = 1;
+        let mut delivered = false;
+        let result = reader.visit_channel_tiles(0, SampleOptions::default(), &mut budget, GO, |_| {
+            delivered = true;
             Ok(())
-        })
-        .unwrap();
-    assert!(!channel.selection);
-    assert_eq!((drawable.width, drawable.height), (1, 1));
+        });
+        assert!(result.unwrap_err().to_string().contains("dimensions do not match the canvas"));
+        assert!(!delivered);
+        assert_eq!(budget, 1);
+    }
 }
 
 #[test]
@@ -487,8 +479,18 @@ fn opaque_rgb_and_indexed_source_components_are_not_synthesized_or_expanded() {
 
 #[test]
 fn zero_first_tile_delivers_bounded_zero_source_tiles_without_following_later_bytes() {
-    let mut source = Source::gray(150, 1, vec![7; 65]);
+    let mut source = Source::gray(150, 1, vec![0; 65]);
     source.width = 65;
+    let stored = source.write();
+    Xcf::parse(&stored)
+        .unwrap()
+        .visit_layer_tiles(0, SampleOptions::default(), &mut 65, GO, |tile| {
+            assert_eq!(tile.origin, TileOrigin::Stored);
+            assert!(tile.data.iter().all(|v| *v == 0));
+            Ok(())
+        })
+        .unwrap();
+    source.data.fill(7);
     let mut bytes = source.write();
     let parsed = Xcf::parse(&bytes).unwrap();
     let mut hierarchy = parsed.c.at(parsed.image.layers[0].hierarchy);
@@ -501,6 +503,7 @@ fn zero_first_tile_delivers_bounded_zero_source_tiles_without_following_later_by
     let mut seen = Vec::new();
     reader
         .visit_layer_tiles(0, SampleOptions::default(), &mut budget, GO, |tile| {
+            assert_eq!(tile.origin, TileOrigin::SynthesizedZero);
             assert!(tile.data.iter().all(|v| *v == 0));
             seen.push((tile.x, tile.width, tile.data.len()));
             Ok(())
@@ -1903,7 +1906,7 @@ mod selection_roles;
 
 #[test]
 fn mask_transfer_requires_a_disjoint_addressable_hierarchy_and_a_complete_tail() {
-    for placement in ["forward", "backward", "overlap", "eof", "no-tail"] {
+    for placement in ["forward", "backward", "overlap", "eof", "no-tail", "wrong-width", "wrong-bpp"] {
         let mut source = Source::gray(650, 4, [0.25f32, 0.75].into_iter().flat_map(f32::to_be_bytes).collect());
         source.kind = 3;
         source.channels = 2;
@@ -1949,6 +1952,8 @@ fn mask_transfer_requires_a_disjoint_addressable_hierarchy_and_a_complete_tail()
         let hierarchy = match placement {
             "backward" | "overlap" => backward,
             "eof" => file.out.len(),
+            "wrong-width" => hierarchy(&mut file, 2, 1, 4, &[0; 8], Compression::None),
+            "wrong-bpp" => hierarchy(&mut file, 1, 1, 1, &[0], Compression::None),
             _ => hierarchy(&mut file, 1, 1, 4, &0f32.to_be_bytes(), Compression::None),
         };
         let confirmed = matches!(placement, "forward" | "backward");

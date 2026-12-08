@@ -72,7 +72,7 @@ These are caller-configurable bounds, in addition to the structural limits above
 | `transport::Limits::probe_bytes` | XCF magic plus version and four header words; provisional evidence only |
 | `transport::Limits::max_xz_memory_kib` | Decoder allowance for a 64 MiB dictionary plus decoder overhead |
 | `records::Budget` | 128 MiB attempted source work, 32 MiB retained records |
-| `records::Limits` | 4096 records, 1 MiB strings, 64 MiB payloads per list |
+| `records::Limits` | 4096 records, 1 MiB per string and 64 MiB per payload |
 | `records::paths::Limits` | 1024 paths; 262144 points and strokes; 1 MiB names, 64 MiB payloads; 4096 parasites/properties |
 | `records::metadata::Limits` | 65536 guides/sample points, 4096 packets, 64 issues, default record limits |
 | `records::text::Limits` | 1 MiB input, 65536 nodes, nesting depth 32 (absolute ceiling 64) |

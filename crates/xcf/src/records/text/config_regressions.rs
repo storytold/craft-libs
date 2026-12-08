@@ -372,3 +372,13 @@ fn direction_scan_cancels_after_parse_and_refunds_discarded_storage() {
     let retry = gimp(raw.as_bytes(), 0, Limits::default(), &mut budget, &|| true).unwrap();
     assert_eq!(retry.records[0].text(), Ok(Some("allocated")));
 }
+
+#[test]
+fn quoted_form_heads_do_not_participate_in_typed_properties() {
+    let raw = br#"("text" "decoy") (TEXT "real") ("base-direction" sideways) (BASE-DIRECTION rtl)"#;
+    let scan = gimp(raw, 0, Limits::default(), &mut Budget::default(), &|| true).unwrap();
+    let record = &scan.records[0];
+    assert_eq!(record.text().unwrap(), Some("real"));
+    assert_eq!(record.base_direction, Some(Direction::Rtl));
+    assert_eq!(record.config().unwrap().forms.len(), 4);
+}
