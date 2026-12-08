@@ -265,6 +265,27 @@ fn color_range_15558_hosted_controls_respond_to_pointer() {
     assert_eq!(dialog.preview_mode(), PreviewMode::BlackMatte);
 }
 
+/// A batch with a refused field changes nothing, and that includes the recorded colours: the
+/// rollback must not rebuild `samples` and drop them.
+#[trial]
+fn a_rejected_hosted_batch_keeps_the_recorded_colors() {
+    let mut value = ColorRangeValue::default();
+    value.samples.set_recorded_color_count(2);
+    let mut host = DialogHost::new();
+    let id = host.open(HostedColorRange::new("Color Range", value, DOCUMENT));
+    let ctx = egui::Context::default();
+    let fields = |host: &DialogHost| host.open_dialogs().pop().unwrap().fields.unwrap();
+
+    let batch = [("invert".to_string(), json!(true)), ("fuzziness".to_string(), json!("not a number"))];
+    assert!(host.set_json_fields(&ctx, id, &batch).is_err());
+    assert_eq!(fields(&host)["invert"], false, "the accepted part of the batch is rolled back");
+    assert_eq!(fields(&host)["recordedColorCount"], 2, "a rolled-back batch keeps the recorded colors");
+
+    let batch = [("invert".to_string(), json!(true)), ("fuzziness".to_string(), json!(40.0))];
+    host.set_json_fields(&ctx, id, &batch).unwrap();
+    assert_eq!(fields(&host)["recordedColorCount"], 2, "an accepted batch of unrelated fields keeps them too");
+}
+
 /// Steps can carry fixed colours without any sample points. Adding or subtracting changes the
 /// points, while a plain eyedropper or Clear Samples replaces the recorded sample set.
 #[trial]

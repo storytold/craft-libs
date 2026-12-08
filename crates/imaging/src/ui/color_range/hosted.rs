@@ -217,4 +217,17 @@ impl StackDialog for HostedColorRange {
         }
         Ok(())
     }
+
+    /// Sets every field or none. The default rolls back by writing the old fields back one by one, which would
+    /// rebuild `samples` and drop the recorded colors, so this restores the typed state instead.
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let (value, tool, show_image, preview) = (self.value.clone(), self.tool, self.show_image, self.preview);
+        for (field, new) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, new.clone()) {
+                (self.value, self.tool, self.show_image, self.preview) = (value, tool, show_image, preview);
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
 }
