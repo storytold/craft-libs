@@ -133,8 +133,6 @@ impl Default for ImageSizeValues {
 }
 
 impl SizeForm for ImageSizeValues {
-    const INITIAL_FOCUS: crate::runtime::focus::Initial = crate::runtime::focus::Initial::Keep;
-
     fn pixels(&self) -> PixelSize {
         self.size.pixels()
     }
@@ -165,9 +163,9 @@ pub struct ImageSize<'a> {
     /// document's depth, no alpha (1/8 for Bitmap, 1 for Indexed).
     #[prop(quantity = "bytes per pixel")]
     bytes_per_pixel: f64,
-    /// Overrides the dialog's default initial focus. Use the first field to focus Width.
+    /// Where focus goes when the dialog opens: Width (the first field) unless a caller asks for `Initial::Keep`.
     #[prop]
-    initial_focus: Option<Initial>,
+    initial_focus: Initial,
     /// OK files the values in `held` and the dialog stays open until the host answers.
     #[prop(vis = "pub(crate)")]
     held: Option<&'a mut HeldAnswer<ImageSizeValues>>,
@@ -176,7 +174,7 @@ pub struct ImageSize<'a> {
 impl<'a> ImageSize<'a> {
     /// The dialog over `values`.
     pub fn new(values: Bind<'a, ImageSizeValues>) -> Self {
-        ImageSize { values, open: None, methods: Vec::new(), bytes_per_pixel: 4.0, initial_focus: None, held: None }
+        ImageSize { values, open: None, methods: Vec::new(), bytes_per_pixel: 4.0, initial_focus: Initial::FirstField, held: None }
     }
 
     /// Shows the dialog.
