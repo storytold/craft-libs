@@ -302,9 +302,9 @@ pub struct RateControl {
     /// averaged per type, and how many frames of each type have been coded (indexed like `coef`; I unused).
     type_s: [f64; 4],
     type_n: [u32; 4],
-    /// 1-pass ABR: B-frames per P frame, the distance between IDR frames, and how many inter frames pay back what
-    /// an I frame takes beyond an even share (its GOP, at most a second of frames).
-    bframes: f64,
+    /// 1-pass ABR: B-frames per P frame among the inter frames of a GOP, the distance between IDR frames, and how
+    /// many inter frames pay back what an I frame takes beyond an even share (its GOP, at most a second of frames).
+    b_per_p: f64,
     keyint: f64,
     payback: f64,
     /// 1-pass ABR: how many frames' budgets the last I frame and the last P frame took beyond an even share, as
@@ -338,10 +338,16 @@ pub struct RateControl {
 }
 
 impl RateControl {
-    /// `keyint` is the distance between IDR frames and `bframes` the number of B-frames per P frame.
+    /// `keyint` is the distance between IDR frames and `bframes` the number of B-frames coded before each P frame.
     pub fn new(kind: RcKind, fps: f64, vbv_maxrate_kbps: Option<u32>, vbv_buf_kbits: Option<u32>, keyint: u32, bframes: u8, tf: TypeFactors) -> Self {
         let max = vbv_maxrate_kbps.map_or(0.0, |k| k as f64 * 1000.0 / fps);
         let size = vbv_buf_kbits.map_or(0.0, |k| k as f64 * 1000.0);
+        // The `keyint - 1` inter frames of a GOP are coded as runs of `bframes` B-frames and a P frame, and the next
+        // IDR ends the last run early with a P frame too: a GOP that is not a whole number of runs holds fewer
+        // B-frames per P frame than `bframes`, and a GOP of 2 frames holds none.
+        let inter = keyint.max(1) - 1;
+        let p = inter.div_ceil(u32::from(bframes) + 1);
+        let b_per_p = if p > 0 { f64::from(inter - p) / f64::from(p) } else { 0.0 };
         RateControl {
             kind,
             fps,
@@ -358,9 +364,9 @@ impl RateControl {
             prior: None,
             type_s: [0.0; 4],
             type_n: [0; 4],
-            bframes: f64::from(bframes),
+            b_per_p,
             keyint: f64::from(keyint.max(1)),
-            payback: f64::from(keyint.max(1) - 1).min(fps),
+            payback: f64::from(inter).min(fps),
             i_excess: 0.0,
             p_excess: 0.0,
             gop_inter: 0.0,
@@ -383,9 +389,9 @@ impl RateControl {
         if self.type_n[k] > 0 { self.type_s[k] } else { self.coef[k] * c0.powf(QCOMP) / self.tf.0[k.min(2)] }
     }
 
-    /// The average rate-model term of an inter frame: P and B frames in the proportion the GOP structure codes them.
+    /// The average rate-model term of an inter frame: P and B frames in the proportion a GOP codes them.
     fn inter_term(&self, c0: f64) -> f64 {
-        (self.type_term(1, c0) + self.bframes * self.type_term(2, c0)) / (self.bframes + 1.0)
+        (self.type_term(1, c0) + self.b_per_p * self.type_term(2, c0)) / (self.b_per_p + 1.0)
     }
 
     /// The current GOP's I frame's excess, in frames' budgets: as the rate model expects it, its term against
@@ -536,7 +542,7 @@ impl RateControl {
                             if let (Some(last), true) = (self.seg_qp, settled) {
                                 qp = qp.clamp(last - FIRST_PASS_STEP, last + FIRST_PASS_STEP);
                             }
-                            self.seg_left = (self.fps / (self.bframes + 1.0)).round().max(1.0) as u32;
+                            self.seg_left = (self.fps / (self.b_per_p + 1.0)).round().max(1.0) as u32;
                             *self.seg_qp.insert(qp)
                         }
                     };
@@ -836,6 +842,36 @@ mod tests {
         }
         let (a, alpha) = tp.model();
         assert!((alpha - 3.0).abs() < 0.3 && a.abs() < 0.1, "a {a:.3} alpha {alpha:.3}");
+    }
+
+    /// The QPs one-pass ABR plans for frames of `types` (coding order), each of which comes out at the size a fixed
+    /// per-type coefficient gives at its QP.
+    fn abr_qps(keyint: u32, bframes: u8, types: &[SliceType]) -> Vec<f64> {
+        let mut rc = RateControl::new(RcKind::Abr { kbps: 1_000 }, 24.0, None, None, keyint, bframes, TypeFactors::new(false));
+        types
+            .iter()
+            .map(|&t| {
+                let (cplx, coef) = match t {
+                    SliceType::I => (400_000.0, 0.6),
+                    SliceType::P => (150_000.0, 0.8),
+                    SliceType::B => (100_000.0, 0.1),
+                };
+                let qp = rc.frame_qp(t, false, cplx, cplx, 0, 1.0);
+                rc.update(t, false, qp, cplx, (coef * cplx / qp2qscale(qp)) as u64, 1.0);
+                qp
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_pass_abr_plans_for_the_frame_types_the_gop_codes() {
+        use SliceType::{B, I, P};
+        // A GOP of 2 frames codes I P whatever the B-frame setting: none fits before the next IDR.
+        let ip: Vec<SliceType> = [I, P].into_iter().cycle().take(72).collect();
+        assert_eq!(abr_qps(2, 2, &ip), abr_qps(2, 0, &ip));
+        // A GOP of 4 frames codes I B B P (I P B B in coding order) with 2 or 3 B-frames.
+        let ipbb: Vec<SliceType> = [I, P, B, B].into_iter().cycle().take(72).collect();
+        assert_eq!(abr_qps(4, 3, &ipbb), abr_qps(4, 2, &ipbb));
     }
 
     #[test]
