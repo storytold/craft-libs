@@ -21,7 +21,7 @@
 //! preview looks like the full-size develop scaled down. A filter narrower than the smallest one
 //! the box passes make is that smallest filter with its strength faded by the ratio of their
 //! variances, which keeps how much it changes the finest detail the proxy holds (see
-//! [`scaled_blur`]).
+//! `scaled_blur`).
 
 use super::{CameraRaw, DevelopInputs};
 
