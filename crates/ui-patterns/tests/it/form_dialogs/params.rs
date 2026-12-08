@@ -927,6 +927,39 @@ fn a_blend_row_steps_and_picks_by_its_keys_inside_the_dialog() {
     assert_eq!(held().as_deref(), Some("multiply"), "Down on the closed list skips the greyed mode");
 }
 
+/// A captionless preview and a text field still share a row when the dialog has room for both.
+#[trial]
+fn a_full_width_preview_fits_beside_its_name_field() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::display::{Picture, PictureSize};
+    use craft_ui::list::ThumbSize;
+
+    let choices = vec![
+        Param::custom("preview", Label::Empty, |ui, _, _| {
+            let render = || egui::ColorImage::filled([64, 64], Color32::BLACK);
+            Picture::new("Shape preview", 0, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
+        })
+        .full_width()
+        .beside_next(),
+        Param::new("name", "Name", ParamKind::text("Shape 1")),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ParamDialog::new("shapeName", "Shape Name", choices.clone()).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 900.0)).settle();
+
+    let preview = fixture.by_label("Shape preview").expect("the named preview").rect;
+    let name = fixture
+        .by_role(Role::TEXT_INPUT)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some("Name"))
+        .expect("the Name field")
+        .rect;
+    assert!(preview.is_positive() && name.is_positive(), "both controls are visible: {preview:?}, {name:?}");
+    assert!(preview.right() <= name.left(), "the preview is to the left of Name: {preview:?}, {name:?}");
+    assert!(preview.top() < name.bottom() && name.top() < preview.bottom(), "the pair shares a line: {preview:?}, {name:?}");
+}
+
 #[trial]
 fn paired_parameter_fields_15539_keep_their_controls_and_values() {
     let values = Rc::new(RefCell::new(DialogFields::new()));
