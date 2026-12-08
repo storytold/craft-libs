@@ -1164,8 +1164,8 @@ fn fixed_extent_slots_and_body_run_once_per_resize_frame() {
     let mut fixture = Fixture::new(move |ui| {
         let (slot_seen, body_seen) = (Rc::clone(&slot_seen), Rc::clone(&body_seen));
         AppShell::new(WindowKey::main())
-            .status(
-                true,
+            .bottom(
+                Slot::new("bottom"),
                 |_| None,
                 move |ui, _, _: &mut ()| {
                     slot_seen.set(slot_seen.get() + 1);
@@ -1182,7 +1182,7 @@ fn fixed_extent_slots_and_body_run_once_per_resize_frame() {
         slot_runs.set(0);
         body_runs.set(0);
         fixture.room(Vec2::new(width, 400.0)).frame(vec![]);
-        assert_eq!(slot_runs.get(), 1, "fixed-extent status slot must run once on resize to {width}");
+        assert_eq!(slot_runs.get(), 1, "fixed-extent bottom slot must run once on resize to {width}");
         assert_eq!(body_runs.get(), 1, "fixed-extent body pane must run once on resize to {width}");
     }
 }

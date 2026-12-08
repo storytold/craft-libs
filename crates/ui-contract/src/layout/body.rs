@@ -2764,7 +2764,7 @@ fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, mut body: impl FnMut(&mu
     });
     if track_row {
         let took = pass_state::with::<RowLines, _>(&ctx, |rows| rows.0.remove(&id)).unwrap_or_default();
-        let own = (took.height() > 0.0).then(|| (took.centre.unwrap_or(0.0), took.height()));
+        let own = own_line(took, shared);
         let measured_line = on_line(id, own, shared);
         let measured_height = measured_line.height.unwrap_or(0.0);
         let line_changed = line.settled

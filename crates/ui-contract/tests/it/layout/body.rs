@@ -1242,3 +1242,204 @@ fn fixed_extent_shortcut_preserves_live_min_and_new_filling_views() {
         "two newly-shown filling MemoViews in fixed_extent must split room equally: {rect_a:?} vs {rect_b:?}"
     );
 }
+
+/// Runs a `ShellPane` with `layout` at `initial` then resized to `resized`, returning `(container_rect, child_rects)`
+/// after settling at `initial` and after resizing to `resized`.
+fn run_pane_case(
+    label: &'static str,
+    layout: BodyLayout,
+    (initial, resized): (Vec2, Vec2),
+    fixed_extent: bool,
+    content_extent: bool,
+    with_header_footer: bool,
+    children: impl Fn(&mut Ui, &[Rc<RefCell<Seen>>]) + 'static,
+) -> ((Rect, Vec<Rect>), (Rect, Vec<Rect>)) {
+    use craft_ui::contract::{FooterRegion, Mount, ShellPane};
+    use craft_ui_test_kit::body::Slab;
+
+    let size = Rc::new(Cell::new(initial));
+    let pane_rect = Rc::new(Cell::new(Rect::NOTHING));
+    let seen: Vec<_> = (0..4).map(|_| Rc::new(RefCell::new(Seen::default()))).collect();
+    let (size_ref, rect_ref, seen_ref) = (Rc::clone(&size), Rc::clone(&pane_rect), seen.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, size_ref.get());
+        let pane = ShellPane::new(label);
+        let pane = if content_extent { pane.at_content_extent(rect) } else { pane.at(rect) };
+        let mut props = ContainerProps::new().mount(Mount::Pane(pane)).layout(layout.clone());
+        if fixed_extent {
+            props = props.fixed_extent();
+        }
+        if with_header_footer {
+            props = props.footer(FooterRegion::new());
+        }
+        let shown = Slab::new(props).id_salt(label).show(ui, |ui, _| children(ui, &seen_ref));
+        rect_ref.set(shown.output.rect);
+    });
+    fixture.settle().idle(2);
+    let first = (pane_rect.get(), seen.iter().map(|s| s.borrow().rect).collect());
+    size.set(resized);
+    fixture.idle(1);
+    let second = (pane_rect.get(), seen.iter().map(|s| s.borrow().rect).collect());
+    (first, second)
+}
+
+fn assert_rects_match(case: &str, expected: &(Rect, Vec<Rect>), actual: &(Rect, Vec<Rect>)) {
+    let diff = |a: Rect, b: Rect| {
+        (a.min.x - b.min.x).abs() > SLACK
+            || (a.min.y - b.min.y).abs() > SLACK
+            || (a.max.x - b.max.x).abs() > SLACK
+            || (a.max.y - b.max.y).abs() > SLACK
+    };
+    assert!(!diff(expected.0, actual.0), "{case}: container rect mismatch: measured {:?} vs fixed {:?}", expected.0, actual.0);
+    for (i, (exp, act)) in expected.1.iter().zip(&actual.1).enumerate() {
+        assert!(!diff(*exp, *act), "{case}: child {i} rect mismatch: measured {exp:?} vs fixed {act:?}");
+    }
+}
+
+/// Walks the body layout and layout-memory record configurations (`share`, `share_hits`, `share_least`, `line`,
+/// `row_deps`, `row_shrink`, `wraps`, `RowAlign`, `Grid`, `content_extent`, `header`) and verifies that `fixed_extent`
+/// matches the always-measured layout both initially and after resize.
+#[trial]
+fn fixed_extent_shortcut_matches_measured_layout_across_body_configurations() {
+    static GRID_COLS: [ColumnWidth; 2] = [ColumnWidth::Fixed(60.0), ColumnWidth::fill(1.0)];
+    type CaseFn = Box<dyn Fn(&mut Ui, &[Rc<RefCell<Seen>>])>;
+    let cases: Vec<(&'static str, BodyLayout, bool, bool, CaseFn)> = vec![
+        (
+            "stack_fixed",
+            BodyLayout::stack(),
+            false,
+            false,
+            Box::new(|ui, s| {
+                Probe::new(&s[0]).size(Vec2::new(60.0, 24.0)).id_salt("a").show(ui);
+                Probe::new(&s[1]).size(Vec2::new(80.0, 30.0)).id_salt("b").show(ui);
+            }),
+        ),
+        (
+            "stack_single_fill",
+            BodyLayout::stack(),
+            false,
+            false,
+            Box::new(|ui, s| {
+                Probe::new(&s[0]).size(Vec2::new(40.0, 40.0)).sizing(Sizing::Fill).id_salt("a").show(ui);
+            }),
+        ),
+        (
+            "stack_multi_fill",
+            BodyLayout::stack(),
+            false,
+            false,
+            Box::new(|ui, s| {
+                Probe::new(&s[0]).size(Vec2::new(40.0, 20.0)).sizing(Sizing::Fill).id_salt("a").show(ui);
+                Probe::new(&s[1]).size(Vec2::new(40.0, 20.0)).sizing(Sizing::Fill).id_salt("b").show(ui);
+            }),
+        ),
+        (
+            "row_start_single",
+            BodyLayout::row(),
+            false,
+            false,
+            Box::new(|ui, s| {
+                Probe::new(&s[0]).size(Vec2::new(50.0, 24.0)).id_salt("a").show(ui);
+            }),
+        ),
+        (
+            "row_start_multi_line",
+            BodyLayout::row(),
+            false,
+            false,
+            Box::new(|ui, s| {
+                Probe::new(&s[0]).size(Vec2::new(50.0, 18.0)).id_salt("a").show(ui);
+                Probe::new(&s[1]).size(Vec2::new(50.0, 36.0)).id_salt("b").show(ui);
+            }),
+        ),
+        (
+            "row_start_shrink",
+            BodyLayout::row(),
+            false,
+            false,
+            Box::new(|ui, s| {
+                let r = ConditionalDemand { common: Common::new() }.id_salt("shrink").show(ui).rect;
+                s[0].borrow_mut().rect = r;
+                Probe::new(&s[1]).size(Vec2::new(90.0, 20.0)).id_salt("b").show(ui);
+            }),
+        ),
+        (
+            "row_start_multi_fill",
+            BodyLayout::row(),
+            false,
+            false,
+            Box::new(|ui, s| {
+                Probe::new(&s[0]).size(Vec2::new(20.0, 20.0)).sizing(Sizing::Fill).id_salt("a").show(ui);
+                Probe::new(&s[1]).size(Vec2::new(20.0, 20.0)).sizing(Sizing::Fill).id_salt("b").show(ui);
+            }),
+        ),
+        (
+            "row_wrap",
+            BodyLayout::row().wrap(true),
+            false,
+            false,
+            Box::new(|ui, s| {
+                Probe::new(&s[0]).size(Vec2::new(110.0, 20.0)).id_salt("a").show(ui);
+                Probe::new(&s[1]).size(Vec2::new(110.0, 20.0)).id_salt("b").show(ui);
+            }),
+        ),
+        (
+            "row_center",
+            BodyLayout::row().align(RowAlign::Center),
+            false,
+            false,
+            Box::new(|ui, s| {
+                Probe::new(&s[0]).size(Vec2::new(40.0, 20.0)).id_salt("a").show(ui);
+            }),
+        ),
+        (
+            "row_space_between",
+            BodyLayout::row().align(RowAlign::SpaceBetween),
+            false,
+            false,
+            Box::new(|ui, s| {
+                Probe::new(&s[0]).size(Vec2::new(40.0, 20.0)).id_salt("a").show(ui);
+                Probe::new(&s[1]).size(Vec2::new(40.0, 20.0)).id_salt("b").show(ui);
+            }),
+        ),
+        (
+            "grid",
+            BodyLayout::grid(&GRID_COLS),
+            false,
+            false,
+            Box::new(|ui, s| {
+                Probe::new(&s[0]).size(Vec2::new(40.0, 20.0)).id_salt("a").show(ui);
+                Probe::new(&s[1]).size(Vec2::new(40.0, 30.0)).id_salt("b").show(ui);
+            }),
+        ),
+        (
+            "content_extent",
+            BodyLayout::stack(),
+            true,
+            false,
+            Box::new(|ui, s| {
+                Probe::new(&s[0]).size(Vec2::new(80.0, 30.0)).id_salt("a").show(ui);
+            }),
+        ),
+        (
+            "with_header",
+            BodyLayout::stack(),
+            false,
+            true,
+            Box::new(|ui, s| {
+                Probe::new(&s[0]).size(Vec2::new(80.0, 30.0)).id_salt("a").show(ui);
+            }),
+        ),
+    ];
+
+    let rooms = (Vec2::new(200.0, 160.0), Vec2::new(140.0, 100.0));
+    for (name, layout, content_extent, with_header, build) in cases {
+        let build = Rc::new(build);
+        let b1 = Rc::clone(&build);
+        let b2 = Rc::clone(&build);
+        let (m0, m1) = run_pane_case(name, layout.clone(), rooms, false, content_extent, with_header, move |ui, s| b1(ui, s));
+        let (f0, f1) = run_pane_case(name, layout, rooms, true, content_extent, with_header, move |ui, s| b2(ui, s));
+        assert_rects_match(&format!("{name}@initial"), &m0, &f0);
+        assert_rects_match(&format!("{name}@resized"), &m1, &f1);
+    }
+}
