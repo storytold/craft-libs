@@ -129,7 +129,7 @@ impl<'a> ScopePanel<'a> {
         let words = env.words::<ScopeWords>();
         let mut pass = Pass { panel: self, words, env, report: Report::default() };
         let label = pass.words.histogram.clone();
-        let shown = Stack::new().label(label).command_scope(ScopeCommand::SCOPE).show(ui, |ui, cx| pass.rows(ui, cx));
+        let shown = Stack::new().fill_width().label(label).command_scope(ScopeCommand::SCOPE).show(ui, |ui, cx| pass.rows(ui, cx));
         let Report { settings_changed, refresh, source_changed, channel_changed, zone, hovered_level, clipping_toggled } = pass.report;
         ScopePanelOutput {
             response: shown.output,

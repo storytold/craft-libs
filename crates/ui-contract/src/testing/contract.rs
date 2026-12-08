@@ -21,7 +21,7 @@ pub fn canvas_controls(ctx: &Context) -> Vec<&'static str> {
 
 /// The reveal request addressed to the scroll owner `owner`, once.
 pub fn take_reveal(ctx: &Context, owner: Id) -> Option<egui::Rect> {
-    crate::contract::take_reveal(ctx, owner)
+    crate::contract::take_reveal(ctx, owner, None)
 }
 
 /// Queues a reveal of `rect` for the scroll owner `owner`, as a component that asked for it leaves it for the owner's
