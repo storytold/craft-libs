@@ -165,6 +165,12 @@ pub struct Tool {
     moved: bool,
     changes: Vec<(Button, bool)>,
     left: bool,
+    /// The latest positive pressure of this frame, so a tap that lets go within the frame still
+    /// moves with its contact's pressure.
+    contact_pressure: Option<f32>,
+    /// The end of a visit to this window that left it for an untracked surface within this frame
+    /// (its releases and leave), sent ahead of the frame's own actions.
+    departed: Vec<Action>,
 }
 
 impl Tool {
@@ -174,6 +180,16 @@ impl Tool {
             ToolEvent::Eraser(eraser) => self.eraser = eraser,
             ToolEvent::HasPressure => self.has_pressure = true,
             ToolEvent::ProximityIn { on_window } => {
+                if self.left && self.on_window && !on_window {
+                    // Out of this window and into a surface it doesn't track within one frame: the
+                    // visit ends now, so the app still hears the releases of what it was told is
+                    // held, and the leave. (Back in over this window, the visit goes on instead.)
+                    let mut departed = std::mem::take(&mut self.departed);
+                    departed.extend(self.frame());
+                    // Bounded against a compositor that floods one frame with visits.
+                    trim(&mut departed, 2 * MOST_CHANGES);
+                    self.departed = departed;
+                }
                 self.on_window = on_window;
                 self.left = false;
                 // An earlier position, over this surface or another, isn't where the tool is now.
@@ -190,6 +206,9 @@ impl Tool {
             }
             ToolEvent::Pressure(raw) => {
                 self.pressure = (raw as f32 / PRESSURE_MAX).clamp(0.0, 1.0);
+                if self.pressure > 0.0 {
+                    self.contact_pressure = Some(self.pressure);
+                }
                 self.moved = true;
             }
             ToolEvent::Tilt { x, y } => {
@@ -218,10 +237,14 @@ impl Tool {
     /// The pen's reading now. A tool without pressure presses at full pressure; hovering is
     /// pressure 0, as on X11 and macOS.
     pub fn sample(&self) -> Sample {
-        let touching = self.held[Button::Primary.index()];
+        self.reading(self.held[Button::Primary.index()], self.pressure)
+    }
+
+    /// The reading with the tip `touching` at `contact` pressure (for a tool that reports it).
+    fn reading(&self, touching: bool, contact: f32) -> Sample {
         let pressure = match (touching, self.has_pressure) {
             (false, _) => 0.0,
-            (true, true) => self.pressure,
+            (true, true) => contact,
             (true, false) => 1.0,
         };
         let sample = Degrees { pressure, tilt_x: self.tilt.0, tilt_y: self.tilt.1, rotation: self.rotation, eraser: self.eraser }.sample();
@@ -260,8 +283,9 @@ impl Tool {
     }
 
     fn frame(&mut self) -> Vec<Action> {
-        let mut actions = Vec::new();
+        let mut actions = std::mem::take(&mut self.departed);
         let moved = std::mem::take(&mut self.moved);
+        let contact_pressure = self.contact_pressure.take();
         if !self.on_window {
             // Over another surface (or a popup this reader doesn't track): nothing for this
             // window, and nothing held for it either.
@@ -291,8 +315,11 @@ impl Tool {
                 self.held[button.index()] = pressed;
             }
         }
+        // A tap pressed and let go within this frame moves with its contact's reading, not a hover.
+        let tapped = !self.held[Button::Primary.index()] && changes.iter().any(|&(button, pressed)| button == Button::Primary && pressed);
         if moved && let Some((x, y)) = self.pos {
-            actions.push(Action::Move { x, y, sample: self.sample() });
+            let sample = if tapped { self.reading(true, contact_pressure.unwrap_or(self.pressure)) } else { self.sample() };
+            actions.push(Action::Move { x, y, sample });
         }
         if self.pos.is_some() {
             for (button, pressed) in changes {
@@ -400,6 +427,48 @@ mod tests {
             run(&mut tool, &[ToolEvent::ProximityIn { on_window: false }, ToolEvent::Motion { x: 1.0, y: 1.0 }, ToolEvent::Down, ToolEvent::Frame]);
         assert_eq!(a, vec![]);
         assert_eq!(run(&mut tool, &[ToolEvent::ProximityOut, ToolEvent::Frame]), vec![]);
+    }
+
+    #[test]
+    fn leaving_for_another_surface_within_a_frame_releases_and_leaves() {
+        let mut tool = pen();
+        run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Motion { x: 1.0, y: 1.0 }, ToolEvent::Frame]);
+        run(&mut tool, &[ToolEvent::Down, ToolEvent::Button { code: BTN_STYLUS, pressed: true }, ToolEvent::Frame]);
+        let a = run(
+            &mut tool,
+            &[ToolEvent::ProximityOut, ToolEvent::ProximityIn { on_window: false }, ToolEvent::Motion { x: 9.0, y: 9.0 }, ToolEvent::Frame],
+        );
+        assert_eq!(
+            a,
+            vec![
+                Action::Button { button: Button::Primary, pressed: false },
+                Action::Button { button: Button::Secondary, pressed: false },
+                Action::Leave
+            ]
+        );
+        // Over the other surface, nothing more reaches this window.
+        assert_eq!(run(&mut tool, &[ToolEvent::Up, ToolEvent::Motion { x: 9.5, y: 9.0 }, ToolEvent::Frame]), vec![]);
+    }
+
+    #[test]
+    fn a_tap_within_a_frame_moves_with_its_pressure() {
+        let mut tool = pen();
+        run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Motion { x: 1.0, y: 1.0 }, ToolEvent::Frame]);
+        let a = run(&mut tool, &[ToolEvent::Down, ToolEvent::Pressure(32768), ToolEvent::Up, ToolEvent::Pressure(0), ToolEvent::Frame]);
+        assert!(
+            matches!(
+                a.as_slice(),
+                [
+                    Action::Move { sample, .. },
+                    Action::Button { button: Button::Primary, pressed: true },
+                    Action::Button { button: Button::Primary, pressed: false }
+                ] if sample.pressure > 0.0
+            ),
+            "{a:?}"
+        );
+        // Hovering afterwards reads no pressure again.
+        let a = run(&mut tool, &[ToolEvent::Motion { x: 2.0, y: 1.0 }, ToolEvent::Frame]);
+        assert!(matches!(a.as_slice(), [Action::Move { sample, .. }] if sample.pressure == 0.0), "{a:?}");
     }
 
     #[test]
