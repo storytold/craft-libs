@@ -197,6 +197,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     visibility_key: Option<craft_keymap::Chord>,
     blend_rows: bool,
     filter_bar: bool,
+    external_filter_search_focused: bool,
     filter_enabled: bool,
     filter_types: Vec<FilterBy>,
     no_matches_message: Option<Label>,
@@ -278,6 +279,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             visibility_key: None,
             blend_rows: true,
             filter_bar: true,
+            external_filter_search_focused: false,
             filter_enabled: true,
             filter_types: FilterBy::ALL.to_vec(),
             no_matches_message: None,
@@ -348,6 +350,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     /// `children()` itself turns it off.
     pub fn filter_bar(mut self, filter_bar: bool) -> Self {
         self.filter_bar = filter_bar;
+        self
+    }
+
+    /// Reports search focus when the host draws its own filter bar.
+    /// Used by the empty-results announcement only when the panel's filter bar is off.
+    /// Report false when the external search is hidden or unfocused.
+    pub fn external_filter_search_focused(mut self, focused: bool) -> Self {
+        self.external_filter_search_focused = focused;
         self
     }
 
@@ -449,6 +459,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             visibility_key,
             blend_rows,
             filter_bar,
+            external_filter_search_focused,
             filter_enabled,
             filter_types,
             no_matches_message,
@@ -492,7 +503,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         };
         let events = RefCell::new(Vec::new());
         let current = RefCell::new(LayerFilter::default());
-        let filter_focused = Cell::new(false);
+        let filter_focused = Cell::new(!filter_bar && external_filter_search_focused);
         let unlock_label = words.unlock_layer.clone();
 
         let mut shown = Stack::new()
