@@ -26,11 +26,11 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{CheckMenuItem, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-use objc2::{MainThreadMarker, sel};
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType};
+use objc2::{ClassType, MainThreadMarker, sel};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType, NSPanel};
 use objc2_foundation::{NSBundle, NSLocale, NSObjectProtocol, NSString};
 
-use super::{Bar, Chosen, Handler, Held, Item, Menu, MenuKind, Node, Options, Platform, Shortcut, Wake};
+use super::{AppMenu, Bar, Chosen, Handler, Held, Item, Menu, MenuKind, Node, Options, Platform, Shortcut, Wake};
 
 /// Set by [`Installed::install`]: there is one full menu bar per process.
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -90,8 +90,11 @@ fn handle_event(e: MenuEvent) {
         .and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent())
         .map(|ev| {
             let flags = ev.modifierFlags();
+            let key_down = ev.r#type() == NSEventType::KeyDown;
             Chosen {
-                key_down: ev.r#type() == NSEventType::KeyDown,
+                key_down,
+                // Asked of key events only: AppKit raises for any other type.
+                repeat: key_down && ev.isARepeat(),
                 held: Held {
                     command: flags.contains(NSEventModifierFlags::Command),
                     control: flags.contains(NSEventModifierFlags::Control),
@@ -118,22 +121,27 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 ///
 /// Does nothing when this menu or a full menu bar ([`Installed::install`]) is already installed.
 pub fn install_app_menu(app_name: &str, quit_id: &str, handler: Handler) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    install_app_menu_with(&AppMenu::english(app_name), quit_id, handler)
+}
+
+/// [`install_app_menu`] with the titles `menu`, for an app that translates them.
+pub fn install_app_menu_with(menu: &AppMenu, quit_id: &str, handler: Handler) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if MainThreadMarker::new().is_none() {
         return Err("the application menu is installed on the main thread".into());
     }
     if INSTALLED.load(Ordering::SeqCst) || APP_MENU.with_borrow(Option::is_some) {
         return Ok(());
     }
-    let quit = MenuItem::with_id(quit_id, format!("Quit {app_name}"), true, Some(Accelerator::new(Modifiers::META, Code::KeyQ)));
-    let app_menu = Submenu::new(app_name, true);
+    let quit = MenuItem::with_id(quit_id, escape(&menu.quit), true, Some(Accelerator::new(Modifiers::META, Code::KeyQ)));
+    let app_menu = Submenu::new(escape(&menu.title), true);
     app_menu.append_items(&[
-        &PredefinedMenuItem::about(Some(&format!("About {app_name}")), None),
+        &PredefinedMenuItem::about(Some(&escape(&menu.about)), None),
         &PredefinedMenuItem::separator(),
-        &PredefinedMenuItem::services(None),
+        &PredefinedMenuItem::services(Some(&escape(&menu.services))),
         &PredefinedMenuItem::separator(),
-        &PredefinedMenuItem::hide(Some(&format!("Hide {app_name}"))),
-        &PredefinedMenuItem::hide_others(None),
-        &PredefinedMenuItem::show_all(None),
+        &PredefinedMenuItem::hide(Some(&escape(&menu.hide))),
+        &PredefinedMenuItem::hide_others(Some(&escape(&menu.hide_others))),
+        &PredefinedMenuItem::show_all(Some(&escape(&menu.show_all))),
         &PredefinedMenuItem::separator(),
         &quit,
     ])?;
@@ -377,6 +385,12 @@ impl Installed {
         menu_tracking()
     }
 
+    pub(super) fn system_panel_has_keys(&self) -> bool {
+        MainThreadMarker::new()
+            .and_then(|mtm| NSApplication::sharedApplication(mtm).keyWindow())
+            .is_some_and(|window| window.isKindOfClass(NSPanel::class()))
+    }
+
     pub(super) fn take_began(&self) -> bool {
         take_menu_began()
     }
@@ -407,6 +421,7 @@ fn append(entries: &mut Entries, sub: &Submenu, nodes: &[Node]) -> muda::Result<
                 sub.append(&s)?;
             }
             Node::Platform { kind, title } => {
+                let title = escape(title);
                 let text = Some(title.as_str());
                 let p = match kind {
                     Platform::Services => PredefinedMenuItem::services(text),
@@ -415,6 +430,13 @@ fn append(entries: &mut Entries, sub: &Submenu, nodes: &[Node]) -> muda::Result<
                     Platform::Zoom => PredefinedMenuItem::maximize(text),
                     Platform::BringAllToFront => PredefinedMenuItem::bring_all_to_front(text),
                     Platform::CloseWindow => PredefinedMenuItem::close_window(text),
+                    Platform::Undo => PredefinedMenuItem::undo(text),
+                    Platform::Redo => PredefinedMenuItem::redo(text),
+                    Platform::Cut => PredefinedMenuItem::cut(text),
+                    Platform::Copy => PredefinedMenuItem::copy(text),
+                    Platform::Paste => PredefinedMenuItem::paste(text),
+                    Platform::Delete => PredefinedMenuItem::delete(text),
+                    Platform::SelectAll => PredefinedMenuItem::select_all(text),
                 };
                 sub.append(&p)?;
             }

@@ -16,7 +16,8 @@ struct Rig {
 }
 
 fn entries() -> Vec<HelpEntry> {
-    // The help rows show their command's label, so each entry has its own command.
+    // A help row shows its entry's label and runs its command; the results keep one row per command, so each entry has
+    // its own.
     vec![
         HelpEntry::new(EditCommands::Paste, "Café").with_path(["Edit"]),
         HelpEntry::new(EditCommands::Copy, "Copy").with_english("Duplicate").with_path(["Edit"]),
@@ -52,6 +53,23 @@ impl Rig {
     }
 }
 
+/// Regression: a view's own bar (`in_view`) followed the app menu's placement, so where the app menu lives in the OS
+/// bar at the top of the screen (macOS) it showed nothing, as the app menu's bar rightly does there.
+#[trial]
+fn a_views_own_bar_shows_its_titles_where_the_app_menu_lives_in_the_os_bar() {
+    for in_view in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let titles = vec![MenuTitle::new("&File", |ui| {
+                MenuItem::new("&New").show(ui);
+            })];
+            MenuBar::new("Menu", titles).in_view(in_view).keyboard(false).show(ui);
+        });
+        fixture.os(Os::Mac);
+        fixture.settle();
+        assert_eq!(fixture.by_label("File").is_some(), in_view, "in_view {in_view}: the bar shows its titles only as a view's own bar");
+    }
+}
+
 #[trial]
 fn help_search_ignores_accents_and_matches_the_english_label_and_the_path() {
     let mut rig = rig(Direction::Ltr);
@@ -60,13 +78,41 @@ fn help_search_ignores_accents_and_matches_the_english_label_and_the_path() {
     rig.fixture.settle();
     let search = rig.fixture.by_label("Search menus").expect("the search field");
     rig.fixture.click(&search);
-    for (typed, found, absent) in [("cafe", "Paste", "Copy"), ("duplic", "Copy", "Paste"), ("clipboard", "Cut", "Copy")] {
+    // A row is found by the label it shows. "Café" runs Paste, but no node is named "Paste": the row's shortcut part is
+    // named by its chord spoken, not by the command's label.
+    for (typed, found, absent) in [("cafe", "Café", "Copy"), ("duplic", "Copy", "Café"), ("clipboard", "Cut", "Copy")] {
         rig.fixture.key(Key::A, Modifiers::COMMAND);
         rig.fixture.type_text(typed);
         rig.fixture.settle();
-        assert!(rig.open(found), "{typed:?} finds the entry whose command row reads {found:?}");
+        assert!(rig.open(found), "{typed:?} finds the entry whose row reads {found:?}");
         assert!(!rig.open(absent), "{typed:?} leaves {absent:?} out");
     }
+}
+
+/// A keyed title's key names that title's node: a click on it opens its own menu.
+#[trial]
+fn a_keyed_title_names_the_title_that_opens_its_menu() {
+    let mut fixture = Fixture::new(|ui| {
+        let titles = vec![
+            MenuTitle::new("&File", |ui| {
+                MenuItem::new("&New").show(ui);
+            })
+            .automation_key("menu.File"),
+            MenuTitle::new("&Edit", |ui| {
+                MenuItem::new("Cu&t").show(ui);
+            })
+            .automation_key("menu.Edit"),
+        ];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let nodes = fixture.tree().find_key("menu.Edit");
+    assert_eq!(nodes.len(), 1, "the key names one title");
+    let edit = fixture.target(nodes[0]).expect("the title has bounds");
+    fixture.click_at(edit.center());
+    fixture.settle();
+    assert!(fixture.by_label("Cut").is_some() && fixture.by_label("New").is_none(), "the keyed title opened its own menu");
 }
 
 /// A menu a title click opened takes the letter a row marks: the row runs and the run closes the menu.
@@ -668,4 +714,43 @@ fn the_focused_title_shows_the_focus_ring() {
     let first = fixture.focused_stop().and_then(|(_, part)| part).expect("F10 focuses the first title");
     let first_rect = fixture.part_rect(bar, first).expect("the first title's rect");
     assert!(ringed(fixture, first_rect), "F10 rings the title it focuses");
+}
+
+/// Whether a frame painted any underlined text: a mnemonic underline is a text format's underline.
+fn underlines_text(shapes: &[egui::Shape]) -> bool {
+    shapes.iter().any(|shape| match shape {
+        egui::Shape::Text(text) => !text.underline.is_empty() || text.galley.job.sections.iter().any(|section| !section.format.underline.is_empty()),
+        _ => false,
+    })
+}
+
+/// Regression: a view's own bar with its keyboard off takes no Alt+letter (those stay with the app menu), yet it
+/// underlined its titles' mnemonics while Alt was held, promising a key that opens nothing. A bar that takes the keyboard
+/// still underlines them. The title carries its access key in the accessibility tree on the same terms.
+#[trial]
+fn a_bar_without_the_keyboard_underlines_no_mnemonic_while_alt_is_held() {
+    for keyboard in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let titles = vec![MenuTitle::new("&Scene", |ui| {
+                MenuItem::new("Sphere").show(ui);
+            })];
+            MenuBar::new("View menu", titles).in_view(true).keyboard(keyboard).show(ui);
+        });
+        fixture.os(Os::Linux);
+        fixture.settle();
+        let title = fixture.by_label("Scene").expect("the title is in the access tree");
+        assert_eq!(
+            fixture.tree().access_key_of(title.node).is_some(),
+            keyboard,
+            "keyboard {keyboard}: the title carries its access key only where Alt+letter opens it"
+        );
+        assert!(!underlines_text(&fixture.frame_shapes()), "keyboard {keyboard}: no underline without Alt");
+        fixture.hold(Modifiers::ALT);
+        let shapes = fixture.frame_shapes();
+        assert_eq!(
+            underlines_text(&shapes),
+            keyboard,
+            "keyboard {keyboard}: the mnemonic is underlined while Alt is held only where Alt+letter opens it"
+        );
+    }
 }
