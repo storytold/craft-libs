@@ -145,8 +145,9 @@ impl<'a> ColorPopover<'a> {
         self
     }
 
-    /// Sets what dismisses the popover; with `Outside::Keep` a press outside leaves it open and is reported on
-    /// [`ColorPopoverOutput::pressed_outside`], so the caller can keep a window open on an Alt-press.
+    /// Sets what dismisses the popover; with `Outside::Ask` a press outside leaves it open and is reported on
+    /// [`ColorPopoverOutput::pressed_outside`], so the caller can keep a window open on an Alt-press, and a canvas tool
+    /// does not take that press.
     pub fn dismiss(mut self, dismiss: Dismiss) -> Self {
         self.dismiss = Some(dismiss);
         self
