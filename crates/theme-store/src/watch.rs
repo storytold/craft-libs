@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use craft_theme::{AppIconSetId, IconPackId, ThemeDef, ThemeId};
+use craft_theme::{AppIconSetId, AppId, IconPackId, ThemeDef, ThemeId};
 
 use crate::{
     Accepted, AppIconsEntry, AppIconsRecord, FileKind, FileStamp, LibraryFile, PackEntry, PackRecord, Problem, Scope, SelectionChange, Store,
@@ -53,6 +53,10 @@ pub enum Op {
         /// Show it (true) or hide it.
         shown: bool,
     },
+    /// Removes an app's own choice, so it follows the suite in every field ([`Store::follow_suite`]). Never conflicts.
+    FollowSuite(AppId),
+    /// Marks a theme as a favourite of every app, or unmarks it ([`Store::favorite`]).
+    Favorite(ThemeId, bool),
     /// Adds a theme file to the library ([`Store::import`]); the result is
     /// [`OpOutput::Imported`].
     Import {
@@ -60,6 +64,8 @@ pub enum Op {
         bytes: Arc<[u8]>,
         /// Give the theme a new id when its id is already in the library, instead of failing.
         as_copy: bool,
+        /// Also show the theme in the apps' theme menus and pages, in the same library change ([`Op::ShowInApps`]).
+        show_in_apps: bool,
     },
     /// Replaces a library theme ([`Store::save_theme`]); the result is [`OpOutput::Saved`].
     Save {
@@ -153,8 +159,13 @@ pub enum OpOutput {
     Done,
     /// The theme, pack or app-icon set file's bytes.
     Exported(Arc<[u8]>),
-    /// The stored id; for an import as copy, the new one.
-    Imported(ThemeId),
+    /// A theme import's result.
+    Imported {
+        /// The stored id; for an import as copy, the new one.
+        id: ThemeId,
+        /// The library held the same theme already, and nothing was written for it ([`Imported::already`]).
+        already: bool,
+    },
     /// The stored pack id; for an import as copy, the new one.
     ImportedPack(IconPackId),
     /// The stored app-icon set id; for an import as copy, the new one.
@@ -969,7 +980,11 @@ impl Engine {
         let result = match op {
             Op::Update { base, scope, change } => self.store.update(&base, scope, change).map(|_| OpOutput::Done),
             Op::ShowInApps { theme, shown } => self.store.show_in_apps(&theme, shown).map(|_| OpOutput::Done),
-            Op::Import { bytes, as_copy } => self.store.import(&bytes, as_copy).map(|i| OpOutput::Imported(i.record.theme.id)),
+            Op::FollowSuite(app) => self.store.follow_suite(&app).map(|_| OpOutput::Done),
+            Op::Favorite(theme, on) => self.store.favorite(&theme, on).map(|_| OpOutput::Done),
+            Op::Import { bytes, as_copy, show_in_apps } => {
+                self.store.import_with(&bytes, as_copy, show_in_apps).map(|i| OpOutput::Imported { id: i.record.theme.id, already: i.already })
+            }
             Op::Save { id, bytes, expected } => self.store.save_theme(&id, &bytes, expected).map(|s| OpOutput::Saved(s.stamp)),
             Op::Delete(theme) => self.store.delete(&theme).map(|_| OpOutput::Done),
             Op::Export(theme) => self.store.export(&theme).map(OpOutput::Exported),

@@ -655,7 +655,7 @@ impl LibraryHost {
         **state = LibraryState {
             refused: self.refused.clone(),
             conflict: client.conflict().is_some(),
-            failure: client.failure().map(|(_, _, error)| error.to_string()),
+            failure: client.failure().map(|(_, error)| error.to_string()),
             snapshot: Some(snapshot),
             specimens,
             themes,

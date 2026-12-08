@@ -1,7 +1,7 @@
 //! The appearance page of the suite selection.
 
-use craft_theme::builtins;
-use craft_theme_store::{Scope, SelectionChange, SuiteClient};
+use craft_theme::{AppId, builtins};
+use craft_theme_store::{SelectionChange, SuiteClient};
 use craft_ui::contract::Bind;
 use craft_ui::patterns::preferences::appearance::AppearancePage;
 use craft_ui::testing::{Fixture, trial};
@@ -12,7 +12,7 @@ fn page(keep_only: bool) -> Fixture {
     let favorites = vec![builtins()[0].id.clone()];
     let mut draft = SelectionChange::default();
     let mut fixture = Fixture::new(move |ui| {
-        let client = SuiteClient::memory().view(&Scope::Suite);
+        let client = SuiteClient::memory().app_view(&AppId::parse("photocraft").unwrap());
         let page = AppearancePage::new(&client, Bind::bound(&mut draft)).favorites(&favorites);
         let page = if keep_only { page.can_favorite(false).size(false).contrast(false) } else { page };
         page.show(ui);

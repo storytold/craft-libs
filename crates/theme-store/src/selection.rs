@@ -27,6 +27,8 @@ pub struct Accepted {
     /// The library themes the user chose to show in the apps' theme menus and pages ("Show in apps"), as stored.
     /// [`shown_in_apps`](Self::shown_in_apps) adds the themes in use.
     pub shown: BTreeSet<ThemeId>,
+    /// The themes the user marked as favourites, for every app. A deleted library theme leaves the set.
+    pub favorites: BTreeSet<ThemeId>,
     /// Goes up by one with every write of `selection.json`.
     pub revision: u64,
     /// Goes up by one with every library change (import, delete).
@@ -82,6 +84,13 @@ impl Accepted {
         let in_use = self.in_use().into_iter().filter(|id| !id.is_builtin());
         self.shown.iter().cloned().chain(in_use).collect()
     }
+}
+
+/// `state` with `app`'s own choice removed: the app follows the suite in every field. Never conflicts.
+pub(crate) fn follow_suite(state: &Accepted, app: &AppId) -> Accepted {
+    let mut next = state.clone();
+    next.apps.remove(app);
+    next
 }
 
 /// A choice's two theme slots, light first.
@@ -374,7 +383,15 @@ pub(crate) fn parse_selection(bytes: &[u8]) -> Result<SelectionDoc, SelectionErr
             .collect::<Result<_, _>>()?,
         Some(_) => return Err(corrupt("\"shown\" is not a list")),
     };
-    Ok(SelectionDoc { accepted: Accepted { suite, apps, shown, revision, library_revision }, raw })
+    let favorites = match raw.get("favorites") {
+        None | Some(Value::Null) => BTreeSet::new(),
+        Some(Value::Array(ids)) => ids
+            .iter()
+            .map(|id| id.as_str().ok_or_else(|| corrupt("\"favorites\" holds a value that is not a string")).and_then(|s| theme_id(s, "favorites")))
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(corrupt("\"favorites\" is not a list")),
+    };
+    Ok(SelectionDoc { accepted: Accepted { suite, apps, shown, favorites, revision, library_revision }, raw })
 }
 
 fn counter(raw: &Map<String, Value>, key: &str) -> Result<u64, SelectionError> {
@@ -491,6 +508,7 @@ pub(crate) fn render_selection(raw: &mut Map<String, Value>, next: &Accepted, wr
     }
     set_or_remove(raw, "apps", (!entries.is_empty()).then_some(Value::Object(entries)));
     raw.insert("shown".into(), next.shown.iter().map(|id| Value::from(id.as_str())).collect());
+    set_or_remove(raw, "favorites", (!next.favorites.is_empty()).then(|| next.favorites.iter().map(|id| Value::from(id.as_str())).collect()));
     raw.insert("written_by".into(), written_by.into());
     let mut out = serde_json::to_vec_pretty(&*raw).unwrap_or_default();
     out.push(b'\n');

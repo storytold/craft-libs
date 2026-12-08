@@ -45,6 +45,7 @@
 //! ```
 #![warn(missing_docs)]
 
+mod appearance;
 mod backend;
 pub(crate) mod client;
 mod copy;
@@ -58,8 +59,9 @@ mod store;
 pub mod testing;
 pub(crate) mod watch;
 
+pub use appearance::{AppearanceAction, AppearanceDraft, Target};
 pub use backend::{FileKind, FileStamp, LibraryFile};
-pub use client::{SuiteClient, SuiteView};
+pub use client::{PendingOp, SuiteClient, SuiteView};
 /// App-icon set files: [`app_icons::parse`] and [`app_icons::write`].
 pub use craft_theme::app_icons;
 /// Theme files: [`format::parse`], [`format::write`] and their errors, which
