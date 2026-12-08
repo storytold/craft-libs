@@ -359,9 +359,8 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         let frame = info.kind == LayerKind::Frame;
         let first = if frame { LayerPart::FrameShape } else { LayerPart::Pixels };
         // The disclosure badge of a thumbnail that opens a sub-row group: `Some(open)` on a thumbnail the host names.
-        let stack_badge = |part: LayerPart| {
-            info.stack_thumbs.iter().find(|(shown, _)| *shown == part).map(|(_, group)| cx.tree.sub_rows_open(id, *group))
-        };
+        let stack_badge =
+            |part: LayerPart| info.stack_thumbs.iter().find(|(shown, _)| *shown == part).map(|(_, group)| cx.tree.sub_rows_open(id, *group));
         let (layer, kind, badge, stack) = (id.clone(), info.kind, info.thumb_badge, stack_badge(first));
         row = row.thumb(size, move |painter, rect| {
             if !paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &PicturePaint::default()) {

@@ -87,13 +87,9 @@ fn a_switch_gate_flips_only_by_its_switch_and_a_title_click_still_folds() {
     let shown = Rc::clone(&state);
     let mut fixture = Fixture::new(move |ui| {
         let (mut open, mut gate) = shown.get();
-        Section::new("Symmetry")
-            .open(Bind::bound(&mut open))
-            .gate(Bind::bound(&mut gate))
-            .gate_look(GateLook::Switch)
-            .show(ui, |ui, _| {
-                ui.label("body");
-            });
+        Section::new("Symmetry").open(Bind::bound(&mut open)).gate(Bind::bound(&mut gate)).gate_look(GateLook::Switch).show(ui, |ui, _| {
+            ui.label("body");
+        });
         shown.set((open, gate));
     });
     fixture.settle();

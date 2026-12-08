@@ -51,7 +51,8 @@ pub(super) struct PlotData {
 }
 
 pub(super) fn plot_data(set: &HistogramSet<'_>, shown: Shown<'_>, colored: bool, colors_name: &str) -> PlotData {
-    let original = |channel: Option<&ScopeChannel<'_>>| channel.map(|channel| HistogramData::tone(channel.bins, ChannelColor::Channel(DataChannel::Luma)));
+    let original =
+        |channel: Option<&ScopeChannel<'_>>| channel.map(|channel| HistogramData::tone(channel.bins, ChannelColor::Channel(DataChannel::Luma)));
     match shown {
         Shown::Channel(channel) => {
             let ink = if colored { channel.ink } else { ChannelColor::Channel(DataChannel::Luma) };

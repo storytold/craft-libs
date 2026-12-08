@@ -5,9 +5,7 @@
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{CancelReason, PointerButton};
 use craft_keymap::Mods;
-use craft_ui::canvas::{
-    CanvasSpace, CanvasTool, CanvasWords, CropOverlay, ToolAction, ToolContext, ToolPath, ToolPointer, ToolRegion, canvas_space,
-};
+use craft_ui::canvas::{CanvasSpace, CanvasTool, CanvasWords, CropOverlay, ToolAction, ToolContext, ToolPath, ToolPointer, ToolRegion, canvas_space};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::primitives::Draw;
 use craft_ui::testing::{ToolFixture, pointer, trial};

@@ -85,7 +85,17 @@ impl FakeSystem {
         frames.window(window);
         let sent = Arc::new(Mutex::new(Vec::new()));
         frames.ctx.add_plugin(Sent(sent.clone()));
-        FakeSystem { platform, frames, sent, pointer: Pos2::ZERO, locked: false, reported: None, trail: Vec::new(), placed: Vec::new(), let_go_at: None }
+        FakeSystem {
+            platform,
+            frames,
+            sent,
+            pointer: Pos2::ZERO,
+            locked: false,
+            reported: None,
+            trail: Vec::new(),
+            placed: Vec::new(),
+            let_go_at: None,
+        }
     }
 
     /// One frame with `events` after what the system reports of its own; then the system obeys the frame's commands.

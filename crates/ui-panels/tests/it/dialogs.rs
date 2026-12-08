@@ -6,9 +6,9 @@ use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, any_open};
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
 use craft_ui::dialog::{
-    Alert, ChildDialog, CloseAnswer, CloseScope, Dialog, DialogHost, DialogId, DialogResult, DialogStack, HoldsOk, HostedAlert, HostedUnsavedChangesDialog,
-    JobAnswer, JobProgress, Prompt, PromptChoice, PromptKind, RecoveredDocument, RecoveryAnswer, RecoveryChoice, RecoveryDialog, StackDialog,
-    StandardPrompt, StartupStage, UnsavedChangesDialog, dialog_id,
+    Alert, ChildDialog, CloseAnswer, CloseScope, Dialog, DialogHost, DialogId, DialogResult, DialogStack, HoldsOk, HostedAlert,
+    HostedUnsavedChangesDialog, JobAnswer, JobProgress, Prompt, PromptChoice, PromptKind, RecoveredDocument, RecoveryAnswer, RecoveryChoice,
+    RecoveryDialog, StackDialog, StandardPrompt, StartupStage, UnsavedChangesDialog, dialog_id,
 };
 use craft_ui::display::Text;
 use craft_ui::popover::Popover;
@@ -1811,13 +1811,12 @@ fn escape_closes_a_modeless_dialog_only_while_the_focus_is_in_it() {
     let mut fixture = Fixture::new(move |ui| {
         Button::new(OUTSIDE).show(ui);
         let mut now = shown.get();
-        Dialog::new("Tool options")
-            .opened(Bind::bound(&mut now))
-            .buttons([FooterButton::new(FOLDER_CANCEL, DialogRole::Cancel)])
-            .modeless()
-            .show(ui, |ui, _| {
+        Dialog::new("Tool options").opened(Bind::bound(&mut now)).buttons([FooterButton::new(FOLDER_CANCEL, DialogRole::Cancel)]).modeless().show(
+            ui,
+            |ui, _| {
                 Checkbox::new(Bind::kept()).label(SNAP).show(ui);
-            });
+            },
+        );
         shown.set(now);
         if with_window_intents(ui.ctx(), false, |intents| intents.take(Intent::Cancel)) {
             cancels.set(cancels.get() + 1);

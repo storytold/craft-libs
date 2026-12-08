@@ -306,10 +306,7 @@ impl NoticeCenter {
             std::mem::take(&mut pending.notices)
         };
         // The queue is taken in this pass, so a second pass of the frame lists only notices queued since.
-        let delivered = notices
-            .into_iter()
-            .filter_map(|(id, notice)| self.deliver(&ctx, &notice, &silenced).map(|toast| (id, toast)))
-            .collect();
+        let delivered = notices.into_iter().filter_map(|(id, notice)| self.deliver(&ctx, &notice, &silenced).map(|toast| (id, toast))).collect();
         NoticeCenterOutput { response: ui.response(), ends, delivered }
     }
 }

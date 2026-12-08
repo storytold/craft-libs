@@ -9,7 +9,9 @@ use crate::contract::collection::{
 use crate::contract::{Collection, Cx};
 use crate::runtime::frame;
 use crate::runtime::memory::sub;
-use craft_behavior::{ColumnKey, EditCommand, Granularity, Intent, ItemLayout, MoveMods, NavMove, NavState, NavStep, Outline, SelectionChange, TypeAhead, nav};
+use craft_behavior::{
+    ColumnKey, EditCommand, Granularity, Intent, ItemLayout, MoveMods, NavMove, NavState, NavStep, Outline, SelectionChange, TypeAhead, nav,
+};
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// The pass's moves: lead, selection, expand and collapse.
@@ -246,10 +248,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
         }
         if Self::select_mode(comp) == SelectMode::Multi && cx.core.intents.take_exact(&Intent::Edit(EditCommand::SelectAll)) {
-            let keys: Vec<C::Key> = (0..self.source.len())
-                .filter(|&at| layout.shown(at) && self.pickable(at))
-                .map(|at| self.source.key(at))
-                .collect();
+            let keys: Vec<C::Key> =
+                (0..self.source.len()).filter(|&at| layout.shown(at) && self.pickable(at)).map(|at| self.source.key(at)).collect();
             self.change_by(SelectionChange::Set(keys), PickBy::Keys);
         }
     }

@@ -528,10 +528,8 @@ pub fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: Pos2) {
         if !arenas.by_root.values().any(|state| state.machine.button().is_some()) {
             return Held::ByNoArena;
         }
-        let Some(state) = arenas
-            .by_root
-            .values_mut()
-            .find(|state| state.machine.button() == Some(PointerButton::Primary) && !state.machine.release_held())
+        let Some(state) =
+            arenas.by_root.values_mut().find(|state| state.machine.button() == Some(PointerButton::Primary) && !state.machine.release_held())
         else {
             return Held::Elsewhere;
         };
@@ -1386,7 +1384,8 @@ fn any_press_open(ctx: &Context, viewport: ViewportId) -> bool {
 /// whole pass, and of the component whose primary press is held, which the wheel split gives the whole wheel.
 fn note_pressed_parts(ctx: &Context) {
     let (parts, primary_owner) = PerViewport::<Arenas>::with(ctx, pass::current_viewport(ctx), |arenas| {
-        let parts = arenas.by_root.values().filter_map(|state| state.machine.target().and_then(|hit| hit.part.map(|part| (hit.owner, part)))).collect();
+        let parts =
+            arenas.by_root.values().filter_map(|state| state.machine.target().and_then(|hit| hit.part.map(|part| (hit.owner, part)))).collect();
         let primary_owner = arenas
             .by_root
             .values()

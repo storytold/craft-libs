@@ -549,15 +549,7 @@ impl<'a> LevelsEditor<'a> {
     /// caption centred under its thumb at `xs` ([`ThumbRowOutput::xs`](craft_ui::value_drag::ThumbRowOutput)).
     /// `values` are each thumb's (value, decimals); a value that is not finite prints nothing. The labels stay inside
     /// the editor, and one with no room beside its neighbour is left out.
-    fn show_values(
-        &self,
-        ui: &mut PaintUi<'_>,
-        cx: &Cx<'_, LevelsEditor<'_>>,
-        key: &'static str,
-        row: Rect,
-        xs: &[f32],
-        values: &[(f64, usize)],
-    ) {
+    fn show_values(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, LevelsEditor<'_>>, key: &'static str, row: Rect, xs: &[f32], values: &[(f64, usize)]) {
         let units = cx.env.units();
         let text = |&(value, decimals): &(f64, usize)| {
             if value.is_finite() { units.number_ungrouped(value, decimals..=decimals) } else { String::new() }

@@ -157,16 +157,8 @@ impl<'a> Picture<'a> {
     }
 
     fn from_source(label: impl Into<Label>, source: Source<'a>) -> Self {
-        Picture {
-            common: Common::new(),
-            revision: Revision::default(),
-            source,
-            aspect: None,
-            extent: PictureSize::Icon,
-            checker: true,
-            over: None,
-        }
-        .label(label)
+        Picture { common: Common::new(), revision: Revision::default(), source, aspect: None, extent: PictureSize::Icon, checker: true, over: None }
+            .label(label)
     }
 
     /// Paints the picture's source into `rect`: a texture fitted at its own aspect, a painter or rendered picture

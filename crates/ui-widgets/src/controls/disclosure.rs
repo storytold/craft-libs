@@ -72,7 +72,8 @@ const DROPDOWN: DisclosureGlyph = DisclosureGlyph::dropdown_form();
 /// The arrow of a field or picker under [`DropdownArrow::Triangle`]: the small filled triangle pointing down.
 const DROPDOWN_TRIANGLE: DisclosureGlyph = DisclosureGlyph::new(1.0);
 /// The arrow of a button that opens a menu.
-const MENU_BUTTON: DisclosureGlyph = DisclosureGlyph { open: 1.0, form: ArrowForm::Dropdown, stroke: StrokeWidth::Medium, turn: DisclosureTurn::Down };
+const MENU_BUTTON: DisclosureGlyph =
+    DisclosureGlyph { open: 1.0, form: ArrowForm::Dropdown, stroke: StrokeWidth::Medium, turn: DisclosureTurn::Down };
 /// The submenu arrow.
 const SUBMENU: DisclosureGlyph = DisclosureGlyph { open: 0.0, form: ArrowForm::Submenu, stroke: StrokeWidth::Thin, turn: DisclosureTurn::Down };
 

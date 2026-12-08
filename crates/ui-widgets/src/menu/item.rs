@@ -354,9 +354,7 @@ impl<'a> MenuItem<'a> {
     #[must_use]
     pub fn disabled_reason(self, reason: impl Into<Label>) -> Self {
         let reason: Label = reason.into();
-        self.enabled(false)
-            .description(reason.as_str())
-            .tooltip(crate::contract::TooltipSpec::new(reason.clone()).disabled_text(reason))
+        self.enabled(false).description(reason.as_str()).tooltip(crate::contract::TooltipSpec::new(reason.clone()).disabled_text(reason))
     }
 
     /// A row showing `label`, which is also its accessible name.

@@ -18,8 +18,8 @@ use craft_behavior::{IconId, Selection, SelectionModel};
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use egui::Ui;
-use std::cell::RefCell;
 use egui::ecolor::{Color32, Hsva};
+use std::cell::RefCell;
 
 /// The deepest level a group sits at: the Standard folders.
 const NESTING: usize = 2;

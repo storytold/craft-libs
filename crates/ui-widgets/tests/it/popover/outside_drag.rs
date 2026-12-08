@@ -28,9 +28,10 @@ fn open_popover(outside: Outside) -> (Fixture, Rc<Seen>) {
     let mut fixture = Fixture::new(move |ui| {
         let opener = Button::new("Grid").show(ui);
         let mut open = shared.open.get();
-        let shown = Popover::new("Grid options", Bind::bound(&mut open)).opened_by(&opener).dismiss(Dismiss::new().outside(outside)).show(ui, |ui, _| {
-            Text::new("Snap to grid").show(ui);
-        });
+        let shown =
+            Popover::new("Grid options", Bind::bound(&mut open)).opened_by(&opener).dismiss(Dismiss::new().outside(outside)).show(ui, |ui, _| {
+                Text::new("Snap to grid").show(ui);
+            });
         shared.open.set(open);
         if let Some(why) = shown.output.closed {
             shared.closed.set(Some(why));

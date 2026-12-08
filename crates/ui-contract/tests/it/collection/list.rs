@@ -400,7 +400,8 @@ fn a_row_drag_with_an_item_preview_shows_the_picture_mapped_from_the_grabbed_row
     let mut frames = Frames::new();
     let mut show = |ui: &mut Ui| {
         let picture = DragPicture::new(|drag: &ListDrag<usize>| (drag.grabbed == 1).then_some(PICTURE));
-        let items = CollectionProps::new().select(SelectMode::Single).reorder(ReorderRule::new()).drag_preview(RowPreview::Item).drag_picture(picture);
+        let items =
+            CollectionProps::new().select(SelectMode::Single).reorder(ReorderRule::new()).drag_preview(RowPreview::Item).drag_picture(picture);
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
             seen.take(Table::new(items).id_salt("list").show_items(ui, &source, &mut |_, _| Row::new()));
         });

@@ -98,7 +98,10 @@ fn a_window_popover_stands_beside_its_panel_moves_by_its_title_resizes_to_a_reme
     let by = vec2(-120.0, 50.0);
     fixture.drag(&title, by).idle(2);
     let moved = window(&fixture).expect("the window stays open through its move");
-    assert!((moved.min - (opened.min + by)).abs().max_elem() < SLACK, "the title drag moves the window by the pointer's travel: {opened:?} -> {moved:?}");
+    assert!(
+        (moved.min - (opened.min + by)).abs().max_elem() < SLACK,
+        "the title drag moves the window by the pointer's travel: {opened:?} -> {moved:?}"
+    );
     assert!((moved.size() - opened.size()).abs().max_elem() < SLACK, "the move keeps the size: {opened:?} -> {moved:?}");
 
     let node = fixture.by_role(Role::DIALOG).first().expect("the window is a dialog").node;

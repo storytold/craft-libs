@@ -238,7 +238,6 @@ impl Along {
         if self.vertical() { rect.x_range() } else { rect.y_range() }
     }
 
-
     /// The coordinate of `point` along the track.
     pub fn coord(&self, point: Pos2) -> f32 {
         if self.vertical() { point.y } else { point.x }
@@ -319,7 +318,6 @@ impl Along {
             Flow::new(rect, self.flow.is_rtl()).span(start, length)
         }
     }
-
 
     /// Which thumb a press moves: one within half a drawn thumb of the press, or the one a press off the thumbs
     /// reaches; `span` lets a press between two thumbs drag both.

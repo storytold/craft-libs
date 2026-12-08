@@ -213,9 +213,8 @@ fn on_demand_fields_open_on_a_thumb_double_click_and_close_on_commit_escape_or_b
     });
     fixture.host(decimal_point()).room(Vec2::new(800.0, 600.0));
     fixture.settle();
-    let thumb = |fixture: &Fixture, label: &str| {
-        fixture.by_label(&thumb_name(words.input.as_str(), label)).unwrap_or_else(|| panic!("the {label} thumb"))
-    };
+    let thumb =
+        |fixture: &Fixture, label: &str| fixture.by_label(&thumb_name(words.input.as_str(), label)).unwrap_or_else(|| panic!("the {label} thumb"));
 
     assert_eq!(named(&fixture, in_black), 0, "closed, there is no field");
     let black = thumb(&fixture, in_black);

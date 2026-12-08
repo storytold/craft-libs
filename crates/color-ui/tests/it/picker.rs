@@ -1406,8 +1406,7 @@ fn a_linear_space_edits_linear_values_round_trips_and_a_black_keeps_its_hue() {
         let mut host = shown.borrow_mut();
         let SpaceHost { color, space, model, reported, rerun } = &mut *host;
         let models: [&dyn ColorModel; 2] = [&RgbModel, &HsbModel];
-        let out =
-            ColorPicker::new("Color", Bind::bound(color)).models(models).space(Bind::bound(space)).shown_model(Bind::bound(model)).show(ui);
+        let out = ColorPicker::new("Color", Bind::bound(color)).models(models).space(Bind::bound(space)).shown_model(Bind::bound(model)).show(ui);
         reported.extend(out.space);
         if *rerun && ui.ctx().current_pass_index() == 0 {
             ui.ctx().request_discard("the frame runs a second pass");

@@ -152,14 +152,7 @@ struct Probe<'a> {
 
 impl<'a> Probe<'a> {
     fn new(items: CollectionProps, layout: Ragged, digits: &'a RefCell<Vec<u8>>) -> Self {
-        Probe {
-            common: Common::new(),
-            props: ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill),
-            items,
-            layout,
-            digits,
-            selection: None,
-        }
+        Probe { common: Common::new(), props: ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill), items, layout, digits, selection: None }
     }
 
     fn selection(mut self, selection: Bind<'a, Selection<usize>>) -> Self {
@@ -375,8 +368,7 @@ fn select_all_takes_every_listed_row_with_focus_and_leaves_a_text_field_alone() 
     let mut show = |ui: &mut Ui| {
         let mut held = selection.borrow().clone();
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
-            let probe =
-                Probe::new(CollectionProps::new().select(SelectMode::Multi), layout.clone(), &seen.digits).selection(Bind::bound(&mut held));
+            let probe = Probe::new(CollectionProps::new().select(SelectMode::Multi), layout.clone(), &seen.digits).selection(Bind::bound(&mut held));
             seen.take(probe.id_salt("probe").show_items(ui, &source, &mut |_, _| Row::new()));
         });
         *selection.borrow_mut() = held;

@@ -28,10 +28,8 @@ struct Seen {
 fn jumping(rows: [usize; 4], seen: &Seen) -> Fixture {
     let seen = seen.clone();
     Fixture::new(move |ui| {
-        let sections: Vec<JumpSection<u8>> = (0_u8..)
-            .zip(TITLES)
-            .map(|(key, title)| JumpSection { key, title: title.into(), icon: IconSpec::svg(IconId::new("settings")) })
-            .collect();
+        let sections: Vec<JumpSection<u8>> =
+            (0_u8..).zip(TITLES).map(|(key, title)| JumpSection { key, title: title.into(), icon: IconSpec::svg(IconId::new("settings")) }).collect();
         let jumped = Cell::new(None);
         let pass = ui.ctx().current_pass_index();
         Panel::new("Properties")

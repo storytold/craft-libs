@@ -100,8 +100,6 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     let child = super::members::item_id(&ctx, id, &self.source.key(at));
                     self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, read.min.y) });
                 }
-                if let Revealing::Tail(top, bottom) = target {
-                }
                 return measured;
             }
             let mut memory = MemoryStage::open_peek(&ctx, id);

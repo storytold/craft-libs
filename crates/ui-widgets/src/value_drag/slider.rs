@@ -694,8 +694,10 @@ impl Component for Slider<'_> {
         }
         // A press anywhere on the slider moves the thumb, so hovering anywhere on it lights the thumb.
         let running = cx.gesture().and_then(|_| cx.recall::<Held>().press);
-        let hovered =
-            [Self::THUMB, TRACK].into_iter().find_map(|part| cx.hover_pos(part)).and_then(|at| along.pick(false).press(&[along.coord(centre)], along.coord(at)));
+        let hovered = [Self::THUMB, TRACK]
+            .into_iter()
+            .find_map(|part| cx.hover_pos(part))
+            .and_then(|at| along.pick(false).press(&[along.coord(centre)], along.coord(at)));
         let state = cx.core.part_state_lit(Self::THUMB.into(), track::lit(running, hovered, 0));
         let (knob, ring) = (state.resolve(&style.knob), state.resolve(&style.ring.color));
         match (self.thumb, self.axis) {

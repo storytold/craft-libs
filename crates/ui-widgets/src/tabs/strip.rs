@@ -12,8 +12,8 @@ mod end;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-pub use end::StripEnd;
 use end::EndPick;
+pub use end::StripEnd;
 
 use super::rules::{FitMode, OverflowMenu, OverflowPlace, TabKind};
 use super::words::StripWords;

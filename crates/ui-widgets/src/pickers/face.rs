@@ -138,10 +138,7 @@ impl<'a> SelectFace<'a> {
 
     /// The detail's run, on a card that shows its name.
     fn detail_run<'s>(&'s self, look: &TextLook) -> Option<TextRun<'s>> {
-        self.detail
-            .as_ref()
-            .filter(|_| self.kind == FaceKind::Card && self.name)
-            .map(|detail| TextRun::new(detail.as_str()).role(look.role).elide())
+        self.detail.as_ref().filter(|_| self.kind == FaceKind::Card && self.name).map(|detail| TextRun::new(detail.as_str()).role(look.role).elide())
     }
 
     /// The rects of a card's name over its detail, of sizes `name` and `detail`: each as wide as `room`, the pair

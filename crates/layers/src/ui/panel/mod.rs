@@ -573,77 +573,71 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         let filter_focused = Cell::new(false);
         let unlock_label = words.unlock_layer.clone();
 
-        let mut stack = Stack::new()
-            .fill()
-            .command_scope(LayersPanelKeys::SCOPE)
-            .header(|ui, stack| {
-                let held = |filter: &mut Option<Bind<'_, LayerFilter>>, stack: &mut craft_ui::contract::BodyCx<'_>| -> LayerFilter {
+        let mut stack = Stack::new().fill().command_scope(LayersPanelKeys::SCOPE).header(|ui, stack| {
+            let held = |filter: &mut Option<Bind<'_, LayerFilter>>, stack: &mut craft_ui::contract::BodyCx<'_>| -> LayerFilter {
+                match filter.as_mut() {
+                    Some(bind) => bind.reborrow().read(stack).and_then(|value| value.same().cloned()).unwrap_or_default(),
+                    None => stack.memory::<Session<T::Id>>().filter.clone(),
+                }
+            };
+            let before = held(&mut filter, stack);
+            let mut edited = false;
+            if filter_bar && settings.show_filters && !filter_types.is_empty() {
+                let modes = tree.blend_modes(false, &before.mode);
+                if !filter_enabled {
+                    // A greyed bar shows the filter and writes nothing back: no edit, no Find Layers switch and
+                    // no fallback to an offered type (the rows below still list by that fallback).
+                    with_env(
+                        ui,
+                        |set| set.enabled = Some(false),
+                        |ui| {
+                            let _ =
+                                LayerFilterBar::new(Bind::given(before.clone())).filter_types(filter_types.as_slice()).blend_modes(&modes).show(ui);
+                        },
+                    );
+                } else {
                     match filter.as_mut() {
-                        Some(bind) => bind.reborrow().read(stack).and_then(|value| value.same().cloned()).unwrap_or_default(),
-                        None => stack.memory::<Session<T::Id>>().filter.clone(),
-                    }
-                };
-                let before = held(&mut filter, stack);
-                let mut edited = false;
-                if filter_bar && settings.show_filters && !filter_types.is_empty() {
-                    let modes = tree.blend_modes(false, &before.mode);
-                    if !filter_enabled {
-                        // A greyed bar shows the filter and writes nothing back: no edit, no Find Layers switch and
-                        // no fallback to an offered type (the rows below still list by that fallback).
-                        with_env(
-                            ui,
-                            |set| set.enabled = Some(false),
-                            |ui| {
-                                let _ = LayerFilterBar::new(Bind::given(before.clone()))
-                                    .filter_types(filter_types.as_slice())
-                                    .blend_modes(&modes)
-                                    .show(ui);
-                            },
-                        );
-                    } else {
-                        match filter.as_mut() {
-                            Some(bind) => {
-                                let out = LayerFilterBar::new(bind.reborrowed())
-                                    .filter_types(filter_types.as_slice())
-                                    .blend_modes(&modes)
-                                    .focus_name(find_name)
-                                    .show(ui);
-                                filter_focused.set(out.search_focused);
-                                edited = out.edit.is_some();
-                                events.borrow_mut().extend(out.edit.map(|edit| LayersEvent::Filter(Box::new(edit))));
-                            }
-                            None => {
-                                let own = &mut stack.memory::<Session<T::Id>>().filter;
-                                let out = LayerFilterBar::new(Bind::bound(own))
-                                    .filter_types(filter_types.as_slice())
-                                    .blend_modes(&modes)
-                                    .focus_name(find_name)
-                                    .show(ui);
-                                filter_focused.set(out.search_focused);
-                                edited = out.changed;
-                            }
+                        Some(bind) => {
+                            let out = LayerFilterBar::new(bind.reborrowed())
+                                .filter_types(filter_types.as_slice())
+                                .blend_modes(&modes)
+                                .focus_name(find_name)
+                                .show(ui);
+                            filter_focused.set(out.search_focused);
+                            edited = out.edit.is_some();
+                            events.borrow_mut().extend(out.edit.map(|edit| LayersEvent::Filter(Box::new(edit))));
+                        }
+                        None => {
+                            let own = &mut stack.memory::<Session<T::Id>>().filter;
+                            let out = LayerFilterBar::new(Bind::bound(own))
+                                .filter_types(filter_types.as_slice())
+                                .blend_modes(&modes)
+                                .focus_name(find_name)
+                                .show(ui);
+                            filter_focused.set(out.search_focused);
+                            edited = out.changed;
                         }
                     }
                 }
-                let mut listed = held(&mut filter, stack);
-                if !filter_types.is_empty() {
-                    listed.by = listed.by.among(&filter_types);
-                }
-                // A filter the bar just applied deselects the layers it hides; the list picks no row in their place.
-                if edited && let Some(select) = listed.deselect_hidden(tree) {
-                    events.borrow_mut().push(LayersEvent::Select(select));
-                }
-                *current.borrow_mut() = listed;
-                if blend_rows {
-                    let properties = tree.properties();
-                    let modes =
-                        tree.blend_modes(properties.as_ref().is_some_and(|p| p.group), properties.as_ref().map_or("normal", |p| &p.blend_key));
-                    let mut edits = Vec::new();
-                    let props = BlendProps { properties: properties.as_ref(), modes: &modes, edits: Outbox::new(&mut edits) };
-                    let _ = MemoView::new("layers-blend-rows", props, show_blend_rows).show(ui);
-                    events.borrow_mut().extend(edits.into_iter().map(LayersEvent::Properties));
-                }
-            });
+            }
+            let mut listed = held(&mut filter, stack);
+            if !filter_types.is_empty() {
+                listed.by = listed.by.among(&filter_types);
+            }
+            // A filter the bar just applied deselects the layers it hides; the list picks no row in their place.
+            if edited && let Some(select) = listed.deselect_hidden(tree) {
+                events.borrow_mut().push(LayersEvent::Select(select));
+            }
+            *current.borrow_mut() = listed;
+            if blend_rows {
+                let properties = tree.properties();
+                let modes = tree.blend_modes(properties.as_ref().is_some_and(|p| p.group), properties.as_ref().map_or("normal", |p| &p.blend_key));
+                let mut edits = Vec::new();
+                let props = BlendProps { properties: properties.as_ref(), modes: &modes, edits: Outbox::new(&mut edits) };
+                let _ = MemoView::new("layers-blend-rows", props, show_blend_rows).show(ui);
+                events.borrow_mut().extend(edits.into_iter().map(LayersEvent::Properties));
+            }
+        });
         // `Off` declares no footer region, so the rows reach the panel's bottom edge.
         if !matches!(footer, LayersFooter::Off) {
             stack = stack.footer(|ui, _| match &mut footer {
@@ -662,15 +656,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             if let Some(row) = rename.as_ref() {
                 start_rename(ui, list, row);
             }
-            let body = show_body(
-                ui,
-                &cx,
-                &rows,
-                session,
-                &plan,
-                no_matches_message.as_ref().map(|message| (message, filter_focused.get())),
-                &unlock_label,
-            );
+            let body =
+                show_body(ui, &cx, &rows, session, &plan, no_matches_message.as_ref().map(|message| (message, filter_focused.get())), &unlock_label);
             let menus = show_row_menus(ui, &cx, &body.response, row_menu.as_deref(), session);
             let focused = body.response.has_focus();
             let mut reported = body.events;

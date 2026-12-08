@@ -215,15 +215,14 @@ const SIZES: [&str; 4] = ["512 px", "1024 px", "2048 px", "4096 px"];
 #[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never, title = "Strip with a select end")]
 fn tab_strip_select_end(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let size = *data.value("size", 1_usize);
-    let entries: Vec<Entry<String>> =
-        SIZES.iter().enumerate().map(|(at, text)| Entry::new((*text).to_owned(), *text).checked(at == size)).collect();
+    let entries: Vec<Entry<String>> = SIZES.iter().enumerate().map(|(at, text)| Entry::new((*text).to_owned(), *text).checked(at == size)).collect();
     let items = [StripEnd::select("Output size", SIZES[size], &entries)];
     let open = data.value("open", (0..4).collect::<Vec<usize>>());
-    let out = TabStrip::new("Documents")
-        .shown(0)
-        .trailing(&items)
-        .kind(TabKind::Document)
-        .show_items(ui, &Documents { open, titles: &TITLES }, &mut |key, _| Tab::new(TITLES[*key]));
+    let out = TabStrip::new("Documents").shown(0).trailing(&items).kind(TabKind::Document).show_items(
+        ui,
+        &Documents { open, titles: &TITLES },
+        &mut |key, _| Tab::new(TITLES[*key]),
+    );
     open.retain(|key| !out.closed.contains(key));
     if let Some((_, value)) = &out.end_picked
         && let Some(at) = SIZES.iter().position(|text| text == value)

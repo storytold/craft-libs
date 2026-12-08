@@ -28,8 +28,8 @@ use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
 use craft_ui::contract::{Pattern, Props as _, Show as _, ShowContainer as _};
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::runtime::{cursor, pointer};
 use craft_ui::runtime::windows::{ScreenshotSlot, WindowHost};
+use craft_ui::runtime::{cursor, pointer};
 use egui::{Color32, Context, Pos2, Rect, Ui, pos2, vec2};
 
 use super::ScreenPickGesture;

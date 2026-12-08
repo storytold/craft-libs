@@ -148,15 +148,7 @@ impl Holds {
                 if ask.hold == PointerHold::Locked {
                     settled.commands.push(ViewportCommand::CursorGrab(CursorGrab::Locked));
                 }
-                let mut held = Held {
-                    viewport,
-                    hold: ask.hold,
-                    anchor: origin.unwrap_or(seen),
-                    seen,
-                    at: seen,
-                    putting_back: false,
-                    let_go: false,
-                };
+                let mut held = Held { viewport, hold: ask.hold, anchor: origin.unwrap_or(seen), seen, at: seen, putting_back: false, let_go: false };
                 held.put_back(&mut settled.commands);
                 self.held = Some(held);
             }
@@ -202,7 +194,9 @@ impl Holds {
                     }
                     events.push(event);
                 }
-                Event::PointerButton { button, pressed, modifiers, .. } => events.push(Event::PointerButton { pos: held.at, button, pressed, modifiers }),
+                Event::PointerButton { button, pressed, modifiers, .. } => {
+                    events.push(Event::PointerButton { pos: held.at, button, pressed, modifiers })
+                }
                 // The held pointer never leaves the window: the press goes on.
                 Event::PointerGone => {}
                 other => events.push(other),

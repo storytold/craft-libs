@@ -590,7 +590,14 @@ impl Component for ListRow<'_> {
                     access.node(TRAILING_ICON.at(at as u64), Role::IMAGE).name = Name::Text(name.as_str().to_owned());
                 }
                 TrailingItem::Part { part, face, revealed, .. }
-                    if !Self::part_shown(cx, part.part(), *revealed, matches!(face, TrailingFace::Toggle { on: true, .. }), selected, self.menu_open) => {}
+                    if !Self::part_shown(
+                        cx,
+                        part.part(),
+                        *revealed,
+                        matches!(face, TrailingFace::Toggle { on: true, .. }),
+                        selected,
+                        self.menu_open,
+                    ) => {}
                 TrailingItem::Part { part, face, name, enabled, .. } => {
                     let name = self.part_name(*part, name, &words, label);
                     let role = if matches!(face, TrailingFace::Toggle { .. }) { Role::SWITCH } else { Role::BUTTON };
@@ -860,7 +867,12 @@ impl ListRow<'_> {
         let toggles = placed.toggles.iter().map(|(at, cell)| (TOGGLE_CELL.at(*at as u64), *cell));
         let texts = placed.texts.iter().map(|(_, position, cell)| (TEXT_CELL.at(*position as u64), *cell));
         let statuses = placed.statuses.iter().map(|(_, position, cell)| (STATUS.at(*position as u64), *cell));
-        let thumbs = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb)).enumerate().map(|(at, thumb)| (target_at(at).part(), thumb));
+        let thumbs = placed
+            .first
+            .into_iter()
+            .chain(placed.extras.iter().map(|(thumb, _)| *thumb))
+            .enumerate()
+            .map(|(at, thumb)| (target_at(at).part(), thumb));
         let badge = badge.map(|rect| (PartRef::from(THUMB_STATUS), rect));
         self.cell_bounds =
             std::iter::once((LABEL_CELL.into(), placed.band)).chain(toggles).chain(texts).chain(statuses).chain(thumbs).chain(badge).collect();

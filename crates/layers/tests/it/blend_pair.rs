@@ -47,7 +47,12 @@ fn both_arrangements_keep_the_mode_and_the_opacity_apart_inside_the_cell() {
         let mode = fixture.by_label(&words.blend_mode_of.fill(&[("owner", OWNER)]).to_string()).expect("the select is named after its owner");
         let field = fixture.by_label(&words.opacity_of.fill(&[("owner", OWNER)]).to_string()).expect("the opacity field is named after its owner");
         let inside = |rect: Rect| rect.min.x >= cell.min.x - 0.5 && rect.max.x <= cell.max.x + 0.5;
-        assert!(inside(mode.rect) && inside(field.rect), "{arrangement:?}: both controls stay in the cell {cell:?}: {:?}, {:?}", mode.rect, field.rect);
+        assert!(
+            inside(mode.rect) && inside(field.rect),
+            "{arrangement:?}: both controls stay in the cell {cell:?}: {:?}, {:?}",
+            mode.rect,
+            field.rect
+        );
         assert!(!mode.rect.intersect(field.rect).is_positive(), "{arrangement:?}: the controls do not overlap: {:?}, {:?}", mode.rect, field.rect);
         match arrangement {
             BlendArrangement::Stacked => assert!(mode.rect.max.y <= field.rect.min.y + 0.5, "the select sits above the field"),
@@ -60,7 +65,10 @@ fn both_arrangements_keep_the_mode_and_the_opacity_apart_inside_the_cell() {
         fixture.idle(2);
         let seen = edits.borrow();
         assert!(seen.iter().any(|edit| matches!(edit, LayerPropertyEdit::Opacity(_))), "{arrangement:?}: the step is an opacity edit: {seen:?}");
-        assert!(!seen.iter().any(|edit| matches!(edit, LayerPropertyEdit::Blend(_))), "{arrangement:?}: the field's step leaves the mode alone: {seen:?}");
+        assert!(
+            !seen.iter().any(|edit| matches!(edit, LayerPropertyEdit::Blend(_))),
+            "{arrangement:?}: the field's step leaves the mode alone: {seen:?}"
+        );
         assert!(opacity.get() > START, "{arrangement:?}: the step raises the opacity: {}", opacity.get());
     }
 }

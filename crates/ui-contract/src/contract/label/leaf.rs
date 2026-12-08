@@ -360,9 +360,10 @@ impl Component for LabelLeaf {
         let (slot, mut rest) = flow.take_end(self.slot);
         // A hue inks the name and the glyph in place of their tone, read against the surface the label sits on; a
         // disabled control keeps `text.disabled`.
-        let hue = self.hue.filter(|_| cx.resolved.enabled).map(|hue| {
-            ui.with_style(cx.resolved.variant, |scx| scx.hue_ink(hue, craft_theme::Rgba::from(scx.surface(cx.env.surface()).fill)))
-        });
+        let hue = self
+            .hue
+            .filter(|_| cx.resolved.enabled)
+            .map(|hue| ui.with_style(cx.resolved.variant, |scx| scx.hue_ink(hue, craft_theme::Rgba::from(scx.surface(cx.env.surface()).fill))));
         let draw = ui.draw();
         let ink = cx.resolve(&cx.style.glyph).or(hue);
         let icon_of = |icon: &IconSpec<'static>| IconSpec { color: ink.or(icon.color), ..icon.clone() };

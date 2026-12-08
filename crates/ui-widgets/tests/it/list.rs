@@ -2962,8 +2962,11 @@ fn console(messages: Vec<String>) -> (Fixture, Rc<RefCell<craft_behavior::Select
     use craft_ui::list::{EventLevel, EventList, EventListLayout, EventLog, EventLogState, EventWords, LogEvent};
     let selection = Rc::new(RefCell::new(Selection::default()));
     let held = selection.clone();
-    let events: Vec<LogEvent> =
-        messages.into_iter().enumerate().map(|(at, message)| LogEvent::new(at as u64, EventLevel::Info, "Bake", message, 1_000 * at as u64)).collect();
+    let events: Vec<LogEvent> = messages
+        .into_iter()
+        .enumerate()
+        .map(|(at, message)| LogEvent::new(at as u64, EventLevel::Info, "Bake", message, 1_000 * at as u64))
+        .collect();
     let mut fixture = Fixture::new(move |ui| {
         let log = EventLog::new(&events, &EventLogState::default()).oldest_first();
         let given = held.borrow().clone();
@@ -2993,7 +2996,8 @@ fn a_console_selects_lines_with_ctrl_and_shift_and_copies_them_as_lines() {
     let (mut fixture, selection) = console(LINES.iter().map(|line| (*line).to_owned()).collect());
     let at = |fixture: &Fixture, line: &str| line_rect(fixture, line).center();
     let (first, second, third) = (at(&fixture, LINES[0]), at(&fixture, LINES[1]), at(&fixture, LINES[2]));
-    let picked = |selection: &RefCell<craft_behavior::Selection<u64>>| (0..3_u64).filter(|key| selection.borrow().contains(key)).collect::<Vec<u64>>();
+    let picked =
+        |selection: &RefCell<craft_behavior::Selection<u64>>| (0..3_u64).filter(|key| selection.borrow().contains(key)).collect::<Vec<u64>>();
     fixture.click_at(first).settle();
     fixture.hold(Modifiers::SHIFT).click_at(third).settle();
     fixture.hold(Modifiers::NONE);

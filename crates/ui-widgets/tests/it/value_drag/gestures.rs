@@ -126,9 +126,5 @@ fn a_release_and_a_new_press_in_one_frame_give_two_gestures() {
     frames.frame(vec![pointer::release(restart + Vec2::new(20.0, 0.0))], &mut show);
     frames.idle(2, &mut show);
     assert!(value.borrow().expect("a value") > before_restart, "the second scrub moved the value on");
-    assert_eq!(
-        bounds(&events.borrow()),
-        [Bound::Begin, Bound::Commit, Bound::Begin, Bound::Commit],
-        "the new press started its own gesture"
-    );
+    assert_eq!(bounds(&events.borrow()), [Bound::Begin, Bound::Commit, Bound::Begin, Bound::Commit], "the new press started its own gesture");
 }

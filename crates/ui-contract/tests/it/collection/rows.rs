@@ -713,11 +713,7 @@ fn several_current_items_each_show_the_mark_and_the_lead_falls_back_to_the_first
     frames.idle(2, &mut show);
     assert!(log.leads().is_empty(), "the host's own current item is not reported back");
     press(&mut frames, Key::ArrowDown, Modifiers::NONE, &mut show);
-    assert_eq!(
-        log.leads().last(),
-        Some(&14),
-        "the lead stood on the first listed key the source holds (13), not the first in display order (11)"
-    );
+    assert_eq!(log.leads().last(), Some(&14), "the lead stood on the first listed key the source holds (13), not the first in display order (11)");
 }
 
 /// 17.3, I1: the lead row above the view grows (an auto row it measures taller): the rows in view stay where they

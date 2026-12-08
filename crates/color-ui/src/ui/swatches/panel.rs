@@ -401,10 +401,7 @@ impl<'a> SwatchesPanel<'a> {
                 }
                 let forwarded = matches!(
                     event,
-                    PresetEvent::Activate { .. }
-                        | PresetEvent::DropAt { .. }
-                        | PresetEvent::Dropped { .. }
-                        | PresetEvent::Reorder { .. }
+                    PresetEvent::Activate { .. } | PresetEvent::DropAt { .. } | PresetEvent::Dropped { .. } | PresetEvent::Reorder { .. }
                 )
                 .then(|| event.clone());
                 // The browser has discarded empty and unchanged names. Keep a live target's attempt for diagnostics

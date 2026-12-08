@@ -238,7 +238,11 @@ fn eye(on: bool) -> IconSpec<'static> {
 fn list_row_trailing_toggles(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     show_rows(ui, || {
         vec![
-            ListRow::new("Normal map").trailing_part(TrailingPart::new(0), TrailingFace::toggle_icons(eye(false), eye(true), false), "Preview Normal map"),
+            ListRow::new("Normal map").trailing_part(
+                TrailingPart::new(0),
+                TrailingFace::toggle_icons(eye(false), eye(true), false),
+                "Preview Normal map",
+            ),
             ListRow::new("Ambient occlusion").trailing_part_revealed(
                 TrailingPart::new(0),
                 TrailingFace::toggle_icons(eye(false), eye(true), true),

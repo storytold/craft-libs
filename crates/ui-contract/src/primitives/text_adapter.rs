@@ -716,9 +716,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // not yet scrolled, would put the caret under the pointer near its start. The widget maps the caret it places on
     // the cut line to the same character of the whole text.
     let pressed_on_text = input.press.is_some_and(|at| input.rect.contains(at));
-    let cut = (quiet && (!focused_before || pressed_on_text))
-        .then_some(input.options.elide)
-        .filter(|wrap| super::text::cuts_line(*wrap));
+    let cut = (quiet && (!focused_before || pressed_on_text)).then_some(input.options.elide).filter(|wrap| super::text::cuts_line(*wrap));
     let edit = text_edit::Edit {
         id: widget,
         rect: input.rect,

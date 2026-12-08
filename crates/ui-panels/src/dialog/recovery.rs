@@ -158,7 +158,8 @@ impl RecoveryDialog {
             prompt = prompt.paragraph(words.recovery_protected.clone());
         }
         let mut ticked = hosted && self.apply_to_all;
-        prompt = apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked, true);
+        prompt =
+            apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked, true);
         if hosted {
             prompt = prompt.opened(Bind::bound(&mut self.open));
         }

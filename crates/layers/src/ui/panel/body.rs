@@ -141,10 +141,12 @@ pub(super) fn show_body<T: LayerTree>(
     let mut events: Vec<LayersEvent<T::Id>> = reveal.opens.iter().cloned().map(LayersEvent::Open).collect();
     let reorders = reorderable(tree);
     let drop_preview = match &out.pending_drop {
-        Some(PendingDrop::Reorder(mv)) if cx.options.preview_on_canvas_when_reordering => match layer_drop(mv, order, &parent_of, &reorders, filtered) {
-            Some(LayerDrop::Layers(layers)) => Some(layers),
-            _ => None,
-        },
+        Some(PendingDrop::Reorder(mv)) if cx.options.preview_on_canvas_when_reordering => {
+            match layer_drop(mv, order, &parent_of, &reorders, filtered) {
+                Some(LayerDrop::Layers(layers)) => Some(layers),
+                _ => None,
+            }
+        }
         _ => None,
     };
     let selection_changed = out.events.iter().any(|event| matches!(event, CollectionEvent::Selection { .. }));

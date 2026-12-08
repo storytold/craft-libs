@@ -76,10 +76,7 @@ impl ListRow<'_> {
                             ui.draw().text(*slot, &trailing_run(text, true));
                         }
                         TrailingFace::Toggle { icon, on_icon, on } => {
-                            let mut button = ToggleButton::new(name.clone(), Bind::given(*on))
-                                .icon(icon.clone())
-                                .icon_only()
-                                .enabled(*enabled);
+                            let mut button = ToggleButton::new(name.clone(), Bind::given(*on)).icon(icon.clone()).icon_only().enabled(*enabled);
                             if let Some(on_icon) = on_icon {
                                 button = button.on_icon(on_icon.clone());
                             }

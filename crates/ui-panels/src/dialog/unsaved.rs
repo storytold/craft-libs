@@ -270,7 +270,14 @@ impl Question {
     /// the question's own field, else in memory. While `waiting`, every answer and the box are disabled, so Enter, the
     /// letters and the chords answer nothing; Escape and the close action still answer Cancel. `refusal`, the app's
     /// reason for refusing a held answer, takes the place of the save failure under the message.
-    fn present<'p>(&'p mut self, ui: &mut Ui, hosted: bool, waiting: bool, refusal: Option<Label>, open: Option<Bind<'p, bool>>) -> UnsavedChangesOutput {
+    fn present<'p>(
+        &'p mut self,
+        ui: &mut Ui,
+        hosted: bool,
+        waiting: bool,
+        refusal: Option<Label>,
+        open: Option<Bind<'p, bool>>,
+    ) -> UnsavedChangesOutput {
         let env = Env::of(ui);
         let (words, common) = (env.words::<DialogWords>(), env.words::<CommonWords>());
         let template = match self.scope {
@@ -292,8 +299,14 @@ impl Question {
         }
         let mut ticked = hosted && self.apply_to_all;
         if self.offers_apply_to_all() {
-            prompt =
-                apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked, !waiting);
+            prompt = apply_to_all(
+                prompt,
+                words.unsaved_apply_to_all.clone(),
+                self.remaining,
+                hosted.then_some(&mut self.apply_to_all),
+                &mut ticked,
+                !waiting,
+            );
         }
         if let Some(open) = open {
             prompt = prompt.opened(open);

@@ -337,11 +337,15 @@ fn brush_resize_command_drag(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     // a turn anticlockwise.
     let sized = from + Vec2::new(rect.width() * 0.15, rect.height() * 0.15);
     let turned = from + Vec2::new(rect.width() * 0.1, -rect.height() * 0.2);
-    let script = ToolScript::new(seconds)
-        .stroke(PointerButton::Secondary, &[from, sized], Mods::CMD, Mods::CMD)
-        .stroke(PointerButton::Primary, &[from, turned], Mods::CMD, Mods::CMD);
+    let script = ToolScript::new(seconds).stroke(PointerButton::Secondary, &[from, sized], Mods::CMD, Mods::CMD).stroke(
+        PointerButton::Primary,
+        &[from, turned],
+        Mods::CMD,
+        Mods::CMD,
+    );
     let story = ToolStory::new("Document", &document).play(script);
-    let look = Look { tip: StoryTip::ThinEllipse, options: BrushCursorOptions::new(PaintingCursor::NormalBrushTip), centre: false, second_ring: false };
+    let look =
+        Look { tip: StoryTip::ThinEllipse, options: BrushCursorOptions::new(PaintingCursor::NormalBrushTip), centre: false, second_ring: false };
     let options = BrushResizeOptions::new(MAX_DIAMETER).chords(ResizeChords::CommandDrag);
     let start = StoryValues { tip: START.with_angle(START_ANGLE), flow: START_FLOW };
     live_brush(ui, data, story, look, options, start, |values| {

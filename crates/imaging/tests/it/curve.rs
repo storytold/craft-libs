@@ -48,7 +48,8 @@ pub(crate) fn rig_with(points: &[[f32; 2]], point_keys: bool) -> Rig {
     let kinds = Rc::new(RefCell::new(Vec::new()));
     let app_keys = Rc::new(RefCell::new(Vec::new()));
     let (c, s, k, a) = (shared.clone(), selected.clone(), kinds.clone(), app_keys.clone());
-    let channels = [CurveChannel::new("RGB", ChannelColor::Channel(DataChannel::Luma)), CurveChannel::new("Red", ChannelColor::Channel(DataChannel::Red))];
+    let channels =
+        [CurveChannel::new("RGB", ChannelColor::Channel(DataChannel::Luma)), CurveChannel::new("Red", ChannelColor::Channel(DataChannel::Red))];
     let mut fixture = Fixture::new(move |ui| {
         let mut value = c.borrow().clone();
         let mut editor = CurveEditor::new("Curve", Bind::bound(&mut value)).channels(&channels).channel(0).selection(s.get());

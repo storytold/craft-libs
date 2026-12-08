@@ -256,7 +256,8 @@ fn field_trailing_column(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
                 })
                 .show(ui, |ui, _| SliderField::new("Size", at.bind(&mut *size), 0.0..=1.0).layout(SliderFieldLayout::Inline).show(ui));
             for (label, key) in [("Flow", "flow"), ("Hardness", "hardness")] {
-                Field::new(label).show(ui, |ui, _| SliderField::new(label, data.bind(key, 0.5), 0.0..=1.0).layout(SliderFieldLayout::Inline).show(ui));
+                Field::new(label)
+                    .show(ui, |ui, _| SliderField::new(label, data.bind(key, 0.5), 0.0..=1.0).layout(SliderFieldLayout::Inline).show(ui));
             }
         })
         .into()

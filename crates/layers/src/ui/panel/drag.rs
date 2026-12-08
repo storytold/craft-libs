@@ -211,7 +211,8 @@ pub(super) fn accepts_drop<T: LayerTree>(
         // Smart Filters go only onto a smart object, as Photoshop takes no others; the tree rules on every transfer, as
         // the rows of the layer they go to.
         Some(LayerDrop::Transfer(transfer)) => {
-            let fits = transfer.rows.iter().all(|row| !matches!(row, LayerRowKey::Filters(..))) || tree.info(&transfer.to).kind == LayerKind::SmartObject;
+            let fits =
+                transfer.rows.iter().all(|row| !matches!(row, LayerRowKey::Filters(..))) || tree.info(&transfer.to).kind == LayerKind::SmartObject;
             fits && tree.accepts_drop(&mv.in_group(Some(LayerRowKey::Layer(transfer.to.clone()))), mods)
         }
         Some(LayerDrop::SubRows(_)) => true,
