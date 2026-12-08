@@ -64,6 +64,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `unsaved.yes` and `unsaved.no`. Apps drop those calls. `CloseAnswer` and `CloseScope` are re-exported from
   `craft_ui::dialog`.
 
+### craft-idml
+
+- `TransparencySetting` reads and writes Inner Shadow, Outer Glow, Inner Glow, Bevel and Emboss and Satin
+  (`InnerShadowValues`, `OuterGlowValues`, `InnerGlowValues`, `BevelAndEmbossValues`, `SatinValues`), so they are no
+  longer lost. A `TransparencySetting` written as a struct literal adds `inner_shadow`, `outer_glow`, `inner_glow`,
+  `bevel_and_emboss` and `satin`, or ends with `..Default::default()`.
+
 ### craft-cdr
 
 - Text of versions 7 to 15 reads as `Object::Text`, with its paragraphs, runs, fonts, sizes and colors. A match on
@@ -94,6 +101,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `WindowSpec::transparent` and its builder set whether a window is transparent where its content draws nothing.
   `WindowSpec::popup` sets it, so a popup's rounded corners show the windows behind it. On X11 without a compositing
   window manager the corners stay opaque.
+
+### egui paste with copied files
+
+- Repinned egui at `c4550042e06a4bb43b2c453464b21e247e295dff` (storytold/egui#103), `craft::egui_fork::REV`. A
+  paste shortcut whose clipboard holds neither text nor an image (only a file list, as a file copied in Windows
+  Explorer, or on Wayland only a `text/uri-list`) now sends an empty `Event::Paste` instead of nothing, so an app can read the files itself
+  (storytold/photocraft#21741). Text and image pastes are unchanged; `TextEdit` ignores an empty paste.
+- craft-ui-contract reads that empty paste as a paste with no text, so `keys::textless_paste` is true for it.
 
 ### egui window surfaces
 

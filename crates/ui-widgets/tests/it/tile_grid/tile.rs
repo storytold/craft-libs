@@ -9,6 +9,138 @@ use craft_ui::testing::{Frames, trial};
 use craft_ui::tile_grid::{BadgeVisibility, CaptionPlace, CaptionType, CardText, Tile, TileFlag};
 use egui::{Color32, Rect, Shape, pos2, vec2};
 
+#[trial]
+fn a_status_tip_shows_on_hover() {
+    use craft_ui::testing::{Fixture, pointer};
+    use craft_ui::tile_grid::TileStatus;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    for (status, tip, expected) in [
+        (TileStatus::Offline(Some("Missing media".into())), Some("Reconnect the media"), "Reconnect the media"),
+        (TileStatus::Offline(Some("Missing media".into())), None, "Missing media"),
+        (TileStatus::Unreadable, Some("Permission denied"), "Permission denied"),
+    ] {
+        let rect = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = rect.clone();
+        let unreadable = matches!(status, TileStatus::Unreadable);
+        let mut fixture = Fixture::new(move |ui| {
+            let tile = Tile::new("Asset").status(status.clone());
+            let tile = if let Some(tip) = &tip { tile.status_tip((*tip).into()) } else { tile };
+            seen.set(tile.show(ui).response.rect);
+        });
+        fixture.settle();
+        let tile = rect.get();
+        let at = if unreadable {
+            fixture.texts().iter().find(|run| run.text == "Unreadable").expect("failure badge").rect.center()
+        } else {
+            fixture.texts().iter().find(|run| run.text == "Missing media").map_or(tile.center(), |run| run.rect.center())
+        };
+        if expected != "Missing media" {
+            let node = fixture
+                .by_role(craft_ui::contract::Role::LIST_ITEM)
+                .into_iter()
+                .find(|target| fixture.tree().name_of(target.node).is_some_and(|name| name.starts_with("Asset")))
+                .expect("tile")
+                .node;
+            assert!(fixture.tree().description_of(node).is_some_and(|description| description.contains(expected)));
+        }
+        let before = fixture.texts().iter().filter(|run| run.text == expected && !run.elided).count();
+        fixture.frame(vec![pointer::moved(at)]).advance(craft_ui::contract::tooltip::DELAY).settle();
+        let after = fixture.texts().iter().filter(|run| run.text == expected && !run.elided).count();
+        assert!(after > before, "the status tip shows on hover");
+    }
+}
+
+/// The colour the name "Asset" is painted in, on a tile `selected` with `status`.
+fn name_colour(status: craft_ui::tile_grid::TileStatus, selected: bool) -> Option<Color32> {
+    let scene = move |ui: &mut egui::Ui| {
+        in_region(ui, Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 200.0)), |ui| {
+            Tile::new("Asset").status(status.clone()).selected(selected).show(ui);
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, &scene);
+    frames.frame_shapes(&scene).into_iter().find_map(|shape| match shape {
+        Shape::Text(text) if text.galley.job.text == "Asset" => text.galley.job.sections.first().map(|section| section.format.color),
+        _ => None,
+    })
+}
+
+/// Regression: a selected offline tile wrote its name in the normal ink, where the selection is a ring and no fill:
+/// the name keeps the offline tone it has unselected, apart from a plain selected tile's name.
+#[trial]
+fn a_selected_offline_tiles_name_keeps_its_tone() {
+    use craft_ui::tile_grid::TileStatus;
+    let offline = TileStatus::Offline(Some("Media missing".into()));
+    let (rest, selected) = (name_colour(offline.clone(), false), name_colour(offline, true));
+    let plain = name_colour(TileStatus::default(), true);
+    assert!(rest.is_some() && selected.is_some() && plain.is_some(), "every name is painted");
+    assert_eq!(selected, rest, "selecting the tile keeps the offline name's colour");
+    assert_ne!(selected, plain, "and it stays apart from a plain name");
+}
+
+/// A keyed tile's offline sign, the band of an offline file or the badge of an unreadable one, is its own node
+/// `<key>.offline` inside the tile, and the reason shows on hovering it. A badge the app keyed is `<key>.<part>`, a
+/// node apart from the sign, the unreadable badge after it included.
+#[trial]
+fn a_keyed_tiles_offline_sign_is_keyed_and_hovers_with_its_reason() {
+    use craft_theme::variant::Tone;
+    use craft_ui::testing::{Fixture, pointer};
+    use craft_ui::tile_grid::{BadgeKind, BadgeSlot, TileBadge, TileStatus};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    for status in [TileStatus::Offline(None), TileStatus::Unreadable] {
+        let rect = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = rect.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let proxy = TileBadge::new(BadgeSlot::EndTop, BadgeKind::Text("P".into()), Tone::Neutral, Some("Proxy".into())).keyed("proxy");
+            seen.set(
+                Tile::new("Asset")
+                    .status(status.clone())
+                    .status_tip("Permission denied".into())
+                    .badge(proxy)
+                    .automation_key("item.7")
+                    .show(ui)
+                    .response
+                    .rect,
+            );
+        });
+        fixture.settle();
+        let nodes = fixture.tree().find_key("item.7.offline");
+        assert_eq!(nodes.len(), 1, "the offline sign is one keyed node");
+        let sign = fixture.tree().bounds_of(nodes[0]).expect("the sign has bounds");
+        assert!(rect.get().contains_rect(sign) && sign.area() < rect.get().area(), "the sign is a part inside the tile");
+        let badges = fixture.tree().find_key("item.7.proxy");
+        assert_eq!(badges.len(), 1, "the keyed badge is one keyed node");
+        assert_ne!(badges[0], nodes[0], "the keyed badge is not the offline sign");
+        let badge = fixture.tree().bounds_of(badges[0]).expect("the badge has bounds");
+        assert!(rect.get().contains_rect(badge), "the badge is a part inside the tile");
+        let shown = |fixture: &Fixture| fixture.texts().iter().filter(|run| run.text == "Permission denied" && !run.elided).count();
+        let before = shown(&fixture);
+        fixture.frame(vec![pointer::moved(sign.center())]).advance(craft_ui::contract::tooltip::DELAY).settle();
+        assert!(shown(&fixture) > before, "the reason shows on hovering the sign");
+    }
+}
+
+#[trial]
+fn a_cut_caption_shows_its_full_name_on_hover() {
+    use craft_ui::testing::{Fixture, pointer};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    for (name, cut) in [("A very long recording name that cannot fit inside a tile caption.mov", true), ("Short", false)] {
+        let caption = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = caption.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            seen.set(Tile::new(name).show(ui).caption.expect("caption"));
+        });
+        fixture.settle();
+        let before = fixture.texts().iter().filter(|run| run.text == name && !run.elided).count();
+        fixture.frame(vec![pointer::moved(caption.get().center())]).advance(craft_ui::contract::tooltip::DELAY).settle();
+        let after = fixture.texts().iter().filter(|run| run.text == name && !run.elided).count();
+        assert_eq!(after > before, cut, "only a cut caption shows its whole name");
+    }
+}
+
 /// The tile's rect and the bounds of the glyphs (stars and flag) and colour dots it paints in a region `width` wide.
 fn badges(width: f32) -> (Rect, Vec<Rect>, Vec<Rect>) {
     let mut frames = Frames::new();
@@ -186,6 +318,31 @@ fn tile_shapes(tile: impl Fn() -> Tile<'static>) -> Vec<Shape> {
     shapes
 }
 
+/// A card marked as a whole (`CardMark::Card`) shows its choice as an outline round the whole card, where a card's
+/// default mark rings its picture: selecting it adds no ring inside the card, and one round all of it.
+#[trial]
+fn a_card_marked_whole_outlines_the_card_not_its_picture() {
+    use craft_ui::tile_grid::CardMark;
+    // The rings inside the card (the largest fill) and the rings round all of it.
+    let painted = |mark: CardMark, selected: bool| {
+        let rects: Vec<_> = tile_shapes(move || Tile::new("Lower Third").detail("Titles").card().card_mark(mark).selected(selected))
+            .into_iter()
+            .filter_map(|shape| if let Shape::Rect(rect) = shape { Some(rect) } else { None })
+            .collect();
+        let card =
+            rects.iter().filter(|rect| rect.fill.a() > 0).map(|rect| rect.rect).max_by(|a, b| a.area().total_cmp(&b.area())).expect("the card");
+        let rings: Vec<Rect> = rects.iter().filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0).map(|rect| rect.rect).collect();
+        let inside = rings.iter().filter(|ring| ring.area() < card.area() * 0.9).count();
+        let round = rings.iter().filter(|ring| ring.contains_rect(card.shrink(1.0))).count();
+        (inside, round)
+    };
+    let ((picture_rest, _), (picture_on, _)) = (painted(CardMark::Picture, false), painted(CardMark::Picture, true));
+    assert!(picture_on > picture_rest, "a card's default mark rings its picture");
+    let ((whole_rest, round_rest), (whole_on, round_on)) = (painted(CardMark::Card, false), painted(CardMark::Card, true));
+    assert_eq!(whole_on, whole_rest, "a card marked whole adds no ring inside the card");
+    assert!(round_on > round_rest, "a card marked whole is outlined round all of it");
+}
+
 /// The picture of a lone tile (the placeholder that fills it) and the rings stroked round it, innermost first.
 fn picture_and_rings(tile: impl Fn() -> Tile<'static>) -> (Rect, Vec<egui::epaint::RectShape>) {
     let rects: Vec<_> = tile_shapes(tile).into_iter().filter_map(|shape| if let Shape::Rect(rect) = shape { Some(rect) } else { None }).collect();
@@ -285,6 +442,8 @@ fn card_text_places_the_name_centred_for_presets_and_at_the_start_for_files() {
     assert!((name.center().x - tile.center().x).abs() <= 1.0, "a preset's name is centred: {name:?} in {tile:?}");
     let (tile, name) = name_in(CardText::File);
     assert!(name.left() - tile.left() < tile.width() / 4.0, "a file's name starts at the tile's start edge: {name:?} in {tile:?}");
+    let (tile, name) = name_in(CardText::Library);
+    assert!(name.left() - tile.left() < tile.width() / 4.0, "a library card's name starts at the tile's start edge: {name:?} in {tile:?}");
 }
 
 /// A preset card's name is set in the body type, and a card that asks for the strong preset name sets it as strongly as a
@@ -308,6 +467,8 @@ fn a_preset_cards_name_is_strong_only_when_the_card_asks_for_it() {
     let (body, strong, file) = (width(CardText::Preset), width(CardText::PresetStrong), width(CardText::File));
     assert!(strong > body, "a preset's name is set in the body type until the card asks for the strong one: {body} against {strong}");
     assert!((strong - file).abs() < 0.5, "the strong preset name is set as strongly as a file's: {strong} against {file}");
+    let library = width(CardText::Library);
+    assert!(library < file, "a library card's name is set in the body type, not a file's strong one: {library} against {file}");
 }
 
 /// An icon-only card tile with paper paints the paper fill, draws a crisp frame border, and scales the centered icon.
@@ -517,6 +678,80 @@ fn card_tile_in_narrow_room_caps_icon_at_picture_rect() {
     assert!(paper_rect.expand(0.5).contains_rect(icon_bounds), "icon {icon_bounds:?} is inside narrow paper {paper_rect:?}");
 }
 
+/// A source card's glyph leads from the picture's top corner at the reading start: in a picture taller than the glyph,
+/// the room left open lies under the glyph, between it and the name, not above it.
+#[trial]
+fn a_source_cards_glyph_stands_at_the_top_of_its_picture() {
+    use craft_behavior::{IconId, keyed};
+    use craft_ui::contract::ShowCollection as _;
+    use craft_ui::list::ThumbSize;
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::testing::Fixture;
+    use craft_ui::tile_grid::{GridZoom, TileGrid};
+    // Five glyphs wide and two high: the picture is taller than its glyph.
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TileGrid::new("Sources")
+            .card()
+            .card_text(CardText::Source)
+            .thumb_size(ThumbSize::Large)
+            .zoom(GridZoom::Fixed(5.0))
+            .aspect(2.5)
+            .detail_line()
+            .natural_height(true)
+            .show_items(ui, &source, &mut |_, _| Tile::new("Browse files").icon(IconSpec::svg(IconId::new("folder"))).detail("From disk"));
+    });
+    fixture.room(vec2(600.0, 400.0)).settle();
+    let tile = fixture.by_role(craft_ui::contract::Role::LIST_ITEM).first().expect("the card shows").rect;
+    let shapes = fixture.frame_shapes();
+    let glyph = shapes
+        .iter()
+        .filter(|s| matches!(s, Shape::Mesh(_)))
+        .map(Shape::visual_bounding_rect)
+        .filter(|rect| tile.contains_rect(*rect))
+        .fold(Rect::NOTHING, |a, b| a.union(b));
+    let name = fixture.texts().iter().find(|line| line.text == "Browse files").expect("the name is painted").rect;
+    assert!(glyph.is_positive(), "the glyph is painted on the card {tile:?}");
+    let (above, under) = (glyph.top() - tile.top(), name.top() - glyph.bottom());
+    // A glyph centred in the picture would split the open room evenly round it; at the top, the room lies under it.
+    assert!(under > 2.0 * above, "the open room lies under the glyph ({under}), not round it ({above} above): {glyph:?} over {name:?} in {tile:?}");
+    assert!(glyph.left() - tile.left() < tile.right() - glyph.right(), "the glyph leads at the reading start: {glyph:?} in {tile:?}");
+}
+
+/// A source card stands its name the roomy padding (`space.pad.roomy`) in from its start edge, a larger target than a
+/// file card's control padding.
+#[trial]
+fn a_source_card_stands_its_name_the_roomy_padding_in() {
+    use craft_behavior::{IconId, keyed};
+    use craft_ui::contract::ShowCollection as _;
+    use craft_ui::list::ThumbSize;
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::testing::Fixture;
+    use craft_ui::tile_grid::{GridZoom, TileGrid};
+    let roomy = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+    let seen = roomy.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(craft_ui::runtime::env::Env::of(ui).tokens.space.pad.roomy);
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TileGrid::new("Sources")
+            .card()
+            .card_text(CardText::Source)
+            .thumb_size(ThumbSize::Large)
+            .zoom(GridZoom::Fixed(5.0))
+            .aspect(2.5)
+            .detail_line()
+            .natural_height(true)
+            .show_items(ui, &source, &mut |_, _| Tile::new("Browse files").icon(IconSpec::svg(IconId::new("folder"))).detail("From disk"));
+    });
+    fixture.room(vec2(600.0, 400.0)).settle();
+    let tile = fixture.by_role(craft_ui::contract::Role::LIST_ITEM).first().expect("the card shows").rect;
+    let name = fixture.texts().iter().find(|line| line.text == "Browse files").expect("the name is painted").rect;
+    let inset = name.left() - tile.left();
+    assert!(inset >= roomy.get() - 0.5, "the name stands {inset} in from the card's edge, at least the roomy padding {}", roomy.get());
+}
+
 /// A page card's name wraps onto a second line, centred, where one line would cut it, and the detail follows the name
 /// inside the card, whether the name took one line or two.
 #[trial]
@@ -578,6 +813,38 @@ fn a_wrapped_caption_sets_a_long_name_on_two_lines() {
     assert!((long.center().x - tile.center().x).abs() <= 1.0, "the name is centred: {long:?} in {tile:?}");
     assert!(tile.contains_rect(long), "the name is inside the tile: {long:?} in {tile:?}");
     assert_eq!(short_tile.height(), tile.height(), "the band keeps both lines whatever the name");
+}
+
+/// A wrapped caption keeps a line for the detail under the name's lines, so a two-line name and its detail both stay
+/// inside the tile, and the band grows by that line over a wrapped caption without a detail.
+#[trial]
+fn a_wrapped_caption_keeps_room_for_its_detail_line() {
+    let shown = |detail: Option<&'static str>| {
+        let mut frames = Frames::new();
+        let mut tile = Rect::NOTHING;
+        for _ in 0..3 {
+            frames.frame(Vec::new(), |ui| {
+                let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(180.0, 300.0));
+                tile = in_region(ui, region, |ui| {
+                    let tile = Tile::new("Sample deck: Northern Lights over the harbour")
+                        .caption(CaptionPlace::BelowWrapped)
+                        .thumb(ThumbAspect::new(16, 9), |_, _| {});
+                    let tile = match detail {
+                        Some(detail) => tile.detail(detail),
+                        None => tile,
+                    };
+                    tile.show(ui).response.rect
+                });
+            });
+        }
+        let detail = detail.and_then(|detail| frames.texts().iter().find(|line| line.text == detail).map(|line| line.rect));
+        (tile, detail)
+    };
+    let (plain, _) = shown(None);
+    let (tile, detail) = shown(Some("00:00:12:00"));
+    let detail = detail.expect("the detail is painted");
+    assert!(tile.contains_rect(detail), "the detail is inside the tile: {detail:?} in {tile:?}");
+    assert!(tile.height() > plain.height(), "the band grows by the detail line: {tile:?} against {plain:?}");
 }
 
 /// A body caption sets the name of a tile that is not a card taller than the default small caption, and the tile
@@ -695,6 +962,67 @@ fn a_page_tile_card_rests_on_a_tile_and_a_page_card_does_not() {
     assert!(covering.iter().all(|fill| *fill == Color32::TRANSPARENT), "a page card lies flat, with no fill of its own: {covering:?}");
 }
 
+/// Corner badges never cover the tile's edge or one another: at every width each badge shown lies inside the tile and
+/// apart from the others, and one that would leave the picture or touch another corner's is left out. On plates
+/// (`BadgeLook::Plate`) the badges of a corner run along the picture's edge, so on a card they all show, in one row.
+#[trial]
+fn corner_badges_stay_inside_the_tile_and_apart() {
+    use craft_behavior::IconId;
+    use craft_theme::variant::Tone;
+    use craft_ui::list::ThumbAspect;
+    use craft_ui::testing::Fixture;
+    use craft_ui::tile_grid::{BadgeKind, BadgeLook, BadgeSlot, TileBadge};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    const PARTS: [&str; 4] = ["video", "audio", "sequence", "proxy"];
+    for look in [BadgeLook::Pill, BadgeLook::Plate] {
+        for width in [48.0, 80.0, 110.0, 240.0] {
+            let rect = Rc::new(Cell::new(Rect::NOTHING));
+            let seen = rect.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let glyph = |part: &'static str| {
+                    TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new("film")), Tone::Neutral, Some(part.into())).keyed(part)
+                };
+                let proxy = TileBadge::new(BadgeSlot::EndTop, BadgeKind::Text("P".into()), Tone::Neutral, Some("Proxy".into())).keyed("proxy");
+                let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 400.0));
+                seen.set(in_region(ui, region, |ui| {
+                    Tile::new("Clip.mov")
+                        .thumb(ThumbAspect::new(16, 9), |_, _| {})
+                        .badge(glyph("video"))
+                        .badge(glyph("audio"))
+                        .badge(glyph("sequence"))
+                        .badge(proxy)
+                        .badge_look(look)
+                        .automation_key("clip")
+                        .show(ui)
+                        .response
+                        .rect
+                }));
+            });
+            fixture.settle();
+            let shown: Vec<(&str, Rect)> = PARTS
+                .iter()
+                .filter_map(|part| {
+                    let nodes = fixture.tree().find_key(&format!("clip.{part}"));
+                    nodes.first().and_then(|node| fixture.tree().bounds_of(*node)).map(|bounds| (*part, bounds))
+                })
+                .collect();
+            let tile = rect.get();
+            for (at, (part, a)) in shown.iter().enumerate() {
+                assert!(tile.expand(0.5).contains_rect(*a), "{look:?} at {width}: {part} {a:?} is inside the tile {tile:?}");
+                for (other, b) in &shown[at + 1..] {
+                    assert!(!overlap(a, b), "{look:?} at {width}: {part} {a:?} and {other} {b:?} overlap");
+                }
+            }
+            if width >= 240.0 && look == BadgeLook::Plate {
+                assert_eq!(shown.len(), PARTS.len(), "a card this wide shows every plate");
+                let row = |part: &str| shown.iter().find(|(p, _)| *p == part).map(|(_, rect)| rect.center().y);
+                assert_eq!(row("video"), row("audio"), "plates of one corner share a row");
+            }
+        }
+    }
+}
+
 /// A plain tile asked for two name lines wraps a long name onto them instead of cutting it, and grows by one caption
 /// line; with the default one line the name is cut and the tile keeps its height.
 #[trial]
@@ -725,4 +1053,35 @@ fn a_tile_with_two_name_lines_wraps_its_name_and_grows_by_a_line() {
     assert_eq!(one_rows, 1, "one line by default");
     assert_eq!(two_rows, 2, "the long name wraps onto the second line");
     assert!(two.height() > one.height(), "the tile grows by the second line: {one:?} -> {two:?}");
+}
+
+/// A glyph badge on a plate in a tone other than the neutral one draws its glyph in that tone's ink, as a media bin's
+/// accent kind glyphs; a neutral one keeps the plate's light glyph.
+#[trial]
+fn a_toned_glyph_badge_draws_its_glyph_in_its_tone() {
+    use craft_behavior::IconId;
+    use craft_theme::variant::Tone;
+    use craft_ui::testing::Fixture;
+    use craft_ui::tile_grid::{BadgeKind, BadgeLook, BadgeSlot, TileBadge};
+    fn colours(shapes: &[Shape], out: &mut Vec<Color32>) {
+        for shape in shapes {
+            match shape {
+                Shape::Vec(inner) => colours(inner, out),
+                Shape::Mesh(mesh) => out.extend(mesh.vertices.iter().map(|vertex| vertex.color)),
+                _ => {}
+            }
+        }
+    }
+    let painted = |tone: Tone| {
+        let mut fixture = Fixture::new(move |ui| {
+            let badge = TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new("film")), tone, Some("Video".into()));
+            let _ = Tile::new("Clip.mov").thumb(ThumbAspect::new(16, 9), |_, _| {}).badge(badge).badge_look(BadgeLook::Plate).show(ui);
+        });
+        fixture.settle();
+        let mut out = Vec::new();
+        colours(&fixture.frame_shapes(), &mut out);
+        out
+    };
+    let (neutral, accent) = (painted(Tone::Neutral), painted(Tone::Accent));
+    assert!(accent.iter().any(|colour| !neutral.contains(colour)), "the accent badge paints a glyph ink the neutral one does not");
 }

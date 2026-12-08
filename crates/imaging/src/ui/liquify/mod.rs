@@ -849,6 +849,8 @@ impl FullWindowWorkspace for LiquifyWorkspace {
     }
 
     fn confirm(&mut self, _ctx: &Context, _source: &Self::Source) -> Option<Self::Result> {
+        // A confirm from automation is a new OK: the last refusal no longer applies.
+        self.failed = None;
         Some(self.done())
     }
 

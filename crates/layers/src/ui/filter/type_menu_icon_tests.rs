@@ -159,7 +159,7 @@ fn the_filter_separator_keeps_visible_ink_when_the_surfaces_match() {
     let scope = ThemeScope::new().theme(std::sync::Arc::new(def)).mode(Mode::Dark).contrast(Contrast::Standard);
     let tree = Tracked::new(FakeLayers::sample());
     let mut fixture = Fixture::new(move |ui| {
-        Stack::new().theme(scope.clone()).show(ui, |ui, _| {
+        Stack::new().fill().theme(scope.clone()).show(ui, |ui, _| {
             let env = Env::of(ui);
             let colors = &env.tokens.tokens().color;
             assert_eq!(colors.surface.panel, surface);

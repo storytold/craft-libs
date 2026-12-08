@@ -1241,12 +1241,14 @@ fn the_recovery_folder_is_flushed_before_the_file_is_written() {
         if let Some(bytes) = original {
             std::fs::write(&p, bytes).unwrap();
         }
-        // What the destination holds at the first folder flush.
+        // The destination's length at the first folder flush. The copy holds the file's lock by
+        // then, and on Windows that lock stops other handles from reading it, so the length is read
+        // from the file's metadata.
         let at_first_flush = std::cell::RefCell::new(None);
         let mut fs = Hooked::new(Faulty { refuse_renames: true, ..Default::default() });
         fs.flushing = Box::new(|_| {
             if at_first_flush.borrow().is_none() {
-                *at_first_flush.borrow_mut() = Some(std::fs::read(&p).ok());
+                *at_first_flush.borrow_mut() = Some(std::fs::metadata(&p).ok().map(|m| m.len()));
             }
         });
         copying().atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap();
@@ -1257,7 +1259,7 @@ fn the_recovery_folder_is_flushed_before_the_file_is_written() {
             None => assert!(flushed < fs.index("create doc.craft").unwrap_or(0), "{log:?}"),
             // An empty file has no copy aside, whose flush would come first: the first flush finds
             // it still empty.
-            Some(_) => assert_eq!(at_first_flush.borrow().clone(), Some(Some(Vec::new())), "{log:?}"),
+            Some(_) => assert_eq!(*at_first_flush.borrow(), Some(Some(0)), "{log:?}"),
         }
     }
 }
