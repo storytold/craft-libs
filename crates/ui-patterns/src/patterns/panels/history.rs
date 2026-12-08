@@ -51,11 +51,15 @@ pub struct HistoryRow {
     pub icon: Option<IconId>,
     /// The state is one that was undone and can be redone.
     pub redo: bool,
+    /// The row reads dimmed, as an undone state does: a step the history starts from ("Project opened").
+    pub dimmed: bool,
+    /// The row's hover text: what a click on it does ("Return to this step").
+    pub tip: Option<Label>,
 }
 
 impl HistoryRow {
     fn new(key: HistoryKey, label: Label) -> Self {
-        HistoryRow { key, label, icon: None, redo: false }
+        HistoryRow { key, label, icon: None, redo: false, dimmed: false, tip: None }
     }
 
     /// A row for the snapshot `id` named `label`.
@@ -79,6 +83,20 @@ impl HistoryRow {
     #[must_use]
     pub fn redo(mut self, redo: bool) -> Self {
         self.redo = redo;
+        self
+    }
+
+    /// Draws the row dimmed, as an undone state, without making it one: the step the history starts from.
+    #[must_use]
+    pub fn dimmed(mut self, dimmed: bool) -> Self {
+        self.dimmed = dimmed;
+        self
+    }
+
+    /// Shows `tip` when the pointer rests on the row: what a click on it does.
+    #[must_use]
+    pub fn tip(mut self, tip: impl Into<Label>) -> Self {
+        self.tip = Some(tip.into());
         self
     }
 }
@@ -361,8 +379,11 @@ impl<'a> HistoryPanel<'a> {
                 if let Some(icon) = row.icon.clone() {
                     item = item.icon(IconSpec::svg(icon));
                 }
-                if row.redo {
+                if row.redo || row.dimmed {
                     item = item.ink(RowInk::Dimmed);
+                }
+                if let Some(tip) = &row.tip {
+                    item = item.tooltip(tip.clone());
                 }
                 if has_source {
                     let on = ToggleState::of(source == Some(row.key));

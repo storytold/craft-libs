@@ -49,3 +49,19 @@ fn history_panel_empty(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
 fn history_panel_disabled(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
     panel(ui, &rows(), Some(HistoryKey::State(2)), Some(None), false)
 }
+
+/// Undo steps alone, as a painting app lists them: the step the history starts from dimmed, a hover text on every row
+/// and nothing deletable, so no row has a menu.
+#[story(HistoryPanel<'static>, covers = [], drive = Drive::Never, title = "Steps with hover texts")]
+fn history_panel_steps(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
+    let tip = "Return to this step";
+    let rows = vec![
+        HistoryRow::state(1, "Project opened").dimmed(true).tip(tip),
+        HistoryRow::state(2, "Paint stroke").tip(tip),
+        HistoryRow::state(3, "Fill layer").tip(tip),
+        HistoryRow::state(4, "Paint stroke").redo(true).tip(tip),
+    ];
+    let out = HistoryPanel::new(&rows, Some(HistoryKey::State(3))).can_delete(|_| false).show(ui);
+    let readout = format!("{:?}", out.events);
+    StoryOutput::from(out).readout(readout)
+}
