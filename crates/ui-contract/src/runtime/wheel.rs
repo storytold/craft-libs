@@ -407,7 +407,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
     let wheel_before_press = input::wheel_before_press(ctx);
     // A Ctrl+wheel the input layer folded into a pinch is wheel input too, for a modal's hold on the turn.
     let pinched = ctx.input(|input| input.raw.events.iter().any(|event| matches!(event, egui::Event::Zoom(_))));
-    let (zoom_lines, zoom_fine) = input::zoom_wheel_lines(ctx);
+    let (zoom_lines, zoom_points, zoom_fine) = input::zoom_wheel_lines(ctx);
     let now = crate::runtime::frame::clock(ctx);
     let focused = focus::focused_stop(ctx).map(|(owner, _)| owner);
     // A drag-and-drop session wheels what it is carried over, not the component its press began on.
@@ -525,6 +525,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                     .source(source)
                     .zoom(zoom)
                     .zoom_lines(zoom_lines)
+                    .zoom_points(zoom_points)
                     .zoom_fine(zoom_fine)
                     .touch_zoom(touch_zoom)
                     .rotation(frame.rotation)

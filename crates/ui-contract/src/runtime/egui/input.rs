@@ -867,14 +867,15 @@ pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<(Vec2, W
 /// under egui's zoom modifier, which `pointer_read` turns into the pass's zoom factor and `wheel_read` leaves out of the
 /// scroll, and the Ctrl+wheel steps `fold_legacy_pinch` turned into pinch steps in the same input. A line event counts
 /// its lines, a point event its points over egui's line scroll speed and a page event its page's points over it. Zero
-/// when there were none; a delta that is not finite is left out. Also returns whether any event was finer than a
-/// whole line before summing, or was folded into a pinch.
-pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, bool) {
+/// when there were none; a delta that is not finite is left out. Also returns the same motion in points, each line at
+/// egui's line scroll speed (`Wheel::zoom_points`), and whether any event was finer than a whole line before summing,
+/// or was folded into a pinch.
+pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, Vec2, bool) {
     let (zoom_modifier, line) = ctx.options(|options| (options.input_options.zoom_modifier, options.input_options.line_scroll_speed));
     let page = ctx.content_rect().height();
     let speed = crate::runtime::frame::root_input(ctx).wheel;
     let folded = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| (state.folded_lines, state.folded_zoom_fine));
-    ctx.input(|input| {
+    let (lines, fine) = ctx.input(|input| {
         input.raw.events.iter().fold(folded, |(sum, fine), event| match event {
             Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.matches_any(zoom_modifier) => {
                 let lines = wheel_lines(*unit, unscaled(*unit, *delta, modifiers, speed), line, page);
@@ -882,7 +883,9 @@ pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, bool) {
             }
             _ => (sum, fine),
         })
-    })
+    });
+    let points = lines * line;
+    (lines, if points.is_finite() { points } else { Vec2::ZERO }, fine)
 }
 
 /// `delta` of a wheel event in `unit` with `modifiers` as the device sent it, before `scale_wheel` multiplied it by the

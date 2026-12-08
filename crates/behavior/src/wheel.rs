@@ -72,6 +72,10 @@ pub struct Wheel {
     /// scroll speed. It travels with the zoom share, so a taker can count the notches or lines of a Ctrl+wheel that
     /// zooms without the zoom speed; zero for a native pinch and for a wheel without the modifier.
     pub zoom_lines: Vec2,
+    /// `zoom_lines` in points: each line at the line scroll speed the scroll share uses, so a taker that turns a
+    /// Ctrl+wheel into a size reads the same rate on every target, and a point event (a trackpad) as the points it
+    /// sent. It travels with the zoom share; zero where `zoom_lines` is.
+    pub zoom_points: Vec2,
     /// A zoom-modifier wheel event in this share was finer than a whole line, or was folded into a pinch before
     /// the pass's events were summed. It travels with the zoom share; summed shares keep it if either had it.
     pub zoom_fine: bool,
@@ -258,6 +262,7 @@ impl Wheel {
             lines: Vec2::ZERO,
             zoom: 1.0,
             zoom_lines: Vec2::ZERO,
+            zoom_points: Vec2::ZERO,
             zoom_fine: false,
             zoom_gathered: Vec2::ZERO,
             mods,
@@ -299,6 +304,13 @@ impl Wheel {
     #[must_use]
     pub const fn zoom_lines(mut self, lines: Vec2) -> Self {
         self.zoom_lines = lines;
+        self
+    }
+
+    /// The same gesture with `points` of motion that zoom (`Wheel::zoom_points`).
+    #[must_use]
+    pub const fn zoom_points(mut self, points: Vec2) -> Self {
+        self.zoom_points = points;
         self
     }
 
@@ -681,6 +693,7 @@ const fn scroll_only(wheel: Wheel) -> Wheel {
     Wheel {
         zoom: 1.0,
         zoom_lines: Vec2::ZERO,
+        zoom_points: Vec2::ZERO,
         zoom_fine: false,
         zoom_gathered: Vec2::ZERO,
         touch_zoom: 1.0,
@@ -878,6 +891,7 @@ fn split_at<O: Copy + PartialEq>(
                 share.scroll += part.scroll;
                 share.zoom *= part.zoom;
                 share.zoom_lines += part.zoom_lines;
+                share.zoom_points += part.zoom_points;
                 share.zoom_fine |= part.zoom_fine;
                 share.touch_zoom *= part.touch_zoom;
                 share.rotation += part.rotation;

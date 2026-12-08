@@ -147,6 +147,41 @@ fn a_fractional_ctrl_wheel_is_a_pinch_and_a_whole_notch_stays_a_scroll() {
     }
 }
 
+/// The zoom share carries its motion in points too: a Ctrl+wheel notch at the line speed the scroll share uses, a
+/// trackpad's point event as the points it sent, so a taker that sizes by the wheel reads one rate on every target.
+#[trial]
+fn a_wheel_that_zooms_carries_its_motion_in_points() {
+    let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let shares = Rc::clone(&seen);
+    let view = Id::unique("zoom_points_view");
+    let mut fixture = Fixture::new(move |ui| {
+        register(ui.ctx(), WheelTaker::new(view, Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))).vertical(true).zoom(true));
+        shares.borrow_mut().extend(take_share(ui.ctx(), view));
+    });
+    fixture.os(Os::Windows);
+    fixture.settle();
+    fixture.frame(vec![pointer::moved(Pos2::new(200.0, 150.0))]);
+    seen.borrow_mut().clear();
+    let line = fixture.ctx().options(|options| options.input_options.line_scroll_speed);
+    let near = |a: Vec2, b: Vec2| (a - b).length() < 1e-3;
+
+    fixture.frame(vec![wheel_event(MouseWheelUnit::Line, Vec2::new(0.0, 1.0), TouchPhase::Move, ctrl)]);
+    let notch = std::mem::take(&mut *seen.borrow_mut());
+    assert!(notch.len() == 1 && near(notch[0].zoom_points, notch[0].zoom_lines * line), "a notch counts its lines at the line speed: {notch:?}");
+    assert!(notch[0].zoom_points.y > notch[0].zoom_lines.y, "a line is more than a point: {notch:?}");
+
+    fixture.advance(1.0);
+    fixture.frame(vec![wheel_event(MouseWheelUnit::Point, Vec2::new(0.0, 12.0), TouchPhase::Move, ctrl)]);
+    let points = std::mem::take(&mut *seen.borrow_mut());
+    assert!(points.len() == 1 && near(points[0].zoom_points, Vec2::new(0.0, 12.0)), "a point event zooms by the points it sent: {points:?}");
+
+    fixture.advance(1.0);
+    fixture.frame(vec![pointer::wheel_lines(1.0)]);
+    let plain = std::mem::take(&mut *seen.borrow_mut());
+    assert!(plain.iter().all(|share| share.zoom_points == Vec2::ZERO), "a wheel without the modifier zooms by nothing: {plain:?}");
+}
+
 #[trial]
 fn a_wheel_that_zooms_carries_its_lines_and_the_gesture_gathers_them() {
     // egui reports the Ctrl key as `ctrl` and `command` off macOS; Ctrl is egui's zoom modifier there.
