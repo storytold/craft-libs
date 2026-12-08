@@ -111,8 +111,9 @@ pub(crate) fn set_opacity(hwnd: Hwnd, opacity: f32) -> bool {
 }
 
 /// One pass of the borderless guard of an undecorated window (`crate::borderless`): takes off the caption and the thin
-/// border that winit put back, and moves a parked maximize clear of the taskbar. A window in full screen keeps its
-/// rect: winit leaves `WS_MAXIMIZE` on a maximized window that enters full screen, so `IsZoomed` alone does not tell
+/// border that winit put back unless the app stated `Some(false)` with [`crate::native::set_draws_through_opengl`]
+/// and the window's device context has no pixel format. It also moves a parked maximize clear of the taskbar. A window
+/// in full screen keeps its rect: winit leaves `WS_MAXIMIZE` on a maximized window that enters full screen, so `IsZoomed` alone does not tell
 /// the two apart. Returns whether it changed the window.
 pub(crate) fn keep_borderless(hwnd: Hwnd, fullscreen: bool) -> bool {
     let window = hwnd.handle();
@@ -122,10 +123,12 @@ pub(crate) fn keep_borderless(hwnd: Hwnd, fullscreen: bool) -> bool {
 
 /// Removes `WS_CAPTION` (which includes `WS_BORDER`) and has Windows recalculate the frame. When the recalculation
 /// fails, it restores the old style so that the next pass tries again. Returns whether it left the window changed: it
-/// does not when the window had no caption, or when the recalculation failed and the style went back.
+/// does not when the window had no caption, when the app stated `Some(false)` with
+/// [`crate::native::set_draws_through_opengl`] and the window's device context has no pixel format, or when the
+/// recalculation failed and the style went back.
 fn strip_caption(window: &w::HWND) -> bool {
     let style = window.style();
-    if crate::borderless::without_caption(style.raw()).is_none() {
+    if crate::borderless::without_caption(style.raw(), draws_through_opengl(window)).is_none() {
         return false;
     }
     window.set_style(style & !(co::WS::CAPTION | co::WS::BORDER));
@@ -142,6 +145,16 @@ fn strip_caption(window: &w::HWND) -> bool {
         window.set_style(style);
     }
     recalculated
+}
+
+/// Returns `true` when the app stated nothing or `Some(true)` with [`crate::native::set_draws_through_opengl`].
+/// For `Some(false)`, it returns whether `window`'s device context has a pixel format, which WGL sets and Direct3D
+/// and Vulkan leave unset. A window with no surface yet answers `false` in that case, and a later pass asks again.
+fn draws_through_opengl(window: &w::HWND) -> bool {
+    match crate::native::stated_opengl() {
+        None | Some(true) => true,
+        Some(false) => window.GetDC().is_ok_and(|dc| dc.GetPixelFormat().is_ok()),
+    }
 }
 
 /// Moves a maximized window whose rect runs under a taskbar on any edge back inside the work area plus its frame, and
