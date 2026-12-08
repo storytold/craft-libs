@@ -545,15 +545,18 @@ fn bars(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, labels: &mut Vec<DataL
             if filled {
                 fill(out, segs.clone(), c.point_colour(j, i));
             }
-            // An explicit outline shows without a fill too, in the point's own line colour or the
-            // series' (a varied accent only when neither sets one). A bar hidden by its own
-            // `a:noFill` has only a line of its own, whatever the series line.
-            if s.hidden_point(i) {
-                if let Some((col, w)) = s.hidden_point_line(i) {
-                    stroke(out, segs, col, w);
-                }
-            } else if let (true, false, Some(w)) = (s.line, filled, s.line_w) {
-                stroke(out, segs, s.outlines.get(i).copied().flatten().unwrap_or_else(|| c.point_colour(j, i)), w);
+            // An empty bar is outlined in the point's own line or the series'
+            // (`Series::empty_point_line`). A bar hidden by its own `a:noFill` has only a line of
+            // its own, whatever the series line.
+            let line = if s.hidden_point(i) {
+                s.hidden_point_line(i)
+            } else if !filled {
+                s.empty_point_line(i, || c.point_colour(j, i))
+            } else {
+                None
+            };
+            if let Some((col, w)) = line {
+                stroke(out, segs, col, w);
             }
             if let Some(text) = label_of(s, i) {
                 let mid = a + thick / 2.0;

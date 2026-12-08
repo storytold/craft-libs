@@ -2012,6 +2012,55 @@ fn an_outline_only_pie_series_outlines_its_slices() {
     assert_eq!(strokes_in(&chart_items(&space(&chart), &theme(), 200.0, 150.0), &[RED]), vec![RED; 2], "hidden slice");
 }
 
+/// The colour and width of each stroked path in `palette`.
+fn stroke_widths(items: &[GraphicItem], palette: &[Rgb]) -> Vec<(Rgb, f32)> {
+    items
+        .iter()
+        .filter_map(|it| match it {
+            GraphicItem::Path { stroke: Some(c), stroke_width, .. } if palette.contains(c) => Some((*c, *stroke_width)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_empty_points_own_line_replaces_the_series_line() {
+    // A hollow series with a 1pt red line. Slice/bar 1 turns its line off with `a:ln/a:noFill`
+    // and has no outline; slice/bar 2 has a green 5pt line of its own, drawn at its own width.
+    let sp = r#"<c:spPr><a:noFill/><a:ln w="12700"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr>"#;
+    let s = ser(0, "S", None, &CATS, &["1", "2", "3"]).replacen("</c:tx>", &format!("</c:tx>{sp}"), 1);
+    let dpts = r#"<c:dPt><c:idx val="1"/><c:spPr><a:ln><a:noFill/></a:ln></c:spPr></c:dPt><c:dPt><c:idx val="2"/><c:spPr><a:ln w="63500"><a:solidFill><a:srgbClr val="008000"/></a:solidFill></a:ln></c:spPr></c:dPt>"#;
+    let s = with_dpts(&s, dpts);
+    let charts = [
+        format!(r#"<c:pieChart><c:varyColors val="1"/>{s}</c:pieChart>"#),
+        format!(r#"<c:doughnutChart><c:varyColors val="1"/>{s}</c:doughnutChart>"#),
+        format!(
+            r#"<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{s}<c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/></c:catAx><c:valAx><c:axId val="2"/></c:valAx>"#
+        ),
+    ];
+    for chart in &charts {
+        let items = chart_items(&space(chart), &theme(), 200.0, 150.0);
+        let lines = stroke_widths(&items, &[RED, GREEN]);
+        assert_eq!(lines.iter().map(|l| l.0).collect::<Vec<_>>(), vec![RED, GREEN], "{chart}: no outline for the line turned off");
+        assert!(lines[1].1 > lines[0].1, "the point's own width, not the series': {lines:?}");
+    }
+}
+
+#[test]
+fn a_hollow_bar_with_a_line_colour_but_no_width_is_outlined() {
+    // The series line has a colour and no width; the third bar's own line has no series line
+    // to inherit. Both are outlined, as an empty slice is.
+    let sp = r#"<c:spPr><a:noFill/><a:ln><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr>"#;
+    let s = ser(0, "S", None, &CATS, &["1", "2", "3"]).replacen("</c:tx>", &format!("</c:tx>{sp}"), 1);
+    let s = with_dpts(&s, r#"<c:dPt><c:idx val="2"/><c:spPr><a:ln><a:solidFill><a:srgbClr val="008000"/></a:solidFill></a:ln></c:spPr></c:dPt>"#);
+    let chart = format!(
+        r#"<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{s}<c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/></c:catAx><c:valAx><c:axId val="2"/></c:valAx>"#
+    );
+    let items = chart_items(&space(&chart), &theme(), 200.0, 150.0);
+    assert!(filled(&items).is_empty(), "no bar is filled");
+    assert_eq!(strokes_in(&items, &[RED, GREEN]), vec![RED, RED, GREEN]);
+}
+
 #[test]
 fn a_hidden_slices_value_label_is_not_white() {
     let hide = r#"<c:dPt><c:idx val="1"/><c:spPr><a:noFill/></c:spPr></c:dPt>"#;
