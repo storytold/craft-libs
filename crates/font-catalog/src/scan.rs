@@ -116,6 +116,17 @@ pub struct FaceInfo {
     pub source: Source,
     /// For a face added as bytes: which of the catalog's added blobs holds it.
     pub(crate) blob: Option<u64>,
+    pub(crate) indexed_stamp: IndexedStamp,
+}
+
+/// The file version recorded by the catalog. `FaceInfo` equality compares the face's metadata.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct IndexedStamp(pub(crate) Option<u64>);
+
+impl PartialEq for IndexedStamp {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// A face record with the normalized names it answers to.
@@ -123,10 +134,6 @@ pub struct FaceInfo {
 pub(crate) struct Face {
     pub info: FaceInfo,
     pub keys: Keys,
-    /// A hash of the file's size and modification time when a scan read it, or for a face added from a file when it was
-    /// added and at each scan since (0 for a face added as bytes): a file rewritten under the same name changes its
-    /// family's signature.
-    pub file_stamp: u64,
 }
 
 /// Every name a face answers to besides its family and style, normalized ([`norm`]).
@@ -363,10 +370,11 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
         index,
         source,
         blob: None,
+        indexed_stamp: IndexedStamp::default(),
     };
     let mut keys = Keys { families, styles, legacy, full_names, postscript };
     let instances = named_instances(font, &info, &mut keys);
-    std::iter::once(Face { info, keys, file_stamp: 0 }).chain(instances).collect()
+    std::iter::once(Face { info, keys }).chain(instances).collect()
 }
 
 /// The named instances of a variable face (its `fvar` table) as faces of its family, without the
@@ -427,7 +435,7 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
             ..face.clone()
         };
         let keys = Keys { families: keys.families.clone(), styles, legacy: vec![], full_names: vec![], postscript };
-        out.push(Face { info, keys, file_stamp: 0 });
+        out.push(Face { info, keys });
     }
     sort_dedup(&mut keys.styles);
     sort_dedup(&mut keys.postscript);

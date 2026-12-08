@@ -808,6 +808,49 @@ fn loading_a_rescanned_face_rejects_held_bytes_from_the_old_file() {
     drop(held);
 }
 
+#[test]
+fn loading_the_new_face_at_a_reused_index_finds_its_held_bytes() {
+    let root = temp("load-reused-index");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("Draft.ttc");
+    let draft = font(&spec("Draft Sans", "Regular", 400));
+    write(&file, collection(std::slice::from_ref(&draft)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let limits = Limits::default();
+    let first = cat.add_file(&file, Source::App, &limits).unwrap();
+
+    write(&file, collection(&[font(&spec("Other Sans", "Regular", 400)), draft]));
+    let second = cat.add_file(&file, Source::App, &limits).unwrap();
+    assert_eq!(first[0].index, second[0].index);
+    let held = cat.load(&second[0]).unwrap();
+    std::fs::remove_file(&file).unwrap();
+
+    assert!(Arc::ptr_eq(&held.bytes, &cat.load(&second[0]).unwrap().bytes));
+    assert!(matches!(cat.load(&first[0]), Err(FontFileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound));
+}
+
+#[test]
+fn loading_a_readded_face_keeps_fallback_for_its_indexed_version() {
+    let root = temp("load-readded-version");
+    let _remove = RemoveOnDrop(root.clone());
+    let path = root.join("Draft.ttf");
+    write(&path, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let limits = Limits::default();
+    let independently_read = read_faces(&path, Source::App);
+    let first = cat.add_file(&path, Source::App, &limits).unwrap();
+    let held = cat.load(&first[0]).unwrap();
+    let times = std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH);
+    std::fs::File::options().write(true).open(&path).unwrap().set_times(times).unwrap();
+    let second = cat.add_file(&path, Source::App, &limits).unwrap();
+    assert_eq!(first[0], second[0]);
+    std::fs::remove_file(&path).unwrap();
+
+    assert!(Arc::ptr_eq(&held.bytes, &cat.load(&first[0]).unwrap().bytes));
+    assert!(Arc::ptr_eq(&held.bytes, &cat.load(&independently_read[0]).unwrap().bytes));
+    assert!(matches!(cat.load(&second[0]), Err(FontFileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound));
+}
+
 /// Each time a file was added, the faces a scan read again take that time's place among the added faces, so a face
 /// added from another file in between still wins the same match.
 #[test]
@@ -1018,13 +1061,28 @@ fn repeated_name_records_are_bounded_before_pairing() {
 /// A read stops at its cap, whatever the file has grown to since its size was checked.
 #[test]
 fn a_read_is_capped_where_the_file_has_grown() {
-    use crate::catalog::read_capped;
+    use crate::catalog::{FileStamp, read_capped};
     let path = std::env::temp_dir().join(format!("craft-font-catalog-cap-{}", std::process::id()));
     std::fs::write(&path, b"0123456789").unwrap();
-    assert_eq!(read_capped(&path, 10).unwrap(), b"0123456789");
-    assert!(matches!(read_capped(&path, 9), Err(FontFileError::TooLarge { size: 10, max: 9 })));
-    assert!(matches!(read_capped(&path.with_extension("missing"), 9), Err(FontFileError::Io(_))));
+    let stamp = FileStamp::now(&path).unwrap();
+    assert_eq!(read_capped(&path, 10, stamp).unwrap(), b"0123456789");
+    assert!(matches!(read_capped(&path, 9, stamp), Err(FontFileError::TooLarge { size: 10, max: 9 })));
+    assert!(matches!(read_capped(&path.with_extension("missing"), 9, stamp), Err(FontFileError::Io(_))));
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_read_rejects_a_file_replaced_after_its_stamp_was_checked() {
+    use crate::catalog::{FileStamp, read_capped};
+    let root = temp("load-replaced-before-open");
+    let _remove = RemoveOnDrop(root.clone());
+    let path = root.join("Draft.ttf");
+    write(&path, b"old");
+    let stamp = FileStamp::now(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    write(&path, b"replacement");
+
+    assert!(matches!(read_capped(&path, 32, stamp), Err(FontFileError::Io(_))));
 }
 
 #[test]

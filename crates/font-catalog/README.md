@@ -63,6 +63,7 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 - The first scan runs on first use, or on a background thread after `scan_in_background`. Lookups wait for it.
 - Lookups read an immutable snapshot, so a rescan never blocks them.
 - `load_family` reads a family's files once. Other threads asking for the same family wait and share the result; other families load at the same time. Faces of one file share its bytes (`Arc<[u8]>`).
+- If `load` cannot read a regular font file, it can reuse bytes still held for the requested face's indexed file version. The cache stores a new read only when the file metadata matches before and after the read.
 - `add_bytes` and `add_file` add fonts from documents, downloads or the app's bundle, within `Limits`. Added faces win over installed faces of the same family and style. `remove_added` removes a source's faces, for example when a document closes.
 - `add_static` adds a font the app carries in its binary without copying it. Its faces are not read when it is added. The catalog reads pending faces on the next of these calls: a lookup that searches the faces, `faces` or `families`, a scan or rescan (including one already running), a successful `add_bytes` or `add_file` call, or `generation` or `changes_since` once the first scan has finished. `face_data(face)` gives such a face's static bytes; `load(face)` gives a copy, shared while it is held.
 
