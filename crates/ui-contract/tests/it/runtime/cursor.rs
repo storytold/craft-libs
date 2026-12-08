@@ -125,6 +125,7 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
     for cursor in [
         PaintedCursor::Crosshair,
         PaintedCursor::PreciseCrosshair,
+        PaintedCursor::FourDots,
         PaintedCursor::circle(12.0).marked(true, Some(CursorBadge::Add)),
         PaintedCursor::outline(vec![ring]).marked(true, None),
         PaintedCursor::strokes(vec![vec![Pos2::new(-8.0, 0.0), Pos2::new(8.0, 0.0)]]),
@@ -390,7 +391,7 @@ fn an_arrow_and_its_tool_icon_do_not_touch() {
 }
 
 /// Artwork remains visible through the crosshair and an accent cannot colour the neutral selection or hand; the precise
-/// painting crosshair is black on a white halo, its gap round the centre dot kept.
+/// painting crosshair and the four dots are black on a white halo, the crosshair's gap round the centre dot kept.
 #[trial]
 fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
     use craft_ui::primitives::DrawingCursorLook;
@@ -405,6 +406,7 @@ fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
         PaintedCursor::Grabbing,
         PaintedCursor::Crosshair,
         PaintedCursor::PreciseCrosshair,
+        PaintedCursor::FourDots,
         PaintedCursor::tool(IconId::new("brush"), Vec2::new(4.0, 20.0), None),
         // The other pointers, a themed brush ring and the badges an accent coloured before (photocraft#21093).
         PaintedCursor::strokes(vec![vec![Pos2::new(-8.0, 0.0), Pos2::new(8.0, 0.0)], vec![Pos2::new(4.0, 4.0), Pos2::new(6.0, 4.0)]]),
@@ -845,6 +847,25 @@ fn a_pointer_keeps_its_size_at_every_zoom_unless_it_follows_the_zoom() {
     assert!(width(2.0, true, PaintedCursor::Hand) > base * 1.5, "on, the painted pointer grows with the zoom");
     let tip = PaintedCursor::circle(20.0);
     assert!((width(2.0, false, tip.clone()) - width(2.0, true, tip)).abs() < 0.5, "a painted brush tip keeps the canvas's size");
+}
+
+// The four-dot pointer (the Magnetic Lasso's precise cursor at its minimum width, photocraft#19898): a dot on each arm
+// with gaps between them, the hotspot itself left open and no ring joining the dots.
+#[trial]
+fn the_four_dot_pointer_leaves_the_hotspot_and_the_diagonals_open() {
+    let scale = 2.0;
+    let mut frames = frames(linux(), scale);
+    let image = painted(&mut frames, PaintedCursor::FourDots).image.expect("the four dots are painted");
+    let [x, y] = image.hotspot.map(i32::from);
+    let arm = (PaintedCursor::CENTRE_ARM * scale).round() as i32;
+    assert_eq!(pixel(&image, x, y)[3], 0, "the hotspot is open");
+    for (dx, dy) in [(arm, 0), (-arm, 0), (0, arm), (0, -arm)] {
+        assert!(pixel(&image, x + dx, y + dy)[3] > 200, "a dot at ({dx}, {dy})");
+    }
+    let gap = (arm * 2 + 2) / 3;
+    for (dx, dy) in [(gap, gap), (-gap, gap), (gap, -gap), (-gap, -gap)] {
+        assert_eq!(pixel(&image, x + dx, y + dy)[3], 0, "nothing between the dots at ({dx}, {dy})");
+    }
 }
 
 /// Where the window takes no image, a pointer drawn as two-point strokes (a crosshair's arms, a dotted frame's dashes)
