@@ -10,8 +10,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `\k<name>`), which the linear-time engine refuses, compiles to fancy-regex's backtracking engine, stopped after
   `BACKTRACK_LIMIT` steps; every other expression keeps the linear-time engine. Case folding, groups and replacements
   work with both.
-- `FindPattern::try_find_all` says when the backtracking engine gave up (`RegexError::TooComplex`); `find_all` keeps
-  the matches found until then.
+- `FindPattern::try_find_all` and `FindPattern::try_find_page` say when the backtracking engine gave up
+  (`RegexError::TooComplex`); `find_all` and `find_page` keep the matches found until then.
 - `(?R)` is refused (`RegexError::Recursion`): both engines read it as the CRLF flag and matched something else.
   In an extended-mode (`(?x)`) comment it is text, as before.
 - An expression the backtracking engine refuses gets the same `RegexError` as the same mistake without look-around
