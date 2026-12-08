@@ -194,6 +194,79 @@ fn tab_follows_the_centered_headers_controls_in_reading_order() {
 }
 
 #[trial]
+fn accesskit_reads_centered_header_parts_from_start_to_end() {
+    use craft_ui::contract::Role;
+    use craft_ui::runtime::env::Direction;
+
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for menu_at_start in [false, true] {
+            let key = PanelKey::new(1);
+            let mut fixture = Fixture::new(move |ui| {
+                let panels = Titles::from_content(vec![PanelTitle::new(key, "Pages").closable(true)]);
+                DockGroup::new(1usize, panels, key).centered_title().closable().menu(panel_rows).menu_at_start(menu_at_start).show_at(
+                    ui,
+                    Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 240.0)),
+                    |_, _| (),
+                );
+            });
+            fixture.direction(direction).settle();
+
+            let expected =
+                if menu_at_start { ["Panel Menu", "Move tab group", "Close Pages"] } else { ["Move tab group", "Panel Menu", "Close Pages"] };
+            let pane =
+                fixture.by_role(Role::TAB_PANEL).into_iter().find(|pane| fixture.tree().name_of(pane.node) == Some("Pages")).expect("the Pages pane");
+            let buttons = fixture.by_role(Role::BUTTON).into_iter().map(|button| button.node).collect::<Vec<_>>();
+            let tree = fixture.tree();
+            let names = tree
+                .seen_children_of(pane.node)
+                .into_iter()
+                .filter(|node| buttons.contains(node))
+                .filter_map(|node| tree.name_of(node))
+                .collect::<Vec<_>>();
+            assert_eq!(names, expected, "{direction:?}, menu at start: {menu_at_start}");
+        }
+    }
+}
+
+#[trial]
+fn a_centered_heading_moves_below_controls_when_its_title_alone_would_fit() {
+    use craft_ui::contract::Role;
+    use craft_ui::docking::PanelDocument;
+
+    let key = PanelKey::new(1);
+    for (remaining, below) in [(42.0, true), (180.0, false)] {
+        let mut fixture = Fixture::new(move |ui| {
+            let panels = Titles::from_content(vec![
+                PanelTitle::new(key, "Pages").closable(true).documents(vec![PanelDocument::new(1, "Review.pdf").shown(true)]).count(Some(12)),
+            ]);
+            DockGroup::new(1usize, panels, key)
+                .centered_title()
+                .closable()
+                .menu(panel_rows)
+                .extra(move |ui, _| {
+                    Button::new("Filter").show(ui);
+                    ui.add_space(ui.available_width() - remaining);
+                })
+                .show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 240.0)), |ui, _| {
+                    Button::new("Body action").show(ui);
+                });
+        });
+        fixture.settle();
+
+        let label = |name| fixture.by_role(Role::LABEL).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(name)).expect(name).rect;
+        let filter = fixture.by_label("Filter").expect("the host control").rect;
+        let body = fixture.by_label("Body action").expect("the panel body").rect;
+        for name in ["Pages", "Review.pdf", "12"] {
+            let text = label(name);
+            assert!(text.is_positive() && text.bottom() <= body.top(), "the header has room to show {name}");
+            assert_eq!(text.top() >= filter.bottom(), below, "{name} at {text:?}, Filter at {filter:?}, with {remaining}pt on the first line");
+            assert!(fixture.texts().iter().any(|run| run.text == name && !run.elided), "{name} is shown in full");
+        }
+        assert!(label("Pages").right() < label("Review.pdf").left() && label("Review.pdf").right() < label("12").left());
+    }
+}
+
+#[trial]
 fn a_centered_header_keeps_its_panel_name_when_host_controls_fill_the_line() {
     use craft_ui::contract::Role;
     use craft_ui::layout_components::Row;
