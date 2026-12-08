@@ -1666,6 +1666,24 @@ fn inert_dummy_pointer_is_ignored_only_inside_a_complete_contiguous_raw_tile() {
             .unwrap();
         assert_eq!(seen, expected);
 
+        // The next tile is still valid when its first byte lies in a dummy candidate
+        // disproved by the first tile's exact extent and the next primary pointer.
+        expected[12..24].fill(33);
+        expected[53..65].copy_from_slice(&[32u32.to_be_bytes(), 0u32.to_be_bytes(), 0u32.to_be_bytes()].concat());
+        file.out[first..].copy_from_slice(&expected);
+        file.patch(dummy_slot, first + 53);
+        let reader = Xcf::parse(&file.out).unwrap();
+        let legacy = reader.hierarchy(hierarchy, 1, false, &mut (65 * 4), GO).unwrap();
+        assert_eq!(legacy.data, expected.iter().map(|v| f32::from(*v) / 255.0).collect::<Vec<_>>());
+        let mut seen = Vec::new();
+        reader
+            .visit_hierarchy(target(), SampleOptions::default(), &mut 65, GO, |tile| {
+                seen.extend_from_slice(tile.data);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(seen, expected);
+
         // A short tile followed by genuine dummy framing must fail before
         // delivery. The next primary tile starts after that header.
         file.out.truncate(first + 63);
@@ -1691,6 +1709,61 @@ fn inert_dummy_pointer_is_ignored_only_inside_a_complete_contiguous_raw_tile() {
         );
         assert_eq!(callbacks, 0);
     }
+}
+
+#[test]
+fn aliased_raw_tiles_share_the_next_distinct_boundary() {
+    let mut source = Source::gray(150, 1, vec![0]);
+    source.version = 11;
+    let mut file = W { out: source.write(), wide: true };
+    let hierarchy = file.out.len();
+    for word in [129, 2, 1] {
+        file.u32(word);
+    }
+    let level_slot = file.slot();
+    let dummy_slot = file.slot();
+    file.ptr(0);
+    let level = file.out.len();
+    file.patch(level_slot, level);
+    file.u32(129);
+    file.u32(2);
+    let first_slot = file.slot();
+    let alias_slot = file.slot();
+    let last_slot = file.slot();
+    file.ptr(0);
+    let first = file.out.len();
+    file.patch(first_slot, first);
+    file.patch(alias_slot, first);
+    let mut shared = vec![33; 128];
+    shared[16..28].copy_from_slice(&[64u32.to_be_bytes(), 1u32.to_be_bytes(), 0u32.to_be_bytes()].concat());
+    file.patch(dummy_slot, first + 16);
+    file.out.extend_from_slice(&shared);
+    let last = file.out.len();
+    file.patch(last_slot, last);
+    file.out.extend_from_slice(&[77, 88]);
+    let reader = Xcf::parse(&file.out).unwrap();
+    let legacy = reader.hierarchy(hierarchy, 1, false, &mut (258 * 4), GO).unwrap();
+    for (y, row) in legacy.data.chunks_exact(129).enumerate() {
+        let expected = shared[y * 64..(y + 1) * 64].iter().copied().cycle().take(128).chain([[77u8, 88][y]]);
+        assert_eq!(row, expected.map(|v| f32::from(v) / 255.0).collect::<Vec<_>>());
+    }
+    let target = VisitTarget {
+        pointer: hierarchy,
+        channels: 1,
+        indexed: false,
+        dimensions: Some((129, 2)),
+        coverage: false,
+        transfer_is_assumed: false,
+        excluded_source: &[],
+    };
+    let mut tiles = Vec::new();
+    reader
+        .visit_hierarchy(target, SampleOptions::default(), &mut 258, GO, |tile| {
+            tiles.push(tile.data.to_vec());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(tiles, [shared.clone(), shared, vec![77, 88]]);
 }
 
 #[test]

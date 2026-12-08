@@ -917,13 +917,15 @@ impl<'a> Xcf<'a> {
         data.resize(count, 0.0f32);
         let stride = w as usize * channels;
         let side = TILE as usize;
+        let mut offset_group_end = 0;
         for (i, &at) in tiles.iter().enumerate() {
             if i % 64 == 0 && !keep_going() {
                 return Err(Error::Cancelled);
             }
             let (tx, ty) = (i % across, i / across);
             let (tw, th) = ((w as usize - tx * side).min(side), (h as usize - ty * side).min(side));
-            let input = self.tile_input(&head, at, tiles.get(i + 1).copied(), tw * th * bpp, excluded)?;
+            let next = next_distinct_offset(&tiles, i, at, &mut offset_group_end);
+            let input = self.tile_input(&head, at, next, tw * th * bpp, excluded)?;
             let raw = tiles::decode(input, self.image.compression, bpp, tw * th)?;
             for (py, row) in raw.chunks_exact(tw * bpp).enumerate() {
                 let start = (ty * side + py) * stride + tx * side * channels;
@@ -950,6 +952,16 @@ impl<'a> Xcf<'a> {
 
 /// The first level has one offset per tile, then a zero terminator.
 /// Raw tiles may share an offset. Compressed tile ranges require distinct starts.
+/// The tile table is ordered. Cache the first offset after each run of raw aliases so every
+/// tile sharing a source range sees the same following boundary.
+fn next_distinct_offset(offsets: &[usize], index: usize, start: usize, group_end: &mut usize) -> Option<usize> {
+    if index >= *group_end {
+        let search = index + 1;
+        *group_end = search + offsets.get(search..)?.partition_point(|&offset| offset == start);
+    }
+    offsets.get(*group_end).copied()
+}
+
 fn tile_offsets(
     level: &mut Cursor<'_>,
     level_start: usize,

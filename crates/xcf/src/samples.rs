@@ -574,21 +574,11 @@ impl Xcf<'_> {
         Ok(())
     }
 
-    // Header starts are hard boundaries, even when tile records precede them.
-    // Both pixel APIs must use the same slice to avoid decoding framing as samples.
-    pub(super) fn tile_input(
-        &self,
-        head: &HierarchyHead,
-        start: usize,
-        next: Option<usize>,
-        raw_bytes: usize,
-        excluded: &[std::ops::Range<usize>],
-    ) -> Result<&[u8]> {
+    // Record and table starts are hard boundaries, even when tiles precede them.
+    fn hard_tile_end(&self, head: &HierarchyHead, start: usize, mut end: usize, excluded: &[std::ops::Range<usize>]) -> Result<usize> {
         if head.header.contains(&start) {
             return Err(invalid("a tile pointer is inside its hierarchy header"));
         }
-        let uncompressed = self.image.compression == Compression::None;
-        let mut end = if uncompressed { self.c.b.len() } else { next.unwrap_or(self.c.b.len()) };
         if start < head.header.start {
             end = end.min(head.header.start);
         }
@@ -603,17 +593,28 @@ impl Xcf<'_> {
                 end = end.min(range.start);
             }
         }
+        Ok(end)
+    }
+
+    // Both pixel APIs use the same slice to avoid decoding framing as samples.
+    pub(super) fn tile_input(
+        &self,
+        head: &HierarchyHead,
+        start: usize,
+        next: Option<usize>,
+        raw_bytes: usize,
+        excluded: &[std::ops::Range<usize>],
+    ) -> Result<&[u8]> {
+        let uncompressed = self.image.compression == Compression::None;
+        let end = if uncompressed { self.c.b.len() } else { next.unwrap_or(self.c.b.len()) };
+        let mut end = self.hard_tile_end(head, start, end, excluded)?;
         let raw_end = if uncompressed { Some(start.checked_add(raw_bytes).ok_or_else(|| invalid("raw tile extent overflow"))?) } else { None };
         for &(begin, stop) in head.dummy_headers.iter().flatten() {
             // A raw tile's byte count, together with a following primary
             // pointer or exact record/EOF boundary, can disprove a dummy
             // header inside its samples. A dummy ending exactly at EOF or
             // at a record boundary may instead be all that follows a short tile.
-            if raw_end.is_some_and(|raw_end| {
-                start < begin
-                    && raw_end <= end
-                    && ((next == Some(raw_end) && begin < raw_end) || (next.is_none_or(|next| next == start) && raw_end == end && stop < raw_end))
-            }) {
+            if raw_end.is_some_and(|raw_end| start < begin && raw_end <= end && next.is_none() && raw_end == end && stop < raw_end) {
                 continue;
             }
             if (begin..stop).contains(&start) {
@@ -627,6 +628,42 @@ impl Xcf<'_> {
             end = end.min(raw_end);
         }
         self.c.b.get(start..end).ok_or_else(|| invalid("a tile pointer is outside the file"))
+    }
+
+    /// A raw tile of the expected size, delimited by the next distinct primary pointer, can
+    /// disprove a header-shaped sequence inside its samples. Remove that candidate from the
+    /// whole hierarchy before slicing, even if it straddles the next tile's start.
+    fn discard_disproved_raw_headers(
+        &self,
+        head: &mut HierarchyHead,
+        offsets: &[usize],
+        excluded: &[std::ops::Range<usize>],
+        keep_going: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let across = head.width.div_ceil(TILE) as usize;
+        for candidate in 0..head.dummy_headers.len() {
+            let Some((begin, _)) = head.dummy_headers[candidate] else { continue };
+            let group_end = offsets.partition_point(|&offset| offset < begin);
+            let Some(&start) = group_end.checked_sub(1).and_then(|index| offsets.get(index)) else { continue };
+            let Some(&end) = offsets.get(group_end) else { continue };
+            if begin == end || end > self.hard_tile_end(head, start, self.c.b.len(), excluded)? {
+                continue;
+            }
+            let group_start = offsets.partition_point(|&offset| offset < start);
+            for index in group_start..group_end {
+                if index % 64 == 0 && !keep_going() {
+                    return Err(Error::Cancelled);
+                }
+                let x = (index % across) as u32 * TILE;
+                let y = (index / across) as u32 * TILE;
+                let bytes = (head.width - x).min(TILE) as usize * (head.height - y).min(TILE) as usize * head.bpp;
+                if end - start == bytes {
+                    head.dummy_headers[candidate] = None;
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn hierarchy_tiles(
@@ -671,6 +708,9 @@ impl Xcf<'_> {
                 *candidate = None;
             }
         }
+        if self.image.compression == Compression::None {
+            self.discard_disproved_raw_headers(head, &offsets, excluded, keep_going)?;
+        }
         Ok(offsets)
     }
 
@@ -713,6 +753,7 @@ impl Xcf<'_> {
             SourceDrawable { width: head.width, height: head.height, channels, indexed, precision, sample_order: order, transfer_is_assumed };
         let across = head.width.div_ceil(TILE) as usize;
         let count = across.checked_mul(head.height.div_ceil(TILE) as usize).ok_or_else(|| invalid("tile count overflow"))?;
+        let mut offset_group_end = 0;
         for index in 0..count {
             if !keep_going() {
                 return Err(Error::Cancelled);
@@ -722,8 +763,8 @@ impl Xcf<'_> {
             let width = (head.width - x).min(TILE);
             let height = (head.height - y).min(TILE);
             let raw = if let Some(&start) = offsets.get(index) {
-                let input =
-                    self.tile_input(&head, start, offsets.get(index + 1).copied(), width as usize * height as usize * head.bpp, excluded_source)?;
+                let next = crate::next_distinct_offset(&offsets, index, start, &mut offset_group_end);
+                let input = self.tile_input(&head, start, next, width as usize * height as usize * head.bpp, excluded_source)?;
                 tiles::decode(input, self.image.compression, head.bpp, width as usize * height as usize)?
             } else {
                 let length = (width as usize)
