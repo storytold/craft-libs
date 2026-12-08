@@ -42,9 +42,24 @@ impl ThumbAspect {
     }
 
     /// The rect inside `cell` that shows a picture of this aspect whole, as large as fits and centred. A cell with no
-    /// width or no height leaves an empty rect at its centre; a cell unbounded on one axis is fitted by the other.
+    /// width or no height leaves an empty rect at its centre. A cell with a non-finite edge, size or centre (unbounded,
+    /// half-open, NaN or too large to measure) has no size to fit, so it leaves an empty rect at its finite minimum corner, or at
+    /// the origin when that is not finite either: no NaN or infinity ever comes out.
     pub fn fit_in(self, cell: Rect) -> Rect {
-        crate::primitives::fit_rect(cell, egui::Vec2::new(self.of(UNIT_HEIGHT), UNIT_HEIGHT))
+        let sound = |rect: Rect| {
+            [rect.min.x, rect.min.y, rect.max.x, rect.max.y, rect.width(), rect.height(), rect.center().x, rect.center().y]
+                .iter()
+                .all(|v| v.is_finite())
+        };
+        if sound(cell) {
+            let fitted = crate::primitives::fit_rect(cell, egui::Vec2::new(self.of(UNIT_HEIGHT), UNIT_HEIGHT));
+            if sound(fitted) {
+                return fitted;
+            }
+        }
+        let finite = |edge: f32| if edge.is_finite() { edge } else { 0.0 };
+        let corner = egui::pos2(finite(cell.min.x), finite(cell.min.y));
+        Rect::from_min_max(corner, corner)
     }
 }
 

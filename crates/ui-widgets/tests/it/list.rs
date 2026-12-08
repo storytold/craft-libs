@@ -3298,12 +3298,33 @@ fn thumb_aspect_fits_its_page_inside_a_cell() {
         assert!(none.width() <= 0.0 && none.height() <= 0.0, "{size:?}: nothing shown: {none:?}");
         assert!((none.center() - squeezed.center()).length() < 1e-3, "{size:?}: it sits at the cell's centre");
     }
-    // A cell unbounded in height is fitted by its width; a huge ratio does not overflow either.
+    // A cell unbounded in height has no height to fit: it shows nothing, at its finite corner; a huge ratio does not overflow either.
     let tall = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(200.0, f32::INFINITY));
     for ratio in [2.0_f32, f32::MAX] {
         let fitted = ThumbAspect::from_ratio(ratio).fit_in(tall);
         assert!(![fitted.min.x, fitted.min.y, fitted.max.x, fitted.max.y].iter().any(|v| v.is_nan()), "ratio {ratio}: no NaN: {fitted:?}");
     }
     let fitted = ThumbAspect::from_ratio(2.0).fit_in(tall);
-    assert!((fitted.width() - tall.width()).abs() < 1e-3, "fitted by the width: {fitted:?}");
+    assert!(fitted.width() <= 0.0 && fitted.height() <= 0.0, "nothing shown: {fitted:?}");
+    assert_eq!(fitted.min, egui::pos2(10.0, 20.0), "it sits at the cell's finite corner");
+    // No cell, however unbounded, half-open or NaN, makes a non-finite rect.
+    let inf = f32::INFINITY;
+    let cells = [
+        ("infinite width", egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(inf, 100.0))),
+        ("half-open height", egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(210.0, inf))),
+        ("half-open width", egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(inf, 120.0))),
+        ("everything", egui::Rect::EVERYTHING),
+        ("fully infinite size", egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(inf, inf))),
+        ("nan", egui::Rect::from_min_max(egui::pos2(f32::NAN, 1.0), egui::pos2(5.0, f32::NAN))),
+    ];
+    for (name, cell) in cells {
+        for ratio in [2.0_f32, 0.5, f32::MAX] {
+            let fitted = ThumbAspect::from_ratio(ratio).fit_in(cell);
+            let finite =
+                [fitted.min.x, fitted.min.y, fitted.max.x, fitted.max.y, fitted.width(), fitted.height(), fitted.center().x, fitted.center().y]
+                    .iter()
+                    .all(|v| v.is_finite());
+            assert!(finite, "{name}, ratio {ratio}: every edge, size and the centre are finite: {fitted:?}");
+        }
+    }
 }

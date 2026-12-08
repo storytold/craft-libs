@@ -217,6 +217,13 @@ pub struct TileGridStyle {
     insert_width: f32,
 }
 
+/// The card thumbnail's side at zoom 1, from the style in the env of `ui`: what a grid with no thumbnail size and no
+/// content cells takes as its picture side, whatever its other settings and its key type.
+pub fn card_picture_side(ui: &Ui) -> f32 {
+    let env = crate::runtime::env::Env::of(ui);
+    GridSizes::card_side(&StyleCx::of_env(ui.ctx(), &env))
+}
+
 /// The sizes the grid lays its tiles out with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct GridSizes {
@@ -259,7 +266,7 @@ impl GridSizes {
     }
 
     /// The picture side of a card at zoom 1 when a grid names no thumbnail size: the one source of [`GridSizes::card`],
-    /// and of the grid-independent [`TileGrid::card_picture_side`].
+    /// and of the grid-independent [`card_picture_side`].
     fn card_side(cx: &StyleCx<'_>) -> f32 {
         cx.tokens.size.thumb.card
     }
@@ -560,13 +567,6 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             events: Vec::new(),
         }
         .label(label)
-    }
-
-    /// The card thumbnail's side at zoom 1, from the style in the env of `ui`: what a grid with no thumbnail size and
-    /// no content cells takes as its picture side, whatever its other settings.
-    pub fn card_picture_side(ui: &Ui) -> f32 {
-        let env = crate::runtime::env::Env::of(ui);
-        GridSizes::card_side(&StyleCx::of_env(ui.ctx(), &env))
     }
 
     /// The side of a card's picture at the grid's zoom, from its style in the env of `ui`: the side a host asks its
