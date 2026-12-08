@@ -170,9 +170,11 @@ fn finish(unit: &[u8], table: usize, state: State) -> Result<Spu> {
     let w = usize::from(width);
     let h = usize::from(height);
     let (top, bottom) = (usize::from(top), usize::from(bottom));
-    // Each field's data runs to the other field's, when that starts after it, or to the table.
-    let end_of = |start: usize, other: usize| if other > start { other } else { table };
-    let fields = [(top, end_of(top, bottom), h.div_ceil(2)), (bottom, end_of(bottom, top), h / 2)];
+    let (top_lines, bottom_lines) = (h.div_ceil(2), h / 2);
+    // Each field's data runs to the other field's, when that has lines and starts after it, and
+    // never past the table. A field without lines has no data, so its address bounds nothing.
+    let end_of = |start: usize, other: usize, other_lines: usize| if other_lines > 0 && other > start { other.min(table) } else { table };
+    let fields = [(top, end_of(top, bottom, bottom_lines), top_lines), (bottom, end_of(bottom, top, top_lines), bottom_lines)];
     for &(offset, end, lines) in &fields {
         // Every line takes at least a byte, so the field's data must hold as many bytes as lines.
         if lines > 0 && (offset < HEADER_SIZE || lines > end.saturating_sub(offset)) {
