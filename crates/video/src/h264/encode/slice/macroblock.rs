@@ -313,10 +313,11 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             Some(pf) if pf.skip_fmb != self.cur.fmb => self.nb_slots(pf.skip_fmb),
             _ => slots,
         };
-        // the field flag's neighbours: the left and the above pair of the slice (6.4.10)
+        // the field flag's neighbours: the left and the above pair of the slice (6.4.10); only an MBAFF frame has
+        // pairs, and only its slices start on a pair's top row
         let pr = my / 2;
-        let flag_nb = (mx > 0).then(|| self.slot(mx - 1, 2 * pr));
-        let flag_above = (pr > self.y0 / 2).then(|| self.slot(mx, 2 * pr - 2));
+        let flag_nb = (pair.is_some() && mx > 0).then(|| self.slot(mx - 1, 2 * pr));
+        let flag_above = (pair.is_some() && pr > self.y0 / 2).then(|| self.slot(mx, 2 * pr - 2));
         let mut cabac = self.cabac.take();
         let mut cavlc = self.cavlc.take();
         let mut skip_run = self.skip_run;
