@@ -83,16 +83,27 @@ fn each_dial_orientation_round_trips_its_angle() {
 #[trial]
 fn the_rotation_dial_sits_beside_the_field_and_exposes_the_current_angle() {
     let (mut fixture, view) = rig(false, false);
-    for (angle, direction) in [(0.0, Vec2::DOWN), (90.0, Vec2::LEFT), (-90.0, Vec2::RIGHT), (180.0, Vec2::UP)] {
-        let mut current = view.get();
-        current.rotation = angle;
+    for (angle, direction) in [
+        (0.0, Vec2::DOWN),
+        (90.0, Vec2::LEFT),
+        (-90.0, Vec2::RIGHT),
+        (180.0, Vec2::UP),
+        (270.0, Vec2::RIGHT),
+        (-270.0, Vec2::LEFT),
+        (720.0, Vec2::DOWN),
+        (-720.0, Vec2::DOWN),
+    ] {
+        let current = view.get().rotation(angle);
         view.set(current);
         fixture.frame(Vec::new());
         let dial = dial(&fixture);
         let field = fixture.by_role(Role::SPIN_BUTTON)[0];
         assert!(dial.rect.left() >= field.rect.right(), "the dial is beside the angle field");
         assert_eq!(fixture.tree().name_of(dial.node), Some("Rotation Angle"));
-        assert_eq!(fixture.tree().numeric_of(dial.node).and_then(|numeric| numeric.value), Some(angle));
+        let numeric = fixture.tree().numeric_of(dial.node).expect("the dial exposes its angle");
+        assert_eq!(numeric.value, Some(angle));
+        assert!(numeric.range.contains(&angle), "the accessible range includes the raw view angle {angle}");
+        assert_eq!(view.get().rotation, angle, "displaying the dial does not normalize the view");
         assert!((needle(&mut fixture, dial) - direction).length() < 1e-3, "the needle follows {angle} degrees");
     }
 }

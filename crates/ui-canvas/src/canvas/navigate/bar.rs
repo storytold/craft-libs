@@ -160,6 +160,7 @@ impl<'a> NavigateBar<'a> {
                     }
                     // Pointer behavior is unmeasured, so this dial reports the view as a read-only indicator.
                     crate::value_drag::AngleDial::new(Bind::given(current.rotation))
+                        .range(current.rotation.min(-180.0)..=current.rotation.max(180.0))
                         .orientation(crate::value_drag::AngleOrientation::ClockwiseFromDown)
                         .label(words.navigate_rotation_dial.clone())
                         .read_only(true)
