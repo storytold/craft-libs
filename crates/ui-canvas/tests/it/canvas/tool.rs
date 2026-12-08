@@ -2084,6 +2084,34 @@ fn repeats_of_the_space_holding_the_hand_activate_no_control() {
     assert!(clicks.get() > 0, "a fresh Space off the canvas activates the focused button");
 }
 
+/// A Space pressed off the canvas stays the focused control's for as long as it is held: its repeats reach the control
+/// with the pointer moved over the canvas just as they do with the pointer off it, and start no Hand.
+#[trial]
+fn a_space_begun_on_the_focused_control_keeps_its_repeats_over_the_canvas() {
+    let log = Log::default();
+    let (mut fixture, _, set, clicks) = canvas_beside_a_button(Probe::new("main", &log));
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    let button = fixture.by_label("Elsewhere").expect("the button shows").center();
+    let repeats = |fixture: &mut Fixture| {
+        for _ in 0..4 {
+            fixture.frame(vec![craft_ui::testing::input::key_repeat(Key::Space, Modifiers::NONE), craft_ui::testing::input::text(" ")]).settle();
+        }
+    };
+    let mut taken = Vec::new();
+    for over in [false, true] {
+        fixture.frame(vec![pointer::moved(button)]).frame(vec![key_press(Key::Space, Modifiers::NONE), craft_ui::testing::input::text(" ")]).settle();
+        if over {
+            fixture.frame(vec![pointer::moved(at)]).settle();
+        }
+        let before = clicks.get();
+        repeats(&mut fixture);
+        taken.push(clicks.get() - before);
+        assert_eq!(set.borrow().held(), None, "over the canvas {over}: the repeats start no Hand");
+        fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    }
+    assert_eq!(taken[1], taken[0], "the repeats reach the button over the canvas as they do off it: {taken:?}");
+}
+
 /// The fixture's command input with the Hand bound to H alone.
 fn hand_on_h() -> CommandInput {
     let mut overrides = Overrides::default();
