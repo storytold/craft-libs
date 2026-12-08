@@ -101,15 +101,6 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, read.min.y) });
                 }
                 if let Revealing::Tail(top, bottom) = target {
-                    eprintln!(
-                        "DIAG the_after_body_scrolls_with_the_presets_and_its_stops_follow_them: tail reveal placed: span {top}..{bottom} below {} offset {} (read {}) content {:?} view {} measured {}",
-                        self.tail_top(comp, &ctx, id, layout),
-                        self.offset,
-                        self.offset_at_read,
-                        self.content,
-                        view.height(),
-                        measured.len()
-                    );
                 }
                 return measured;
             }

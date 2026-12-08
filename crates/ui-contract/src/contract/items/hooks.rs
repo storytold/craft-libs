@@ -807,7 +807,6 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             }
         });
         if let Some(asked) = tail_asked {
-            eprintln!("DIAG the_after_body_scrolls_with_the_presets_and_its_stops_follow_them: tail asked {asked:?} at offset {}", self.offset);
             *cx.core.memory.session::<TailReveal>(sub(id, "tail_reveal")) = TailReveal(Some(asked));
             crate::runtime::egui::repaint::request(&ctx);
         }

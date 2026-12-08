@@ -1914,12 +1914,6 @@ fn a_dialog_the_host_opens_returns_the_focus_to_its_opener() {
         fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
         let tree = fixture.tree();
         let focused = tree.focused_key();
-        eprintln!(
-            "DIAG a_dialog_the_host_opens_returns_the_focus_to_its_opener: by_cancel {by_cancel} after Tab focus on {:?} ({:?}), dialogs {}",
-            tree.name_of(focused),
-            tree.role_of(focused),
-            fixture.by_role(Role::DIALOG).len()
-        );
         assert!(inside(&fixture), "by_cancel {by_cancel}: Tab keeps the focus inside the dialog");
         if by_cancel {
             let cancel = fixture.by_label(FOLDER_CANCEL).expect("Cancel shows");
