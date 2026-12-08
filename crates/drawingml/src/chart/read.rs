@@ -240,9 +240,10 @@ fn chart_within(root: &El, mut budget: usize, legacy: bool) -> Option<Chart> {
             outline: flag("showOutline"),
         }
     });
-    // Scatter groups have two value axes. Keep their horizontal bounds separately
-    // from the primary category plot's value scale in a combination chart.
-    let numeric_plot = pa.child(Local("scatterChart")).or_else(|| pa.child(Local("bubbleChart")).filter(|_| c.kind == ChartType::Bubble));
+    // Keep the X bounds of the retained numeric plot. When several groups share
+    // a chart type, take the primary group's bounds regardless of XML order.
+    let numeric_kind = if kinds.iter().all(|&kind| kind == ChartType::Bubble) { "bubbleChart" } else { "scatterChart" };
+    let numeric_plot = primary.map(|(group, _)| group).filter(|group| group.is(Local(numeric_kind))).or_else(|| pa.child(Local(numeric_kind)));
     if !legacy && let Some(ax) = numeric_plot.and_then(|g| group_x_axis(&val_axes, g)) {
         let scaling = ax.child(Local("scaling"));
         c.x_min = scaling.and_then(|s| axis_number(s, "min"));

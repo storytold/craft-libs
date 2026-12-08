@@ -855,9 +855,15 @@ pub fn chart_xml(c: &Chart) -> (Vec<u8>, bool) {
     w.empty("c:layout", &[]);
     let indexed: Vec<(usize, &Series)> = c.series.iter().enumerate().collect();
     if c.kind == ChartType::Combo {
+        // A bubble-only combo uses separate value scales for the same plot type.
+        let all_bubble = c.series.iter().all(|s| c.series_kind(s) == ChartType::Bubble);
         let plot = |s: &Series| {
             let kind = c.series_kind(s);
-            let kind = if matches!(group_of(kind), Group::Pie | Group::Doughnut | Group::Bubble) { ChartType::Column } else { kind };
+            let kind = match group_of(kind) {
+                Group::Pie | Group::Doughnut => ChartType::Column,
+                Group::Bubble if !all_bubble => ChartType::Column,
+                _ => kind,
+            };
             (kind, AxisPair::for_plot(kind, s.secondary_axis))
         };
         let mut plots = Vec::new();
@@ -879,11 +885,12 @@ pub fn chart_xml(c: &Chart) -> (Vec<u8>, bool) {
             let list: Vec<_> = indexed.iter().filter(|(_, s)| plot(s).0 == kind).copied().collect();
             plot_groups(&mut w, c, kind, &list);
         }
+        let has_category = plots.iter().any(|(_, pair)| !pair.numeric);
         let has_primary_category = plots.iter().any(|(_, pair)| !pair.secondary && !pair.numeric);
         let mut written = Vec::new();
         for &(kind, pair) in &plots {
             if !written.contains(&pair) {
-                let owns_category = !pair.numeric && (!pair.secondary || !has_primary_category);
+                let owns_category = if pair.numeric { !has_category && !pair.secondary } else { !pair.secondary || !has_primary_category };
                 let shared_value_id = plots
                     .iter()
                     .map(|&(_, axis)| axis)
@@ -1602,6 +1609,45 @@ mod tests {
             assert!(lines.eq([("A", false), ("B", true), ("C", false)]));
             assert_eq!((back.y_min, back.y_max), (c.y_min, c.y_max));
             assert_eq!((back.y2_min, back.y2_max), (c.y2_min, c.y2_max));
+        }
+    }
+
+    #[test]
+    fn editing_a_dual_axis_bubble_chart_preserves_both_bubble_plots() {
+        let mut source = Chart::sample(ChartType::Bubble);
+        source.kind = ChartType::Combo;
+        source.series.truncate(2);
+        source.series[0].secondary_axis = true;
+        for (index, series) in source.series.iter_mut().enumerate() {
+            series.kind = Some(ChartType::Bubble);
+            series.x_values = (1..=series.values.len()).map(|x| Some((x + index) as f64)).collect();
+            series.sizes = (1..=series.values.len()).map(|size| Some((size * (index + 2)) as f64)).collect();
+        }
+        (source.x_min, source.x_max) = (Some(-1.0), Some(10.0));
+        (source.y_min, source.y_max) = (Some(0.0), Some(5.0));
+        (source.y2_min, source.y2_max) = (Some(0.0), Some(20.0));
+        source.axis_titles.0 = Some("Distance".into());
+
+        let (original, _) = super::chart_xml(&source);
+        let mut chart = crate::chart::read::read_chart_xml(&original).unwrap();
+        chart.title = Some("Revised results".into());
+        let (xml, kept) = super::chart_xml(&chart);
+        assert!(!kept);
+        let reopened = crate::chart::read::read_chart_xml(&xml).unwrap();
+        for chart in [chart, reopened] {
+            assert_eq!(chart.kind, source.kind);
+            assert_eq!((chart.x_min, chart.x_max), (source.x_min, source.x_max));
+            assert_eq!(chart.axis_titles.0, source.axis_titles.0);
+            assert_eq!((chart.y_min, chart.y_max), (source.y_min, source.y_max));
+            assert_eq!((chart.y2_min, chart.y2_max), (source.y2_min, source.y2_max));
+            assert_eq!(chart.series.len(), source.series.len());
+            for (series, original) in chart.series.iter().zip(&source.series) {
+                assert_eq!(series.kind, original.kind);
+                assert_eq!(series.secondary_axis, original.secondary_axis);
+                assert_eq!(series.x_values, original.x_values);
+                assert_eq!(series.values, original.values);
+                assert_eq!(series.sizes, original.sizes);
+            }
         }
     }
 
