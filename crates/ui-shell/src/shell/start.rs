@@ -4,7 +4,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use super::recent::{RecentFile, RecentSort, RecentView, Template, ThumbKey, sort_recent};
+use super::recent::{RecentFile, RecentSort, RecentView, Template, ThumbKey, sort_by_shown_name, sort_recent};
 use super::recent_list::{RecentList, RecentRemove, RecentRows, recent_body};
 use super::words::ShellWords;
 use crate::buttons::button::ButtonStyleKey;
@@ -884,7 +884,12 @@ impl StartScreen<'_> {
                     let current_view = view.borrow_mut().reborrow().read(cx).and_then(|held| held.same().copied()).unwrap_or_default();
                     let current_sort = sort.borrow_mut().reborrow().read(cx).and_then(|held| held.same().copied()).unwrap_or_default();
                     let mut files: Vec<RecentFile> = recent.iter().take(max_recent).cloned().collect();
-                    sort_recent(&mut files, current_sort, &collator);
+                    // The table shows names without their extensions, so its Name order goes by what it shows.
+                    if (current_view, current_sort, page.recent_rows) == (RecentView::List, RecentSort::Name, RecentRows::Columns) {
+                        sort_by_shown_name(&mut files, &collator);
+                    } else {
+                        sort_recent(&mut files, current_sort, &collator);
+                    }
                     if let (true, Some(hint), Some((center, wide))) = (files.is_empty(), page.drop_hint, drop_area) {
                         home_drop(&page, ui, hint, center, wide);
                     } else {

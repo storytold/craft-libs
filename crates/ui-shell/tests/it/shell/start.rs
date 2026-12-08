@@ -828,6 +828,49 @@ fn column_rows_show_type_recent_and_size_under_their_headers() {
     assert_eq!(sort_of(&by_name, "Recent"), None, "and not the Recent header");
 }
 
+/// The column table's header has no menu of its own, and a right-click on it opens no file's menu even after a row has
+/// had one.
+#[trial]
+fn a_right_click_on_a_column_header_opens_no_menu() {
+    let (mut fixture, _) = column_table(RecentSort::Opened);
+    let right_click = |fixture: &mut Fixture, at: egui::Pos2| {
+        fixture.frame(vec![moved(at)]).frame(vec![secondary(at, true)]).frame(vec![secondary(at, false)]).idle(2);
+    };
+    let row = run(&fixture, "Apple").center();
+    right_click(&mut fixture, row);
+    assert!(fixture.by_label("Clear Recent Files").is_some(), "a row has the recent menu");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    let header = column_headers(&fixture).into_iter().find(|(name, _)| name == "Type").expect("the header shows").1.rect;
+    right_click(&mut fixture, header.center());
+    assert!(fixture.by_label("Clear Recent Files").is_none(), "no recent menu on the header");
+    assert!(fixture.by_label("Reset Columns").is_none(), "and no header menu");
+}
+
+/// The column table orders Name by the names it shows, takes the extension as the type where the app's is blank, takes
+/// no type from a dot that starts no extension, and keeps the Name column wide in a narrow room.
+#[trial]
+fn column_rows_order_and_split_names_as_shown() {
+    let files: Vec<RecentFile> = ["Report 2.psd", "Report.psd", "Dr. Smith notes"]
+        .into_iter()
+        .map(|name| RecentFile::new(format!("/tmp/work/{name}"), name).kind(" "))
+        .collect();
+    let (mut view, mut sort) = (RecentView::List, RecentSort::Name);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files).recent_rows(RecentRows::Columns).show(ui);
+    });
+    fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+    assert!(run(&fixture, "Report").bottom() <= run(&fixture, "Report 2").top(), "ascending by the name shown");
+    assert_eq!(fixture.texts().iter().filter(|run| run.text == "PSD").count(), 4, "a blank format gives way to the extension");
+    let _ = run(&fixture, "Dr. Smith notes");
+
+    let name_width =
+        |fixture: &Fixture| column_headers(fixture).into_iter().find(|(name, _)| name == "Name").expect("the header shows").1.rect.width();
+    fixture.room(egui::Vec2::new(360.0, 700.0)).settle();
+    let headers = column_headers(&fixture);
+    let recent = headers.iter().find(|(name, _)| name == "Recent").expect("the header shows").1.rect.width();
+    assert!(name_width(&fixture) > recent, "Name is not squeezed below the other columns: {} {recent}", name_width(&fixture));
+}
+
 /// `StartScreen::recent_type_badges` shows a recent card's name without its extension and the extension in capitals on
 /// a badge that names the file type to assistive technology. Without it the card shows the whole name and no badge.
 #[trial]

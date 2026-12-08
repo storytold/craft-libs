@@ -28,7 +28,8 @@ pub struct RecentFile {
     pub opened: Option<i64>,
     /// Created, in seconds since the Unix epoch, for sorting by Created.
     pub created: Option<i64>,
-    /// A note the app gives ("12 pages · 2.4 MB"), shown in place of the age line.
+    /// A note the app gives ("12 pages · 2.4 MB"), shown in place of the age line. The table of `RecentRows::Columns`
+    /// has no age line and does not show it.
     pub note: Option<String>,
     /// The glyph of the file's kind on its row (FilmCraft's project glyph); the generic file glyph without it.
     pub icon: Option<IconId>,
@@ -60,10 +61,12 @@ impl RecentFile {
     }
 
     /// The name without its extension, and the extension in capitals: "Poster" and "PSD" for "Poster.psd". A name
-    /// with no extension, or one that is only an extension (".profile"), is all name.
+    /// with no extension, or one that is only an extension (".profile"), is all name. The text after the last dot is an
+    /// extension when it is at most 16 ASCII letters and digits with a letter among them, so "Dr. Smith notes" and
+    /// "Mockup v2.1" are all name.
     pub fn name_and_extension(&self) -> (&str, Option<String>) {
         match self.name.rsplit_once('.') {
-            Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => (stem, Some(extension.to_uppercase())),
+            Some((stem, extension)) if !stem.is_empty() && is_extension(extension) => (stem, Some(extension.to_uppercase())),
             _ => (self.name.as_str(), None),
         }
     }
@@ -95,6 +98,11 @@ impl RecentFile {
         self.note = Some(note.into());
         self
     }
+}
+
+/// Whether `tail`, the text after a name's last dot, reads as a file extension.
+fn is_extension(tail: &str) -> bool {
+    tail.len() <= 16 && tail.bytes().all(|byte| byte.is_ascii_alphanumeric()) && tail.bytes().any(|byte| byte.is_ascii_alphabetic())
 }
 
 /// A template card: a named document size or starter file.
@@ -143,7 +151,7 @@ pub enum RecentView {
     /// Cards with thumbnails, as many columns as fit.
     #[default]
     Grid,
-    /// One row per file: icon, name, folder, age.
+    /// One row per file, drawn as [`RecentRows`](super::RecentRows) says.
     List,
 }
 
@@ -179,4 +187,16 @@ pub fn sort_recent(files: &mut [RecentFile], sort: RecentSort, collator: &Collat
         RecentSort::Created => files.sort_by(|a, b| newest_first(a.created, b.created)),
         RecentSort::Name => files.sort_by(|a, b| collator.compare(&a.name, &b.name).then_with(|| a.path.cmp(&b.path))),
     }
+}
+
+/// Name order for a table that shows each name without its extension (`RecentRows::Columns`): by that name as
+/// `collator` orders it, then by the extension, then by the path.
+pub(super) fn sort_by_shown_name(files: &mut [RecentFile], collator: &Collator) {
+    files.sort_by(|a, b| {
+        let ((a_name, a_extension), (b_name, b_extension)) = (a.name_and_extension(), b.name_and_extension());
+        collator
+            .compare(a_name, b_name)
+            .then_with(|| collator.compare(&a_extension.unwrap_or_default(), &b_extension.unwrap_or_default()))
+            .then_with(|| a.path.cmp(&b.path))
+    });
 }

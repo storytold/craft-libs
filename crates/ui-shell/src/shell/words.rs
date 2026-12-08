@@ -64,7 +64,8 @@ craft_ui::words! {
         column_recent: "startScreen.columnRecent" = "Recent";
         /// The header of the recent files' column of file sizes.
         column_size: "startScreen.columnSize" = "Size";
-        /// The tooltip and accessible name of a recent card's badge, which shows its file's extension in capitals.
+        /// The tooltip of a recent card's badge, which shows its file's extension in capitals; also part of the card's
+        /// accessible name.
         file_type: template "startScreen.fileType" = "File type: {type}";
 
         /// The minimize button.

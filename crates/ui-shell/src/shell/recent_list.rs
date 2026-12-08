@@ -8,6 +8,7 @@ use super::start::{
 };
 use super::words::ShellWords;
 use crate::buttons::Button;
+use crate::contract::overlay::Opener;
 use crate::contract::{
     ActivateOn, BodyCx, CollectionEvent, CollectionResponse, ColumnSort, ColumnSpec, Gap, Props as _, Remember as _, SelectMode, Show as _,
     ShowCollection as _, ShowContainer as _, Sizing, clicked,
@@ -59,7 +60,8 @@ pub enum RecentRows {
     /// A table under a header row of Name, Type, Recent and Size: the picture, the name without its extension and the
     /// extension in capitals after it; the file's format (`RecentFile::kind`, else the extension); how long ago it was
     /// last opened; and its size (`RecentFile::size`). The header marks the column the files are sorted by; its cells
-    /// do not sort, the page's Sort choice does.
+    /// do not sort, the page's Sort choice does, and Name orders by the name as shown, then by the extension. A file's
+    /// note (`RecentFile::note`) is not shown. In a narrow room the Recent column narrows to leave the name more room.
     Columns,
 }
 
@@ -69,13 +71,17 @@ const TYPE_COLUMN: ColumnKey = ColumnKey::new("type");
 const RECENT_COLUMN: ColumnKey = ColumnKey::new("recent");
 const SIZE_COLUMN: ColumnKey = ColumnKey::new("size");
 
-/// The header of `RecentRows::Columns`, in the page's words.
-fn recent_columns(words: &ShellWords) -> Vec<ColumnSpec> {
+/// The header of `RecentRows::Columns`, in the page's words, in a room `room` control heights wide. Name fills what the
+/// others leave. Where that would be under 8 control heights the Recent column gives up room, from 5 down to 3; the
+/// columns never run past the room, as the table does not scroll sideways.
+fn recent_columns(words: &ShellWords, room: f32) -> Vec<ColumnSpec> {
+    let (name, other) = (8.0, 3.0);
+    let recent = (room - name - 2.0 * other).clamp(other, 5.0);
     vec![
         ColumnSpec::new(NAME_COLUMN, words.column_name.clone(), ColumnWidth::fill(1.0)),
-        ColumnSpec::new(TYPE_COLUMN, words.column_type.clone(), ColumnWidth::Controls(3.0)),
-        ColumnSpec::new(RECENT_COLUMN, words.column_recent.clone(), ColumnWidth::Controls(5.0)),
-        ColumnSpec::new(SIZE_COLUMN, words.column_size.clone(), ColumnWidth::Controls(3.0)).numeric(),
+        ColumnSpec::new(TYPE_COLUMN, words.column_type.clone(), ColumnWidth::Controls(other)),
+        ColumnSpec::new(RECENT_COLUMN, words.column_recent.clone(), ColumnWidth::Controls(recent)),
+        ColumnSpec::new(SIZE_COLUMN, words.column_size.clone(), ColumnWidth::Controls(other)).numeric(),
     ]
 }
 
@@ -295,6 +301,8 @@ pub(super) fn recent_body(
     }
     let file_of = |path: &PathBuf| files.iter().find(|file| &file.path == path);
     let source = keyed(files, |file: &RecentFile| file.path.clone()).with_text(|file| Cow::Borrowed(file.name.as_str()));
+    // Where a table's rows begin: its response takes in the header above them.
+    let mut rows_top = None;
     let (response, (opened, removed)) = if current == RecentView::Grid {
         let grid = page.grid::<PathBuf>(page.recent_title(), true);
         // An app that set its own picture shape keeps it; the 3:2 Home picture is for the default 16:9.
@@ -336,7 +344,10 @@ pub(super) fn recent_body(
         let pictured = |row, file, size| pictured(page, row, file, &icon, size);
         let out: CollectionResponse<PathBuf, RowEvent> = if page.recent_rows == RecentRows::Columns {
             let units = page.env.units();
-            Table::<PathBuf>::new(page.recent_title(), recent_columns(words))
+            let room = ui.available_width() / page.env.tokens.size.control.md;
+            let table = Table::<PathBuf>::new(page.recent_title(), recent_columns(words, room))
+                // No column can be hidden, resized or moved, so the header opens no menu.
+                .plain_header_menu(true)
                 .select(SelectMode::Single)
                 .deletable(true)
                 .activate(ActivateOn::Click)
@@ -350,7 +361,7 @@ pub(super) fn recent_body(
                     if let Some(extension) = &extension {
                         row = row.detail(extension.clone()).detail_after();
                     }
-                    if let Some(kind) = file.kind.clone().or(extension) {
+                    if let Some(kind) = file.kind.clone().filter(|kind| !kind.trim().is_empty()).or(extension) {
                         row = row.cell(TYPE_COLUMN, kind).cell_muted(TYPE_COLUMN);
                     }
                     if let Some(age) = page.age(file.opened) {
@@ -366,7 +377,9 @@ pub(super) fn recent_body(
                         RecentRemove::Always => row.trailing_part(REMOVE, face, remove),
                     };
                     pictured(row, file, ThumbSize::Small)
-                })
+                });
+            rows_top = table.shown.first().map(|row| row.rect.top());
+            table
         } else {
             List::<PathBuf>::new(page.recent_title())
                 .select(SelectMode::Single)
@@ -419,7 +432,9 @@ pub(super) fn recent_body(
     for path in removed {
         page.push(StartAction::RemoveRecent(path));
     }
-    if lead.is_some() {
+    // A right-click on a table's header has no file under it, so it opens no file's menu.
+    let on_header = rows_top.is_some_and(|top| Opener::context_release_at(&response).is_some_and(|at| at.y < top));
+    if lead.is_some() && !on_header {
         let _ = Menu::context(words.recent_menu.clone(), &response).show(ui, |ui, _| {
             let _ = MenuItem::command(StartRecentCommands::Open).show(ui);
             let _ = MenuItem::command(StartRecentCommands::Remove).show(ui);
