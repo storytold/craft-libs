@@ -59,7 +59,7 @@ pub use craft_window::policy::{CaptionFamily, Captions, Frame, MacInset};
 // A document's window: a container in its own OS viewport.
 pub(crate) mod document_window;
 
-pub use document_window::{DocumentWindow, DocumentWindowOutput, DocumentWindowStyle, Wrapped};
+pub use document_window::{DocumentWindow, DocumentWindowOutput, DocumentWindowStyle, WrapAnchor, Wrapped};
 
 // The title bar: the bar, its title and its output.
 pub use title_bar::{Title, TitleBar, TitleBarOutput, TitleBarStyle, TitleCentre, UnsavedMark};

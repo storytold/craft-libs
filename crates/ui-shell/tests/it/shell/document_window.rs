@@ -11,7 +11,7 @@ use craft_host::target::{Caps, ShellInfo};
 use craft_ui::contract::MAX_EXTENT;
 use craft_ui::contract::{Props as _, ShowContainer as _, SizeLimits};
 use craft_ui::runtime::InstallSpec;
-use craft_ui::shell::{DocumentWindow, Wrapped};
+use craft_ui::shell::{DocumentWindow, WrapAnchor, Wrapped};
 use craft_ui::testing::trial;
 use craft_ui::testing::windows::FakeSystem;
 use craft_ui_test_kit::windows::Windows;
@@ -51,15 +51,20 @@ struct Pass {
 
 /// One frame of the document window with the window facts `info`, its body calling `wrap_in` with `ask` when set.
 fn wrap_frame(windows: &Windows, info: ViewportInfo, ask: Option<(Rect, Vec2)>) -> Pass {
+    wrap_frame_at(windows, info, ask, None)
+}
+
+/// [`wrap_frame`], its body calling `wrap_in_anchored` with `anchor` when set.
+fn wrap_frame_at(windows: &Windows, info: ViewportInfo, ask: Option<(Rect, Vec2)>, anchor: Option<WrapAnchor>) -> Pass {
     windows.child_info(info);
     let mut wrapped = None;
     let out = windows.frame(vec![], vec![], |ui| {
         let shown = DocumentWindow::new("Landscape.psd").id_salt("landscape").overlay(|overlay| overlay.size_limits(SizeLimits::at_least(MIN))).show(
             ui,
-            |_, body| {
-                if let Some((canvas, wanted)) = ask {
-                    DocumentWindow::wrap_in(body, canvas, wanted);
-                }
+            |_, body| match (ask, anchor) {
+                (Some((canvas, wanted)), Some(anchor)) => DocumentWindow::wrap_in_anchored(body, canvas, wanted, anchor),
+                (Some((canvas, wanted)), None) => DocumentWindow::wrap_in(body, canvas, wanted),
+                (None, _) => {}
             },
         );
         wrapped = shown.output.wrapped;
@@ -154,6 +159,41 @@ fn a_wrapped_document_window_takes_the_document_between_its_minimum_and_the_scre
     let fallback = wrap_frame(&layered, normal(inner), Some((body_canvas, vec2(800.0, 500.0))));
     assert_eq!(fallback.wrapped, None, "the fallback layer has no OS window to size");
     assert_eq!(fallback.size, None, "nothing goes out without OS windows");
+}
+
+/// A top-left anchored wrap keeps the window's outer top-left corner while the new size fits the work area there, and
+/// otherwise moves the window back only on the axis it would leave, just far enough to end at the work area's edge.
+#[trial]
+fn a_top_left_wrapped_document_window_keeps_its_corner_unless_it_would_leave_the_work_area() {
+    let screen = Monitor::new(MonitorKey::new("DP-1", [1920, 1080]), [0, 0], [1920, 1080], 1.0).with_work_px([0, 0], [1920, 1040]);
+    let area = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1040.0));
+    let wanted = vec2(800.0, 500.0);
+    // A window at the top left that has room to grow, and one near the right edge, where the same growth would leave
+    // the work area across but not down.
+    for (at, room) in [(pos2(100.0, 100.0), true), (pos2(1500.0, 100.0), false)] {
+        let system = FakeSystem::new();
+        system.set_monitors(vec![screen.clone()]);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(system)));
+        let inner = Rect::from_min_size(at, vec2(300.0, 200.0));
+        let outer = normal(inner).outer_rect.unwrap_or(inner);
+        let canvas = Rect::from_min_size(pos2(0.0, 30.0), vec2(300.0, 170.0));
+        for _ in 0..3 {
+            wrap_frame(&windows, normal(inner), None);
+        }
+        let pass = wrap_frame_at(&windows, normal(inner), Some((canvas, wanted)), Some(WrapAnchor::TopLeft));
+        assert_eq!(pass.wrapped, Some(Wrapped::Fits));
+        let (Some(pos), Some(size)) = (pass.pos, pass.size) else { panic!("the window is sized and placed: {:?} {:?}", pass.pos, pass.size) };
+        let placed = Rect::from_min_size(pos, size + vec2(0.0, TITLE));
+        assert!(placed.width() > outer.width() && placed.height() > outer.height(), "the window grows: {placed:?} from {outer:?}");
+        assert!(area.contains_rect(placed), "the window stays inside the work area: {placed:?}");
+        assert!((pos.y - outer.min.y).abs() < TOLERANCE, "the top edge, with room below, stays: {pos:?} from {outer:?}");
+        if room {
+            assert!(near(pos.to_vec2(), outer.min.to_vec2()), "with room, the top-left corner stays: {pos:?} from {outer:?}");
+        } else {
+            assert!(pos.x < outer.min.x, "without room across, the window moves left: {pos:?} from {outer:?}");
+            assert!((placed.max.x - area.max.x).abs() < TOLERANCE, "just far enough to meet the work area's edge: {placed:?}");
+        }
+    }
 }
 
 /// A body that fills its room gets the window's room, not a scroll region's unbounded extent, in the OS window and
