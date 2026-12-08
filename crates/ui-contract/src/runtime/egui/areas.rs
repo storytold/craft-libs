@@ -251,6 +251,14 @@ pub(crate) fn show_body_layer<R>(ctx: &Context, body_layer: BodyLayer, body: imp
     inner
 }
 
+/// Runs `body` once: in the body layer `layer` when there is one (`show_body_layer`), else in `ui`.
+pub(crate) fn show_in_body_layer(ctx: &Context, ui: &mut egui::Ui, layer: Option<BodyLayer>, body: &mut dyn FnMut(&mut egui::Ui)) {
+    match layer {
+        Some(layer) => show_body_layer(ctx, layer, body),
+        None => body(ui),
+    }
+}
+
 /// The transform of a body zoomed by `scale` about its top left `at` and moved by `offset`.
 pub(crate) fn body_transform(at: Pos2, scale: f32, offset: Vec2) -> TSTransform {
     TSTransform::new(at.to_vec2() * (1.0 - scale) + offset, scale)
@@ -263,6 +271,11 @@ pub(crate) fn body_map(at: Pos2, scale: f32, offset: Vec2) -> LayerMap {
 
 /// An egui layer, as the runtime's shape records name it.
 pub type LayerKey = egui::LayerId;
+
+/// The top layer at `point`, excluding the window's background layer.
+pub fn layer_above_background_at(ctx: &Context, point: Pos2) -> Option<LayerKey> {
+    ctx.layer_id_at(point).filter(|layer| layer.order != Order::Background)
+}
 
 /// How an overlay layer ranks among egui's orders, bottom to top: the one place the runtime chooses an `Order`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

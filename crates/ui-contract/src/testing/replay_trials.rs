@@ -317,12 +317,12 @@ fn recorded_packed_icon_survives_page_restart_and_cache_clear_until_record_drops
     frames.frame(Vec::new(), |ui| {
         let ctx = ui.ctx();
         replay::open(ctx);
-        let tex = TextureCache::packed_if(ctx, "recorded-packed", || Some(ColorImage::filled([256, 256], Color32::RED))).expect("packed");
+        let tex = TextureCache::packed_if(ctx, "recorded-packed", || Some(ColorImage::filled([256, 256], Color32::from_gray(64)))).expect("packed");
         packed = Some(tex);
         record = Some(replay::close(ctx, fixture::layer_of(ui)));
         // Fill the remaining atlas pages (256px fills one 512px page once PAGE_GAP=2 is added).
         for idx in 1..4 {
-            let _ = TextureCache::packed_if(ctx, ("fill", idx), || Some(ColorImage::filled([256, 256], Color32::BLUE)));
+            let _ = TextureCache::packed_if(ctx, ("fill", idx), || Some(ColorImage::filled([256, 256], Color32::from_gray(128))));
         }
     });
     let tex = packed.expect("packed texture");
@@ -333,7 +333,8 @@ fn recorded_packed_icon_survives_page_restart_and_cache_clear_until_record_drops
     frames.idle(1, |_| {});
     frames.frame(Vec::new(), |ui| {
         let ctx = ui.ctx();
-        let overflow = TextureCache::packed_if(ctx, "live-early", || Some(ColorImage::filled([256, 256], Color32::GREEN))).expect("overflow");
+        let overflow =
+            TextureCache::packed_if(ctx, "live-early", || Some(ColorImage::filled([256, 256], Color32::from_gray(192)))).expect("overflow");
         assert_ne!(overflow.id, tex.id, "live upload must not overwrite the leased atlas page");
         assert!(ctx.tex_manager().read().meta(tex.id).is_some(), "recorded packed page texture remains alive");
 

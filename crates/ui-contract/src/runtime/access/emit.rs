@@ -15,11 +15,16 @@ pub(crate) struct Own<'a> {
     pub component: &'static str,
     pub role: NodeRole,
     pub rect: Rect,
+    /// The clip of the `Ui` the component runs in: the node's bounds are the part of `rect` inside it.
+    pub clip: Rect,
     pub label: &'a str,
+    /// `Resolved.automation_key`: reported as the node's author id.
+    pub automation_key: Option<&'a str>,
     /// The node's one control carries its label as its name: the node itself has no name.
     pub names_nothing: bool,
     pub tooltip: Option<&'a str>,
-    /// The full text of the first elided run, the name when nothing else names the node.
+    /// The full text of the first elided run: the name when nothing else names the node, else, with no tooltip given,
+    /// the description, as it is the tooltip.
     pub elided: Option<&'a str>,
     pub description: Option<&'a str>,
     /// What the control's check says while it warns or refuses: the description after `Common.description`,
@@ -32,6 +37,8 @@ pub(crate) struct Own<'a> {
     /// A display component describes itself with its tooltip.
     pub display: bool,
     pub flags: Flags,
+    /// The state the node reports in words where no AccessKit state names it: "Recording" (`Live::Recording`).
+    pub state: Option<&'a str>,
     /// `Common.selected`: the component's chosen state outside a collection; for a button, else its two-state value.
     pub selected: Option<bool>,
     pub enabled: bool,
@@ -72,9 +79,13 @@ pub struct SubDecl<'a> {
     pub component: &'static str,
     pub node: &'a SubNode,
     pub rect: Rect,
+    /// The clip the part shows under: the node's bounds are the part of its rect inside it.
+    pub clip: Rect,
     pub enabled: bool,
     pub focusable: bool,
     pub clickable: bool,
+    /// The sub-node offers the context menu action: an item of a collection, whose menu requests the collection serves.
+    pub context_menu: bool,
     /// The part is the component's active part: AccessKit focus goes to it.
     pub active: bool,
     pub face: Option<FaceFacts<'a>>,
@@ -295,15 +306,23 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
         .or(own.description)
         .or(own.validity)
         .or(own.hint)
-        .or_else(|| own.tooltip.filter(|tip| own.display || name.text.as_deref() != Some(*tip)));
+        // The tooltip a sighted user sees describes the node: the given one, else the whole text of a cut run
+        // (`contract::tooltip`), which describes it where it is not already its name.
+        .or_else(|| match own.tooltip {
+            Some(tip) => Some(tip).filter(|tip| own.display || name.text.as_deref() != Some(*tip)),
+            None => own.elided.filter(|full| name.text.as_deref() != Some(*full)),
+        });
     let popup = own.popups.first();
     let expanded = expanded_of(own.flags, access.expanded.or_else(|| popup.filter(|_| !own.popups_by_part).map(|popup| popup.open)));
     let mut relations = access.relations.clone();
     relations.labelled_by.extend(name.labelled_by.iter().copied());
     relations.controls.extend(own.popups.iter().filter(|popup| popup.open).map(|popup| layer_root(popup.id)));
     let numeric = access.numeric.as_ref();
+    let rect = access.bounds.unwrap_or(own.rect);
     let mut spec = NodeSpec::new(own.role);
-    spec.rect = Some(own.rect);
+    spec.author_id = own.automation_key.map(std::sync::Arc::from);
+    spec.rect = Some(rect);
+    spec.clip = own.clip;
     spec.hidden = name.hidden;
     spec.label = name.text.clone();
     spec.description = description.map(str::to_owned);
@@ -333,6 +352,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     };
     write_states(&mut spec, own.flags, own.selected, own.enabled, own.read_only);
     spec.ltr_axis = own.ltr_axis;
+    spec.state = own.state.map(str::to_owned);
     spec.busy |= access.busy;
     if let Some(expanded) = expanded.filter(|_| own.enabled) {
         spec.actions.push(if expanded { NodeAction::Collapse } else { NodeAction::Expand });
@@ -342,7 +362,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     custom_actions(&mut spec, &access.custom_actions);
     write_node(ctx, own.id, &spec);
     if inspect::recording(ctx) {
-        inspect::node_facts(ctx, own.id, None, own.rect, facts_of(&spec));
+        inspect::node_facts(ctx, own.id, None, rect, facts_of(&spec));
     }
     if let Some((anchor, focus)) = &access.text_selection {
         let end = |end: &crate::runtime::access::TextEnd| (sub_node_id(own.id, end.part), end.character);
@@ -396,6 +416,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
                 id,
                 parent: decl.parent,
                 rect: node.bounds.unwrap_or(decl.rect),
+                clip: decl.clip,
                 text: &run.text,
                 rtl: run.rtl,
                 positions: &run.positions,
@@ -419,7 +440,9 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     let numeric = node.numeric.as_ref().or_else(|| decl.face.as_ref().and_then(|face| face.numeric));
     let expanded = expanded_of(flags, node.expanded.or_else(|| decl.face.as_ref().and_then(|face| face.expanded)));
     let mut spec = NodeSpec::new(role);
+    spec.author_id = node.key.clone();
     spec.rect = Some(node.bounds.unwrap_or(decl.rect));
+    spec.clip = decl.clip;
     spec.label = name.text.clone();
     spec.labelled_by = name.labelled_by.clone();
     spec.description = node.description.clone();
@@ -443,7 +466,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     spec.sortable = node.sortable;
     write_states(&mut spec, flags, None, decl.enabled, false);
     spec.ltr_axis = node.ltr_axis;
-    declare_actions(&mut spec, decl.focusable, decl.clickable, false, numeric, None);
+    declare_actions(&mut spec, decl.focusable, decl.clickable, decl.context_menu, numeric, None);
     if node.steps && numeric.is_none() && decl.enabled {
         spec.actions.extend([NodeAction::Increment, NodeAction::Decrement]);
     }

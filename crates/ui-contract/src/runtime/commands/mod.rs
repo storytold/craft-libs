@@ -9,7 +9,7 @@ pub use clipboard::{ClipContent, ClipError, ClipItem, ClipboardHandle};
 pub use craft_behavior::EditCommand;
 pub use craft_keymap::{Binding, CommandDef, CommandKind, CommandRef, CommandScope, Dispatch, ModalRule, Platform, Scope, Trigger, TypingRule};
 pub use library::ChromeCommand;
-pub use library::{EditCommands, NavCommand, QuitCommand, WindowCommand};
+pub use library::{EditCommands, NavCommand, QuitCommand, ToolWindowCommand, WindowCommand};
 pub(crate) use library::{WindowShortcut, yields_default};
 pub use registry::CommandDefError;
 #[doc(hidden)]
@@ -40,7 +40,7 @@ pub(crate) use board::{
     window_shortcuts,
 };
 #[doc(hidden)]
-pub use board::{bound_around, held_down, keymap_generation, take_around};
+pub use board::{bound_around, held_down, keymap_generation, publish_around, take_around};
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use board::{chord_text_builds, keymap_builds};
@@ -429,8 +429,21 @@ pub struct ResolvedCommand {
     /// focused component whose edit does nothing now. A key whose app-scope command its state alone disables is
     /// declined (`FrameOutput::declined`); a refused one is not.
     pub(crate) refused: bool,
+    /// The modal rule alone refuses the command, for a component outside the top modal layer: a control in the window
+    /// behind a modal dialog, which the layer blocks. Under [`ModalBackdrop::Clear`](crate::style::ModalBackdrop::Clear)
+    /// the control keeps its look (`steps::env`); it still does not fire.
+    pub(crate) behind_modal: bool,
     #[doc(hidden)]
     pub instance: Option<Id>,
+}
+
+impl ResolvedCommand {
+    /// Whether a control bound to the command shows enabled under the app's `backdrop`: its enabled state, or, under
+    /// [`ModalBackdrop::Clear`](crate::style::ModalBackdrop::Clear), a command the modal rule alone refuses for a
+    /// control in the window behind the modal layer, which stays as it is. Whether the command fires is `enabled`.
+    pub fn shows_enabled(&self, backdrop: crate::style::ModalBackdrop) -> bool {
+        self.enabled || (self.behind_modal && backdrop == crate::style::ModalBackdrop::Clear)
+    }
 }
 
 /// The app's one gate over commands: a dialog is open, a workspace is not ready, a recorder has the keys or an
