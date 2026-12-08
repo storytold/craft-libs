@@ -131,9 +131,16 @@ fn offered_medias(device: &PrinterDevice, medias: impl IntoIterator<Item = PageM
     })
 }
 
-/// Whether parameters give `media` its size, as they give the driver's own custom size.
+/// Whether parameters give `media` its size, as they give the driver's own custom size: its width
+/// or height refers to a parameter. A fixed paper may refer to parameters for something else.
 fn sized_by_parameters(media: &PageMediaSize) -> bool {
-    !media.option().parameters_dependent().is_empty()
+    media.option().scored_properties.iter().any(|property| {
+        property.parameter_ref.is_some()
+            && property
+                .name
+                .as_ref()
+                .is_some_and(|n| n.namespace_ref() == Some(NS_PSK) && matches!(n.local_name.as_str(), "MediaSizeWidth" | "MediaSizeHeight"))
+    })
 }
 
 fn media_micrometres(media: &PageMediaSize) -> (u32, u32) {
