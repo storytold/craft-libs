@@ -99,6 +99,13 @@ pub(crate) fn hit_code(zone: Option<Zone>) -> Option<u16> {
     })
 }
 
+/// Whether a window's client origin lies within `slop` physical pixels of the one the app reported, on both axes.
+/// Any pair of `i32` points is compared without overflow, so a reported origin far off screen is simply not near.
+#[cfg(any(windows, test))]
+pub(crate) fn near_origin(origin: [i32; 2], reported: [i32; 2], slop: u32) -> bool {
+    origin[0].abs_diff(reported[0]) <= slop && origin[1].abs_diff(reported[1]) <= slop
+}
+
 /// The operating system window of an app window.
 #[derive(Clone, Debug)]
 pub struct NativeWindow {
@@ -194,6 +201,26 @@ impl NativeWindow {
             let _ = hits;
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::near_origin;
+
+    #[test]
+    fn a_window_is_near_a_reported_origin_within_the_slop_on_both_axes() {
+        assert!(near_origin([100, 200], [102, 198], 2));
+        assert!(!near_origin([100, 200], [103, 200], 2), "too far on x");
+        assert!(!near_origin([100, 200], [100, 197], 2), "too far on y");
+    }
+
+    #[test]
+    fn a_reported_origin_at_the_ends_of_the_range_is_not_near_and_does_not_overflow() {
+        assert!(!near_origin([-100, 0], [i32::MAX, 0], 2));
+        assert!(!near_origin([0, 100], [0, i32::MIN], 2));
+        assert!(!near_origin([i32::MIN, 0], [0, 0], 2));
+        assert!(near_origin([i32::MIN, i32::MAX], [i32::MIN, i32::MAX], 2));
     }
 }
 

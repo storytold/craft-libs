@@ -25,13 +25,13 @@ use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::motion::Animate as _;
-use craft_ui::tabs::{Tab, TabKind, TabStrip};
+use craft_ui::tabs::{DialogTabLook, Tab, TabStrip};
 use egui::Ui;
 
 use crate::shortcuts::rows::AreaId;
 use crate::shortcuts::state::{DialogState, Env};
 use crate::shortcuts::words::around_chord;
-use crate::shortcuts::{Layout, keyboard, review, sets};
+use crate::shortcuts::{KeyboardPlace, Layout, keyboard, review, sets};
 
 /// The table's share of the width beside the detail pane.
 const TABLE_SHARE: f32 = 0.62;
@@ -81,13 +81,19 @@ pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
     state.reveal = false;
 }
 
-/// The table beside the detail pane, with the keyboard pane under both while it is on.
+/// The table beside the detail pane, with the keyboard pane under both, or over them with
+/// [`KeyboardPlace::Above`], while it is on.
 fn middle(ui: &mut Ui, cx: &mut BodyCx<'_>, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
+    let keys = env.options.keyboard && !state.keyboard.hidden;
+    let above = env.options.keyboard_place == KeyboardPlace::Above;
+    if keys && above {
+        keyboard::show(ui, cx, env, state);
+    }
     Grid::new(&PANES).fill().show(ui, |ui, _| {
         Stack::new().fill().show(ui, |ui, _| table::show(ui, now, env, state));
         Stack::new().fill().show(ui, |ui, cx| detail::show(ui, cx, now, env, state));
     });
-    if env.options.keyboard && !state.keyboard.hidden {
+    if keys && !above {
         keyboard::show(ui, cx, env, state);
     }
 }
@@ -117,11 +123,11 @@ impl ItemSource<usize> for Titles<'_> {}
 
 /// A strip of text tabs named `name`, keyed by `id`, over `titles` with `shown` selected; the tab picked this pass.
 pub(super) fn tab_strip(ui: &mut Ui, id: &'static str, name: impl Into<Label>, titles: &[String], shown: usize) -> Option<usize> {
-    let strip = TabStrip::new(name)
-        .id_salt(id)
-        .kind(TabKind::Text)
-        .shown(shown)
-        .show_items(ui, &Titles(titles), &mut |key, _| Tab::new(titles[*key].clone()).id_salt(("tab", *key)));
+    let strip = TabStrip::new(name).id_salt(id).kind(craft_ui::runtime::env::Env::of(ui).get::<DialogTabLook>().kind()).shown(shown).show_items(
+        ui,
+        &Titles(titles),
+        &mut |key, _| Tab::new(titles[*key].clone()).id_salt(("tab", *key)),
+    );
     strip.picked.or_else(|| {
         strip.response.events.into_iter().find_map(|event| match event {
             CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => keys.last().copied(),
@@ -164,6 +170,7 @@ fn app_tabs(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> Option<u
 pub(crate) fn area_key(id: &AreaId) -> String {
     match id {
         AreaId::All => "all".into(),
+        AreaId::Application => "application".into(),
         AreaId::Menu(m) => format!("menu.{m}"),
         AreaId::Tools => "tools".into(),
         AreaId::Panel(p) => format!("panel.{p}"),

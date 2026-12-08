@@ -6,7 +6,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_automation::access::{NO_CONTROL, NO_TREE};
-use craft_automation::synthetic::{At, Click, Focus, MAX_CLICKS, MAX_DRAG_STEPS, MAX_SCREEN_POINT, NO_DOCUMENT, NOT_FINITE, input_method};
+use craft_automation::synthetic::{
+    At, Click, ClickTarget, Focus, KeyPress, MAX_CLICKS, MAX_DRAG_STEPS, MAX_SCREEN_POINT, NO_DOCUMENT, NOT_FINITE, input_method,
+};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::egui::injected::hook_without_pass;
 use craft_ui::runtime::windows::WindowHost;
@@ -230,6 +232,17 @@ fn a_held_key_stays_down_until_its_release() {
     assert!(!rig.now().space_down, "a key without hold is released");
 }
 
+/// `ui.key` reads chord text as the apps' scripts write it: `Cmd+D` is D with the command flag, and a chord's
+/// modifiers add to the modifier fields; a chord with no key is refused.
+#[trial]
+fn a_key_written_as_a_chord_presses_with_its_modifiers() {
+    let press = |params: Value| KeyPress::from_params(&params);
+    assert_eq!(press(json!({"key": "Cmd+D"})), press(json!({"key": "D", "command": true})), "the chord's modifier is the flag's");
+    let both = press(json!({"key": "Shift+D", "command": true})).expect("a chord with a flag");
+    assert!(both.mods.shift && both.mods.cmd, "the chord's and the field's modifiers are both held: {both:?}");
+    assert!(press(json!({"key": "Cmd+"})).is_err(), "a chord with no key is refused");
+}
+
 /// A wheel turn reaches the pass at its point with its delta and modifiers.
 #[trial]
 fn a_wheel_turn_carries_its_modifiers() {
@@ -357,6 +370,67 @@ fn a_pass_run_again_leaves_the_answer_to_its_rerun() {
     assert_eq!(fx.passes(), 2, "egui ran the discarded pass again");
     let passes: Vec<bool> = answered.borrow()[start.get()..].iter().map(|(done, _)| *done).collect();
     assert_eq!(passes, vec![false, true], "the rerun answers, the discarded pass does not");
+}
+
+/// The payload the delivery trial's tile drags.
+struct Tile(u32);
+
+/// Where the delivery trial's tile lies, and the zone that takes its drop.
+const TILE: Rect = Rect::from_min_max(pos2(10.0, 10.0), pos2(50.0, 40.0));
+const SLOT: Rect = Rect::from_min_max(pos2(200.0, 10.0), pos2(300.0, 80.0));
+
+/// Per pass of the delivery trial: whether the drag's waiter had its reply by the pass's end, and the tile dropped.
+type DeliveryLog = Rc<RefCell<Vec<(bool, Option<u32>)>>>;
+
+/// A zone target that takes any tile.
+struct TakesTiles;
+
+impl craft_ui::runtime::drag::DropTarget<Tile> for TakesTiles {
+    type Drop = u32;
+
+    fn accept(&self, payload: &Tile, _: Pos2, _: craft_behavior::DropOperation) -> Option<u32> {
+        Some(payload.0)
+    }
+
+    fn mark(&self, _: &u32) -> craft_ui::runtime::drag::DropMark {
+        craft_ui::runtime::drag::DropMark::Into(SLOT)
+    }
+}
+
+/// A drop is delivered in the pass after its release, so the waiter on a `ui.drag` released over a target is answered
+/// by the pass that delivered the drop: a following request reads the application with the drop made.
+#[trial]
+fn a_drag_released_over_a_target_is_answered_once_the_drop_is_delivered() {
+    use craft_automation::control::{ControlChannel, ControlRequest, Reply};
+    use craft_ui::runtime::drag::{self, DragPreview, DropZone};
+
+    let (_transport, requests) = std::sync::mpsc::channel();
+    let channel = Rc::new(RefCell::new(ControlChannel::new(requests)));
+    let params = json!({"from": {"x": TILE.center().x, "y": TILE.center().y}, "to": {"x": SLOT.center().x, "y": SLOT.center().y}, "steps": 4});
+    let (req, reply) = ControlRequest::new("ui.drag", params.clone());
+    let answered: DeliveryLog = Rc::default();
+    let (polling, seen) = (channel.clone(), answered.clone());
+    let dropped = Rc::new(Cell::new(None));
+    let mut fx = Fixture::new(move |ui| {
+        let tile = ui.interact(TILE, ui.scope_id().with("tile"), egui::Sense::drag());
+        if tile.drag_started() {
+            let env = craft_ui::runtime::env::Env::of(ui);
+            drag::start(ui.ctx(), tile.id, &env.view(), std::sync::Arc::new(Tile(7)), Vec::new(), DragPreview::None);
+        }
+        if let Some(tile) = drag::zone_target(ui, ui.scope_id().with("slot"), DropZone::new(ui.layer_id(), SLOT), &TakesTiles) {
+            dropped.set(Some(tile));
+        }
+        polling.borrow_mut().poll_input(&WindowHost::of(ui.ctx()));
+        seen.borrow_mut().push((reply.try_recv().is_ok(), dropped.get()));
+    });
+    fx.idle(2);
+    let host = WindowHost::of(fx.ctx());
+    input_method("ui.drag", &params, &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
+    channel.borrow_mut().settle(req, Reply::AfterInput, None, 0.0);
+    fx.idle(12);
+    let passes = answered.borrow().clone();
+    let answer = passes.iter().find(|(done, _)| *done).expect("the drag was answered");
+    assert_eq!(answer.1, Some(7), "the pass that answered had the drop: {passes:?}");
 }
 
 /// A move with `rest` counts as processed only once the pointer has rested that long.
@@ -501,8 +575,8 @@ fn a_key_goes_to_the_focus_current_when_it_runs() {
 }
 
 /// An unknown field, a wrong type, an unknown name, too many clicks or a point too far out refuses the whole request
-/// before any of it is queued: no half-queued press or held key is left behind. A node target takes no point, repeat,
-/// hold, modifier or button but the secondary one, and names exactly one of `id` and `label`.
+/// before any of it is queued: no half-queued press or held key is left behind. A node target takes no other point
+/// field and names exactly one of `id` and `label`; `fx` and `fy` go with a node and lie inside it.
 #[trial]
 fn bad_input_params_are_refused_before_anything_is_queued() {
     let mut rig = Rig::new();
@@ -532,16 +606,19 @@ fn bad_input_params_are_refused_before_anything_is_queued() {
         ("ui.key", json!({"key": "NoSuchKey", "hold": true})),
         ("ui.ime", json!({"preedit": "ab", "cursor": [1, 9]})),
         ("ui.click", json!({"x": 10, "y": 10, "label": "Save"})),
-        ("ui.click", json!({"label": "Save", "count": 2})),
-        ("ui.click", json!({"label": "Save", "hold": true})),
-        ("ui.click", json!({"label": "Save", "shift": true})),
-        ("ui.click", json!({"label": "Save", "button": "middle"})),
-        ("ui.click", json!({"id": "12", "button": "middle"})),
+        ("ui.click", json!({"label": "Save", "fx": 1.5})),
+        ("ui.click", json!({"fx": 0.5, "x": 10, "y": 10})),
+        ("ui.move", json!({"label": "Save", "control": {"name": "Save"}})),
+        ("ui.move", json!({"fy": 0.5, "x": 10, "y": 10})),
+        ("ui.release", json!({"fx": 0.5})),
+        ("ui.release", json!({"button": "left", "fy": 0.5})),
+        ("ui.drop", json!({"paths": ["a.pdf"], "fx": 0.5})),
         ("ui.click", json!({"id": "twelve"})),
         ("ui.focus", json!({"id": "12", "label": "Save"})),
         ("ui.focus", json!({})),
         ("ui.drop", json!({"paths": []})),
         ("ui.drop", json!({"paths": ["a.pdf"], "alt": true})),
+        ("ui.drop", json!({"hover_only": true})),
         ("ui.drag", json!({"from": {"x": 10, "y": 10}, "to": {"x": 50}, "steps": 0})),
         ("ui.drag", json!({"from": {"x": 10, "y": 10}, "to": {"x": 50, "y": 50}, "steps": MAX_DRAG_STEPS + 1})),
     ];
@@ -552,12 +629,107 @@ fn bad_input_params_are_refused_before_anything_is_queued() {
         assert!(hook_without_pass(&ctx, ViewportId::ROOT).is_empty(), "{method} {params} queued nothing");
     }
     // This window keeps no access tree, so a node request is refused there whatever it says; its parameters alone
-    // refuse the node rows, and the secondary button, a node's context menu, is allowed.
-    for (method, params) in refused.iter().filter(|(_, params)| params.get("id").is_some() || params.get("label").is_some() || params == &json!({})) {
+    // refuse the other node rows, and the secondary button, a node's context menu, is allowed. An `id` that is no
+    // number is an automation key: its parameters are valid, and it is refused because no node has that key.
+    let names_a_key = |params: &Value| params.get("id").and_then(Value::as_str).is_some_and(|id| id.parse::<u64>().is_err());
+    let node_rows = refused
+        .iter()
+        .filter(|(_, params)| (params.get("id").is_some() || params.get("label").is_some() || params == &json!({})) && !names_a_key(params));
+    for (method, params) in node_rows {
         let by_params = if *method == "ui.focus" { Focus::from_params(params).is_err() } else { Click::from_params(params).is_err() };
         assert!(by_params, "{method} {params} is refused by its parameters");
     }
     assert!(Click::from_params(&json!({"label": "Save", "button": "secondary"})).is_ok());
+    assert!(Click::from_params(&json!({"id": "twelve"})).is_ok(), "a key is a valid target; the missing node refuses it");
+    // A node clicked with a repeat, a hold, modifiers, the middle button or a fraction is a pointer press at the
+    // node's place: valid parameters, and refused here only because this window keeps no tree to place it on.
+    for params in [
+        json!({"label": "Save", "count": 2}),
+        json!({"label": "Save", "hold": true}),
+        json!({"label": "Save", "shift": true}),
+        json!({"label": "Save", "button": "middle"}),
+        json!({"id": "12", "button": "middle"}),
+        json!({"id": "12", "fx": 0.25}),
+    ] {
+        let click = Click::from_params(&params);
+        assert!(matches!(&click, Ok(Click { target: ClickTarget::At(At::Node { .. }), .. })), "{params} is a press at the node: {click:?}");
+        let answer = input_method("ui.click", &params, &host, ViewportId::ROOT, &map);
+        assert!(matches!(answer, Some(Err(_))), "{params} has no tree to be placed on: {answer:?}");
+        assert!(host.injected_idle() && hook_without_pass(&ctx, ViewportId::ROOT).is_empty(), "{params} queued nothing");
+    }
+}
+
+/// A file hover held with `hover_only` is seen on every later pass of the window, a pass run again in one frame too,
+/// until it ends: a release with nothing named or of the files ends it with no drop, and a drop drops the files once.
+/// A drop without `paths` is refused, and a drop of the held hover with nothing held queues nothing.
+#[trial]
+fn a_hovered_file_drag_stays_until_its_drop_or_release() {
+    use craft_ui::runtime::windows::Released;
+    use std::path::PathBuf;
+
+    // Per pass: the paths it saw hovered and how many files it saw dropped.
+    type HoverAndDrops = (Vec<PathBuf>, usize);
+    let passes: Rc<RefCell<Vec<HoverAndDrops>>> = Rc::default();
+    let rerun = Rc::new(Cell::new(false));
+    let (seen, again) = (passes.clone(), rerun.clone());
+    let mut fx = Fixture::new(move |ui| {
+        if again.replace(false) {
+            ui.ctx().request_discard("the trial runs this pass again");
+        }
+        let pass = ui.input(|i| (i.raw.hovered_files.iter().filter_map(|file| file.path.clone()).collect(), i.raw.dropped_files.len()));
+        seen.borrow_mut().push(pass);
+    });
+    let (host, ctx) = (WindowHost::of(fx.ctx()), fx.ctx().clone());
+    fx.settle();
+    let files = vec![PathBuf::from("clip.mov"), PathBuf::from("still.png")];
+    let send = |fx: &mut Fixture, method: &str, params: Value| {
+        input_method(method, &params, &host, ViewportId::ROOT, &map).expect("an input method").expect("valid params");
+        fx.run_injected();
+    };
+    let take = || std::mem::take(&mut *passes.borrow_mut());
+
+    send(&mut fx, "ui.drop", json!({"paths": ["clip.mov", "still.png"], "hover_only": true}));
+    take();
+    fx.idle(1);
+    rerun.set(true);
+    fx.frame(Vec::new());
+    assert_eq!(fx.passes(), 2, "egui ran the pass again");
+    fx.idle(1);
+    let held = take();
+    assert!(held.len() >= 4, "pass n, a pass run again and pass n + 2: {held:?}");
+    assert!(held.iter().all(|(hovered, dropped)| *hovered == files && *dropped == 0), "every pass sees the hover, none a drop: {held:?}");
+    assert_eq!(host.injected_files(ViewportId::ROOT), files);
+
+    let missing = input_method("ui.drop", &json!({"hover_only": true}), &host, ViewportId::ROOT, &map);
+    assert!(matches!(missing, Some(Err(_))), "a drop without paths is refused: {missing:?}");
+    assert!(hook_without_pass(&ctx, ViewportId::ROOT).is_empty(), "the refusal queued nothing");
+    assert_eq!(host.injected_files(ViewportId::ROOT), files, "the refusal left the hover held");
+
+    send(&mut fx, "ui.release", json!({}));
+    fx.idle(2);
+    let released = take();
+    assert!(released.iter().all(|(hovered, dropped)| hovered.is_empty() && *dropped == 0), "a release ends the hover with no drop: {released:?}");
+    assert!(host.injected_files(ViewportId::ROOT).is_empty());
+
+    send(&mut fx, "ui.drop", json!({"paths": ["clip.mov", "still.png"], "hover_only": true}));
+    host.inject_release(ViewportId::ROOT, None, Released::Files);
+    fx.run_injected().idle(2);
+    let let_go = take();
+    assert!(let_go.last().is_some_and(|(hovered, _)| hovered.is_empty()), "releasing the files ends the hover: {let_go:?}");
+    assert!(let_go.iter().all(|(_, dropped)| *dropped == 0), "with no drop: {let_go:?}");
+    assert!(host.injected_files(ViewportId::ROOT).is_empty());
+
+    send(&mut fx, "ui.drop", json!({"paths": ["clip.mov", "still.png"], "hover_only": true}));
+    send(&mut fx, "ui.drop", json!({"paths": ["clip.mov", "still.png"]}));
+    fx.idle(2);
+    let dropped = take();
+    let drops: Vec<usize> = dropped.iter().map(|(_, dropped)| *dropped).filter(|dropped| *dropped > 0).collect();
+    assert_eq!(drops, vec![files.len()], "the files are dropped once: {dropped:?}");
+    assert!(dropped.last().is_some_and(|(hovered, _)| hovered.is_empty()), "and hover no more: {dropped:?}");
+    assert!(host.injected_files(ViewportId::ROOT).is_empty());
+
+    host.inject_files(ViewportId::ROOT, None, Vec::new(), true);
+    assert!(host.injected_idle() && hook_without_pass(&ctx, ViewportId::ROOT).is_empty(), "with nothing held there is nothing to drop");
 }
 
 /// A key whose press moves the focus (Tab from one field to the next) still has its release carried out: the release
@@ -658,12 +830,13 @@ fn ui_ime_reaches_a_focused_text_field_as_a_preedit_then_a_commit_in_order() {
 #[trial]
 fn a_point_that_is_not_finite_is_refused() {
     let no_controls = &|_: &_| Err(NO_TREE.to_owned());
+    let no_nodes = &|_: &_| Err(NO_TREE.to_owned());
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         for at in [At::Screen(pos2(bad, 1.0)), At::Screen(pos2(1.0, bad)), At::Document(pos2(bad, 1.0), 0)] {
-            assert_eq!(at.resolve(&|_, p| Some(p), no_controls), Err(NOT_FINITE.to_owned()), "{at:?}");
+            assert_eq!(at.resolve(&|_, p| Some(p), no_controls, no_nodes), Err(NOT_FINITE.to_owned()), "{at:?}");
         }
     }
-    assert_eq!(At::Screen(pos2(3.0, 4.0)).resolve(&|_, _| None, no_controls), Ok(pos2(3.0, 4.0)));
+    assert_eq!(At::Screen(pos2(3.0, 4.0)).resolve(&|_, _| None, no_controls, no_nodes), Ok(pos2(3.0, 4.0)));
 }
 
 /// `ui.wheel` in lines queues whole notches in the line unit, clamped; without `unit` the turn is in points; an

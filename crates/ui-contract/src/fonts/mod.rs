@@ -73,6 +73,12 @@ impl FontRef {
     }
 }
 
+/// Whether the installed stack can draw `language`'s scripts (`Stack::covers_language`); `with_system` also asks the
+/// system font provider. `false` before any install.
+pub fn covers_language(ctx: &Context, language: &str, with_system: bool) -> bool {
+    stack::installed_covers(ctx, language, with_system)
+}
+
 /// Gives the UI `definitions`, as when on-demand script coverage loads the glyphs of another script. Text
 /// measured in this pass used the old metrics, so the pass asks for one discard pass: layout memory and the
 /// new metrics agree when the frame is shown. Between frames nothing was measured with the old metrics, and
@@ -141,4 +147,29 @@ pub(crate) mod facts_tests {
         load(&ctx, definitions);
         assert_eq!(font(&ctx).family, FontFamily::Proportional, "without either family a tab title draws in the proportional one");
     }
+
+    /// A mono span draws at the theme's mono size whatever its run's role, so the `typography.mono` token sizes every
+    /// mono span; one set at its role's size draws at the role's size, in the mono face.
+    #[trial]
+    fn a_mono_span_draws_at_the_mono_size_unless_set_at_its_roles_size() {
+        use crate::style::Span;
+        use crate::style::text_measure::span_format;
+        use egui::Color32;
+        let ctx = Context::default();
+        let tokens = crate::testing::style::tokens(Mode::Light, Contrast::Standard);
+        load(&ctx, deflated_default_definitions());
+        let facts = stack_facts(&ctx);
+        let (mono, body) = (tokens.typography.mono.size, tokens.typography.body.size);
+        assert_ne!(mono, body, "the test theme sets mono and body apart");
+        let font = |span: Span<'_>| span_format(&tokens, facts, TypeRole::Body, &span, Color32::PLACEHOLDER, Color32::TRANSPARENT).font_id;
+        let plain = font(Span::new("00:00").mono());
+        assert_eq!(plain.family, FontFamily::Monospace, "a mono span draws in the mono face");
+        assert_eq!(plain.size, mono, "at the mono token's size, not the body's");
+        assert_eq!(tokens.font(facts, TypeRole::Body, true).size, mono, "as a mono field's text does");
+        let grown = font(Span::new("00:00").mono().at_role_size());
+        assert_eq!(grown.family, FontFamily::Monospace, "a role-sized mono span keeps the mono face");
+        assert_eq!(grown.size, body, "at the role's size");
+    }
 }
+
+pub(crate) use stack::descent;
