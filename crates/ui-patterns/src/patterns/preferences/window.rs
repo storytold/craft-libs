@@ -133,6 +133,10 @@ pub struct PreferencesWindow<'a> {
     /// [`PreferencesLayout::Paged`] shows them.
     #[prop(flag)]
     page_steps: bool,
+    /// Leaves Apply out of a [`PreferencesMode::Staged`] window's footer: OK applies and closes, Cancel drops the draft
+    /// (an app whose settings dialog never had Apply).
+    #[prop(flag)]
+    hide_apply: bool,
 }
 
 /// What the body, the footer and the buttons' guard share during one pass: the host, the window's state as the pass
@@ -236,12 +240,13 @@ impl<'a> PreferencesWindow<'a> {
             size: None,
             escape_keeps_typing: false,
             page_steps: false,
+            hide_apply: false,
         }
     }
 
     /// Shows the window for this pass over `host`. The output's `closed` tells the host to stop showing it.
     pub fn show<H: PreferencesDraft + ?Sized>(self, ui: &mut Ui, host: &mut H) -> PreferencesOutput {
-        let PreferencesWindow { state, title, embedded, remember, mode, layout, size: asked, escape_keeps_typing, page_steps } = self;
+        let PreferencesWindow { state, title, embedded, remember, mode, layout, size: asked, escape_keeps_typing, page_steps, hide_apply } = self;
         let page_steps = page_steps && layout == PreferencesLayout::Paged;
         let env = Env::of(ui);
         let words = env.words::<PreferencesWords>();
@@ -273,6 +278,7 @@ impl<'a> PreferencesWindow<'a> {
             match mode {
                 PreferencesMode::Live => vec![ok],
                 PreferencesMode::LiveCancel => vec![ok, cancel],
+                PreferencesMode::Staged if hide_apply => vec![ok, cancel],
                 PreferencesMode::Staged => {
                     vec![ok, FooterButton::new(words.apply.clone(), DialogRole::Other).enabled(differs).stays_open(true), cancel]
                 }

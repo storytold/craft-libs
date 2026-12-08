@@ -516,3 +516,39 @@ fn a_text_rows_placeholder_shows_while_empty() {
     assert!(shown(true), "the placeholder is painted");
     assert!(!shown(false), "no placeholder, none painted");
 }
+
+/// Guards `hide_apply` dropping more than Apply: a staged window without Apply still shows OK and Cancel, and OK
+/// applies the draft and closes.
+#[trial]
+fn a_staged_window_without_apply_keeps_ok_and_cancel() {
+    let applies = Rc::new(Cell::new(0));
+    let closed = Rc::new(Cell::new(false));
+    let mut model = Blocking {
+        name: "Poster".to_owned(),
+        saved: "Poster".to_owned(),
+        blocked: Rc::new(Cell::new(false)),
+        refuse: Rc::new(Cell::new(false)),
+        applies: Rc::clone(&applies),
+    };
+    let ended = Rc::clone(&closed);
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        if ended.get() {
+            return;
+        }
+        let out = PreferencesWindow::new(Bind::bound(&mut state)).embedded().hide_apply().show(ui, &mut model);
+        ended.set(out.closed.is_some());
+    });
+    fixture.room(Vec2::new(1280.0, 900.0)).settle();
+    let (ok, cancel) = (CommonWords::default().ok.as_str().to_owned(), CommonWords::default().cancel.as_str().to_owned());
+    let apply = PreferencesWords::default().apply.as_str().to_owned();
+    assert!(fixture.by_label(&apply).is_none(), "the footer has no Apply");
+    assert!(fixture.by_label(&cancel).is_some(), "Cancel stays");
+    let field = fixture.by_label("Name").expect("the name row's field");
+    fixture.click(&field).settle();
+    fixture.type_text(" draft").settle();
+    let ok = fixture.by_label(&ok).expect("OK stays");
+    fixture.click(&ok).settle();
+    assert_eq!(applies.get(), 1, "OK applies the draft");
+    assert!(closed.get(), "and closes the window");
+}
