@@ -114,6 +114,59 @@ fn changing_the_edit_target_drops_an_unfinished_value_in_every_number_field() {
     }
 }
 
+/// The controls' edit target reaches the number fields of the variable-font axes, shown as sliders or behind their
+/// button: a value typed into one and not yet committed is dropped when the target changes, and Enter commits nothing.
+#[cfg(feature = "font-picker")]
+#[trial]
+fn changing_the_edit_target_drops_an_unfinished_axis_value() {
+    use craft_font_manager::axes::FontAxis;
+    use craft_text::ui::character::{AxesLayout, CharacterChange, FaceAxes};
+    use craft_ui::contract::Role;
+    use egui::{Key, Modifiers};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    for layout in [AxesLayout::Sliders, AxesLayout::Button] {
+        let target = Rc::new(Cell::new(0_u32));
+        let edits: Rc<RefCell<Vec<(u32, CharacterChange)>>> = Rc::new(RefCell::new(Vec::new()));
+        let (shown_target, sink) = (target.clone(), edits.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let values = CharacterValues { axes: Some(vec![(*b"wght", 400.0)]), ..CharacterValues::default() };
+            let axes = [FontAxis::new(*b"wght", "Weight", 100.0, 400.0, 900.0)];
+            let out = CharacterControls::new("Character", &values, &[], &[])
+                .axes(FaceAxes::new(&axes, &[]))
+                .axes_layout(layout)
+                .edit_target(current)
+                .show(ui);
+            sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().cloned()).map(|change| (current, change)));
+        });
+        fixture.room(vec2(402.0, 1200.0)).settle();
+        if matches!(layout, AxesLayout::Button) {
+            let button = fixture.by_label("Variable Font").unwrap_or_else(|| panic!("the axes button is shown"));
+            fixture.click(&button).settle();
+        }
+        let weight = {
+            let tree = fixture.tree();
+            let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some("Weight") && tree.role_of(*key) == Some(Role::SPIN_BUTTON));
+            key.and_then(|key| fixture.target(key)).unwrap_or_else(|| panic!("{layout:?}: the Weight field is shown"))
+        };
+        fixture.click(&weight).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("500+").settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "500+"), "{layout:?}: the typed value is shown");
+
+        target.set(1);
+        fixture.settle();
+        assert!(!fixture.texts().iter().any(|text| text.text == "500+"), "{layout:?}: the new target drops the typed value");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*edits.borrow(), [], "{layout:?}: Enter commits nothing to the new target");
+
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("500+10").key(Key::Enter, Modifiers::NONE).settle();
+        let committed: Vec<(u32, CharacterChange)> = edits.borrow().clone();
+        assert_eq!(committed, [(1, CharacterChange::Axes(vec![(*b"wght", 510.0)]))], "{layout:?}: a value typed for the new target commits to it");
+    }
+}
+
 /// Edges closer than this are the same edge.
 const EDGE: f32 = 0.5;
 

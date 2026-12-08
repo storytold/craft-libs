@@ -34,6 +34,7 @@ mod explain;
 pub mod format;
 mod id;
 mod identify;
+pub mod palettes;
 mod parts;
 pub mod ramp;
 pub mod report;
@@ -58,6 +59,8 @@ mod edit_tests;
 mod explain_tests;
 #[cfg(test)]
 mod format_tests;
+#[cfg(test)]
+mod palettes_tests;
 #[cfg(test)]
 mod semantic_tests;
 #[cfg(test)]
@@ -97,11 +100,12 @@ pub use theme::{
 };
 pub use token_group::{GroupValues, TokenGroup};
 pub use tokens::{
-    AccentColors, BarSizes, CaptionColors, ColorToken, ColorTokens, ControlSizes, DataColors, DialogSizes, DockColumnSizes, Edge, EdgeColors,
-    ElevationTokens, FloatSizes, FontSlot, Gaps, GripMark, GripShape, HandleSizes, HitSizes, IconSizes, Insets, KnobShape, LengthSizes, LetterCase,
-    LineColors, LocatorShape, Motion, MotionTokens, OverlayColors, Pads, PageGaps, PageSizes, PaneSizes, PlotSizes, RadiusSet, RailSizes, RampSizes,
-    RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StateColors, Status, StatusColors, StatusKind, StrokeTokens, SurfaceColors, TextColors,
-    ThumbSamples, ThumbSizes, Tokens, TypeRole, TypeStyle, TypeTokens, WellShape, WindowSizes,
+    AccentColors, BarSizes, CaptionColors, ColorToken, ColorTokens, ControlSizes, DataColors, DialogSizes, DockColumnSizes, DropSizes, Edge,
+    EdgeColors, ElevationTokens, FaderSizes, FloatSizes, FontSlot, Gaps, GripMark, GripShape, HandleSizes, HitSizes, IconSizes, Insets, KnobShape,
+    LengthSizes, LetterCase, LineColors, LocatorShape, Motion, MotionTokens, OverlayColors, Pads, PageGaps, PageSizes, PaletteSizes, PaneSizes,
+    PlotHeight, PlotSizes, RadiusSet, RailSizes, RampSizes, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StateColors, Status, StatusColors,
+    StatusKind, StrokeTokens, SurfaceColors, TagSizes, TextColors, ThumbSamples, ThumbSizes, Tokens, TypeRole, TypeStyle, TypeTokens, WellShape,
+    WindowSizes,
 };
 pub use values::ColorSource;
 pub use variant::{CustomVariant, Emphasis, RadiusStep, Variant, VariantLook};

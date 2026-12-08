@@ -23,6 +23,8 @@ use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::runtime::focus::{FocusShape, KeyUse};
 use craft_ui::style::{ComponentStyle, DataColor, HandleLook, StyleColor, StyleCx};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use std::any::Any;
+use std::sync::Arc;
 
 use crate::ui::corner::{CornerStyle, paint_widget};
 
@@ -79,6 +81,22 @@ const ROTATE_BY_KEY: &str = "the angle field in the options bar";
 /// The rotate handle of [`RotateZone::Handle`]: the zone's one rotating part, a knob on a stem off the middle of side 0.
 const ROTATE_HANDLE: PartKey = PartKey::new("rotateHandle");
 
+/// The part name of the box's one rotating part, its knob or its rotate handle, under the box's key; the outside
+/// rotates by each corner, as `rotate.<corner>`.
+const ROTATE_KEY: &str = "rotate";
+
+/// The part name of a keyboard part under the box's key: `handle.<n>` for a corner (0 to 3, from the top left
+/// clockwise) or an edge (4 to 7, from the top side clockwise), `anchor` for the reference point and `box` for the
+/// inside.
+fn part_key_of(part: BoxPart) -> String {
+    match part {
+        BoxPart::Corner(at) => format!("handle.{}", at % 4),
+        BoxPart::Edge(at) => format!("handle.{}", 4 + at % 4),
+        BoxPart::Pivot => "anchor".to_owned(),
+        _ => "box".to_owned(),
+    }
+}
+
 /// The length of the rotate handle's stem, from the side to the knob's centre, in standard handle sides.
 const STEM_IN_HANDLES: f32 = 3.0;
 
@@ -134,6 +152,18 @@ pub enum RotateZone {
     Handle,
 }
 
+/// How the enlarged corner of an overflowing text frame (`TransformBox::overflow`) marks the text that does not fit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OverflowMark {
+    /// The plus in the handle's rim colour on the handle's fill.
+    #[default]
+    Plus,
+    /// The handle filled in the failure status's solid colour, the plus in the text colour on it: an editor whose
+    /// overflow is a warning at a glance.
+    Alert,
+}
+
 /// How a [`TransformBox`] draws its frame and handles. Every look has the same parts and takes the same presses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -184,6 +214,46 @@ impl RotateZone {
             RotateZone::Handle => true,
         }
     }
+}
+
+/// Who draws the lines a [`TransformBox`] shown in a canvas body snapped to, app-wide. An app sets it once at its root
+/// (`RootEnv::values`). A box of a tool's session ([`TransformOverlay`](super::TransformOverlay)) hands its lines to
+/// the tool host under either.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[non_exhaustive]
+pub enum BoxSnapLines {
+    /// The host draws [`TransformBoxOutput::snapped`] at its one drawing site; the canvas draws none of them.
+    #[default]
+    Host,
+    /// The box hands its lines to the canvas, which draws their smart kinds over its body while its snap shows smart
+    /// guides ([`CanvasSpace::add_snapped`]), so no host draws them (FilmCraft's).
+    Canvas,
+}
+
+/// How large a [`TransformBox`]'s handles and reference point are, app-wide. An app sets it once at its root
+/// (`RootEnv::values`); every box reads it. The handles' reach is the same in both, so a press finds them as before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum BoxHandles {
+    /// Corner and side handles at `size.handle.md`, and the reference point a small ring whose arms reach past it.
+    #[default]
+    Standard,
+    /// Fine handles, as a video editor's monitor draws them (FilmCraft's): corners at `size.handle.sm`, sides two thirds
+    /// of that, and the reference point a ring of `size.handle.sm` radius crossed by arms that end at the ring. The
+    /// corner pins of a `TransformMode::Distort` box keep the standard side.
+    Fine,
+}
+
+/// Where the box's handles stand relative to the view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HandlePlacement {
+    /// Every handle stands where the document puts it, off screen when the box passes the view.
+    #[default]
+    Document,
+    /// A handle past the view is pulled inside the view's edge, whole, for its hit, its focus ring and its paint.
+    InView,
 }
 
 /// What of the box takes the pointer and the keys ([`TransformOverlay::reach`](super::TransformOverlay::reach)).
@@ -361,18 +431,28 @@ pub struct TransformBoxStyle {
     side_band: f32,
     /// The hit radius of the reference point and of the centre.
     hit: f32,
+    /// The least size a part's hit shape takes across (`size.hit.target`).
+    hit_target: f32,
     /// How far from a corner the rotate pointer shows outside the box.
     rotate_reach: f32,
     band_inner: f32,
     band_outer: f32,
     pivot_radius: f32,
     pivot_arm: f32,
+    /// The side of a side handle; a corner's is the handle look's.
+    edge_side: f32,
+    /// The side of a corner pin, a corner of a box in `TransformMode::Distort`: the standard handle's under every
+    /// `BoxHandles`, since a pin is the one thing its box drags.
+    pin_side: f32,
     /// The rotate handle's stem, from the side to the knob's centre.
     rotate_stem: f32,
     /// The radius of the rotate handle's knob.
     rotate_knob: f32,
     /// The round widget at a live line's middle: the corner widgets' look.
     widget: CornerStyle,
+    /// The fill and the plus of an [`OverflowMark::Alert`] corner.
+    alert: StyleColor,
+    on_alert: StyleColor,
 }
 
 /// Why the box asks to apply.
@@ -383,6 +463,13 @@ pub enum ApplyBy {
     Key,
     /// A double click inside the box.
     DoubleClick,
+    /// A secondary click beyond the overlay's opt-in context-menu reach. The host applies
+    /// the session without opening a menu; this is separate from its primary-click policy.
+    #[non_exhaustive]
+    SecondaryClickOutside {
+        /// Where the click landed, in document units.
+        at: Point,
+    },
     /// A click outside the box, at `at` in document units.
     #[non_exhaustive]
     ClickOutside {
@@ -402,6 +489,26 @@ struct Report {
     held: Option<BoxPart>,
     snapped: Vec<SnapLine>,
     line_end: Option<LineEndDrag>,
+    turn: Option<f64>,
+    at_press: Option<AtPress>,
+}
+
+/// A host's value given with [`TransformBox::press_data`], kept at its own type.
+#[derive(Clone)]
+struct PressData(Arc<dyn Any + Send + Sync>);
+
+impl std::fmt::Debug for PressData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PressData(..)")
+    }
+}
+
+/// What the box keeps from a primary press to its release, in the press slot: the box and the host's value at the
+/// press, so the host keeps no slot of its own across the gesture's passes.
+#[derive(Clone, Debug, Default)]
+struct AtPress {
+    state: Option<BoxState>,
+    data: Option<PressData>,
 }
 
 /// The press the box is dragging a part with, kept from the press to its release.
@@ -421,12 +528,25 @@ struct Grip {
     pressed: BoxState,
     /// The box the drag last produced.
     last: BoxState,
+    turn: f64,
+    rotating: bool,
 }
 
 impl Default for Grip {
     fn default() -> Self {
         let none = BoxState::from_rect(DocRect::ZERO);
-        Grip { part: BoxPart::Inside, start: none, from: Point::ZERO, began: false, follows: false, moves_pivot: false, pressed: none, last: none }
+        Grip {
+            part: BoxPart::Inside,
+            start: none,
+            from: Point::ZERO,
+            began: false,
+            follows: false,
+            moves_pivot: false,
+            pressed: none,
+            last: none,
+            turn: 0.0,
+            rotating: false,
+        }
     }
 }
 
@@ -471,7 +591,8 @@ fn slop_sense(part: BoxPart) -> Sense {
 ///   moves the reference point there and drags it, whether it shows or not.
 /// - Snapping is the canvas's ([`canvas_snap`]): a dragged handle snaps through [`Snap::point`] and a box moved from
 ///   inside snaps its bounds through [`Snap::rect_of`]; the lines the result reaches are
-///   [`TransformBoxOutput::snapped`] for the host's one drawing site. Without a canvas snap nothing snaps but the
+///   [`TransformBoxOutput::snapped`] for the host's one drawing site; under [`BoxSnapLines::Canvas`] the canvas
+///   draws them over its body ([`CanvasSpace::add_snapped`]) instead. Without a canvas snap nothing snaps but the
 ///   reference point, which snaps to the box's nine points only. In Distort only the corners snap, to guides. A pass
 ///   reports the lines of its own drag events only.
 /// - The box is one Tab stop with one part group, whose arrival is the picked part. Page Down and Page Up pick the
@@ -499,6 +620,7 @@ pub struct TransformBox<'a> {
     state: Bind<'a, BoxState>,
     start: DocRect,
     skew_v: f64,
+    press_data: Option<PressData>,
     /// The mode, scaling rule, aspect link, what the content allows and the rotate step.
     #[prop]
     rules: BoxRules,
@@ -521,6 +643,9 @@ pub struct TransformBox<'a> {
     /// Enlarges corner 2 with the overflow plus (a text frame whose text does not fit).
     #[prop]
     overflow: bool,
+    /// How the overflow corner marks the text that does not fit.
+    #[prop]
+    overflow_mark: OverflowMark,
     /// Whether the arrows the box takes from the canvas's session, while none of its parts has focus, move the whole
     /// box (the default). Off leaves them to the canvas's tool; a focused part still moves by the arrows.
     #[prop]
@@ -558,10 +683,19 @@ pub struct TransformBox<'a> {
     /// right click, so it does not reach the tool under the box.
     #[prop]
     own_context_menu: bool,
+    /// Where the handles stand relative to the view; the document's by default.
+    #[prop]
+    handle_placement: HandlePlacement,
+    /// Under [`HandlePlacement::InView`], the part of the document that is shown, in document units (the frame a video
+    /// editor renders, past which nothing is drawn): a handle past it is pulled to its edge as to the view's.
+    #[prop(into)]
+    handle_bounds: Option<DocRect>,
     /// Whether this pass holds a drag of the reference point, so the hidden point is drawn while it moves.
     pivot_held: bool,
     /// Whether this pass holds a drag that began, so a live line's box shows as it scales.
     dragging: bool,
+    /// A tool shows the box and hands its snapped lines to the tool host, which draws them: the canvas does not.
+    snapped_by_tool: bool,
     report: Report,
 }
 
@@ -574,6 +708,7 @@ impl<'a> TransformBox<'a> {
             state,
             start,
             skew_v,
+            press_data: None,
             rules: BoxRules::default(),
             reference_point: true,
             rotate_zone: RotateZone::Outside,
@@ -581,6 +716,7 @@ impl<'a> TransformBox<'a> {
             inside_moves: true,
             mods: None,
             overflow: false,
+            overflow_mark: OverflowMark::Plus,
             session_arrows: true,
             centre_mark: false,
             look: BoxLook::Standard,
@@ -590,11 +726,45 @@ impl<'a> TransformBox<'a> {
             color: None,
             session_commit: true,
             own_context_menu: false,
+            handle_placement: HandlePlacement::Document,
+            handle_bounds: None,
             pivot_held: false,
             dragging: false,
+            snapped_by_tool: false,
             report: Report::default(),
         }
         .label(label)
+    }
+
+    /// The box of a tool's session, whose tool hands the snapped lines to the tool host (`ToolContext::add_snapped`).
+    pub(crate) fn snapped_by_tool(mut self) -> Self {
+        self.snapped_by_tool = true;
+        self
+    }
+
+    /// The host's value of this pass (a placement and its matrix), which a primary press keeps: every pass of the
+    /// gesture, release and cancel included, hands back the value given at the press through
+    /// [`TransformBoxOutput::press_data`].
+    #[must_use]
+    pub fn press_data<T: Clone + Send + Sync + 'static>(mut self, data: T) -> Self {
+        self.press_data = Some(PressData(Arc::new(data)));
+        self
+    }
+
+    /// Where the handle at document point `at` stands on screen: pulled inside the view's edge, whole, under
+    /// [`HandlePlacement::InView`].
+    fn handle_on_screen(&self, view: &CanvasView, style: &TransformBoxStyle, at: Point) -> Pos2 {
+        let point = view.to_screen(at);
+        let corner = |x: f64, y: f64| view.to_screen(Point::new(x, y));
+        let shown = self.handle_bounds.map(|bounds| Rect::from_two_pos(corner(bounds.x0, bounds.y0), corner(bounds.x1, bounds.y1)));
+        let rect = shown.map_or(view.rect, |shown| view.rect.intersect(shown));
+        // A pulled handle stands half its side inside the edge, so it shows whole.
+        let rect = rect.shrink(self.side_of_handles(style) / 2.0);
+        if self.handle_placement == HandlePlacement::InView && rect.is_finite() && rect.is_positive() {
+            Pos2::new(point.x.clamp(rect.min.x, rect.max.x), point.y.clamp(rect.min.y, rect.max.y))
+        } else {
+            point
+        }
     }
 
     /// Uses explicit screen-point bands for selection controls: edges extend `inside` inward and
@@ -649,14 +819,27 @@ impl<'a> TransformBox<'a> {
         self.handle_side.filter(|side| side.is_finite() && *side > 0.0)
     }
 
-    /// The side of a corner or side handle: the host's, else the theme's.
+    /// The side of a corner or side handle: the host's, else the theme's; a corner pin's in `TransformMode::Distort`.
     fn side_of_handles(&self, style: &TransformBoxStyle) -> f32 {
-        self.host_handle_side().unwrap_or(style.handle.side)
+        let theme = if self.rules.mode == TransformMode::Distort { style.pin_side } else { style.handle.side };
+        self.host_handle_side().unwrap_or(theme)
     }
 
     /// The hit radius of a corner or side handle: the theme's, or more for a host's larger handle.
     fn reach_of_handles(&self, style: &TransformBoxStyle) -> f32 {
         self.host_handle_side().map_or(style.handle_reach, |side| style.handle_reach.max(side * HANDLE_REACH_IN_HANDLES))
+    }
+
+    /// Where the outside turns the box by corner `corner` of the on-screen `quad`, for its access node: a handle-sized
+    /// square just past the corner's reach (its handle, the hit target around it and the side bands that meet there),
+    /// on the line from the box's centre through the corner. The outside region's own bounds can hold the box's
+    /// corner, so a press at their middle could land on a handle instead.
+    fn outside_spot(&self, quad: &[Pos2; 4], corner: usize, style: &TransformBoxStyle) -> Rect {
+        let centre = (quad.iter().fold(Vec2::ZERO, |sum, at| sum + at.to_vec2()) / 4.0).to_pos2();
+        let out = (quad[corner] - centre).normalized();
+        let side = self.side_of_handles(style);
+        let reach = self.reach_of_handles(style).max(style.hit_target / 2.0).max(style.side_band * std::f32::consts::SQRT_2);
+        Rect::from_center_size(quad[corner] + out * (reach + side), Vec2::splat(side))
     }
 
     /// Whether the middle of the box is a move part: the reference point is hidden, so it does not take that place.
@@ -928,6 +1111,9 @@ impl<'a> TransformBox<'a> {
                 // Past a border zone's reach the outside keeps the press and does nothing with it.
                 PressPhase::Down { start, .. } if part == BoxPart::Outside && !self.rotate_zone.rotates_at(&screen.quad, start.origin) => {}
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
+                    let at_press = AtPress { state: Some(*shown), data: self.press_data.clone() };
+                    *cx.press_slot::<AtPress>() = Some(at_press.clone());
+                    self.report.at_press = Some(at_press);
                     let from = space.view.to_doc(start.origin);
                     // The move reach only moves: an Alt press there is a move too. The knob and the rotate handle are
                     // handles, so an Alt press on one turns the box rather than moving the reference point onto it.
@@ -936,7 +1122,18 @@ impl<'a> TransformBox<'a> {
                     let moves_pivot = acting.alt && self.move_only().is_none() && away_from_handles;
                     let follows = follows_in_slop(part);
                     let (part, begin) = if moves_pivot { (BoxPart::Pivot, BoxState::new(shown.quad, from)) } else { (part, *shown) };
-                    held = Some(Grip { part, start: begin, from, began: false, follows, moves_pivot, pressed: *shown, last: *shown });
+                    held = Some(Grip {
+                        part,
+                        start: begin,
+                        from,
+                        began: false,
+                        follows,
+                        moves_pivot,
+                        pressed: *shown,
+                        last: *shown,
+                        turn: 0.0,
+                        rotating: false,
+                    });
                 }
                 // Inside the slop a part that follows there moves the box from the first move; the outside starts at
                 // the drag.
@@ -968,6 +1165,10 @@ impl<'a> TransformBox<'a> {
                     held = Some(grip);
                 }
                 PressPhase::Release { start, click, .. } => {
+                    // The release pass still reports the press's box and value; the slot ends with the press.
+                    if let Some(at_press) = cx.press_slot::<AtPress>().take() {
+                        self.report.at_press = Some(at_press);
+                    }
                     // A double click inside applies, whether or not the first press of the release was seen.
                     if click && start.clicks >= 2 && start.button == PointerButton::Primary && part == BoxPart::Inside && self.move_only().is_none() {
                         self.report.apply = Some(ApplyBy::DoubleClick);
@@ -985,6 +1186,9 @@ impl<'a> TransformBox<'a> {
                         // A click that ended where it began moved nothing: no step.
                         cx.cancel(CancelReason::Unchanged);
                     } else if grip.began {
+                        if grip.rotating {
+                            self.report.turn = Some(grip.turn);
+                        }
                         cx.commit();
                     } else if grip.part == BoxPart::Outside && reference.key == OUTSIDE && click && start.clicks <= 1 {
                         self.report.apply = Some(ApplyBy::ClickOutside { at: space.view.to_doc(start.origin) });
@@ -992,7 +1196,12 @@ impl<'a> TransformBox<'a> {
                         cx.set(grip.start);
                     }
                 }
-                PressPhase::Cancel { .. } => held = None,
+                PressPhase::Cancel { .. } => {
+                    if let Some(at_press) = cx.press_slot::<AtPress>().take() {
+                        self.report.at_press = Some(at_press);
+                    }
+                    held = None;
+                }
                 _ => {}
             }
         }
@@ -1005,6 +1214,13 @@ impl<'a> TransformBox<'a> {
         let style = cx.style;
         let (next, lines) = self.proposal(space, snap, grip, pos, mods);
         self.report.snapped = lines;
+        grip.rotating = self.rules.drag_kind(grip.part, drag_mods(mods, suspend_key(snap))) == Some(BoxDrag::Rotate);
+        if grip.rotating {
+            // Only this pass's pointer phase advances the sum; a second pass has no movement event.
+            let step = (next.angle() - grip.last.angle() + 180.0).rem_euclid(360.0) - 180.0;
+            grip.turn += step;
+            self.report.turn = Some(grip.turn);
+        }
         grip.last = next;
         cx.propose(next);
         let rows = self.readout_rows(cx, space, grip.part, &next, &grip.start);
@@ -1161,7 +1377,7 @@ impl TransformBox<'_> {
                 BoxPart::Inside => (HitShape::Polygon(quad.to_vec()), HitPriority::new(HitLevel::Body, 0)),
                 BoxPart::Pivot => (HitShape::circle(pos(screen.pivot), style.hit), handle),
                 other => {
-                    let at = self.part_point(state, other).map_or(Pos2::ZERO, |at| view.to_screen(at));
+                    let at = self.part_point(state, other).map_or(Pos2::ZERO, |at| self.handle_on_screen(view, style, at));
                     (HitShape::circle(at, self.reach_of_handles(style)), handle)
                 }
             };
@@ -1169,7 +1385,12 @@ impl TransformBox<'_> {
         }
         if let Some(line) = self.line {
             for (end, at) in line.free_ends() {
-                declare(LINE_END.at(end.index()), None, HitShape::circle(view.to_screen(at), self.reach_of_handles(style)), handle);
+                declare(
+                    LINE_END.at(end.index()),
+                    None,
+                    HitShape::circle(self.handle_on_screen(view, style, at), self.reach_of_handles(style)),
+                    handle,
+                );
             }
             return;
         }
@@ -1193,7 +1414,9 @@ impl TransformBox<'_> {
             declare(CENTRE.at(0), Some(BoxPart::Inside), HitShape::circle(centre.to_pos2(), style.hit), handle);
         }
         match self.rotate_zone {
-            RotateZone::Outside | RotateZone::Border { .. } if self.rules.allows(BoxPart::Outside) => {
+            // Declared also where the mode keeps the outside from rotating (Scale, Skew, Distort): a drag there changes
+            // nothing, a click applies the box. Content that refuses rotating declares no outside.
+            RotateZone::Outside | RotateZone::Border { .. } if self.rules.allow.rotate => {
                 for (corner, region) in outside_regions(&quad, within).into_iter().enumerate() {
                     declare(OUTSIDE.at(corner as u64), Some(BoxPart::Outside), HitShape::Polygon(region), HitPriority::new(HitLevel::Background, 0));
                 }
@@ -1279,18 +1502,32 @@ impl TransformBox<'_> {
     /// press; `enlarged` with the overflow plus.
     fn paint_handle(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, part: BoxPart, at: Pos2, enlarged: bool) {
         let look = &cx.style.handle;
-        let side = self.side_of_handles(cx.style);
+        let side = match part {
+            BoxPart::Edge(_) => self.host_handle_side().unwrap_or(cx.style.edge_side),
+            _ => self.side_of_handles(cx.style),
+        };
         let side = if enlarged { side * OVERFLOW_IN_HANDLES } else { side };
-        self.paint_handle_shape(draw, cx, self.handle_shape(at, side), self.rules.allows(part).then(|| BOX.at(part.index())));
-        if enlarged {
-            Handle::plus(draw, look, at, side);
+        let shape = self.handle_shape(at, side);
+        self.paint_handle_shape(draw, cx, shape.clone(), self.rules.allows(part).then(|| BOX.at(part.index())));
+        if !enlarged {
+            return;
+        }
+        match self.overflow_mark {
+            OverflowMark::Plus => Handle::plus(draw, look, at, side),
+            OverflowMark::Alert => {
+                draw.fill(&shape, cx.style.alert);
+                let mut ink = look.clone();
+                ink.stroke = cx.style.on_alert;
+                Handle::plus(draw, &ink, at, side);
+            }
         }
     }
 
     /// A live line's controls: the segment-aligned box with a square at the middle of each side (drawn only), a
     /// handle square at each end, and the round widget at the middle of the segment.
-    fn paint_line(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, view: &CanvasView, line: &LineLook) {
+    fn paint_line(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, space: &CanvasSpace, line: &LineLook) {
         let style = cx.style;
+        let view = &space.view;
         if let Some(outline) = line.outline {
             let corners = outline.map(|corner| view.to_screen(corner));
             paint_frame(draw, style, self.ink(style.line), corners);
@@ -1300,10 +1537,15 @@ impl TransformBox<'_> {
             }
         }
         for (part, end) in line.end_parts() {
-            self.paint_handle(draw, cx, part, view.to_screen(end), false);
+            self.paint_handle(draw, cx, part, self.handle_on_screen(view, style, end), false);
         }
         for (end, at) in line.free_ends() {
-            self.paint_handle_shape(draw, cx, self.handle_shape(view.to_screen(at), self.side_of_handles(style)), Some(LINE_END.at(end.index())));
+            self.paint_handle_shape(
+                draw,
+                cx,
+                self.handle_shape(self.handle_on_screen(view, style, at), self.side_of_handles(style)),
+                Some(LINE_END.at(end.index())),
+            );
         }
         paint_widget(draw, view.to_screen(line.from.midpoint(line.to)), &style.widget, None);
     }
@@ -1478,9 +1720,18 @@ struct CursorLook<'a> {
 fn transform_style(cx: &StyleCx<'_>) -> TransformBoxStyle {
     let overlay = &cx.tokens.color.overlay;
     let (hit, handle) = (&cx.tokens.size.hit, &cx.tokens.size.handle);
+    let mut look = cx.handle();
+    let pin_side = look.side;
+    let (pivot_radius, pivot_arm, edge_side) = match cx.env::<BoxHandles>() {
+        BoxHandles::Fine => {
+            look.side = handle.sm;
+            (handle.sm, handle.sm, handle.sm * 2.0 / 3.0)
+        }
+        _ => (handle.sm / 2.0, hit.target, look.side),
+    };
     TransformBoxStyle {
         metrics: Metrics::new(),
-        handle: cx.handle(),
+        handle: look,
         document_handle: BoxLook::Document.handle_look(cx),
         line: cx.color(overlay.line),
         halo: cx.color(overlay.halo),
@@ -1488,14 +1739,19 @@ fn transform_style(cx: &StyleCx<'_>) -> TransformBoxStyle {
         handle_reach: handle.md * HANDLE_REACH_IN_HANDLES,
         side_band: handle.md * SIDE_BAND_IN_HANDLES,
         hit: handle.md * HIT_IN_HANDLES,
+        hit_target: hit.target,
         rotate_reach: handle.md * ROTATE_REACH_IN_HANDLES,
         band_inner: handle.md * BAND_INNER_IN_HANDLES,
         band_outer: handle.md * BAND_OUTER_IN_HANDLES,
-        pivot_radius: cx.tokens.size.handle.sm / 2.0,
-        pivot_arm: hit.target,
+        pivot_radius,
+        pivot_arm,
+        edge_side,
+        pin_side,
         rotate_stem: handle.md * STEM_IN_HANDLES,
         rotate_knob: handle.sm / 2.0,
         widget: CornerStyle::from_cx(cx),
+        alert: cx.color(cx.tokens.color.status.bad.solid),
+        on_alert: cx.color(cx.tokens.color.text.on_status),
     }
 }
 
@@ -1578,7 +1834,12 @@ impl Component for TransformBox<'_> {
         }
         let held = cx.press_slot::<Grip>().is_some() || cx.press_slot::<EndGrip>().is_some();
         self.run_pointer(cx, &space, &shown);
-        if let Some(line) = self.line.filter(|line| line.ends == LineEnds::Free) {
+        // A pass of the gesture with no event of the press (a value rerun, a still pointer) still reports it.
+        if self.report.at_press.is_none() {
+            self.report.at_press = cx.press_slot::<AtPress>().clone();
+        }
+        // A free end's drag goes to the host, past the box's value, so a read-only box takes none.
+        if let Some(line) = self.line.filter(|line| line.ends == LineEnds::Free && !cx.resolved.read_only) {
             self.run_line_ends(cx, &space, &line);
         }
         self.pivot_held = cx.press_slot::<Grip>().is_some_and(|grip| grip.part == BoxPart::Pivot);
@@ -1602,7 +1863,7 @@ impl Component for TransformBox<'_> {
         let style = cx.style;
         let draw = ui.draw();
         match self.line.filter(|_| !self.dragging) {
-            Some(line) => self.paint_line(&draw, cx, &space.view, &line),
+            Some(line) => self.paint_line(&draw, cx, &space, &line),
             None => {
                 self.paint_box_frame(&draw, style, screen.quad.map(pos));
                 if self.rotate_zone == RotateZone::Handle && self.rules.allows(BoxPart::Outside) {
@@ -1615,9 +1876,9 @@ impl Component for TransformBox<'_> {
                 // A handle the handle set hides is not drawn; one the mode refuses still draws, dimmed by
                 // `paint_handle`.
                 for part in (0..4u8).flat_map(|i| [BoxPart::Corner(i), BoxPart::Edge(i)]).filter(|part| self.rules.shows(*part)) {
-                    let Some(at) = handle_point(&screen, part) else { continue };
+                    let Some(at) = handle_point(state, part) else { continue };
                     let enlarged = self.overflow && part == BoxPart::Corner(2);
-                    self.paint_handle(&draw, cx, part, pos(at), enlarged);
+                    self.paint_handle(&draw, cx, part, self.handle_on_screen(&space.view, style, at), enlarged);
                 }
                 if self.has_knob() {
                     let (knob, foot) = knob_at(&screen.quad.map(pos), cx.rect, style);
@@ -1642,19 +1903,62 @@ impl Component for TransformBox<'_> {
         for part in self.keyboard_parts() {
             let node = access.node(BOX.at(part.index()), Role::BUTTON);
             node.name = Name::Text(words.name_of(part).to_owned());
+            node.automation_key(&part_key_of(part));
             if let Some(at) = self.part_point(state, part) {
                 node.description = Some(format!("{}, {}", across_x.format_value(&units, at.x, zero_x), across_y.format_value(&units, at.y, zero_y)));
             }
         }
         // The knob is pointer-only, so it is not among the keyboard parts; its node names it for assistive tools.
         if self.has_knob() {
-            access.node(KNOB.at(0), Role::BUTTON).name = Name::Text(words.rotate_knob.as_str().to_owned());
+            let node = access.node(KNOB.at(0), Role::BUTTON);
+            node.name = Name::Text(words.rotate_knob.as_str().to_owned());
+            node.automation_key(ROTATE_KEY);
+        } else if cx.resolved.automation_key.is_some() {
+            // Without a knob the box turns from its rotate handle, `<key>.rotate`, or from the outside by each corner,
+            // `<key>.rotate.<corner>`: nodes only when the box is keyed.
+            if cx.part_if_declared(ROTATE_HANDLE.at(0)).is_some() {
+                let node = access.node(ROTATE_HANDLE.at(0), Role::BUTTON);
+                node.name = Name::Text(words.rotate_knob.as_str().to_owned());
+                node.automation_key(ROTATE_KEY);
+            } else {
+                let quad = on_screen(&space.view, state).quad.map(pos);
+                for corner in 0..4u64 {
+                    if cx.part_if_declared(OUTSIDE.at(corner)).is_some() {
+                        let node = access.node(OUTSIDE.at(corner), Role::BUTTON);
+                        node.name = Name::Text(words.rotate_knob.as_str().to_owned());
+                        node.automation_key(&format!("{ROTATE_KEY}.{corner}"));
+                        node.bounds(self.outside_spot(&quad, corner as usize, cx.style));
+                    }
+                }
+            }
         }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TransformBoxOutput {
-        let Report { apply, clicked, discard, hovered, picked, held, snapped, line_end } = self.report;
-        TransformBoxOutput { edit: cx.edit_response(), apply, discard, picked, hovered, held, snapped, clicked, line_end }
+        let Report { apply, clicked, discard, hovered, picked, held, snapped, line_end, turn, at_press } = self.report;
+        let AtPress { state: press_state, data: press_data } = at_press.unwrap_or_default();
+        // Under `BoxSnapLines::Canvas` the canvas draws the lines the box snapped to over its body, unless a tool hands
+        // them to its host.
+        if !self.snapped_by_tool
+            && cx.env.get::<BoxSnapLines>() == BoxSnapLines::Canvas
+            && let Some(space) = canvas_space(&cx.env)
+        {
+            space.add_snapped(&cx.response.ctx, snapped.iter().cloned());
+        }
+        TransformBoxOutput {
+            edit: cx.edit_response(),
+            apply,
+            discard,
+            picked,
+            hovered,
+            held,
+            snapped,
+            clicked,
+            line_end,
+            turn,
+            press_state,
+            press_data,
+        }
     }
 }
 
@@ -1662,6 +1966,11 @@ impl Component for TransformBox<'_> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct TransformBoxOutput {
+    /// The box at the press, on every pass of a primary press from its `Down` to its release or cancel, whatever the
+    /// edit's phase: the host maps a drag from it, with no slot of its own.
+    pub press_state: Option<BoxState>,
+    /// The host's value given with [`TransformBox::press_data`] at the press, over the same passes as `press_state`.
+    press_data: Option<PressData>,
     /// The part and press point in document units of a primary click on the box or a grip, including a release within click slop.
     pub clicked: Option<(BoxPart, Point)>,
     /// A drag (`Begin` on the first move, `Update`, `Commit` on the release; Escape cancels it) or an arrow key's
@@ -1681,6 +1990,17 @@ pub struct TransformBoxOutput {
     pub snapped: Vec<craft_behavior::geometry::SnapLine>,
     /// The drag of a line end, in [`LineEnds::Free`].
     pub line_end: Option<LineEndDrag>,
+    /// The rotation summed since the drag's `Begin`, in degrees and unwrapped: `Some` from `Begin` to `Commit` of a
+    /// rotate drag, `None` otherwise.
+    pub turn: Option<f64>,
+}
+
+impl TransformBoxOutput {
+    /// The host's value [`TransformBox::press_data`] gave at the press, on every pass of the press; `None` with no
+    /// press held, no value given or a value of another type.
+    pub fn press_data<T: Clone + Send + Sync + 'static>(&self) -> Option<T> {
+        self.press_data.as_ref()?.0.downcast_ref::<T>().cloned()
+    }
 }
 
 impl Outcome for TransformBoxOutput {
@@ -2053,7 +2373,7 @@ fn nearest_corner(screen: &BoxState, p: Pos2) -> (usize, f32) {
 }
 
 /// The distance from `p` to the nearest side of the box whose corners are `quad`, all on the screen.
-fn border_distance(quad: &[Point; 4], p: Pos2) -> f32 {
+pub(super) fn border_distance(quad: &[Point; 4], p: Pos2) -> f32 {
     let p = Point::new(f64::from(p.x), f64::from(p.y));
     (0..4)
         .map(|side| {

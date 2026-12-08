@@ -1,11 +1,11 @@
 //! Painting a row's trailing items, toggles, thumbnails, text and cells.
 
-use super::placement::{Placed, StatusMeasure, action_link};
+use super::placement::{Placed, Sizes, StatusMeasure, action_link};
 use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
 use super::thumb::{RowThumb, target_at};
-use super::trailing::{TrailingFace, TrailingItem, cell_key, field_key, trailing_run};
-use super::{LabelUnderline, ListRow, RowRun};
+use super::trailing::{TrailingFace, TrailingItem, cell_key, disabled_run, field_key, trailing_run};
+use super::{LabelUnderline, ListRow, ProgressLayout, RowRun, StripeLook};
 use crate::buttons::IconButton;
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Cx, PaintUi, Pointer as _, Props as _, Role, Styled as _, item_part_open};
@@ -13,7 +13,7 @@ use crate::controls::disclosure::Disclosure;
 use crate::list::toggle::{ToggleFace, ToggleState};
 use crate::notices::tone_icon;
 use crate::primitives::{DocText, Draw, IconSpec, PaintShape, RectSide, RuleKind, Span, StrokeWidth, TextRun, Wrap};
-use crate::style::{Flags, GlyphRole, Ink, StateMix, StateSet, StyleColor};
+use crate::style::{Flags, GlyphRole, Ink, State, StateMix, StateSet, StyleColor};
 use craft_behavior::{Flow, IconId, Mixed, PartRef};
 use craft_theme::ControlSize;
 use egui::{CornerRadius, Pos2, Rect, Vec2};
@@ -70,7 +70,12 @@ impl ListRow<'_> {
                         }
                         TrailingFace::Disclosure { open } => ui.face(key, Disclosure::new(Bind::given(*open)).node(false).enabled(*enabled)),
                         TrailingFace::Strong(text) => {
-                            ui.draw().text(*slot, &trailing_run(text, true));
+                            let part = StateSet::new(if *enabled { State::Rest } else { State::Disabled }, Flags::empty(), StateMix::REST);
+                            let run = match part.resolve(&cx.style.part_text) {
+                                Some(ink) => disabled_run(text).color(ink),
+                                None => trailing_run(text, true),
+                            };
+                            ui.draw().text(*slot, &run);
                         }
                     }
                 }
@@ -104,6 +109,8 @@ impl ListRow<'_> {
                         let spec = IconSpec::svg(id.clone());
                         let spec = if toggle.fill.is_some() {
                             spec.ink(Ink::OnDark)
+                        } else if toggle.state == ToggleState::On && toggle.on_tone != craft_theme::variant::Tone::Neutral {
+                            spec.color(ui.with_style(cx.resolved.variant, |scx| scx.tone(toggle.on_tone)))
                         } else {
                             spec.color(glyph_ink(cx, part, toggle.state == ToggleState::On))
                         };
@@ -165,8 +172,15 @@ impl ListRow<'_> {
         let rtl = cx.env.direction().is_rtl();
         let rect = cx.rect;
         if let Some((color, width)) = self.stripe {
-            let bar = Flow::new(placed.band, rtl).span(0.0, draw.width(width));
-            draw.data_fill(&PaintShape::Rect(bar, CornerRadius::ZERO), color);
+            let sizes = &cx.style.sizes;
+            let (bar, corner) = match self.stripe_look {
+                StripeLook::Bar => {
+                    let room = placed.band.shrink2(Vec2::new(0.0, sizes.bar_inset.y));
+                    (Flow::new(room, rtl).span(sizes.bar_inset.x, draw.width(width)), sizes.bar_corner)
+                }
+                _ => (Flow::new(placed.band, rtl).span(0.0, draw.width(width)), CornerRadius::ZERO),
+            };
+            draw.data_fill(&PaintShape::Rect(bar, corner), color);
         }
         if self.corner_mark {
             let side = cx.style.sizes.handle;
@@ -190,8 +204,17 @@ impl ListRow<'_> {
 
     /// Paints the label, detail and wrapped lines in the label band; returns the bottom of the text, where the component
     /// under it (`below`) starts after a gap. `hue` is the label's ink when a colour from data inks it; `document` is
-    /// the height of the label laid out as document text, for a row of `document_rows`.
-    pub(super) fn paint_text(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, label: Rect, hue: Option<StyleColor>, document: Option<f32>) -> f32 {
+    /// the height of the label laid out as document text, for a row of `document_rows`. Also returns the rect of the
+    /// label's line, where a hosted label field shows, and the painted name's rect: the label's line as far as its text
+    /// reaches, or the whole label band when no plain text is painted.
+    pub(super) fn paint_text(
+        &self,
+        draw: &Draw<'_>,
+        cx: &Cx<'_, Self>,
+        label: Rect,
+        hue: Option<StyleColor>,
+        document: Option<f32>,
+    ) -> (f32, Rect, Rect) {
         let style = cx.style;
         let sizes = &style.sizes;
         let rtl = cx.env.direction().is_rtl();
@@ -200,11 +223,15 @@ impl ListRow<'_> {
             draw.layout(&run, self.text_block(label, sizes, 0.0).0.width())
         });
         let lines = wrapped.as_ref().map_or(0.0, |layout| sizes.gap + layout.size().y);
+        let band = label;
         let (label, mut top) = self.text_block(label, sizes, lines + self.below_height(sizes));
+        let label_height = self.label_field.as_ref().and_then(|field| field.size).map_or(sizes.label_line, |size| size.ideal.y);
+        let label_rect = Rect::from_min_size(Pos2::new(label.left(), top), Vec2::new(label.width(), label_height));
+        let mut name = band;
         // A heading's detail sits at the end of the label's line and the title is cut to what it leaves.
         let beside = match (&self.detail, self.heading) {
             (Some(detail), true) => {
-                let run = TextRun::new(detail.as_str()).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide();
+                let run = self.detail_run(detail).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide();
                 let shown = draw.layout(&run, label.width());
                 let x = if rtl { label.left() } else { label.right() - shown.size().x };
                 draw.galley(Pos2::new(x, top + (sizes.label_line - shown.size().y) / 2.0), &shown);
@@ -212,7 +239,7 @@ impl ListRow<'_> {
             }
             _ => 0.0,
         };
-        if !self.renaming && !self.label_has_field() {
+        if !self.renaming && !self.label_has_field() && self.label_field.is_none() {
             let muted = self.label_column(&self.cells).is_some_and(|column| self.muted.contains(column));
             let look = if muted { &style.cell_muted } else { &style.text };
             let ink = hue.unwrap_or_else(|| cx.resolve(&look.color));
@@ -233,6 +260,7 @@ impl ListRow<'_> {
                         let shown = draw.layout(&run, room.width());
                         let x = draw.text_x(room, &run, &shown);
                         draw.galley(Pos2::new(x, room.top()), &shown);
+                        name = Rect::from_x_y_ranges(x..=x + shown.size().x, band.y_range());
                         if self.underline == LabelUnderline::Dashed {
                             // The line runs under the shown (elided) text only.
                             let y = room.top() + shown.size().y;
@@ -251,14 +279,19 @@ impl ListRow<'_> {
                             }
                         }
                     } else {
-                        draw.text(room, &run);
+                        let shown = draw.text(room, &run);
+                        let x = draw.text_x(room, &run, &shown);
+                        name = Rect::from_x_y_ranges(x..=x + shown.size().x, band.y_range());
                     }
                 }
             }
         }
-        top += sizes.label_line;
+        top += self.label_height(sizes);
+        if self.progress_layout == ProgressLayout::Card {
+            top += self.progress_line(sizes);
+        }
         if let Some(detail) = self.detail.as_ref().filter(|_| self.detail_line()) {
-            let run = TextRun::new(detail.as_str()).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide();
+            let run = self.detail_run(detail).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide();
             draw.text(Rect::from_min_size(Pos2::new(label.left(), top), Vec2::new(label.width(), sizes.detail_line)), &run);
             top += sizes.detail_line;
         }
@@ -266,11 +299,18 @@ impl ListRow<'_> {
             let x = if rtl { label.right() - layout.size().x } else { label.left() };
             draw.galley(Pos2::new(x, top + sizes.gap), &layout);
         }
-        top + lines
+        (top + lines, label_rect, name)
     }
 }
 
 impl ListRow<'_> {
+    /// Builds the detail run consistently for measurement and painting.
+    pub(super) fn detail_run<'s>(&self, detail: &'s crate::runtime::env::Label) -> TextRun<'s> {
+        let mut span = Span::new(detail.as_str());
+        span.tabular = self.detail_tabular;
+        TextRun::spans(vec![span])
+    }
+
     /// The label as a run without its role and colour: its styled spans (`label_spans`) when it has them, else `label`
     /// as one span, every span italic under `italic` and underlined under a solid `underline`.
     pub(super) fn label_run<'s>(&'s self, label: &'s str) -> TextRun<'s> {
@@ -303,6 +343,19 @@ impl ListRow<'_> {
     pub(super) fn paint_cells(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
         let sizes = &cx.style.sizes;
         let rtl = cx.env.direction().is_rtl();
+        for (column, color) in &self.cell_swatches {
+            let room = if self.label_column(&self.cells) == Some(column) {
+                placed.label
+            } else if let Some((_, cell)) = self.cells.iter().find(|(key, _)| key == column) {
+                let cell = Rect::from_x_y_ranges(cell.x_range(), cx.rect.y_range());
+                Flow::new(cell, rtl).span(sizes.cell_inset, sizes.cell_room(cell.width()))
+            } else {
+                continue;
+            };
+            if let (Some(slot), _) = cell_swatch_room(room, rtl, sizes, true) {
+                ui.draw().icon(Rect::from_center_size(slot.center(), Vec2::splat(sizes.mark)), &IconSpec::swatch(*color));
+            }
+        }
         for (at, position, cell) in &placed.texts {
             let text = &self.texts[*at];
             let field = self.cell_fields.iter().any(|(column, _)| *column == text.column);
@@ -316,6 +369,8 @@ impl ListRow<'_> {
             } else {
                 Flow::new(cell, rtl).span(sizes.cell_inset, sizes.cell_room(cell.width()))
             };
+            let (_, rest) = cell_swatch_room(room, rtl, sizes, self.cell_swatches.iter().any(|(column, _)| *column == text.column));
+            room = rest;
             let run = self.cell_run(cx.style, *at).color(cx.resolve(&look.color));
             if field {
                 let width = ui.draw().layout(&run, f32::INFINITY).size().x;
@@ -402,6 +457,7 @@ impl ListRow<'_> {
                 let cell = Rect::from_x_y_ranges(cell.x_range(), band);
                 Flow::new(cell, rtl).span(sizes.cell_inset, sizes.cell_room(cell.width()))
             };
+            let (_, room) = cell_swatch_room(room, rtl, sizes, self.cell_swatches.iter().any(|(key, _)| key == column));
             let room = suffixes.iter().find(|(key, _)| key == column).map_or(room, |(_, width)| split_field_text(room, rtl, *width, sizes.gap).0);
             let height = size.ideal.y.min(room.height());
             let width = if link { size.ideal.x.min(room.width()) } else { room.width() };
@@ -409,6 +465,16 @@ impl ListRow<'_> {
             item.show(ui, cell_key(at), Rect::from_center_size(Pos2::new(slot.center().x, room.center().y), Vec2::new(width, height)));
         }
     }
+}
+
+fn cell_swatch_room(room: Rect, rtl: bool, sizes: &Sizes, has_swatch: bool) -> (Option<Rect>, Rect) {
+    if !has_swatch {
+        return (None, room);
+    }
+    let flow = Flow::new(room, rtl);
+    let slot = flow.span(0.0, sizes.icon.min(room.width()));
+    let used = (sizes.icon + sizes.gap).min(room.width());
+    (Some(slot), flow.span(used, room.width() - used))
 }
 
 /// Divides a cell's inset room into a field and its trailing text, in reading order.
