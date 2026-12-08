@@ -357,6 +357,21 @@ impl<'a> Slider<'a> {
         }
     }
 
+    /// Tells the host's release flag whether a primary press completed this pass.
+    fn report_release(&mut self, released: bool) {
+        if let Some(report) = &mut self.pointer_release {
+            **report = released;
+        }
+    }
+
+    /// Whether a part's primary press completed: read from the phase this pass starts with, before a retarget cancels it.
+    fn primary_released(cx: &Cx<'_, Self>) -> bool {
+        [Self::THUMB, TRACK]
+            .map(|key| cx.part(key).press.phase)
+            .iter()
+            .any(|phase| matches!(phase, PressPhase::Release { start, .. } if start.button == craft_behavior::PointerButton::Primary))
+    }
+
     /// Follows the edit target into this pass: a change ends the running gesture with `CancelReason::HostChanged`.
     /// Returns whether this pass's press is dead: open when the target changed, or ending in that pass, it neither moves
     /// nor sets the value of the new target until it ends.
@@ -478,15 +493,9 @@ impl Component for Slider<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        // A completed primary press is reported from the phase this pass starts with, before a retarget cancels it.
-        let released = [Self::THUMB, TRACK].map(|key| cx.part(key).press.phase).iter().any(|phase| {
-            matches!(phase, PressPhase::Release { start, .. }
-            if start.button == craft_behavior::PointerButton::Primary)
-        });
+        let released = Self::primary_released(cx);
         let dead = self.follow_target(cx);
-        if let Some(report) = &mut self.pointer_release {
-            **report = !dead && released;
-        }
+        self.report_release(!dead && released);
         let scale = self.track_scale();
         let bounds = (scale.min, scale.max);
         let along = self.along(cx.rect, cx.style, cx.flow);

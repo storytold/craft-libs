@@ -9,6 +9,7 @@ use crate::contract::{
 };
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
 use crate::runtime::focus::{FocusRequest, is_focused};
+use crate::runtime::frame;
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::runtime::memory::with_shown;
 use crate::runtime::pointer::press_state;
@@ -689,19 +690,21 @@ impl Component for SliderField<'_> {
         let field_view = look.field(&name, shown, Some(bind.check_of()), look.length_scale(&cx.env));
         let edit_target = self.edit_target;
         let can_focus = self.focus_after_slider && cx.resolved.enabled && !cx.resolved.read_only;
-        let pending_focus = with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| {
-            let requested = focus.requested_for.take().is_some_and(|(target, slider)| {
-                target == edit_target && press_state(&cx.core.ctx).press.is_none() && is_focused(&cx.core.ctx, slider)
+        // Only a field that hands focus on keeps the slot: the others never set a request, so they skip it. The key
+        // follows the flag, not `can_focus`, so toggling enabled or read-only does not change the number field's edit
+        // target (which would cancel its state).
+        let field_view = if self.focus_after_slider {
+            let (requested, revision) = with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| {
+                let requested = focus.requested_for.take().is_some_and(|(target, slider)| {
+                    target == edit_target && press_state(&cx.core.ctx).press.is_none() && is_focused(&cx.core.ctx, slider)
+                });
+                // An inert row discards the request, so it cannot fire when the row is writable again.
+                let requested = requested && can_focus;
+                if requested {
+                    focus.revision = focus.revision.wrapping_add(1);
+                }
+                (requested, focus.revision)
             });
-            if !can_focus {
-                return None;
-            }
-            if requested {
-                focus.revision = focus.revision.wrapping_add(1);
-            }
-            Some((requested, focus.revision))
-        });
-        let field_view = if let Some((requested, revision)) = pending_focus {
             // The slider already recorded the value edit. Start a fresh text session so editor Undo cannot
             // repeat that edit instead of undoing the dialog's latest step.
             let field_view = field_view.edit_target((edit_target, revision));
@@ -751,7 +754,7 @@ impl Component for SliderField<'_> {
             with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| {
                 focus.requested_for = Some((edit_target, dragged.response.id));
             });
-            cx.core.ctx.request_repaint();
+            frame::request_repaint(&cx.core.ctx);
         }
         self.out_of_range = typed.out_of_range.clone();
         let start = *self.range.start();

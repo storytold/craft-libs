@@ -215,28 +215,50 @@ fn a_pointer_press_after_slider_release_cancels_the_handoff() {
 
 #[trial]
 fn an_inert_slider_discards_its_pending_number_field_focus() {
-    let enabled = Rc::new(Cell::new(true));
-    let show_enabled = enabled.clone();
+    let read_only = Rc::new(Cell::new(false));
+    let shown = read_only.clone();
     let mut value = 20.0;
-    let mut other_value = Some(5.0);
     let mut fixture = Fixture::new(move |ui| {
-        Row::new().show(ui, |ui, _| {
-            SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).focus_after_slider().enabled(show_enabled.get()).show(ui);
-            NumberField::new("Other", Bind::bound(&mut other_value)).show(ui);
-        });
+        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0)
+            .layout(SliderFieldLayout::Inline)
+            .focus_after_slider()
+            .read_only(shown.get())
+            .show(ui);
     });
     fixture.settle();
     let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+    // The release asks for the handoff; the row turns read-only before the pass that would honour it, and the slider
+    // keeps its focus.
     fixture.press(&slider).release(&slider);
-    enabled.set(false);
+    read_only.set(true);
     fixture.settle();
-    let next = fixture.by_label("Other").expect("the other number field");
-    fixture.click(&next).settle();
-    assert_eq!(focused(&fixture), other("Other"));
+    read_only.set(false);
+    fixture.settle();
+    assert_eq!(focused(&fixture), size(Role::SLIDER), "the request made before the row went read-only is dropped");
+}
 
-    enabled.set(true);
-    fixture.settle();
-    assert_eq!(focused(&fixture), other("Other"));
+/// A slider field that hands focus on and one that does not treat a read-only flip alike: the typed text survives it.
+#[trial]
+fn toggling_read_only_keeps_a_handoff_fields_typed_text() {
+    for handoff in [false, true] {
+        let read_only = Rc::new(Cell::new(false));
+        let shown = read_only.clone();
+        let mut value = 20.0;
+        let mut fixture = Fixture::new(move |ui| {
+            let field = SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).layout(SliderFieldLayout::Stacked);
+            let field = if handoff { field.focus_after_slider() } else { field };
+            field.read_only(shown.get()).show(ui);
+        });
+        fixture.settle();
+        let caption = label(&fixture);
+        fixture.click(&caption).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("10+").settle();
+        read_only.set(true);
+        fixture.settle();
+        read_only.set(false);
+        fixture.settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "10+"), "the field keeps its typed text (handoff {handoff})");
+    }
 }
 
 /// An enabled inline slider field's tooltip describes both its parts: the slider Tab reaches first and the number field
@@ -343,7 +365,9 @@ fn a_fields_lead_stands_before_its_label_and_the_groups_labels_line_up() {
 fn changing_a_slider_fields_edit_target_clears_the_old_draft_with_equal_values() {
     use std::cell::Cell;
 
-    for layout in [SliderFieldLayout::Inline, SliderFieldLayout::Stacked] {
+    for (layout, handoff) in
+        [false, true].into_iter().flat_map(|handoff| [SliderFieldLayout::Inline, SliderFieldLayout::Stacked].map(|layout| (layout, handoff)))
+    {
         let target = Rc::new(Cell::new(0));
         let values = Rc::new([Cell::new(20.0), Cell::new(20.0)]);
         let (shown_target, shown_values) = (target.clone(), values.clone());
@@ -351,13 +375,14 @@ fn changing_a_slider_fields_edit_target_clears_the_old_draft_with_equal_values()
             let current = shown_target.get();
             let model = &shown_values[current];
             let mut value = model.get();
-            fn field(value: &mut f64, layout: SliderFieldLayout, current: usize) -> SliderField<'_> {
-                SliderField::new("Size", Bind::bound(value), 0.0..=100.0).layout(layout).edit_target(current).focus_after_slider()
+            fn field(value: &mut f64, layout: SliderFieldLayout, current: usize, handoff: bool) -> SliderField<'_> {
+                let field = SliderField::new("Size", Bind::bound(value), 0.0..=100.0).layout(layout).edit_target(current);
+                if handoff { field.focus_after_slider() } else { field }
             }
             if matches!(layout, SliderFieldLayout::Inline) {
-                Field::new("Size").show(ui, |ui, _| field(&mut value, layout, current).show(ui));
+                Field::new("Size").show(ui, |ui, _| field(&mut value, layout, current, handoff).show(ui));
             } else {
-                field(&mut value, layout, current).show(ui);
+                field(&mut value, layout, current, handoff).show(ui);
             }
             model.set(value);
         });

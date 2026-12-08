@@ -516,6 +516,8 @@ fn a_range_row_moves_and_snaps_by_its_step() {
     let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
     fixture.click_at(slider.center()).settle();
     assert_eq!(values.borrow().number("gain"), Some(0.0), "the middle of the track is on a step");
+    // A click on the track hands focus on to the number field; Tab returns it to the slider, which Right then steps.
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
     fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
     assert_eq!(values.borrow().number("gain"), Some(0.5), "Right moves one step");
 
