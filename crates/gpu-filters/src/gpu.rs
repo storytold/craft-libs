@@ -106,6 +106,11 @@ impl GpuFilters {
         // The pipelines leave the cache while a run uses them and go back only when the device
         // reported no error, so pipelines that failed are not used again.
         let cached = self.pipelines.lock().map_err(|_| device_error("the pipeline cache lock is poisoned"))?.take();
+        // The scopes need no lock across them: with wgpu's `std` feature (on in the workspace)
+        // a device keeps one error-scope stack per thread, and an error goes to the stack of the
+        // thread whose call raised it, so runs on other threads neither see these scopes nor
+        // catch this run's errors. The guards are not `Send`, so a run pops on the thread that
+        // pushed. `concurrent_runs_on_one_device_each_give_the_cpu_bytes` holds this.
         let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);

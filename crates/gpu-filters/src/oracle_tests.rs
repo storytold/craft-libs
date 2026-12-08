@@ -87,3 +87,74 @@ fn the_device_refuses_bad_parameters_as_the_cpu_does() {
     assert!(matches!(gpu.apply(&Filter::GaussianBlur { sigma: 1.0 }, 4, 5, &[&px]), Err(Error::Source { .. })));
     assert!(matches!(gpu.apply(&Filter::GaussianBlur { sigma: 1.0 }, 0, 4, &[&px]), Err(Error::Empty { .. })));
 }
+
+#[test]
+fn concurrent_runs_on_one_device_each_give_the_cpu_bytes() {
+    // Six threads run the three filters on one device at once while a seventh raises a
+    // validation error on the same device in a loop, inside its own error scope. If the runs
+    // shared one error-scope stack, a run would catch that error (or another run's) and fail, or
+    // the seventh thread would lose its own.
+    let Some((device, queue, name)) = device() else { return };
+    let gpu = GpuFilters::new(device.clone(), queue);
+    let (w, h) = (129, 70);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let (runs, caught) = std::thread::scope(|s| {
+        let raiser = s.spawn(|| {
+            let mut caught = 0u32;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                // A buffer cannot be mapped for both reading and writing without a feature.
+                let _ = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("invalid on purpose"),
+                    size: 4,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE,
+                    mapped_at_creation: false,
+                });
+                assert!(pollster::block_on(scope.pop()).is_some(), "the raising thread lost its own validation error");
+                caught += 1;
+            }
+            caught
+        });
+        let workers: Vec<_> = (0..6u64)
+            .map(|t| {
+                let gpu = &gpu;
+                s.spawn(move || {
+                    for round in 0..4u64 {
+                        let seed = 1000 + t * 10 + round;
+                        let (px, layer) = (noise(w, h, seed), hostile(w, h, seed + 500));
+                        match (t + round) % 3 {
+                            0 => {
+                                let filter = Filter::GaussianBlur { sigma: 2.5 };
+                                let on_device = gpu.apply(&filter, w, h, &[&px]).expect("device blur");
+                                let d = max_diff(&on_device, &cpu::apply(&filter, w, h, &[&px]).expect("cpu blur"));
+                                assert!(d <= 1, "thread {t} round {round}: the blur differs by {d}");
+                            }
+                            1 => {
+                                let filter = Filter::Lut(Box::new(random_lut(seed)));
+                                let on_device = gpu.apply(&filter, w, h, &[&px]).expect("device lut");
+                                assert_eq!(on_device, cpu::apply(&filter, w, h, &[&px]).expect("cpu lut"), "thread {t} round {round}: lut");
+                            }
+                            _ => {
+                                let filter = Filter::Composite { opacity: 0.75 };
+                                let inputs: [&[u8]; 2] = [&px, &layer];
+                                let on_device = gpu.apply(&filter, w, h, &inputs).expect("device over");
+                                assert_eq!(on_device, cpu::apply(&filter, w, h, &inputs).expect("cpu over"), "thread {t} round {round}: over");
+                            }
+                        }
+                    }
+                })
+            })
+            .collect();
+        // Every worker is joined before the raiser stops, so a failed worker cannot leave it running.
+        let runs: Vec<_> = workers.into_iter().map(|worker| worker.join()).collect();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        (runs, raiser.join())
+    });
+    for run in runs {
+        if let Err(panic) = run {
+            std::panic::resume_unwind(panic);
+        }
+    }
+    let caught = caught.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    eprintln!("concurrent runs on {name}: 24 runs matched the CPU while {caught} validation errors were raised beside them");
+}
