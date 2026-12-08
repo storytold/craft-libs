@@ -323,7 +323,7 @@ pub fn render_pdf_page(bytes: &[u8], page: usize, dpi: f64, limits: Limits) -> R
     }
     let doc = craft_pdf::open_slice(bytes, None).map_err(|error| Error::Decode(error.to_string()))?;
     let pages = doc.pages();
-    let page = pages.get(page).ok_or_else(|| Error::Decode(format!("the PDF has no page {}", page + 1)))?;
+    let page = pages.get(page).ok_or_else(|| Error::Decode(format!("the PDF has no page {}", page as u128 + 1)))?;
     // In 1/72..=1200/72, so the cast keeps its value.
     let scale = (dpi / 72.0) as f32;
     let options = craft_pdf::raster::Options { scale: [scale, scale], background: [255; 4], ..Default::default() };
@@ -460,6 +460,10 @@ mod format_tests {
         assert_eq!(at(20.0, 20.0), [255, 0, 0], "the square");
         assert_eq!(at(40.0, 40.0), [255, 255, 255], "the white page");
         assert!(render_pdf_page(&pdf, 3, 72.0, Limits::default()).is_err(), "no such page");
+        let Err(Error::Decode(message)) = render_pdf_page(&pdf, usize::MAX, 72.0, Limits::default()) else {
+            panic!("the last possible page index is an error");
+        };
+        assert_eq!(message, format!("the PDF has no page {}", usize::MAX as u128 + 1));
         assert!(render_pdf_page(&pdf, 0, f64::NAN, Limits::default()).is_err());
         let tight = Limits { max_raster_pixels: 100, ..Limits::default() };
         assert!(render_pdf_page(&pdf, 0, 72.0, tight).is_err(), "over the raster limit");
