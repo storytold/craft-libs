@@ -1,9 +1,12 @@
-//! `LinkedFields`: the ratio and equal rules, a typed edit keeping the gesture's starting ratio, and a change of edit
-//! target dropping the typed value.
+//! `LinkedFields`: the ratio and equal rules, a typed edit keeping the gesture's starting ratio, a change of edit
+//! target dropping the typed value, and captions beside the fields joining the label column of the group around.
 
 use craft_behavior::{EditEvent, Mixed};
-use craft_ui::contract::{Bind, Show as _};
+use craft_ui::contract::{Bind, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::form::{Field, FieldGroup};
+use craft_ui::layout_components::Row;
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::NumberField;
 use craft_ui::text::{LinkMode, LinkedFields, LinkedLayout};
 use egui::{Key, Modifiers};
 use std::cell::{Cell, RefCell};
@@ -192,6 +195,47 @@ fn changing_the_edit_target_records_an_equal_link_without_editing_values() {
         assert!(events.borrow().is_empty(), "selecting a linked target emits no edit");
         assert_eq!(values[1].get(), parts, "the linked target keeps its own values");
         assert_eq!(values[0].get(), same(20.0, 10.0));
+    }
+}
+
+/// In a field group, captions beside the fields take the group's label column: the linked fields start where the
+/// control of a field with a longer label does, and a field with a shorter label starts where the fields do, in a row
+/// that fills the width as well as directly in the group, in an inspector and in a form (whose captions draw a colon).
+/// The link stays after the fields.
+#[trial]
+fn captions_beside_the_fields_join_the_groups_label_column() {
+    let cases = [(["W", "H"], "Background"), (["Width", "Height"], "X")];
+    for ((captions, other), scheme) in cases.into_iter().flat_map(|case| [(case, LabelScheme::Inspector), (case, LabelScheme::Form)]) {
+        for layout in [LinkedLayout::Column, LinkedLayout::Columns] {
+            for in_row in [false, true] {
+                let mut fixture = Fixture::new(move |ui| {
+                    FieldGroup::new("Canvas").labels(scheme).show(ui, |ui, _| {
+                        let linked = || {
+                            LinkedFields::new("Size", Bind::given(same(20.0, 10.0)), Bind::given(true))
+                                .captions(captions)
+                                .layout(layout)
+                                .sizing(Sizing::FillWidth)
+                        };
+                        if in_row {
+                            Row::new().fill_width().show(ui, |ui, _| linked().show(ui));
+                        } else {
+                            linked().show(ui);
+                        }
+                        Field::new(other).show(ui, |ui, _| {
+                            NumberField::new(other, Bind::given(Some(1.0))).show(ui);
+                        });
+                    });
+                });
+                fixture.settle();
+                let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name:?} names a control")).rect;
+                let edge = rect(other).min.x;
+                let first = rect(captions[0]);
+                let case = format!("{captions:?} with {other:?}, {scheme:?}, {layout:?}, in a row {in_row}");
+                assert!((first.min.x - edge).abs() <= 0.5, "{case}: the first field starts at the group's control edge: {first:?} {edge}");
+                let link = rect("Maintain aspect ratio");
+                assert!(link.min.x >= first.max.x, "{case}: the link stays after the fields: {link:?} {first:?}");
+            }
+        }
     }
 }
 

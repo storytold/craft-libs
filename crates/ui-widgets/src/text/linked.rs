@@ -10,7 +10,6 @@ use crate::contract::{
     Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, GlyphLabel, LabelKind, MeasureCx, Outcome, PaintUi, Props as _,
     Remember as _, Role, SideLabel, WordSetCx as _,
 };
-use crate::primitives::TextRun;
 use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::{EditEvents, Flow, IconId, Metrics, Mixed, Proposal, Sense};
@@ -233,7 +232,9 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
     }
 
     /// Shows a caption with each field that also scrubs it, and names the field: inside the field at its start in the
-    /// `Row` layout, beside it in the others. Without captions a field is named by the group's label and its position.
+    /// `Row` layout, beside it in the others. A caption beside its field joins the label column of the field group
+    /// around (`PaintUi::labelled_in_column`), so the fields start at the group's control edge. Without captions a
+    /// field is named by the group's label and its position.
     #[must_use]
     pub fn captions(mut self, captions: [impl Into<Label>; N]) -> Self {
         self.captions = Some(captions.map(Into::into));
@@ -340,17 +341,17 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let group = cx.label();
         let words = cx.words::<LinkedWords>();
         let gap = cx.gap();
-        let colon = cx.layout(&TextRun::new(crate::contract::colon_of(&cx.words::<crate::runtime::words::CommonWords>()))).size().x;
+        // A caption inside the field is part of the field's measure; one beside it adds its label column and the gap.
+        let beside = |key, caption: &Label, side: &SideLabel| {
+            if side.layout == FieldLayout::Inside { 0.0 } else { cx.label_column(key, caption, side) + gap }
+        };
         let mut cell = Vec2::ZERO;
         for (i, value) in shown.iter().enumerate() {
             let mut field = self.field(i, &group, &words, cx.format(), *value);
-            // A caption inside the field is part of the field's measure; one beside it adds its own room.
             let (size, caption) = match &self.captions {
                 Some(captions) => {
                     let side = self.caption_side(Some(i), &captions[i]);
-                    let size = cx.labelled(("field", i), &side, &mut field, Proposal::Ideal);
-                    let beside = side.layout != FieldLayout::Inside;
-                    (size, if beside { cx.layout(&TextRun::new(captions[i].as_str())).size().x + colon + gap } else { 0.0 })
+                    (cx.labelled(("field", i), &side, &mut field, Proposal::Ideal), beside(("field", i), &captions[i], &side))
                 }
                 None => (cx.child(("field", i), &mut field, Proposal::Ideal), 0.0),
             };
@@ -361,9 +362,7 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
                 let mut field = self.scale_field(i, base[i], caption, shown[i]);
                 let side = self.caption_side(None, caption);
                 let size = cx.labelled(("scale", i), &side, &mut field, Proposal::Ideal);
-                let caption =
-                    if side.layout != FieldLayout::Inside { cx.layout(&TextRun::new(caption.as_str())).size().x + colon + gap } else { 0.0 };
-                cell = cell.max(Vec2::new(size.x + caption, size.y));
+                cell = cell.max(Vec2::new(size.x + beside(("scale", i), caption, &side), size.y));
             }
         }
         let link = cx.child("link", &mut link_toggle("", Bind::given(false)), Proposal::Ideal);
@@ -429,11 +428,11 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
                 let (i, scale) = self.view(i);
                 if let Some((base, caption)) = scale {
                     let field = self.scale_field(i, base, caption, shown[i]);
-                    ui.labelled(("scale", i), place(cell), caption.clone(), self.caption_side(None, caption), field.scrub_by_label())
+                    ui.labelled_in_column(("scale", i), place(cell), caption.clone(), self.caption_side(None, caption), field.scrub_by_label())
                 } else {
                     let field = self.field(i, &group, &words, cx.format(), shown[i]);
                     match &self.captions {
-                        Some(captions) => ui.labelled(
+                        Some(captions) => ui.labelled_in_column(
                             ("field", i),
                             place(cell),
                             captions[i].clone(),

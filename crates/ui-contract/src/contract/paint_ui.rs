@@ -172,6 +172,19 @@ impl PaintUi<'_> {
     /// label scope, scrub and the reset dot. The child gets the width the label leaves and its own height at the top
     /// of that rect, as in a labelled container's body, so the label lines up with its baseline on either path.
     pub fn labelled<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C) -> C::Output {
+        self.labelled_by(key, rect, label, side, child, false)
+    }
+
+    /// `labelled`, with a beside label that joins the label column of the group around the composite: in a field
+    /// group, or any container whose labelled rows share a label column, the label takes that column's width, so the
+    /// child starts at the group's control edge when `rect` starts at the row's start. Elsewhere it is `labelled`. The
+    /// composite measures the label's room with [`MeasureCx::label_column`](super::MeasureCx::label_column).
+    pub fn labelled_in_column<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C) -> C::Output {
+        self.labelled_by(key, rect, label, side, child, true)
+    }
+
+    /// The label step of `labelled`; `shared`: the label reads the group's label column instead of its own width.
+    fn labelled_by<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C, shared: bool) -> C::Output {
         let id = self.id.with(key);
         let env = Env::of(self.ui);
         let mut child = child;
@@ -181,7 +194,11 @@ impl PaintUi<'_> {
         let at = LeafLabel { id, owner: self.id, parent, row: rect, egui_cell: false, text: &label, side: &side, under: &under };
         let ctx = self.ui.ctx().clone();
         layout_memory::boundary(&ctx, true, || {
-            let placed = crate::layout::ColumnGroup::field(&mut *self.ui, |ui| label::leaf(ui, &env, &at, &mut child, None));
+            let placed = if shared {
+                label::leaf(&mut *self.ui, &env, &at, &mut child, None)
+            } else {
+                crate::layout::ColumnGroup::field(&mut *self.ui, |ui| label::leaf(ui, &env, &at, &mut child, None))
+            };
             let mut control = placed.control;
             if child.fills() != Some(craft_behavior::Axis::Y) {
                 let ideal = run::measure_under(&mut child, &*self.ui, Some(id), craft_behavior::Proposal::Ideal, Some(&under));
