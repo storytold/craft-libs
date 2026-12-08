@@ -513,6 +513,13 @@ pub(crate) fn popup_or_modal_open(ctx: &Context) -> bool {
     with_pass(ctx, |pass| pass.last.iter().any(|entry| !entry.exiting && entry.rank.takes_keys()))
 }
 
+/// The popups and modals shown last frame by rank, leaving out the layers that take keys only for their focus scope (a
+/// floating panel).
+pub(crate) fn popup_layers(ctx: &Context) -> Vec<Id> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
+    with_pass(ctx, |pass| pass.last.iter().filter(|entry| !entry.exiting && entry.rank.takes_keys()).map(|entry| entry.id).collect())
+}
+
 /// The popups of the running viewport shown last frame, not exiting: menus, lists and dropdowns; not modals, floating
 /// windows or bars. Each one's id, the rect it was opened from (its own rect for a float) and its rect, in screen space.
 pub fn open_popups(ctx: &Context) -> Vec<(Id, Rect, Rect)> {
