@@ -7,9 +7,10 @@ use craft_layers::ui::filter::{FilterBy, LayerFilter, LayerFilterBar};
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::options::LayersSettings;
 use craft_layers::ui::panel::LayersPanel;
-use craft_theme::{Contrast, Mode, Rgba, ThemeId, relative_luminance};
-use craft_ui::contract::{Bind, Tracked};
-use craft_ui::runtime::env::{Env, with_env};
+use craft_theme::{ColorToken, Contrast, Mode, Rgba, ThemeId, relative_luminance};
+use craft_ui::contract::{Bind, ShowContainer as _, Tracked};
+use craft_ui::layout_components::Stack;
+use craft_ui::runtime::env::{Env, ThemeScope, with_env};
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Rect, Shape, vec2};
@@ -140,4 +141,38 @@ fn the_filter_separator_spans_the_panel_is_one_pixel_and_hides_with_the_row() {
         assert!(fixture.by_label("Kind filter type").is_none(), "Show Filters off hides the row");
         assert_eq!(full_rule_count(&mut fixture) + 1, before, "Show Filters off removes only its separator");
     }
+}
+
+#[trial]
+fn the_filter_separator_keeps_visible_ink_when_the_surfaces_match() {
+    let mut def = craft_theme::builtins()[0].clone();
+    let surface = Rgba::rgb(0x53, 0x53, 0x53);
+    let divider = Rgba::rgb(0xee, 0xee, 0xee);
+    def.pins.dark = [
+        (ColorToken::SurfacePanel, surface),
+        (ColorToken::SurfaceSunken, surface),
+        (ColorToken::SurfaceBackground, surface),
+        (ColorToken::LineDivider, divider),
+    ]
+    .into_iter()
+    .collect();
+    let scope = ThemeScope::new().theme(std::sync::Arc::new(def)).mode(Mode::Dark).contrast(Contrast::Standard);
+    let tree = Tracked::new(FakeLayers::sample());
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().theme(scope.clone()).show(ui, |ui, _| {
+            let env = Env::of(ui);
+            let colors = &env.tokens.tokens().color;
+            assert_eq!(colors.surface.panel, surface);
+            assert_eq!(colors.surface.sunken, surface);
+            assert_eq!(colors.surface.background, surface);
+            assert_eq!(colors.line.divider, divider);
+            let _ = LayersPanel::new(&tree).show(ui);
+        });
+    });
+    fixture.room(vec2(400.0, 560.0)).settle();
+    let filter = fixture.by_label("Kind filter type").expect("the filter row").rect;
+    let opacity = fixture.by_label("Opacity").expect("the blend row").rect;
+    assert!(fixture.frame_shapes().iter().any(|shape| matches!(shape, Shape::LineSegment { points, stroke }
+        if points[0].y == points[1].y && points[0].y > filter.bottom() && points[0].y < opacity.top()
+            && (points[1].x - points[0].x).abs() >= filter.width() && stroke.color == color(divider))));
 }

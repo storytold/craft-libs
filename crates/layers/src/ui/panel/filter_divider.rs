@@ -38,14 +38,17 @@ impl Component for FilterDivider {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: FilterDividerStyleKey) -> FilterDividerStyle {
-        // Some themes use a light divider on dark panels; this measured row needs a darker rule.
+        // Prefer a darker rule when the theme supplies one. Keep the divider ink when the fallback
+        // surfaces match the panel or are lighter, so a custom theme can still show the separator.
         let colors = &cx.tokens.color;
         let divider = colors.line.divider;
-        let color = if relative_luminance(divider) < relative_luminance(colors.surface.panel) {
+        let panel_luminance = relative_luminance(colors.surface.panel);
+        let color = if relative_luminance(divider) < panel_luminance {
             divider
         } else {
             [colors.surface.sunken, colors.surface.background]
                 .into_iter()
+                .filter(|candidate| relative_luminance(*candidate) < panel_luminance)
                 .min_by(|a, b| relative_luminance(*a).total_cmp(&relative_luminance(*b)))
                 .unwrap_or(divider)
         };
