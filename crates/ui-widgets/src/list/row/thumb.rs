@@ -12,6 +12,9 @@ use egui::{Rect, Response};
 use std::any::Any;
 use std::sync::Arc;
 
+/// The height the aspect's shape is measured at: only the proportion counts, so any finite positive height does.
+const UNIT_HEIGHT: f32 = 1.0;
+
 /// The width of a thumbnail as a multiple of its height.
 #[derive(Clone, Copy, Debug, PartialEq, crate::contract::MemoProps, crate::contract::PlainData)]
 pub struct ThumbAspect(f32);
@@ -38,10 +41,10 @@ impl ThumbAspect {
         self.0 * height
     }
 
-    /// The rect inside `cell` that shows a picture of this aspect whole, as large as fits and centred; empty at the
-    /// centre for a cell with no width.
+    /// The rect inside `cell` that shows a picture of this aspect whole, as large as fits and centred. A cell with no
+    /// width or no height leaves an empty rect at its centre; a cell unbounded on one axis is fitted by the other.
     pub fn fit_in(self, cell: Rect) -> Rect {
-        crate::primitives::fit_rect(cell, egui::Vec2::new(self.of(cell.height()), cell.height()))
+        crate::primitives::fit_rect(cell, egui::Vec2::new(self.of(UNIT_HEIGHT), UNIT_HEIGHT))
     }
 }
 

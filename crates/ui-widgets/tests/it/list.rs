@@ -3292,8 +3292,18 @@ fn thumb_aspect_fits_its_page_inside_a_cell() {
         let touches = (fitted.width() - cell.width()).abs() < tol || (fitted.height() - cell.height()).abs() < tol;
         assert!(touches, "ratio {ratio}: touches one axis of the cell");
     }
-    let squeezed = egui::Rect::from_center_size(egui::pos2(5.0, 7.0), Vec2::new(0.0, 100.0));
-    let none = ThumbAspect::SQUARE.fit_in(squeezed);
-    assert!(none.width() <= 0.0 && none.height() <= 0.0, "no width, nothing shown: {none:?}");
-    assert!((none.center() - squeezed.center()).length() < 1e-3, "and it sits at the cell's centre");
+    for size in [Vec2::new(0.0, 100.0), Vec2::new(200.0, 0.0), Vec2::ZERO] {
+        let squeezed = egui::Rect::from_center_size(egui::pos2(5.0, 7.0), size);
+        let none = ThumbAspect::from_ratio(2.0).fit_in(squeezed);
+        assert!(none.width() <= 0.0 && none.height() <= 0.0, "{size:?}: nothing shown: {none:?}");
+        assert!((none.center() - squeezed.center()).length() < 1e-3, "{size:?}: it sits at the cell's centre");
+    }
+    // A cell unbounded in height is fitted by its width; a huge ratio does not overflow either.
+    let tall = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(200.0, f32::INFINITY));
+    for ratio in [2.0_f32, f32::MAX] {
+        let fitted = ThumbAspect::from_ratio(ratio).fit_in(tall);
+        assert!(![fitted.min.x, fitted.min.y, fitted.max.x, fitted.max.y].iter().any(|v| v.is_nan()), "ratio {ratio}: no NaN: {fitted:?}");
+    }
+    let fitted = ThumbAspect::from_ratio(2.0).fit_in(tall);
+    assert!((fitted.width() - tall.width()).abs() < 1e-3, "fitted by the width: {fitted:?}");
 }
