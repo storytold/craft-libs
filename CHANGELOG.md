@@ -13,7 +13,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   of the last verified file, and a resolved location that is never saved). Bundle export clears `reference`, since the
   bundle's WAV is a new managed file.
 - `FileFormat` gains `Mxf`, set by hosts for audio read from an MXF file. A session holding one declares format
-  version 3 (`Session::FORMAT_VERSION` is now 3), so older readers refuse it by version.
+  version 3 (`Session::FORMAT_VERSION` is now 3), so older readers refuse it by version. So does a session with a
+  source linked in place (`reference.external`), which an older build would otherwise save as managed media.
 - Breaking: code that builds a `Source` with a struct literal must add the three fields (SoundCraft, about eight places,
   at its next pin). No exhaustive `match` on `FileFormat` breaks there. Part of storytold/soundcraft#1946.
 

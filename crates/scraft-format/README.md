@@ -19,7 +19,10 @@ instrument's auxiliary output bus, used as a track input), which serializes an e
 parse — those files declare 2. A reader refuses anything above `Session::FORMAT_VERSION` with
 `SessionError::Version`, so an older build fails such files with the newer-version message rather
 than a generic parse error. A source whose `format` is `Mxf` (audio read from an MXF file) is
-likewise unknown to v1 and v2 readers, so those files declare 3.
+likewise unknown to v1 and v2 readers, so those files declare 3. A source linked in place
+(`reference.external`) also declares 3: a v1 or v2 reader would open it but drop the link on save,
+and the file would come back as managed media. Identities and digests alone keep the lower version,
+since losing them on an older build's save is harmless.
 
 The application still maps sessions to UI state, engine state, media paths and audio pools. The
 session schema and its format-specific parsing, writing, sanitization and validation live here.

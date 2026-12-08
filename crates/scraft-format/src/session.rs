@@ -419,6 +419,11 @@ impl Session {
     /// A source in `FileFormat::Mxf` is unreadable to v1 and v2.
     const MXF_SOURCE_VERSION: u32 = 3;
 
+    /// A source linked in place (`SourceReference::external`). v1 and v2 readers ignore the
+    /// field and would drop it on save, so the file would reopen as managed media the host may
+    /// rewrite or move.
+    const EXTERNAL_SOURCE_VERSION: u32 = 3;
+
     pub fn new(name: impl Into<String>, sample_rate: SampleRate) -> Self {
         let mut s = Session {
             format_version: Self::BASE_FORMAT_VERSION,
@@ -776,15 +781,14 @@ impl Session {
     /// The lowest format version that can read this document back. `Route::Instrument` and
     /// `FileFormat::Mxf` write enum tags older readers do not know, so a file holding one
     /// declares the version that added it: an older reader then refuses it with
-    /// `SessionError::Version` rather than a generic parse error.
+    /// `SessionError::Version` rather than a generic parse error. A linked source declares
+    /// v3 too: an older reader would read it, but saving from it would drop the link.
+    /// Identities and digests stay readable by older builds, which only lose them on save.
     fn saved_format_version(&self) -> u32 {
-        if self.sources.iter().any(|s| s.format == crate::FileFormat::Mxf) {
-            Self::MXF_SOURCE_VERSION
-        } else if self.uses_instrument_routes() {
-            Self::INSTRUMENT_ROUTE_VERSION
-        } else {
-            Self::BASE_FORMAT_VERSION
-        }
+        let needs = |version: u32, used: bool| if used { version } else { Self::BASE_FORMAT_VERSION };
+        needs(Self::MXF_SOURCE_VERSION, self.sources.iter().any(|s| s.format == crate::FileFormat::Mxf))
+            .max(needs(Self::EXTERNAL_SOURCE_VERSION, self.sources.iter().any(|s| s.reference.external)))
+            .max(needs(Self::INSTRUMENT_ROUTE_VERSION, self.uses_instrument_routes()))
     }
 
     /// Any `Route::Instrument` on a track's input, output or send.
@@ -1409,11 +1413,15 @@ mod tests {
             "channels": 1, "frames": 240, "sample_rate": 48000, "format": "Wav"});
         session.sources.push(serde_json::from_value(old).unwrap());
         assert!(!session.to_json().unwrap().contains("\"reference\""), "a managed, unverified source writes nothing new");
+        let declared = |s: &Session| serde_json::from_str::<serde_json::Value>(&s.to_json().unwrap()).unwrap()["format_version"].as_u64();
+        session.sources[0].reference.digest = Some([0x5a; 32]);
+        assert_eq!(declared(&session), Some(u64::from(Session::BASE_FORMAT_VERSION)), "a digest alone stays readable by older builds");
         let source = &mut session.sources[0];
         source.reference.external = true;
-        source.reference.digest = Some([0x5a; 32]);
         source.reference.location = Some(Ok("/Volumes/Stage/dialogue.wav".into()));
-        let back = Session::from_json(&session.to_json().unwrap()).unwrap();
+        let text = session.to_json().unwrap();
+        assert_eq!(declared(&session), Some(u64::from(Session::EXTERNAL_SOURCE_VERSION)), "an older build would drop the link on save");
+        let back = Session::from_json(&text).unwrap();
         let reference = &back.sources[0].reference;
         assert!(reference.external);
         assert_eq!(reference.digest, session.sources[0].reference.digest);
