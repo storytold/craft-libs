@@ -196,6 +196,9 @@ fn posted(message: u32, w_param: usize, l_param: isize) {
 /// `WM_POINTERLEAVE` matter here; down, update and up are posted and reach [`posted`].
 #[cfg(windows)]
 fn sent(message: u32, w_param: usize) {
+    // The WinTab reader takes the driver's context notices, which are sent, from here.
+    #[cfg(feature = "wintab")]
+    crate::wintab::on_sent(message, w_param);
     match message {
         WM_POINTERENTER => handle_pointer_message(message, w_param, craft_win32::pointer_hooks::pen_flags),
         WM_POINTERLEAVE => handle_pointer_message(message, w_param, |_| None),
