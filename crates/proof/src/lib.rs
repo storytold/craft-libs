@@ -775,6 +775,19 @@ fn check_text_once(text: &str, spans: &[(Range<usize>, ProofLang)], opts: &Optio
         let k = merged.partition_point(|(r, _)| r.end <= i);
         merged.get(k).filter(|(r, _)| r.start <= i).map_or(default, |s| s.1)
     };
+    // Is all of `s..e` in `lang`? Every span that intersects it, and any gap between spans (the
+    // default language), must be.
+    let range_is = |s: usize, e: usize, lang: ProofLang| -> bool {
+        let e = e.max(s + 1);
+        let mut pos = s;
+        for (r, l) in merged.iter().filter(|(r, _)| r.end > s && r.start < e) {
+            if (r.start > pos && default != lang) || *l != lang {
+                return false;
+            }
+            pos = pos.max(r.end);
+        }
+        pos >= e || default == lang
+    };
     let mut v: Vec<Issue> = spelling_issues(text, lang_at, opts);
     if !grammar {
         v.sort_by_key(|i| (i.start, i.end));
@@ -796,8 +809,8 @@ fn check_text_once(text: &str, spans: &[(Range<usize>, ProofLang)], opts: &Optio
     for lang in langs {
         let found = grammar_in(text, lang, !list_item);
         // An edit that runs into text of another language (`til bake` over «Bytt til» + English
-        // «bake mode») is not this language's to make.
-        v.extend(found.into_iter().filter(|i| lang_at(i.start) == lang && lang_at(i.end.saturating_sub(1).max(i.start)) == lang));
+        // «bake mode», or `p. g. a.` with an English middle) is not this language's to make.
+        v.extend(found.into_iter().filter(|i| range_is(i.start, i.end, lang)));
     }
     v.sort_by_key(|i| (i.start, i.end));
     v

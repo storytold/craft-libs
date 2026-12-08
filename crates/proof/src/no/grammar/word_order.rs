@@ -43,7 +43,7 @@ fn doubled_auxiliary(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
         let before = k
             .checked_sub(1)
             .and_then(|p| ws.get(p))
-            .filter(|(_, e)| text.get(*e..*a0).is_some_and(|gap| gap == " "))
+            .filter(|(_, e)| text.get(*e..*a0).is_some_and(|gap| gap.chars().all(char::is_whitespace)))
             .and_then(|(s, e)| text.get(*s..*e));
         if matches!(lower0.as_str(), "er" | "var") && before.is_some_and(|b| matches!(b.to_lowercase().as_str(), "det" | "den")) {
             continue;

@@ -995,3 +995,10 @@ fn stor_agrees_with_the_article() {
     assert!(found.is_empty() || found.iter().any(|(c, _)| c.contains("stor")), "{found:?}");
     assert!(agreement("Hun kjøpte et stort hus.", nb()).is_empty());
 }
+
+#[test]
+fn a_cleft_keeps_its_clause_across_extra_spaces() {
+    let text = "Jeg vet hva det  er du er redd for.";
+    let issues = check_in(text, nb(), false);
+    assert!(issues.iter().all(|i| !text[i.start..i.end].contains("er du")), "{issues:?}");
+}
