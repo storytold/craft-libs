@@ -96,14 +96,11 @@ impl Lazy {
         // The child is not part of its body's transcript: in a real run it counts there by its extent, whether it
         // runs or not, so what scrolls into reach does not change the body's content.
         let real = !sizing && !crate::runtime::measure::active(&ctx);
-        // A memoized view whose content filled the axis the body around it shares holds children that fill that body:
-        // each takes its share of the body's room (`Scoped::start_view_room`), which its place holds, so a new share
-        // runs it.
-        let share = env
-            .shares()
-            .filter(|_| memo && real)
-            .and_then(|axis| lazy::fills(&ctx, id, sizing).filter(|(along, _)| *along == axis))
-            .and_then(|(axis, _)| crate::layout::fill_share(&env, axis));
+        // A memoized view whose content filled the axis the body around it shares is one of the children that fill
+        // that body: a real run shows it in its share, its content's weight times the share of one, as the body gives a
+        // child that fills it directly.
+        let pre_fills = env.shares().filter(|_| memo && real).and_then(|axis| lazy::fills(&ctx, id, sizing).filter(|(along, _)| *along == axis));
+        let share = pre_fills.and_then(|(axis, weight)| crate::layout::fill_share(&env, axis).map(|share| (axis, share * weight)));
         // A memoized view is one unit of the shrinking row around it. A row that narrows it gives it at most the width
         // its measuring run settled on, the room its place then holds, so a new width runs it. A view the row does not
         // narrow shows as in no room, in the row's flow region: its room does not follow its own content's width, so a
@@ -130,6 +127,11 @@ impl Lazy {
                 crate::contract::queue_child_reveal(&ctx, view.owner, id);
             }
             if let Decision::Skip(size) = lazy::decide(&ctx, id, &view, at, sizing, estimate) {
+                if share.is_none()
+                    && let Some((axis, weight)) = pre_fills
+                {
+                    crate::layout::ask_fill_share(&ctx, &env, axis, weight);
+                }
                 let (slot, reported) = skipped_slot(&ctx, id, size, wrap_line.and_then(|line| line.height).filter(|_| real));
                 let took = place_skipped(ui, &env, (id, memo), view_rect(ui, &env, available, slot), (size, reported.y));
                 if real {
@@ -173,6 +175,11 @@ impl Lazy {
         if let Some(lazy::Replay { size, fills, content_fills, content_facts, handed, rect: ran_at, shift }) = settled
             && audited.is_none()
         {
+            if share.is_none()
+                && let Some((axis, weight)) = pre_fills
+            {
+                crate::layout::ask_fill_share(&ctx, &env, axis, weight);
+            }
             // A real replay is where the run's content went, moved with the room.
             // A measuring replay selects its line with the extent it returns, which can differ from the last run's.
             let rect = if real { ran_at } else { view_rect(ui, &env, available, size) };
@@ -540,7 +547,7 @@ fn place_unit(ui: &mut Ui, env: &Env, (shrink, fills, ran): (Option<Shrink>, Opt
     }
     let took = place_view(ui, env, rect, own);
     if let (Axis::X, Some(Shrink::Count(row))) = (axis, shrink) {
-        crate::layout::report_shrink(&ctx, row, id, rect.width(), rect.width(), Some((rect.width(), rect.width())), (false, None));
+        crate::layout::report_shrink_floor(&ctx, row, id, rect.width(), rect.width(), None);
     }
     took
 }
