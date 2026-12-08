@@ -788,6 +788,30 @@ fn a_complete_lister_hides_the_unnamed_system_fonts_which_still_resolve() {
     assert_eq!(cat.listed_families().len(), 6, "{:?}", cat.listed_families());
 }
 
+/// A link inside a folder a complete lister names lists the font it leads to, also when that font lies outside the
+/// folder and the walk of the font folders found the folder or the font first.
+#[cfg(unix)]
+#[test]
+fn a_complete_lister_lists_the_fonts_linked_from_a_named_folder() {
+    let root = temp("complete-links");
+    let env = FontEnv { os: Os::MacOs, root: root.clone(), home: Some(root.join("home")), ..Default::default() };
+    let fonts = root.join("System/Library/Fonts");
+    let outside = root.join("available");
+    let inside = fonts.join("Named");
+    write(&fonts.join("Targets/Outer.ttf"), font(&spec("Outer Sans", "Regular", 400)));
+    write(&fonts.join("Targets/Inner.ttf"), font(&spec("Inner Sans", "Regular", 400)));
+    write(&fonts.join("Hidden.ttf"), font(&spec("Hidden Sans", "Regular", 400)));
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&inside).unwrap();
+    std::os::unix::fs::symlink(fonts.join("Targets/Outer.ttf"), outside.join("Outer.ttf")).unwrap();
+    std::os::unix::fs::symlink(fonts.join("Targets/Inner.ttf"), inside.join("Inner.ttf")).unwrap();
+    let named = vec![outside, inside];
+    let cat = Catalog::new(env).with_font_service(false).with_complete_lister(Arc::new(move || named.clone()));
+
+    assert_eq!(&*cat.listed_families(), ["Inner Sans", "Outer Sans"]);
+    assert!(cat.resolve("Hidden Sans", "Regular").is_some_and(|(f, _)| f.is_hidden()));
+}
+
 #[test]
 fn static_faces_do_not_count_toward_the_added_face_limit() {
     let root = temp("static-limit");

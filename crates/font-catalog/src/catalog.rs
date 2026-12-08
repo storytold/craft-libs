@@ -1157,7 +1157,8 @@ impl Catalog {
             seen_dirs: HashSet::new(),
             seen_files: HashSet::new(),
             named_files: HashSet::new(),
-            named_dirs: Vec::new(),
+            named_dirs: HashSet::new(),
+            named_roots: Vec::new(),
             entries: 0,
             dirs: Vec::new(),
             files: Vec::new(),
@@ -1166,7 +1167,7 @@ impl Catalog {
         let mut store_dirs = Vec::new();
         for (root, source) in &roots {
             let first = walk.dirs.len();
-            walk.dir(root, *source, 0);
+            walk.dir(root, *source, 0, false);
             if *source == Source::Store {
                 store_dirs.extend(walk.dirs.iter().skip(first).cloned());
             }
@@ -1175,8 +1176,8 @@ impl Catalog {
         for file in named {
             if file.is_dir() {
                 let key = walk.key(&file);
-                walk.named_dirs.push(key);
-                walk.dir(&file, Source::System, 0);
+                walk.named_roots.push(key);
+                walk.dir(&file, Source::System, 0, true);
                 continue;
             }
             if let Some(parent) = file.parent()
@@ -1184,7 +1185,7 @@ impl Catalog {
             {
                 walk.dirs.push((parent.to_path_buf(), modified(parent)));
             }
-            walk.file(file, Source::System, true);
+            walk.file(file, Source::System, true, true);
         }
 
         let mut files = HashMap::new();
@@ -1257,10 +1258,13 @@ struct Walk {
     confined: Vec<PathBuf>,
     seen_dirs: HashSet<PathBuf>,
     seen_files: HashSet<PathBuf>,
-    /// The keys of the files a lister or the font service named, also those the folder walk found first.
+    /// The keys of the files a lister or the font service named or that were found in a folder one named, also those
+    /// the folder walk found first.
     named_files: HashSet<PathBuf>,
+    /// The keys of the folders listed as part of a folder a lister or the font service named.
+    named_dirs: HashSet<PathBuf>,
     /// The keys of the folders a lister or the font service named.
-    named_dirs: Vec<PathBuf>,
+    named_roots: Vec<PathBuf>,
     entries: usize,
     dirs: Vec<(PathBuf, Option<SystemTime>)>,
     /// Each file with its key, where it was found and whether a lister named it.
@@ -1278,18 +1282,28 @@ impl Walk {
         self.confined.iter().any(|dir| key.starts_with(dir))
     }
 
-    fn dir(&mut self, dir: &Path, source: Source, depth: usize) {
+    /// Walks `dir` and its subfolders. With `named` (a folder a lister or the font service named) every file found in
+    /// it counts as named, a link's target outside the folder included, and a folder the walk of the font folders
+    /// already listed is listed again to mark its files.
+    fn dir(&mut self, dir: &Path, source: Source, depth: usize, named: bool) {
         let key = self.key(dir);
         let confined = self.confined(&key);
-        if !self.seen_dirs.insert(key) {
+        let new = self.seen_dirs.insert(key.clone());
+        let newly_named = named && self.named_dirs.insert(key);
+        if !new && !newly_named {
             return;
         }
         // Stamped before it is listed: a font installed meanwhile changes it after this.
-        self.dirs.push((dir.to_path_buf(), modified(dir)));
+        if new {
+            self.dirs.push((dir.to_path_buf(), modified(dir)));
+        }
         let Ok(entries) = std::fs::read_dir(dir) else { return };
         let mut paths: Vec<(PathBuf, bool)> = Vec::new();
         for e in entries.flatten() {
-            self.entries += 1;
+            // Listing a folder again to mark its files counts nothing more toward the limit.
+            if new {
+                self.entries += 1;
+            }
             if self.entries > MAX_ENTRIES {
                 break;
             }
@@ -1305,17 +1319,19 @@ impl Walk {
         for (path, is_dir) in paths {
             if is_dir {
                 if depth < MAX_DEPTH {
-                    self.dir(&path, source, depth + 1);
+                    self.dir(&path, source, depth + 1, named);
                 }
             } else {
-                self.file(path, source, false);
+                self.file(path, source, false, named);
             }
         }
     }
 
-    fn file(&mut self, path: PathBuf, source: Source, by_name: bool) {
+    /// Records the file at `path` once. `by_name` is a file a lister named, read whatever its name; `named` is one
+    /// found in a folder a lister named.
+    fn file(&mut self, path: PathBuf, source: Source, by_name: bool, named: bool) {
         let key = self.key(&path);
-        if by_name {
+        if by_name || named {
             self.named_files.insert(key.clone());
         }
         if self.seen_files.insert(key.clone()) {
@@ -1323,9 +1339,9 @@ impl Walk {
         }
     }
 
-    /// Whether a lister or the font service named the file with `key`, or a folder holding it.
+    /// Whether a lister or the font service named the file with `key`, a folder it was found in or a folder holding it.
     fn is_named(&self, key: &Path) -> bool {
-        self.named_files.contains(key) || self.named_dirs.iter().any(|dir| key.starts_with(dir))
+        self.named_files.contains(key) || self.named_roots.iter().any(|dir| key.starts_with(dir))
     }
 }
 
