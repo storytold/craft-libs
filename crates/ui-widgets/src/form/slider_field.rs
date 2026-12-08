@@ -696,10 +696,16 @@ impl Component for SliderField<'_> {
         let field_view = look.field(&name, shown, Some(bind.check_of()), look.length_scale(&cx.env));
         // A read-only field's track is read-only too: no press on it edits the value, whatever `track_press` is, and an
         // inert composite arms no first-Down gesture in its child for a later writable release.
-        let slider = look.slider(&name, look.on_track(shown), Some(bind.check_of()), face).read_only(cx.resolved.read_only);
-        let (slider, field_view) = match cx.resolved.automation_key {
-            Some(key) => (slider.automation_key(key), field_view.automation_key(crate::runtime::access::part_key(key, "field"))),
-            None => (slider, field_view),
+        let slider_at = |value| {
+            let slider = look.slider(&name, look.on_track(value), Some(bind.check_of()), face).read_only(cx.resolved.read_only);
+            match cx.resolved.automation_key {
+                Some(key) => slider.automation_key(key),
+                None => slider,
+            }
+        };
+        let field_view = match cx.resolved.automation_key {
+            Some(key) => field_view.automation_key(crate::runtime::access::part_key(key, "field")),
+            None => field_view,
         };
         let (typed, dragged) = match self.layout {
             // The label step puts the caption at the line's start and the field in the number cell at its end.
@@ -709,9 +715,16 @@ impl Component for SliderField<'_> {
                     None => field_view,
                 };
                 let typed = ui.labelled("field", place(field), name.clone(), SideLabel::new().layout(FieldLayout::Line).scrub(true), field_view);
-                (typed, ui.child("slider", place(track), slider))
+                // The Properties view can replay this pass while the draft is open. Show the numeric child's
+                // applied value on the track in the same pass, including when a cancel restores the starting value.
+                let track_value = match &typed.shown {
+                    Some(Mixed::Same(value)) if self.live_whole_input => shown_of(value.as_ref().as_ref()),
+                    _ => shown,
+                };
+                (typed, ui.child("slider", place(track), slider_at(track_value)))
             }
             SliderFieldLayout::Inline => {
+                let slider = slider_at(shown);
                 let slider = match cx.resolved.tooltip {
                     Some(tooltip) => slider.tooltip(tooltip.clone()),
                     None => slider,
