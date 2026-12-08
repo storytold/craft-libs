@@ -145,9 +145,12 @@ limits header and Pango's markup implementation. The retrieved excerpts are
 distinct from requests for which the response evidence is incomplete.
 The excerpts establish implementation-source exposure. They do not establish
 which lines of the shared parser were influenced or whether any code was copied.
-The text-direction branches introduced in this part of the stack need an
-independent clean-room review. The retained records do not establish who wrote
-those branches or what material the author had seen.
+The retained records do not establish who wrote the direction branches or
+what material the author had seen. This PR defers the modern and legacy typed
+text readers, including direction and markup interpretation. Callers can
+retrieve the unchanged payloads through the generic layer property and
+parasite scans. A future typed reader needs an independently reviewed source
+record and implementation before it is exposed.
 
 In the attributed corpus revision
 above, the GIMP 3.2.6 file `gimp/text-unicode-fixed-markup.xcf` contains a
@@ -168,19 +171,16 @@ direction form. The following parts are still unverified:
 - The role-based transfer labels for masks, saved/current-selection channels
   and floating gray layers, including the nonlinear-U8 distinctions.
 
-The current implementation and synthetic tests express those choices, but
-tests constructed from the same assumptions are not independent conformance
-evidence. Their framing/budget/cancellation checks do not establish the source
-of the underlying grammar or transfer facts. The earlier review's statement
-that GIMP 3.2.8 drawable formats were checked does not identify a permitted
-observation record or public reference and is not treated as proof here.
+Synthetic tests from the deferred text reader did not establish format
+conformance. The remaining sample-transfer tests cover reader behavior and
+limits, but do not establish the underlying transfer facts. The earlier
+statement that GIMP 3.2.8 drawable formats were checked does not identify a
+permitted observation record or public reference.
 
-A permitted public document or an attributed original-file observation is
-still needed for each group above. The generic record, path and metadata APIs
-can be reviewed separately. Maintainers need to decide the scope of an
-independent reimplementation or whether to defer the affected behavior until
-its source evidence is sufficient. The existing documentation and corpus
-records do not resolve that decision.
+The text and sample-transfer evidence gaps listed above remain part of the
+historical record. The generic record, path and metadata APIs are independent
+of the deferred text grammar. The existing sample-transfer policy still
+requires independent evidence for any conformance claim.
 
 The source visitor delivers stored bytes without applying transfer curves. Its
 `transfer_is_assumed` flag discloses assumptions for some drawable roles; it is
