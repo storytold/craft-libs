@@ -709,11 +709,8 @@ fn candle_width_and_distance_set_the_take_columns() {
 /// candle. Unpinned, the thumbnail scrolls with its anchor row.
 #[trial]
 fn pinned_setups_stay_in_view_while_their_candles_are() {
-    let lines: Vec<&'static str> = (0..60).map(|at| &*Box::leak(format!("Line {at}.").into_boxed_str())).collect();
     for pin in [false, true] {
-        let mut doc = Doc::of(&lines).setup(1, 2, vec![take(1, 2, 30, &[])]).setup(2, 2, vec![take(2, 2, 5, &[])]);
-        doc.view = ScriptView::default().pin_setups(pin);
-        doc.rows_scroll = Some(0.0);
+        let doc = long_take(1, ScriptView::default().pin_setups(pin)).setup(2, 2, vec![take(2, 2, 5, &[])]);
         let (mut fixture, doc, _) = script(doc, vec2(900.0, 400.0));
         let rest = must(&fixture, "script.slate.1.thumbnail");
         let body_top = must(&fixture, "script.margin.right").bottom();
@@ -742,4 +739,58 @@ fn pinned_setups_stay_in_view_while_their_candles_are() {
         assert!(number.bottom() <= last.bottom() + 0.5, "at the end of its candles the header goes with the last candle");
         assert!(rect(&fixture, "script.slate.1.thumbnail").is_none_or(|thumbnail| thumbnail.top() < body_top), "the thumbnail scrolls away");
     }
+}
+
+/// Sixty one-line rows with one setup anchored on row 2, its take `take` covering rows 2 to 30, the rows' scroll bound.
+fn long_take(take_id: u64, view: ScriptView) -> Doc {
+    let lines: Vec<&'static str> = (0..60).map(|at| &*Box::leak(format!("Line {at}.").into_boxed_str())).collect();
+    let mut doc = Doc::of(&lines).setup(1, 2, vec![take(take_id, 2, 30, &[])]);
+    doc.view = view;
+    doc.rows_scroll = Some(0.0);
+    doc
+}
+
+/// A take number hangs under its thumbnail, so it stays in the body a little after the thumbnail has scrolled out of
+/// it: it is still painted then, as its node says.
+#[trial]
+fn take_numbers_paint_after_their_thumbnail_scrolls_out() {
+    let (mut fixture, doc, _) = script(long_take(77, ScriptView::default()), vec2(900.0, 400.0));
+    let body_top = must(&fixture, "script.margin.right").bottom();
+    let third = must(&fixture, &format!("script.line.{}", row_id(3)));
+    let anchor_top = third.top() - third.height() - body_top;
+    doc.borrow_mut().rows_scroll = Some(anchor_top - 6.0);
+    fixture.settle();
+    assert!(!has(&fixture, "script.slate.1.thumbnail"), "premise: the thumbnail has left the body");
+    assert!(has(&fixture, "script.take.77.metadata"), "premise: the take number is still in it");
+    assert!(fixture.texts().iter().any(|text| text.text == "77"), "the take number is painted");
+}
+
+/// A drag of a pinned thumbnail keeps it under the pointer from its first pass: the pin the geometry held when the drag
+/// began is not added to the drag's shift.
+#[trial]
+fn a_pinned_thumbnail_follows_the_pointer_from_the_drags_first_pass() {
+    let doc = Rc::new(RefCell::new(long_take(1, ScriptView::default().pin_setups(true))));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown, seen) = (doc.clone(), events.clone());
+    // One pass a frame, as an app runs it, so the pass a drag begins in is the one painted.
+    let mut fixture = Fixture::new(move |ui| show(ui, &mut shown.borrow_mut(), &seen));
+    fixture.room(vec2(900.0, 400.0));
+    fixture.settle();
+    let step = must(&fixture, &format!("script.line.{}", row_id(3))).height();
+    doc.borrow_mut().rows_scroll = Some(12.0 * step);
+    fixture.settle();
+    let caption = |fixture: &Fixture| fixture.texts().iter().find(|text| text.text == "Setup 1").map(|text| text.rect.center().y);
+    let rest = caption(&fixture).unwrap_or_else(|| panic!("the pinned thumbnail's caption is painted"));
+    let from = must(&fixture, "script.slate.1.thumbnail").center();
+    let by = vec2(0.0, 2.0 * step);
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    for at in 1..=4 {
+        let moved = by.y * at as f32 / 4.0;
+        fixture.frame(vec![pointer::moved(from + vec2(0.0, moved))]);
+        let y = caption(&fixture).unwrap_or_else(|| panic!("step {at}: the dragged thumbnail's caption is painted"));
+        assert!((y - rest - moved).abs() <= step, "step {at}: the thumbnail stays under the pointer: {y} against {rest} + {moved}");
+    }
+    fixture.release_at(from + by).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, ScriptEvent::Setup { setup: 1, .. })), "the drag moved the setup");
 }

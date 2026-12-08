@@ -1486,6 +1486,15 @@ impl<'a> LinedScript<'a> {
         (shift, *group)
     }
 
+    /// The vertical shift a held thumbnail drag gives the thumbnail and take numbers of `place`: the shift from its
+    /// anchor row, less a pin the geometry still holds in the pass the drag begins (later passes do not pin it).
+    fn header_shift(&self, place: &SetupPlace, geometry: &ScriptGeometry) -> f32 {
+        match &self.pass.grab {
+            Some(Grab::Setup { setup, .. }) if *setup == place.id => self.shift_of(place, geometry).0 - place.pinned,
+            _ => 0.0,
+        }
+    }
+
     /// The margin ruler: its ticks and the two carets.
     fn paint_ruler(&self, ui: &mut PaintUi<'_>, geometry: &ScriptGeometry) {
         let (ruler, sizes) = (geometry.ruler, geometry.sizes);
@@ -1539,10 +1548,11 @@ impl<'a> LinedScript<'a> {
         let muted = draw.role(|c| c.text.muted);
         for place in &geometry.setups {
             let (shift, group) = self.shift_of(place, geometry);
+            let header = self.header_shift(place, geometry);
             for column in &geometry.columns[place.columns.clone()] {
                 let (Some(span), Some(number)) = (column.span, geometry.number_rect(column)) else { continue };
                 let Some((top, _)) = geometry.row_span(span.first) else { continue };
-                let (from, to) = (number.bottom() + shift, top + if group { shift } else { 0.0 });
+                let (from, to) = (number.bottom() + header, top + if group { shift } else { 0.0 });
                 if (from - to).abs() > 1.0 && geometry.body.x_range().contains(column.x) {
                     draw.stroke(&PaintShape::Path(vec![pos2(column.x, from), pos2(column.x, to)]), StrokeWidth::Hairline, muted);
                 }
@@ -1693,38 +1703,45 @@ impl<'a> LinedScript<'a> {
         let radius = cx.style.radius;
         for place in &geometry.setups {
             let Some(rect) = geometry.thumbnail_rect(place) else { continue };
-            let (shift, _) = self.shift_of(place, geometry);
+            let shift = self.header_shift(place, geometry);
             let rect = rect.translate(vec2(0.0, shift));
-            if !rect.intersects(geometry.body) {
-                continue;
-            }
-            let Some(info) = self.setups.get(place.index) else { continue };
-            let selected = self.selection.setups.contains(&place.id);
-            let picture = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width() * 9.0 / 16.0));
-            let chin = Rect::from_min_max(pos2(rect.left(), picture.bottom()), rect.max);
-            ui.draw().surface(rect, SurfaceKind::Sunken, Corners::All);
-            if let Some(paint) = self.pictures {
-                let id = place.id;
-                let _ =
-                    ui.child(("picture", id), picture, Picture::painter(Label::Empty, ThumbAspect::new(16, 9), move |pcx, at| paint(id, pcx, at)));
+            // The take numbers hang under the thumbnail, so they can stay in the body after it has left.
+            if rect.intersects(geometry.body) {
+                self.paint_thumbnail(ui, place, rect, (radius, geometry.sizes.label_gap));
             }
             let draw = ui.draw();
             let muted = draw.role(|c| c.text.muted);
-            if selected {
-                draw.fill(&PaintShape::Rect(chin, CornerRadius::ZERO), draw.role(|c| c.state.hover));
-            }
-            let caption = chin.shrink2(vec2(geometry.sizes.label_gap, 0.0));
-            draw.text(caption, &TextRun::new(info.caption.as_str()).role(TypeRole::Caption).elide());
-            draw.stroke(&PaintShape::Rect(rect, radius), if selected { StrokeWidth::Medium } else { StrokeWidth::Thin }, muted);
             for column in &geometry.columns[place.columns.clone()] {
                 let Some(take) = take_of(self.setups, &geometry.setups, column) else { continue };
-                let Some(number) = geometry.number_rect(column) else { continue };
-                let number = number.translate(vec2(0.0, shift));
+                let Some(number) = geometry.number_rect(column).map(|number| number.translate(vec2(0.0, shift))) else { continue };
+                if !number.intersects(geometry.body) {
+                    continue;
+                }
                 draw.fill(&PaintShape::Rect(number, radius), draw.role(|c| c.surface.panel));
                 draw.stroke(&PaintShape::Rect(number, radius), StrokeWidth::Thin, muted);
                 draw.text(number, &TextRun::new(take.number.as_str()).role(TypeRole::Caption).align(HAlign::Center).elide());
             }
         }
+    }
+
+    /// The thumbnail of `place` at `rect`: its picture, caption chin (its caption inset by `gap`) and outline.
+    fn paint_thumbnail(&self, ui: &mut PaintUi<'_>, place: &SetupPlace, rect: Rect, (radius, gap): (CornerRadius, f32)) {
+        let Some(info) = self.setups.get(place.index) else { return };
+        let selected = self.selection.setups.contains(&place.id);
+        let picture = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width() * 9.0 / 16.0));
+        let chin = Rect::from_min_max(pos2(rect.left(), picture.bottom()), rect.max);
+        ui.draw().surface(rect, SurfaceKind::Sunken, Corners::All);
+        if let Some(paint) = self.pictures {
+            let id = place.id;
+            let _ = ui.child(("picture", id), picture, Picture::painter(Label::Empty, ThumbAspect::new(16, 9), move |pcx, at| paint(id, pcx, at)));
+        }
+        let draw = ui.draw();
+        let muted = draw.role(|c| c.text.muted);
+        if selected {
+            draw.fill(&PaintShape::Rect(chin, CornerRadius::ZERO), draw.role(|c| c.state.hover));
+        }
+        draw.text(chin.shrink2(vec2(gap, 0.0)), &TextRun::new(info.caption.as_str()).role(TypeRole::Caption).elide());
+        draw.stroke(&PaintShape::Rect(rect, radius), if selected { StrokeWidth::Medium } else { StrokeWidth::Thin }, muted);
     }
 }
 
