@@ -642,27 +642,49 @@ pub(crate) fn seed_history(ctx: &Context, id: Id, text: &str) {
 }
 
 /// Whether the widget's field has an undo step and a redo step, as `(undo, redo)`, against its current text `text`
-/// (egui's undoer compares its steps with the text, which the widget's state does not hold). It reads the undoer and
-/// steps nothing, so it agrees with what [`undo`] would do now.
+/// (egui's undoer compares its steps with the text, which the widget's state does not hold). It steps the widget's copy
+/// of the undoer, so it agrees with what [`undo`] would do now: a step that only moves the caret is not counted. The
+/// copy is copied again only when the field has both an undo and a redo step to check.
 pub(crate) fn history(ctx: &Context, id: Id, text: &str) -> (bool, bool) {
     read_state(ctx, id, |state| {
         let now = (state.cursor.char_range().unwrap_or_default(), text.to_owned());
-        let undoer = state.undoer();
-        (undoer.has_undo(&now), undoer.has_redo(&now))
+        let mut undoer = state.undoer();
+        let (undo, redo) = (undoer.has_undo(&now), undoer.has_redo(&now));
+        let undo = undo && if redo { text_step(&mut undoer.clone(), &now, false).is_some() } else { text_step(&mut undoer, &now, false).is_some() };
+        let redo = redo && text_step(&mut undoer, &now, true).is_some();
+        (undo, redo)
     })
     .unwrap_or((false, false))
 }
 
-/// The undo steps of the widget: `Some(text)` when `step` changed it.
+/// The undo steps of the widget: `Some(text)` when `step` changed it. A step that would put back the same text with
+/// another caret is not a step of the field's: the undoer and caret stay as they are, and the call returns `None`.
 pub(crate) fn undo(ctx: &Context, id: Id, current: &str, redo: bool) -> Option<String> {
     let mut state = TextEditState::load(ctx, id)?;
     let range = state.cursor.char_range().unwrap_or_default();
     let now = (range, current.to_owned());
     let mut undoer = state.undoer();
-    let step = if redo { undoer.redo(&now).cloned() } else { undoer.undo(&now).cloned() };
+    let (range, text) = text_step(&mut undoer, &now, redo)?;
     state.set_undoer(undoer);
-    let (range, text) = step?;
     state.cursor.set_char_range(Some(range));
     state.store(ctx, id);
     Some(text)
+}
+
+/// Steps `undoer` back (or forward, with `redo`) from `now` past the steps that hold the same text, to the first step
+/// whose text differs from `now`'s. It returns that step, or `None` when no step changes the text; the caller then
+/// drops `undoer`, so the steps it went through are not kept.
+fn text_step(
+    undoer: &mut egui::util::undoer::Undoer<(CCursorRange, String)>,
+    now: &(CCursorRange, String),
+    redo: bool,
+) -> Option<(CCursorRange, String)> {
+    let mut at = now.clone();
+    loop {
+        let step = if redo { undoer.redo(&at) } else { undoer.undo(&at) }.cloned()?;
+        if step.1 != now.1 {
+            return Some(step);
+        }
+        at = step;
+    }
 }

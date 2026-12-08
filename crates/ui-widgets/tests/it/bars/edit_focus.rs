@@ -210,6 +210,32 @@ fn undo_takes_back_a_paste_in_the_pass_after_enter() {
     assert!(rig.focus_in_the_field(), "Cmd+Z keeps the focus in the field");
 }
 
+/// Enter commits the typing, and Select All or a caret move follows with the focus still in the field. The field's text
+/// has not changed since Enter, so Cmd+Z and Cmd+Shift+Z run the app's Undo and Redo instead of only putting the caret
+/// back, and the field's text stays as committed.
+#[trial]
+fn undo_after_enter_and_a_caret_move_runs_the_app_command() {
+    let history = [EditCommands::Undo, EditCommands::Redo].map(|command| CommandRef::from(command).id);
+    for (key, modifiers) in [(Key::A, Modifiers::COMMAND), (Key::Home, Modifiers::NONE)] {
+        let mut rig = rig(true);
+        rig.fixture.type_text("abc");
+        rig.fixture.advance(2.0);
+        rig.fixture.settle();
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        rig.fixture.key(key, modifiers).settle();
+        for (redo, chord) in [(false, Modifiers::COMMAND), (true, Modifiers::COMMAND | Modifiers::SHIFT)] {
+            frame::take_output(rig.fixture.ctx());
+            rig.fixture.key(Key::Z, chord).settle();
+            let fired: Vec<String> =
+                frame::take_output(rig.fixture.ctx()).fired.into_iter().map(|f| f.command.id).filter(|id| history.contains(id)).collect();
+            let how = if redo { "Cmd+Shift+Z" } else { "Cmd+Z" };
+            assert_eq!(fired, vec![history[usize::from(redo)].clone()], "{how} after {key:?} runs the app's command");
+            assert_eq!(*rig.text.borrow(), "helloabc", "{how} after {key:?} leaves the committed text in the field");
+            assert!(rig.focus_in_the_field(), "{how} keeps the focus in the field");
+        }
+    }
+}
+
 /// The Up arrow steps a focused number field's value, after committing any typing first. The app's Undo takes back
 /// a step, so Cmd+Z with the focus still in the field runs the app's Undo and leaves the field's value as stepped,
 /// with or without typing before the steps, instead of putting an earlier text back into the field as a new value.
