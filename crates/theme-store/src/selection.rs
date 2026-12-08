@@ -136,6 +136,17 @@ impl SelectionChange {
         }
     }
 
+    /// Use of the theme `id` in the light slot, the dark slot or both: the one change every Use in (the Library, the
+    /// Theme menu, the agent command) writes.
+    pub fn use_modes(id: ThemeId, light: bool, dark: bool) -> Self {
+        SelectionChange { theme_light: light.then(|| id.clone()), theme_dark: dark.then_some(id), ..SelectionChange::default() }
+    }
+
+    /// Use of the theme `id` in every mode `variants` says it has.
+    pub fn use_theme(id: ThemeId, variants: Variants) -> Self {
+        Self::use_modes(id, variants != Variants::DarkOnly, variants != Variants::LightOnly)
+    }
+
     /// A change of the mode only.
     pub fn mode(mode: ModeChoice) -> Self {
         SelectionChange { mode: Some(mode), ..SelectionChange::default() }

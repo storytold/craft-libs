@@ -10,7 +10,7 @@ use crate::subject::ThemeWorkspace;
 use craft_theme::edit::base_diff;
 use craft_theme::edit::{Edit, Key, Meta, Value, read};
 use craft_theme::{AppId, Contrast, Mode, ThemeDef, ThemeId, Variants, resolve};
-use craft_theme_store::FileId;
+use craft_theme_store::{FileId, Scope};
 use craft_ui::contract::CommandSet;
 use craft_ui::runtime::commands::{CommandRef, CommandState, CommandStates};
 
@@ -40,10 +40,10 @@ pub enum WorkspaceCommands {
     /// The theme has a dark mode only.
     #[command(label = "Dark Only")]
     VariantsDark,
-    /// Makes a library theme the suite's choice for the modes it has: the one the `theme` parameter names
-    /// ([`WorkspaceCommands::use_in_all_apps`]), else the shown one.
-    #[command(label = "Use in All Apps")]
-    UseInAllApps,
+    /// Makes a theme the choice of all apps (no `app` parameter) or of one app, for the modes it has: the theme the
+    /// `theme` parameter names ([`WorkspaceCommands::use_in`]), else the shown one.
+    #[command(label = "Use in")]
+    UseIn,
     /// Deletes a library theme from the library, after a confirmation: the one the `theme` parameter names
     /// ([`WorkspaceCommands::delete_from_library`]), else the shown one.
     #[command(label = "Delete")]
@@ -95,9 +95,16 @@ impl WorkspaceCommands {
         CommandRef::new(WorkspaceCommands::ScopeAll.id())
     }
 
-    /// The Use in All Apps item of the library theme `id`.
-    pub fn use_in_all_apps(id: &ThemeId) -> CommandRef {
-        CommandRef::with_params(WorkspaceCommands::UseInAllApps.id(), serde_json::json!({ "theme": id.as_str() }))
+    /// The Use in item of the theme `theme` (the shown one when `None`) for `app` (all apps when `None`).
+    pub fn use_in(theme: Option<&ThemeId>, app: Option<&AppId>) -> CommandRef {
+        let mut params = serde_json::Map::new();
+        if let Some(theme) = theme {
+            params.insert("theme".into(), theme.as_str().into());
+        }
+        if let Some(app) = app {
+            params.insert("app".into(), app.as_str().into());
+        }
+        CommandRef::with_params(WorkspaceCommands::UseIn.id(), serde_json::Value::Object(params))
     }
 
     /// The Delete item of the library theme `id`.
@@ -105,7 +112,7 @@ impl WorkspaceCommands {
         CommandRef::with_params(WorkspaceCommands::DeleteFromLibrary.id(), serde_json::json!({ "theme": id.as_str() }))
     }
 
-    /// The library theme a Use in All Apps or Delete item names.
+    /// The theme a Use in or Delete item names.
     fn theme_of(command: &CommandRef) -> Option<ThemeId> {
         command.params.get("theme")?.as_str().and_then(|theme| ThemeId::parse(theme).ok())
     }
@@ -142,12 +149,21 @@ impl ThemeWorkspace {
         }
         let in_library = matches!(shown, SessionKey::Theme(id) if matches!(list.get(id).map(|listed| listed.origin), Some(ThemeOrigin::Library(_))));
         let saved = session.is_some_and(|session| !session.is_dirty());
-        states.set(WorkspaceCommands::UseInAllApps, CommandState::new().enabled(in_library && saved));
+        let usable = matches!(shown, SessionKey::Theme(_)) && saved;
+        states.set(WorkspaceCommands::use_in(None, None), CommandState::new().enabled(usable));
+        for listed in apps {
+            states.set(WorkspaceCommands::use_in(None, Some(listed)), CommandState::new().enabled(usable));
+        }
         states.set(WorkspaceCommands::DeleteFromLibrary, CommandState::new().enabled(in_library));
-        for listed in list.iter().filter(|listed| matches!(listed.origin, ThemeOrigin::Library(_))) {
+        for listed in list.iter() {
             let saved = self.sessions.get(&listed.id).is_none_or(|session| !session.is_dirty());
-            states.set(WorkspaceCommands::use_in_all_apps(&listed.id), CommandState::new().enabled(saved));
-            states.set(WorkspaceCommands::delete_from_library(&listed.id), CommandState::new().enabled(true));
+            states.set(WorkspaceCommands::use_in(Some(&listed.id), None), CommandState::new().enabled(saved));
+            for app in apps {
+                states.set(WorkspaceCommands::use_in(Some(&listed.id), Some(app)), CommandState::new().enabled(saved));
+            }
+            if matches!(listed.origin, ThemeOrigin::Library(_)) {
+                states.set(WorkspaceCommands::delete_from_library(&listed.id), CommandState::new().enabled(true));
+            }
         }
         states.set(WorkspaceCommands::FixContrast, CommandState::new().enabled(editable && issues > 0));
         let to_base = draft.zip((*self.base).as_deref()).is_some_and(|(draft, base)| !base_diff(base, draft).is_empty());
@@ -174,10 +190,11 @@ impl ThemeWorkspace {
                     self.edit(shown, Edit::SetMeta(Meta::Variants(variants)), "Variants");
                 }
             }
-            WorkspaceCommands::UseInAllApps => {
+            WorkspaceCommands::UseIn => {
                 let named = WorkspaceCommands::theme_of(command);
                 if let Some(id) = named.or_else(|| if let SessionKey::Theme(id) = shown { Some(id.clone()) } else { None }) {
-                    self.library_actions.push(LibraryAction::Use(id));
+                    let scope = WorkspaceCommands::app_of(command).map_or(Scope::Suite, Scope::App);
+                    self.library_actions.push(LibraryAction::Use(id, scope));
                 }
             }
             WorkspaceCommands::FixContrast => self.fix_contrast.edit(|open| *open = true),

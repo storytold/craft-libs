@@ -1,7 +1,7 @@
 //! Commands that change the library or the suite choice.
 
 use craft_theme::edit::copy_of;
-use craft_theme::{AppId, ThemePair, Variants};
+use craft_theme::{AppId, Variants};
 use craft_theme_store::{Scope, SelectionChange};
 use serde_json::{Map, Value, json};
 
@@ -112,11 +112,7 @@ pub(super) fn use_theme(host: &mut dyn Host, params: &Map<String, Value>) -> Res
         Some(mode @ ("light" | "dark" | "both")) => return Err(CommandError::invalid(format!("mode: {id} has no {mode} variant"))),
         Some(_) => return Err(CommandError::invalid("mode: light, dark or both")),
     };
-    let change = match (light, dark) {
-        (true, true) => SelectionChange::themes(ThemePair::same(id.clone())),
-        (true, false) => SelectionChange::theme_light(id.clone()),
-        _ => SelectionChange::theme_dark(id.clone()),
-    };
+    let change = SelectionChange::use_modes(id.clone(), light, dark);
     let scope = app.clone().map_or(Scope::Suite, Scope::App);
     host.use_theme(scope, change)?;
     let modes: Vec<&str> = [(light, "light"), (dark, "dark")].into_iter().filter(|(on, _)| *on).map(|(_, mode)| mode).collect();

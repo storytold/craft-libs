@@ -1,7 +1,7 @@
 //! Scene G, the launcher and start page: app tiles with the apps' icons, a recent list, a sign-in area and search, beside
 //! the selected app's start page.
 
-use craft_theme::{AppId, Variant};
+use craft_theme::Variant;
 use craft_theme_editor::SuiteApp;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{
@@ -15,19 +15,6 @@ use craft_ui::style::{SurfaceKind, TypeRole};
 use craft_ui::text::TextField;
 use egui::Ui;
 use std::path::PathBuf;
-
-/// The suite's apps a launcher lists beside the ones the host lists; their icons come from the scope's app-icon set.
-const SUITE: [(&str, &str); 9] = [
-    ("photocraft", "PhotoCraft"),
-    ("vectorcraft", "VectorCraft"),
-    ("designcraft", "DesignCraft"),
-    ("filmcraft", "FilmCraft"),
-    ("soundcraft", "SoundCraft"),
-    ("wordcraft", "WordCraft"),
-    ("gridcraft", "GridCraft"),
-    ("pdfcraft", "PdfCraft"),
-    ("lightcraft", "LightCraft"),
-];
 
 /// The tiles in a row of the launcher.
 const TILES_PER_ROW: usize = 3;
@@ -69,16 +56,9 @@ fn key_of(app: &SuiteApp) -> AppKey {
     (app.id.as_str().to_owned(), app.name.clone(), app.shipped.as_ref().map_or(0, |art| art.key()))
 }
 
-/// Shows the scene in the room `ui` gives it, listing `apps` (the host's) and then the suite's others.
+/// Shows the scene in the room `ui` gives it, listing `apps`: the suite's, which the host seeds.
 pub fn show(ui: &mut Ui, apps: &[SuiteApp]) {
-    let mut rows: Vec<SuiteApp> = apps.to_vec();
-    for (id, name) in SUITE {
-        if let Ok(id) = AppId::parse(id) {
-            if !rows.iter().any(|row| row.id == id) {
-                rows.push(SuiteApp::new(id, name, None));
-            }
-        }
-    }
+    let rows: Vec<SuiteApp> = apps.to_vec();
     Stack::new().fill().show(ui, |ui, cx| {
         let state = cx.keep::<Tracked<Launcher>>();
         let selected = selected_in(&rows, state);
@@ -148,7 +128,7 @@ fn tile(ui: &mut Ui, state: &mut Tracked<Launcher>, app: &SuiteApp, picked: bool
         if Button::new(app.name.clone()).variant(variant).id_salt(id).show(ui).clicks > 0 {
             state.edit(|state| state.selected = id.to_owned());
         }
-        let offer = match SUITE.iter().position(|(suite, _)| *suite == id) {
+        let offer = match craft_theme::SUITE_APPS.iter().position(|(suite, _)| *suite == id) {
             Some(2) => "Update",
             Some(5..) => "Install",
             _ => "Open",

@@ -43,7 +43,7 @@ pub(super) fn help_url(command: &CommandRef) -> Option<String> {
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct MenuLists {
-    /// The apps the shown theme has a section for.
+    /// The apps the Scope and Use in menus list.
     pub apps: Vec<AppId>,
     /// The recent documents' Open Recent items and labels, most recent first.
     pub recent: Vec<(CommandRef, String)>,
@@ -145,6 +145,11 @@ fn item<C: CommandSet + Into<CommandRef>>(command: C) -> Node {
     Item::new(command, label_of(command)).into()
 }
 
+/// An item of `command` named `label`.
+fn item_of(command: impl Into<CommandRef>, label: impl Into<String>) -> Node {
+    Item::new(command, label).into()
+}
+
 /// A radio item of `command`; its selection comes from the command states.
 fn radio(command: impl Into<CommandRef>, label: impl Into<String>) -> Node {
     Item::new(command, label).radio(false).into()
@@ -232,7 +237,11 @@ fn model(lists: &MenuLists) -> MenuBar {
     .role(MenuRole::View);
     let scope: Vec<Node> = std::iter::once(radio(WorkspaceCommands::ScopeAll, "All Apps"))
         .chain((!lists.apps.is_empty()).then_some(Node::Separator))
-        .chain(lists.apps.iter().map(|app| radio(WorkspaceCommands::scope(app), app.as_str().to_owned())))
+        .chain(lists.apps.iter().map(|app| radio(WorkspaceCommands::scope(app), app.display_name())))
+        .collect();
+    let use_in: Vec<Node> = std::iter::once(item_of(WorkspaceCommands::use_in(None, None), "All Apps"))
+        .chain((!lists.apps.is_empty()).then_some(Node::Separator))
+        .chain(lists.apps.iter().map(|app| item_of(WorkspaceCommands::use_in(None, Some(app)), app.display_name())))
         .collect();
     let theme = Menu::new(
         "Theme",
@@ -247,7 +256,7 @@ fn model(lists: &MenuLists) -> MenuBar {
             item(WorkspaceCommands::FixContrast),
             item(WorkspaceCommands::RevertAllToBase),
             Node::Separator,
-            item(WorkspaceCommands::UseInAllApps),
+            Node::submenu(label_of(WorkspaceCommands::UseIn), use_in),
         ],
     );
     let panels = PanelCommands::PANELS.into_iter().map(|(command, _)| Item::new(command, label_of(command)).check(false).into());

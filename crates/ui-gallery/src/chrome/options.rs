@@ -79,7 +79,7 @@ pub fn options_bar(ui: &mut Ui, viewer: &mut Viewer) {
         [Entry::new(Workspace::Components, "Components"), Entry::new(Workspace::Theme, "Theme"), Entry::new(Workspace::Developer, "Developer")],
     );
     let apps: Vec<Entry<Option<craft_theme::AppId>>> = std::iter::once(Entry::new(None, "All apps"))
-        .chain(viewer.theme_apps().into_iter().map(|id| Entry::new(Some(id.clone()), id.to_string())))
+        .chain(viewer.theme_apps().into_iter().map(|id| Entry::new(Some(id.clone()), id.display_name())))
         .collect();
     let accents = [Entry::new(AccentAxis::Own, "Theme's own"), Entry::new(AccentAxis::Sample, "Sample accent")];
     let scene_modes = SCENE_MODES.map(|mode| Entry::new(mode, scene_mode_label(mode)));

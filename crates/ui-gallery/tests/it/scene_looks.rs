@@ -1,6 +1,5 @@
 //! Nothing in a mock app's scene overlaps or cuts into a neighbour, and no heading or label shows twice.
 
-use craft_theme::AppId;
 use craft_theme_editor::SuiteApp;
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, trial};
@@ -16,7 +15,7 @@ fn named(fixture: &Fixture, name: &str) -> usize {
 /// The launcher shows one Recent heading.
 #[trial]
 fn the_launcher_shows_one_recent_heading() {
-    let apps = vec![SuiteApp::new(AppId::parse("themecraft").expect("an app id"), "ThemeCraft", None)];
+    let apps = SuiteApp::suite();
     let mut fixture = Fixture::new(move |ui| launcher::show(ui, &apps));
     fixture.room(vec2(1200.0, 800.0)).settle();
     let tree = fixture.tree();

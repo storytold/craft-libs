@@ -372,9 +372,17 @@ impl Viewer {
         }
     }
 
-    /// The apps the open theme has a section for.
+    /// The apps a scope or Use in can name: the suite's, then any other app the open theme has a section for. An app
+    /// without a section gets one with its first edit.
     pub fn theme_apps(&self) -> Vec<AppId> {
-        self.themes.sessions.get(&self.shown).map(|session| session.draft().apps.keys().cloned().collect()).unwrap_or_default()
+        let mut apps: Vec<AppId> = craft_theme::suite_apps().into_iter().map(|(id, _)| id).collect();
+        let own = self.themes.sessions.get(&self.shown).into_iter().flat_map(|session| session.draft().apps.keys().cloned());
+        for app in own {
+            if !apps.contains(&app) {
+                apps.push(app);
+            }
+        }
+        apps
     }
 
     /// The shown document, with its session opened: a built-in theme's on first show; a library theme's session is
