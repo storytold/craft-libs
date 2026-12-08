@@ -4,7 +4,7 @@
 
 use craft_behavior::{EditCommand, EditorInput, Granularity, PartKey, Sense, SurroundingUnit, TextPos};
 use craft_host::target::ShellInfo;
-use craft_ui::contract::{CommandSet, Common, Component, Cx, EditorHandle, EditorStep, PaintUi, PartsCx, Props as _, Role, Show as _};
+use craft_ui::contract::{CommandSet, Commands as _, Common, Component, Cx, EditorHandle, EditorStep, PaintUi, PartsCx, Props as _, Role, Show as _};
 use craft_ui::primitives::{EditorLine, EditorPurpose, EditorRun, EditorState, EditorSurrounding, ImeStamp};
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::focus::KeyUse;
@@ -187,6 +187,14 @@ impl Doc {
                 EditorInput::ImeCommit => {
                     by_ime = true;
                     self.composing.set(false);
+                }
+                EditorInput::Edit(EditCommand::Paste) => {
+                    if let craft_ui::contract::Pending::Ready(content) = cx.clipboard().paste()
+                        && let Some(pasted) = content.text.as_deref()
+                    {
+                        self.text.borrow_mut().push_str(pasted);
+                        cx.ime_application_change();
+                    }
                 }
                 EditorInput::Text(typed) => {
                     let mut text = self.text.borrow_mut();
@@ -1105,7 +1113,7 @@ fn tab_never_focuses_a_disabled_editor_s_widget() {
 }
 
 /// Firing `EditCommands::Paste` from a menu while an editor has focus routes `EditorInput::Edit(EditCommand::Paste)`
-/// to the editor when a host clipboard is installed, even when no platform `Event::Paste` arrives.
+/// and its clipboard text to the editor when a host clipboard is installed, even when no platform `Event::Paste` arrives.
 #[trial]
 fn menu_paste_reaches_focused_editor_without_platform_paste_event() {
     use craft_platform::clipboard::{Clipboard, Flavor, MemoryClipboard};
@@ -1121,7 +1129,7 @@ fn menu_paste_reaches_focused_editor_without_platform_paste_event() {
         id: Cell::new(Id::NULL),
         read_only: false,
         purpose: EditorPurpose::Text,
-        doc: None,
+        doc: Some(Doc::default()),
         next: None,
         canvas: true,
     };
@@ -1138,5 +1146,69 @@ fn menu_paste_reaches_focused_editor_without_platform_paste_event() {
     assert!(
         inputs.iter().any(|input| matches!(input, EditorInput::Edit(EditCommand::Paste))),
         "focused editor receives Paste without a platform Event::Paste: {inputs:?}"
+    );
+    assert_eq!(rig.doc().text.borrow().as_str(), "pasted text", "pasted text reaches the focused editor");
+}
+
+/// Firing `EditCommands::Paste` from a menu while an editor has focus requests a platform paste when egui's
+/// fallback clipboard is active (even after frames have lazily initialized it) or when the host clipboard has no
+/// readable text or image.
+#[trial]
+fn menu_paste_requests_platform_paste_on_fallback_or_empty_host_clipboard() {
+    use craft_platform::clipboard::{Clipboard, MemoryClipboard};
+    use craft_ui::runtime::commands::{self, EditCommands, FireSource};
+    use egui::ViewportCommand;
+
+    // Fallback clipboard (`InstallSpec` default `clipboard: None`).
+    let mut rig = Rig::with(EditorPurpose::Text, Some(Doc::default()), false);
+    rig.canvas = true;
+    rig.frame(Vec::new());
+    rig.focus();
+    rig.frame(Vec::new());
+    rig.take();
+
+    assert!(commands::fire(&rig.frames.ctx, EditCommands::Paste, FireSource::Menu), "the Paste command fires");
+    assert!(
+        rig.frames.ctx.viewport(|viewport| viewport.commands.contains(&ViewportCommand::RequestPaste)),
+        "fallback clipboard asks the platform for the paste"
+    );
+    rig.frame(Vec::new());
+    assert!(
+        !rig.take().iter().any(|input| matches!(input, EditorInput::Edit(EditCommand::Paste))),
+        "no contentless Paste is queued before Event::Paste arrives"
+    );
+    rig.frame(vec![Event::Paste("fallback text".into())]);
+    let inputs = rig.take();
+    assert!(
+        inputs.iter().any(|input| matches!(input, EditorInput::Edit(EditCommand::Paste))),
+        "focused editor receives Paste once Event::Paste arrives: {inputs:?}"
+    );
+    assert_eq!(rig.doc().text.borrow().as_str(), "fallback text", "fallback pasted text reaches the focused editor");
+
+    // Empty host clipboard falls back to `RequestPaste` as well.
+    let clipboard = Clipboard::new(MemoryClipboard::default());
+    let frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, craft_ui::testing::install_spec().clipboard(clipboard)).expect("the runtime installs once");
+    let mut host_rig = Rig {
+        frames,
+        log: RefCell::new(Vec::new()),
+        id: Cell::new(Id::NULL),
+        read_only: false,
+        purpose: EditorPurpose::Text,
+        doc: Some(Doc::default()),
+        next: None,
+        canvas: true,
+    };
+    for _ in 0..3 {
+        host_rig.frame(Vec::new());
+    }
+    host_rig.focus();
+    host_rig.frame(Vec::new());
+    host_rig.take();
+
+    assert!(commands::fire(&host_rig.frames.ctx, EditCommands::Paste, FireSource::Menu), "the Paste command fires");
+    assert!(
+        host_rig.frames.ctx.viewport(|viewport| viewport.commands.contains(&ViewportCommand::RequestPaste)),
+        "empty host clipboard falls back to RequestPaste"
     );
 }

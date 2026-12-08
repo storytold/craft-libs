@@ -88,6 +88,8 @@ impl ClipboardBackend for EguiClipboard {
 #[derive(Default)]
 pub(crate) struct Installed {
     clipboard: Option<Arc<Mutex<Clipboard>>>,
+    /// Whether the host installed a clipboard (`with` can fill `clipboard` with egui's fallback, so this flag keeps the two apart).
+    host: bool,
     /// What the egui backend wrote, until `with` sends it to the context.
     copies: Copies,
     /// Assigned once per frame by `begin_frame`, so it is a fact of that frame alone.
@@ -97,6 +99,7 @@ pub(crate) struct Installed {
 /// Keeps `clipboard` as the context's clipboard; `None` leaves the choice to `with`, which builds egui's.
 pub(crate) fn install(ctx: &Context, clipboard: Option<Clipboard>) {
     pass_state::with::<Installed, _>(ctx, |installed| {
+        installed.host = clipboard.is_some();
         installed.clipboard = clipboard.map(|clipboard| Arc::new(Mutex::new(clipboard)));
         installed.arrived = false;
     });
@@ -167,9 +170,10 @@ pub(crate) fn request_paste(ctx: &Context) {
 }
 
 /// Reads the installed host clipboard for a paste command, returning `None` when egui's own
-/// fallback backend is active (which only delivers paste contents via a platform paste event).
+/// fallback backend is active (which only delivers paste contents via a platform paste event)
+/// or when the host clipboard holds no text or image.
 pub(crate) fn read_paste(ctx: &Context) -> Option<ClipContent> {
-    let has_host = pass_state::with::<Installed, _>(ctx, |installed| installed.clipboard.is_some());
+    let has_host = pass_state::with::<Installed, _>(ctx, |installed| installed.host);
     if !has_host {
         return None;
     }
@@ -178,5 +182,5 @@ pub(crate) fn read_paste(ctx: &Context) -> Option<ClipContent> {
         let image = clipboard.read_image().ok().flatten().and_then(|img| color_image(&img)).map(Arc::new);
         ClipContent { text, image }
     });
-    Some(content)
+    (content.text.is_some() || content.image.is_some()).then_some(content)
 }

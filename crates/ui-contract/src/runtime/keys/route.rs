@@ -826,7 +826,9 @@ fn leave_clip(clip: LeftClip, took: impl Fn(&KeyInput) -> Option<Key>, down: &mu
 /// Asks the focused component of the running viewport to take `command` as `Intent::Edit`: in this pass when no
 /// component has read its intents in it yet (a system menu pick the host dispatches before the UI), else in the next
 /// pass (a pick in the window's own menus or bars, which run in the UI).
-/// `false` when it does not list the command, or is the app's own widget (`Stop::host`), whose edits are the app's. A paste asks the platform for the clipboard text, which arrives as
+/// `false` when it does not list the command, or is the app's own widget (`Stop::host`), whose edits are the app's.
+/// A paste reads the installed host clipboard when it holds text or an image; otherwise (on egui's fallback
+/// clipboard, or when the host read finds no content) it asks the platform for the clipboard text, which arrives as
 /// the paste event that becomes the intent. Focus is read as it is now: a menu pick returns focus in its pass
 /// before its command fires, and the command goes where focus returned.
 pub(crate) fn queue_edit(ctx: &Context, command: EditCommand) -> bool {
@@ -835,11 +837,12 @@ pub(crate) fn queue_edit(ctx: &Context, command: EditCommand) -> bool {
         return false;
     };
     let queued_paste = if command == EditCommand::Paste {
+        // Fall back to `request_paste` when no host clipboard is installed or when the host read finds no text/image.
         let Some(content) = crate::runtime::egui::clipboard::read_paste(ctx) else {
             crate::runtime::egui::clipboard::request_paste(ctx);
             return true;
         };
-        (content.text.is_some() || content.image.is_some()).then_some(content)
+        Some(content)
     } else {
         None
     };
