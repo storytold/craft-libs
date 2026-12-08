@@ -16,6 +16,10 @@ workspace = true
 decode = ["dep:exr", "dep:half", "dep:thiserror", "zlib-inflate"]
 # Bounded scanline inflation without the full EXR pixel reader.
 zlib-inflate = ["dep:flate2"]
+# `decode`, with the `exr` crate decompressing a file's blocks on a thread pool (its `rayon` feature).
+# Off, a decode runs on the calling thread, several times slower for compressed 4K frames. Where a
+# pool cannot start (wasm32) the crate decodes on the calling thread anyway.
+parallel = ["decode", "exr/rayon"]
 
 [dependencies]
 serde = { workspace = true }

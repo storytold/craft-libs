@@ -21,6 +21,10 @@
 //! - `stream`: one flat scan-line part read block by block, for pictures larger than memory.
 //! - `write`: write flat scan-line parts from a row callback to a seekable destination.
 //! - `cryptomatte_samples`: a file's Cryptomatte layers and their per-pixel (ID, coverage) ranks.
+//!
+//! The `parallel` feature turns on `decode` with the `exr` crate's block decompression on a thread
+//! pool. Without it every decode runs on the calling thread; where a pool cannot start (wasm32)
+//! the `exr` crate falls back to the calling thread.
 
 /// Bounded RLE expansion and inverse byte prediction for EXR blocks.
 pub mod scanline;
