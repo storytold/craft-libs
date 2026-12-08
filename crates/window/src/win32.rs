@@ -6,7 +6,7 @@
 
 use crate::Button;
 use crate::native::{CaptionEvent, Hits, hit_code, near_origin};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use winsafe::{self as w, co};
 
@@ -122,10 +122,20 @@ pub(crate) fn keep_borderless(hwnd: Hwnd, fullscreen: bool) -> bool {
 
 /// The style bits [`strip_caption`] took off each window, so that a later `Some(false)` from
 /// [`crate::native::set_draws_through_opengl`] puts back only those, and only on those windows.
-static STRIPPED_BY_US: LazyLock<Mutex<HashMap<isize, co::WS>>> = LazyLock::new(Default::default);
+static STRIPPED_BY_US: LazyLock<Mutex<HashMap<isize, CaptionState>>> = LazyLock::new(Default::default);
 
-fn stripped_by_us<R>(f: impl FnOnce(&mut HashMap<isize, co::WS>) -> R) -> R {
+#[derive(Clone, Copy)]
+enum CaptionState {
+    Updating,
+    Saved(co::WS),
+}
+
+fn stripped_by_us<R>(f: impl FnOnce(&mut HashMap<isize, CaptionState>) -> R) -> R {
     f(&mut STRIPPED_BY_US.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+fn forget_caption(key: isize) {
+    stripped_by_us(|ours| ours.remove(&key));
 }
 
 /// Removes `WS_CAPTION` (which includes `WS_BORDER`) and has Windows recalculate the frame. When the window should keep
@@ -135,10 +145,17 @@ fn stripped_by_us<R>(f: impl FnOnce(&mut HashMap<isize, co::WS>) -> R) -> R {
 /// Returns whether it left the window changed: it does not when the style needed no change, or when the recalculation
 /// failed and the style went back.
 fn strip_caption(window: &w::HWND, fullscreen: bool) -> bool {
-    let style = window.style();
+    if window.GetWindowThreadProcessId().0 != w::GetCurrentThreadId() {
+        return false;
+    }
     let key = Hwnd::of(window).0;
+    let removed = match stripped_by_us(|ours| ours.get(&key).copied()) {
+        Some(CaptionState::Updating) => return false,
+        Some(CaptionState::Saved(bits)) => Some(bits),
+        None => None,
+    };
+    let style = window.style();
     let opengl = draws_through_opengl(window);
-    let removed = stripped_by_us(|ours| ours.get(&key).copied());
     if let (Some(removed), false) = (removed, opengl) {
         if crate::borderless::with_caption(style.raw(), opengl, removed.raw(), fullscreen).is_none() {
             // In full screen the bits wait for the window to leave it; otherwise winit has put them back already.
@@ -147,24 +164,37 @@ fn strip_caption(window: &w::HWND, fullscreen: bool) -> bool {
             }
             return false;
         }
-        let restored = restyle(window, style, style | removed);
-        if restored {
-            stripped_by_us(|ours| ours.remove(&key));
-        }
-        return restored;
+        return restyle_caption(window, style, style | removed, Some(removed), None);
     }
     if crate::borderless::without_caption(style.raw(), opengl).is_none() {
         return false;
     }
-    // The entry is kept only on a window that `handler` sees destroyed, routed or not (`answer` leaves an unrouted
-    // window's other messages to it), so a handle Windows hands out again never inherits one. The procedure goes on
-    // before the style changes; a window it cannot go on (another thread's) is still stripped, without an entry.
-    let tracked = craft_win32::subclass(key, handler);
-    let stripped = restyle(window, style, style & !(co::WS::CAPTION | co::WS::BORDER));
-    if stripped && tracked {
-        stripped_by_us(|ours| ours.insert(key, style & (co::WS::CAPTION | co::WS::BORDER)));
+    if !craft_win32::on_window_destroy(key, "craft-window/caption", forget_caption) {
+        return false;
     }
-    stripped
+    let caption = co::WS::CAPTION | co::WS::BORDER;
+    let bits = style & caption;
+    let saved = removed.map_or(bits, |previous| previous | bits);
+    restyle_caption(window, style, style & !caption, removed, Some(saved))
+}
+
+fn restyle_caption(window: &w::HWND, old: co::WS, new: co::WS, saved_before: Option<co::WS>, saved_after: Option<co::WS>) -> bool {
+    let key = Hwnd::of(window).0;
+    stripped_by_us(|ours| ours.insert(key, CaptionState::Updating));
+    let changed = restyle(window, old, new);
+    let saved = if changed { saved_after } else { saved_before };
+    stripped_by_us(|ours| {
+        if let Entry::Occupied(mut entry) = ours.entry(key)
+            && matches!(entry.get(), CaptionState::Updating)
+        {
+            if let Some(bits) = saved {
+                entry.insert(CaptionState::Saved(bits));
+            } else {
+                entry.remove();
+            }
+        }
+    });
+    changed
 }
 
 /// Sets `window`'s style from `old` to `new` and has Windows recalculate the frame. When the recalculation fails, the
@@ -259,7 +289,7 @@ pub(crate) fn route(hwnd: Hwnd, hits: Arc<dyn Hits>) -> bool {
     if routed(|routed| routed.contains_key(&hwnd.0)) {
         return true;
     }
-    if !craft_win32::subclass(hwnd.0, handler) {
+    if !craft_win32::try_subclass(hwnd.0, handler) {
         return false;
     }
     routed(|routed| routed.insert(hwnd.0, Routed { hits, tracking: false, over: false, pressed: false }));
@@ -270,7 +300,6 @@ pub(crate) fn route(hwnd: Hwnd, hits: Arc<dyn Hits>) -> bool {
 fn handler(window: &w::HWND, message: co::WM, wparam: usize, lparam: isize) -> Option<isize> {
     if message == co::WM::NCDESTROY {
         routed(|routed| routed.remove(&Hwnd::of(window).0));
-        stripped_by_us(|ours| ours.remove(&Hwnd::of(window).0));
         return None;
     }
     answer(window, message, wparam, lparam)

@@ -208,8 +208,9 @@ impl NativeWindow {
     /// stated `Some(false)` with [`set_draws_through_opengl`] and the window's device context has no pixel format.
     /// The desktop needs the caption to animate minimize, maximize, restore, open and close. It also keeps a maximize
     /// of it clear of the taskbar unless the window is in full screen (`fullscreen`), which covers the whole monitor.
-    /// winit puts the styles back when it changes the window's flags,
-    /// so a caller calls this each pass. Returns whether it changed the window: never on other platforms.
+    /// winit puts the styles back when it changes the window's flags. Call this each pass on the thread that owns the
+    /// window. On Windows, a call from another thread leaves the caption styles alone. Returns whether it changed
+    /// the window. On other platforms, it returns false.
     pub fn keep_borderless(&self, fullscreen: bool) -> bool {
         #[cfg(windows)]
         {
@@ -222,8 +223,8 @@ impl NativeWindow {
         }
     }
 
-    /// Makes the window procedure answer the hit test from `hits`. Returns whether the platform routes it: Windows
-    /// only. The routing ends with the window.
+    /// Makes the window procedure answer the hit test from `hits` until the Windows window closes. Returns true
+    /// when hit-test routing is active. An existing app subclass handler keeps its registration, and routing returns false.
     pub fn route_hits(&self, hits: Arc<dyn Hits>) -> bool {
         #[cfg(windows)]
         {
