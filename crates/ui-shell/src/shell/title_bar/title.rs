@@ -92,8 +92,13 @@ impl Title {
     /// Shows the title in the rest of `ui`, which is the bar body's row after the leading content. `body_width` is the
     /// body's whole width and `centre` the window's centre line from the body's start edge. Returns whether a title with
     /// an action was activated in this pass.
-    pub(super) fn show_in_gap(&self, ui: &mut Ui, cx: &BodyCx<'_>, body_width: f32, centre: f32, margin: f32) -> bool {
+    pub(super) fn show_in_gap(&self, ui: &mut Ui, cx: &BodyCx<'_>, body_width: f32, centre: TitleCentre, margin: f32) -> bool {
         let words = cx.words::<ShellWords>();
+        let rtl = cx.env.direction().is_rtl();
+        let centre = match centre {
+            TitleCentre::Window => Some(centre_line(cx, rtl)),
+            TitleCentre::Gap => None,
+        };
         let gap = Gap { body_width, centre, margin };
         let description = self.unsaved.then(|| words.unsaved.as_str().to_owned());
         match &self.action {
@@ -120,10 +125,22 @@ impl Title {
     }
 }
 
+/// Where a title bar's title stands in the gap its leading and trailing content leave.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TitleCentre {
+    /// On the window's centre line, moved only as far as the gap needs to hold it whole.
+    #[default]
+    Window,
+    /// On the middle of the gap itself, between the leading and the trailing content.
+    Gap,
+}
+
 /// The free gap: the room after the leading content, less a margin at both ends.
 struct Gap {
     body_width: f32,
-    centre: f32,
+    /// The centre line from the body's start edge; `None`: the middle of the gap.
+    centre: Option<f32>,
     margin: f32,
 }
 
@@ -133,7 +150,8 @@ impl Arrangement for Gap {
         let free = room.width() - 2.0 * self.margin;
         // The room ends where the body does, so its start lies this far from the body's.
         let room_start = self.body_width - room.width();
-        let (from, width) = Title::span(self.centre - room_start - self.margin, free, size.x);
+        let centre = self.centre.map_or(free / 2.0, |centre| centre - room_start - self.margin);
+        let (from, width) = Title::span(centre, free, size.x);
         out.push(Rect::from_min_size(room.min + vec2(self.margin + from, (room.height() - size.y) / 2.0), vec2(width, size.y)));
         // The title takes no width of its own: it lies in what the leading content leaves, so a member that fills the
         // row (a document tab strip) takes the free width and the title the rest, if any.

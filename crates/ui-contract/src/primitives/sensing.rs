@@ -94,6 +94,9 @@ pub struct TextOutcome<V> {
     pub invalid: bool,
     /// What the parse learned in the pass the draft committed through Enter, a separator or blur; `None` otherwise.
     pub committed: Option<craft_behavior::ParseNote>,
+    /// Enter tried to commit a draft that is not a value, in this pass; the draft stays. A separator or a step key
+    /// that meets such a draft is not reported.
+    pub rejected: bool,
     /// An IME composition is under way.
     pub composing: bool,
     /// The completion candidates the list shows; empty while it is closed.
@@ -114,6 +117,7 @@ impl<V> TextOutcome<V> {
             caret_visible: true,
             invalid: false,
             committed: None,
+            rejected: false,
             composing: false,
             completions: Vec::new(),
             clicked: false,
@@ -341,11 +345,14 @@ struct ArenaState {
     root: Option<RootInfo>,
     machine: PressMachine<Hit>,
     outcome: Option<Outcome>,
-    /// The host asked to end the open press (`cancel_press_of`): the arena's next lifecycle run ends it.
-    host_cancel: bool,
+    /// The host asked to end the open press (`cancel_press_of`), and why: the arena's next lifecycle run ends it.
+    host_cancel: Option<craft_behavior::PressCancel>,
     /// The part the open press was handed to (`hand_over_press`) and the pass that handed it: it reads the press in
     /// that pass, though it was first declared then.
     handed: Option<(PartRef, u64)>,
+    /// The owner and part the open press is on, with the bounds the part last had when it was declared: a part that
+    /// stops being declared while it holds the press still reads the press, over these bounds (`part_results_in`).
+    held_rect: Option<(Id, PartRef, Rect)>,
 }
 
 #[derive(Default)]
@@ -370,6 +377,7 @@ fn with_arena_in<R>(ctx: &Context, viewport: ViewportId, arena: ArenaId, pass_nr
             crate::runtime::frame::register_end_sweep(ctx, std::any::TypeId::of::<Arenas>(), sweep_undrawn);
             crate::runtime::frame::register_begin_hook(ctx, std::any::TypeId::of::<Arenas>(), note_pressed_parts);
             pointer::register_press_probe(ctx, any_press_open);
+            pointer::register_press_cancel(ctx, cancel_open_press_in);
         }
         if arenas.swept != pass_nr {
             arenas.swept = pass_nr;
@@ -483,10 +491,26 @@ pub fn cancel_press_of(ctx: &Context, owner: Id) {
     PerViewport::<Arenas>::each(ctx, |arenas| {
         for state in arenas.by_root.values_mut() {
             if state.machine.target().is_some_and(|target| target.owner == owner) {
-                state.host_cancel = true;
+                state.host_cancel = Some(craft_behavior::PressCancel::Host);
             }
         }
     });
+}
+
+/// Marks the press `owner` holds open in `viewport` for an end with `reason` at its arena's next lifecycle run, as
+/// [`cancel_press_of`] does, without ending a drag session. Returns whether `owner` holds one there. The runtime layer
+/// calls it through `pointer::cancel_open_press_of`.
+fn cancel_open_press_in(ctx: &Context, viewport: ViewportId, owner: Id, reason: craft_behavior::PressCancel) -> bool {
+    PerViewport::<Arenas>::with(ctx, viewport, |arenas| {
+        let mut found = false;
+        for state in arenas.by_root.values_mut() {
+            if state.machine.target().is_some_and(|target| target.owner == owner) {
+                state.host_cancel = Some(reason);
+                found = true;
+            }
+        }
+        found
+    })
 }
 
 /// Gives the held primary press to the part `part` of the root `owner`, as a drag from `origin`: the move band of a
@@ -513,7 +537,7 @@ pub(crate) fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: P
         };
         let Some(start) = state.machine.start() else { return Held::Elsewhere };
         state.machine = PressMachine::default();
-        state.host_cancel = false;
+        state.host_cancel = None;
         Held::Taken(start.time)
     });
     let time = match held {
@@ -1197,11 +1221,7 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
         .as_ref()
         .map_or((0.0, egui::Vec2::ZERO, None, craft_behavior::Buttons::empty()), |frame| (frame.slop, frame.delta, frame.pos, frame.buttons));
     let (body_layer, host_cancel) = with_arena(ctx, arena, pass_nr, |state| (state.layer, std::mem::take(&mut state.host_cancel)));
-    let cancel = if enabled {
-        pointer::cancel_of_pass(ctx).or(host_cancel.then_some(craft_behavior::PressCancel::Host))
-    } else {
-        Some(craft_behavior::PressCancel::Disabled)
-    };
+    let cancel = if enabled { pointer::cancel_of_pass(ctx).or(host_cancel) } else { Some(craft_behavior::PressCancel::Disabled) };
     let xf = body_layer.and_then(|layer| areas::layer_map(ctx, layer));
     // What the viewport's one resolution of the pointer puts on this arena (`pointer::Under`): hover shows where a press
     // would go.
@@ -1341,7 +1361,7 @@ fn sweep_undrawn(ctx: &Context) {
             };
             if orphaned(state) {
                 state.machine.remove();
-                state.host_cancel = false;
+                state.host_cancel = None;
                 gone = true;
             }
             if state.pass != pass_nr && !held && state.machine.removal_pending() {
@@ -1412,6 +1432,8 @@ pub fn known_part_lookups(ctx: &Context) -> u64 {
 /// An owner's parts that last pass registered, which this pass's part results read.
 struct Known {
     parts: Vec<(PartKey, Option<u64>)>,
+    /// The owner's part the open press is on and its bounds when it was last declared.
+    held_rect: Option<(PartRef, Rect)>,
     /// How many times `has` searched `parts`.
     #[cfg(feature = "testing")]
     lookups: std::cell::Cell<u64>,
@@ -1431,7 +1453,7 @@ impl Known {
     }
 }
 
-fn known_in(state: &ArenaState, owner: Id) -> Known {
+fn known_in(state: &mut ArenaState, owner: Id) -> Known {
     let parts: &[PartDecl] = if state.root.is_some_and(|root| root.id == owner) {
         &state.previous_own
     } else {
@@ -1439,8 +1461,18 @@ fn known_in(state: &ArenaState, owner: Id) -> Known {
     };
     let handed =
         state.handed.filter(|(_, pass)| *pass == state.pass).map(|(part, _)| part).filter(|_| state.root.is_some_and(|root| root.id == owner));
+    // The pressed part's bounds as last declared, kept for the passes it is not declared in while it holds the press.
+    let pressed = state.machine.target().or(state.outcome.and_then(|outcome| outcome.target)).filter(|hit| hit.owner == owner);
+    let declared = pressed
+        .and_then(|hit| hit.part)
+        .and_then(|part| parts.iter().find(|decl| decl.key == part.key && decl.index == part.index).map(|decl| (owner, part, decl.shape.bounds())));
+    let known = parts.iter().map(|part| (part.key, part.index)).chain(handed.map(|part| (part.key, part.index))).collect();
+    if declared.is_some() {
+        state.held_rect = declared;
+    }
     Known {
-        parts: parts.iter().map(|part| (part.key, part.index)).chain(handed.map(|part| (part.key, part.index))).collect(),
+        parts: known,
+        held_rect: state.held_rect.filter(|(held, _, _)| *held == owner).map(|(_, part, rect)| (part, rect)),
         #[cfg(feature = "testing")]
         lookups: std::cell::Cell::new(0),
     }
@@ -1449,6 +1481,10 @@ fn known_in(state: &ArenaState, owner: Id) -> Known {
 /// The part results of one owner: a part reads the press phase when it is the press winner, `Hover` when it is
 /// the topmost shape under the pointer, else idle. A part first registered this pass is not in last pass's
 /// registrations and reads idle.
+///
+/// The part an open press is on keeps a result while the press runs though `parts` no longer declares it (it scrolled
+/// out of view, its shape went empty, its owner stopped declaring it mid-drag): the press's drag, its release and its
+/// cancel still reach the owner, so a gesture it began always gets its close. Its bounds are the ones it last had.
 fn part_results_in(
     outcome: &Outcome,
     known: &Known,
@@ -1456,7 +1492,7 @@ fn part_results_in(
     owner: Id,
     decls: &[PartDecl],
 ) -> PartResults {
-    decls
+    let mut results: PartResults = decls
         .iter()
         .map(|decl| {
             let read = part_press_in(outcome, known, (mods, sample, at), owner, decl.part_ref());
@@ -1476,7 +1512,19 @@ fn part_results_in(
                 },
             )
         })
-        .collect()
+        .collect();
+    if let Some(target) = outcome.target.filter(|target| target.owner == owner)
+        && let Some(part) = target.part
+        && !results.contains_key(&(part.key, part.index))
+    {
+        let read = part_press_in(outcome, known, (mods, sample, at), owner, part);
+        if read.press.phase.start().is_some() {
+            let rect = known.held_rect.filter(|(held, _)| *held == part).map_or(Rect::NOTHING, |(_, rect)| rect);
+            let result = PartResult { rect, press: read.press, sense: target.sense, ..PartResult::IDLE };
+            results.insert((part.key, part.index), result);
+        }
+    }
+    results
 }
 
 /// One part's press: the phase when it is the press winner, `Hover` when it is the topmost shape under the pointer,
@@ -1490,7 +1538,9 @@ fn part_press_in(
     part: PartRef,
 ) -> PartPress {
     let mine = |hit: &Hit| hit.owner == owner && hit.part == Some(part) && known.has(part);
-    let won = outcome.target.filter(|target| mine(target));
+    // A press that went down on the part last pass carries on there whether or not the part was declared since.
+    let carries_on = !matches!(outcome.phase, None | Some(PressPhase::Down { .. }));
+    let won = outcome.target.filter(|target| target.owner == owner && target.part == Some(part) && (carries_on || known.has(part)));
     let hover = outcome.hover.find(|hit| mine(hit));
     let hovered = hover.is_some();
     let hover_pos = hover.zip(at).map(|(hit, at)| if hit.local { outcome.xf.map_or(at, |map| map.to_layer(at)) } else { at });

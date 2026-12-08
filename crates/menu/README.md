@@ -35,8 +35,9 @@ parameter carries it in the `CommandRef`:
 `.radio(..)` (the item's `ItemKind`), `.role(..)`, `.platforms(..)`, `.tint(colour)` and
 `.tooltip(text)` and `.sample(aspect, face)` (a `craft_ui::primitives::FacePaint` painted in a
 column of its own between the label and the shortcut, `aspect` times as wide as the row's text
-line is high: a font menu's samples) (all three for the in-window bar only; the native macOS menu
+line is high: a font menu's samples) (for the in-window bar only; the native macOS menu
 ignores them); submenus use `Node::submenu(label, children)`, with `.role(..)` for a tagged one.
+`Item::key` and `Node::keyed` give in-window rows automation keys. `Item::swatch` and `Row::swatch` put a colour in the mark column; a check takes precedence. Native menus ignore keys and swatches.
 `Node::heading(label)` (`Node::Heading`) is a caption over the rows after it and never a command:
 it takes no mnemonic letter and no help-search entry, the native menu shows it as a disabled
 item, and `tidy` drops one with no item after it before the next separator. A shortcut is a
@@ -46,6 +47,14 @@ items. The app's open documents go in `MenuBar::documents` (`Document::new(comma
 list them in the Window menu. The items the
 layout adds itself run a `Builtin` command (Hide, Hide Others, Minimize, Quit), which the crate
 handles.
+
+## Bug reporting
+
+Set `HelpMenu::report_issue_repo("owner/repo")` to use the app's GitHub Issues page, or
+`HelpMenu::report_issue(url)` for a custom issue tracker. **Report an Issue…** opens that URL
+through the app's usual Help command handler. When the app enables **Report a Bug…** with
+`HelpMenu::report_bug(true)`, the in-app dialog takes that menu slot. The app owns report delivery
+and can still read the configured browser destination through `HelpMenu::issue_report_url()`.
 
 ## Layouts
 
@@ -78,6 +87,7 @@ it resolved:
   merged in: its other items follow Appearance.
 - **Window:** Minimize, Zoom, the app's own Window items, Bring All to Front, then the open
   documents. A Window menu is added if the app has none. **File** gets Close Window (⌘W).
+- While a system panel has the keys, Edit contains the platform's Undo, Redo, Cut, Copy, Paste, Delete and Select All items.
 - **Clashes:** when the app binds ⌘H, ⌥⌘H, ⌘M, ⌘W, ⌘, or ⌘Q to a command, the command keeps
   it. Hide and Minimize move to ⌃⌘H and ⌃⌘M, the others go without a shortcut, and each case is
   reported as a `Clash`. The command the app's keymap gives a key to counts, in a menu or not (tool
@@ -182,7 +192,7 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
   fires. A submenu whose items are all disabled is greyed. The shortcut column shows the command's
   chord, else the item's own shortcut, in the shell's names (⌘ glyphs on a Mac). `.target(..)`
   chooses the platform that names the keys of a web build.
-- **Tint and tooltip:** an item's tint is the swatch icon of its row, its tooltip the row's tooltip.
+- **Tint and tooltip:** an item's tint shades its row, and its tooltip is the row's tooltip.
 - **Context menus:** `Menu::context(label, &response).show(ui, |ui, _| craft_menu::context::rows(ui, &nodes))`
   shows model rows as command rows.
 - **Quit and Minimize:** without an app Quit item, the Windows and Linux layouts add
