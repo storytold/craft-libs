@@ -302,7 +302,9 @@ fn trim_edges(voiced: &[bool], sound: &[bool], words: &mut [Word], frame_ticks: 
         while s + MIN_WORD_FRAMES < b && !voiced.get(s).copied().unwrap_or(true) {
             s += 1;
         }
-        s = lead_start(sound, a, s);
+        // The end is trimmed against the voice, as before a first consonant was kept, so keeping
+        // one does not also move the word's end.
+        let start = lead_start(sound, a, s);
         let mut e = b;
         while e > s + MIN_WORD_FRAMES && !voiced.get(e - 1).copied().unwrap_or(true) {
             e -= 1;
@@ -311,8 +313,8 @@ fn trim_edges(voiced: &[bool], sound: &[bool], words: &mut [Word], frame_ticks: 
         if voiced.get(s..e).is_none_or(|f| !f.iter().any(|&v| v)) {
             continue;
         }
-        if s > a {
-            w.start = Tick((s as i64).saturating_mul(frame_ticks));
+        if start > a {
+            w.start = Tick((start as i64).saturating_mul(frame_ticks));
         }
         if e < b {
             w.end = Tick((e as i64).saturating_mul(frame_ticks)).max(w.start);
@@ -1035,6 +1037,24 @@ mod tests {
         let b = bounds(&w);
         assert_eq!(b[0], (0.0, 0.5));
         assert!((0.87..=0.89).contains(&b[1].0), "\"first\" starts at {}: its \"f\" starts at 0.88", b[1].0);
+    }
+
+    #[test]
+    fn keeping_a_first_consonant_does_not_move_the_word_end() {
+        // pass 2 alone, on a word over frames 0..90 whose voice (42..45) is shorter than the
+        // shortest word, with and without an unvoiced "s" over 30..42: its end is trimmed against
+        // the voice either way
+        let frame_ticks = TICKS_PER_SAMPLE * FRAME as i64;
+        let voiced: Vec<bool> = (0..120).map(|f| (42..45).contains(&f)).collect();
+        let end = |consonant: bool| {
+            let sound: Vec<bool> = (0..120).map(|f| voiced[f] || (consonant && (30..42).contains(&f))).collect();
+            let mut w = vec![word("so", 0.0, 0.9)];
+            trim_edges(&voiced, &sound, &mut w, frame_ticks);
+            (w[0].start, w[0].end)
+        };
+        let (with, without) = (end(true), end(false));
+        assert!(with.0 < without.0, "the \"s\" is kept: {with:?} against {without:?}");
+        assert_eq!(with.1, without.1);
     }
 
     #[test]
