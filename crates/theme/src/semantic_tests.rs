@@ -318,3 +318,24 @@ fn the_cursor_colour_follows_the_overlay_stroke_and_a_theme_can_pin_it() {
     let r = resolve(&pinned, app(Mode::Dark, Contrast::Standard), None);
     assert!(reported(&r), "a dark grey on the dark halo is reported: {:?}", r.warnings);
 }
+
+/// ModelCraft's high-contrast dark pins keep its own raised surface (not the theme's neutral
+/// grey, on which its faint text was 3.46:1) and give its text at least 4.5:1 on every surface
+/// and state it pins, before the contrast pass corrects anything.
+#[test]
+fn modelcraft_high_contrast_pins_keep_its_text_readable_on_every_surface() {
+    let def = crate::builtins().iter().find(|d| d.id.as_str() == "craft.artcraft").unwrap();
+    let modelcraft = &def.apps[&AppId::parse("modelcraft").unwrap()];
+    let mut pins = BTreeMap::new();
+    for layer in [&def.pins, &modelcraft.pins, &def.high_contrast, &modelcraft.high_contrast] {
+        pins.extend(layer.get(Mode::Dark).colors.iter().map(|(&t, &v)| (t, v)));
+    }
+    assert_eq!(pins[&T::SurfaceRaised], modelcraft.pins.get(Mode::Dark).colors[&T::SurfaceRaised], "ModelCraft keeps its raised surface");
+    let grounds = TEXT_BGS.iter().chain(&[T::SurfaceCanvas, T::SurfaceControl, T::StateSelected]).filter(|&&t| pins.contains_key(&t));
+    for &bg in grounds {
+        for fg in [T::TextNormal, T::TextMuted, T::TextFaint] {
+            let ratio = contrast_ratio(pins[&fg], pins[&bg]);
+            assert!(ratio >= 4.5, "{} on {} is {ratio:.2}, needs 4.5", fg.path(), bg.path());
+        }
+    }
+}
