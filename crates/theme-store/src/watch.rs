@@ -208,9 +208,9 @@ impl Snapshot {
         self.results.last()
     }
 
-    /// A built-in theme, an active theme or one of the app's own library themes, for
+    /// A built-in theme or an active theme (one a selection uses), for
     /// [`resolve_selection`](craft_theme::resolve_selection)'s `lookup`. Other library
-    /// themes give `None` until the app names them with [`Op::AppTheme`].
+    /// themes give `None`; [`preview`](Self::preview) reads them.
     pub fn theme(&self, id: &ThemeId) -> Option<ThemeDef> {
         self.loaded(id).cloned()
     }

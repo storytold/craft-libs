@@ -9,7 +9,7 @@
 //! - `ui.inspect`: what the window shows: the shown document, the open documents and what the window adds.
 //! - `ui.screenshot {path?, region?}`: a PNG of the window, inlined or written inside the write folder.
 //!
-//! Commands run on one worker thread, in the order they came, against [`Window`](crate::window_host): the reply waits
+//! Commands run on one worker thread, in the order they came, against the open window: the reply waits
 //! for the command ([`Reply::AfterJob`]) and the UI thread answers the command's host calls as their steps land. A
 //! frame with nothing asked reads three empty queues and changes nothing.
 

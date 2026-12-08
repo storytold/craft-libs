@@ -167,7 +167,7 @@ impl Drafts {
     }
 
     /// The drafts in one item of the settings kept in `dir` of `files`: the way the web keeps them, in browser
-    /// storage ([`Drafts::open_browser`]). An error when that item cannot be written.
+    /// storage (`Drafts::open_browser` on wasm). An error when that item cannot be written.
     pub fn in_settings(dir: impl Into<PathBuf>, files: Arc<dyn SettingsFiles>) -> std::io::Result<Drafts> {
         Ok(Drafts::over(Backend::Settings(Box::new(SettingsBox::open(dir.into(), files)?))))
     }
