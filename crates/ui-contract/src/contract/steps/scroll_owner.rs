@@ -87,6 +87,35 @@ pub(crate) fn take_reveal(ctx: &Context, owner: Id, into: Option<LayerId>) -> Op
     in_layer(ctx, reveal, into)
 }
 
+/// How many rect reveals are queued for `owner`. An owner that shows a body of its own reads it before the body runs,
+/// so that it can take the reveals the body's controls asked for (`take_rect_reveals_from`).
+pub(crate) fn rect_reveal_count(ctx: &Context, owner: Id) -> usize {
+    pass_state::with::<Reveals, _>(ctx, |reveals| {
+        reveals.0.iter().filter(|reveal| reveal.owner == owner && matches!(reveal.to, RevealTo::Rect(_))).count()
+    })
+}
+
+/// The rect reveals queued for `owner` past the first `from` of them, taken, in the order they came, as they were
+/// queued (in their own layer's points).
+pub(crate) fn take_rect_reveals_from(ctx: &Context, owner: Id, from: usize) -> Vec<Rect> {
+    pass_state::with::<Reveals, _>(ctx, |reveals| {
+        let (mut seen, mut taken) = (0, Vec::new());
+        reveals.0.retain(|reveal| {
+            let RevealTo::Rect(rect) = reveal.to else { return true };
+            if reveal.owner != owner {
+                return true;
+            }
+            seen += 1;
+            if seen <= from {
+                return true;
+            }
+            taken.push(rect);
+            false
+        });
+        taken
+    })
+}
+
 /// The rect of `reveal` in the points of the layer `into`: a rect from another layer goes through both layers'
 /// transforms, so a row in a zoomed body reveals where it shows, not where it was laid out.
 fn in_layer(ctx: &Context, reveal: Reveal, into: Option<LayerId>) -> Option<Rect> {
