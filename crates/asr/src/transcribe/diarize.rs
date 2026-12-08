@@ -53,6 +53,7 @@ const MAX_CLUSTER_CHUNKS: usize = 256;
 /// Why [`diarize`] gave every word one speaker without comparing voices. The speaker keeps the plain
 /// name `Speaker 1`; an app that wants to tell the user shows its own (translated) notice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Degraded {
     /// More turns than the clustering bound (256); long interviews reach it.
     TooManyTurns,
