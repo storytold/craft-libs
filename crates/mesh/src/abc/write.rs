@@ -550,7 +550,9 @@ impl Writer {
         let geom = self.compound(".geom", "schema=AbcGeom_PolyMesh_v1", props)?;
 
         let mut children = Vec::new();
-        // A material whose part has no faces has no face set.
+        // A material whose part has no faces has no face set. Face sets are not counted against
+        // `max_nodes` or `max_depth`: reading reads them with their mesh and neither counts them
+        // nor descends into them.
         for (m, faces) in sets.iter().filter(|(_, faces)| !faces.is_empty()) {
             let name = self.material_name(scene, *m);
             // On the clock of the bounds, with as many samples: the faces stay the same.

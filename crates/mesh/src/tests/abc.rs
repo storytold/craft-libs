@@ -831,3 +831,32 @@ fn a_material_has_one_face_set_name_in_every_mesh() {
     assert_ne!(in_b[0], in_b[1], "two materials stay two");
     assert_eq!(in_a, [in_b[1]], "one material stays one");
 }
+
+#[test]
+fn face_sets_count_against_neither_max_nodes_nor_max_depth_in_writing_or_reading() {
+    // The top object, the root Xform (depth 1), the child Xform (depth 2) and its PolyMesh
+    // (depth 3): four objects. The mesh's two FaceSets are not nodes, and reading does not
+    // descend into them, so neither side charges them.
+    let scene = written_scene();
+    let unlimited = write(&scene, &Limits::default()).unwrap();
+    for max_nodes in 1..=7 {
+        let limits = Limits { max_nodes, ..Limits::default() };
+        let written = write(&scene, &limits);
+        assert_eq!(written.is_ok(), read(&unlimited, &limits).is_ok(), "max_nodes {max_nodes}");
+        assert_eq!(written.is_ok(), max_nodes >= 4, "max_nodes {max_nodes}");
+        match written {
+            Ok(bytes) => assert_eq!(read(&bytes, &limits).unwrap().materials.len(), 2, "max_nodes {max_nodes}"),
+            Err(e) => assert!(matches!(e, Error::TooLarge(_)), "max_nodes {max_nodes}: {e:?}"),
+        }
+    }
+    for max_depth in 0..=5 {
+        let limits = Limits { max_depth, ..Limits::default() };
+        let written = write(&scene, &limits);
+        assert_eq!(written.is_ok(), read(&unlimited, &limits).is_ok(), "max_depth {max_depth}");
+        assert_eq!(written.is_ok(), max_depth >= 3, "max_depth {max_depth}");
+        match written {
+            Ok(bytes) => assert_eq!(read(&bytes, &limits).unwrap().materials.len(), 2, "max_depth {max_depth}"),
+            Err(e) => assert!(matches!(e, Error::TooLarge(_)), "max_depth {max_depth}: {e:?}"),
+        }
+    }
+}
