@@ -745,6 +745,9 @@ impl ParagraphDialog {
                         self.tab = *chosen;
                     }
                 }
+                if let Some(picked) = out.picked {
+                    self.tab = picked;
+                }
             });
         });
     }

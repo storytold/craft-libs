@@ -124,6 +124,22 @@ fn paragraph_tabs_keep_the_same_footprint_and_field_widths() {
 }
 
 #[trial]
+fn a_paragraph_page_picked_from_overflow_is_shown() {
+    let format = ParagraphFormat { breaks: Some(LineBreakOptions::default()), asian: Some(AsianTypography::default()), ..ParagraphFormat::default() };
+    let mut dialog = ParagraphDialog::new(format).word(true);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = dialog.show(ui, &DialogStack::default());
+    });
+    fixture.window(Vec2::new(370.0, 720.0)).settle();
+    assert!(fixture.by_label("Asian Typography").is_none(), "the tab needs the overflow menu");
+    let more = fixture.by_label("More tabs").expect("the overflow button");
+    fixture.click(&more).settle();
+    let page = fixture.by_label("Asian Typography").expect("the hidden page is in the menu");
+    fixture.click(&page).settle();
+    assert!(fixture.by_label("Apply Asian line-breaking rules (kinsoku)").is_some(), "the picked page is shown");
+}
+
+#[trial]
 fn paragraph_preview_paints_sample_text_inside_its_well() {
     for line_spacing in [LineSpacing::Exactly(1.0), LineSpacing::Multiple(1.16)] {
         let format = ParagraphFormat {
