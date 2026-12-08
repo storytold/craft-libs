@@ -384,12 +384,14 @@ fn a_clip_moved_off_its_track_keeps_that_track_s_mute() {
 }
 
 #[test]
-fn a_missing_frame_rate_is_reported_and_the_work_area_is_kept() {
+fn a_missing_frame_rate_or_sample_rate_is_reported_and_the_work_area_is_kept() {
     let mut seq = sequence("s", vec![track("video", 0, vec![clip("a", 0, 2)])]);
     seq.frame_rate = None;
+    seq.sample_rate = None;
     seq.work_out = s(2);
     let (imported, report) = run(&document(vec![seq]));
     assert!(report.mentions("states no frame rate"));
+    assert!(report.mentions("states no audio sample rate"));
     let item = imported.project.items.values().find(|i| i.as_sequence().is_some()).unwrap();
     assert_eq!(ext(&item.ext)["work_out"], s(2).0);
     assert!(!item.as_sequence().unwrap().audio_tracks.is_empty(), "every sequence has an audio track");

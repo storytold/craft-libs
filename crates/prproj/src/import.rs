@@ -204,8 +204,11 @@ impl<'d> Imp<'d, '_, '_> {
                 FrameRate::default()
             });
             let mut settings = settings_for(rate, s.width, s.height, false);
-            if let Some(rate) = s.sample_rate {
-                settings.sample_rate = rate;
+            match s.sample_rate {
+                Some(rate) => settings.sample_rate = rate,
+                None => self
+                    .report
+                    .warn_limited(self.limit, format!("sequence \"{}\" states no audio sample rate; {} Hz was used", s.name, settings.sample_rate)),
             }
             let id = self.b.reserve_sequence(&s.name, settings, None);
             if let Some(entry) = listed.get(s.object_uid.as_str()) {

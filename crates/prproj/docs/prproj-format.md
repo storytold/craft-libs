@@ -189,10 +189,11 @@ used throughout: ticks, frame pixels from the top left, percent, degrees, dB.
 | clip: graphic or text | `ItemKind::Uncarried { what: "Graphic" }` | One per clip; reported as a placeholder; text in the clip's `ext` |
 | `sequences` | `ItemKind::Sequence` | Every sequence is an item, in the bin its panel item lists; `Imported::sequences` lists those no other sequence nests (all of them when each is nested) |
 | `Sequence.frame_rate` absent | the default rate | Reported |
+| `Sequence.sample_rate` absent | the default sample rate | Reported |
 | `Sequence.work_out` | the sequence item's `ext` | When set |
 | `Track` video, audio | `Track` | Name when stored, `locked`, `enabled = !muted`; every sequence keeps a video and an audio track |
 | `Track` caption | not carried | Reported; `import_document` callers read it from the document |
-| `Item` | `TrackItem` | Exact ticks, `speed`, `enabled = !disabled`, one link id per link group; an overlapping clip moves, with a warning, to a spill track above every declared track of its kind; a spill track holds only clips from tracks with the same mute and lock state and takes that state, so a moved clip stays muted or audible as its own track was |
+| `Item` | `TrackItem` | Exact ticks, `speed`, `enabled = !disabled`, one link id per link group; an overlapping clip moves, with a warning, to a spill track above every declared track of its kind; a spill track holds only clips from tracks with the same mute and lock state and takes that state, so a moved clip stays muted or audible as its own track was; when the track limit leaves no room for a spill track, the clip is skipped with a warning, so an imported timeline can hold fewer clips than the project |
 | `Item.media_markers`, `ProjectEntry.markers` | `MediaClip.markers` | When the media has none yet |
 | `Marker` | `Marker` | Kind as is; colour `Label::Green` with the exact colour in `ext` |
 | `motion` / `motion_keys` | `fx::MOTION` `position`, `scale`, `rotation` | Position × frame size; set when animated or away from centre, 100 %, 0°; reported once when the catalog has no Motion (likewise Volume and Channel Volume) |
