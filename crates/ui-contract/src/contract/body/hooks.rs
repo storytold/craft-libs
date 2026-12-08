@@ -1273,7 +1273,8 @@ impl BodyHooks<'_> {
             let outer = (self.regions_size(&props, body, header, footer, end) + pad).x;
             reached.forward(ctx, |columns, past| if row { outer - columns } else { past + outer - body.x });
         }
-        layout_memory::end_measure(ctx, id, key);
+        let placement = key.placement();
+        layout_memory::end_measure(ctx, id, key, placement);
         let body = if self.open { self.body_size.unwrap_or(Vec2::ZERO) } else { Vec2::ZERO };
         let (header, footer, end) =
             (self.header_size.unwrap_or(Vec2::ZERO), self.footer_size.unwrap_or(Vec2::ZERO), self.end_size.unwrap_or(Vec2::ZERO));

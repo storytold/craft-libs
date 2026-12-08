@@ -134,7 +134,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                 layout_memory::emit_record(&ctx, header::content_id(id, &column), layout_memory::Measured::new(room, Vec2::new(wide, 0.0)));
             }
             if let Some(inputs) = inputs {
-                layout_memory::end_measure(&ctx, key, inputs);
+                layout_memory::end_measure(&ctx, key, inputs, room);
             }
             largest
         })

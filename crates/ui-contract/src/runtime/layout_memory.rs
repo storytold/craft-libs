@@ -174,6 +174,9 @@ struct Leaf {
 struct Transcript {
     /// The inputs the run measured under.
     key: Box<dyn Any + Send + Sync>,
+    /// Where the body was placed among `key` (its room, and whether it was given the room or sized to its content): a
+    /// later measure in another placement reports other widths to the aggregators around by design.
+    placement: Box<dyn Any + Send + Sync>,
     items: Vec<Item>,
     leaves: IdMap<Leaf>,
     /// The `Proposal::Min` answers of the leaves that measured inside a memoized view in the body (`note_least`).
@@ -244,6 +247,13 @@ struct Kept {
     /// again in that frame and the next.
     moved: Option<u64>,
     touched: u64,
+}
+
+impl Kept {
+    /// Whether the transcript was kept under the inputs `key`, or serves them too (`aliases`).
+    fn under<K: PartialEq + 'static>(&self, key: &K) -> bool {
+        self.transcript.key.downcast_ref::<K>() == Some(key) || self.aliases.iter().any(|alias| alias.downcast_ref::<K>() == Some(key))
+    }
 }
 
 /// A measuring run whose hand-forwards can be taken back ([`draft`]), and what restores the pass to how it was before it.
@@ -1163,7 +1173,7 @@ enum HoleRun {
 
 /// Checks a run of `body` (`now`, its transcript) against the transcript that served around it in this pass, when
 /// `body` is a hole of one: a difference drops that transcript. A body that is no hole is checked against its own last
-/// measure `last` for what it reports to the aggregators around it.
+/// measure in the same placement, `last`, for what it reports to the aggregators around it.
 fn check_hole(memory: &mut Entries, frame: u64, body: Id, now: &Arc<Transcript>, last: Option<Arc<Transcript>>, tolerance: f32) {
     let hole = memory.holes.get(&body).cloned();
     // A draft's run counts only once the draft is kept.
@@ -1174,10 +1184,10 @@ fn check_hole(memory: &mut Entries, frame: u64, body: Id, now: &Arc<Transcript>,
         return;
     }
     let Some(Hole { from, was, several, .. }) = hole else {
-        // A body measured again from a real run (its own kept transcript `last` did not serve: its props or room
-        // changed) inside a run that checks a kept transcript: other reports to the aggregators around it (a shared
-        // column's widths) than `last` made change the content around, as a real run's do (`close_content`). The
-        // discard pass measures it again, and every row of the column reads the new width.
+        // A body measured again from a real run (its own kept transcript `last`, in the same placement, did not serve:
+        // its props changed) inside a run that checks a kept transcript: other reports to the aggregators around it (a
+        // shared column's widths) than `last` made change the content around, as a real run's do (`close_content`).
+        // The discard pass measures it again, and every row of the column reads the new width.
         if let Some(last) = last
             && memory.checked_around()
             && reports_differ(&transcript_reports(&last, tolerance), &transcript_reports(now, tolerance), tolerance)
@@ -1855,8 +1865,9 @@ pub(crate) fn note_read(ctx: &Context, key: BindKey) {
     });
 }
 
-/// Closes the measuring run of `body` and keeps its transcript under the inputs `key` it ran under.
-pub(crate) fn end_measure<K: PartialEq + Send + Sync + 'static>(ctx: &Context, body: Id, key: K) {
+/// Closes the measuring run of `body` and keeps its transcript under the inputs `key` it ran under, in `placement`
+/// among them (`Transcript::placement`).
+pub(crate) fn end_measure<K: PartialEq + Send + Sync + 'static, P: PartialEq + Send + Sync + 'static>(ctx: &Context, body: Id, key: K, placement: P) {
     crate::runtime::replay::note_layout_keep(ctx, body);
     let moment = Moment::of(ctx);
     let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx));
@@ -1864,8 +1875,10 @@ pub(crate) fn end_measure<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
         let Some(at) = memory.measuring.iter().rposition(|open| matches!(open, Open::Body { id, .. } if *id == body)) else { return };
         let Open::Body { items, leaves, least, read, .. } = memory.measuring.remove(at) else { return };
         let read = read.with_nested(&items);
-        let transcript = Arc::new(Transcript { key: Box::new(key), items, leaves, least, read, real: Mutex::new(None) });
-        let last_measure = memory.kept.get(&body).map(|kept| kept.transcript.clone());
+        let last_measure =
+            memory.kept.get(&body).map(|kept| kept.transcript.clone()).filter(|last| last.placement.downcast_ref::<P>() == Some(&placement));
+        let transcript =
+            Arc::new(Transcript { key: Box::new(key), placement: Box::new(placement), items, leaves, least, read, real: Mutex::new(None) });
         check_hole(memory, moment.frame, body, &transcript, last_measure, tolerance);
         let served = memory.served.remove(&body);
         let last = memory.kept.remove(&body);
@@ -1909,8 +1922,7 @@ pub(crate) fn kept_also_under<K: PartialEq + Send + Sync + 'static>(ctx: &Contex
     with(ctx, &moment, |memory| {
         let fresh = memory.measured.get(&body).is_some_and(|found| found.pass == pass && found.kept.is_none());
         let Some(kept) = memory.kept.get_mut(&body).filter(|_| fresh) else { return };
-        let known = kept.transcript.key.downcast_ref::<K>() == Some(&key) || kept.aliases.iter().any(|alias| alias.downcast_ref::<K>() == Some(&key));
-        if !known && kept.aliases.len() < 2 {
+        if !kept.under(&key) && kept.aliases.len() < 2 {
             kept.aliases.push(Box::new(key));
             if let Some(draft) = memory.drafts.last_mut() {
                 draft.undo.push(Undo::Alias(body));
@@ -1985,12 +1997,9 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
     let replay = with(ctx, &moment, |memory| {
         // An enclosing body's transcript gave this body's records already, when the inputs are the ones it ran under
         // there; else its own kept transcript (from a run at the inputs of its own real run) may serve.
-        let under = |kept: &Kept| {
-            kept.transcript.key.downcast_ref::<K>() == Some(key) || kept.aliases.iter().any(|alias| alias.downcast_ref::<K>() == Some(key))
-        };
         if let Some(transcript) = memory.served.get(&body).cloned()
             && (transcript.key.downcast_ref::<K>() == Some(key)
-                || memory.kept.get(&body).is_some_and(|kept| Arc::ptr_eq(&kept.transcript, &transcript) && under(kept)))
+                || memory.kept.get(&body).is_some_and(|kept| Arc::ptr_eq(&kept.transcript, &transcript) && kept.under(key)))
         {
             memory.push(Item::Body(body, transcript));
             return Some(Vec::new());
@@ -2006,7 +2015,7 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
         };
         if !settled
             || !kept.valid
-            || !under(kept)
+            || !kept.under(key)
             || !unchanged
             || kept.opened == Some(moment.frame)
             || (!kept.holes.is_empty() && hole_contributes(&kept.transcript, &kept.holes, false))

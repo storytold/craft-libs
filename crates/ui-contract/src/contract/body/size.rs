@@ -46,6 +46,22 @@ impl MeasureKey {
     pub(super) fn same_layout(&self, other: &Self) -> bool {
         self.props == other.props && self.squeezed == other.squeezed && self.env.measure == other.env.measure
     }
+
+    /// Where the body is placed among these inputs (`layout_memory::end_measure`).
+    pub(super) fn placement(&self) -> Placement {
+        Placement { room: self.room, given: self.given, wide: self.wide, width: self.width }
+    }
+}
+
+/// Where a body was measured: its room, whether it was given the room on each axis or sized to its content, and the
+/// line width it laid out at. A content-sized measure and one across the given room report other widths to the shared
+/// columns around by design, so only measures in one placement compare their reports.
+#[derive(PartialEq)]
+pub(super) struct Placement {
+    room: Vec2,
+    given: (bool, bool),
+    wide: bool,
+    width: Option<f32>,
 }
 
 /// The props a body was measured under, compared on the fields its measure reads.
