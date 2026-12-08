@@ -12,7 +12,7 @@ tinyvec = "1.1"
 
 [features]
 default = []
-nightly = ["rustc_1_40", "tinyvec/nightly_const_generics", "crc32fast/nightly"]
+nightly = ["rustc_1_40", "crc32fast/nightly"]
 rustc_1_37 = []
 rustc_1_40 = ["rustc_1_37", "tinyvec/rustc_1_40"]
 rustc_1_51 = []

@@ -422,8 +422,8 @@ mod tests {
 
     #[test]
     fn decode1() {
-        let compressed = include_bytes!("../../tests/samplefiles/sample1.bz2");
-        let decompressed = include_bytes!("../../tests/samplefiles/sample1.ref");
+        let compressed = include_bytes!("../../tests/fixtures/text.bz2");
+        let decompressed = include_bytes!("../../tests/fixtures/text.ref");
 
         let header = Header::parse(compressed[..4].try_into().unwrap()).unwrap();
         println!("block_size: {}", header.raw_blocksize());
@@ -442,8 +442,8 @@ mod tests {
 
     #[test]
     fn decode2() {
-        let compressed = include_bytes!("../../tests/samplefiles/sample2.bz2");
-        let decompressed = include_bytes!("../../tests/samplefiles/sample2.ref");
+        let compressed = include_bytes!("../../tests/fixtures/two-blocks.bz2");
+        let decompressed = include_bytes!("../../tests/fixtures/two-blocks.ref");
 
         let header = Header::parse(compressed[..4].try_into().unwrap()).unwrap();
         println!("block_size: {}", header.raw_blocksize());
@@ -457,15 +457,20 @@ mod tests {
 
         reader.set_ready_for_read();
         let read1 = reader.read(&mut bits, &mut out).unwrap();
+        assert!(
+            read1 > 0 && read1 < decompressed.len(),
+            "the fixture contains a second data block"
+        );
         reader.set_ready_for_read();
         let read2 = reader.read(&mut bits, &mut out[read1..]).unwrap();
+        assert!(read2 > 0, "the second data block produces bytes");
         assert_eq!(&out[..read1 + read2], decompressed.as_ref());
     }
 
     #[test]
     fn decode3() {
-        let compressed = include_bytes!("../../tests/samplefiles/sample3.bz2");
-        let decompressed = include_bytes!("../../tests/samplefiles/sample3.ref");
+        let compressed = include_bytes!("../../tests/fixtures/runs.bz2");
+        let decompressed = include_bytes!("../../tests/fixtures/runs.ref");
 
         let header = Header::parse(compressed[..4].try_into().unwrap()).unwrap();
         println!("block_size: {}", header.raw_blocksize());

@@ -11,7 +11,7 @@ use super::{Decoder, ReadState, WriteState};
 /// use bzip2_rs::DecoderReader;
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let mut compressed_file = File::open("tests/samplefiles/sample1.bz2")?;
+/// let mut compressed_file = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/text.bz2"))?;
 /// # fn no_run() -> Result<(), Box<dyn std::error::Error>> {
 /// let mut output = File::create("output.ref")?;
 /// # Ok(())
@@ -21,7 +21,7 @@ use super::{Decoder, ReadState, WriteState};
 /// let mut reader = DecoderReader::new(compressed_file);
 /// io::copy(&mut reader, &mut output)?;
 /// #
-/// # let expected = std::fs::read("tests/samplefiles/sample1.ref")?;
+/// # let expected = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/text.ref"))?;
 /// # assert_eq!(expected, output);
 /// #
 /// # Ok(())

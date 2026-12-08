@@ -7,6 +7,14 @@ crates.io `bzip2-rs` 0.1.2, by Paolo Barbolini, licensed MIT OR Apache-2.0.
 The source hashes, scope and local borrowed-slice adapter are recorded in
 `vendor/bzip2-rs/upstream-source.json` and `vendor/bzip2-rs/README.craft.md`.
 
+## Vendored bzip2 test inputs
+
+`vendor/bzip2-rs/tests/fixtures/` contains original deterministic text, periodic
+byte and repeated-byte streams, licensed MIT OR Apache-2.0. The directory README
+records the complete Python standard-library generation recipe; `receipt.json`
+records plaintext and compressed hashes. They replace references to upstream
+sample files that are not bundled. No upstream samples were copied or fetched.
+
 ## Full-block bzip2 regression inputs
 
 `crates/zip/tests/fixtures/bzip2/full-block-{1,9}.bz2` are original synthetic

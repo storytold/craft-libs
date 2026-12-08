@@ -3,8 +3,12 @@
 Production modules are copied from crates.io `bzip2-rs` 0.1.2 (MIT OR Apache-2.0).
 `upstream-source.json` records the exact registry source hashes, before local edits.
 Both upstream licence texts and its README are retained. Upstream test sample files
-and development dependencies are not bundled. The streaming decoder tests use a
-small generated stream, and the archive regression inputs live in craft-zip.
+and development dependencies are not bundled. The block tests and executable low-level decoder example use original deterministic
+fixtures under `tests/fixtures`, with generation instructions and hashes there.
+The streaming decoder tests also use a small generated stream, and the archive
+regression inputs live in craft-zip. The obsolete optional tinyvec
+`nightly_const_generics` feature mapping is omitted; default dependencies and
+features are unchanged.
 
 `decoder/slice.rs` adds a `Read` adapter over
 an already-borrowed input slice. It drives the existing block parser directly, avoiding

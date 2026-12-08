@@ -27,7 +27,7 @@ mod slice;
 /// use bzip2_rs::decoder::{Decoder, ReadState, WriteState};
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let mut compressed_file: &[u8] = include_bytes!("../../tests/samplefiles/sample1.bz2").as_ref();
+/// let mut compressed_file: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/text.bz2")).as_ref();
 /// let mut output = Vec::new();
 ///
 /// let mut decoder = Decoder::new();
@@ -63,7 +63,7 @@ mod slice;
 /// }
 ///
 /// // `output` contains the decompressed file
-/// let decompressed_file: &[u8] = include_bytes!("../../tests/samplefiles/sample1.ref").as_ref();
+/// let decompressed_file: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/text.ref")).as_ref();
 /// assert_eq!(output, decompressed_file);
 /// #
 /// # Ok(())
