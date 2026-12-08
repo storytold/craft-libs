@@ -25,7 +25,7 @@ impl<K> Default for RenameRequests<K> {
 }
 
 /// Applies `change` to the pending requests, unless the pass only measures, and wakes the collection to take them.
-fn post<K: Send + Sync + 'static>(ctx: &Context, effect: &str, change: impl FnOnce(&mut Vec<(Id, Ask<K>)>)) {
+fn post<K: Send + Sync + 'static>(ctx: &Context, effect: &'static str, change: impl FnOnce(&mut Vec<(Id, Ask<K>)>)) {
     if !crate::runtime::measure::effect(ctx, effect) {
         return;
     }
