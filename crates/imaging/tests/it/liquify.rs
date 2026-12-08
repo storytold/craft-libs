@@ -429,6 +429,12 @@ fn a_held_ok_during_a_resize_files_and_remembers_the_brush_it_puts_back() {
         let stored = saved_value::<Option<LiquifySettings>>(fixture.ctx(), &REMEMBERED);
         assert_eq!(stored.map(|settings| settings.brush.size), Some(before), "the brush put back is remembered (accepted: {accept})");
         assert_eq!(fixture.by_label(REFUSED).is_some(), !accept, "a refusal shows its reason (accepted: {accept})");
+        if !accept {
+            let ctx = fixture.ctx().clone();
+            let _ = app.borrow_mut().host.confirm::<HostedWorkspace<LiquifyWorkspace>>(&ctx);
+            fixture.settle();
+            assert!(fixture.by_label(REFUSED).is_none(), "a confirm from automation is a new OK and clears the refusal");
+        }
     }
 }
 

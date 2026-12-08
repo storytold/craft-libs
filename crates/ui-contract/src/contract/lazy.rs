@@ -131,7 +131,7 @@ impl Lazy {
             }
             if let Decision::Skip(size) = lazy::decide(&ctx, id, &view, at, sizing, estimate) {
                 let (slot, reported) = skipped_slot(&ctx, id, size, wrap_line.and_then(|line| line.height).filter(|_| real));
-                let took = if memo { place_view(ui, &env, view_rect(ui, &env, available, slot), reported.y) } else { take_in_flow(ui, &env, size).0 };
+                let took = place_skipped(ui, &env, (id, memo), view_rect(ui, &env, available, slot), (size, reported.y));
                 if real {
                     layout_memory::backstop(&ctx, id, reported);
                     lazy::replay(&ctx, id);
@@ -306,6 +306,21 @@ fn skipped_slot(ctx: &egui::Context, id: egui::Id, size: Vec2, line_height: Opti
     };
     let planned = lazy::sizing_extent(ctx, id).unwrap_or(size);
     (Vec2::new(planned.x, planned.y.max(height)), planned)
+}
+
+/// Places a child out of view at `rect`, the extent `size` it keeps, and returns where it went. A memoized view, and
+/// any child of a shrinking row, takes its place as a view does; on a row counting its shrink step, the kept extent is
+/// one fixed unit, as it neither grows nor narrows until it runs. Any other child takes `size` in the flow.
+fn place_skipped(ui: &mut Ui, env: &Env, (id, memo): (egui::Id, bool), rect: Rect, (size, own): (Vec2, f32)) -> Rect {
+    if !memo && env.shrink.is_none() {
+        return take_in_flow(ui, env, size).0;
+    }
+    let took = place_view(ui, env, rect, own);
+    if let Some(Shrink::Count(row)) = env.shrink {
+        let width = rect.width();
+        crate::layout::report_shrink(ui.ctx(), row, id, width, width, Some((width, width)), (false, None));
+    }
+    took
 }
 
 /// Places the audit run of a view that would have replayed, as a replay places it, and compares the run with the kept
