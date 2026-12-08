@@ -107,7 +107,7 @@ static DRAWS_THROUGH_OPENGL: AtomicU8 = AtomicU8::new(0);
 /// (the default, renderer unknown) and `Some(true)` make the guard strip the caption from every undecorated window.
 /// An app using Direct3D, Vulkan or wgpu calls this with `Some(false)` to have its windows animated. The guard keeps
 /// the caption unless the window's device context has a pixel format, which WGL sets, including when wgpu uses its
-/// OpenGL backend.
+/// OpenGL backend. A window the guard stripped before the call gets its caption back at its next pass.
 pub fn set_draws_through_opengl(opengl: Option<bool>) {
     DRAWS_THROUGH_OPENGL.store(
         match opengl {

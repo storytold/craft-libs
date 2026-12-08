@@ -112,26 +112,68 @@ pub(crate) fn set_opacity(hwnd: Hwnd, opacity: f32) -> bool {
 
 /// One pass of the borderless guard of an undecorated window (`crate::borderless`): takes off the caption and the thin
 /// border that winit put back unless the app stated `Some(false)` with [`crate::native::set_draws_through_opengl`]
-/// and the window's device context has no pixel format. It also moves a parked maximize clear of the taskbar. A window
+/// and the window's device context has no pixel format, in which case it puts back a caption an earlier pass took off.
+/// It also moves a parked maximize clear of the taskbar. A window
 /// in full screen keeps its rect: winit leaves `WS_MAXIMIZE` on a maximized window that enters full screen, so `IsZoomed` alone does not tell
 /// the two apart. Returns whether it changed the window.
 pub(crate) fn keep_borderless(hwnd: Hwnd, fullscreen: bool) -> bool {
     let window = hwnd.handle();
-    let stripped = strip_caption(&window);
+    let stripped = strip_caption(&window, fullscreen);
     (!fullscreen && keep_clear_of_the_taskbar(&window)) || stripped
 }
 
-/// Removes `WS_CAPTION` (which includes `WS_BORDER`) and has Windows recalculate the frame. When the recalculation
-/// fails, it restores the old style so that the next pass tries again. Returns whether it left the window changed: it
-/// does not when the window had no caption, when the app stated `Some(false)` with
-/// [`crate::native::set_draws_through_opengl`] and the window's device context has no pixel format, or when the
-/// recalculation failed and the style went back.
-fn strip_caption(window: &w::HWND) -> bool {
+/// The style bits [`strip_caption`] took off each window, so that a later `Some(false)` from
+/// [`crate::native::set_draws_through_opengl`] puts back only those, and only on those windows.
+static STRIPPED_BY_US: LazyLock<Mutex<HashMap<isize, co::WS>>> = LazyLock::new(Default::default);
+
+fn stripped_by_us<R>(f: impl FnOnce(&mut HashMap<isize, co::WS>) -> R) -> R {
+    f(&mut STRIPPED_BY_US.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// Removes `WS_CAPTION` (which includes `WS_BORDER`) and has Windows recalculate the frame. When the window should keep
+/// its caption (the app stated `Some(false)` with [`crate::native::set_draws_through_opengl`] and the window's device
+/// context has no pixel format), it instead puts back the bits an earlier pass took off, once the window is not in full
+/// screen (`fullscreen`). When the recalculation fails, it restores the old style so that the next pass tries again.
+/// Returns whether it left the window changed: it does not when the style needed no change, or when the recalculation
+/// failed and the style went back.
+fn strip_caption(window: &w::HWND, fullscreen: bool) -> bool {
     let style = window.style();
-    if crate::borderless::without_caption(style.raw(), draws_through_opengl(window)).is_none() {
+    let key = Hwnd::of(window).0;
+    let opengl = draws_through_opengl(window);
+    // Windows destroyed without passing through `handler` (not routed) leave their entries; a handle Windows hands out
+    // again must not inherit one.
+    let removed = stripped_by_us(|ours| {
+        ours.retain(|held, _| craft_win32::handle(*held).IsWindow());
+        ours.get(&key).copied()
+    });
+    if let (Some(removed), false) = (removed, opengl) {
+        if crate::borderless::with_caption(style.raw(), opengl, removed.raw(), fullscreen).is_none() {
+            // In full screen the bits wait for the window to leave it; otherwise winit has put them back already.
+            if !fullscreen {
+                stripped_by_us(|ours| ours.remove(&key));
+            }
+            return false;
+        }
+        let restored = restyle(window, style, style | removed);
+        if restored {
+            stripped_by_us(|ours| ours.remove(&key));
+        }
+        return restored;
+    }
+    if crate::borderless::without_caption(style.raw(), opengl).is_none() {
         return false;
     }
-    window.set_style(style & !(co::WS::CAPTION | co::WS::BORDER));
+    let stripped = restyle(window, style, style & !(co::WS::CAPTION | co::WS::BORDER));
+    if stripped {
+        stripped_by_us(|ours| ours.insert(key, style & (co::WS::CAPTION | co::WS::BORDER)));
+    }
+    stripped
+}
+
+/// Sets `window`'s style from `old` to `new` and has Windows recalculate the frame. When the recalculation fails, the
+/// style goes back to `old`. Returns whether the new style stayed.
+fn restyle(window: &w::HWND, old: co::WS, new: co::WS) -> bool {
+    window.set_style(new);
     let recalculated = window
         .SetWindowPos(
             w::HwndPlace::None,
@@ -141,8 +183,8 @@ fn strip_caption(window: &w::HWND) -> bool {
         )
         .is_ok();
     if !recalculated {
-        // The caption goes back on, so the next pass finds it and makes the style change and the recalculation again.
-        window.set_style(style);
+        // The old style goes back on, so the next pass finds it and makes the style change and the recalculation again.
+        window.set_style(old);
     }
     recalculated
 }
@@ -231,6 +273,7 @@ pub(crate) fn route(hwnd: Hwnd, hits: Arc<dyn Hits>) -> bool {
 fn handler(window: &w::HWND, message: co::WM, wparam: usize, lparam: isize) -> Option<isize> {
     if message == co::WM::NCDESTROY {
         routed(|routed| routed.remove(&Hwnd::of(window).0));
+        stripped_by_us(|ours| ours.remove(&Hwnd::of(window).0));
         return None;
     }
     answer(window, message, wparam, lparam)

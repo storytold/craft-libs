@@ -38,6 +38,19 @@ pub(crate) fn without_caption(style: u32, opengl: bool) -> Option<u32> {
     (without != style).then_some(without)
 }
 
+/// Returns `style` with the bits the guard took off this window (`removed`, from [`without_caption`]) put back, or
+/// `None` when `opengl` is true, when the window is in full screen (`fullscreen`), where winit takes the caption off
+/// itself, when the guard took nothing off, or when those bits are already on. This covers an app that states
+/// `Some(false)` with [`crate::native::set_draws_through_opengl`] after the guard has stripped its windows under
+/// `None` or `Some(true)`.
+pub(crate) fn with_caption(style: u32, opengl: bool, removed: u32, fullscreen: bool) -> Option<u32> {
+    if opengl || fullscreen {
+        return None;
+    }
+    let with = style | (removed & (WS_CAPTION | WS_BORDER));
+    (with != style).then_some(with)
+}
+
 /// How far, in physical pixels at 96 DPI (100 %), a parked maximize reaches past a monitor or work-area edge at most:
 /// the resize border is about 8 px at 100 %. Past that, a maximized window's rect is not parked but being dragged or
 /// snapped, and is left alone.
@@ -151,7 +164,7 @@ pub(crate) fn short_of_autohide_taskbars(rect: Rect, monitor: Rect, work: Rect, 
 
 #[cfg(test)]
 mod tests {
-    use super::{Rect, Side, frame_limit, short_of_autohide_taskbars, taskbar_edge, without_caption};
+    use super::{Rect, Side, frame_limit, short_of_autohide_taskbars, taskbar_edge, with_caption, without_caption};
 
     /// [`super::clamped_rect`] for a window at 100 % (96 DPI).
     fn clamped_rect(rect: Rect, monitor: Rect, work: Rect) -> Option<Rect> {
@@ -173,6 +186,18 @@ mod tests {
     fn a_window_not_drawn_through_opengl_keeps_its_caption_so_the_desktop_animates_it() {
         assert_eq!(without_caption(UNDECORATED | 0x0080_0000, false), None);
         assert_eq!(without_caption(0x0080_0000, false), None, "the thin border stays too");
+    }
+
+    #[test]
+    fn a_window_stripped_before_the_app_stated_its_renderer_gets_its_caption_back() {
+        let stripped = 0x0004_0000 | 0x0400_0000;
+        let removed = UNDECORATED & !stripped;
+        assert_eq!(with_caption(stripped, false, removed, false), Some(UNDECORATED), "caption and thin border return");
+        assert_eq!(with_caption(UNDECORATED, false, removed, false), None, "a window with its caption is left alone");
+        assert_eq!(with_caption(stripped, true, removed, false), None, "a window with a pixel format stays stripped");
+        assert_eq!(with_caption(stripped, false, 0, false), None, "a window the guard did not strip is left alone");
+        assert_eq!(with_caption(stripped, false, removed, true), None, "a window in full screen waits until it leaves it");
+        assert_eq!(with_caption(0, false, 0x0080_0000, false), Some(0x0080_0000), "a thin border alone gets only the border back");
     }
 
     #[test]
