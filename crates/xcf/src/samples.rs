@@ -603,6 +603,11 @@ impl Xcf<'_> {
             // uncompressed tile can coincidentally resemble a dummy header;
             // require the next primary pointer at the computed tile end. A
             // gap is not evidence that the bytes before it are all samples.
+            // At exact adjacency this deliberately prefers the primary tile's
+            // sample extent, including a header-shaped suffix. The same bytes
+            // could instead be a short tile followed by inert framing; this
+            // compatibility policy cannot establish which interpretation was
+            // intended. See the README's raw-tile ambiguity policy.
             if self.image.compression == crate::Compression::None
                 && next.is_some_and(|next| start.checked_add(raw_bytes).is_some_and(|end| end == next && start < begin && begin < end))
             {

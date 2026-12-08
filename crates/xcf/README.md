@@ -65,6 +65,24 @@ the generic representation. The existing synthetic tests are not independent
 conformance proof. See [PROVENANCE.md](PROVENANCE.md) before treating
 these interpretations as established format facts.
 
+## Uncompressed tile-boundary ambiguity
+
+For a nonfinal uncompressed tile, the reader prefers its computed sample extent
+when that extent ends exactly at the next primary tile pointer. An unused mip
+pointer into those samples does not override that extent, including when the
+header-shaped bytes reach the next primary pointer. Both pixel APIs apply this
+same acceptance policy.
+
+The bytes alone may equally describe a shortened tile followed by an unused
+level header. This policy preserves complete tiles with header-shaped sample
+suffixes; it does not prove that such suffixes were intended as samples. A gap
+before the next primary tile does not receive this exception, and independently
+bounded hierarchy, level and drawable records remain excluded. No independent
+format evidence establishing the intended interpretation of the exact-adjacency
+case is recorded here. Review and admission of this compatibility policy remain
+open; callers must not treat successful decoding as independent conformance
+proof.
+
 ## Limits
 
 | Limit | Value |
