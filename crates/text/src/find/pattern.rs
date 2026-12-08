@@ -18,6 +18,12 @@ pub const MAX_PATTERN: usize = 1024;
 /// for one search before it gives up with [`RegexError::TooComplex`].
 pub const BACKTRACK_LIMIT: usize = 1_000_000;
 
+/// The most instructions the backtracking engine's program may hold. Without subroutine calls
+/// (refused) its program grows with the expression, which [`MAX_PATTERN`] bounds far below this;
+/// the cap keeps compiling from allocating without bound should a construct still expand, and
+/// such an expression is refused as [`RegexError::TooBig`].
+const MAX_PROGRAM: usize = 1 << 16;
+
 /// The largest count in a wildcard `{n,m}`.
 pub const MAX_COUNT: u32 = 1000;
 
@@ -512,13 +518,12 @@ fn expression_pattern(pattern: String, spans: bool, options: FindOptions, empty:
     let backtracking = |pattern: &str| {
         let flags = if case_insensitive { "(?i)" } else { "" };
         let pattern = format!("{flags}{pattern}");
-        // `\K` and `\G` make a match's groups depend on where the search started, which a
-        // replacement's look-up of them does not know: refused, as the linear-time engine refuses
-        // them. Read from the engine's own parse, which skips `(?x)` comments.
-        if fancy_regex::Expr::parse_tree(&pattern).is_ok_and(|tree| depends_on_start(&tree.expr)) {
-            return Err(FindError::Regex(RegexError::Unsupported));
+        // What the engine reads but this search does not support, read from the engine's own
+        // parse, which skips `(?x)` comments.
+        if let Some(kind) = fancy_regex::Expr::parse_tree(&pattern).ok().and_then(|tree| refusal(&tree.expr)) {
+            return Err(FindError::Regex(kind));
         }
-        let built = fancy_regex::RegexBuilder::new(&pattern).backtrack_limit(BACKTRACK_LIMIT).build();
+        let built = fancy_regex::RegexBuilder::new(&pattern).backtrack_limit(BACKTRACK_LIMIT).max_prog_size(MAX_PROGRAM).build();
         built.map(Engine::Backtracking).map_err(|error| FindError::Regex(RegexError::of_backtracking(&pattern, &error)))
     };
     let regex = match regex::RegexBuilder::new(&pattern).case_insensitive(case_insensitive).build() {
@@ -535,18 +540,25 @@ fn expression_pattern(pattern: String, spans: bool, options: FindOptions, empty:
     Ok(FindPattern { expression: Some(pattern), spans_paragraphs: spans, regex: Some(regex), ..empty })
 }
 
-/// Whether `e` holds `\K` or `\G`. Every kind of node is named, so a new one fails to build here
-/// rather than going unchecked.
-fn depends_on_start(e: &fancy_regex::Expr) -> bool {
+/// Why `e` is refused though the backtracking engine reads it. Every kind of node is named, so a
+/// new one fails to build here rather than going unchecked.
+///
+/// - `\K` and `\G` make a match's groups depend on where the search started, which a
+///   replacement's look-up of them does not know (the linear-time engine refuses them too).
+/// - Subroutine calls (`\g<1>`, `(?P>name)`) are not a feature of this search, and the
+///   engine inlines them while compiling, so a short expression could build a huge program.
+fn refusal(e: &fancy_regex::Expr) -> Option<RegexError> {
     use fancy_regex::{Absent, AstNode, Expr as E};
     match e {
-        E::KeepOut | E::ContinueFromPreviousMatchEnd => true,
-        E::Concat(v) | E::Alt(v) => v.iter().any(depends_on_start),
-        E::Group(c) => depends_on_start(c),
-        E::LookAround(c, _) | E::AtomicGroup(c) | E::Repeat { child: c, .. } | E::DefineGroup { definitions: c } => depends_on_start(c),
-        E::Conditional { condition, true_branch, false_branch } => [condition, true_branch, false_branch].into_iter().any(|c| depends_on_start(c)),
-        E::Absent(Absent::Repeater(c) | Absent::Stopper(c)) | E::AstNode(AstNode::AstGroup { inner: c, .. }, _) => depends_on_start(c),
-        E::Absent(Absent::Expression { absent, exp }) => depends_on_start(absent) || depends_on_start(exp),
+        E::KeepOut | E::ContinueFromPreviousMatchEnd | E::SubroutineCall(_) | E::AstNode(AstNode::SubroutineCall(_), _) => {
+            Some(RegexError::Unsupported)
+        }
+        E::Concat(v) | E::Alt(v) => v.iter().find_map(refusal),
+        E::Group(c) => refusal(c),
+        E::LookAround(c, _) | E::AtomicGroup(c) | E::Repeat { child: c, .. } | E::DefineGroup { definitions: c } => refusal(c),
+        E::Conditional { condition, true_branch, false_branch } => [condition, true_branch, false_branch].into_iter().find_map(|c| refusal(c)),
+        E::Absent(Absent::Repeater(c) | Absent::Stopper(c)) | E::AstNode(AstNode::AstGroup { inner: c, .. }, _) => refusal(c),
+        E::Absent(Absent::Expression { absent, exp }) => refusal(absent).or_else(|| refusal(exp)),
         E::Absent(Absent::Clear)
         | E::AstNode(..)
         | E::Empty
@@ -559,8 +571,7 @@ fn depends_on_start(e: &fancy_regex::Expr) -> bool {
         | E::Backref { .. }
         | E::BackrefWithRelativeRecursionLevel { .. }
         | E::BackrefExistsCondition { .. }
-        | E::SubroutineCall(_)
-        | E::BacktrackingControlVerb(_) => false,
+        | E::BacktrackingControlVerb(_) => None,
     }
 }
 

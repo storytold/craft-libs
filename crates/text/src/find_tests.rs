@@ -111,3 +111,13 @@ fn recursion_in_an_extended_mode_comment_is_text() {
         assert_eq!(FindPattern::compile(live, &regex).unwrap_err(), FindError::Regex(crate::find::RegexError::Recursion), "{live:?}");
     }
 }
+
+// A subroutine call, which the backtracking engine inlines while compiling (each call doubling the
+// program here), is refused before anything is built.
+#[trial]
+fn subroutine_calls_are_refused() {
+    let regex = FindOptions { regex: true, ..Default::default() };
+    for call in [r"(?=a)(a|b\g<1>\g<1>)", r"(?=a)(a)\g<1>", r"(?=a)(?<w>a)(?P>w)"] {
+        assert_eq!(FindPattern::compile(call, &regex).unwrap_err(), FindError::Regex(crate::find::RegexError::Unsupported), "{call}");
+    }
+}

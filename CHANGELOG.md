@@ -18,6 +18,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   (`BadEscape`, `UnclosedGroup`, `BadGroupName`, …), not `Unsupported`.
 - `\K` and `\G` are refused (`RegexError::Unsupported`), so a replacement never gets empty groups for a match that
   depends on where the search started.
+- Subroutine calls (`\g<1>`, `(?P>name)`), which the backtracking engine inlines while compiling, are refused
+  (`RegexError::Unsupported`), and its program is capped (`RegexError::TooBig`), so a short expression cannot build a
+  huge program before the step limit applies.
 - Words: `find.regexRecursion` and `find.regexTooComplex`; `find.regexUnsupported` now says "This kind of
   expression is not supported".
 
