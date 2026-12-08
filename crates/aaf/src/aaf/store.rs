@@ -576,9 +576,17 @@ impl R<'_, '_> {
             o.props.push((pid, value));
         }
         if let (Some(map), Some(stream)) = (self.deferred.as_mut(), essence_stream) {
-            let id = o.mob_id(super::ids::pid::ESSENCE_MOB_ID).ok_or_else(|| bad("missing essence MobID"))?;
-            if map.insert(id, stream).is_some() {
-                return Err(bad("duplicate embedded essence MobID"));
+            // Essence names the file it belongs to. An object of another class that reuses the
+            // stream property's id without that name isn't essence and is skipped; EssenceData
+            // itself without it is malformed.
+            match o.mob_id(super::ids::pid::ESSENCE_MOB_ID) {
+                Some(id) => {
+                    if map.insert(id, stream).is_some() {
+                        return Err(bad("duplicate embedded essence MobID"));
+                    }
+                }
+                None if o.class == super::ids::cls::ESSENCE_DATA => return Err(bad("missing essence MobID")),
+                None => {}
             }
         }
         Ok(o)

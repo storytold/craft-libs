@@ -1047,6 +1047,34 @@ fn embedded_essence_of_an_extension_class_is_found() {
     assert!(error.contains("Embedded essence unsupported"), "{error}");
 }
 
+/// An object of a class unrelated to EssenceData that holds a stream under the essence stream's
+/// property id, and names no file, is not essence: the file still opens.
+#[test]
+fn a_stream_on_an_unrelated_class_without_an_essence_mob_id_is_skipped() {
+    let bytes = written(&crate::testdoc::sound_only(Some(crate::testdoc::pcm_ramp(4_800, 2, 5))), false);
+    let mut root = store::read(&bytes).unwrap();
+    let mut found = 0;
+    let mut stack: Vec<&mut Obj> = vec![&mut root];
+    while let Some(o) = stack.pop() {
+        if o.class == cls::ESSENCE_DATA {
+            o.class = [0xD1; 16];
+            o.props.retain(|(p, _)| *p != pid::ESSENCE_MOB_ID);
+            found += 1;
+        }
+        for (_, v) in o.props.iter_mut() {
+            match v {
+                Value::Strong(c) => stack.push(c),
+                Value::StrongVec(v) | Value::StrongSet(v, _) => stack.extend(v.iter_mut()),
+                _ => {}
+            }
+        }
+    }
+    assert!(found > 0);
+    let changed = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let preview = preview::Preview::open(std::io::Cursor::new(changed), &Default::default(), &mut Report::default());
+    assert!(preview.is_ok(), "{:?}", preview.err());
+}
+
 #[test]
 fn a_turnover_with_embedded_audio_is_refused_as_embedded_however_large() {
     // Above the turnover profile's 32 MiB stream limit, so reading the essence would fail first.
