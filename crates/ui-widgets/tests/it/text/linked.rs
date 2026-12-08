@@ -281,7 +281,9 @@ fn an_inline_forms_shared_column_counts_the_captions_colon_in_the_gutter_layout(
     let mut fixture = Fixture::new(|ui| {
         with_env(
             ui,
-            |scope| scope.values.set(CaptionColumn::SHARED),
+            |scope| {
+                scope.values.set(CaptionColumn::SHARED);
+            },
             |ui| {
                 FieldGroup::new("Canvas").labels(LabelScheme::Inline).show(ui, |ui, _| {
                     LinkedFields::new("Size", Bind::given(same(20.0, 10.0)), Bind::given(true))
