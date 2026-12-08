@@ -224,16 +224,18 @@ impl PaintUi<'_> {
             Column::Shared | Column::After(_) if beside => {
                 let lead = if let Column::After(lead) = column { lead } else { 0.0 };
                 let plain = crate::contract::cx::Under::new(under.enabled, under.size);
-                let (width, own) = label::caption_column(&*self.ui, &env, id.with("label"), &label, &side, &plain, lead);
                 let least = run::measure_under(&mut child, &*self.ui, Some(id), craft_behavior::Proposal::Min, Some(&under)).x;
-                let fits = width + label::label_gap(&env) + least <= rect.width();
+                let caption = label::caption_column(&*self.ui, &env, id.with("label"), &label, &side, &plain, (lead, least));
+                let label::CaptionWidth { width, own, .. } = caption;
+                let gap = label::label_gap(&env);
+                let fits = width + gap + least <= rect.width();
                 match column {
                     Column::After(_) => {
-                        // The label at its own width against the child, past the lead and the column's free room. A
-                        // hidden label draws nothing and, in its field group, reads no column: the child skips the
-                        // column and the gap itself.
+                        // The label at its natural width against the child, past the lead and the column's free room.
+                        // A hidden label draws nothing and, in its field group, reads no column: the child skips the
+                        // shared column and the gap itself where one applies, and the lead elsewhere.
                         let skip = if side.kind == label::LabelKind::Hidden {
-                            if fits { width + label::label_gap(&env) } else { lead }
+                            if caption.shared && fits { width + gap } else { lead }
                         } else {
                             (if fits { width } else { lead + own } - own).max(0.0)
                         };
@@ -253,6 +255,17 @@ impl PaintUi<'_> {
         // Without a node of its own the composite leaves the label to the node its own `Ui` sits under.
         let parent = self.node.then_some(self.id);
         let at = LeafLabel { id, owner: self.id, parent, row, egui_cell: false, text: &label, side: &side, under: &under };
+        // The label placed after a lead takes its natural width, which the skip above holds against: the column's
+        // floor is already in the shared column it skips.
+        let env = if beside && matches!(column, Column::After(_)) {
+            env.derive(|scoped| {
+                let values = &mut scoped.inherited_mut().values;
+                values.set(super::InspectorLabelColumn::MEASURED);
+                values.set(super::FormLabelColumn::MEASURED);
+            })
+        } else {
+            env
+        };
         let ctx = self.ui.ctx().clone();
         layout_memory::boundary(&ctx, true, || {
             let placed = if shared {

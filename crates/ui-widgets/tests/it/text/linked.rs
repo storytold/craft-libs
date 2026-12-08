@@ -2,7 +2,7 @@
 //! target dropping the typed value, and captions beside the fields joining the label column of the group around.
 
 use craft_behavior::{EditEvent, Mixed};
-use craft_ui::contract::{Bind, CaptionColumn, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, CaptionColumn, InspectorLabelColumn, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::with_env;
@@ -302,6 +302,48 @@ fn an_inline_forms_shared_column_counts_the_captions_colon_in_the_gutter_layout(
     let edge = fixture.by_label("X").expect("the X field").rect.min.x;
     let first = fixture.by_label("Width").expect("the Width field").rect;
     assert!((first.min.x - edge).abs() <= 0.5, "the first field starts at the group's control edge: {first:?} {edge}");
+}
+
+/// In the gutter layout the fields start at the group's control edge also where the group's column is not the
+/// captions' natural width: an inspector column the app widens (`InspectorLabelColumn`), and a long label's column
+/// the group caps at half its room, where that label wraps.
+#[trial]
+fn the_gutter_layout_takes_the_groups_floor_and_capped_column() {
+    let cases = [("X", 120.0, 400.0), ("A rather long background colour label", 0.0, 300.0)];
+    for (other, floor, room) in cases {
+        let mut fixture = Fixture::new(move |ui| {
+            ui.allocate_ui(egui::vec2(room, 400.0), |ui| {
+                with_env(
+                    ui,
+                    |scope| {
+                        scope.values.set(InspectorLabelColumn::at_least(floor));
+                    },
+                    |ui| {
+                        FieldGroup::new("Canvas").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                            LinkedFields::new("Size", Bind::given(same(20.0, 10.0)), Bind::given(true))
+                                .captions(["W", "H"])
+                                .layout(LinkedLayout::Gutter)
+                                .sizing(Sizing::FillWidth)
+                                .show(ui);
+                            Field::new(other).show(ui, |ui, _| {
+                                NumberField::new(other, Bind::given(Some(1.0))).show(ui);
+                            });
+                        });
+                    },
+                );
+            });
+        });
+        fixture.settle();
+        let edge = fixture.by_label(other).unwrap_or_else(|| panic!("{other:?} names a field")).rect.min.x;
+        let first = fixture.by_label("W").expect("the W field").rect;
+        assert!((first.min.x - edge).abs() <= 0.5, "{other:?}: the first field starts at the group's control edge: {first:?} {edge}");
+        let text = |text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect).expect("the label is painted");
+        if floor > 0.0 {
+            assert!(text(other).width() < floor, "the floor is wider than the label: {:?}", text(other));
+        } else {
+            assert!(text(other).height() > text("W").height(), "the capped column wraps the long label: {:?}", text(other));
+        }
+    }
 }
 
 fn numbers(parts: Parts) -> [f64; 2] {

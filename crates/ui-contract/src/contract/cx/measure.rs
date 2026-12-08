@@ -204,7 +204,9 @@ impl<C: Component> MeasureCx<'_, C> {
     /// group around the composite, which a measuring run reports the lead and the label to, or the lead and the
     /// label's own width where no column is shared. The gap after it is the composite's to add.
     pub fn label_column(&self, key: impl Hash + Debug, label: &Label, side: &crate::contract::SideLabel, lead: f32) -> f32 {
-        crate::contract::label::caption_column(self.ui, self.scope, self.id.with(key).with("label"), label, side, &self.under(), lead).0
+        // The child is not known here: the column is capped as for a control of no least width.
+        let key = self.id.with(key).with("label");
+        crate::contract::label::caption_column(self.ui, self.scope, key, label, side, &self.under(), (lead, 0.0)).width
     }
 
     fn under(&self) -> crate::contract::cx::Under {
