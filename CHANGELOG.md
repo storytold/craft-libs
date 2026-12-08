@@ -55,6 +55,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `WindowSpec::popup` sets it, so a popup's rounded corners show the windows behind it. On X11 without a compositing
   window manager the corners stay opaque.
 
+### egui paste with copied files
+
+- Repinned egui at `30bd6dd101befa20adcad75361b9c21e4e10708d` (storytold/egui#103), `craft::egui_fork::REV`. A
+  paste shortcut whose clipboard holds neither text nor an image (only a file list, as a file copied in Windows
+  Explorer) now sends an empty `Event::Paste` instead of nothing, so an app can read the files itself
+  (storytold/photocraft#21741). Text and image pastes are unchanged; `TextEdit` ignores an empty paste.
+
 ### egui window surfaces
 
 - Repinned egui at `6efc317490d9aaac118cd7a2bc9471b0a2eca96d`, the head of egui's `next` branch and the current
