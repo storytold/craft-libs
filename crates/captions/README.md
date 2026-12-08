@@ -203,11 +203,12 @@ Optional feature `vobsub`, module `vobsub`.
 - `scan_sub` finds the units of every subpicture stream in a `.sub` file or any DVD program
   stream, joining units that span packets; `write_sub` writes them in 2048-byte packs. As in a
   `.sub` cut from a disc, there are no packs between units: the system clock reference jumps
-  from one unit to the next, so packs of units more than 0.7 s apart are further apart than
-  H.222.0 §2.7.1 allows in a complete program stream.
+  from one unit's packs to 0.1 s before the next unit's time. So two successive packs' clocks
+  can be further apart than the 0.7 s H.222.0 §2.7.1 allows in a complete program stream: they
+  are where a unit's time is more than 0.8 s after the clock of the pack before it.
 - `read_pair` and `write_pair` handle both files (`VobSub`). Each `.idx` entry takes the first
-  unit of its stream at its `filepos`, or after it but before the next larger `filepos` of a
-  later entry, that no earlier entry took. `VobSub::track` gives a stream as
+  unit of its stream at its `filepos`, or after it but before the smallest larger `filepos` of
+  a later entry, that no earlier entry took. `VobSub::track` gives a stream as
   a `BitmapTrack`. A cue starts at its `.idx` time plus the unit's start delay and ends at its
   stop delay, or where the next unit starts. A contrast of 0 to 15 becomes an alpha of 0 to 255.
 

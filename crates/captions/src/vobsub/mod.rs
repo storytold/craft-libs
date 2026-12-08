@@ -33,6 +33,7 @@ pub use spu::{MAX_ENCODED_SIZE, Spu, decode_spu, encode_spu};
 use crate::bitmap::{Bitmap, BitmapCue, BitmapTrack, MAX_TRACK_PIXELS, Rgba, close_open_ends, warn};
 use crate::time::Tick;
 use std::collections::BTreeSet;
+use std::ops::Bound;
 
 /// What went wrong reading or writing DVD subtitles.
 #[non_exhaustive]
@@ -139,7 +140,7 @@ impl VobSub {
 }
 
 /// Reads a VobSub pair: each `.idx` entry's unit is the first unit of its stream at its `filepos`
-/// in the `.sub` file, or after it but before the next larger `filepos` of a later entry, that no
+/// in the `.sub` file, or after it but before the smallest larger `filepos` of a later entry, that no
 /// earlier entry took; decoded. A unit that is missing or does not decode is skipped with a
 /// warning; reading stops, also with a warning, before the pictures would hold more than
 /// [`MAX_TRACK_PIXELS`] pixels.
@@ -185,18 +186,15 @@ pub fn read_pair(idx: &[u8], sub: &[u8]) -> Result<VobSub> {
     Ok(VobSub { width: index.width, height: index.height, palette: index.palette, streams, warnings })
 }
 
-/// For each entry, the first position of a later entry past its own (`u64::MAX` for none): where
-/// the search for its unit stops. One pass from the end, keeping the later positions that are
-/// not hidden behind a nearer, smaller one.
+/// For each entry, the smallest position of a later entry past its own (`u64::MAX` for none):
+/// where the search for its unit stops, so it never reaches a unit a later entry points at, also
+/// when the positions are out of order. One pass from the end over the later positions.
 fn search_bounds(entries: &[IdxEntry]) -> Vec<u64> {
     let mut bounds = vec![u64::MAX; entries.len()];
-    let mut later: Vec<u64> = Vec::new();
+    let mut later = BTreeSet::new();
     for (bound, entry) in bounds.iter_mut().zip(entries).rev() {
-        while later.last().is_some_and(|&p| p <= entry.filepos) {
-            later.pop();
-        }
-        *bound = later.last().copied().unwrap_or(u64::MAX);
-        later.push(entry.filepos);
+        *bound = later.range((Bound::Excluded(entry.filepos), Bound::Unbounded)).next().copied().unwrap_or(u64::MAX);
+        later.insert(entry.filepos);
     }
     bounds
 }
