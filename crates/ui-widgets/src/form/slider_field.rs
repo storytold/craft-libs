@@ -702,11 +702,12 @@ impl Component for SliderField<'_> {
         let edit_target = self.edit_target;
         let hands_off = self.after_slider == AfterSlider::FocusNumber;
         let can_focus = hands_off && cx.resolved.enabled && !cx.resolved.read_only;
-        // Only a field that hands focus on keeps the slot: the others never set a request, so they skip it. The key
-        // follows the flag, not `can_focus`, so toggling enabled or read-only does not change the number field's edit
-        // target (which would cancel its state).
-        let field_view = if hands_off {
-            let (requested, revision) = with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| {
+        // The number field's edit target is `(edit_target, revision)` in every mode, so flipping the option between
+        // passes keeps the draft and its history. Only a field that hands focus on keeps a slot and moves the
+        // revision: the others never set a request, so the revision stays 0. The slot follows the option, not
+        // `can_focus`, so toggling enabled or read-only does not change the edit target (which would cancel its state).
+        let (requested, revision) = if hands_off {
+            with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| {
                 let requested = focus.requested_for.take().is_some_and(|(target, slider)| {
                     target == edit_target && press_state(&cx.core.ctx).press.is_none() && is_focused(&cx.core.ctx, slider)
                 });
@@ -716,14 +717,14 @@ impl Component for SliderField<'_> {
                     focus.revision = focus.revision.wrapping_add(1);
                 }
                 (requested, focus.revision)
-            });
-            // The slider already recorded the value edit. Start a fresh text session so editor Undo cannot
-            // repeat that edit instead of undoing the dialog's latest step.
-            let field_view = field_view.edit_target((edit_target, revision));
-            if requested { field_view.request_focus(FocusRequest::Take) } else { field_view }
+            })
         } else {
-            field_view
+            (false, 0)
         };
+        // The slider already recorded the value edit. A handoff starts a fresh text session so editor Undo cannot
+        // repeat that edit instead of undoing the dialog's latest step.
+        let field_view = field_view.edit_target((edit_target, revision));
+        let field_view = if requested { field_view.request_focus(FocusRequest::Take) } else { field_view };
         let mut pointer_released = false;
         // A read-only field's track is read-only too: no press on it edits the value, whatever `track_press` is, and an
         // inert composite arms no first-Down gesture in its child for a later writable release.

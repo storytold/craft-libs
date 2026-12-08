@@ -1090,9 +1090,8 @@ impl<'p> Pass<'p> {
             if let Some(key) = &line.automation_key {
                 slider = slider.automation_key(key.clone());
             }
-            let revision = Env::of(ui).view().get::<HistoryRevision>();
-            if revision.0 != 0 {
-                slider = slider.edit_target(revision.0);
+            if let Some(revision) = history_target(ui) {
+                slider = slider.edit_target(revision);
             }
             if short {
                 slider = slider.short(true).field_sizing(Sizing::Content);
@@ -1187,7 +1186,7 @@ impl<'p> Pass<'p> {
                 if symbol.is_some() {
                     field = field.unit_placement(UnitPlacement::After);
                 }
-                let shown = field.show(ui);
+                let shown = number_after_undo(ui, field).show(ui);
                 if let Some(symbol) = &symbol {
                     Text::new(symbol.clone()).show(ui);
                 }
@@ -1229,7 +1228,7 @@ impl<'p> Pass<'p> {
             if option.whole_only() {
                 field = field.whole_only(true);
             }
-            let shown = field.show(ui);
+            let shown = number_after_undo(ui, field).show(ui);
             self.alert(shown.out_of_range);
             self.unparsed |= shown.edit.unparsed;
             self.note(&shown.edit.events, |v| v.map(FieldValue::Number));
@@ -1273,7 +1272,7 @@ impl<'p> Pass<'p> {
                 if option.whole_only() {
                     field = field.whole_only(true);
                 }
-                let shown = field.show(ui);
+                let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
                 self.note(&shown.edit.events, |v| v.map(|v| FieldValue::Number(v * factor)));
@@ -1321,7 +1320,7 @@ impl<'p> Pass<'p> {
                 if let Some(range) = range.clone() {
                     field = field.range(range);
                 }
-                let shown = field.show(ui);
+                let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
                 self.note(&shown.edit.events, |v| v.map(|v| FieldValue::Int(v.round() as i64)));
@@ -1707,7 +1706,7 @@ impl<'p> Pass<'p> {
                 .range(range.clone())
                 .commit_decimals(decimals as usize)
                 .id_salt("field");
-                let shown = field.show(ui);
+                let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
                 self.note(&dial.events, |v| Some(FieldValue::Number(v)));
@@ -1765,7 +1764,7 @@ impl<'p> Pass<'p> {
                         .range(PERCENT)
                         .enabled(color.is_some())
                         .id_salt("opacity");
-                    let shown = field.show(ui);
+                    let shown = number_after_undo(ui, field).show(ui);
                     self.alert(shown.out_of_range);
                     if let (Some([r, g, b, _]), Some(percent)) = (color, shown.edit.value().cloned().flatten()) {
                         self.work.set(line.key, FieldValue::Rgba([r, g, b, (percent / 100.0) as f32]));
@@ -1841,7 +1840,7 @@ impl<'p> Pass<'p> {
                 };
                 for (axis, name) in names.iter().enumerate() {
                     let field = number_field(self.units, name.clone(), Some(point[axis]), 1, Some(UnitKind::Percent)).range(PERCENT).id_salt(axis);
-                    let shown = field.show(ui);
+                    let shown = number_after_undo(ui, field).show(ui);
                     self.alert(shown.out_of_range);
                     self.unparsed |= shown.edit.unparsed;
                     if let Some(v) = shown.edit.value().cloned().flatten() {
@@ -1925,7 +1924,7 @@ impl<'p> Pass<'p> {
                     if across {
                         field = field.sizing(Sizing::FillWidth);
                     }
-                    field.show(ui).value().cloned()
+                    text_after_undo(ui, field).show(ui).value().cloned()
                 }
             };
             if let Some(v) = typed {
@@ -1953,7 +1952,7 @@ impl<'p> Pass<'p> {
                 let field =
                     line.scalar_field(self.units, Bind::given(Some(last)), decimals, None, written(ui, self.shaded, None, line)).range(range.clone());
                 let field = field.id_salt("field").enabled(self.work.number(line.key).is_some());
-                let shown = field.show(ui);
+                let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
                 if let Some(v) = shown.edit.value().cloned().flatten() {
@@ -2119,6 +2118,29 @@ enum Unit<'a> {
     One(&'a Param),
     WithNested(&'a Param, &'a [Param]),
     Pair(&'a Param, &'a Param),
+}
+
+/// The dialog's latest Undo or Redo, as an edit target for a text-backed row: after one, the row starts a fresh text
+/// session, so editor Undo cannot step through text typed before the dialog's own step. Before any, the row keeps its
+/// ordinary target (and so its history across a host refresh).
+fn history_target(ui: &Ui) -> Option<u64> {
+    Some(Env::of(ui).view().get::<HistoryRevision>().0).filter(|revision| *revision != 0)
+}
+
+/// `field` with the dialog's history revision as its edit target ([`history_target`]).
+fn number_after_undo(ui: &Ui, field: NumberField<'static>) -> NumberField<'static> {
+    match history_target(ui) {
+        Some(revision) => field.edit_target(revision),
+        None => field,
+    }
+}
+
+/// `field` with the dialog's history revision as its edit target ([`history_target`]).
+fn text_after_undo<'a>(ui: &Ui, field: TextField<'a>) -> TextField<'a> {
+    match history_target(ui) {
+        Some(revision) => field.edit_target(revision),
+        None => field,
+    }
 }
 
 /// A number field named `name` that reads and writes `decimals` digits and the spellings of `unit`.

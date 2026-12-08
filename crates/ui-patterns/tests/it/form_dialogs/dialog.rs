@@ -438,6 +438,46 @@ fn dialog_history_keeps_stepping_with_the_slider_number_field_focused() {
     }
 }
 
+/// After the dialog's own Undo, a plain number row starts a fresh text session: its editor Undo cannot step through
+/// text typed before that step, so the next Cmd+Z in it is the dialog's.
+#[trial]
+fn a_dialog_undo_starts_a_fresh_text_session_in_a_plain_number_row() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut params = Param::parse_list(SPEC);
+    params.push(Param::new("count", "Count", ParamKind::number(Some(0.0), Some(100.0), 5.0, 1.0, 0)));
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("blur", "Blur", params.clone()).values(Bind::bound(&mut *shown.borrow_mut())).history(true).show(ui);
+    });
+    fixture.settle();
+    let count = || values.borrow().number("count");
+    let radius = || values.borrow().number("radius");
+    let field = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some("Count") && tree.role_of(*key) == Some(Role::SPIN_BUTTON));
+        key.and_then(|key| fixture.target(key)).expect("the count row has a number field")
+    };
+    let opened = count();
+    // Type into the number field, sealing two groups in its editor history, and commit with Tab.
+    fixture.click(&field(&fixture)).key(Key::A, Modifiers::COMMAND).type_text("3+3").settle();
+    fixture.advance(2.0).settle();
+    fixture.type_text("+1").advance(2.0).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let typed = count();
+    assert_ne!(typed, opened, "the typed value was committed");
+    // A slider drag is the dialog's next step; its Undo then takes the drag back.
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the radius row has a slider");
+    let before = radius();
+    fixture.drag(&slider, vec2(60.0, 0.0)).settle();
+    assert_ne!(radius(), before, "the drag moved the radius");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(radius(), before, "the dialog's Undo took the drag back");
+    // The count row's editor session is fresh: Cmd+Z in it is the dialog's Undo of the commit, not an editor step
+    // through the text typed before.
+    fixture.click(&field(&fixture)).key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(count(), opened, "Undo in the number row undoes the dialog's commit");
+}
+
 // Holding the Preview box compares and leaves the preview on; the release turns it off.
 #[trial]
 fn holding_the_preview_box_compares_and_the_release_toggles_it() {

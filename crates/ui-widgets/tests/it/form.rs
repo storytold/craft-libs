@@ -404,19 +404,20 @@ fn changing_a_slider_fields_edit_target_clears_the_old_draft_with_equal_values()
     }
 }
 
-/// An unrelated host refresh (a repaint with other values shown) keeps a slider field's Undo history, with or without the
-/// handoff: only an explicit slider release or a change of edit target starts a fresh text session.
+/// A host refresh that replaces the field's bound value (not a slider handoff, not a change of edit target) keeps a
+/// slider field's Undo history, with or without the handoff: only an explicit slider release or a change of
+/// edit target starts a fresh text session.
 #[trial]
-fn an_unrelated_host_refresh_keeps_a_slider_fields_undo_history() {
+fn a_host_value_refresh_keeps_a_slider_fields_undo_history() {
     for handoff in [false, true] {
-        let other = Rc::new(Cell::new(0));
-        let shown = other.clone();
-        let mut value = 20.0;
+        let model = Rc::new(Cell::new(20.0));
+        let shown = model.clone();
         let mut fixture = Fixture::new(move |ui| {
-            Text::new(format!("refresh {}", shown.get())).show(ui);
+            let mut value = shown.get();
             let field = SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).layout(SliderFieldLayout::Stacked).edit_target(1);
             let field = if handoff { field.after_slider(AfterSlider::FocusNumber) } else { field };
             field.show(ui);
+            shown.set(value);
         });
         fixture.settle();
         let caption = label(&fixture);
@@ -425,11 +426,44 @@ fn an_unrelated_host_refresh_keeps_a_slider_fields_undo_history() {
         fixture.advance(2.0).settle();
         fixture.type_text("+1").advance(2.0).settle();
         assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"), "the typed text shows (handoff {handoff})");
-        other.set(1);
+        // The host replaces the bound value while the draft and its history exist.
+        model.set(30.0);
         fixture.settle();
-        assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"), "the refresh keeps the draft (handoff {handoff})");
+        assert!(fixture.texts().iter().any(|text| text.text == "30"), "the field shows the host's value (handoff {handoff})");
+        // The host's value replaced the draft, but the editor's history is the field's own: Undo steps back to the text
+        // typed before the refresh. A global reset on a host value change would leave nothing to undo.
         fixture.key(Key::Z, Modifiers::COMMAND).settle();
-        assert!(fixture.texts().iter().any(|text| text.text == "9+9"), "Undo still steps back through the history (handoff {handoff})");
+        assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"), "Undo still steps back through the history (handoff {handoff})");
+    }
+}
+
+/// Flipping the handoff option between passes (a host that picks it from its context) keeps the number field's draft and
+/// Undo history: the edit target is keyed the same way in both modes.
+#[trial]
+fn flipping_the_handoff_option_keeps_a_slider_fields_draft_and_history() {
+    for (from, to) in [(false, true), (true, false)] {
+        let handoff = Rc::new(Cell::new(from));
+        let shown = handoff.clone();
+        let mut value = 20.0;
+        let mut fixture = Fixture::new(move |ui| {
+            let after = if shown.get() { AfterSlider::FocusNumber } else { AfterSlider::Stay };
+            SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0)
+                .layout(SliderFieldLayout::Stacked)
+                .edit_target(1)
+                .after_slider(after)
+                .show(ui);
+        });
+        fixture.settle();
+        let caption = label(&fixture);
+        fixture.click(&caption).key(Key::A, Modifiers::COMMAND).type_text("9+9").settle();
+        fixture.advance(2.0).settle();
+        fixture.type_text("+1").advance(2.0).settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"), "the typed text shows (handoff {from})");
+        handoff.set(to);
+        fixture.settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"), "the flip keeps the draft ({from} to {to})");
+        fixture.key(Key::Z, Modifiers::COMMAND).settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "9+9"), "Undo still steps back through the history ({from} to {to})");
     }
 }
 
