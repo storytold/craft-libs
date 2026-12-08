@@ -225,6 +225,11 @@ choice's field, else the suite's, else its own default, so one app's default nev
   library theme as its definition (`RootEnv::set_library_theme`), and the library icon packs and app-icon sets its
   themes name (`RootEnv::set_icon_packs`, `RootEnv::set_app_icon_sets`). A theme editor's preview drops the user's
   accent with `ThemeScope::without_accent`.
+- `SuiteFollow::follows` names what the app takes from its choice: `Follows::Appearance` (the default) puts the theme,
+  mode, contrast, motion, size and text size at the root; `Follows::Theme` puts only the theme, its icon packs and
+  app-icon sets there, for an app whose own controls set the other values. ThemeCraft follows `Follows::Theme`: its
+  mode and size controls are the component browser's view, and its preview toggle puts the open draft over the
+  followed theme.
 - The app's Appearance menu is `craft::menu::ThemeMenu::of(&follow.themes(), follow.selection())`: a Light row for
   each theme with a light variant, a Dark row for each with a dark one. A row's `ThemeChoice::change` goes to
   `follow.choose`, which writes the app's own choice: a theme row sets that mode's slot and the mode, Sync with System
