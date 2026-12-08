@@ -391,25 +391,33 @@ impl RawDevelopWorkspace {
     /// Takes in one edit event of the panel or the scope strip: records it and moves the settings to what it says.
     fn take_edit(&mut self, event: EditEvent<RawDevelopSettings>, alt: bool) -> RawDevelopEvent {
         self.history.record(&event);
-        self.white_balance_note = None;
         match &event {
             EditEvent::Update { value, .. } => {
                 self.diagnostic = alt.then(|| diagnostic_of(&self.settings, value)).flatten().or(self.diagnostic);
-                self.settings = value.clone();
+                self.move_to(value);
             }
             EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => {
-                self.settings = after.clone();
+                self.move_to(after);
                 self.diagnostic = None;
             }
             EditEvent::Cancel { before, .. } => {
                 if let Some(Mixed::Same(before)) = before {
-                    self.settings = before.clone();
+                    self.move_to(before);
                 }
                 self.diagnostic = None;
             }
             _ => {}
         }
         RawDevelopEvent::Settings(Box::new(event))
+    }
+
+    /// Moves the settings to `next` as an edit says. The White Balance note goes when that changes them: a press
+    /// that moves nothing keeps it.
+    fn move_to(&mut self, next: &RawDevelopSettings) {
+        if *next != self.settings {
+            self.white_balance_note = None;
+            self.settings = next.clone();
+        }
     }
 
     /// Steps the history and reports the step as a change of the settings named `name`.
