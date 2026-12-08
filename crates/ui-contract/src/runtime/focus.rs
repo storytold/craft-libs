@@ -1645,6 +1645,13 @@ pub(crate) fn escape_keeps_typing(ctx: &Context) -> bool {
     escaping_dialog(ctx, true).is_some_and(|policy| policy.escape_keeps_typing)
 }
 
+/// Whether the dialog that [`escape_reaches_dialog`] finds, modal or modeless, has its text fields take Escape to
+/// leave the field first (`FocusPolicy::escape_leaves_fields`): the field reverts its typing and gives up the focus,
+/// and the dialog stays open for the next Escape.
+pub(crate) fn escape_leaves_dialog_fields(ctx: &Context) -> bool {
+    escaping_dialog(ctx, false).is_some_and(|policy| policy.escape_leaves_fields)
+}
+
 /// The policy of the dialog on top whose Escape closes it and which holds the focused stop, when `modal` only a modal
 /// one ([`escape_closes_dialog`]).
 fn escaping_dialog(ctx: &Context, modal: bool) -> Option<FocusPolicy> {

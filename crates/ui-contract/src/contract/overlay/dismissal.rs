@@ -29,7 +29,7 @@ pub(super) fn dismissal(
     if let Some(now) = inside {
         memory.focus_inside = now;
     }
-    if let Some(reason) = escape(ctx, layer, scope, inside) {
+    if let Some(reason) = escape(ctx, layer, scope, inside, was_inside) {
         return Some(reason);
     }
     // A layer that stays open under a modal (an alert its own field raised) leaves the modal's presses and focus to it,
@@ -140,7 +140,10 @@ fn focus_in_no_layer(ctx: &Context) -> bool {
 /// a component inside that takes the Escape (a gesture, a draft outside a dialog) keeps it, and a captured press goes
 /// first. A text draft in a dialog whose Escape closes it ends without taking the Escape, so one Escape cancels the
 /// dialog (`focus::escape_closes_dialog`).
-fn escape(ctx: &Context, layer: &Layer<'_>, scope: Option<FocusPolicy>, inside: Option<bool>) -> Option<CloseReason> {
+/// A dialog whose fields Escape leaves first (`FocusPolicy::escape_leaves_fields`) also owns Escape while no stop is
+/// focused and the focus was last inside it (`was_inside`): the field an Escape left gave the focus up, and the next
+/// Escape closes the dialog.
+fn escape(ctx: &Context, layer: &Layer<'_>, scope: Option<FocusPolicy>, inside: Option<bool>, was_inside: bool) -> Option<CloseReason> {
     let policy = scope?;
     if policy.cancel == CancelRule::Ignore || overlay::top(ctx) != Some(layer.id) {
         return None;
@@ -148,7 +151,10 @@ fn escape(ctx: &Context, layer: &Layer<'_>, scope: Option<FocusPolicy>, inside: 
     // A modal on top also owns Escape while the focus is in no layer (nothing focused, or a stop of the window
     // below): its card may have nothing to focus. So does a popup, whose body may have nothing to focus, and a
     // keep-anchor popup, which leaves the focus where it was.
-    let owns_loose = layer.overlay.rank.is_modal() || layer.overlay.rank == Rank::Popup || policy.initial == Initial::KeepAnchor;
+    let owns_loose = layer.overlay.rank.is_modal()
+        || layer.overlay.rank == Rank::Popup
+        || policy.initial == Initial::KeepAnchor
+        || (policy.escape_leaves_fields && was_inside && focus::focused_rec(ctx).is_none());
     // An opt-in opener rule is an Escape eligibility decision, not focus-scope membership. Match only the
     // actual registered root of the explicit active opener, not a mutable scope-restoration opener or parent.
     let opener = if layer.overlay.rank == Rank::Popup && layer.overlay.dismiss.opener_escape != OpenerEscape::Default {

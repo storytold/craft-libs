@@ -259,6 +259,18 @@ impl<'a> Dialog<'a> {
         })
     }
 
+    /// Whether Escape in a focused text field of the dialog leaves the field first: the field reverts its typing and
+    /// gives up the focus, the dialog stays open, and the next Escape closes it. Off (the default), the field keeps the
+    /// focus and an Escape it does not take for its typing closes the dialog. For a tool window whose fields the user
+    /// steps out of by Escape (`FocusPolicy::escape_leaves_fields`).
+    #[must_use]
+    pub fn escape_leaves_fields(self, on: bool) -> Self {
+        self.overlay(|overlay| {
+            let focus = overlay.focus.escape_leaves_fields(on);
+            overlay.focus(focus)
+        })
+    }
+
     /// Where the dialog first opens, as a screen position of its `corner`; the middle of the window without it. A saved
     /// placement comes first.
     #[must_use]

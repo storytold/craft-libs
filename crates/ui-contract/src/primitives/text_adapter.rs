@@ -631,7 +631,10 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // a draft leaves Escape to the dialog's Cancel, which discards it with the dialog's other edits. A field that keeps
     // its text on Escape takes every Escape while editable and hands it on after committing (`keep_on_escape`).
     let keep_on_escape = input.options.keep_on_escape && !input.options.clear_on_escape && input.enabled && !input.read_only;
+    // A dialog whose fields Escape leaves first (`FocusPolicy::escape_leaves_fields`) leaves its fields' Escape to them.
+    let dialog_leaves = focused_before && crate::runtime::focus::escape_leaves_dialog_fields(ctx);
     let closes_dialog = focused_before
+        && !dialog_leaves
         && !keep_on_escape
         && state.preedit.is_none()
         && !input.options.clear_on_escape
@@ -646,8 +649,10 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let draft_takes = state.draft.is_some() && !dialog_escape && !(focused_before && keys::focus_in_modal_dialog(ctx));
     // With `RootEnv::escape_leaves_fields` a field takes Escape with nothing to revert too, and gives up the focus;
     // in a dialog that Escape closes, modal or modeless, the Escape stays the dialog's and the field keeps the focus.
-    let in_closing_dialog = focused_before && crate::runtime::focus::escape_reaches_dialog(ctx);
-    let leaves = !input.options.clear_on_escape && !in_closing_dialog && crate::runtime::env::Env::of(input.ui).escape_leaves_fields;
+    // A dialog that opts in (`FocusPolicy::escape_leaves_fields`) has its fields leave on Escape whatever the root says.
+    let in_closing_dialog = focused_before && !dialog_leaves && crate::runtime::focus::escape_reaches_dialog(ctx);
+    let leaves =
+        !input.options.clear_on_escape && !in_closing_dialog && (dialog_leaves || crate::runtime::env::Env::of(input.ui).escape_leaves_fields);
     let takes_escape = keep_on_escape
         || if input.options.clear_on_escape { !base.is_empty() || state.preedit.is_some() } else { draft_takes || state.preedit.is_some() || leaves };
     let list_first = input.list_open && !input.options.clear_on_escape;

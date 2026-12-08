@@ -1842,6 +1842,58 @@ fn escape_closes_a_modeless_dialog_only_while_the_focus_is_in_it() {
     assert_eq!(window_cancels.get(), 0, "the dialog takes the Escape that closes it");
 }
 
+/// What Escape in a modeless dialog's name field, clicked into, does with the dialog's `escape_leaves_fields` on or
+/// off and with or without typing: whether the first Escape left the dialog open, whether the field still has the
+/// focus after it, the name the field left, and whether the second Escape closed the dialog.
+fn escape_in_a_modeless_dialogs_field(leaves: bool, typing: &str) -> (bool, bool, String, bool) {
+    const NAME: &str = "Name";
+    let open = Rc::new(Cell::new(true));
+    let name = Rc::new(RefCell::new(String::from("kept")));
+    let (shown, bound) = (Rc::clone(&open), Rc::clone(&name));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        Dialog::new("Tool options")
+            .opened(Bind::bound(&mut now))
+            .buttons([FooterButton::new(FOLDER_CANCEL, DialogRole::Cancel)])
+            .modeless()
+            .escape_leaves_fields(leaves)
+            .show(ui, |ui, _| {
+                TextField::new(NAME, Bind::bound(&mut *bound.borrow_mut())).show(ui);
+            });
+        shown.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_label(NAME).expect("the dialog's field shows");
+    fixture.click(&field).settle();
+    assert_eq!(fixture.tree().focused_key(), field.node, "the field has the focus");
+    if !typing.is_empty() {
+        fixture.type_text(typing).settle();
+    }
+    fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+    let open_after_one = open.get();
+    let field_focused = fixture.by_label(NAME).is_some_and(|now| fixture.tree().focused_key() == now.node);
+    let left = name.borrow().clone();
+    fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+    (open_after_one, field_focused, left, !open.get())
+}
+
+/// A dialog whose fields Escape leaves first (`Dialog::escape_leaves_fields`): Escape in a focused field reverts its
+/// typing, takes the focus from it and keeps the dialog open, and the next Escape closes the dialog, as a tool window's
+/// fields are stepped out of. Without the opt-in, a modeless dialog's field keeps the focus and Escape with no typing
+/// closes the dialog at once.
+#[trial]
+fn escape_in_a_field_of_a_dialog_whose_fields_escape_leaves_leaves_the_field_and_the_next_closes_it() {
+    for typing in ["", "typed"] {
+        let (open, focused, left, closed) = escape_in_a_modeless_dialogs_field(true, typing);
+        assert!(open, "the first Escape keeps the dialog open ({typing:?} typed)");
+        assert!(!focused, "the first Escape takes the focus from the field ({typing:?} typed)");
+        assert_eq!(left, "kept", "the typing is reverted ({typing:?} typed)");
+        assert!(closed, "the second Escape closes the dialog ({typing:?} typed)");
+    }
+    let (open, ..) = escape_in_a_modeless_dialogs_field(false, "");
+    assert!(!open, "without the opt-in an Escape the field does not take closes the dialog");
+}
+
 /// The accepting button of [`FolderChoice`].
 const FOLDER_START: &str = "Start";
 /// The cancelling button of [`FolderChoice`] and of the modeless dialog's footer.
