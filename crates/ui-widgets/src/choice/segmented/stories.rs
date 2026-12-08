@@ -162,7 +162,7 @@ fn open_fold(fixture: &mut Fixture) {
 /// Two folding rows in a room too narrow for their line, as a narrow shelf header shows them: each is one icon button
 /// whose menu lists the entries. The first has a mode picked, so its button carries the marker dot; the second is
 /// optional and picks none, so its menu ends with "Show all".
-#[story(Segmented<'static, u8>, covers = [], drive = Drive::Custom(open_fold), group = "Fold", title = "Folded")]
+#[story(Segmented<'static, u8>, covers = [Open], drive = Drive::Custom(open_fold), group = "Fold", title = "Folded")]
 fn segmented_folded(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ui.set_max_width(FOLDED);
     let modes = modes(5);
