@@ -239,7 +239,7 @@ impl Chart {
     /// colour, as Word does), and for a one-series chart that could vary with a point coloured on
     /// its own (#5978); else one entry per series. Points without a category name (scatter) are
     /// numbered. A bar or slice left empty (`a:noFill`, its own or the series') keys in the
-    /// line it is drawn with (a hidden point's own, else its or the series' outline), as the
+    /// line it is drawn with (a hidden point's own, else `Series::empty_point_line`), as the
     /// series legend keys an outline-only series; with no line the key is `None`: Word leaves
     /// it blank and keeps its name.
     pub(super) fn legend_entries(&self) -> Vec<(String, Option<Rgb>)> {
@@ -252,7 +252,7 @@ impl Chart {
                     let key = match empty(i) {
                         None => Some(self.key_colour(0, i)),
                         Some(s) if s.hidden_point(i) => s.hidden_point_line(i).map(|(c, _)| c),
-                        Some(s) => s.outlines.get(i).copied().flatten(),
+                        Some(s) => s.empty_point_line(i, || self.point_colour(0, i)).map(|(c, _)| c),
                     };
                     (name, key)
                 })

@@ -2032,6 +2032,17 @@ fn an_empty_points_legend_key_is_in_the_line_it_is_drawn_with() {
     let sp = r#"<c:spPr><a:noFill/><a:ln w="19050"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr>"#;
     let s = ser(0, "S", None, &CATS, &["1", "2", "3"]).replacen("</c:tx>", &format!("</c:tx>{sp}"), 1);
     assert_eq!(keys(&format!(r#"<c:pieChart><c:varyColors val="1"/>{s}</c:pieChart>"#)), vec![Some(RED); 3], "outline-only pie");
+    // A series line with a width and no colour outlines each slice in its accent, and keys it
+    // so; a slice that turns its own line off has no outline and a blank key.
+    let sp = r#"<c:spPr><a:noFill/><a:ln w="19050"/></c:spPr>"#;
+    let s = ser(0, "S", None, &CATS, &["1", "2", "3"]).replacen("</c:tx>", &format!("</c:tx>{sp}"), 1);
+    let s = with_dpts(&s, r#"<c:dPt><c:idx val="1"/><c:spPr><a:ln><a:noFill/></a:ln></c:spPr></c:dPt>"#);
+    let pie = format!(r#"<c:pieChart><c:varyColors val="1"/>{s}</c:pieChart>"#);
+    let k = keys(&pie);
+    assert!(k[0].is_some() && k[2].is_some() && k[0] != k[2], "accent keys: {k:?}");
+    assert_eq!(k[1], None, "line turned off");
+    let drawn = stroke_widths(&chart_items(&space(&pie), &theme(), 200.0, 150.0), &[k[0].unwrap(), k[2].unwrap()]);
+    assert_eq!(drawn.len(), 2, "the keys are the outlines drawn: {drawn:?}");
 }
 
 #[test]
