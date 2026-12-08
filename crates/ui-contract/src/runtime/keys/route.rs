@@ -108,6 +108,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // Whether a component took each text of the pass, as typing, type-ahead or digits; and whether the framework took
     // it from egui's input, so no egui text widget reads it in this pass (`withdraw_taken`).
     let mut taken_texts = vec![false; batch.texts.len()];
+    // The canvas's Space types nothing, and its text is no component's: the press stays the shortcut's.
+    let canvas_texts: Vec<usize> = batch.presses.iter().filter(|press| canvas_space(press)).filter_map(|press| press.text).collect();
     // A held-over repeat's text is withdrawn as a claim's is: no field types it.
     let mut withdrawn_texts: Vec<usize> = batch
         .texts
@@ -115,7 +117,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         .enumerate()
         .filter(|(_, typed)| typed.claimed)
         .map(|(at, _)| at)
-        .chain(batch.presses.iter().filter(|press| held_press(press) || canvas_space(press)).filter_map(|press| press.text))
+        .chain(batch.presses.iter().filter(|press| held_press(press)).filter_map(|press| press.text))
+        .chain(canvas_texts.iter().copied())
         .collect();
     if let Some(rec) = &target {
         for (press, taken) in batch.presses.iter().zip(&mut consumed).filter(|(press, taken)| !press.canvas && **taken == Taken::No) {
@@ -143,7 +146,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             // A claimed text (a claim's, or an Alt shortcut's that the keymap binds) is withdrawn and is no component's
             // typing: its press is not the focused stop's to hold, so the shortcut it comes with still reaches the
             // key stage from a text field or a list, as Alt+F7 or Alt+Q does from a word processor's page.
-            if typed.claimed {
+            if typed.claimed || canvas_texts.contains(&at) {
                 continue;
             }
             // A held-over repeat's text is withdrawn and taken with its press.

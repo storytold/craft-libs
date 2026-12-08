@@ -2050,7 +2050,8 @@ fn space_over_the_canvas_holds_the_hand_while_a_control_elsewhere_has_the_focus(
     let log = Log::default();
     let (mut fixture, view, set, clicks) = canvas_beside_a_button(Probe::new("main", &log));
     let at = fixture.by_role(Role::CANVAS)[0].rect.center();
-    fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+    // The platform sends the typed space with the press.
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE), craft_ui::testing::input::text(" ")]).settle();
     assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space over the canvas holds the Hand");
     assert_eq!(clicks.get(), 0, "the focused button does not take the Space");
     let before = view.get().expect("the canvas ran").center;
@@ -2073,7 +2074,7 @@ fn repeats_of_the_space_holding_the_hand_activate_no_control() {
     assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space over the canvas holds the Hand");
     fixture.frame(vec![pointer::moved(button)]).settle();
     for _ in 0..4 {
-        fixture.frame(vec![craft_ui::testing::input::key_repeat(Key::Space, Modifiers::NONE)]).settle();
+        fixture.frame(vec![craft_ui::testing::input::key_repeat(Key::Space, Modifiers::NONE), craft_ui::testing::input::text(" ")]).settle();
     }
     assert_eq!(clicks.get(), 0, "the held key's repeats do not activate the focused button");
     assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "and the Hand stays held");
