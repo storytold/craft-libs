@@ -3318,10 +3318,20 @@ mod tests {
     fn an_ac1032_dwg_gets_the_variable_dictionary() {
         let dwg = dxf_to_dwg_as(MINIMAL_DXF.as_bytes(), "AC1032").unwrap();
         assert!(dwg.starts_with(b"AC1032"));
-        let doc = acadrust::DwgReader::from_stream(std::io::Cursor::new(&dwg)).read().unwrap();
-        let root = doc.header.named_objects_dict_handle;
-        let Some(acadrust::objects::ObjectType::Dictionary(root)) = doc.objects.get(&root) else { panic!("no named object dictionary") };
-        assert!(root.get("AcDbVariableDictionary").is_some(), "{:?}", root.entries);
+        // acadrust's reader starts every document with an empty dictionary, so the dictionary being
+        // there proves nothing: its variables and their values do (review on #4971).
+        let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(&dwg)).read().unwrap();
+        for (name, value) in [
+            ("CMLEADERSTYLE", "Standard"),
+            ("CTABLESTYLE", "Standard"),
+            ("CANNOSCALE", "1:1"),
+            ("DIMASSOC", "2"),
+            ("HIDETEXT", "1"),
+            ("LAYEREVAL", "0"),
+            ("LAYERNOTIFY", "0"),
+        ] {
+            assert_eq!(back.drawing_variable(name), Some(value), "{name}");
+        }
     }
 
     /// A multileader style written to a 2004 (AC1018) DWG carries the `ACAD_MLEADERVER` xdata
