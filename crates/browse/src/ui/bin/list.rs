@@ -463,7 +463,7 @@ pub fn sorted_entries<K: Clone, M: BinModel<K> + ?Sized>(
             (value, name)
         };
         for (group, follows) in [(&mut bins, by_name), (&mut items, true)] {
-            let mut keyed: Vec<(((Option<f64>, String), String), BinEntry<K>)> = group.drain(..).map(|entry| (keys(&entry), entry)).collect();
+            let mut keyed: Vec<_> = group.drain(..).map(|entry| (keys(&entry), entry)).collect();
             keyed.sort_by(|a, b| {
                 let ((a_number, a_text), a_name) = &a.0;
                 let ((b_number, b_text), b_name) = &b.0;
