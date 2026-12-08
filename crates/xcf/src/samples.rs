@@ -340,16 +340,17 @@ impl Xcf<'_> {
                 }
                 let hierarchy = cursor.ptr()?;
                 self.channel_effects_tail(&mut cursor, hierarchy, keep_going, None)?;
-                let fixed_size = 12 + if cursor.wide { 8 } else { 4 };
-                let end = hierarchy.checked_add(fixed_size).ok_or_else(|| invalid("mask hierarchy header overflow"))?;
-                if hierarchy == 0 || end > cursor.b.len() || (hierarchy < cursor.pos && end > owner.mask) {
-                    return Err(invalid("mask hierarchy header is outside the file or overlaps its record"));
+                if hierarchy == 0 {
+                    return Err(invalid("mask has no hierarchy"));
                 }
-                if hierarchy < owner.source_record.end && end > owner.source_record.start {
+                let head = self.hierarchy_head(hierarchy, 1, None)?;
+                if head.header.start < cursor.pos && head.header.end > owner.mask {
+                    return Err(invalid("mask hierarchy header overlaps its record"));
+                }
+                if head.header.start < owner.source_record.end && head.header.end > owner.source_record.start {
                     return Err(invalid("mask hierarchy header overlaps its owner record"));
                 }
-                let mut header = cursor.at(hierarchy);
-                if (header.u32()?, header.u32()?) != (owner.width, owner.height) || header.u32()? as usize != self.image.precision.bytes {
+                if (head.width, head.height) != (owner.width, owner.height) {
                     return Err(invalid("mask hierarchy layout does not match its one-component owner extent"));
                 }
                 return Ok(());

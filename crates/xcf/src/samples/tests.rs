@@ -1993,6 +1993,14 @@ fn mask_transfer_requires_a_disjoint_addressable_hierarchy_and_a_complete_tail()
             overlapping_owner.source_record = hierarchy..hierarchy + 20;
             assert!(matches!(reader.confirm_mask_record(&overlapping_owner, GO),
                 Err(Error::Invalid(message)) if message.contains("owner record")));
+            // The fixed prefix is disjoint. Its pointer-list terminator also
+            // belongs to the hierarchy and may not overlap the owner.
+            let fixed_end = hierarchy + if reader.c.wide { 20 } else { 16 };
+            let full_end = reader.hierarchy_head(hierarchy, 1, None).unwrap().header.end;
+            assert!(fixed_end < full_end);
+            overlapping_owner.source_record = fixed_end..full_end;
+            assert!(matches!(reader.confirm_mask_record(&overlapping_owner, GO),
+                Err(Error::Invalid(message)) if message.contains("owner record")));
         } else {
             assert!(visit.is_err(), "{placement}");
         }

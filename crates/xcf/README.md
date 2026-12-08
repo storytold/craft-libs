@@ -37,11 +37,11 @@ is not decided here. There is no writer, layer-effect evaluator or native text l
   evidence and explicit partial-scan diagnostics.
 - `Xcf::paths` and `records::paths` expose bounded legacy/vector/standalone source
   path geometry, not native paint or shape policy.
-- `records::text` exposes inert modern text configurations and legacy GDyntext
-  records; `records::text::markup` tokenizes markup without shaping or executing
-  it. **The text grammar and sample-transfer provenance remain blocked on the
-  evidence described in [PROVENANCE.md](PROVENANCE.md).** These APIs and their
-  synthetic tests do not establish independent format conformance.
+- Text-related layer parasites remain available as original bytes through
+  `Xcf::layer_properties` and `records::parasites`. Typed interpretation
+  is deferred until a separately reviewed clean-room record establishes the
+  grammar. Rendered layer pixels continue through the regular pixel reader.
+  See [PROVENANCE.md](PROVENANCE.md) for the evidence and its limits.
 
 Optional scans return an ordered prefix with explicit stop diagnostics. Share
 their `records::Budget` across scans to enforce cumulative source-work and
@@ -73,15 +73,15 @@ pointer into those samples does not override that extent, including when the
 header-shaped bytes reach the next primary pointer. Both pixel APIs apply this
 same acceptance policy.
 
-The bytes alone may equally describe a shortened tile followed by an unused
-level header. This policy preserves complete tiles with header-shaped sample
-suffixes; it does not prove that such suffixes were intended as samples. A gap
-before the next primary tile does not receive this exception, and independently
-bounded hierarchy, level and drawable records remain excluded. No independent
-format evidence establishing the intended interpretation of the exact-adjacency
-case is recorded here. Review and admission of this compatibility policy remain
-open; callers must not treat successful decoding as independent conformance
-proof.
+A shortened tile followed by an unused level header can have the same bytes
+as a complete tile with a header-shaped suffix. The [published XCF format
+description](https://developer.gimp.org/core/standards/xcf/#pixel-data-levels-of-detail-hierarchy)
+defines contiguous primary tiles and gives unused mip levels no role in
+decoding pixel data. The reader therefore uses the primary extent in this
+ambiguous case. A gap before the next primary tile receives no exception, and
+independently bounded hierarchy, level, and drawable records remain excluded.
+Successful decoding cannot establish how an ambiguous file was originally
+written.
 
 ## Limits
 
@@ -111,7 +111,6 @@ These are caller-configurable bounds, in addition to the structural limits above
 | `records::Limits` | 4096 records, 1 MiB per string and 64 MiB per payload |
 | `records::paths::Limits` | 1024 paths; 262144 points and strokes; 1 MiB names, 64 MiB payloads; 4096 parasites/properties |
 | `records::metadata::Limits` | 65536 guides/sample points, 4096 packets, 64 issues, default record limits |
-| `records::text::Limits` | 1 MiB input, 65536 nodes, nesting depth 32 (absolute ceiling 64) |
 
 See each limit type for accounting details. Cancellation, source-work and
 retained-storage accounting are separate from the caller's pixel budget.

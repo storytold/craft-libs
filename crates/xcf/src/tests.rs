@@ -1241,3 +1241,28 @@ fn ignored_image_property_does_not_change_a_pixel_less_group_value() {
     assert_eq!(a.image().layers[0], b.image().layers[0]);
     assert_eq!(a.image(), b.image());
 }
+
+#[test]
+fn text_layer_parasite_remains_available_as_original_bytes_with_rendered_pixels() {
+    let mut image = TestImage::rgb8(1, 1);
+    let mut layer = TestLayer::rgba("Text layer", 1, 1, vec![7, 9, 11, 255]);
+    let payload = b"opaque text evidence\xff\0";
+    let mut source = Vec::new();
+    parasite_record(&mut source, "gimp-text-layer", payload);
+    layer.props.push((21, source.clone()));
+    image.layers.push(layer);
+    let bytes = image.write();
+    let reader = Xcf::parse(&bytes).unwrap();
+
+    let limits = records::Limits::default();
+    let mut budget = records::Budget::default();
+    let properties = reader.layer_properties(0, limits, &mut budget, &|| true).unwrap();
+    let property = properties.records.iter().find(|property| property.kind == 21).unwrap();
+    let scan = records::parasites(property.payload, property.offset + 8, limits, &mut budget, &|| true).unwrap();
+    assert_eq!(scan.stopped, None);
+    assert_eq!(scan.records[0].name, b"gimp-text-layer");
+    assert_eq!(scan.records[0].payload, payload);
+    assert_eq!(scan.records[0].raw, source);
+    assert!(reader.image().layers[0].text);
+    assert_eq!(pixels(&reader, 0).data, [7u8, 9, 11, 255].map(|value| f32::from(value) / 255.));
+}
