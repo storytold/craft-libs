@@ -56,6 +56,8 @@ winit = { version = "0.30", default-features = false, optional = true }
 # `AppSpec::new` installs `craft_window::system::SystemWindows`, which reads AppKit without craft-window's egui layer.
 [target.'cfg(target_os = "macos")'.dependencies]
 craft-window = { workspace = true, features = ["appkit"] }
+# `app::run` takes the open-documents Apple events of the launch and while running.
+craft-platform = { workspace = true, features = ["apple-events"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
 

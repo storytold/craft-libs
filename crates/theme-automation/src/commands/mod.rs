@@ -147,7 +147,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "theme.exportTheme",
-        title: "Theme to a file",
+        title: "Theme to a .crafttheme file",
         effect: Effect::Path,
         params: "{theme, path, replace?: bool}",
         keys: &["theme", "path", "replace"],
@@ -155,7 +155,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "library.import",
-        title: "Theme file into the library",
+        title: "Theme file (.crafttheme or .json) into the library",
         effect: Effect::Path,
         params: "{path, asCopy?: bool (default true)}",
         keys: &["path", "asCopy"],

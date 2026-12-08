@@ -65,7 +65,7 @@ themecraft-cli run \
 
 ## Commands
 
-`format.describe`, `format.schema`, `theme.show`, `theme.explain`, `theme.contrast`, `theme.changes`, `theme.check`, `theme.new`, `theme.edit`, `theme.fixContrast`, `theme.exportTheme`, `library.import`, `themeWorkspace.useInAllApps`, `themeWorkspace.deleteFromLibrary`. `themecraft-cli commands` lists them with their params.
+`format.describe`, `format.schema`, `theme.show`, `theme.explain`, `theme.contrast`, `theme.changes`, `theme.check`, `session.info`, `library.list`, `theme.new`, `theme.edit`, `theme.fixContrast`, `theme.exportTheme`, `library.import`, `themeWorkspace.useInAllApps`, `themeWorkspace.deleteFromLibrary`. `themecraft-cli commands` lists them with their params.
 
 Built-in themes are read-only: start with `theme.new` from one. `theme.edit` takes `ops` applied as one change and one save:
 
@@ -95,4 +95,4 @@ Resources: `themecraft://theme`, `themecraft://commands`, `themecraft://format`,
 
 ## Confinement
 
-Relative paths resolve against the roots in order; absolute paths must lie inside a root. `theme_export` never overwrites a file (`exists`). Theme files outside the library are not watched.
+Relative paths resolve against the roots in order; absolute paths must lie inside a root. `theme_export` writes `.crafttheme` files: a path with no extension gets `.crafttheme`. It never overwrites a file (`exists`). `theme_import`, `library.import` and `themecraft-cli check` take `.crafttheme` and `.json` files. Theme files outside the library are not watched.

@@ -53,7 +53,7 @@ pub use commands::WorkspaceCommands;
 pub use control::AgentControl;
 pub use document::{
     ConflictChoice, ConflictDialog, DocumentCx, DocumentDialog, DocumentsOutput, NameAnswer, NameDialog, NewThemeDialog, Place, SavesInFlight,
-    ShownDocument, ThemeCommands, ThemeDocuments,
+    ShownDocument, THEME_EXTENSION, THEME_EXTENSIONS, ThemeCommands, ThemeDocuments,
 };
 pub use drafts::Drafts;
 pub use editing::{ReadOnly, Refusal};

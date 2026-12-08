@@ -398,8 +398,8 @@ user's view of the editor see [ThemeCraft help](themecraft-help.md).
 
 A session's source is a built-in theme (read-only), a library theme, or a File: a theme file outside the library,
 keyed by its path. Open picks a file; one inside the library folder opens as the library theme of that name, any other
-as a File session. A File may carry a library theme's id and stays a document of its own. The title bar's Theme select
-lists the built-ins, the library and the open Files; the settings keep the shown File as `theme_file`, and a file that
+as a File session. A File may carry a library theme's id and stays a document of its own. The Library panel lists
+the built-ins, the library and the open Files, and each open document has a tab; the settings keep the shown File as `theme_file`, and a file that
 is missing at the next start gives a note and the default theme.
 
 Each open document has a tab over the Preview, in the order the user gives them by dragging; the settings keep the
@@ -409,7 +409,7 @@ closed shown document is replaced by the tab after it, else the one before, else
 | Command (File menu) | Shortcut | Does |
 |---|---|---|
 | New Theme… | Cmd+N | Opens the New Document dialog (Built-in and Library categories); the new theme is a library theme from the chosen theme, under a name the user gives |
-| Open… | Cmd+O | Opens a theme file as above |
+| Open… | Cmd+O | Opens a theme file (`.crafttheme`, or `.json` from earlier exports) as above. A theme file dropped on the window, a file argument at launch, and a Finder open, Open With or Dock drop on macOS open the same way |
 | Open Recent | | The last 10 documents; Clear Menu empties the list |
 | Close | Cmd+W | Closes the session and its tab; with changes it asks Save, Don't Save or Cancel |
 | Save | Cmd+S | Writes the draft with `version` one above the saved one |
@@ -417,7 +417,7 @@ closed shown document is replaced by the tab after it, else the one before, else
 | Save a Copy… | Cmd+Alt+S | Writes the saved theme as a new theme; the open session keeps its draft |
 | Revert to Saved | | Sets the draft to the saved theme, as one undo step |
 | Add to Library | | Imports a File session's draft into the library; the File session stays |
-| Export › Theme File… | Cmd+E | Writes the theme as a file to share |
+| Export › Theme File… | Cmd+E | Writes the theme as a `.crafttheme` file to share (the JSON of the theme file format). Import and Add to Library take `.crafttheme` and `.json`; an exported built-in joins the library as a copy under a new id |
 | Export › Icon Set…, App-Icon Set… | | Writes the theme's icon pack or app-icon set as a file |
 | Theme Info… | Cmd+I | The theme's name, variants and contrast intent (read-only for a built-in) |
 
@@ -446,7 +446,7 @@ record.
 |---|---|
 | Menu bar | File, Edit, View, Theme, Window, Help. Native on macOS, in the title bar elsewhere; both read one model and one set of command states |
 | Panels | Basics, Roles, Inspector, Issues, Changes, Icons, App icons, Library, and the Preview in the centre. Window › each panel shows it; Window › Reset Panels restores the layout |
-| Context bar | Over the preview: Scene, Mode (Light, Dark, Side by Side), Contrast, Density, Scope, and the toggles Pick Tool, Before and After, Show Uses, Highlight Changes; while Show Uses outlines something, a legend with the colour, its code, the place count and a × to clear |
+| Context bar | Over the preview: Scene, Mode (Light, Dark, Side by Side), Contrast, Density, Scope, and the toggles Pick Tool, Before and After, Show Uses, Highlight Changes, Preview Current Theme in ThemeCraft; while Show Uses outlines something, a legend with the colour, its code, the place count and a × to clear |
 | Status bar | The theme's base, the changes since saved, the contrast issues, the scope and the mode; each item opens its panel |
 
 A panel is a `ThemePanel` (`panels.rs`); the gallery's `PanelId` names its tab. App sizes is a further panel of the
@@ -480,7 +480,7 @@ Issues row sets it; the Inspector shows the view of its kind.
 | `Role` | `role.rs` | Its value and source in each mode, the chain it follows, the contrast pairs it is in, Used by |
 | `Seed` | `seed.rs` | Its colour in each mode, the scale it makes, the roles it drives, which of them an edit moved, Used by |
 | `Part` | `part.rs` | The elements under a pick, their states, one colour row per slot with the role it takes. Read-only: change a part's look through its roles |
-| `Shape` | none yet | The head shows the field's code (`controls`, `popups`, ...) alone |
+| `Shape` | `shape.rs` | The field's control with the value in force, the changed mark and ↺, the density presets it falls back to and the value of the theme it is based on |
 | `Icon`, `AppIcon` | `icon.rs`, `app_icon.rs` | The samples, Replace… (also a drop target) and ↺ |
 | `Size` | `inspector.rs` | The size's value, where it is set and its range |
 | `Issue`, `None` | | An issue shows the role view of its foreground role; `None` shows nothing |

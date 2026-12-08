@@ -27,6 +27,7 @@ use craft_host::{Files, PickId, PickRequest, Picked, WriteIntent};
 use craft_theme::edit::copy_of;
 use craft_theme::format::{self, ThemeFile};
 use craft_theme::{AppIconSetId, IconPackId, ThemeDef, ThemeId, app_icons, icon_pack};
+use craft_theme_automation::builtin_copy;
 use craft_theme_store::{FileStamp, Op, OpOutput, StoreError, SuiteClient, embed};
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, CommandSet, Entry, PlainData, Show as _, ShowContainer as _, Tracked};
@@ -43,6 +44,10 @@ use egui::Ui;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+pub use craft_theme_automation::THEME_EXTENSION;
+/// The extensions a theme file is opened or imported with; `.json` is what earlier exports wrote.
+pub const THEME_EXTENSIONS: [&str; 2] = [THEME_EXTENSION, "json"];
 
 /// The document commands of the theme editor: the File menu. The host routes them to [`ThemeDocuments::run`];
 /// [`ThemeDocuments::is_enabled`] says which apply.
@@ -698,7 +703,7 @@ impl ThemeDocuments {
                 self.asked.push(DocumentDialog::NewTheme(dialog));
             }
             ThemeCommands::Open => {
-                let mut request = PickRequest::open("theme").title("Open Theme").filter("Theme", &["json"]);
+                let mut request = PickRequest::open("theme").title("Open Theme").filter("Theme", &THEME_EXTENSIONS);
                 if let Some(folder) = cx.suite.library_folder() {
                     request = request.default_directory(folder);
                 }
@@ -728,8 +733,25 @@ impl ThemeDocuments {
             ThemeCommands::AddToLibrary => match cx.sessions.get(&shown).filter(|session| session.path().is_some()) {
                 Some(session) => match session.draft_file() {
                     Ok(text) => {
-                        let name = session.draft().name.clone();
-                        self.import(cx.suite, text, Then::Added(name));
+                        let mut name = session.draft().name.clone();
+                        // An exported built-in carries a reserved id: it joins the library as a copy under a new id.
+                        let text = match builtin_copy(text.as_bytes(), true) {
+                            Some(Ok(theme)) => {
+                                name = theme.name.clone();
+                                match format::to_file(&theme).and_then(|file| made(file, None)) {
+                                    Ok(made) => Ok(made.text),
+                                    Err(error) => Err(error.to_string()),
+                                }
+                            }
+                            Some(Err(error)) => Err(error.to_string()),
+                            None => Ok(text),
+                        };
+                        match text {
+                            Ok(text) => {
+                                self.import(cx.suite, text, Then::Added(name));
+                            }
+                            Err(error) => out.notes.push(format!("The theme cannot be written: {error}")),
+                        }
                     }
                     Err(error) => out.notes.push(format!("The theme cannot be written: {error}")),
                 },
@@ -760,8 +782,9 @@ impl ThemeDocuments {
     /// where the user picks; the document stays as it is.
     fn export_theme(&mut self, key: &SessionKey, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
         let Some(file) = shared_file(key, cx.sessions, out) else { return };
-        let name = format!("{}.json", file.theme.id.as_str());
-        let request = PickRequest::save("theme").title("Export Theme").filter("Theme", &["json"]).suggested_extension("json").file_name(name);
+        let name = format!("{}.{THEME_EXTENSION}", file.theme.id.as_str());
+        let request =
+            PickRequest::save("theme").title("Export Theme").filter("Theme", &[THEME_EXTENSION]).suggested_extension(THEME_EXTENSION).file_name(name);
         self.write_embedding(file, Landing::Copy { request }, cx, out);
     }
 
@@ -959,9 +982,12 @@ impl ThemeDocuments {
         match answer.place {
             Place::Library => self.to_library(made, cx, &mut out),
             Place::Elsewhere => {
-                let name = format!("{}.json", made.file.theme.id.as_str());
-                let mut request =
-                    PickRequest::save("theme").title("Save Theme").filter("Theme", &["json"]).suggested_extension("json").file_name(name);
+                let name = format!("{}.{THEME_EXTENSION}", made.file.theme.id.as_str());
+                let mut request = PickRequest::save("theme")
+                    .title("Save Theme")
+                    .filter("Theme", &[THEME_EXTENSION])
+                    .suggested_extension(THEME_EXTENSION)
+                    .file_name(name);
                 if let Some(folder) =
                     made.from.as_ref().and_then(|from| cx.sessions.get(from)).and_then(|session| session.path()?.parent().map(Path::to_path_buf))
                 {

@@ -78,6 +78,15 @@ impl Workspace {
     pub fn is_theme(self) -> bool {
         self != Workspace::Components
     }
+
+    /// What the drop veil says in the workspace: a theme file opens everywhere the veil shows, an app's `sizes.json`
+    /// only in the Developer workspace.
+    pub fn drop_prompt(self) -> &'static str {
+        match self {
+            Workspace::Developer => "Drop a theme file to open it, or an app's sizes.json to load it",
+            _ => "Drop a theme file to open it",
+        }
+    }
 }
 
 /// What the theme workspace's preview shows.

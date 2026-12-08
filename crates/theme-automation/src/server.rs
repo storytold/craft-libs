@@ -130,7 +130,7 @@ struct ImportParams {
 struct ExportParams {
     /// Theme id from `theme_list`.
     theme: String,
-    /// File beneath the write root: relative or absolute. An existing file is refused (`exists`) unless `replace`.
+    /// File beneath the write root: relative or absolute, named `<name>.crafttheme` (a path with no extension gets `.crafttheme`). An existing file is refused (`exists`) unless `replace`.
     path: String,
     /// Overwrite an existing file (default false).
     #[serde(default)]
@@ -429,12 +429,14 @@ impl ThemecraftMcp {
         self.run_command(command.into(), params, false).await
     }
 
-    #[tool(description = "Add a theme file from the read roots to the theme library (as a copy with a free id). Needs the library grant.")]
+    #[tool(
+        description = "Add a theme file (`.crafttheme` or `.json`) from the read roots to the theme library (as a copy with a free id). Needs the library grant."
+    )]
     async fn theme_import(&self, Parameters(p): Parameters<ImportParams>) -> Result<CallToolResult, McpError> {
         self.run_command("library.import".into(), json!({ "path": p.path }), false).await
     }
 
-    #[tool(description = "Write a theme as a file in the write root. An existing file is refused (`exists`) unless `replace` is true.")]
+    #[tool(description = "Write a theme as a `.crafttheme` file in the write root. An existing file is refused (`exists`) unless `replace` is true.")]
     async fn theme_export(&self, Parameters(p): Parameters<ExportParams>) -> Result<CallToolResult, McpError> {
         self.run_command("theme.exportTheme".into(), json!({ "theme": p.theme, "path": p.path, "replace": p.replace }), false).await
     }

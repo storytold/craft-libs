@@ -175,15 +175,10 @@ impl DockPanels<PanelId> for GalleryDock<'_> {
     /// Reset args and Reset layout in the menu of the group that holds the target story's panels.
     fn panel_rows(&mut self, panel: &PanelId) -> Vec<PanelRow> {
         match panel {
-            PanelId::Properties | PanelId::Inspect | PanelId::Roles => {
+            PanelId::Properties | PanelId::Inspect => {
                 vec![PanelRow::Command(GalleryCommands::ResetStories.into()), PanelRow::Command(GalleryCommands::ResetLayout.into())]
             }
-            PanelId::Library => vec![
-                PanelRow::Command(ThemeCommands::New.into()),
-                PanelRow::Command(ThemeCommands::Open.into()),
-                PanelRow::Command(WorkspaceCommands::DeleteFromLibrary.into()),
-                PanelRow::Command(WorkspaceCommands::UseInAllApps.into()),
-            ],
+            PanelId::Library => vec![PanelRow::Command(ThemeCommands::New.into()), PanelRow::Command(ThemeCommands::Open.into())],
             PanelId::Icons => vec![PanelRow::Command(ThemeCommands::StrokeWidth.into())],
             PanelId::Problems => {
                 vec![PanelRow::Command(WorkspaceCommands::FixContrast.into()), PanelRow::Command(WorkspaceCommands::CopyReport.into())]
