@@ -27,8 +27,8 @@ pub enum DrawingCursorLook {
     /// Draw the pointer in the theme's cursor and halo colours.
     #[default]
     Themed,
-    /// Black selection arrow, white direct-selection arrow and hand, a cross with an open centre, and the precise
-    /// painting crosshair in black on a white halo.
+    /// Black selection arrow, white direct-selection arrow and hand, the cross and the cross turned 45° with an open
+    /// centre, and the precise painting crosshair in black on a white halo.
     Monochrome,
 }
 
@@ -50,11 +50,15 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
                 | PaintedCursor::Hand
                 | PaintedCursor::Grabbing
                 | PaintedCursor::Crosshair
+                | PaintedCursor::DiagonalCrosshair
                 | PaintedCursor::PreciseCrosshair
                 | PaintedCursor::Tool { .. }
                 | PaintedCursor::PointerTool { .. }
         );
-    let cross = matches!(cursor, PaintedCursor::Crosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. });
+    let cross = matches!(
+        cursor,
+        PaintedCursor::Crosshair | PaintedCursor::DiagonalCrosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. }
+    );
     let black = cross || matches!(cursor, PaintedCursor::Tool { .. } | PaintedCursor::PreciseCrosshair);
     let tone = match cursor {
         PaintedCursor::Circle { tone, .. } | PaintedCursor::Outline { tone, .. } => *tone,
@@ -100,6 +104,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
             themed_badge(&mut pen, themed, *badge);
         }
         PaintedCursor::Crosshair => crosshair(&pen, env.tokens.size.icon.sm, edge, ink),
+        PaintedCursor::DiagonalCrosshair => diagonal_crosshair(&pen, env.tokens.size.icon.sm, edge, ink),
         PaintedCursor::PreciseCrosshair => precise_crosshair(&pen, edge, if monochrome { pen.fill } else { ink }),
         PaintedCursor::Hand => hand(&pen, closed),
         PaintedCursor::Grabbing => hand(&pen, true),
@@ -343,6 +348,19 @@ pub(crate) fn crosshair(pen: &Pen, arm: f32, width: f32, color: Color32) {
         return;
     }
     pen.lines(width, color, &[Line::Segment(v([-arm, 0.0]), v([arm, 0.0])), Line::Segment(v([0.0, -arm]), v([0.0, arm]))]);
+}
+
+/// A crosshair turned 45°, with arms of `arm` points along the diagonals; with an open centre, the open cross turned.
+fn diagonal_crosshair(pen: &Pen, arm: f32, width: f32, color: Color32) {
+    if pen.open_cross {
+        // The open cross's arms, turned: two points from the hotspot out to nine.
+        let diagonal = Vec2::splat(std::f32::consts::FRAC_1_SQRT_2);
+        let anti = Vec2::new(diagonal.x, -diagonal.y);
+        pen.lines(1.2, pen.fill, &[diagonal, -diagonal, anti, -anti].map(|axis| Line::Segment(axis * 2.0, axis * 9.0)));
+        return;
+    }
+    let d = arm * std::f32::consts::FRAC_1_SQRT_2;
+    pen.lines(width, color, &[Line::Segment(v([-d, -d]), v([d, d])), Line::Segment(v([-d, d]), v([d, -d]))]);
 }
 
 /// The precise painting crosshair: a dot of `width` on the hotspot and four arms of `width` in `color` that stop short

@@ -124,6 +124,7 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
     let ring = vec![Pos2::new(-8.0, -4.0), Pos2::new(8.0, -4.0), Pos2::new(0.0, 9.0)];
     for cursor in [
         PaintedCursor::Crosshair,
+        PaintedCursor::DiagonalCrosshair,
         PaintedCursor::PreciseCrosshair,
         PaintedCursor::circle(12.0).marked(true, Some(CursorBadge::Add)),
         PaintedCursor::outline(vec![ring]).marked(true, None),
@@ -389,7 +390,7 @@ fn an_arrow_and_its_tool_icon_do_not_touch() {
     }
 }
 
-/// Artwork remains visible through the crosshair and an accent cannot colour the neutral selection or hand; the precise
+/// Artwork remains visible through the crosshair, straight or turned, and an accent cannot colour the neutral selection or hand; the precise
 /// painting crosshair is black on a white halo, its gap round the centre dot kept.
 #[trial]
 fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
@@ -404,6 +405,7 @@ fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
         PaintedCursor::Hand,
         PaintedCursor::Grabbing,
         PaintedCursor::Crosshair,
+        PaintedCursor::DiagonalCrosshair,
         PaintedCursor::PreciseCrosshair,
         PaintedCursor::tool(IconId::new("brush"), Vec2::new(4.0, 20.0), None),
     ] {
@@ -416,6 +418,14 @@ fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
             let [x, y] = image.hotspot;
             assert_eq!(alpha(&image, x, y), 0);
             assert!(alpha(&image, x + 10, y) > 200 && alpha(&image, x, y + 10) > 200);
+        }
+        if cursor == PaintedCursor::DiagonalCrosshair {
+            // The turned cross opens round the hotspot like the cross; halfway out along a diagonal (scale 2), black.
+            let [x, y] = image.hotspot;
+            assert_eq!(alpha(&image, x, y), 0, "the turned cross is open at the hotspot");
+            let [x, y] = image.hotspot.map(i32::from);
+            let arm = pixel(&image, x + 7, y + 7);
+            assert!(arm[3] > 200 && arm[0] < 30, "the turned cross's arm is black: {arm:?}");
         }
         if cursor == PaintedCursor::PreciseCrosshair {
             // On an arm, halfway out (scale 2): the black core, not the theme's light cursor colour.
