@@ -690,3 +690,63 @@ fn date_control_preserves_timezone_on_writeback() {
     let saved3 = craft_docx::write(&doc3).unwrap();
     assert_eq!(text(&unzip(&saved3), "customXml/item1.xml"), "<r><when>2026-11-29</when></r>");
 }
+
+#[test]
+fn tracked_revisions_are_preserved_on_read_and_excluded_on_writeback() {
+    // 1. Read: a bound control holding tracked w:del + w:ins must not be wiped on open.
+    let body = r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="/r/title" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t xml:space="preserve">Bound </w:t></w:r><w:del w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>sample</w:delText></w:r></w:del><w:ins w:id="2" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:t>updated</w:t></w:r></w:ins></w:sdtContent></w:sdt></w:p>"#;
+    let xml = r#"<r><title>Bound updated</title></r>"#;
+    let doc = craft_docx::read(&zip(&bound_pkg(body, xml))).unwrap();
+    let ranges = doc.control_ranges(StoryRef::Body);
+    assert_eq!(ranges.len(), 1);
+    let p = doc.para(StoryRef::Body, &ranges[0].start.path).unwrap();
+    assert!(p.runs.iter().any(|r| r.props.del.is_some()), "deleted run must be preserved on read");
+    assert!(p.runs.iter().any(|r| r.props.ins.is_some()), "inserted run must be preserved on read");
+
+    // 2. Write: saving must write only visible text (skipping del runs), not "Bound sampleupdated".
+    let saved = craft_docx::write(&doc).unwrap();
+    assert_eq!(text(&unzip(&saved), "customXml/item1.xml"), xml);
+
+    // 3. Write when visible text changed via tracked revision: writes visible text only.
+    let xml_old = r#"<r><title>Bound sample</title></r>"#;
+    let doc_edited = craft_docx::read(&zip(&bound_pkg(body, xml_old))).unwrap();
+    let saved_edited = craft_docx::write(&doc_edited).unwrap();
+    assert_eq!(text(&unzip(&saved_edited), "customXml/item1.xml"), "<r><title>Bound updated</title></r>");
+}
+
+#[test]
+fn review_hardening_richtext_prefix_predicates_and_latin1() {
+    // 1. RichText with w:dataBinding is skipped on read and write.
+    let rt_body = r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="/r/rt" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/></w:sdtPr><w:sdtContent><w:r><w:t>cached</w:t></w:r></w:sdtContent></w:sdt></w:p>"#;
+    let rt_xml = r#"<r><rt>&lt;w:document/&gt;</rt></r>"#;
+    let doc_rt = craft_docx::read(&zip(&bound_pkg(rt_body, rt_xml))).unwrap();
+    let r_rt = &doc_rt.control_ranges(StoryRef::Body)[0];
+    assert_eq!(doc_rt.control_text(r_rt), "cached");
+    let saved_rt = craft_docx::write(&doc_rt).unwrap();
+    assert_eq!(text(&unzip(&saved_rt), "customXml/item1.xml"), rt_xml);
+
+    // 2. Missing prefix in w:prefixMappings does not fall back to the store's xmlns declarations.
+    let ns_body = r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="/n:r/n:v" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>cached</w:t></w:r></w:sdtContent></w:sdt></w:p>"#;
+    let ns_xml = r#"<n:r xmlns:n="urn:example:ns"><n:v>from-store</n:v></n:r>"#;
+    let doc_ns = craft_docx::read(&zip(&bound_pkg(ns_body, ns_xml))).unwrap();
+    assert_eq!(doc_ns.control_text(&doc_ns.control_ranges(StoryRef::Body)[0]), "cached");
+
+    // 3. Over-long predicate chain (> 16 predicates on a step) is rejected cleanly.
+    let preds = "[local-name()='v']".repeat(17);
+    let pred_body = format!(
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="/r/v{preds}" w:storeItemID="{{22222222-2222-2222-2222-222222222222}}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>cached</w:t></w:r></w:sdtContent></w:sdt></w:p>"#
+    );
+    let doc_pred = craft_docx::read(&zip(&bound_pkg(&pred_body, r#"<r><v>store</v></r>"#))).unwrap();
+    assert_eq!(doc_pred.control_text(&doc_pred.control_ranges(StoryRef::Body)[0]), "cached");
+
+    // 4. ISO-8859-1 declared encoding preserves Latin-1 bytes on writeback.
+    let l1_body = r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="/r/name" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>old</w:t></w:r></w:sdtContent></w:sdt></w:p>"#;
+    let mut pkg = bound_pkg(l1_body, "");
+    pkg.insert("customXml/item1.xml".to_string(), b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><r><name>old</name></r>".to_vec());
+    let mut doc_l1 = craft_docx::read(&zip(&pkg)).unwrap();
+    replace_control_text(&mut doc_l1, 0, "café");
+    let saved_l1 = craft_docx::write(&doc_l1).unwrap();
+    let files = unzip(&saved_l1);
+    let out_bytes = files.get("customXml/item1.xml").unwrap().clone();
+    assert_eq!(out_bytes, b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><r><name>caf\xe9</name></r>");
+}

@@ -27,7 +27,9 @@ use crate::xml::{self, El, esc};
 const MAX_STORES: usize = 256;
 const MAX_PREFIX_MAPPINGS: usize = 256;
 const MAX_XPATH_STEPS: usize = 64;
+const MAX_STEP_PREDICATES: usize = 16;
 const MAX_XML_ELEMENTS: usize = 1_000_000;
+const MAX_PACKAGE_WORK: usize = 4_000_000;
 const MAX_BINDING_VALUE: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,6 +38,20 @@ enum XmlEncoding {
     Utf8Bom,
     Utf16Le,
     Utf16Be,
+    Latin1,
+}
+
+fn declared_encoding(bytes: &[u8]) -> Option<String> {
+    let head = std::str::from_utf8(bytes.get(..bytes.len().min(256))?).ok()?;
+    let decl = head.trim_start().strip_prefix("<?xml")?;
+    let end = decl.find("?>")?;
+    let attrs = &decl[..end];
+    let idx = attrs.find("encoding")?;
+    let after = attrs[idx + "encoding".len()..].trim_start().strip_prefix('=')?.trim_start();
+    let quote = after.as_bytes().first().copied().filter(|q| *q == b'"' || *q == b'\'')?;
+    let rest = &after[1..];
+    let close = rest.find(quote as char)?;
+    Some(rest[..close].trim().to_ascii_lowercase())
 }
 
 fn decode_xml(bytes: &[u8]) -> Option<(String, XmlEncoding)> {
@@ -51,6 +67,10 @@ fn decode_xml(bytes: &[u8]) -> Option<(String, XmlEncoding)> {
             } else {
                 if bytes.contains(&0) {
                     return None;
+                }
+                if matches!(declared_encoding(bytes).as_deref(), Some("iso-8859-1" | "latin1" | "iso_8859-1")) {
+                    let s: String = bytes.iter().map(|&b| b as char).collect();
+                    return Some((s, XmlEncoding::Latin1));
                 }
                 std::str::from_utf8(bytes).ok().map(|s| (s.to_owned(), XmlEncoding::Utf8))
             }
@@ -80,6 +100,17 @@ fn encode_xml(text: &str, enc: XmlEncoding) -> Vec<u8> {
             out.extend_from_slice(&[0xFE, 0xFF]);
             for u in text.encode_utf16() {
                 out.extend_from_slice(&u.to_be_bytes());
+            }
+            out
+        }
+        XmlEncoding::Latin1 => {
+            let mut out = Vec::with_capacity(text.len());
+            for c in text.chars() {
+                if let Ok(b) = u8::try_from(c as u32) {
+                    out.push(b);
+                } else {
+                    out.extend_from_slice(format!("&#x{:X};", c as u32).as_bytes());
+                }
             }
             out
         }
@@ -319,6 +350,9 @@ fn parse_element_step(seg: &str) -> Option<ElementStep> {
     let mut has_index = false;
     let mut r = rest.trim();
     while !r.is_empty() {
+        if step.predicates.len() >= MAX_STEP_PREDICATES {
+            return None;
+        }
         let inside_start = r.strip_prefix('[')?;
         let mut quote: Option<u8> = None;
         let mut close_at = None;
@@ -409,22 +443,14 @@ fn parse_xpath(raw: &str) -> Option<XPath> {
     Some(XPath { steps, target: TargetKind::Element })
 }
 
-fn elem_matches_head(step: &ElementStep, local: &[u8], actual_ns: Option<&[u8]>, prefixes: &PrefixMap, doc_ns: &[Vec<(String, String)>]) -> bool {
+fn elem_matches_head(step: &ElementStep, local: &[u8], actual_ns: Option<&[u8]>, prefixes: &PrefixMap) -> bool {
     if let Some(expected_local) = &step.local
         && local != expected_local.as_bytes()
     {
         return false;
     }
     match &step.prefix {
-        Some(p) => {
-            if let Some(uri) = prefixes.prefixes.get(p) {
-                return actual_ns == Some(uri.as_bytes());
-            }
-            if let Some(uri) = doc_ns.iter().rev().flat_map(|s| s.iter()).find(|(k, _)| k == p).map(|(_, v)| v.as_bytes()) {
-                return actual_ns == Some(uri);
-            }
-            false
-        }
+        Some(p) => prefixes.prefixes.get(p).is_some_and(|uri| actual_ns == Some(uri.as_bytes())),
         None => {
             if step.local.is_none() {
                 // `*` without a prefix matches any namespace unless restricted by predicates.
@@ -438,42 +464,14 @@ fn elem_matches_head(step: &ElementStep, local: &[u8], actual_ns: Option<&[u8]>,
     }
 }
 
-fn attr_matches(
-    prefix: &Option<String>,
-    local: &str,
-    attr_local: &[u8],
-    actual_ns: Option<&[u8]>,
-    prefixes: &PrefixMap,
-    doc_ns: &[Vec<(String, String)>],
-) -> bool {
+fn attr_matches(prefix: &Option<String>, local: &str, attr_local: &[u8], actual_ns: Option<&[u8]>, prefixes: &PrefixMap) -> bool {
     if attr_local != local.as_bytes() {
         return false;
     }
     match prefix {
-        Some(p) => {
-            if let Some(uri) = prefixes.prefixes.get(p) {
-                return actual_ns == Some(uri.as_bytes());
-            }
-            if let Some(uri) = doc_ns.iter().rev().flat_map(|s| s.iter()).find(|(k, _)| k == p).map(|(_, v)| v.as_bytes()) {
-                return actual_ns == Some(uri);
-            }
-            false
-        }
+        Some(p) => prefixes.prefixes.get(p).is_some_and(|uri| actual_ns == Some(uri.as_bytes())),
         None => actual_ns.is_none(),
     }
-}
-
-fn ns_decls(e: &quick_xml::events::BytesStart<'_>) -> Vec<(String, String)> {
-    let mut decls = Vec::new();
-    for a in e.attributes().with_checks(false).flatten() {
-        let key = a.key.as_ref();
-        if let Some(rest) = key.strip_prefix(b"xmlns:")
-            && let (Ok(p), Ok(u)) = (std::str::from_utf8(rest), a.normalized_value(quick_xml::XmlVersion::Implicit1_0))
-        {
-            decls.push((p.to_string(), u.into_owned()));
-        }
-    }
-    decls
 }
 
 enum LocatedNode {
@@ -586,15 +584,8 @@ fn escape_attr_for_quote(s: &str, quote: u8) -> String {
     out
 }
 
-fn match_element_step(
-    step: &ElementStep,
-    local: &[u8],
-    actual_ns: Option<&[u8]>,
-    prefixes: &PrefixMap,
-    doc_ns: &[Vec<(String, String)>],
-    next_count: &mut usize,
-) -> bool {
-    if !elem_matches_head(step, local, actual_ns, prefixes, doc_ns) {
+fn match_element_step(step: &ElementStep, local: &[u8], actual_ns: Option<&[u8]>, prefixes: &PrefixMap, next_count: &mut usize) -> bool {
+    if !elem_matches_head(step, local, actual_ns, prefixes) {
         return false;
     }
     for pred in &step.predicates {
@@ -617,7 +608,6 @@ struct AttrQuery<'a> {
     xml: &'a str,
     resolver: &'a quick_xml::name::NamespaceResolver,
     prefixes: &'a PrefixMap,
-    doc_ns: &'a [Vec<(String, String)>],
 }
 
 fn extract_attr_node(
@@ -639,7 +629,7 @@ fn extract_attr_node(
             ResolveResult::Unbound => None,
             ResolveResult::Unknown(_) => continue,
         };
-        if attr_matches(prefix, local, alocal.as_ref(), attr_ns, q.prefixes, q.doc_ns) {
+        if attr_matches(prefix, local, alocal.as_ref(), attr_ns, q.prefixes) {
             matched = true;
             found_val = a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok().map(|v| v.into_owned());
             found_key = std::str::from_utf8(a.key.as_ref()).ok().map(str::to_string);
@@ -660,42 +650,181 @@ fn extract_attr_node(
     Some(LocatedNode::Attr { value: found_val, val_span })
 }
 
-fn locate_node(xml: &str, xpath: &XPath, prefixes: &PrefixMap) -> Option<LocatedNode> {
+struct ActiveElem {
+    depth: usize,
+    tag_start: usize,
+    tag_end: usize,
+    content_start: usize,
+    raw_name: String,
+    text: String,
+    has_text_node: bool,
+    has_child_elements: bool,
+    has_non_text_nodes: bool,
+    has_unresolved_ref: bool,
+    has_overflow: bool,
+}
+
+impl ActiveElem {
+    fn push_text(&mut self, s: &str) {
+        if self.has_overflow {
+            return;
+        }
+        if self.text.len().saturating_add(s.len()) > MAX_BINDING_VALUE {
+            self.has_overflow = true;
+            return;
+        }
+        self.text.push_str(s);
+    }
+}
+
+struct QueryState<'a> {
+    xpath: &'a XPath,
+    prefixes: &'a PrefixMap,
+    stack: Vec<Frame>,
+    root_match_count: usize,
+    active: Option<ActiveElem>,
+    result: Option<LocatedNode>,
+    done: bool,
+}
+
+impl<'a> QueryState<'a> {
+    fn new(xpath: &'a XPath, prefixes: &'a PrefixMap) -> Self {
+        Self { xpath, prefixes, stack: Vec::new(), root_match_count: 0, active: None, result: None, done: false }
+    }
+
+    fn on_start(
+        &mut self,
+        xml: &str,
+        resolver: &quick_xml::name::NamespaceResolver,
+        e: &quick_xml::events::BytesStart<'_>,
+        actual_ns: Option<&[u8]>,
+        (before, after): (usize, usize),
+        is_empty: bool,
+    ) {
+        if self.done {
+            return;
+        }
+        if let Some(act) = self.active.as_mut() {
+            act.has_child_elements = true;
+            act.has_non_text_nodes = true;
+            if !is_empty {
+                self.stack.push(Frame { matched_step: None, next_match_count: 0 });
+            }
+            return;
+        }
+        let step_to_check = if self.stack.is_empty() { Some(0) } else { self.stack.last().and_then(|f| f.matched_step).map(|s| s + 1) };
+        let mut matched_step = None;
+        if let Some(s_idx) = step_to_check
+            && let Some(step) = self.xpath.steps.get(s_idx)
+        {
+            let count = self.stack.last_mut().map_or(&mut self.root_match_count, |p| &mut p.next_match_count);
+            if match_element_step(step, e.local_name().as_ref(), actual_ns, self.prefixes, count) {
+                matched_step = Some(s_idx);
+            }
+        }
+        if matched_step == Some(self.xpath.steps.len() - 1) {
+            match &self.xpath.target {
+                TargetKind::Attr { prefix, local } => {
+                    let q = AttrQuery { xml, resolver, prefixes: self.prefixes };
+                    if let Some(attr_node) = extract_attr_node(&q, e, prefix, local, (before, after)) {
+                        self.result = Some(attr_node);
+                        self.done = true;
+                        return;
+                    }
+                }
+                TargetKind::Element | TargetKind::Text => {
+                    let Ok(raw_name) = std::str::from_utf8(e.name().as_ref()).map(str::to_string) else {
+                        self.done = true;
+                        return;
+                    };
+                    if is_empty {
+                        if matches!(self.xpath.target, TargetKind::Element) {
+                            self.result = Some(LocatedNode::Element {
+                                value: String::new(),
+                                tag_start: before,
+                                tag_end: after,
+                                content_start: after,
+                                content_end: after,
+                                is_empty: true,
+                                raw_name,
+                                has_child_elements: false,
+                                has_non_text_nodes: false,
+                                has_unresolved_ref: false,
+                                has_overflow: false,
+                            });
+                            self.done = true;
+                            return;
+                        }
+                    } else {
+                        self.stack.push(Frame { matched_step, next_match_count: 0 });
+                        self.active = Some(ActiveElem {
+                            depth: self.stack.len(),
+                            tag_start: before,
+                            tag_end: after,
+                            content_start: after,
+                            raw_name,
+                            text: String::new(),
+                            has_text_node: false,
+                            has_child_elements: false,
+                            has_non_text_nodes: false,
+                            has_unresolved_ref: false,
+                            has_overflow: false,
+                        });
+                        return;
+                    }
+                }
+            }
+        }
+        if !is_empty {
+            self.stack.push(Frame { matched_step, next_match_count: 0 });
+        }
+    }
+
+    fn on_end(&mut self, before: usize) {
+        if self.done {
+            return;
+        }
+        if let Some(act) = self.active.take() {
+            if self.stack.len() == act.depth {
+                if !matches!(self.xpath.target, TargetKind::Text) || act.has_text_node {
+                    self.result = Some(LocatedNode::Element {
+                        value: act.text,
+                        tag_start: act.tag_start,
+                        tag_end: act.tag_end,
+                        content_start: act.content_start,
+                        content_end: before,
+                        is_empty: false,
+                        raw_name: act.raw_name,
+                        has_child_elements: act.has_child_elements,
+                        has_non_text_nodes: act.has_non_text_nodes,
+                        has_unresolved_ref: act.has_unresolved_ref,
+                        has_overflow: act.has_overflow,
+                    });
+                    self.done = true;
+                    return;
+                }
+            } else {
+                self.active = Some(act);
+            }
+        }
+        self.stack.pop();
+    }
+}
+
+fn locate_nodes(xml: &str, queries: &[(&XPath, &PrefixMap)], budget: &mut usize) -> Vec<Option<LocatedNode>> {
+    if queries.is_empty() || *budget == 0 {
+        return (0..queries.len()).map(|_| None).collect();
+    }
     let mut r = NsReader::from_str(xml);
     r.config_mut().check_end_names = true;
-    let mut stack: Vec<Frame> = Vec::new();
-    let mut doc_ns: Vec<Vec<(String, String)>> = Vec::new();
-    let mut root_match_count = 0usize;
+    let mut states: Vec<QueryState<'_>> = queries.iter().map(|&(xp, pm)| QueryState::new(xp, pm)).collect();
     let mut elements = 0usize;
-
-    struct ActiveElem {
-        depth: usize,
-        tag_start: usize,
-        tag_end: usize,
-        content_start: usize,
-        raw_name: String,
-        text: String,
-        has_text_node: bool,
-        has_child_elements: bool,
-        has_non_text_nodes: bool,
-        has_unresolved_ref: bool,
-        has_overflow: bool,
-    }
-    let push_act_text = |act: &mut ActiveElem, s: &str| {
-        if act.has_overflow {
-            return;
-        }
-        if act.text.len().saturating_add(s.len()) > MAX_BINDING_VALUE {
-            act.has_overflow = true;
-            return;
-        }
-        act.text.push_str(s);
-    };
-    let mut active: Option<ActiveElem> = None;
 
     loop {
         let before = usize::try_from(r.buffer_position()).unwrap_or(usize::MAX);
-        let (res, ev) = r.read_resolved_event().ok()?;
+        let Ok((res, ev)) = r.read_resolved_event() else {
+            return (0..queries.len()).map(|_| None).collect();
+        };
         let actual_ns: Option<Vec<u8>> = match res {
             ResolveResult::Bound(ns) => Some(ns.as_ref().to_vec()),
             ResolveResult::Unbound => None,
@@ -704,163 +833,99 @@ fn locate_node(xml: &str, xpath: &XPath, prefixes: &PrefixMap) -> Option<Located
         let owned_ev = ev.into_owned();
         let after = usize::try_from(r.buffer_position()).unwrap_or(usize::MAX);
         match owned_ev {
-            Event::Eof => return None,
+            Event::Eof => break,
             Event::Start(ref e) | Event::Empty(ref e) => {
                 elements += 1;
-                if elements > MAX_XML_ELEMENTS {
-                    return None;
+                let pending = states.iter().filter(|s| !s.done).count();
+                let cost = 1 + pending;
+                if elements > MAX_XML_ELEMENTS || *budget < cost {
+                    *budget = 0;
+                    break;
+                }
+                *budget -= cost;
+                if pending == 0 {
+                    break;
                 }
                 let is_empty = matches!(owned_ev, Event::Empty(_));
-                let decls = ns_decls(e);
-                if let Some(act) = active.as_mut() {
-                    act.has_child_elements = true;
-                    act.has_non_text_nodes = true;
-                    if !is_empty {
-                        stack.push(Frame { matched_step: None, next_match_count: 0 });
-                        doc_ns.push(decls);
-                    }
-                    continue;
+                let resolver = r.resolver();
+                for s in &mut states {
+                    s.on_start(xml, resolver, e, actual_ns.as_deref(), (before, after), is_empty);
                 }
-                doc_ns.push(decls);
-                let step_to_check = if stack.is_empty() { Some(0) } else { stack.last().and_then(|f| f.matched_step).map(|s| s + 1) };
-                let mut matched_step = None;
-                if let Some(s_idx) = step_to_check
-                    && let Some(step) = xpath.steps.get(s_idx)
-                {
-                    let count = stack.last_mut().map_or(&mut root_match_count, |p| &mut p.next_match_count);
-                    if match_element_step(step, e.local_name().as_ref(), actual_ns.as_deref(), prefixes, &doc_ns, count) {
-                        matched_step = Some(s_idx);
-                    }
-                }
-
-                if matched_step == Some(xpath.steps.len() - 1) {
-                    match &xpath.target {
-                        TargetKind::Attr { prefix, local } => {
-                            let q = AttrQuery { xml, resolver: r.resolver(), prefixes, doc_ns: &doc_ns };
-                            if let Some(attr_node) = extract_attr_node(&q, e, prefix, local, (before, after)) {
-                                return Some(attr_node);
-                            }
-                        }
-                        TargetKind::Element | TargetKind::Text => {
-                            let raw_name = std::str::from_utf8(e.name().as_ref()).ok()?.to_string();
-                            if is_empty {
-                                if matches!(xpath.target, TargetKind::Element) {
-                                    return Some(LocatedNode::Element {
-                                        value: String::new(),
-                                        tag_start: before,
-                                        tag_end: after,
-                                        content_start: after,
-                                        content_end: after,
-                                        is_empty: true,
-                                        raw_name,
-                                        has_child_elements: false,
-                                        has_non_text_nodes: false,
-                                        has_unresolved_ref: false,
-                                        has_overflow: false,
-                                    });
-                                }
-                            } else {
-                                stack.push(Frame { matched_step, next_match_count: 0 });
-                                active = Some(ActiveElem {
-                                    depth: stack.len(),
-                                    tag_start: before,
-                                    tag_end: after,
-                                    content_start: after,
-                                    raw_name,
-                                    text: String::new(),
-                                    has_text_node: false,
-                                    has_child_elements: false,
-                                    has_non_text_nodes: false,
-                                    has_unresolved_ref: false,
-                                    has_overflow: false,
-                                });
-                                continue;
-                            }
-                        }
-                    }
-                }
-                if is_empty {
-                    doc_ns.pop();
-                } else {
-                    stack.push(Frame { matched_step, next_match_count: 0 });
+                if states.iter().all(|s| s.done) {
+                    break;
                 }
             }
             Event::End(_) => {
-                if let Some(act) = active.take() {
-                    if stack.len() == act.depth {
-                        if !matches!(xpath.target, TargetKind::Text) || act.has_text_node {
-                            return Some(LocatedNode::Element {
-                                value: act.text,
-                                tag_start: act.tag_start,
-                                tag_end: act.tag_end,
-                                content_start: act.content_start,
-                                content_end: before,
-                                is_empty: false,
-                                raw_name: act.raw_name,
-                                has_child_elements: act.has_child_elements,
-                                has_non_text_nodes: act.has_non_text_nodes,
-                                has_unresolved_ref: act.has_unresolved_ref,
-                                has_overflow: act.has_overflow,
-                            });
-                        }
-                    } else {
-                        active = Some(act);
-                    }
+                for s in &mut states {
+                    s.on_end(before);
                 }
-                stack.pop();
-                doc_ns.pop();
+                if states.iter().all(|s| s.done) {
+                    break;
+                }
             }
             Event::Comment(_) | Event::PI(_) => {
-                if let Some(act) = active.as_mut()
-                    && stack.len() == act.depth
-                {
-                    act.has_non_text_nodes = true;
+                for s in &mut states {
+                    if let Some(act) = s.active.as_mut()
+                        && s.stack.len() == act.depth
+                    {
+                        act.has_non_text_nodes = true;
+                    }
                 }
             }
             Event::Text(ref t) => {
-                if let Some(act) = active.as_mut()
-                    && stack.len() == act.depth
-                {
-                    match t.decode() {
-                        Ok(s) => {
-                            if !s.is_empty() {
-                                act.has_text_node = true;
+                let decoded = t.decode();
+                for s in &mut states {
+                    if let Some(act) = s.active.as_mut()
+                        && s.stack.len() == act.depth
+                    {
+                        match &decoded {
+                            Ok(txt) => {
+                                if !txt.is_empty() {
+                                    act.has_text_node = true;
+                                }
+                                act.push_text(txt);
                             }
-                            push_act_text(act, &s);
+                            Err(_) => act.has_unresolved_ref = true,
                         }
-                        Err(_) => act.has_unresolved_ref = true,
                     }
                 }
             }
             Event::CData(ref t) => {
-                if let Some(act) = active.as_mut()
-                    && stack.len() == act.depth
-                {
-                    match std::str::from_utf8(t.as_ref()) {
-                        Ok(s) => {
-                            if !s.is_empty() {
-                                act.has_text_node = true;
+                let decoded = std::str::from_utf8(t.as_ref());
+                for s in &mut states {
+                    if let Some(act) = s.active.as_mut()
+                        && s.stack.len() == act.depth
+                    {
+                        match decoded {
+                            Ok(txt) => {
+                                if !txt.is_empty() {
+                                    act.has_text_node = true;
+                                }
+                                act.push_text(txt);
                             }
-                            push_act_text(act, s);
+                            Err(_) => act.has_unresolved_ref = true,
                         }
-                        Err(_) => act.has_unresolved_ref = true,
                     }
                 }
             }
             Event::GeneralRef(ref g) => {
-                if let Some(act) = active.as_mut()
-                    && stack.len() == act.depth
-                {
-                    act.has_text_node = true;
-                    match resolve_general_ref(g) {
-                        Some(s) => push_act_text(act, &s),
-                        None => act.has_unresolved_ref = true,
+                let resolved = resolve_general_ref(g);
+                for s in &mut states {
+                    if let Some(act) = s.active.as_mut()
+                        && s.stack.len() == act.depth
+                    {
+                        act.has_text_node = true;
+                        match &resolved {
+                            Some(txt) => act.push_text(txt),
+                            None => act.has_unresolved_ref = true,
+                        }
                     }
                 }
             }
             _ => {}
         }
     }
+    states.into_iter().map(|s| s.result).collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -877,8 +942,40 @@ struct XmlSplice {
     reject_empty_text: bool,
 }
 
-fn prepare_patch(xml: &str, xpath: &XPath, prefixes: &PrefixMap, new_val: &str) -> Option<XmlSplice> {
-    match locate_node(xml, xpath, prefixes)? {
+fn node_value(node: Option<LocatedNode>, target: &TargetKind) -> Option<String> {
+    match node? {
+        LocatedNode::Element { value, has_child_elements: false, has_non_text_nodes, has_unresolved_ref: false, has_overflow: false, .. } => {
+            if matches!(target, TargetKind::Text) && has_non_text_nodes {
+                return None;
+            }
+            Some(value)
+        }
+        LocatedNode::Attr { value: Some(v), .. } => Some(v),
+        _ => None,
+    }
+}
+
+fn eval_bindings_for_store(bytes: &[u8], bindings: &[&DataBinding], budget: &mut usize) -> Vec<Option<String>> {
+    let mut out = vec![None; bindings.len()];
+    let Some((xml, _)) = decode_xml(bytes) else {
+        return out;
+    };
+    let mut parsed: Vec<(usize, XPath, PrefixMap)> = Vec::with_capacity(bindings.len());
+    for (idx, db) in bindings.iter().enumerate() {
+        if let (Some(xp), Some(pm)) = (parse_xpath(&db.xpath), parse_prefix_mappings(&db.prefix_mappings)) {
+            parsed.push((idx, xp, pm));
+        }
+    }
+    let query_refs: Vec<(&XPath, &PrefixMap)> = parsed.iter().map(|(_, xp, pm)| (xp, pm)).collect();
+    let nodes = locate_nodes(&xml, &query_refs, budget);
+    for ((idx, xp, _), node) in parsed.into_iter().zip(nodes) {
+        out[idx] = node_value(node, &xp.target);
+    }
+    out
+}
+
+fn prepare_patch_from_node(xml: &str, node: LocatedNode, xpath: &XPath, new_val: &str) -> Option<XmlSplice> {
+    match node {
         LocatedNode::Element {
             value,
             tag_start,
@@ -944,76 +1041,89 @@ fn apply_splices(xml: &str, mut splices: Vec<&XmlSplice>) -> Option<String> {
     Some(out)
 }
 
-fn eval_binding(bytes: &[u8], db: &DataBinding) -> Option<String> {
-    let (xml, _) = decode_xml(bytes)?;
-    let xpath = parse_xpath(&db.xpath)?;
-    let prefixes = parse_prefix_mappings(&db.prefix_mappings)?;
-    match locate_node(&xml, &xpath, &prefixes)? {
-        LocatedNode::Element { value, has_child_elements: false, has_non_text_nodes, has_unresolved_ref: false, has_overflow: false, .. } => {
-            if matches!(xpath.target, TargetKind::Text) && has_non_text_nodes {
-                return None;
-            }
-            Some(value)
-        }
-        LocatedNode::Attr { value: Some(v), .. } => Some(v),
-        _ => None,
-    }
-}
-
-fn patch_part_bytes(bytes: &[u8], updates: &[(DataBinding, String)]) -> Option<Vec<u8>> {
+fn patch_part_bytes(bytes: &[u8], updates: &[(DataBinding, String)], budget: &mut usize) -> Option<Vec<u8>> {
     enum TargetPatch<'a> {
-        Single(XmlSplice, Vec<(&'a DataBinding, &'a str)>),
+        Single(XmlSplice, Vec<(&'a DataBinding, &'a str, XPath, PrefixMap)>),
         Conflict,
     }
     let (xml, enc) = decode_xml(bytes)?;
+    let mut parsed: Vec<(usize, XPath, PrefixMap)> = Vec::with_capacity(updates.len());
+    for (idx, (db, _)) in updates.iter().enumerate() {
+        if let (Some(xp), Some(pm)) = (parse_xpath(&db.xpath), parse_prefix_mappings(&db.prefix_mappings)) {
+            parsed.push((idx, xp, pm));
+        }
+    }
+    let query_refs: Vec<(&XPath, &PrefixMap)> = parsed.iter().map(|(_, xp, pm)| (xp, pm)).collect();
+    let nodes = locate_nodes(&xml, &query_refs, budget);
+
     let mut by_target: BTreeMap<TargetKey, TargetPatch<'_>> = BTreeMap::new();
-    for (db, new_val) in updates {
-        let Some(xpath) = parse_xpath(&db.xpath) else { continue };
-        let Some(prefixes) = parse_prefix_mappings(&db.prefix_mappings) else { continue };
-        let Some(splice) = prepare_patch(&xml, &xpath, &prefixes, new_val) else { continue };
+    for ((idx, xpath, prefixes), node) in parsed.into_iter().zip(nodes) {
+        let Some(node) = node else { continue };
+        let (db, new_val) = &updates[idx];
+        let Some(splice) = prepare_patch_from_node(&xml, node, &xpath, new_val) else { continue };
         match by_target.entry(splice.target.clone()) {
             std::collections::btree_map::Entry::Vacant(v) => {
-                v.insert(TargetPatch::Single(splice, vec![(db, new_val.as_str())]));
+                v.insert(TargetPatch::Single(splice, vec![(db, new_val.as_str(), xpath, prefixes)]));
             }
             std::collections::btree_map::Entry::Occupied(mut o) => match o.get_mut() {
                 TargetPatch::Single(existing, bindings) if existing.replacement == splice.replacement => {
-                    bindings.push((db, new_val.as_str()));
+                    bindings.push((db, new_val.as_str(), xpath, prefixes));
                 }
                 _ => {
+                    log::warn!("customXml: conflicting edits to bound node {:?}; skipping writeback", db.xpath);
                     o.insert(TargetPatch::Conflict);
                 }
             },
         }
     }
-    let mut active: Vec<(XmlSplice, Vec<(&DataBinding, &str)>)> = by_target
+    let mut active: Vec<(XmlSplice, Vec<(&DataBinding, &str, XPath, PrefixMap)>)> = by_target
         .into_values()
         .filter_map(|p| match p {
             TargetPatch::Single(s, bindings) if !s.reject_empty_text => Some((s, bindings)),
-            TargetPatch::Single(..) | TargetPatch::Conflict => None,
+            TargetPatch::Single(_, bindings) => {
+                if let Some((db, ..)) = bindings.first() {
+                    log::warn!("customXml: refusing to clear text()-bound node {:?} to empty string", db.xpath);
+                }
+                None
+            }
+            TargetPatch::Conflict => None,
         })
         .collect();
-    // Re-check node selection against the combined output so multiple splices cannot redirect
-    // another binding (e.g., an empty sibling gaining a text node).
+    // Re-check node selection against the combined output in one parse per pass so multiple splices
+    // cannot redirect another binding (e.g., an empty sibling gaining a text node).
     loop {
+        if *budget == 0 {
+            return None;
+        }
         let splices: Vec<&XmlSplice> = active.iter().map(|(s, _)| s).collect();
         let updated = apply_splices(&xml, splices)?;
-        let updated_bytes = updated.as_bytes();
+        let check_refs: Vec<(&XPath, &PrefixMap)> = active.iter().flat_map(|(_, bindings)| bindings.iter().map(|(_, _, xp, pm)| (xp, pm))).collect();
+        let checked = locate_nodes(&updated, &check_refs, budget);
+        let mut checked_iter = checked.into_iter();
+        let mut keep = Vec::with_capacity(active.len());
         let mut dropped = false;
         for (_, bindings) in &active {
-            for (db, want) in bindings {
-                if eval_binding(updated_bytes, db).as_deref() != Some(*want) {
-                    dropped = true;
-                    break;
+            let mut all_ok = true;
+            for (_, want, xp, _) in bindings {
+                let got = node_value(checked_iter.next().flatten(), &xp.target);
+                if got.as_deref() != Some(*want) {
+                    all_ok = false;
                 }
             }
-            if dropped {
-                break;
+            if !all_ok {
+                dropped = true;
             }
+            keep.push(all_ok);
         }
         if !dropped {
             return Some(encode_xml(&updated, enc));
         }
-        active.retain(|(_, bindings)| bindings.iter().all(|(db, want)| eval_binding(updated_bytes, db).as_deref() == Some(*want)));
+        let mut idx = 0usize;
+        active.retain(|_| {
+            let ok = keep[idx];
+            idx += 1;
+            ok
+        });
     }
 }
 
@@ -1244,6 +1354,59 @@ fn range_has_non_text_objects(doc: &Document, r: &ControlRange) -> bool {
     false
 }
 
+fn range_has_revisions(doc: &Document, r: &ControlRange) -> bool {
+    let a = r.content_start();
+    for path in doc.paths_between(&a, &r.end) {
+        let Some(p) = doc.para(a.story, &path) else { continue };
+        let from = if path == a.path { a.off } else { 0 };
+        let to = if path == r.end.path { r.end.off } else { p.len() }.max(from);
+        for (span, props) in p.run_ranges() {
+            if span.end > from && span.start < to && (props.ins.is_some() || props.del.is_some()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Plain text of `r` skipping deleted runs (`CharProps::del`), preserving pending insertions.
+fn visible_control_text(doc: &Document, r: &ControlRange) -> String {
+    let a = r.content_start();
+    let mut out = String::new();
+    for path in doc.paths_between(&a, &r.end) {
+        let Some(p) = doc.para(a.story, &path) else { continue };
+        let from = if path == a.path { a.off } else { 0 };
+        let to = if path == r.end.path { r.end.off } else { p.len() }.max(from);
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let mut obj_idx = p.text.get(..from).map(|t| t.chars().filter(|c| *c == OBJ).count()).unwrap_or(0);
+        for (span, props) in p.run_ranges() {
+            if span.end <= from || span.start >= to {
+                continue;
+            }
+            let s = span.start.max(from);
+            let e = span.end.min(to);
+            let slice = p.text.get(s..e).unwrap_or("");
+            if props.del.is_some() {
+                obj_idx += slice.chars().filter(|c| *c == OBJ).count();
+                continue;
+            }
+            for c in slice.chars() {
+                if c == OBJ {
+                    if let Some(o) = p.objects.get(obj_idx) {
+                        out.push_str(o.plain_text());
+                    }
+                    obj_idx += 1;
+                } else {
+                    out.push(c);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn replace_range_text(doc: &mut Document, r: &ControlRange, text: &str, props: &CharProps) -> bool {
     let start = r.content_start();
     let end = r.end.clone();
@@ -1374,27 +1537,50 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
     if stores.is_empty() {
         return;
     }
-    let mut cache: HashMap<(String, String, String, String), Option<String>> = HashMap::new();
     let all_stories: Vec<StoryRef> = std::iter::once(StoryRef::Body).chain(doc.parts.keys().map(|id| StoryRef::Part(*id))).collect();
+    let mut story_ranges: Vec<Vec<ControlRange>> = Vec::with_capacity(all_stories.len());
+    let mut by_part: BTreeMap<String, Vec<DataBinding>> = BTreeMap::new();
+    let mut seen: HashMap<(String, String, String), ()> = HashMap::new();
 
-    for story in all_stories {
+    for &story in &all_stories {
         let ranges = doc.control_ranges(story);
+        for r in &ranges {
+            let Some(db) = r.control.data_binding.as_ref() else { continue };
+            let Some(part) = stores.get(&normalize_store_id(&db.store_item_id)) else { continue };
+            let key = (part.clone(), db.xpath.clone(), db.prefix_mappings.clone());
+            if seen.insert(key, ()).is_none() {
+                by_part.entry(part.clone()).or_default().push(db.clone());
+            }
+        }
+        story_ranges.push(ranges);
+    }
+
+    let mut budget = MAX_PACKAGE_WORK;
+    let mut cache: HashMap<(String, String, String), Option<String>> = HashMap::new();
+    for (part, list) in by_part {
+        if budget == 0 {
+            break;
+        }
+        let Some(bytes) = doc.passthrough.get(&part) else { continue };
+        let refs: Vec<&DataBinding> = list.iter().collect();
+        let vals = eval_bindings_for_store(bytes, &refs, &mut budget);
+        for (db, val) in list.into_iter().zip(vals) {
+            cache.insert((part.clone(), db.xpath, db.prefix_mappings), val);
+        }
+    }
+
+    for ranges in story_ranges {
         for r in ranges.into_iter().rev() {
             let Some(db) = r.control.data_binding.clone() else { continue };
             let Some(part) = stores.get(&normalize_store_id(&db.store_item_id)) else { continue };
-            let key = (part.clone(), db.store_item_id.clone(), db.xpath.clone(), db.prefix_mappings.clone());
-            let raw_val = if let Some(cached) = cache.get(&key) {
-                let Some(v) = cached else { continue };
-                v.clone()
-            } else {
-                let evaluated = doc.passthrough.get(part).and_then(|bytes| eval_binding(bytes, &db));
-                cache.insert(key, evaluated.clone());
-                let Some(v) = evaluated else { continue };
-                v
-            };
+            let key = (part.clone(), db.xpath.clone(), db.prefix_mappings.clone());
+            let Some(Some(raw_val)) = cache.get(&key).cloned() else { continue };
+            if range_has_revisions(doc, &r) {
+                continue;
+            }
 
             match &r.control.kind {
-                ControlKind::Text { .. } | ControlKind::RichText => {
+                ControlKind::Text { .. } => {
                     if range_has_non_text_objects(doc, &r) {
                         continue;
                     }
@@ -1455,7 +1641,11 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
                     }
                 }
                 ControlKind::Date { .. } => apply_date_on_read(doc, &r, &raw_val),
-                ControlKind::Picture | ControlKind::Gallery { .. } | ControlKind::RepeatingSection { .. } | ControlKind::RepeatingSectionItem => {}
+                ControlKind::RichText
+                | ControlKind::Picture
+                | ControlKind::Gallery { .. }
+                | ControlKind::RepeatingSection { .. }
+                | ControlKind::RepeatingSectionItem => {}
             }
         }
     }
@@ -1464,11 +1654,11 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
 fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> Option<String> {
     let projected = normalize_bound_text(current_xml);
     match &r.control.kind {
-        ControlKind::Text { .. } | ControlKind::RichText => {
+        ControlKind::Text { .. } => {
             if range_has_non_text_objects(doc, r) {
                 return None;
             }
-            let desired = if r.control.showing_placeholder { String::new() } else { doc.control_text(r) };
+            let desired = if r.control.showing_placeholder { String::new() } else { visible_control_text(doc, r) };
             (desired != projected).then_some(desired)
         }
         ControlKind::CheckBox { checked, .. } => {
@@ -1490,7 +1680,7 @@ fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> O
             if r.control.showing_placeholder {
                 return (!projected.is_empty()).then(String::new);
             }
-            let shown = doc.control_text(r);
+            let shown = visible_control_text(doc, r);
             let orig_matched = if projected.is_empty() {
                 None
             } else {
@@ -1515,7 +1705,7 @@ fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> O
                 if range_has_non_text_objects(doc, r) {
                     return None;
                 }
-                let desired = if r.control.showing_placeholder { String::new() } else { doc.control_text(r) };
+                let desired = if r.control.showing_placeholder { String::new() } else { visible_control_text(doc, r) };
                 (desired != projected).then_some(desired)
             } else if matches!(store_as.as_str(), "date" | "dateTime") {
                 let format_full = |fd: &str| if store_as == "date" { fd.split('T').next().unwrap_or(fd).to_string() } else { fd.to_string() };
@@ -1527,7 +1717,7 @@ fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> O
                     if !full_date.is_empty() {
                         (*full_date != orig_full).then(|| format_full(full_date))
                     } else if !range_has_non_text_objects(doc, r) {
-                        let desired = doc.control_text(r);
+                        let desired = visible_control_text(doc, r);
                         let _ = parse_stored_date(store_as, &desired)?;
                         let lexical = desired.trim().to_string();
                         (lexical != projected.trim()).then_some(lexical)
@@ -1539,7 +1729,7 @@ fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> O
                 } else if !full_date.is_empty() {
                     Some(format_full(full_date))
                 } else if !range_has_non_text_objects(doc, r) {
-                    let desired = doc.control_text(r);
+                    let desired = visible_control_text(doc, r);
                     parse_stored_date(store_as, &desired).map(|_| desired.trim().to_string())
                 } else {
                     None
@@ -1548,7 +1738,11 @@ fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> O
                 None
             }
         }
-        ControlKind::Picture | ControlKind::Gallery { .. } | ControlKind::RepeatingSection { .. } | ControlKind::RepeatingSectionItem => None,
+        ControlKind::RichText
+        | ControlKind::Picture
+        | ControlKind::Gallery { .. }
+        | ControlKind::RepeatingSection { .. }
+        | ControlKind::RepeatingSectionItem => None,
     }
 }
 
@@ -1559,33 +1753,59 @@ pub(crate) fn sync_on_write(doc: &Document, stories: &[StoryRef], embeds: &mut E
     if stores.is_empty() {
         return;
     }
-    // Snapshot original XML values per part before patching so that an unedited control sharing
-    // the same node does not overwrite a sibling control's edit.
-    let mut updates: BTreeMap<String, Vec<(DataBinding, String)>> = BTreeMap::new();
-    let mut originals: HashMap<(String, String, String, String), String> = HashMap::new();
+    let mut all_controls: Vec<ControlRange> = Vec::new();
+    let mut by_part: BTreeMap<String, Vec<DataBinding>> = BTreeMap::new();
+    let mut seen: HashMap<(String, String, String), ()> = HashMap::new();
 
     for &story in stories {
         for r in doc.control_ranges(story) {
-            let Some(db) = r.control.data_binding.as_ref() else { continue };
-            let Some(part) = stores.get(&normalize_store_id(&db.store_item_id)) else { continue };
-            let cache_key = (part.clone(), db.store_item_id.clone(), db.xpath.clone(), db.prefix_mappings.clone());
-            let orig = if let Some(v) = originals.get(&cache_key) {
-                v.clone()
-            } else {
-                let Some(bytes) = embeds.kept_bytes(part) else { continue };
-                let Some(v) = eval_binding(bytes, db) else { continue };
-                originals.insert(cache_key, v.clone());
-                v
-            };
-            if let Some(desired) = control_bound_value(doc, &r, &orig) {
-                updates.entry(part.clone()).or_default().push((db.clone(), desired));
+            if let Some(db) = r.control.data_binding.as_ref()
+                && let Some(part) = stores.get(&normalize_store_id(&db.store_item_id))
+            {
+                let key = (part.clone(), db.xpath.clone(), db.prefix_mappings.clone());
+                if seen.insert(key, ()).is_none() {
+                    by_part.entry(part.clone()).or_default().push(db.clone());
+                }
+                all_controls.push(r);
             }
         }
     }
 
+    let mut budget = MAX_PACKAGE_WORK;
+    let mut originals: HashMap<(String, String, String), String> = HashMap::new();
+    for (part, list) in by_part {
+        if budget == 0 {
+            break;
+        }
+        let Some(bytes) = embeds.kept_bytes(&part) else { continue };
+        let refs: Vec<&DataBinding> = list.iter().collect();
+        let vals = eval_bindings_for_store(bytes, &refs, &mut budget);
+        for (db, val) in list.into_iter().zip(vals) {
+            if let Some(v) = val {
+                originals.insert((part.clone(), db.xpath, db.prefix_mappings), v);
+            }
+        }
+    }
+
+    // Snapshot original XML values per part before patching so that an unedited control sharing
+    // the same node does not overwrite a sibling control's edit.
+    let mut updates: BTreeMap<String, Vec<(DataBinding, String)>> = BTreeMap::new();
+    for r in &all_controls {
+        let Some(db) = r.control.data_binding.as_ref() else { continue };
+        let Some(part) = stores.get(&normalize_store_id(&db.store_item_id)) else { continue };
+        let key = (part.clone(), db.xpath.clone(), db.prefix_mappings.clone());
+        let Some(orig) = originals.get(&key) else { continue };
+        if let Some(desired) = control_bound_value(doc, r, orig) {
+            updates.entry(part.clone()).or_default().push((db.clone(), desired));
+        }
+    }
+
     for (part, list) in updates {
+        if budget == 0 {
+            break;
+        }
         let Some(orig_bytes) = embeds.kept_bytes(&part) else { continue };
-        if let Some(next) = patch_part_bytes(orig_bytes, &list)
+        if let Some(next) = patch_part_bytes(orig_bytes, &list, &mut budget)
             && next != orig_bytes
         {
             embeds.override_part(part, next);
