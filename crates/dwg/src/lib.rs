@@ -1107,8 +1107,9 @@ mod native {
     }
 
     /// Dynamic block purge preventers (`ACDB_DYNAMICBLOCKPURGEPREVENTER_VERSION`, in a dynamic
-    /// block record's extension dictionary) into the DXF. acadrust 0.6.5's DXF writer leaves them
-    /// out, entry and object, though its DXF reader and DWG writer handle them; without them a DWG
+    /// block record's extension dictionary) into the DXF. acadrust 0.6.5's DXF writer left them
+    /// out, entry and object (0.6.9 writes them, and then nothing is added), though its DXF reader
+    /// and DWG writer handle them; without them a DWG
     /// saved by CADCraft lets AutoCAD's PURGE remove a dynamic block's representations after a
     /// round trip through an older version. Each goes back (groups after the DXF Reference's
     /// common object groups: 70 version, 340 block record) with its entry in its dictionary (before
@@ -1116,7 +1117,8 @@ mod native {
     /// handle is already there, or already restored by this call, is left alone. A name that isn't a
     /// plain DXF name, or a key with a line break, is left out, and so is what would take the text
     /// past `limit` bytes (a later, smaller one still goes back). A key is written in the drawing's
-    /// code page before AC1021, as the MTEXT text is. The OBJECTS section is indexed once.
+    /// code page before AC1021, with a caret escaped as an XRECORD string is, so the DXF reader's
+    /// `^ ` decoding gives the key back. The OBJECTS section is indexed once.
     fn add_purge_preventers(mut dxf: Vec<u8>, doc: &acadrust::CadDocument, limit: usize) -> Vec<u8> {
         use acadrust::objects::{DynamicBlockData, ObjectType};
         let preventer = |name: &str| {
@@ -1168,15 +1170,20 @@ mod native {
                 {
                     writer.set_encoding(encoding);
                 }
-                if writer.write_string(3, key).is_err() {
+                if writer.write_xrecord_string(3, key).is_err() {
                     continue;
                 }
             }
             entry.extend_from_slice(format!("360\r\n{handle}\r\n").as_bytes());
             let reactors: String = p.reactors.iter().map(|h| format!("330\r\n{}\r\n", hex(*h))).collect();
             let reactors = if reactors.is_empty() { String::new() } else { format!("102\r\n{{ACAD_REACTORS\r\n{reactors}102\r\n}}\r\n") };
+            // Its extension dictionary, when the output holds that object.
+            let xdictionary = match p.xdictionary_handle.map(hex) {
+                Some(x) if index.handles.contains(&x) => format!("102\r\n{{ACAD_XDICTIONARY\r\n360\r\n{x}\r\n102\r\n}}\r\n"),
+                _ => String::new(),
+            };
             let record = format!(
-                "  0\r\n{name}\r\n  5\r\n{h}\r\n{reactors}330\r\n{owner}\r\n100\r\nAcDbDynamicBlockPurgePreventer\r\n 70\r\n{flags}\r\n340\r\n{block}\r\n",
+                "  0\r\n{name}\r\n  5\r\n{h}\r\n{reactors}{xdictionary}330\r\n{owner}\r\n100\r\nAcDbDynamicBlockPurgePreventer\r\n 70\r\n{flags}\r\n340\r\n{block}\r\n",
                 name = p.dxf_name,
                 h = hex(p.handle),
                 owner = hex(p.owner),
@@ -2307,6 +2314,31 @@ mod native {
             let dxf = dxf_without_preventer(&doc)?;
             let out = super::add_purge_preventers(dxf, &doc, usize::MAX);
             assert_eq!(count(&out, &format!("  0\r\n{NAME}\r\n")), 1);
+            Ok(())
+        }
+
+        /// A key with a caret is written escaped, as the DXF reader decodes `^ ` to `^`; the
+        /// preventer's extension dictionary reference goes back when the output holds it (review on
+        /// #4974).
+        #[test]
+        fn a_caret_key_is_escaped_and_the_extension_dictionary_reference_kept() -> Result<(), Box<dyn std::error::Error>> {
+            let (mut doc, _) = source(NAME)?;
+            let xd = doc.block_records.get("*Model_Space").and_then(|b| doc.extension_dictionary_handle(b.handle)).ok_or("extension dictionary")?;
+            for o in doc.objects.values_mut() {
+                match o {
+                    ObjectType::DynamicBlock(p) => p.xdictionary_handle = Some(xd),
+                    ObjectType::Dictionary(d) => d.entries.iter_mut().for_each(|(k, _)| *k = "A^ B^J".into()),
+                    _ => {}
+                }
+            }
+            let dxf = dxf_without_preventer(&doc)?;
+            let out = String::from_utf8(super::add_purge_preventers(dxf, &doc, usize::MAX))?;
+            assert!(out.contains("  3\r\nA^  B^ J\r\n360\r\n"), "the key's carets are escaped");
+            let record = out.find(&format!("  0\r\n{NAME}\r\n")).ok_or("restored record")?;
+            let tail = &out[record..];
+            let group = format!("102\r\n{{ACAD_XDICTIONARY\r\n360\r\n{:X}\r\n102\r\n}}\r\n", xd.value());
+            let at = tail.find(&group).ok_or("the extension dictionary reference")?;
+            assert!(at < tail.find("100\r\nAcDbDynamicBlockPurgePreventer").ok_or("subclass")?, "before the subclass marker");
             Ok(())
         }
 
