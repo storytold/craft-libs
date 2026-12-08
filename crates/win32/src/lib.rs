@@ -125,18 +125,25 @@ static DPI_FOR_MONITOR: LazyLock<Option<DpiForMonitor>> = LazyLock::new(|| {
     Some(unsafe { transmute::<*const c_void, DpiForMonitor>(found) })
 });
 
-/// The DPI of the window under the physical point `at`: the window's own where the system tells it (Windows 10 1607
-/// and later), else that of the monitor the window is mostly on (Windows 8.1), as the window
-/// itself uses, else 96. `None` when no window is under `at`.
+/// The DPI of the window under the physical point `at`, as [`window_dpi`] tells it. `None` when no window is under `at`
+/// or the window is invalid.
 pub fn dpi_at(at: w::POINT) -> Option<u32> {
     let window = w::HWND::WindowFromPhysicalPoint(at)?;
-    let dpi = match *DPI_FOR_WINDOW {
-        // SAFETY: the function only reads the handle, which the system validates (0 for an invalid window).
-        Some(dpi_for_window) => unsafe { dpi_for_window(window.ptr()) },
-        None => monitor_dpi(&window).unwrap_or(96),
-    };
+    let dpi = window_dpi(&window);
     // 0 is an invalid window.
     (dpi > 0).then_some(dpi)
+}
+
+/// The DPI of `window`: its own where the system tells it (Windows 10 1607 and later), else that of the monitor the
+/// window is mostly on (Windows 8.1), as the window itself uses, else 96. 0 for an invalid window on Windows 10 1607
+/// and later, as `GetDpiForWindow` gives it. Use this instead of winsafe's `HWND::GetDpiForWindow`, a static import
+/// that keeps the exe from loading on Windows 8.1.
+pub fn window_dpi(window: &w::HWND) -> u32 {
+    match *DPI_FOR_WINDOW {
+        // SAFETY: the function only reads the handle, which the system validates (0 for an invalid window).
+        Some(dpi_for_window) => unsafe { dpi_for_window(window.ptr()) },
+        None => monitor_dpi(window).unwrap_or(96),
+    }
 }
 
 /// The effective DPI of the monitor `window` is mostly on, where the system tells it (Windows 8.1 and later).
