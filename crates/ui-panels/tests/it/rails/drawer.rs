@@ -499,3 +499,83 @@ fn a_rail_without_a_footer_shows_no_rule_under_its_tools() {
     let rules = level_rules(&shapes, cut.bottom(), f32::MAX, cut.width());
     assert!(rules.is_empty(), "no rule lies under the last tool {cut:?} of a rail with no footer: {rules:?}");
 }
+
+/// A tool already on the toolbar reads as unavailable: its name takes the theme's disabled ink and its row shows the
+/// "On toolbar" note, whose tooltip says how to remove the tool. A tool off the toolbar keeps the normal ink and no note.
+#[trial]
+fn a_tool_on_the_toolbar_is_grayed_and_noted() {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::rails::{DrawerGroup, ToolbarDrawer};
+    use craft_ui::runtime::env::Env;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let inks = Rc::new(Cell::new((egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT)));
+    let seen = Rc::clone(&inks);
+    let mut fixture = Fixture::new(move |ui| {
+        let text = Env::of(ui).tokens.color.text;
+        let color = |rgba| egui::Color32::from(craft_theme::Srgba::from(rgba));
+        seen.set((color(text.normal), color(text.disabled)));
+        let groups = [DrawerGroup::new("Edit", vec![tool(UNDO), tool(CUT)])];
+        let toolbar = [slot(0, &[UNDO])];
+        let _ = ToolbarDrawer::new(ui.max_rect(), &groups, &toolbar, None).show(ui);
+    });
+    fixture.room(Vec2::new(480.0, 400.0)).settle();
+    let (normal, disabled) = inks.get();
+    assert_ne!(normal, disabled, "the theme tells the two inks apart");
+    let painted: Vec<(String, egui::Rect, egui::Color32)> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(shown) if ["Undo", "Cut", "On toolbar"].contains(&shown.galley.text()) => {
+                let color = shown.galley.job.sections.first().map(|section| section.format.color)?;
+                Some((shown.galley.text().to_owned(), shown.visual_bounding_rect(), color))
+            }
+            _ => None,
+        })
+        .collect();
+    let ink = |name: &str| painted.iter().find(|(text, ..)| text == name).map(|(_, _, color)| *color).unwrap_or_else(|| panic!("{name} paints"));
+    assert_eq!(ink("Undo"), disabled, "Undo is on the toolbar: its name takes the disabled ink");
+    assert_eq!(ink("Cut"), normal, "Cut is off the toolbar: its name keeps the normal ink");
+    let notes: Vec<egui::Rect> = painted.iter().filter(|(text, ..)| text == "On toolbar").map(|(_, rect, _)| *rect).collect();
+    let undo = fixture.by_label("Undo").expect("the Undo row");
+    assert_eq!(notes.len(), 1, "only the row on the toolbar shows the note: {notes:?}");
+    assert!(undo.rect.contains(notes[0].center()), "the note {:?} stands in the Undo row {:?}", notes[0], undo.rect);
+    let tip = "This tool is already on the toolbar. To remove it, drag it from the toolbar into this list.";
+    let cut = fixture.by_label("Cut").expect("the Cut row").node;
+    let described = |node| fixture.tree().description_of(node).unwrap_or_default().to_owned();
+    assert!(described(undo.node).contains(tip), "a screen reader hears the note: {:?}", described(undo.node));
+    assert!(!described(cut).contains(tip), "Cut is not described as on the toolbar: {:?}", described(cut));
+
+    assert!(!fixture.texts().iter().any(|run| run.text == tip), "no tooltip shows before the pointer rests on the note");
+    fixture.frame(vec![egui::Event::PointerMoved(notes[0].center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == tip), "resting on the note shows how to remove the tool");
+}
+
+/// A drag from the toolbar takes the tool its button shows, and the group menus are off while the drawer is open, so a
+/// tool grouped with others in a slot is first picked from its group with the drawer closed: its note says so, while a
+/// tool alone in its slot keeps the direct drag instruction.
+#[trial]
+fn a_grouped_tool_on_the_toolbar_says_to_pick_it_before_dragging() {
+    use craft_ui::rails::{DrawerGroup, ToolbarDrawer};
+    let mut fixture = Fixture::new(move |ui| {
+        let groups = [DrawerGroup::new("Edit", vec![tool(UNDO), tool(REDO), tool(CUT)])];
+        let toolbar = [slot(0, &[UNDO]), slot(1, &[REDO, CUT])];
+        let _ = ToolbarDrawer::new(ui.max_rect(), &groups, &toolbar, None).show(ui);
+    });
+    fixture.room(Vec2::new(480.0, 400.0)).settle();
+    let alone = "This tool is already on the toolbar. To remove it, drag it from the toolbar into this list.";
+    let grouped = "This tool is already on the toolbar, grouped with other tools. To remove it, close this drawer, pick the \
+                   tool from its group on the toolbar, then reopen the drawer and drag the tool's button into this list.";
+    let described = |name: &str| {
+        let node = fixture.by_label(name).unwrap_or_else(|| panic!("the {name} row")).node;
+        fixture.tree().description_of(node).unwrap_or_default().to_owned()
+    };
+    let undo = described("Undo");
+    assert!(undo.contains(alone) && !undo.contains(grouped), "Undo is alone in its slot: {undo:?}");
+    for name in ["Redo", "Cut"] {
+        let note = described(name);
+        assert!(note.contains(grouped) && !note.contains(alone), "{name} is grouped in a slot: {note:?}");
+    }
+}
