@@ -2378,8 +2378,9 @@ impl BodyHooks<'_> {
         }
         // A body that fills both axes its parent gives it takes the room, whatever its contents take: a parent's
         // measuring run does not run them. It measures them in its own real run. A share of a scrolling view is the
-        // least of what it takes: its content may be taller.
-        self.takes_room = self.given == (true, true) && self.room.is_finite() && !scrolled_share;
+        // least of what it takes, and so is a room inside one (`Scoped::room_from_scroll_y`, a mixer's strip): its
+        // content may be taller.
+        self.takes_room = self.given == (true, true) && self.room.is_finite() && !scrolled_share && !at.env.room_from_scroll_y;
         self.flow_unbounded = flows && !bounded.is_finite();
         if at.ui.is_sizing_pass() && self.takes_room {
             return Err(self.room);
