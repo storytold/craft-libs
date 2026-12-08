@@ -183,6 +183,7 @@ craft_ui::words! {
         title_n: template "keyboardShortcuts.titleN" = "{title} ({n})";
         suggestions_n: template "keyboardShortcuts.suggestionsN" = "Suggestions ({n})";
         numeric_keypad_key_read_as_main: "keyboardShortcuts.numericKeypadKeyReadAsMain" = "numeric keypad key read as main key";
+        character_read_as_french_key: "keyboardShortcuts.characterReadAsFrenchKey" = "character read as the key that types it on a French keyboard";
         matched_without_change: "keyboardShortcuts.matchedWithoutChange" = "Matched without change";
         command_for_item: template "keyboardShortcuts.commandForItem" = "Command for {item}";
         choose_a_command_more: "keyboardShortcuts.chooseACommandMore" = "Choose a command…";
