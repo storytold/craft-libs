@@ -141,14 +141,15 @@ fn is_plain(text: &str) -> bool {
 }
 
 /// The field's codec with what a committed value is held to: the range, the step grid when typed values snap, and
-/// the decimals a committed value is rounded to. A plain number applies as it is typed unless typed values snap,
-/// which apply on commit only. While the field shows no value (a mixed binding) typed numbers apply on commit only,
+/// the decimals a committed value is rounded to. A plain number applies as it is typed unless typed values snap or
+/// the inline look defers them, which apply on commit only. While the field shows no value (a mixed binding) typed numbers apply on commit only,
 /// and empty text is not a value: it would clear every target, so the draft stays open until Escape or a focus
 /// loss restores the mixed display. Text that spells a name of the presets (case ignored) is that name.
 pub(super) struct Ruled<V> {
     pub(super) inner: NumberCodec,
     pub(super) rule: Rule,
     pub(super) snap: bool,
+    pub(super) defer_plain: bool,
     pub(super) round_trip_f32: bool,
     /// The original stored-unit range, before the display rule limits its samples to finite f32.
     pub(super) stored_range: Option<RangeInclusive<f64>>,
@@ -174,6 +175,7 @@ impl<V> Clone for Ruled<V> {
             inner: self.inner.clone(),
             rule: self.rule.clone(),
             snap: self.snap,
+            defer_plain: self.defer_plain,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.stored_range.clone(),
             truncate: self.truncate,
@@ -193,9 +195,11 @@ impl<V: NumberValue> Ruled<V> {
     /// The texts the field is sized for: both ends of the range and the number one place of the last decimal just
     /// inside each, at most four, each written with its unit; for a name or an open range, the value alone. These are
     /// the candidates [`NumberCodec::widest`] weighs by character count, kept apart so a field can weigh them by the
-    /// width they take in the face it paints.
-    pub(super) fn samples(&self, current: &V) -> impl Iterator<Item = String> {
-        let samples: Vec<String> = if current.named().is_none() && self.rule.low.is_finite() && self.rule.high.is_finite() {
+    /// width they take in the face it paints. A field fitted to its value ([`super::NumberFit::Value`]) is sized for
+    /// the value alone.
+    pub(super) fn samples(&self, current: &V, fit: super::NumberFit) -> impl Iterator<Item = String> {
+        let ranged = fit == super::NumberFit::Range && self.rule.low.is_finite() && self.rule.high.is_finite();
+        let samples: Vec<String> = if current.named().is_none() && ranged {
             // A field that rounds what it commits shows no more places than that.
             let codec = self.decimals.map_or_else(|| self.inner.clone(), |places| self.inner.clone().at_most(places));
             let (low, high) = (self.rule.low, self.rule.high);
@@ -314,7 +318,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
             Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
         };
-        !self.snap && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
+        !self.snap && !self.defer_plain && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
     }
 
     fn filter(&self, c: char) -> bool {
@@ -337,6 +341,6 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     fn sample(&self, current: &V) -> Cow<'_, str> {
-        Cow::Owned(self.samples(current).max_by_key(|text| text.chars().count()).unwrap_or_default())
+        Cow::Owned(self.samples(current, super::NumberFit::Range).max_by_key(|text| text.chars().count()).unwrap_or_default())
     }
 }

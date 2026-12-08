@@ -33,6 +33,24 @@ pub trait NumberValue: Value {
     fn from_name(id: u32) -> Option<Self>;
 }
 
+impl NumberValue for f64 {
+    fn number(&self) -> Option<f64> {
+        Some(*self)
+    }
+    fn of_number(number: f64) -> Self {
+        number
+    }
+    fn blank() -> Option<Self> {
+        None
+    }
+    fn named(&self) -> Option<u32> {
+        None
+    }
+    fn from_name(_: u32) -> Option<Self> {
+        None
+    }
+}
+
 impl NumberValue for f32 {
     fn number(&self) -> Option<f64> {
         Some(f64::from(*self))

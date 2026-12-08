@@ -39,6 +39,9 @@ pub mod open;
 mod open_tests;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod owner_only;
+pub mod pacer;
+#[cfg(test)]
+mod pacer_tests;
 pub mod pacing;
 #[cfg(feature = "pointer")]
 pub mod pointer;

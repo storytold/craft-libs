@@ -919,6 +919,8 @@ fn themed_grip(shape: craft_theme::GripShape) -> (Vec<egui::Shape>, Rect) {
     let mut fixture = Fixture::hosted(move |ui| {
         let mut out = None;
         crate::layout_components::Stack::new().theme(crate::runtime::env::ThemeScope::new().theme(std::sync::Arc::clone(&def))).show(ui, |ui, _| {
+            // The column is placed without allocation; reserve its room so the themed stack's body contains it.
+            crate::testing::layout::allocate(ui, SCREEN);
             let mut column = Column::new(vec![Group::new(vec![1, 2], 0)]);
             column.iconic = true;
             let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
