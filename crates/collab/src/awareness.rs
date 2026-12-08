@@ -30,7 +30,12 @@ pub struct Peer {
     pub seen: u64,
 }
 
-/// The awareness states of a room, ours included.
+/// The awareness states of a room: ours and every other client's.
+///
+/// Ours is set with [`Awareness::set_local`] and never taken from the network: an update that
+/// names our client id is skipped. The others come from [`Awareness::apply`]. There are two
+/// views: [`Awareness::present`] is everyone in the room, us included when we have a state, and
+/// [`Awareness::peers`] is everyone but us (the cursors to draw, say).
 #[derive(Clone, Debug, Default)]
 pub struct Awareness {
     // Private: a state set past [`Awareness::set_local`], or an id changed after it, could make
@@ -125,14 +130,14 @@ impl Awareness {
         self.local.as_ref()
     }
 
-    /// Sets our state; returns the update to send. A state too large for an update is refused
-    /// and nothing changes: every peer would drop the update, and we would fade from their view.
+    /// Sets our state; returns the update to send. A state a peer could not read (too large
+    /// for an update, or nested deeper than [`decode`] follows) is refused and nothing changes:
+    /// every peer would drop the update, and we would fade from their view.
     pub fn set_local(&mut self, state: Option<Json>) -> Result<Vec<u8>, CollabError> {
-        // Measured under the largest clock, so no later renewal outgrows the limit either.
-        let largest = encode(&[(self.client_id, u64::MAX, state.as_ref())]).len();
-        if largest > crate::MAX_AWARENESS {
-            return Err(CollabError::TooLarge(largest));
-        }
+        // Under the largest clock, so no later renewal outgrows the limit either; and read back
+        // the way a peer reads it, so whatever a receiver refuses is refused here.
+        let probe = encode(&[(self.client_id, u64::MAX, state.as_ref())]);
+        decode(&probe)?;
         self.clock += 1;
         self.local = state;
         Ok(self.local_update())
@@ -163,9 +168,10 @@ impl Awareness {
                 None => true,
             };
             if newer {
-                let same = self.peers.get(&id).is_some_and(|p| p.state == state);
+                // A client we never saw and one that left look the same: not there.
+                let was = self.peers.get(&id).and_then(|p| p.state.as_ref());
+                changed |= was != state.as_ref();
                 self.peers.insert(id, Peer { clock, state, seen: now });
-                changed |= !same;
             }
             // An update that isn't newer changes nothing, not even when the peer was last seen:
             // a replay must not keep a silent client present. A live client renews its state
@@ -190,8 +196,13 @@ impl Awareness {
         went
     }
 
-    /// The peers present now, with their state.
+    /// Everyone in the room now, with their state: us first, when we have one, then the peers.
     pub fn present(&self) -> impl Iterator<Item = (u64, &Json)> {
+        self.local.as_ref().map(|s| (self.client_id, s)).into_iter().chain(self.peers())
+    }
+
+    /// The other clients present now, with their state: everyone but us.
+    pub fn peers(&self) -> impl Iterator<Item = (u64, &Json)> {
         self.peers.iter().filter_map(|(id, p)| p.state.as_ref().map(|s| (*id, s)))
     }
 }
@@ -207,7 +218,7 @@ mod tests {
         let mut b = Awareness::new(2);
         let up = a.set_local(Some(json!({"user": {"id": "u1", "name": "Ann", "color": "#3B7DD8"}}))).expect("fits");
         assert!(b.apply(&up, 0).expect("apply"));
-        assert_eq!(b.present().count(), 1);
+        assert_eq!(b.peers().count(), 1);
         // A replay of the same clock changes nothing; an older one is ignored.
         assert!(!b.apply(&up, 10).expect("apply"));
         let up2 = a.set_local(Some(json!({"user": {"name": "Ann B"}}))).expect("fits");
@@ -218,7 +229,7 @@ mod tests {
         let bye = a.set_local(None).expect("fits");
         assert!(b.apply(&bye, 40).expect("apply"));
         b.prune(40);
-        assert_eq!(b.present().count(), 0);
+        assert_eq!(b.peers().count(), 0);
         // Our own entry is never a peer.
         assert!(!a.apply(&up2, 0).expect("apply"));
     }
@@ -272,7 +283,7 @@ mod tests {
         b.apply(&bye, 10).expect("apply");
         b.prune(20);
         assert!(!b.apply(&here, 30).expect("apply"), "the older state is still older after pruning");
-        assert_eq!(b.present().count(), 0);
+        assert_eq!(b.peers().count(), 0);
 
         // The same after a timeout; a newer clock brings the peer back.
         let mut c = Awareness::new(3);
@@ -281,9 +292,9 @@ mod tests {
         d.apply(&here, 0).expect("apply");
         assert!(d.prune(TIMEOUT_MS));
         assert!(!d.apply(&here, TIMEOUT_MS + 1).expect("apply"));
-        assert_eq!(d.present().count(), 0);
+        assert_eq!(d.peers().count(), 0);
         assert!(d.apply(&c.renew(), TIMEOUT_MS + 2).expect("apply"));
-        assert_eq!(d.present().count(), 1);
+        assert_eq!(d.peers().count(), 1);
         // Clocks aren't kept for ever.
         d.prune(TIMEOUT_MS * 2 + 2);
         d.prune(TIMEOUT_MS * 2 + 2 + FORGET_MS);
@@ -303,7 +314,7 @@ mod tests {
         c.apply(&here, 0).expect("apply");
         c.apply(&a.renew(), TIMEOUT_MS - 1).expect("apply");
         assert!(!c.prune(TIMEOUT_MS));
-        assert_eq!(c.present().count(), 1);
+        assert_eq!(c.peers().count(), 1);
     }
 
     #[test]
@@ -317,6 +328,49 @@ mod tests {
         let most = json!({"note": "n".repeat(crate::MAX_AWARENESS - 64)});
         assert!(decode(&a.set_local(Some(most)).expect("fits")).is_ok());
         assert!(decode(&a.renew()).is_ok());
+    }
+
+    #[test]
+    fn the_room_is_us_and_the_peers_and_the_peers_are_not_us() {
+        let (mut a, mut b) = (Awareness::new(1), Awareness::new(2));
+        assert_eq!(a.present().count(), 0, "nobody has a state yet");
+        let ann = json!({"user": {"name": "Ann"}});
+        let ben = json!({"user": {"name": "Ben"}});
+        let from_a = a.set_local(Some(ann.clone())).expect("fits");
+        a.apply(&b.set_local(Some(ben.clone())).expect("fits"), 0).expect("apply");
+        assert_eq!(a.present().collect::<Vec<_>>(), [(1, &ann), (2, &ben)]);
+        assert_eq!(a.peers().collect::<Vec<_>>(), [(2, &ben)]);
+        // Our own update coming back from the room doesn't make us a peer of ourselves.
+        assert!(!a.apply(&from_a, 0).expect("apply"));
+        assert_eq!(a.peers().count(), 1);
+        // Leaving takes us out of the room's view; the peer stays.
+        a.set_local(None).expect("fits");
+        assert_eq!(a.present().collect::<Vec<_>>(), [(2, &ben)]);
+    }
+
+    #[test]
+    fn a_state_a_peer_could_not_read_is_refused() {
+        // Deeper than a receiver's JSON reader follows, though far under the size limit.
+        let mut deep = json!(1);
+        for _ in 0..200 {
+            deep = json!([deep]);
+        }
+        let mut a = Awareness::new(1);
+        let kept = a.set_local(Some(json!({"x": 1}))).expect("fits");
+        assert!(a.set_local(Some(deep)).is_err());
+        assert_eq!(a.local_update(), kept);
+    }
+
+    #[test]
+    fn a_stranger_leaving_changes_nothing_visible() {
+        let mut a = Awareness::new(1);
+        let mut gone = Awareness::new(7);
+        let here = gone.set_local(Some(json!({"x": 1}))).expect("fits");
+        let bye = gone.set_local(None).expect("fits");
+        assert!(!a.apply(&bye, 0).expect("apply"), "nobody was there to leave");
+        // Its clock is still remembered: the older state doesn't bring it in.
+        assert!(!a.apply(&here, 0).expect("apply"));
+        assert_eq!(a.peers().count(), 0);
     }
 
     #[test]

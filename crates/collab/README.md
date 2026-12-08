@@ -10,8 +10,9 @@ transport add-in. Two apps meet in one room only if they agree on:
   ciphertext || tag (16 bytes)`; the associated data is `room + "\n" + method`, so a message
   can't be replayed into another room or as another kind (neither name may hold a line break). Every failure to open a payload is the
   one error `CollabError::Decrypt`;
-- `awareness`: the y-protocols encoding of who is in the room. `Awareness` keeps the peers,
-  ignores replays and older clocks, and forgets a client that hasn't renewed its state for 30 s.
+- `awareness`: the y-protocols encoding of who is in the room. `Awareness` keeps our state and the
+  peers', ignores replays and older clocks, and forgets a client that hasn't renewed its state for 30 s.
+  `present` is everyone in the room, us included; `peers` is everyone but us.
   `renew` sends our state under a new clock, which is what keeps us present for other peers.
   What a state says (user, cursor, selection) is the app's.
 
