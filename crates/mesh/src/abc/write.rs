@@ -554,7 +554,7 @@ impl Writer {
         // `max_nodes` or `max_depth`: reading reads them with their mesh and neither counts them
         // nor descends into them.
         for (m, faces) in sets.iter().filter(|(_, faces)| !faces.is_empty()) {
-            let name = self.material_name(scene, *m);
+            let name = self.material_name(scene, *m, ctx.limits)?;
             // On the clock of the bounds, with as many samples: the faces stay the same.
             let faces = self.property(".faces", "", true, I32, 1, &vec![i32s(faces); boxes.len()])?.on(sampling);
             // The mesh's bounds at every sample: they hold every face of the set.
@@ -567,14 +567,19 @@ impl Writer {
     }
 
     /// The face-set name of material `m`: its own (or `material<m>`), unique in the file, and the
-    /// same in every mesh, since reading merges face sets of one name into one material.
-    fn material_name(&mut self, scene: &Scene, m: usize) -> String {
+    /// same in every mesh, since reading merges face sets of one name into one material. Each new
+    /// name is a material reading counts against `limits.max_materials`, so a file that would not
+    /// read back within it is not written.
+    fn material_name(&mut self, scene: &Scene, m: usize, limits: &Limits) -> Result<String> {
         if let Some(name) = self.material_names.get(&m) {
-            return name.clone();
+            return Ok(name.clone());
+        }
+        if self.material_names.len() >= limits.max_materials {
+            return Err(too_large(KIND, format!("the file would have more than {} materials", limits.max_materials)));
         }
         let own = scene.materials.get(m).map(|mat| mat.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("material{m}"));
         let name = self.material_taken.unique(&own);
         self.material_names.insert(m, name.clone());
-        name
+        Ok(name)
     }
 }

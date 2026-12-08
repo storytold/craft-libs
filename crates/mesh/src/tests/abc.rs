@@ -860,3 +860,22 @@ fn face_sets_count_against_neither_max_nodes_nor_max_depth_in_writing_or_reading
         }
     }
 }
+
+#[test]
+fn writing_refuses_a_file_with_more_materials_than_reading_accepts() {
+    // The scene's mesh has a part in each of two materials: reading makes two materials, and
+    // writing refuses exactly when reading would.
+    let scene = written_scene();
+    let unlimited = write(&scene, &Limits::default()).unwrap();
+    assert_eq!(read(&unlimited, &Limits::default()).unwrap().materials.len(), 2);
+    for max_materials in 0..=3 {
+        let limits = Limits { max_materials, ..Limits::default() };
+        let written = write(&scene, &limits);
+        assert_eq!(written.is_ok(), read(&unlimited, &limits).is_ok(), "max_materials {max_materials}");
+        assert_eq!(written.is_ok(), max_materials >= 2, "max_materials {max_materials}");
+        match written {
+            Ok(bytes) => assert_eq!(read(&bytes, &limits).unwrap().materials.len(), 2, "max_materials {max_materials}"),
+            Err(e) => assert!(matches!(e, Error::TooLarge(_)), "max_materials {max_materials}: {e:?}"),
+        }
+    }
+}
