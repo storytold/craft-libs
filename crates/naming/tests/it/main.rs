@@ -1,8 +1,9 @@
 //! File-name templates. Moved with the token engine from LightCraft's rename tests.
 
 use craft_naming::{
-    DATE_DIRECTIVES, MAX_EXPANDED_BYTES, NameInput, TOKENS, expand, expand_folder, expand_tokens, folder_template_error, format_date, token_example,
-    unknown_tokens,
+    DATE_DIRECTIVES, DateOrder, MAX_EXPANDED_BYTES, MAX_SERIAL_DIGITS, NameCase, NameInput, NamePart, TOKENS, begin_number_text, example_name,
+    expand, expand_folder, expand_tokens, folder_template_error, format_date, name_from_parts, names_from_parts, next_begin_number, serial_width,
+    token_example, unknown_tokens,
 };
 
 #[test]
@@ -106,4 +107,126 @@ fn token_expansion_stops_at_the_output_cap() {
     assert!(out.len() <= MAX_EXPANDED_BYTES && out.len() > MAX_EXPANDED_BYTES - 2, "{}", out.len());
     p.title = "Harbour".into();
     assert_eq!(expand_tokens("a-{title}-b", &p, 1, 1), "a-Harbour-b", "ordinary templates are unchanged");
+}
+
+// Names from parts: a token or typed text each, one serial counter across the list.
+
+fn shoot(n: usize) -> Vec<NameInput> {
+    (1..=n)
+        .map(|i| {
+            let mut input = NameInput::new(format!("Img{i:02}.CR3"));
+            input.date = "2026-09-30T14:05:09".into();
+            input
+        })
+        .collect()
+}
+
+fn stem(name: &str) -> &str {
+    name.rsplit_once('.').map_or(name, |(s, _)| s)
+}
+
+#[test]
+fn a_serial_number_pads_to_its_width_and_the_begin_number_shows_the_same_width() {
+    let input = &shoot(1)[0];
+    for digits in 1..=MAX_SERIAL_DIGITS {
+        let parts = [NamePart::Serial { digits }];
+        let shown = begin_number_text(&parts, 7).unwrap();
+        assert_eq!(shown.len(), usize::from(digits), "begin number field for {digits} digits: {shown:?}");
+        assert_eq!(stem(&name_from_parts(&parts, input, 7, 0, "jpg")), shown, "the name shows the number as the field does");
+        assert_eq!(serial_width(&parts), Some(usize::from(digits)));
+    }
+    // wider numbers than the padding are written whole
+    let wide = name_from_parts(&[NamePart::Serial { digits: 2 }], input, 12_345, 0, "");
+    assert!(wide.contains("12345"), "{wide}");
+    // no serial number: the begin number has no field
+    let no_serial = [NamePart::Name(NameCase::AsIs), NamePart::SerialLetter { upper: false }, NamePart::Date(DateOrder::Mmdd)];
+    assert_eq!(serial_width(&no_serial), None);
+    assert_eq!(begin_number_text(&no_serial, 7), None);
+    // the field takes the widest serial part
+    let two = [NamePart::Serial { digits: 2 }, NamePart::Text("-".into()), NamePart::Serial { digits: 4 }];
+    assert_eq!(begin_number_text(&two, 7).map(|t| t.len()), Some(4));
+}
+
+#[test]
+fn one_counter_runs_across_the_list_in_order_and_the_next_begin_follows_the_last() {
+    let inputs = shoot(4);
+    let parts = [NamePart::Name(NameCase::AsIs), NamePart::Text("_".into()), NamePart::Serial { digits: 3 }];
+    let names = names_from_parts(&parts, &inputs, 7, ".jpg");
+    let serials: Vec<u32> = names.iter().map(|n| stem(n).rsplit_once('_').unwrap().1.parse().unwrap()).collect();
+    assert_eq!(serials.first(), Some(&7), "{names:?}");
+    assert!(serials.windows(2).all(|w| w[1] == w[0] + 1), "one step per file, in order: {names:?}");
+    for (name, input) in names.iter().zip(&inputs) {
+        assert!(name.starts_with(stem(&input.file_name)), "{name} keeps its own document name");
+        assert!(name.ends_with(".jpg"), "{name}");
+    }
+    let next = next_begin_number(7, names.len());
+    assert!(next > *serials.last().unwrap(), "the next save starts after the last number used");
+    assert_eq!(next - serials.last().unwrap(), 1, "and leaves no gap");
+    assert_eq!(example_name(&parts, &inputs[0], 7, ".jpg"), names[0], "the example is the first file's name");
+    // a counter at its top stays there instead of wrapping
+    assert_eq!(next_begin_number(u32::MAX - 1, 5), u32::MAX);
+}
+
+#[test]
+fn serial_letters_count_the_files_from_a_whatever_the_begin_number() {
+    let inputs = shoot(28);
+    let lower = names_from_parts(&[NamePart::SerialLetter { upper: false }], &inputs, 7, "");
+    let upper = names_from_parts(&[NamePart::SerialLetter { upper: true }], &inputs, 7, "");
+    assert_eq!(lower[0], "a");
+    assert!(lower.windows(2).take(25).all(|w| w[0] < w[1]), "a to z in order: {lower:?}");
+    assert!(lower[26].len() > lower[25].len(), "after z the letters get longer: {} {}", lower[25], lower[26]);
+    assert_ne!(lower[26], lower[27]);
+    for (l, u) in lower.iter().zip(&upper) {
+        assert_eq!(&l.to_uppercase(), u);
+    }
+}
+
+#[test]
+fn name_cases_and_date_orders() {
+    let mut input = NameInput::new("Harbour Night.CR3");
+    input.date = "2026-09-30T14:05:09".into();
+    let name = |p: NamePart| name_from_parts(&[p], &input, 1, 0, "");
+    assert_eq!(name(NamePart::Name(NameCase::AsIs)), "Harbour Night");
+    assert_eq!(name(NamePart::Name(NameCase::Lower)), name(NamePart::Name(NameCase::AsIs)).to_lowercase());
+    assert_eq!(name(NamePart::Name(NameCase::Upper)), name(NamePart::Name(NameCase::AsIs)).to_uppercase());
+    // each order is the same date's digits: day, month, and the year in 2 or 4 digits
+    let (year, yy, month, day) = ("2026", "26", "09", "30");
+    for order in DateOrder::ALL {
+        let v = name(NamePart::Date(order));
+        assert!(v.chars().all(|c| c.is_ascii_digit()), "{order:?}: {v}");
+        let (expect_order, with_year) = match order {
+            DateOrder::Mmddyy => (vec![month, day, yy], true),
+            DateOrder::Mmdd => (vec![month, day], false),
+            DateOrder::Yyyymmdd => (vec![year, month, day], true),
+            DateOrder::Yymmdd => (vec![yy, month, day], true),
+            DateOrder::Yyddmm => (vec![yy, day, month], true),
+            DateOrder::Ddmmyy => (vec![day, month, yy], true),
+            DateOrder::Ddmm => (vec![day, month], false),
+        };
+        assert_eq!(v, expect_order.concat(), "{order:?}");
+        assert_eq!(v.contains(yy), with_year, "{order:?}");
+    }
+    // the orders differ from each other
+    let all: std::collections::HashSet<String> = DateOrder::ALL.iter().map(|o| name(NamePart::Date(*o))).collect();
+    assert_eq!(all.len(), DateOrder::ALL.len());
+    assert_eq!(NamePart::tokens().len(), 3 + usize::from(MAX_SERIAL_DIGITS) + 2 + DateOrder::ALL.len());
+}
+
+#[test]
+fn typed_text_joins_the_parts_and_an_empty_result_keeps_the_original_name() {
+    let input = &shoot(1)[0];
+    let parts = [NamePart::Name(NameCase::AsIs), NamePart::Text("_".into()), NamePart::Text("Trip/1".into())];
+    let name = name_from_parts(&parts, input, 1, 0, "jpg");
+    assert!(name.starts_with("Img01_Trip"), "{name}");
+    assert!(!name.contains('/'), "typed text can't add a folder: {name}");
+    assert_eq!(stem(&name_from_parts(&[], input, 1, 0, "jpg")), stem(&input.file_name), "no parts: the original name");
+    assert_eq!(stem(&name_from_parts(&[NamePart::Text(" . ".into())], input, 1, 0, "jpg")), stem(&input.file_name));
+    let undated = NameInput::new("x.CR3");
+    assert_eq!(stem(&name_from_parts(&[NamePart::Date(DateOrder::Yyyymmdd)], &undated, 1, 0, "")), "x", "no date: nothing from the date part");
+    // the extension is taken with or without its dot
+    assert_eq!(name_from_parts(&parts, input, 1, 0, ".jpg"), name_from_parts(&parts, input, 1, 0, "jpg"));
+    assert!(!name_from_parts(&parts, input, 1, 0, "").contains('.'), "no extension asked for, none added");
+    // one huge typed part is cut, not copied whole
+    let huge = name_from_parts(&[NamePart::Text("é".repeat(1 << 20))], input, 1, 0, "");
+    assert!(huge.len() <= MAX_EXPANDED_BYTES, "{}", huge.len());
 }
